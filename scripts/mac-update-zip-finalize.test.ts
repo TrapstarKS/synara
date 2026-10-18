@@ -316,6 +316,28 @@ describe.runIf(process.platform === "darwin")("macOS update ZIP finalization", (
     },
   );
 
+  it("creates a signed update ZIP from a signed DMG-only stage", async () => {
+    const fixture = createDmgStage("Synara", "1.0.2", "arm64", true);
+    const app = join(fixture.dist, "mac", fixture.appName);
+    const framework = join(app, "Contents/Frameworks/Electron Framework.framework");
+    // codesign rejects unsealed files directly under Contents.
+    rmSync(join(app, "Contents/payload.txt"));
+    mkdirSync(join(app, "Contents/MacOS"));
+    cpSync("/usr/bin/true", join(app, "Contents/MacOS/Synara"));
+    cpSync("/usr/bin/true", join(framework, "Versions/A/Electron Framework"));
+    writeFileSync(join(app, "Contents/Info.plist"), plist("Synara", "test.synara.zip", "APPL"));
+    writeFileSync(
+      join(framework, "Versions/A/Resources/Info.plist"),
+      plist("Electron Framework", "test.synara.framework", "FMWK"),
+    );
+    command("codesign", ["--force", "--sign", "-", "--timestamp=none", framework]);
+    command("codesign", ["--force", "--sign", "-", "--timestamp=none", app]);
+    const result = await finalizeMacUpdateZip({ stageDistDir: fixture.dist, signed: true });
+    expect(result.repacked).toBe(true);
+    expect(result.zipFileName).toBe(`${fixture.artifactStem}.zip`);
+    expect(existsSync(join(fixture.dist, "latest-mac.yml"))).toBe(true);
+  }, 30_000);
+
   it("requires the app signature before creating a signed update ZIP", async () => {
     const fixture = createDmgStage("Synara", "1.0.2", "arm64", true);
     await expect(

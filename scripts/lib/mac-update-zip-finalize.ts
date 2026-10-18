@@ -295,7 +295,8 @@ export async function finalizeMacUpdateZip(
   const hasSourceSignature = existsSync(
     join(appBundlePath, "Contents", "_CodeSignature", "CodeResources"),
   );
-  let repacked = !hasSourceSignature;
+  // A DMG-only build has no electron-builder zip to reuse.
+  let repacked = !hasSourceSignature || existingZipFileName === undefined;
   let zippedAppBundleName = appBundleName;
   if (!repacked) {
     try {
