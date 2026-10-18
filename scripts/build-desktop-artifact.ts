@@ -863,6 +863,7 @@ export const installFrozenStageDependencies = Effect.fn("installFrozenStageDepen
     repoRoot: string,
     stageAppDir: string,
     platform: typeof BuildPlatform.Type,
+    arch: typeof BuildArch.Type,
     verbose: boolean,
     runtimeDependencyNames: ReadonlyArray<string>,
   ) {
@@ -902,11 +903,14 @@ export const installFrozenStageDependencies = Effect.fn("installFrozenStageDepen
         })`bun install --omit=dev --ignore-scripts --linker hoisted`,
       );
     } else if (platform === "mac") {
+      // Optional per-CPU packages (Claude SDK, esbuild, msgpackr) must match the
+      // target, not the host: the Intel app can be built on Apple Silicon.
+      const cpu = arch === "universal" ? "*" : arch;
       yield* runCommand(
         ChildProcess.make({
           cwd: stageAppDir,
           ...commandOutputOptions(verbose),
-        })`bun install --production --frozen-lockfile --ignore-scripts --linker hoisted --filter @synara/cli --filter @synara/desktop`,
+        })`bun install --production --frozen-lockfile --ignore-scripts --linker hoisted --cpu=${cpu} --filter @synara/cli --filter @synara/desktop`,
       );
       const stagedLockfileSha256 = resolveLockfileSha256(stageAppDir);
       if (stagedLockfileSha256 !== sourceLockfileSha256) {
@@ -919,7 +923,7 @@ export const installFrozenStageDependencies = Effect.fn("installFrozenStageDepen
         ChildProcess.make({
           cwd: stageAppDir,
           ...commandOutputOptions(verbose),
-        })`bun install --frozen-lockfile --ignore-scripts --linker hoisted`,
+        })`bun install --frozen-lockfile --ignore-scripts --linker hoisted --cpu=${arch === "universal" ? "*" : arch}`,
       );
     }
     if (resolveLockfileSha256(repoRoot) !== sourceLockfileSha256) {
@@ -932,13 +936,14 @@ export const installFrozenStageDependencies = Effect.fn("installFrozenStageDepen
       // node-pty's npm package does not ship Linux prebuilds. Keep the frozen
       // install's blanket lifecycle-script block, then rebuild only node-pty so
       // npm supplies node-gyp to its install script and compiles the native
-      // binding required by the packaged terminal.
+      // binding required by the packaged terminal. Set an explicit package prefix
+      // so npm does not parse the workspace's Bun-specific scoped overrides.
       yield* Effect.log("[desktop-artifact] Building staged Linux node-pty binding...");
       yield* runCommand(
         ChildProcess.make({
           cwd: stageAppDir,
           ...commandOutputOptions(verbose),
-        })`npm rebuild node-pty --foreground-scripts`,
+        })`npm rebuild node-pty --foreground-scripts --prefix ${path.join(stageAppDir, "node_modules", "node-pty")}`,
       );
     }
 
@@ -1454,12 +1459,16 @@ const buildDesktopArtifact = Effect.fn("buildDesktopArtifact")(function* (
     },
   };
 
-  yield* installFrozenStageDependencies(
-    repoRoot,
-    stageAppDir,
-    options.platform,
-    options.verbose,
-    Object.keys(stagePackageJson.dependencies),
+  yield* timedBuildStage(
+    "production-dependencies",
+    installFrozenStageDependencies(
+      repoRoot,
+      stageAppDir,
+      options.platform,
+      options.arch,
+      options.verbose,
+      Object.keys(stagePackageJson.dependencies),
+    ),
   );
 
   const stagePackageJsonString = yield* encodeJsonString(stagePackageJson);

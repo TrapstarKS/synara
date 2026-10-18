@@ -164,6 +164,11 @@ import PullRequestAutoFixMigration from "./Migrations/130_PullRequestAutoFix.ts"
 import OrchestrationEventsForeignThreadIndexMigration from "./Migrations/131_OrchestrationEventsForeignThreadIndex.ts";
 import OrchestrationThreadTitleIndexMigration from "./Migrations/132_OrchestrationThreadTitleIndex.ts";
 import ProjectionActivityReadIndexesMigration from "./Migrations/133_ProjectionActivityReadIndexes.ts";
+import ProjectSourceFoldersMigration from "./Migrations/131_ProjectSourceFolders.ts";
+import ExternalMcpTurnCapacityRecoveryMigration from "./Migrations/132_ExternalMcpTurnCapacityRecovery.ts";
+import ProjectionTurnsWorkspaceInitializationMigration from "./Migrations/133_ProjectionTurnsWorkspaceInitialization.ts";
+import ProjectionThreadsForkSourceMessageMigration from "./Migrations/134_ProjectionThreadsForkSourceMessage.ts";
+import ProjectionMessageTurnActivityIndexMigration from "./Migrations/135_ProjectionMessageTurnActivityIndex.ts";
 
 /**
  * Migration loader with all migrations defined inline.
@@ -337,6 +342,12 @@ export const migrationEntries = [
   [146, "OrchestrationEventsForeignThreadIndex", OrchestrationEventsForeignThreadIndexMigration],
   [147, "OrchestrationThreadTitleIndex", OrchestrationThreadTitleIndexMigration],
   [148, "ProjectionActivityReadIndexes", ProjectionActivityReadIndexesMigration],
+  // Upstream v1.0.7 migrations, appended after the fork lineage (files keep upstream numbering).
+  [149, "ProjectSourceFolders", ProjectSourceFoldersMigration],
+  [150, "ExternalMcpTurnCapacityRecovery", ExternalMcpTurnCapacityRecoveryMigration],
+  [151, "ProjectionTurnsWorkspaceInitialization", ProjectionTurnsWorkspaceInitializationMigration],
+  [152, "ProjectionThreadsForkSourceMessage", ProjectionThreadsForkSourceMessageMigration],
+  [153, "ProjectionMessageTurnActivityIndex", ProjectionMessageTurnActivityIndexMigration],
 ] as const;
 
 export const makeMigrationLoader = (throughId?: number) =>

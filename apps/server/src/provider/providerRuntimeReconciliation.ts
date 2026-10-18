@@ -22,11 +22,23 @@ import type { ProviderRuntimeBinding } from "./Services/ProviderSessionDirectory
 export const DEFAULT_RUNTIME_RECONCILIATION_STALE_AFTER_MS = 15_000;
 
 /**
- * Recovery grace period for orphaned or incomplete lifecycles. A live runtime
- * that still owns a turn is not abandoned merely because a tool has been quiet
- * for this long. Runtime adapters own detecting and reporting actual failure.
+ * Recovery grace period for a lifecycle without authoritative live ownership.
+ * Reconciliation includes the projected in-flight turn's message activity in
+ * `thread.updatedAt`, but age alone cannot revoke an adapter-owned turn.
+ * Its watchdog or interrupt path must stop the live turn before reconciliation
+ * can settle it, regardless of this grace period.
  */
 export const RUNTIME_RECONCILIATION_MAX_TURN_AGE_MS = 45 * 60_000;
+
+/**
+ * Upper bound for a lifecycle stranded in `starting`/`running` with no turn to
+ * name. No turn output exists to wait for, and every path that can produce one
+ * is already bounded elsewhere (`thread.turn-start-requested` delivery and the
+ * adapters' own startup timeouts), so the UI must not sit on "starting" for the
+ * full turn-age budget. Deliberately generous: a legitimate start can still
+ * queue behind process-wide provider-command delivery.
+ */
+export const RUNTIME_RECONCILIATION_MAX_STALLED_START_AGE_MS = 10 * 60_000;
 
 export type ProviderRuntimeReconciliationPlan =
   | {
@@ -129,7 +141,7 @@ function projectedInFlightTurnId(thread: OrchestrationThreadShell): TurnId | nul
   );
 }
 
-function projectedLifecycleAgeMs(thread: OrchestrationThreadShell, nowMs: number): number {
+export function projectedLifecycleAgeMs(thread: OrchestrationThreadShell, nowMs: number): number {
   // Tool lifecycle and buffered output advance the runtime activity fields
   // without necessarily appending a visible message or moving lifecycle time.
   // Their observed activity must receive the same ingestion grace period.
@@ -144,6 +156,12 @@ function projectedLifecycleAgeMs(thread: OrchestrationThreadShell, nowMs: number
     const timestamp = Date.parse(value);
     if (Number.isFinite(timestamp)) observedAt = Math.max(observedAt, timestamp);
   }
+  return Number.isFinite(observedAt) ? Math.max(0, nowMs - observedAt) : Number.POSITIVE_INFINITY;
+}
+
+/** Time since anything at all was projected onto the thread (messages included). */
+function threadActivityAgeMs(thread: OrchestrationThreadShell, nowMs: number): number {
+  const observedAt = Date.parse(thread.updatedAt);
   return Number.isFinite(observedAt) ? Math.max(0, nowMs - observedAt) : Number.POSITIVE_INFINITY;
 }
 
@@ -187,6 +205,7 @@ export function planProviderRuntimeReconciliation(input: {
   readonly nowMs: number;
   readonly staleAfterMs?: number;
   readonly maxTurnAgeMs?: number;
+  readonly maxStalledStartAgeMs?: number;
 }): ReadonlyArray<ProviderRuntimeReconciliationPlan> {
   const staleAfterMs = Math.max(
     1,
@@ -195,6 +214,10 @@ export function planProviderRuntimeReconciliation(input: {
   const maxTurnAgeMs = Math.max(
     staleAfterMs,
     input.maxTurnAgeMs ?? RUNTIME_RECONCILIATION_MAX_TURN_AGE_MS,
+  );
+  const maxStalledStartAgeMs = Math.max(
+    staleAfterMs,
+    input.maxStalledStartAgeMs ?? RUNTIME_RECONCILIATION_MAX_STALLED_START_AGE_MS,
   );
   const bindingByThreadId = new Map(input.bindings.map((binding) => [binding.threadId, binding]));
   const liveSessionByThreadId = new Map(
@@ -221,6 +244,7 @@ export function planProviderRuntimeReconciliation(input: {
     const detail = pumpDetail(provider, healthByProvider);
     const abandoned = lifecycleAgeMs >= maxTurnAgeMs;
     const abandonedDetail = ` Nothing has progressed on this thread for over ${Math.round(maxTurnAgeMs / 60_000)} minutes.${detail}`;
+    const stalledStartDetail = ` The provider start has been stranded with no turn for over ${Math.round(maxStalledStartAgeMs / 60_000)} minutes.${detail}`;
 
     // Native child threads share a parent session and intentionally have no
     // directory binding of their own; their parent's terminal events settle
@@ -230,8 +254,24 @@ export function planProviderRuntimeReconciliation(input: {
     const projectedTurnId = projectedInFlightTurnId(thread);
     const liveTurnId = turnIdOrNull(liveSession?.activeTurnId);
 
+    // A time limit cannot revoke a live turn's ownership: doing so clears its
+    // binding and MCP write authority while the provider keeps executing.
     if (liveSession?.status === "running" && liveTurnId !== null) {
-      if (liveTurnId === projectedTurnId) continue;
+      // Completed/error turns are final in the projector. Replaying running
+      // cannot reopen them and would otherwise create a repair on every tick.
+      if (
+        thread.latestTurn?.turnId === liveTurnId &&
+        (thread.latestTurn.state === "completed" || thread.latestTurn.state === "error")
+      )
+        continue;
+      if (
+        liveTurnId === projectedTurnId &&
+        thread.session?.status === "running" &&
+        thread.latestTurn?.turnId === liveTurnId &&
+        thread.latestTurn.state === "running" &&
+        thread.latestTurn.completedAt === null
+      )
+        continue;
       plans.push({
         action: "align-running-turn",
         threadId: thread.id,
@@ -259,26 +299,34 @@ export function planProviderRuntimeReconciliation(input: {
     // still queued would otherwise be "recovered" as interrupted.
     if (runtimeJournalLaggingThreadIds.has(thread.id)) continue;
 
+    // A connection still owned by the adapter may be newer than this stale
+    // projection. Its own startup timeout must settle it; the shorter no-turn
+    // clock is not evidence that live work has ended.
+    if (liveSession?.status === "connecting" && !abandoned) continue;
+
     // Settling a projection is normally only safe when it names a concrete
     // in-flight turn; ProviderCommandReactor owns failures before a start
-    // acquires one. An abandoned lifecycle is the exception: a session pinned in
-    // `starting`/`running` with no turn to name hangs the UI just as hard.
+    // acquires one. A lifecycle stranded without a turn is the exception: both
+    // an abandoned one and one stalled past the (shorter) stalled-start bound
+    // hang the UI just as hard, and nothing still bounded can be in flight.
     if (projectedTurnId === null) {
       const session = thread.session;
-      if (!abandoned || session === null) continue;
+      if (session === null) continue;
       if (session.status !== "starting" && session.status !== "running") continue;
+      const stalledStart =
+        lifecycleAgeMs >= maxStalledStartAgeMs &&
+        threadActivityAgeMs(thread, input.nowMs) >= maxStalledStartAgeMs;
+      if (!abandoned && !stalledStart) continue;
       plans.push({
         action: "settle-interrupted",
         threadId: thread.id,
         provider,
         projectedTurnId: null,
         runtimeTurnId: null,
-        reason: `The session is stuck in '${session.status}' with no provider turn to settle.${abandonedDetail}`,
+        reason: `The session is stuck in '${session.status}' with no provider turn to settle.${abandoned ? abandonedDetail : stalledStartDetail}`,
       });
       continue;
     }
-
-    if (liveSession?.status === "connecting" && !abandoned) continue;
 
     const liveSessionSettled =
       liveSession !== undefined &&

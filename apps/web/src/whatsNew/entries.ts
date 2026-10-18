@@ -22,6 +22,24 @@ import type { WhatsNewEntry } from "./logic";
 
 export const WHATS_NEW_ENTRIES: readonly WhatsNewEntry[] = [
   {
+    version: "1.0.14",
+    date: "Oct 18",
+    features: [
+      {
+        id: "upstream-1-0-7",
+        title: "Synara 1.0.7 improvements",
+        description:
+          "This build includes upstream Synara 1.0.1 through 1.0.7: subagent cards in the transcript, a compact composer, faster long conversations, lighter long-running turns, and a recovery snapshot before message edits restore an earlier workspace.",
+      },
+      {
+        id: "subagent-cards",
+        title: "Subagents in the transcript",
+        description:
+          "Subagents now show as cards in the conversation instead of the composer strip. The orchestrator thread strip and background-task panel remain above the composer.",
+      },
+    ],
+  },
+  {
     version: "1.0.1",
     date: "Oct 5",
     features: [

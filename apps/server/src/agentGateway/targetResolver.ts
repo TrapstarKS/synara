@@ -13,6 +13,7 @@ import {
   type ProviderModelDescriptor,
   type ServerProviderAuthStatus,
   type ServerProviderStatus,
+  type SynaraProviderInstanceCatalog,
 } from "@synara/contracts";
 import { getClaudeContextWindowSuffix, stripClaudeContextWindowSuffix } from "@synara/shared/model";
 import {
@@ -44,6 +45,7 @@ export interface AgentGatewayProviderCatalog {
   readonly provider: ProviderKind;
   readonly defaultModel: string | null;
   readonly models: ReadonlyArray<ProviderModelDescriptor>;
+  readonly instances?: ReadonlyArray<SynaraProviderInstanceCatalog>;
   readonly enabled: boolean;
   readonly available: boolean;
   readonly authStatus?: ServerProviderAuthStatus;
@@ -59,6 +61,13 @@ export interface AgentGatewayProviderAvailability {
   readonly message?: string;
   /** Enabled account instances; pass one as target.instanceId to pick it. */
   readonly accounts?: ReadonlyArray<AgentGatewayProviderAccount>;
+  readonly instances?: ReadonlyArray<AgentGatewayProviderInstanceAvailability>;
+}
+
+export interface AgentGatewayProviderInstanceAvailability extends SynaraProviderInstanceCatalog {
+  /** Undefined means health has not produced a trustworthy snapshot yet. */
+  readonly available?: boolean;
+  readonly authStatus?: ServerProviderAuthStatus;
 }
 
 export interface AgentGatewayProviderAccount {
@@ -338,10 +347,19 @@ export function loadAgentGatewayProviderCatalog(input: {
   readonly provider: ProviderKind;
   readonly discovery: ProviderDiscoveryServiceShape;
   readonly availability?: AgentGatewayProviderAvailability;
+  readonly instanceId?: string;
   readonly cwd?: string;
 }): Effect.Effect<AgentGatewayProviderCatalog> {
   const defaultModel = providerDefaultModel(input.provider);
   const availability = input.availability ?? { enabled: true };
+  const catalogInstances = availability.instances?.map(
+    ({ instanceId, displayName, isDefault, enabled }) => ({
+      instanceId,
+      displayName,
+      isDefault,
+      enabled,
+    }),
+  );
   const unavailableReason =
     availability.enabled === false
       ? `Provider "${input.provider}" is disabled in Synara settings.`
@@ -355,6 +373,7 @@ export function loadAgentGatewayProviderCatalog(input: {
       provider: input.provider,
       defaultModel,
       models: [],
+      ...(catalogInstances !== undefined ? { instances: catalogInstances } : {}),
       enabled: availability.enabled,
       available: false,
       ...(availability.authStatus ? { authStatus: availability.authStatus } : {}),
@@ -362,12 +381,17 @@ export function loadAgentGatewayProviderCatalog(input: {
     });
   }
   return input.discovery
-    .listModels({ provider: input.provider, ...(input.cwd ? { cwd: input.cwd } : {}) })
+    .listModels({
+      provider: input.provider,
+      ...(input.instanceId ? { instanceId: input.instanceId } : {}),
+      ...(input.cwd ? { cwd: input.cwd } : {}),
+    })
     .pipe(
       Effect.map((result: ProviderListModelsResult) => ({
         provider: input.provider,
         defaultModel,
         models: result.models,
+        ...(catalogInstances !== undefined ? { instances: catalogInstances } : {}),
         enabled: true,
         available: result.models.length > 0 || defaultModel !== null,
         ...(availability.authStatus ? { authStatus: availability.authStatus } : {}),
@@ -378,6 +402,7 @@ export function loadAgentGatewayProviderCatalog(input: {
           provider: input.provider,
           defaultModel,
           models: [],
+          ...(catalogInstances !== undefined ? { instances: catalogInstances } : {}),
           enabled: true,
           available: defaultModel !== null,
           ...(availability.authStatus ? { authStatus: availability.authStatus } : {}),
@@ -723,10 +748,45 @@ export function resolveAgentGatewayTarget(input: {
   readonly cwd?: string;
 }): Effect.Effect<ModelSelection, AgentGatewayTargetError> {
   return Effect.gen(function* () {
+    let targetAvailability = input.availability;
+    const requestedInstanceId = input.target.instanceId;
+    const instances = input.availability?.instances;
+    if (requestedInstanceId !== undefined && instances !== undefined) {
+      const selected = instances.find((instance) => instance.instanceId === requestedInstanceId);
+      if (selected === undefined) {
+        return yield* Effect.fail(
+          new AgentGatewayTargetError(
+            "provider_unavailable",
+            `Provider instance "${requestedInstanceId}" is not configured for provider "${input.target.provider}". Choose an instance from synara_capabilities providers[].instances[].`,
+            {
+              provider: input.target.provider,
+              instanceId: requestedInstanceId,
+              availableInstanceIds: instances.map((instance) => instance.instanceId),
+            },
+          ),
+        );
+      }
+      if (!selected.enabled) {
+        return yield* Effect.fail(
+          new AgentGatewayTargetError(
+            "provider_unavailable",
+            `Provider instance "${requestedInstanceId}" is disabled in Synara settings.`,
+            { provider: input.target.provider, instanceId: requestedInstanceId },
+          ),
+        );
+      }
+      targetAvailability = {
+        enabled: selected.enabled,
+        ...(selected.available !== undefined ? { available: selected.available } : {}),
+        ...(selected.authStatus !== undefined ? { authStatus: selected.authStatus } : {}),
+        instances,
+      } satisfies AgentGatewayProviderAvailability;
+    }
     const catalog = yield* loadAgentGatewayProviderCatalog({
       provider: input.target.provider,
       discovery: input.discovery,
-      ...(input.availability ? { availability: input.availability } : {}),
+      ...(targetAvailability ? { availability: targetAvailability } : {}),
+      ...(input.target.instanceId !== undefined ? { instanceId: input.target.instanceId } : {}),
       ...(input.cwd ? { cwd: input.cwd } : {}),
     });
     if (!catalog.available) {

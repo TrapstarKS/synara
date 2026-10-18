@@ -1,9 +1,9 @@
 import { ThreadId } from "@synara/contracts";
 import type { RefObject } from "react";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { collapseExpandedComposerCursor, detectComposerTrigger } from "../../composer-logic";
 import { resolveComputerControlMode } from "../../computerControlMode";
-import { type QueuedComposerTurn } from "../../composerDraftStore";
+import { type QueuedComposerTurn, useComposerDraftStore } from "../../composerDraftStore";
 import { cloneComposerImageAttachment } from "../../lib/composerSend";
 import {
   armQueuedComposerSteerGate,
@@ -19,6 +19,7 @@ import {
   tryBeginQueuedComposerAutoDispatch,
 } from "../../lib/queuedComposerDrain";
 import { isRendererReloadPending, onRendererReloadChange } from "../../lib/rendererReloadSafety";
+import { deriveQueuedComposerPause } from "../../lib/queuedComposerPause";
 import { derivePhase } from "../../session-logic";
 import { useStore } from "../../store";
 import { getThreadFromState } from "../../threadDerivation";
@@ -136,7 +137,6 @@ export function useChatQueuedTurns({
   scheduleComposerFocus,
   removeQueuedComposerTurnFromDraft,
   lateComposerSendHandlersRef,
-  insertQueuedComposerTurn,
   phase,
   localDispatch,
   isLocalDraftThread,
@@ -151,6 +151,32 @@ export function useChatQueuedTurns({
 }: ChatQueuedTurnsInput) {
   const hasPendingCacheReview =
     hasPendingCacheReviewInput === true || activeThread?.claudeCacheReview != null;
+  const queueResumedTurnId = useComposerDraftStore(
+    (store) => store.draftsByThreadId[threadId]?.queueResumedTurnId ?? null,
+  );
+  const queueStoppedTurnId = useComposerDraftStore(
+    (store) => store.draftsByThreadId[threadId]?.queueStoppedTurnId ?? null,
+  );
+  // A stop, failure, or usage limit pauses the queue until Resume or a new turn ends normally.
+  const queuePause = useMemo(
+    () =>
+      deriveQueuedComposerPause({
+        latestTurn: activeLatestTurn,
+        activities: activeThread?.activities ?? [],
+        threadError: activeThread?.error,
+        queuedTurnCount: queuedComposerTurns.length,
+        stoppedTurnId: queueStoppedTurnId,
+        resumedTurnId: queueResumedTurnId,
+      }),
+    [
+      activeLatestTurn,
+      activeThread?.activities,
+      activeThread?.error,
+      queueResumedTurnId,
+      queueStoppedTurnId,
+      queuedComposerTurns.length,
+    ],
+  );
   const queuedComposerTurnsRef = useRef<QueuedComposerTurn[]>([]);
 
   const autoDispatchingQueuedTurnRef = useRef(false);
@@ -335,29 +361,32 @@ export function useChatQueuedTurns({
       ) {
         return;
       }
-      const previousQueue = queuedComposerTurnsRef.current;
-      const queuedIndex = previousQueue.findIndex((entry) => entry.id === queuedTurn.id);
-      if (queuedIndex < 0) {
+      const queuedTurnForSend = useComposerDraftStore
+        .getState()
+        .draftsByThreadId[threadId]?.queuedTurns.find((entry) => entry.id === queuedTurn.id);
+      if (!queuedTurnForSend || !tryBeginQueuedComposerAutoDispatch(threadId)) {
         return;
       }
-      removeQueuedComposerTurnFromDraft(threadId, queuedTurn.id);
-      const succeeded = await dispatchQueuedComposerTurn(queuedTurn, "steer");
-      if (succeeded) {
-        clearQueuedComposerAutoDispatchRetry(threadId);
-        return;
-      }
-      insertQueuedComposerTurn(threadId, queuedTurn, queuedIndex);
-      if (getThreadFromState(useStore.getState(), threadId)?.claudeCacheReview == null) {
-        recordQueuedComposerAutoDispatchFailure(threadId, queuedTurn.id);
-      }
-      setQueuedAutoDispatchTick((tick) => tick + 1);
+      await runLockedQueuedComposerAutoDispatch({
+        threadId,
+        run: async () => {
+          const succeeded = await dispatchQueuedComposerTurn(queuedTurnForSend, "steer");
+          if (succeeded) {
+            clearQueuedComposerAutoDispatchRetry(threadId);
+            removeQueuedComposerTurnFromDraft(threadId, queuedTurnForSend.id);
+            return;
+          }
+          if (getThreadFromState(useStore.getState(), threadId)?.claudeCacheReview == null) {
+            recordQueuedComposerAutoDispatchFailure(threadId, queuedTurnForSend.id);
+          }
+          setQueuedAutoDispatchTick((tick) => tick + 1);
+        },
+      });
     },
     [
-      queuedComposerTurnsRef,
       setQueuedAutoDispatchTick,
       dispatchQueuedComposerTurn,
       hasPendingCacheReview,
-      insertQueuedComposerTurn,
       removeQueuedComposerTurnFromDraft,
       threadId,
     ],
@@ -370,6 +399,22 @@ export function useChatQueuedTurns({
     },
     [removeQueuedComposerTurn, restoreQueuedTurnToComposer],
   );
+
+  const onResumeQueuedComposerTurns = useCallback(() => {
+    if (!queuePause) {
+      return;
+    }
+    useComposerDraftStore.getState().resumeQueuedTurns(threadId, queuePause.turnId);
+  }, [queuePause, threadId]);
+
+  // Edit on the paused notice takes the next queued message back into the composer;
+  // the rest stays paused until that message is sent and its turn ends normally.
+  const onEditPausedQueuedComposerTurn = useCallback(() => {
+    const nextQueuedTurn = queuedComposerTurnsRef.current[0];
+    if (nextQueuedTurn) {
+      onEditQueuedComposerTurn(nextQueuedTurn);
+    }
+  }, [onEditQueuedComposerTurn]);
 
   // Advance/expire the steer gate as the session moves through the
   // interrupt→steered-turn handoff (or fails out of it).
@@ -428,6 +473,8 @@ export function useChatQueuedTurns({
     activeThread.messages.length === 0 &&
     activeLatestTurn == null;
 
+  const isQueuePaused = queuePause !== null;
+
   useEffect(() => {
     if (isRendererReloadPending()) return;
     if (hasPendingCacheReview) {
@@ -435,6 +482,7 @@ export function useChatQueuedTurns({
       return;
     }
     if (
+      isQueuePaused ||
       isQueuedComposerAwaitingTurnStart(threadId) ||
       resolveQueuedComposerAutoDispatchHold({
         localDispatch,
@@ -521,6 +569,7 @@ export function useChatQueuedTurns({
     hasPendingCacheReview,
     isConnecting,
     isLocalDraftThread,
+    isQueuePaused,
     isUnstartedThread,
     localDispatch,
     pendingUserInputs.length,
@@ -536,5 +585,8 @@ export function useChatQueuedTurns({
     removeQueuedComposerTurn,
     onSteerQueuedComposerTurn,
     onEditQueuedComposerTurn,
+    queuePause,
+    onResumeQueuedComposerTurns,
+    onEditPausedQueuedComposerTurn,
   };
 }

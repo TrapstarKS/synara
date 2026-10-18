@@ -74,7 +74,6 @@ export const ComposerSubagentStrip = function ComposerSubagentStrip({
 
   return (
     <ComposerStackedPanel
-      passthroughSideMargins
       attachedToPrevious={attachedToPrevious}
       data-testid={noun === "subagent" ? "composer-subagent-strip" : `composer-${noun}-strip`}
     >

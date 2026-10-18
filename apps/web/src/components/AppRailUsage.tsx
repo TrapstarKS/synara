@@ -5,14 +5,8 @@
 // Depends on: the shared provider-usage menu model and panel content, so the rail reads the
 //             same numbers as the chat header chip, the Environment panel, and Settings.
 
-import {
-  DEFAULT_SERVER_SETTINGS_VIEW,
-  type ProviderInstanceId,
-  type ProviderKind,
-  type ServerProviderUsageSnapshot,
-} from "@synara/contracts";
+import { DEFAULT_SERVER_SETTINGS_VIEW, type ServerProviderUsageSnapshot } from "@synara/contracts";
 import { deriveProviderInstances } from "@synara/shared/providerInstances";
-import { providerUsageDisplayName } from "@synara/shared/providerUsage";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { useAppSettings, type RailUsageWindow } from "~/appSettings";
@@ -26,14 +20,14 @@ import { cn } from "~/lib/utils";
 import { appRailButtonClassName } from "./AppRail";
 import {
   railUsageRingTone,
-  resolveRailUsageProviders,
+  getRailUsageAccounts,
+  resolveRailUsageAccounts,
   selectRailUsageRows,
+  type RailUsageAccount,
   type RailUsageRingTone,
 } from "./AppRailUsage.logic";
-import {
-  resolveEnvironmentProviderUsageSummary,
-  resolveProviderUsageAccounts,
-} from "./chat/environment/EnvironmentUsageSection.logic";
+import { resolveEnvironmentProviderUsageSummary } from "./chat/environment/EnvironmentUsageSection.logic";
+import { ProviderAccountDot } from "./ProviderAccountMark";
 import { ProviderIcon } from "./ProviderIcon";
 import { useProviderUsageMenuModel } from "./ProviderUsageMenuControl";
 import { ProviderUsagePanelContent } from "./ProviderUsagePanelContent";
@@ -61,23 +55,24 @@ const DOUBLE_RING = { size: 34, stroke: 2.25, svgClassName: "size-8.5", iconClas
 const RING_SPACING = 4.5;
 
 function AppRailUsageRing({
-  provider,
-  instanceId,
-  label,
+  account,
   snapshot,
   window,
   refreshing,
   onRefresh,
 }: {
-  provider: ProviderKind;
-  instanceId: ProviderInstanceId | undefined;
-  label: string;
+  account: RailUsageAccount;
   snapshot: ServerProviderUsageSnapshot | undefined;
   window: RailUsageWindow;
   refreshing: boolean;
   onRefresh: () => void;
 }) {
-  const model = useProviderUsageMenuModel(provider, { instanceId, providerSnapshot: snapshot });
+  const { instance, label } = account;
+  const provider = instance.driver;
+  const model = useProviderUsageMenuModel(provider, {
+    instanceId: instance.instanceId,
+    providerSnapshot: snapshot ?? null,
+  });
 
   // A failed fetch keeps a dimmed, empty ring (its card says why) so a chosen provider does
   // not vanish on a network blip. Otherwise nothing displayable (still loading, signed out,
@@ -163,10 +158,17 @@ function AppRailUsageRing({
             </g>
           ))}
         </svg>
-        <ProviderIcon
-          provider={provider}
-          className={cn("absolute", ring.iconClassName, unavailable && "opacity-50")}
-        />
+        <span className={cn("absolute flex", ring.iconClassName)}>
+          <ProviderIcon
+            provider={provider}
+            className={cn("size-full", unavailable && "opacity-50")}
+          />
+          <ProviderAccountDot
+            accentColor={instance.raw.accentColor}
+            always={account.dotted}
+            className="absolute -top-0.5 -right-1 size-1.5 ring-0"
+          />
+        </span>
       </PreviewCardTrigger>
       <PreviewCardPopup
         {...SIDEBAR_HOVER_CARD_POPUP_PROPS}
@@ -208,66 +210,38 @@ function AppRailUsageRing({
   );
 }
 
-/** Sits above Help: a ring per connected account of each chosen provider, with the windows chosen in Settings → Usage. */
+/** Sits above Help: a ring per selected account, with the windows chosen in Settings → Usage. */
 export function AppRailUsage() {
   const queryClient = useQueryClient();
   const refreshMutation = useMutation(
     serverRefreshAllProviderUsageMutationOptions({ queryClient }),
   );
   const { settings } = useAppSettings();
-  const providers = resolveRailUsageProviders(settings.railUsageProviders);
-  const usageQuery = useQuery(
-    serverAllProviderUsageQueryOptions({ enabled: providers.length > 0 }),
-  );
   const settingsQuery = useQuery(serverSettingsQueryOptions());
-  const visibleProviders = providers.filter(
-    (provider) => settingsQuery.data?.providers[provider].enabled !== false,
+  const accounts = resolveRailUsageAccounts(
+    settings.railUsageInstanceIds ?? settings.railUsageProviders,
+    getRailUsageAccounts(
+      deriveProviderInstances(settingsQuery.data ?? DEFAULT_SERVER_SETTINGS_VIEW),
+      settings.disabledProviders,
+    ),
   );
+  const usageQuery = useQuery(serverAllProviderUsageQueryOptions({ enabled: accounts.length > 0 }));
 
-  if (visibleProviders.length === 0) {
+  if (accounts.length === 0) {
     return null;
   }
 
-  const snapshots = usageQuery.data ?? [];
-  const instances = deriveProviderInstances(settingsQuery.data ?? DEFAULT_SERVER_SETTINGS_VIEW);
-  const rings = visibleProviders.flatMap(
-    (
-      provider,
-    ): Array<{
-      key: string;
-      provider: ProviderKind;
-      instanceId: ProviderInstanceId | undefined;
-      label: string;
-      snapshot: ServerProviderUsageSnapshot | undefined;
-    }> => {
-      const accounts = resolveProviderUsageAccounts({ provider, instances, snapshots });
-      if (accounts.length > 0) {
-        return accounts.map(({ instance, snapshot, label }) => ({
-          key: instance.instanceId,
-          provider,
-          instanceId: instance.instanceId,
-          label,
-          snapshot,
-        }));
-      }
-      return [
-        {
-          key: provider,
-          provider,
-          instanceId: undefined,
-          label: providerUsageDisplayName(provider),
-          snapshot: snapshots.find((entry) => entry.provider === provider),
-        },
-      ];
-    },
-  );
-
   return (
     <>
-      {rings.map(({ key, ...ring }) => (
+      {accounts.map((account) => (
         <AppRailUsageRing
-          key={key}
-          {...ring}
+          key={account.instance.instanceId}
+          account={account}
+          snapshot={(usageQuery.data ?? []).find(
+            (entry) =>
+              entry.provider === account.instance.driver &&
+              (entry.instanceId ?? entry.provider) === account.instance.instanceId,
+          )}
           window={settings.railUsageWindow}
           refreshing={refreshMutation.isPending}
           onRefresh={() => refreshMutation.mutate()}

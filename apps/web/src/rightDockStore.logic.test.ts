@@ -37,7 +37,7 @@ describe("RIGHT_DOCK_PANE_KINDS (single source of truth)", () => {
 
   it("derives singletons as every kind except the multi-instance ones", () => {
     for (const kind of RIGHT_DOCK_PANE_KINDS) {
-      expect(SINGLETON_PANE_KINDS.has(kind)).toBe(kind !== "file");
+      expect(SINGLETON_PANE_KINDS.has(kind)).toBe(kind !== "file" && kind !== "terminal");
     }
   });
 });
@@ -520,5 +520,26 @@ describe("setSidechatPaneThreadInState", () => {
     expect(next).toMatchObject({ open: true, panes: [], activePaneId: null });
     const empty = createDefaultRightDockState();
     expect(setSidechatPaneThreadInState(empty, { paneId: "p", threadId: null })).toBe(empty);
+  });
+});
+
+describe("terminal panes", () => {
+  it("adds and activates a new tab on every open", () => {
+    let state = createDefaultRightDockState();
+    for (const paneId of ["terminal-a", "terminal-b", "terminal-c"]) {
+      state = openPaneInState(state, { paneId, kind: "terminal" });
+      expect(state.activePaneId).toBe(paneId);
+    }
+    expect(state.panes.map((pane) => pane.id)).toEqual(["terminal-a", "terminal-b", "terminal-c"]);
+  });
+
+  it("preserves every terminal tab and the selection when restoring the dock", () => {
+    const state = sanitizeRightDockThreadState({
+      open: true,
+      activePaneId: "terminal-b",
+      panes: ["terminal-a", "terminal-b", "terminal-c"].map((id) => ({ id, kind: "terminal" })),
+    });
+    expect(state.panes.map((pane) => pane.id)).toEqual(["terminal-a", "terminal-b", "terminal-c"]);
+    expect(state.activePaneId).toBe("terminal-b");
   });
 });

@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.0.14] — 2026-10-18
+
+**Upstream Synara 1.0.1 through 1.0.7 merged into the fork, keeping its official Codex runtime and fork-only features.**
+
+### Changed
+
+- Includes upstream Stable releases 1.0.1–1.0.7: visible subagent cards in the transcript, a compact composer with task/workflow/goal capsules, faster long conversations, lighter long-running turns, Devin/Grok model switches that take effect, and a Git recovery snapshot before message edits restore an earlier workspace.
+- Subagents now appear as upstream's transcript cards; the fork's composer subagent strip was replaced. The orchestrator thread strip and background-task panel stay in the composer.
+- The pre-turn checkpoint baseline now uses upstream's 5-second default (previously 10 seconds). Set `SYNARA_PRE_TURN_BASELINE_TIMEOUT_MS` to change it.
+- Upstream's migrations were appended after the fork's lineage, so existing fork databases upgrade in place.
+- Repeated stream overflow now retries up to eight times with backoff, then reports the failure instead of retrying forever.
+
 ## [1.0.13] — 2026-10-11
 
 **Long OpenCode turns stay active, and Goals recover interrupted runtime state without overriding Stop or Pause.**

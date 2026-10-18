@@ -66,6 +66,10 @@ export const ClaudeServerProviderSettings = Schema.Struct({
   // Spawns Claude Code with `--chrome` so the Claude in Chrome extension's
   // browser tools are available. Toggled from Settings or `/chrome`.
   enableChrome: Schema.Boolean.pipe(Schema.withDecodingDefault(() => false)),
+  // Off by default: embedded (SDK) Claude Code never asks before resuming a
+  // large session after a long pause. When on, Synara asks the way Claude
+  // Code's interactive resume prompt does.
+  confirmColdCacheResume: Schema.Boolean.pipe(Schema.withDecodingDefault(() => false)),
 });
 export type ClaudeServerProviderSettings = typeof ClaudeServerProviderSettings.Type;
 
@@ -155,9 +159,17 @@ export const SkillsServerSettings = Schema.Struct({
 });
 export type SkillsServerSettings = typeof SkillsServerSettings.Type;
 
+// Keep-awake behaviour for macOS `caffeinate`. "agent" keeps the machine awake
+// only while at least one agent turn is running.
+export const KeepAwakeMode = Schema.Literals(["always", "agent", "off"]);
+export type KeepAwakeMode = typeof KeepAwakeMode.Type;
+export const DEFAULT_KEEP_AWAKE_MODE: KeepAwakeMode = "off";
+
 export const ServerSettings = Schema.Struct({
   enableAssistantStreaming: Schema.Boolean.pipe(Schema.withDecodingDefault(() => true)),
   enableProviderUpdateChecks: Schema.Boolean.pipe(Schema.withDecodingDefault(() => true)),
+  keepAwakeMode: KeepAwakeMode.pipe(Schema.withDecodingDefault(() => DEFAULT_KEEP_AWAKE_MODE)),
+  lowerProviderProcessPriority: Schema.Boolean.pipe(Schema.withDecodingDefault(() => true)),
   defaultThreadEnvMode: ThreadEnvironmentMode.pipe(Schema.withDecodingDefault(() => "local")),
   addProjectBaseDirectory: StringSetting.pipe(Schema.withDecodingDefault(() => "")),
   // The GitHub inbox reads one repository per project (the preferred remote). When true it also
@@ -224,6 +236,8 @@ const ProviderSettingsBasePatch = {
 export const ServerSettingsPatch = Schema.Struct({
   enableAssistantStreaming: Schema.optionalKey(Schema.Boolean),
   enableProviderUpdateChecks: Schema.optionalKey(Schema.Boolean),
+  keepAwakeMode: Schema.optionalKey(KeepAwakeMode),
+  lowerProviderProcessPriority: Schema.optionalKey(Schema.Boolean),
   defaultThreadEnvMode: Schema.optionalKey(ThreadEnvironmentMode),
   addProjectBaseDirectory: Schema.optionalKey(StringSetting),
   githubInboxIncludeUpstreams: Schema.optionalKey(Schema.Boolean),
@@ -248,6 +262,7 @@ export const ServerSettingsPatch = Schema.Struct({
           launchArgs: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(4096))),
           enableArtifacts: Schema.optionalKey(Schema.Boolean),
           enableChrome: Schema.optionalKey(Schema.Boolean),
+          confirmColdCacheResume: Schema.optionalKey(Schema.Boolean),
         }),
       ),
       cursor: Schema.optionalKey(

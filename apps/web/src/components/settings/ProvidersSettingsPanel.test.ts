@@ -74,6 +74,7 @@ describe("createProviderInstallResetPatch", () => {
         "chatGptTunnelBinaryPath",
         "chatGptTunnelMode",
         "claudeBinaryPath",
+        "claudeConfirmColdCacheResume",
         "claudeEnableArtifacts",
         "claudeEnableChrome",
         "claudeHomePath",

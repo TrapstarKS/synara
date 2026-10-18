@@ -10,12 +10,14 @@ import {
 } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { parse as parseToml } from "smol-toml";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   buildCodexProcessEnv,
   disableCodexConfigSections,
   hydrateCodexProviderCredentialEnvironment,
   linkOrCopyCodexOverlayEntry,
+  mergeShellEnvPolicyExclude,
   prioritizeCodexOverlayEntries,
   writeCodexOverlayConfigAtomically,
   prepareCodexAuthTracking,
@@ -296,6 +298,20 @@ describe("prioritizeCodexOverlayEntries", () => {
 describe("disableCodexConfigSections", () => {
   const canonicalHeader = '[plugins."computer-use@openai-bundled"]';
 
+  it("rejects an unsupported multiline plugin flag instead of corrupting its TOML", () => {
+    const source = `${canonicalHeader}\nenabled = """\ntrue\n"""\n`;
+    expect(() => disableCodexConfigSections(source, [canonicalHeader], true)).toThrow(
+      /enabled.*boolean/,
+    );
+  });
+
+  it.each(['"enabled"', "'enabled'"])("disables a quoted %s flag without duplicates", (key) => {
+    const source = `${canonicalHeader}\n${key} = true\n`;
+    expect(parseToml(disableCodexConfigSections(source, [canonicalHeader], true)).plugins).toEqual({
+      "computer-use@openai-bundled": { enabled: false },
+    });
+  });
+
   it.each([
     ["literal-quoted", "[plugins.'computer-use@openai-bundled']"],
     ["whitespace-varied", '[ plugins . "computer-use@openai-bundled" ]'],
@@ -312,4 +328,45 @@ describe("disableCodexConfigSections", () => {
     expect(result.match(/enabled = false/g)).toHaveLength(1);
     expect(result).not.toContain(canonicalHeader);
   });
+});
+
+describe("mergeShellEnvPolicyExclude", () => {
+  it.each(['"exclude"', "'exclude'", String.raw`"excl\u0075de"`])(
+    "merges a quoted %s key without duplicating it",
+    (key) => {
+      const source = `[shell_environment_policy]\n${key} = ["USER_SECRET"]\n`;
+      const merged = mergeShellEnvPolicyExclude(source, "SYNARA_AGENT_GATEWAY_TOKEN");
+      expect(parseToml(merged).shell_environment_policy).toEqual({
+        exclude: ["SYNARA_AGENT_GATEWAY_TOKEN", "USER_SECRET"],
+      });
+      expect(mergeShellEnvPolicyExclude(merged, "SYNARA_AGENT_GATEWAY_TOKEN")).toBe(merged);
+    },
+  );
+
+  it.each(['"""', "'''"])(
+    "preserves %s multiline exclusion values and ignores keys in instruction strings",
+    (delimiter) => {
+      const source = [
+        "[shell_environment_policy]",
+        `notes = ${delimiter}`,
+        'exclude = ["EXAMPLE_ONLY"]',
+        delimiter,
+        "exclude = [",
+        `${delimiter}keep "SYNARA_AGENT_GATEWAY_TOKEN" inside this larger`,
+        `pattern${delimiter},`,
+        '"USER_SECRET",',
+        "]",
+      ].join("\n");
+      const merged = mergeShellEnvPolicyExclude(source, "SYNARA_AGENT_GATEWAY_TOKEN");
+      expect(parseToml(merged).shell_environment_policy).toEqual({
+        notes: 'exclude = ["EXAMPLE_ONLY"]\n',
+        exclude: [
+          "SYNARA_AGENT_GATEWAY_TOKEN",
+          'keep "SYNARA_AGENT_GATEWAY_TOKEN" inside this larger\npattern',
+          "USER_SECRET",
+        ],
+      });
+      expect(mergeShellEnvPolicyExclude(merged, "SYNARA_AGENT_GATEWAY_TOKEN")).toBe(merged);
+    },
+  );
 });

@@ -15,6 +15,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 
+import { TasksCoachmark } from "./OneTimeCoachmark";
 import type { RailItemId } from "~/appRail.logic";
 import { createCentralIconComponent } from "~/lib/central-icons";
 import {
@@ -22,7 +23,6 @@ import {
   CodeReviewIcon,
   FoldersIcon,
   HomeIcon,
-  HubActiveIcon,
   HubIcon,
   InboxIcon,
   TasksIcon,
@@ -84,7 +84,7 @@ export function railProjectGlyphs(
 /** A rail item whose glyph has no solid twin: the same icon at rest and while active. */
 const sameGlyphs = (glyph: RailGlyph): AppRailGlyphs => ({ idle: glyph, active: glyph });
 
-/** Hugeicons rail items. Only Hubs ship a solid active glyph; the rest match at rest and active. */
+/** Hugeicons rail items: the same stroke glyph at rest and active. */
 type HugeiconRailItemId =
   | "home"
   | "inbox"
@@ -100,8 +100,8 @@ const RAIL_HUGEICON_GLYPHS: Record<HugeiconRailItemId, AppRailGlyphs> = {
   automations: sameGlyphs(ClockIcon),
   tasks: sameGlyphs(TasksIcon),
   spaces: sameGlyphs(FoldersIcon),
-  // Hubs (stored id "studio"): Hugeicons circles, with their own solid active glyph.
-  studio: { idle: HubIcon, active: HubActiveIcon },
+  // Hubs (stored id "studio"): the Hugeicons `dashboard-circle` circles.
+  studio: sameGlyphs(HubIcon),
 };
 
 /** Central glyphs matching the Codex rail for the remaining fixed rail items. */
@@ -165,21 +165,24 @@ export function appRailButtonClassName(active: boolean): string {
 function AppRailButton({ item }: { item: AppRailItem }) {
   const label = item.badge ? `${item.label} · ${item.badge.accessibleLabel}` : item.label;
   const glyphs = item.glyphs;
+  const button = (
+    <SidebarIconButton
+      icon={item.active ? glyphs.active : glyphs.idle}
+      iconClassName={APP_RAIL_GLYPH_CLASS_NAME}
+      label={label}
+      size="lg"
+      tooltip={item.id === "tasks" ? undefined : label}
+      tooltipSide="right"
+      aria-current={item.active ? "page" : undefined}
+      className={appRailButtonClassName(item.active)}
+      onClick={item.onSelect}
+      {...(item.onMouseEnter ? { onMouseEnter: item.onMouseEnter } : {})}
+      {...(item.onFocus ? { onFocus: item.onFocus } : {})}
+    />
+  );
   return (
     <div className="relative shrink-0">
-      <SidebarIconButton
-        icon={item.active ? glyphs.active : glyphs.idle}
-        iconClassName={APP_RAIL_GLYPH_CLASS_NAME}
-        label={label}
-        size="lg"
-        tooltip={label}
-        tooltipSide="right"
-        aria-current={item.active ? "page" : undefined}
-        className={appRailButtonClassName(item.active)}
-        onClick={item.onSelect}
-        {...(item.onMouseEnter ? { onMouseEnter: item.onMouseEnter } : {})}
-        {...(item.onFocus ? { onFocus: item.onFocus } : {})}
-      />
+      {item.id === "tasks" ? <TasksCoachmark tooltip={label}>{button}</TasksCoachmark> : button}
       {/* Same corner dot as the Activity bell's unread marker; the count is in the tooltip. */}
       {item.badge ? (
         <span

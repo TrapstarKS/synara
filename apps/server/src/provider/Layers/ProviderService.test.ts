@@ -25,6 +25,8 @@ import {
   type ProviderInstanceId,
   type ProviderKind,
   ProviderSessionStartInput,
+  RuntimeItemId,
+  RuntimeTaskId,
   RuntimeRequestId,
   ThreadId,
   TurnId,
@@ -48,12 +50,17 @@ import {
 } from "effect";
 import { TestClock } from "effect/testing";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
-import { buildCodexProcessEnv } from "../../codexProcessEnv.ts";
+import {
+  buildCodexProcessEnv,
+  isCodexSharedContinuationStatePrepared,
+  readCodexSharedContinuationGeneration,
+} from "../../codexProcessEnv.ts";
 
 import {
   ProviderAdapterProcessError,
   ProviderAdapterValidationError,
   ProviderAdapterRequestError,
+  ProviderAdapterSessionClosedError,
   ProviderAdapterSessionNotFoundError,
   ProviderSessionDirectoryPersistenceError,
   ProviderUnsupportedError,
@@ -197,7 +204,7 @@ const makeProviderServiceLive = (options?: Parameters<typeof makeProviderService
 type LegacyProviderRuntimeEvent = {
   readonly type: string;
   readonly eventId: EventId;
-  readonly provider: ProviderKind;
+  readonly provider: ProviderRuntimeEvent["provider"];
   readonly createdAt: string;
   readonly threadId: ThreadId;
   readonly turnId?: string | undefined;
@@ -287,12 +294,17 @@ function makeFakeCodexAdapter(
   options?: {
     readonly conversationRollback?: "native" | "restart-session";
     readonly preserveSessionOnIdle?: boolean;
+    readonly runtimeEventDelivery?: "fresh-ids-once";
     readonly didResumeSession?: NonNullable<
       ProviderAdapterShape<ProviderAdapterError>["didResumeSession"]
     >;
   },
 ) {
   const sessions = new Map<ThreadId, ProviderSession>();
+  // Retained-stopped sessions stay registered: the faithful fake models the
+  // production state where an interrupted stop marked the context stopped but
+  // never reached the map deletion.
+  const stoppedSessions = new Set<ThreadId>();
   const runtimeEventPubSub = Effect.runSync(PubSub.unbounded<ProviderRuntimeEvent>());
 
   const startSession = vi.fn(
@@ -307,12 +319,15 @@ function makeFakeCodexAdapter(
           runtimeMode: input.runtimeMode,
           threadId: input.threadId,
           ...(input.providerInstanceId ? { providerInstanceId: input.providerInstanceId } : {}),
-          resumeCursor: input.resumeCursor ?? { opaque: `resume-${String(input.threadId)}` },
+          resumeCursor: input.resumeCursor ?? {
+            opaque: `resume-${String(input.threadId)}`,
+          },
           cwd: input.cwd ?? process.cwd(),
           createdAt: now,
           updatedAt: now,
         };
         sessions.set(session.threadId, session);
+        stoppedSessions.delete(session.threadId);
         return session;
       }),
   );
@@ -324,6 +339,14 @@ function makeFakeCodexAdapter(
       if (!sessions.has(input.threadId)) {
         return Effect.fail(
           new ProviderAdapterSessionNotFoundError({
+            provider,
+            threadId: input.threadId,
+          }),
+        );
+      }
+      if (stoppedSessions.has(input.threadId)) {
+        return Effect.fail(
+          new ProviderAdapterSessionClosedError({
             provider,
             threadId: input.threadId,
           }),
@@ -383,8 +406,10 @@ function makeFakeCodexAdapter(
     (threadId: ThreadId): Effect.Effect<void, ProviderAdapterError> =>
       Effect.sync(() => {
         sessions.delete(threadId);
+        stoppedSessions.delete(threadId);
       }),
   );
+  const renewAgentGatewayCredential = vi.fn((_threadId: ThreadId) => Effect.succeed(false));
 
   const listSessions = vi.fn(
     (): Effect.Effect<ReadonlyArray<ProviderSession>> =>
@@ -392,7 +417,8 @@ function makeFakeCodexAdapter(
   );
 
   const hasSession = vi.fn(
-    (threadId: ThreadId): Effect.Effect<boolean> => Effect.succeed(sessions.has(threadId)),
+    (threadId: ThreadId): Effect.Effect<boolean> =>
+      Effect.succeed(sessions.has(threadId) && !stoppedSessions.has(threadId)),
   );
 
   const readThread = vi.fn(
@@ -437,6 +463,7 @@ function makeFakeCodexAdapter(
     (): Effect.Effect<void, ProviderAdapterError> =>
       Effect.sync(() => {
         sessions.clear();
+        stoppedSessions.clear();
       }),
   );
 
@@ -458,6 +485,9 @@ function makeFakeCodexAdapter(
     startSession,
     ...(provider === "claudeAgent" ? { prepareSessionReplacement } : {}),
     ...(options?.didResumeSession ? { didResumeSession: options.didResumeSession } : {}),
+    ...(options?.runtimeEventDelivery
+      ? { runtimeEventDelivery: options.runtimeEventDelivery }
+      : {}),
     sendTurn,
     steerTurn,
     startReview,
@@ -465,6 +495,7 @@ function makeFakeCodexAdapter(
     respondToRequest,
     respondToUserInput,
     stopSession,
+    renewAgentGatewayCredential,
     listSessions,
     hasSession,
     readThread,
@@ -512,6 +543,7 @@ function makeFakeCodexAdapter(
     respondToRequest,
     respondToUserInput,
     stopSession,
+    renewAgentGatewayCredential,
     listSessions,
     hasSession,
     readThread,
@@ -519,6 +551,11 @@ function makeFakeCodexAdapter(
     compactThread,
     forkThread,
     stopAll,
+    retainStopped: (threadId: ThreadId): void => {
+      if (sessions.has(threadId)) {
+        stoppedSessions.add(threadId);
+      }
+    },
   };
 }
 
@@ -562,9 +599,11 @@ const waitUntilEffect = <E = never, R = never>(
 function makeProviderServiceLayer(
   options?: Parameters<typeof makeProviderServiceLive>[0],
   providers?: {
+    readonly freshRuntimeEventDelivery?: boolean;
     readonly includeRestartRollbackDroid?: boolean;
     readonly includePi?: boolean;
     readonly includeChatGpt?: boolean;
+    readonly includeOpenCode?: boolean;
     readonly codexDidResumeSession?: NonNullable<
       ProviderAdapterShape<ProviderAdapterError>["didResumeSession"]
     >;
@@ -578,15 +617,23 @@ function makeProviderServiceLayer(
   },
 ) {
   const codex = makeFakeCodexAdapter("codex", {
+    ...(providers?.freshRuntimeEventDelivery
+      ? { runtimeEventDelivery: "fresh-ids-once" as const }
+      : {}),
     ...(providers?.codexDidResumeSession
       ? { didResumeSession: providers.codexDidResumeSession }
       : {}),
   });
   const claude = makeFakeCodexAdapter("claudeAgent");
   const antigravity = makeFakeCodexAdapter("antigravity");
-  const droid = makeFakeCodexAdapter("droid", { conversationRollback: "restart-session" });
+  const droid = makeFakeCodexAdapter("droid", {
+    conversationRollback: "restart-session",
+  });
   const pi = makeFakeCodexAdapter("pi");
-  const chatgpt = makeFakeCodexAdapter("chatgpt", { preserveSessionOnIdle: true });
+  const chatgpt = makeFakeCodexAdapter("chatgpt", {
+    preserveSessionOnIdle: true,
+  });
+  const openCode = makeFakeCodexAdapter("opencode");
   const registry: typeof ProviderAdapterRegistry.Service = {
     getByProvider: (provider) =>
       provider === "codex"
@@ -601,7 +648,9 @@ function makeProviderServiceLayer(
                 ? Effect.succeed(pi.adapter)
                 : provider === "chatgpt" && providers?.includeChatGpt === true
                   ? Effect.succeed(chatgpt.adapter)
-                  : Effect.fail(new ProviderUnsupportedError({ provider })),
+                  : provider === "opencode" && providers?.includeOpenCode === true
+                    ? Effect.succeed(openCode.adapter)
+                    : Effect.fail(new ProviderUnsupportedError({ provider })),
     listProviders: () =>
       Effect.succeed([
         "codex",
@@ -610,6 +659,7 @@ function makeProviderServiceLayer(
         ...(providers?.includeRestartRollbackDroid === true ? (["droid"] as const) : []),
         ...(providers?.includePi === true ? (["pi"] as const) : []),
         ...(providers?.includeChatGpt === true ? (["chatgpt"] as const) : []),
+        ...(providers?.includeOpenCode === true ? (["opencode"] as const) : []),
       ] as const),
   };
 
@@ -642,6 +692,7 @@ function makeProviderServiceLayer(
     droid,
     pi,
     chatgpt,
+    openCode,
     layer,
     rawLayer,
   };
@@ -657,6 +708,45 @@ const replacementRouting = makeProviderServiceLayer({
     }),
 });
 replacementRouting.layer("Claude replacement preparation", (it) => {
+  it.effect(
+    "finishes an already-started retirement instead of timing out with a live binding",
+    () =>
+      Effect.gen(function* () {
+        const provider = yield* ProviderService;
+        const directory = yield* ProviderSessionDirectory;
+        const threadId = asThreadId("slow-retirement");
+        const input = {
+          threadId,
+          provider: "claudeAgent" as const,
+          runtimeMode: "full-access" as const,
+        };
+        yield* provider.startSession(threadId, input);
+        const before = Option.getOrThrow(yield* directory.getBinding(threadId));
+        const entered = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        replacementRouting.claude.prepareSessionReplacement.mockImplementationOnce(() =>
+          replacementRouting.claude
+            .stopSession(threadId)
+            .pipe(
+              Effect.andThen(Deferred.succeed(entered, undefined)),
+              Effect.andThen(Deferred.await(release)),
+              Effect.as(undefined),
+            ),
+        );
+        const pending = yield* provider
+          .startSession(threadId, input)
+          .pipe(Effect.result, Effect.forkChild);
+        yield* Deferred.await(entered);
+        yield* TestClock.adjust("61 seconds");
+        assert.isUndefined(pending.pollUnsafe());
+        assert.isFalse(yield* replacementRouting.claude.hasSession(threadId));
+        yield* Deferred.succeed(release, undefined);
+        assert.equal((yield* Fiber.join(pending))._tag, "Success");
+        const after = Option.getOrThrow(yield* directory.getBinding(threadId));
+        assert.notEqual(after.lifecycleGeneration, before.lifecycleGeneration);
+        assert.isTrue(yield* replacementRouting.claude.hasSession(threadId));
+      }),
+  );
   for (const failure of ["background", "unsupported-auto"] as const) {
     it.effect(
       `preserves events and generation when preparation rejects (${failure}), then resumes idle`,
@@ -669,7 +759,9 @@ replacementRouting.layer("Claude replacement preparation", (it) => {
             threadId,
             provider: "claudeAgent" as const,
             runtimeMode: "full-access" as const,
-            providerOptions: { claudeAgent: { binaryPath: "/persisted/bin/claude" } },
+            providerOptions: {
+              claudeAgent: { binaryPath: "/persisted/bin/claude" },
+            },
           };
           yield* replacementRouting.claude.waitForRuntimeSubscribers();
           yield* provider.startSession(threadId, startInput);
@@ -695,7 +787,10 @@ replacementRouting.layer("Claude replacement preparation", (it) => {
                   threadId,
                   lifecycleGeneration: before.lifecycleGeneration,
                   createdAt: "2026-09-17T20:00:00.000Z",
-                  payload: { streamKind: "assistant_text", delta: "still working" },
+                  payload: {
+                    streamKind: "assistant_text",
+                    delta: "still working",
+                  },
                 });
                 yield* waitUntil(() => replacementEvents.has(`${failure}-background-output`));
                 return yield* new ProviderAdapterValidationError({
@@ -761,7 +856,10 @@ replacementRouting.layer("Claude replacement preparation", (it) => {
             }),
           );
           const explicitCursor = { resume: "intentional-other-boundary" };
-          yield* provider.startSession(threadId, { ...startInput, resumeCursor: explicitCursor });
+          yield* provider.startSession(threadId, {
+            ...startInput,
+            resumeCursor: explicitCursor,
+          });
           assert.deepEqual(
             replacementRouting.claude.startSession.mock.calls.at(-1)?.[0].resumeCursor,
             explicitCursor,
@@ -790,10 +888,22 @@ const rotationRetry = makeProviderServiceLayer({
 const restartRollbackRouting = makeProviderServiceLayer(undefined, {
   includeRestartRollbackDroid: true,
 });
-const piInteractionRouting = makeProviderServiceLayer(undefined, { includePi: true });
+const piInteractionRouting = makeProviderServiceLayer(undefined, {
+  includePi: true,
+});
 const adapterConfirmedFreshRouting = makeProviderServiceLayer(undefined, {
   codexDidResumeSession: () => false,
 });
+const unboundStoppedOpenCodeRouting = makeProviderServiceLayer(undefined, {
+  includeOpenCode: true,
+});
+const stoppedOpenCodeRouting = makeProviderServiceLayer(undefined, {
+  includeOpenCode: true,
+});
+const stoppedOpenCodeDisabledRouting = makeProviderServiceLayer(
+  { providerIsEnabled: (provider) => Effect.succeed(provider !== "opencode") },
+  { includeOpenCode: true },
+);
 
 routing.layer("ProviderServiceLive native forks", (it) => {
   it.effect("falls back without invoking native fork across incompatible Codex homes", () =>
@@ -900,7 +1010,9 @@ it.effect("ProviderServiceLive keeps persisted resumable sessions on startup", (
 
     const runtime = yield* Effect.gen(function* () {
       const repository = yield* ProviderSessionRuntimeRepository;
-      return yield* repository.getByThreadId({ threadId: asThreadId("thread-stale") });
+      return yield* repository.getByThreadId({
+        threadId: asThreadId("thread-stale"),
+      });
     }).pipe(Effect.provide(runtimeRepositoryLayer));
     assert.equal(Option.isSome(runtime), true);
 
@@ -1134,7 +1246,9 @@ function verifyShutdownCursorOrdering(scenario: ShutdownCursorOrderingScenario) 
         }
         emittedDuringShutdownList = true;
         return Effect.gen(function* () {
-          const staleSessions = (yield* currentSessions).map((session) => ({ ...session }));
+          const staleSessions = (yield* currentSessions).map((session) => ({
+            ...session,
+          }));
           if (scenario === "late-nonterminal-runtime-write") {
             runtimeCursorCapturePending = true;
             codex.emit({
@@ -1143,7 +1257,9 @@ function verifyShutdownCursorOrdering(scenario: ShutdownCursorOrderingScenario) 
               provider: "codex",
               createdAt: new Date().toISOString(),
               threadId,
-              payload: { tasks: [{ task: "Finishing shutdown", status: "inProgress" }] },
+              payload: {
+                tasks: [{ task: "Finishing shutdown", status: "inProgress" }],
+              },
             });
             yield* Deferred.await(runtimeCursorCaptureStarted);
             return staleSessions;
@@ -1327,7 +1443,9 @@ it.effect(
 
       const persistedAfterStopAll = yield* Effect.gen(function* () {
         const repository = yield* ProviderSessionRuntimeRepository;
-        return yield* repository.getByThreadId({ threadId: startedSession.threadId });
+        return yield* repository.getByThreadId({
+          threadId: startedSession.threadId,
+        });
       }).pipe(Effect.provide(runtimeRepositoryLayer));
       assert.equal(Option.isSome(persistedAfterStopAll), true);
       if (Option.isSome(persistedAfterStopAll)) {
@@ -1530,6 +1648,76 @@ it.effect(
 );
 
 routing.layer("ProviderServiceLive routing", (it) => {
+  it.effect("preserves a pending send before the adapter exposes its active turn", () =>
+    Effect.gen(function* () {
+      const provider = yield* ProviderService;
+      const threadId = asThreadId("thread-reaper-pending-send");
+      yield* provider.startSession(threadId, {
+        provider: "codex",
+        threadId,
+        runtimeMode: "full-access",
+      });
+      const accepted = Deferred.makeUnsafe<void>();
+      const release = Deferred.makeUnsafe<void>();
+      const originalSend = routing.codex.sendTurn.getMockImplementation()!;
+      routing.codex.sendTurn.mockImplementationOnce((input) =>
+        Deferred.succeed(accepted, undefined).pipe(
+          Effect.andThen(Deferred.await(release)),
+          Effect.andThen(originalSend(input)),
+        ),
+      );
+      const sending = yield* provider
+        .sendTurn({ threadId, input: "continue the goal", attachments: [] })
+        .pipe(Effect.forkChild);
+      yield* Deferred.await(accepted);
+      const stops = routing.codex.stopSession.mock.calls.length;
+      yield* provider.stopRuntimeSession!({
+        threadId,
+        onlyIfIdleSince: new Date().toISOString(),
+      });
+      assert.equal(routing.codex.stopSession.mock.calls.length, stops);
+      yield* Deferred.succeed(release, undefined);
+      const sent = yield* Fiber.join(sending);
+      assert.isDefined(sent.turnId);
+      assert.isTrue(yield* routing.codex.adapter.hasSession(threadId));
+      yield* provider.stopSession({ threadId });
+    }),
+  );
+
+  it.effect("settles explicit Stop when an idle sweep arrives during teardown", () =>
+    Effect.gen(function* () {
+      const provider = yield* ProviderService;
+      const directory = yield* ProviderSessionDirectory;
+      const threadId = asThreadId("thread-stop-reaper-overlap");
+      yield* provider.startSession(threadId, {
+        provider: "codex",
+        threadId,
+        runtimeMode: "full-access",
+      });
+      const stopping = Deferred.makeUnsafe<void>();
+      const release = Deferred.makeUnsafe<void>();
+      const originalStop = routing.codex.stopSession.getMockImplementation()!;
+      routing.codex.stopSession.mockImplementationOnce((id) =>
+        Deferred.succeed(stopping, undefined).pipe(
+          Effect.andThen(Deferred.await(release)),
+          Effect.andThen(originalStop(id)),
+        ),
+      );
+      const explicitStop = yield* provider.stopSession({ threadId }).pipe(Effect.forkChild);
+      yield* Deferred.await(stopping);
+      const sweep = yield* provider.stopRuntimeSession!({
+        threadId,
+        onlyIfIdleSince: new Date().toISOString(),
+      }).pipe(Effect.forkChild);
+      yield* Effect.yieldNow;
+      yield* Deferred.succeed(release, undefined);
+      yield* Fiber.join(explicitStop);
+      yield* Fiber.join(sweep);
+      assert.isTrue(Option.isNone(yield* directory.getBinding(threadId)));
+      assert.isFalse(yield* routing.codex.adapter.hasSession(threadId));
+    }),
+  );
+
   it.effect("starts another provider on a Codex thread only after a continuation reset", () =>
     Effect.gen(function* () {
       const provider = yield* ProviderService;
@@ -1673,7 +1861,9 @@ routing.layer("ProviderServiceLive routing", (it) => {
       yield* provider.startSession(threadId, {
         provider: "claudeAgent",
         threadId,
-        providerOptions: { claudeAgent: { homePath: "/tmp/claude-stopped-home-a" } },
+        providerOptions: {
+          claudeAgent: { homePath: "/tmp/claude-stopped-home-a" },
+        },
         runtimeMode: "full-access",
       });
       yield* provider.stopRuntimeSession!({ threadId });
@@ -1683,13 +1873,85 @@ routing.layer("ProviderServiceLive routing", (it) => {
         provider.startSession(threadId, {
           provider: "claudeAgent",
           threadId,
-          providerOptions: { claudeAgent: { homePath: "/tmp/claude-stopped-home-b" } },
+          providerOptions: {
+            claudeAgent: { homePath: "/tmp/claude-stopped-home-b" },
+          },
           runtimeMode: "full-access",
         }),
       );
 
       assert.equal(result._tag, "Failure");
       assert.equal(routing.claude.startSession.mock.calls.length, 0);
+    }),
+  );
+
+  it.effect("resumes a stopped Claude thread after behavior-only launch options change", () =>
+    Effect.gen(function* () {
+      const provider = yield* ProviderService;
+      const threadId = asThreadId("thread-claude-stopped-behavior-options");
+      const homePath = "/tmp/claude-stopped-behavior-options";
+      const initial = yield* provider.startSession(threadId, {
+        provider: "claudeAgent",
+        threadId,
+        providerOptions: {
+          claudeAgent: {
+            binaryPath: "claude",
+            homePath,
+            enableArtifacts: false,
+          },
+        },
+        runtimeMode: "full-access",
+      });
+      assert.ok(initial.resumeCursor);
+      yield* provider.stopRuntimeSession!({ threadId });
+      routing.claude.startSession.mockClear();
+
+      yield* provider.startSession(threadId, {
+        provider: "claudeAgent",
+        threadId,
+        providerOptions: {
+          claudeAgent: {
+            binaryPath: "claude",
+            homePath,
+            enableArtifacts: true,
+            maxThinkingTokens: 4096,
+            permissionMode: "acceptEdits",
+          },
+        },
+        runtimeMode: "full-access",
+      });
+
+      assert.equal(routing.claude.startSession.mock.calls.length, 1);
+      const resumedStartInput = routing.claude.startSession.mock.calls[0]?.[0] as
+        | { resumeCursor?: unknown }
+        | undefined;
+      assert.deepEqual(resumedStartInput?.resumeCursor, initial.resumeCursor);
+    }),
+  );
+
+  it.effect("skips a native fork through an earlier turn the provider cannot cut at", () =>
+    Effect.gen(function* () {
+      const provider = yield* ProviderService;
+      const sourceThreadId = asThreadId("thread-fork-through-turn-source");
+      const targetThreadId = asThreadId("thread-fork-through-turn-target");
+
+      yield* provider.startSession(sourceThreadId, {
+        provider: "codex",
+        threadId: sourceThreadId,
+        runtimeMode: "full-access",
+      });
+      const forkCallCount = routing.codex.forkThread.mock.calls.length;
+
+      const result = yield* provider.forkThread!({
+        sourceThreadId,
+        threadId: targetThreadId,
+        throughTurnId: TurnId.makeUnsafe("turn-earlier"),
+        runtimeMode: "full-access",
+      });
+
+      // Forking at the latest point would hand the model turns the fork does not show.
+      assert.equal(result, null);
+      assert.equal(routing.codex.forkThread.mock.calls.length - forkCallCount, 0);
     }),
   );
 
@@ -1782,6 +2044,41 @@ routing.layer("ProviderServiceLive routing", (it) => {
     }),
   );
 
+  it.effect("carries a multi-folder project's extra folders through session recovery", () =>
+    Effect.gen(function* () {
+      const provider = yield* ProviderService;
+      const directory = yield* ProviderSessionDirectory;
+      const threadId = asThreadId("thread-additional-directories-recovery");
+      const additionalDirectories = ["/tmp/repos/api", "/tmp/repos/shared"];
+
+      yield* provider.startSession(threadId, {
+        provider: "codex",
+        threadId,
+        runtimeMode: "full-access",
+        additionalDirectories,
+      });
+      const persisted = Option.getOrUndefined(yield* directory.getBinding(threadId));
+      assert.deepStrictEqual(
+        asRuntimePayloadRecord(persisted?.runtimePayload).additionalDirectories,
+        additionalDirectories,
+      );
+
+      // A recovered runtime must keep the same folder grant it was spawned with.
+      yield* routing.codex.stopSession(threadId);
+      yield* provider.sendTurn({
+        threadId,
+        input: "keep going",
+        attachments: [],
+      });
+
+      const recoveredStart = routing.codex.startSession.mock.calls.at(-1)?.[0];
+      assert.strictEqual(recoveredStart?.threadId, threadId);
+      assert.deepStrictEqual(recoveredStart?.additionalDirectories, additionalDirectories);
+
+      yield* provider.stopSession({ threadId });
+    }),
+  );
+
   it.effect("imports a native copy once and preserves it across runtime stop and retries", () =>
     Effect.gen(function* () {
       const provider = yield* ProviderService;
@@ -1789,6 +2086,13 @@ routing.layer("ProviderServiceLive routing", (it) => {
       const threadId = asThreadId("external-import-copy");
       const forkCallCount = routing.codex.forkThread.mock.calls.length;
       const starts = routing.codex.startSession.mock.calls.length;
+      const importRoot = fs.mkdtempSync(path.join(os.tmpdir(), "synara-provider-import-"));
+      const codexHome = path.join(importRoot, "codex-home");
+      fs.mkdirSync(codexHome, { recursive: true });
+      fs.writeFileSync(path.join(codexHome, "config.toml"), "", "utf8");
+      const importEnvironment = {
+        SYNARA_HOME: path.join(importRoot, "synara-runtime"),
+      };
       const input = {
         threadId,
         provider: "codex" as const,
@@ -1796,7 +2100,13 @@ routing.layer("ProviderServiceLive routing", (it) => {
         sourceCwd: "/repo/original",
         cwd: "/repo/original",
         modelSelection: { provider: "codex" as const, model: "gpt-5.4" },
-        providerOptions: { codex: { homePath: "/custom/codex", binaryPath: "/custom/bin/codex" } },
+        providerOptions: {
+          codex: {
+            homePath: codexHome,
+            binaryPath: "/custom/bin/codex",
+            environment: importEnvironment,
+          },
+        },
         runtimeMode: "full-access" as const,
       };
       routing.codex.forkThread.mockImplementationOnce(() =>
@@ -1808,6 +2118,8 @@ routing.layer("ProviderServiceLive routing", (it) => {
       const first = yield* provider.importExternalThread!(input);
       const firstBinding = Option.getOrThrow(yield* directory.getBinding(threadId));
       assert.equal(typeof firstBinding.lifecycleGeneration, "string");
+      // Codex forks inside the native CODEX_HOME, so no overlay generation is
+      // established or forwarded to the native fork.
       assert.deepEqual(routing.codex.forkThread.mock.calls.at(-1)?.[0], {
         threadId,
         sourceThreadId: asThreadId("external-original"),
@@ -1829,23 +2141,159 @@ routing.layer("ProviderServiceLive routing", (it) => {
       assert.equal(routing.codex.startSession.mock.calls.length, starts);
       const stopped = Option.getOrThrow(yield* directory.getBinding(threadId));
       assert.equal(stopped.status, "stopped");
-      assert.deepEqual(stopped.resumeCursor, { threadId: "independent-copy" });
+      assert.deepEqual(stopped.resumeCursor, {
+        threadId: "independent-copy",
+      });
       assert.equal(asRuntimePayloadRecord(stopped.runtimePayload).cwd, input.cwd);
-      assert.deepEqual(
-        asRuntimePayloadRecord(stopped.runtimePayload).providerOptions,
-        input.providerOptions,
-      );
+      // Runtime environments never persist; the binding keeps the redacted copy.
+      assert.deepEqual(asRuntimePayloadRecord(stopped.runtimePayload).providerOptions, {
+        codex: { ...input.providerOptions.codex, environment: {} },
+      });
       // The copy records the launch identity a normal start would, so it can resume.
       assert.equal(asRuntimePayloadRecord(stopped.runtimePayload).providerInstanceId, "codex");
-      assert.equal(
-        typeof asRuntimePayloadRecord(stopped.runtimePayload).continuationIdentity,
-        "string",
+      assert.match(
+        String(asRuntimePayloadRecord(stopped.runtimePayload).continuationIdentity),
+        /^codex:native-v1:/,
       );
       const mismatch = yield* Effect.result(
-        provider.importExternalThread!({ ...input, externalThreadId: "different-source" }),
+        provider.importExternalThread!({
+          ...input,
+          externalThreadId: "different-source",
+        }),
       );
       assert.equal(mismatch._tag, "Failure");
       yield* provider.stopSession({ threadId });
+      fs.rmSync(importRoot, { recursive: true, force: true });
+    }),
+  );
+
+  it.effect(
+    "imports into the native Codex home without minting an overlay generation and repeats on retry",
+    () =>
+      Effect.gen(function* () {
+        const provider = yield* ProviderService;
+        const directory = yield* ProviderSessionDirectory;
+        const threadId = asThreadId("external-import-codex-generation");
+        const importRoot = fs.mkdtempSync(path.join(os.tmpdir(), "synara-provider-import-retry-"));
+        const codexHome = path.join(importRoot, "codex-home");
+        fs.mkdirSync(codexHome, { recursive: true });
+        fs.writeFileSync(path.join(codexHome, "config.toml"), "", "utf8");
+        const importEnvironment = {
+          SYNARA_HOME: path.join(importRoot, "synara-runtime"),
+        };
+        const sourceHome = {
+          env: { ...process.env, ...importEnvironment },
+          homePath: codexHome,
+        };
+        const input = {
+          threadId,
+          provider: "codex" as const,
+          externalThreadId: "external-original",
+          sourceCwd: "/repo/original",
+          modelSelection: { provider: "codex" as const, model: "gpt-5.4" },
+          providerOptions: {
+            codex: { homePath: codexHome, environment: importEnvironment },
+          },
+          runtimeMode: "full-access" as const,
+        };
+        // The fork launches Codex natively from CODEX_HOME: importing never
+        // prepares shared overlay continuation state.
+        assert.equal(isCodexSharedContinuationStatePrepared(sourceHome), false);
+        const forkCallCount = routing.codex.forkThread.mock.calls.length;
+        routing.codex.forkThread
+          .mockImplementationOnce((forkInput) =>
+            Effect.succeed({
+              threadId: forkInput.threadId,
+              resumeCursor: { threadId: "independent-copy-first" },
+            }),
+          )
+          .mockImplementationOnce((forkInput) =>
+            Effect.succeed({
+              threadId: forkInput.threadId,
+              resumeCursor: { threadId: "independent-copy-second" },
+            }),
+          );
+
+        yield* provider.importExternalThread!(input);
+        assert.equal(isCodexSharedContinuationStatePrepared(sourceHome), false);
+        assert.equal(readCodexSharedContinuationGeneration(sourceHome), undefined);
+        assert.equal(
+          routing.codex.forkThread.mock.calls.at(-1)?.[0].expectedCodexContinuationGeneration,
+          undefined,
+        );
+        const binding = Option.getOrThrow(yield* directory.getBinding(threadId));
+        assert.match(
+          String(asRuntimePayloadRecord(binding.runtimePayload).continuationIdentity),
+          /^codex:native-v1:/,
+        );
+
+        // Retrying after the first binding is discarded forks again from the
+        // same native home.
+        yield* provider.stopRuntimeSession!({ threadId });
+        yield* directory.remove(threadId);
+        yield* provider.importExternalThread!(input);
+        assert.equal(
+          routing.codex.forkThread.mock.calls.at(-1)?.[0].expectedCodexContinuationGeneration,
+          undefined,
+        );
+        assert.deepEqual(Option.getOrThrow(yield* directory.getBinding(threadId)).resumeCursor, {
+          threadId: "independent-copy-second",
+        });
+        assert.equal(routing.codex.forkThread.mock.calls.length - forkCallCount, 2);
+
+        yield* provider.stopSession({ threadId });
+        fs.rmSync(importRoot, { recursive: true, force: true });
+      }),
+  );
+
+  it.effect("imports Codex threads natively even when overlay continuation state is damaged", () =>
+    Effect.gen(function* () {
+      const provider = yield* ProviderService;
+      const directory = yield* ProviderSessionDirectory;
+      const threadId = asThreadId("external-import-damaged-continuation");
+      const fixture = yield* Effect.promise(() => makeSharedCodexContinuationFixture(["imported"]));
+      fs.rmSync(path.join(fixture.homePath, "sessions"), {
+        recursive: true,
+        force: true,
+      });
+      const forkCallCount = routing.codex.forkThread.mock.calls.length;
+      routing.codex.forkThread.mockImplementationOnce((forkInput) =>
+        Effect.succeed({
+          threadId: forkInput.threadId,
+          resumeCursor: { threadId: "independent-copy-damaged" },
+        }),
+      );
+
+      // Codex reads the native CODEX_HOME directly, so a damaged overlay
+      // continuation source does not gate the import.
+      yield* provider.importExternalThread!({
+        threadId,
+        provider: "codex",
+        externalThreadId: "external-original",
+        sourceCwd: "/repo/original",
+        modelSelection: { provider: "codex", model: "gpt-5.4" },
+        providerOptions: {
+          codex: {
+            homePath: fixture.homePath,
+            shadowHomePath: fixture.shadowHomePath("imported"),
+            accountId: "imported",
+            environment: fixture.environment,
+          },
+        },
+        runtimeMode: "full-access",
+      });
+
+      assert.equal(routing.codex.forkThread.mock.calls.length - forkCallCount, 1);
+      const binding = Option.getOrThrow(yield* directory.getBinding(threadId));
+      assert.deepEqual(binding.resumeCursor, {
+        threadId: "independent-copy-damaged",
+      });
+      assert.match(
+        String(asRuntimePayloadRecord(binding.runtimePayload).continuationIdentity),
+        /^codex:native-v1:/,
+      );
+      yield* provider.stopSession({ threadId });
+      fs.rmSync(fixture.root, { recursive: true, force: true });
     }),
   );
 
@@ -1922,7 +2370,10 @@ routing.layer("ProviderServiceLive routing", (it) => {
           provider: "claudeAgent",
           externalThreadId: "source",
           sourceCwd: "/repo/project",
-          modelSelection: { provider: "claudeAgent", model: "claude-opus-4-6" },
+          modelSelection: {
+            provider: "claudeAgent",
+            model: "claude-opus-4-6",
+          },
           runtimeMode: "full-access",
         }),
       );
@@ -2007,6 +2458,8 @@ routing.layer("ProviderServiceLive routing", (it) => {
       const secondGeneration = secondBinding?.lifecycleGeneration;
       assert.equal(typeof secondGeneration, "string");
       assert.notEqual(secondGeneration, firstGeneration);
+      const secondStatus = secondBinding?.status;
+      const secondActiveTurnId = asRuntimePayloadRecord(secondBinding?.runtimePayload).activeTurnId;
 
       const responseCallCount = routing.codex.respondToRequest.mock.calls.length;
       const staleResponse = yield* Effect.result(
@@ -2056,10 +2509,42 @@ routing.layer("ProviderServiceLive routing", (it) => {
         lifecycleGeneration: String(firstGeneration),
         payload: { reason: "late old-runtime exit" },
       });
-      yield* sleep(25);
+      routing.codex.emit({
+        type: "session.state.changed",
+        eventId: asEventId("runtime-current-generation-ready"),
+        provider: "codex",
+        threadId,
+        createdAt: "2026-07-14T14:00:01.000Z",
+        lifecycleGeneration: String(secondGeneration),
+        payload: { state: "ready" },
+      });
+      yield* waitUntilEffect(
+        () =>
+          directory
+            .getBinding(threadId)
+            .pipe(
+              Effect.map(
+                Option.exists(
+                  (current) =>
+                    asRuntimePayloadRecord(current.runtimePayload).lastRuntimeEvent ===
+                    "session.state.changed",
+                ),
+              ),
+            ),
+        500,
+        10,
+        "current-generation event after stale exit",
+      );
       const bindingAfterStaleEvent = Option.getOrUndefined(yield* directory.getBinding(threadId));
       assert.equal(bindingAfterStaleEvent?.lifecycleGeneration, secondGeneration);
+      // An idle replacement is still newer lifecycle state. The retired
+      // session's exit must not stop it merely because it has no active turn.
       assert.equal(bindingAfterStaleEvent?.status, "running");
+      assert.equal(bindingAfterStaleEvent?.status, secondStatus);
+      assert.equal(
+        asRuntimePayloadRecord(bindingAfterStaleEvent?.runtimePayload).activeTurnId,
+        secondActiveTurnId,
+      );
 
       const defaultStart = routing.codex.startSession.getMockImplementation();
       if (!defaultStart) assert.fail("Expected the fake adapter start implementation");
@@ -2095,7 +2580,10 @@ routing.layer("ProviderServiceLive routing", (it) => {
     persistRuntimeEvent: (event) =>
       Effect.suspend(() => {
         staleSettlementPersistedEvents.set(String(event.eventId), event);
-        return Effect.succeed({ sequence: staleSettlementPersistedEvents.size, event });
+        return Effect.succeed({
+          sequence: staleSettlementPersistedEvents.size,
+          event,
+        });
       }),
     runtimeEventRetryBaseDelayMs: 1,
     runtimeEventRetryMaxDelayMs: 1,
@@ -2128,7 +2616,11 @@ routing.layer("ProviderServiceLive routing", (it) => {
           threadId,
           createdAt: "2026-07-14T14:00:01.000Z",
           lifecycleGeneration: "old-generation",
-          payload: { reason: "late old-runtime exit", recoverable: false, exitKind: "error" },
+          payload: {
+            reason: "late old-runtime exit",
+            recoverable: false,
+            exitKind: "error",
+          },
         });
         staleSettlementRouting.codex.emit({
           type: "runtime.error",
@@ -2161,6 +2653,201 @@ routing.layer("ProviderServiceLive routing", (it) => {
       }),
     );
 
+    for (const terminalCase of [
+      {
+        event: {
+          type: "session.exited",
+          payload: { reason: "retired runtime finished" },
+        },
+        status: "stopped",
+      },
+      {
+        event: {
+          type: "runtime.error",
+          payload: {
+            message: "Retired runtime failed.",
+            class: "transport_error",
+          },
+        },
+        status: "error",
+      },
+    ] as const) {
+      it.effect(
+        `settles ${terminalCase.event.type} when the retired generation still owns the binding`,
+        () =>
+          Effect.gen(function* () {
+            const provider = yield* ProviderService;
+            const directory = yield* ProviderSessionDirectory;
+            const suffix = terminalCase.event.type;
+            const threadId = asThreadId(`thread-retired-binding-${suffix}`);
+            yield* staleSettlementRouting.codex.waitForRuntimeSubscribers();
+            yield* provider.startSession(threadId, {
+              provider: "codex",
+              threadId,
+              cwd: "/tmp/project",
+              runtimeMode: "full-access",
+            });
+            const binding = Option.getOrUndefined(yield* directory.getBinding(threadId));
+            assert.ok(binding);
+            const retiredGeneration = `retired-runtime-${suffix}`;
+            // The in-memory lifecycle has rotated, but durable state still owns
+            // the dying runtime. It has no turn id to attach to its final event.
+            yield* directory.upsert({
+              threadId,
+              provider: "codex",
+              lifecycleGeneration: retiredGeneration,
+              status: "running",
+              runtimePayload: { activeTurnId: null },
+            });
+
+            // The terminal-generation exception must not widen main's separate
+            // active-turn checks for interaction or item settlement.
+            staleSettlementRouting.codex.emit({
+              type: "item.completed",
+              eventId: asEventId(`retired-unrelated-item-${suffix}`),
+              provider: "codex",
+              threadId,
+              turnId: TurnId.makeUnsafe("turn-unrelated"),
+              itemId: RuntimeItemId.makeUnsafe("item-unrelated"),
+              createdAt: "2026-07-14T14:00:00.000Z",
+              lifecycleGeneration: retiredGeneration,
+              payload: { itemType: "command_execution", status: "failed" },
+            });
+            staleSettlementRouting.codex.emit({
+              type: "user-input.resolved",
+              eventId: asEventId(`retired-unrelated-resolution-${suffix}`),
+              provider: "codex",
+              threadId,
+              turnId: TurnId.makeUnsafe("turn-unrelated"),
+              requestId: RuntimeRequestId.makeUnsafe("request-unrelated"),
+              createdAt: "2026-07-14T14:00:01.000Z",
+              lifecycleGeneration: retiredGeneration,
+              payload: { answers: { cancelled: true } },
+            });
+            staleSettlementRouting.codex.emit({
+              ...terminalCase.event,
+              eventId: asEventId(`retired-terminal-${suffix}`),
+              provider: "codex",
+              threadId,
+              createdAt: "2026-07-14T14:00:02.000Z",
+              lifecycleGeneration: retiredGeneration,
+            });
+            staleSettlementRouting.codex.emit({
+              type: "content.delta",
+              eventId: asEventId(`current-marker-${suffix}`),
+              provider: "codex",
+              threadId,
+              createdAt: "2026-07-14T14:00:03.000Z",
+              lifecycleGeneration: binding.lifecycleGeneration,
+              payload: { streamKind: "assistant_text", delta: "current" },
+            });
+            yield* waitUntil(
+              () => staleSettlementPersistedEvents.has(`current-marker-${suffix}`),
+              1_000,
+              10,
+              "current marker after retired generation settlement",
+            );
+            assert.equal(staleSettlementPersistedEvents.has(`retired-terminal-${suffix}`), true);
+            assert.equal(
+              staleSettlementPersistedEvents.has(`retired-unrelated-item-${suffix}`),
+              false,
+            );
+            assert.equal(
+              staleSettlementPersistedEvents.has(`retired-unrelated-resolution-${suffix}`),
+              false,
+            );
+            const settledBinding = Option.getOrUndefined(yield* directory.getBinding(threadId));
+            assert.equal(settledBinding?.lifecycleGeneration, retiredGeneration);
+            assert.equal(settledBinding?.status, terminalCase.status);
+            assert.equal(asRuntimePayloadRecord(settledBinding?.runtimePayload).activeTurnId, null);
+            assert.equal(
+              asRuntimePayloadRecord(settledBinding?.runtimePayload).lastRuntimeEvent,
+              terminalCase.event.type,
+            );
+          }),
+      );
+    }
+
+    it.effect("ignores stale terminal events for a newer idle binding", () =>
+      Effect.gen(function* () {
+        const provider = yield* ProviderService;
+        const directory = yield* ProviderSessionDirectory;
+        const threadId = asThreadId("thread-stale-terminal-no-active-turn");
+        yield* staleSettlementRouting.codex.waitForRuntimeSubscribers();
+
+        yield* provider.startSession(threadId, {
+          provider: "codex",
+          threadId,
+          cwd: "/tmp/project",
+          runtimeMode: "full-access",
+        });
+        const binding = Option.getOrUndefined(yield* directory.getBinding(threadId));
+        assert.equal(typeof binding?.lifecycleGeneration, "string");
+        assert.equal(asRuntimePayloadRecord(binding?.runtimePayload).activeTurnId, null);
+        const bindingStatus = binding?.status;
+
+        const staleGeneration = "retired-generation-without-active-turn";
+        staleSettlementRouting.codex.emit({
+          type: "turn.completed",
+          eventId: asEventId("stale-complete-no-active-turn"),
+          provider: "codex",
+          threadId,
+          turnId: TurnId.makeUnsafe("turn-retired-before-binding"),
+          createdAt: "2026-07-14T14:10:00.000Z",
+          lifecycleGeneration: staleGeneration,
+          payload: { state: "completed" },
+        });
+        staleSettlementRouting.codex.emit({
+          type: "runtime.error",
+          eventId: asEventId("stale-error-no-active-turn"),
+          provider: "codex",
+          threadId,
+          createdAt: "2026-07-14T14:10:01.000Z",
+          lifecycleGeneration: staleGeneration,
+          payload: {
+            message: "Retired provider failed after lifecycle rotation.",
+            class: "transport_error",
+          },
+        });
+        staleSettlementRouting.codex.emit({
+          type: "session.exited",
+          eventId: asEventId("stale-exit-no-active-turn"),
+          provider: "codex",
+          threadId,
+          createdAt: "2026-07-14T14:10:02.000Z",
+          lifecycleGeneration: staleGeneration,
+          payload: {
+            reason: "late retired runtime exit",
+            recoverable: false,
+            exitKind: "error",
+          },
+        });
+        staleSettlementRouting.codex.emit({
+          type: "content.delta",
+          eventId: asEventId("current-delta-after-stale-idle-terminals"),
+          provider: "codex",
+          threadId,
+          createdAt: "2026-07-14T14:10:03.000Z",
+          lifecycleGeneration: binding?.lifecycleGeneration,
+          payload: { streamKind: "assistant_text", delta: "current" },
+        });
+
+        yield* waitUntil(
+          () => staleSettlementPersistedEvents.has("current-delta-after-stale-idle-terminals"),
+          1_000,
+          10,
+          "current-generation marker after stale idle terminal events",
+        );
+        assert.equal(staleSettlementPersistedEvents.has("stale-complete-no-active-turn"), false);
+        assert.equal(staleSettlementPersistedEvents.has("stale-exit-no-active-turn"), false);
+        assert.equal(staleSettlementPersistedEvents.has("stale-error-no-active-turn"), false);
+        const preservedBinding = Option.getOrUndefined(yield* directory.getBinding(threadId));
+        assert.equal(preservedBinding?.lifecycleGeneration, binding?.lifecycleGeneration);
+        assert.equal(preservedBinding?.status, bindingStatus);
+        assert.equal(asRuntimePayloadRecord(preservedBinding?.runtimePayload).activeTurnId, null);
+      }),
+    );
+
     it.effect("settles a stale terminal event naming the binding's active turn", () =>
       Effect.gen(function* () {
         const provider = yield* ProviderService;
@@ -2174,7 +2861,11 @@ routing.layer("ProviderServiceLive routing", (it) => {
           cwd: "/tmp/project",
           runtimeMode: "full-access",
         });
-        yield* provider.sendTurn({ threadId, input: "hello", attachments: [] });
+        yield* provider.sendTurn({
+          threadId,
+          input: "hello",
+          attachments: [],
+        });
         const binding = Option.getOrUndefined(yield* directory.getBinding(threadId));
         const activeTurnId = asRuntimePayloadRecord(binding?.runtimePayload).activeTurnId;
         assert.equal(typeof activeTurnId, "string");
@@ -2184,16 +2875,6 @@ routing.layer("ProviderServiceLive routing", (it) => {
         // stale terminal event for a different turn stays dropped.
         staleSettlementRouting.codex.emit({
           type: "turn.aborted",
-          eventId: asEventId("stale-abort-matching-turn"),
-          provider: "codex",
-          threadId,
-          turnId: TurnId.makeUnsafe(String(activeTurnId)),
-          createdAt: "2026-07-14T14:00:00.000Z",
-          lifecycleGeneration: "old-generation",
-          payload: { reason: "late abort for the bound turn" },
-        });
-        staleSettlementRouting.codex.emit({
-          type: "turn.aborted",
           eventId: asEventId("stale-abort-other-turn"),
           provider: "codex",
           threadId,
@@ -2201,6 +2882,16 @@ routing.layer("ProviderServiceLive routing", (it) => {
           createdAt: "2026-07-14T14:00:01.000Z",
           lifecycleGeneration: "old-generation",
           payload: { reason: "late abort for a different turn" },
+        });
+        staleSettlementRouting.codex.emit({
+          type: "turn.aborted",
+          eventId: asEventId("stale-abort-matching-turn"),
+          provider: "codex",
+          threadId,
+          turnId: TurnId.makeUnsafe(String(activeTurnId)),
+          createdAt: "2026-07-14T14:00:02.000Z",
+          lifecycleGeneration: "old-generation",
+          payload: { reason: "late abort for the bound turn" },
         });
 
         yield* waitUntil(
@@ -2213,6 +2904,151 @@ routing.layer("ProviderServiceLive routing", (it) => {
         assert.equal(asRuntimePayloadRecord(settledBinding?.runtimePayload).activeTurnId, null);
         assert.equal(settledBinding?.status, "stopped");
         assert.equal(staleSettlementPersistedEvents.has("stale-abort-other-turn"), false);
+      }),
+    );
+
+    it.effect("keeps a stale item closure that names the binding's active turn", () =>
+      Effect.gen(function* () {
+        const provider = yield* ProviderService;
+        const directory = yield* ProviderSessionDirectory;
+        const threadId = asThreadId("thread-stale-item-closure");
+        yield* staleSettlementRouting.codex.waitForRuntimeSubscribers();
+
+        yield* provider.startSession(threadId, {
+          provider: "codex",
+          threadId,
+          cwd: "/tmp/project",
+          runtimeMode: "full-access",
+        });
+        yield* provider.sendTurn({
+          threadId,
+          input: "hello",
+          attachments: [],
+        });
+        const binding = Option.getOrUndefined(yield* directory.getBinding(threadId));
+        const activeTurnId = String(asRuntimePayloadRecord(binding?.runtimePayload).activeTurnId);
+
+        // An interrupt that rotated the generation still force-closes the
+        // turn's open calls (a subagent launch with its stopped state); those
+        // closures settle the same turn, while one for another turn stays dropped.
+        staleSettlementRouting.codex.emit({
+          type: "item.completed",
+          eventId: asEventId("stale-item-closure-active-turn"),
+          provider: "codex",
+          threadId,
+          turnId: TurnId.makeUnsafe(activeTurnId),
+          itemId: RuntimeItemId.makeUnsafe("toolu_launch"),
+          createdAt: "2026-07-14T14:00:00.000Z",
+          lifecycleGeneration: "old-generation",
+          payload: {
+            itemType: "collab_agent_tool_call",
+            status: "failed",
+            data: { agentStates: { toolu_launch: { status: "stopped" } } },
+          },
+        });
+        staleSettlementRouting.codex.emit({
+          type: "item.completed",
+          eventId: asEventId("stale-item-closure-other-turn"),
+          provider: "codex",
+          threadId,
+          turnId: TurnId.makeUnsafe("turn-some-other"),
+          itemId: RuntimeItemId.makeUnsafe("toolu_other"),
+          createdAt: "2026-07-14T14:00:01.000Z",
+          lifecycleGeneration: "old-generation",
+          payload: { itemType: "command_execution", status: "failed" },
+        });
+
+        yield* waitUntil(
+          () => staleSettlementPersistedEvents.has("stale-item-closure-active-turn"),
+          500,
+          10,
+          "stale item closure for the active turn to be persisted",
+        );
+        assert.equal(staleSettlementPersistedEvents.has("stale-item-closure-other-turn"), false);
+      }),
+    );
+
+    it.effect("settles a superseded session's subagent child turn", () =>
+      Effect.gen(function* () {
+        const provider = yield* ProviderService;
+        const directory = yield* ProviderSessionDirectory;
+        const threadId = asThreadId("thread-stale-subagent-child");
+        yield* staleSettlementRouting.codex.waitForRuntimeSubscribers();
+
+        yield* provider.startSession(threadId, {
+          provider: "codex",
+          threadId,
+          cwd: "/tmp/project",
+          runtimeMode: "full-access",
+        });
+        yield* provider.sendTurn({
+          threadId,
+          input: "hello",
+          attachments: [],
+        });
+        const binding = Option.getOrUndefined(yield* directory.getBinding(threadId));
+        const activeTurnId = asRuntimePayloadRecord(binding?.runtimePayload).activeTurnId;
+
+        // An interrupt that replaced the session leaves a subagent's synthetic
+        // turn open on its child thread; the old generation's settling event for
+        // that child is the only thing that can close it. It must never touch the
+        // parent binding, and non-settling child events stay dropped.
+        const childRefs = {
+          providerThreadId: "toolu_child",
+          providerParentThreadId: String(threadId),
+        };
+        staleSettlementRouting.codex.emit({
+          type: "content.delta",
+          eventId: asEventId("stale-child-delta"),
+          provider: "codex",
+          threadId,
+          turnId: TurnId.makeUnsafe("turn-child-synthetic"),
+          createdAt: "2026-07-14T14:00:00.000Z",
+          lifecycleGeneration: "old-generation",
+          providerRefs: childRefs,
+          payload: { streamKind: "assistant_text", delta: "invisible" },
+        });
+        staleSettlementRouting.codex.emit({
+          type: "item.completed",
+          eventId: asEventId("stale-child-tool-closed"),
+          provider: "codex",
+          threadId,
+          turnId: TurnId.makeUnsafe("turn-child-synthetic"),
+          itemId: RuntimeItemId.makeUnsafe("toolu_child_bash"),
+          createdAt: "2026-07-14T14:00:00.500Z",
+          lifecycleGeneration: "old-generation",
+          providerRefs: childRefs,
+          payload: {
+            itemType: "command_execution",
+            status: "failed",
+            title: "Command run",
+          },
+        });
+        staleSettlementRouting.codex.emit({
+          type: "turn.completed",
+          eventId: asEventId("stale-child-turn-completed"),
+          provider: "codex",
+          threadId,
+          turnId: TurnId.makeUnsafe("turn-child-synthetic"),
+          createdAt: "2026-07-14T14:00:01.000Z",
+          lifecycleGeneration: "old-generation",
+          providerRefs: childRefs,
+          payload: { state: "interrupted" },
+        });
+
+        yield* waitUntil(
+          () => staleSettlementPersistedEvents.has("stale-child-turn-completed"),
+          500,
+          10,
+          "stale child turn.completed to be persisted",
+        );
+        assert.equal(staleSettlementPersistedEvents.has("stale-child-delta"), false);
+        assert.equal(staleSettlementPersistedEvents.has("stale-child-tool-closed"), true);
+        const parentBinding = Option.getOrUndefined(yield* directory.getBinding(threadId));
+        assert.equal(
+          asRuntimePayloadRecord(parentBinding?.runtimePayload).activeTurnId,
+          activeTurnId,
+        );
       }),
     );
 
@@ -2229,7 +3065,11 @@ routing.layer("ProviderServiceLive routing", (it) => {
           cwd: "/tmp/project",
           runtimeMode: "full-access",
         });
-        yield* provider.sendTurn({ threadId, input: "hello", attachments: [] });
+        yield* provider.sendTurn({
+          threadId,
+          input: "hello",
+          attachments: [],
+        });
         const binding = Option.getOrUndefined(yield* directory.getBinding(threadId));
         const activeTurnId = asRuntimePayloadRecord(binding?.runtimePayload).activeTurnId;
         assert.equal(typeof activeTurnId, "string");
@@ -2391,7 +3231,11 @@ routing.layer("ProviderServiceLive routing", (it) => {
         });
 
         const sendCallsBefore = staleSettlementRouting.codex.sendTurn.mock.calls.length;
-        yield* provider.sendTurn({ threadId, input: "after the wedge", attachments: [] });
+        yield* provider.sendTurn({
+          threadId,
+          input: "after the wedge",
+          attachments: [],
+        });
         assert.equal(staleSettlementRouting.codex.sendTurn.mock.calls.length, sendCallsBefore + 1);
 
         // Recovery re-adopts the persisted generation, so the still-live
@@ -2853,7 +3697,10 @@ routing.layer("ProviderServiceLive routing", (it) => {
               provider: "claudeAgent",
               threadId,
               runtimeMode: "full-access",
-              modelSelection: { provider: "claudeAgent", model: "claude-opus-4-6" },
+              modelSelection: {
+                provider: "claudeAgent",
+                model: "claude-opus-4-6",
+              },
             });
             const cancellation = yield* Deferred.make<void>();
             if (cancelled) yield* Deferred.succeed(cancellation, undefined);
@@ -2865,7 +3712,10 @@ routing.layer("ProviderServiceLive routing", (it) => {
                 threadId,
                 input: "/compact Preserve project decisions",
                 attachments: [],
-                modelSelection: { provider: "claudeAgent", model: "claude-sonnet-4-6" },
+                modelSelection: {
+                  provider: "claudeAgent",
+                  model: "claude-sonnet-4-6",
+                },
               },
               { claudeCompactionCancellation: cancellation },
             ).pipe(Effect.result);
@@ -2882,7 +3732,11 @@ routing.layer("ProviderServiceLive routing", (it) => {
                 asRuntimePayloadRecord(
                   Option.getOrUndefined(yield* directory.getBinding(threadId))?.runtimePayload,
                 ).modelSelection,
-                { provider: "claudeAgent", instanceId: "claudeAgent", model: "claude-opus-4-6" },
+                {
+                  provider: "claudeAgent",
+                  instanceId: "claudeAgent",
+                  model: "claude-opus-4-6",
+                },
               );
             }
           }),
@@ -2926,7 +3780,11 @@ routing.layer("ProviderServiceLive routing", (it) => {
         cwd: "/tmp/project",
         runtimeMode: "full-access",
       });
-      yield* provider.sendTurn({ threadId, input: "turn A", attachments: [] });
+      yield* provider.sendTurn({
+        threadId,
+        input: "turn A",
+        attachments: [],
+      });
       const startsBeforeRotation = routing.codex.startSession.mock.calls.length;
       const stopsBeforeRotation = routing.codex.stopSession.mock.calls.length;
 
@@ -2948,7 +3806,11 @@ routing.layer("ProviderServiceLive routing", (it) => {
         true,
       );
 
-      yield* provider.sendTurn({ threadId, input: "turn B", attachments: [] });
+      yield* provider.sendTurn({
+        threadId,
+        input: "turn B",
+        attachments: [],
+      });
       assert.equal(routing.codex.stopSession.mock.calls.length, stopsBeforeRotation + 1);
       assert.equal(routing.codex.startSession.mock.calls.length, startsBeforeRotation + 1);
       const recoveredBinding = Option.getOrUndefined(yield* directory.getBinding(threadId));
@@ -2973,7 +3835,11 @@ routing.layer("ProviderServiceLive routing", (it) => {
           .agentGatewayCredentialRotationRequired,
         false,
       );
-      yield* provider.sendTurn({ threadId, input: "turn C", attachments: [] });
+      yield* provider.sendTurn({
+        threadId,
+        input: "turn C",
+        attachments: [],
+      });
       assert.equal(routing.codex.startSession.mock.calls.length, startsAfterRotation);
       assert.equal(routing.codex.stopSession.mock.calls.length, stopsAfterRotation);
 
@@ -2981,14 +3847,18 @@ routing.layer("ProviderServiceLive routing", (it) => {
     }),
   );
 
-  it.effect(
-    "retires A's runtime before admitting B while allowing background tasks to finish",
-    () =>
+  it.effect.each([false, true])(
+    "renews or replaces A before admitting B, after background tasks finish (reuse=%s)",
+    (reuse) =>
       Effect.gen(function* () {
         const provider = yield* ProviderService;
         const directory = yield* ProviderSessionDirectory;
         const threadId = asThreadId("thread-terminal-gateway-credential-rotation");
         const turnA = asTurnId(`turn-${threadId}`);
+        routing.codex.renewAgentGatewayCredential.mockImplementationOnce(() =>
+          Effect.succeed(reuse),
+        );
+        const renewalsBefore = routing.codex.renewAgentGatewayCredential.mock.calls.length;
 
         yield* provider.startSession(threadId, {
           provider: "codex",
@@ -3000,7 +3870,11 @@ routing.layer("ProviderServiceLive routing", (it) => {
         const lifecycleGeneration = initialBinding?.lifecycleGeneration;
         assert.equal(typeof lifecycleGeneration, "string");
         yield* routing.codex.waitForRuntimeSubscribers();
-        yield* provider.sendTurn({ threadId, input: "turn A", attachments: [] });
+        yield* provider.sendTurn({
+          threadId,
+          input: "turn A",
+          attachments: [],
+        });
         routing.codex.emit({
           type: "task.started",
           eventId: asEventId("terminal-rotation-background-started"),
@@ -3060,6 +3934,7 @@ routing.layer("ProviderServiceLive routing", (it) => {
         assert.equal(routing.codex.stopSession.mock.calls.length, stopsBeforeB);
         assert.equal(routing.codex.startSession.mock.calls.length, startsBeforeB);
         assert.equal(routing.codex.sendTurn.mock.calls.length, sendsBeforeB);
+        assert.equal(routing.codex.renewAgentGatewayCredential.mock.calls.length, renewalsBefore);
 
         routing.codex.emit({
           type: "task.updated",
@@ -3072,10 +3947,11 @@ routing.layer("ProviderServiceLive routing", (it) => {
         });
         yield* Fiber.join(turnB);
 
-        assert.equal(routing.codex.stopSession.mock.calls.length, stopsBeforeB + 1);
-        assert.equal(routing.codex.startSession.mock.calls.length, startsBeforeB + 1);
+        assert.equal(routing.codex.stopSession.mock.calls.length, stopsBeforeB + (reuse ? 0 : 1));
+        assert.equal(routing.codex.startSession.mock.calls.length, startsBeforeB + (reuse ? 0 : 1));
         assert.equal(routing.codex.sendTurn.mock.calls.length, sendsBeforeB + 1);
         const recoveredBinding = Option.getOrUndefined(yield* directory.getBinding(threadId));
+        if (reuse) assert.equal(recoveredBinding?.lifecycleGeneration, lifecycleGeneration);
         assert.equal(
           asRuntimePayloadRecord(recoveredBinding?.runtimePayload)
             .agentGatewayCredentialRotationRequired,
@@ -3105,7 +3981,11 @@ routing.layer("ProviderServiceLive routing", (it) => {
         const lifecycleGeneration = initialBinding?.lifecycleGeneration;
         assert.equal(typeof lifecycleGeneration, "string");
         yield* routing.codex.waitForRuntimeSubscribers();
-        yield* provider.sendTurn({ threadId, input: "turn A", attachments: [] });
+        yield* provider.sendTurn({
+          threadId,
+          input: "turn A",
+          attachments: [],
+        });
 
         const startsBeforeRotation = routing.codex.startSession.mock.calls.length;
         const stopsBeforeRotation = routing.codex.stopSession.mock.calls.length;
@@ -3157,7 +4037,11 @@ routing.layer("ProviderServiceLive routing", (it) => {
         const startsBeforeB = routing.codex.startSession.mock.calls.length;
         const stopsBeforeB = routing.codex.stopSession.mock.calls.length;
         const sendsBeforeB = routing.codex.sendTurn.mock.calls.length;
-        yield* provider.sendTurn({ threadId, input: "turn B", attachments: [] });
+        yield* provider.sendTurn({
+          threadId,
+          input: "turn B",
+          attachments: [],
+        });
         assert.equal(routing.codex.stopSession.mock.calls.length, stopsBeforeB);
         assert.equal(routing.codex.startSession.mock.calls.length, startsBeforeB);
         assert.equal(routing.codex.sendTurn.mock.calls.length, sendsBeforeB + 1);
@@ -3190,7 +4074,11 @@ routing.layer("ProviderServiceLive routing", (it) => {
           cwd: "/tmp/project",
           runtimeMode: "full-access",
         });
-        yield* provider.sendTurn({ threadId, input: "turn A", attachments: [] });
+        yield* provider.sendTurn({
+          threadId,
+          input: "turn A",
+          attachments: [],
+        });
         const binding = Option.getOrUndefined(yield* directory.getBinding(threadId));
         assert.isDefined(binding?.lifecycleGeneration);
         const sendsBeforeB = routing.codex.sendTurn.mock.calls.length;
@@ -3247,7 +4135,11 @@ routing.layer("ProviderServiceLive routing", (it) => {
         cwd: "/tmp/project",
         runtimeMode: "full-access",
       });
-      yield* provider.sendTurn({ threadId, input: "turn A", attachments: [] });
+      yield* provider.sendTurn({
+        threadId,
+        input: "turn A",
+        attachments: [],
+      });
       const firstStop = yield* Effect.exit(
         provider.interruptTurn({
           threadId,
@@ -3266,7 +4158,11 @@ routing.layer("ProviderServiceLive routing", (it) => {
       assert.equal(routing.codex.interruptTurn.mock.calls.length, interruptCallsAfterFailure + 1);
       const interruptCallsAfterRetry = routing.codex.interruptTurn.mock.calls.length;
 
-      yield* provider.sendTurn({ threadId, input: "turn B", attachments: [] });
+      yield* provider.sendTurn({
+        threadId,
+        input: "turn B",
+        attachments: [],
+      });
       const startsAfterRotation = routing.codex.startSession.mock.calls.length;
       const stopsAfterRotation = routing.codex.stopSession.mock.calls.length;
       yield* provider.interruptTurn({
@@ -3276,7 +4172,11 @@ routing.layer("ProviderServiceLive routing", (it) => {
       });
       assert.equal(routing.codex.interruptTurn.mock.calls.length, interruptCallsAfterRetry);
 
-      yield* provider.sendTurn({ threadId, input: "turn C", attachments: [] });
+      yield* provider.sendTurn({
+        threadId,
+        input: "turn C",
+        attachments: [],
+      });
       assert.equal(routing.codex.startSession.mock.calls.length, startsAfterRotation);
       assert.equal(routing.codex.stopSession.mock.calls.length, stopsAfterRotation);
 
@@ -3305,7 +4205,11 @@ routing.layer("ProviderServiceLive routing", (it) => {
         cwd: "/tmp/project",
         runtimeMode: "full-access",
       });
-      yield* provider.sendTurn({ threadId, input: "turn A", attachments: [] });
+      yield* provider.sendTurn({
+        threadId,
+        input: "turn A",
+        attachments: [],
+      });
       const sendCallsBeforeB = routing.codex.sendTurn.mock.calls.length;
 
       const interrupted = yield* provider.interruptTurn({ threadId }).pipe(Effect.forkChild);
@@ -3347,7 +4251,11 @@ routing.layer("ProviderServiceLive routing", (it) => {
         runtimeMode: "full-access" as const,
       };
       yield* provider.startSession(threadId, startInput);
-      yield* provider.sendTurn({ threadId, input: "turn A", attachments: [] });
+      yield* provider.sendTurn({
+        threadId,
+        input: "turn A",
+        attachments: [],
+      });
       const startsBeforeReplacement = routing.codex.startSession.mock.calls.length;
 
       const interrupted = yield* provider.interruptTurn({ threadId }).pipe(Effect.forkChild);
@@ -3386,7 +4294,11 @@ routing.layer("ProviderServiceLive routing", (it) => {
         cwd: "/tmp/project",
         runtimeMode: "full-access",
       });
-      yield* provider.sendTurn({ threadId, input: "turn A", attachments: [] });
+      yield* provider.sendTurn({
+        threadId,
+        input: "turn A",
+        attachments: [],
+      });
       const sendsBeforeRecovery = routing.codex.sendTurn.mock.calls.length;
 
       const interrupted = yield* provider.interruptTurn({ threadId }).pipe(Effect.forkChild);
@@ -3396,7 +4308,11 @@ routing.layer("ProviderServiceLive routing", (it) => {
 
       yield* Deferred.succeed(releaseStop, undefined);
       yield* Fiber.join(cancellation);
-      yield* provider.sendTurn({ threadId, input: "turn B", attachments: [] });
+      yield* provider.sendTurn({
+        threadId,
+        input: "turn B",
+        attachments: [],
+      });
       assert.equal(routing.codex.sendTurn.mock.calls.length, sendsBeforeRecovery + 1);
 
       yield* provider.stopSession({ threadId });
@@ -3426,7 +4342,10 @@ routing.layer("ProviderServiceLive routing", (it) => {
       assert.equal(Exit.isFailure(yield* Effect.exit(provider.interruptTurn({ threadId }))), true);
 
       const staleSecondInterrupt = yield* Effect.exit(
-        provider.interruptTurn({ threadId, turnId: asTurnId("turn-stale-after-failure") }),
+        provider.interruptTurn({
+          threadId,
+          turnId: asTurnId("turn-stale-after-failure"),
+        }),
       );
       assert.equal(Exit.isFailure(staleSecondInterrupt), true);
       if (Exit.isFailure(staleSecondInterrupt)) {
@@ -3767,93 +4686,95 @@ routing.layer("ProviderServiceLive routing", (it) => {
     }),
   );
 
-  it.effect("retries a stale Devin cursor once as a fresh start", () =>
-    Effect.gen(function* () {
-      const threadId = asThreadId("thread-devin-stale-cursor");
-      const staleCursor = { sessionId: "stale-devin-session" };
-      const freshCursor = { sessionId: "fresh-devin-session" };
-      const devin = makeFakeCodexAdapter("devin");
-      let live = false;
-      devin.hasSession.mockImplementation(() => Effect.succeed(live));
-      devin.startSession.mockImplementation((input) => {
-        if (input.resumeCursor !== undefined) {
-          return Effect.fail(
-            new ProviderAdapterProcessError({
-              provider: "devin",
-              threadId,
-              detail: "Failed to load session data",
-              reason: "resume-state-unavailable",
-            }),
-          );
-        }
-        live = true;
-        const now = new Date().toISOString();
-        return Effect.succeed({
-          provider: "devin",
-          status: "ready",
-          runtimeMode: input.runtimeMode,
-          threadId,
-          resumeCursor: freshCursor,
-          cwd: input.cwd ?? process.cwd(),
-          createdAt: now,
-          updatedAt: now,
+  it.effect.each(["devin", "grok"] as const)(
+    "retries a stale %s cursor once as a fresh start",
+    (provider) =>
+      Effect.gen(function* () {
+        const threadId = asThreadId(`thread-${provider}-stale-cursor`);
+        const staleCursor = { sessionId: `stale-${provider}-session` };
+        const freshCursor = { sessionId: `fresh-${provider}-session` };
+        const fake = makeFakeCodexAdapter(provider);
+        let live = false;
+        fake.hasSession.mockImplementation(() => Effect.succeed(live));
+        fake.startSession.mockImplementation((input) => {
+          if (input.resumeCursor !== undefined) {
+            return Effect.fail(
+              new ProviderAdapterProcessError({
+                provider,
+                threadId,
+                detail: "Failed to load session data",
+                reason: "resume-state-unavailable",
+              }),
+            );
+          }
+          live = true;
+          const now = new Date().toISOString();
+          return Effect.succeed({
+            provider,
+            status: "ready",
+            runtimeMode: input.runtimeMode,
+            threadId,
+            resumeCursor: freshCursor,
+            cwd: input.cwd ?? process.cwd(),
+            createdAt: now,
+            updatedAt: now,
+          });
         });
-      });
-      const registry: typeof ProviderAdapterRegistry.Service = {
-        getByProvider: (provider) =>
-          provider === "devin"
-            ? Effect.succeed(devin.adapter)
-            : Effect.fail(new ProviderUnsupportedError({ provider })),
-        listProviders: () => Effect.succeed(["devin"]),
-      };
-      const runtimeRepositoryLayer = ProviderSessionRuntimeRepositoryLive.pipe(
-        Layer.provide(SqlitePersistenceMemory),
-      );
-      const directoryLayer = ProviderSessionDirectoryLive.pipe(
-        Layer.provide(runtimeRepositoryLayer),
-      );
-      const layer = Layer.merge(
-        makeProviderServiceLive().pipe(
-          Layer.provide(Layer.succeed(ProviderAdapterRegistry, registry)),
-          Layer.provide(directoryLayer),
-          Layer.provide(ServerSettingsService.layerTest()),
-          Layer.provide(NodeServices.layer),
-        ),
-        directoryLayer,
-      );
+        const registry: typeof ProviderAdapterRegistry.Service = {
+          getByProvider: (requested) =>
+            requested === provider
+              ? Effect.succeed(fake.adapter)
+              : Effect.fail(new ProviderUnsupportedError({ provider: requested })),
+          listProviders: () => Effect.succeed([provider]),
+        };
+        const runtimeRepositoryLayer = ProviderSessionRuntimeRepositoryLive.pipe(
+          Layer.provide(SqlitePersistenceMemory),
+        );
+        const directoryLayer = ProviderSessionDirectoryLive.pipe(
+          Layer.provide(runtimeRepositoryLayer),
+        );
+        const layer = Layer.merge(
+          makeProviderServiceLive().pipe(
+            Layer.provide(Layer.succeed(ProviderAdapterRegistry, registry)),
+            Layer.provide(directoryLayer),
+            Layer.provide(ServerSettingsService.layerTest()),
+            Layer.provide(NodeServices.layer),
+          ),
+          directoryLayer,
+        );
 
-      const { outcome, binding } = yield* Effect.gen(function* () {
-        const provider = yield* ProviderService;
-        const outcome = yield* provider.startSessionWithOutcome!(threadId, {
-          provider: "devin",
-          threadId,
-          resumeCursor: staleCursor,
-          cwd: "/tmp/devin-stale-project",
-          runtimeMode: "full-access",
-        });
-        const directory = yield* ProviderSessionDirectory;
-        const binding = Option.getOrUndefined(yield* directory.getBinding(threadId));
-        return { outcome, binding };
-      }).pipe(Effect.provide(layer));
+        const { outcome, binding } = yield* Effect.gen(function* () {
+          const service = yield* ProviderService;
+          const outcome = yield* service.startSessionWithOutcome!(threadId, {
+            provider,
+            threadId,
+            resumeCursor: staleCursor,
+            cwd: `/tmp/${provider}-stale-project`,
+            runtimeMode: "full-access",
+          });
+          const directory = yield* ProviderSessionDirectory;
+          const binding = Option.getOrUndefined(yield* directory.getBinding(threadId));
+          return { outcome, binding };
+        }).pipe(Effect.provide(layer));
 
-      assert.equal(devin.startSession.mock.calls.length, 2);
-      assert.deepEqual(devin.startSession.mock.calls[0]?.[0].resumeCursor, staleCursor);
-      assert.equal(devin.startSession.mock.calls[1]?.[0].resumeCursor, undefined);
-      assert.equal(devin.hasSession.mock.calls.length, 1);
-      assert.equal(devin.sendTurn.mock.calls.length, 0);
-      assert.deepEqual(outcome.session.resumeCursor, freshCursor);
-      assert.deepEqual(binding?.resumeCursor, freshCursor);
-      assert.equal(outcome.nativeResumeAttempted, true);
-      assert.equal(outcome.nativeResumeSucceeded, false);
-      assert.equal(outcome.priorTranscriptBootstrapPending, true);
-      assert.equal(
-        (binding?.runtimePayload as Record<string, unknown> | undefined)
-          ?.priorTranscriptBootstrapPending,
-        true,
-      );
-      const { resumeCursor: _cursor, ...resumedInput } = devin.startSession.mock.calls[0]![0];
-      assert.deepEqual(devin.startSession.mock.calls[1]![0], resumedInput);
-    }),
+        assert.equal(fake.startSession.mock.calls.length, 2);
+        assert.deepEqual(fake.startSession.mock.calls[0]?.[0].resumeCursor, staleCursor);
+        assert.equal(fake.startSession.mock.calls[1]?.[0].resumeCursor, undefined);
+        assert.equal(fake.hasSession.mock.calls.length, 1);
+        assert.equal(fake.sendTurn.mock.calls.length, 0);
+        assert.deepEqual(outcome.session.resumeCursor, freshCursor);
+        assert.deepEqual(binding?.resumeCursor, freshCursor);
+        assert.equal(outcome.nativeResumeAttempted, true);
+        assert.equal(outcome.nativeResumeSucceeded, false);
+        assert.equal(outcome.priorTranscriptBootstrapPending, true);
+        assert.equal(
+          (binding?.runtimePayload as Record<string, unknown> | undefined)
+            ?.priorTranscriptBootstrapPending,
+          true,
+        );
+        const { resumeCursor: _cursor, ...resumedInput } = fake.startSession.mock.calls[0]![0];
+        assert.deepEqual(fake.startSession.mock.calls[1]![0], resumedInput);
+      }),
   );
 
   it.effect("leaves stale binding unchanged when Devin fresh retry fails", () =>
@@ -3950,10 +4871,16 @@ routing.layer("ProviderServiceLive routing", (it) => {
           provider: "devin" as const,
           detail: "Authentication failed: failed to load session data",
         },
-        { provider: "devin" as const, detail: "Authentication failed while loading session" },
+        {
+          provider: "devin" as const,
+          detail: "Authentication failed while loading session",
+        },
         { provider: "devin" as const, detail: "Session startup timed out" },
         { provider: "devin" as const, detail: "Failed to load user data" },
-        { provider: "devin" as const, detail: "Transport validation rejected session data" },
+        {
+          provider: "devin" as const,
+          detail: "Transport validation rejected session data",
+        },
         { provider: "codex" as const, detail: "Failed to load session data" },
       ];
 
@@ -4122,9 +5049,17 @@ routing.layer("ProviderServiceLive routing", (it) => {
         live
           ? Effect.sync(() => {
               adoptedSessions.push(liveSession);
-              return { threadId: input.threadId, turnId: asTurnId(`turn-${input.input}`) };
+              return {
+                threadId: input.threadId,
+                turnId: asTurnId(`turn-${input.input}`),
+              };
             })
-          : Effect.fail(new ProviderAdapterSessionNotFoundError({ provider: "devin", threadId })),
+          : Effect.fail(
+              new ProviderAdapterSessionNotFoundError({
+                provider: "devin",
+                threadId,
+              }),
+            ),
       );
       devin.listSessions.mockImplementation(() => Effect.succeed(live ? [liveSession] : []));
       devin.startSession.mockImplementation((input) => {
@@ -4504,7 +5439,11 @@ routing.layer("ProviderServiceLive routing", (it) => {
       if (!release) {
         assert.fail("Expected delayed older dispatch release callback");
       }
-      release({ threadId, turnId: olderTurnId, resumeCursor: olderResumeCursor });
+      release({
+        threadId,
+        turnId: olderTurnId,
+        resumeCursor: olderResumeCursor,
+      });
       yield* Fiber.join(olderSendFiber);
 
       const binding = Option.getOrUndefined(yield* directory.getBinding(threadId));
@@ -4553,7 +5492,11 @@ routing.layer("ProviderServiceLive routing", (it) => {
         .pipe(Effect.forkChild);
       yield* waitUntil(() => releaseOlder !== undefined, 500, 20, "older dispatch start");
       yield* provider.sendTurn({ threadId, input: "newer", attachments: [] });
-      releaseOlder?.({ threadId, turnId: olderTurnId, resumeCursor: { cursor: "older" } });
+      releaseOlder?.({
+        threadId,
+        turnId: olderTurnId,
+        resumeCursor: { cursor: "older" },
+      });
       yield* Fiber.join(olderFiber);
 
       const binding = Option.getOrUndefined(yield* directory.getBinding(threadId));
@@ -4619,7 +5562,11 @@ routing.layer("ProviderServiceLive routing", (it) => {
         .pipe(Effect.forkChild);
       yield* waitUntil(() => failNewer !== undefined, 500, 20, "newer dispatch start");
 
-      releaseOlder?.({ threadId, turnId: olderTurnId, resumeCursor: olderCursor });
+      releaseOlder?.({
+        threadId,
+        turnId: olderTurnId,
+        resumeCursor: olderCursor,
+      });
       yield* Fiber.join(olderFiber);
       const beforeNewerFailure = Option.getOrUndefined(yield* directory.getBinding(threadId));
       const beforeFailurePayload = beforeNewerFailure?.runtimePayload as
@@ -4669,12 +5616,20 @@ routing.layer("ProviderServiceLive routing", (it) => {
         .mockImplementationOnce(() => Effect.fail(persistenceFailure));
 
       const failedResult = yield* Effect.result(
-        provider.sendTurn({ threadId, input: "fails to persist", attachments: [] }),
+        provider.sendTurn({
+          threadId,
+          input: "fails to persist",
+          attachments: [],
+        }),
       );
       assertFailure(failedResult, persistenceFailure);
       upsertSpy.mockRestore();
 
-      yield* provider.sendTurn({ threadId, input: "next turn", attachments: [] });
+      yield* provider.sendTurn({
+        threadId,
+        input: "next turn",
+        attachments: [],
+      });
       yield* routing.codex.waitForRuntimeSubscribers();
       routing.codex.emit({
         type: "turn.completed",
@@ -4709,7 +5664,11 @@ routing.layer("ProviderServiceLive routing", (it) => {
       routing.codex.sendTurn.mockImplementationOnce((input) =>
         Effect.succeed({ threadId: input.threadId, turnId }),
       );
-      yield* provider.sendTurn({ threadId, input: "spawn a subagent", attachments: [] });
+      yield* provider.sendTurn({
+        threadId,
+        input: "spawn a subagent",
+        attachments: [],
+      });
       yield* routing.codex.waitForRuntimeSubscribers();
 
       // A stopped subagent completes its child turn and flips its child session
@@ -4850,7 +5809,11 @@ routing.layer("ProviderServiceLive routing", (it) => {
       if (!release) {
         assert.fail("Expected delayed steer release callback");
       }
-      release({ threadId, turnId: staleSteerTurnId, resumeCursor: staleSteerCursor });
+      release({
+        threadId,
+        turnId: staleSteerTurnId,
+        resumeCursor: staleSteerCursor,
+      });
       yield* Fiber.join(steerFiber);
 
       const binding = Option.getOrUndefined(yield* directory.getBinding(threadId));
@@ -5248,7 +6211,9 @@ routing.layer("ProviderServiceLive routing", (it) => {
         });
         assert.equal(typeof provider.clearSessionResumeCursor, "function");
         if (provider.clearSessionResumeCursor) {
-          yield* provider.clearSessionResumeCursor({ threadId: session.threadId });
+          yield* provider.clearSessionResumeCursor({
+            threadId: session.threadId,
+          });
         }
         return session;
       }).pipe(Effect.provide(firstProviderLayer));
@@ -5557,7 +6522,11 @@ rotationRetry.layer("ProviderServiceLive credential rotation event durability", 
       const lifecycleGeneration = binding?.lifecycleGeneration;
       assert.equal(typeof lifecycleGeneration, "string");
       yield* rotationRetry.codex.waitForRuntimeSubscribers();
-      yield* provider.sendTurn({ threadId, input: "turn A", attachments: [] });
+      yield* provider.sendTurn({
+        threadId,
+        input: "turn A",
+        attachments: [],
+      });
 
       rotationRetry.codex.emit({
         type: "task.started",
@@ -5825,6 +6794,202 @@ piInteractionRouting.layer("ProviderServiceLive Pi interaction generation", (it)
 
 const idleCleanup = makeProviderServiceLayer({ runtimeIdleStopMs: 100 });
 idleCleanup.layer("ProviderServiceLive idle cleanup", (it) => {
+  it.effect(
+    "persists completed retirement when late task ownership displaces the idle generation",
+    () =>
+      Effect.gen(function* () {
+        const provider = yield* ProviderService;
+        const directory = yield* ProviderSessionDirectory;
+        const threadId = asThreadId("thread-reaper-late-terminal-retirement");
+        yield* provider.startSession(threadId, {
+          provider: "codex",
+          threadId,
+          runtimeMode: "full-access",
+        });
+        yield* idleCleanup.codex.waitForRuntimeSubscribers();
+        const entered = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        const originalStop = idleCleanup.codex.stopSession.getMockImplementation()!;
+        idleCleanup.codex.stopSession.mockImplementationOnce((id) =>
+          Deferred.succeed(entered, undefined).pipe(
+            Effect.andThen(Deferred.await(release)),
+            Effect.andThen(originalStop(id)),
+          ),
+        );
+        const stopping = yield* provider.stopRuntimeSession!({
+          threadId,
+          onlyIfIdleSince: new Date(Date.now() + 60_000).toISOString(),
+        }).pipe(Effect.forkChild);
+        yield* Deferred.await(entered);
+        const drainedCursor = { resume: "cursor-drained-during-stop" };
+        idleCleanup.codex.updateSession(threadId, (session) => ({
+          ...session,
+          resumeCursor: drainedCursor,
+        }));
+        idleCleanup.codex.emit({
+          type: "turn.tasks.updated",
+          eventId: asEventId("reaper-drained-cursor"),
+          provider: "codex",
+          createdAt: new Date().toISOString(),
+          threadId,
+          payload: { tasks: [] },
+        });
+        yield* waitUntilEffect(
+          () =>
+            directory
+              .getBinding(threadId)
+              .pipe(
+                Effect.map(
+                  (binding) =>
+                    Option.isSome(binding) &&
+                    JSON.stringify(binding.value.resumeCursor) === JSON.stringify(drainedCursor),
+                ),
+              ),
+          500,
+          10,
+          "drained cursor persisted before teardown completes",
+        );
+        idleCleanup.codex.emit({
+          type: "task.started",
+          eventId: asEventId("reaper-late-task"),
+          provider: "codex",
+          createdAt: new Date().toISOString(),
+          threadId,
+          payload: {
+            taskId: RuntimeTaskId.makeUnsafe("late-task"),
+            taskType: "agent",
+            status: "running",
+          },
+        });
+        yield* waitUntilEffect(
+          () => provider.hasLiveRuntimeTasks!({ threadId }),
+          500,
+          10,
+          "late task ownership observed during retirement",
+        );
+        yield* Deferred.succeed(release, undefined);
+        yield* Fiber.join(stopping);
+        assert.isFalse(yield* idleCleanup.codex.adapter.hasSession(threadId));
+        const retired = Option.getOrThrow(yield* directory.getBinding(threadId));
+        assert.equal(retired.status, "stopped");
+        assert.deepEqual(retired.resumeCursor, drainedCursor);
+      }),
+  );
+
+  it.effect("keeps a newer live cursor over an event cursor persisted before the live probe", () =>
+    Effect.gen(function* () {
+      const provider = yield* ProviderService;
+      const directory = yield* ProviderSessionDirectory;
+      const threadId = asThreadId("thread-reaper-live-cursor-after-event");
+      yield* provider.startSession(threadId, {
+        provider: "codex",
+        threadId,
+        runtimeMode: "full-access",
+      });
+      yield* idleCleanup.codex.waitForRuntimeSubscribers();
+      const earlierCursor = { resume: "earlier-event-cursor" };
+      const latestCursor = { resume: "newer-live-cursor" };
+      const hasSession = idleCleanup.codex.hasSession.getMockImplementation()!;
+      idleCleanup.codex.hasSession.mockImplementationOnce((id) =>
+        Effect.gen(function* () {
+          idleCleanup.codex.updateSession(threadId, (session) => ({
+            ...session,
+            resumeCursor: earlierCursor,
+          }));
+          idleCleanup.codex.emit({
+            type: "turn.tasks.updated",
+            eventId: asEventId("reaper-pre-probe-cursor"),
+            provider: "codex",
+            createdAt: new Date().toISOString(),
+            threadId,
+            payload: { tasks: [] },
+          });
+          yield* waitUntilEffect(
+            () =>
+              directory
+                .getBinding(threadId)
+                .pipe(
+                  Effect.map(
+                    (binding) =>
+                      Option.isSome(binding) &&
+                      JSON.stringify(binding.value.resumeCursor) === JSON.stringify(earlierCursor),
+                  ),
+                ),
+            500,
+            10,
+            "older cursor persisted before the live read",
+          );
+          idleCleanup.codex.updateSession(threadId, (session) => ({
+            ...session,
+            resumeCursor: latestCursor,
+          }));
+          return yield* hasSession(id);
+        }).pipe(Effect.orDie),
+      );
+      yield* provider.stopRuntimeSession!({
+        threadId,
+        onlyIfIdleSince: new Date(Date.now() + 60_000).toISOString(),
+      });
+      assert.deepEqual(
+        Option.getOrThrow(yield* directory.getBinding(threadId)).resumeCursor,
+        latestCursor,
+      );
+    }),
+  );
+
+  it.effect("restores the normal idle timeout after a stale reaper stop is rejected", () =>
+    Effect.gen(function* () {
+      const provider = yield* ProviderService;
+      const directory = yield* ProviderSessionDirectory;
+      const threadId = asThreadId("thread-reaper-rejected-idle-timer");
+      yield* provider.startSession(threadId, {
+        provider: "codex",
+        threadId,
+        runtimeMode: "full-access",
+      });
+      yield* idleCleanup.codex.waitForRuntimeSubscribers();
+      const cutoff = new Date(Date.now() - 60_000).toISOString();
+      idleCleanup.codex.emit({
+        type: "turn.completed",
+        eventId: asEventId("reaper-rejected-terminal"),
+        provider: "codex",
+        createdAt: new Date().toISOString(),
+        threadId,
+        payload: { state: "completed" },
+      });
+      yield* waitUntilEffect(
+        () =>
+          directory
+            .getBinding(threadId)
+            .pipe(
+              Effect.map(
+                (binding) =>
+                  Option.isSome(binding) &&
+                  Date.parse(binding.value.lastSeenAt ?? "") > Date.parse(cutoff),
+              ),
+            ),
+        500,
+        10,
+        "terminal event persisted",
+      );
+      // Let the terminal event also arm the service's normal 100ms idle timer.
+      yield* sleep(20);
+      const stops = idleCleanup.codex.stopSession.mock.calls.length;
+      yield* provider.stopRuntimeSession!({
+        threadId,
+        onlyIfIdleSince: cutoff,
+      });
+      assert.equal(idleCleanup.codex.stopSession.mock.calls.length, stops);
+      yield* waitUntil(
+        () => idleCleanup.codex.stopSession.mock.calls.length > stops,
+        1000,
+        10,
+        "normal idle cleanup after rejected reaper",
+      );
+      assert.equal(Option.getOrThrow(yield* directory.getBinding(threadId)).status, "stopped");
+    }),
+  );
+
   it.effect("retries failed idle teardown after a delayed session exit notification", () =>
     Effect.gen(function* () {
       const provider = yield* ProviderService;
@@ -6031,7 +7196,11 @@ idleCleanup.layer("ProviderServiceLive idle cleanup", (it) => {
           Effect.succeed({ threadId: input.threadId, turnId: secondTurnId }),
         );
       yield* provider.sendTurn({ threadId, input: "first", attachments: [] });
-      yield* provider.sendTurn({ threadId, input: "second", attachments: [] });
+      yield* provider.sendTurn({
+        threadId,
+        input: "second",
+        attachments: [],
+      });
 
       idleCleanup.codex.stopSession.mockClear();
       yield* idleCleanup.codex.waitForRuntimeSubscribers();
@@ -6234,7 +7403,10 @@ idleCleanup.layer("ProviderServiceLive idle cleanup", (it) => {
           runtimeMode: "full-access",
         });
         yield* idleCleanup.codex.waitForRuntimeSubscribers();
-        const refs = { providerThreadId: "native-child", providerParentThreadId: "native-parent" };
+        const refs = {
+          providerThreadId: "native-child",
+          providerParentThreadId: "native-parent",
+        };
         idleCleanup.codex.emit({
           type: "turn.started",
           eventId: asEventId("native-child-start"),
@@ -6637,7 +7809,9 @@ idleCleanup.layer("ProviderServiceLive idle cleanup", (it) => {
         idleCleanup.codex.startSession.mock.calls[0]?.[0].expectedCodexContinuationGeneration,
         undefined,
       );
-      const persistedAfter = yield* runtimeRepository.getByThreadId({ threadId });
+      const persistedAfter = yield* runtimeRepository.getByThreadId({
+        threadId,
+      });
       assert.equal(Option.isSome(persistedAfter), true);
       if (Option.isSome(persistedAfter)) {
         assert.equal(persistedAfter.value.status, "running");
@@ -7284,7 +8458,10 @@ persistedFanout.layer("ProviderServiceLive durable fanout", (it) => {
 
       const canonicalEvents = yield* Ref.make<Array<ProviderRuntimeEvent>>([]);
       const persistedEvents = yield* Ref.make<
-        Array<{ readonly sequence: number; readonly event: ProviderRuntimeEvent }>
+        Array<{
+          readonly sequence: number;
+          readonly event: ProviderRuntimeEvent;
+        }>
       >([]);
       const canonicalEventFiber = yield* Stream.runForEach(provider.streamEvents, (event) =>
         Ref.update(canonicalEvents, (current) => [...current, event]),
@@ -7319,6 +8496,399 @@ persistedFanout.layer("ProviderServiceLive durable fanout", (it) => {
       assert.equal(canonicalEvent.eventId, completedEvent.eventId);
       assert.equal(persistedEvent.event.eventId, completedEvent.eventId);
       assert.equal(persistedEvent.sequence > 0, true);
+    }),
+  );
+});
+
+const batchFanoutEvents: ProviderRuntimeEvent[] = [];
+let batchFanoutRelease = Effect.void;
+const batchFanout = makeProviderServiceLayer(
+  {
+    persistRuntimeEvent: (event) =>
+      Effect.sync(() => {
+        batchFanoutEvents.push(event);
+      }).pipe(
+        Effect.andThen(Effect.suspend(() => batchFanoutRelease)),
+        Effect.map(() => ({ sequence: batchFanoutEvents.length, event })),
+      ),
+  },
+  { freshRuntimeEventDelivery: true },
+);
+batchFanout.layer("ProviderServiceLive durable text batches", (it) => {
+  it.effect(
+    "publishes a shared combined journal row to consumers only after durable acceptance",
+    () =>
+      Effect.gen(function* () {
+        const provider = yield* ProviderService;
+        const threadId = asThreadId("thread-batch-fanout");
+        yield* provider.startSession(threadId, {
+          provider: "codex",
+          threadId,
+          runtimeMode: "full-access",
+        });
+        const release = yield* Deferred.make<void>();
+        batchFanoutRelease = Deferred.await(release);
+        batchFanoutEvents.length = 0;
+        const canonical: ProviderRuntimeEvent[] = [];
+        const persisted: Array<{
+          sequence: number;
+          event: ProviderRuntimeEvent;
+        }> = [];
+        yield* provider.streamEvents.pipe(
+          Stream.runForEach((event) =>
+            Effect.sync(() => {
+              canonical.push(event);
+            }),
+          ),
+          Effect.forkChild,
+        );
+        yield* provider.streamPersistedEvents!.pipe(
+          Stream.runForEach((event) =>
+            Effect.sync(() => {
+              persisted.push(event);
+            }),
+          ),
+          Effect.forkChild,
+        );
+        yield* sleep(20);
+        const turnId = asTurnId("turn-batch-fanout");
+        const first: ProviderRuntimeEvent = {
+          type: "content.delta",
+          eventId: asEventId("batch-fanout-first"),
+          provider: "codex",
+          createdAt: "2026-10-10T00:00:00.000Z",
+          threadId,
+          turnId,
+          itemId: RuntimeItemId.makeUnsafe("batch-fanout-item"),
+          payload: { streamKind: "assistant_text", delta: "A" },
+        };
+        batchFanout.codex.emit(first);
+        batchFanout.codex.emit({
+          ...first,
+          eventId: asEventId("batch-fanout-second"),
+          payload: { streamKind: "assistant_text", delta: "B" },
+        });
+        batchFanout.codex.emit({
+          ...first,
+          type: "turn.completed",
+          eventId: asEventId("batch-fanout-terminal"),
+          payload: { state: "completed" },
+        });
+        yield* waitUntil(() => batchFanoutEvents.length === 1);
+        const acceptedPayload = batchFanoutEvents[0]?.payload;
+        assert.equal(canonical.length, 0);
+        assert.equal(persisted.length, 0);
+        yield* Deferred.succeed(release, undefined);
+        batchFanoutRelease = Effect.void;
+        assert.deepEqual(acceptedPayload, {
+          streamKind: "assistant_text",
+          delta: "AB",
+        });
+        yield* waitUntil(() => persisted.length === 2);
+        assert.deepEqual(
+          canonical,
+          persisted.map((row) => row.event),
+        );
+        assert.deepEqual(
+          persisted.map((row) => row.sequence),
+          [1, 2],
+        );
+      }),
+  );
+});
+
+for (const stop of ["interrupt", "session", "dispose"] as const) {
+  const stopEvents: ProviderRuntimeEvent[] = [];
+  const stopBatch = makeProviderServiceLayer(
+    {
+      persistRuntimeEvent: (event) =>
+        Effect.sync(() => {
+          stopEvents.push(event);
+          return { sequence: stopEvents.length, event };
+        }),
+    },
+    { freshRuntimeEventDelivery: true },
+  );
+  stopBatch.layer(`ProviderServiceLive text flush on ${stop}`, (it) => {
+    it.effect(
+      "accepts admitted text before generation retirement without advancing the batch timer",
+      () =>
+        Effect.gen(function* () {
+          const provider = yield* ProviderService;
+          const directory = yield* ProviderSessionDirectory;
+          const threadId = asThreadId(`thread-batch-${stop}`);
+          yield* provider.startSession(threadId, {
+            provider: "codex",
+            threadId,
+            runtimeMode: "full-access",
+          });
+          const sent = yield* provider.sendTurn({ threadId, input: "brief" });
+          yield* stopBatch.codex.waitForRuntimeSubscribers();
+          const binding = Option.getOrThrow(yield* directory.getBinding(threadId));
+          const event: ProviderRuntimeEvent = {
+            type: "content.delta",
+            eventId: asEventId(`batch-${stop}-text`),
+            provider: "codex",
+            createdAt: "2026-10-10T00:00:00.000Z",
+            threadId,
+            turnId: sent.turnId,
+            lifecycleGeneration: binding.lifecycleGeneration,
+            payload: {
+              streamKind: "assistant_text",
+              delta: "Preserve this text.",
+            },
+          };
+          stopBatch.codex.emit(event);
+          yield* sleep(20);
+          assert.lengthOf(stopEvents, 0);
+          if (stop === "interrupt")
+            yield* provider.interruptTurn({ threadId, turnId: sent.turnId });
+          else if (stop === "session") yield* provider.stopSession({ threadId });
+          else yield* provider.closeRuntimeEvents;
+          assert.equal(
+            stopEvents.find((accepted) => accepted.eventId === event.eventId)?.payload,
+            event.payload,
+          );
+        }),
+    );
+  });
+}
+
+let stopRetryAttempts = 0;
+const stopRetryAccepted: ProviderRuntimeEvent[] = [];
+const stopRetry = makeProviderServiceLayer(
+  {
+    persistRuntimeEvent: (event) =>
+      Effect.suspend(() => {
+        if (event.type === "content.delta" && ++stopRetryAttempts === 1)
+          return Effect.fail(new Error("sqlite busy"));
+        stopRetryAccepted.push(event);
+        return Effect.succeed({ sequence: stopRetryAttempts, event });
+      }),
+    runtimeEventRetryBaseDelayMs: 1,
+    runtimeEventRetryMaxDelayMs: 1,
+  },
+  { freshRuntimeEventDelivery: true },
+);
+stopRetry.layer("ProviderServiceLive urgent Stop with text persistence retry", (it) => {
+  it.effect("starts native interruption before waiting for a failed text append", () =>
+    Effect.gen(function* () {
+      const provider = yield* ProviderService;
+      const directory = yield* ProviderSessionDirectory;
+      const threadId = asThreadId("thread-stop-text-retry");
+      yield* provider.startSession(threadId, {
+        provider: "codex",
+        threadId,
+        runtimeMode: "full-access",
+      });
+      const sent = yield* provider.sendTurn({ threadId, input: "brief" });
+      yield* stopRetry.codex.waitForRuntimeSubscribers();
+      const binding = Option.getOrThrow(yield* directory.getBinding(threadId));
+      stopRetry.codex.emit({
+        type: "content.delta",
+        eventId: asEventId("urgent-stop-text"),
+        provider: "codex",
+        createdAt: "2026-10-10T00:00:00.000Z",
+        threadId,
+        turnId: sent.turnId,
+        lifecycleGeneration: binding.lifecycleGeneration,
+        payload: {
+          streamKind: "assistant_text",
+          delta: "Preserved through Stop.",
+        },
+      });
+      yield* sleep(20);
+      const interrupted = yield* provider
+        .interruptTurn({ threadId, turnId: sent.turnId })
+        .pipe(Effect.forkChild);
+      yield* waitUntil(() => stopRetryAttempts === 1);
+      const nativeStartedBeforeRetry = stopRetry.codex.interruptTurn.mock.calls.length === 1;
+      yield* TestClock.adjust("1 millis");
+      yield* Fiber.join(interrupted);
+      assert.equal(nativeStartedBeforeRetry, true);
+      assert.equal(stopRetryAttempts, 2);
+      assert.deepEqual(
+        stopRetryAccepted
+          .filter((event) => event.type === "content.delta")
+          .map((event) => event.payload),
+        [
+          {
+            streamKind: "assistant_text",
+            delta: "Preserved through Stop.",
+          },
+        ],
+      );
+    }),
+  );
+});
+
+for (const stopKind of ["stopSession", "stopRuntimeSession"] as const) {
+  for (const stopFails of [false, true]) {
+    let appendAttempts = 0;
+    let acceptedText = Effect.void;
+    const acceptedEvents: ProviderRuntimeEvent[] = [];
+    const batchStop = makeProviderServiceLayer(
+      {
+        persistRuntimeEvent: (event) =>
+          Effect.suspend(() => {
+            if (event.type === "content.delta" && ++appendAttempts === 1)
+              return Effect.fail(new Error("sqlite busy during session stop"));
+            acceptedEvents.push(event);
+            return (event.type === "content.delta" ? acceptedText : Effect.void).pipe(
+              Effect.map(() => ({ sequence: acceptedEvents.length, event })),
+            );
+          }),
+        runtimeEventRetryBaseDelayMs: 1,
+        runtimeEventRetryMaxDelayMs: 1,
+      },
+      { freshRuntimeEventDelivery: true },
+    );
+    batchStop.layer(`ProviderServiceLive durable ${stopKind} (stopFails=${stopFails})`, (it) => {
+      it.effect(
+        "starts physical session stop before retry and drains under the old generation",
+        () =>
+          Effect.gen(function* () {
+            const provider = yield* ProviderService;
+            const directory = yield* ProviderSessionDirectory;
+            const threadId = asThreadId(`thread-durable-${stopKind}-${stopFails}`);
+            yield* provider.startSession(threadId, {
+              provider: "codex",
+              threadId,
+              runtimeMode: "full-access",
+            });
+            const sent = yield* provider.sendTurn({
+              threadId,
+              input: "brief",
+            });
+            yield* batchStop.codex.waitForRuntimeSubscribers();
+            const binding = Option.getOrThrow(yield* directory.getBinding(threadId));
+            const textDrained = yield* Deferred.make<void>();
+            acceptedText = Deferred.succeed(textDrained, undefined).pipe(Effect.asVoid);
+            let physicalStopStarted = false;
+            const originalStop = batchStop.codex.stopSession.getMockImplementation()!;
+            const stopError = new ProviderAdapterProcessError({
+              provider: "codex",
+              threadId,
+              detail: "session teardown could not prove exit",
+            });
+            batchStop.codex.stopSession.mockImplementation((stoppedThreadId) =>
+              Effect.gen(function* () {
+                physicalStopStarted = true;
+                if (stopFails) return yield* Effect.fail(stopError);
+                // A teardown may await its runtime consumer. Serially awaiting
+                // the adapter before flushing would strand this drain too.
+                yield* Deferred.await(textDrained);
+                yield* originalStop(stoppedThreadId);
+              }),
+            );
+            const first: ProviderRuntimeEvent = {
+              type: "content.delta",
+              eventId: asEventId(`durable-${stopKind}-${stopFails}-first`),
+              provider: "codex",
+              providerInstanceId: binding.providerInstanceId,
+              threadId,
+              turnId: sent.turnId,
+              lifecycleGeneration: binding.lifecycleGeneration,
+              createdAt: "2026-10-10T00:00:00.000Z",
+              payload: { streamKind: "assistant_text", delta: "A" },
+            };
+            batchStop.codex.emit(first);
+            batchStop.codex.emit({
+              ...first,
+              eventId: asEventId(`durable-${stopKind}-${stopFails}-second`),
+              payload: { streamKind: "assistant_text", delta: "B" },
+            });
+            yield* sleep(20);
+            assert.lengthOf(acceptedEvents, 0);
+            const stop = provider[stopKind];
+            if (stop === undefined) assert.fail(`Expected ${stopKind} implementation`);
+            const stopping = yield* stop({ threadId }).pipe(Effect.exit, Effect.forkChild);
+            yield* waitUntil(() => appendAttempts === 1);
+            const physicalStopStartedBeforeRetry = physicalStopStarted;
+            const bindingDuringRetry = Option.getOrThrow(yield* directory.getBinding(threadId));
+            yield* TestClock.adjust("1 millis");
+            const stopExit = yield* Fiber.join(stopping);
+            assert.equal(physicalStopStartedBeforeRetry, true);
+            assert.equal(bindingDuringRetry.lifecycleGeneration, binding.lifecycleGeneration);
+            assert.equal(appendAttempts, 2);
+            assert.deepEqual(acceptedEvents, [
+              {
+                ...first,
+                payload: { streamKind: "assistant_text", delta: "AB" },
+              },
+            ]);
+            const finalBinding = yield* directory.getBinding(threadId);
+            if (stopFails) {
+              assert.equal(Exit.isFailure(stopExit), true);
+              if (Exit.isFailure(stopExit))
+                assert.match(Cause.pretty(stopExit.cause), /could not prove exit/);
+              assert.equal(
+                Option.getOrThrow(finalBinding).lifecycleGeneration,
+                binding.lifecycleGeneration,
+              );
+              assert.equal(Option.getOrThrow(finalBinding).status, binding.status);
+            } else {
+              assert.equal(Exit.isSuccess(stopExit), true);
+              if (stopKind === "stopSession") assert.equal(Option.isNone(finalBinding), true);
+              else {
+                const stoppedBinding = Option.getOrThrow(finalBinding);
+                assert.equal(stoppedBinding.status, "stopped");
+                assert.notEqual(stoppedBinding.lifecycleGeneration, binding.lifecycleGeneration);
+              }
+            }
+          }),
+      );
+    });
+  }
+}
+
+const originalIdEvents: ProviderRuntimeEvent[] = [];
+const originalIdFanout = makeProviderServiceLayer({
+  persistRuntimeEvent: (event) =>
+    Effect.sync(() => {
+      originalIdEvents.push(event);
+      return { sequence: originalIdEvents.length, event };
+    }),
+});
+originalIdFanout.layer("ProviderServiceLive original delta identities", (it) => {
+  it.effect("keeps every original delta for an adapter without fresh-ids-once capability", () =>
+    Effect.gen(function* () {
+      const provider = yield* ProviderService;
+      const threadId = asThreadId("thread-original-ids");
+      yield* provider.startSession(threadId, {
+        provider: "codex",
+        threadId,
+        runtimeMode: "full-access",
+      });
+      yield* originalIdFanout.codex.waitForRuntimeSubscribers();
+      originalIdEvents.length = 0;
+      const first: ProviderRuntimeEvent = {
+        type: "content.delta",
+        eventId: asEventId("original-first"),
+        provider: "codex",
+        createdAt: "2026-10-10T00:00:00.000Z",
+        threadId,
+        turnId: asTurnId("turn-original-ids"),
+        payload: { streamKind: "assistant_text", delta: "A" },
+      };
+      originalIdFanout.codex.emit(first);
+      originalIdFanout.codex.emit({
+        ...first,
+        eventId: asEventId("original-second"),
+        payload: { streamKind: "assistant_text", delta: "B" },
+      });
+      yield* waitUntil(() => originalIdEvents.length === 2);
+      assert.deepEqual(
+        originalIdEvents.map((event) => event.eventId),
+        ["original-first", "original-second"],
+      );
+      assert.deepEqual(
+        originalIdEvents.map((event) => event.payload),
+        [
+          { streamKind: "assistant_text", delta: "A" },
+          { streamKind: "assistant_text", delta: "B" },
+        ],
+      );
     }),
   );
 });
@@ -7534,7 +9104,9 @@ validation.layer("ProviderServiceLive validation", (it) => {
       assert.equal(Option.isSome(binding), true);
       if (Option.isSome(binding)) {
         assert.equal(binding.value.provider, "customFork");
-        assert.deepEqual(binding.value.resumeCursor, { resume: "custom-driver-cursor" });
+        assert.deepEqual(binding.value.resumeCursor, {
+          resume: "custom-driver-cursor",
+        });
       }
 
       const profile = yield* provider.getPersistedSessionProfile(threadId);
@@ -7760,7 +9332,9 @@ providerDisabledAfterInitialCheck.layer("ProviderServiceLive enablement race", (
   );
 });
 
-const boundedFanout = makeProviderServiceLayer({ runtimeEventBufferCapacity: 1 });
+const boundedFanout = makeProviderServiceLayer({
+  runtimeEventBufferCapacity: 1,
+});
 it.effect("ProviderServiceLive starts independent provider teardown concurrently", () =>
   Effect.gen(function* () {
     const shutdown = makeProviderServiceLayer();
@@ -7975,5 +9549,193 @@ liveFallback.layer("ProviderServiceLive live-fallback settled turns", (it) => {
       const payload = binding?.runtimePayload as Record<string, unknown> | undefined;
       assert.notEqual(payload?.activeTurnId, asTurnId("turn-many-settled-1"));
     }),
+  );
+});
+
+unboundStoppedOpenCodeRouting.layer(
+  "ProviderServiceLive unbound OpenCode stopped retention",
+  (it) => {
+    it.effect("does not route an unbound stopped context through the live-startup fallback", () =>
+      Effect.gen(function* () {
+        const provider = yield* ProviderService;
+        const threadId = asThreadId("thread-opencode-stopped-unbound");
+        yield* unboundStoppedOpenCodeRouting.openCode.startSession({
+          provider: "opencode",
+          threadId,
+          runtimeMode: "full-access",
+        });
+        unboundStoppedOpenCodeRouting.openCode.retainStopped(threadId);
+        unboundStoppedOpenCodeRouting.openCode.startSession.mockClear();
+        unboundStoppedOpenCodeRouting.openCode.sendTurn.mockClear();
+
+        const result = yield* Effect.result(provider.sendTurn({ threadId, input: "recover" }));
+        assertFailure(
+          result,
+          new ProviderValidationError({
+            operation: "ProviderService.sendTurn",
+            issue: `Cannot route thread '${threadId}' because no persisted provider binding exists.`,
+            reason: "runtime-unavailable",
+          }),
+        );
+        assert.equal(unboundStoppedOpenCodeRouting.openCode.startSession.mock.calls.length, 0);
+        assert.equal(unboundStoppedOpenCodeRouting.openCode.sendTurn.mock.calls.length, 0);
+      }),
+    );
+  },
+);
+
+stoppedOpenCodeRouting.layer("ProviderServiceLive OpenCode stopped retention", (it) => {
+  it.effect("PR1160 TASK-06 recovers a stopped-retained OpenCode session for sendTurn", () =>
+    Effect.gen(function* () {
+      const provider = yield* ProviderService;
+      const threadId = asThreadId("thread-opencode-stopped-retained");
+
+      const initial = yield* provider.startSession(threadId, {
+        provider: "opencode",
+        threadId,
+        cwd: "/tmp/opencode-stopped-retained",
+        runtimeMode: "full-access",
+      });
+      assert.equal(yield* stoppedOpenCodeRouting.openCode.hasSession(threadId), true);
+
+      stoppedOpenCodeRouting.openCode.retainStopped(threadId);
+      assert.equal(yield* stoppedOpenCodeRouting.openCode.hasSession(threadId), false);
+      const retained = yield* stoppedOpenCodeRouting.openCode.listSessions();
+      assert.equal(retained.length, 1);
+      assert.equal(retained[0]?.threadId, threadId);
+
+      stoppedOpenCodeRouting.openCode.startSession.mockClear();
+      stoppedOpenCodeRouting.openCode.sendTurn.mockClear();
+
+      const turn = yield* provider.sendTurn({
+        threadId,
+        input: "recover",
+        attachments: [],
+      });
+
+      assert.equal(turn.threadId, threadId);
+      assert.equal(stoppedOpenCodeRouting.openCode.startSession.mock.calls.length, 1);
+      const resumeInput = stoppedOpenCodeRouting.openCode.startSession.mock.calls[0]?.[0];
+      assert.deepEqual(resumeInput?.resumeCursor, initial.resumeCursor);
+      assert.equal(stoppedOpenCodeRouting.openCode.sendTurn.mock.calls.length, 1);
+      assert.equal(yield* stoppedOpenCodeRouting.openCode.hasSession(threadId), true);
+    }),
+  );
+
+  it.effect(
+    "PR1160 TASK-06 fails explicitly when a stopped-retained OpenCode session has no resume state",
+    () =>
+      Effect.gen(function* () {
+        const provider = yield* ProviderService;
+        const directory = yield* ProviderSessionDirectory;
+        const threadId = asThreadId("thread-opencode-stopped-no-resume");
+
+        yield* stoppedOpenCodeRouting.openCode.startSession({
+          provider: "opencode",
+          threadId,
+          runtimeMode: "full-access",
+        });
+        stoppedOpenCodeRouting.openCode.retainStopped(threadId);
+        yield* directory.upsert({ threadId, provider: "opencode" });
+        stoppedOpenCodeRouting.openCode.startSession.mockClear();
+        stoppedOpenCodeRouting.openCode.sendTurn.mockClear();
+
+        const result = yield* Effect.result(
+          provider.sendTurn({ threadId, input: "recover", attachments: [] }),
+        );
+        assertFailure(
+          result,
+          new ProviderValidationError({
+            operation: "ProviderService.sendTurn",
+            issue: `Cannot recover thread '${threadId}' because no provider resume state is persisted.`,
+          }),
+        );
+        assert.equal(stoppedOpenCodeRouting.openCode.startSession.mock.calls.length, 0);
+        assert.equal(stoppedOpenCodeRouting.openCode.sendTurn.mock.calls.length, 0);
+      }),
+  );
+
+  it.effect(
+    "PR1160 TASK-07 rejects inactive control-plane calls for a stopped-retained OpenCode session",
+    () =>
+      Effect.gen(function* () {
+        const provider = yield* ProviderService;
+        const directory = yield* ProviderSessionDirectory;
+        const threadId = asThreadId("thread-opencode-stopped-control-plane");
+
+        yield* provider.startSession(threadId, {
+          provider: "opencode",
+          threadId,
+          runtimeMode: "full-access",
+        });
+        stoppedOpenCodeRouting.openCode.retainStopped(threadId);
+
+        const interruptResult = yield* Effect.result(provider.interruptTurn({ threadId }));
+        assertFailure(
+          interruptResult,
+          new ProviderValidationError({
+            operation: "ProviderService.interruptTurn",
+            issue: `Cannot interrupt thread '${threadId}' because its provider runtime is not active.`,
+          }),
+        );
+
+        const approvalResult = yield* Effect.result(
+          provider.respondToRequest({
+            threadId,
+            requestId: asRequestId("opencode-stopped-approval"),
+            decision: "accept",
+          }),
+        );
+        assertFailure(
+          approvalResult,
+          new ProviderValidationError({
+            operation: "ProviderService.respondToRequest",
+            issue:
+              "Cannot respond to request 'opencode-stopped-approval' because the provider runtime is not active.",
+            reason: "runtime-unavailable",
+          }),
+        );
+        assert.equal(stoppedOpenCodeRouting.openCode.interruptTurn.mock.calls.length, 0);
+        assert.equal(stoppedOpenCodeRouting.openCode.respondToRequest.mock.calls.length, 0);
+        const binding = Option.getOrUndefined(yield* directory.getBinding(threadId));
+        assert.equal(binding?.provider, "opencode");
+      }),
+  );
+});
+
+stoppedOpenCodeDisabledRouting.layer("ProviderServiceLive OpenCode disabled provider", (it) => {
+  it.effect(
+    "PR1160 TASK-06 rejects recovery of a stopped-retained OpenCode session while disabled",
+    () =>
+      Effect.gen(function* () {
+        const provider = yield* ProviderService;
+        const directory = yield* ProviderSessionDirectory;
+        const threadId = asThreadId("thread-opencode-stopped-disabled");
+
+        yield* stoppedOpenCodeDisabledRouting.openCode.startSession({
+          provider: "opencode",
+          threadId,
+          runtimeMode: "full-access",
+        });
+        stoppedOpenCodeDisabledRouting.openCode.retainStopped(threadId);
+        yield* directory.upsert({
+          threadId,
+          provider: "opencode",
+          resumeCursor: { opaque: "resume-disabled-opencode" },
+          runtimeMode: "full-access",
+        });
+        stoppedOpenCodeDisabledRouting.openCode.startSession.mockClear();
+        stoppedOpenCodeDisabledRouting.openCode.sendTurn.mockClear();
+
+        const result = yield* Effect.result(
+          provider.sendTurn({ threadId, input: "recover", attachments: [] }),
+        );
+        assert.equal(result._tag, "Failure");
+        if (result._tag !== "Failure") return;
+        assert.equal(result.failure._tag, "ProviderValidationError");
+        assert.equal(result.failure.message.includes("disabled"), true);
+        assert.equal(stoppedOpenCodeDisabledRouting.openCode.startSession.mock.calls.length, 0);
+        assert.equal(stoppedOpenCodeDisabledRouting.openCode.sendTurn.mock.calls.length, 0);
+      }),
   );
 });

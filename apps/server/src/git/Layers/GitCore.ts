@@ -56,6 +56,11 @@ import {
   type GitWorkingTreePatch,
 } from "../Services/GitCore.ts";
 import { ServerConfig } from "../../config.ts";
+import {
+  gitSubcommand,
+  tryWithGitCommandAdmission,
+  withGitCommandAdmission,
+} from "./GitCommandAdmission.ts";
 
 const DEFAULT_TIMEOUT_MS = 30_000;
 const DEFAULT_MAX_OUTPUT_BYTES = 1_000_000;
@@ -73,7 +78,7 @@ const STATUS_UPSTREAM_REFRESH_FAILURE_INTERVAL_MAX = Duration.seconds(300);
 // latency). Align with the success refresh interval.
 const STATUS_UPSTREAM_REFRESH_TIMEOUT = Duration.seconds(15);
 const STATUS_UPSTREAM_REFRESH_CACHE_CAPACITY = 2_048;
-type StatusUpstreamRefreshResult = "refreshed" | "failed";
+type StatusUpstreamRefreshResult = "refreshed" | "failed" | "skipped";
 
 interface StatusUpstreamRefreshCacheKeyFields {
   readonly cwd: string;
@@ -100,6 +105,7 @@ export function makeStatusUpstreamRefreshCacheTimeToLive() {
       key: StatusUpstreamRefreshCacheKeyFields,
     ): Duration.Duration {
       const mapKey = statusUpstreamRefreshBackoffMapKey(key);
+      if (Exit.isSuccess(exit) && exit.value === "skipped") return Duration.seconds(1);
       if (Exit.isSuccess(exit) && exit.value === "refreshed") {
         consecutiveFailures.delete(mapKey);
         return STATUS_UPSTREAM_REFRESH_INTERVAL;
@@ -135,6 +141,13 @@ const UNCOMMITTED_BLAME_RESULT: GitBlameLineResult = {
 const WORKING_TREE_DIFF_TIMEOUT_MS = 15_000;
 const BLAME_LINE_TIMEOUT_MS = 10_000;
 const MAX_UNTRACKED_DIFF_CONCURRENCY = 4;
+// Git's `buffer_is_binary` sniffs this many leading bytes for a NUL.
+const GIT_BINARY_SNIFF_BYTES = 8000;
+// Default `core.bigFileThreshold`: Git diffs larger blobs as binary.
+const GIT_BIG_FILE_THRESHOLD_BYTES = 512 * 1024 * 1024;
+const UNTRACKED_NUMSTAT_READ_CHUNK_BYTES = 64 * 1024;
+// Budget for paths passed on one `check-attr` command line (Windows caps at 32K chars).
+const CHECK_ATTR_ARGUMENT_BUDGET_BYTES = 16 * 1024;
 const MAX_QUEUED_REPOSITORY_MUTATIONS = 64;
 const MOVE_AWARE_WORKING_TREE_STATUS_TIMEOUT_MS = 15_000;
 const AUTO_DETACHED_WORKTREE_DIRNAME = "synara";
@@ -198,6 +211,74 @@ function hasNodeErrorCode(cause: unknown, code: string): boolean {
     "code" in cause &&
     (cause as { code?: unknown }).code === code
   );
+}
+
+const isVanishedPathError = (cause: unknown) =>
+  hasNodeErrorCode(cause, "ENOENT") || hasNodeErrorCode(cause, "ENOTDIR");
+
+/**
+ * Line count Git's `diff --no-index --numstat /dev/null <path>` reports for an
+ * untracked path, read in fixed-size chunks so a large file is never held whole.
+ * Returns "binary" where Git prints `-\t-` and null when the path vanished.
+ * A symbolic link counts its target string, as Git diffs links without following them.
+ */
+async function readUntrackedNumstatLines(absolutePath: string): Promise<number | "binary" | null> {
+  const stat = await nodeFs.lstat(absolutePath).catch((cause: unknown) => {
+    if (isVanishedPathError(cause)) return null;
+    throw cause;
+  });
+  if (stat === null) return null;
+  if (stat.isSymbolicLink()) {
+    const target = await nodeFs
+      .readlink(absolutePath, { encoding: "buffer" })
+      .catch((cause: unknown) => {
+        if (isVanishedPathError(cause)) return null;
+        throw cause;
+      });
+    return target === null ? null : countTextFileLines(new Uint8Array(target));
+  }
+  if (!stat.isFile()) {
+    // Git cannot diff a directory (e.g. an untracked nested repository) against /dev/null.
+    throw new Error(`Could not access '${absolutePath}': not a regular file`);
+  }
+  if (stat.size > GIT_BIG_FILE_THRESHOLD_BYTES) return "binary";
+  const handle = await nodeFs.open(absolutePath, "r").catch((cause: unknown) => {
+    if (isVanishedPathError(cause)) return null;
+    throw cause;
+  });
+  if (handle === null) return null;
+  try {
+    const buffer = Buffer.allocUnsafe(UNTRACKED_NUMSTAT_READ_CHUNK_BYTES);
+    let offset = 0;
+    let lineFeeds = 0;
+    let lastByte = -1;
+    while (true) {
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, offset);
+      if (bytesRead === 0) break;
+      const chunk = buffer.subarray(0, bytesRead);
+      if (
+        offset < GIT_BINARY_SNIFF_BYTES &&
+        chunk.subarray(0, GIT_BINARY_SNIFF_BYTES - offset).includes(0)
+      ) {
+        return "binary";
+      }
+      for (let index = chunk.indexOf(10); index >= 0; index = chunk.indexOf(10, index + 1)) {
+        lineFeeds += 1;
+      }
+      lastByte = chunk[bytesRead - 1]!;
+      offset += bytesRead;
+    }
+    if (offset === 0) return 0;
+    return lastByte === 10 ? lineFeeds : lineFeeds + 1;
+  } finally {
+    await handle.close();
+  }
+}
+
+/** One `diff --no-index --numstat -z` record, byte-for-byte as Git prints it. */
+function formatUntrackedNumstatRecord(filePath: string, lines: number | "binary"): string {
+  const counts = lines === "binary" ? "-\t-" : `${lines}\t0`;
+  return `${counts}\t\0/dev/null\0${filePath}\0`;
 }
 
 /** Returns the longest UTF-8 prefix that fits without splitting a code point. */
@@ -910,6 +991,37 @@ export const makeGitCore = (options?: { executeOverride?: GitCoreShape["execute"
       });
     }
 
+    const executeWithoutAdmission = execute;
+    const prepareCommandInput = (input: ExecuteGitInput): ExecuteGitInput => {
+      const subcommand = gitSubcommand(input.args);
+      return {
+        ...input,
+        args: [...input.args],
+        ...(subcommand === "push" ||
+        subcommand === "fetch" ||
+        subcommand === "pull" ||
+        subcommand === "clone"
+          ? { env: { ...input.env, GIT_TERMINAL_PROMPT: "0" } }
+          : {}),
+      };
+    };
+    execute = (input) =>
+      Effect.suspend(() => {
+        const commandInput = prepareCommandInput(input);
+        return withGitCommandAdmission(
+          commandInput,
+          Effect.suspend(() => executeWithoutAdmission(commandInput)),
+        );
+      });
+    const tryExecute = (input: ExecuteGitInput) =>
+      Effect.suspend(() => {
+        const commandInput = prepareCommandInput(input);
+        return tryWithGitCommandAdmission(
+          commandInput,
+          Effect.suspend(() => executeWithoutAdmission(commandInput)),
+        );
+      });
+
     const executeGit = (
       operation: string,
       cwd: string,
@@ -1172,16 +1284,22 @@ export const makeGitCore = (options?: { executeOverride?: GitCoreShape["execute"
 
     const resolveCurrentUpstream = (
       cwd: string,
+      immediate = false,
     ): Effect.Effect<
       { upstreamRef: string; remoteName: string; upstreamBranch: string } | null,
       GitCommandError
     > =>
       Effect.gen(function* () {
-        const upstreamRef = yield* runGitStdout(
-          "GitCore.resolveCurrentUpstream",
-          cwd,
-          ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"],
-          true,
+        const args = ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"];
+        const upstreamRef = yield* (
+          immediate
+            ? tryExecute({
+                operation: "GitCore.resolveCurrentUpstream",
+                cwd,
+                args,
+                allowNonZeroExit: true,
+              }).pipe(Effect.map((result) => (Option.isSome(result) ? result.value.stdout : "")))
+            : runGitStdout("GitCore.resolveCurrentUpstream", cwd, args, true)
         ).pipe(Effect.map((stdout) => stdout.trim()));
 
         if (upstreamRef.length === 0 || upstreamRef === "@{upstream}") {
@@ -1205,32 +1323,42 @@ export const makeGitCore = (options?: { executeOverride?: GitCoreShape["execute"
         };
       });
 
-    const fetchUpstreamRef = (
-      cwd: string,
-      upstream: { upstreamRef: string; remoteName: string; upstreamBranch: string },
-    ): Effect.Effect<void, GitCommandError> => {
-      const refspec = `+refs/heads/${upstream.upstreamBranch}:refs/remotes/${upstream.upstreamRef}`;
-      return runGit(
-        "GitCore.fetchUpstreamRef",
-        cwd,
-        ["fetch", "--quiet", "--no-tags", upstream.remoteName, refspec],
-        true,
-      );
-    };
-
     const fetchUpstreamRefForStatus = (
       cwd: string,
       upstream: { upstreamRef: string; remoteName: string; upstreamBranch: string },
-    ): Effect.Effect<void, GitCommandError> => {
+    ): Effect.Effect<StatusUpstreamRefreshResult, GitCommandError> => {
       const refspec = `+refs/heads/${upstream.upstreamBranch}:refs/remotes/${upstream.upstreamRef}`;
-      return executeGit(
-        "GitCore.fetchUpstreamRefForStatus",
+      // Explicit remote-tracking refs are sufficient for status. FETCH_HEAD
+      // belongs to user fetch workflows that may still be resolving its commit.
+      const args = [
+        "fetch",
+        "--quiet",
+        "--no-tags",
+        "--no-write-fetch-head",
+        upstream.remoteName,
+        refspec,
+      ];
+      return tryExecute({
+        operation: "GitCore.fetchUpstreamRefForStatus",
         cwd,
-        ["fetch", "--quiet", "--no-tags", upstream.remoteName, refspec],
-        {
-          timeoutMs: Duration.toMillis(STATUS_UPSTREAM_REFRESH_TIMEOUT),
-        },
-      ).pipe(Effect.asVoid);
+        args,
+        allowNonZeroExit: true,
+        timeoutMs: Duration.toMillis(STATUS_UPSTREAM_REFRESH_TIMEOUT),
+      }).pipe(
+        Effect.flatMap((result) => {
+          if (Option.isNone(result)) return Effect.succeed("skipped" as const);
+          if (result.value.code === 0) return Effect.succeed("refreshed" as const);
+          return Effect.fail(
+            createGitCommandError(
+              "GitCore.fetchUpstreamRefForStatus",
+              cwd,
+              args,
+              result.value.stderr.trim() ||
+                `${commandLabel(args)} failed: code=${result.value.code}`,
+            ),
+          );
+        }),
+      );
     };
 
     const upstreamRefreshPolicy = makeStatusUpstreamRefreshCacheTimeToLive();
@@ -1243,7 +1371,6 @@ export const makeGitCore = (options?: { executeOverride?: GitCoreShape["execute"
           remoteName: cacheKey.remoteName,
           upstreamBranch: cacheKey.upstreamBranch,
         }).pipe(
-          Effect.as("refreshed" as const),
           Effect.catch((cause) => {
             const failures = upstreamRefreshPolicy.getFailureCount(cacheKey);
             const logFields = {
@@ -1272,7 +1399,7 @@ export const makeGitCore = (options?: { executeOverride?: GitCoreShape["execute"
 
     const refreshStatusUpstreamIfStale = (cwd: string): Effect.Effect<void, GitCommandError> =>
       Effect.gen(function* () {
-        const upstream = yield* resolveCurrentUpstream(cwd);
+        const upstream = yield* resolveCurrentUpstream(cwd, true);
         if (!upstream) return;
         yield* Cache.get(
           statusUpstreamRefreshCache,
@@ -1285,12 +1412,13 @@ export const makeGitCore = (options?: { executeOverride?: GitCoreShape["execute"
         );
       });
 
-    const refreshCheckedOutBranchUpstream = (cwd: string): Effect.Effect<void, GitCommandError> =>
-      Effect.gen(function* () {
-        const upstream = yield* resolveCurrentUpstream(cwd);
-        if (!upstream) return;
-        yield* fetchUpstreamRef(cwd, upstream);
-      });
+    const scheduleStatusUpstreamRefresh = (cwd: string) =>
+      refreshStatusUpstreamIfStale(cwd).pipe(
+        Effect.catchIf(isMissingGitCwdError, () => Effect.void),
+        Effect.ignoreCause({ log: true }),
+        Effect.forkIn(statusRefreshScope),
+        Effect.asVoid,
+      );
 
     const resolveDefaultBranchName = (
       cwd: string,
@@ -1563,10 +1691,7 @@ export const makeGitCore = (options?: { executeOverride?: GitCoreShape["execute"
         }
 
         if (refreshUpstream) {
-          yield* refreshStatusUpstreamIfStale(cwd).pipe(
-            Effect.catchIf(isMissingGitCwdError, () => Effect.void),
-            Effect.ignoreCause({ log: true }),
-          );
+          yield* scheduleStatusUpstreamRefresh(cwd);
         }
 
         const statusStdout = yield* runGitNulMetadata("GitCore.statusDetails.status", cwd, [
@@ -1741,7 +1866,7 @@ export const makeGitCore = (options?: { executeOverride?: GitCoreShape["execute"
 
     const readActionStatus: GitCoreShape["readActionStatus"] = (cwd) =>
       Effect.gen(function* () {
-        yield* refreshStatusUpstreamIfStale(cwd).pipe(Effect.ignoreCause({ log: true }));
+        yield* scheduleStatusUpstreamRefresh(cwd);
         const headers: string[] = [];
         let hasWorkingTreeChanges = false;
         yield* executeGit(
@@ -1824,11 +1949,7 @@ export const makeGitCore = (options?: { executeOverride?: GitCoreShape["execute"
       Effect.gen(function* () {
         const details = yield* readStatusDetails(input.cwd, false);
         if (details.hasUpstream) {
-          yield* refreshStatusUpstreamIfStale(input.cwd).pipe(
-            Effect.catchIf(isMissingGitCwdError, () => Effect.void),
-            Effect.ignoreCause({ log: true }),
-            Effect.forkIn(statusRefreshScope),
-          );
+          yield* scheduleStatusUpstreamRefresh(input.cwd);
         }
         return {
           branch: details.branch,
@@ -1896,6 +2017,8 @@ export const makeGitCore = (options?: { executeOverride?: GitCoreShape["execute"
                 "--no-index",
                 "--patch",
                 "--no-color",
+                "--no-ext-diff",
+                "--no-textconv",
                 "--src-prefix=a/",
                 "--dst-prefix=b/",
                 "--",
@@ -1932,10 +2055,52 @@ export const makeGitCore = (options?: { executeOverride?: GitCoreShape["execute"
       );
     };
 
-    // `git diff --no-index` exits 1 both when it found differences (the expected
-    // outcome for an untracked file vs /dev/null) and when it could not read the
-    // path (e.g. the file vanished between `ls-files` and the diff). Only the former
-    // may be treated as success: it produces a numstat record.
+    // Keep explicit attributes for the fallback: drivers and forced text override
+    // Git's default NUL sniff. One `check-attr` per argument budget.
+    const readDiffAttributes = (
+      cwd: string,
+      operationPrefix: string,
+      files: ReadonlyArray<string>,
+    ) =>
+      Effect.gen(function* () {
+        const batches: string[][] = [];
+        let batch: string[] = [];
+        let batchBytes = 0;
+        for (const filePath of files) {
+          const bytes = Buffer.byteLength(filePath) + 1;
+          if (batch.length > 0 && batchBytes + bytes > CHECK_ATTR_ARGUMENT_BUDGET_BYTES) {
+            batches.push(batch);
+            batch = [];
+            batchBytes = 0;
+          }
+          batch.push(filePath);
+          batchBytes += bytes;
+        }
+        if (batch.length > 0) batches.push(batch);
+        const attributes = new Map<string, string>();
+        for (const paths of batches) {
+          const result = yield* executeGit(
+            `${operationPrefix}.untrackedAttributes`,
+            cwd,
+            ["check-attr", "-z", "diff", "--", ...paths],
+            { timeoutMs: WORKING_TREE_DIFF_TIMEOUT_MS },
+          );
+          // `-z` output is `<path>\0<attribute>\0<value>\0` per path.
+          const fields = result.stdout.split("\0");
+          for (let index = 0; index + 2 < fields.length; index += 3) {
+            if (fields[index + 2] !== "unspecified") {
+              attributes.set(fields[index]!, fields[index + 2]!);
+            }
+          }
+        }
+        return attributes;
+      });
+
+    // Numstat records for untracked files, equal to `git diff --no-index --numstat -z
+    // -- /dev/null <file>` but computed in-process (one Git process per file cost
+    // ~1 s of CPU per call with 200 untracked files). A file that vanished after
+    // listing has nothing to count and is skipped; any other read failure surfaces
+    // instead of undercounting.
     const readUntrackedNumstats = (
       cwd: string,
       operationPrefix: string,
@@ -1946,35 +2111,88 @@ export const makeGitCore = (options?: { executeOverride?: GitCoreShape["execute"
         : listUntrackedFiles(cwd, operationPrefix);
       return resolveFiles.pipe(
         Effect.flatMap((untrackedFiles) =>
-          Effect.forEach(
-            untrackedFiles,
-            (filePath) => {
-              const operation = `${operationPrefix}.untrackedNumstat`;
-              const args = ["diff", "--no-index", "--numstat", "-z", "--", "/dev/null", filePath];
-              return executeGit(operation, cwd, args, {
-                allowNonZeroExit: true,
-                timeoutMs: WORKING_TREE_DIFF_TIMEOUT_MS,
-              }).pipe(
-                Effect.flatMap((result) => {
-                  const stderr = result.stderr.trim();
-                  if (isSuccessfulNoIndexDiff(result)) {
-                    return Effect.succeed(result.stdout);
-                  }
-                  return Effect.fail(
-                    createGitCommandError(
-                      operation,
-                      cwd,
-                      args,
-                      stderr.length > 0
-                        ? stderr
-                        : `${commandLabel(args)} failed: code=${result.code ?? "null"}`,
+          Effect.gen(function* () {
+            if (untrackedFiles.length === 0) return [];
+            const diffAttributes = yield* readDiffAttributes(cwd, operationPrefix, untrackedFiles);
+            const threshold = yield* executeGit(
+              `${operationPrefix}.untrackedThreshold`,
+              cwd,
+              ["config", "--get", "core.bigFileThreshold"],
+              { allowNonZeroExit: true, timeoutMs: WORKING_TREE_DIFF_TIMEOUT_MS },
+            );
+            if (threshold.code !== 0 && threshold.code !== 1) {
+              return yield* createGitCommandError(
+                `${operationPrefix}.untrackedThreshold`,
+                cwd,
+                ["config", "--get", "core.bigFileThreshold"],
+                threshold.stderr.trim() || "Could not read Git's large-file threshold.",
+              );
+            }
+            const records = yield* Effect.forEach(
+              untrackedFiles,
+              (filePath) => {
+                // Defer configured semantics to Git rather than approximating
+                // every diff driver or size setting in the fast path.
+                if (threshold.code === 0 || diffAttributes.has(filePath)) {
+                  const operation = `${operationPrefix}.untrackedNumstat`;
+                  const args = [
+                    "diff",
+                    "--no-index",
+                    "--numstat",
+                    "-z",
+                    "--",
+                    "/dev/null",
+                    filePath,
+                  ];
+                  return executeGit(operation, cwd, args, {
+                    allowNonZeroExit: true,
+                    timeoutMs: WORKING_TREE_DIFF_TIMEOUT_MS,
+                  }).pipe(
+                    Effect.flatMap((result) =>
+                      Effect.gen(function* () {
+                        if (isSuccessfulNoIndexDiff(result)) return result.stdout;
+                        // Git also exits 1 for unreadable paths. Only a confirmed
+                        // vanished path may be skipped, just like the fast reader.
+                        if (result.code === 1 && result.stdout.length === 0) {
+                          const vanished = yield* Effect.promise(() =>
+                            nodeFs.lstat(nodePath.join(cwd, filePath)).then(
+                              () => false,
+                              (cause: unknown) => isVanishedPathError(cause),
+                            ),
+                          );
+                          if (vanished) return null;
+                        }
+                        return yield* createGitCommandError(
+                          operation,
+                          cwd,
+                          args,
+                          result.stderr.trim() ||
+                            `${commandLabel(args)} failed: code=${result.code ?? "null"}`,
+                        );
+                      }),
                     ),
                   );
-                }),
-              );
-            },
-            { concurrency: MAX_UNTRACKED_DIFF_CONCURRENCY },
-          ),
+                }
+                return Effect.tryPromise({
+                  try: () => readUntrackedNumstatLines(nodePath.join(cwd, filePath)),
+                  catch: (cause) =>
+                    createGitCommandError(
+                      `${operationPrefix}.untrackedNumstat`,
+                      cwd,
+                      ["diff", "--no-index", "--numstat", "-z", "--", "/dev/null", filePath],
+                      `Could not read untracked file '${filePath}': ${cause instanceof Error ? cause.message : String(cause)}`,
+                      cause,
+                    ),
+                }).pipe(
+                  Effect.map((lines) =>
+                    lines === null ? null : formatUntrackedNumstatRecord(filePath, lines),
+                  ),
+                );
+              },
+              { concurrency: MAX_UNTRACKED_DIFF_CONCURRENCY },
+            );
+            return records.filter((record): record is string => record !== null);
+          }),
         ),
       );
     };
@@ -2022,7 +2240,16 @@ export const makeGitCore = (options?: { executeOverride?: GitCoreShape["execute"
         const tracked = yield* executeGit(
           "GitCore.readUnstagedPatch.trackedPatch",
           cwd,
-          ["diff", "--relative", "--patch", "--no-color", "--no-ext-diff"],
+          [
+            "diff",
+            "--relative",
+            "--patch",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+          ],
           {
             allowNonZeroExit: true,
             timeoutMs: WORKING_TREE_DIFF_TIMEOUT_MS,
@@ -2044,7 +2271,17 @@ export const makeGitCore = (options?: { executeOverride?: GitCoreShape["execute"
       executeGit(
         "GitCore.readStagedPatch",
         cwd,
-        ["diff", "--cached", "--relative", "--patch", "--no-color", "--no-ext-diff"],
+        [
+          "diff",
+          "--cached",
+          "--relative",
+          "--patch",
+          "--no-color",
+          "--no-ext-diff",
+          "--no-textconv",
+          "--src-prefix=a/",
+          "--dst-prefix=b/",
+        ],
         {
           allowNonZeroExit: true,
           timeoutMs: WORKING_TREE_DIFF_TIMEOUT_MS,
@@ -2175,6 +2412,9 @@ export const makeGitCore = (options?: { executeOverride?: GitCoreShape["execute"
             "--patch",
             "--no-color",
             "--no-ext-diff",
+            "--no-textconv",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
             headExists ? "HEAD" : EMPTY_TREE_OBJECT_ID,
             ...(filePath === undefined ? [] : ["--", ...paths.map((path) => `:(literal)${path}`)]),
           ],
@@ -2274,7 +2514,18 @@ export const makeGitCore = (options?: { executeOverride?: GitCoreShape["execute"
         const tracked = yield* executeGit(
           "GitCore.readBranchPatch.trackedPatch",
           cwd,
-          ["diff", "--relative", "--patch", "--minimal", "--no-color", "--no-ext-diff", mergeBase],
+          [
+            "diff",
+            "--relative",
+            "--patch",
+            "--minimal",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            mergeBase,
+          ],
           {
             timeoutMs: WORKING_TREE_DIFF_TIMEOUT_MS,
             maxOutputBytes: 10_000_000,
@@ -2505,7 +2756,17 @@ export const makeGitCore = (options?: { executeOverride?: GitCoreShape["execute"
               const tracked = yield* executeGit(
                 "GitCore.readRefPatch.trackedPatch",
                 cwd,
-                ["diff", "--relative", "--patch", "--no-color", "--no-ext-diff", resolvedRef],
+                [
+                  "diff",
+                  "--relative",
+                  "--patch",
+                  "--no-color",
+                  "--no-ext-diff",
+                  "--no-textconv",
+                  "--src-prefix=a/",
+                  "--dst-prefix=b/",
+                  resolvedRef,
+                ],
                 {
                   env,
                   timeoutMs: WORKING_TREE_DIFF_TIMEOUT_MS,
@@ -2706,7 +2967,7 @@ export const makeGitCore = (options?: { executeOverride?: GitCoreShape["execute"
         const stagedPatch = yield* executeGit(
           "GitCore.prepareCommitContext.stagedPatch",
           cwd,
-          ["diff", "--cached", "--patch", "--minimal"],
+          ["diff", "--cached", "--patch", "--minimal", "--no-ext-diff", "--no-textconv"],
           GIT_MUTATION_OPTIONS,
         ).pipe(Effect.map((result) => result.stdout));
 
@@ -2923,7 +3184,7 @@ export const makeGitCore = (options?: { executeOverride?: GitCoreShape["execute"
             execute({
               operation: "GitCore.readRangeContext.diffPatch",
               cwd,
-              args: ["diff", "--patch", "--minimal", range],
+              args: ["diff", "--patch", "--minimal", "--no-ext-diff", "--no-textconv", range],
               maxOutputBytes: 10_000_000,
             }),
           ],
@@ -3256,13 +3517,22 @@ export const makeGitCore = (options?: { executeOverride?: GitCoreShape["execute"
             executeGit(
               "GitCore.readWorktreeStateHash.staged",
               cwd,
-              ["diff", "--cached", "--binary", "--full-index", "HEAD", "--"],
+              [
+                "diff",
+                "--cached",
+                "--binary",
+                "--full-index",
+                "--no-ext-diff",
+                "--no-textconv",
+                "HEAD",
+                "--",
+              ],
               { maxOutputBytes: WORKTREE_TRANSFER_MAX_OUTPUT_BYTES },
             ),
             executeGit(
               "GitCore.readWorktreeStateHash.unstaged",
               cwd,
-              ["diff", "--binary", "--full-index", "--"],
+              ["diff", "--binary", "--full-index", "--no-ext-diff", "--no-textconv", "--"],
               { maxOutputBytes: WORKTREE_TRANSFER_MAX_OUTPUT_BYTES },
             ),
             listWorktreeTransferPaths(cwd),
@@ -3307,7 +3577,18 @@ export const makeGitCore = (options?: { executeOverride?: GitCoreShape["execute"
             executeGit(
               "GitCore.copyCheckoutChanges.patch",
               sourceCwd,
-              ["diff", "--binary", "--full-index", "HEAD", "--"],
+              [
+                "diff",
+                "--binary",
+                "--full-index",
+                "--no-color",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--src-prefix=a/",
+                "--dst-prefix=b/",
+                "HEAD",
+                "--",
+              ],
               { maxOutputBytes: WORKTREE_TRANSFER_MAX_OUTPUT_BYTES },
             ).pipe(Effect.map((result) => result.stdout)),
             listWorktreeTransferPaths(sourceCwd),
@@ -3402,7 +3683,18 @@ export const makeGitCore = (options?: { executeOverride?: GitCoreShape["execute"
             executeGit(
               "GitCore.snapshotWorktree.patch",
               input.cwd,
-              ["diff", "--binary", "--full-index", "HEAD", "--"],
+              [
+                "diff",
+                "--binary",
+                "--full-index",
+                "--no-color",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--src-prefix=a/",
+                "--dst-prefix=b/",
+                "HEAD",
+                "--",
+              ],
               { maxOutputBytes: WORKTREE_TRANSFER_MAX_OUTPUT_BYTES },
             ).pipe(Effect.map((result) => result.stdout)),
             listWorktreeTransferPaths(input.cwd),
@@ -4091,7 +4383,7 @@ export const makeGitCore = (options?: { executeOverride?: GitCoreShape["execute"
 
         // Refresh upstream refs in the background so checkout remains responsive.
         yield* Effect.forkScoped(
-          refreshCheckedOutBranchUpstream(input.cwd).pipe(Effect.ignoreCause({ log: true })),
+          refreshStatusUpstreamIfStale(input.cwd).pipe(Effect.ignoreCause({ log: true })),
         );
       });
 

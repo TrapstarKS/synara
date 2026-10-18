@@ -65,7 +65,6 @@ export function ComposerBackgroundTasksPanel({
 
   return (
     <ComposerStackedPanel
-      passthroughSideMargins
       attachedToPrevious={attachedToPrevious}
       data-testid="composer-background-tasks-panel"
     >

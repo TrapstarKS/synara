@@ -85,6 +85,7 @@ import {
 } from "~/lib/providerSetupStatus";
 import {
   hasReconciledServerProviderStatuses,
+  serverAllProviderUsageQueryOptions,
   serverConfigQueryOptions,
   serverQueryKeys,
   serverSettingsQueryOptions,
@@ -162,6 +163,7 @@ type ProviderInstallPasswordConfiguredKey =
 type ProviderInstallBooleanKey =
   | "claudeEnableArtifacts"
   | "claudeEnableChrome"
+  | "claudeConfirmColdCacheResume"
   | "openCodeExperimentalWebSockets";
 type ProviderInstallSelectKey = "chatGptTunnelMode";
 
@@ -288,6 +290,13 @@ const PROVIDER_INSTALL_SETTINGS: readonly ProviderInstallSettings[] = [
             message.
           </>
         ),
+      },
+      {
+        kind: "boolean",
+        settingsKey: "claudeConfirmColdCacheResume",
+        label: "Ask before resuming a long idle session",
+        description:
+          "Off by default, like Claude Code. When on, after 70 minutes without a response in a session of 100k tokens or more, hold your message and offer to resume from a summary. Messages from agents and automations are never held.",
       },
     ],
   },
@@ -994,6 +1003,7 @@ function providerInstanceConfigKey(field: ProviderInstallField): string | null {
     case "claudeEnableArtifacts":
     // The ChatGPT tunnel is an app-wide setting, not per-instance launch config.
     case "chatGptTunnelMode":
+    case "claudeConfirmColdCacheResume":
       return null;
     case "piAgentDir":
     case "ompAgentDir":
@@ -1097,6 +1107,19 @@ function ProviderAccountsControl(props: {
 }) {
   const provider = props.config.provider;
   const providerLabel = PROVIDER_DISPLAY_NAMES[provider];
+  const usageQuery = useQuery(
+    serverAllProviderUsageQueryOptions({ enabled: provider === "claudeAgent" }),
+  );
+  const usageByInstance = useMemo(
+    () =>
+      new Map(
+        (usageQuery.data ?? []).map((snapshot) => [
+          snapshot.instanceId ?? snapshot.provider,
+          snapshot,
+        ]),
+      ),
+    [usageQuery.data],
+  );
   const allAccounts = getProviderInstanceOptions(props.settings);
   // Default first, then the provider's other accounts by name.
   const accounts = allAccounts.filter((account) => account.provider === provider);
@@ -1231,17 +1254,11 @@ function ProviderAccountsControl(props: {
     );
     if (settingsPatch) props.updateSettings(settingsPatch);
   };
-  // The default account cannot be removed; this drops what was customized on it and
-  // leaves the launch overrides (custom models, environment) that live beside them.
+  // Restore appearance and enablement while retaining the account's name and launch overrides.
   const resetDefaultAccount = () => {
     const explicit = props.settings.providerInstances[provider];
     if (!explicit) return;
-    const {
-      displayName: _displayName,
-      accentColor: _accentColor,
-      enabled: _enabled,
-      ...rest
-    } = explicit;
+    const { accentColor: _accentColor, enabled: _enabled, ...rest } = explicit;
     const next = { ...props.settings.providerInstances } as Record<string, ProviderInstanceConfig>;
     if (Object.keys(rest).length > 1) {
       next[provider] = rest;
@@ -1497,7 +1514,11 @@ function ProviderAccountsControl(props: {
     const explicit = props.settings.providerInstances[instanceId];
     const legacyCodexAccountId = manageable?.legacyCodexAccountId ?? null;
     const liveStatus = props.providerStatusByInstance.get(instanceId);
-    const status = providerAccountStatusSummary({ status: liveStatus, enabled: account.enabled });
+    const status = providerAccountStatusSummary({
+      status: liveStatus,
+      enabled: account.enabled,
+      usageSnapshot: usageByInstance.get(instanceId),
+    });
     const cliCommand = account.isDefault
       ? provider === "claudeAgent"
         ? "claude"
@@ -1515,9 +1536,7 @@ function ProviderAccountsControl(props: {
     const defaultIsCustomized =
       account.isDefault &&
       explicit !== undefined &&
-      (explicit.displayName !== undefined ||
-        explicit.accentColor !== undefined ||
-        explicit.enabled === false);
+      (explicit.accentColor !== undefined || explicit.enabled === false);
     return (
       <div
         className={cn(
@@ -1727,6 +1746,7 @@ function ProviderAccountsControl(props: {
             const status = providerAccountStatusSummary({
               status: props.providerStatusByInstance.get(account.instanceId),
               enabled: account.enabled,
+              usageSnapshot: usageByInstance.get(account.instanceId),
             });
             return (
               <div
@@ -1790,7 +1810,9 @@ function ProviderAccountsControl(props: {
       <AddProviderAccountDialog
         open={addDialogOpen}
         onOpenChange={setAddDialogOpen}
-        providers={PROVIDER_VISIBILITY_OPTIONS.map((option) => ({
+        providers={PROVIDER_VISIBILITY_OPTIONS.filter(
+          (option) => !props.settings.disabledProviders.includes(option.provider),
+        ).map((option) => ({
           provider: option.provider,
           label: option.title,
         }))}
@@ -2040,6 +2062,7 @@ export function ProvidersSettingsPanel({
   );
   const providerEnablementMutationInFlightRef = useRef(false);
   const [providerEnablementMutationPending, setProviderEnablementMutationPending] = useState(false);
+  const [disabledProvidersOpen, setDisabledProvidersOpen] = useState(false);
   const hiddenProviderSet = useMemo(
     () => new Set<ProviderKind>(settings.hiddenProviders),
     [settings.hiddenProviders],
@@ -2049,7 +2072,6 @@ export function ProvidersSettingsPanel({
     () => new Set<ProviderKind>(settings.disabledProviders),
     [settings.disabledProviders],
   );
-  const enabledProviderCount = PROVIDER_VISIBILITY_OPTIONS.length - disabledProviderSet.size;
   const providerVisibilityOptionsByProvider = useMemo(
     () => new Map(PROVIDER_VISIBILITY_OPTIONS.map((option) => [option.provider, option])),
     [],
@@ -2065,6 +2087,13 @@ export function ProvidersSettingsPanel({
   const providerVisibilitySensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
   );
+  const enabledProviderOptions = orderedProviderVisibilityOptions.filter(
+    (option) => !disabledProviderSet.has(option.provider),
+  );
+  const disabledProviderOptions = orderedProviderVisibilityOptions.filter((option) =>
+    disabledProviderSet.has(option.provider),
+  );
+  const enabledProviderCount = enabledProviderOptions.length;
   const isProviderOrderDirty = !sameProviderOrder(settings.providerOrder, defaults.providerOrder);
   const providerStatusByProvider = useMemo(
     () =>
@@ -2085,19 +2114,17 @@ export function ProvidersSettingsPanel({
       ),
     [localProviderStatuses],
   );
-  const availableProviderCount = orderedProviderVisibilityOptions.filter(
+  const availableProviderCount = enabledProviderOptions.filter(
     (option) => providerStatusByProvider.get(option.provider)?.available === true,
   ).length;
-  const visibleAvailableProviderCount = orderedProviderVisibilityOptions.filter(
+  const visibleAvailableProviderCount = enabledProviderOptions.filter(
     (option) =>
       providerStatusByProvider.get(option.provider)?.available === true &&
       !hiddenProviderSet.has(option.provider),
   ).length;
   const hasPendingProviderStatuses =
     !providerStatusesReconciled ||
-    orderedProviderVisibilityOptions.some(
-      (option) => !providerStatusByProvider.has(option.provider),
-    );
+    enabledProviderOptions.some((option) => !providerStatusByProvider.has(option.provider));
   const providerUpdateServerSettings = useMemo(
     () =>
       serverSettingsQuery.data
@@ -2114,8 +2141,15 @@ export function ProvidersSettingsPanel({
         providers: serverConfigQuery.data?.providers ?? [],
         hiddenProviders: settings.hiddenProviders,
         serverSettings: providerUpdateServerSettings,
-      }),
-    [providerUpdateServerSettings, serverConfigQuery.data?.providers, settings.hiddenProviders],
+      }).filter(
+        (status) => !disabledProviderSet.has((status.driver ?? status.provider) as ProviderKind),
+      ),
+    [
+      disabledProviderSet,
+      providerUpdateServerSettings,
+      serverConfigQuery.data?.providers,
+      settings.hiddenProviders,
+    ],
   );
   const outdatedProviderCount = outdatedProviderStatuses.length;
   const installSettingsDirty = isProviderInstallSettingsDirty(settings, defaults);
@@ -2137,12 +2171,17 @@ export function ProvidersSettingsPanel({
 
   useSettingsRestoreSignal(resetEpoch, () => {
     setOpenInstallProviders(createClosedProviderInstallDisclosureState());
+    setDisabledProvidersOpen(false);
   });
 
   useEffect(() => {
     if (!active || !providerTarget) return;
-    setOpenInstallProviders((current) => ({ ...current, [providerTarget]: true }));
-  }, [active, providerTarget]);
+    if (disabledProviderSet.has(providerTarget)) {
+      setDisabledProvidersOpen(true);
+    } else {
+      setOpenInstallProviders((current) => ({ ...current, [providerTarget]: true }));
+    }
+  }, [active, disabledProviderSet, providerTarget]);
 
   const handleProviderOrderDragEnd = useCallback(
     (event: DragEndEvent) => {
@@ -2228,12 +2267,72 @@ export function ProvidersSettingsPanel({
     }
   };
 
+  const renderProviderActivityRow = (option: (typeof PROVIDER_VISIBILITY_OPTIONS)[number]) => {
+    const enabled = !disabledProviderSet.has(option.provider);
+    const providerStatus = providerStatusByProvider.get(option.provider);
+    return (
+      <SettingsListRow
+        key={option.provider}
+        title={
+          <span className="flex items-center gap-2">
+            <ProviderIcon provider={option.provider} className="size-4 shrink-0" />
+            <span>{option.title}</span>
+          </span>
+        }
+        description={
+          <>
+            <span className="block">
+              {providerSetupStatusLabel({
+                status: providerStatus,
+                reconciled: providerStatusesReconciled,
+                disabled: !enabled,
+              })}
+            </span>
+            {enabled &&
+            providerStatusesReconciled &&
+            providerStatus?.message &&
+            (providerStatus.status !== "ready" || providerStatus.authStatus !== "authenticated") ? (
+              <span className="mt-1 block">{providerStatus.message}</span>
+            ) : null}
+          </>
+        }
+        actions={
+          <>
+            <Button
+              variant="outline"
+              size="xs"
+              render={<a href={option.setupDocsHref} target="_blank" rel="noreferrer" />}
+              aria-label={`${option.title} setup guide`}
+            >
+              Setup guide
+              <ExternalLinkIcon className="size-3" />
+            </Button>
+            <Switch
+              checked={enabled}
+              disabled={!serverSettingsQuery.data || providerEnablementMutationPending}
+              onCheckedChange={(checked) =>
+                void updateProviderEnablement(
+                  setProviderListMembership(
+                    settings.disabledProviders,
+                    option.provider,
+                    !Boolean(checked),
+                  ),
+                )
+              }
+              aria-label={`${enabled ? "Disable" : "Enable"} ${option.title}`}
+            />
+          </>
+        }
+      />
+    );
+  };
+
   return (
     <div className="space-y-6">
       <SettingsSection title="Provider activity">
         <SettingsRow
           title="Enabled providers"
-          description="Allow background checks and new turns. Enabling a provider does not install it or sign it in. Disabling keeps existing threads and does not interrupt a running turn."
+          description="Enable providers across Synara. Disabled providers are hidden from pickers and settings; their saved configuration and existing threads are kept, and running turns continue. Enabling does not install a CLI or sign it in."
           control={
             <Button
               variant="outline"
@@ -2259,74 +2358,43 @@ export function ProvidersSettingsPanel({
             ) : null
           }
         >
-          <div
-            className={cn(
-              "mt-4",
-              SETTINGS_INSET_LIST_CLASS_NAME,
-              SETTINGS_STACKED_ROWS_DIVIDER_CLASS_NAME,
-            )}
-          >
-            {orderedProviderVisibilityOptions.map((option) => {
-              const enabled = !disabledProviderSet.has(option.provider);
-              const providerStatus = providerStatusByProvider.get(option.provider);
-              return (
-                <SettingsListRow
-                  key={option.provider}
-                  title={
-                    <span className="flex items-center gap-2">
-                      <ProviderIcon provider={option.provider} className="size-4 shrink-0" />
-                      <span>{option.title}</span>
-                    </span>
-                  }
-                  description={
-                    <>
-                      <span className="block">
-                        {providerSetupStatusLabel({
-                          status: providerStatus,
-                          reconciled: providerStatusesReconciled,
-                          disabled: !enabled,
-                        })}
-                      </span>
-                      {enabled &&
-                      providerStatusesReconciled &&
-                      providerStatus?.message &&
-                      (providerStatus.status !== "ready" ||
-                        providerStatus.authStatus !== "authenticated") ? (
-                        <span className="mt-1 block">{providerStatus.message}</span>
-                      ) : null}
-                    </>
-                  }
-                  actions={
-                    <>
-                      <Button
-                        variant="outline"
-                        size="xs"
-                        render={<a href={option.setupDocsHref} target="_blank" rel="noreferrer" />}
-                        aria-label={`${option.title} setup guide`}
-                      >
-                        Setup guide
-                        <ExternalLinkIcon className="size-3" />
-                      </Button>
-                      <Switch
-                        checked={enabled}
-                        disabled={!serverSettingsQuery.data || providerEnablementMutationPending}
-                        onCheckedChange={(checked) =>
-                          void updateProviderEnablement(
-                            setProviderListMembership(
-                              settings.disabledProviders,
-                              option.provider,
-                              !Boolean(checked),
-                            ),
-                          )
-                        }
-                        aria-label={`${enabled ? "Disable" : "Enable"} ${option.title}`}
-                      />
-                    </>
-                  }
-                />
-              );
-            })}
-          </div>
+          {enabledProviderCount > 0 ? (
+            <div
+              className={cn(
+                "mt-4",
+                SETTINGS_INSET_LIST_CLASS_NAME,
+                SETTINGS_STACKED_ROWS_DIVIDER_CLASS_NAME,
+              )}
+            >
+              {enabledProviderOptions.map(renderProviderActivityRow)}
+            </div>
+          ) : (
+            <p className="mt-4 text-ui text-muted-foreground">
+              No providers enabled. Open Disabled providers below to enable one.
+            </p>
+          )}
+          {disabledProviderOptions.length > 0 ? (
+            <Collapsible
+              open={disabledProvidersOpen}
+              onOpenChange={setDisabledProvidersOpen}
+              className="mt-3"
+            >
+              <CollapsibleTrigger className="flex w-full items-center gap-2 py-2 text-left text-ui text-muted-foreground">
+                <DisclosureChevron open={disabledProvidersOpen} className="size-4 shrink-0" />
+                <span>Disabled providers ({disabledProviderOptions.length})</span>
+              </CollapsibleTrigger>
+              <CollapsiblePanel>
+                <div
+                  className={cn(
+                    SETTINGS_INSET_LIST_CLASS_NAME,
+                    SETTINGS_STACKED_ROWS_DIVIDER_CLASS_NAME,
+                  )}
+                >
+                  {disabledProviderOptions.map(renderProviderActivityRow)}
+                </div>
+              </CollapsiblePanel>
+            </Collapsible>
+          ) : null}
         </SettingsRow>
       </SettingsSection>
 
@@ -2366,11 +2434,11 @@ export function ProvidersSettingsPanel({
             onDragEnd={handleProviderOrderDragEnd}
           >
             <SortableContext
-              items={orderedProviderVisibilityOptions.map((option) => option.provider)}
+              items={enabledProviderOptions.map((option) => option.provider)}
               strategy={verticalListSortingStrategy}
             >
               <div className="mt-4 space-y-2">
-                {orderedProviderVisibilityOptions.map((option) => (
+                {enabledProviderOptions.map((option) => (
                   <SortableProviderVisibilityRow
                     key={option.provider}
                     option={option}
@@ -2393,6 +2461,35 @@ export function ProvidersSettingsPanel({
             </SortableContext>
           </DndContext>
         </SettingsRow>
+      </SettingsSection>
+
+      <SettingsSection title="Performance">
+        <SettingsRow
+          title="Keep Synara responsive"
+          description="Give agent processes and their commands a moderately lower CPU priority when the machine is busy."
+          status="Applies to newly launched agent processes. Restart existing sessions to apply consistently."
+          resetAction={
+            settings.lowerProviderProcessPriority !== defaults.lowerProviderProcessPriority ? (
+              <SettingResetButton
+                label="Keep Synara responsive"
+                onClick={() =>
+                  updateSettings({
+                    lowerProviderProcessPriority: defaults.lowerProviderProcessPriority,
+                  })
+                }
+              />
+            ) : null
+          }
+          control={
+            <Switch
+              checked={settings.lowerProviderProcessPriority}
+              onCheckedChange={(checked) =>
+                updateSettings({ lowerProviderProcessPriority: Boolean(checked) })
+              }
+              aria-label="Keep Synara responsive"
+            />
+          }
+        />
       </SettingsSection>
 
       <div id={SETTINGS_TARGETS.providerUpdates}>
@@ -2499,7 +2596,9 @@ export function ProvidersSettingsPanel({
           >
             <div className="mt-4">
               <div className={SETTINGS_INSET_LIST_CLASS_NAME}>
-                {VISIBLE_PROVIDER_INSTALL_SETTINGS.map((config) => (
+                {VISIBLE_PROVIDER_INSTALL_SETTINGS.filter(
+                  (config) => !disabledProviderSet.has(config.provider),
+                ).map((config) => (
                   <ProviderToolRow
                     key={config.provider}
                     config={config}

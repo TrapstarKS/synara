@@ -22,6 +22,7 @@ import {
   COMPUTER_SETUP_REQUIRED_ACTIVITY_KIND,
   COMPUTER_CONTROL_DENIED_ACTIVITY_KIND,
   CommandId,
+  INLINE_VISUAL_ACTIVITY_KIND,
   EventId,
   SYNARA_GATEWAY_MAX_THREADS_PER_OPERATION,
   SynaraSendMessageInput,
@@ -40,9 +41,11 @@ import {
   type ProviderKind,
   type RuntimeMode,
   type TurnDispatchMode,
+  type ServerProviderStatus,
 } from "@synara/contracts";
 import { PROVIDER_USAGE_PROVIDERS } from "@synara/shared/providerUsage";
 import { runtimeModeEscalatesPrivilege } from "@synara/shared/runtimeMode";
+import { INLINE_VISUALS_BETA_FEATURE } from "@synara/shared/betaFeatures";
 import { Effect, Layer, Option, Schema } from "effect";
 
 import { GitCore } from "../../git/Services/GitCore.ts";
@@ -74,6 +77,7 @@ import {
   listDriverAccounts,
   pickDriverStatus,
   type AgentGatewayProviderAvailability,
+  type AgentGatewayProviderInstanceAvailability,
 } from "../targetResolver.ts";
 import { mcpToolResultError, mcpToolResultJson } from "../protocol.ts";
 import { gatewayIsoNow as isoNow, stableGatewayDigest } from "../creationUtils.ts";
@@ -139,8 +143,31 @@ import { makeThreadReadTools } from "../threadReadTools.ts";
 import { makeThreadDiagnosticTools } from "../threadDiagnosticTools.ts";
 import { makeAgentGatewayUsageTools } from "../usageTools.ts";
 import { makeAgentGatewayKanbanTools } from "../kanbanTools.ts";
+import { makeAgentGatewayTodoTools } from "../todoTools.ts";
+import { makeAgentGatewayInlineVisualTools } from "../inlineVisualTools.ts";
+import { TodoService } from "../../todo/Services/TodoService.ts";
+import { isServerBetaFeatureEnabled } from "../../betaFeatureGate.ts";
 import { pruneProjectedArchivedManagedWorktrees } from "../../managedWorktrees.ts";
 import { resolveThreadWorkspaceCwd } from "../../checkpointing/Utils.ts";
+
+const providerInstanceAvailability = (
+  instance: ReturnType<typeof deriveProviderInstances>[number],
+  status: ServerProviderStatus | undefined,
+): AgentGatewayProviderInstanceAvailability => {
+  const result = {
+    instanceId: instance.instanceId,
+    displayName: instance.displayName,
+    isDefault: instance.isDefault,
+    enabled: instance.enabled,
+  };
+  return status === undefined
+    ? result
+    : {
+        ...result,
+        available: status.available,
+        authStatus: status.authStatus,
+      };
+};
 
 // Providers already receive the versioned host policy exactly once in their
 // private prompt. MCP clients prepend initialize.instructions to every exposed
@@ -186,6 +213,7 @@ export const makeAgentGateway = Effect.gen(function* () {
   const automationService = yield* AutomationService;
   const mindService = yield* MindService;
   const projectAgentService = yield* ProjectAgentService;
+  const todoService = yield* TodoService;
   const git = yield* GitCore;
   const gitManager = yield* GitManager;
   const providerDiscovery = yield* ProviderDiscoveryService;
@@ -214,15 +242,27 @@ export const makeAgentGateway = Effect.gen(function* () {
       providerHealth.getStatuses,
     ]);
     const instances = deriveProviderInstances(settings);
+    const statusByInstance = new Map<string, ServerProviderStatus>();
+    for (const status of statuses) {
+      const instanceId = status.instanceId ?? status.provider;
+      statusByInstance.set(`${status.driver}\u0000${instanceId}`, status);
+    }
     return new Map<ProviderKind, AgentGatewayProviderAvailability>(
       PROVIDER_KINDS.map((provider) => {
         const status = pickDriverStatus(statuses, provider);
         const accounts = listDriverAccounts(instances, statuses, provider);
+        const providerInstances = instances.filter((instance) => instance.driver === provider);
         return [
           provider,
           {
             enabled: settings.providers[provider].enabled,
             ...(accounts.length > 0 ? { accounts } : {}),
+            instances: providerInstances.map((instance) =>
+              providerInstanceAvailability(
+                instance,
+                statusByInstance.get(`${instance.driver}\u0000${instance.instanceId}`),
+              ),
+            ),
             ...(status
               ? {
                   available: status.available,
@@ -588,6 +628,8 @@ export const makeAgentGateway = Effect.gen(function* () {
                 runtimeMode: {
                   type: "string",
                   enum: ["approval-required", "full-access"],
+                  description:
+                    "Omit to inherit the creating Hub coordinator's approval mode, including Approve for me. An explicit mode takes precedence.",
                 },
               },
               required: ["prompt", "target"],
@@ -652,6 +694,8 @@ export const makeAgentGateway = Effect.gen(function* () {
           runtimeMode: {
             type: "string",
             enum: ["approval-required", "full-access"],
+            description:
+              "Omit to inherit the creating Hub coordinator's approval mode, including Approve for me. An explicit mode takes precedence.",
           },
         },
         required: ["requestId", "prompt"],
@@ -1786,6 +1830,46 @@ export const makeAgentGateway = Effect.gen(function* () {
     },
   });
 
+  const todoTools = makeAgentGatewayTodoTools({
+    todos: todoService,
+    snapshotQuery,
+    workspacePaths: {
+      homeDir: serverConfig.homeDir,
+      chatWorkspaceRoot: serverConfig.chatWorkspaceRoot,
+    },
+    requireThreadShell,
+  });
+
+  const inlineVisualTools = makeAgentGatewayInlineVisualTools({
+    attachmentsDir: serverConfig.attachmentsDir,
+    appendVisualActivity: ({ threadId, turnId, digest, payload }) => {
+      const createdAt = isoNow();
+      return orchestrationEngine
+        .dispatch({
+          type: "thread.activity.append",
+          commandId: CommandId.makeUnsafe(`agent:${digest}:inline-visual`),
+          threadId: ThreadId.makeUnsafe(threadId),
+          activity: {
+            id: EventId.makeUnsafe(`gateway:${digest}:inline-visual`),
+            tone: "info",
+            kind: INLINE_VISUAL_ACTIVITY_KIND,
+            summary: `Visual: ${payload.title}`,
+            // Spelled out: the activity payload is JSON, which has no optional fields.
+            payload: { ...payload, format: payload.format ?? "html" },
+            turnId: TurnId.makeUnsafe(turnId),
+            createdAt,
+          },
+          createdAt,
+        })
+        .pipe(
+          Effect.asVoid,
+          // An identical retry reuses the command id with a later timestamp. The
+          // first attempt already recorded this visual, so the retry succeeds.
+          Effect.catchTag("OrchestrationCommandIdentityCollisionError", () => Effect.void),
+        );
+    },
+  });
+
   const tools: ReadonlyArray<ToolEntry> = [
     ...readTools,
     ...diagnosticTools,
@@ -1805,6 +1889,10 @@ export const makeAgentGateway = Effect.gen(function* () {
     ...browserTools,
     ...mcpTools,
     ...kanbanTools,
+    // Same switch as the todo.* RPCs: a build without Tasks offers agents no to-do tools.
+    ...(isServerBetaFeatureEnabled("tasks") ? todoTools : []),
+    // Shared policy enables inline visuals in both Stable and Beta.
+    ...(isServerBetaFeatureEnabled(INLINE_VISUALS_BETA_FEATURE) ? inlineVisualTools : []),
     ...(deviceService?.supported === true
       ? makeAgentGatewayDeviceTools({
           manager: deviceService.manager,
@@ -1814,6 +1902,7 @@ export const makeAgentGateway = Effect.gen(function* () {
     ...(computerService?.supported === true
       ? makeAgentGatewayComputerTools({
           manager: computerService.manager,
+          resolveWorkspaceRoot,
           onSetupRequired: surfaceComputerSetupRequired,
           authorizeAction: authorizeComputerAction,
           resolveForegroundAuthorization: resolveComputerForegroundAuthorization,
@@ -1823,7 +1912,7 @@ export const makeAgentGateway = Effect.gen(function* () {
         })
       : []),
     ...computerBrowserTools,
-    // Group tools are Beta-only: Stable does not offer them to agents at all.
+    // Offer Hub tools only when the authoritative shared feature policy enables them.
     ...(isServerGroupsEnabled() ? [...projectAgentTools, ...(hubGateway?.tools ?? [])] : []),
   ];
 

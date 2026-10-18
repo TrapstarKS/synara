@@ -1,6 +1,8 @@
 # Release Checklist
 
-This document covers build-only native validation and publishing desktop releases from one tag.
+This document covers publishing desktop releases from one tag and targeted
+build-only diagnosis. An ordinary release uses one publication run after its
+version, release notes and lockfile are final.
 
 ## What the workflow does
 
@@ -190,7 +192,10 @@ for this optimization.
 - macOS metadata note:
   - Installed macOS apps persist alternate icon choices using `NSWorkspace` custom-icon metadata, and reapply the saved choice on launch after an update. Default removes the override so the bundled icon follows system appearance. This requires a writable app bundle; development Electron bundles are not customized.
   - Custom icons leave signed `Contents` unchanged, but add Finder metadata that `codesign --verify --strict` rejects on a customized installation. Validate pristine distribution artifacts with the strict checks below. A local notarized app copy retained normal signature verification and Gatekeeper acceptance after customization; signed release/update testing must still cover this path.
-  - The build initially emits `latest-mac.yml` for both Intel and Apple Silicon.
+  - The DMG release path asks electron-builder for the DMG only. After notarization,
+    the finalizer creates the updater ZIP once with `ditto` and writes its
+    `latest-mac.yml` hash/size for each architecture; there is no preliminary ZIP
+    or ZIP blockmap to generate and discard.
   - The workflow merges the per-arch macOS metadata, then keeps the merged manifest as `latest-mac.yml` and copies it to `synara-mac.yml` for stable releases.
   - The desktop build script reuses the builder's `.zip` when its Electron framework symlinks are intact and both the original and extracted app signatures are valid. Matching the resource seal, signed executable, and plist also rejects a validly signed ZIP from another build. It patches the matching `latest-mac*.yml` hash/size and removes `.zip.blockmap` to retain full-archive updates. Legacy ZIPs with missing or flattened framework symlinks are rebuilt with `ditto` and pass the same checks. Unsealed build-only apps retain the previous rebuild-from-source behavior. Archive read/extraction errors and invalid or mismatched signatures otherwise fail the build.
   - macOS updater downloads intentionally use the full zip payload so Squirrel.Mac installs the exact signed archive validated by release build.
@@ -251,6 +256,15 @@ versions to match the requested version even in build-only mode.
 
 To publish, select the exact release tag for the dispatch and pass `publish_release=true`. This is intentionally opt-in.
 
+Ticket stapling and validation retry only the observed Apple transport failure:
+exit 68 accompanied by `NSURLErrorDomain Code=-1005` (connection lost). The same
+command and payload are attempted at most four times, with waits of 5, 15 and
+30 seconds. This applies during app/DMG finalization and provenance validation.
+Every attempt retains its diagnostics. Exhausted retries, other validation errors,
+signals and process-launch errors still fail the job; notarization is not
+resubmitted and no signature, Gatekeeper or startup check is skipped. The bounded
+backoff follows [Apple's guidance for CloudKit network failures](https://developer.apple.com/documentation/cloudkit/ckerror/code/networkfailure).
+
 ### macOS release toolchains
 
 The native macOS release runner uses macOS 15. Native helpers and the pinned
@@ -280,7 +294,8 @@ On an Apple Silicon Mac, build the DMG and macOS update ZIP in `release/` with:
 SYNARA_DESKTOP_UPDATE_REPOSITORY=Emanuele-web04/synara bun run dist:desktop:dmg:arm64
 ```
 
-Use `dist:desktop:dmg:x64` on Intel. The updater repository setting is needed for
+`dist:desktop:dmg:x64` builds the Intel app; on Apple Silicon, add the
+`x86_64-apple-darwin` Rust target for Cua, and launching it needs Rosetta 2. The updater repository setting is needed for
 ZIP manifest finalization outside GitHub Actions. The build passes
 `--publish never` to electron-builder and defaults to unsigned; release signing,
 notarization, and updater settings remain controlled by the existing release flow.
@@ -352,7 +367,12 @@ Before startup smoke and artifact upload, the Windows job scans each final
 installer with Microsoft Defender. The guard enables protection and removes
 the hosted image's exclusions inside that disposable runner, updates security
 intelligence, verifies the actual file is not excluded, and requires an explicit
-clean scan plus unchanged installer bytes. Detection, remediation, stale
+clean scan plus unchanged installer bytes. If the configured update source returns
+definitions older than 24 hours, it retries Microsoft's direct MMPC source.
+An older local timestamp then requires the installed version to match the latest
+version fetched from Microsoft's security intelligence page; unavailable or
+ambiguous vendor data fails closed. Missing signatures or Defender's own
+out-of-date status also block the scan. Detection, remediation, stale
 intelligence, a missing file, or a scan error blocks publication. Scan evidence
 is retained as `windows-defender-x64`, including on failure. Cloud participation
 and sample-submission settings are not changed. This server scan does not replace

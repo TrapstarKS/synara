@@ -16,10 +16,10 @@ interface ComposerStackedPanelProps extends HTMLAttributes<HTMLDivElement> {
   ref?: Ref<HTMLDivElement>;
   /** Removes the top radius so this panel visually merges into the one above it. */
   attachedToPrevious?: boolean;
-  /** Lets clicks pass through the side margins to the transcript underneath. */
-  passthroughSideMargins?: boolean;
   /** Drops the hairline outline, keeping only the translucent surface (empty-landing tray). */
   borderless?: boolean;
+  /** Keeps a complete outline and bottom corners when separated from the input. */
+  detached?: boolean;
 }
 
 /** Single owner for composer-stacked panel frame, border, radius, and surface chrome. */
@@ -28,19 +28,23 @@ export function ComposerStackedPanel({
   className,
   ref,
   attachedToPrevious: attachedToPreviousProp,
-  passthroughSideMargins: passthroughSideMarginsProp,
   borderless: borderlessProp,
+  detached: detachedProp,
   ...rest
 }: ComposerStackedPanelProps) {
   const attachedToPrevious = attachedToPreviousProp ?? false;
-  const passthroughSideMargins = passthroughSideMarginsProp ?? false;
   const borderless = borderlessProp ?? false;
+  const detached = detachedProp ?? false;
   return (
     <ComposerStackedHeaderFrame
       ref={ref}
-      passthroughSideMargins={passthroughSideMargins}
       data-composer-stacked-attached={attachedToPrevious ? "true" : undefined}
-      className={cn(COMPOSER_STACKED_PANEL_CHROME_CLASS_NAME, borderless && "border-0", className)}
+      className={cn(
+        COMPOSER_STACKED_PANEL_CHROME_CLASS_NAME,
+        detached && "mb-0 w-full rounded-b-[var(--composer-radius)]! border-b",
+        borderless && "border-0",
+        className,
+      )}
       {...rest}
     >
       {children}

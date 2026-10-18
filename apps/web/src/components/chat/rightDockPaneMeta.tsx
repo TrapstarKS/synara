@@ -8,6 +8,7 @@ import type { ReactNode } from "react";
 import { basenameOfPath } from "~/file-icons";
 import type { LucideIcon } from "~/lib/icons";
 import {
+  BotIcon,
   DeviceMobileIcon,
   DiffIcon,
   FileIcon,
@@ -19,7 +20,6 @@ import {
   InfoIcon,
   SidechatIcon,
   TerminalIcon,
-  UsersIcon,
 } from "~/lib/icons";
 import { type RightDockPane, type RightDockPaneKind } from "~/rightDockStore.logic";
 import { CHAT_SURFACE_CHIP_ICON_CLASS_NAME, SurfaceChipIcon } from "./chatHeaderControls";
@@ -47,9 +47,9 @@ export const RIGHT_DOCK_PANE_META: Record<RightDockPaneKind, RightDockPaneMeta> 
   images: { label: "Images", Icon: ImageIcon },
   terminal: { label: "Terminal", Icon: TerminalIcon },
   sidechat: { label: "Side chats", Icon: SidechatIcon },
-  subagents: { label: "Subagents", Icon: UsersIcon },
   git: { label: "Git", Icon: GitCommitIcon },
   pullRequest: { label: "Pull request", Icon: GitPullRequestIcon },
+  subagents: { label: "Subagents", Icon: BotIcon },
 };
 
 // Neutral fallback for any pane kind we no longer recognize (e.g. stale

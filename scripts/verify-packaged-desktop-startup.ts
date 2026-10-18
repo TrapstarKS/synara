@@ -21,6 +21,8 @@ import { Effect } from "effect";
 import { NetError, NetService } from "@synara/shared/Net";
 import { probeMobileCompanion } from "@synara/shared/mobileCompanionHealth";
 
+import { findMacBundleArchitectureMismatches } from "./lib/mac-bundle-architecture.ts";
+
 export type PackagedDesktopPlatform = "linux" | "mac" | "win";
 // Leave space for macOS's long TMPDIR and the companion's Unix socket suffix.
 export const PACKAGED_DESKTOP_SMOKE_FIXTURE_PREFIX = "smk-";
@@ -140,7 +142,11 @@ interface PackagedRuntime {
   readonly resourcesDirectory: string;
 }
 
-function prepareMacLaunch(assetsDirectory: string, extractionRoot: string): LaunchCommand {
+function prepareMacLaunch(
+  assetsDirectory: string,
+  extractionRoot: string,
+  arch: string,
+): LaunchCommand {
   const archive = requireSingleAsset(assetsDirectory, ".zip");
   runCommand("ditto", ["-x", "-k", archive, extractionRoot]);
   const appBundles = readdirSync(extractionRoot).filter((entry) => entry.endsWith(".app"));
@@ -148,6 +154,10 @@ function prepareMacLaunch(assetsDirectory: string, extractionRoot: string): Laun
     throw new Error(`Expected one packaged macOS app in ${basename(archive)}.`);
   }
   const appBundle = join(extractionRoot, appBundles[0]!);
+  const mismatches = findMacBundleArchitectureMismatches(appBundle, arch);
+  if (mismatches.length > 0) {
+    throw new Error(`Packaged macOS ${arch} app has foreign binaries:\n${mismatches.join("\n")}`);
+  }
   const executables = findFiles(join(appBundle, "Contents", "MacOS"), (candidate) =>
     statSync(candidate).isFile(),
   );
@@ -263,7 +273,7 @@ function prepareLaunch(
   extractionRoot: string,
 ): LaunchCommand {
   if (options.platform === "mac") {
-    return prepareMacLaunch(options.assetsDirectory, extractionRoot);
+    return prepareMacLaunch(options.assetsDirectory, extractionRoot, options.arch);
   }
   if (options.platform === "linux") {
     return prepareLinuxLaunch(options.assetsDirectory, extractionRoot, options.executableName);

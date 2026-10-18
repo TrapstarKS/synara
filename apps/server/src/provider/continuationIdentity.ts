@@ -97,6 +97,14 @@ export async function prepareProviderContinuationIdentityForExplicitResume(
   return providerContinuationIdentity(provider, options);
 }
 
+// External imports share the native home as well, so nothing needs preparing.
+export async function prepareProviderContinuationIdentityForImport(
+  provider: ProviderKind,
+  options: ProviderStartOptions | undefined,
+): Promise<string | undefined> {
+  return providerContinuationIdentity(provider, options);
+}
+
 /**
  * Returns the identity of the storage that owns a provider-native resume
  * cursor. Account auth, binary paths, and turn settings deliberately do not

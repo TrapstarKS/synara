@@ -27,7 +27,10 @@ import {
 } from "./ComposerSubagentStrip.logic";
 
 function workEntry(
-  overrides: Partial<Omit<WorkLogEntry, "turnId">> & { id: string; turnId?: string | null },
+  overrides: Partial<Omit<WorkLogEntry, "turnId">> & {
+    id: string;
+    turnId?: string | null;
+  },
 ): WorkLogEntry {
   const { turnId, ...rest } = overrides;
   return {
@@ -43,18 +46,51 @@ function subagent(overrides: Partial<WorkLogSubagent> & { threadId: string }): W
   return overrides;
 }
 
-function subagentRows(rows: ComposerSubagentStripRow[]): ComposerSubagentStripItem[] {
+function subagentRows(rows: ReadonlyArray<ComposerSubagentStripRow>): ComposerSubagentStripItem[] {
   return rows.filter((row): row is ComposerSubagentStripItem => row.kind === "subagent");
 }
 
 describe("deriveComposerSubagentStripItems", () => {
+  it("returns one shared empty result whenever no row is shown", () => {
+    const empty = deriveComposerSubagentStripItems({
+      workEntries: [],
+      liveTurnId: null,
+    });
+
+    expect(empty).toEqual([]);
+    expect(
+      deriveComposerSubagentStripItems({
+        workEntries: [workEntry({ id: "plain", turnId: "turn-1" })],
+        liveTurnId: TurnId.makeUnsafe("turn-1"),
+      }),
+    ).toBe(empty);
+    expect(
+      deriveComposerSubagentStripItems({
+        workEntries: [
+          workEntry({
+            id: "settled",
+            turnId: "turn-1",
+            subagents: [subagent({ threadId: "done-agent", rawStatus: "completed" })],
+          }),
+        ],
+        liveTurnId: null,
+      }),
+    ).toBe(empty);
+  });
+
   it("keeps prior running background rows alongside subagents from the live turn", () => {
     const items = deriveComposerSubagentStripItems({
       workEntries: [
         workEntry({
           id: "entry-1",
           turnId: "turn-1",
-          subagents: [subagent({ threadId: "old-agent", nickname: "Ada", rawStatus: "running" })],
+          subagents: [
+            subagent({
+              threadId: "old-agent",
+              nickname: "Ada",
+              rawStatus: "running",
+            }),
+          ],
         }),
         workEntry({
           id: "entry-2",
@@ -93,7 +129,7 @@ describe("deriveComposerSubagentStripItems", () => {
     );
   });
 
-  it("hides a subagent as soon as its latest snapshot is terminal", () => {
+  it("keeps a live-turn subagent listed with its terminal status", () => {
     const items = subagentRows(
       deriveComposerSubagentStripItems({
         workEntries: [
@@ -129,7 +165,13 @@ describe("deriveComposerSubagentStripItems", () => {
       }),
     );
 
-    expect(items).toEqual([]);
+    expect(items).toEqual([
+      expect.objectContaining({
+        primaryLabel: "Ada",
+        statusKind: "completed",
+        isActive: false,
+      }),
+    ]);
   });
 
   it("keeps the latest prior set visible only while a subagent still works", () => {
@@ -139,7 +181,11 @@ describe("deriveComposerSubagentStripItems", () => {
         turnId: "turn-1",
         subagents: [
           subagent({ threadId: "sub-1", nickname: "Ada", rawStatus: status }),
-          subagent({ threadId: "sub-2", nickname: "Blue", rawStatus: "completed" }),
+          subagent({
+            threadId: "sub-2",
+            nickname: "Blue",
+            rawStatus: "completed",
+          }),
         ],
       }),
     ];
@@ -150,7 +196,7 @@ describe("deriveComposerSubagentStripItems", () => {
         liveTurnId: null,
       }),
     );
-    expect(stillRunning.map((item) => item.primaryLabel)).toEqual(["Ada"]);
+    expect(stillRunning.map((item) => item.primaryLabel)).toEqual(["Ada", "Blue"]);
 
     expect(
       deriveComposerSubagentStripItems({
@@ -263,7 +309,10 @@ describe("deriveComposerSubagentStripItems", () => {
       }),
     );
 
-    expect(items[0]).toMatchObject({ providerThreadId: "toolu_1", isBackground: true });
+    expect(items[0]).toMatchObject({
+      providerThreadId: "toolu_1",
+      isBackground: true,
+    });
   });
 
   it("falls back to prior subagents when the live turn spawned none", () => {
@@ -330,7 +379,12 @@ describe("deriveComposerSubagentStripItems", () => {
         id: "entry-1",
         turnId: "turn-1",
         subagents: [
-          subagent({ threadId: "sub-1", nickname: "Ada", rawStatus: "running", isActive: true }),
+          subagent({
+            threadId: "sub-1",
+            nickname: "Ada",
+            rawStatus: "running",
+            isActive: true,
+          }),
         ],
       }),
     ];
@@ -339,7 +393,10 @@ describe("deriveComposerSubagentStripItems", () => {
       workEntries,
       liveTurnId: TurnId.makeUnsafe("turn-1"),
       viewedThreadId: ThreadId.makeUnsafe("sub-1"),
-      parentRow: { threadId: ThreadId.makeUnsafe("thread-main"), label: "Fix the bug" },
+      parentRow: {
+        threadId: ThreadId.makeUnsafe("thread-main"),
+        label: "Fix the bug",
+      },
     });
     expect(fromSubagentView[0]).toEqual({
       kind: "parent",
@@ -371,12 +428,23 @@ describe("deriveComposerSubagentStripItems", () => {
         id: "entry-1",
         turnId: "turn-1",
         subagents: [
-          subagent({ threadId: "sub-1", nickname: "Ada", rawStatus: "completed" }),
-          subagent({ threadId: "sub-2", nickname: "Blue", rawStatus: viewedStatus }),
+          subagent({
+            threadId: "sub-1",
+            nickname: "Ada",
+            rawStatus: "completed",
+          }),
+          subagent({
+            threadId: "sub-2",
+            nickname: "Blue",
+            rawStatus: viewedStatus,
+          }),
         ],
       }),
     ];
-    const parentRow = { threadId: ThreadId.makeUnsafe("thread-main"), label: "Fix the bug" };
+    const parentRow = {
+      threadId: ThreadId.makeUnsafe("thread-main"),
+      label: "Fix the bug",
+    };
 
     // Parent turn settled but the viewed subagent still works: rows stay visible.
     const stillRunning = deriveComposerSubagentStripItems({
@@ -385,7 +453,7 @@ describe("deriveComposerSubagentStripItems", () => {
       viewedThreadId: ThreadId.makeUnsafe("sub-2"),
       parentRow,
     });
-    expect(stillRunning.map((row) => row.kind)).toEqual(["parent", "subagent"]);
+    expect(stillRunning.map((row) => row.kind)).toEqual(["parent", "subagent", "subagent"]);
 
     // Everything finished and the parent turn settled: the strip retires whole,
     // parent row included.
@@ -463,7 +531,11 @@ describe("deriveComposerSubagentStripItems", () => {
           ],
         }),
       );
-      expect(items).toEqual([]);
+      expect(items[0]).toMatchObject({
+        statusLabel: "Completed",
+        statusKind: "completed",
+        isActive: false,
+      });
     });
 
     it("falls back to the settled collab item status when no per-agent status exists", () => {
@@ -472,13 +544,25 @@ describe("deriveComposerSubagentStripItems", () => {
           id: "entry-1",
           turnId: "turn-1",
           itemType: "collab_agent_tool_call",
-          subagentAction: { tool: "spawnAgent", status: "failed", summaryText: "Agent activity" },
+          subagentAction: {
+            tool: "spawnAgent",
+            status: "failed",
+            summaryText: "Agent activity",
+          },
           subagents: [
-            subagent({ threadId: "toolu_x", providerThreadId: "toolu_x", nickname: "Ada" }),
+            subagent({
+              threadId: "toolu_x",
+              providerThreadId: "toolu_x",
+              nickname: "Ada",
+            }),
           ],
         }),
       );
-      expect(items).toEqual([]);
+      expect(items[0]).toMatchObject({
+        statusLabel: "Failed",
+        statusKind: "failed",
+        isActive: false,
+      });
     });
 
     it.each([
@@ -486,10 +570,14 @@ describe("deriveComposerSubagentStripItems", () => {
       ["interrupted", "closed", "stopped", "Stopped"],
       ["error", "error", "error", "Failed"],
     ] as const)(
-      "retires a %s child despite an older running collab snapshot",
+      "settles a %s child despite an older running collab snapshot",
       (state, sessionStatus, orchestrationStatus, statusLabel) => {
         const child = settledSubagentThread("toolu_x");
-        child.session = { ...child.session!, status: sessionStatus, orchestrationStatus };
+        child.session = {
+          ...child.session!,
+          status: sessionStatus,
+          orchestrationStatus,
+        };
         child.latestTurn = {
           turnId: TurnId.makeUnsafe("child-turn-1"),
           state,
@@ -503,18 +591,36 @@ describe("deriveComposerSubagentStripItems", () => {
             id: "old-spawn",
             turnId: "turn-1",
             itemType: "collab_agent_tool_call",
-            subagents: [subagent({ threadId: "toolu_x", rawStatus: "running", isActive: true })],
+            subagents: [
+              subagent({
+                threadId: "toolu_x",
+                rawStatus: "running",
+                isActive: true,
+              }),
+            ],
           }),
         ];
 
         const enriched = enrichSubagentWorkEntries(entries, [child], parentThreadId);
-        expect(enriched[0]?.subagents?.[0]).toMatchObject({ isActive: false, statusLabel });
-        // The stale row must retire both during the parent's turn and after it ends.
-        for (const liveTurnId of [TurnId.makeUnsafe("turn-1"), null]) {
-          expect(deriveComposerSubagentStripItems({ workEntries: enriched, liveTurnId })).toEqual(
-            [],
-          );
-        }
+        expect(enriched[0]?.subagents?.[0]).toMatchObject({
+          isActive: false,
+          statusLabel,
+        });
+        // The stale row settles during the parent's turn and retires after it ends.
+        expect(
+          subagentRows(
+            deriveComposerSubagentStripItems({
+              workEntries: enriched,
+              liveTurnId: TurnId.makeUnsafe("turn-1"),
+            }),
+          ),
+        ).toEqual([expect.objectContaining({ isActive: false, statusLabel })]);
+        expect(
+          deriveComposerSubagentStripItems({
+            workEntries: enriched,
+            liveTurnId: null,
+          }),
+        ).toEqual([]);
         expect(entries[0]?.subagents?.[0]?.isActive).toBe(true);
       },
     );
@@ -538,7 +644,10 @@ describe("deriveComposerSubagentStripItems", () => {
         );
 
         const items = subagentRows(
-          deriveComposerSubagentStripItems({ workEntries: enriched, liveTurnId: null }),
+          deriveComposerSubagentStripItems({
+            workEntries: enriched,
+            liveTurnId: null,
+          }),
         );
         expect(items).toHaveLength(1);
         expect(items[0]).toMatchObject({ statusKind: "running", isActive: true });
@@ -571,7 +680,11 @@ describe("deriveComposerSubagentStripItems", () => {
               turnId: "turn-1",
               itemType: "collab_agent_tool_call",
               subagents: [
-                subagent({ threadId: "toolu_x", rawStatus: "completed", isActive: false }),
+                subagent({
+                  threadId: "toolu_x",
+                  rawStatus: "completed",
+                  isActive: false,
+                }),
               ],
             }),
           ],
@@ -580,7 +693,10 @@ describe("deriveComposerSubagentStripItems", () => {
         );
 
         const items = subagentRows(
-          deriveComposerSubagentStripItems({ workEntries: enriched, liveTurnId: null }),
+          deriveComposerSubagentStripItems({
+            workEntries: enriched,
+            liveTurnId: null,
+          }),
         );
         expect(items).toHaveLength(1);
         expect(items[0]).toMatchObject({
@@ -603,11 +719,18 @@ describe("deriveComposerSubagentStripItems", () => {
             summaryText: "Agent activity",
           },
           subagents: [
-            subagent({ threadId: "toolu_x", providerThreadId: "toolu_x", nickname: "Ada" }),
+            subagent({
+              threadId: "toolu_x",
+              providerThreadId: "toolu_x",
+              nickname: "Ada",
+            }),
           ],
         }),
       );
-      expect(items).toEqual([]);
+      expect(items[0]).toMatchObject({
+        statusLabel: "Idle",
+        statusKind: "idle",
+      });
     });
   });
 
@@ -772,14 +895,31 @@ describe("collectRunningSubagentStripItems", () => {
           id: "entry-1",
           turnId: "turn-1",
           subagents: [
-            subagent({ threadId: "sub-1", nickname: "Ada", rawStatus: "running", isActive: true }),
-            subagent({ threadId: "sub-2", nickname: "Blue", rawStatus: "completed" }),
-            subagent({ threadId: "sub-3", nickname: "Cass", rawStatus: "running", isActive: true }),
+            subagent({
+              threadId: "sub-1",
+              nickname: "Ada",
+              rawStatus: "running",
+              isActive: true,
+            }),
+            subagent({
+              threadId: "sub-2",
+              nickname: "Blue",
+              rawStatus: "completed",
+            }),
+            subagent({
+              threadId: "sub-3",
+              nickname: "Cass",
+              rawStatus: "running",
+              isActive: true,
+            }),
           ],
         }),
       ],
       liveTurnId: TurnId.makeUnsafe("turn-1"),
-      parentRow: { threadId: ThreadId.makeUnsafe("thread-1"), label: "Main thread" },
+      parentRow: {
+        threadId: ThreadId.makeUnsafe("thread-1"),
+        label: "Main thread",
+      },
     });
 
     const running = collectRunningSubagentStripItems(rows);
@@ -796,7 +936,12 @@ describe("collectForegroundRunningSubagentStripItems", () => {
           id: "entry-1",
           turnId: "turn-1",
           subagents: [
-            subagent({ threadId: "sub-fg", nickname: "Ada", rawStatus: "running", isActive: true }),
+            subagent({
+              threadId: "sub-fg",
+              nickname: "Ada",
+              rawStatus: "running",
+              isActive: true,
+            }),
             subagent({
               threadId: "sub-bg-spawn",
               nickname: "Blue",
@@ -811,13 +956,20 @@ describe("collectForegroundRunningSubagentStripItems", () => {
               rawStatus: "running",
               isActive: true,
             }),
-            subagent({ threadId: "sub-done", nickname: "Dot", rawStatus: "completed" }),
+            subagent({
+              threadId: "sub-done",
+              nickname: "Dot",
+              rawStatus: "completed",
+            }),
           ],
         }),
       ],
       liveTurnId: TurnId.makeUnsafe("turn-1"),
       backgroundedProviderThreadIds: new Set(["toolu_patch"]),
-      parentRow: { threadId: ThreadId.makeUnsafe("thread-1"), label: "Main thread" },
+      parentRow: {
+        threadId: ThreadId.makeUnsafe("thread-1"),
+        label: "Main thread",
+      },
     });
 
     const foreground = collectForegroundRunningSubagentStripItems(rows);
@@ -867,5 +1019,42 @@ describe("deriveOrchestratorChildStripItems", () => {
       ["Running child", true, "running"],
       ["Done child", false, "completed"],
     ]);
+  });
+});
+
+describe("composer subagent strip labels", () => {
+  function onlyRow(entrySubagent: WorkLogSubagent): ComposerSubagentStripItem | undefined {
+    return subagentRows(
+      deriveComposerSubagentStripItems({
+        workEntries: [
+          workEntry({
+            id: "entry-1",
+            turnId: "turn-1",
+            subagents: [entrySubagent],
+          }),
+        ],
+        liveTurnId: TurnId.makeUnsafe("turn-1"),
+      }),
+    )[0];
+  }
+
+  it("shows a starting placeholder, never the raw tool id, before the description arrives", () => {
+    const row = onlyRow(
+      subagent({
+        threadId: "toolu_01P6abc",
+        rawStatus: "running",
+        isActive: true,
+      }),
+    );
+
+    expect(row?.primaryLabel).toBe("Starting subagent…");
+    expect(row?.fullLabel).not.toContain("toolu_");
+  });
+
+  it("settles an anonymous row on a neutral label once it finishes", () => {
+    const row = onlyRow(subagent({ threadId: "toolu_01P6abc", rawStatus: "completed" }));
+
+    expect(row?.primaryLabel).toBe("Subagent");
+    expect(row?.fullLabel).toBe("Subagent");
   });
 });

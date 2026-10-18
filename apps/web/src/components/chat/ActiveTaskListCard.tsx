@@ -1,18 +1,15 @@
 // FILE: ActiveTaskListCard.tsx
-// Purpose: Renders the active plan/task activity panel used above the composer.
+// Purpose: Renders the active plan/task activity panel opened from the composer's task
+// capsule (see ComposerActiveTaskListCard).
 // Layer: Chat composer UI
 // Exports: ActiveTaskListCard
 
-import {
-  PiArrowsInSimple,
-  PiArrowsOutSimple,
-  PiSidebarSimple,
-  PiSlidersHorizontal,
-} from "react-icons/pi";
+import { pluralize } from "@synara/shared/text";
+import { PiSidebarSimple, PiSlidersHorizontal } from "react-icons/pi";
 
 import type { ActiveTaskListState } from "../../session-logic";
 import { TaskProgressSteps } from "./TaskProgressSteps";
-import { LoaderIcon } from "~/lib/icons";
+import { BotIcon } from "~/lib/icons";
 import { cn } from "~/lib/utils";
 import { Button } from "../ui/button";
 import {
@@ -20,8 +17,10 @@ import {
   ComposerStackedPanelRowLabel,
   ComposerStackedPanelRowMain,
 } from "./ComposerStackedPanelContent";
+import { COMPOSER_STACKED_PANEL_DIVIDER_CLASS_NAME } from "./ComposerStackedPanel";
 import {
   COMPOSER_STACKED_PANEL_BODY_PADDING_CLASS_NAME,
+  COMPOSER_STACKED_PANEL_FOOTER_ROW_CLASS_NAME,
   COMPOSER_STACKED_PANEL_ICON_BUTTON_CLASS_NAME,
   COMPOSER_STACKED_PANEL_ICON_CLASS_NAME,
   COMPOSER_STACKED_PANEL_SCROLL_REGION_CLASS_NAME,
@@ -29,32 +28,25 @@ import {
 
 interface ActiveTaskListCardProps {
   activeTaskList: ActiveTaskListState;
-  compact?: boolean;
-  onCompactChange: (compact: boolean) => void;
+  backgroundTaskCount?: number;
   onOpenSidebar: () => void;
 }
 
 export function ActiveTaskListCard({
   activeTaskList,
-  compact: compactProp,
-  onCompactChange,
+  backgroundTaskCount: backgroundTaskCountProp,
   onOpenSidebar,
 }: ActiveTaskListCardProps) {
-  const compact = compactProp ?? false;
+  const backgroundTaskCount = backgroundTaskCountProp ?? 0;
   const totalCount = activeTaskList.tasks.length;
   const completedCount = activeTaskList.tasks.filter((task) => task.status === "completed").length;
-  const hasInProgressTask = activeTaskList.tasks.some((task) => task.status === "inProgress");
   const taskOccurrenceCount = new Map<string, number>();
 
   return (
     <>
       <ComposerStackedPanelHeaderRow>
         <ComposerStackedPanelRowMain>
-          {compact && hasInProgressTask ? (
-            <LoaderIcon className={cn(COMPOSER_STACKED_PANEL_ICON_CLASS_NAME, "animate-spin")} />
-          ) : (
-            <PiSlidersHorizontal className={COMPOSER_STACKED_PANEL_ICON_CLASS_NAME} />
-          )}
+          <PiSlidersHorizontal className={COMPOSER_STACKED_PANEL_ICON_CLASS_NAME} />
           <ComposerStackedPanelRowLabel tone="meta">
             {completedCount} out of {totalCount} tasks completed
           </ComposerStackedPanelRowLabel>
@@ -71,40 +63,37 @@ export function ActiveTaskListCard({
           >
             <PiSidebarSimple className="size-3" />
           </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-xs"
-            className={COMPOSER_STACKED_PANEL_ICON_BUTTON_CLASS_NAME}
-            onClick={() => onCompactChange(!compact)}
-            aria-label={compact ? "Expand task banner" : "Collapse task banner"}
-            title={compact ? "Expand task banner" : "Collapse task banner"}
-          >
-            {compact ? (
-              <PiArrowsOutSimple className="size-3" />
-            ) : (
-              <PiArrowsInSimple className="size-3" />
-            )}
-          </Button>
         </div>
       </ComposerStackedPanelHeaderRow>
 
-      {compact ? null : (
-        <>
-          <TaskProgressSteps
-            textClassName="text-ui-lg"
-            className={cn(
-              COMPOSER_STACKED_PANEL_BODY_PADDING_CLASS_NAME,
-              COMPOSER_STACKED_PANEL_SCROLL_REGION_CLASS_NAME,
-            )}
-            steps={activeTaskList.tasks.map((task) => {
-              const occurrence = (taskOccurrenceCount.get(task.task) ?? 0) + 1;
-              taskOccurrenceCount.set(task.task, occurrence);
-              return { id: `${task.task}:${occurrence}`, text: task.task, status: task.status };
-            })}
-          />
-        </>
-      )}
+      <TaskProgressSteps
+        textClassName="text-ui-lg"
+        className={cn(
+          COMPOSER_STACKED_PANEL_BODY_PADDING_CLASS_NAME,
+          COMPOSER_STACKED_PANEL_SCROLL_REGION_CLASS_NAME,
+        )}
+        steps={activeTaskList.tasks.map((task) => {
+          const occurrence = (taskOccurrenceCount.get(task.task) ?? 0) + 1;
+          taskOccurrenceCount.set(task.task, occurrence);
+          return { id: `${task.task}:${occurrence}`, text: task.task, status: task.status };
+        })}
+      />
+
+      {backgroundTaskCount > 0 ? (
+        <div
+          className={cn(
+            COMPOSER_STACKED_PANEL_FOOTER_ROW_CLASS_NAME,
+            COMPOSER_STACKED_PANEL_DIVIDER_CLASS_NAME,
+          )}
+        >
+          <div className="flex min-w-0 items-center gap-1.5">
+            <BotIcon className="size-3 shrink-0" />
+            <span className="truncate">
+              {backgroundTaskCount} background {pluralize(backgroundTaskCount, "agent")}
+            </span>
+          </div>
+        </div>
+      ) : null}
     </>
   );
 }

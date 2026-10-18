@@ -88,6 +88,21 @@ const whenModChordAllowed = whenOr(whenNotTerminalFocus, whenIdentifier("isMac")
 
 export const DEFAULT_SHORTCUT_FALLBACKS: ResolvedKeybindingsConfig = [
   {
+    command: "thread.archive",
+    shortcut: commandShortcut("a", { altKey: true, shiftKey: true }),
+    whenAst: whenModChordAllowed,
+  },
+  {
+    command: "thread.snooze",
+    shortcut: commandShortcut("s", { altKey: true, shiftKey: true }),
+    whenAst: whenModChordAllowed,
+  },
+  {
+    command: "thread.markUnread",
+    shortcut: commandShortcut("u", { altKey: true, shiftKey: true }),
+    whenAst: whenModChordAllowed,
+  },
+  {
     command: "sidechat.toggle",
     shortcut: commandShortcut("s", { altKey: true }),
     whenAst: whenModChordAllowed,
@@ -95,6 +110,11 @@ export const DEFAULT_SHORTCUT_FALLBACKS: ResolvedKeybindingsConfig = [
   {
     command: "sidebar.activity",
     shortcut: commandShortcut("u", { altKey: true }),
+    whenAst: whenModChordAllowed,
+  },
+  {
+    command: "chat.attention.next",
+    shortcut: commandShortcut("a", { altKey: true }),
     whenAst: whenModChordAllowed,
   },
   {
@@ -205,6 +225,16 @@ export const DEFAULT_SHORTCUT_FALLBACKS: ResolvedKeybindingsConfig = [
   {
     command: "chat.find",
     shortcut: commandShortcut("f"),
+    whenAst: whenNotTerminalFocus,
+  },
+  {
+    command: "search.files",
+    shortcut: commandShortcut("p"),
+    whenAst: whenNotTerminalFocus,
+  },
+  {
+    command: "search.content",
+    shortcut: commandShortcut("f", { shiftKey: true }),
     whenAst: whenNotTerminalFocus,
   },
   {

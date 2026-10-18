@@ -3,7 +3,9 @@
 // Layer: Web transport tests
 // Depends on: the global WebSocket constructor shim and desktop bridge URL contract.
 
-import { Cause, Effect, Stream } from "effect";
+import { Cause, Effect, Exit, Stream } from "effect";
+import { RpcClientError } from "effect/unstable/rpc";
+import { Socket } from "effect/unstable/socket";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   CommandId,
@@ -21,6 +23,7 @@ import {
   WS_PROJECT_FILE_WATCH_CAPABILITY,
   WS_TURN_DISPATCH_SETTLEMENT_CAPABILITY,
   WS_GIT_ACTION_RECOVERY_CAPABILITY,
+  WS_SERVER_RUNTIME_STATUS_CAPABILITY,
   WsCompatibilityError,
   type WsBootstrapNegotiateResult,
 } from "@synara/contracts";
@@ -61,9 +64,13 @@ import {
 } from "./wsTransport";
 import {
   advanceThreadDetailResumeCursor,
+  buildThreadSubscribeInput,
   hasThreadDetailResumeCursor,
   resetThreadDetailResumeCursorsForTests,
 } from "./threadDetailResumeCursors";
+import { markRequestNotSent } from "./lib/rpcTransportFailure";
+import { RpcRequestQueue } from "./lib/rpcRequestQueue";
+import { WS_REQUEST_CLASS_LIMITS } from "@synara/shared/wsRequestClass";
 import {
   addWsCompatibilityIssueListener,
   emitWsCompatibilityIssue,
@@ -115,6 +122,10 @@ class MockWebSocket {
   open() {
     this.readyState = MockWebSocket.OPEN;
     this.emit("open");
+  }
+
+  failBeforeOpen() {
+    this.emit("error", { data: new Error("socket open failure") } as never);
   }
 
   receive(data: string) {
@@ -185,6 +196,20 @@ interface WsTransportInternals {
   readonly threadStreamFailureListeners: Set<(failure: WsThreadStreamFailure) => void>;
   disposed: boolean;
   sessionVersion: number;
+  currentFeatureSession: { id: number; failed: boolean } | null;
+  reconnectPromise: Promise<unknown> | null;
+  readonly recovery: {
+    phase: "ready" | "scheduled" | "recovering" | "tripped";
+    episodeRef: string | null;
+    suppressedSessionId: number | null;
+    candidateFailedSessionId: number | null;
+    firstFailureAt: number | null;
+    escalated: boolean;
+    countedDefectSessions: Set<number>;
+    consecutiveDefects: number;
+  };
+  noteProtocolFailure(session: unknown, error: unknown): void;
+  runScheduledRecovery(episodeRef: string): void;
   reconnect(): Promise<unknown>;
   openReconnectSession(): Promise<unknown>;
   getClient(): Promise<unknown>;
@@ -205,6 +230,19 @@ interface WsTransportInternals {
   startProjectAgentEventStream(client: unknown, projectId: string, params: unknown): void;
   stopStream(key: string, options?: { readonly resetCapacityRetry?: boolean }): Promise<void>;
   emitThreadStreamFailure(failure: WsThreadStreamFailure): void;
+}
+
+function makeRecoveryState() {
+  return {
+    phase: "ready" as const,
+    episodeRef: null,
+    suppressedSessionId: null,
+    candidateFailedSessionId: null,
+    firstFailureAt: null,
+    escalated: false,
+    countedDefectSessions: new Set<number>(),
+    consecutiveDefects: 0,
+  };
 }
 
 function makeBareTransport(): {
@@ -230,13 +268,23 @@ function makeBareTransport(): {
     projectFileSubscriptions: new Map(),
     projectAgentSubscriptions: new Map(),
     threadStreamFailureListeners: new Set(),
+    shellStreamFailureListeners: new Set(),
     disposed: false,
     lifetime: new AbortController(),
+    state: "ready",
+    stateListeners: new Set(),
+    compatibility: null,
+    compatibilityResultListeners: new Set(),
     sessionVersion: 1,
+    currentFeatureSession: null,
+    reconnectPromise: null,
+    recovery: makeRecoveryState(),
+    recoveryEscalationTimer: null,
     getClientRuntime: () => ({
       runCallback: Effect.runCallback,
     }),
     reconnect: vi.fn(async () => ({})),
+    unaryRequestQueue: new RpcRequestQueue(WS_REQUEST_CLASS_LIMITS),
   });
   return { transport, internals };
 }
@@ -300,6 +348,419 @@ afterEach(() => {
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+});
+
+it("keeps a silent open socket and RPC alive until a late response", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(() =>
+      Promise.resolve(
+        jsonResponse(200, {
+          ...NEGOTIATION_RESULT,
+        }),
+      ),
+    ),
+  );
+  vi.useFakeTimers();
+  bindWindowTimersToCurrentGlobals();
+  const transport = new WsTransport("ws://localhost:3020");
+  try {
+    await vi.waitFor(() => expect(sockets).toHaveLength(1));
+    const socket = sockets[0]!;
+    socket.serveVoidRpc();
+    await vi.waitFor(() => expect(transport.getState()).toBe("open"));
+    socket.onSend = null;
+    const start = socket.sent.length;
+    const pending = transport.request(
+      WS_METHODS.terminalClose,
+      { threadId: "late-rpc", terminalId: "terminal-1" },
+      {
+        timeoutMs: null,
+      },
+    );
+    const verdict = pending.catch((error) => error);
+    await vi.advanceTimersByTimeAsync(70_000);
+    expect(sockets).toHaveLength(1);
+    expect(transport.getState()).toBe("open");
+    expect(socket.readyState).toBe(MockWebSocket.OPEN);
+    socket.receive(JSON.stringify({ _tag: "Pong" }));
+    const request = socket.sent
+      .slice(start)
+      .map((data) => JSON.parse(String(data)))
+      .find((frame) => frame._tag === "Request" && frame.tag === WS_METHODS.terminalClose);
+    expect(request).toBeDefined();
+    const status = null;
+    socket.receive(
+      JSON.stringify({
+        _tag: "Exit",
+        requestId: request.id,
+        exit: { _tag: "Success", value: status },
+      }),
+    );
+    expect(await verdict).toBeUndefined();
+    socket.close(1006, "real connection loss after recovery");
+    await vi.waitFor(() => expect(sockets).toHaveLength(2));
+    sockets[1]!.serveVoidRpc();
+    await vi.waitFor(() => expect(transport.getState()).toBe("open"));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(sockets).toHaveLength(2);
+  } finally {
+    await transport.dispose();
+    vi.useRealTimers();
+  }
+});
+
+it.each([false, true])(
+  "waits for a silent feature probe without reconnect loops (recovery: %s)",
+  async (recovery) => {
+    vi.useFakeTimers();
+    bindWindowTimersToCurrentGlobals();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => Promise.resolve(jsonResponse(200, NEGOTIATION_RESULT))),
+    );
+    const transport = new WsTransport("ws://localhost:3020");
+    try {
+      await vi.waitFor(() => expect(sockets).toHaveLength(1));
+      if (recovery) {
+        sockets[0]!.serveVoidRpc();
+        await vi.waitFor(() => expect(transport.getState()).toBe("open"));
+        const recovering = (transport as unknown as WsTransportInternals).reconnect();
+        void recovering.catch(() => undefined);
+        await vi.waitFor(() => expect(sockets).toHaveLength(2));
+      }
+      const socket = sockets[recovery ? 1 : 0]!;
+      socket.open();
+      await vi.advanceTimersByTimeAsync(70_000);
+      expect(sockets).toHaveLength(recovery ? 2 : 1);
+      expect(socket.readyState).toBe(MockWebSocket.OPEN);
+      expect(transport.getState()).toBe("connecting");
+      const request = socket.sent
+        .map((data) => JSON.parse(String(data)))
+        .find(
+          (frame) =>
+            frame._tag === "Request" && frame.tag === ORCHESTRATION_WS_METHODS.unsubscribeShell,
+        );
+      expect(request).toBeDefined();
+      socket.receive(
+        JSON.stringify({
+          _tag: "Exit",
+          requestId: request.id,
+          exit: { _tag: "Success", value: null },
+        }),
+      );
+      await vi.waitFor(() => expect(transport.getState()).toBe("open"));
+    } finally {
+      await transport.dispose();
+      vi.useRealTimers();
+    }
+  },
+);
+
+it("allows a slow WebSocket upgrade without a short handshake reconnect loop", async () => {
+  vi.useFakeTimers();
+  bindWindowTimersToCurrentGlobals();
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(() => Promise.resolve(jsonResponse(200, NEGOTIATION_RESULT))),
+  );
+  const transport = new WsTransport("ws://localhost:3020");
+  try {
+    await vi.waitFor(() => expect(sockets).toHaveLength(1));
+    await vi.advanceTimersByTimeAsync(70_000);
+    expect(sockets).toHaveLength(1);
+    expect(sockets[0]!.readyState).toBe(MockWebSocket.CONNECTING);
+    sockets[0]!.serveVoidRpc();
+    await vi.waitFor(() => expect(transport.getState()).toBe("open"));
+  } finally {
+    await transport.dispose();
+    vi.useRealTimers();
+  }
+});
+
+it("disposes a silent feature probe and stops its keepalives promptly", async () => {
+  vi.useFakeTimers();
+  bindWindowTimersToCurrentGlobals();
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(() => Promise.resolve(jsonResponse(200, NEGOTIATION_RESULT))),
+  );
+  const transport = new WsTransport("ws://localhost:3020");
+  try {
+    await vi.waitFor(() => expect(sockets).toHaveLength(1));
+    const socket = sockets[0]!;
+    socket.open();
+    await vi.advanceTimersByTimeAsync(15_000);
+    await transport.dispose();
+    const sent = socket.sent.length;
+    await vi.advanceTimersByTimeAsync(70_000);
+    expect(sockets).toHaveLength(1);
+    expect(socket.sent).toHaveLength(sent);
+    expect(socket.readyState).toBe(MockWebSocket.CLOSED);
+    expect(transport.getState()).toBe("disposed");
+  } finally {
+    await transport.dispose();
+    vi.useRealTimers();
+  }
+});
+
+it("recovers a failed thread subscription on a responsive session using its latest cursor", async () => {
+  vi.useFakeTimers();
+  bindWindowTimersToCurrentGlobals();
+  const { internals } = makeBareTransport();
+  const threadId = ThreadId.makeUnsafe("healthy-session-failed-subscription");
+  const input = { threadId, afterSequence: 5 };
+  const subscribe = vi
+    .fn()
+    .mockReturnValueOnce(Stream.fail(new Error("transport blip")))
+    .mockReturnValue(Stream.never);
+  const client = { [ORCHESTRATION_WS_METHODS.subscribeThread]: subscribe };
+  Object.assign(internals, { getClient: async () => client, emit: vi.fn() });
+  internals.threadSubscriptions.set(threadId, input);
+  try {
+    await internals.startThreadStream(client, threadId, input);
+    await vi.advanceTimersByTimeAsync(0);
+    advanceThreadDetailResumeCursor(threadId, 12);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(internals.reconnect).toHaveBeenCalledOnce();
+    expect(subscribe).toHaveBeenCalledTimes(2);
+    expect(subscribe).toHaveBeenLastCalledWith({ threadId, afterSequence: 12, batchReplay: true });
+  } finally {
+    internals.disposed = true;
+    await internals.stopStream(`orchestration.thread:${threadId}`);
+    resetThreadDetailResumeCursorsForTests();
+    vi.useRealTimers();
+  }
+});
+
+it.each([false, true])(
+  "recovers a half-open feature socket after prolonged silence (probe pending: %s)",
+  async (probePending) => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date", "performance"],
+    });
+    bindWindowTimersToCurrentGlobals();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => Promise.resolve(jsonResponse(200, NEGOTIATION_RESULT))),
+    );
+    resetThreadDetailResumeCursorsForTests();
+    const transport = new WsTransport("ws://remote.synara.test:3020");
+    const threadId = ThreadId.makeUnsafe("half-open-resume");
+    try {
+      await vi.waitFor(() => expect(sockets).toHaveLength(1));
+      const socket = sockets[0]!;
+      if (probePending) socket.open();
+      else {
+        socket.serveVoidRpc();
+        await vi.waitFor(() => expect(transport.getState()).toBe("open"));
+        // Leave a real stream pending on the multiplexed socket. The cursor
+        // represents successfully applied events, not unacknowledged input.
+        socket.onSend = null;
+        await transport.request(ORCHESTRATION_WS_METHODS.subscribeThread, { threadId });
+        advanceThreadDetailResumeCursor(threadId, 42);
+      }
+      await vi.advanceTimersByTimeAsync(175_000);
+      expect(sockets).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(10_000);
+      await vi.waitFor(() => expect(sockets).toHaveLength(2));
+      expect(socket.readyState).toBe(MockWebSocket.CLOSED);
+      const replacement = sockets[1]!;
+      replacement.onSend = (data) => {
+        const frame = JSON.parse(data);
+        if (frame._tag === "Ping") replacement.receive(JSON.stringify({ _tag: "Pong" }));
+        else if (
+          frame._tag === "Request" &&
+          frame.tag === ORCHESTRATION_WS_METHODS.unsubscribeShell
+        )
+          replacement.receive(
+            JSON.stringify({
+              _tag: "Exit",
+              requestId: frame.id,
+              exit: { _tag: "Success", value: null },
+            }),
+          );
+      };
+      replacement.open();
+      await vi.waitFor(() => expect(transport.getState()).toBe("open"));
+      if (!probePending) {
+        await vi.waitFor(() =>
+          expect(
+            sockets[1]!.sent
+              .map((data) => JSON.parse(String(data)))
+              .some(
+                (frame) =>
+                  frame.tag === ORCHESTRATION_WS_METHODS.subscribeThread &&
+                  frame.payload?.threadId === threadId &&
+                  frame.payload?.afterSequence === 42,
+              ),
+          ).toBe(true),
+        );
+      }
+    } finally {
+      await transport.dispose();
+      resetThreadDetailResumeCursorsForTests();
+      vi.useRealTimers();
+    }
+  },
+);
+
+it("uses any inbound server frame as liveness evidence even when pongs are absent", async () => {
+  vi.useFakeTimers({
+    toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date", "performance"],
+  });
+  bindWindowTimersToCurrentGlobals();
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(() => Promise.resolve(jsonResponse(200, NEGOTIATION_RESULT))),
+  );
+  const transport = new WsTransport("ws://remote.synara.test:3020");
+  try {
+    await vi.waitFor(() => expect(sockets).toHaveLength(1));
+    const socket = sockets[0]!;
+    socket.serveVoidRpc();
+    await vi.waitFor(() => expect(transport.getState()).toBe("open"));
+    socket.onSend = null;
+    for (let interval = 0; interval < 3; interval++) {
+      await vi.advanceTimersByTimeAsync(120_000);
+      // A well-formed response from an expired request is still proof that
+      // the server-to-client path works; no pong ordering assumption is needed.
+      socket.receive(
+        JSON.stringify({
+          _tag: "Exit",
+          requestId: "9999999999",
+          exit: { _tag: "Success", value: null },
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sockets).toHaveLength(1);
+    }
+    await vi.advanceTimersByTimeAsync(175_000);
+    expect(sockets).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(10_000);
+    await vi.waitFor(() => expect(sockets).toHaveLength(2));
+  } finally {
+    await transport.dispose();
+    vi.useRealTimers();
+  }
+});
+
+it.each(["orchestration.shell", "orchestration.thread:capped-overflow"])(
+  "surfaces exhausted overflow retries for %s without dropping the applied cursor",
+  async (key) => {
+    vi.useFakeTimers();
+    bindWindowTimersToCurrentGlobals();
+    resetThreadDetailResumeCursorsForTests();
+    const { transport, internals } = makeBareTransport();
+    const threadId = ThreadId.makeUnsafe("capped-overflow");
+    advanceThreadDetailResumeCursor(threadId, 42);
+    internals.threadSubscriptions.set(threadId, { threadId });
+    const failure = vi.fn();
+    const unsubscribe =
+      key === "orchestration.shell"
+        ? transport.onShellStreamFailure(failure)
+        : transport.onThreadStreamFailure(failure);
+    const restart = vi.fn();
+    try {
+      for (const delay of [250, 500, 1000, 2000, 4000, 8000, 16000, 16000]) {
+        internals.startStream(
+          {},
+          key,
+          Stream.fail({ code: "ORCHESTRATION_STREAM_OVERFLOW", retryable: true }),
+          () => undefined,
+          restart,
+        );
+        await vi.advanceTimersByTimeAsync(delay);
+      }
+      expect(restart).toHaveBeenCalledTimes(8);
+      internals.startStream(
+        {},
+        key,
+        Stream.fail({ code: "ORCHESTRATION_STREAM_OVERFLOW", retryable: true }),
+        () => undefined,
+        restart,
+      );
+      await vi.advanceTimersByTimeAsync(60000);
+      expect(restart).toHaveBeenCalledTimes(8);
+      expect(failure).toHaveBeenCalledOnce();
+      expect(failure).toHaveBeenCalledWith(
+        expect.objectContaining({ code: "ORCHESTRATION_STREAM_OVERFLOW" }),
+      );
+      expect(buildThreadSubscribeInput(threadId)).toEqual({
+        threadId,
+        afterSequence: 42,
+        batchReplay: true,
+      });
+      expect(internals.reconnect).not.toHaveBeenCalled();
+      expect(internals.streamCapacityRetryTimers.has(key)).toBe(false);
+    } finally {
+      unsubscribe();
+      resetThreadDetailResumeCursorsForTests();
+      vi.useRealTimers();
+    }
+  },
+);
+
+it("bounds the feature probe even when server pongs keep arriving without its RPC reply", async () => {
+  vi.useFakeTimers();
+  bindWindowTimersToCurrentGlobals();
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(() => Promise.resolve(jsonResponse(200, NEGOTIATION_RESULT))),
+  );
+  const transport = new WsTransport("ws://remote.synara.test:3020");
+  try {
+    await vi.waitFor(() => expect(sockets).toHaveLength(1));
+    const socket = sockets[0]!;
+    socket.onSend = (data) => {
+      if (JSON.parse(String(data))._tag === "Ping")
+        socket.receive(JSON.stringify({ _tag: "Pong" }));
+    };
+    socket.open();
+    await vi.advanceTimersByTimeAsync(175000);
+    expect(sockets).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(10000);
+    await vi.waitFor(() => expect(sockets).toHaveLength(2));
+    expect(socket.readyState).toBe(MockWebSocket.CLOSED);
+    sockets[1]!.serveVoidRpc();
+    await vi.waitFor(() => expect(transport.getState()).toBe("open"));
+  } finally {
+    await transport.dispose();
+    vi.useRealTimers();
+  }
+});
+
+it("renews the overflow retry budget only after a stream remains alive for ten seconds", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
+  bindWindowTimersToCurrentGlobals();
+  const { internals } = makeBareTransport();
+  const key = "orchestration.shell";
+  const restart = vi.fn();
+  internals.streamOverflowRetries.set(key, 8);
+  try {
+    internals.startStream(
+      {},
+      key,
+      Stream.fromEffect(
+        Effect.fail({ code: "ORCHESTRATION_STREAM_OVERFLOW", retryable: true }).pipe(
+          Effect.delay(10000),
+        ),
+      ),
+      () => undefined,
+      restart,
+    );
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(restart).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(249);
+    expect(restart).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(restart).toHaveBeenCalledOnce();
+    expect(internals.streamOverflowRetries.get(key)).toBe(1);
+    expect(internals.reconnect).not.toHaveBeenCalled();
+  } finally {
+    await internals.stopStream(key);
+    vi.useRealTimers();
+  }
 });
 
 describe("WsTransport", () => {
@@ -601,6 +1062,75 @@ describe("WsTransport", () => {
     }
   });
 
+  it("releases uncertain send ownership when the recovery circuit breaker trips", async () => {
+    vi.useFakeTimers();
+    bindWindowTimersToCurrentGlobals();
+    const lifetime = new AbortController();
+    let verdict: Promise<void> | undefined;
+    try {
+      const { transport, internals } = makeBareTransport();
+      const getClientAfterTrip = internals.getClient.bind(transport);
+      const dispatch = vi.fn(() => Effect.never);
+      const settle = vi.fn(() => Effect.never);
+      const client = {
+        [ORCHESTRATION_WS_METHODS.dispatchCommand]: dispatch,
+        [ORCHESTRATION_WS_METHODS.settleTurnDispatch]: settle,
+      };
+      Object.assign(internals, {
+        lifetime,
+        compatibility: {
+          ...NEGOTIATION_RESULT,
+          capabilities: [WS_TURN_DISPATCH_SETTLEMENT_CAPABILITY],
+        },
+        getClient: vi
+          .fn()
+          .mockResolvedValueOnce(client)
+          .mockImplementation(async () => {
+            internals.recovery.phase = "tripped";
+            return getClientAfterTrip();
+          }),
+        getClientRuntime: () => ({ runPromise: Effect.runPromise }),
+      });
+      const command = {
+        type: "thread.turn.start",
+        commandId: "tripped-recovery-send",
+        threadId: "tripped-recovery-thread",
+        message: {
+          messageId: "tripped-recovery-message",
+          role: "user",
+          text: "hello",
+          attachments: [],
+        },
+      };
+      let failure: unknown;
+      verdict = transport
+        .request(ORCHESTRATION_WS_METHODS.dispatchCommand, { command }, { timeoutMs: 20 })
+        .then(
+          () => undefined,
+          (error) => {
+            failure = error;
+          },
+        );
+      await vi.advanceTimersByTimeAsync(20);
+      expect(getWsSettlingThreadIds().size).toBe(0);
+      await verdict;
+      expect(failure).toMatchObject({
+        code: "WS_TURN_SETTLEMENT_UNAVAILABLE",
+        retryable: false,
+        delivery: "unknown",
+        message: expect.stringContaining("Connection recovery stopped"),
+      });
+      expect(settle).not.toHaveBeenCalled();
+      expect(dispatch).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(internals.getClient).toHaveBeenCalledTimes(2);
+    } finally {
+      lifetime.abort();
+      await verdict;
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps recovery connecting when the detached feature probe rejects", async () => {
     vi.stubGlobal(
       "fetch",
@@ -649,7 +1179,10 @@ describe("WsTransport", () => {
       await vi.advanceTimersByTimeAsync(1);
       expect(sockets).toHaveLength(1);
       expect(transport.getState()).toBe("connecting");
-      await vi.advanceTimersByTimeAsync(10_501);
+      await vi.advanceTimersByTimeAsync(89_000);
+      expect(sockets).toHaveLength(1);
+      expect(transport.getState()).toBe("connecting");
+      await vi.advanceTimersByTimeAsync(1501);
       expect(sockets[0]!.readyState).toBe(MockWebSocket.CLOSED);
       expect(sockets).toHaveLength(2);
       expect(transport.getState()).toBe("connecting");
@@ -1161,6 +1694,90 @@ describe("WsTransport", () => {
     }
   });
 
+  it.each(["orchestration.shell", "orchestration.thread:thread-overflow"])(
+    "retries an overflowing %s stream locally and preserves the thread resume cursor",
+    async (key) => {
+      vi.useFakeTimers();
+      bindWindowTimersToCurrentGlobals();
+      resetThreadDetailResumeCursorsForTests();
+      try {
+        const { internals } = makeBareTransport();
+        const threadId = ThreadId.makeUnsafe("thread-overflow");
+        advanceThreadDetailResumeCursor(threadId, 100);
+        const restartedInputs: unknown[] = [];
+        const restart = () => restartedInputs.push(buildThreadSubscribeInput(threadId));
+        const reconnect = vi.mocked(internals.reconnect);
+        const cause = Cause.fail({ code: "ORCHESTRATION_STREAM_OVERFLOW", retryable: true });
+
+        expect(shouldReconnectAfterStreamFailure(cause)).toBe(false);
+        internals.startStream(
+          {},
+          key,
+          Stream.fail({ code: "ORCHESTRATION_STREAM_OVERFLOW", retryable: true }),
+          () => undefined,
+          restart,
+        );
+        await Promise.resolve();
+        await vi.advanceTimersByTimeAsync(250);
+
+        expect(restartedInputs).toEqual([
+          { threadId: "thread-overflow", afterSequence: 100, batchReplay: true },
+        ]);
+        expect(reconnect).not.toHaveBeenCalled();
+      } finally {
+        resetThreadDetailResumeCursorsForTests();
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("backs off repeated overflow locally and cancels the pending retry on unsubscribe", async () => {
+    vi.useFakeTimers();
+    bindWindowTimersToCurrentGlobals();
+    const { internals } = makeBareTransport();
+    const key = "orchestration.shell";
+    const restart = vi.fn();
+    try {
+      for (const delay of [250, 500, 1000, 2000, 4000, 8000, 16000]) {
+        internals.startStream(
+          {},
+          key,
+          Stream.fail({
+            code: "ORCHESTRATION_STREAM_OVERFLOW",
+            retryable: true,
+          }),
+          () => undefined,
+          restart,
+        );
+        await vi.advanceTimersByTimeAsync(0);
+        const before = restart.mock.calls.length;
+        await vi.advanceTimersByTimeAsync(delay - 1);
+        expect(restart).toHaveBeenCalledTimes(before);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(restart).toHaveBeenCalledTimes(before + 1);
+      }
+      internals.startStream(
+        {},
+        key,
+        Stream.fail({
+          code: "ORCHESTRATION_STREAM_OVERFLOW",
+          retryable: true,
+        }),
+        () => undefined,
+        restart,
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      await internals.stopStream(key);
+      await vi.advanceTimersByTimeAsync(16000);
+      expect(restart).toHaveBeenCalledTimes(7);
+      expect(internals.reconnect).not.toHaveBeenCalled();
+      expect(internals.streamCapacityRetryTimers.has(key)).toBe(false);
+      expect(internals.streamOverflowRetries.has(key)).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("surfaces a stalled-snapshot verdict as a thread stream failure without reconnecting", async () => {
     vi.useFakeTimers();
     bindWindowTimersToCurrentGlobals();
@@ -1335,10 +1952,12 @@ describe("WsTransport", () => {
     expect(isRuntimeInterruptFailure("All fibers interrupted without error")).toBe(false);
   });
 
-  it("rejects an in-flight unary request with a typed retryable error across a reconnect", async () => {
+  it("rejects an in-flight unary request with a typed non-replayable error across a reconnect", async () => {
     // Regression for "sign-in is broken": a transport reconnect used to leak
     // the raw squashed interrupt (`Error("All fibers interrupted without
     // error")`) to unary callers, indistinguishable from a server error.
+    // The contract is now conservative: a reconnect with unknown delivery must
+    // not be re-issued automatically, even by retry-aware callers.
     const { transport, internals } = makeBareTransport();
     const client = { "some.method": () => Effect.never };
     Object.assign(internals, {
@@ -1352,9 +1971,371 @@ describe("WsTransport", () => {
       _tag: "WsTransportRequestInterruptedError",
       code: "WS_REQUEST_RECONNECTED",
       method: "some.method",
+      retryable: false,
+      delivery: "unknown",
+    });
+  });
+
+  it("normalizes a latched RpcClientError instead of leaking its raw message", async () => {
+    const { transport, internals } = makeBareTransport();
+    internals.recovery.episodeRef = "sock-1234";
+    const rpcError = new RpcClientError.RpcClientError({
+      reason: new Socket.SocketOpenError({
+        kind: "Timeout",
+        cause: new Error('timeout waiting for "open"'),
+      }),
+    });
+    Object.assign(internals, {
+      getClient: vi.fn(async () => ({ "some.method": () => Effect.void })),
+      getClientRuntime: () => ({ runPromise: () => Promise.reject(rpcError) }),
+    });
+
+    await expect(transport.request("some.method", {}, { timeoutMs: null })).rejects.toMatchObject({
+      _tag: "WsTransportRequestInterruptedError",
+      code: "WS_REQUEST_RECONNECTED",
+      method: "some.method",
+      retryable: false,
+      delivery: "unknown",
+      message: "Connection interrupted. Check the operation's status. (ref: sock-1234)",
+    });
+  });
+
+  it("keeps the not_sent proof on a pre-flight rejected request only", async () => {
+    const { transport, internals } = makeBareTransport();
+    const shared = new RpcClientError.RpcClientError({
+      reason: new Socket.SocketOpenError({ kind: "Timeout", cause: new Error("ping timeout") }),
+    });
+    const tagged = markRequestNotSent(new RpcClientError.RpcClientError({ reason: shared.reason }));
+    Object.assign(internals, {
+      getClient: vi.fn(async () => ({ "some.method": () => Effect.void })),
+      getClientRuntime: () => ({ runPromise: () => Promise.reject(tagged) }),
+    });
+
+    await expect(transport.request("some.method", {}, { timeoutMs: null })).rejects.toMatchObject({
+      _tag: "WsTransportRequestInterruptedError",
+      code: "WS_REQUEST_RECONNECTED",
+      delivery: "not_sent",
       retryable: true,
     });
   });
+
+  it("does not re-issue a transport-failed request", async () => {
+    const { transport, internals } = makeBareTransport();
+    const rpcError = new RpcClientError.RpcClientError({
+      reason: new Socket.SocketCloseError({ code: 1006, closeReason: "" }),
+    });
+    const runPromise = vi.fn().mockRejectedValue(rpcError);
+    Object.assign(internals, {
+      getClient: vi.fn(async () => ({ "some.method": () => Effect.void })),
+      getClientRuntime: () => ({ runPromise }),
+    });
+
+    await expect(transport.request("some.method", {}, { timeoutMs: null })).rejects.toMatchObject({
+      _tag: "WsTransportRequestInterruptedError",
+    });
+    expect(runPromise).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores obsolete protocol failures after a replacement session is active", async () => {
+    const { internals } = makeBareTransport();
+    const reconnect = vi.fn(async () => ({}));
+    internals.reconnect = reconnect;
+    internals.currentFeatureSession = { id: 8, failed: false };
+    const obsolete = { id: 7, failed: false };
+    const failure = new RpcClientError.RpcClientError({
+      reason: new RpcClientError.RpcClientDefect({
+        message: "Error decoding message",
+        cause: new Error("old socket frame"),
+      }),
+    });
+    internals.noteProtocolFailure(obsolete, failure);
+    await Promise.resolve();
+    expect(reconnect).not.toHaveBeenCalled();
+    expect(internals.recovery.phase).toBe("ready");
+    expect(internals.recovery.consecutiveDefects).toBe(0);
+    expect(internals.currentFeatureSession.failed).toBe(false);
+  });
+
+  it("does not let a late success from an old runtime reset the current defect budget", async () => {
+    const { transport, internals } = makeBareTransport();
+    let resolveRequest!: (value: unknown) => void;
+    const completed = new Promise((resolve) => {
+      resolveRequest = resolve;
+    });
+    const oldRuntime = { runPromise: () => completed };
+    Object.assign(internals, {
+      getClient: vi.fn(async () => ({ "some.method": () => Effect.void })),
+      getClientRuntime: () => oldRuntime,
+      runtime: oldRuntime,
+      currentFeatureSession: { id: 7, failed: false },
+    });
+    const pending = transport.request("some.method", {}, { timeoutMs: null });
+    await Promise.resolve();
+    Object.assign(internals, { runtime: {}, currentFeatureSession: { id: 8, failed: false } });
+    internals.recovery.consecutiveDefects = 1;
+    resolveRequest("completed before teardown");
+    await expect(pending).resolves.toBe("completed before teardown");
+    expect(internals.recovery.consecutiveDefects).toBe(1);
+  });
+
+  it.each([false, true])(
+    "resets the defect budget only for a healthy current runtime (failed=%s)",
+    async (failed) => {
+      const { transport, internals } = makeBareTransport();
+      const runtime = { runPromise: async () => "acknowledged" };
+      Object.assign(internals, {
+        getClient: vi.fn(async () => ({ "some.method": () => Effect.void })),
+        getClientRuntime: () => runtime,
+        runtime,
+        currentFeatureSession: { id: 8, failed },
+      });
+      internals.recovery.consecutiveDefects = 1;
+      await expect(transport.request("some.method", {}, { timeoutMs: null })).resolves.toBe(
+        "acknowledged",
+      );
+      expect(internals.recovery.consecutiveDefects).toBe(failed ? 1 : 0);
+    },
+  );
+
+  it("suppresses repeated failure reports for the same feature session", async () => {
+    const { transport, internals } = makeBareTransport();
+    const reconnect = vi.fn(async () => ({}));
+    internals.reconnect = reconnect;
+    const session = { id: 7, failed: false };
+    internals.currentFeatureSession = session;
+    const failure = new RpcClientError.RpcClientError({
+      reason: new Socket.SocketOpenError({ kind: "Unknown", cause: new Error("refused") }),
+    });
+    const noteFailure = (
+      WsTransport.prototype as unknown as {
+        noteProtocolFailure: (session: unknown, error: unknown) => void;
+      }
+    ).noteProtocolFailure.bind(transport);
+
+    noteFailure(session, failure);
+    noteFailure(session, failure);
+    noteFailure(session, failure);
+    await Promise.resolve();
+
+    expect(reconnect).toHaveBeenCalledTimes(1);
+    expect(internals.recovery.suppressedSessionId).toBe(7);
+    expect(internals.recovery.phase).toBe("recovering");
+  });
+
+  it("marks a replacement session that fails before its reconnect settles", () => {
+    const { internals } = makeBareTransport();
+    const session = { id: 8, failed: false };
+    Object.assign(internals, {
+      currentFeatureSession: session,
+      reconnectPromise: new Promise(() => undefined),
+    });
+    // Adoption currently resets the phase before subscription restoration has
+    // completed. The active reconnect promise still identifies this session as
+    // a candidate, so its failure must be caught by openReconnectSession's
+    // post-restoration guard instead of joining and stranding its own promise.
+    internals.recovery.phase = "ready";
+    const failure = new RpcClientError.RpcClientError({
+      reason: new Socket.SocketCloseError({ code: 1006, closeReason: "" }),
+    });
+
+    internals.noteProtocolFailure(session, failure);
+
+    expect(internals.recovery.candidateFailedSessionId).toBe(session.id);
+    expect(internals.recovery.phase).toBe("ready");
+  });
+
+  it("opens the defect circuit breaker after two defective sessions", async () => {
+    const { transport, internals } = makeBareTransport();
+    internals.reconnect = vi.fn(async () => ({}));
+    const tripFailure = new RpcClientError.RpcClientError({
+      reason: new RpcClientError.RpcClientDefect({
+        message: "Error decoding message",
+        cause: new Error("bad frame"),
+      }),
+    });
+    const noteFailure = (
+      WsTransport.prototype as unknown as {
+        noteProtocolFailure: (session: unknown, error: unknown) => void;
+      }
+    ).noteProtocolFailure.bind(transport);
+
+    const firstSession = { id: 1, failed: false };
+    internals.currentFeatureSession = firstSession;
+    noteFailure(firstSession, tripFailure);
+    await Promise.resolve();
+    expect(internals.recovery.phase).toBe("recovering");
+
+    // The candidate for the second session fails the same way: the breaker
+    // must stop the loop instead of reconnecting forever.
+    const secondSession = { id: 2, failed: false };
+    internals.currentFeatureSession = secondSession;
+    noteFailure(secondSession, tripFailure);
+    expect(internals.recovery.phase).toBe("tripped");
+    await expect(internals.getClient()).rejects.toMatchObject({
+      _tag: "WsTransportRpcError",
+      message: expect.stringContaining("Connection recovery stopped"),
+    });
+  });
+
+  it("does not poll a subscribed channel after the defect breaker trips", async () => {
+    vi.useFakeTimers();
+    bindWindowTimersToCurrentGlobals();
+    const { transport, internals } = makeBareTransport();
+    Object.assign(internals, { listeners: new Map(), latestPushByChannel: new Map() });
+    const session = { id: 2, failed: false };
+    internals.currentFeatureSession = session;
+    internals.recovery.consecutiveDefects = 1;
+    const warnings = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    internals.noteProtocolFailure(
+      session,
+      new RpcClientError.RpcClientError({
+        reason: new RpcClientError.RpcClientDefect({
+          message: "bad frame",
+          cause: new Error("malformed RPC frame"),
+        }),
+      }),
+    );
+    expect(transport.getState()).toBe("closed");
+    const getClient = vi.spyOn(internals, "getClient");
+    const unsubscribe = transport.subscribe(WS_CHANNELS.serverConfigUpdated, () => undefined);
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      const initialAttempts = getClient.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(2_500);
+      expect(getClient).toHaveBeenCalledTimes(initialAttempts);
+      expect(transport.getState()).toBe("closed");
+    } finally {
+      unsubscribe();
+      internals.disposed = true;
+      warnings.mockRestore();
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
+  });
+
+  it("preserves terminal closed state when an already scheduled stream requests reconnect", async () => {
+    const { transport, internals } = makeBareTransport();
+    const session = { id: 2, failed: false };
+    internals.currentFeatureSession = session;
+    internals.recovery.consecutiveDefects = 1;
+    internals.noteProtocolFailure(
+      session,
+      new RpcClientError.RpcClientError({
+        reason: new RpcClientError.RpcClientDefect({
+          message: "bad frame",
+          cause: new Error("malformed RPC frame"),
+        }),
+      }),
+    );
+    expect(transport.getState()).toBe("closed");
+    internals.reconnect = (WsTransport.prototype as unknown as WsTransportInternals).reconnect.bind(
+      transport,
+    );
+    await expect(internals.reconnect()).rejects.toThrow("Connection recovery stopped");
+    expect(transport.getState()).toBe("closed");
+  });
+
+  it("logs one recovery diagnostic after twenty seconds while reconnect is still pending", async () => {
+    vi.useFakeTimers();
+    bindWindowTimersToCurrentGlobals();
+    const { internals } = makeBareTransport();
+    const warnings = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const reconnect = vi.fn(() => new Promise(() => undefined));
+    internals.reconnect = reconnect;
+    const session = { id: 1, failed: false };
+    internals.currentFeatureSession = session;
+    const escalationCalls = () =>
+      warnings.mock.calls.filter(
+        ([message]) => message === "[ws-transport] connection recovery is still running",
+      );
+    try {
+      internals.noteProtocolFailure(
+        session,
+        new RpcClientError.RpcClientError({
+          reason: new Socket.SocketOpenError({
+            kind: "Timeout",
+            cause: new Error("open timed out"),
+          }),
+        }),
+      );
+      await vi.advanceTimersByTimeAsync(19_999);
+      expect(reconnect).toHaveBeenCalledTimes(1);
+      expect(escalationCalls()).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(escalationCalls()).toEqual([
+        [
+          "[ws-transport] connection recovery is still running",
+          { ref: internals.recovery.episodeRef, durationMs: 20_000 },
+        ],
+      ]);
+      await vi.advanceTimersByTimeAsync(40_000);
+      expect(escalationCalls()).toHaveLength(1);
+      expect(reconnect).toHaveBeenCalledTimes(1);
+    } finally {
+      internals.disposed = true;
+      warnings.mockRestore();
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["adoption", "trip", "dispose"] as const)(
+    "cancels the pending recovery diagnostic on %s",
+    async (ending) => {
+      vi.useFakeTimers();
+      bindWindowTimersToCurrentGlobals();
+      const { transport, internals } = makeBareTransport();
+      const warnings = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      internals.reconnect = vi.fn(() => new Promise(() => undefined));
+      Object.assign(internals, { clientPromise: Promise.resolve({}) });
+      const session = { id: 1, failed: false };
+      internals.currentFeatureSession = session;
+      try {
+        internals.noteProtocolFailure(
+          session,
+          new RpcClientError.RpcClientError({
+            reason: new Socket.SocketOpenError({
+              kind: "Timeout",
+              cause: new Error("open timed out"),
+            }),
+          }),
+        );
+        await vi.advanceTimersByTimeAsync(10_000);
+        if (ending === "adoption") {
+          (
+            transport as unknown as { noteFeatureSessionAdopted(): void }
+          ).noteFeatureSessionAdopted();
+        } else if (ending === "trip") {
+          const nextSession = { id: 2, failed: false };
+          internals.currentFeatureSession = nextSession;
+          internals.recovery.consecutiveDefects = 1;
+          internals.noteProtocolFailure(
+            nextSession,
+            new RpcClientError.RpcClientError({
+              reason: new RpcClientError.RpcClientDefect({
+                message: "bad frame",
+                cause: new Error("malformed frame"),
+              }),
+            }),
+          );
+        } else {
+          await transport.dispose();
+        }
+        await vi.advanceTimersByTimeAsync(20_000);
+        expect(
+          warnings.mock.calls.filter(
+            ([message]) => message === "[ws-transport] connection recovery is still running",
+          ),
+        ).toHaveLength(0);
+        expect(vi.getTimerCount()).toBe(0);
+      } finally {
+        internals.disposed = true;
+        warnings.mockRestore();
+        vi.clearAllTimers();
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it("retries capacity-rejected streams in place with the server-provided delay", () => {
     expect(
@@ -1382,6 +2363,224 @@ describe("WsTransport", () => {
         Cause.fail({ code: "WS_PROTOCOL_INCOMPATIBLE", retryable: false }),
       ),
     ).toBeNull();
+  });
+
+  it("queues unary requests beyond their class budget instead of sending them", async () => {
+    const { transport, internals } = makeBareTransport();
+    const pendingResults: Array<(value: unknown) => void> = [];
+    const runPromise = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          pendingResults.push(resolve);
+        }),
+    );
+    Object.assign(internals, {
+      getClient: vi.fn(async () => ({
+        "projects.readFile": () => Effect.succeed({ contents: "ok" }),
+      })),
+      getClientRuntime: () => ({ runPromise }),
+    });
+
+    const reads = [0, 1, 2].map(() =>
+      transport.request(WS_METHODS.projectsReadFile, {}, { timeoutMs: null }),
+    );
+    await vi.waitFor(() => expect(runPromise).toHaveBeenCalledTimes(2));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(runPromise).toHaveBeenCalledTimes(2);
+
+    pendingResults[0]!({ contents: "first" });
+    await vi.waitFor(() => expect(runPromise).toHaveBeenCalledTimes(3));
+    pendingResults[1]!({ contents: "second" });
+    pendingResults[2]!({ contents: "third" });
+    await expect(Promise.all(reads)).resolves.toEqual([
+      { contents: "first" },
+      { contents: "second" },
+      { contents: "third" },
+    ]);
+  });
+
+  it("fails a request that waited out the capacity budget without ever sending it", async () => {
+    vi.useFakeTimers();
+    bindWindowTimersToCurrentGlobals();
+    try {
+      const { transport, internals } = makeBareTransport();
+      const runPromise = vi.fn(() => new Promise(() => undefined));
+      Object.assign(internals, {
+        state: "open",
+        openedAtMs: Number.NEGATIVE_INFINITY,
+        getClient: vi.fn(async () => ({
+          "projects.readFile": () => Effect.succeed({ contents: "ok" }),
+        })),
+        getClientRuntime: () => ({ runPromise }),
+      });
+
+      void transport.request(WS_METHODS.projectsReadFile, {}, { timeoutMs: null });
+      void transport.request(WS_METHODS.projectsReadFile, {}, { timeoutMs: null });
+      // No deadline of its own: the queue still bounds the wait.
+      const queued = transport.request(WS_METHODS.projectsReadFile, {}, { timeoutMs: null });
+      const rejected = expect(queued).rejects.toMatchObject({
+        code: "RPC_EXPENSIVE_READ_CAPACITY_EXCEEDED",
+        retryable: true,
+      });
+      await vi.advanceTimersByTimeAsync(2_999);
+      expect(runPromise).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(1);
+      await rejected;
+      expect(runPromise).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not spend the queue budget while the transport is still connecting", async () => {
+    vi.useFakeTimers();
+    bindWindowTimersToCurrentGlobals();
+    try {
+      const { transport, internals } = makeBareTransport();
+      let connect!: (client: unknown) => void;
+      const connected = new Promise((resolve) => {
+        connect = resolve;
+      });
+      const runPromise = vi.fn(async () => ({ contents: "ok" }));
+      Object.assign(internals, {
+        state: "connecting",
+        getClient: vi.fn(() => connected),
+        getClientRuntime: () => ({ runPromise }),
+      });
+
+      const reads = [0, 1, 2, 3].map(() =>
+        transport.request(WS_METHODS.projectsReadFile, {}, { timeoutMs: null }),
+      );
+      // A slow reconnect is not capacity: nothing may fail while it lasts.
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(runPromise).not.toHaveBeenCalled();
+
+      Object.assign(internals, { state: "open", openedAtMs: Date.now() });
+      connect({ "projects.readFile": () => Effect.succeed({ contents: "ok" }) });
+      await expect(Promise.all(reads)).resolves.toHaveLength(4);
+      expect(runPromise).toHaveBeenCalledTimes(4);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("reports a deadline spent in the queue as capacity, not as an uncertain turn", async () => {
+    const { transport, internals } = makeBareTransport();
+    const runPromise = vi.fn(() => new Promise(() => undefined));
+    const settleTurnDispatch = vi.fn();
+    Object.assign(internals, {
+      compatibility: {
+        ...NEGOTIATION_RESULT,
+        capabilities: [WS_TURN_DISPATCH_SETTLEMENT_CAPABILITY],
+      },
+      unaryRequestQueue: new RpcRequestQueue({ ...WS_REQUEST_CLASS_LIMITS, control: 1 }),
+      getClient: vi.fn(async () => ({
+        [ORCHESTRATION_WS_METHODS.dispatchCommand]: () => Effect.succeed({ sequence: 1 }),
+      })),
+      getClientRuntime: () => ({ runPromise }),
+      settleTurnDispatch,
+    });
+    const turnStart = (commandId: string) => ({
+      command: {
+        type: "thread.turn.start",
+        commandId: CommandId.makeUnsafe(commandId),
+        threadId: ThreadId.makeUnsafe("thread-queued"),
+        message: {
+          messageId: MessageId.makeUnsafe(`message-${commandId}`),
+          role: "user",
+          text: "hello",
+          attachments: [],
+        },
+        createdAt: "2026-10-15T00:00:00.000Z",
+      },
+    });
+
+    void transport.request(ORCHESTRATION_WS_METHODS.dispatchCommand, turnStart("held"), {
+      timeoutMs: null,
+    });
+    await vi.waitFor(() => expect(runPromise).toHaveBeenCalledTimes(1));
+    await expect(
+      transport.request(ORCHESTRATION_WS_METHODS.dispatchCommand, turnStart("queued"), {
+        timeoutMs: 20,
+      }),
+    ).rejects.toMatchObject({ code: "RPC_REQUEST_CAPACITY_EXCEEDED", retryable: true });
+    expect(runPromise).toHaveBeenCalledTimes(1);
+    expect(settleTurnDispatch).not.toHaveBeenCalled();
+  });
+
+  it("drops a cancelled queued request and hands its place to the next caller", async () => {
+    const { transport, internals } = makeBareTransport();
+    const pendingResults: Array<(value: unknown) => void> = [];
+    const runPromise = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          pendingResults.push(resolve);
+        }),
+    );
+    Object.assign(internals, {
+      getClient: vi.fn(async () => ({
+        "projects.readFile": () => Effect.succeed({ contents: "ok" }),
+      })),
+      getClientRuntime: () => ({ runPromise }),
+    });
+
+    void transport.request(WS_METHODS.projectsReadFile, {}, { timeoutMs: null });
+    void transport.request(WS_METHODS.projectsReadFile, {}, { timeoutMs: null });
+    const controller = new AbortController();
+    const cancelled = transport.request(
+      WS_METHODS.projectsReadFile,
+      {},
+      { timeoutMs: null, signal: controller.signal },
+    );
+    const next = transport.request(WS_METHODS.projectsReadFile, {}, { timeoutMs: null });
+    await vi.waitFor(() => expect(runPromise).toHaveBeenCalledTimes(2));
+    controller.abort();
+    await expect(cancelled).rejects.toMatchObject({ code: "WS_REQUEST_ABORTED" });
+
+    pendingResults[0]!({ contents: "first" });
+    await vi.waitFor(() => expect(runPromise).toHaveBeenCalledTimes(3));
+    pendingResults[2]!({ contents: "next" });
+    await expect(next).resolves.toEqual({ contents: "next" });
+  });
+
+  it("rejects queued requests when the transport is disposed", async () => {
+    const { transport, internals } = makeBareTransport();
+    const runPromise = vi.fn(() => new Promise(() => undefined));
+    Object.assign(internals, {
+      clientPromise: Promise.resolve(),
+      takeCurrentRuntime: () => null,
+      getClient: vi.fn(async () => ({
+        "projects.readFile": () => Effect.succeed({ contents: "ok" }),
+      })),
+      getClientRuntime: () => ({ runPromise }),
+    });
+    void transport.request(WS_METHODS.projectsReadFile, {}, { timeoutMs: null });
+    void transport.request(WS_METHODS.projectsReadFile, {}, { timeoutMs: null });
+    const queued = transport.request(WS_METHODS.projectsReadFile, {}, { timeoutMs: null });
+    await vi.waitFor(() => expect(runPromise).toHaveBeenCalledTimes(2));
+
+    await transport.dispose();
+    await expect(queued).rejects.toThrow("Transport disposed");
+    expect(runPromise).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not queue stream-backed actions behind unary traffic", async () => {
+    const { transport, internals } = makeBareTransport();
+    const runRecoverableGitAction = vi.fn(async () => ({ status: "ok" }));
+    Object.assign(internals, {
+      unaryRequestQueue: new RpcRequestQueue({ ...WS_REQUEST_CLASS_LIMITS, standard: 1 }),
+      getClient: vi.fn(async () => ({
+        [WS_METHODS.gitListBranches]: () => Effect.succeed({ branches: [] }),
+      })),
+      getClientRuntime: () => ({ runPromise: vi.fn(() => new Promise(() => undefined)) }),
+      runRecoverableGitAction,
+    });
+    void transport.request(WS_METHODS.gitListBranches, {}, { timeoutMs: null });
+
+    await expect(
+      transport.request(WS_METHODS.gitRunStackedAction, {}, { timeoutMs: null }),
+    ).resolves.toEqual({ status: "ok" });
+    expect(runRecoverableGitAction).toHaveBeenCalledTimes(1);
   });
 
   it("retries capacity-rejected unary requests in place with the server-provided delay", async () => {
@@ -2025,6 +3224,7 @@ describe("WsTransport", () => {
     Object.assign(internals, {
       reconnectPromise: Promise.resolve(recoveredClient),
       clientPromise: Promise.resolve({ generation: "stale" }),
+      recovery: makeRecoveryState(),
     });
 
     await expect(internals.getClient()).resolves.toBe(recoveredClient);
@@ -2043,11 +3243,16 @@ describe("WsTransport", () => {
         .fn()
         .mockImplementationOnce(() => ({
           clientPromise: Promise.reject(new Error("starting-1")),
+          featureSession: { id: 1, failed: false },
         }))
         .mockImplementationOnce(() => ({
           clientPromise: Promise.reject(new Error("starting-2")),
+          featureSession: { id: 2, failed: false },
         }))
-        .mockImplementationOnce(() => ({ clientPromise: Promise.resolve(client) }));
+        .mockImplementationOnce(() => ({
+          clientPromise: Promise.resolve(client),
+          featureSession: { id: 3, failed: false },
+        }));
       const startChannelStream = vi.fn();
       const startShellStream = vi.fn(async () => undefined);
       const startThreadStream = vi.fn(async () => undefined);
@@ -2078,6 +3283,7 @@ describe("WsTransport", () => {
         startShellStream,
         refreshThreadSubscriptionInput: () => input,
         startThreadStream,
+        recovery: makeRecoveryState(),
       });
 
       const recovery = internals.openReconnectSession();
@@ -2119,6 +3325,7 @@ describe("WsTransport", () => {
         reconnectFailures: 0,
         lifetime,
         createSession,
+        recovery: makeRecoveryState(),
       });
 
       const recovery = internals.openReconnectSession();
@@ -2246,6 +3453,27 @@ describe("WsTransport", () => {
 
     await transport.dispose();
   });
+
+  it("starts one recovery when an unsubscribed feature socket fails before opening", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => Promise.resolve(jsonResponse(200, NEGOTIATION_RESULT))),
+    );
+
+    const transport = new WsTransport("ws://localhost:3020");
+    await waitForSockets(1);
+    expect(transport.getState()).toBe("connecting");
+
+    sockets[0]!.failBeforeOpen();
+    await vi.waitFor(() => expect(sockets.length).toBeGreaterThanOrEqual(2), { timeout: 5_000 });
+    sockets[1]!.serveVoidRpc();
+    await vi.waitFor(() => expect(transport.getState()).toBe("open"), { timeout: 5_000 });
+
+    // One clean recovery: the failed session never loops and its library retry
+    // fibers are torn down with the old runtime before the replacement starts.
+    expect(sockets).toHaveLength(2);
+    await transport.dispose();
+  }, 15_000);
 
   it("surfaces a 426 HTTP negotiation refusal as a terminal compatibility error", async () => {
     const refusal = new WsCompatibilityError({
@@ -2475,14 +3703,15 @@ describe("WsTransport", () => {
         { timeoutMs: null },
       );
       pending.push(write.catch(() => undefined));
-      for (let index = 0; index < 12; index += 1) {
+      // Stay one below the standard class budget so the post-reload read is admitted.
+      for (let index = 0; index < 11; index += 1) {
         pending.push(
           transport
             .request(WS_METHODS.serverGetConfig, undefined, { timeoutMs: null })
             .catch(() => undefined),
         );
       }
-      await vi.waitFor(() => expect(socket.requests(WS_METHODS.serverGetConfig)).toHaveLength(12));
+      await vi.waitFor(() => expect(socket.requests(WS_METHODS.serverGetConfig)).toHaveLength(11));
       expect(transport.getPendingMutationCount()).toBe(1);
       socket.receive(
         JSON.stringify({
@@ -2508,7 +3737,7 @@ describe("WsTransport", () => {
           .request(WS_METHODS.serverGetConfig, undefined, { timeoutMs: null })
           .catch(() => undefined),
       );
-      await vi.waitFor(() => expect(socket.requests(WS_METHODS.serverGetConfig)).toHaveLength(13));
+      await vi.waitFor(() => expect(socket.requests(WS_METHODS.serverGetConfig)).toHaveLength(12));
     } finally {
       releaseReload?.();
       await transport.dispose();
@@ -2732,4 +3961,83 @@ describe("WsTransport", () => {
 
     expect(listener).not.toHaveBeenCalled();
   });
+});
+
+it("times out a stuck unary request with the default deadline and retry guidance", async () => {
+  vi.useFakeTimers();
+  bindWindowTimersToCurrentGlobals();
+  const { transport, internals } = makeBareTransport();
+  Object.assign(internals, {
+    getClient: async () => ({ [WS_METHODS.gitStatus]: () => Effect.never }),
+    getClientRuntime: () => ({ runPromise: Effect.runPromise }),
+  });
+  try {
+    const verdict = transport.request(WS_METHODS.gitStatus).catch((error) => error);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(await verdict).toMatchObject({
+      code: "WS_REQUEST_TIMEOUT",
+      message: expect.stringContaining("Try again when the server responds"),
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("lets providerCompactThread outlive the default deadline until its caller cancels", async () => {
+  vi.useFakeTimers();
+  bindWindowTimersToCurrentGlobals();
+  const { transport, internals } = makeBareTransport();
+  const caller = new AbortController();
+  Object.assign(internals, {
+    getClient: async () => ({ [WS_METHODS.providerCompactThread]: () => Effect.never }),
+    getClientRuntime: () => ({ runPromise: Effect.runPromise }),
+  });
+  let settled = false;
+  const pending = transport
+    .request(WS_METHODS.providerCompactThread, {}, { timeoutMs: null, signal: caller.signal })
+    .catch((error) => error)
+    .finally(() => {
+      settled = true;
+    });
+  try {
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(settled).toBe(false);
+    caller.abort();
+    expect(await pending).toMatchObject({ code: "WS_REQUEST_ABORTED" });
+  } finally {
+    caller.abort();
+    vi.useRealTimers();
+  }
+});
+
+it("does not poll server runtime status on an open socket that advertises it", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(() =>
+      Promise.resolve(
+        jsonResponse(200, {
+          ...NEGOTIATION_RESULT,
+          capabilities: [...NEGOTIATION_RESULT.capabilities, WS_SERVER_RUNTIME_STATUS_CAPABILITY],
+        }),
+      ),
+    ),
+  );
+  vi.useFakeTimers();
+  bindWindowTimersToCurrentGlobals();
+  const transport = new WsTransport("ws://localhost:3020");
+  try {
+    await vi.waitFor(() => expect(sockets).toHaveLength(1));
+    const socket = sockets[0]!;
+    socket.serveVoidRpc();
+    await vi.waitFor(() => expect(transport.getState()).toBe("open"));
+    await vi.advanceTimersByTimeAsync(30_000);
+    const requestedTags = socket.sent
+      .map((data) => JSON.parse(String(data)) as { _tag?: string; tag?: string })
+      .filter((frame) => frame._tag === "Request")
+      .map((frame) => frame.tag);
+    expect(requestedTags).not.toContain(WS_METHODS.serverGetRuntimeStatus);
+  } finally {
+    await transport.dispose();
+    vi.useRealTimers();
+  }
 });

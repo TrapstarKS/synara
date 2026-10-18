@@ -13,6 +13,7 @@ import { dirname, extname } from "node:path";
 import pathWin32 from "node:path/win32";
 
 import { EDITORS, type EditorId } from "@synara/contracts";
+import { isMacAppBundlePath } from "@synara/shared/filesystemPlatform";
 import { resolveWindowsSystemRoot } from "@synara/shared/platformEnvironment";
 import { ServiceMap, Schema, Effect, Layer } from "effect";
 import {
@@ -147,8 +148,15 @@ function fileManagerCommandForPlatform(platform: NodeJS.Platform): string {
   }
 }
 
-function fileManagerTargetIsDirectory(target: string): boolean | undefined {
+function fileManagerTargetIsDirectory(
+  target: string,
+  platform: NodeJS.Platform,
+): boolean | undefined {
   try {
+    // `open` launches an app bundle like a double-click, so reveal it like a file.
+    if (platform === "darwin" && isMacAppBundlePath(target, "darwin")) {
+      if (statSync(target, { throwIfNoEntry: false })?.isDirectory()) return false;
+    }
     return (
       statSync(target, { throwIfNoEntry: false })?.isDirectory() ??
       (lstatSync(target, { throwIfNoEntry: false })?.isSymbolicLink() ? false : undefined)
@@ -160,7 +168,7 @@ function fileManagerTargetIsDirectory(target: string): boolean | undefined {
 
 function resolveFileManagerLaunch(target: string, platform: NodeJS.Platform): EditorLaunch {
   const command = fileManagerCommandForPlatform(platform);
-  const isDirectory = fileManagerTargetIsDirectory(target);
+  const isDirectory = fileManagerTargetIsDirectory(target, platform);
   if (platform === "darwin") {
     return { command, args: isDirectory === false ? ["-R", target] : ["-a", "Finder", target] };
   }

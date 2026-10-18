@@ -1,3 +1,4 @@
+import { providerProcessPriorityEnabled } from "./providerProcessPriority";
 import type { ChildProcess, ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
@@ -65,7 +66,11 @@ import {
   MINIMUM_CODEX_EXCLUDE_TURNS_CLI_VERSION,
   parseCodexCliVersion,
 } from "./provider/codexCliVersion";
-import { SYNARA_AGENT_GATEWAY_TOKEN_ENV } from "./agentGateway/mcpInjection.ts";
+import {
+  buildCodexMcpThreadConfig,
+  SYNARA_AGENT_GATEWAY_TOKEN_ENV,
+  SYNARA_MCP_SERVER_NAME,
+} from "./agentGateway/mcpInjection.ts";
 import {
   isSynaraGatewayToolName,
   shouldAllowSynaraComputerProviderTool,
@@ -83,7 +88,9 @@ import { CodexSessionStartError, isNonFatalCodexErrorMessage } from "./codexErro
 import {
   buildCodexProcessLaunchContext,
   buildCodexProcessEnv,
+  CodexPreparedHomeFileSnapshotError,
   prepareCodexAuthTracking,
+  readCodexAuthFingerprintAsync,
   readCodexPreparedAuthTrackingFingerprint,
   serializeCodexConfigAccess,
   type CodexProcessEnvInput,
@@ -97,6 +104,7 @@ import type { ProviderAdapterForkThreadInput } from "./provider/Services/Provide
 import { withoutProviderCredentialEnvironment } from "./providerChildEnvironment.ts";
 import { resolveCodexServiceTier } from "./codexServiceTier.ts";
 import { assertCodexWorkingDirectoryExists } from "./codexWorkingDirectory.ts";
+import { startEventLoopDeadline } from "./eventLoopDeadline.ts";
 import { executableIdentity } from "./executableLookup.ts";
 import {
   teardownChildProcessTree,
@@ -104,6 +112,7 @@ import {
 } from "./provider/supervisedProcessTeardown.ts";
 import { ensureIsolatedScratchWorkspace, resolveScratchWorkspaceCwd } from "./scratchWorkspaces.ts";
 import { createLogger } from "./logger";
+import { MCP_CONNECTOR_SERVER_NAME_SUFFIX } from "@synara/shared/mcpConnectors";
 import { transcribeVoiceWithChatGptSession } from "./voiceTranscription.ts";
 import {
   CodexAppServerTransportError,
@@ -213,6 +222,8 @@ type CodexApprovalsReviewer = "user" | "auto_review";
 type CodexSandboxMode = "read-only" | "workspace-write" | "danger-full-access";
 type CodexTurnSandboxPolicy = {
   readonly type: "readOnly" | "workspaceWrite" | "dangerFullAccess";
+  /** Extra writable folders of a multi-folder project, besides the session cwd. */
+  readonly writableRoots?: ReadonlyArray<string>;
 };
 type CodexSessionApprovalOverride = {
   readonly approvalPolicy: "never";
@@ -227,17 +238,22 @@ interface PendingTurnResponse {
   latestStartedTurnId?: TurnId;
   superseded?: boolean;
 }
+export class CodexSessionAuthInvalidatedError extends Error {}
 
 interface CodexSessionContext {
+  authInvalidation?: string;
   readonly autoApproveSynaraTools?: boolean;
   readonly enableComputerControl?: boolean;
-  readonly gatewaySessionLease?: AgentGatewaySessionLease;
+  gatewaySessionLease?: AgentGatewaySessionLease;
   /** Exact process-local MCP namespace that owns this runtime's gateway lease. */
   readonly gatewayMcpServerName?: string;
   /** The only process-environment value needed to serialize MCP config writes. */
   readonly codexHomePath?: string;
   /** Set once this runtime's bearer is permanently fenced to a terminal turn. */
   gatewayCredentialRetired?: boolean;
+  gatewayCredentialRenewable?: boolean;
+  gatewayRenewalInProgress?: boolean;
+  serviceTier?: string | null;
   activeInteractionMode?: ProviderInteractionMode | undefined;
   session: ProviderSession;
   lifecycleGeneration?: string;
@@ -251,6 +267,8 @@ interface CodexSessionContext {
   pendingApprovals: Map<ApprovalRequestId, PendingApprovalRequest>;
   pendingUserInputs: Map<ApprovalRequestId, PendingUserInputRequest>;
   sessionApprovalOverride?: CodexSessionApprovalOverride;
+  /** Extra folders of a multi-folder project, granted as workspace-write roots. */
+  readonly additionalDirectories?: ReadonlyArray<string>;
   collabReceiverTurns: Map<string, TurnId>;
   collabReceiverParents: Map<string, string>;
   reviewTurnIds: Set<TurnId>;
@@ -403,6 +421,7 @@ export interface CodexAppServerStartSessionInput {
   readonly expectedCodexContinuationGeneration?: string;
   readonly forkSourceResumeCursor?: unknown;
   readonly providerOptions?: ProviderSessionStartInput["providerOptions"];
+  readonly additionalDirectories?: ProviderSessionStartInput["additionalDirectories"];
   /**
    * Session-start facts the gateway lease derives its capabilities from.
    * Required on purpose: a lease that forgets it fails silently (the
@@ -447,6 +466,20 @@ const BENIGN_ERROR_LOG_SNIPPETS = [
   "state db record_discrepancy: find_thread_path_by_id_str_in_subdir, falling_back",
 ];
 const BENIGN_PROCESS_OUTPUT_REGEXES = [/^(?:\^C)?Token usage:/i];
+// Codex's MCP client failing OAuth for a server from the user's own
+// config.toml (e.g. an expired Stripe grant). That is the user's Codex setup,
+// not this chat, so it stays out of the transcript; Synara's own server and
+// connectors never use Codex OAuth.
+const CODEX_MCP_OAUTH_LOG_REGEX = /\bcodex_rmcp_client::oauth\S*:.*?\bfor server ([A-Za-z0-9_.-]+)/;
+const loggedUserMcpOAuthServers = new Set<string>();
+
+function userConfiguredMcpOAuthServer(line: string): string | null {
+  const server = CODEX_MCP_OAUTH_LOG_REGEX.exec(line)?.[1];
+  if (!server) return null;
+  return server === SYNARA_MCP_SERVER_NAME || server.endsWith(MCP_CONNECTOR_SERVER_NAME_SUFFIX)
+    ? null
+    : server;
+}
 const RECOVERABLE_THREAD_RESUME_ERROR_SNIPPETS = [
   "no rollout found",
   "not found",
@@ -748,6 +781,7 @@ function mapCodexRuntimeMode(runtimeMode: RuntimeMode): {
 }
 
 interface CodexThreadSessionOverrides {
+  readonly config?: ReturnType<typeof buildCodexMcpThreadConfig>;
   readonly model: string | null;
   readonly serviceTier?: string;
   readonly cwd: string;
@@ -881,10 +915,18 @@ function resolveCodexTurnOverrides(context: CodexSessionContext): {
   readonly approvalsReviewer: CodexApprovalsReviewer;
   readonly sandboxPolicy: CodexTurnSandboxPolicy;
 } {
-  return (
+  const overrides =
     context.sessionApprovalOverride ??
-    mapCodexRuntimeModeToTurnOverrides(context.session.runtimeMode)
-  );
+    mapCodexRuntimeModeToTurnOverrides(context.session.runtimeMode);
+  // Read-only sessions can already read every folder and full access needs no grant;
+  // only workspace-write has to name the extra folders it may edit.
+  if (overrides.sandboxPolicy.type !== "workspaceWrite" || !context.additionalDirectories?.length) {
+    return overrides;
+  }
+  return {
+    ...overrides,
+    sandboxPolicy: { ...overrides.sandboxPolicy, writableRoots: context.additionalDirectories },
+  };
 }
 
 export function resolveCodexModelForAccount(
@@ -899,6 +941,7 @@ export function resolveCodexModelForAccount(
 }
 
 function spawnCodexAppServer(input: {
+  readonly lowerPriority: boolean;
   readonly binaryPath: string;
   readonly cwd: string;
   readonly env: NodeJS.ProcessEnv;
@@ -911,6 +954,7 @@ function spawnCodexAppServer(input: {
     binaryPath,
     ["app-server", ...(input.configOverrides ?? []).flatMap((value) => ["-c", value])],
     {
+      lowerPriority: input.lowerPriority,
       requireExecutable: true,
       cwd: input.cwd,
       env: input.env,
@@ -1117,6 +1161,17 @@ export function classifyCodexStderrLine(rawLine: string): { message: string } | 
     if (isBenignError) {
       return null;
     }
+
+    const userMcpServer = userConfiguredMcpOAuthServer(line);
+    if (userMcpServer) {
+      if (!loggedUserMcpOAuthServers.has(userMcpServer)) {
+        loggedUserMcpOAuthServers.add(userMcpServer);
+        log.warn("codex MCP OAuth failed for a server in the user's Codex config", {
+          server: userMcpServer,
+        });
+      }
+      return null;
+    }
   }
 
   return { message: normalizeCodexUserVisibleErrorMessage(line) };
@@ -1148,6 +1203,10 @@ export interface CodexAppServerManagerEvents {
 }
 
 const CODEX_DISCOVERY_CACHE_MAX_ENTRIES = 128;
+// Child (sub-agent) conversations outlive the parent turn that spawned them, so
+// their routing is kept until the child closes; cap it for sessions whose
+// children never report a close.
+const CODEX_COLLAB_RECEIVER_MAX_ENTRIES = 200;
 const GATEWAY_TURN_CANCELLATION_TIMEOUT_MS = 2_000;
 
 function getRecentCacheEntry<K, V>(cache: Map<K, V>, key: K): V | undefined {
@@ -1250,10 +1309,10 @@ function codexProcessEnvInputForOptions(
     : { ...process.env };
   return {
     env: { ...inheritedEnvironment, ...explicitProviderEnvironment },
+    ...(explicitProviderEnvironment ? { explicitProviderEnvironment } : {}),
     ...(accountScoped
       ? {
           isolateProviderCredentials: true,
-          explicitProviderEnvironment: explicitProviderEnvironment ?? {},
         }
       : {}),
     ...(options?.homePath ? { homePath: options.homePath } : {}),
@@ -1360,6 +1419,56 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
   private readonly teardownProcessTree: typeof teardownProviderProcessTree;
   private readonly taskCompleteFallbackGraceMs: number;
   private readonly discoverySessionIdleMs: number;
+  private readonly authRevalidationTimeoutMs: number;
+  // Native filesystem promises cannot be cancelled. Keep their permits until
+  // they settle, even after the caller's deadline rejects its session origin.
+  // Stay below libuv's default four-worker pool so auth reads cannot occupy it all.
+  private readonly authReadSlots = Semaphore.makeUnsafe(2);
+
+  /** Codex deep-merges MCP tables: never mix a connector with the user's server. */
+  private async gatewayThreadConfig(
+    context: CodexSessionContext,
+    connection: AgentGatewaySessionLease["connection"],
+  ): Promise<ReturnType<typeof buildCodexMcpThreadConfig>> {
+    const config = await this.gatewayThreadConfigWithConnectors(context, connection);
+    // The process-local CLI override already serves the gateway under its own
+    // namespace; a second thread-config entry would duplicate every Synara tool.
+    if (context.gatewayMcpServerName) delete config.mcp_servers[SYNARA_MCP_SERVER_NAME];
+    return config;
+  }
+
+  private async gatewayThreadConfigWithConnectors(
+    context: CodexSessionContext,
+    connection: AgentGatewaySessionLease["connection"],
+  ): Promise<ReturnType<typeof buildCodexMcpThreadConfig>> {
+    if (!connection.connectors?.length) return buildCodexMcpThreadConfig(connection);
+    let configured: Record<string, unknown>;
+    try {
+      const response = this.readObject(
+        await this.sendRequest(context, "config/read", {
+          includeLayers: false,
+          cwd: context.session.cwd,
+        }),
+      );
+      const config = this.readObject(response, "config");
+      if (!config) throw new Error("Missing Codex configuration.");
+      configured = this.readObject(config, "mcp_servers") ?? {};
+    } catch {
+      // Do not guess a free namespace or log raw config errors containing secrets.
+      log.warn(
+        "Codex connector configuration could not be checked; connectors omitted for this session",
+      );
+      return buildCodexMcpThreadConfig({ ...connection, connectors: [] });
+    }
+    const connectors = connection.connectors.filter((connector) => {
+      if (!Object.hasOwn(configured, connector.name)) return true;
+      log.warn("Codex connector name is already configured; preserving the user's MCP server", {
+        server: connector.name,
+      });
+      return false;
+    });
+    return buildCodexMcpThreadConfig({ ...connection, connectors });
+  }
   constructor(
     services?: ServiceMap.ServiceMap<never>,
     options?: {
@@ -1375,6 +1484,7 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
       readonly teardownProcessTree?: typeof teardownProviderProcessTree;
       readonly taskCompleteFallbackGraceMs?: number;
       readonly discoverySessionIdleMs?: number;
+      readonly authRevalidationTimeoutMs?: number;
     },
   ) {
     super();
@@ -1388,6 +1498,7 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
       0,
       options?.discoverySessionIdleMs ?? CODEX_DISCOVERY_SESSION_IDLE_MS,
     );
+    this.authRevalidationTimeoutMs = Math.max(1, options?.authRevalidationTimeoutMs ?? 5_000);
   }
 
   // Gateway settings are process-local; the normal Codex config remains the
@@ -1395,8 +1506,14 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
   private async buildSessionProcess(
     codexOptions: CodexDiscoveryOptions | undefined,
     gatewayBearerToken: string | undefined,
+    expectedCodexContinuationGeneration?: string,
   ) {
-    const processEnvInput = codexProcessEnvInputForOptions(codexOptions);
+    const processEnvInput = {
+      ...codexProcessEnvInputForOptions(codexOptions),
+      ...(expectedCodexContinuationGeneration
+        ? { expectedSharedContinuationGeneration: expectedCodexContinuationGeneration }
+        : {}),
+    };
     await migrateLegacyCodexHome({
       ...(processEnvInput.env ? { env: processEnvInput.env } : {}),
       homePath: resolveActiveCodexHomeWritePath(processEnvInput),
@@ -1545,10 +1662,12 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
       const processLaunch = await this.buildSessionProcess(
         normalizedCodexOptions,
         gatewaySessionLease?.connection.bearerToken,
+        input.expectedCodexContinuationGeneration,
       );
       const launchAuthFingerprint = processLaunch.authFingerprint;
       signal.throwIfAborted();
       const child = this.spawnAppServer({
+        lowerPriority: (await this.runPromise(providerProcessPriorityEnabled)) as boolean,
         binaryPath: codexBinaryPath,
         cwd: resolvedCwd,
         env: processLaunch.env,
@@ -1557,6 +1676,7 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
 
       context = {
         autoApproveSynaraTools: input.autoApproveSynaraTools === true,
+        ...(input.serviceTier !== undefined ? { serviceTier: input.serviceTier } : {}),
         enableComputerControl:
           gatewaySessionLease !== undefined &&
           input.agentGatewayCapabilityInput.enableComputerControl === true,
@@ -1590,6 +1710,9 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
         sessionAttemptId: randomUUID(),
         authTracking: processLaunch.authTracking,
         authFingerprint: launchAuthFingerprint,
+        ...(input.additionalDirectories?.length
+          ? { additionalDirectories: [...input.additionalDirectories] }
+          : {}),
         ...(normalizedCodexOptions ? { codexOptions: normalizedCodexOptions } : {}),
       };
 
@@ -1625,6 +1748,9 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
         context.account,
       );
       const sessionOverrides = {
+        ...(gatewaySessionLease
+          ? { config: await this.gatewayThreadConfig(context, gatewaySessionLease.connection) }
+          : {}),
         model: normalizedModel ?? null,
         ...(input.serviceTier !== undefined ? { serviceTier: input.serviceTier } : {}),
         cwd: resolvedCwd,
@@ -1899,7 +2025,14 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
     }
 
     context.activeInteractionMode = input.interactionMode ?? "default";
-    const turnId = await this.requestInteractiveTurn(context, "turn/start", turnStartParams);
+    const turnId = await this.requestInteractiveTurn(
+      context,
+      "turn/start",
+      turnStartParams,
+      normalizedModel,
+    );
+
+    if (input.serviceTier !== undefined) context.serviceTier = input.serviceTier;
 
     return {
       threadId: context.session.threadId,
@@ -1949,6 +2082,7 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
     context: CodexSessionContext,
     method: "turn/start" | "turn/steer",
     params: unknown,
+    model?: string,
   ): Promise<TurnId> {
     const pending = this.pendingTurnResponses.get(context) ?? new Set<PendingTurnResponse>();
     const request: PendingTurnResponse = { settledTurnIds: new Set() };
@@ -1977,6 +2111,7 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
         this.updateSession(context, {
           status: "running",
           activeTurnId: turnId,
+          ...(model !== undefined ? { model } : {}),
           ...(context.session.resumeCursor !== undefined
             ? { resumeCursor: context.session.resumeCursor }
             : {}),
@@ -2111,6 +2246,7 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
     // Flip the local admission fence before starting asynchronous request
     // drainage. No following turn may reuse this runtime's bearer.
     context.gatewayCredentialRetired = true;
+    context.gatewayCredentialRenewable = false;
     return this.runGatewayTurnCleanup(context, turnId, "retirement", () =>
       lease.retireTurn(turnId),
     );
@@ -2125,6 +2261,7 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
     if (providerThreadIdOverride !== undefined && turnId === undefined) {
       throw new Error("A child interrupt requires an exact child turn id.");
     }
+    context.gatewayCredentialRenewable = false;
     const effectiveTurnId = turnId ?? context.session.activeTurnId;
 
     // Stop must also unpark codex from any question/approval it is blocked on;
@@ -2634,10 +2771,14 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
       const processLaunch = await this.buildSessionProcess(
         normalizedCodexOptions,
         gatewaySessionLease?.connection.bearerToken,
+        input.expectedCodexContinuationGeneration,
       );
       signal.throwIfAborted();
       const launchAuthFingerprint = processLaunch.authFingerprint;
+      const lowerPriority = (await this.runPromise(providerProcessPriorityEnabled)) as boolean;
+      signal?.throwIfAborted();
       const child = this.spawnAppServer({
+        lowerPriority,
         binaryPath: codexBinaryPath,
         cwd: resolvedCwd,
         env: processLaunch.env,
@@ -2677,6 +2818,9 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
         sessionAttemptId: randomUUID(),
         authTracking: processLaunch.authTracking,
         authFingerprint: launchAuthFingerprint,
+        ...(input.additionalDirectories?.length
+          ? { additionalDirectories: [...input.additionalDirectories] }
+          : {}),
         ...(normalizedCodexOptions ? { codexOptions: normalizedCodexOptions } : {}),
       };
 
@@ -2703,6 +2847,7 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
             )
           : undefined;
       const serviceTier = resolveCodexServiceTier(input.modelSelection);
+      if (serviceTier !== undefined) context.serviceTier = serviceTier;
       signal.throwIfAborted();
       let lastTurnId: TurnId | undefined;
       if (input.requireCompletedSource) {
@@ -2732,6 +2877,9 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
         lastTurnId = lastTurn?.id;
       }
       const forkParams = {
+        ...(gatewaySessionLease
+          ? { config: await this.gatewayThreadConfig(context, gatewaySessionLease.connection) }
+          : {}),
         threadId: sourceProviderThreadId,
         excludeTurns: true,
         deferGoalContinuation: true,
@@ -3228,6 +3376,107 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
     return this.stopSessionContext(context);
   }
 
+  /** Keep the app-server warm, but replace the native thread's retired MCP client. */
+  async renewAgentGatewayCredential(threadId: ThreadId): Promise<boolean> {
+    const context = this.sessions.get(threadId);
+    const providerThreadId = context && readResumeCursorThreadId(context.session.resumeCursor);
+    if (
+      !context ||
+      !providerThreadId ||
+      !this.agentGatewayMcp ||
+      !context.gatewaySessionLease ||
+      // An environment bearer cannot rotate in a live process; recover by restart.
+      context.gatewayMcpServerName !== undefined ||
+      context.gatewayCredentialRetired !== true ||
+      context.gatewayCredentialRenewable !== true ||
+      context.gatewayRenewalInProgress ||
+      context.session.activeTurnId !== undefined ||
+      context.sessionApprovalOverride ||
+      this.hasPendingHumanRequests(context) ||
+      !this.isContextInitializedAndRoutable(context)
+    )
+      return false;
+
+    let replacement: AgentGatewaySessionLease | undefined;
+    context.gatewayRenewalInProgress = true;
+    context.gatewayCredentialRenewable = false;
+    try {
+      this.assertContextAuthCurrent(context);
+      // Retirement already fenced writes. Revoke reads and drain the old MCP
+      // client too; neither a delayed request nor a descendant gets the new key.
+      context.gatewaySessionLease.release();
+      // A settled native child can still retain its own MCP client. Until all
+      // native clients can be rotated together, preserve full process recovery
+      // whenever this process contains anything besides the parent thread.
+      const loaded = this.readObject(
+        await this.sendRequest(context, "thread/loaded/list", { limit: 100 }, 1_000),
+      );
+      if (
+        !Array.isArray(loaded?.data) ||
+        loaded.data.length !== 1 ||
+        loaded.data[0] !== providerThreadId ||
+        loaded.nextCursor !== null
+      )
+        return false;
+      await this.sendRequest(context, "thread/unsubscribe", { threadId: providerThreadId }, 1_000);
+      // Unsubscribe acknowledges detachment, not shutdown. Never resume until
+      // Codex confirms that the old native thread is gone. Older CLIs which
+      // ignore the zero unload delay take the existing process-restart path.
+      let unloaded = false;
+      for (let attempt = 0; attempt < 10; attempt += 1) {
+        this.assertContextAuthCurrent(context);
+        const response = this.readObject(
+          await this.sendRequest(context, "thread/loaded/list", { limit: 100 }, 1_000),
+        );
+        if (
+          Array.isArray(response?.data) &&
+          response.data.length === 0 &&
+          response.nextCursor === null
+        ) {
+          unloaded = true;
+          break;
+        }
+        await new Promise<void>((resolve) => setTimeout(resolve, 25));
+      }
+      if (!unloaded || !this.isContextRoutable(context)) return false;
+      replacement = this.agentGatewayMcp.acquireSessionLease(threadId, {
+        enableComputerControl: context.enableComputerControl === true,
+      });
+      const resumed = this.readObject(
+        await this.sendThreadOpenRequest(context, "thread/resume", {
+          threadId: providerThreadId,
+          excludeTurns: true,
+          cwd: context.session.cwd,
+          model: context.session.model ?? null,
+          ...(context.serviceTier !== undefined ? { serviceTier: context.serviceTier } : {}),
+          ...mapCodexRuntimeMode(context.session.runtimeMode),
+          config: await this.gatewayThreadConfig(context, replacement.connection),
+        }),
+      );
+      if (
+        this.readString(this.readObject(resumed, "thread"), "id") !== providerThreadId ||
+        !this.isContextRoutable(context)
+      )
+        return false;
+      this.assertContextAuthCurrent(context);
+      context.gatewaySessionLease = replacement;
+      replacement = undefined;
+      context.gatewayCredentialRetired = false;
+      this.markSessionReadyAfterThreadOpen(context, {
+        threadOpenMethod: "thread/resume",
+        providerThreadId,
+      });
+      return true;
+    } catch {
+      // Do not log protocol errors here: a config error can quote a credential.
+      log.info("Codex gateway renewal requires a full process restart", { threadId });
+      return false;
+    } finally {
+      replacement?.release();
+      context.gatewayRenewalInProgress = false;
+    }
+  }
+
   private async stopSessionContext(
     context: CodexSessionContext,
     emitClosedLifecycle = true,
@@ -3248,6 +3497,8 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
       for (const timer of this.backgroundTurns.get(context)?.wakeups.values() ?? [])
         clearTimeout(timer);
       this.clearTaskCompleteFallback(context);
+      context.collabReceiverTurns.clear();
+      context.collabReceiverParents.clear();
       context.gatewaySessionLease?.release();
 
       const stopError =
@@ -3347,13 +3598,134 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
     return inspections;
   }
 
+  /** Bind immutable origin metadata without filesystem work at callback admission. */
+  getSessionEventOrigin(
+    threadId: ThreadId,
+    lifecycleGeneration?: string,
+  ): {
+    readonly providerInstanceId: string | undefined;
+    readonly codexOptions: CodexDiscoveryOptions | undefined;
+    readonly inspect: () => Promise<CodexSessionInspection | undefined>;
+    readonly isAuthRejected: () => boolean;
+    readonly validationKey: object | undefined;
+    readonly rejectInspection: () => void;
+  } {
+    const context = this.sessions.get(threadId);
+    const matches =
+      context &&
+      (lifecycleGeneration === undefined || context.lifecycleGeneration === lifecycleGeneration);
+    return {
+      providerInstanceId: matches ? context.session.providerInstanceId : undefined,
+      codexOptions: matches ? normalizeCodexDiscoveryOptions(context.codexOptions) : undefined,
+      validationKey: matches ? context : undefined,
+      isAuthRejected: () => context?.authInvalidation !== undefined,
+      rejectInspection: () => {
+        if (matches)
+          this.invalidateContextAuth(
+            context,
+            "Codex configuration or authentication state could not be safely revalidated; the stale app-server session was stopped and must be restarted.",
+          );
+      },
+      inspect: async () => {
+        if (context?.authInvalidation)
+          throw new CodexSessionAuthInvalidatedError(context.authInvalidation);
+        return matches && this.sessions.get(threadId) === context
+          ? this.inspectSessionAsync(threadId, context.lifecycleGeneration)
+          : undefined;
+      },
+    };
+  }
+
+  /** Event projection revalidates only its emitting session, outside the stdout callback. */
+  async inspectSessionAsync(
+    threadId: ThreadId,
+    lifecycleGeneration?: string,
+  ): Promise<CodexSessionInspection | undefined> {
+    const context = this.sessions.get(threadId);
+    if (context?.authInvalidation)
+      throw new CodexSessionAuthInvalidatedError(context.authInvalidation);
+    if (
+      !context ||
+      !this.isContextRoutable(context) ||
+      (lifecycleGeneration !== undefined && context.lifecycleGeneration !== lifecycleGeneration)
+    )
+      return undefined;
+    let stalenessMessage: string | undefined;
+    if (context.authTracking && context.authFingerprint !== undefined) {
+      try {
+        let expired = false;
+        const abort = new AbortController();
+        let cancelDeadline: (() => void) | undefined;
+        const read = async () => {
+          for (let attempt = 0; ; attempt++) {
+            if (expired || context.authInvalidation)
+              throw new CodexSessionAuthInvalidatedError("Codex auth revalidation expired.");
+            try {
+              return await readCodexAuthFingerprintAsync(
+                codexProcessEnvInputForOptions(context.codexOptions),
+              );
+            } catch (error) {
+              // A token refresh may replace/rewrite auth between the descriptor checks.
+              // Retry the entire security algorithm, never a partial or cached snapshot.
+              if (
+                !(error instanceof CodexPreparedHomeFileSnapshotError) ||
+                error.failure !== "file-changed" ||
+                attempt >= 2
+              )
+                throw error;
+            }
+          }
+        };
+        let fingerprint: string;
+        try {
+          fingerprint = await Promise.race([
+            Effect.runPromise(
+              this.authReadSlots.withPermit(Effect.uninterruptible(Effect.promise(read))),
+              { signal: abort.signal },
+            ),
+            // A timeout stops the session, so a server event-loop stall must not
+            // count against the read: only a hung read on a live loop expires.
+            new Promise<never>((_, reject) => {
+              cancelDeadline = startEventLoopDeadline(this.authRevalidationTimeoutMs, () => {
+                expired = true;
+                abort.abort();
+                reject(new Error("Codex auth revalidation timed out."));
+              });
+            }),
+          ]);
+        } finally {
+          cancelDeadline?.();
+        }
+        if (fingerprint !== context.authFingerprint) {
+          stalenessMessage =
+            "Codex authentication changed on disk; the stale app-server session was stopped and must be restarted.";
+        }
+      } catch (error) {
+        log.warn("codex session auth freshness revalidation failed", {
+          threadId,
+          cause: error instanceof Error ? error.message : String(error),
+        });
+        stalenessMessage =
+          "Codex configuration or authentication state could not be safely revalidated; the stale app-server session was stopped and must be restarted.";
+      }
+    }
+    if (stalenessMessage) this.invalidateContextAuth(context, stalenessMessage);
+    // Other overlapping reads may have invalidated this origin while we awaited disk.
+    if (context.authInvalidation)
+      throw new CodexSessionAuthInvalidatedError(context.authInvalidation);
+    // Filesystem awaits must not attach a replacement session's identity to an old event.
+    if (this.sessions.get(threadId) !== context || !this.isContextRoutable(context))
+      return undefined;
+    const codexOptions = normalizeCodexDiscoveryOptions(context.codexOptions);
+    return { session: { ...context.session }, ...(codexOptions ? { codexOptions } : {}) };
+  }
+
   hasSession(threadId: ThreadId): boolean {
     const context = this.sessions.get(threadId);
     if (!context || !this.isContextRoutable(context)) return false;
-    if (!this.isContextAuthCurrent(context)) {
-      void this.stopSession(threadId).catch((error) => {
-        log.warn("failed to stop stale Codex session", { threadId, error });
-      });
+    const stalenessMessage = this.contextAuthStalenessMessage(context);
+    if (stalenessMessage) {
+      this.invalidateContextAuth(context, stalenessMessage);
       return false;
     }
     return true;
@@ -3781,16 +4153,26 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
 
     const stalenessMessage = this.contextAuthStalenessMessage(context);
     if (stalenessMessage) {
-      void this.stopSession(threadId).catch((error) => {
-        log.warn("failed to stop stale Codex session", { threadId, error });
-      });
+      this.invalidateContextAuth(context, stalenessMessage);
       throw new Error(stalenessMessage);
     }
 
     return context;
   }
 
+  private invalidateContextAuth(context: CodexSessionContext, message: string): void {
+    if (context.authInvalidation && context.teardownFailed !== true) return;
+    context.authInvalidation = message;
+    const threadId = context.session.threadId;
+    if (this.sessions.get(threadId) === context) {
+      void this.stopSession(threadId).catch((error) => {
+        log.warn("failed to stop stale Codex session", { threadId, error });
+      });
+    }
+  }
+
   private contextAuthStalenessMessage(context: CodexSessionContext): string | undefined {
+    if (context.authInvalidation) return context.authInvalidation;
     if (!context.authTracking || context.authFingerprint === undefined) return undefined;
     try {
       return this.currentAuthFingerprint(context.codexOptions) === context.authFingerprint
@@ -3867,11 +4249,9 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
   }
 
   private pruneStaleAuthSessions(): void {
-    for (const [threadId, context] of this.sessions) {
-      if (this.isContextAuthCurrent(context)) continue;
-      void this.stopSession(threadId).catch((error) => {
-        log.warn("failed to stop stale Codex session", { threadId, error });
-      });
+    for (const context of this.sessions.values()) {
+      const stalenessMessage = this.contextAuthStalenessMessage(context);
+      if (stalenessMessage) this.invalidateContextAuth(context, stalenessMessage);
     }
   }
 
@@ -4142,6 +4522,7 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
     }
     signal.throwIfAborted();
     const child = this.spawnAppServer({
+      lowerPriority: false,
       binaryPath: codexBinaryPath,
       cwd: normalizedCwd,
       env: processLaunch.env,
@@ -4707,6 +5088,19 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
       isChildConversation,
     } = resolvedCollaborationRoute;
     if (
+      context.gatewayRenewalInProgress &&
+      !isChildConversation &&
+      (notification.method === "thread/closed" ||
+        notification.method === "thread/started" ||
+        notification.method === "thread/status/changed")
+    )
+      return;
+    if (isChildConversation && notification.method === "thread/closed" && providerThreadId) {
+      // The child conversation ended; nothing more will arrive from it.
+      context.collabReceiverTurns.delete(providerThreadId);
+      context.collabReceiverParents.delete(providerThreadId);
+    }
+    if (
       isChildConversation &&
       (notification.method === "thread/closed" ||
         (notification.method === "thread/status/changed" &&
@@ -4773,6 +5167,9 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
       // may admit B as soon as it consumes that event, so A's bearer must already
       // be permanently unable to bind to another latestTurn.
       void this.retireGatewayTurn(context, terminalGatewayTurnId);
+      context.gatewayCredentialRenewable =
+        notification.method === "turn/completed" &&
+        this.readString(this.readObject(notification.params, "turn"), "status") === "completed";
     }
     const nativeCalls = context.gatewaySessionLease?.nativeMcpCalls;
     if (nativeCalls) {
@@ -5703,17 +6100,22 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
     context: CodexSessionContext,
     params: unknown,
   ): ResolvedCollaborationRoute {
-    const parentTurnId = this.readChildParentTurnId(context, params);
     const providerThreadId = normalizeProviderThreadId(this.readProviderConversationId(params));
-    const mappedProviderParentThreadId = this.readChildParentProviderThreadId(context, params);
     const activeProviderThreadId = normalizeProviderThreadId(
       readResumeThreadId({
         resumeCursor: context.session.resumeCursor,
       }),
     );
-    if (providerThreadId !== undefined && providerThreadId === activeProviderThreadId) {
-      return { providerThreadId, isChildConversation: false };
-    }
+    // Receiver maps outlive parent turns, so never let a stale entry reroute
+    // the active root conversation as a child.
+    const isActiveRootConversation =
+      providerThreadId !== undefined && providerThreadId === activeProviderThreadId;
+    const mappedParentTurnId = isActiveRootConversation
+      ? undefined
+      : this.readChildParentTurnId(context, params);
+    const mappedProviderParentThreadId = isActiveRootConversation
+      ? undefined
+      : this.readChildParentProviderThreadId(context, params);
     // A child can emit events before its collab tool-call payload populates the
     // receiver maps, or before a restored child has supplied its metadata. This manager owns one active provider conversation, so a different
     // provider thread is its child even across that terminal ordering race.
@@ -5725,6 +6127,19 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
     const providerParentThreadId =
       mappedProviderParentThreadId ??
       (isUnmappedChildConversation ? activeProviderThreadId : undefined);
+    let parentTurnId = mappedParentTurnId;
+    if (isUnmappedChildConversation) {
+      // Codex often spawns children without a collab tool-call item, so this
+      // fallback may be the only time the child is recognized. Remember it so
+      // notifications after the parent turn ends still route as a child.
+      parentTurnId ??= context.session.activeTurnId;
+      this.rememberChildConversation(
+        context,
+        providerThreadId,
+        activeProviderThreadId,
+        parentTurnId,
+      );
+    }
 
     return {
       ...(parentTurnId ? { parentTurnId } : {}),
@@ -5767,12 +6182,26 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
     const payload = this.readObject(params);
     const item = this.readObject(payload, "item") ?? payload;
     const itemType = this.readString(item, "type") ?? this.readString(item, "kind");
-    if (itemType !== "collabAgentToolCall" && itemType !== "collabToolCall") {
-      return;
-    }
     const parentProviderThreadId = normalizeProviderThreadId(
       this.readProviderConversationId(params),
     );
+    // Multi-agent v2 announces a spawned child with a subAgentActivity item
+    // (agentThreadId) instead of a collab tool call naming receivers.
+    if (itemType === "subAgentActivity") {
+      const agentThreadId = normalizeProviderThreadId(this.readString(item, "agentThreadId"));
+      if (agentThreadId) {
+        this.rememberChildConversation(
+          context,
+          agentThreadId,
+          parentProviderThreadId,
+          parentTurnId,
+        );
+      }
+      return;
+    }
+    if (itemType !== "collabAgentToolCall" && itemType !== "collabToolCall") {
+      return;
+    }
 
     const rootProviderThreadId = readResumeThreadId({
       resumeCursor: context.session.resumeCursor,
@@ -5790,10 +6219,39 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
           (!existingParent && parentProviderThreadId !== rootProviderThreadId))
       )
         continue;
-      context.collabReceiverTurns.set(receiverThreadId, parentTurnId);
-      if (parentProviderThreadId) {
-        context.collabReceiverParents.set(receiverThreadId, parentProviderThreadId);
-      }
+      this.rememberChildConversation(
+        context,
+        receiverThreadId,
+        parentProviderThreadId,
+        parentTurnId,
+      );
+    }
+  }
+
+  private rememberChildConversation(
+    context: CodexSessionContext,
+    childProviderThreadId: string,
+    parentProviderThreadId: string | undefined,
+    parentTurnId: TurnId | undefined,
+  ): void {
+    if (childProviderThreadId === parentProviderThreadId) {
+      return;
+    }
+    if (parentTurnId) {
+      setRecentCacheEntry(
+        context.collabReceiverTurns,
+        childProviderThreadId,
+        parentTurnId,
+        CODEX_COLLAB_RECEIVER_MAX_ENTRIES,
+      );
+    }
+    if (parentProviderThreadId) {
+      setRecentCacheEntry(
+        context.collabReceiverParents,
+        childProviderThreadId,
+        parentProviderThreadId,
+        CODEX_COLLAB_RECEIVER_MAX_ENTRIES,
+      );
     }
   }
 
