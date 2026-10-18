@@ -400,7 +400,7 @@ function verifyDesktopStageLockAuthority(): void {
   );
   assertContains(
     buildScript,
-    "bun install --production --frozen-lockfile --ignore-scripts --linker hoisted --filter @synara/cli --filter @synara/desktop",
+    "bun install --production --frozen-lockfile --ignore-scripts --linker hoisted --cpu=${cpu} --filter @synara/cli --filter @synara/desktop",
     "Expected macOS staging to install the runtime workspaces from the unchanged Bun 1.4.2 lockfile.",
   );
   assertContains(
@@ -415,7 +415,7 @@ function verifyDesktopStageLockAuthority(): void {
   );
   assertContains(
     buildScript,
-    ")`npm rebuild node-pty --foreground-scripts`,",
+    'npm rebuild node-pty --foreground-scripts --prefix ${path.join(stageAppDir, "node_modules", "node-pty")}',
     "Expected Linux desktop staging to build only node-pty after the script-free frozen install.",
   );
   assertNotContains(

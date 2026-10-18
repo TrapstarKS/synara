@@ -30,10 +30,13 @@ const prWorkflows = new Set([
 test("fork workflows are manual except the four retained PR checks", () => {
   for (const name of prWorkflows) assert.ok(workflows[name], `Missing PR check: ${name}`);
   for (const [name, workflow] of Object.entries(workflows)) {
+    const triggers = Object.keys(workflow.on).toSorted();
+    // Reusable workflows only run when a manual workflow calls them.
+    if (triggers.length === 1 && triggers[0] === "workflow_call") continue;
     const expected = prWorkflows.has(name)
       ? ["pull_request", "workflow_dispatch"]
       : ["workflow_dispatch"];
-    assert.deepEqual(Object.keys(workflow.on).toSorted(), expected, name);
+    assert.deepEqual(triggers, expected, name);
   }
 });
 
