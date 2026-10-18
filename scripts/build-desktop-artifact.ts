@@ -894,13 +894,14 @@ export const installFrozenStageDependencies = Effect.fn("installFrozenStageDepen
       // install already passed. Its --production flag also forces frozen mode,
       // so use the equivalent dependency omission and allow only the temporary
       // staging copy to update; the verified source lockfile remains untouched.
+      // --os/--cpu select Windows optional prebuilds even from another host.
       yield* runCommand(
         ChildProcess.make({
           cwd: stageAppDir,
           ...commandOutputOptions(verbose),
           // Windows needs shell mode to resolve .cmd shims (e.g. bun.cmd).
           shell: process.platform === "win32",
-        })`bun install --omit=dev --ignore-scripts --linker hoisted`,
+        })`bun install --omit=dev --ignore-scripts --linker hoisted --os=win32 --cpu=${arch}`,
       );
     } else if (platform === "mac") {
       // Optional per-CPU packages (Claude SDK, esbuild, msgpackr) must match the
@@ -980,6 +981,9 @@ const createBuildConfig = Effect.fn("createBuildConfig")(function* (
       buildResources: "apps/desktop/resources",
     },
     forceCodeSigning: signed,
+    // node-gyp cannot cross-compile; a non-Windows host packages the shipped
+    // N-API prebuilds (node-pty, msgpackr-extract) instead of rebuilding them.
+    ...(platform === "win" && process.platform !== "win32" ? { npmRebuild: false } : {}),
   };
   const publishConfig = resolveGitHubPublishConfig();
   if (artifactIdentity.identity.usesScriptedUpdates) {
