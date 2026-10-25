@@ -22,6 +22,23 @@ import type { WhatsNewEntry } from "./logic";
 
 export const WHATS_NEW_ENTRIES: readonly WhatsNewEntry[] = [
   {
+    version: "1.0.15",
+    date: "Oct 25",
+    features: [
+      {
+        id: "upstream-1999",
+        title: "Latest Synara improvements",
+        description:
+          "This build includes upstream Synara fixes through #1999: more reliable Stop, /goal sent as a visible message, the native editor in the shell, and live Codex turn diffs.",
+      },
+      {
+        id: "subagent-models",
+        title: "Subagent models",
+        description: "The subagents panel now shows which model each subagent runs.",
+      },
+    ],
+  },
+  {
     version: "1.0.14",
     date: "Oct 18",
     features: [

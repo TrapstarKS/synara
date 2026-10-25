@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.0.15] — 2026-10-25
+
+**Upstream Synara merged through #1999, desktop updates now come from GitLab, and subagent rows show their model.**
+
+### Changed
+
+- Includes upstream fixes through #1999: conditional Stop lifecycle fences, `/goal` sent as a visible message, the native editor embedded in the shell, live Codex turn diffs, Codex handoff and transcript recovery fixes, and a native subagent's resolved model on its child thread.
+- Desktop auto-update reads the GitLab Generic Package Registry feed instead of GitHub Releases. Installs from 1.0.14 or earlier must install 1.0.15 manually once.
+- The subagents dock shows each subagent's model on active and done rows.
+- Codex retires sent transcript or handoff context once it accepts the turn, matching upstream.
+- SQLite space reclamation keeps the fork's StorageMaintenance.
+
 ## [1.0.14] — 2026-10-18
 
 **Upstream Synara 1.0.1 through 1.0.7 merged into the fork, keeping its official Codex runtime and fork-only features.**
