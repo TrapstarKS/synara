@@ -2,14 +2,16 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { createHash } from "node:crypto";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { Effect, Layer } from "effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { makeSqlitePersistenceLive } from "./Sqlite.ts";
 import { resolveSqliteMemoryBudget } from "../sqliteMemoryBudget.ts";
+import { runProcess } from "../../processRunner.ts";
 
 const tempDirectories: Array<string> = [];
 
@@ -41,12 +43,29 @@ async function createNormalWalSnapshot(dbPath: string): Promise<Buffer> {
 }
 
 afterEach(async () => {
+  vi.unstubAllEnvs();
   await Promise.all(
     tempDirectories.splice(0).map((directory) => fs.rm(directory, { recursive: true })),
   );
 });
 
 describe("SQLite persistence", () => {
+  it("enables incremental reclamation before Bun's client can create a WAL database", async () => {
+    const dbPath = await makeDbPath();
+    const source = `
+      import { Effect, Layer } from "effect";
+      import * as NodeServices from "@effect/platform-node/NodeServices";
+      import * as SqlClient from "effect/unstable/sql/SqlClient";
+      import { makeSqlitePersistenceLive } from ${JSON.stringify(new URL("./Sqlite.ts", import.meta.url).href)};
+      await Effect.runPromise(Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const [mode] = yield* sql\x60PRAGMA auto_vacuum\x60;
+        if (mode.auto_vacuum !== 2) throw new Error("New Bun database did not enable incremental reclamation");
+      }).pipe(Effect.provide(makeSqlitePersistenceLive(process.argv[1]).pipe(Layer.provide(NodeServices.layer)))));
+    `;
+    await runProcess("bun", ["--eval", source, dbPath], { timeoutMs: 10_000 });
+  });
+
   it("owns the live WAL exclusively without exposing a shared-memory sidecar", async () => {
     const dbPath = await makeDbPath();
 

@@ -31,10 +31,16 @@ interface WorkspaceFileOpenOptions {
 
 export interface WorkspaceFileOpener {
   /**
-   * Handles activation of a local reference. False leaves the reference to the
-   * shared external fallback when this surface cannot handle it.
+   * Opens a file referenced in the chat. Returns true when the reference was
+   * handled by this surface; false tells the caller to fall back to the
+   * external editor (path outside the workspace, no viewer on this surface).
+   * beforeOpen runs after the save guard accepts a request, just before the
+   * viewer updates its state; callers can prepare a selection without retaining
+   * it when saving fails or another navigation supersedes this one.
+   * options.external asks surfaces that resolve paths themselves to hand the
+   * target to the external editor/file manager instead of an in-app viewer.
    */
-  openFile: (path: string, options?: WorkspaceFileOpenOptions) => boolean;
+  openFile: (path: string, beforeOpen?: () => void, options?: WorkspaceFileOpenOptions) => boolean;
   /** Optional hover warm-up for the file contents + syntax highlighter. */
   prefetchFile?: (path: string) => void;
 }
@@ -187,7 +193,7 @@ export function openWorkspaceFileReference(
   path: string,
   options?: WorkspaceFileOpenOptions,
 ): void {
-  if (options?.external ? opener?.openFile(path, options) : opener?.openFile(path)) {
+  if (options?.external ? opener?.openFile(path, undefined, options) : opener?.openFile(path)) {
     return;
   }
   void activateWorkspacePath({ path, workspaceRoot: null, external: true }).catch(
@@ -205,7 +211,7 @@ function showPathOpenError(error: unknown): void {
 
 interface WorkspacePathActions {
   workspaceRoot: string | null;
-  openFile?: (path: string) => boolean;
+  openFile?: (path: string, beforeOpen?: () => void) => boolean;
   openDirectory?: (relativePath: string) => void;
 }
 
@@ -213,6 +219,7 @@ export async function activateWorkspacePath(
   input: WorkspacePathActions & {
     path: string;
     external?: boolean;
+    beforeOpen?: () => void;
     isCurrent?: () => boolean;
   },
 ): Promise<void> {
@@ -250,7 +257,7 @@ export async function activateWorkspacePath(
     throw new Error("This folder no longer exists at the linked location.");
   }
   const filePath = target.kind === "file" ? `${target.path}${position}` : rawPath;
-  if (!input.external && input.openFile?.(filePath)) return;
+  if (!input.external && input.openFile?.(filePath, input.beforeOpen)) return;
   if (target.kind === "missing") throw new Error("This location no longer exists.");
   await openInPreferredEditor(api, filePath, input.isCurrent);
 }
@@ -270,7 +277,7 @@ export function useWorkspacePathOpener(
     };
   }, [input.scopeKey, input.workspaceRoot, input.enabled]);
   return {
-    openFile: (path, options) => {
+    openFile: (path, beforeOpen, options) => {
       if (!input.enabled) return false;
       const request = ++requestRef.current;
       const isCurrent = () => requestRef.current === request;
@@ -278,6 +285,7 @@ export function useWorkspacePathOpener(
         ...input,
         path,
         ...(options?.external ? { external: true } : {}),
+        ...(beforeOpen ? { beforeOpen } : {}),
         isCurrent,
       }).catch((error: unknown) => {
         if (isCurrent()) showPathOpenError(error);

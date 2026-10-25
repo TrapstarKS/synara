@@ -1,7 +1,7 @@
 // FILE: githubUpdateFeed.ts
-// Purpose: Derives human-facing GitHub release URLs from electron-updater config.
+// Purpose: Derives human-facing release URLs from electron-updater config.
 // Layer: Desktop update utility
-// Exports: resolveGitHubUpdateSource, buildGitHubReleasesPageUrl
+// Exports: resolveGitHubUpdateSource, buildGitHubReleasesPageUrl, resolveUpdateReleasesPageUrl
 
 type GitHubUpdateSource = {
   readonly owner: string;
@@ -42,4 +42,26 @@ export function buildGitHubReleasesPageUrl(source: GitHubUpdateSource, tag?: str
       ? `/${source.owner}/${source.repo}/releases/tag/${tag.trim()}`
       : `/${source.owner}/${source.repo}/releases/latest`;
   return new URL(path, `${source.protocol}://${source.host}`).toString();
+}
+
+const GITLAB_GENERIC_PACKAGE_PATH = /^\/api\/v4\/projects\/([^/]+)\/packages\/generic\//;
+
+// Manual-download fallback for the configured feed: GitHub release pages, or
+// the owning project page for a GitLab Generic Package Registry feed.
+export function resolveUpdateReleasesPageUrl(
+  rawConfig: Record<string, string> | null,
+): string | null {
+  const githubSource = resolveGitHubUpdateSource(rawConfig);
+  if (githubSource !== null) return buildGitHubReleasesPageUrl(githubSource);
+  if (rawConfig?.provider !== "generic" || !rawConfig.url) return null;
+
+  let feedUrl: URL;
+  try {
+    feedUrl = new URL(rawConfig.url.trim());
+  } catch {
+    return null;
+  }
+  const projectId = GITLAB_GENERIC_PACKAGE_PATH.exec(feedUrl.pathname)?.[1];
+  if (feedUrl.protocol !== "https:" || !projectId) return null;
+  return new URL(`/projects/${projectId}`, feedUrl.origin).toString();
 }

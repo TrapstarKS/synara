@@ -300,6 +300,10 @@
       "types": "./src/fileUrls.ts",
       "import": "./src/fileUrls.ts"
     },
+    "./pathContainment": {
+      "types": "./src/pathContainment.ts",
+      "import": "./src/pathContainment.ts"
+    },
     "./text": {
       "types": "./src/text.ts",
       "import": "./src/text.ts"

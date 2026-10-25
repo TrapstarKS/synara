@@ -738,10 +738,7 @@ function resolveGitHubPublishConfig():
       readonly releaseType: "release";
     }
   | undefined {
-  const rawRepo =
-    process.env.SYNARA_DESKTOP_UPDATE_REPOSITORY?.trim() ||
-    process.env.GITHUB_REPOSITORY?.trim() ||
-    "";
+  const rawRepo = process.env.SYNARA_DESKTOP_UPDATE_REPOSITORY?.trim() || "";
   if (!rawRepo) return undefined;
 
   const [owner, repo, ...rest] = rawRepo.split("/");
@@ -752,6 +749,18 @@ function resolveGitHubPublishConfig():
     owner,
     repo,
     releaseType: "release",
+  };
+}
+
+// The fork publishes updates to the GitLab Generic Package Registry; the
+// directory holds every channel's manifests next to the payloads.
+const DEFAULT_DESKTOP_UPDATE_URL =
+  "https://gitlab.com/api/v4/projects/87841179/packages/generic/synara-desktop/latest/";
+
+function resolveGenericPublishConfig(): { readonly provider: "generic"; readonly url: string } {
+  return {
+    provider: "generic",
+    url: process.env.SYNARA_DESKTOP_UPDATE_URL?.trim() || DEFAULT_DESKTOP_UPDATE_URL,
   };
 }
 
@@ -990,8 +999,6 @@ const createBuildConfig = Effect.fn("createBuildConfig")(function* (
     // Experimental bundles must never contain a Stable updater feed, even
     // when built from a shell used by the release workflow.
     buildConfig.publish = null;
-  } else if (publishConfig) {
-    buildConfig.publish = [publishConfig];
   } else if (mockUpdates) {
     buildConfig.publish = [
       {
@@ -999,6 +1006,8 @@ const createBuildConfig = Effect.fn("createBuildConfig")(function* (
         url: `http://localhost:${mockUpdateServerPort ?? 3000}`,
       },
     ];
+  } else {
+    buildConfig.publish = [publishConfig ?? resolveGenericPublishConfig()];
   }
 
   const windowsSigningConfig =

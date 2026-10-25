@@ -172,12 +172,11 @@ for this optimization.
   - Background checks run on startup delay + interval.
   - New updates are prepared/downloaded in the background after detection; install/restart stays manual.
   - The desktop UI shows a rocket update button while preparing and switches to an install action once the update is ready.
-- Provider: GitHub Releases (`provider: github`) configured at build time.
+- Provider (fork): GitLab Generic Package Registry (`provider: generic`) at `https://gitlab.com/api/v4/projects/87841179/packages/generic/synara-desktop/latest/`, overridable with `SYNARA_DESKTOP_UPDATE_URL`. The project's package registry must allow anonymous pulls (`package_registry_access_level: public`). Publish a local build with `scripts/publish-gitlab-update-feed.sh <assets-dir> [synara|beta]`, which uploads payloads before manifests.
+- Provider (GitHub, opt-in): GitHub Releases (`provider: github`) when `SYNARA_DESKTOP_UPDATE_REPOSITORY` is set.
 - Repository visibility: public. The authenticated private-repository provider does not honor custom channel filenames.
 - Runtime channel: `synara`. Stable clean-lane releases publish both `latest` and `synara` metadata; the 0.4.x compatibility release remains available for historical migration.
-- Repository slug source:
-  - `SYNARA_DESKTOP_UPDATE_REPOSITORY` (format `owner/repo`), if set.
-  - otherwise `GITHUB_REPOSITORY` from GitHub Actions.
+- GitHub repository slug source: `SYNARA_DESKTOP_UPDATE_REPOSITORY` (format `owner/repo`).
 - Required Synara release assets for updater:
   - platform installers (`.exe`, `.dmg`, plus macOS `.zip` for Squirrel.Mac update payloads)
   - `synara-mac.yml` and `synara.yml` metadata

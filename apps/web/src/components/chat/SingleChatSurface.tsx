@@ -17,8 +17,7 @@ import {
 } from "react";
 import type { EditorLeaveGuard } from "../EditorWorkspaceView";
 
-import { closeTerminalSurface } from "../../hooks/useTerminalSurfaceController";
-import { dockTerminalThreadId } from "../../lib/dockTerminalScope";
+import { closeDockTerminalPane } from "../../hooks/useTerminalSurfaceController";
 import { useAppSettings } from "../../appSettings";
 import { useComposerDraftStore } from "../../composerDraftStore";
 import type { DiffRouteSearch } from "../../diffRouteSearch";
@@ -454,8 +453,9 @@ export function SingleChatSurface(props: {
     });
   };
 
-  const handleSelectEditorFile = (filePath: string) =>
+  const handleSelectEditorFile = (filePath: string, beforeOpen?: () => void) =>
     guardEditorLeave(() => {
+      beforeOpen?.();
       setEditorCenterMode("file");
       setEditorEditTarget(null);
       void navigate({
@@ -482,8 +482,9 @@ export function SingleChatSurface(props: {
     });
   };
 
-  const handleEditFileInEditorView = (filePath: string) =>
+  const handleEditFileInEditorView = (filePath: string, beforeOpen?: () => void) =>
     guardEditorLeave(() => {
+      beforeOpen?.();
       setEditorEditTarget({
         filePath,
         basePath: null,
@@ -598,7 +599,7 @@ export function SingleChatSurface(props: {
     workspaceRoot,
     enabled: !editorViewActive,
     openDirectory: handleOpenWorkspaceSearchDirectory,
-    openFile: (path) => {
+    openFile: (path, beforeOpen) => {
       // In-workspace references map to relative paths for the file-read RPC;
       // binary previews in a session's scratch workspace (outside the chat
       // workspace) open by absolute path through the local-image route.
@@ -606,6 +607,7 @@ export function SingleChatSurface(props: {
       if (!targetPath) {
         return false;
       }
+      beforeOpen?.();
       requestImmediateDockHydration("file");
       openPane(props.threadId, { kind: "file", filePath: targetPath });
       return true;
@@ -618,7 +620,7 @@ export function SingleChatSurface(props: {
     scopeKey: props.threadId,
     workspaceRoot,
     enabled: editorViewActive,
-    openFile: (path) => {
+    openFile: (path, beforeOpen) => {
       if (!workspaceRoot) {
         return false;
       }
@@ -626,7 +628,7 @@ export function SingleChatSurface(props: {
       if (!relativePath) {
         return false;
       }
-      handleSelectEditorFile(relativePath);
+      handleSelectEditorFile(relativePath, beforeOpen);
       return true;
     },
     prefetchFile: prefetchOpenerFile,
@@ -1218,21 +1220,11 @@ export function SingleChatSurface(props: {
           onSelectPane={handleSelectDockPane}
           onClosePane={(paneId) => {
             if (dockState.panes.find((pane) => pane.id === paneId)?.kind === "terminal") {
-              void closeTerminalSurface(
-                dockTerminalThreadId(props.threadId),
-                appSettings.confirmTerminalTabClose,
+              void closeDockTerminalPane({
+                hostThreadId: props.threadId,
                 paneId,
-              )
-                .then((closed) => {
-                  if (closed) closePane(props.threadId, paneId);
-                })
-                .catch((error: unknown) => {
-                  toastManager.add({
-                    type: "error",
-                    title: "Unable to close terminal",
-                    description: error instanceof Error ? error.message : "Please try again.",
-                  });
-                });
+                confirmationEnabled: appSettings.confirmTerminalTabClose,
+              });
               return;
             }
             if (dockState.panes.find((pane) => pane.id === paneId)?.kind !== "explorer") {

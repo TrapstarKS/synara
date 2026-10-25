@@ -44,6 +44,24 @@ describe("SubagentsList", () => {
     expect(markup).toContain("Show 2 more");
   });
 
+  it("shows each subagent's model on active and done rows", () => {
+    const markup = renderToStaticMarkup(
+      <SubagentsList
+        roster={{
+          active: [runningSubagentRosterItem("Scout", { modelLabel: "Haiku 4.5 · Low" })],
+          previous: [subagentRosterItem("Icons", { modelLabel: "Sonnet 5.5" })],
+        }}
+        parent={null}
+        nowMs={0}
+        onOpen={noop}
+        onBackground={noop}
+        onStop={noop}
+      />,
+    );
+    expect(markup).toContain(" · Haiku 4.5 · Low");
+    expect(markup).toContain(">Sonnet 5.5</span>");
+  });
+
   it("keeps parent navigation when sibling details are not hydrated", () => {
     const markup = renderToStaticMarkup(
       <SubagentsList

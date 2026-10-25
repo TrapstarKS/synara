@@ -123,6 +123,7 @@ function ActiveSubagentRow({
               <span className={subagentStatusTextToneClassName(item.statusKind)}>
                 {item.statusLabel ?? "Running"}
               </span>
+              {item.modelLabel ? ` · ${item.modelLabel}` : null}
               {meta ? ` · ${meta}` : null}
             </span>
           </span>
@@ -183,6 +184,11 @@ function DoneSubagentRow({
       label={
         <span className="flex min-w-0 items-baseline gap-2">
           <span className="min-w-0 truncate">{item.primaryLabel}</span>
+          {item.modelLabel ? (
+            <span className={cn("shrink-0 text-ui-sm", SECONDARY_TEXT_CLASS_NAME)}>
+              {item.modelLabel}
+            </span>
+          ) : null}
           {outcome ? (
             <span
               className={cn(

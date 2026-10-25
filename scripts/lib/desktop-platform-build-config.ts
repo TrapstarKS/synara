@@ -52,6 +52,7 @@ export type MacSigningMode = "developer-id" | "adhoc";
 export interface DesktopPlatformBuildConfig {
   readonly afterPack?: string;
   readonly afterSign?: string;
+  readonly onNodeModuleFile?: string;
   readonly asarUnpack?: ReadonlyArray<string>;
   readonly dmg?: Record<string, unknown>;
   readonly extraFiles?: ReadonlyArray<Record<string, string>>;
@@ -114,7 +115,13 @@ export function createDesktopPlatformBuildConfig(
     diagnostics: preserveDependencyDiagnostics(process.env),
     linuxGlibc: typeof report?.header?.glibcVersionRuntime === "string",
   });
-  const nativePackaging = { asarUnpack: [...NODE_PTY_ASAR_UNPACK_GLOBS], files };
+  const nativePackaging = {
+    asarUnpack: [...NODE_PTY_ASAR_UNPACK_GLOBS],
+    files,
+    // TypeScript reads these declarations at runtime in the intelligence worker.
+    // electron-builder otherwise removes every dependency .d.ts file.
+    onNodeModuleFile: fileURLToPath(new URL("./desktop-runtime-files.cjs", import.meta.url)),
+  };
 
   if (input.platform === "mac") {
     const macSigningMode = input.macSigningMode ?? "developer-id";

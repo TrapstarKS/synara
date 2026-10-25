@@ -4,7 +4,11 @@
 
 import { describe, expect, it } from "vitest";
 
-import { buildGitHubReleasesPageUrl, resolveGitHubUpdateSource } from "./githubUpdateFeed";
+import {
+  buildGitHubReleasesPageUrl,
+  resolveGitHubUpdateSource,
+  resolveUpdateReleasesPageUrl,
+} from "./githubUpdateFeed";
 
 describe("resolveGitHubUpdateSource", () => {
   it("returns null for non-github providers", () => {
@@ -51,5 +55,30 @@ describe("buildGitHubReleasesPageUrl", () => {
         "v0.0.31",
       ),
     ).toBe("https://github.com/openai/codex/releases/tag/v0.0.31");
+  });
+});
+
+describe("resolveUpdateReleasesPageUrl", () => {
+  it("uses the GitHub latest release page for github feeds", () => {
+    expect(
+      resolveUpdateReleasesPageUrl({ provider: "github", owner: "openai", repo: "codex" }),
+    ).toBe("https://github.com/openai/codex/releases/latest");
+  });
+
+  it("points GitLab generic package feeds at the owning project", () => {
+    expect(
+      resolveUpdateReleasesPageUrl({
+        provider: "generic",
+        url: "https://gitlab.com/api/v4/projects/87841179/packages/generic/synara-desktop/latest/",
+      }),
+    ).toBe("https://gitlab.com/projects/87841179");
+  });
+
+  it("returns null for mock and unknown generic feeds", () => {
+    expect(
+      resolveUpdateReleasesPageUrl({ provider: "generic", url: "http://localhost:3000" }),
+    ).toBeNull();
+    expect(resolveUpdateReleasesPageUrl({ provider: "generic", url: "not a url" })).toBeNull();
+    expect(resolveUpdateReleasesPageUrl(null)).toBeNull();
   });
 });

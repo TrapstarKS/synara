@@ -24,6 +24,7 @@ import {
 
 type RuntimeSqliteLayerConfig = {
   readonly filename: string;
+  readonly disableWAL?: boolean | undefined;
 };
 
 type Loader = {
@@ -41,7 +42,9 @@ const makeRuntimeSqliteLayer = (
     const runtime = process.versions.bun !== undefined ? "bun" : "node";
     const loader = defaultSqliteClientLoaders[runtime];
     const clientModule = yield* Effect.promise<Loader>(loader);
-    return clientModule.layer(config);
+    // Bun otherwise creates a WAL database before setup can choose auto_vacuum
+    // and exclusive locking. Node leaves these pragmas to setup already.
+    return clientModule.layer({ ...config, disableWAL: true });
   }).pipe(Layer.unwrap);
 
 function errnoCode(cause: unknown): string | undefined {
@@ -92,6 +95,13 @@ const makeSetup = ({
         }
       }
       yield* sql`PRAGMA busy_timeout = 5000;`;
+      // New databases need the pointer map before any migration creates tables.
+      // NONE databases keep their mode until StorageMaintenance converts them.
+      const vacuumMode = yield* sql<{ readonly auto_vacuum: number }>`PRAGMA auto_vacuum;`;
+      if (dbPath && vacuumMode[0]?.auto_vacuum === 0) {
+        const tables = yield* sql`SELECT 1 FROM sqlite_schema WHERE type = 'table' LIMIT 1`;
+        if (tables.length === 0) yield* sql`PRAGMA auto_vacuum = INCREMENTAL;`;
+      }
       const journalModeRows = yield* sql<{ readonly journal_mode: string }>`
         PRAGMA journal_mode = WAL;
       `;
