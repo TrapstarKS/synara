@@ -6350,7 +6350,8 @@ describe("CheckpointReactor", () => {
         entry.checkpoints.some((checkpoint) =>
           checkpoint.files?.some((file) => file.path === "burst-6.txt"),
         ),
-      2000,
+      // Edit 6 follows the trailing capture, so its own capture waits a full window.
+      throttleWindowMs + 2000,
     );
     expect(liveCaptures()).toBe(3);
 

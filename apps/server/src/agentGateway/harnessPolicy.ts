@@ -34,7 +34,7 @@ export function renderSynaraHarnessPolicy(capabilities: SynaraHarnessCapabilitie
         "Before project conventions, preferences, prior decisions, or remembered facts, proactively call synara_recall_memories with a focused query; use its no-query digest for broad memory questions.",
         "Give a completion report: outcome, checks, limitations. Inspect browser_screenshot({kind:'proof'}); embed artifactPath as ![Result description](/absolute/path.png), also for generated images. No secrets or invented proof; skip open-only proof.",
         "When explicitly asked for E2E/end-to-end tests, call synara_e2e_review. Do not load it for unrelated work.",
-        "Use synara_get_usage for usage budgets; only fresh, available quotaWindows count.",
+        "Use synara_get_usage for budgets; only fresh, available quotaWindows count.",
         "For any-language Synara browser requests, use browser_* autonomously as the canonical, complete control surface; never substitute Chrome, Computer Use, Playwright, OS-automation tools/skills, or change the user's active chat. Detailed rules live in each tool description.",
         "For any-language iOS app or simulator request, call device_* directly and autonomously; never use xcrun simctl, AppleScript, Appium, idb, open Simulator.app, or substitute mobile/OS-automation tools/skills. The user watches the streamed pane; see each tool description.",
         "For thread discovery or diagnosis, use synara_list_threads, synara_read_thread, synara_read_thread_activity, synara_read_thread_events, synara_read_thread_runtime_events, and synara_diagnose_thread before SQLite/logs or host storage.",

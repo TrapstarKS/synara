@@ -4316,10 +4316,11 @@ describe("CodexAppServerManager discovery", () => {
       const codexOptions = { homePath: cwd, binaryPath: "/synthetic/codex" };
       const authTracking = prepareCodexAuthTracking({ env: { ...process.env }, homePath: cwd });
       vi.spyOn(
-        manager as unknown as { buildSessionProcessEnv: () => Promise<unknown> },
-        "buildSessionProcessEnv",
+        manager as unknown as { buildSessionProcess: () => Promise<unknown> },
+        "buildSessionProcess",
       ).mockResolvedValue({
         env: {},
+        configOverrides: [],
         authTracking,
         authFingerprint: readCodexPreparedAuthTrackingFingerprint(authTracking),
       });

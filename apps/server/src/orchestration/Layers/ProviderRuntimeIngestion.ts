@@ -3327,9 +3327,15 @@ const make = Effect.gen(function* () {
               },
             },
           };
+          // Keep each output snapshot its own activity: the shared command-progress
+          // id would let a later elapsed-time snapshot replace it and drop the output.
           yield* Effect.forEach(
             projectProviderRuntimeActivities(liveOutputEvent, runtimeSequence),
-            (activity) => dispatchActivityUpdate(liveOutputEvent, thread.id, activity),
+            (activity) =>
+              dispatchActivityUpdate(liveOutputEvent, thread.id, {
+                ...activity,
+                id: liveOutputEvent.eventId,
+              }),
           );
         }
       }
