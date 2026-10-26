@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.0.16] — 2026-10-26
+
+**Open your other computers from the desktop app, and upstream Synara 1.0.9 merged into the fork.**
+
+### Added
+
+- **File → Remote Computers…** opens a window listing the owner's other Tailscale computers that run Synara, with their OS and status, and opens any of them in place. It reuses the mobile companion's pairing and host switch.
+
+### Changed
+
+- Includes upstream Synara 1.0.8 and 1.0.9, including the Claude Stop recovery fixes that tie a retried Stop to its original runtime.
+
 ## [1.0.15] — 2026-10-25
 
 **Upstream Synara merged through #1999, desktop updates now come from GitLab, and subagent rows show their model.**

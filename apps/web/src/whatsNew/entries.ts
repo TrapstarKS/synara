@@ -22,6 +22,24 @@ import type { WhatsNewEntry } from "./logic";
 
 export const WHATS_NEW_ENTRIES: readonly WhatsNewEntry[] = [
   {
+    version: "1.0.16",
+    date: "Oct 26",
+    features: [
+      {
+        id: "remote-computers",
+        title: "Remote computers",
+        description:
+          "Open File → Remote Computers… to see your other computers on Tailscale and open Synara on any of them from this window.",
+      },
+      {
+        id: "upstream-1-0-9",
+        title: "Latest Synara improvements",
+        description:
+          "This build includes upstream Synara 1.0.9, with more reliable Stop for Claude.",
+      },
+    ],
+  },
+  {
     version: "1.0.15",
     date: "Oct 25",
     features: [
