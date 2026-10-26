@@ -15,9 +15,11 @@ import {
   writeFileSync,
 } from "node:fs";
 import { createRequire } from "node:module";
-import { tmpdir } from "node:os";
+import os, { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { createDesktopPlatformBuildConfig } from "./lib/desktop-platform-build-config.ts";
 
 import { finalizeMacUpdateZip } from "./lib/mac-update-zip-finalize.ts";
 import { assertMacUpdateManifestZipMetadata } from "./lib/mac-update-zip.ts";
@@ -110,6 +112,7 @@ async function builderZip(zipPath: string, app: string): Promise<void> {
 }
 
 afterEach(() => {
+  vi.restoreAllMocks();
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
@@ -213,7 +216,10 @@ function createDmgStage(productName: string, version: string, arch: string, upda
     JSON.stringify({
       productName,
       version,
-      build: { mac: { target: ["dmg"] }, publish: updater ? [{ provider: "github" }] : null },
+      build: {
+        mac: createDesktopPlatformBuildConfig({ platform: "mac", target: "dmg" }).mac,
+        publish: updater ? [{ provider: "github" }] : null,
+      },
     }),
   );
   const artifactStem = `${productName.replaceAll(" ", "-")}-${version}-${arch}`;
@@ -273,6 +279,59 @@ describe.runIf(process.platform === "darwin")("macOS update ZIP finalization", (
       } else {
         expect(result.updatedManifestPaths).toEqual([]);
       }
+    },
+  );
+
+  it.each([false, true])(
+    "keeps incompatible Macs from installing a macOS13 update (retained manifest: %s)",
+    async (retainedManifest) => {
+      const fixture = createDmgStage("Synara", "1.0.2", "arm64", true);
+      const manifestPath = join(fixture.dist, "latest-mac.yml");
+      if (retainedManifest) {
+        execFileSync("ditto", [
+          "-c",
+          "-k",
+          "--sequesterRsrc",
+          "--keepParent",
+          join(fixture.dist, "mac", fixture.appName),
+          join(fixture.dist, `${fixture.artifactStem}.zip`),
+        ]);
+        writeFileSync(
+          manifestPath,
+          `version: 1.0.2
+files:
+  - url: ${fixture.artifactStem}.zip
+    sha512: stale
+    size: 1
+minimumSystemVersion: '21.0.0'
+releaseDate: '2026-10-25T00:00:00.000Z'
+`,
+        );
+      }
+      await finalizeMacUpdateZip({ stageDistDir: fixture.dist, signed: false });
+      const manifest = parseMacUpdateManifest(readFileSync(manifestPath, "utf8"), manifestPath);
+      expect(manifest.extras.minimumSystemVersion).toBe("22.0.0");
+
+      // Exercise the installed updater's real compatibility gate: it compares Darwin releases.
+      const require = createRequire(new URL("../apps/desktop/package.json", import.meta.url));
+      const { AppUpdater } = require("electron-updater/out/AppUpdater.js") as {
+        AppUpdater: {
+          prototype: {
+            checkIfUpdateSupported(updateInfo: { minimumSystemVersion: string }): boolean;
+          };
+        };
+      };
+      const release = vi.spyOn(os, "release");
+      const logger = { info: () => undefined, warn: () => undefined };
+      const updateInfo = { minimumSystemVersion: String(manifest.extras.minimumSystemVersion) };
+      release.mockReturnValue("21.6.0");
+      expect(
+        AppUpdater.prototype.checkIfUpdateSupported.call({ _logger: logger }, updateInfo),
+      ).toBe(false);
+      release.mockReturnValue("22.0.0");
+      expect(
+        AppUpdater.prototype.checkIfUpdateSupported.call({ _logger: logger }, updateInfo),
+      ).toBe(true);
     },
   );
 
