@@ -205,6 +205,17 @@ test(
     assert.equal(status.name, "Test phone");
     const preferences = { completed: false, failed: true, approval: true, input: false };
     assert.equal((await post("/mobile/api/preferences", preferences, cookie)).status, 200);
+    // The desktop app acts on loopback with its own page origin; a request
+    // relayed by Tailscale Serve cannot borrow that origin.
+    assert.equal(status.hosts[0].id, "local");
+    assert.equal((await fetch(base + "/mobile/computers")).status, 200);
+    assert.equal((await post("/mobile/api/preferences", preferences, cookie, base)).status, 200);
+    const relayed = await fetch(base + "/mobile/api/preferences", {
+      method: "POST",
+      headers: { Origin: base, Cookie: cookie, "Tailscale-User-Login": "me@example.com" },
+      body: JSON.stringify(preferences),
+    });
+    assert.equal(relayed.status, 403);
     const saved = JSON.parse(await readFile(join(directory, "state.json"), "utf8"));
     assert.deepEqual(saved.devices[0].preferences, preferences);
     if (process.platform !== "win32") {

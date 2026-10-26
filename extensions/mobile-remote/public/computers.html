@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="theme-color" content="#101010" />
+    <title>Computadores · Synara</title>
+    <link rel="stylesheet" href="/mobile/style.css" />
+    <script defer src="/mobile/theme.js"></script>
+    <script defer src="/mobile/computers.js"></script>
+  </head>
+  <body class="computers-page">
+    <header class="app-header">
+      <span class="logo" aria-hidden="true"></span><span class="brand">Synara</span
+      ><span id="connection" class="connection">Procurando computadores</span>
+    </header>
+    <main>
+      <p class="eyebrow">Acesso remoto</p>
+      <h1>Computadores</h1>
+      <p class="intro">
+        Abra o Synara de qualquer computador seu na rede Tailscale. As conversas, os projetos e os
+        agentes continuam rodando lá.
+      </p>
+      <p id="message" role="status" aria-live="polite"></p>
+      <ul id="computers" class="computer-grid" aria-label="Computadores"></ul>
+      <section id="empty" class="empty" hidden>
+        <span class="computer-icon" aria-hidden="true"
+          ><svg
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+          >
+            <rect x="3" y="4" width="18" height="12" rx="2" />
+            <path d="M8 20h8M12 16v4" /></svg
+        ></span>
+        <h2>Nenhum outro computador ainda</h2>
+        <p>
+          Instale o Synara e o Tailscale no outro computador, entre na mesma conta do Tailscale e
+          deixe o Synara aberto. Ele aparece aqui sozinho em até um minuto.
+        </p>
+      </section>
+      <footer>Conectado pela sua rede privada Tailscale. Nada fica exposto na internet.</footer>
+    </main>
+  </body>
+</html>

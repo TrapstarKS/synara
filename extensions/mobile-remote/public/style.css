@@ -315,3 +315,108 @@ a {
     padding-top: 44px;
   }
 }
+/* Desktop computer picker (/mobile/computers). */
+.computers-page main {
+  max-width: 760px;
+}
+.computer-grid {
+  list-style: none;
+  margin: 0 0 28px;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+.computer {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 14px 14px 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--card);
+  transition: border-color 150ms ease;
+}
+.computer:hover {
+  border-color: var(--color-border-focus);
+}
+.computer[aria-current="true"] {
+  border-color: var(--color-border-focus);
+}
+.computer-icon {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 9px;
+  background: var(--secondary);
+  border: 1px solid var(--border);
+  color: var(--foreground);
+}
+.computer-text {
+  min-width: 0;
+  flex: 1;
+}
+.computer-text strong {
+  display: block;
+  font-size: 14px;
+  font-weight: 500;
+  letter-spacing: -0.15px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.computer-text small {
+  display: block;
+  margin-top: 2px;
+}
+.computer-state {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+}
+.computer-state:before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.computer[data-state="online"] .computer-state:before {
+  background: #3fb950;
+  box-shadow: 0 0 0 3px rgba(63, 185, 80, 0.16);
+}
+.computer[data-state="error"] .computer-state:before {
+  background: #d29922;
+}
+.computer .button {
+  min-width: 72px;
+  text-align: center;
+}
+.computer .button[aria-disabled="true"] {
+  opacity: 0.45;
+  pointer-events: none;
+}
+.empty {
+  text-align: center;
+  padding: 32px 24px;
+  border: 1px dashed var(--border);
+  border-radius: 10px;
+}
+.empty .computer-icon {
+  margin-bottom: 12px;
+  color: var(--muted-foreground);
+}
+.empty p {
+  max-width: 420px;
+  margin: 0 auto;
+}
+.computer .button.secondary {
+  background: var(--secondary);
+  border-color: var(--border);
+  color: var(--foreground);
+}

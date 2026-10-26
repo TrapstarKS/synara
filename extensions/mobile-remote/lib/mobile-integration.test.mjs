@@ -10,6 +10,7 @@ test("preferences entry waits for the native header, adopts its classes, and sur
   const link = { isConnected: false, dataset: {}, setAttribute() {} };
   const context = vm.createContext({
     navigator: {},
+    location: { hostname: "mac.tailnet.ts.net" },
     document: {
       body: {},
       createElement: () => link,
@@ -48,6 +49,22 @@ test("preferences entry waits for the native header, adopts its classes, and sur
   notify();
   assert.equal(inserts, 2);
   assert.equal(link.className, trigger.className);
+});
+
+test("desktop loopback window links the header entry to the computer picker", () => {
+  const link = { isConnected: false, dataset: {}, setAttribute() {} };
+  const context = vm.createContext({
+    navigator: {},
+    location: { hostname: "127.0.0.1" },
+    document: { body: {}, createElement: () => link, querySelector: () => null },
+    MutationObserver: class {
+      observe() {}
+    },
+    requestAnimationFrame: (fn) => fn(),
+  });
+  vm.runInContext(readFileSync(new URL("../public/install.js", import.meta.url), "utf8"), context);
+  assert.equal(link.href, "/mobile/computers");
+  assert.match(link.innerHTML, /devices\.svg/);
 });
 
 test("theme bridge saves only color tokens and applies them to mobile preferences", () => {

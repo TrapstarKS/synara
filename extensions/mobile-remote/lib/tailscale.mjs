@@ -52,6 +52,7 @@ export function parseStatus(status) {
         name: String(peer.HostName).slice(0, 40),
         dnsName: dnsName(peer.DNSName),
         ip: peer.TailscaleIPs?.[0],
+        os: peer.OS,
       })),
   };
 }

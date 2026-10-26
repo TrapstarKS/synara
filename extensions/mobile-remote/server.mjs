@@ -64,6 +64,7 @@ const localName = (process.env.SYNARA_MOBILE_NAME || startupTailnet?.name || hos
   0,
   40,
 );
+const localOs = { darwin: "macOS", win32: "windows", linux: "linux" }[process.platform];
 if (process.platform === "win32") state.adminToken ??= secret();
 function newPairing() {
   const code = secret();
@@ -129,8 +130,22 @@ function json(res, status, value, headers = {}) {
   });
   res.end(JSON.stringify(value));
 }
+// The desktop app opens this companion directly on loopback. Requests relayed
+// by Tailscale Serve carry its identity headers and keep the public origin.
+const loopbackHost = `127.0.0.1:${port}`;
+function fromDesktop(req) {
+  return (
+    req.headers.host === loopbackHost &&
+    !Object.keys(req.headers).some(
+      (key) => key.startsWith("tailscale-") || key.startsWith("x-forwarded-"),
+    )
+  );
+}
 function safeOrigin(req) {
-  return req.headers.origin === publicUrl.origin;
+  return (
+    req.headers.origin === publicUrl.origin ||
+    (fromDesktop(req) && req.headers.origin === `http://${loopbackHost}`)
+  );
 }
 async function body(req) {
   let raw = "";
@@ -157,6 +172,8 @@ const wss = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 * 1024 }
 const assetMap = {
   "/mobile": ["index.html", "text/html; charset=utf-8"],
   "/mobile/": ["index.html", "text/html; charset=utf-8"],
+  "/mobile/computers": ["computers.html", "text/html; charset=utf-8"],
+  "/mobile/computers.js": ["computers.js", "text/javascript"],
   "/mobile/app.js": ["app.js", "text/javascript"],
   "/mobile/style.css": ["style.css", "text/css"],
   "/mobile/install.js": ["install.js", "text/javascript"],
@@ -197,7 +214,10 @@ function offline(req, res) {
       "Retry-After": "2",
     });
     return res.end(
-      '<!doctype html><html lang="pt-BR"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="refresh" content="2"><title>Synara</title><style>html{color-scheme:light dark;font:16px system-ui}body{display:grid;min-height:90vh;place-items:center;margin:0;background:#101010;color:#ededed}main{max-width:28rem;padding:2rem;text-align:center}p{color:#a1a1a1}a{color:inherit}</style><main><h1>Reconectando ao Synara</h1><p>A conexão com o computador está temporariamente indisponível. Esta tela reconecta automaticamente.</p><a href="/mobile">Escolher outro computador</a></main></html>',
+      '<!doctype html><html lang="pt-BR"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="refresh" content="2"><title>Synara</title><style>html{color-scheme:light dark;font:16px system-ui}body{display:grid;min-height:90vh;place-items:center;margin:0;background:#101010;color:#ededed}main{max-width:28rem;padding:2rem;text-align:center}p{color:#a1a1a1}a{color:inherit}</style><main><h1>Reconectando ao Synara</h1><p>A conexão com o computador está temporariamente indisponível. Esta tela reconecta automaticamente.</p><a href="/mobile">Escolher outro computador</a></main></html>'.replace(
+        "/mobile",
+        fromDesktop(req) ? "/mobile/computers" : "/mobile",
+      ),
     );
   }
   return json(
@@ -308,7 +328,7 @@ async function proxy(req, res) {
 }
 const server = http.createServer(async (req, res) => {
   try {
-    if (req.headers.host !== publicUrl.host && req.headers.host !== `127.0.0.1:${port}`)
+    if (req.headers.host !== publicUrl.host && req.headers.host !== loopbackHost)
       return json(res, 403, { error: "Invalid host" });
     const url = new URL(req.url, publicUrl);
     if (url.origin !== publicUrl.origin) return json(res, 400, { error: "Invalid URL" });
@@ -412,10 +432,16 @@ const server = http.createServer(async (req, res) => {
               pushError: device.pushError,
               host: selectedPeer(req)?.id ?? "local",
               hosts: [
-                { id: "local", name: localName, online: monitor.state === "connected" },
+                {
+                  id: "local",
+                  name: localName,
+                  os: localOs,
+                  online: monitor.state === "connected",
+                },
                 ...state.peers.map((peer) => ({
                   id: peer.id,
                   name: peer.name,
+                  os: peer.os,
                   online: Boolean(peerLinks.get(peer.id)?.online),
                   error: peerLinks.get(peer.id)?.error,
                 })),
@@ -509,7 +535,7 @@ server.on("upgrade", async (req, socket, head) => {
   const device = deviceFor(req);
   const events = req.url === "/mobile/events";
   if (
-    req.headers.host !== publicUrl.host ||
+    (req.headers.host !== publicUrl.host && !fromDesktop(req)) ||
     !safeOrigin(req) ||
     !device ||
     !(events || req.url.startsWith("/ws"))
@@ -680,7 +706,11 @@ function upsertPeer(paired) {
   const existing = state.peers.find((peer) => peer.origin === paired.origin);
   if (existing) stopPeer(existing.id);
   const peer = existing
-    ? Object.assign(existing, { name: paired.name, token: paired.token })
+    ? Object.assign(existing, {
+        name: paired.name,
+        token: paired.token,
+        os: paired.os ?? existing.os,
+      })
     : paired;
   if (!existing) state.peers.push(peer);
   save();
@@ -716,6 +746,10 @@ async function discoverPeers() {
       if (stopping) return;
       const origin = `https://${computer.dnsName}:${publicUrl.port || 443}`;
       const known = state.peers.find((peer) => peer.origin === origin);
+      if (known && known.os !== computer.os) {
+        known.os = computer.os;
+        save();
+      }
       if (known && !peerLinks.get(known.id)?.unauthorized) continue;
       if ((discoveryBackoff.get(origin) ?? 0) > Date.now()) continue;
       discoveryBackoff.set(origin, Date.now() + 10 * 60_000);
@@ -724,7 +758,7 @@ async function discoverPeers() {
       try {
         const paired = await pairWithTailnetPeer(origin, publicUrl.origin, nonce, computer.name);
         if (stopping) return;
-        upsertPeer(paired);
+        upsertPeer({ ...paired, os: computer.os });
         discoveryBackoff.delete(origin);
       } catch {
         // No companion there yet, or an older one; retry after the backoff.

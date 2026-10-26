@@ -25,7 +25,7 @@ test("only the owner's online computers are discovery candidates", () => {
     dnsName: "mac.tail.ts.net",
     name: "mac",
     login: "me@example.com",
-    computers: [{ name: "PC", dnsName: "pc.tail.ts.net", ip: "100.64.0.2" }],
+    computers: [{ name: "PC", dnsName: "pc.tail.ts.net", ip: "100.64.0.2", os: "windows" }],
   });
   assert.throws(() => parseStatus({}));
 });

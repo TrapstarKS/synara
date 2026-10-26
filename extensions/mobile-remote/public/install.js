@@ -3,13 +3,17 @@ if ("serviceWorker" in navigator)
 
 // A single optional DOM integration point, outside the upstream source tree.
 // Follow the existing trigger's styling and let the header allocate space.
+// The desktop app's remote window uses loopback; there it switches computers.
+const desktop = location.hostname === "127.0.0.1";
+const [href, label, glyph] = desktop
+  ? ["/mobile/computers", "Trocar de computador", "devices"]
+  : ["/mobile", "Notificações no celular", "bell"];
 const link = document.createElement("a");
-link.href = "/mobile";
-link.setAttribute("aria-label", "Notificações no celular");
-link.title = "Notificações no celular";
+link.href = href;
+link.setAttribute("aria-label", label);
+link.title = label;
 link.dataset.synaraMobile = "settings";
-link.innerHTML =
-  '<span data-slot="central-icon" aria-hidden="true" style="display:inline-block;width:16px;height:16px;background:currentColor;mask:url(/central-icons-reversed/bell.svg) center/contain no-repeat;-webkit-mask:url(/central-icons-reversed/bell.svg) center/contain no-repeat"></span>';
+link.innerHTML = `<span data-slot="central-icon" aria-hidden="true" style="display:inline-block;width:16px;height:16px;background:currentColor;mask:url(/central-icons-reversed/${glyph}.svg) center/contain no-repeat;-webkit-mask:url(/central-icons-reversed/${glyph}.svg) center/contain no-repeat"></span>`;
 let scheduled = false;
 function attach() {
   scheduled = false;

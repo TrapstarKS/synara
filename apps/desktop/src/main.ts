@@ -364,6 +364,7 @@ import { AUDIO_TRAIL_BETA_FEATURE, isBetaFeatureEnabled } from "@synara/shared/b
 import { hardenBrowserAnnotationWebviewPreferences } from "./browserAnnotations/webviewSecurity";
 import { LOCAL_HTML_PREVIEW_SCHEME } from "./localHtmlPreviewProtocol";
 import { startMobileCompanion } from "./mobileCompanion";
+import { openRemoteComputersWindow } from "./remoteComputersWindow";
 import {
   APP_SNAP_SETTINGS_PANE_URLS,
   registerAppSnapIpcHandlers,
@@ -2134,6 +2135,11 @@ function configureApplicationMenu(): void {
               },
               { type: "separator" as const },
             ]),
+        {
+          label: "Remote Computers...",
+          click: () => void openRemoteComputersWindow({ log: writeDesktopLogHeader }),
+        },
+        { type: "separator" },
         { role: process.platform === "darwin" ? "close" : "quit" },
       ],
     },
