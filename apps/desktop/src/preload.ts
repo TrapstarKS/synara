@@ -170,6 +170,7 @@ contextBridge.exposeInMainWorld("desktopBridge", {
     revealApp: () => ipcRenderer.invoke(IPC.safariAccess.revealApp),
   },
   showInFolder: (path: string) => ipcRenderer.invoke(IPC.showInFolder, path),
+  openRemoteComputers: () => ipcRenderer.invoke(IPC.openRemoteComputers),
   shell: {
     showInFolder: (path: string) => ipcRenderer.invoke(IPC.showInFolder, path),
   },

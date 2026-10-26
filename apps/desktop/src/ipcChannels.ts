@@ -19,6 +19,7 @@ export const DESKTOP_IPC_CHANNELS = {
     revealApp: "desktop:safari-access-reveal-app",
   },
   showInFolder: "desktop:show-in-folder",
+  openRemoteComputers: "desktop:open-remote-computers",
   clipboardWriteImage: "desktop:clipboard-write-image",
   clipboardWriteFile: "desktop:clipboard-write-file",
   windowMinimize: "desktop:window-minimize",

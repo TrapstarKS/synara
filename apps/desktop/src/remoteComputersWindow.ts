@@ -91,6 +91,19 @@ export async function openRemoteComputersWindow(options: {
   }
   let hash = "";
   try {
+    // A login service installed from an older checkout can hold the port; it
+    // redirects this page and rejects the loopback origin, so say so plainly.
+    const page = await fetch(picker, { redirect: "manual", cache: "no-store" });
+    if (page.status !== 200) {
+      options.log(`remote computers: companion on ${base} has no picker (${page.status})`);
+      void dialog.showMessageBox({
+        type: "warning",
+        message: "An older Synara remote service is running",
+        detail:
+          "A Synara mobile login service installed from an older source checkout is using this computer's remote port, so this app's own service cannot start. Remove it with `node extensions/mobile-remote/service.mjs uninstall` in that checkout, then try again in a minute. Your paired phone keeps working.",
+      });
+      return;
+    }
     if (!(await isPaired(base))) hash = `#pair=${await requestPairingCode()}`;
   } catch (error) {
     options.log(

@@ -1106,6 +1106,7 @@ export interface DesktopBridge {
   ) => Promise<T | null>;
   openExternal: (url: string) => Promise<boolean>;
   showInFolder: (path: string) => Promise<void>;
+  openRemoteComputers?: () => Promise<void>;
   shell?: {
     showInFolder: (path: string) => Promise<void>;
   };

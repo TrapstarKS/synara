@@ -5504,6 +5504,11 @@ function registerIpcHandlers(): void {
     }),
   });
 
+  ipcMain.removeHandler(IPC.openRemoteComputers);
+  ipcMain.handle(IPC.openRemoteComputers, () =>
+    openRemoteComputersWindow({ log: writeDesktopLogHeader }),
+  );
+
   ipcMain.removeHandler(IPC.showInFolder);
   ipcMain.handle(IPC.showInFolder, async (_event, rawPath: unknown) => {
     if (typeof rawPath !== "string" || rawPath.trim().length === 0) {

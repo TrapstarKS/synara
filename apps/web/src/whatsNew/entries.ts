@@ -22,6 +22,18 @@ import type { WhatsNewEntry } from "./logic";
 
 export const WHATS_NEW_ENTRIES: readonly WhatsNewEntry[] = [
   {
+    version: "1.0.17",
+    date: "Oct 26",
+    features: [
+      {
+        id: "remote-computers-sidebar",
+        title: "Remote computers on Windows",
+        description:
+          "Open Help (?) → Remote computers in the sidebar to reach your other computers, including on Windows.",
+      },
+    ],
+  },
+  {
     version: "1.0.16",
     date: "Oct 26",
     features: [

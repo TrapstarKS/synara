@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.0.17] — 2026-10-26
+
+**Remote computers opens from the sidebar on Windows too.**
+
+### Fixed
+
+- **Help (?) → Remote computers** in the sidebar opens the remote computers window on every platform; Windows hides the native File menu.
+- When a mobile login service installed from an older source checkout holds the remote port, the window explains how to remove it instead of showing the phone page with "Invalid origin".
+
 ## [1.0.16] — 2026-10-26
 
 **Open your other computers from the desktop app, and upstream Synara 1.0.9 merged into the fork.**
