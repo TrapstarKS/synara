@@ -14,6 +14,11 @@ import {
 } from "./desktopPreferences";
 import { BackendIssueDetector } from "./backendIssueDetector";
 import { attachAppSubframeNavigationGuard } from "./subframeNavigationGuard";
+import {
+  createUnreadOverlayBitmap,
+  describeUnreadOverlay,
+  resolveDesktopWindowTitle,
+} from "./windowIdentity";
 import { CuaDriverHost, sweepOrphanedCuaDrivers } from "./cuaDriverHost";
 import { createLinuxCuaDriverHost } from "./linuxCuaDriverHost";
 import { LinuxEscapeKillSwitchMonitor, linuxEscapeSession } from "./linuxEscapeKillSwitchMonitor";
@@ -2508,6 +2513,25 @@ function initializeDesktopAppSnap(): void {
 // Keep the app badge aligned with desktop notifications that arrive off-focus.
 function syncUnreadNotificationBadge(): void {
   app.setBadgeCount(unreadBackgroundNotificationCount);
+  // Windows has no app badge; an overlay on the taskbar button carries it instead. The
+  // AppUserModelID stays as is so pinned shortcuts, toasts and updates keep their identity.
+  if (process.platform === "win32" && mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.setOverlayIcon(
+      unreadBackgroundNotificationCount > 0 ? resolveUnreadOverlayIcon() : null,
+      unreadBackgroundNotificationCount > 0
+        ? describeUnreadOverlay(unreadBackgroundNotificationCount)
+        : "",
+    );
+  }
+}
+
+let unreadOverlayIcon: Electron.NativeImage | null = null;
+function resolveUnreadOverlayIcon(): Electron.NativeImage {
+  unreadOverlayIcon ??= nativeImage.createFromBitmap(createUnreadOverlayBitmap(), {
+    width: 16,
+    height: 16,
+  });
+  return unreadOverlayIcon;
 }
 
 // Count minimized, hidden, or unfocused windows as background notification targets.
@@ -6440,12 +6464,15 @@ function createWindow(): BrowserWindow {
   });
   attachAppSubframeNavigationGuard(window.webContents);
 
-  window.on("page-title-updated", (event) => {
+  // The renderer names the computer this window runs on ("Synara — MacBook Pro"), so two
+  // windows on one taskbar read apart; the app name stays the desktop identity's.
+  window.on("page-title-updated", (event, title) => {
     event.preventDefault();
-    window.setTitle(APP_DISPLAY_NAME);
+    window.setTitle(resolveDesktopWindowTitle(APP_DISPLAY_NAME, title));
   });
   window.webContents.on("did-finish-load", () => {
-    window.setTitle(APP_DISPLAY_NAME);
+    window.setTitle(resolveDesktopWindowTitle(APP_DISPLAY_NAME, window.webContents.getTitle()));
+    syncUnreadNotificationBadge();
     emitUpdateState();
   });
   window.once("ready-to-show", () => {

@@ -39,6 +39,7 @@ vi.mock("~/lib/hosts/executionContext", async (importOriginal) => ({
 }));
 import { emitWsTransportState } from "~/wsTransportEvents";
 import { HostConnectionControl } from "./HostConnectionControl";
+import { ChatComputerLabel } from "./ComputerPicker";
 
 beforeEach(() => {
   fixture.back.mockClear();
@@ -66,3 +67,13 @@ it.each(["light", "dark"])(
     expect(fixture.request).not.toHaveBeenCalled();
   },
 );
+
+it("names the active computer with its live connection status", async () => {
+  emitWsTransportState("open");
+  await render(<ChatComputerLabel />);
+  const chip = page.getByLabelText("Computer: Mac mini. Connected");
+  await expect.element(chip).toBeVisible();
+  await expect.element(chip).toHaveTextContent("Mac mini");
+  emitWsTransportState("closed");
+  await expect.element(page.getByLabelText("Computer: Mac mini. Reconnecting…")).toBeVisible();
+});

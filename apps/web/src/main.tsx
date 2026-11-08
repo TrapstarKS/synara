@@ -11,6 +11,7 @@ import { getRouter } from "./router";
 import { APP_DISPLAY_NAME } from "./branding";
 import { isDesktopPresentation } from "~/lib/hosts/workspacePresentation";
 import { readWorkspaceFrame } from "./lib/hosts/workspaceFrame";
+import { readExecutionContext } from "./lib/hosts/executionContext";
 import { readDesktopWindowTranslucency } from "./lib/desktopWindowTranslucency";
 import { installGlassOverlayCutout } from "./lib/glassOverlayCutout";
 import { trackProductNavigation } from "./lib/productAnalytics";
@@ -33,7 +34,10 @@ const disposeProductNavigation = router.subscribe("onResolved", ({ toLocation, p
 if (import.meta.hot) import.meta.hot.dispose(disposeProductNavigation);
 const rootElement = document.getElementById("root") as HTMLElement;
 
-document.title = APP_DISPLAY_NAME;
+// "Synara — <computer>" tells windows apart on the taskbar; the desktop shell keeps only the
+// computer part and supplies its own app name.
+const executionLabel = readExecutionContext()?.execution.label.trim();
+document.title = executionLabel ? `${APP_DISPLAY_NAME} — ${executionLabel}` : APP_DISPLAY_NAME;
 if (readWorkspaceFrame()) document.documentElement.dataset.workspaceFrame = "true";
 
 if (isDesktopPresentation) {

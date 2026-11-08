@@ -8,7 +8,8 @@ import {
   readWorkspaceSessions,
   subscribeWorkspaceSessions,
 } from "../../lib/hosts/workspaceSessions";
-import { CheckIcon } from "../../lib/icons";
+import { CheckIcon, ServerIcon } from "../../lib/icons";
+import { cn } from "../../lib/utils";
 import { PickerTriggerButton } from "../chat/PickerTriggerButton";
 import { ComposerPickerMenuPopup } from "../chat/ComposerPickerMenuPopup";
 import { Menu, MenuItem, MenuSeparator, MenuTrigger } from "../ui/menu";
@@ -210,26 +211,47 @@ export function NewChatComputerPicker() {
   );
 }
 
-/** Task ownership belongs beside its title, independently of the selected sidebar section. */
+/**
+ * Discreet host chip beside the chat title: which computer runs this window and whether its
+ * connection is live. Shown for a remote host, or locally once other computers can be linked,
+ * so a single-computer setup keeps its header unchanged.
+ */
 export function ChatComputerLabel() {
   const context = readExecutionContext();
+  const visible =
+    Boolean(context?.remote) || context?.controller.capabilities.remoteConnections === true;
   const [state, setState] = useState<WsTransportState>("connecting");
   useEffect(
-    () =>
-      context?.remote ? addWsTransportStateListener(setState, { replayCurrent: true }) : undefined,
-    [context],
+    () => (visible ? addWsTransportStateListener(setState, { replayCurrent: true }) : undefined),
+    [visible],
   );
-  if (!context?.remote) return null;
+  if (!context || !visible) return null;
+  const label = context.execution.label;
   const status =
     state === "open" ? "Connected" : state === "incompatible" ? "Update required" : "Reconnecting…";
   return (
     <span
-      className="min-w-0 max-w-40 truncate text-ui-xs text-muted-foreground"
-      title={`${context.execution.label} · ${status}`}
-      aria-label={`Computer: ${context.execution.label}. ${status}`}
+      data-slot="chat-computer-label"
+      className="inline-flex min-w-0 max-w-44 shrink items-center gap-1 text-ui-xs text-muted-foreground"
+      title={`${label} · ${status}`}
+      aria-label={`Computer: ${label}. ${status}`}
     >
-      {context.execution.label}
-      {state === "open" ? null : ` · ${status}`}
+      <ServerIcon className="size-3 shrink-0" aria-hidden />
+      <span className="min-w-0 truncate">
+        {label}
+        {state === "open" ? null : ` · ${status}`}
+      </span>
+      <span
+        aria-hidden
+        className={cn(
+          "size-1.5 shrink-0 rounded-full",
+          state === "open"
+            ? "bg-emerald-500"
+            : state === "incompatible"
+              ? "bg-destructive"
+              : "bg-amber-500",
+        )}
+      />
     </span>
   );
 }
