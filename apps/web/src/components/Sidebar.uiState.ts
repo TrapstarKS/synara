@@ -54,6 +54,18 @@ function sanitizeThreadListExtraPages(value: unknown): number {
   return Math.min(Math.max(0, Math.floor(value)), MAX_PERSISTED_THREAD_LIST_EXTRA_PAGES);
 }
 
+// Kept here (not imported from the Activity logic) so route chunks reading this state stay light.
+const PERSISTED_ACTIVITY_GROUP_MODES: ReadonlySet<unknown> = new Set<ActivityGroupMode>([
+  "time",
+  "project",
+  "status",
+  "computer",
+]);
+
+function sanitizeActivityGroupMode(value: unknown): ActivityGroupMode {
+  return PERSISTED_ACTIVITY_GROUP_MODES.has(value) ? (value as ActivityGroupMode) : "time";
+}
+
 function sanitizeActivityScope(value: unknown): ActivityScopeSelection {
   return typeof value === "string" && value.length > 0 ? (value as ActivityScopeSelection) : null;
 }
@@ -152,7 +164,7 @@ export function readSidebarUiState(): SidebarUiState {
       lastThreadRoute,
       activityViewEnabled: parsed.activityViewEnabled === true,
       activityScope: sanitizeActivityScope(parsed.activityScope),
-      activityGroupMode: parsed.activityGroupMode === "project" ? "project" : "time",
+      activityGroupMode: sanitizeActivityGroupMode(parsed.activityGroupMode),
     };
   } catch {
     return DEFAULT_SIDEBAR_UI_STATE;
@@ -246,7 +258,7 @@ export function persistSidebarUiState(input: SidebarUiState): void {
           : null,
         activityViewEnabled: input.activityViewEnabled,
         activityScope: sanitizeActivityScope(input.activityScope),
-        activityGroupMode: input.activityGroupMode === "project" ? "project" : "time",
+        activityGroupMode: sanitizeActivityGroupMode(input.activityGroupMode),
       }),
     );
   } catch {

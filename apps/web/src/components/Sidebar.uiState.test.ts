@@ -66,6 +66,13 @@ describe("Sidebar.uiState", () => {
     expect(writes).toBe(1);
   });
 
+  it("keeps the status and computer group modes across a reload", () => {
+    for (const mode of ["status", "computer"] as const) {
+      persistSidebarUiState({ ...readSidebarUiState(), activityGroupMode: mode });
+      expect(readSidebarUiState().activityGroupMode).toBe(mode);
+    }
+  });
+
   it("defaults collapsed sidebar UI state with no thread list paging", () => {
     expect(readSidebarUiState()).toEqual({
       chatSectionExpanded: false,

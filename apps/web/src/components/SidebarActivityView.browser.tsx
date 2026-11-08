@@ -321,6 +321,8 @@ describe("SidebarActivityView", () => {
     remoteFixture.open.mockClear();
     remoteFixture.href = "/";
     document.body.innerHTML = "";
+    // Fold state and density persist; each test starts from the defaults.
+    localStorage.clear();
   });
 
   it("keeps remote pinned rows in the feed without sending them to local actions", async () => {
@@ -949,12 +951,46 @@ describe("SidebarActivityView", () => {
     // The row menu must not also bubble into the project block it sits under.
     expect(onProjectContextMenu).not.toHaveBeenCalled();
 
-    const projectBlockLabel = document.querySelector('[data-slot="activity-section-label"]');
+    // Project blocks fold now; the menu lives on their header toggle.
+    const projectBlockLabel = document.querySelector('[data-slot="section-toggle"]');
     expect(projectBlockLabel).not.toBeNull();
     projectBlockLabel?.dispatchEvent(
       new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 5, clientY: 6 }),
     );
     expect(onProjectContextMenu).toHaveBeenCalledWith(PROJECT_A, { x: 5, y: 6 });
+    await mounted.unmount();
+  });
+
+  it("groups by computer with counts, persists density and folds, and walks rows by arrow key", async () => {
+    const first = makeThread(1);
+    const second = makeThread(2);
+    const mounted = await render(renderActivity({ threads: [first, second] }));
+
+    const firstRow = page.getByTestId(`activity-thread-${first.id}`).element() as HTMLElement;
+    const secondRow = page.getByTestId(`activity-thread-${second.id}`).element() as HTMLElement;
+    const [topRow, bottomRow] =
+      firstRow.compareDocumentPosition(secondRow) & Node.DOCUMENT_POSITION_FOLLOWING
+        ? [firstRow, secondRow]
+        : [secondRow, firstRow];
+    topRow.focus();
+    await userEvent.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(bottomRow);
+    await userEvent.keyboard("{ArrowUp}");
+    expect(document.activeElement).toBe(topRow);
+
+    await page.getByRole("button", { name: "Activity options", exact: true }).click();
+    await page.getByRole("menuitemradio", { name: "Compact" }).click();
+    await userEvent.keyboard("{Escape}");
+    expect(localStorage.getItem("synara:activity-density:v1")).toContain("compact");
+
+    await page.getByRole("button", { name: "Activity options", exact: true }).click();
+    await page.getByRole("menuitemradio", { name: "Computer" }).click();
+    await userEvent.keyboard("{Escape}");
+    const toggle = page.getByRole("button", { name: "This computer", exact: true });
+    expect(toggle.element().querySelector('[data-slot="section-count"]')?.textContent).toBe("2");
+    await toggle.click();
+    expect(toggle.element().getAttribute("aria-expanded")).toBe("false");
+    expect(localStorage.getItem("synara:activity-sections:v1")).toContain('"computer:local":false');
     await mounted.unmount();
   });
 

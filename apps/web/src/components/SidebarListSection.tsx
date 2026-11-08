@@ -22,8 +22,11 @@ export function SidebarSectionLabel({
   className,
   onContextMenu,
   action,
+  count,
 }: {
   label: string;
+  /** Row count shown after the label. */
+  count?: number;
   /** "h2" where the label heads a landmark section (the code review list). */
   as?: "div" | "h2";
   className?: string;
@@ -40,20 +43,38 @@ export function SidebarSectionLabel({
         action ? "flex items-center justify-between gap-2" : null,
         className,
       )}
-      {...(onContextMenu
-        ? {
-            onContextMenu: (event: MouseEvent) => {
-              event.preventDefault();
-              event.stopPropagation();
-              onContextMenu({ x: event.clientX, y: event.clientY });
-            },
-          }
-        : {})}
+      {...contextMenuHandler(onContextMenu)}
     >
-      <span className={SIDEBAR_SECTION_LABEL_CLASS_NAME}>{label}</span>
+      <span className={SIDEBAR_SECTION_LABEL_CLASS_NAME}>
+        {label}
+        <SidebarSectionCount count={count} />
+      </span>
       {action}
     </Tag>
   );
+}
+
+function SidebarSectionCount({ count }: { count: number | undefined }) {
+  if (count === undefined) return null;
+  return (
+    <span data-slot="section-count" aria-hidden className="ml-1.5 tabular-nums opacity-70">
+      {count}
+    </span>
+  );
+}
+
+function contextMenuHandler(
+  onContextMenu: ((position: SidebarRowContextMenuPosition) => void) | undefined,
+) {
+  return onContextMenu
+    ? {
+        onContextMenu: (event: MouseEvent) => {
+          event.preventDefault();
+          event.stopPropagation();
+          onContextMenu({ x: event.clientX, y: event.clientY });
+        },
+      }
+    : {};
 }
 
 /**
@@ -70,8 +91,13 @@ export function SidebarCollapsibleSection({
   className,
   headerClassName,
   headingLevel,
+  count,
+  onContextMenu,
 }: {
   label: string;
+  /** Row count shown after the label, so a folded section still says how much it holds. */
+  count?: number;
+  onContextMenu?: ((position: SidebarRowContextMenuPosition) => void) | undefined;
   open: boolean;
   onToggle: () => void;
   children: ReactNode;
@@ -86,6 +112,7 @@ export function SidebarCollapsibleSection({
   const toggle = (
     <button
       type="button"
+      data-slot="section-toggle"
       className={cn(
         "flex h-7 w-full min-w-0 cursor-pointer items-center gap-1 rounded-md px-2 py-0.5",
         SIDEBAR_ROW_FOCUS_CLASS_NAME,
@@ -93,8 +120,12 @@ export function SidebarCollapsibleSection({
       )}
       aria-expanded={open}
       onClick={onToggle}
+      {...contextMenuHandler(onContextMenu)}
     >
-      <span className={cn("min-w-0 truncate", SIDEBAR_SECTION_LABEL_CLASS_NAME)}>{label}</span>
+      <span className={cn("min-w-0 truncate", SIDEBAR_SECTION_LABEL_CLASS_NAME)}>
+        {label}
+        <SidebarSectionCount count={count} />
+      </span>
       <DisclosureChevron open={open} className="text-muted-foreground/58" />
     </button>
   );

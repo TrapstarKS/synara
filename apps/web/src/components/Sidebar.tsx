@@ -240,6 +240,7 @@ import { modelQueryOptionsForProviderInstance } from "../hooks/useProviderModelC
 import {
   hasReconciledServerProviderStatuses,
   serverConfigQueryOptions,
+  serverEnvironmentQueryOptions,
   serverSettingsQueryOptions,
 } from "../lib/serverReactQuery";
 import {
@@ -1679,6 +1680,7 @@ export default function Sidebar() {
   const serverCwd = serverCwdQuery.data ?? null;
   const providerStatuses = useProviderStatusesForLocalConfig();
   const serverSettingsQuery = useQuery(serverSettingsQueryOptions());
+  const localHostName = useQuery(serverEnvironmentQueryOptions()).data?.label ?? null;
   // Declared next to `keybindings` (rather than further down) because the project-row render
   // helpers above read these labels. A const declared after the closure that captures it
   // widens its inferred mutable range and makes React Compiler drop the memoization of every
@@ -8216,6 +8218,7 @@ export default function Sidebar() {
                   ) : activityViewEnabled ? (
                     <SidebarGroup className="px-1.5 py-1.5">
                       <SidebarActivityView
+                        localHostName={localHostName}
                         threads={activityThreads}
                         projectById={activityProjectById}
                         externalRows={externalActivityRows}

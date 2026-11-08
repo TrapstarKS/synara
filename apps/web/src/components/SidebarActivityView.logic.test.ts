@@ -16,7 +16,10 @@ import {
   collectVisibleActivityThreadIds,
   excludeActivityPriorityThreads,
   findNextThreadNeedingAttention,
+  liftWaitingActivityThreads,
+  groupActivityThreadsByComputer,
   groupActivityThreadsByProject,
+  groupActivityThreadsByStatus,
   hasActivityNeedingAttention,
   resolveActivityDateBucket,
   resolveActivityPriority,
@@ -1300,5 +1303,74 @@ describe("sidebar subagent activity", () => {
     const threads = deriveSidebarThreadActivity([{ ...parent, parentThreadId: child.id }, child]);
     expect(threads).toHaveLength(2);
     expect(statusFor(threads[0]!)).toMatchObject({ label: "Working" });
+  });
+});
+
+describe("status and computer grouping", () => {
+  const a = makeThread({ id: "a" });
+  const b = makeThread({ id: "b" });
+  const c = makeThread({ id: "c" });
+  const d = makeThread({ id: "d" });
+  const tiers = new Map<string, "waiting" | "unread" | "working" | null>([
+    ["a", "working"],
+    ["b", null],
+    ["c", "waiting"],
+    ["d", "waiting"],
+  ]);
+  const tierOf = (thread: SidebarThreadSummary) => tiers.get(thread.id) ?? null;
+
+  it("orders status sections waiting first and drops empty ones", () => {
+    const groups = groupActivityThreadsByStatus([a, b, c, d], tierOf);
+    expect(groups.map((group) => [group.key, group.threads.map((thread) => thread.id)])).toEqual([
+      ["waiting", ["c", "d"]],
+      ["working", ["a"]],
+      ["idle", ["b"]],
+    ]);
+  });
+
+  it("lifts rows waiting on the user and keeps the rest in order", () => {
+    expect(liftWaitingActivityThreads([a, b, c, d], tierOf).map((thread) => thread.id)).toEqual([
+      "c",
+      "d",
+      "a",
+      "b",
+    ]);
+  });
+
+  it("puts this computer first, then connected computers by name", () => {
+    const hosts = new Map<string, string>([
+      ["a", "Studio"],
+      ["c", "Laptop"],
+    ]);
+    const groups = groupActivityThreadsByComputer(
+      [a, b, c, d],
+      (thread) => hosts.get(thread.id) ?? null,
+    );
+    expect(
+      groups.map((group) => [group.key, group.hostName, group.threads.map((thread) => thread.id)]),
+    ).toEqual([
+      ["computer:local", null, ["b", "d"]],
+      ["computer:Laptop", "Laptop", ["c"]],
+      ["computer:Studio", "Studio", ["a"]],
+    ]);
+  });
+
+  it("counts every grouped mode's rows as visible", () => {
+    expect(
+      collectVisibleActivityThreadIds({
+        groupMode: "computer",
+        pinnedOpen: false,
+        pinned: [],
+        priority: [],
+        drafts: [],
+        today: [],
+        yesterday: [],
+        earlierOpen: false,
+        earlier: [],
+        projectGroups: [[b], [c, a]],
+        settledOpen: false,
+        settled: [],
+      }),
+    ).toEqual([b.id, c.id, a.id]);
   });
 });

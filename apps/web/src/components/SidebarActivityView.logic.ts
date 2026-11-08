@@ -271,8 +271,80 @@ export function splitActivityThreadsByDateBucket(
   return buckets;
 }
 
-/** How the feed lays out its sections: calendar buckets or one block per project. */
-export type ActivityGroupMode = "time" | "project";
+/**
+ * How the feed lays out its sections: calendar buckets, one block per project,
+ * one block per status (what needs the user first), or one block per computer.
+ */
+export type ActivityGroupMode = "time" | "project" | "status" | "computer";
+
+/** Status sections, in the order they render: work waiting on the user always leads. */
+export type ActivityStatusSection = ActivityPriorityTier | "idle";
+const ACTIVITY_STATUS_SECTION_ORDER: readonly ActivityStatusSection[] = [
+  "waiting",
+  "unread",
+  "working",
+  "idle",
+];
+
+/** Groups the feed by status tier; rows keep their incoming order inside each section. */
+export function groupActivityThreadsByStatus(
+  threads: readonly SidebarThreadSummary[],
+  resolveTier: (thread: SidebarThreadSummary) => ActivityPriorityTier | null,
+): { key: ActivityStatusSection; threads: SidebarThreadSummary[] }[] {
+  const byKey = new Map<ActivityStatusSection, SidebarThreadSummary[]>();
+  for (const thread of threads) {
+    const key = resolveTier(thread) ?? "idle";
+    const rows = byKey.get(key);
+    if (rows) rows.push(thread);
+    else byKey.set(key, [thread]);
+  }
+  return ACTIVITY_STATUS_SECTION_ORDER.flatMap((key) => {
+    const rows = byKey.get(key);
+    return rows ? [{ key, threads: rows }] : [];
+  });
+}
+
+/**
+ * Groups the feed by the computer that runs each chat. `hostName` is null for this
+ * computer, which always leads; connected computers follow by name.
+ */
+export function groupActivityThreadsByComputer(
+  threads: readonly SidebarThreadSummary[],
+  hostNameOf: (thread: SidebarThreadSummary) => string | null,
+): { key: string; hostName: string | null; threads: SidebarThreadSummary[] }[] {
+  const byKey = new Map<
+    string,
+    { key: string; hostName: string | null; threads: SidebarThreadSummary[] }
+  >();
+  for (const thread of threads) {
+    const hostName = hostNameOf(thread);
+    const key = hostName === null ? "computer:local" : `computer:${hostName}`;
+    const group = byKey.get(key);
+    if (group) group.threads.push(thread);
+    else byKey.set(key, { key, hostName, threads: [thread] });
+  }
+  return [...byKey.values()].toSorted((left, right) =>
+    left.hostName === null
+      ? -1
+      : right.hostName === null
+        ? 1
+        : left.hostName.localeCompare(right.hostName),
+  );
+}
+
+/**
+ * Moves rows waiting on the user (approvals, questions) to the front, keeping every other
+ * row in its incoming order, so a project or computer block opens on what needs a human.
+ */
+export function liftWaitingActivityThreads(
+  threads: readonly SidebarThreadSummary[],
+  resolveTier: (thread: SidebarThreadSummary) => ActivityPriorityTier | null,
+): SidebarThreadSummary[] {
+  const waiting: SidebarThreadSummary[] = [];
+  const rest: SidebarThreadSummary[] = [];
+  for (const thread of threads) (resolveTier(thread) === "waiting" ? waiting : rest).push(thread);
+  return [...waiting, ...rest];
+}
 
 export type ActivityProjectGroup =
   | {
@@ -663,7 +735,7 @@ export function collectVisibleActivityThreadIds(input: {
   const visible: SidebarThreadSummary[] = [];
   if (input.pinnedOpen) visible.push(...input.pinned);
   if (input.revealed) visible.push(...input.revealed.pinned);
-  if (input.groupMode === "project") {
+  if (input.groupMode !== "time") {
     for (const group of input.projectGroups) visible.push(...group);
   } else {
     visible.push(...input.priority, ...input.drafts, ...input.today, ...input.yesterday);

@@ -10,6 +10,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
@@ -17,6 +18,7 @@ import {
 } from "react";
 
 import type { OrchestrationThreadPullRequest, ProjectId, ThreadId } from "@synara/contracts";
+import { Schema } from "effect";
 import { resolveThreadEnvironmentMode } from "@synara/shared/threadEnvironment";
 
 import {
@@ -43,6 +45,7 @@ import {
 } from "../sidebarRowStyles";
 import { resolveThreadPullRequestFallback } from "../hooks/useThreadPullRequests";
 import { useThreadIdsWithPendingDraft } from "../composerDraftStore";
+import { useLocalStorage } from "../hooks/useLocalStorage";
 import type { Project, SidebarThreadSummary } from "../types";
 import type { WorkspaceThreadEntry } from "../lib/hosts/workspaceSidebar";
 import { WorkspaceThreadActions } from "./hosts/WorkspaceProjects";
@@ -67,7 +70,10 @@ import {
   collectVisibleActivityThreadIds,
   excludeActivityPriorityThreads,
   resolveActivitySectionRows,
+  groupActivityThreadsByComputer,
   groupActivityThreadsByProject,
+  groupActivityThreadsByStatus,
+  liftWaitingActivityThreads,
   isThreadSettledForActivity,
   resolveActivityPriority,
   resolveActivityPriorityTier,
@@ -76,7 +82,6 @@ import {
   splitActivityThreadsByDateBucket,
   type ActivityGroupMode,
   type ActivityPriorityState,
-  type ActivityProjectGroup,
   type ActivityScopeOption,
   type ActivityScopeSelection,
 } from "./SidebarActivityView.logic";
@@ -112,7 +117,39 @@ import { useTranslation } from "~/i18n";
 
 const ACTIVITY_LIST_BASE_LIMIT = 20;
 const ACTIVITY_LIST_PAGE_SIZE = 20;
-const EMPTY_PROJECT_GROUPS: ActivityProjectGroup[] = [];
+const ACTIVITY_SECTIONS_STORAGE_KEY = "synara:activity-sections:v1";
+const ACTIVITY_DENSITY_STORAGE_KEY = "synara:activity-density:v1";
+const ActivitySectionsSchema = Schema.Record(Schema.String, Schema.Boolean);
+const ActivityDensitySchema = Schema.Literals(["standard", "compact"]);
+type ActivityDensity = typeof ActivityDensitySchema.Type;
+const EMPTY_SECTION_OPEN: Record<string, boolean> = {};
+/** Fold state a section starts with before the user has toggled it. */
+const DEFAULT_SECTION_OPEN: Record<string, boolean> = {
+  pinned: true,
+  earlier: false,
+  settled: false,
+};
+
+interface ActivityGroupedSection {
+  key: string;
+  label: string;
+  threads: SidebarThreadSummary[];
+  onContextMenu?: ((position: SidebarRowContextMenuPosition) => void) | undefined;
+}
+
+/** Arrow keys walk focus across the visible thread rows, top to bottom. */
+function moveActivityRowFocus(event: ReactKeyboardEvent<HTMLElement>) {
+  if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+  const target = event.target as HTMLElement;
+  if (!target.matches('[data-testid^="activity-thread-"]')) return;
+  const rows = [
+    ...event.currentTarget.querySelectorAll<HTMLElement>('[data-testid^="activity-thread-"]'),
+  ].filter((row) => row.getClientRects().length > 0);
+  const next = rows[rows.indexOf(target) + (event.key === "ArrowDown" ? 1 : -1)];
+  if (!next) return;
+  event.preventDefault();
+  next.focus();
+}
 const EMPTY_THREADS: SidebarThreadSummary[] = [];
 
 interface ExternalActivityRow {
@@ -145,8 +182,11 @@ export function ActivityThreadRow({
   onContextMenu,
   renderHoverCard,
   rowRef,
+  compact = false,
 }: {
   thread: SidebarThreadSummary;
+  /** Compact density: one line per row, project and branch left to the hover card. */
+  compact?: boolean;
   project: Project | undefined;
   external?: ExternalActivityRow | undefined;
   isActive: boolean;
@@ -219,7 +259,8 @@ export function ActivityThreadRow({
         onDragEnd={external ? undefined : endThreadDrag}
         data-testid={`activity-thread-${thread.id}`}
         className={cn(
-          "flex w-full min-w-0 cursor-pointer flex-col gap-1 rounded-lg px-2.5 py-2 text-left select-none",
+          "flex w-full min-w-0 cursor-pointer flex-col gap-1 rounded-lg px-2.5 text-left select-none",
+          compact ? "py-1" : "py-2",
           SIDEBAR_ROW_FOCUS_CLASS_NAME,
           isActive ? SIDEBAR_ROW_ACTIVE_CLASS_NAME : SIDEBAR_ROW_HOVER_CLASS_NAME,
           isSettled && "opacity-55 transition-opacity hover:opacity-85",
@@ -283,7 +324,7 @@ export function ActivityThreadRow({
             />
           ) : null}
         </span>
-        <span className="flex min-w-0 items-center gap-1.5">
+        <span className={cn("flex min-w-0 items-center gap-1.5", compact && "hidden")}>
           {project?.cwd && !external ? (
             <ProjectSidebarIcon
               cwd={project.cwd}
@@ -334,7 +375,8 @@ export function ActivityThreadRow({
         <span
           data-slot="activity-completion-status"
           className={cn(
-            "pointer-events-none absolute top-2 right-1 inline-flex size-5 items-center justify-center",
+            "pointer-events-none absolute right-1 inline-flex size-5 items-center justify-center",
+            compact ? "top-1" : "top-2",
             sidebarHoverRevealHideClassName("activity-row"),
           )}
         >
@@ -342,7 +384,12 @@ export function ActivityThreadRow({
         </span>
       ) : null}
       {!external ? (
-        <span className="absolute top-2 right-1 inline-flex opacity-0 transition-opacity max-md:opacity-100 group-hover/activity-row:opacity-100 group-focus-within/activity-row:opacity-100">
+        <span
+          className={cn(
+            "absolute right-1 inline-flex opacity-0 transition-opacity max-md:opacity-100 group-hover/activity-row:opacity-100 group-focus-within/activity-row:opacity-100",
+            compact ? "top-1" : "top-2",
+          )}
+        >
           <ThreadRowQuickActions
             threadId={thread.id}
             isPinned={isPinned}
@@ -386,7 +433,12 @@ export function ActivityThreadRow({
           withHoverCard(
             <>
               {rowContent}
-              <span className="absolute top-2 right-1 inline-flex opacity-0 transition-opacity max-md:opacity-100 group-hover/activity-row:opacity-100 group-focus-within/activity-row:opacity-100">
+              <span
+                className={cn(
+                  "absolute right-1 inline-flex opacity-0 transition-opacity max-md:opacity-100 group-hover/activity-row:opacity-100 group-focus-within/activity-row:opacity-100",
+                  compact ? "top-1" : "top-2",
+                )}
+              >
                 {quickActions}
               </span>
             </>,
@@ -549,6 +601,8 @@ function ActivityScopeMenu({
 function ActivityFilterMenu({
   groupMode,
   onChangeGroupMode,
+  density,
+  onChangeDensity,
   markAllReadDisabled,
   onMarkAllRead,
   clearReadPriorityDisabled,
@@ -556,6 +610,8 @@ function ActivityFilterMenu({
 }: {
   groupMode: ActivityGroupMode;
   onChangeGroupMode: (mode: ActivityGroupMode) => void;
+  density: ActivityDensity;
+  onChangeDensity: (density: ActivityDensity) => void;
   markAllReadDisabled: boolean;
   onMarkAllRead: () => void;
   clearReadPriorityDisabled: boolean;
@@ -586,6 +642,29 @@ function ActivityFilterMenu({
             </MenuRadioItem>
             <MenuRadioItem value="project" className="min-h-7 py-1 sm:text-ui leading-snug">
               {t("chat:detail_project")}
+            </MenuRadioItem>
+            <MenuRadioItem value="status" className="min-h-7 py-1 sm:text-ui leading-snug">
+              {t("workspace:activityGroup_status")}
+            </MenuRadioItem>
+            <MenuRadioItem value="computer" className="min-h-7 py-1 sm:text-ui leading-snug">
+              {t("workspace:activityGroup_computer")}
+            </MenuRadioItem>
+          </MenuRadioGroup>
+        </MenuGroup>
+        <MenuSeparator />
+        <MenuGroup>
+          <div className="px-2 py-1 sm:text-ui leading-snug font-medium text-muted-foreground">
+            {t("workspace:activityDensity")}
+          </div>
+          <MenuRadioGroup
+            value={density}
+            onValueChange={(value) => onChangeDensity(value as ActivityDensity)}
+          >
+            <MenuRadioItem value="standard" className="min-h-7 py-1 sm:text-ui leading-snug">
+              {t("workspace:activityDensity_standard")}
+            </MenuRadioItem>
+            <MenuRadioItem value="compact" className="min-h-7 py-1 sm:text-ui leading-snug">
+              {t("workspace:activityDensity_compact")}
             </MenuRadioItem>
           </MenuRadioGroup>
         </MenuGroup>
@@ -640,7 +719,10 @@ export function SidebarActivityView({
   onChangeGroupMode,
   onCreateChat,
   onAddProject,
+  localHostName,
 }: {
+  /** This computer's name from the server environment; the Computer grouping heads its block with it. */
+  localHostName?: string | null | undefined;
   threads: readonly SidebarThreadSummary[];
   projectById: ReadonlyMap<ProjectId, Project>;
   externalRows?: ReadonlyMap<ThreadId, ExternalActivityRow> | undefined;
@@ -689,13 +771,32 @@ export function SidebarActivityView({
 }) {
   const { t } = useTranslation();
 
-  const [pinnedOpen, setPinnedOpen] = useState(true);
-  const [earlierOpen, setEarlierOpen] = useState(false);
+  // Fold state and density outlive the view: a reload or restart keeps the user's layout.
+  const [storedSectionOpen, setStoredSectionOpen] = useLocalStorage(
+    ACTIVITY_SECTIONS_STORAGE_KEY,
+    EMPTY_SECTION_OPEN,
+    ActivitySectionsSchema,
+  );
+  const [density, setDensity] = useLocalStorage(
+    ACTIVITY_DENSITY_STORAGE_KEY,
+    "standard" as ActivityDensity,
+    ActivityDensitySchema,
+  );
+  const isSectionOpen = (key: string) =>
+    storedSectionOpen[key] ?? DEFAULT_SECTION_OPEN[key] ?? true;
+  const toggleSection = (key: string) =>
+    setStoredSectionOpen((current) => ({
+      ...current,
+      [key]: !(current[key] ?? DEFAULT_SECTION_OPEN[key] ?? true),
+    }));
+  const pinnedOpen = isSectionOpen("pinned");
+  const earlierOpen = isSectionOpen("earlier");
+  const settledOpen = isSectionOpen("settled");
+  const localComputerLabel = localHostName ?? t("workspace:thisComputer");
   const [earlierExtraPages, setEarlierExtraPages] = useState(0);
-  const [settledOpen, setSettledOpen] = useState(false);
   const [settledExtraPages, setSettledExtraPages] = useState(0);
   const [snoozedVisibleThreadIds, setSnoozedVisibleThreadIds] = useState<readonly ThreadId[]>([]);
-  const [projectExtraPagesByKey, setProjectExtraPagesByKey] = useState<ReadonlyMap<string, number>>(
+  const [groupExtraPagesByKey, setGroupExtraPagesByKey] = useState<ReadonlyMap<string, number>>(
     () => new Map(),
   );
   // Priority's order lives as long as this view. "Clear read" bumps the generation for a
@@ -823,14 +924,55 @@ export function SidebarActivityView({
     () => splitActivityThreadsByDateBucket(remainingActiveThreads, nowMs),
     [nowMs, remainingActiveThreads],
   );
-  const projectGroups = useMemo(
-    () =>
-      groupMode === "project"
-        ? // Drafts go in first so they lead their project's block.
-          groupActivityThreadsByProject([...model.drafts, ...model.active], isRealProject)
-        : EMPTY_PROJECT_GROUPS,
-    [groupMode, isRealProject, model.active, model.drafts],
-  );
+  const groupedSections = useMemo((): ActivityGroupedSection[] => {
+    if (groupMode === "time") return [];
+    // Drafts go in first so they lead their block.
+    const rows = [...model.drafts, ...model.active];
+    const tierOf = (thread: SidebarThreadSummary) =>
+      resolveActivityPriorityTier(resolveRowStatus(thread));
+    if (groupMode === "status") {
+      return groupActivityThreadsByStatus(rows, tierOf).map((group) => ({
+        key: `status:${group.key}`,
+        label: t(`workspace:activityGroup_${group.key}`),
+        threads: group.threads,
+      }));
+    }
+    const prioritized = liftWaitingActivityThreads(rows, tierOf);
+    if (groupMode === "computer") {
+      return groupActivityThreadsByComputer(
+        prioritized,
+        (thread) => externalRows?.get(thread.id)?.hostName ?? null,
+      ).map((group) => ({
+        key: group.key,
+        label: group.hostName ?? localComputerLabel,
+        threads: group.threads,
+      }));
+    }
+    return groupActivityThreadsByProject(prioritized, isRealProject).map((group) => ({
+      key: group.key,
+      label:
+        group.kind === "chats"
+          ? "Synara"
+          : resolveThreadProjectLabel(projectById.get(group.projectId)),
+      threads: group.threads,
+      onContextMenu:
+        group.kind === "project" && !group.threads.some((thread) => externalRows?.has(thread.id))
+          ? (position: SidebarRowContextMenuPosition) =>
+              onProjectContextMenu(group.projectId, position)
+          : undefined,
+    }));
+  }, [
+    externalRows,
+    groupMode,
+    isRealProject,
+    localComputerLabel,
+    model.active,
+    model.drafts,
+    onProjectContextMenu,
+    projectById,
+    resolveRowStatus,
+    t,
+  ]);
 
   const earlierPaging = resolveSidebarThreadListPaging({
     totalCount: dateBuckets.earlier.length,
@@ -844,21 +986,23 @@ export function SidebarActivityView({
     pageSize: ACTIVITY_LIST_PAGE_SIZE,
     requestedExtraPages: settledExtraPages,
   });
-  const pagedProjectGroups = projectGroups.map((group) => {
+  const pagedGroupedSections = groupedSections.map((section) => {
     const paging = resolveSidebarThreadListPaging({
-      totalCount: group.threads.length,
+      totalCount: section.threads.length,
       baseLimit: ACTIVITY_LIST_BASE_LIMIT,
       pageSize: ACTIVITY_LIST_PAGE_SIZE,
-      requestedExtraPages: projectExtraPagesByKey.get(group.key) ?? 0,
+      requestedExtraPages: groupExtraPagesByKey.get(section.key) ?? 0,
     });
+    const open = isSectionOpen(section.key);
     return {
-      group,
+      section,
       paging,
-      threads: resolveActivitySectionRows(group.threads, {
-        open: true,
+      open,
+      rows: resolveActivitySectionRows(section.threads, {
+        open,
         previewLimit: paging.previewLimit,
         activeThreadId: visualActiveThreadId,
-      }).visible,
+      }),
     };
   });
   const pinnedRows = useMemo(
@@ -909,7 +1053,7 @@ export function SidebarActivityView({
         yesterday: dateBuckets.yesterday,
         earlierOpen,
         earlier: earlierRows.visible,
-        projectGroups: pagedProjectGroups.map((group) => group.threads),
+        projectGroups: pagedGroupedSections.map(({ rows }) => [...rows.visible, ...rows.revealed]),
         settledOpen,
         settled: settledRows.visible,
         revealed: revealedThreads,
@@ -923,7 +1067,7 @@ export function SidebarActivityView({
       earlierOpen,
       earlierRows.visible,
       groupMode,
-      pagedProjectGroups,
+      pagedGroupedSections,
       pinnedOpen,
       priorityThreads,
       revealedThreads,
@@ -1034,6 +1178,7 @@ export function SidebarActivityView({
         onRenamePointerUp={onThreadRenamePointerUp}
         onContextMenu={onThreadContextMenu}
         renderHoverCard={(anchorId) => renderThreadHoverCard(thread, anchorId)}
+        compact={density === "compact"}
       />
     );
   };
@@ -1057,12 +1202,13 @@ export function SidebarActivityView({
         : t("workspace:noActivityForThisProject");
 
   return (
-    <div className="flex flex-col gap-3">
+    <div className="flex flex-col gap-3" onKeyDown={moveActivityRowFocus}>
       {scopedPinnedThreads.length > 0 ? (
         <SidebarCollapsibleSection
           label={t("common:app_pinned")}
+          count={scopedPinnedThreads.length}
           open={pinnedOpen}
-          onToggle={() => setPinnedOpen((open) => !open)}
+          onToggle={() => toggleSection("pinned")}
           revealedChildren={pinnedRows.revealed.map(renderActiveRow)}
         >
           {scopedPinnedThreads.map((thread) =>
@@ -1103,6 +1249,8 @@ export function SidebarActivityView({
         <ActivityFilterMenu
           groupMode={groupMode}
           onChangeGroupMode={onChangeGroupMode}
+          density={density}
+          onChangeDensity={setDensity}
           markAllReadDisabled={!unreadThreads.some((thread) => !externalRows?.has(thread.id))}
           onMarkAllRead={markAllRead}
           clearReadPriorityDisabled={clearReadPriorityDisabled}
@@ -1114,47 +1262,39 @@ export function SidebarActivityView({
         <div className="px-2 pt-4 text-center text-ui text-muted-foreground/58">
           {threadsHydrated ? emptyLabel : t("workspace:loadingActivity")}
         </div>
-      ) : groupMode === "project" ? (
-        pagedProjectGroups.map(({ group, paging, threads: visibleThreads }) => (
-          <div key={group.key}>
-            <SidebarSectionLabel
-              label={
-                group.kind === "chats"
-                  ? "Synara"
-                  : resolveThreadProjectLabel(projectById.get(group.projectId))
-              }
-              {...(group.kind === "project" &&
-              !group.threads.some((thread) => externalRows?.has(thread.id))
-                ? {
-                    onContextMenu: (position: SidebarRowContextMenuPosition) =>
-                      onProjectContextMenu(group.projectId, position),
-                  }
-                : {})}
+      ) : groupMode !== "time" ? (
+        pagedGroupedSections.map(({ section, paging, open, rows }) => (
+          <SidebarCollapsibleSection
+            key={section.key}
+            label={section.label}
+            count={section.threads.length}
+            open={open}
+            onToggle={() => toggleSection(section.key)}
+            revealedChildren={rows.revealed.map(renderActiveRow)}
+            onContextMenu={section.onContextMenu}
+          >
+            {rows.visible.map(renderActiveRow)}
+            <SidebarShowMoreRow
+              canShowMore={paging.canShowMore}
+              canShowLess={paging.canShowLess}
+              onShowMore={() => {
+                setGroupExtraPagesByKey((current) => {
+                  const next = new Map(current);
+                  next.set(section.key, paging.effectiveExtraPages + 1);
+                  return next;
+                });
+              }}
+              onShowLess={() => {
+                setGroupExtraPagesByKey((current) => {
+                  const next = new Map(current);
+                  const extraPages = Math.max(0, paging.effectiveExtraPages - 1);
+                  if (extraPages === 0) next.delete(section.key);
+                  else next.set(section.key, extraPages);
+                  return next;
+                });
+              }}
             />
-            <div className="flex flex-col gap-0.5">
-              {visibleThreads.map(renderActiveRow)}
-              <SidebarShowMoreRow
-                canShowMore={paging.canShowMore}
-                canShowLess={paging.canShowLess}
-                onShowMore={() => {
-                  setProjectExtraPagesByKey((current) => {
-                    const next = new Map(current);
-                    next.set(group.key, paging.effectiveExtraPages + 1);
-                    return next;
-                  });
-                }}
-                onShowLess={() => {
-                  setProjectExtraPagesByKey((current) => {
-                    const next = new Map(current);
-                    const extraPages = Math.max(0, paging.effectiveExtraPages - 1);
-                    if (extraPages === 0) next.delete(group.key);
-                    else next.set(group.key, extraPages);
-                    return next;
-                  });
-                }}
-              />
-            </div>
-          </div>
+          </SidebarCollapsibleSection>
         ))
       ) : (
         <>
@@ -1200,8 +1340,9 @@ export function SidebarActivityView({
           {dateBuckets.earlier.length > 0 ? (
             <SidebarCollapsibleSection
               label={t("workspace:earlier")}
+              count={dateBuckets.earlier.length}
               open={earlierOpen}
-              onToggle={() => setEarlierOpen((open) => !open)}
+              onToggle={() => toggleSection("earlier")}
               revealedChildren={earlierRows.revealed.map(renderActiveRow)}
             >
               {earlierRows.visible.map(renderActiveRow)}
@@ -1221,8 +1362,9 @@ export function SidebarActivityView({
       {model.settled.length > 0 ? (
         <SidebarCollapsibleSection
           label={t("git:detail_done")}
+          count={model.settled.length}
           open={settledOpen}
-          onToggle={() => setSettledOpen((open) => !open)}
+          onToggle={() => toggleSection("settled")}
           revealedChildren={settledRows.revealed.map((thread) => renderRow(thread, true))}
         >
           {settledRows.visible.map((thread) => renderRow(thread, true))}
