@@ -1116,6 +1116,40 @@ describe("resolveThreadStatusPill", () => {
     else expect(status).toBeNull();
   });
 
+  it("keeps an acknowledged error dismissed when the session is re-projected", () => {
+    const errored = {
+      ...baseThread,
+      latestTurn: makeLatestTurn(),
+      session: {
+        ...baseThread.session,
+        status: "error" as const,
+        orchestrationStatus: "error" as const,
+        lastError: "Provider exited",
+      },
+    };
+    const input = { hasPendingApprovals: false, hasPendingUserInput: false };
+    const pill = resolveThreadStatusPill({ ...input, thread: errored });
+    expect(pill).toMatchObject({ label: "Error", dismissible: true });
+    // Restart reconciliation and reconnects rewrite updatedAt but not the failure.
+    const reprojected = {
+      ...errored,
+      updatedAt: "2026-09-01T00:00:00.000Z",
+      session: { ...errored.session, updatedAt: "2026-09-01T00:00:00.000Z" },
+      dismissedStatusKey: pill!.dismissalKey,
+    };
+    expect(resolveThreadStatusPill({ ...input, thread: reprojected })).toBeNull();
+    // A different failure is new and shows again.
+    expect(
+      resolveThreadStatusPill({
+        ...input,
+        thread: {
+          ...reprojected,
+          session: { ...reprojected.session, lastError: "Rate limited" },
+        },
+      }),
+    ).toMatchObject({ label: "Error" });
+  });
+
   it("shows pending approval before all other statuses", () => {
     expect(
       resolveThreadStatusPill({

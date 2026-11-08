@@ -485,6 +485,19 @@ function createThreadStatusDismissalKey(
   ].join(":");
 }
 
+/**
+ * Names the failure itself (its turn and message), never a projection timestamp. The server
+ * rewrites `session.updatedAt` on restart reconciliation and reconnect without the error
+ * changing, so a timestamp key made an acknowledged red dot come back after every restart.
+ */
+function createErrorDismissalKey(thread: ThreadStatusInput): string {
+  const detail =
+    thread.session?.status === "error"
+      ? (thread.session.lastError ?? "").trim().slice(0, 200)
+      : (thread.latestTurn?.completedAt ?? "");
+  return ["Error", thread.latestTurn?.turnId ?? "", detail].join(":");
+}
+
 function createCompletedDismissalKey(thread: ThreadStatusInput): string | null {
   if (!thread.latestTurn?.completedAt) {
     return null;
@@ -861,7 +874,7 @@ export function resolveThreadStatusPill(input: {
     thread.session?.status === "error" ||
     (thread.latestTurn?.state === "error" && hasUnseenCompletion(thread))
   ) {
-    const dismissalKey = `Error:${thread.session?.updatedAt ?? thread.latestTurn?.completedAt ?? thread.updatedAt}`;
+    const dismissalKey = createErrorDismissalKey(thread);
     if (thread.dismissedStatusKey === dismissalKey) return null;
     return {
       label: "Error",
