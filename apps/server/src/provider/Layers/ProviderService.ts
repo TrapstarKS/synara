@@ -553,6 +553,8 @@ function continuationOwningProviderOptions(
   }
   const {
     enableArtifacts: _enableArtifacts,
+    // Chrome is a per-launch tool flag; it never relocates native session storage.
+    enableChrome: _enableChrome,
     maxThinkingTokens: _maxThinkingTokens,
     permissionMode: _permissionMode,
     ...owning
