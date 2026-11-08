@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.0.20] — 2026-11-08
+
+### Added
+
+- Edit project has an opening conversation: user and agent messages that every new Claude thread in the project starts with in its history, without showing them in the chat. Other agents can manage it with `synara_read_project_seed_conversation` and `synara_set_project_seed_conversation`; Claude cannot see, call, or open them.
+
+### Fixed
+
+- A Claude safeguard refusal ("[cyber]") no longer leaves an error bubble or notice, and stays out of the resumed history, handoffs, memory, and thread-reading tools.
+- System notifications fire for any finished thread that is not on screen, including in a remote-computer window on Windows.
+- The Settings button is back in the Windows sidebar.
+
 ## [1.0.19] — 2026-11-08
 
 ### Fixed
