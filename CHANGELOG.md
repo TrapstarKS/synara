@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.0.19] — 2026-11-08
+
+### Fixed
+
+- Turning Claude's Chrome option on or off no longer stops existing Claude threads from continuing with "native session storage is incompatible".
+
 ## [1.0.18] — 2026-11-08
 
 **Upstream Synara 1.1.0 merged, plus multi-computer clarity, a calmer badge and reliable error dots.**
