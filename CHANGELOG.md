@@ -1,9 +1,21 @@
 # Changelog
 
-## Unreleased
+## [1.0.18] — 2026-11-08
+
+**Upstream Synara 1.1.0 merged, plus multi-computer clarity, a calmer badge and reliable error dots.**
+
+### Added
+
+- Antigravity shows a token usage ring and accepts a configurable run timeout with a loop guard.
+- Attachments get stable `[image1]`/`[file1]` references that work across providers; click a tag to insert or copy it.
+- Activity groups by status or computer, shows section counts, offers a compact density, remembers folded sections and moves between rows with the arrow keys.
+- Windows read "Synara — <computer>", the chat header shows the active computer with its connection status, and Windows marks unread work with a taskbar overlay.
 
 ### Fixed
 
+- Each alert is shown once per host, thread and event, so reconnects and a second window no longer duplicate notifications.
+- The app badge counts the work still waiting for you; focusing the app no longer clears it.
+- A dismissed red error dot stays dismissed after reload, restart and reconnect.
 - The first `/goal` message recognizes large objectives and complete commands held in collapsed paste cards. It saves the full goal before starting the turn, so the pursuit status and timer appear without repeating the command; oversized goals retain their Markdown representation.
 - Failed goal saves keep the original command and pasted text available for retry. An initial save failure no longer silently starts an ordinary turn or deletes the promoted thread.
 

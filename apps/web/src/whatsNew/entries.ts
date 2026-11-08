@@ -22,6 +22,41 @@ import type { WhatsNewEntry } from "./logic";
 
 export const WHATS_NEW_ENTRIES: readonly WhatsNewEntry[] = [
   {
+    version: "1.0.18",
+    date: "Nov 8",
+    features: [
+      {
+        id: "upstream-1-1-0",
+        title: "Latest Synara improvements",
+        description: "This build includes upstream Synara 1.1.0.",
+      },
+      {
+        id: "activity-grouping",
+        title: "Activity, your way",
+        description:
+          "Group Activity by status or computer, switch to a compact density, and move between chats with the arrow keys.",
+      },
+      {
+        id: "multi-computer-identity",
+        title: "Know which computer you're on",
+        description:
+          "Windows are named after their computer, and the chat header shows the active computer and its connection.",
+      },
+      {
+        id: "attachment-references",
+        title: "Attachment references",
+        description:
+          "Refer to attachments as [image1] or [file1] in any message, with any provider.",
+      },
+      {
+        id: "notification-badge",
+        title: "Calmer notifications",
+        description:
+          "No more duplicate alerts after reconnecting; the badge clears when you read the work, not when you focus the app, and dismissed error dots stay dismissed.",
+      },
+    ],
+  },
+  {
     version: "1.0.17",
     date: "Oct 26",
     features: [
