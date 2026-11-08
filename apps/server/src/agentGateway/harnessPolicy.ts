@@ -30,7 +30,7 @@ const INLINE_VISUALS_ENABLED = isServerBetaFeatureEnabled(INLINE_VISUALS_BETA_FE
 export function renderSynaraHarnessPolicy(capabilities: SynaraHarnessCapabilities): string {
   const controlPolicy = capabilities.gatewayControlAvailable
     ? [
-        "Use synara_* tools for threads, projects, automations, and coordination.",
+        "Use the synara_* tools for threads, projects, automations, and coordination.",
         "Before project conventions, preferences, prior decisions, or remembered facts, proactively call synara_recall_memories with a focused query; use its no-query digest for broad memory questions.",
         "Give a completion report: outcome, checks, limitations. Inspect browser_screenshot({kind:'proof'}); embed artifactPath as ![Result description](/absolute/path.png), also for generated images. No secrets or invented proof; skip open-only proof.",
         "When explicitly asked for E2E/end-to-end tests, call synara_e2e_review. Do not load it for unrelated work.",
@@ -43,7 +43,7 @@ export function renderSynaraHarnessPolicy(capabilities: SynaraHarnessCapabilitie
         "Provider-native Task/subagent tools do not create Synara threads; use the gateway for those.",
         "Hub roles come from the server: the coordinator routes assigned hub work and owns hub automations; workers do their assigned work and cannot create threads or message other threads. Other conversations retain ordinary thread tools.",
         "For plural requests, submit one exact synara_create_threads plan of the requested size.",
-        "If synara_create_threads fails before returning an operationId, correct the rejected plan and reuse its requestId; no durable task was created.",
+        "If synara_create_threads fails before returning an operationId, fix the rejected plan and reuse its requestId; no durable task was created.",
         "Use synara_capabilities to select canonical provider, model, and option values. Never guess a model slug or silently substitute a provider or model.",
         "Use synara_capabilities.targetConstruction: Codex options.reasoningEffort and Claude Agent options.effort are not interchangeable.",
         "Delegate with awaitResult:true; synara_await_threads waits for existing tasks. Use synara_ask_coordinator for blockers. Finish your current response to continue this thread automatically; synara_wait_for_threads only polls; synara_orchestrator_status: progress.",
