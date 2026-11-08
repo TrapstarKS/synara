@@ -82,10 +82,14 @@ function isWindowForeground(): boolean {
   return document.visibilityState === "visible" && document.hasFocus();
 }
 
+// The phone gets the companion's push alerts, so its proxied page stays quiet. The desktop
+// "remote computers" window loads the same proxied page in Electron and gets no push, so it
+// must raise its own alerts.
 function isMobileRemoteShell(): boolean {
   return (
     typeof document !== "undefined" &&
-    document.querySelector('meta[name="synara-mobile-remote"][content="true"]') !== null
+    document.querySelector('meta[name="synara-mobile-remote"][content="true"]') !== null &&
+    !(typeof navigator !== "undefined" && navigator.userAgent.includes("Electron"))
   );
 }
 
@@ -115,6 +119,8 @@ async function showSystemThreadNotification(
   navigate: ReturnType<typeof useNavigate>,
   /** Event identity within the thread; omitted where the event has no stable id. */
   eventId?: string,
+  /** Off for a thread that is not on screen, so it alerts even while the app has focus. */
+  suppressWhenForeground = true,
 ): Promise<boolean> {
   const { body, title } = copy;
   const notificationId =
@@ -131,7 +137,7 @@ async function showSystemThreadNotification(
       title,
       body,
       silent: false,
-      suppressWhenForeground: true,
+      suppressWhenForeground,
       threadId,
       ...(notificationId ? { notificationId } : {}),
     });
@@ -341,10 +347,26 @@ export function TaskCompletionNotifications() {
       return;
     }
 
-    const shouldAttemptSystemNotification = shouldAttemptSystemTaskNotification({
-      enabled: settings.enableSystemTaskCompletionNotifications && !isMobileRemoteShell(),
-      isWindowForeground: isWindowForeground(),
-    });
+    const systemNotificationsEnabled =
+      settings.enableSystemTaskCompletionNotifications && !isMobileRemoteShell();
+    const windowForeground = isWindowForeground();
+    const notifySystem = (
+      copy: ThreadNotificationCopy,
+      threadId: Thread["id"],
+      eventId?: string,
+    ) => {
+      const threadVisible = visibleThreadIds.has(threadId);
+      if (
+        !shouldAttemptSystemTaskNotification({
+          enabled: systemNotificationsEnabled,
+          isWindowForeground: windowForeground,
+          threadVisible,
+        })
+      ) {
+        return;
+      }
+      void showSystemThreadNotification(copy, threadId, navigate, eventId, threadVisible);
+    };
 
     for (const completion of completions) {
       notifiedCompletionKeysRef.current.add(completedThreadNotificationKey(completion));
@@ -359,14 +381,7 @@ export function TaskCompletionNotifications() {
         showThreadToast(copy, completion.threadId, "success", navigate);
       }
 
-      if (shouldAttemptSystemNotification) {
-        void showSystemThreadNotification(
-          copy,
-          completion.threadId,
-          navigate,
-          `turn:${completion.turnId}`,
-        );
-      }
+      notifySystem(copy, completion.threadId, `turn:${completion.turnId}`);
     }
 
     for (const candidate of inputNeededCandidates) {
@@ -382,14 +397,7 @@ export function TaskCompletionNotifications() {
         showThreadToast(copy, candidate.threadId, "warning", navigate);
       }
 
-      if (shouldAttemptSystemNotification) {
-        void showSystemThreadNotification(
-          copy,
-          candidate.threadId,
-          navigate,
-          `request:${candidate.requestId}`,
-        );
-      }
+      notifySystem(copy, candidate.threadId, `request:${candidate.requestId}`);
     }
 
     for (const completion of terminalCompletions) {
@@ -404,9 +412,7 @@ export function TaskCompletionNotifications() {
         showThreadToast(copy, completion.threadId, "success", navigate);
       }
 
-      if (shouldAttemptSystemNotification) {
-        void showSystemThreadNotification(copy, completion.threadId, navigate);
-      }
+      notifySystem(copy, completion.threadId);
     }
 
     for (const candidate of terminalAttentionCandidates) {
@@ -421,9 +427,7 @@ export function TaskCompletionNotifications() {
         showThreadToast(copy, candidate.threadId, "warning", navigate);
       }
 
-      if (shouldAttemptSystemNotification) {
-        void showSystemThreadNotification(copy, candidate.threadId, navigate);
-      }
+      notifySystem(copy, candidate.threadId);
     }
   }, [
     navigate,

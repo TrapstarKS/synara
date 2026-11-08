@@ -8015,6 +8015,7 @@ export default function Sidebar() {
             </ComposerPickerMenuPopup>
           </Menu>
         ) : null}
+        <AccountFooterControl />
       </>
     ),
     onContextMenu: handleNavContextMenu,

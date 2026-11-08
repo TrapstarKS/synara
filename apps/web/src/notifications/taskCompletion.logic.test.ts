@@ -276,6 +276,30 @@ describe("shouldAttemptSystemTaskNotification", () => {
       false,
     );
   });
+
+  it("alerts for a hidden thread even while the window has focus", () => {
+    expect(
+      shouldAttemptSystemTaskNotification({
+        enabled: true,
+        isWindowForeground: true,
+        threadVisible: false,
+      }),
+    ).toBe(true);
+    expect(
+      shouldAttemptSystemTaskNotification({
+        enabled: true,
+        isWindowForeground: true,
+        threadVisible: true,
+      }),
+    ).toBe(false);
+    expect(
+      shouldAttemptSystemTaskNotification({
+        enabled: false,
+        isWindowForeground: true,
+        threadVisible: false,
+      }),
+    ).toBe(false);
+  });
 });
 
 describe("collectCompletedThreadCandidates", () => {

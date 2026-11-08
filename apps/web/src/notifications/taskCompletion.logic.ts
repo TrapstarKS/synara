@@ -101,8 +101,10 @@ export function shouldShowThreadNotificationToast(input: {
 export function shouldAttemptSystemTaskNotification(input: {
   enabled: boolean;
   isWindowForeground: boolean;
+  /** Whether the thread is on screen; a hidden thread alerts even while the app has focus. */
+  threadVisible?: boolean;
 }): boolean {
-  return input.enabled && !input.isWindowForeground;
+  return input.enabled && (!input.isWindowForeground || input.threadVisible === false);
 }
 
 // Treat sidebar "working" states as the only notification-worthy starting point.
