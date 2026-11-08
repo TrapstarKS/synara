@@ -673,6 +673,19 @@ export function collectCompletedThreadCandidates(
 export function completedThreadNotificationKey(candidate: CompletedThreadCandidate): string {
   return `${candidate.threadId}:${candidate.turnId}`;
 }
+
+/**
+ * `host|thread|event`: the identity one alert carries everywhere it is shown. Events from
+ * different computers never collide, and the same event replayed by a reconnect or a second
+ * window on the same host collapses to one alert.
+ */
+export function threadNotificationIdentity(input: {
+  hostId: string;
+  threadId: string;
+  eventId: string;
+}): string {
+  return `${input.hostId}|${input.threadId}|${input.eventId}`;
+}
 function resolveTerminalNotificationState(
   threadState: TerminalNotificationThreadState | undefined,
   terminalId: string,

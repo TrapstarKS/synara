@@ -20,7 +20,7 @@ import {
   groupActivityThreadsByComputer,
   groupActivityThreadsByProject,
   groupActivityThreadsByStatus,
-  hasActivityNeedingAttention,
+  countActivityNeedingAttention,
   resolveActivityDateBucket,
   resolveActivityPriority,
   resolveActivityPriorityTier,
@@ -1023,7 +1023,7 @@ describe("collectUnreadActivityThreads", () => {
       snoozedUntil: "2026-08-01T08:00:00.000Z",
     };
     expect(collectUnreadActivityThreads([thread])).toEqual([]);
-    expect(hasActivityNeedingAttention([thread], null, (row) => tierOf(row))).toBe(false);
+    expect(countActivityNeedingAttention([thread], null, (row) => tierOf(row))).toBe(0);
   });
 
   it("collects only eligible threads with unseen completions", () => {
@@ -1079,9 +1079,9 @@ describe("collectUnreadActivityThreads", () => {
     });
 
     const tier = (row: SidebarThreadSummary) => tierOf(row);
-    expect(hasActivityNeedingAttention([activeUnread], activeUnread.id, tier)).toBe(false);
-    expect(hasActivityNeedingAttention([activeUnread, otherUnread], activeUnread.id, tier)).toBe(
-      true,
+    expect(countActivityNeedingAttention([activeUnread], activeUnread.id, tier)).toBe(0);
+    expect(countActivityNeedingAttention([activeUnread, otherUnread], activeUnread.id, tier)).toBe(
+      1,
     );
   });
 
@@ -1097,16 +1097,17 @@ describe("collectUnreadActivityThreads", () => {
       hasLiveTailWork: true,
       latestHumanMessageAt: "2026-08-01T09:00:00.000Z",
     });
-    expect(hasActivityNeedingAttention([approval], null, tier)).toBe(true);
-    expect(hasActivityNeedingAttention([running], null, tier)).toBe(false);
+    expect(countActivityNeedingAttention([approval], null, tier)).toBe(1);
+    expect(countActivityNeedingAttention([approval, running], null, tier)).toBe(1);
+    expect(countActivityNeedingAttention([running], null, tier)).toBe(0);
     const status = resolveThreadStatusPill({
       thread: approval,
       hasPendingApprovals: true,
       hasPendingUserInput: false,
     });
     expect(
-      hasActivityNeedingAttention([approval], null, (row) => tierOf(row, status?.dismissalKey)),
-    ).toBe(false);
+      countActivityNeedingAttention([approval], null, (row) => tierOf(row, status?.dismissalKey)),
+    ).toBe(0);
   });
 });
 

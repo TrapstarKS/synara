@@ -311,7 +311,7 @@ import {
   type ActivityScopeSelection,
   buildActivityViewModel,
   findNextThreadNeedingAttention,
-  hasActivityNeedingAttention,
+  countActivityNeedingAttention,
   resolveActivityPriorityTier,
 } from "./SidebarActivityView.logic";
 import {
@@ -2028,17 +2028,21 @@ export default function Sidebar() {
       resolveActivityPriorityTier(resolveThreadStatusForSidebar(thread)),
     [resolveThreadStatusForSidebar],
   );
-  // Drives the dot on the header Activity bell: another chat waiting on an answer or
-  // with unseen work, by Priority's tiers.
-  const hasUnreadActivity = useMemo(
+  // Drives the dot on the header Activity bell and the desktop app badge: other chats
+  // waiting on an answer or with unseen work, by Priority's tiers.
+  const pendingActivityCount = useMemo(
     () =>
-      hasActivityNeedingAttention(
+      countActivityNeedingAttention(
         visibleNonGroupSidebarThreads,
         activeSidebarThreadId,
         resolveActivityPriorityTierForSidebar,
       ),
     [activeSidebarThreadId, resolveActivityPriorityTierForSidebar, visibleNonGroupSidebarThreads],
   );
+  const hasUnreadActivity = pendingActivityCount > 0;
+  useEffect(() => {
+    window.desktopBridge?.notifications.setPendingCount?.(pendingActivityCount);
+  }, [pendingActivityCount]);
 
   useEffect(() => {
     if (!optimisticActiveThreadId) {

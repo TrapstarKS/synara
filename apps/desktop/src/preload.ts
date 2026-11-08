@@ -335,6 +335,7 @@ contextBridge.exposeInMainWorld("desktopBridge", {
   notifications: {
     isSupported: () => ipcRenderer.invoke(IPC.notificationsIsSupported),
     show: (input) => ipcRenderer.invoke(IPC.notificationsShow, input),
+    setPendingCount: (count) => ipcRenderer.send(IPC.notificationsSetPendingCount, count),
   },
   appSnap: {
     captureCurrentApp: (requestId) => ipcRenderer.invoke(IPC.appSnap.captureCurrentApp, requestId),

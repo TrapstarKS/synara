@@ -19,6 +19,7 @@ import {
   collectInputNeededThreadCandidates,
   collectSnoozeReminderCandidates,
   completedThreadNotificationKey,
+  threadNotificationIdentity,
   isNotificationRuntimeFreshTimestamp,
   shouldAttemptSystemTaskNotification,
   shouldShowThreadNotificationToast,
@@ -1550,5 +1551,25 @@ describe("isNotificationRuntimeFreshTimestamp", () => {
     expect(
       isNotificationRuntimeFreshTimestamp("2026-04-05T10:00:11.000Z", runtimeStartedAtMs),
     ).toBe(true);
+  });
+});
+
+describe("threadNotificationIdentity", () => {
+  it("keys alerts by host, thread and event", () => {
+    const local = threadNotificationIdentity({
+      hostId: "local",
+      threadId: "t1",
+      eventId: "turn:a",
+    });
+    expect(local).toBe("local|t1|turn:a");
+    expect(threadNotificationIdentity({ hostId: "local", threadId: "t1", eventId: "turn:a" })).toBe(
+      local,
+    );
+    expect(
+      threadNotificationIdentity({ hostId: "mac-mini", threadId: "t1", eventId: "turn:a" }),
+    ).not.toBe(local);
+    expect(
+      threadNotificationIdentity({ hostId: "local", threadId: "t1", eventId: "request:r1" }),
+    ).not.toBe(local);
   });
 });

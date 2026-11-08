@@ -656,13 +656,16 @@ function collectThreadsNeedingAttention(
   return { threads: needing, tierById };
 }
 
-/** Drives the Activity bell's dot: another thread waits on the user or has unseen work. */
-export function hasActivityNeedingAttention(
+/**
+ * How many other threads wait on the user or have unseen work: the Activity bell's dot and
+ * the desktop app badge, so both clear only when the work is actually looked at.
+ */
+export function countActivityNeedingAttention(
   threads: readonly SidebarThreadSummary[],
   activeThreadId: ThreadId | null,
   resolveTier: ActivityPriorityTierResolver,
-): boolean {
-  return collectThreadsNeedingAttention(threads, activeThreadId, resolveTier).threads.length > 0;
+): number {
+  return collectThreadsNeedingAttention(threads, activeThreadId, resolveTier).threads.length;
 }
 
 /** Cycle through current urgency order, wrapping only after the last actionable chat. */

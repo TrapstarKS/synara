@@ -28,6 +28,7 @@ import {
   buildTaskCompletionCopy,
   collectCompletedThreadCandidates,
   completedThreadNotificationKey,
+  threadNotificationIdentity,
   collectCompletedTerminalCandidates,
   collectInputNeededThreadCandidates,
   collectTerminalAttentionCandidates,
@@ -38,6 +39,7 @@ import {
 } from "./taskCompletion.logic";
 import { claimSnoozeReminder } from "./snoozeReminderReceipts";
 import { t } from "~/i18n";
+import { readExecutionContext } from "~/lib/hosts/executionContext";
 
 export type BrowserNotificationPermissionState =
   | NotificationPermission
@@ -102,12 +104,23 @@ function focusThread(threadId: Thread["id"], navigate: ReturnType<typeof useNavi
   });
 }
 
+/** The computer this window runs on, so identities from different hosts never collide. */
+function notificationHostId(): string {
+  return readExecutionContext()?.execution.environmentId ?? "local";
+}
+
 async function showSystemThreadNotification(
   copy: ThreadNotificationCopy,
   threadId: Thread["id"],
   navigate: ReturnType<typeof useNavigate>,
+  /** Event identity within the thread; omitted where the event has no stable id. */
+  eventId?: string,
 ): Promise<boolean> {
   const { body, title } = copy;
+  const notificationId =
+    eventId === undefined
+      ? undefined
+      : threadNotificationIdentity({ hostId: notificationHostId(), threadId, eventId });
 
   if (window.desktopBridge) {
     const supported = await window.desktopBridge.notifications.isSupported();
@@ -120,6 +133,7 @@ async function showSystemThreadNotification(
       silent: false,
       suppressWhenForeground: true,
       threadId,
+      ...(notificationId ? { notificationId } : {}),
     });
   }
 
@@ -202,6 +216,7 @@ export function TaskCompletionNotifications() {
   const readyRef = useRef(false);
   const notifiedCompletionKeysRef = useRef(new Set<string>());
   const notifiedSnoozeKeysRef = useRef(new Set<string>());
+  const notifiedAttentionKeysRef = useRef(new Set<string>());
 
   useEffect(() => {
     const onMenuAction = window.desktopBridge?.onMenuAction;
@@ -256,7 +271,12 @@ export function TaskCompletionNotifications() {
           showThreadToast(copy, reminder.threadId, "success", navigate);
         }
         if (systemEnabled) {
-          void showSystemThreadNotification(copy, reminder.threadId, navigate);
+          void showSystemThreadNotification(
+            copy,
+            reminder.threadId,
+            navigate,
+            `snooze:${reminder.reminderAt}`,
+          );
         }
       }
     });
@@ -301,7 +321,9 @@ export function TaskCompletionNotifications() {
     ).filter(
       (candidate) =>
         isNotificationRuntimeFreshTimestamp(candidate.createdAt, runtimeStartedAtMs) &&
-        !snoozedThreadIds.has(candidate.threadId),
+        !snoozedThreadIds.has(candidate.threadId) &&
+        // A reconnect can drop and restore a pending request; it is still the same ask.
+        !notifiedAttentionKeysRef.current.has(`${candidate.threadId}:${candidate.requestId}`),
     );
     const terminalAttentionCandidates = collectTerminalAttentionCandidates(
       previousTerminalStateRef.current,
@@ -338,11 +360,17 @@ export function TaskCompletionNotifications() {
       }
 
       if (shouldAttemptSystemNotification) {
-        void showSystemThreadNotification(copy, completion.threadId, navigate);
+        void showSystemThreadNotification(
+          copy,
+          completion.threadId,
+          navigate,
+          `turn:${completion.turnId}`,
+        );
       }
     }
 
     for (const candidate of inputNeededCandidates) {
+      notifiedAttentionKeysRef.current.add(`${candidate.threadId}:${candidate.requestId}`);
       const copy = buildInputNeededCopy(candidate);
       if (
         settings.enableTaskCompletionToasts &&
@@ -355,7 +383,12 @@ export function TaskCompletionNotifications() {
       }
 
       if (shouldAttemptSystemNotification) {
-        void showSystemThreadNotification(copy, candidate.threadId, navigate);
+        void showSystemThreadNotification(
+          copy,
+          candidate.threadId,
+          navigate,
+          `request:${candidate.requestId}`,
+        );
       }
     }
 

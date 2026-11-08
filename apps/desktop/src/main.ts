@@ -19,6 +19,7 @@ import {
   describeUnreadOverlay,
   resolveDesktopWindowTitle,
 } from "./windowIdentity";
+import { NotificationLedger } from "./notificationLedger";
 import { CuaDriverHost, sweepOrphanedCuaDrivers } from "./cuaDriverHost";
 import { createLinuxCuaDriverHost } from "./linuxCuaDriverHost";
 import { LinuxEscapeKillSwitchMonitor, linuxEscapeSession } from "./linuxEscapeKillSwitchMonitor";
@@ -693,7 +694,10 @@ let appUpdateYmlCache: Record<string, string> | null | undefined;
 let desktopLogSink: RotatingFileSink | null = null;
 let backendLogSink: RotatingFileSink | null = null;
 let restoreStdIoCapture: (() => void) | null = null;
-let unreadBackgroundNotificationCount = 0;
+// Alerts and the badge share one ledger: identities dedupe replays, and the badge is what
+// the windows report as still pending, so focusing the app never clears unseen work.
+const notificationLedger = new NotificationLedger();
+const pendingCountSenders = new WeakSet<Electron.WebContents>();
 const desktopNotificationRetainer = createDesktopNotificationRetainer<Notification>();
 let browserPerfInterval: ReturnType<typeof setInterval> | null = null;
 const annotationGuestPreload = Path.join(__dirname, "guestPreload.js");
@@ -2510,17 +2514,16 @@ function initializeDesktopAppSnap(): void {
   });
 }
 
-// Keep the app badge aligned with desktop notifications that arrive off-focus.
+// Keep the app badge aligned with the pending items the windows report.
 function syncUnreadNotificationBadge(): void {
-  app.setBadgeCount(unreadBackgroundNotificationCount);
+  const pendingCount = notificationLedger.badgeCount();
+  app.setBadgeCount(pendingCount);
   // Windows has no app badge; an overlay on the taskbar button carries it instead. The
   // AppUserModelID stays as is so pinned shortcuts, toasts and updates keep their identity.
   if (process.platform === "win32" && mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.setOverlayIcon(
-      unreadBackgroundNotificationCount > 0 ? resolveUnreadOverlayIcon() : null,
-      unreadBackgroundNotificationCount > 0
-        ? describeUnreadOverlay(unreadBackgroundNotificationCount)
-        : "",
+      pendingCount > 0 ? resolveUnreadOverlayIcon() : null,
+      pendingCount > 0 ? describeUnreadOverlay(pendingCount) : "",
     );
   }
 }
@@ -2542,17 +2545,14 @@ function isMainWindowForeground(window: BrowserWindow | null): boolean {
   return window.isVisible() && !window.isMinimized() && window.isFocused();
 }
 
-function incrementUnreadNotificationBadge(): void {
-  unreadBackgroundNotificationCount = Math.min(unreadBackgroundNotificationCount + 1, 99);
-  syncUnreadNotificationBadge();
-}
-
-function clearUnreadNotificationBadge(): void {
-  if (unreadBackgroundNotificationCount === 0) {
-    return;
+function setWindowPendingNotificationCount(sender: Electron.WebContents, count: unknown): void {
+  if (!pendingCountSenders.has(sender)) {
+    pendingCountSenders.add(sender);
+    sender.once("destroyed", () => {
+      if (notificationLedger.removeOwner(sender.id)) syncUnreadNotificationBadge();
+    });
   }
-  unreadBackgroundNotificationCount = 0;
-  syncUnreadNotificationBadge();
+  if (notificationLedger.setPending(sender.id, count)) syncUnreadNotificationBadge();
 }
 
 // Reuse the existing desktop window when the app is launched again so users
@@ -2585,11 +2585,17 @@ function showDesktopNotification(input: {
   silent?: boolean;
   suppressWhenForeground?: boolean;
   threadId?: string;
+  notificationId?: string;
 }): boolean {
   const title = typeof input.title === "string" ? input.title.trim() : "";
   const body = typeof input.body === "string" ? input.body.trim() : "";
   const threadId = typeof input.threadId === "string" ? input.threadId.trim() : "";
   if (title.length === 0 || !Notification.isSupported()) {
+    return false;
+  }
+  // Claimed before the foreground check: an alert the user already saw in place is not
+  // raised again when a reconnect or another window replays the same event.
+  if (!notificationLedger.claim(input.notificationId)) {
     return false;
   }
   if (input.suppressWhenForeground === true && isMainWindowForeground(mainWindow)) {
@@ -2603,12 +2609,7 @@ function showDesktopNotification(input: {
     silent: input.silent === true,
     ...(iconPath ? { icon: iconPath } : {}),
   });
-  if (!isMainWindowForeground(mainWindow)) {
-    incrementUnreadNotificationBadge();
-  }
-
   notification.on("click", () => {
-    clearUnreadNotificationBadge();
     focusMainWindow();
     if (!mainWindow) {
       return;
@@ -3616,7 +3617,6 @@ function markDesktopAppBackgrounded(): void {
 
 function handleDesktopAppForegrounded(): void {
   clearUpdateBackgroundBlurTimer();
-  clearUnreadNotificationBadge();
   const foregroundedAtMs = Date.now();
   const backgroundedAtMs = updateBackgroundedAtMs;
   updateBackgroundedAtMs = null;
@@ -6194,6 +6194,7 @@ function registerIpcHandlers(): void {
             silent?: unknown;
             suppressWhenForeground?: unknown;
             threadId?: unknown;
+            notificationId?: unknown;
           }
         | null
         | undefined,
@@ -6204,7 +6205,15 @@ function registerIpcHandlers(): void {
         silent: input?.silent === true,
         suppressWhenForeground: input?.suppressWhenForeground === true,
         ...(typeof input?.threadId === "string" ? { threadId: input.threadId } : {}),
+        ...(typeof input?.notificationId === "string"
+          ? { notificationId: input.notificationId.slice(0, 512) }
+          : {}),
       }),
+  );
+
+  ipcMain.removeAllListeners(IPC.notificationsSetPendingCount);
+  ipcMain.on(IPC.notificationsSetPendingCount, (event, count: unknown) =>
+    setWindowPendingNotificationCount(event.sender, count),
   );
   if (appSnapManager) {
     registerAppSnapIpcHandlers(ipcMain, appSnapManager, {

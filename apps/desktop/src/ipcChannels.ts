@@ -72,6 +72,7 @@ export const DESKTOP_IPC_CHANNELS = {
   interfaceUpdateConfirm: "desktop:interface-update-confirm",
   notificationsIsSupported: "desktop:notifications-is-supported",
   notificationsShow: "desktop:notifications-show",
+  notificationsSetPendingCount: "desktop:notifications-set-pending-count",
   zoomFactor: "desktop:zoom-factor",
   zoomFactorChanged: "desktop:zoom-factor-changed",
   remoteResourceUrl: "desktop:remote-resource-url",

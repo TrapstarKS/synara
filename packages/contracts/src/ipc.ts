@@ -874,6 +874,11 @@ export interface DesktopNotificationInput {
   silent?: boolean;
   suppressWhenForeground?: boolean;
   threadId?: ThreadId;
+  /**
+   * `host|thread|event` identity. The desktop shows each identity once, so a reconnect
+   * replay or a second window on the same host cannot raise a duplicate alert.
+   */
+  notificationId?: string;
 }
 
 export interface DesktopWindowState {
@@ -1283,6 +1288,8 @@ export interface DesktopBridge {
   notifications: {
     isSupported: () => Promise<boolean>;
     show: (input: DesktopNotificationInput) => Promise<boolean>;
+    /** Items this window's host still owes the user a look at; the app badge sums windows. */
+    setPendingCount?: (count: number) => void;
   };
   appSnap: {
     captureCurrentApp: (requestId: string) => Promise<DesktopAppSnapCapture>;
