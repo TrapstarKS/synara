@@ -16,7 +16,7 @@ function isProjectedFileAttachment(
   attachment: ChatAttachment,
   include: "all-files" | "non-pdf-files",
   includeImage: ((attachment: ChatImageAttachment) => boolean) | undefined,
-): attachment is ChatImageAttachment | ChatFileAttachment {
+): boolean {
   if (attachment.type === "image") {
     return includeImage?.(attachment) ?? false;
   }
@@ -52,6 +52,9 @@ export function buildFileAttachmentsPromptBlock(input: {
   const lines: string[] = [];
   const nativeImageLines: string[] = [];
   for (const attachment of input.attachments ?? []) {
+    // A boolean check, not a type predicate: it is false for skipped images too, and a
+    // predicate would narrow those away from the native-image branch below.
+    if (attachment.type !== "image" && attachment.type !== "file") continue;
     if (!isProjectedFileAttachment(attachment, input.include, input.includeImage)) {
       if (input.nativeImages && attachment.type === "image") {
         nativeImageLines.push(`- ${token(attachment)}${quotePromptValue(attachment.name)}`);
