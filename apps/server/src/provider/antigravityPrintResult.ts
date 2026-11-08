@@ -22,6 +22,31 @@ export function isAntigravityPostResponseTimeout(value: string | undefined): boo
   );
 }
 
+export type AntigravityStepUsage = {
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  readonly thinkingTokens: number;
+  readonly cacheReadTokens: number;
+};
+
+function tokenCount(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}
+
+/** agy 1.5.3 reports per-model-call `usage` on finished `step_update` records. */
+export function readAntigravityStepUsage(value: unknown): AntigravityStepUsage | undefined {
+  const usage = record(value);
+  const inputTokens = tokenCount(usage?.input_tokens);
+  const outputTokens = tokenCount(usage?.output_tokens);
+  if (inputTokens === undefined || outputTokens === undefined) return undefined;
+  return {
+    inputTokens,
+    outputTokens,
+    thinkingTokens: tokenCount(usage?.thinking_tokens) ?? 0,
+    cacheReadTokens: tokenCount(usage?.cache_read_tokens) ?? 0,
+  };
+}
+
 type Step = {
   state?: unknown;
   type?: unknown;
@@ -29,7 +54,9 @@ type Step = {
 };
 
 /** Consume complete records as they arrive; an interrupted final line must not erase prior output. */
-export function createAntigravityPrintResultParser() {
+export function createAntigravityPrintResultParser(
+  options: { readonly onStepUsage?: (usage: AntigravityStepUsage) => void } = {},
+) {
   let pending = "";
   let structured = false;
   let streamed = false;
@@ -100,6 +127,8 @@ export function createAntigravityPrintResultParser() {
         type: update.step_type ?? previous?.type,
         text: `${previous?.text ?? ""}${typeof update.text_delta === "string" ? update.text_delta : ""}`,
       });
+      const usage = readAntigravityStepUsage(update.usage);
+      if (usage) options.onStepUsage?.(usage);
     }
   };
 

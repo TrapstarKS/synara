@@ -1055,5 +1055,14 @@
   "usageLimitResumeAt": "Usage limit · resumes at {{time}}",
   "usageLimitAwaitingHost": "Usage reset reached · waiting for computer",
   "cancelUsageLimitResume": "Cancel auto-resume",
-  "usageLimitResuming": "Continuing on your computer…"
+  "usageLimitResuming": "Continuing on your computer…",
+  "contextWindowWarning70": "Context is 70% full. Consider starting a fresh thread soon.",
+  "contextWindowWarning85": "Context is 85% full. Older details may be dropped.",
+  "contextWindowWarning95": "Context is almost full. Start a new thread or compact if the provider supports it.",
+  "antigravityTimeout_label": "Timeout",
+  "antigravityTimeout_unlimited": "Unlimited",
+  "antigravityTimeout_custom": "Custom",
+  "antigravityTimeout_customPlaceholder": "Custom, e.g. 90m or 3h",
+  "antigravityTimeout_invalid": "Use minutes or hours, e.g. 45m, 3h or 1h30m (up to 168h).",
+  "antigravityTimeout_unlimitedWarning": "Without a limit, a stuck run keeps going until you stop it. Applies to new runs."
 }

@@ -11,6 +11,14 @@ import { ClaudeCacheDetails } from "./ClaudeCacheDetails";
 import { CodexCacheDetails } from "./CodexCacheDetails";
 import { Button } from "../ui/button";
 import { useTranslation } from "~/i18n";
+import { cn } from "~/lib/utils";
+
+const CONTEXT_WINDOW_RING_TONE = {
+  none: "text-primary dark:text-[var(--color-text-foreground)]",
+  70: "text-warning",
+  85: "text-destructive/80",
+  95: "text-destructive",
+} as const;
 
 export function ContextWindowMeter(props: {
   usage: ContextWindowSnapshot;
@@ -87,7 +95,10 @@ export function ContextWindowMeter(props: {
                   strokeLinecap="round"
                   strokeDasharray={circumference}
                   strokeDashoffset={dashOffset}
-                  className="text-primary transition-[stroke-dashoffset] duration-500 ease-out motion-reduce:transition-none dark:text-[var(--color-text-foreground)]"
+                  className={cn(
+                    "transition-[stroke-dashoffset] duration-500 ease-out motion-reduce:transition-none",
+                    CONTEXT_WINDOW_RING_TONE[display.warningLevel ?? "none"],
+                  )}
                 />
               </svg>
             </span>
@@ -126,6 +137,16 @@ export function ContextWindowMeter(props: {
               {display.tokenUsageLabel} {t("chat:tokensUsedSoFar")}
             </div>
           )}
+          {display.warningLevel !== null ? (
+            <div
+              className={cn(
+                "max-w-72 text-ui leading-snug",
+                display.warningLevel >= 85 ? "text-destructive" : "text-warning",
+              )}
+            >
+              {t(`chat:contextWindowWarning${display.warningLevel}`)}
+            </div>
+          ) : null}
           {usage.maxTokens !== null ? (
             <div className="text-ui leading-snug text-muted-foreground">
               {t("chat:activeContextLimit")} {formatContextWindowTokens(usage.maxTokens)}{" "}

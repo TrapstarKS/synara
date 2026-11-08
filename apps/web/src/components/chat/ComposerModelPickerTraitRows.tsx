@@ -5,16 +5,25 @@
 // Depends on: composer trait resolution, the shared trait commit hook, and menu primitives.
 
 import {
+  type AntigravityModelOptions,
   type ProviderAgentDescriptor,
   type ProviderInstanceId,
   type ProviderKind,
   type ProviderModelDescriptor,
   type ThreadId,
 } from "@synara/contracts";
+import {
+  ANTIGRAVITY_DEFAULT_PRINT_TIMEOUT,
+  ANTIGRAVITY_PRINT_TIMEOUT_PRESETS,
+  ANTIGRAVITY_UNLIMITED_PRINT_TIMEOUT,
+  normalizeAntigravityPrintTimeout,
+  resolveAntigravityPrintTimeout,
+} from "@synara/shared/model";
 import { useState, type ReactNode } from "react";
 
 import type { FastModeNotice } from "~/lib/fastModeState";
 import { cn } from "~/lib/utils";
+import { Input } from "../ui/input";
 import { type ProviderOptions } from "../../providerModelOptions";
 import { MenuRadioGroup, MenuRadioItem, MenuSub, MenuSubTrigger } from "../ui/menu";
 import { ComposerEffortSliderCard } from "./ComposerEffortSliderCard";
@@ -42,6 +51,8 @@ function TraitRow(props: {
   options: ReadonlyArray<{ value: string; label: string; isDefault?: boolean }>;
   disabled?: boolean;
   onValueChange: (value: string) => void;
+  /** Extra submenu content below the options (custom input, warnings). */
+  footer?: ReactNode;
 }) {
   const { t } = useTranslation();
 
@@ -71,9 +82,44 @@ function TraitRow(props: {
             </MenuRadioItem>
           ))}
         </MenuRadioGroup>
+        {props.footer}
       </ComposerPickerMenuSubPopup>
     </MenuSub>
   );
+}
+
+// Custom `--print-timeout` entry, validated with the same normalizer the server uses.
+function AntigravityTimeoutCustomInput(props: { onCommit: (value: string) => void }) {
+  const { t } = useTranslation();
+  const [draft, setDraft] = useState("");
+  const normalized = normalizeAntigravityPrintTimeout(draft);
+  const invalid = draft.trim().length > 0 && normalized === undefined;
+  return (
+    <div className="flex flex-col gap-1 px-2 pt-1 pb-1.5">
+      <Input
+        size="sm"
+        value={draft}
+        placeholder={t("chat:antigravityTimeout_customPlaceholder")}
+        aria-label={t("chat:antigravityTimeout_custom")}
+        aria-invalid={invalid}
+        onChange={(event) => setDraft(event.currentTarget.value)}
+        // Menu typeahead would otherwise steal keystrokes from the field.
+        onKeyDown={(event) => {
+          event.stopPropagation();
+          if (event.key === "Enter" && normalized) props.onCommit(normalized);
+        }}
+      />
+      {invalid ? (
+        <span className="text-destructive text-ui-sm">{t("chat:antigravityTimeout_invalid")}</span>
+      ) : null}
+    </div>
+  );
+}
+
+function formatAntigravityTimeout(value: string, t: (key: string) => string): string {
+  return value === ANTIGRAVITY_UNLIMITED_PRINT_TIMEOUT
+    ? t("chat:antigravityTimeout_unlimited")
+    : value;
 }
 
 export function ComposerModelPickerTraitRows(props: {
@@ -202,6 +248,47 @@ export function ComposerModelPickerTraitRows(props: {
           { value: "on", label: t("chat:traitsPicker_fast") },
         ]}
         onValueChange={(value) => commitTrait({ fastMode: value === "on" })}
+      />,
+    );
+  }
+  if (provider === "antigravity") {
+    // Applies to the next agy run; a running turn keeps the timeout it started with.
+    const timeout = resolveAntigravityPrintTimeout(modelOptions as AntigravityModelOptions);
+    const presets: readonly string[] = [
+      ...ANTIGRAVITY_PRINT_TIMEOUT_PRESETS,
+      ANTIGRAVITY_UNLIMITED_PRINT_TIMEOUT,
+    ];
+    const commitTimeout = (value: string) =>
+      commitTrait({
+        printTimeout: value === ANTIGRAVITY_DEFAULT_PRINT_TIMEOUT ? undefined : value,
+      });
+    rows.push(
+      <TraitRow
+        key="timeout"
+        label={t("chat:antigravityTimeout_label")}
+        value={timeout}
+        valueLabel={`🕒 ${formatAntigravityTimeout(timeout, t)}`}
+        options={[
+          ...presets.map((value) => ({
+            value,
+            label: formatAntigravityTimeout(value, t),
+            isDefault: value === ANTIGRAVITY_DEFAULT_PRINT_TIMEOUT,
+          })),
+          ...(presets.includes(timeout)
+            ? []
+            : [{ value: timeout, label: `${t("chat:antigravityTimeout_custom")}: ${timeout}` }]),
+        ]}
+        onValueChange={commitTimeout}
+        footer={
+          <>
+            <AntigravityTimeoutCustomInput onCommit={commitTimeout} />
+            {timeout === ANTIGRAVITY_UNLIMITED_PRINT_TIMEOUT ? (
+              <div className="max-w-64 px-2 pb-1.5 text-warning text-ui-sm leading-snug">
+                {t("chat:antigravityTimeout_unlimitedWarning")}
+              </div>
+            ) : null}
+          </>
+        }
       />,
     );
   }

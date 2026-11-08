@@ -15,7 +15,12 @@ import {
   type ServerProviderStatus,
   type SynaraProviderInstanceCatalog,
 } from "@synara/contracts";
-import { getClaudeContextWindowSuffix, stripClaudeContextWindowSuffix } from "@synara/shared/model";
+import {
+  ANTIGRAVITY_PRINT_TIMEOUT_PRESETS,
+  ANTIGRAVITY_UNLIMITED_PRINT_TIMEOUT,
+  getClaudeContextWindowSuffix,
+  stripClaudeContextWindowSuffix,
+} from "@synara/shared/model";
 import {
   defaultInstanceIdForProvider,
   type ResolvedProviderInstance,
@@ -282,7 +287,17 @@ const PROVIDER_TARGET_OPTION_RULES = {
   }),
   antigravity: defineProviderOptionConfig<"antigravity">({
     primaryOptionKey: "reasoningEffort",
-    options: { reasoningEffort: providerOptionRule("string", [], "model-discovery") },
+    options: {
+      reasoningEffort: providerOptionRule("string", [], "model-discovery"),
+      // Custom durations are validated again by resolveAntigravityPrintTimeout,
+      // which falls back to the default for anything agy would not accept.
+      printTimeout: providerOptionRule(
+        "string",
+        [...ANTIGRAVITY_PRINT_TIMEOUT_PRESETS, ANTIGRAVITY_UNLIMITED_PRINT_TIMEOUT],
+        "provider-contract",
+        { advertised: false, validation: { kind: "non-empty-string" }, allowsCustomValue: true },
+      ),
+    },
   }),
   opencode: defineProviderOptionConfig<"opencode">({
     primaryOptionKey: "variant",

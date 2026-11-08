@@ -61,7 +61,9 @@ import {
   PROVIDER_ADAPTER_RUNTIME_EVENT_BUFFER_CAPACITY,
   type ProviderThreadSnapshot,
 } from "../Services/ProviderAdapter.ts";
+import { resolveAntigravityPrintTimeout } from "@synara/shared/model";
 import {
+  type AntigravityStepUsage,
   createAntigravityPrintResultParser,
   isAntigravityPostResponseTimeout,
 } from "../antigravityPrintResult.ts";
@@ -80,7 +82,6 @@ import { capHistoryBytes } from "../../terminal/terminalHistory.ts";
 
 const PROVIDER = "antigravity" as const;
 const DEFAULT_MODEL = "Gemini 3.5 Flash";
-const PRINT_TIMEOUT = "30m";
 const POLL_INTERVAL_MS = 75;
 const MODEL_DISCOVERY_TIMEOUT_MS = 30_000;
 const PLUGIN_INSTALL_TIMEOUT_MS = 45_000;
@@ -208,9 +209,40 @@ type AntigravitySessionContext = ToolSurfaceCounters & {
   stopped: boolean;
   /** Guards against double turn.completed (process close + interrupt/stop). */
   turnTerminalEmitted: boolean;
+  /** Session-cumulative token totals reported by agy step usage. */
+  cumulativeInputTokens?: number;
+  cumulativeOutputTokens?: number;
+  /** Consecutive identical tool calls in the active turn (loop guard). */
+  toolRepeat?: AntigravityToolRepeatState;
   stopTeardownRequested?: boolean;
   stopTeardownPromise?: ReturnType<typeof teardownChildProcessTree>;
 };
+
+export const ANTIGRAVITY_REPEATED_TOOL_CALL_WARNING_THRESHOLD = 8;
+export type AntigravityToolRepeatState = { readonly signature: string; readonly count: number };
+
+/**
+ * Advances the consecutive identical-call counter. Returns warn=true exactly
+ * once, when a run of identical calls reaches the threshold. Warn-only: the
+ * user decides whether to stop the turn.
+ */
+export function trackAntigravityRepeatedToolCall(
+  state: AntigravityToolRepeatState | undefined,
+  name: string,
+  args: unknown,
+): { readonly state: AntigravityToolRepeatState; readonly warn: boolean } {
+  let signature: string;
+  try {
+    signature = `${name}\u0000${JSON.stringify(args ?? null)}`;
+  } catch {
+    signature = `${name}\u0000<unserializable>`;
+  }
+  const count = state?.signature === signature ? state.count + 1 : 1;
+  return {
+    state: { signature, count },
+    warn: count === ANTIGRAVITY_REPEATED_TOOL_CALL_WARNING_THRESHOLD,
+  };
+}
 
 function messageFromCause(cause: unknown, fallback: string): string {
   return cause instanceof Error && cause.message.trim() ? cause.message : fallback;
@@ -1165,6 +1197,50 @@ const makeAntigravityAdapter = (dependencies: AntigravityAdapterDependencies = {
         : {}),
     });
 
+    // agy 1.5.3 reports per-call token usage but no context-window size, so the
+    // snapshot carries no maxTokens and the UI shows a count, never a percent.
+    const emitStepTokenUsage = (
+      context: AntigravitySessionContext,
+      usage: AntigravityStepUsage,
+    ) => {
+      const inputTokens = (context.cumulativeInputTokens ?? 0) + usage.inputTokens;
+      const outputTokens = (context.cumulativeOutputTokens ?? 0) + usage.outputTokens;
+      context.cumulativeInputTokens = inputTokens;
+      context.cumulativeOutputTokens = outputTokens;
+      const usedTokens = usage.inputTokens + usage.outputTokens;
+      offer({
+        ...base(context),
+        type: "thread.token-usage.updated",
+        payload: {
+          usage: {
+            usedTokens,
+            totalProcessedTokens: inputTokens + outputTokens,
+            inputTokens,
+            outputTokens,
+            lastUsedTokens: usedTokens,
+            lastInputTokens: usage.inputTokens,
+            lastCachedInputTokens: usage.cacheReadTokens,
+            lastOutputTokens: usage.outputTokens,
+            lastReasoningOutputTokens: usage.thinkingTokens,
+            compactsAutomatically: false,
+          },
+        },
+      } satisfies ProviderRuntimeEvent);
+    };
+
+    const noteToolCall = (context: AntigravitySessionContext, name: string, args: unknown) => {
+      const next = trackAntigravityRepeatedToolCall(context.toolRepeat, name, args);
+      context.toolRepeat = next.state;
+      if (!next.warn) return;
+      offer({
+        ...base(context),
+        type: "runtime.warning",
+        payload: {
+          message: `Antigravity called ${name} with the same arguments ${ANTIGRAVITY_REPEATED_TOOL_CALL_WARNING_THRESHOLD} times in a row. It may be stuck in a loop; stop the turn if it is not making progress.`,
+        },
+      } satisfies ProviderRuntimeEvent);
+    };
+
     const raw = (messageType: string, payload: unknown) => ({
       source: "antigravity.cli.event" as const,
       messageType,
@@ -1656,6 +1732,7 @@ const makeAntigravityAdapter = (dependencies: AntigravityAdapterDependencies = {
         );
         const itemType = toolItemType(name);
         const data = buildAntigravityToolItemData(name, itemType, itemId, args);
+        noteToolCall(context, name, args);
         offer({
           ...base(context, { itemId }),
           type: "item.started",
@@ -2147,6 +2224,7 @@ const makeAntigravityAdapter = (dependencies: AntigravityAdapterDependencies = {
               pending.backgroundedByTranscript = true;
             }
             context.pendingTools.push(pending);
+            noteToolCall(context, name, toolArgs);
             offer({
               ...base(context, { itemId }),
               type: "item.started",
@@ -2575,6 +2653,7 @@ const makeAntigravityAdapter = (dependencies: AntigravityAdapterDependencies = {
         context.sawAssistant = false;
         context.interrupted = false;
         context.turnTerminalEmitted = false;
+        delete context.toolRepeat;
         delete context.stopTeardownRequested;
         delete context.stopTeardownPromise;
         context.turns.push({ id: turnId, items: [] });
@@ -2602,7 +2681,7 @@ const makeAntigravityAdapter = (dependencies: AntigravityAdapterDependencies = {
           "--log-file",
           logFile,
           "--print-timeout",
-          PRINT_TIMEOUT,
+          resolveAntigravityPrintTimeout(modelOptions),
           "-p",
           providerPrompt,
         ];
@@ -2661,7 +2740,11 @@ const makeAntigravityAdapter = (dependencies: AntigravityAdapterDependencies = {
         // an overflow marker; the exact benign timeout is much shorter than it.
         let stderrEvidence = "";
         let stderrEvidenceOverflow = false;
-        const outputParser = createAntigravityPrintResultParser();
+        const outputParser = createAntigravityPrintResultParser({
+          onStepUsage: (usage) => {
+            if (ownsTurn()) emitStepTokenUsage(context, usage);
+          },
+        });
         child.stdout.setEncoding("utf8");
         child.stderr.setEncoding("utf8");
         child.stdout.on("data", (chunk) => {

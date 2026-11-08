@@ -760,6 +760,24 @@ Entry points checked against provider documentation and the installed Pi CLI sou
 Actual provider authentication and packaged Windows behavior require separate qualification; the
 launch tests use disposable CLI fixtures and do not authenticate personal accounts.
 
+## Antigravity run limits and context
+
+- **Run timeout.** Each Antigravity run passes `agy --print-timeout`. The model picker's **Timeout**
+  row (Antigravity only) offers 15m, 30m, 1h, 2h (default), 4h, 8h, Unlimited and a custom
+  duration (`45m`, `3h`, `1h30m`, up to 168h). Unlimited maps to `--print-timeout 0`, which agy
+  documents as "wait until the turn completes". The choice is stored with the model's sticky
+  options and applies to the next run; a running turn keeps the timeout it started with.
+- **Loop guard.** When agy issues the same tool call with identical arguments 8 times in a row,
+  Synara posts a warning in the thread. It never stops the turn on its own.
+- **Context ring.** agy 1.5.3 reports per-call token usage in `stream-json` `step_update` records,
+  so the composer ring shows the latest call's token count. agy exposes no context-window size
+  (`agy models` lists only ids and names), so Synara shows no percentage and never guesses one; the
+  70/85/95% warnings appear only for providers that report a context limit.
+- **Compaction.** agy 1.5.3 has no compaction command or flag, so Synara offers no compact action
+  for Antigravity. Start a new thread or hand off when a conversation grows too long.
+- **Quota.** The account quota is a separate meter in the usage panel and is unrelated to the
+  context ring.
+
 ## Switching providers
 
 A [provider handoff](https://www.trysynara.com/docs/workflows/handoffs) allows another provider to

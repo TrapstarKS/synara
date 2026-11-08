@@ -129,6 +129,8 @@ export type ClaudeModelOptions = typeof ClaudeModelOptions.Type;
 
 export const AntigravityModelOptions = Schema.Struct({
   reasoningEffort: Schema.optional(TrimmedNonEmptyString),
+  /** agy `--print-timeout` duration ("2h", "45m", ...); "0" waits without a limit. */
+  printTimeout: Schema.optional(TrimmedNonEmptyString),
 });
 export type AntigravityModelOptions = typeof AntigravityModelOptions.Type;
 

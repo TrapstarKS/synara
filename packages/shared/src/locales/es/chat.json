@@ -1055,5 +1055,14 @@
   "usageLimitResumeAt": "Límite de uso · se reanuda a las {{time}}",
   "usageLimitAwaitingHost": "Cuota restablecida · esperando al ordenador",
   "cancelUsageLimitResume": "Cancelar reanudación automática",
-  "usageLimitResuming": "Continuando en tu ordenador…"
+  "usageLimitResuming": "Continuando en tu ordenador…",
+  "contextWindowWarning70": "El contexto está al 70 %. Considera abrir un hilo nuevo pronto.",
+  "contextWindowWarning85": "El contexto está al 85 %. Pueden perderse detalles antiguos.",
+  "contextWindowWarning95": "El contexto está casi lleno. Abre un hilo nuevo o compacta si el proveedor lo permite.",
+  "antigravityTimeout_label": "Tiempo límite",
+  "antigravityTimeout_unlimited": "Sin límite",
+  "antigravityTimeout_custom": "Personalizado",
+  "antigravityTimeout_customPlaceholder": "Personalizado, p. ej. 90m o 3h",
+  "antigravityTimeout_invalid": "Usa minutos u horas, p. ej. 45m, 3h o 1h30m (hasta 168h).",
+  "antigravityTimeout_unlimitedWarning": "Sin límite, una ejecución atascada sigue hasta que la detengas. Se aplica a nuevas ejecuciones."
 }

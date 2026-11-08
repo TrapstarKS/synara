@@ -96,6 +96,18 @@ export interface ContextWindowMeterDisplay {
   readonly normalizedPercentage: number;
   readonly compactLabel: string;
   readonly ariaLabel: string;
+  /** Set only when the percentage comes from a known context window. */
+  readonly warningLevel: ContextWindowWarningLevel | null;
+}
+
+export type ContextWindowWarningLevel = 70 | 85 | 95;
+const CONTEXT_WINDOW_WARNING_LEVELS = [95, 85, 70] as const;
+
+export function contextWindowWarningLevel(
+  usedPercentage: number | null,
+): ContextWindowWarningLevel | null {
+  if (usedPercentage === null) return null;
+  return CONTEXT_WINDOW_WARNING_LEVELS.find((level) => usedPercentage >= level) ?? null;
 }
 
 const KNOWN_CONTEXT_WINDOW_MAX_TOKENS = {
@@ -437,6 +449,7 @@ export function deriveContextWindowMeterDisplay(
     ariaLabel: usedPercentageLabel
       ? `Context window ${usedPercentageLabel} used`
       : `Context window ${tokenUsageLabel} tokens used`,
+    warningLevel: usage.maxTokens !== null ? contextWindowWarningLevel(usage.usedPercentage) : null,
   };
 }
 

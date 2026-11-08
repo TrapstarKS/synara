@@ -17,6 +17,28 @@ const response = {
 };
 
 describe("Antigravity print result", () => {
+  it("reports finished step usage and ignores malformed usage", () => {
+    const usages: unknown[] = [];
+    const parser = createAntigravityPrintResultParser({
+      onStepUsage: (usage) => usages.push(usage),
+    });
+    parser.write(
+      `${encode([
+        {
+          event: "step_update",
+          step_update: { ...response.step_update, usage: { input_tokens: 10, output_tokens: 2 } },
+        },
+        {
+          event: "step_update",
+          step_update: { ...response.step_update, usage: { input_tokens: -1, output_tokens: "2" } },
+        },
+      ])}\n`,
+    );
+    expect(usages).toEqual([
+      { inputTokens: 10, outputTokens: 2, thinkingTokens: 0, cacheReadTokens: 0 },
+    ]);
+  });
+
   it("honors the terminal ERROR after a response recovered within the first turn", () => {
     const result = parseAntigravityPrintResult(
       encode([

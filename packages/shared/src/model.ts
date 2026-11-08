@@ -935,19 +935,61 @@ export function normalizeGrokModelOptions(
   return { reasoningEffort: reasoningEffort as GrokReasoningEffort };
 }
 
+export const ANTIGRAVITY_DEFAULT_PRINT_TIMEOUT = "2h";
+/** agy treats `--print-timeout 0` as "wait until the turn completes". */
+export const ANTIGRAVITY_UNLIMITED_PRINT_TIMEOUT = "0";
+export const ANTIGRAVITY_PRINT_TIMEOUT_PRESETS = ["15m", "30m", "1h", "2h", "4h", "8h"] as const;
+const ANTIGRAVITY_PRINT_TIMEOUT_PATTERN = /^(?:(\d{1,4})h)?(?:(\d{1,5})m)?$/;
+/** Longest finite timeout accepted from custom input: one week. */
+const ANTIGRAVITY_MAX_PRINT_TIMEOUT_MINUTES = 7 * 24 * 60;
+
+/**
+ * Canonical agy duration for a timeout value, or undefined when the value is
+ * not a supported duration. Accepts "0", "<h>h", "<m>m" and "<h>h<m>m";
+ * minutes-only input above 59 is normalized to hours ("90m" -> "1h30m").
+ */
+export function normalizeAntigravityPrintTimeout(
+  value: string | null | undefined,
+): string | undefined {
+  const trimmed = value?.trim().toLowerCase().replace(/\s+/g, "");
+  if (!trimmed) return undefined;
+  if (trimmed === ANTIGRAVITY_UNLIMITED_PRINT_TIMEOUT) return ANTIGRAVITY_UNLIMITED_PRINT_TIMEOUT;
+  const match = ANTIGRAVITY_PRINT_TIMEOUT_PATTERN.exec(trimmed);
+  if (!match || (match[1] === undefined && match[2] === undefined)) return undefined;
+  const totalMinutes = Number(match[1] ?? 0) * 60 + Number(match[2] ?? 0);
+  if (totalMinutes < 1 || totalMinutes > ANTIGRAVITY_MAX_PRINT_TIMEOUT_MINUTES) return undefined;
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  return `${hours > 0 ? `${hours}h` : ""}${minutes > 0 ? `${minutes}m` : ""}`;
+}
+
+/** The `--print-timeout` argument for a run; invalid or absent values use the default. */
+export function resolveAntigravityPrintTimeout(
+  options: AntigravityModelOptions | null | undefined,
+): string {
+  return (
+    normalizeAntigravityPrintTimeout(options?.printTimeout) ?? ANTIGRAVITY_DEFAULT_PRINT_TIMEOUT
+  );
+}
+
 export function normalizeAntigravityModelOptions(
   model: string | null | undefined,
   modelOptions: AntigravityModelOptions | null | undefined,
   capabilities: ModelCapabilities = getModelCapabilities("antigravity", model),
 ): AntigravityModelOptions | undefined {
-  const reasoningEffort = trimOrNull(modelOptions?.reasoningEffort);
-  if (!reasoningEffort || !hasEffortLevel(capabilities, reasoningEffort)) {
-    return undefined;
-  }
-  if (reasoningEffort === getDefaultEffort(capabilities)) {
-    return undefined;
-  }
-  return { reasoningEffort };
+  const rawEffort = trimOrNull(modelOptions?.reasoningEffort);
+  const reasoningEffort =
+    rawEffort &&
+    hasEffortLevel(capabilities, rawEffort) &&
+    rawEffort !== getDefaultEffort(capabilities)
+      ? rawEffort
+      : undefined;
+  const printTimeout = normalizeAntigravityPrintTimeout(modelOptions?.printTimeout);
+  const nextOptions: AntigravityModelOptions = {
+    ...(reasoningEffort ? { reasoningEffort } : {}),
+    ...(printTimeout && printTimeout !== ANTIGRAVITY_DEFAULT_PRINT_TIMEOUT ? { printTimeout } : {}),
+  };
+  return Object.keys(nextOptions).length > 0 ? nextOptions : undefined;
 }
 
 export function normalizePiModelOptions(

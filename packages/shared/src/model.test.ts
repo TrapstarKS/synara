@@ -23,6 +23,8 @@ import {
   hasAutoCompactWindowOption,
   isClaudeUltrathinkPrompt,
   normalizeAntigravityModelOptions,
+  normalizeAntigravityPrintTimeout,
+  resolveAntigravityPrintTimeout,
   normalizeClaudeModelOptions,
   resolveNewestKnownClaudeFamilyModel,
   normalizeCursorModelOptions,
@@ -1107,6 +1109,35 @@ describe("normalizeAntigravityModelOptions", () => {
         runtimeCapabilities,
       ),
     ).toEqual({ reasoningEffort: "high" });
+  });
+
+  it("keeps a non-default print timeout independently of effort", () => {
+    expect(normalizeAntigravityModelOptions("Gemini 3.5 Flash", { printTimeout: "2h" })).toBe(
+      undefined,
+    );
+    expect(normalizeAntigravityModelOptions("Gemini 3.5 Flash", { printTimeout: "0" })).toEqual({
+      printTimeout: "0",
+    });
+    expect(normalizeAntigravityModelOptions("Gemini 3.5 Flash", { printTimeout: "bogus" })).toBe(
+      undefined,
+    );
+  });
+});
+describe("Antigravity print timeout", () => {
+  it("normalizes supported durations and rejects everything else", () => {
+    expect(normalizeAntigravityPrintTimeout("0")).toBe("0");
+    expect(normalizeAntigravityPrintTimeout(" 4H ")).toBe("4h");
+    expect(normalizeAntigravityPrintTimeout("90m")).toBe("1h30m");
+    expect(normalizeAntigravityPrintTimeout("1h 15m")).toBe("1h15m");
+    for (const invalid of ["", "0m", "-1h", "1d", "2h; rm -rf /", "1.5h", "169h", "--help"]) {
+      expect(normalizeAntigravityPrintTimeout(invalid)).toBeUndefined();
+    }
+  });
+
+  it("falls back to the two-hour default for absent or invalid values", () => {
+    expect(resolveAntigravityPrintTimeout(undefined)).toBe("2h");
+    expect(resolveAntigravityPrintTimeout({ printTimeout: "nope" })).toBe("2h");
+    expect(resolveAntigravityPrintTimeout({ printTimeout: "0" })).toBe("0");
   });
 });
 describe("normalizePiModelOptions", () => {

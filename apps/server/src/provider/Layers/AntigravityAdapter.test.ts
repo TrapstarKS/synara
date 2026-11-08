@@ -21,6 +21,8 @@ import {
 } from "../../agentGateway/Services/AgentGatewayCredentials";
 import { AntigravityAdapter } from "../Services/AntigravityAdapter";
 import {
+  ANTIGRAVITY_REPEATED_TOOL_CALL_WARNING_THRESHOLD,
+  trackAntigravityRepeatedToolCall,
   antigravityPromptCommandLineIssue,
   type AntigravityAdapterDependencies,
   buildAntigravityCaptureCommand,
@@ -936,6 +938,117 @@ describe("Antigravity CLI integration helpers", () => {
               Layer.provideMerge(
                 ServerConfig.layerTest(root, { prefix: "antigravity-tool-events-" }),
               ),
+              Layer.provideMerge(NodeServices.layer),
+            ),
+          ),
+        ),
+      );
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("warns once when the same tool call repeats past the loop threshold", () => {
+    let state: Parameters<typeof trackAntigravityRepeatedToolCall>[0];
+    const warnings: number[] = [];
+    for (let call = 1; call <= ANTIGRAVITY_REPEATED_TOOL_CALL_WARNING_THRESHOLD + 3; call += 1) {
+      const next = trackAntigravityRepeatedToolCall(state, "view_file", { path: "/a.ts" });
+      state = next.state;
+      if (next.warn) warnings.push(call);
+    }
+    expect(warnings).toEqual([ANTIGRAVITY_REPEATED_TOOL_CALL_WARNING_THRESHOLD]);
+    expect(
+      trackAntigravityRepeatedToolCall(state, "view_file", { path: "/b.ts" }).state.count,
+    ).toBe(1);
+  });
+
+  it("passes the selected print timeout and reports agy step token usage", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "synara-antigravity-usage-"));
+    const spawnedArgs: string[][] = [];
+    const spawnProcess = ((_command: string, args: readonly string[]) => {
+      spawnedArgs.push([...args]);
+      const child = new EventEmitter() as ChildProcess;
+      const stdout = new PassThrough();
+      Object.assign(child, { stdout, stderr: new PassThrough(), killed: false, kill: () => true });
+      setTimeout(() => {
+        stdout.end(
+          `${JSON.stringify({
+            event: "step_update",
+            step_update: {
+              step_index: 1,
+              step_type: "agent_response",
+              state: "DONE",
+              text_delta: "ok",
+              usage: {
+                input_tokens: 7528,
+                output_tokens: 26,
+                thinking_tokens: 21,
+                cache_read_tokens: 4,
+              },
+            },
+          })}\n`,
+        );
+        child.emit("close", 0, null);
+      }, 20).unref();
+      return child;
+    }) as NonNullable<AntigravityAdapterDependencies["spawnProcess"]>;
+
+    try {
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const adapter = yield* AntigravityAdapter;
+          const usageFiber = yield* adapter.streamEvents.pipe(
+            Stream.filter(
+              (event) =>
+                event.type === "thread.token-usage.updated" || event.type === "turn.completed",
+            ),
+            Stream.take(2),
+            Stream.runCollect,
+            Effect.forkChild,
+          );
+          const threadId = ThreadId.makeUnsafe("thread-antigravity-usage");
+          yield* adapter.startSession({
+            provider: "antigravity",
+            threadId,
+            runtimeMode: "full-access",
+            cwd: root,
+            providerOptions: { antigravity: { binaryPath: "/fake/agy" } },
+          });
+          yield* adapter.sendTurn({
+            threadId,
+            input: "hi",
+            attachments: [],
+            modelSelection: {
+              provider: "antigravity",
+              model: "Gemini 3.5 Flash",
+              options: { printTimeout: "0" },
+            },
+          });
+          // Wait for turn.completed so stopSession never races the pid-less fake.
+          const [usageEvent] = Array.from(
+            yield* Fiber.join(usageFiber).pipe(Effect.timeout("2 seconds")),
+          );
+          const args = spawnedArgs[0] ?? [];
+          expect(args[args.indexOf("--print-timeout") + 1]).toBe("0");
+          expect(
+            usageEvent?.type === "thread.token-usage.updated" && usageEvent.payload.usage,
+          ).toEqual({
+            usedTokens: 7554,
+            totalProcessedTokens: 7554,
+            inputTokens: 7528,
+            outputTokens: 26,
+            lastUsedTokens: 7554,
+            lastInputTokens: 7528,
+            lastCachedInputTokens: 4,
+            lastOutputTokens: 26,
+            lastReasoningOutputTokens: 21,
+            compactsAutomatically: false,
+          });
+          yield* adapter.stopSession(threadId);
+        }).pipe(
+          Effect.provide(
+            makeAntigravityAdapterLive({ ensurePlugin: async () => undefined, spawnProcess }).pipe(
+              Layer.provideMerge(ServerConfig.layerTest(root, { prefix: "antigravity-usage-" })),
               Layer.provideMerge(NodeServices.layer),
             ),
           ),

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { EventId, type OrchestrationThreadActivity, TurnId } from "@synara/contracts";
 
 import {
+  contextWindowWarningLevel,
   assessCodexCacheObservation,
   deriveContextWindowSelectionStatus,
   deriveComposerContextWindowLabel,
@@ -582,5 +583,17 @@ describe("observed Claude context budget", () => {
         }),
       ]),
     ).toEqual({ model: "claude-sonnet-5", maxTokens: 200_000 });
+  });
+});
+
+describe("contextWindowWarningLevel", () => {
+  it("escalates at 70, 85 and 95 percent and stays silent without a percent", () => {
+    expect(contextWindowWarningLevel(null)).toBeNull();
+    expect(contextWindowWarningLevel(69.9)).toBeNull();
+    expect(contextWindowWarningLevel(70)).toBe(70);
+    expect(contextWindowWarningLevel(84)).toBe(70);
+    expect(contextWindowWarningLevel(85)).toBe(85);
+    expect(contextWindowWarningLevel(95)).toBe(95);
+    expect(contextWindowWarningLevel(120)).toBe(95);
   });
 });

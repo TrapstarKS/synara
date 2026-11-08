@@ -1055,5 +1055,14 @@
   "usageLimitResumeAt": "用量已达限额 · 将于 {{time}} 继续",
   "usageLimitAwaitingHost": "已到重置时间 · 正在等待电脑",
   "cancelUsageLimitResume": "取消自动恢复",
-  "usageLimitResuming": "正在电脑上继续…"
+  "usageLimitResuming": "正在电脑上继续…",
+  "contextWindowWarning70": "上下文已用 70%。建议尽快开启新会话。",
+  "contextWindowWarning85": "上下文已用 85%。较早的细节可能会被丢弃。",
+  "contextWindowWarning95": "上下文即将用尽。请开启新会话，或在提供方支持时进行压缩。",
+  "antigravityTimeout_label": "超时",
+  "antigravityTimeout_unlimited": "无限制",
+  "antigravityTimeout_custom": "自定义",
+  "antigravityTimeout_customPlaceholder": "自定义，例如 90m 或 3h",
+  "antigravityTimeout_invalid": "请使用分钟或小时，例如 45m、3h 或 1h30m（最长 168h）。",
+  "antigravityTimeout_unlimitedWarning": "不设限制时，卡住的运行会一直持续到你手动停止。仅对新运行生效。"
 }
