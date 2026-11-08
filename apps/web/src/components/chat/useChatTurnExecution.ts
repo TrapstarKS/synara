@@ -284,6 +284,7 @@ export function useChatTurnExecution({
         return false;
       }
       let createdServerThreadForLocalDraft = false;
+      let isPersistingDraftGoal = false;
       let createdWorktreeForSendPath: string | null = null;
       let switchedToLocalCheckout = false;
       let turnStartSucceeded = false;
@@ -377,6 +378,13 @@ export function useChatTurnExecution({
             threadNotes,
             projectInstructions: inheritedProjectInstructions,
           });
+          // /goal stages its objective during this submit, after activeThread was
+          // captured. Snapshot it before promotion can retire the local draft.
+          const draftGoalForSend = (
+            useComposerDraftStore.getState().getDraftThread(activeThread.id)?.goal ??
+            activeThread.goal ??
+            ""
+          ).trim();
           await promoteThreadCreate(
             {
               type: "thread.create",
@@ -416,21 +424,12 @@ export function useChatTurnExecution({
           }
           // Same for a goal staged on the draft via /goal: persist it now so the
           // decider stamps goalStartedAt when the thread actually starts working.
-          // Read the staged goal from the store: `/goal` as the first prompt stages
-          // it during this same submit, after `activeThread` was captured.
-          const draftGoalForSend = (
-            useComposerDraftStore.getState().getDraftThread(activeThread.id)?.goal ??
-            activeThread.goal ??
-            ""
-          ).trim();
           if (draftGoalForSend.length > 0) {
-            try {
-              await dispatchThreadGoal(threadIdForSend, draftGoalForSend, {
-                startBehavior: "defer",
-              });
-            } catch {
-              // Non-critical: the goal can be set again with /goal on the live thread.
-            }
+            isPersistingDraftGoal = true;
+            await dispatchThreadGoal(threadIdForSend, draftGoalForSend, {
+              startBehavior: "defer",
+            });
+            isPersistingDraftGoal = false;
           }
           if (targetProjectKindForSend === "chat") {
             await api.orchestration.dispatchCommand({
@@ -793,8 +792,15 @@ export function useChatTurnExecution({
               () => undefined,
             );
         }
-        if (createdServerThreadForLocalDraft && !turnStartSucceeded && !baseBranchForWorktree) {
+        if (
+          createdServerThreadForLocalDraft &&
+          !turnStartSucceeded &&
+          !baseBranchForWorktree &&
+          !isPersistingDraftGoal
+        ) {
           // This rollback cleans up a retryable draft promotion; do not tombstone the draft id.
+          // A failed goal save keeps the promoted thread for retry, including when
+          // another caller had already created it. Never start a goal-less turn.
           await api.orchestration
             .dispatchCommand({
               type: "thread.delete",

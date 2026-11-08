@@ -26,6 +26,7 @@ import {
   type ProjectAgentOverview,
   type ServerConfig,
   SpaceId,
+  THREAD_GOAL_INLINE_MAX_CHARS,
   ThreadId,
   TurnId,
   type WsWelcomePayload,
@@ -72,6 +73,7 @@ import { isMacNavigatorPlatform } from "../lib/utils";
 import { STARRED_MODELS_STORAGE_KEY } from "../lib/starredModels";
 import { readNativeApi } from "../nativeApi";
 import { emitWsTransportState } from "../wsTransportEvents";
+import { createPastedTextDraft } from "../lib/composerPastedText";
 import { dispatchKanbanDraftThread } from "../lib/kanbanDispatch";
 import {
   endQueuedComposerAutoDispatch,
@@ -1393,6 +1395,8 @@ const turnStartText = (request: (typeof wsRequests)[number]): string | null =>
 
 function installDeterministicSendNativeApi(options?: {
   rejectTurnStart?: boolean;
+  rejectGoalUpdate?: boolean;
+  commitGoalBeforeReject?: boolean;
   beforeWorktreeCreation?: () => Promise<void>;
   beforeTurnStart?: () => Promise<void>;
   beforeTerminalOpen?: () => Promise<void>;
@@ -1455,6 +1459,14 @@ function installDeterministicSendNativeApi(options?: {
           if (options?.rejectTurnStart && command.type === "thread.turn.start") {
             throw new Error("Turn start failed for test.");
           }
+          if (
+            options?.rejectGoalUpdate &&
+            !options.commitGoalBeforeReject &&
+            command.type === "thread.meta.update" &&
+            command.goal !== undefined
+          ) {
+            throw new Error("Goal update failed for test.");
+          }
           if (options?.projectThreadCommands && command.type === "thread.create") {
             const snapshot = addThreadToSnapshot(fixture.snapshot, command.threadId);
             fixture.snapshot = {
@@ -1471,14 +1483,35 @@ function installDeterministicSendNativeApi(options?: {
             const patch = Object.fromEntries(
               Object.entries(command).filter(([, value]) => value !== undefined),
             );
+            // Model the authoritative goal metadata returned by the server,
+            // including its compact Markdown reference for oversized objectives.
+            const goalPatch =
+              command.goal !== undefined
+                ? {
+                    goal:
+                      command.goal.length > THREAD_GOAL_INLINE_MAX_CHARS
+                        ? "Read this file: /state/thread-goals/goal.md"
+                        : command.goal,
+                    goalStartedAt: command.goal.trim() ? new Date().toISOString() : null,
+                    goalPausedAt: null,
+                  }
+                : {};
             fixture.snapshot = {
               ...fixture.snapshot,
               snapshotSequence: fixture.snapshot.snapshotSequence + 1,
               threads: fixture.snapshot.threads.map((thread) =>
-                thread.id === command.threadId ? { ...thread, ...patch } : thread,
+                thread.id === command.threadId ? { ...thread, ...patch, ...goalPatch } : thread,
               ),
             };
             useStore.getState().syncServerReadModel(fixture.snapshot);
+          }
+          if (
+            options?.rejectGoalUpdate &&
+            options.commitGoalBeforeReject &&
+            command.type === "thread.meta.update" &&
+            command.goal !== undefined
+          ) {
+            throw new Error("Goal update response lost for test.");
           }
           return { sequence: fixture.snapshot.snapshotSequence + 1 };
         },
@@ -15753,6 +15786,209 @@ describe("ChatView transcript geometry (full app)", () => {
         },
         { timeout: 8_000, interval: 16 },
       );
+    } finally {
+      await mounted.cleanup();
+      restoreNativeApi();
+    }
+  });
+
+  it.each([
+    { label: "short", goal: "Complete the first goal", paste: "none" },
+    { label: "oversized", goal: "Complete every step of this goal.\n".repeat(160), paste: "none" },
+    {
+      label: "collapsed objective",
+      goal: "Complete every step of this goal.\n".repeat(160),
+      paste: "objective",
+    },
+    {
+      label: "collapsed command",
+      goal: "Complete every step of this goal.\n".repeat(160),
+      paste: "command",
+    },
+  ])(
+    "persists a $label goal from the first message before starting the turn",
+    async ({ goal, paste }) => {
+      const restoreNativeApi = installDeterministicSendNativeApi({ projectThreadCommands: true });
+      useComposerDraftStore.getState().setProjectDraftThreadId(PROJECT_ID, THREAD_ID);
+      const mounted = await mountChatView({
+        viewport: DEFAULT_VIEWPORT,
+        snapshot: createDraftOnlySnapshot(),
+      });
+
+      try {
+        useComposerDraftStore
+          .getState()
+          .setPrompt(
+            THREAD_ID,
+            paste === "command" ? "" : paste === "objective" ? "/goal" : `/goal ${goal}`,
+          );
+        if (paste !== "none") {
+          useComposerDraftStore.getState().addPastedTexts(THREAD_ID, [
+            createPastedTextDraft({
+              id: "first-goal-paste",
+              createdAt: NOW_ISO,
+              text: paste === "command" ? `/goal ${goal}` : goal,
+            }),
+          ]);
+        }
+        const sendButton = await waitForSendButton();
+        sendButton.click();
+        await vi.waitFor(() => {
+          const commands = wsRequests
+            .map(readDispatchedCommand)
+            .filter((command) => command !== null);
+          const startIndex = commands.findIndex((command) => command.type === "thread.turn.start");
+          expect(startIndex).toBeGreaterThan(-1);
+          const goalIndex = commands.findIndex(
+            (command) => command.type === "thread.meta.update" && "goal" in command,
+          );
+          expect(goalIndex).toBeGreaterThan(-1);
+          expect(goalIndex).toBeLessThan(startIndex);
+          expect(commands[goalIndex]).toMatchObject({
+            threadId: THREAD_ID,
+            goal: goal.trim(),
+            goalStartBehavior: "defer",
+          });
+          expect(commands[startIndex]).toMatchObject({
+            message: { text: goal.trim() },
+          });
+          expect(commands.filter((command) => command.type === "thread.turn.start")).toHaveLength(
+            1,
+          );
+        });
+        await expect.element(page.getByTestId("composer-goal-header")).toBeVisible();
+        await expect.element(page.getByText("Pursuing goal", { exact: true })).toBeVisible();
+        const header = page.getByTestId("composer-goal-header").element();
+        expect(header.querySelector(".tabular-nums")?.textContent).toMatch(/^\d+s$/);
+        if (goal.length > THREAD_GOAL_INLINE_MAX_CHARS) {
+          expect(header.textContent).toContain("Read this file: /state/thread-goals/goal.md");
+        }
+      } finally {
+        await mounted.cleanup();
+        restoreNativeApi();
+      }
+    },
+  );
+
+  it.each([
+    { label: "draft", isDraft: true, commitGoalBeforeReject: false },
+    { label: "draft with a lost response", isDraft: true, commitGoalBeforeReject: true },
+    { label: "saved", isDraft: false, commitGoalBeforeReject: false },
+  ])(
+    "preserves a collapsed goal when saving fails on a $label thread and allows retry",
+    async ({ isDraft, commitGoalBeforeReject }) => {
+      const options = {
+        projectThreadCommands: true,
+        rejectGoalUpdate: true,
+        commitGoalBeforeReject,
+      };
+      const restoreNativeApi = installDeterministicSendNativeApi(options);
+      const emptySnapshot = createDraftOnlySnapshot();
+      if (isDraft) {
+        useComposerDraftStore.getState().setProjectDraftThreadId(PROJECT_ID, THREAD_ID);
+      }
+      const mounted = await mountChatView({
+        viewport: DEFAULT_VIEWPORT,
+        snapshot: isDraft ? emptySnapshot : addThreadToSnapshot(emptySnapshot, THREAD_ID),
+      });
+      const goal = "Keep the entire objective available for retry.\n".repeat(120);
+
+      try {
+        useComposerDraftStore.getState().setPrompt(THREAD_ID, "/goal");
+        useComposerDraftStore
+          .getState()
+          .addPastedTexts(THREAD_ID, [
+            createPastedTextDraft({ id: "retry-goal-paste", createdAt: NOW_ISO, text: goal }),
+          ]);
+        (await waitForSendButton()).click();
+        await vi.waitFor(() => {
+          const commands = wsRequests
+            .map(readDispatchedCommand)
+            .filter((command) => command !== null);
+          expect(
+            commands.filter(
+              (command) => command.type === "thread.meta.update" && "goal" in command,
+            ),
+          ).toHaveLength(1);
+          expect(useComposerDraftStore.getState().draftsByThreadId[THREAD_ID]).toMatchObject({
+            prompt: "/goal",
+            pastedTexts: [{ text: goal }],
+          });
+        });
+        await waitForLayout();
+        const commands = wsRequests
+          .map(readDispatchedCommand)
+          .filter((command) => command !== null);
+        expect(commands.some((command) => command.type === "thread.turn.start")).toBe(false);
+        expect(commands.some((command) => command.type === "thread.delete")).toBe(false);
+
+        options.rejectGoalUpdate = false;
+        (await waitForSendButton()).click();
+        await expect.element(page.getByText("Pursuing goal", { exact: true })).toBeVisible();
+        await vi.waitFor(() => {
+          const draft = useComposerDraftStore.getState().draftsByThreadId[THREAD_ID];
+          expect(draft?.prompt ?? "").toBe("");
+          expect(draft?.pastedTexts ?? []).toHaveLength(0);
+          const retryCommands = wsRequests
+            .map(readDispatchedCommand)
+            .filter((command) => command !== null);
+          const goalUpdates = retryCommands.filter(
+            (command) => command.type === "thread.meta.update" && "goal" in command,
+          );
+          expect(goalUpdates).toHaveLength(2);
+          const starts = retryCommands.filter((command) => command.type === "thread.turn.start");
+          expect(starts).toHaveLength(isDraft ? 1 : 0);
+          if (isDraft) {
+            expect(goalUpdates[1]).toMatchObject({ goal: goal.trim(), goalStartBehavior: "defer" });
+            expect(starts[0]).toMatchObject({ message: { text: goal.trim() } });
+          }
+        });
+      } finally {
+        await mounted.cleanup();
+        restoreNativeApi();
+      }
+    },
+  );
+
+  it("keeps a promoted draft goal paused when editing it before the first turn", async () => {
+    const restoreNativeApi = installDeterministicSendNativeApi();
+    useComposerDraftStore.getState().setProjectDraftThreadId(PROJECT_ID, THREAD_ID);
+    useComposerDraftStore.getState().setDraftThreadContext(THREAD_ID, { goal: "Original goal" });
+    const snapshot = addThreadToSnapshot(createDraftOnlySnapshot(), THREAD_ID);
+    const mounted = await mountChatView({
+      viewport: DEFAULT_VIEWPORT,
+      snapshot: {
+        ...snapshot,
+        threads: [
+          {
+            ...snapshot.threads[0]!,
+            goal: "Original goal",
+            goalStartedAt: NOW_ISO,
+            goalPausedAt: NOW_ISO,
+            session: null,
+            latestTurn: null,
+            messages: [],
+          },
+        ],
+      },
+    });
+
+    try {
+      useComposerDraftStore.getState().setPrompt(THREAD_ID, "/goal Updated goal");
+      (await waitForSendButton()).click();
+      await vi.waitFor(() => {
+        const commands = wsRequests
+          .map(readDispatchedCommand)
+          .filter((command) => command !== null);
+        const goalUpdates = commands.filter(
+          (command) => command.type === "thread.meta.update" && "goal" in command,
+        );
+        expect(goalUpdates).toHaveLength(1);
+        expect(goalUpdates[0]).toMatchObject({ goal: "Updated goal" });
+        expect(goalUpdates[0]).not.toHaveProperty("goalStartBehavior");
+        expect(useComposerDraftStore.getState().draftsByThreadId[THREAD_ID]?.prompt ?? "").toBe("");
+        expect(commands.filter((command) => command.type === "thread.turn.start")).toHaveLength(0);
+      });
     } finally {
       await mounted.cleanup();
       restoreNativeApi();

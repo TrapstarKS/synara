@@ -276,7 +276,7 @@ export function useComposerSlashCommands(input: {
   const persistThreadGoal = useCallback(
     async (
       goal: string,
-      options?: { readonly startBehavior?: ThreadGoalStartBehavior },
+      options: { readonly startBehavior?: ThreadGoalStartBehavior } = {},
     ): Promise<boolean> => {
       if (!isServerThread && activeThread) {
         // Draft threads have no server row yet: stage the goal locally so the
@@ -341,7 +341,7 @@ export function useComposerSlashCommands(input: {
   );
 
   const runGoalSlashCommand = useCallback(
-    async (args: string): Promise<string | null> => {
+    async (args: string): Promise<string | null | false> => {
       const action = parseGoalSlashCommandArgs(args);
       if (action.action === "show") {
         const currentGoal = activeThread?.goal?.trim();
@@ -358,7 +358,7 @@ export function useComposerSlashCommands(input: {
           title: "Thread goal is too long",
           description: `Keep the goal within ${THREAD_GOAL_MAX_CHARS.toLocaleString()} characters.`,
         });
-        return null;
+        return false;
       }
       if (action.action === "clear") {
         await clearThreadGoal();
@@ -380,17 +380,29 @@ export function useComposerSlashCommands(input: {
         editorActions.scheduleComposerFocus();
         return null;
       }
-      if (await persistThreadGoal(action.goal)) {
+      const draftThread = activeThread
+        ? useComposerDraftStore.getState().getDraftThread(activeThread.id)
+        : null;
+      const shouldStartFirstTurn =
+        !isServerThread ||
+        (Boolean(draftThread?.goal?.trim()) &&
+          activeThread?.goalPausedAt == null &&
+          activeThread?.session == null &&
+          activeThread?.latestTurn == null &&
+          activeThread?.messages.length === 0);
+      if (
+        await persistThreadGoal(action.goal, shouldStartFirstTurn ? { startBehavior: "defer" } : {})
+      ) {
         toastManager.add({ type: "success", title: "Thread goal updated" });
-        // Persisted threads start through thread.goal.continue. Draft threads have
-        // no server aggregate yet, so return the goal as their first user turn;
-        // ChatView promotes the draft and persists the goal before dispatching it.
-        return isServerThread ? null : action.goal;
+        // A draft's first goal starts with its first user turn, including a retry
+        // after promotion when the metadata acknowledgement was lost. Persisted
+        // conversations otherwise start through thread.goal.continue.
+        return shouldStartFirstTurn ? action.goal : null;
       }
-      return null;
+      return false;
     },
     [
-      activeThread?.goal,
+      activeThread,
       clearThreadGoal,
       editorActions,
       isServerThread,
@@ -976,6 +988,11 @@ export function useComposerSlashCommands(input: {
           return true;
         }
         const kickoffPrompt = await runGoalSlashCommand(slashInvocation.args);
+        if (kickoffPrompt === false) {
+          // Failed goals remain in the composer, including any collapsed text,
+          // so retrying cannot silently turn the objective into a normal message.
+          return true;
+        }
         if (kickoffPrompt !== null) {
           return kickoffPrompt;
         }

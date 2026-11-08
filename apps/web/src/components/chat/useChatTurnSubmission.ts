@@ -17,6 +17,7 @@ import { newMessageId, randomUUID } from "~/lib/utils";
 import { readNativeApi } from "~/nativeApi";
 import { resolveFollowUpDispatchMode } from "../../appSettings";
 import { useComposerDraftStore, type QueuedComposerChatTurn } from "../../composerDraftStore";
+import { parseComposerSlashInvocationForCommands } from "../../composerSlashCommands";
 import { appendAssistantSelectionsToPrompt } from "../../lib/assistantSelections";
 import { appendBrowserAnnotationsToPrompt } from "../../lib/browserAnnotations";
 import { appendPastedTextsToPrompt } from "../../lib/composerPastedText";
@@ -468,6 +469,7 @@ export function useChatTurnSubmission({
         pullRequestContexts: composerPullRequestContextsForSend,
       });
       let trimmedPromptForSend = trimmed;
+      let goalSourcePrompt: string | undefined;
       const restoredQueuedPlanDraftSource =
         queuedChatTurn === null &&
         restoredQueuedSourceProposedPlanRef.current?.threadId === activeThread.id &&
@@ -529,23 +531,40 @@ export function useChatTurnSubmission({
           });
         }
       }
-      const hasNoStructuredComposerContext =
+      const hasNoOtherComposerContext =
         composerImagesForSend.length === 0 &&
         composerFilesForSend.length === 0 &&
         composerAssistantSelectionsForSend.length === 0 &&
         composerBrowserAnnotationsForSend.length === 0 &&
         composerFileCommentsForSend.length === 0 &&
         sendableComposerTerminalContexts.length === 0 &&
-        sendableComposerPastedTexts.length === 0 &&
+        sendableComposerPullRequestContexts.length === 0 &&
         // Provider mentions are structured turn metadata, and automation definitions persist text only.
         selectedComposerMentionsForSend.length === 0;
-      const hasPromptOnlySendableContent = hasNoStructuredComposerContext;
-      if (hasPromptOnlySendableContent) {
-        const handledSlashCommand =
-          await lateSendHandlers.handleStandaloneSlashCommand(trimmedPromptForSend);
+      const hasPromptOnlySendableContent =
+        hasNoOtherComposerContext && sendableComposerPastedTexts.length === 0;
+      // A large paste is still authored goal text, even when the editor collapses
+      // the objective or the entire /goal command into a card. Only goals consume
+      // these cards; other slash commands keep the prompt-only restriction.
+      const promptWithPastedTexts =
+        hasNoOtherComposerContext && sendableComposerPastedTexts.length > 0
+          ? [trimmedPromptForSend, ...sendableComposerPastedTexts.map((pasted) => pasted.text)]
+              .filter((part) => part.trim().length > 0)
+              .join("\n\n")
+          : null;
+      const goalWithPastedTexts =
+        promptWithPastedTexts !== null &&
+        parseComposerSlashInvocationForCommands(promptWithPastedTexts, ["goal"]) !== null
+          ? promptWithPastedTexts
+          : null;
+      if (hasPromptOnlySendableContent || goalWithPastedTexts !== null) {
+        const handledSlashCommand = await lateSendHandlers.handleStandaloneSlashCommand(
+          goalWithPastedTexts ?? trimmedPromptForSend,
+        );
         if (typeof handledSlashCommand === "string") {
           // A draft thread has no server aggregate yet. `/goal <text>` persists
           // the staged goal and returns that text as the first real user turn.
+          goalSourcePrompt = promptForSend;
           promptForSend = handledSlashCommand;
           trimmedPromptForSend = handledSlashCommand.trim();
         } else if (handledSlashCommand) {
@@ -845,7 +864,9 @@ export function useChatTurnSubmission({
               ),
               composerFileCommentsSnapshot,
             ),
-            composerPastedTextsSnapshot,
+            // The goal kickoff already includes these texts. Keep their original
+            // snapshots for retry without appending the objective a second time.
+            goalSourcePrompt !== undefined ? [] : composerPastedTextsSnapshot,
           ),
           composerPullRequestContextsSnapshot,
         ),
@@ -1005,7 +1026,7 @@ export function useChatTurnSubmission({
         shouldResumeSettledLocalThread,
         currentActiveGitBranchForSend,
         queuedChatTurn,
-        promptForSend,
+        promptForSend: goalSourcePrompt ?? promptForSend,
         composerImagesSnapshot,
         composerFilesSnapshot,
         composerAssistantSelectionsSnapshot,

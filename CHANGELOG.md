@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- The first `/goal` message recognizes large objectives and complete commands held in collapsed paste cards. It saves the full goal before starting the turn, so the pursuit status and timer appear without repeating the command; oversized goals retain their Markdown representation.
+- Failed goal saves keep the original command and pasted text available for retry. An initial save failure no longer silently starts an ordinary turn or deletes the promoted thread.
+
 ## [1.0.17] — 2026-10-26
 
 **Remote computers opens from the sidebar on Windows too.**
