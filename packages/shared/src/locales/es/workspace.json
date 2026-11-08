@@ -1044,5 +1044,14 @@
   "openFileNamed": "Abrir {{file}}",
   "openFileOptions": "Opciones para abrir {{file}}",
   "activeSpaceLabel": "{{name}} · Activo",
-  "unknownSpace": "Espacio desconocido"
+  "unknownSpace": "Espacio desconocido",
+  "seedConversation": "Conversación inicial",
+  "seedConversation_hint": "Claude empieza cada hilo nuevo de este proyecto con estos mensajes ya en su historial. No aparecen en el chat. Se guarda en {{path}}.",
+  "seedConversation_user": "Usuario",
+  "seedConversation_agent": "Agente",
+  "seedConversation_role": "Autor del mensaje",
+  "seedConversation_message": "Mensaje",
+  "seedConversation_remove": "Quitar mensaje",
+  "seedConversation_add": "Añadir mensaje",
+  "seedConversation_saveFailed": "No se pudo guardar la conversación inicial"
 }

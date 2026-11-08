@@ -1,11 +1,22 @@
 // FILE: EditProjectDialog.tsx
-// Purpose: Edit a project's local name and its look (emoji, or icon and color) in one place.
+// Purpose: Edit a project's local name, its look (emoji, or icon and color), and the opening
+//          conversation Claude starts every new thread with.
 // Layer: UI component
 // Exports: EditProjectDialog, EditProjectValue
 
 import { useEffect, useId, useRef, useState } from "react";
 
+import {
+  PROJECT_SEED_CONVERSATION_PATH,
+  ProjectSeedConversation,
+  type ProjectSeedMessage,
+} from "@synara/contracts";
+import { Schema } from "effect";
+
+import { CentralIcon } from "~/lib/central-icons";
 import type { ProjectAppearance } from "~/lib/projectAppearance";
+import { readNativeApi } from "~/nativeApi";
+import { ComposerPickerSelectPopup } from "./chat/ComposerPickerMenuPopup";
 import { PROJECT_DIALOG_FIELD_CONTROL_CLASS_NAME } from "./CreateGitHubProjectFields";
 import { ProjectAppearancePicker } from "./ProjectAppearancePicker";
 import { ProjectSidebarIcon } from "./ProjectSidebarIcon";
@@ -17,9 +28,13 @@ import {
   DialogPanel,
   DialogPopup,
   DialogTitle,
+  dialogFieldLabelClassName,
 } from "./ui/dialog";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "./ui/input-group";
 import { Popover, PopoverPopup, PopoverTrigger } from "./ui/popover";
+import { Select, SelectItem, SelectTrigger, SelectValue } from "./ui/select";
+import { Textarea } from "./ui/textarea";
+import { toastManager } from "./ui/toast";
 import { useTranslation } from "~/i18n";
 
 export interface EditProjectValue {
@@ -50,7 +65,7 @@ export function EditProjectDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogPopup className="max-w-md">
+      <DialogPopup className="max-w-lg">
         <DialogHeader>
           <DialogTitle>{t("workspace:editProject")}</DialogTitle>
         </DialogHeader>
@@ -95,8 +110,48 @@ function EditProjectForm({
     return () => window.cancelAnimationFrame(frame);
   }, [nameInputId]);
 
+  // null while the project's seed file loads; a missing or unreadable file starts empty.
+  const [seedMessages, setSeedMessages] = useState<ProjectSeedMessage[] | null>(null);
+  const [seedDirty, setSeedDirty] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    const api = readNativeApi();
+    const load = api
+      ? api.projects
+          .readFile({ cwd, relativePath: PROJECT_SEED_CONVERSATION_PATH })
+          .then((result) => [...decodeSeedConversation(result.contents).messages])
+      : Promise.resolve([]);
+    void load
+      .catch(() => [])
+      .then((messages) => {
+        if (!cancelled) setSeedMessages(messages);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [cwd]);
+
+  const updateSeedMessages = (next: ProjectSeedMessage[]) => {
+    setSeedMessages(next);
+    setSeedDirty(true);
+  };
+
   const save = () => {
     onSave({ name: name.trim(), appearance });
+    // Only an edited conversation is written, so a failed load never overwrites the file.
+    const api = readNativeApi();
+    if (seedDirty && seedMessages && api) {
+      const messages = seedMessages.filter((message) => message.text.trim() !== "");
+      void api.projects
+        .writeFile({
+          cwd,
+          relativePath: PROJECT_SEED_CONVERSATION_PATH,
+          contents: `${JSON.stringify({ messages }, null, 2)}\n`,
+        })
+        .catch(() =>
+          toastManager.add({ type: "error", title: t("workspace:seedConversation_saveFailed") }),
+        );
+    }
     onOpenChange(false);
   };
 
@@ -160,6 +215,7 @@ function EditProjectForm({
             />
           </PopoverPopup>
         </Popover>
+        <SeedConversationEditor messages={seedMessages} onChange={updateSeedMessages} />
       </DialogPanel>
       <DialogFooter>
         <Button variant="outline" size="sm" onClick={() => onOpenChange(false)}>
@@ -170,5 +226,93 @@ function EditProjectForm({
         </Button>
       </DialogFooter>
     </>
+  );
+}
+
+const decodeSeedConversation = Schema.decodeUnknownSync(
+  Schema.fromJsonString(ProjectSeedConversation),
+);
+
+function SeedConversationEditor({
+  messages,
+  onChange,
+}: {
+  messages: ProjectSeedMessage[] | null;
+  onChange: (messages: ProjectSeedMessage[]) => void;
+}) {
+  const { t } = useTranslation();
+  const labelId = useId();
+  const roleLabel = (role: ProjectSeedMessage["role"]) =>
+    role === "user" ? t("workspace:seedConversation_user") : t("workspace:seedConversation_agent");
+  const updateAt = (index: number, patch: Partial<ProjectSeedMessage>) =>
+    onChange(messages!.map((message, i) => (i === index ? { ...message, ...patch } : message)));
+
+  return (
+    <div className="mt-4 space-y-2" role="group" aria-labelledby={labelId}>
+      <div>
+        <span id={labelId} className={`block ${dialogFieldLabelClassName} text-ui text-foreground`}>
+          {t("workspace:seedConversation")}
+        </span>
+        <p className="text-muted-foreground text-ui-xs">
+          {t("workspace:seedConversation_hint", { path: PROJECT_SEED_CONVERSATION_PATH })}
+        </p>
+      </div>
+      {messages === null ? null : (
+        <>
+          <div className="max-h-80 space-y-2 overflow-y-auto">
+            {messages.map((message, index) => (
+              // Rows have no stable id; index keys are fine for an append/remove-only list
+              // whose rows own no uncontrolled state.
+              <div key={index} className="flex items-start gap-2">
+                <Select
+                  value={message.role}
+                  onValueChange={(next) => {
+                    if (next === "user" || next === "assistant") updateAt(index, { role: next });
+                  }}
+                >
+                  <SelectTrigger
+                    aria-label={t("workspace:seedConversation_role")}
+                    className="w-28 shrink-0"
+                  >
+                    <SelectValue>{roleLabel(message.role)}</SelectValue>
+                  </SelectTrigger>
+                  <ComposerPickerSelectPopup align="start">
+                    <SelectItem value="user">{roleLabel("user")}</SelectItem>
+                    <SelectItem value="assistant">{roleLabel("assistant")}</SelectItem>
+                  </ComposerPickerSelectPopup>
+                </Select>
+                <Textarea
+                  size="sm"
+                  aria-label={t("workspace:seedConversation_message")}
+                  value={message.text}
+                  onChange={(event) => updateAt(index, { text: event.target.value })}
+                />
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label={t("workspace:seedConversation_remove")}
+                  onClick={() => onChange(messages.filter((_, i) => i !== index))}
+                >
+                  <CentralIcon name="trash-can" className="size-4" aria-hidden="true" />
+                </Button>
+              </div>
+            ))}
+          </div>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() =>
+              onChange([
+                ...messages,
+                { role: messages.at(-1)?.role === "user" ? "assistant" : "user", text: "" },
+              ])
+            }
+          >
+            <CentralIcon name="plus-medium" className="size-4" aria-hidden="true" />
+            {t("workspace:seedConversation_add")}
+          </Button>
+        </>
+      )}
+    </div>
   );
 }

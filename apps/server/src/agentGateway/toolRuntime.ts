@@ -79,6 +79,8 @@ export interface ToolEntry {
    * permission: capability checks, approval and audit all apply unchanged.
    */
   readonly discoveryOnly?: boolean;
+  /** Providers that neither see this tool in `tools/list` nor may call it. */
+  readonly hiddenFrom?: ReadonlySet<ProviderKind>;
 }
 
 export interface McpToolEntry<Context, Capability extends string> {

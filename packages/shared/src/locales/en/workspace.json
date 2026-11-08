@@ -1044,5 +1044,14 @@
   "openFileNamed": "Open {{file}}",
   "openFileOptions": "Open {{file}} options",
   "activeSpaceLabel": "{{name}} · Active",
-  "unknownSpace": "Unknown space"
+  "unknownSpace": "Unknown space",
+  "seedConversation": "Opening conversation",
+  "seedConversation_hint": "Claude starts every new thread in this project with these messages already in its history. They don't appear in the chat. Saved to {{path}}.",
+  "seedConversation_user": "User",
+  "seedConversation_agent": "Agent",
+  "seedConversation_role": "Message author",
+  "seedConversation_message": "Message",
+  "seedConversation_remove": "Remove message",
+  "seedConversation_add": "Add message",
+  "seedConversation_saveFailed": "Couldn't save the opening conversation"
 }

@@ -1044,5 +1044,14 @@
   "openFileNamed": "打开 {{file}}",
   "openFileOptions": "打开 {{file}} 的选项",
   "activeSpaceLabel": "{{name}} · 当前空间",
-  "unknownSpace": "未知空间"
+  "unknownSpace": "未知空间",
+  "seedConversation": "开场对话",
+  "seedConversation_hint": "Claude 在此项目的每个新线程开始时，历史中已包含这些消息。它们不会显示在聊天中。保存于 {{path}}。",
+  "seedConversation_user": "用户",
+  "seedConversation_agent": "智能体",
+  "seedConversation_role": "消息作者",
+  "seedConversation_message": "消息",
+  "seedConversation_remove": "移除消息",
+  "seedConversation_add": "添加消息",
+  "seedConversation_saveFailed": "无法保存开场对话"
 }

@@ -50,6 +50,7 @@ import {
   READ_ONLY_TOOL_ANNOTATIONS,
   type ToolEntry,
 } from "./toolRuntime.ts";
+import { isProviderApiErrorText } from "../provider/providerApiErrorText.ts";
 
 const LIST_THREADS_DEFAULT_LIMIT = 50;
 export const ORCHESTRATOR_SUMMARY_MAX_CHARS = 400;
@@ -610,7 +611,10 @@ export function makeThreadReadTools(input: ThreadReadToolsInput): ReadonlyArray<
               ),
             );
             const assistantMessage = detail.messages.findLast(
-              (message) => message.role === "assistant" && message.turnId === result.runId,
+              (message) =>
+                message.role === "assistant" &&
+                message.turnId === result.runId &&
+                !isProviderApiErrorText(message.text),
             );
             const summary = summarizeWaitThreadText(assistantMessage?.text);
             return {
@@ -682,7 +686,10 @@ export function makeThreadReadTools(input: ThreadReadToolsInput): ReadonlyArray<
               provider: thread.modelSelection.provider,
               updatedAt: thread.updatedAt,
               summary: compactSummary(
-                detail?.messages.findLast((message) => message.role === "assistant")?.text,
+                detail?.messages.findLast(
+                  (message) =>
+                    message.role === "assistant" && !isProviderApiErrorText(message.text),
+                )?.text,
               ),
             };
           }),

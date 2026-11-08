@@ -153,6 +153,7 @@ import { makeThreadDiagnosticTools } from "../threadDiagnosticTools.ts";
 import { makeAgentGatewayUsageTools } from "../usageTools.ts";
 import { makeAgentGatewayKanbanTools } from "../kanbanTools.ts";
 import { makeAgentGatewayTodoTools } from "../todoTools.ts";
+import { makeSeedConversationTools } from "../seedConversationTools.ts";
 import { makeAgentGatewayInlineVisualTools } from "../inlineVisualTools.ts";
 import { TodoService } from "../../todo/Services/TodoService.ts";
 import { isServerBetaFeatureEnabled } from "../../betaFeatureGate.ts";
@@ -1959,6 +1960,7 @@ export const makeAgentGateway = Effect.gen(function* () {
     ...browserTools,
     ...mcpTools,
     ...kanbanTools,
+    ...makeSeedConversationTools({ snapshotQuery, requireThreadShell }),
     // Same switch as the todo.* RPCs: a build without Tasks offers agents no to-do tools.
     ...(isServerBetaFeatureEnabled("tasks") ? todoTools : []),
     // Shared policy enables inline visuals in both Stable and Beta.

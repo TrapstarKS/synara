@@ -5942,9 +5942,17 @@ await agent("Draft the spec", { label: "delta-agent", phase: "Two" });
       assistantError: undefined,
       expected: "failed",
     },
+    {
+      label: "safeguard refusal ends quietly",
+      isError: true,
+      assistantError: "invalid_request",
+      expected: "completed",
+      refusal: true,
+    },
   ] as const)(
     "vendor result is_error boundary: $label",
-    ({ isError, assistantError, expected }) => {
+    ({ isError, assistantError, expected, ...rest }) => {
+      const refusal = "refusal" in rest;
       const harness = makeHarness();
       return Effect.gen(function* () {
         const adapter = yield* ClaudeAdapter;
@@ -5971,7 +5979,15 @@ await agent("Draft the spec", { label: "delta-agent", phase: "Two" });
           ...(assistantError !== undefined ? { error: assistantError } : {}),
           message: {
             id: "vendor-error-flag-message",
-            content: [{ type: "text", text: "Synthetic boundary fixture" }],
+            ...(refusal ? { model: "<synthetic>", stop_reason: "refusal" } : {}),
+            content: [
+              {
+                type: "text",
+                text: refusal
+                  ? "API Error: safeguards flagged this session [cyber]"
+                  : "Synthetic boundary fixture",
+              },
+            ],
           },
         } as unknown as SDKMessage);
         harness.query.emit({
@@ -5994,6 +6010,7 @@ await agent("Draft the spec", { label: "delta-agent", phase: "Two" });
         if (completed?.type === "turn.completed") {
           assert.equal(String(completed.turnId), String(turn.turnId));
           assert.equal(completed.payload.state, expected);
+          if (refusal) assert.equal(completed.payload.errorMessage, undefined);
         }
         assert.equal(
           events.some((event) => event.type === "runtime.error"),

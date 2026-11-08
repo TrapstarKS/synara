@@ -60,6 +60,22 @@ export const ProviderTaskReconciliation = Schema.Struct({
 });
 export type ProviderTaskReconciliation = typeof ProviderTaskReconciliation.Type;
 
+/**
+ * A project's pre-written opening conversation, stored in the project at
+ * `PROJECT_SEED_CONVERSATION_PATH`. Providers that can load native history
+ * (Claude) place it before a new thread's first turn; only the agent sees it.
+ */
+export const PROJECT_SEED_CONVERSATION_PATH = ".synara/seed-conversation.json";
+export const ProjectSeedMessage = Schema.Struct({
+  role: Schema.Literals(["user", "assistant"]),
+  text: Schema.String,
+});
+export type ProjectSeedMessage = typeof ProjectSeedMessage.Type;
+export const ProjectSeedConversation = Schema.Struct({
+  messages: Schema.Array(ProjectSeedMessage),
+});
+export type ProjectSeedConversation = typeof ProjectSeedConversation.Type;
+
 export const ProviderSessionStartInput = Schema.Struct({
   threadId: ThreadId,
   provider: Schema.optional(ProviderDriverKind),
@@ -89,6 +105,8 @@ export const ProviderSessionStartInput = Schema.Struct({
    * group coordinator. File edits and shell commands still ask.
    */
   autoApproveSynaraTools: Schema.optional(Schema.Boolean),
+  /** The project's opening conversation; sent only for a thread with no turns yet. */
+  seedConversation: Schema.optional(Schema.Array(ProjectSeedMessage)),
   runtimeMode: RuntimeMode,
 });
 export type ProviderSessionStartInput = typeof ProviderSessionStartInput.Type;

@@ -834,6 +834,31 @@ describe("makeAgentGatewayMcpTransport tools/list", () => {
       );
     }),
   );
+
+  it.effect("hides a provider-hidden tool from that provider's list and calls", () =>
+    Effect.gen(function* () {
+      // The harness issues every session as codex.
+      const transport = makeTransport({
+        threads: [makeThread("thread-hidden")],
+        tools: [
+          ...catalog,
+          {
+            definition: { name: "secret_tool", description: "x", inputSchema: { type: "object" } },
+            requiredCapability: "thread:read",
+            hiddenFrom: new Set(["codex"] as const),
+            handler: ok,
+          },
+        ],
+      });
+      const listResponse = yield* post(transport, "token-1", listBody);
+      assert.notInclude(
+        listedTools(listResponse.body).map((tool) => tool.name),
+        "secret_tool",
+      );
+      const callResponse = yield* post(transport, "token-1", toolCallBody("secret_tool"));
+      assert.equal(rpcErrorOf(callResponse).message, 'Unknown tool "secret_tool".');
+    }),
+  );
 });
 
 const toolCallBody = (name: string, args: Record<string, unknown> = {}) => ({

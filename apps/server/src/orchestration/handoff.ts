@@ -1,6 +1,8 @@
 import type { OrchestrationMessage, OrchestrationThread } from "@synara/contracts";
 import { unicodeSafeEndOffset } from "@synara/shared/text";
 
+import { isProviderApiErrorText } from "../provider/providerApiErrorText.ts";
+
 const RECENT_MESSAGE_COUNT = 6;
 const EARLIER_MESSAGE_CHAR_LIMIT = 320;
 const RECENT_MESSAGE_CHAR_LIMIT = 2_400;
@@ -112,19 +114,26 @@ export function listPriorTranscriptMessages(
   });
 }
 
+function isProviderApiErrorMessage(message: Pick<OrchestrationMessage, "role" | "text">) {
+  return message.role === "assistant" && isProviderApiErrorText(message.text);
+}
+
 function buildImportedMessagesBootstrap(input: {
   thread: Pick<OrchestrationThread, "title" | "branch" | "worktreePath">;
   importedMessages: ReadonlyArray<OrchestrationMessage>;
   intro: string;
   maxChars: number;
 }): TranscriptBootstrap | null {
-  if (input.importedMessages.length === 0) {
+  const importedMessages = input.importedMessages.filter(
+    (message) => !isProviderApiErrorMessage(message),
+  );
+  if (importedMessages.length === 0) {
     return null;
   }
 
   const maxChars = Math.min(Math.max(0, input.maxChars), BOOTSTRAP_TRANSCRIPT_CHAR_BUDGET);
-  const earlierMessages = input.importedMessages.slice(0, -RECENT_MESSAGE_COUNT);
-  const recentMessages = input.importedMessages.slice(-RECENT_MESSAGE_COUNT);
+  const earlierMessages = importedMessages.slice(0, -RECENT_MESSAGE_COUNT);
+  const recentMessages = importedMessages.slice(-RECENT_MESSAGE_COUNT);
   const sections: string[] = [input.intro, `Original conversation title: ${input.thread.title}`];
   const excerpts: Array<{ start: number; end: number; shortened: boolean }> = [];
 
@@ -219,7 +228,7 @@ function buildImportedMessagesBootstrap(input: {
   const includedExcerpts = excerpts.filter((excerpt) => excerpt.start < retainedChars);
   return {
     text,
-    omittedMessages: input.importedMessages.length - includedExcerpts.length,
+    omittedMessages: importedMessages.length - includedExcerpts.length,
     shortenedMessages: includedExcerpts.filter(
       (excerpt) => excerpt.shortened || excerpt.end > retainedChars,
     ).length,

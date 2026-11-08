@@ -195,6 +195,9 @@ const SYNARA_GATEWAY_OWNED_TOOL_NAMES = [
   "synara_create_todo",
   "synara_list_todos",
   "synara_update_todo",
+  // Opening conversation (seedConversationTools.ts; hidden from Claude)
+  "synara_read_project_seed_conversation",
+  "synara_set_project_seed_conversation",
   // Inline visuals (inlineVisualTools.ts; available in Stable and Beta)
   "synara_show_visual",
   // Thread write tools (Layers/AgentGateway.ts)

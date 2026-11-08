@@ -114,6 +114,30 @@ describe("buildPriorTranscriptBootstrapText", () => {
     },
   );
 
+  it("leaves Claude API error text out of the replayed transcript", () => {
+    const messages = [
+      message(0, "user", "first ask"),
+      message(1, "assistant", "first answer"),
+      message(2, "user", "second ask"),
+      message(
+        3,
+        "assistant",
+        "API Error: Opus 5.5's safeguards flagged this session. Details: [cyber]",
+      ),
+      message(4, "user", "current"),
+    ];
+    const text = buildPriorTranscriptBootstrapText(thread(messages), "message-4");
+
+    expect(text).toContain("second ask");
+    expect(text).not.toContain("API Error");
+    expect(
+      buildPriorTranscriptBootstrapText(
+        thread([message(3, "assistant", "API Error: x")]),
+        undefined,
+      ),
+    ).toBeNull();
+  });
+
   it("keeps every message with a plain summary header when under budget", () => {
     const messages = Array.from({ length: 10 }, (_, index) =>
       message(index, index % 2 === 0 ? "user" : "assistant", `marker-${index} short message`),

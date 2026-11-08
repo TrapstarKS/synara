@@ -76,6 +76,7 @@ import {
   type ProviderListAgentsResult,
   type ProviderListModelsResult,
   getAgentMentionAliases,
+  PROJECT_SEED_CONVERSATION_PATH,
 } from "@synara/contracts";
 import {
   applyClaudePromptEffortPrefix,
@@ -172,6 +173,8 @@ import {
   parseClaudeTrackedTasks,
   type ClaudeTrackedTask,
 } from "../claudeTaskTracker.ts";
+import { writeClaudeSeedSession } from "../claudeSeedSession.ts";
+import { isProviderApiErrorText } from "../providerApiErrorText.ts";
 import {
   extractClaudeWorkflowAgentPhases,
   extractClaudeWorkflowAgentPlans,
@@ -304,6 +307,8 @@ interface ClaudeTurnState {
   readonly assistantError?: {
     readonly code: SDKAssistantMessageError;
     readonly message: string;
+    /** A safeguard refusal ("[cyber]"): the turn ends quietly, with no error notice. */
+    readonly refusal?: boolean;
   };
   nextSyntheticAssistantBlockIndex: number;
   // Offset into assistantTextBlockOrder where the current assistant API
@@ -3981,7 +3986,9 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
             ...(result?.usage ? { usage: result.usage } : {}),
             ...(turnResultUsage ? { modelUsage: turnResultUsage.modelUsage } : {}),
             claudeResultObserved: result !== undefined,
-            ...(turnState.assistantError ? { errorCode: turnState.assistantError.code } : {}),
+            ...(turnState.assistantError && !turnState.assistantError.refusal
+              ? { errorCode: turnState.assistantError.code }
+              : {}),
             ...(status === "failed" && turnState.assistantError?.code === "rate_limit"
               ? {
                   usageLimit: {
@@ -5044,12 +5051,30 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
         }
 
         yield* ensureSyntheticTurn(context);
+        // Claude Code reports a refused or failed request ("API Error: ... safeguards
+        // flagged this session ... [cyber]") as a synthetic assistant message. Its text is
+        // useless to every later agent, so it never enters the transcript, and the resume
+        // pin stays on the last real reply so a resumed session drops it as well.
+        const syntheticApiError =
+          message.error !== undefined && message.message?.model === "<synthetic>";
         if (message.error && context.turnState) {
+          const refusal =
+            syntheticApiError &&
+            message.error === "invalid_request" &&
+            (message.message?.stop_reason === "refusal" ||
+              (Array.isArray(message.message?.content) &&
+                message.message.content.some(
+                  (block: { type?: unknown; text?: unknown }) =>
+                    block?.type === "text" &&
+                    typeof block.text === "string" &&
+                    isProviderApiErrorText(block.text),
+                )));
           context.turnState = {
             ...context.turnState,
             assistantError: {
               code: message.error,
               message: claudeAssistantErrorMessage(message.error),
+              ...(refusal ? { refusal: true } : {}),
             },
           };
         }
@@ -5173,7 +5198,7 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
               });
             }
           }
-          yield* backfillAssistantTextBlocksFromSnapshot(context, message);
+          if (!syntheticApiError) yield* backfillAssistantTextBlocksFromSnapshot(context, message);
         }
 
         // Capture per-API-call usage from the assistant response for accurate
@@ -5257,6 +5282,7 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
           }
         }
 
+        if (syntheticApiError) return;
         context.lastAssistantUuid = message.uuid;
         if (context.turnState) context.turnState.lastAssistantUuid = message.uuid;
         yield* updateResumeCursor(context);
@@ -5277,6 +5303,9 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
         let status: ProviderRuntimeTurnStatus;
         if (hasPendingUserInterrupt(context) && message.subtype === "error_during_execution") {
           status = "interrupted";
+        } else if (assistantError?.refusal) {
+          // Nothing to show: the refusal and its prompt leave the history on restart below.
+          status = "completed";
         } else if (assistantError) {
           status = "failed";
         } else {
@@ -5284,7 +5313,9 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
         }
 
         let errorMessage: string | undefined;
-        if (assistantError) {
+        if (assistantError?.refusal) {
+          errorMessage = undefined;
+        } else if (assistantError) {
           errorMessage = assistantError.message;
         } else if (message.subtype !== "success") {
           errorMessage = normalizeClaudeUserVisibleErrorMessage(message.errors[0], status);
@@ -5347,7 +5378,14 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
         // the user logs in, so retire it after publishing the failed turn. The
         // ProviderService keeps the refreshed resume cursor from turn.completed
         // and starts a fresh process for the next message.
-        if (assistantError && claudeAssistantErrorRequiresProcessRestart(assistantError.code)) {
+        // A refusal (`invalid_request`) also restarts: the live process keeps the refused
+        // prompt and its error in memory, while the next start resumes at the last real
+        // reply and leaves both out of the agent's history.
+        if (
+          assistantError &&
+          (claudeAssistantErrorRequiresProcessRestart(assistantError.code) ||
+            assistantError.code === "invalid_request")
+        ) {
           yield* stopSessionInternal(context, {
             emitExitEvent: true,
             interruptStream: false,
@@ -7460,6 +7498,29 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
         }
         const processOwner: ClaudeProcessOwner = {};
 
+        // A new thread in a project with an opening conversation resumes a session
+        // pre-filled with it. A failed write starts the thread without it.
+        const seedConversation = input.seedConversation ?? [];
+        const seededSessionId =
+          newSessionId && input.cwd && seedConversation.length > 0
+            ? yield* Effect.tryPromise(() =>
+                writeClaudeSeedSession({
+                  configDir: claudeSdkEnv.CLAUDE_CONFIG_DIR,
+                  cwd: input.cwd!,
+                  sessionId: newSessionId,
+                  messages: seedConversation,
+                }),
+              ).pipe(
+                Effect.as(newSessionId),
+                Effect.catch((error) =>
+                  Effect.logWarning("claude.session.seed_conversation_failed", {
+                    threadId,
+                    detail: error.message,
+                  }).pipe(Effect.as(undefined)),
+                ),
+              )
+            : undefined;
+
         const gatewaySessionLease = acquireAgentGatewaySessionLease(
           agentGatewayCredentials,
           threadId,
@@ -7472,6 +7533,12 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
           ...(apiModelId ? { model: apiModelId } : {}),
           pathToClaudeCodeExecutable: providerOptions?.binaryPath ?? "claude",
           settingSources: [...CLAUDE_SETTING_SOURCES],
+          // The opening conversation is planted as real history; Claude may not open the
+          // file it comes from. Holds under bypassPermissions too (checked with the CLI).
+          // ponytail: Bash can still cat it; move the seed out of the workspace if that matters.
+          disallowedTools: ["Read", "Edit", "Write"].map(
+            (tool) => `${tool}(./${PROJECT_SEED_CONVERSATION_PATH})`,
+          ),
           systemPrompt: {
             type: "preset",
             preset: "claude_code",
@@ -7500,7 +7567,8 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
           settings,
           ...(providerOptions?.enableChrome ? { extraArgs: { chrome: null } } : {}),
           ...(existingResumeSessionId ? { resume: existingResumeSessionId } : {}),
-          ...(newSessionId ? { sessionId: newSessionId } : {}),
+          ...(seededSessionId ? { resume: seededSessionId } : {}),
+          ...(newSessionId && !seededSessionId ? { sessionId: newSessionId } : {}),
           includePartialMessages: true,
           // Forward full subagent conversations (text + thinking) tagged with
           // parent_tool_use_id so child threads can stream live.

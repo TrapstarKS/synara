@@ -556,6 +556,19 @@ layer("MindService", (it) => {
       if (long._tag === "MindInvalidTextError") {
         assert.strictEqual(long.reason, "tooLong");
       }
+      const providerError = yield* Effect.flip(
+        service.remember(
+          rememberRequest(
+            projectId,
+            "API Error: Claude Code is unable to respond: safeguards flagged this session [cyber]",
+            { turnId: "turn-provider-error" },
+          ),
+        ),
+      );
+      assert.strictEqual(providerError._tag, "MindInvalidTextError");
+      if (providerError._tag === "MindInvalidTextError") {
+        assert.strictEqual(providerError.reason, "providerError");
+      }
       assert.strictEqual(yield* repository.count({ projectId }), 0);
     }),
   );

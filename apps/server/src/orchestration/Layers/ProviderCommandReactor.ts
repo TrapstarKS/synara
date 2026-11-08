@@ -7,6 +7,7 @@ import { AgentGatewaySessionRegistry } from "../../agentGateway/Services/AgentGa
 import { ComputerService } from "../../computer/Services/ComputerService";
 import { providerWorkspaceChanged } from "../projectRelocationPaths.ts";
 import { resolveForkSourceCutoff } from "../forkSourceCutoff.ts";
+import { readProjectSeedConversation } from "../projectSeedConversation.ts";
 // FILE: ProviderCommandReactor.ts
 // Purpose: Routes orchestration intents into provider sessions and maintains replay-safe context.
 // Layer: Orchestration provider reactor
@@ -2775,11 +2776,19 @@ const make = Effect.gen(function* () {
             ),
             Effect.catch(() => Effect.succeed(false)),
           );
+    // A brand-new thread opens with the project's pre-written conversation. Forks and
+    // sidechats already carry their source's history. The adapter skips it when it resumes.
+    const workspaceRoot = Option.getOrUndefined(workspaceProject)?.workspaceRoot;
+    const seedConversation =
+      workspaceRoot && thread.latestTurn === null && !thread.forkSourceThreadId
+        ? yield* Effect.promise(() => readProjectSeedConversation(workspaceRoot))
+        : [];
     const providerSessionOptions = {
       threadId,
       providerInstanceId: desiredProviderInstanceId,
       ...(effectiveCwd ? { cwd: effectiveCwd } : {}),
       ...(additionalDirectories.length > 0 ? { additionalDirectories } : {}),
+      ...(seedConversation.length > 0 ? { seedConversation } : {}),
       modelSelection: desiredRoutedModelSelection,
       providerOptions: resolvedProviderOptions,
       ...(options?.enableComputerControl !== undefined

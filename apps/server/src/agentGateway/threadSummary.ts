@@ -14,6 +14,7 @@ import type {
   OrchestrationThreadShell,
 } from "@synara/contracts";
 import { splitsSurrogatePair, unicodeSafeEndOffset } from "@synara/shared/text";
+import { isProviderApiErrorText } from "../provider/providerApiErrorText.ts";
 
 export type AgentThreadStatus =
   | "working"
@@ -412,7 +413,10 @@ export function summarizeThreadDetail(input: {
 }): AgentThreadDetail {
   const { thread } = input;
   const page = paginateThreadMessages({
-    messages: thread.messages,
+    // Provider refusal text ("API Error: ... [cyber]") is never useful to a reading agent.
+    messages: thread.messages.filter(
+      (message) => !(message.role === "assistant" && isProviderApiErrorText(message.text)),
+    ),
     cursor: input.cursor,
     messageLimit: input.messageLimit,
     maxMessageChars: input.maxMessageChars,

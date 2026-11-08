@@ -154,6 +154,7 @@ export function makeAgentGatewayMcpTransport(input: {
               // Discovery-only tools stay callable by exact name — toolsByName
               // is built from the unfiltered catalog — but do not advertise.
               .filter((tool) => tool.discoveryOnly !== true)
+              .filter((tool) => tool.hiddenFrom?.has(context.callerProvider) !== true)
               .map(
                 (tool) =>
                   servedDefinitionByToolName.get(tool.definition.name) ?? {
@@ -188,7 +189,9 @@ export function makeAgentGatewayMcpTransport(input: {
                 ),
               ),
             );
-          const tool = toolsByName.get(toolName);
+          const listedTool = toolsByName.get(toolName);
+          const tool =
+            listedTool?.hiddenFrom?.has(context.callerProvider) === true ? undefined : listedTool;
           if (!tool) {
             // Entirely-unknown names stay INVALID_PARAMS — except a computer
             // tool the caller's session was never granted: that is a

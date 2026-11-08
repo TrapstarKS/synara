@@ -40,6 +40,7 @@ import {
   MindSecretRejectedError,
   MindTextExistsError,
 } from "../Errors.ts";
+import { isProviderApiErrorText } from "../../provider/providerApiErrorText.ts";
 import { isMindSecret } from "../secretPatterns.ts";
 import {
   INITIAL_WEIGHT,
@@ -360,6 +361,15 @@ const makeMindService = Effect.gen(function* () {
               new MindInvalidTextError({
                 reason: "tooLong",
                 message: `Memory text is ${normalized.length} characters after trimming; keep it at ${MIND_MEMORY_TEXT_MAX_CHARS} or fewer.`,
+              }),
+            );
+          }
+          if (isProviderApiErrorText(normalized)) {
+            return yield* Effect.fail(
+              new MindInvalidTextError({
+                reason: "providerError",
+                message:
+                  "Memory text quotes a provider API error or safeguard refusal and was rejected; it is not a fact worth remembering.",
               }),
             );
           }
@@ -919,6 +929,15 @@ const makeMindService = Effect.gen(function* () {
               }),
             );
           }
+          if (isProviderApiErrorText(normalized)) {
+            return yield* Effect.fail(
+              new MindInvalidTextError({
+                reason: "providerError",
+                message:
+                  "Memory text quotes a provider API error or safeguard refusal and was rejected; it is not a fact worth remembering.",
+              }),
+            );
+          }
           if (isMindSecret(normalized)) {
             return yield* Effect.fail(
               new MindSecretRejectedError({
@@ -1088,6 +1107,15 @@ const makeMindService = Effect.gen(function* () {
               new MindInvalidTextError({
                 reason: "tooLong",
                 message: `Profile text is ${nextText.length} characters after trimming; keep it at ${MIND_PROFILE_TEXT_MAX_CHARS} or fewer.`,
+              }),
+            );
+          }
+          if (isProviderApiErrorText(nextText)) {
+            return yield* Effect.fail(
+              new MindInvalidTextError({
+                reason: "providerError",
+                message:
+                  "Profile text quotes a provider API error or safeguard refusal and was rejected; it is not a fact worth remembering.",
               }),
             );
           }

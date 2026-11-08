@@ -8,7 +8,7 @@ import { Schema } from "effect";
 export class MindInvalidTextError extends Schema.TaggedErrorClass<MindInvalidTextError>()(
   "MindInvalidTextError",
   {
-    reason: Schema.Literals(["empty", "tooLong"]),
+    reason: Schema.Literals(["empty", "tooLong", "providerError"]),
     message: Schema.String,
   },
 ) {}
