@@ -205,6 +205,8 @@ function composeCodexInputWithFileAttachments(input: {
     attachments: input.attachments,
     attachmentsDir: input.attachmentsDir,
     include: "all-files",
+    // Images travel as localImage inputs; the prompt only names their references.
+    nativeImages: true,
   });
 }
 

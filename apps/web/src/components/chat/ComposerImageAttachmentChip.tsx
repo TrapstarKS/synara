@@ -4,9 +4,11 @@
 // Depends on: composer draft image metadata, shared chip styles, and expanded image preview helpers.
 
 import { WindowIcon } from "~/lib/icons";
+import { cn } from "~/lib/utils";
 import { type ComposerImageAttachment } from "../../composerDraftStore";
 import { normalizeComposerImageSource } from "../../lib/composerImageSource";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { AttachmentReferenceTag } from "./AttachmentReferenceTag";
 import { AttachmentRemoveButton } from "./AttachmentRemoveButton";
 import {
   DRAFT_ATTACHMENT_WARNING_DESCRIPTION,
@@ -21,6 +23,9 @@ interface ComposerImageAttachmentChipProps {
   nonPersisted: boolean;
   onExpandImage: (preview: ExpandedImagePreview) => void;
   onRemoveImage: (imageId: string) => void;
+  /** Stable message reference ("image1"); renders an insert tag when set. */
+  referenceLabel?: string | undefined;
+  onInsertReference?: ((token: string) => void) | undefined;
 }
 
 export function ComposerImageAttachmentChip({
@@ -29,6 +34,8 @@ export function ComposerImageAttachmentChip({
   nonPersisted,
   onExpandImage,
   onRemoveImage,
+  referenceLabel,
+  onInsertReference,
 }: ComposerImageAttachmentChipProps) {
   const { t } = useTranslation();
 
@@ -106,6 +113,16 @@ export function ComposerImageAttachmentChip({
           </Tooltip>
         )}
 
+        {referenceLabel ? (
+          <AttachmentReferenceTag
+            label={referenceLabel}
+            onInsert={onInsertReference}
+            className={cn(
+              "absolute top-1.5 bg-black/60 text-white/90 hover:bg-black/75 hover:text-white",
+              nonPersisted ? "left-8" : "left-1.5",
+            )}
+          />
+        ) : null}
         <AttachmentRemoveButton
           size="sm"
           label={t("chat:removeAppSnapFrom", { value0: appName })}
@@ -147,6 +164,13 @@ export function ComposerImageAttachmentChip({
         </Tooltip>
       )}
 
+      {referenceLabel ? (
+        <AttachmentReferenceTag
+          label={referenceLabel}
+          onInsert={onInsertReference}
+          className="absolute bottom-1 right-1 bg-black/60 text-white/90 hover:bg-black/75 hover:text-white"
+        />
+      ) : null}
       <AttachmentRemoveButton
         size="md"
         label={t("workspace:remove", { value0: image.name })}

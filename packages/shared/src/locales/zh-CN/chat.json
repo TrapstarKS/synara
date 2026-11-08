@@ -1064,5 +1064,8 @@
   "antigravityTimeout_custom": "自定义",
   "antigravityTimeout_customPlaceholder": "自定义，例如 90m 或 3h",
   "antigravityTimeout_invalid": "请使用分钟或小时，例如 45m、3h 或 1h30m（最长 168h）。",
-  "antigravityTimeout_unlimitedWarning": "不设限制时，卡住的运行会一直持续到你手动停止。仅对新运行生效。"
+  "antigravityTimeout_unlimitedWarning": "不设限制时，卡住的运行会一直持续到你手动停止。仅对新运行生效。",
+  "attachmentReference_insert": "将 {{value0}} 插入消息",
+  "attachmentReference_copy": "复制 {{value0}}",
+  "attachmentReference_copied": "已复制"
 }

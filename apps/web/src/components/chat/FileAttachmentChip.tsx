@@ -3,6 +3,7 @@
 // Layer: Chat attachment presentation
 // Depends on: shared byte formatting, chat attachment types, and compact chip styles.
 
+import type { ReactNode } from "react";
 import { formatBytes } from "@synara/shared/formatBytes";
 
 import { basenameOfPath } from "~/file-icons";
@@ -12,6 +13,7 @@ import { type ChatFileAttachment } from "../../types";
 import { COMPOSER_ATTACHMENT_CHIP_CLASS_NAME } from "../composerInlineChip";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { AttachmentCard } from "./AttachmentCard";
+import { AttachmentReferenceTag } from "./AttachmentReferenceTag";
 import { AttachmentRemoveButton } from "./AttachmentRemoveButton";
 import {
   DRAFT_ATTACHMENT_WARNING_DESCRIPTION,
@@ -58,6 +60,9 @@ interface FileAttachmentChipProps {
   className?: string;
   nonPersisted?: boolean;
   variant?: FileAttachmentChipVariant;
+  /** Stable message reference ("file1"); renders an insert/copy tag when set. */
+  referenceLabel?: string | undefined;
+  onInsertReference?: ((token: string) => void) | undefined;
 }
 
 // Builds the short sub-label shown on composer cards, preferring precise
@@ -107,11 +112,13 @@ function FileAttachmentPillTrigger({
   onRemove,
   className,
   nonPersisted,
+  referenceTag,
 }: {
   file: ChatFileAttachment;
   onRemove?: ((fileId: string) => void) | undefined;
   className?: string | undefined;
   nonPersisted: boolean;
+  referenceTag: ReactNode;
 }) {
   const { t } = useTranslation();
 
@@ -128,6 +135,7 @@ function FileAttachmentPillTrigger({
         <FileIcon className="size-3.5 shrink-0 text-muted-foreground/90" />
         <span className="min-w-0 truncate">{file.name}</span>
         <span className="shrink-0 text-muted-foreground/70">{formatBytes(file.sizeBytes)}</span>
+        {referenceTag}
         {nonPersisted ? <DraftAttachmentWarningIcon /> : null}
       </span>
       {onRemove ? (
@@ -148,11 +156,16 @@ export function FileAttachmentChip({
   className,
   nonPersisted: nonPersistedProp,
   variant: variantProp,
+  referenceLabel,
+  onInsertReference,
 }: FileAttachmentChipProps) {
   const nonPersisted = nonPersistedProp ?? false;
   const variant = variantProp ?? "pill";
   const detail = fileAttachmentDetail(file);
   const typeLabel = fileAttachmentTypeLabel(file);
+  const referenceTag = referenceLabel ? (
+    <AttachmentReferenceTag label={referenceLabel} onInsert={onInsertReference} />
+  ) : null;
   const trigger =
     variant === "card" ? (
       <AttachmentCard
@@ -172,6 +185,7 @@ export function FileAttachmentChip({
         subtitle={
           <>
             <span className="truncate uppercase">{typeLabel}</span>
+            {referenceTag}
             {nonPersisted ? <DraftAttachmentWarningIcon /> : null}
           </>
         }
@@ -184,6 +198,7 @@ export function FileAttachmentChip({
         onRemove={onRemove}
         className={className}
         nonPersisted={nonPersisted}
+        referenceTag={referenceTag}
       />
     );
 

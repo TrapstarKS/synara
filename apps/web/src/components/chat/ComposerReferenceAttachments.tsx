@@ -39,6 +39,8 @@ interface ComposerReferenceAttachmentsProps {
   onRemovePullRequestContext?: (contextId: string) => void;
   onRemoveFile: (fileId: string) => void;
   onRemoveImage: (imageId: string) => void;
+  /** Inserts an attachment reference token (`[image1]`) into the prompt. */
+  onInsertReference?: (token: string) => void;
 }
 
 export function ComposerReferenceAttachments({
@@ -59,6 +61,7 @@ export function ComposerReferenceAttachments({
   onRemovePullRequestContext,
   onRemoveFile,
   onRemoveImage,
+  onInsertReference,
 }: ComposerReferenceAttachmentsProps) {
   const pastedTexts = pastedTextsProp ?? [];
   const pullRequestContexts = pullRequestContextsProp ?? [];
@@ -107,10 +110,17 @@ export function ComposerReferenceAttachments({
           onRemove={() => onRemovePullRequestContext?.(context.id)}
         />
       ))}
-      {files.map((file) => (
-        <FileAttachmentChip key={file.id} file={file} variant="card" onRemove={onRemoveFile} />
+      {files.map((file, index) => (
+        <FileAttachmentChip
+          key={file.id}
+          file={file}
+          variant="card"
+          onRemove={onRemoveFile}
+          referenceLabel={onInsertReference ? `file${index + 1}` : undefined}
+          onInsertReference={onInsertReference}
+        />
       ))}
-      {images.map((image) => (
+      {images.map((image, index) => (
         <ComposerImageAttachmentChip
           key={image.id}
           image={image}
@@ -118,6 +128,8 @@ export function ComposerReferenceAttachments({
           nonPersisted={nonPersistedImageIdSet.has(image.id)}
           onExpandImage={onExpandImage}
           onRemoveImage={onRemoveImage}
+          referenceLabel={onInsertReference ? `image${index + 1}` : undefined}
+          onInsertReference={onInsertReference}
         />
       ))}
     </div>

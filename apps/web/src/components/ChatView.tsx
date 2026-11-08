@@ -5279,6 +5279,20 @@ export default function ChatView({
     scheduleComposerFocus,
   });
 
+  // Attachment reference tags insert `[image1]` at the caret, padded so it stays one word.
+  const insertAttachmentReferenceInComposer = useCallback(
+    (token: string) => {
+      const snapshot = composerEditorRef.current?.readSnapshot();
+      const value = snapshot?.value ?? promptRef.current;
+      const cursor = snapshot?.expandedCursor ?? value.length;
+      const before = value.slice(0, cursor);
+      const after = value.slice(cursor);
+      const insertion = `${before.length > 0 && !/\s$/.test(before) ? " " : ""}${token}${/^\s/.test(after) ? "" : " "}`;
+      applyPromptReplacement(cursor, cursor, insertion);
+    },
+    [applyPromptReplacement, composerEditorRef, promptRef],
+  );
+
   // A visual's follow-up choice is the reader's next message: sent as is on an
   // empty composer, added under a draft (and left for the reader) otherwise.
   const onSendVisualChoice = useCallback(
@@ -6775,6 +6789,7 @@ export default function ChatView({
                       onRemovePullRequestContext={removeComposerPullRequestContextFromDraft}
                       onRemoveFile={removeComposerFile}
                       onRemoveImage={removeComposerImage}
+                      onInsertReference={insertAttachmentReferenceInComposer}
                     />
                   )}
                 {/* Keep chrome mounted; reset only the editor's undo history per chat. */}

@@ -4,6 +4,10 @@
 // Depends on: attachmentStore path resolution and shared byte formatting.
 
 import type { ChatAttachment, ChatFileAttachment, ChatImageAttachment } from "@synara/contracts";
+import {
+  attachmentReferenceLabels,
+  formatAttachmentReferenceToken,
+} from "@synara/shared/attachmentReferences";
 import { formatBytes } from "@synara/shared/formatBytes";
 
 import { resolveProviderAttachmentPath } from "./providerAttachmentPaths.ts";
@@ -30,15 +34,28 @@ function quotePromptValue(value: string): string {
 }
 
 // Produces a stable path-reference block for regular files and selected non-native image types.
+// Every entry carries the message's stable reference token ([image1], [file1]) so a
+// prompt that says "compare [image1] with [file2]" resolves the same way for every provider.
 export function buildFileAttachmentsPromptBlock(input: {
   readonly attachments: ReadonlyArray<ChatAttachment> | undefined;
   readonly attachmentsDir: string;
   readonly include: "all-files" | "non-pdf-files";
   readonly includeImage?: (attachment: ChatImageAttachment) => boolean;
+  /** The caller delivers non-projected images natively; list their references too. */
+  readonly nativeImages?: boolean;
 }): string | null {
+  const labels = attachmentReferenceLabels(input.attachments);
+  const token = (attachment: ChatAttachment) => {
+    const label = labels.get(attachment.id);
+    return label ? `${formatAttachmentReferenceToken(label)} ` : "";
+  };
   const lines: string[] = [];
+  const nativeImageLines: string[] = [];
   for (const attachment of input.attachments ?? []) {
     if (!isProjectedFileAttachment(attachment, input.include, input.includeImage)) {
+      if (input.nativeImages && attachment.type === "image") {
+        nativeImageLines.push(`- ${token(attachment)}${quotePromptValue(attachment.name)}`);
+      }
       continue;
     }
     const attachmentPath = resolveProviderAttachmentPath({
@@ -50,20 +67,32 @@ export function buildFileAttachmentsPromptBlock(input: {
       continue;
     }
     lines.push(
-      `- ${quotePromptValue(attachment.name)} - ${attachment.mimeType} - ${formatBytes(attachment.sizeBytes)} - ${attachmentPath}`,
+      `- ${token(attachment)}${quotePromptValue(attachment.name)} - ${attachment.mimeType} - ${formatBytes(attachment.sizeBytes)} - ${attachmentPath}`,
     );
   }
 
-  if (lines.length === 0) {
-    return null;
+  const blocks: string[] = [];
+  if (nativeImageLines.length > 0) {
+    blocks.push(
+      [
+        "<attached_images>",
+        "The user attached these image(s) to this message, in order; they may refer to them by label.",
+        ...nativeImageLines,
+        "</attached_images>",
+      ].join("\n"),
+    );
   }
-
-  return [
-    "<attached_files>",
-    "The user attached the following file(s), saved on disk. Read/extract them with your tools as needed; do not assume their contents.",
-    ...lines,
-    "</attached_files>",
-  ].join("\n");
+  if (lines.length > 0) {
+    blocks.push(
+      [
+        "<attached_files>",
+        "The user attached the following file(s), saved on disk. Read/extract them with your tools as needed; do not assume their contents.",
+        ...lines,
+        "</attached_files>",
+      ].join("\n"),
+    );
+  }
+  return blocks.length > 0 ? blocks.join("\n\n") : null;
 }
 
 export function appendFileAttachmentsPromptBlock(input: {
@@ -72,12 +101,14 @@ export function appendFileAttachmentsPromptBlock(input: {
   readonly attachmentsDir: string;
   readonly include: "all-files" | "non-pdf-files";
   readonly includeImage?: (attachment: ChatImageAttachment) => boolean;
+  readonly nativeImages?: boolean;
 }): string | undefined {
   const fileBlock = buildFileAttachmentsPromptBlock({
     attachments: input.attachments,
     attachmentsDir: input.attachmentsDir,
     include: input.include,
     ...(input.includeImage ? { includeImage: input.includeImage } : {}),
+    ...(input.nativeImages ? { nativeImages: true } : {}),
   });
   return fileBlock ? `${input.text ?? ""}${input.text ? "\n\n" : ""}${fileBlock}` : input.text;
 }

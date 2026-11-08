@@ -1804,6 +1804,7 @@ function buildUserMessageEffect(
       include: "all-files",
       includeImage: (attachment) =>
         !SUPPORTED_CLAUDE_IMAGE_MIME_TYPES.has(attachment.mimeType.toLowerCase()),
+      nativeImages: true,
     });
     if (fileBlock) {
       sdkContent.push({ type: "text", text: fileBlock });

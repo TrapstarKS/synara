@@ -62,4 +62,18 @@ describe("FileAttachmentChip", () => {
     expect(markup).toContain("scratch.txt");
     expect(markup).toContain("TXT");
   });
+
+  it("shows the stable reference token only when a label is given", () => {
+    const file = {
+      type: "file" as const,
+      id: "notes",
+      name: "notes.txt",
+      mimeType: "text/plain",
+      sizeBytes: 5,
+    };
+    expect(
+      renderToStaticMarkup(<FileAttachmentChip file={file} referenceLabel="file2" />),
+    ).toContain("[file2]");
+    expect(renderToStaticMarkup(<FileAttachmentChip file={file} />)).not.toContain("[file");
+  });
 });

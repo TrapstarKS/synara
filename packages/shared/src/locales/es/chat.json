@@ -1064,5 +1064,8 @@
   "antigravityTimeout_custom": "Personalizado",
   "antigravityTimeout_customPlaceholder": "Personalizado, p. ej. 90m o 3h",
   "antigravityTimeout_invalid": "Usa minutos u horas, p. ej. 45m, 3h o 1h30m (hasta 168h).",
-  "antigravityTimeout_unlimitedWarning": "Sin límite, una ejecución atascada sigue hasta que la detengas. Se aplica a nuevas ejecuciones."
+  "antigravityTimeout_unlimitedWarning": "Sin límite, una ejecución atascada sigue hasta que la detengas. Se aplica a nuevas ejecuciones.",
+  "attachmentReference_insert": "Insertar {{value0}} en el mensaje",
+  "attachmentReference_copy": "Copiar {{value0}}",
+  "attachmentReference_copied": "Copiado"
 }

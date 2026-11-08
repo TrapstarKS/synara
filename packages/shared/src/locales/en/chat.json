@@ -1064,5 +1064,8 @@
   "antigravityTimeout_custom": "Custom",
   "antigravityTimeout_customPlaceholder": "Custom, e.g. 90m or 3h",
   "antigravityTimeout_invalid": "Use minutes or hours, e.g. 45m, 3h or 1h30m (up to 168h).",
-  "antigravityTimeout_unlimitedWarning": "Without a limit, a stuck run keeps going until you stop it. Applies to new runs."
+  "antigravityTimeout_unlimitedWarning": "Without a limit, a stuck run keeps going until you stop it. Applies to new runs.",
+  "attachmentReference_insert": "Insert {{value0}} into the message",
+  "attachmentReference_copy": "Copy {{value0}}",
+  "attachmentReference_copied": "Copied"
 }

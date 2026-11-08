@@ -2183,6 +2183,15 @@ describe("ClaudeAdapterLive", () => {
             data: "AQIDBA==",
           },
         },
+        {
+          type: "text",
+          text: [
+            "<attached_images>",
+            "The user attached these image(s) to this message, in order; they may refer to them by label.",
+            '- [image1] "diagram.png"',
+            "</attached_images>",
+          ].join("\n"),
+        },
       ]);
     }).pipe(
       Effect.provideService(Random.Random, makeDeterministicRandomService()),
@@ -2245,7 +2254,7 @@ describe("ClaudeAdapterLive", () => {
           text: [
             "<attached_files>",
             "The user attached the following file(s), saved on disk. Read/extract them with your tools as needed; do not assume their contents.",
-            `- \"diagram.svg\" - image/svg+xml - 11 B - ${attachmentPath}`,
+            `- [image1] \"diagram.svg\" - image/svg+xml - 11 B - ${attachmentPath}`,
             "</attached_files>",
           ].join("\n"),
         },

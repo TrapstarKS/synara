@@ -1075,3 +1075,12 @@ computer awake either for the server lifetime or while an agent turn is running.
 The server owns a `caffeinate -dims -w <server PID>` assertion; switching off or
 shutting down terminates it, deleting the last active thread releases its agent
 lease, and the native PID watch releases it if the server crashes. It does not change persistent macOS power settings.
+
+## Attachment references
+
+Every image and file on a user message gets a stable reference, `[image1]`, `[image2]`, `[file1]` and so on, counted per kind in the message's persisted attachment order (`packages/shared/src/attachmentReferences.ts`). Because the labels come only from that stored order, the same message keeps the same labels after a restart, resume, handoff, compaction or regeneration.
+
+- Claude and Codex receive supported images natively, plus an `<attached_images>` block that names each image by its label. Files and unsupported images are listed in `<attached_files>` with their label and server-resolved path.
+- Antigravity has no image input, so images are listed with their on-disk paths like files.
+- In the composer, the tag on each attachment inserts its token at the caret. In the transcript, the tag copies the token. Clicking the thumbnail still opens the preview.
+- Paths come only from the server-side attachment resolver. An attachment id that resolves outside the attachment store is skipped and never projected into a prompt.

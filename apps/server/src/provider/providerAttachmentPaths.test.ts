@@ -285,6 +285,51 @@ describe("provider attachment paths", () => {
     expect(exit._tag).toBe("Failure");
   });
 
+  it("labels prompt references stably and never projects a traversal id outside the store", () => {
+    const attachmentsDir = makeRoot();
+    fs.writeFileSync(path.join(attachmentsDir, "thread-1-notes.txt"), "data");
+    const outsideRoot = makeRoot();
+    const outside = path.join(outsideRoot, "secret.txt");
+    fs.writeFileSync(outside, "secret");
+    const attachments: ChatAttachment[] = [
+      {
+        type: "image",
+        id: "thread-1-shot",
+        name: "shot.png",
+        mimeType: "image/png",
+        sizeBytes: 4,
+      },
+      {
+        type: "file",
+        id: "thread-1-notes",
+        name: "notes.txt",
+        mimeType: "text/plain",
+        sizeBytes: 4,
+      },
+      {
+        type: "file",
+        id: `../${path.basename(outsideRoot)}/secret`,
+        name: "secret.txt",
+        mimeType: "text/plain",
+        sizeBytes: 4,
+      },
+    ];
+
+    const prompt = buildFileAttachmentsPromptBlock({
+      attachments,
+      attachmentsDir,
+      include: "all-files",
+      nativeImages: true,
+    });
+
+    expect(prompt).toContain('- [image1] "shot.png"');
+    expect(prompt).toContain(
+      `- [file1] "notes.txt" - text/plain - 4 B - ${path.join(attachmentsDir, "thread-1-notes.txt")}`,
+    );
+    expect(prompt).not.toContain(outside);
+    expect(prompt).not.toContain("secret.txt");
+  });
+
   it("rejects a claimed managed attachment whose storage object is missing", async () => {
     const attachmentsDir = makeRoot();
     const id = "att_v2_04000000000000000000000000000000";

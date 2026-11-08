@@ -2548,6 +2548,8 @@ const makeAntigravityAdapter = (dependencies: AntigravityAdapterDependencies = {
           attachments: input.attachments,
           attachmentsDir: serverConfig.attachmentsDir,
           include: "all-files",
+          // agy -p has no image input; images become disk paths its tools can open.
+          includeImage: () => true,
         });
         const normalizedPrompt = trim(prompt);
         if (!normalizedPrompt) {

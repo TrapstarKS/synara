@@ -14,6 +14,7 @@ import {
   type TurnId,
 } from "@synara/contracts";
 import { isLocalAbsolutePath } from "@synara/shared/path";
+import { attachmentReferenceLabels } from "@synara/shared/attachmentReferences";
 import { pluralize } from "~/i18n/pluralize";
 import { LegendList, type LegendListRef } from "@legendapp/list/react";
 import {
@@ -108,6 +109,7 @@ import { EditedFileRow } from "./EditedFileRow";
 import { MessageActionButton, MESSAGE_ACTION_ICON_CLASS_NAME } from "./MessageActionButton";
 import { MessageCopyButton } from "./MessageCopyButton";
 import { AssistantSelectionsSummaryChip } from "./AssistantSelectionsSummaryChip";
+import { AttachmentReferenceTag } from "./AttachmentReferenceTag";
 import { FileAttachmentChip } from "./FileAttachmentChip";
 import { FileCommentsSummaryChip } from "./FileCommentsSummaryChip";
 import { BrowserAnnotationStrip } from "./BrowserAnnotationStrip";
@@ -2069,6 +2071,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
       {row.kind === "message" &&
         row.message.role === "user" &&
         (() => {
+          const attachmentReferences = attachmentReferenceLabels(row.message.attachments);
           const userImages = (row.message.attachments ?? []).filter(
             (
               attachment,
@@ -2225,7 +2228,11 @@ export const MessagesTimeline = memo(function MessagesTimeline({
                   {userFiles.length > 0 && (
                     <div className="mb-1 flex max-w-[280px] flex-wrap justify-end gap-1.5 self-end">
                       {userFiles.map((file) => (
-                        <FileAttachmentChip key={file.id} file={file} />
+                        <FileAttachmentChip
+                          key={file.id}
+                          file={file}
+                          referenceLabel={attachmentReferences.get(file.id)}
+                        />
                       ))}
                     </div>
                   )}
@@ -2240,6 +2247,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
                         <UserImageAttachmentThumbnail
                           key={image.id}
                           image={image}
+                          referenceLabel={attachmentReferences.get(image.id)}
                           userImages={userImages}
                           onImageExpand={onImageExpand}
                           onTimelineImageLoad={
@@ -3816,6 +3824,7 @@ const UserImageAttachmentThumbnail = memo(function UserImageAttachmentThumbnail(
   onImageExpand: (preview: ExpandedImagePreview) => void;
   onTimelineImageLoad: () => void;
   resolvedTheme: "light" | "dark";
+  referenceLabel?: string | undefined;
 }) {
   const { t } = useTranslation();
 
@@ -3827,41 +3836,49 @@ const UserImageAttachmentThumbnail = memo(function UserImageAttachmentThumbnail(
     onError: onImageError,
   } = useExecutionImageSource(props.image.previewUrl);
   return (
-    <button
-      type="button"
-      className="flex size-15 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-border/70 bg-background/82 text-left shadow-[0_1px_0_rgba(255,255,255,0.2)_inset] transition-colors hover:bg-background/94"
-      aria-label={t("chat:preview", { value0: props.image.name })}
-      title={props.image.name}
-      onClick={() => {
-        const preview = buildExpandedImagePreview(props.userImages, props.image.id);
-        if (!preview) return;
-        props.onImageExpand(preview);
-      }}
-    >
-      {props.image.previewUrl && !imageError ? (
-        <img
-          ref={imageRef}
-          src={imageSrc}
-          alt={props.image.name}
-          className="size-full object-cover"
-          onLoad={(event) => {
-            if (onImageLoad(event)) props.onTimelineImageLoad();
-          }}
-          onError={(event) => {
-            if (onImageError(event)) props.onTimelineImageLoad();
-          }}
-        />
-      ) : (
-        <div className="flex size-full items-center justify-center">
-          <FileEntryIcon
-            pathValue={props.image.name}
-            kind="file"
-            theme={props.resolvedTheme}
-            className="size-4 opacity-70"
+    <span className="relative shrink-0">
+      <button
+        type="button"
+        className="flex size-15 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-border/70 bg-background/82 text-left shadow-[0_1px_0_rgba(255,255,255,0.2)_inset] transition-colors hover:bg-background/94"
+        aria-label={t("chat:preview", { value0: props.image.name })}
+        title={props.image.name}
+        onClick={() => {
+          const preview = buildExpandedImagePreview(props.userImages, props.image.id);
+          if (!preview) return;
+          props.onImageExpand(preview);
+        }}
+      >
+        {props.image.previewUrl && !imageError ? (
+          <img
+            ref={imageRef}
+            src={imageSrc}
+            alt={props.image.name}
+            className="size-full object-cover"
+            onLoad={(event) => {
+              if (onImageLoad(event)) props.onTimelineImageLoad();
+            }}
+            onError={(event) => {
+              if (onImageError(event)) props.onTimelineImageLoad();
+            }}
           />
-        </div>
-      )}
-    </button>
+        ) : (
+          <div className="flex size-full items-center justify-center">
+            <FileEntryIcon
+              pathValue={props.image.name}
+              kind="file"
+              theme={props.resolvedTheme}
+              className="size-4 opacity-70"
+            />
+          </div>
+        )}
+      </button>
+      {props.referenceLabel ? (
+        <AttachmentReferenceTag
+          label={props.referenceLabel}
+          className="absolute bottom-1 right-1 bg-black/60 text-white/90 hover:bg-black/75 hover:text-white"
+        />
+      ) : null}
+    </span>
   );
 });
 

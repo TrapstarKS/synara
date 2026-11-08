@@ -380,6 +380,10 @@
       "types": "./src/providerCliProfiles.ts",
       "import": "./src/providerCliProfiles.ts"
     },
+    "./attachmentReferences": {
+      "types": "./src/attachmentReferences.ts",
+      "import": "./src/attachmentReferences.ts"
+    },
     "./formatBytes": {
       "types": "./src/formatBytes.ts",
       "import": "./src/formatBytes.ts"
