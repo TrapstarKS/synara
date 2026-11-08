@@ -4,7 +4,7 @@
 
 ### Fixed
 
-- Turning Claude's Chrome option on or off no longer stops existing Claude threads from continuing with "native session storage is incompatible".
+- Claude threads started before 1.0.18, or before Claude's Chrome option was toggled, continue again instead of failing with "native session storage is incompatible".
 
 ## [1.0.18] — 2026-11-08
 

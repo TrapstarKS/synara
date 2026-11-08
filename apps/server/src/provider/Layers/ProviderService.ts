@@ -559,6 +559,9 @@ function continuationOwningProviderOptions(
     permissionMode: _permissionMode,
     ...owning
   } = options.claudeAgent;
+  // A blank binary resolves to "claude", so older rows that stored the default
+  // explicitly still match a launch that leaves it unset.
+  if (owning.binaryPath?.trim() === "claude") delete owning.binaryPath;
   return Object.keys(owning).length > 0 ? owning : undefined;
 }
 

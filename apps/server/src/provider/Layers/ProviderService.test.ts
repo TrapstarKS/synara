@@ -3008,7 +3008,6 @@ routing.layer("ProviderServiceLive routing", (it) => {
         threadId,
         providerOptions: {
           claudeAgent: {
-            binaryPath: "claude",
             homePath,
             enableArtifacts: true,
             enableChrome: false,
