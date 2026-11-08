@@ -745,6 +745,13 @@ managedAttachmentsLegacyLayer("managed attachment migration after private migrat
         [151, "ProjectionTurnsWorkspaceInitialization"],
         [152, "ProjectionThreadsForkSourceMessage"],
         [153, "ProjectionMessageTurnActivityIndex"],
+        [154, "AccountUsageSync"],
+        [155, "AccountUsageSyncIdentity"],
+        [156, "RemoteDeviceTrust"],
+        [157, "RemoteConnectionPreferences"],
+        [158, "RemoteAccessControls"],
+        [159, "ProjectionThreadsUsageLimitRecovery"],
+        [160, "AuthAccessOrigin"],
       ]);
 
       const tracker = yield* trackerRows(sql);
@@ -850,6 +857,13 @@ managedAttachmentsLegacyLayer("managed attachment migration after private migrat
           { migration_id: 151, name: "ProjectionTurnsWorkspaceInitialization" },
           { migration_id: 152, name: "ProjectionThreadsForkSourceMessage" },
           { migration_id: 153, name: "ProjectionMessageTurnActivityIndex" },
+          { migration_id: 154, name: "AccountUsageSync" },
+          { migration_id: 155, name: "AccountUsageSyncIdentity" },
+          { migration_id: 156, name: "RemoteDeviceTrust" },
+          { migration_id: 157, name: "RemoteConnectionPreferences" },
+          { migration_id: 158, name: "RemoteAccessControls" },
+          { migration_id: 159, name: "ProjectionThreadsUsageLimitRecovery" },
+          { migration_id: 160, name: "AuthAccessOrigin" },
         ],
       );
       const groupConfigColumns = yield* sql<{ readonly name: string }>`
@@ -1035,6 +1049,13 @@ agentGatewayRetentionLegacyLayer(
           [151, "ProjectionTurnsWorkspaceInitialization"],
           [152, "ProjectionThreadsForkSourceMessage"],
           [153, "ProjectionMessageTurnActivityIndex"],
+          [154, "AccountUsageSync"],
+          [155, "AccountUsageSyncIdentity"],
+          [156, "RemoteDeviceTrust"],
+          [157, "RemoteConnectionPreferences"],
+          [158, "RemoteAccessControls"],
+          [159, "ProjectionThreadsUsageLimitRecovery"],
+          [160, "AuthAccessOrigin"],
         ]);
 
         const columns = yield* sql<{ readonly name: string }>`
@@ -1183,6 +1204,13 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
         [151, "ProjectionTurnsWorkspaceInitialization"],
         [152, "ProjectionThreadsForkSourceMessage"],
         [153, "ProjectionMessageTurnActivityIndex"],
+        [154, "AccountUsageSync"],
+        [155, "AccountUsageSyncIdentity"],
+        [156, "RemoteDeviceTrust"],
+        [157, "RemoteConnectionPreferences"],
+        [158, "RemoteAccessControls"],
+        [159, "ProjectionThreadsUsageLimitRecovery"],
+        [160, "AuthAccessOrigin"],
       ]);
 
       const tracker = yield* trackerRows(sql);
@@ -1272,6 +1300,13 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
           [151, "ProjectionTurnsWorkspaceInitialization"],
           [152, "ProjectionThreadsForkSourceMessage"],
           [153, "ProjectionMessageTurnActivityIndex"],
+          [154, "AccountUsageSync"],
+          [155, "AccountUsageSyncIdentity"],
+          [156, "RemoteDeviceTrust"],
+          [157, "RemoteConnectionPreferences"],
+          [158, "RemoteAccessControls"],
+          [159, "ProjectionThreadsUsageLimitRecovery"],
+          [160, "AuthAccessOrigin"],
         ],
       );
 
@@ -1415,6 +1450,13 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
         [151, "ProjectionTurnsWorkspaceInitialization"],
         [152, "ProjectionThreadsForkSourceMessage"],
         [153, "ProjectionMessageTurnActivityIndex"],
+        [154, "AccountUsageSync"],
+        [155, "AccountUsageSyncIdentity"],
+        [156, "RemoteDeviceTrust"],
+        [157, "RemoteConnectionPreferences"],
+        [158, "RemoteAccessControls"],
+        [159, "ProjectionThreadsUsageLimitRecovery"],
+        [160, "AuthAccessOrigin"],
       ]);
 
       const tracker = yield* trackerRows(sql);
@@ -1500,6 +1542,13 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
           [151, "ProjectionTurnsWorkspaceInitialization"],
           [152, "ProjectionThreadsForkSourceMessage"],
           [153, "ProjectionMessageTurnActivityIndex"],
+          [154, "AccountUsageSync"],
+          [155, "AccountUsageSyncIdentity"],
+          [156, "RemoteDeviceTrust"],
+          [157, "RemoteConnectionPreferences"],
+          [158, "RemoteAccessControls"],
+          [159, "ProjectionThreadsUsageLimitRecovery"],
+          [160, "AuthAccessOrigin"],
         ],
       );
       const preservedSpaces = yield* sql<{ readonly spaceId: string }>`

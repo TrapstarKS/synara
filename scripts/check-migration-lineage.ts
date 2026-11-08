@@ -1,3 +1,4 @@
+import { ACCOUNT_MIGRATION_LINEAGES } from "../apps/server/src/persistence/AccountMigrationLineage.ts";
 // FILE: check-migration-lineage.ts
 // Purpose: Fail closed when a released migration's (id, name) tracker identity changes.
 // Layer: CI preflight
@@ -53,6 +54,9 @@ export interface MigrationLineageAllowance {
  * not supposed to reach this list — append a migration instead.
  */
 const HANDLED_RELEASED_DIVERGENCES: readonly MigrationLineageAllowance[] = [
+  ...ACCOUNT_MIGRATION_LINEAGES.flatMap(({ prefix, tail }) =>
+    tail.map((name, index) => ({ id: prefix + index + 1, name })),
+  ),
   // v0.0.15 and older recorded these two at 17/18 before the slots were reused.
   // `LAST_SHARED_LINEAGE_MIGRATION_ID` sits at 16 precisely because of them: a
   // divergence above that boundary takes the replay path, and every migration
@@ -101,6 +105,16 @@ const HANDLED_RELEASED_DIVERGENCES: readonly MigrationLineageAllowance[] = [
   { id: 128, name: "HubWork" },
   { id: 129, name: "ProjectionThreadsSnooze" },
   { id: 130, name: "PullRequestAutoFix" },
+  // Upstream v1.0.1–v1.1.x appended 131–142 while the fork already owned those
+  // slots; the fork carries those upstream migrations at 149–160. Same
+  // mechanism: an official tracker diverges above the shared boundary and the
+  // idempotent fork lineage replays.
+  { id: 131, name: "ProjectSourceFolders" },
+  { id: 132, name: "ExternalMcpTurnCapacityRecovery" },
+  { id: 133, name: "ProjectionTurnsWorkspaceInitialization" },
+  { id: 134, name: "ProjectionThreadsForkSourceMessage" },
+  { id: 135, name: "ProjectionMessageTurnActivityIndex" },
+  { id: 141, name: "ProjectionThreadsUsageLimitRecovery" },
 ];
 
 const entriesBlockPattern = /export const migrationEntries\s*=\s*\[([\s\S]*?)\]\s*as const;/u;

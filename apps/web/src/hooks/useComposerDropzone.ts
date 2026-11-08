@@ -7,7 +7,10 @@ import { useEffect, useRef, type ClipboardEvent, type DragEvent } from "react";
 
 import { CHAT_FILE_REFERENCE_DRAG_TYPE } from "~/lib/chatReferences";
 import {
+  CODE_FILES_DRAG_TYPE,
+  hasDroppedPathReferenceTypes,
   isDroppedComposerDirectory,
+  readDroppedPathReferences,
   resolveDroppedUriListPaths,
   splitDroppedComposerFiles,
 } from "~/lib/composerDropPaths";
@@ -72,7 +75,12 @@ export function shouldBlockDisabledComposerDropzoneTransfer(
   disabled: boolean,
   types: readonly string[],
 ): boolean {
-  return disabled && (types.includes(CHAT_FILE_REFERENCE_DRAG_TYPE) || types.includes("Files"));
+  return (
+    disabled &&
+    (types.includes(CHAT_FILE_REFERENCE_DRAG_TYPE) ||
+      types.includes("Files") ||
+      (types.includes(CODE_FILES_DRAG_TYPE) && hasDroppedPathReferenceTypes(types)))
+  );
 }
 
 export function shouldResetComposerDropzoneAfterUnhandledFileDrop(
@@ -136,6 +144,12 @@ function isComposerHandledDragForMode(
   if (acceptsUriList && isComposerFileUriListDrag(dataTransfer.types)) {
     return true;
   }
+  if (
+    dataTransfer.types.includes(CODE_FILES_DRAG_TYPE) &&
+    hasDroppedPathReferenceTypes(dataTransfer.types)
+  ) {
+    return true;
+  }
   if (!dataTransfer.types.includes("Files")) {
     return false;
   }
@@ -168,7 +182,7 @@ export function useComposerDropzone(input: {
         readonly genericFiles: "fallthrough";
       };
   readonly appendReferenceText?: ((text: string) => void) | undefined;
-  /** Absolute paths from desktop OS drops that should become @mentions (folders). */
+  /** Local paths from desktop OS/editor drops that should become @mentions. */
   readonly appendPathMentions?: ((paths: readonly string[]) => void) | undefined;
   /** Reports a desktop drop that cannot be resolved to a local path. */
   readonly onDropError?: ((message: string) => void) | undefined;
@@ -246,8 +260,14 @@ export function useComposerDropzone(input: {
       resetComposerDragState();
       return;
     }
-    if (!isComposerHandledDragForMode(event.dataTransfer, fileSupport.genericFiles, acceptsUriList))
+    if (
+      !isComposerHandledDragForMode(event.dataTransfer, fileSupport.genericFiles, acceptsUriList)
+    ) {
+      // URI payloads are protected until drop. Permit delivery without claiming
+      // the hover: ordinary web links share this type with local file URLs.
+      if (hasDroppedPathReferenceTypes(event.dataTransfer.types)) event.preventDefault();
       return;
+    }
     event.preventDefault();
     event.dataTransfer.dropEffect = "copy";
     setIsDragOverComposer(true);
@@ -269,7 +289,11 @@ export function useComposerDropzone(input: {
   };
 
   const onComposerDrop = (event: DragEvent<HTMLDivElement>) => {
-    if (shouldBlockDisabledComposerDropzoneTransfer(disabled, event.dataTransfer.types)) {
+    const referencedPaths = readDroppedPathReferences(event.dataTransfer);
+    if (
+      shouldBlockDisabledComposerDropzoneTransfer(disabled, event.dataTransfer.types) ||
+      (disabled && referencedPaths.length > 0)
+    ) {
       event.preventDefault();
       resetComposerDragState();
       return;
@@ -282,6 +306,14 @@ export function useComposerDropzone(input: {
       return;
     }
     if (!event.dataTransfer.types.includes("Files")) {
+      // Folder-only editor drops have paths without native File objects.
+      if (referencedPaths.length > 0 && appendPathMentions) {
+        resetComposerDragState();
+        event.preventDefault();
+        appendPathMentions(referencedPaths);
+        focusComposer?.();
+        return;
+      }
       if (!acceptsUriList || !isComposerFileUriListDrag(event.dataTransfer.types)) return;
       resetComposerDragState();
       const uriPaths = resolveDroppedUriListPaths(event.dataTransfer.getData("text/uri-list"));
@@ -296,6 +328,7 @@ export function useComposerDropzone(input: {
     const dropped = splitDroppedComposerFiles({
       files: event.dataTransfer.files,
       items: event.dataTransfer.items,
+      referencedPaths,
     });
     const splitFiles = {
       imageFiles: dropped.imageFiles,

@@ -7,6 +7,10 @@ import { formatModelDisplayName } from "@synara/shared/model";
 import { ThreadId } from "@synara/contracts";
 import { memo, useEffect, useMemo, useState } from "react";
 
+import {
+  readAvailableWorkspaceNavigation,
+  useWorkspaceSessions,
+} from "../../lib/hosts/workspaceSessions";
 import type { WorkLogSynaraThreadCreation } from "../../session-logic";
 import { useStore } from "../../store";
 import { createThreadSelector } from "../../storeSelectors";
@@ -14,7 +18,7 @@ import { retainThreadDetailSubscription } from "../../threadDetailSubscriptionRe
 import type { ChatMessage } from "../../types";
 import ChatMarkdown from "../ChatMarkdown";
 import { ProviderIcon } from "../ProviderIcon";
-import { SynaraLogo } from "../SynaraLogo";
+import { SynaraLogo } from "@synara/profile-ui/logo";
 import { Button } from "../ui/button";
 import { DisclosureChevron } from "../ui/DisclosureChevron";
 import { DisclosureRegion } from "../ui/DisclosureRegion";
@@ -77,9 +81,11 @@ function ChildTranscript({ threadId }: { readonly threadId: string }) {
 
 function ChildRow({
   thread,
+  hostName,
   onOpenThread,
 }: {
   readonly thread: WorkLogSynaraThreadCreation["threads"][number];
+  readonly hostName: string | undefined;
   readonly onOpenThread: ((threadId: string) => void) | undefined;
 }) {
   const [open, setOpen] = useState(false);
@@ -99,7 +105,7 @@ function ChildRow({
               {thread.title}
             </span>
             <span className="block truncate font-system-ui text-ui-xs text-muted-foreground/52">
-              {threadMeta(thread)}
+              {threadMeta(thread, hostName)}
             </span>
           </span>
           <ChildStatus threadId={thread.threadId} />
@@ -122,25 +128,59 @@ function ChildRow({
     </div>
   );
 }
+import { useTranslation } from "~/i18n";
 
-function threadMeta(thread: WorkLogSynaraThreadCreation["threads"][number]): string {
+function threadMeta(
+  thread: WorkLogSynaraThreadCreation["threads"][number],
+  hostName: string | undefined,
+): string {
   const model = formatModelDisplayName(thread.model) ?? thread.model;
   const environment = thread.environment === "worktree" ? "Worktree" : "Local";
-  return `${PROVIDER_DISPLAY_NAMES[thread.provider]} · ${model} · ${environment}`;
+  const meta = `${PROVIDER_DISPLAY_NAMES[thread.provider]} · ${model} · ${environment}`;
+  return hostName ? `${meta} · on ${hostName}` : meta;
+}
+
+/** Threads on another computer open in its connected workspace, never as local ids. */
+function useCreatedThreadOpener(
+  creation: WorkLogSynaraThreadCreation,
+  onOpenThread: ((threadId: string) => void) | undefined,
+): ((threadId: string) => void) | undefined {
+  const sessions = useWorkspaceSessions();
+  if (!onOpenThread || creation.environmentId === undefined) return onOpenThread;
+  const session = sessions.find(
+    (entry) =>
+      entry.host.executionScope.environmentId === creation.environmentId &&
+      readAvailableWorkspaceNavigation(entry),
+  );
+  if (!session) return undefined;
+  return (threadId) => {
+    // Loaded on click: the transcript must not create the app history at import.
+    void import("../../lib/hosts/workspaceCommands").then(({ openWorkspacePath }) =>
+      openWorkspacePath(session, `/${threadId}`),
+    );
+  };
 }
 
 export const SynaraThreadCreationCard = memo(function SynaraThreadCreationCard({
   creation,
-  onOpenThread,
+  onOpenThread: onOpenLocalThread,
 }: {
   readonly creation: WorkLogSynaraThreadCreation;
   readonly onOpenThread?: (threadId: string) => void;
 }) {
+  const { t } = useTranslation();
+
+  const onOpenThread = useCreatedThreadOpener(creation, onOpenLocalThread);
   const singleThread = creation.threads.length === 1 ? creation.threads[0] : undefined;
-  const title = singleThread ? "Thread created" : `${creation.createdCount} threads created`;
+  const title = singleThread
+    ? t("chat:threadCreated")
+    : t("chat:threadsCreated", { value0: creation.createdCount });
   const summary = singleThread
     ? singleThread.title
-    : `${creation.createdCount}/${creation.requestedCount} requested threads created`;
+    : t("chat:requestedThreadsCreated", {
+        value0: creation.createdCount,
+        value1: creation.requestedCount,
+      });
 
   return (
     <div
@@ -161,7 +201,12 @@ export const SynaraThreadCreationCard = memo(function SynaraThreadCreationCard({
 
       <div className="border-t border-[color:var(--color-border-light)]">
         {creation.threads.map((thread) => (
-          <ChildRow key={thread.threadId} thread={thread} onOpenThread={onOpenThread} />
+          <ChildRow
+            key={thread.threadId}
+            thread={thread}
+            hostName={creation.hostName}
+            onOpenThread={onOpenThread}
+          />
         ))}
       </div>
     </div>

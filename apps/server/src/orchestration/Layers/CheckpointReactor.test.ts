@@ -681,6 +681,7 @@ describe("CheckpointReactor", () => {
         options?.providerServiceLayer ?? Layer.succeed(ProviderService, provider.service),
       ),
       Layer.provideMerge(checkpointStoreLayer),
+      Layer.provideMerge(GitCoreLive),
       Layer.provideMerge(ServerConfigLayer),
       Layer.provideMerge(ServerSettingsService.layerTest()),
       Layer.provideMerge(NodeServices.layer),
@@ -1860,9 +1861,12 @@ describe("CheckpointReactor", () => {
         );
       }
       if (workspaceLookups > 2) return originalDetail(id);
+      // Keep the lookup gated until release even if real Git I/O outlasts
+      // the reactor's bounded retry deadline.
       return Deferred.succeed(retryStarted, undefined).pipe(
         Effect.andThen(Deferred.await(releaseRetry)),
         Effect.andThen(originalDetail(id)),
+        Effect.uninterruptible,
       );
     });
     const repository = await runtime!.runPromise(Effect.service(ProviderRuntimeEventRepository));
@@ -1904,7 +1908,6 @@ describe("CheckpointReactor", () => {
       await waitForEvent(
         harness.engine,
         (event) => event.type === "thread.reverted" && event.aggregateId === peer,
-        1000,
       );
       expect(restore).toHaveBeenCalled();
       expect(fs.readFileSync(path.join(harness.cwd, "README.md"), "utf8")).toBe("v1\n");
@@ -4344,17 +4347,30 @@ describe("CheckpointReactor", () => {
             createdAt,
           }),
         );
-      await Effect.runPromise(
-        harness.sourceEngine.dispatch({
-          type: "thread.turn.start",
-          commandId: CommandId.makeUnsafe(`dedup-request-${kind}`),
+      if (kind === "root") {
+        await Effect.runPromise(
+          harness.sourceEngine.dispatch({
+            type: "thread.turn.start",
+            commandId: CommandId.makeUnsafe(`dedup-request-${kind}`),
+            threadId,
+            message: { messageId, role: "user", text: "Start", attachments: [] },
+            interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+            runtimeMode: "approval-required",
+            createdAt,
+          }),
+        );
+      } else {
+        // Native child turns originate in the provider; they do not accept a
+        // user turn-start command before the provider lifecycle is running.
+        harness.provider.emit({
+          type: "turn.started",
+          eventId: EventId.makeUnsafe("dedup-child-started"),
+          provider: "codex",
           threadId,
-          message: { messageId, role: "user", text: "Start", attachments: [] },
-          interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
-          runtimeMode: "approval-required",
+          turnId,
           createdAt,
-        }),
-      );
+        });
+      }
       await Effect.runPromise(
         harness.sourceEngine.dispatch({
           type: "thread.session.set",

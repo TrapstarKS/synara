@@ -56,6 +56,8 @@ function serverSettings(overrides: Partial<ServerSettings["providers"]> = {}): S
   };
 
   return {
+    autoResumeAfterUsageLimits: false,
+    usageLimitRecoveryEpoch: 0,
     enableAssistantStreaming: false,
     enableProviderUpdateChecks: true,
     keepAwakeMode: "off",
@@ -110,6 +112,7 @@ function serverSettings(overrides: Partial<ServerSettings["providers"]> = {}): S
     },
     providerInstances: {},
     skills: { disabled: [] },
+    newThreadDefaults: { modelSelectionByProvider: {}, activeProvider: null, runtimeMode: null },
   };
 }
 

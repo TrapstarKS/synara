@@ -5,6 +5,8 @@
 
 import { PROVIDER_SEND_TURN_MAX_FILE_BYTES } from "@synara/contracts";
 
+import { isLocalAbsolutePath, localPathsEqual } from "@synara/shared/path";
+
 import { parseFileUrlHref } from "~/markdown-links";
 
 export interface ComposerDroppedFileItem {
@@ -89,6 +91,7 @@ function getDroppedItemFile(item: ComposerDroppedFileItem | undefined): File | n
 export function splitDroppedComposerFiles(input: {
   readonly files: Iterable<File>;
   readonly items?: Iterable<ComposerDroppedFileItem>;
+  readonly referencedPaths?: readonly string[];
 }): SplitDroppedComposerFilesResult {
   const fallbackFiles = Array.from(input.files);
   const fileItems = input.items
@@ -99,9 +102,15 @@ export function splitDroppedComposerFiles(input: {
   const genericFiles: File[] = [];
   const seenPaths = new Set<string>();
   let unresolvedDirectories = 0;
+  const representedPaths: string[] = [];
+  let canMatchReferencedPaths = true;
 
   const addFile = (file: File, item?: ComposerDroppedFileItem) => {
     const absolutePath = resolveDroppedFileAbsolutePath(file);
+    if (input.referencedPaths?.length) {
+      if (absolutePath) representedPaths.push(absolutePath);
+      else canMatchReferencedPaths = false;
+    }
     if (isDroppedComposerDirectory(item)) {
       if (absolutePath) {
         if (!seenPaths.has(absolutePath)) {
@@ -166,5 +175,95 @@ export function splitDroppedComposerFiles(input: {
     }
   }
 
+  // Editor payloads include both folders and attached files. If a File has no
+  // native path, keep its attachment semantics rather than guessing its identity.
+  if (canMatchReferencedPaths) {
+    for (const path of input.referencedPaths ?? []) {
+      if (!representedPaths.some((represented) => localPathsEqual(represented, path))) {
+        representedPaths.push(path);
+        pathMentions.push(path);
+      }
+    }
+  }
+
   return { pathMentions, imageFiles, genericFiles, unresolvedDirectories };
+}
+
+// Editor file trees (VS Code, Cursor, …) attach real `Files` only when dragging
+// files; a dragged folder carries just its path, as `codefiles` (a JSON array of
+// absolute paths) and/or a `text/uri-list` of `file://` URLs.
+export const CODE_FILES_DRAG_TYPE = "codefiles";
+const URI_LIST_DRAG_TYPE = "text/uri-list";
+
+/** Desktop drag types that may carry paths, including folders alongside `Files`. */
+export function hasDroppedPathReferenceTypes(types: readonly string[]): boolean {
+  if (typeof window === "undefined" || !window.desktopBridge) {
+    return false;
+  }
+  return types.includes(CODE_FILES_DRAG_TYPE) || types.includes(URI_LIST_DRAG_TYPE);
+}
+
+function fileUrlToAbsolutePath(value: string): string | null {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "file:") {
+    return null;
+  }
+  let path: string;
+  try {
+    path = decodeURIComponent(url.pathname);
+  } catch {
+    return null;
+  }
+  // `file:///C:/dir` → `C:/dir` on Windows.
+  if (/^\/[A-Za-z]:\//.test(path)) {
+    path = path.slice(1);
+  }
+  if (url.host && url.host !== "localhost") {
+    path = `//${url.host}${path}`;
+  }
+  return isLocalAbsolutePath(path) && !path.includes("\0") ? path : null;
+}
+
+function readCodeFilesPaths(raw: string): string[] {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) {
+      return [];
+    }
+    return parsed.filter(
+      (entry): entry is string =>
+        typeof entry === "string" && isLocalAbsolutePath(entry) && !entry.includes("\0"),
+    );
+  } catch {
+    return [];
+  }
+}
+
+/** Local absolute paths from an editor drag, including mixed native File payloads. */
+export function readDroppedPathReferences(
+  dataTransfer: Pick<DataTransfer, "types" | "getData">,
+): string[] {
+  const types = Array.from(dataTransfer.types);
+  if (!hasDroppedPathReferenceTypes(types)) {
+    return [];
+  }
+  let paths: string[] = [];
+  if (types.includes(CODE_FILES_DRAG_TYPE)) {
+    paths = readCodeFilesPaths(dataTransfer.getData(CODE_FILES_DRAG_TYPE));
+  }
+  if (paths.length === 0 && types.includes(URI_LIST_DRAG_TYPE)) {
+    paths = dataTransfer
+      .getData(URI_LIST_DRAG_TYPE)
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0 && !line.startsWith("#"))
+      .map(fileUrlToAbsolutePath)
+      .filter((path): path is string => path !== null);
+  }
+  return Array.from(new Set(paths));
 }

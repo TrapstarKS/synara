@@ -809,6 +809,7 @@ jobs:
           path: release-assets
 
       - name: Download server tarball
+        if: needs.preflight.outputs.build_server == 'true'
         uses: actions/download-artifact@v8
         with:
           name: server-tarball
@@ -902,6 +903,7 @@ jobs:
           fi
 
       - name: Publish release
+        if: needs.preflight.outputs.desktop_flavor != 'remote'
         uses: softprops/action-gh-release@v2
         with:
           token: ${{ secrets.RELEASE_TOKEN || github.token }}
@@ -919,6 +921,30 @@ jobs:
             release-assets/*.yml
             release-assets/*.provenance.json
             release-assets/*.tar.gz
+          fail_on_unmatched_files: true
+
+      - name: Publish Synara Remote prerelease
+        if: needs.preflight.outputs.desktop_flavor == 'remote'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.preflight.outputs.tag }}
+          target_commitish: ${{ needs.preflight.outputs.ref }}
+          name: Synara Remote v${{ needs.preflight.outputs.version }}
+          generate_release_notes: true
+          prerelease: true
+          make_latest: false
+          files: |
+            release-assets/Synara-Remote-*.dmg
+            release-assets/Synara-Remote-*.zip
+            release-assets/Synara-Remote-*.exe
+            release-assets/Synara-Remote-*.exe.blockmap
+            release-assets/Synara-Remote-*.AppImage
+            release-assets/remote-mac.yml
+            release-assets/remote.yml
+            release-assets/remote-linux.yml
+            release-assets/artifact-mac-arm64.provenance.json
+            release-assets/artifact-win-x64.provenance.json
+            release-assets/artifact-linux-x64.provenance.json
           fail_on_unmatched_files: true
 
       - name: Mirror Synara artifacts onto the pinned updater feed

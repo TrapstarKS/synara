@@ -4,7 +4,9 @@
     "composite": true,
     "allowImportingTsExtensions": true,
     "types": ["node", "electron"],
-    "lib": ["ES2023", "DOM", "esnext.disposable"]
+    "lib": ["ES2023", "DOM", "esnext.disposable"],
+    "noEmit": true,
+    "allowImportingTsExtensions": true
   },
   "include": [
     "src",

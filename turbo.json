@@ -9,6 +9,7 @@
   "globalEnv": [
     "AZURE_TRUSTED_SIGNING_SUBJECT_DN",
     "VITE_WS_URL",
+    "VITE_PROFILES_PUBLIC_ORIGIN",
     "VITE_DEV_SERVER_URL",
     "SYNARA_WEB_SOURCEMAP",
     "SYNARA_SERVER_SOURCEMAP",
@@ -37,7 +38,9 @@
     "SYNARA_ALLOW_INSECURE_REMOTE",
     "SYNARA_LOG_WS_EVENTS",
     "SYNARA_HOST",
-    "SYNARA_AUTO_BOOTSTRAP_PROJECT_FROM_CWD"
+    "SYNARA_AUTO_BOOTSTRAP_PROJECT_FROM_CWD",
+    "SYNARA_ACCOUNT_URL",
+    "SYNARA_ACCOUNT_PROFILE_SYNC"
   ],
   "tasks": {
     "build": {
@@ -86,6 +89,7 @@
     },
     "test": {
       "cache": false,
+      "passThroughEnv": ["TEST_DATABASE_URL"],
       "outputs": []
     }
   }

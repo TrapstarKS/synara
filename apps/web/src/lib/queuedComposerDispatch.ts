@@ -68,7 +68,7 @@ async function dispatchQueuedComposerTurnOnce(
   }
 
   const thread = getThreadFromState(useStore.getState(), input.threadId);
-  if (!thread || thread.claudeCacheReview != null) {
+  if (!thread || thread.claudeCacheReview != null || thread.usageLimitRecovery != null) {
     return false;
   }
 
@@ -189,6 +189,8 @@ async function dispatchQueuedComposerTurnOnce(
     files: queuedTurn.files,
     assistantSelections: queuedTurn.assistantSelections,
   });
+  // Preparation may outlast a failed upload; the original promise still drives rollback.
+  void turnAttachmentsPromise.catch(() => undefined);
 
   markPendingTurnDispatch(input.threadId);
   try {
@@ -199,6 +201,11 @@ async function dispatchQueuedComposerTurnOnce(
       createdAt,
     });
     const stagedTurnAttachments = await turnAttachmentsPromise;
+    if (getThreadFromState(useStore.getState(), input.threadId)?.usageLimitRecovery) {
+      await stagedTurnAttachments.cleanup();
+      clearPendingTurnDispatch(input.threadId);
+      return false;
+    }
     await stagedTurnAttachments.runWithDispatch((turnAttachments) =>
       api.orchestration
         .dispatchCommand({

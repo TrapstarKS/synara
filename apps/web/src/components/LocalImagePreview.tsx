@@ -7,19 +7,32 @@
 //        markdown variant (`GeneratedMarkdownImage`) composes the same hook and
 //        error card with its own inline frame/overlay rendering.
 
-import { type ImgHTMLAttributes, type MouseEvent, useState } from "react";
+import { type ComponentProps, type MouseEvent, useLayoutEffect, useRef, useState } from "react";
+
+import { useExecutionImageSource } from "~/hooks/useExecutionImageSource";
 
 import { downloadUrlAsBlob } from "~/lib/browserDownload";
 import { DownloadIcon, Loader2Icon, TriangleAlertIcon } from "~/lib/icons";
 import { buildLocalImageUrl, localImageFileName } from "~/lib/localImageUrls";
 import { cn } from "~/lib/utils";
 import { toastManager } from "./ui/toast";
+import { Button } from "./ui/button";
+import { useTranslation } from "~/i18n";
 
 export type LocalImagePreviewStatus = "loading" | "ready" | "error";
 
 type LocalImagePreviewImgProps = Pick<
-  ImgHTMLAttributes<HTMLImageElement>,
-  "src" | "loading" | "decoding" | "draggable" | "onLoad" | "onError"
+  ComponentProps<"img">,
+  | "ref"
+  | "src"
+  | "width"
+  | "height"
+  | "style"
+  | "loading"
+  | "decoding"
+  | "draggable"
+  | "onLoad"
+  | "onError"
 >;
 
 export interface LocalImagePreviewState {
@@ -37,24 +50,52 @@ export function useLocalImagePreview(input: {
   src: string;
   cwd: string | null | undefined;
   previewGrant?: string | null | undefined;
+  canonicalPath?: string | undefined;
+  /** Already owner-scoped managed resource URL; never rewrite its opaque query or handle. */
+  resourceUrl?: string | undefined;
   cacheKey?: string | number | undefined;
   onPreviewReady?: (() => void) | undefined;
   onPreviewError?: (() => void) | undefined;
 }): LocalImagePreviewState {
   const { src, cwd, previewGrant } = input;
-  const previewUrl = buildLocalImageUrl({
-    src,
-    cwd: cwd ?? undefined,
-    grant: previewGrant,
-    cacheKey: input.cacheKey,
-  });
-  const downloadUrl = buildLocalImageUrl({
-    src,
-    cwd: cwd ?? undefined,
-    download: true,
-    grant: previewGrant,
-  });
+  const previewUrl =
+    input.resourceUrl ??
+    buildLocalImageUrl({
+      src,
+      cwd: cwd ?? undefined,
+      canonicalPath: input.canonicalPath,
+      grant: previewGrant,
+      cacheKey: input.cacheKey,
+    });
+  const downloadUrl =
+    input.resourceUrl ??
+    buildLocalImageUrl({
+      src,
+      cwd: cwd ?? undefined,
+      canonicalPath: input.canonicalPath,
+      download: true,
+      grant: previewGrant,
+    });
   const fileName = localImageFileName(src);
+  const {
+    ref: imageRef,
+    src: imageSrc,
+    error: imageError,
+    intrinsicProps,
+    onLoad: onImageLoad,
+    onError: onImageError,
+  } = useExecutionImageSource(previewUrl, true, JSON.stringify([src, cwd, input.resourceUrl]));
+  const errorNotifiedFor = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    if (imageError) {
+      if (errorNotifiedFor.current !== previewUrl) {
+        errorNotifiedFor.current = previewUrl;
+        input.onPreviewError?.();
+      }
+    } else {
+      errorNotifiedFor.current = null;
+    }
+  }, [imageError, input.onPreviewError, previewUrl]);
   // A generation distinguishes separate visits to the same URL. This keeps an
   // A -> B -> A transition from reviving A's old error branch (which contains
   // no <img> and therefore cannot retry), and rejects stale image events.
@@ -80,15 +121,19 @@ export function useLocalImagePreview(input: {
   };
 
   const imgProps: LocalImagePreviewImgProps = {
-    src: previewUrl,
+    ref: imageRef,
+    src: imageSrc,
+    ...intrinsicProps,
     loading: "lazy",
     decoding: "async",
     draggable: false,
-    onLoad: () => {
+    onLoad: (event) => {
+      if (!onImageLoad(event)) return;
       settleLoad("ready");
       input.onPreviewReady?.();
     },
-    onError: () => {
+    onError: (event) => {
+      if (!onImageError(event)) return;
       settleLoad("error");
       input.onPreviewError?.();
     },
@@ -99,7 +144,7 @@ export function useLocalImagePreview(input: {
     downloadUrl,
     fileName,
     downloadName: fileName || "",
-    status: load.status,
+    status: imageError ? "error" : load.status,
     imgProps,
   };
 }
@@ -112,6 +157,8 @@ export function useLocalImageDownloadClick(input: {
   errorTitle?: string | undefined;
   resolveDownloadUrl?: (() => Promise<string>) | undefined;
 }) {
+  const { t } = useTranslation();
+
   return (event: MouseEvent<HTMLElement>) => {
     event.preventDefault();
     event.stopPropagation();
@@ -123,9 +170,9 @@ export function useLocalImageDownloadClick(input: {
       .catch((error: unknown) => {
         toastManager.add({
           type: "error",
-          title: input.errorTitle ?? "Could not download image",
+          title: input.errorTitle ?? t("common:image_couldNotDownload"),
           description:
-            error instanceof Error ? error.message : "The file may have moved or be unavailable.",
+            error instanceof Error ? error.message : t("common:theFileMayHaveMovedOrBeUnavailable"),
         });
       });
   };
@@ -140,7 +187,22 @@ export function LocalImageErrorCard(props: {
   title?: string | undefined;
   downloadAriaLabel?: string;
   onDownloadClick?: ((event: MouseEvent<HTMLElement>) => void) | undefined;
+  onRetry?: (() => void) | undefined;
 }) {
+  const { t } = useTranslation();
+
+  const downloadAction = (
+    <a
+      href={props.downloadUrl}
+      download={props.downloadName}
+      onClick={props.onDownloadClick}
+      className="local-image-error__action"
+      aria-label={props.downloadAriaLabel ?? t("common:image_downloadImage")}
+    >
+      <DownloadIcon className="size-3.5" aria-hidden="true" />
+      <span>{t("common:image_download")}</span>
+    </a>
+  );
   return (
     <span className={cn("local-image-error", props.className)}>
       <span className="local-image-error__icon" aria-hidden="true">
@@ -148,22 +210,31 @@ export function LocalImageErrorCard(props: {
       </span>
       <span className="local-image-error__body">
         <span className="local-image-error__title">
-          {props.title ?? "Couldn’t open this image"}
+          {props.title ?? t("common:couldnTOpenThisImage")}
         </span>
         <span className="local-image-error__subtitle">
-          The file may have moved or be unavailable.
+          {t("common:theFileMayHaveMovedOrBeUnavailable")}
         </span>
       </span>
-      <a
-        href={props.downloadUrl}
-        download={props.downloadName}
-        onClick={props.onDownloadClick}
-        className="local-image-error__action"
-        aria-label={props.downloadAriaLabel ?? "Download image"}
-      >
-        <DownloadIcon className="size-3.5" aria-hidden="true" />
-        <span>Download</span>
-      </a>
+      {props.onRetry ? (
+        <span className="inline-flex shrink-0 flex-col items-stretch gap-1">
+          <Button
+            variant="outline"
+            size="chip"
+            aria-label={t("common:image_retryPreview")}
+            onClick={(event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              props.onRetry?.();
+            }}
+          >
+            {t("common:common_retry")}
+          </Button>
+          {downloadAction}
+        </span>
+      ) : (
+        downloadAction
+      )}
     </span>
   );
 }
@@ -179,6 +250,8 @@ export function LocalImagePreview(props: {
   onPreviewReady?: (() => void) | undefined;
   onPreviewError?: (() => void) | undefined;
 }) {
+  const { t } = useTranslation();
+
   const { downloadUrl, downloadName, status, imgProps } = useLocalImagePreview({
     src: props.src,
     cwd: props.cwd,
@@ -217,8 +290,8 @@ export function LocalImagePreview(props: {
         download={downloadName}
         onClick={handleDownloadClick}
         className="local-image-preview__download"
-        aria-label="Download image"
-        title="Download"
+        aria-label={t("common:image_downloadImage")}
+        title={t("common:image_download")}
       >
         <DownloadIcon className="size-3.5" aria-hidden="true" />
       </a>

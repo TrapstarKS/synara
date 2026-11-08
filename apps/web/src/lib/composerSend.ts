@@ -14,10 +14,6 @@ import {
   type ProviderKind,
   type UploadChatAttachment,
 } from "@synara/contracts";
-import {
-  ATTACHMENT_CANCEL_ROUTE_PATH,
-  ATTACHMENT_UPLOAD_ROUTE_PATH,
-} from "@synara/shared/binaryTransfer";
 import { applyClaudePromptEffortPrefix, getModelCapabilities } from "@synara/shared/model";
 import { parseComputerInvocation } from "@synara/shared/computerInvocation";
 
@@ -36,7 +32,8 @@ import {
 } from "./composerImagePreparation";
 import { appSnapUploadName, normalizeComposerImageSource } from "./composerImageSource";
 import { randomUUID } from "./utils";
-import { resolveWsHttpUrl } from "./wsHttpUrl";
+import { captureExecutionResourceRequester, resolveWsHttpUrl } from "./wsHttpUrl";
+import type { WorkspaceResourceRequester } from "./hosts/workspaceResources";
 import { runRendererOperation } from "./rendererReloadSafety";
 
 const ATTACHMENT_CANCEL_CONCURRENCY = 2;
@@ -268,7 +265,10 @@ function isManagedAttachmentId(value: unknown): value is string {
   );
 }
 
-async function cancelManagedAttachments(attachmentIds: readonly string[]): Promise<void> {
+async function cancelManagedAttachments(
+  attachmentIds: readonly string[],
+  requestResource: WorkspaceResourceRequester,
+): Promise<void> {
   let nextIndex = 0;
   const worker = async () => {
     while (nextIndex < attachmentIds.length) {
@@ -278,12 +278,12 @@ async function cancelManagedAttachments(attachmentIds: readonly string[]): Promi
       const body = JSON.stringify({ attachmentId });
       if (new TextEncoder().encode(body).byteLength > ATTACHMENT_CANCEL_BODY_MAX_BYTES) continue;
       try {
-        await fetch(resolveWsHttpUrl(ATTACHMENT_CANCEL_ROUTE_PATH), {
-          method: "POST",
-          credentials: "include",
-          headers: { "Content-Type": "application/json" },
-          body,
-        });
+        await requestResource(
+          { kind: "attachment-cancel" },
+          {
+            body,
+          },
+        );
       } catch {
         // Staged attachments also have a server-owned expiry. Compensation is
         // deliberately best-effort and must never replace the dispatch/upload error.
@@ -310,6 +310,7 @@ async function stageComposerAttachments(input: {
   files?: ReadonlyArray<ComposerFileAttachment>;
   assistantSelections: ReadonlyArray<ComposerAssistantSelectionAttachment>;
 }): Promise<StagedComposerAttachments> {
+  const requestResource = captureExecutionResourceRequester();
   const attachments: UploadChatAttachment[] = input.assistantSelections.map((selection) => ({
     type: "assistant-selection" as const,
     assistantMessageId: MessageId.makeUnsafe(selection.assistantMessageId),
@@ -326,17 +327,15 @@ async function stageComposerAttachments(input: {
       const uploadFile = appSnapSource
         ? await prepareModelScreenImage(attachment.file)
         : attachment.file;
-      const params = new URLSearchParams({
-        threadId: input.threadId,
-        type: attachment.type,
-        name: appSnapSource ? appSnapUploadName(appSnapSource, uploadFile.name) : attachment.name,
-        mimeType: appSnapSource ? uploadFile.type : attachment.mimeType,
-      });
-      const response = await fetch(
-        resolveWsHttpUrl(`${ATTACHMENT_UPLOAD_ROUTE_PATH}?${params.toString()}`),
+      const response = await requestResource(
         {
-          method: "POST",
-          credentials: "include",
+          kind: "attachment-upload",
+          threadId: input.threadId,
+          type: attachment.type,
+          name: appSnapSource ? appSnapUploadName(appSnapSource, uploadFile.name) : attachment.name,
+          mimeType: appSnapSource ? uploadFile.type : attachment.mimeType,
+        },
+        {
           body: uploadFile,
         },
       );
@@ -345,18 +344,30 @@ async function stageComposerAttachments(input: {
         | ChatFileAttachment
         | { readonly error?: unknown }
         | null;
-      if (!response.ok || !payload || !("id" in payload) || !isManagedAttachmentId(payload.id)) {
+      if (
+        !response.ok ||
+        !payload ||
+        typeof payload !== "object" ||
+        !("id" in payload) ||
+        !isManagedAttachmentId(payload.id)
+      ) {
+        // HTTP success alone is not an upload receipt (a static fallback can be 200 HTML).
         const message =
-          payload && "error" in payload && typeof payload.error === "string"
+          payload &&
+          typeof payload === "object" &&
+          "error" in payload &&
+          typeof payload.error === "string"
             ? payload.error
-            : `Attachment upload failed with status ${response.status}.`;
+            : response.ok
+              ? "Your computer returned an invalid attachment upload response. Reconnect and try again."
+              : `Attachment upload failed with status ${response.status}.`;
         throw new Error(message);
       }
       managedAttachmentIds.push(payload.id);
       attachments.push(payload);
     }
   } catch (error) {
-    await cancelManagedAttachments(managedAttachmentIds);
+    await cancelManagedAttachments(managedAttachmentIds, requestResource);
     throw error;
   }
 
@@ -364,7 +375,7 @@ async function stageComposerAttachments(input: {
   const cleanup = async () => {
     if (disposition !== "pending") return;
     disposition = "cleaned";
-    await cancelManagedAttachments(managedAttachmentIds);
+    await cancelManagedAttachments(managedAttachmentIds, requestResource);
   };
   const commit = () => {
     if (disposition === "pending") disposition = "committed";

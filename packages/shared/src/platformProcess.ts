@@ -6,13 +6,16 @@ import { statSync } from "node:fs";
 import os from "node:os";
 import { win32 } from "node:path";
 
-import { hasPathSeparator, resolveExecutable } from "./executable";
-import { resolveWindowsComSpec, resolveWindowsPowerShellExecutable } from "./platformEnvironment";
+import { hasPathSeparator, resolveExecutable } from "./executable.ts";
+import {
+  resolveWindowsComSpec,
+  resolveWindowsPowerShellExecutable,
+} from "./platformEnvironment.ts";
 import {
   parseWindowsWslUncPath,
   prepareWindowsSafeProcess,
   type WindowsSafeProcessCommand,
-} from "./windowsProcess";
+} from "./windowsProcess.ts";
 
 export type ProcessExecutionBackend = "native" | "wsl";
 

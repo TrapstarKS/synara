@@ -7,6 +7,7 @@
 //      the same wherever it is displayed.
 
 import type { ModelSelection, ProviderKind, ProviderModelDescriptor } from "@synara/contracts";
+import { t } from "~/i18n";
 
 import { getModelSelectionStringOptionValue, trimOrNull } from "@synara/shared/model";
 
@@ -41,6 +42,7 @@ export function formatThreadModelSummaryLabel(summary: ThreadModelSummary): stri
 export function resolveThreadModelSummary(
   modelSelection: ModelSelection | null | undefined,
   runtimeModel?: ProviderModelDescriptor,
+  translate: typeof t = t,
 ): ThreadModelSummary | null {
   if (!modelSelection) {
     return null;
@@ -61,6 +63,7 @@ export function resolveThreadModelSummary(
     "",
     modelSelection.options as ProviderOptions | undefined,
     runtimeModel,
+    translate,
   );
   const storedCodexEffort =
     provider === "codex"
@@ -70,7 +73,7 @@ export function resolveThreadModelSummary(
     provider,
     modelLabel,
     statusLabel:
-      resolveComposerTraitStatusLabel(traits) ??
+      resolveComposerTraitStatusLabel(traits, translate) ??
       (storedCodexEffort ? runtimeEffortLabel(storedCodexEffort) : null),
     fastMode: showsComposerFastModeBadge(traits),
   };

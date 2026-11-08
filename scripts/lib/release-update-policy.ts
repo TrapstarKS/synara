@@ -1,9 +1,8 @@
 // FILE: release-update-policy.ts
-// Purpose: Keeps the historical 0.4.x compatibility line separate while stable 0.5.x
-// releases publish through GitHub's Latest updater feed and retain the packaged app's
-// dedicated `synara` channel aliases.
+// Purpose: Resolves release identities and updater manifests while keeping
+// Stable, Beta and Remote feeds isolated from the historical compatibility line.
 
-import { constants, copyFileSync, existsSync, readFileSync } from "node:fs";
+import { constants, copyFileSync, existsSync, readFileSync, unlinkSync } from "node:fs";
 import { resolve } from "node:path";
 
 export type ReleaseLane = "bridge" | "clean";
