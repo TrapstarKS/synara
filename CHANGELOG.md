@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.0.22] — 2026-11-10
+
+### Fixed
+
+- Local images automatically render when an assistant writes Markdown with unescaped spaces in the path or a line break before the destination, including Windows drive and network paths. The repair also applies to existing messages and keeps code examples, search positions, and task checkboxes intact.
+
 ## [1.0.21] — 2026-11-10
 
 ### Added
