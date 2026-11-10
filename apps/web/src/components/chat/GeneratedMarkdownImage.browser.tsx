@@ -164,6 +164,16 @@ async function expectReady() {
 
 it.each([
   {
+    label: "malformed Windows Markdown with spaces",
+    markdown: String.raw`![Generated image](C:\Users\pedro\OneDrive\Documents\Projects\Zombie To Roll\art\maps_bg_refs\preview_all_islands_2.png)`,
+    path: "C:/Users/pedro/OneDrive/Documents/Projects/Zombie To Roll/art/maps_bg_refs/preview_all_islands_2.png",
+  },
+  {
+    label: "malformed macOS Markdown with a line break",
+    markdown: "![Generated image]\n(/Users/tester/My Project/image (2).png)",
+    path: "/Users/tester/My Project/image (2).png",
+  },
+  {
     label: "persisted Windows Markdown",
     markdown: String.raw`![Generated image](<C:\Users\pedro\.synara\generated_images\image (100%25%29.png>)`,
     path: "C:/Users/pedro/.synara/generated_images/image (100%).png",
@@ -206,6 +216,40 @@ it.each([
   await screen.rerender(chat(markdown));
   await expectReady();
   expect(requests.every((url) => url.searchParams.get("path") === path)).toBe(true);
+});
+
+it("repairs a completed streaming image and keeps later task lines and search positions", async () => {
+  const path = "C:/Users/pedro/My Project/image.png";
+  const prefix = "## First\n\nIntro.\n\n## Preview\n\n";
+  const partial = prefix + String.raw`![Generated image](C:\Users\pedro\My Project\image.png`;
+  const text = partial + ")\n\nafter\n\n- [ ] Task";
+  const onTaskToggle = vi.fn();
+  const startOffset = text.indexOf("after");
+  const chat = (value: string, isStreaming: boolean) => (
+    <QueryClientProvider client={client}>
+      <ChatMarkdown
+        text={value}
+        cwd={undefined}
+        isStreaming={isStreaming}
+        findQuery="after"
+        findActiveRange={{ startOffset, endOffset: startOffset + 5 }}
+        onTaskToggle={onTaskToggle}
+      />
+    </QueryClientProvider>
+  );
+  const screen = await render(chat(partial, true));
+  expect(document.querySelector(".chat-generated-image")).toBeNull();
+  expect(requests).toHaveLength(0);
+  await screen.rerender(chat(text, true));
+  await expectReady();
+  await screen.rerender(chat(text, false));
+  await expectReady();
+  expect(requests.every((url) => url.searchParams.get("path") === path)).toBe(true);
+  expect(
+    document.querySelector('[data-chat-find-match="active"]')?.getAttribute("data-chat-find-start"),
+  ).toBe(String(startOffset));
+  await screen.getByRole("checkbox").click();
+  expect(onTaskToggle).toHaveBeenCalledWith({ sourceLine: text.split("\n").length, checked: true });
 });
 
 it("does not poll or reload a loaded image when another consumer renews its grant", async () => {

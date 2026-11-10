@@ -3,49 +3,16 @@ import type { Root, RootContent, Text } from "mdast";
 import { decodeString } from "micromark-util-decode-string";
 
 import { markdownFilePathHref } from "../markdown-links";
-
-type Point = NonNullable<Text["position"]>["start"];
-
-function advancePoint(start: Point, raw: string): Point {
-  const lines = raw.split("\n");
-  return {
-    line: start.line + lines.length - 1,
-    column: lines.length === 1 ? start.column + raw.length : lines[lines.length - 1]!.length + 1,
-    offset: (start.offset ?? 0) + raw.length,
-  };
-}
-
-// Keep decoded escapes/entities in separate spans: following text must use its
-// source offset, rather than an index into the shorter, decoded display string.
-function sourceTextNodes(raw: string, start: Point): Text[] {
-  const nodes: Text[] = [];
-  let cursor = 0;
-  let point = start;
-  const append = (part: string) => {
-    if (!part) return;
-    const end = advancePoint(point, part);
-    nodes.push({ type: "text", value: decodeString(part), position: { start: point, end } });
-    point = end;
-  };
-  for (const match of raw.matchAll(/\\[!-/:-@[-`{-~]|&(?:#[\da-fx]+|[\da-z]+);/gi)) {
-    append(raw.slice(cursor, match.index));
-    append(match[0]);
-    cursor = match.index + match[0].length;
-  }
-  append(raw.slice(cursor));
-  return nodes;
-}
-
-function isEscaped(raw: string, index: number): boolean {
-  let slashCount = 0;
-  while (raw[--index] === "\\") slashCount++;
-  return slashCount % 2 === 1;
-}
+import { advancePoint, isMarkdownEscaped, sourceTextNodes } from "./markdownSource";
 
 // Shared with dollar protection so filenames cannot be consumed as TeX before
 // the Markdown parser and this transformer get to see them.
 export function matchWikiLinkAt(source: string, index: number): RegExpExecArray | null {
-  if (!source.startsWith("[[", index) || source[index - 1] === "!" || isEscaped(source, index))
+  if (
+    !source.startsWith("[[", index) ||
+    source[index - 1] === "!" ||
+    isMarkdownEscaped(source, index)
+  )
     return null;
   const pattern = /\[\[([^\]\n|]+)(?:\|([^\]\n]+))?\]\]/y;
   pattern.lastIndex = index;

@@ -60,6 +60,8 @@ import { getFileIconName, inferEntryKindFromPath, pathLooksLikeKnownFile } from 
 import { CentralIcon } from "~/lib/central-icons";
 import { isLocalImageMarkdownSrc, normalizeMarkdownImagePath } from "../lib/localImageUrls";
 import { repairMarkdownTableDelimiters } from "../lib/markdownTableRepair";
+import { findMarkdownBracketEnd } from "../lib/markdownSource";
+import { parseLocalImageDestination, remarkLocalImages } from "../lib/remarkLocalImages";
 import { showFileReferenceContextMenu } from "../lib/fileReferenceContextMenu";
 import { createLocalFileClipboardSource } from "../lib/desktopClipboard";
 import {
@@ -317,6 +319,7 @@ const MARKDOWN_REMARK_PLUGINS: MarkdownRemarkPlugins = [
   [remarkMath, { singleDollarTextMath: true }],
   remarkGithubAlerts,
   remarkHtmlBreaks,
+  remarkLocalImages,
 ];
 // User prompts are casual typing, not authored markdown: hard-break single
 // newlines and skip math entirely (the composer chip plugin is appended per
@@ -372,9 +375,11 @@ function restoreWindowsPathSource(raw: string, image: boolean): string | null {
   // The parser has already established that this is an inline link. Read its
   // original destination before CommonMark removed separators such as `\.`.
   // Optional titles follow whitespace (or the closing angle bracket).
-  const rawPath = destination.startsWith("<")
-    ? destination.slice(1, destination.indexOf(">"))
-    : destination.split(/\s/, 1)[0];
+  const rawPath = image
+    ? parseLocalImageDestination(destination)?.path
+    : destination.startsWith("<")
+      ? destination.slice(1, destination.indexOf(">"))
+      : destination.split(/\s/, 1)[0];
   if (
     !rawPath ||
     !isWindowsAbsolutePath(rawPath) ||
@@ -796,29 +801,6 @@ function protectLiteralDollarsInMarkdownLinks(value: string): string {
   }
 
   return result;
-}
-
-function findMarkdownBracketEnd(value: string, startIndex: number): number {
-  let depth = 0;
-  let cursor = startIndex;
-
-  while (cursor < value.length) {
-    if (value[cursor] === "\\") {
-      cursor += 2;
-      continue;
-    }
-    if (value[cursor] === "[") {
-      depth += 1;
-    } else if (value[cursor] === "]") {
-      depth -= 1;
-      if (depth === 0) {
-        return cursor;
-      }
-    }
-    cursor += 1;
-  }
-
-  return -1;
 }
 
 function findMarkdownParenEnd(value: string, startIndex: number): number {

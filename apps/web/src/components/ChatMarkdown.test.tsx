@@ -112,6 +112,64 @@ describe("ChatMarkdown local image paths", () => {
     expect(localImagePaths(markup)).toEqual([expected, expected]);
   });
 
+  it.each([
+    [
+      String.raw`![JoJo, Hellsing, Berserk, Solo Leveling, Hunter x Hunter e Chainsaw Man em versão quarentena](C:\Users\pedro\OneDrive\Documents\Projects\Zombie To Roll\art\maps_bg_refs\preview_all_islands_2.png)`,
+      "C:/Users/pedro/OneDrive/Documents/Projects/Zombie To Roll/art/maps_bg_refs/preview_all_islands_2.png",
+    ],
+    [
+      "![Preview]\n" + String.raw`(C:\Users\pedro\My Project\image.png)`,
+      "C:/Users/pedro/My Project/image.png",
+    ],
+    [String.raw`![Preview](/tmp/My Project/image (2).png)`, "/tmp/My Project/image (2).png"],
+    [String.raw`![Preview](\\server\My Share\image.png)`, "//server/My Share/image.png"],
+    [String.raw`![Preview](art/my image.png)`, "art/my image.png"],
+    [
+      String.raw`![Preview](C:\Users\José\My Project\image.png "Image title")`,
+      "C:/Users/José/My Project/image.png",
+    ],
+  ])("automatically repairs malformed local images: %s", async (text, expected) => {
+    const markup = await renderMarkdown(text);
+    expect(localImagePaths(markup)).toEqual([expected, expected]);
+    expect(markup).toContain('aria-label="Expand generated image"');
+  });
+
+  it("keeps source positions when repairing an image before a search result and task", async () => {
+    const { default: ChatMarkdown } = await import("./ChatMarkdown");
+    const text = String.raw`![Preview](C:\My Project\image.png)` + "\n\nafter\n\n- [ ] Task";
+    const startOffset = text.indexOf("after");
+    const markup = renderWithQueryClient(
+      <ChatMarkdown
+        text={text}
+        cwd={undefined}
+        findQuery="after"
+        findActiveRange={{ startOffset, endOffset: startOffset + 5 }}
+        onTaskToggle={() => {}}
+      />,
+    );
+    expect(localImagePaths(markup)).toEqual(["C:/My Project/image.png", "C:/My Project/image.png"]);
+    expect(markup).toContain(`data-chat-find-start="${startOffset}"`);
+    expect(markup).toContain('data-chat-find-match="active"');
+    expect(markup).not.toContain('type="checkbox" disabled');
+  });
+
+  it("does not repair code, escaped examples, incomplete images, or unsafe destinations", async () => {
+    const image = String.raw`![Preview](C:\My Project\image.png)`;
+    const markup = await renderMarkdown(
+      [
+        `\`${image}\``,
+        `\`\`\`markdown\n${image}\n\`\`\``,
+        `\\${image}`,
+        String.raw`![Incomplete](C:\My Project\image.png`,
+        "![Unsafe](javascript:My Project/image.png)",
+        "![Remote](https://example.com/my image.png)",
+      ].join("\n\n"),
+    );
+    expect(localImagePaths(markup)).toEqual([]);
+    expect(markup).toContain(`<code>${image}</code>`);
+    expect(markup).not.toContain('src="javascript:');
+  });
+
   it("preserves find offsets after recovering a historical Windows image", async () => {
     const { default: ChatMarkdown } = await import("./ChatMarkdown");
     const text = String.raw`Use $PATH ![Generated image](C:\Users\pedro\.synara\call.png) after`;
