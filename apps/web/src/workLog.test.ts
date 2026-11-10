@@ -6151,6 +6151,46 @@ describe("deriveWorkLogEntries", () => {
 });
 
 describe("deriveTimelineEntries", () => {
+  it("hides refusals that older builds stored as replies and failed turns", () => {
+    const turnId = TurnId.makeUnsafe("refused-turn");
+    const failures = deriveWorkLogEntries(
+      [
+        makeActivity({
+          id: "refusal-error",
+          kind: "runtime.error",
+          tone: "error",
+          turnId: "refused-turn",
+          payload: { message: "Claude rejected the request as invalid." },
+        }),
+        makeActivity({
+          id: "real-error",
+          kind: "runtime.error",
+          tone: "error",
+          turnId: "other-turn",
+          payload: { message: "Claude returned a server error. Retry in a moment." },
+        }),
+      ],
+      undefined,
+    );
+    expect(failures.map((entry) => entry.id)).toEqual(["turn-failure:other-turn"]);
+
+    const entries = deriveTimelineEntries(
+      [
+        {
+          id: MessageId.makeUnsafe("refusal-reply"),
+          role: "assistant",
+          text: "API Error: Claude Code is unable to respond: safeguards flagged this session [cyber]",
+          turnId,
+          createdAt: "2026-09-15T15:52:00.000Z",
+          streaming: false,
+        },
+      ],
+      [],
+      [],
+    );
+    expect(entries).toEqual([]);
+  });
+
   it("uses causal message sequence when device timestamps are skewed", () => {
     const turnId = TurnId.makeUnsafe("skewed-turn");
     const entries = deriveTimelineEntries(

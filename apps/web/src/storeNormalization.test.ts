@@ -11,6 +11,7 @@ import {
 import { describe, expect, it, vi } from "vitest";
 
 import {
+  normalizeThreadErrorMessage,
   capThreadActivities,
   createThreadActivityAccumulator,
   dedupeActivitiesById,
@@ -851,5 +852,14 @@ describe("host usage-limit recovery hydration", () => {
     expect(normalizeThreadFromReadModel(stale, previous, 14).usageLimitRecovery).toBeNull();
     expect(normalizeThreadShellSnapshot(stale, previous, 14).shell.usageLimitRecovery).toBeNull();
     expect(normalizeThreadFromReadModel(stale, previous, 16).usageLimitRecovery).toEqual(recovery);
+  });
+});
+
+describe("normalizeThreadErrorMessage", () => {
+  it("drops the refusal notice older builds stored as the session error", () => {
+    expect(normalizeThreadErrorMessage("Claude rejected the request as invalid.")).toBeNull();
+    expect(normalizeThreadErrorMessage("Claude rate limit reached.")).toBe(
+      "Claude rate limit reached.",
+    );
   });
 });

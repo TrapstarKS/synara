@@ -50,7 +50,7 @@ import {
   READ_ONLY_TOOL_ANNOTATIONS,
   type ToolEntry,
 } from "./toolRuntime.ts";
-import { isProviderApiErrorText } from "../provider/providerApiErrorText.ts";
+import { isProviderApiErrorText } from "@synara/shared/providerApiErrorText";
 
 const LIST_THREADS_DEFAULT_LIMIT = 50;
 export const ORCHESTRATOR_SUMMARY_MAX_CHARS = 400;

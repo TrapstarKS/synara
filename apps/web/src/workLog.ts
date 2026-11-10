@@ -61,6 +61,10 @@ import {
   type FastModeNotice,
 } from "./lib/fastModeState";
 import { stripProposedPlanBlocksFromText } from "./proposedPlan";
+import {
+  isProviderApiErrorText,
+  isProviderRefusalNotice,
+} from "@synara/shared/providerApiErrorText";
 import { INLINE_VISUALS_ON } from "./betaFeatures";
 
 import type { ChatMessage, ProposedPlan, ThreadSession } from "./types";
@@ -1133,6 +1137,7 @@ function deriveTurnFailureEntries(
       asTrimmedString(payload?.message) ??
       previous?.turnFailure?.cause ??
       "The provider reported an error.";
+    if (isProviderRefusalNotice(cause)) continue;
     const errorCode = asTrimmedString(payload?.errorCode) ?? previous?.turnFailure?.errorCode;
     const overloaded =
       errorCode === "server_overloaded" || /selected model is at capacity/i.test(cause);
@@ -4386,6 +4391,8 @@ export function deriveTimelineEntries(
     ),
   );
   const messageRows: TimelineEntry[] = visibleMessages.flatMap((message): TimelineEntry[] => {
+    // Refusal text the provider stored as a reply, kept by threads from older builds.
+    if (message.role === "assistant" && isProviderApiErrorText(message.text)) return [];
     const displayMessage =
       message.role === "assistant" && message.turnId && proposedPlanTurnIds.has(message.turnId)
         ? { ...message, text: stripProposedPlanBlocksFromText(message.text) }

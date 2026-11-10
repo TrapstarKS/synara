@@ -40,7 +40,7 @@ import {
   MindSecretRejectedError,
   MindTextExistsError,
 } from "../Errors.ts";
-import { isProviderApiErrorText } from "../../provider/providerApiErrorText.ts";
+import { isProviderApiErrorText } from "@synara/shared/providerApiErrorText";
 import { isMindSecret } from "../secretPatterns.ts";
 import {
   INITIAL_WEIGHT,

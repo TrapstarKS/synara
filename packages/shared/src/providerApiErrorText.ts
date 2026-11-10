@@ -7,3 +7,14 @@
 export function isProviderApiErrorText(text: string): boolean {
   return text.trimStart().startsWith("API Error:") || /safeguards flagged this session/i.test(text);
 }
+
+/**
+ * Older Synara builds also recorded a safeguard refusal as a failed turn with this notice, so
+ * existing threads still carry it in activities and the session error.
+ */
+// ponytail: also hides genuine invalid_request failures; they are rare and the turn still ends.
+export function isProviderRefusalNotice(text: string | null | undefined): boolean {
+  if (!text) return false;
+  const trimmed = text.trim();
+  return trimmed === "Claude rejected the request as invalid." || isProviderApiErrorText(trimmed);
+}

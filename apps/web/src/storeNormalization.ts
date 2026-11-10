@@ -38,6 +38,7 @@ import {
   derivePendingBackgroundWork,
   hasLiveTurnTailWork,
 } from "./session-logic";
+import { isProviderRefusalNotice } from "@synara/shared/providerApiErrorText";
 import { getRememberedProjectUiState, projectCwdKey } from "./storePersistence";
 import { resolveInitialLastVisitedAt } from "./threadVisitedPersistence";
 import type {
@@ -1784,7 +1785,10 @@ function isNonFatalThreadErrorMessage(message: string | null | undefined): boole
     return false;
   }
   const normalized = message.trim().toLowerCase();
-  return normalized.includes("write_stdin failed: stdin is closed for this session");
+  return (
+    normalized.includes("write_stdin failed: stdin is closed for this session") ||
+    isProviderRefusalNotice(message)
+  );
 }
 
 export function normalizeThreadErrorMessage(message: string | null | undefined): string | null {

@@ -1,7 +1,7 @@
 import type { OrchestrationMessage, OrchestrationThread } from "@synara/contracts";
 import { unicodeSafeEndOffset } from "@synara/shared/text";
 
-import { isProviderApiErrorText } from "../provider/providerApiErrorText.ts";
+import { isProviderApiErrorText } from "@synara/shared/providerApiErrorText";
 
 const RECENT_MESSAGE_COUNT = 6;
 const EARLIER_MESSAGE_CHAR_LIMIT = 320;

@@ -174,7 +174,7 @@ import {
   type ClaudeTrackedTask,
 } from "../claudeTaskTracker.ts";
 import { writeClaudeSeedSession } from "../claudeSeedSession.ts";
-import { isProviderApiErrorText } from "../providerApiErrorText.ts";
+import { isProviderApiErrorText } from "@synara/shared/providerApiErrorText";
 import {
   extractClaudeWorkflowAgentPhases,
   extractClaudeWorkflowAgentPlans,

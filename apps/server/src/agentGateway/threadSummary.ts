@@ -14,7 +14,7 @@ import type {
   OrchestrationThreadShell,
 } from "@synara/contracts";
 import { splitsSurrogatePair, unicodeSafeEndOffset } from "@synara/shared/text";
-import { isProviderApiErrorText } from "../provider/providerApiErrorText.ts";
+import { isProviderApiErrorText } from "@synara/shared/providerApiErrorText";
 
 export type AgentThreadStatus =
   | "working"

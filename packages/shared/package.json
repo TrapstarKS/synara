@@ -4,6 +4,10 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./providerApiErrorText": {
+      "types": "./src/providerApiErrorText.ts",
+      "import": "./src/providerApiErrorText.ts"
+    },
     "./turnStopActivity": {
       "types": "./src/turnStopActivity.ts",
       "import": "./src/turnStopActivity.ts"
