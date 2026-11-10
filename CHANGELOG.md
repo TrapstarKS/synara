@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.0.21] — 2026-11-10
+
+### Added
+
+- Codex models that offer the Ultrafast speed tier get it on the fast toggle: one click turns Fast on, a second switches to Ultrafast (the bolt turns violet and glows), a third turns it off. `/fast` walks the same cycle and `/fast ultra` jumps straight to it.
+
+### Fixed
+
+- Safeguard refusals ("[cyber]") that older builds already stored in a thread no longer show as an error bubble, a "Task interrupted" notice, or a session error.
+
 ## [1.0.20] — 2026-11-08
 
 ### Added
