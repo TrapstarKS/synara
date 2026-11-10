@@ -23,6 +23,7 @@ import {
   planComposerEffortChange,
   resolveComposerEffortLadderIndex,
   resolveComposerTraitStatusLabel,
+  nextFastModeTraitPatch,
   supportsComposerFastModeControl,
 } from "./composerTraits";
 import { FastModeToggle } from "./TraitsPicker";
@@ -113,8 +114,9 @@ export function ComposerEffortSliderCard(props: ComposerEffortSliderCardProps) {
           <FastModeToggle
             tone="accent"
             enabled={fastModeEnabled}
+            ultra={selection.ultrafastModeEnabled}
             notice={props.fastModeNotice}
-            onToggle={() => commitTrait({ fastMode: !fastModeEnabled })}
+            onToggle={() => commitTrait(nextFastModeTraitPatch(selection))}
           />
         ) : (
           <span aria-hidden="true" className="size-6" />

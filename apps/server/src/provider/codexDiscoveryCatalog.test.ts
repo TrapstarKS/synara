@@ -54,6 +54,25 @@ describe("Codex discovery catalog", () => {
     ]);
   });
 
+  it("reports the Ultrafast speed tier when the model lists it", () => {
+    expect(
+      parseCodexModelListResponse({
+        result: {
+          items: [
+            { id: "gpt-6-astra", name: "Astra", additionalSpeedTiers: ["fast", "ultrafast"] },
+          ],
+        },
+      }),
+    ).toEqual([
+      {
+        slug: "gpt-6-astra",
+        name: "Astra",
+        supportsFastMode: true,
+        supportsUltrafastMode: true,
+      },
+    ]);
+  });
+
   it("omits retired GPT-5.2 models from runtime discovery", () => {
     expect(
       parseCodexModelListResponse({

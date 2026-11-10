@@ -114,6 +114,8 @@ export const CodexModelOptions = Schema.Struct({
   // Codex runtime discovery can expose early-access effort values outside the built-in enum.
   reasoningEffort: Schema.optional(TrimmedNonEmptyString),
   fastMode: Schema.optional(Schema.Boolean),
+  // The Ultrafast speed tier. Only meaningful together with fastMode: true.
+  ultrafastMode: Schema.optional(Schema.Boolean),
 });
 export type CodexModelOptions = typeof CodexModelOptions.Type;
 
@@ -248,6 +250,7 @@ export type ModelCapabilities = {
   readonly optionDescriptors?: readonly ProviderOptionDescriptor[];
   readonly reasoningEffortLevels: readonly EffortOption[];
   readonly supportsFastMode: boolean;
+  readonly supportsUltrafastMode?: boolean;
   readonly supportsThinkingToggle: boolean;
   readonly promptInjectedEffortLevels: readonly string[];
   readonly contextWindowOptions: readonly ContextWindowOption[];

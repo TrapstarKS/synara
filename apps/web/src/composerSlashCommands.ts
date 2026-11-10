@@ -30,7 +30,7 @@ export interface ComposerSlashInvocation {
   args: string;
 }
 
-export type FastSlashCommandAction = "toggle" | "on" | "off" | "status" | "invalid";
+export type FastSlashCommandAction = "toggle" | "on" | "off" | "ultra" | "status" | "invalid";
 export type ForkSlashCommandTarget = "local" | "worktree";
 export type GoalSlashCommandAction =
   | { readonly action: "show" }
@@ -276,7 +276,7 @@ const COMPOSER_SLASH_COMMAND_DEFINITIONS: Record<
   fast: {
     command: "fast",
     label: "/fast",
-    description: "Turn fast mode on or off for this thread",
+    description: "Turn fast mode on or off for this thread (/fast ultra for Ultrafast)",
     source: "app",
   },
   export: {
@@ -464,6 +464,9 @@ export function parseFastSlashCommandAction(text: string): FastSlashCommandActio
   }
   if (arg === "off") {
     return "off";
+  }
+  if (arg === "ultra" || arg === "ultrafast") {
+    return "ultra";
   }
   if (arg === "status") {
     return "status";

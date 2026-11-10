@@ -3,6 +3,7 @@ import { setLanguagePreference } from "~/i18n";
 
 import {
   getComposerTraitSelection,
+  nextFastModeTraitPatch,
   planComposerEffortChange,
   planComposerEffortCycle,
   resolveComposerEffortLadderIndex,
@@ -394,5 +395,36 @@ describe("localized composer trait presentation", () => {
     expect(
       planComposerEffortCycle({ provider: "claudeAgent", selection: claude, prompt }),
     ).toBeNull();
+  });
+});
+
+describe("nextFastModeTraitPatch", () => {
+  const runtimeModel = { slug: "gpt-5.5", name: "GPT", supportsFastMode: true };
+  const select = (options: Record<string, boolean>, ultra: boolean) =>
+    getComposerTraitSelection("codex", "gpt-5.5", "", options, {
+      ...runtimeModel,
+      ...(ultra ? { supportsUltrafastMode: true } : {}),
+    });
+
+  it("cycles off, Fast, Ultrafast, off when the model has the Ultrafast tier", () => {
+    expect(nextFastModeTraitPatch(select({}, true))).toEqual({
+      fastMode: true,
+      ultrafastMode: false,
+    });
+    expect(nextFastModeTraitPatch(select({ fastMode: true }, true))).toEqual({
+      fastMode: true,
+      ultrafastMode: true,
+    });
+    expect(nextFastModeTraitPatch(select({ fastMode: true, ultrafastMode: true }, true))).toEqual({
+      fastMode: false,
+      ultrafastMode: false,
+    });
+  });
+
+  it("stays a plain toggle without the Ultrafast tier", () => {
+    expect(nextFastModeTraitPatch(select({ fastMode: true, ultrafastMode: true }, false))).toEqual({
+      fastMode: false,
+      ultrafastMode: false,
+    });
   });
 });

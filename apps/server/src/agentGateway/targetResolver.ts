@@ -160,7 +160,7 @@ type ProviderOptionValidation =
   | { readonly kind: "effort" }
   | {
       readonly kind: "boolean-capability";
-      readonly capability: "supportsFastMode" | "supportsThinkingToggle";
+      readonly capability: "supportsFastMode" | "supportsUltrafastMode" | "supportsThinkingToggle";
     }
   | { readonly kind: "context-window" }
   | { readonly kind: "non-empty-string" };
@@ -222,6 +222,10 @@ const PROVIDER_TARGET_OPTION_RULES = {
       fastMode: providerOptionRule("boolean", [], "model-discovery", {
         advertised: false,
         validation: { kind: "boolean-capability", capability: "supportsFastMode" },
+      }),
+      ultrafastMode: providerOptionRule("boolean", [], "model-discovery", {
+        advertised: false,
+        validation: { kind: "boolean-capability", capability: "supportsUltrafastMode" },
       }),
     },
   }),

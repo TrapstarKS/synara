@@ -74,6 +74,11 @@ export function getComposerProviderState(input: ComposerProviderStateInput): Com
         ...(fastModeEnabled || providerOptions?.fastMode === false
           ? { fastMode: fastModeEnabled }
           : {}),
+        ...(fastModeEnabled &&
+        caps.supportsUltrafastMode === true &&
+        providerOptions?.ultrafastMode === true
+          ? { ultrafastMode: true }
+          : {}),
       };
       normalizedOptions = Object.keys(nextOptions).length > 0 ? nextOptions : undefined;
       break;

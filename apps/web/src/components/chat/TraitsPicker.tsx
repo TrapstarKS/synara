@@ -34,6 +34,7 @@ import {
   planComposerEffortChange,
   resolveComposerTraitStatusLabel,
   showsComposerFastModeBadge,
+  nextFastModeTraitPatch,
   supportsComposerFastModeControl,
 } from "./composerTraits";
 import { useComposerTraitCommit } from "./useComposerTraitCommit";
@@ -170,11 +171,14 @@ export function resolveTraitsTriggerSummary(
 // larger, accent-colored variant.
 export function FastModeToggle({
   enabled,
+  ultra,
   onToggle,
   tone: toneProp,
   notice,
 }: {
   enabled: boolean;
+  // Ultrafast tier: the bolt turns violet and glows.
+  ultra?: boolean;
   onToggle: () => void;
   tone?: "muted" | "accent";
   // Requested but not serving: the toggle stays pressed and reads as inactive.
@@ -194,6 +198,7 @@ export function FastModeToggle({
             aria-label={t("chat:sessionStatus_fastMode")}
             aria-pressed={enabled}
             className={cn(
+              serving && ultra && "ultrafast-button",
               "flex shrink-0 cursor-pointer items-center justify-center transition-colors hover:bg-[color-mix(in_srgb,var(--foreground)_6%,transparent)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[color:var(--color-border-focus)]/60",
               tone === "accent" ? "size-6 rounded-lg" : "-my-1 size-5 rounded-md",
             )}
@@ -205,16 +210,20 @@ export function FastModeToggle({
           aria-hidden="true"
           className={cn(
             "size-3.5",
-            serving
-              ? tone === "accent"
-                ? "text-[var(--color-text-accent)]"
-                : "text-[hsl(var(--chart-4))]"
-              : "text-muted-foreground/70",
+            serving && ultra
+              ? "ultrafast-bolt text-violet-400"
+              : serving
+                ? tone === "accent"
+                  ? "text-[var(--color-text-accent)]"
+                  : "text-[hsl(var(--chart-4))]"
+                : "text-muted-foreground/70",
           )}
         />
       </TooltipTrigger>
       <TooltipPopup side="top" variant="picker">
-        {enabled ? (notice?.label ?? t("chat:fastModeOn")) : t("chat:fastModeOff")}
+        {enabled
+          ? (notice?.label ?? (ultra ? "Ultrafast" : t("chat:fastModeOn")))
+          : t("chat:fastModeOff")}
       </TooltipPopup>
     </Tooltip>
   );
@@ -458,8 +467,9 @@ export const TraitsMenuContent = memo(function TraitsMenuContentImpl({
               showsFastModeEffortToggle ? (
                 <FastModeToggle
                   enabled={fastModeEnabled}
+                  ultra={selection.ultrafastModeEnabled}
                   onToggle={() =>
-                    commitTrait({ fastMode: !fastModeEnabled }, { keepMenuOpen: true })
+                    commitTrait(nextFastModeTraitPatch(selection), { keepMenuOpen: true })
                   }
                 />
               ) : undefined

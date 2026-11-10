@@ -95,6 +95,8 @@ export function useComposerSlashCommands(input: {
   canOfferExportCommand: boolean;
   supportsTextNativeReviewCommand: boolean;
   fastModeEnabled: boolean;
+  supportsUltrafastMode: boolean;
+  ultrafastModeEnabled: boolean;
   claudeChromeEnabled: boolean;
   setClaudeChromeEnabled: (enabled: boolean) => void;
   providerNativeCommands: readonly ProviderNativeCommandDescriptor[];
@@ -153,6 +155,8 @@ export function useComposerSlashCommands(input: {
     canOfferExportCommand,
     supportsTextNativeReviewCommand,
     fastModeEnabled,
+    supportsUltrafastMode,
+    ultrafastModeEnabled,
     claudeChromeEnabled,
     setClaudeChromeEnabled,
     providerNativeCommands,
@@ -232,19 +236,26 @@ export function useComposerSlashCommands(input: {
   }, [activeThread, canOfferCompactCommand, isServerThread, t]);
 
   const setFastModeFromSlashCommand = useCallback(
-    (enabled: boolean) => {
+    (enabled: boolean, ultrafast = false) => {
       setComposerDraftProviderModelOptions(
         threadId,
         selectedProvider,
         buildNextProviderOptions(selectedProvider, currentProviderModelOptions, {
           fastMode: enabled,
+          ...(supportsUltrafastMode ? { ultrafastMode: enabled && ultrafast } : {}),
         }),
         {
           persistSticky: true,
         },
       );
     },
-    [currentProviderModelOptions, selectedProvider, setComposerDraftProviderModelOptions, threadId],
+    [
+      currentProviderModelOptions,
+      selectedProvider,
+      setComposerDraftProviderModelOptions,
+      supportsUltrafastMode,
+      threadId,
+    ],
   );
 
   const runFastSlashCommand = useCallback(
@@ -272,19 +283,47 @@ export function useComposerSlashCommands(input: {
       if (action === "status") {
         toastManager.add({
           type: "info",
-          title: fastModeEnabled ? t("common:fastModeIsOn") : t("common:fastModeIsOff"),
+          title: ultrafastModeEnabled
+            ? "Ultrafast mode is on"
+            : fastModeEnabled
+              ? t("common:fastModeIsOn")
+              : t("common:fastModeIsOff"),
         });
         return true;
       }
-      const nextEnabled = action === "on" ? true : action === "off" ? false : !fastModeEnabled;
-      setFastModeFromSlashCommand(nextEnabled);
+      if (action === "ultra" && !supportsUltrafastMode) {
+        toastManager.add({
+          type: "warning",
+          title: "Ultrafast is unavailable",
+          description: "The selected model does not offer the Ultrafast speed tier.",
+        });
+        return true;
+      }
+      // A bare /fast walks the same off → Fast → Ultrafast → off cycle as the speed button.
+      const nextUltra =
+        action === "ultra" ||
+        (action === "toggle" && supportsUltrafastMode && fastModeEnabled && !ultrafastModeEnabled);
+      const nextEnabled =
+        nextUltra || (action === "on" ? true : action === "off" ? false : !fastModeEnabled);
+      setFastModeFromSlashCommand(nextEnabled, nextUltra);
       toastManager.add({
         type: "success",
-        title: nextEnabled ? t("common:fastModeEnabled") : t("common:fastModeDisabled"),
+        title: nextUltra
+          ? "Ultrafast mode enabled"
+          : nextEnabled
+            ? t("common:fastModeEnabled")
+            : t("common:fastModeDisabled"),
       });
       return true;
     },
-    [fastModeEnabled, supportsFastSlashCommand, setFastModeFromSlashCommand, t],
+    [
+      fastModeEnabled,
+      supportsFastSlashCommand,
+      supportsUltrafastMode,
+      ultrafastModeEnabled,
+      setFastModeFromSlashCommand,
+      t,
+    ],
   );
 
   const persistThreadGoal = useCallback(

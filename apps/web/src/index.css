@@ -356,6 +356,50 @@
   }
 }
 
+/* Ultrafast speed tier: the fast-mode bolt glows violet and its button carries a soft halo. */
+@keyframes ultrafast-bolt-pulse {
+  0%,
+  100% {
+    filter: drop-shadow(0 0 1px rgb(167 139 250 / 0.7));
+    transform: scale(1);
+  }
+  50% {
+    filter: drop-shadow(0 0 5px rgb(192 132 252 / 0.95));
+    transform: scale(1.12);
+  }
+}
+
+@keyframes ultrafast-halo-pulse {
+  0%,
+  100% {
+    box-shadow:
+      0 0 0 1px rgb(167 139 250 / 0.35),
+      0 0 4px rgb(139 92 246 / 0.25);
+  }
+  50% {
+    box-shadow:
+      0 0 0 1px rgb(192 132 252 / 0.8),
+      0 0 10px rgb(168 85 247 / 0.6);
+  }
+}
+
+.ultrafast-bolt {
+  animation: ultrafast-bolt-pulse 1.4s ease-in-out infinite;
+}
+
+.ultrafast-button {
+  background: rgb(139 92 246 / 0.14);
+  box-shadow: 0 0 0 1px rgb(167 139 250 / 0.5);
+  animation: ultrafast-halo-pulse 1.4s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ultrafast-bolt,
+  .ultrafast-button {
+    animation: none;
+  }
+}
+
 /* The composer model trigger swaps to a fixed placeholder while its menu is open; this
    plays on the model label when it comes back. */
 @keyframes composer-trigger-label-enter {

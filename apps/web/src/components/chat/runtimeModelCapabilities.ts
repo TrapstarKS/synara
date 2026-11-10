@@ -123,6 +123,8 @@ export function getRuntimeAwareModelCapabilities(input: {
           input.runtimeModel
         ? input.runtimeModel.supportsFastMode === true
         : staticCapabilities.supportsFastMode;
+  const supportsUltrafastMode =
+    supportsFastMode && input.runtimeModel?.supportsUltrafastMode === true;
   const supportsThinkingToggle =
     input.runtimeModel?.supportsThinkingToggle ?? staticCapabilities.supportsThinkingToggle;
   const contextWindowOptions =
@@ -159,6 +161,7 @@ export function getRuntimeAwareModelCapabilities(input: {
       ...staticCapabilities,
       ...(optionDescriptors ? { optionDescriptors } : {}),
       supportsFastMode,
+      supportsUltrafastMode,
       supportsThinkingToggle,
       contextWindowOptions,
     };
@@ -205,6 +208,7 @@ export function getRuntimeAwareModelCapabilities(input: {
         }
       : {}),
     supportsFastMode,
+    supportsUltrafastMode,
     supportsThinkingToggle,
     contextWindowOptions,
     reasoningEffortLevels: runtimeOptions,

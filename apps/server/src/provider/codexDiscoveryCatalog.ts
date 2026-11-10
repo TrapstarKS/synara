@@ -393,6 +393,9 @@ export function parseCodexModelListResponse(response: unknown): ProviderListMode
     const hasFastSpeedTier = additionalSpeedTiers.some(
       (tier) => typeof tier === "string" && tier.trim().toLowerCase() === "fast",
     );
+    const supportsUltrafastMode = additionalSpeedTiers.some(
+      (tier) => typeof tier === "string" && tier.trim().toLowerCase() === "ultrafast",
+    );
     const supportsFastMode =
       readFirstBoolean(model, [
         "supportsFastMode",
@@ -416,6 +419,7 @@ export function parseCodexModelListResponse(response: unknown): ProviderListMode
           ? { defaultReasoningEffort: trimmedDefaultReasoningEffort }
           : {}),
         ...(supportsFastMode !== undefined ? { supportsFastMode } : {}),
+        ...(supportsUltrafastMode ? { supportsUltrafastMode: true } : {}),
       },
     ];
   });

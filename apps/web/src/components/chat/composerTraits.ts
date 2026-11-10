@@ -269,6 +269,11 @@ export function getComposerTraitSelection(
     (fastModeDescriptor?.currentValue ??
       (provider === "cursor" ? getCursorBooleanModelParameter(model, "fast") : false)) === true;
 
+  const ultrafastModeEnabled =
+    fastModeEnabled &&
+    caps.supportsUltrafastMode === true &&
+    (modelOptions as { ultrafastMode?: unknown } | null | undefined)?.ultrafastMode === true;
+
   const contextWindow = resolvedContextWindow ?? defaultContextWindow;
 
   const ultrathinkPromptControlled =
@@ -287,6 +292,7 @@ export function getComposerTraitSelection(
     effortLevels,
     thinkingEnabled,
     fastModeEnabled,
+    ultrafastModeEnabled,
     contextWindowOptions,
     contextWindow,
     defaultContextWindow,
@@ -327,6 +333,21 @@ export function supportsComposerFastModeControl(
   selection: Pick<ReturnType<typeof getComposerTraitSelection>, "caps" | "fastModeDescriptor">,
 ): boolean {
   return selection.fastModeDescriptor !== null || selection.caps.supportsFastMode;
+}
+
+/**
+ * The speed control cycles off → Fast → Ultrafast → off; a model without the Ultrafast tier
+ * skips that step and stays a plain toggle.
+ */
+export function nextFastModeTraitPatch(
+  selection: Pick<
+    ReturnType<typeof getComposerTraitSelection>,
+    "caps" | "fastModeEnabled" | "ultrafastModeEnabled"
+  >,
+): { fastMode: boolean; ultrafastMode: boolean } {
+  if (!selection.fastModeEnabled) return { fastMode: true, ultrafastMode: false };
+  const ultra = selection.caps.supportsUltrafastMode === true && !selection.ultrafastModeEnabled;
+  return { fastMode: ultra, ultrafastMode: ultra };
 }
 
 // Fast mode is only worth surfacing when the model exposes the control and it is on.

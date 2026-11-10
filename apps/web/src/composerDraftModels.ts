@@ -400,6 +400,9 @@ export function normalizeProviderModelOptions(
       ? {
           ...(codexReasoningEffort !== undefined ? { reasoningEffort: codexReasoningEffort } : {}),
           ...(codexFastMode !== undefined ? { fastMode: codexFastMode } : {}),
+          ...(codexFastMode === true && codexCandidate?.ultrafastMode === true
+            ? { ultrafastMode: true }
+            : {}),
         }
       : undefined;
 

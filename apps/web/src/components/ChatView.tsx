@@ -460,7 +460,7 @@ import {
   ENVIRONMENT_CONTENT_INSET_MOTION_CLASS,
   COMPOSER_PLACEHOLDER_TEXT_CLASS_NAME,
 } from "./chat/composerPickerStyles";
-import { getComposerTraitSelection } from "./chat/composerTraits";
+import { getComposerTraitSelection, nextFastModeTraitPatch } from "./chat/composerTraits";
 import { deriveFastModeNotice } from "~/lib/fastModeState";
 import { AmbientRailSlot } from "./chat/AmbientRailSlot";
 import { ComputerPreviewPopover } from "./chat/ComputerPreviewPopover";
@@ -2578,6 +2578,13 @@ export default function ChatView({
   const fastModeEnabled =
     supportsFastSlashCommand &&
     (currentProviderModelOptions as { fastMode?: boolean } | undefined)?.fastMode === true;
+  const supportsUltrafastMode =
+    supportsFastSlashCommand && selectedRuntimeModel?.supportsUltrafastMode === true;
+  const ultrafastModeEnabled =
+    fastModeEnabled &&
+    supportsUltrafastMode &&
+    (currentProviderModelOptions as { ultrafastMode?: boolean } | undefined)?.ultrafastMode ===
+      true;
   const composerPromptWithoutActiveSlashTrigger =
     composerTrigger?.kind === "slash-command"
       ? stripComposerTriggerText(prompt, composerTrigger)
@@ -5215,15 +5222,16 @@ export default function ChatView({
     setComposerDraftProviderModelOptions(
       threadId,
       selectedProvider,
-      buildNextProviderOptions(selectedProvider, selectedProviderModelOptions, {
-        fastMode: !composerTraitSelection.fastModeEnabled,
-      }),
+      buildNextProviderOptions(
+        selectedProvider,
+        selectedProviderModelOptions,
+        nextFastModeTraitPatch(composerTraitSelection),
+      ),
       { instanceId: selectedProviderInstanceId, persistSticky: true },
     );
     scheduleComposerFocus();
   }, [
-    composerTraitSelection.caps.supportsFastMode,
-    composerTraitSelection.fastModeEnabled,
+    composerTraitSelection,
     scheduleComposerFocus,
     selectedProvider,
     selectedProviderInstanceId,
@@ -5376,6 +5384,8 @@ export default function ChatView({
     canOfferExportCommand,
     supportsTextNativeReviewCommand,
     fastModeEnabled,
+    supportsUltrafastMode,
+    ultrafastModeEnabled,
     providerNativeCommands,
     providerCommandDiscoveryCwd: providerModelDiscoveryCwd,
     selectedProvider,

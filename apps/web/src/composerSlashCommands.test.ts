@@ -129,6 +129,8 @@ describe("composerSlashCommands", () => {
   it("parses /fast actions", () => {
     expect(parseFastSlashCommandAction("/fast")).toBe("toggle");
     expect(parseFastSlashCommandAction("/fast on")).toBe("on");
+    expect(parseFastSlashCommandAction("/fast ultra")).toBe("ultra");
+    expect(parseFastSlashCommandAction("/fast ultrafast")).toBe("ultra");
     expect(parseFastSlashCommandAction("/fast off")).toBe("off");
     expect(parseFastSlashCommandAction("/fast status")).toBe("status");
     expect(parseFastSlashCommandAction("/fast maybe")).toBe("invalid");
