@@ -1,9 +1,10 @@
 # Changelog
 
-## [1.0.23] — 2026-11-11
+## [1.0.24] — 2026-11-11
 
 ### Added
 
+- Native OpenSSH transport can connect computers whose endpoint protection blocks the optional Chisel binary, using a dedicated forwarding-only account and pinned server keys.
 - Self-hosted remote hub with HTTPS device pairing and authenticated reverse tunnels. Phones can access paired computers through the owner's VPS without joining Tailscale. The desktop bundles a checksum-verified Chisel connector and supports private per-computer enrollment and revocation.
 - Remote Computers opens the configured public hub. Stable, Beta and Remote companions use separate state directories and ports. Existing direct Tailscale access remains available when that computer is connected.
 
