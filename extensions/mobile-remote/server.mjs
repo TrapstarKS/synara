@@ -619,6 +619,8 @@ const server = http.createServer(async (req, res) => {
   }
 });
 server.on("upgrade", async (req, socket, head) => {
+  // HTTP releases its error listener before asynchronous discovery and the upstream handshake.
+  socket.on("error", () => socket.destroy());
   const device = deviceFor(req);
   const events = req.url === "/mobile/events";
   if (
@@ -675,6 +677,7 @@ server.on("upgrade", async (req, socket, head) => {
     if (targetConfig.token) targetUrl.searchParams.set("token", targetConfig.token);
     headers = proxyHeaders(req, targetConfig);
   }
+  if (socket.destroyed) return;
   const target = new WebSocket(targetUrl, {
     headers,
     maxPayload: 16 * 1024 * 1024,

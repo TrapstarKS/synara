@@ -7,6 +7,10 @@
 - Self-hosted remote hub with HTTPS device pairing and authenticated reverse tunnels. Phones can access paired computers through the owner's VPS without joining Tailscale. The desktop bundles a checksum-verified Chisel connector and supports private per-computer enrollment and revocation.
 - Remote Computers opens the configured public hub. Stable, Beta and Remote companions use separate state directories and ports. Existing direct Tailscale access remains available when that computer is connected.
 
+### Fixed
+
+- Abrupt WebSocket disconnects no longer terminate the mobile companion. The Windows login service starts an identifiable, owned server child so the desktop supervisor cannot mistake its process lock for a stale lock.
+
 ### Updated
 
 - Integrated upstream 1.5.1 compatibility, account API, transport privacy and desktop-update fixes while preserving the fork's notifications, Ultrafast controls, opening conversations, refusal filtering, image repair and migration safeguards.

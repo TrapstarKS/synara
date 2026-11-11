@@ -4,10 +4,11 @@ import { mkdirSync, writeFileSync, rmSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import { createHmac } from "node:crypto";
 import http from "node:http";
-import { once } from "node:events";
+import { EventEmitter, once } from "node:events";
 import { adminAddress } from "./admin.mjs";
 import { discoverRuntimeUpstream, createUpstreamResolver } from "./desktop-upstream.mjs";
-import { windowsTaskScript } from "./windows-service.mjs";
+import { runWindowsCompanion, windowsTaskScript } from "./windows-service.mjs";
+import { isLockOwnerAlive } from "./process-lock.mjs";
 import { createPrivateFixtureDirectory } from "./test-private-directory.mjs";
 import * as windows from "./windows.mjs";
 
@@ -220,4 +221,100 @@ test("Windows login task checks ownership, stays unprivileged and never starts a
   assert.match(script, /RestartCount 3/);
   assert.doesNotMatch(script, /apps\/server|Stop-Process|taskkill/);
   assert.throws(() => windowsTaskScript("oops"));
+});
+
+function serviceFixture() {
+  const runtime = Object.assign(new EventEmitter(), {
+    execPath: process.execPath,
+    env: { SYNARA_MOBILE_ORIGIN: "https://computer.example.test" },
+  });
+  const child = Object.assign(new EventEmitter(), {
+    exitCode: null,
+    signalCode: null,
+    stdin: Object.assign(new EventEmitter(), {
+      end: () => {
+        fixture.ended++;
+      },
+    }),
+    kill: () => {
+      fixture.killed++;
+    },
+  });
+  const fixture = { runtime, child, ended: 0, killed: 0, invocation: null };
+  fixture.run = (entry) =>
+    runWindowsCompanion(entry, {
+      runtime,
+      spawnProcess: (...args) => {
+        fixture.invocation = args;
+        return child;
+      },
+    });
+  return fixture;
+}
+
+test("Windows service owns a server-entry child whose lock remains recognizable", async () => {
+  const fixture = serviceFixture();
+  const entry = join(process.cwd(), "server.mjs");
+  const pending = fixture.run(entry);
+  const [executable, args, options] = fixture.invocation;
+  assert.equal(executable, process.execPath);
+  assert.deepEqual(args, [entry]);
+  assert.deepEqual(options.env, {
+    ...fixture.runtime.env,
+    SYNARA_MOBILE_PARENT_STDIN: "1",
+  });
+  assert.deepEqual(options.stdio, ["pipe", "inherit", "inherit"]);
+  assert.equal(options.windowsHide, true);
+  assert.equal(
+    isLockOwnerAlive(
+      { pid: 762, entryPath: entry },
+      { entryPath: entry, kill: () => {}, getProcessCommand: () => `"${executable}" "${args[0]}"` },
+    ),
+    true,
+  );
+  fixture.child.exitCode = 0;
+  fixture.child.emit("close", 0, null);
+  await pending;
+  assert.equal(fixture.runtime.eventNames().length, 0);
+});
+
+test("Windows service closes child stdin before escalating only its owned child", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const fixture = serviceFixture();
+  const pending = fixture.run(join(process.cwd(), "server.mjs"));
+  fixture.runtime.emit("SIGTERM");
+  assert.equal(fixture.ended, 1);
+  assert.equal(fixture.killed, 0);
+  t.mock.timers.tick(5_000);
+  assert.equal(fixture.killed, 1);
+  fixture.child.signalCode = "SIGTERM";
+  fixture.child.emit("close", null, "SIGTERM");
+  await pending;
+  assert.equal(fixture.runtime.eventNames().length, 0);
+});
+
+test("Windows service propagates child spawn errors and failed exits", async () => {
+  const spawnFailure = serviceFixture();
+  const failedSpawn = spawnFailure.run(join(process.cwd(), "server.mjs"));
+  spawnFailure.child.emit("error", new Error("spawn failed"));
+  await assert.rejects(failedSpawn, /spawn failed/);
+  assert.equal(spawnFailure.runtime.eventNames().length, 0);
+  const exitFailure = serviceFixture();
+  const failedExit = exitFailure.run(join(process.cwd(), "server.mjs"));
+  exitFailure.child.exitCode = 1;
+  exitFailure.child.emit("close", 1, null);
+  await assert.rejects(failedExit, /Mobile companion exited \(1\)/);
+  assert.equal(exitFailure.runtime.eventNames().length, 0);
+});
+
+test("Windows service exit cleans up only a live owned child", async () => {
+  const fixture = serviceFixture();
+  const pending = fixture.run(join(process.cwd(), "server.mjs"));
+  fixture.runtime.emit("exit");
+  assert.equal(fixture.killed, 1);
+  fixture.child.exitCode = 0;
+  fixture.child.emit("close", 0, null);
+  await pending;
+  fixture.runtime.emit("exit");
+  assert.equal(fixture.killed, 1);
 });

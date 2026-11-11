@@ -1,9 +1,52 @@
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { spawn } from "node:child_process";
+import { dirname, join } from "node:path";
 import { powershell, assertPrivateWindowsPath, ensurePrivateWindowsPath } from "./windows.mjs";
 import { resolveServiceSettings } from "./service-config.mjs";
 
 export const taskName = "Synara Mobile Remote";
+
+export function runWindowsCompanion(serverEntry, { spawnProcess = spawn, runtime = process } = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawnProcess(runtime.execPath, [serverEntry], {
+      env: { ...runtime.env, SYNARA_MOBILE_PARENT_STDIN: "1" },
+      windowsHide: true,
+      stdio: ["pipe", "inherit", "inherit"],
+    });
+    let stopping = false;
+    let timer;
+    const live = () => child.exitCode === null && child.signalCode === null;
+    const onExit = () => {
+      if (live()) child.kill();
+    };
+    const stop = () => {
+      if (stopping || !live()) return;
+      stopping = true;
+      child.stdin?.end();
+      timer = setTimeout(onExit, 5_000);
+      timer.unref();
+    };
+    const cleanup = () => {
+      clearTimeout(timer);
+      runtime.off("SIGINT", stop);
+      runtime.off("SIGTERM", stop);
+      runtime.off("exit", onExit);
+    };
+    child.stdin?.on("error", () => {});
+    runtime.once("SIGINT", stop);
+    runtime.once("SIGTERM", stop);
+    runtime.once("exit", onExit);
+    child.once("error", (error) => {
+      cleanup();
+      reject(error);
+    });
+    child.once("close", (code, signal) => {
+      cleanup();
+      if (stopping || code === 0) resolve();
+      else reject(new Error(`Mobile companion exited (${signal ?? code ?? "unknown"})`));
+    });
+  });
+}
 
 export function windowsTaskScript(command) {
   if (!["install", "uninstall", "status"].includes(command))
@@ -60,7 +103,7 @@ export async function windowsService({ command, origin, directory, entry, repo }
     process.env.SYNARA_MOBILE_ORIGIN = settings.origin;
     process.env.SYNARA_MOBILE_PORT = "58091";
     if (config.desktopHome) process.env.SYNARA_MOBILE_DESKTOP_HOME = config.desktopHome;
-    await import("../server.mjs");
+    await runWindowsCompanion(join(dirname(entry), "server.mjs"));
     return;
   }
   const environment = {

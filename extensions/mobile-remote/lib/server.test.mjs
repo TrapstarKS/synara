@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
+import net from "node:net";
 import { once } from "node:events";
 import { spawn } from "node:child_process";
 import { rm, stat, readFile } from "node:fs/promises";
@@ -78,13 +79,21 @@ test(
     const wsServer = new WebSocketServer({ noServer: true });
     let releaseUpgrade;
     let handshakeSeen;
+    let pendingUpgradeClosed;
+    const rawUpstreamSockets = new Set();
     const upgradeUrls = [];
     upstream.on("upgrade", (req, socket, head) => {
+      rawUpstreamSockets.add(socket);
+      socket.once("close", () => rawUpstreamSockets.delete(socket));
+      socket.on("error", () => {});
       upgradeUrls.push(req.url);
       const accept = () =>
         wsServer.handleUpgrade(req, socket, head, (ws) => wsServer.emit("connection", ws));
       if (req.url.includes("delay")) {
+        socket.resume();
+        socket.once("end", () => socket.destroy());
         releaseUpgrade = accept;
+        socket.once("close", () => pendingUpgradeClosed?.());
         handshakeSeen?.();
       } else accept();
     });
@@ -119,6 +128,7 @@ test(
       child.kill("SIGTERM");
       if (child.exitCode === null) await once(child, "exit");
       for (const ws of wsServer.clients) ws.terminate();
+      for (const socket of rawUpstreamSockets) socket.destroy();
       wsServer.close();
       await new Promise((r) => upstream.close(r));
       await rm(directory, { recursive: true, force: true });
@@ -287,6 +297,46 @@ test(
       new URL(upgradeUrls.at(-1), "http://local").searchParams.get("token"),
       "desktop-secret",
     );
+    const delayedUpgrade = new Promise((resolve) => {
+      handshakeSeen = resolve;
+    });
+    const cancelledUpgrade = new Promise((resolve) => {
+      pendingUpgradeClosed = resolve;
+    });
+    const resetClient = net.connect(port, "127.0.0.1");
+    resetClient.on("error", () => {});
+    await once(resetClient, "connect");
+    resetClient.write(
+      [
+        "GET /ws?delay=reset HTTP/1.1",
+        "Host: mobile.test:8443",
+        `Origin: ${origin}`,
+        `Cookie: ${cookie}`,
+        "Connection: Upgrade",
+        "Upgrade: websocket",
+        "Sec-WebSocket-Version: 13",
+        "Sec-WebSocket-Key: MDEyMzQ1Njc4OWFiY2RlZg==",
+        "",
+        "",
+      ].join("\r\n"),
+    );
+    await delayedUpgrade;
+    const resetClientClosed = once(resetClient, "close");
+    resetClient.resetAndDestroy();
+    await resetClientClosed;
+    const survived = await Promise.race([
+      cancelledUpgrade.then(() => true),
+      once(child, "exit").then(() => false),
+    ]);
+    assert.equal(survived, true, output);
+    assert.equal(
+      (await fetch(base + "/mobile/api/status", { headers: { Cookie: cookie } })).status,
+      200,
+      "an incoming TCP reset during the upstream handshake must not terminate the companion",
+    );
+    const survivingReply = once(ws, "message");
+    ws.send("another stream remains alive");
+    assert.equal(String((await survivingReply)[0]), "another stream remains alive");
     const closed = once(ws, "close");
     assert.equal((await post("/mobile/api/logout", {}, cookie)).status, 200);
     await closed;
