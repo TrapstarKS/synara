@@ -90,7 +90,7 @@ they are running. The accepted port range is 62000–62999; the hub supports at 
 32 mapped computers. The tool refuses reused names and ports.
 
 The connector file contains `version`, `publicOrigin`, `tunnelUrl`, `fingerprint`,
-`auth` and `reversePort`. Treat the entire file as a credential. Transfer it over
+`auth` and `reversePort`, plus an optional `ssh` object described below. Treat the entire file as a credential. Transfer it over
 an approved private channel; never put its contents in a commit, command argument,
 chat, screenshot or log. On the execution computer, as the user running Synara:
 
@@ -200,6 +200,29 @@ stops it on shutdown. The tunnel auth value goes through the child environment,
 not argv or logs. A tunnel reconnect does not restart Synara's backend or replay
 failed user mutations.
 
+### Native OpenSSH alternative
+
+An operator may add `ssh` to the existing connector configuration when the
+installed security software blocks Chisel. This selects the operating system's
+OpenSSH client; it does not download another binary or require disabling the
+security software. The original configuration fields remain required.
+
+The `ssh` object accepts exactly `host` (IPv4/DNS), `port`, `user`, `privateKey`
+(an unencrypted OpenSSH PEM, at most 8 KiB), and `hostKey` (the server's complete
+`ssh-ed25519` public key). The complete import remains limited to 16 KiB. The
+operator must configure a dedicated SSH user/key restricted to that computer's
+assigned reverse loopback port, with shell access and other forwarding denied.
+`manage-hub.mjs` does not provision SSH accounts or keys.
+
+The companion writes `vps-ssh-key` and `vps-ssh-known-hosts` privately beside the
+configuration. It uses `SystemRoot\System32\OpenSSH\ssh.exe` on Windows and
+`/usr/bin/ssh` elsewhere; an absolute `SYNARA_MOBILE_SSH_PATH` is an operator
+override. The runner verifies OpenSSH, ignores user/system SSH configuration,
+requires the supplied host key, disables password prompts, and forwards only
+the assigned loopback port. Key contents are never command arguments or child
+environment values. The same owner-controlled runner, retry and shutdown path
+applies to SSH and Chisel.
+
 ## Revoke and maintain
 
 - Lost phone/browser: use the hub CLI `devices`, then `revoke DEVICE_ID`. This
@@ -210,6 +233,10 @@ failed user mutations.
   services to close established tunnels. Other computers reconnect after this
   restart. Retire any old private connector export as well; revocation does not
   delete exported files from either computer.
+- For an SSH-enrolled computer, also remove its authorized key or disable its
+  dedicated SSH user and terminate that user's established forwarding session.
+  Verify the assigned loopback listener closes. Restarting Chisel or reloading
+  SSH configuration alone does not revoke an already authenticated SSH tunnel.
 - Reissue a computer: revoke the old enrollment before `add`; import its new
   private configuration, restart Synara and repeat owner pairing.
 - Disable the VPS connector: stop its companion, remove only that

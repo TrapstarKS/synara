@@ -1,17 +1,23 @@
 import { spawn, spawnSync } from "node:child_process";
 import { isAbsolute } from "node:path";
 
-const [binary, ...args] = process.argv.slice(2);
+const command = process.argv.slice(2);
+const ssh = command[0] === "--ssh";
+const [binary, ...args] = ssh ? command.slice(1) : command;
 if (!binary || !isAbsolute(binary)) process.exit(1);
-const version = spawnSync(binary, ["--version"], {
+const version = spawnSync(binary, [ssh ? "-V" : "--version"], {
   encoding: "utf8",
   timeout: 10_000,
   maxBuffer: 4096,
   windowsHide: true,
-  stdio: ["ignore", "pipe", "ignore"],
+  stdio: ["ignore", "pipe", "pipe"],
 });
-if (version.error || version.status !== 0 || !/^v?1\.12\.0$/.test(version.stdout.trim()))
-  process.exit(1);
+const validVersion = ssh
+  ? /^OpenSSH(?:_for_Windows)?_\d+\.\d+(?:p\d+)?(?:[,\s]|$)/.test(
+      `${version.stdout}${version.stderr}`.trim(),
+    )
+  : /^v?1\.12\.0$/.test(version.stdout.trim());
+if (version.error || version.status !== 0 || !validVersion) process.exit(1);
 
 let child;
 let timer;

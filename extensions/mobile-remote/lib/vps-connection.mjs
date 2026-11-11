@@ -26,7 +26,92 @@ const fields = new Set([
   "fingerprint",
   "auth",
   "reversePort",
+  "ssh",
 ]);
+
+function validateSsh(input) {
+  const names = new Set(["host", "port", "user", "privateKey", "hostKey"]);
+  if (
+    !input ||
+    typeof input !== "object" ||
+    Array.isArray(input) ||
+    Object.keys(input).some((key) => !names.has(key))
+  )
+    throw new Error("Invalid VPS SSH configuration");
+  if (
+    typeof input.host !== "string" ||
+    input.host.length > 255 ||
+    !/^[a-zA-Z0-9.-]+$/.test(input.host)
+  )
+    throw new Error("VPS SSH host must be an IPv4 address or DNS hostname");
+  if (!Number.isInteger(input.port) || input.port < 1 || input.port > 65535)
+    throw new Error("VPS SSH port must be between 1 and 65535");
+  if (typeof input.user !== "string" || !/^[a-z_][a-z0-9_-]{0,31}$/.test(input.user))
+    throw new Error("Invalid VPS SSH user");
+  if (typeof input.privateKey !== "string" || Buffer.byteLength(input.privateKey) > 8192)
+    throw new Error("VPS SSH private key must be an OpenSSH PEM of at most 8 KiB");
+  const pem =
+    /^-----BEGIN OPENSSH PRIVATE KEY-----\r?\n([A-Za-z0-9+/=\r\n]+)\r?\n-----END OPENSSH PRIVATE KEY-----(?:\r?\n)?$/.exec(
+      input.privateKey,
+    );
+  const encoded = pem?.[1].replace(/[\r\n]/g, "");
+  const key = encoded ? Buffer.from(encoded, "base64") : Buffer.alloc(0);
+  const magic = Buffer.from("openssh-key-v1\0");
+  let offset = magic.length;
+  const read = () => {
+    if (offset + 4 > key.length) throw new Error("Invalid VPS SSH private key");
+    const length = key.readUInt32BE(offset);
+    offset += 4;
+    if (length > key.length - offset) throw new Error("Invalid VPS SSH private key");
+    const value = key.subarray(offset, offset + length);
+    offset += length;
+    return value;
+  };
+  if (
+    !encoded ||
+    key.toString("base64") !== encoded ||
+    !key.subarray(0, magic.length).equals(magic)
+  )
+    throw new Error("Invalid VPS SSH private key");
+  if (
+    read().toString() !== "none" ||
+    read().toString() !== "none" ||
+    read().length !== 0 ||
+    offset + 4 > key.length ||
+    key.readUInt32BE(offset) !== 1
+  )
+    throw new Error("VPS SSH private key must be unencrypted");
+  offset += 4;
+  read();
+  const privatePart = read();
+  if (
+    offset !== key.length ||
+    privatePart.length < 8 ||
+    privatePart.readUInt32BE(0) !== privatePart.readUInt32BE(4)
+  )
+    throw new Error("Invalid VPS SSH private key");
+  const hostKey =
+    typeof input.hostKey === "string"
+      ? /^ssh-ed25519 ([A-Za-z0-9+/]+={0,2})$/.exec(input.hostKey)
+      : null;
+  const hostBytes = hostKey ? Buffer.from(hostKey[1], "base64") : Buffer.alloc(0);
+  if (
+    !hostKey ||
+    hostBytes.toString("base64") !== hostKey[1] ||
+    hostBytes.length !== 51 ||
+    hostBytes.readUInt32BE(0) !== 11 ||
+    hostBytes.subarray(4, 15).toString() !== "ssh-ed25519" ||
+    hostBytes.readUInt32BE(15) !== 32
+  )
+    throw new Error("VPS SSH host key must be a complete ssh-ed25519 public key");
+  return {
+    host: input.host,
+    port: input.port,
+    user: input.user,
+    privateKey: input.privateKey.replace(/\r\n/g, "\n").trimEnd() + "\n",
+    hostKey: input.hostKey,
+  };
+}
 
 function secureUrl(value, field, originOnly) {
   let url;
@@ -72,14 +157,18 @@ export function validateVpsConnection(input) {
     throw new Error("VPS authentication must contain a host ID and a private token");
   if (!Number.isInteger(input.reversePort) || input.reversePort < 1024 || input.reversePort > 65535)
     throw new Error("VPS reversePort must be between 1024 and 65535");
-  return {
+  const configuration = {
     version: 1,
     publicOrigin,
     tunnelUrl,
     fingerprint: input.fingerprint,
     auth: input.auth,
     reversePort: input.reversePort,
+    ...(input.ssh === undefined ? {} : { ssh: validateSsh(input.ssh) }),
   };
+  if (Buffer.byteLength(JSON.stringify(configuration)) > MAX_CONFIG_BYTES)
+    throw new Error("VPS configuration is too large");
+  return configuration;
 }
 
 export function parseVpsConnection(raw) {
@@ -117,8 +206,7 @@ export function readVpsConnection(directory) {
   }
 }
 
-export function writeVpsConnection(directory, input) {
-  const configuration = validateVpsConnection(input);
+function prepareDirectory(directory) {
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   const stat = lstatSync(directory);
   if (
@@ -130,13 +218,16 @@ export function writeVpsConnection(directory, input) {
   if (process.platform === "win32") ensurePrivateWindowsPath(directory);
   else chmodSync(directory, 0o700);
   inspectPrivatePath(directory, true);
-  const path = join(directory, CONFIG_FILE);
+}
+
+function writePrivateFile(directory, name, contents) {
+  const path = join(directory, name);
   if (existsSync(path)) inspectPrivatePath(path, false);
-  const temporary = join(directory, `${CONFIG_FILE}.${randomUUID()}.tmp`);
+  const temporary = join(directory, `${name}.${randomUUID()}.tmp`);
   const fd = openSync(temporary, "wx", 0o600);
   try {
     try {
-      writeFileSync(fd, JSON.stringify(configuration) + "\n");
+      writeFileSync(fd, contents);
     } finally {
       closeSync(fd);
     }
@@ -148,7 +239,26 @@ export function writeVpsConnection(directory, input) {
     } catch {}
     throw error;
   }
+  inspectPrivatePath(path, false);
+  return path;
+}
+
+export function writeVpsConnection(directory, input) {
+  const configuration = validateVpsConnection(input);
+  prepareDirectory(directory);
+  writePrivateFile(directory, CONFIG_FILE, JSON.stringify(configuration) + "\n");
   return configuration;
+}
+
+export function writeVpsSshFiles(directory, configuration) {
+  const { ssh } = validateVpsConnection(configuration);
+  if (!ssh) throw new Error("VPS SSH configuration is required");
+  prepareDirectory(directory);
+  const hostname = ssh.port === 22 ? ssh.host : `[${ssh.host}]:${ssh.port}`;
+  return {
+    privateKey: writePrivateFile(directory, "vps-ssh-key", ssh.privateKey),
+    knownHosts: writePrivateFile(directory, "vps-ssh-known-hosts", `${hostname} ${ssh.hostKey}\n`),
+  };
 }
 
 export function readVpsImport(source) {

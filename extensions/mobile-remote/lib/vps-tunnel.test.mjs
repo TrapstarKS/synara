@@ -7,7 +7,13 @@ import { join } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createPrivateFixtureDirectory } from "./test-private-directory.mjs";
-import { startVpsTunnel, vpsTunnelArguments } from "./vps-tunnel.mjs";
+import {
+  nativeSshPath,
+  sshTunnelArguments,
+  startVpsTunnel,
+  vpsTunnelArguments,
+} from "./vps-tunnel.mjs";
+import { sshFixture } from "./vps-ssh-fixture.mjs";
 
 const configuration = {
   version: 1,
@@ -63,6 +69,63 @@ test("the supervisor owns the runner through stdin and keeps authentication only
   assert.ok(!invocation[1].join(" ").includes(configuration.auth));
   assert.equal(child.stdin.writableEnded, false);
   stop();
+  stop();
+  assert.equal(child.stdin.writableEnded, true);
+});
+
+test("native SSH selects system executables and enforces pinned non-interactive forwarding", (t) => {
+  assert.equal(
+    nativeSshPath("win32", { SystemRoot: "C:\\Windows" }),
+    "C:\\Windows\\System32\\OpenSSH\\ssh.exe",
+  );
+  assert.equal(nativeSshPath("linux", {}), "/usr/bin/ssh");
+  assert.equal(nativeSshPath("darwin", { SYNARA_MOBILE_SSH_PATH: "/private/ssh" }), "/private/ssh");
+  assert.throws(() => nativeSshPath("win32", { SYNARA_MOBILE_SSH_PATH: "relative.exe" }));
+  const directory = createPrivateFixtureDirectory("synara ssh test ");
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const input = { ...configuration, ssh: sshFixture };
+  const files = { privateKey: join(directory, "key"), knownHosts: join(directory, "known_hosts") };
+  const args = sshTunnelArguments(input, files, 58092);
+  assert.deepEqual(args.slice(0, 3), ["-NT", "-F", "none"]);
+  for (const option of [
+    "-NT",
+    "-oBatchMode=yes",
+    "-oStrictHostKeyChecking=yes",
+    "-oIdentitiesOnly=yes",
+    "-oExitOnForwardFailure=yes",
+    "-oServerAliveInterval=25",
+    "-oServerAliveCountMax=3",
+    "-oUpdateHostKeys=no",
+  ])
+    assert.ok(args.includes(option));
+  assert.ok(args.includes(`-oUserKnownHostsFile=${JSON.stringify(files.knownHosts)}`));
+  assert.ok(args.includes(`-oGlobalKnownHostsFile=${JSON.stringify(files.knownHosts)}`));
+  assert.equal(args.at(-2), "-R127.0.0.1:62001:127.0.0.1:58092");
+  assert.equal(args.at(-1), "synara-test@vps.example.test");
+  assert.ok(!args.join(" ").includes(sshFixture.privateKey));
+  assert.throws(() => startVpsTunnel({ configuration: input }), /private mobile directory/);
+  const child = fakeChild();
+  let invocation;
+  const previousAuth = process.env.AUTH;
+  process.env.AUTH = "inherited-secret";
+  let stop;
+  try {
+    stop = startVpsTunnel({
+      configuration: input,
+      directory,
+      spawnProcess: (...values) => {
+        invocation = values;
+        return child;
+      },
+    });
+  } finally {
+    if (previousAuth === undefined) delete process.env.AUTH;
+    else process.env.AUTH = previousAuth;
+  }
+  assert.equal(invocation[1][1], "--ssh");
+  assert.equal(invocation[2].env.AUTH, undefined);
+  assert.ok(!JSON.stringify(invocation).includes(sshFixture.privateKey));
+  assert.equal(readFileSync(join(directory, "vps-ssh-key"), "utf8"), sshFixture.privateKey);
   stop();
   assert.equal(child.stdin.writableEnded, true);
 });
@@ -137,46 +200,76 @@ test(
 );
 
 test(
-  "a companion crash closes the runner and stops its Chisel child",
+  "the SSH runner rejects another executable before opening a connection",
   { skip: process.platform === "win32" },
-  async (t) => {
-    const directory = createPrivateFixtureDirectory("synara-vps-lifetime-");
+  (t) => {
+    const directory = createPrivateFixtureDirectory("synara-ssh-version-");
     t.after(() => rmSync(directory, { recursive: true, force: true }));
-    const childEntry = join(directory, "fake-chisel.mjs");
-    const pidFile = join(directory, "chisel.pid");
-    writeFileSync(
-      childEntry,
-      `import {writeFileSync} from 'node:fs'; writeFileSync(process.env.TEST_PID_FILE, String(process.pid)); setInterval(() => {}, 1000);`,
-    );
-    const binary = join(directory, "chisel");
+    const binary = join(directory, "ssh");
+    const connected = join(directory, "connected");
     writeFileSync(
       binary,
-      `#!/bin/sh\nif [ "$1" = "--version" ]; then printf '1.12.0\\n'; exit 0; fi\nexec ${quote(process.execPath)} ${quote(childEntry)} "$@"\n`,
+      `#!/bin/sh\nif [ "$1" = "-V" ]; then printf 'OtherSSH_9.5\\n' >&2; exit 0; fi\nprintf connected > ${quote(connected)}\n`,
     );
     chmodSync(binary, 0o700);
-    const entry = join(directory, "companion.mjs");
-    writeFileSync(
-      entry,
-      `import { startVpsTunnel } from ${JSON.stringify(pathToFileURL(fileURLToPath(new URL("./vps-tunnel.mjs", import.meta.url))).href)}; startVpsTunnel({configuration:JSON.parse(process.env.TEST_CONFIG),binaryPath:process.env.TEST_BINARY}); setInterval(() => {}, 1000);`,
+    const result = spawnSync(
+      process.execPath,
+      [fileURLToPath(new URL("./vps-tunnel-runner.mjs", import.meta.url)), "--ssh", binary],
+      { encoding: "utf8" },
     );
-    const companion = spawn(process.execPath, [entry], {
-      env: {
-        ...process.env,
-        TEST_PID_FILE: pidFile,
-        TEST_BINARY: binary,
-        TEST_CONFIG: JSON.stringify(configuration),
-      },
-      stdio: "ignore",
-    });
-    let tunnelPid;
-    t.after(() => {
-      companion.kill("SIGKILL");
-      if (tunnelPid && alive(tunnelPid)) process.kill(tunnelPid, "SIGKILL");
-    });
-    await until(() => existsSync(pidFile));
-    tunnelPid = Number(readFileSync(pidFile, "utf8"));
-    assert.equal(alive(tunnelPid), true);
-    companion.kill("SIGKILL");
-    await until(() => !alive(tunnelPid));
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, "");
+    assert.equal(result.stderr, "");
+    assert.equal(existsSync(connected), false);
   },
 );
+
+for (const transport of ["Chisel", "OpenSSH"])
+  test(
+    `a companion crash closes the runner and stops its ${transport} child`,
+    { skip: process.platform === "win32" },
+    async (t) => {
+      const directory = createPrivateFixtureDirectory("synara-vps-lifetime-");
+      t.after(() => rmSync(directory, { recursive: true, force: true }));
+      const childEntry = join(directory, "fake-tunnel.mjs");
+      const pidFile = join(directory, "tunnel.pid");
+      writeFileSync(
+        childEntry,
+        `import {writeFileSync} from 'node:fs'; writeFileSync(process.env.TEST_PID_FILE, String(process.pid)); setInterval(() => {}, 1000);`,
+      );
+      const binary = join(directory, "tunnel");
+      writeFileSync(
+        binary,
+        `#!/bin/sh\nif [ "$1" = "--version" ]; then printf '1.12.0\\n'; exit 0; fi\nif [ "$1" = "-V" ]; then printf 'OpenSSH_9.5p2\\n' >&2; exit 0; fi\nexec ${quote(process.execPath)} ${quote(childEntry)} "$@"\n`,
+      );
+      chmodSync(binary, 0o700);
+      const entry = join(directory, "companion.mjs");
+      writeFileSync(
+        entry,
+        `import { startVpsTunnel } from ${JSON.stringify(pathToFileURL(fileURLToPath(new URL("./vps-tunnel.mjs", import.meta.url))).href)}; startVpsTunnel({configuration:JSON.parse(process.env.TEST_CONFIG),binaryPath:process.env.TEST_BINARY,directory:process.env.TEST_DIRECTORY}); setInterval(() => {}, 1000);`,
+      );
+      const companion = spawn(process.execPath, [entry], {
+        env: {
+          ...process.env,
+          TEST_PID_FILE: pidFile,
+          TEST_BINARY: binary,
+          TEST_CONFIG: JSON.stringify(
+            transport === "OpenSSH" ? { ...configuration, ssh: sshFixture } : configuration,
+          ),
+          TEST_DIRECTORY: directory,
+          SYNARA_MOBILE_SSH_PATH: binary,
+        },
+        stdio: "ignore",
+      });
+      let tunnelPid;
+      t.after(() => {
+        companion.kill("SIGKILL");
+        if (tunnelPid && alive(tunnelPid)) process.kill(tunnelPid, "SIGKILL");
+      });
+      await until(() => existsSync(pidFile));
+      tunnelPid = Number(readFileSync(pidFile, "utf8"));
+      assert.equal(alive(tunnelPid), true);
+      companion.kill("SIGKILL");
+      await until(() => !alive(tunnelPid));
+    },
+  );

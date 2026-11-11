@@ -1,7 +1,47 @@
 import { spawn } from "node:child_process";
-import { isAbsolute } from "node:path";
+import { isAbsolute, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
-import { validateVpsConnection } from "./vps-connection.mjs";
+import { validateVpsConnection, writeVpsSshFiles } from "./vps-connection.mjs";
+
+export function nativeSshPath(platform = process.platform, env = process.env) {
+  const path =
+    env.SYNARA_MOBILE_SSH_PATH ||
+    (platform === "win32"
+      ? win32.join(env.SystemRoot || "C:\\Windows", "System32", "OpenSSH", "ssh.exe")
+      : "/usr/bin/ssh");
+  if (!(platform === "win32" ? win32.isAbsolute(path) : isAbsolute(path)))
+    throw new Error("The native SSH executable must have an absolute path");
+  return path;
+}
+
+export function sshTunnelArguments(configuration, files, port = 58091) {
+  const { ssh, reversePort } = validateVpsConnection(configuration);
+  if (!ssh || !Number.isInteger(port) || port < 1024 || port > 65535)
+    throw new Error("Invalid SSH tunnel configuration or local port");
+  if (!isAbsolute(files.privateKey) || !isAbsolute(files.knownHosts))
+    throw new Error("SSH credential files must have absolute paths");
+  const knownHosts = JSON.stringify(files.knownHosts);
+  return [
+    "-NT",
+    "-F",
+    "none",
+    "-oBatchMode=yes",
+    "-oStrictHostKeyChecking=yes",
+    "-oIdentitiesOnly=yes",
+    "-oExitOnForwardFailure=yes",
+    "-oServerAliveInterval=25",
+    "-oServerAliveCountMax=3",
+    "-oUpdateHostKeys=no",
+    `-oGlobalKnownHostsFile=${knownHosts}`,
+    "-i",
+    files.privateKey,
+    `-oUserKnownHostsFile=${knownHosts}`,
+    "-p",
+    String(ssh.port),
+    `-R127.0.0.1:${reversePort}:127.0.0.1:${port}`,
+    `${ssh.user}@${ssh.host}`,
+  ];
+}
 
 export function vpsTunnelArguments(configuration, port = 58091) {
   const validated = validateVpsConnection(configuration);
@@ -23,12 +63,19 @@ export function vpsTunnelArguments(configuration, port = 58091) {
 export function startVpsTunnel({
   configuration,
   binaryPath,
+  directory,
   port = 58091,
   log = console.error,
   spawnProcess = spawn,
 }) {
-  const args = vpsTunnelArguments(configuration, port);
-  if (typeof binaryPath !== "string" || !isAbsolute(binaryPath))
+  const validated = validateVpsConnection(configuration);
+  if (validated.ssh && (typeof directory !== "string" || !isAbsolute(directory)))
+    throw new Error("SSH requires an absolute private mobile directory");
+  const executable = validated.ssh ? nativeSshPath() : binaryPath;
+  const args = validated.ssh
+    ? sshTunnelArguments(validated, writeVpsSshFiles(directory, validated), port)
+    : vpsTunnelArguments(validated, port);
+  if (typeof executable !== "string" || !isAbsolute(executable))
     throw new Error("A provisioned Chisel binary is required for the VPS connection");
   let current;
   let retry;
@@ -41,9 +88,19 @@ export function startVpsTunnel({
     try {
       child = spawnProcess(
         process.execPath,
-        [fileURLToPath(new URL("./vps-tunnel-runner.mjs", import.meta.url)), binaryPath, ...args],
+        [
+          fileURLToPath(new URL("./vps-tunnel-runner.mjs", import.meta.url)),
+          ...(validated.ssh ? ["--ssh"] : []),
+          executable,
+          ...args,
+        ],
         {
-          env: { ...process.env, ELECTRON_RUN_AS_NODE: "1", AUTH: configuration.auth },
+          env: (() => {
+            const env = { ...process.env, ELECTRON_RUN_AS_NODE: "1" };
+            if (validated.ssh) delete env.AUTH;
+            else env.AUTH = validated.auth;
+            return env;
+          })(),
           windowsHide: true,
           stdio: ["pipe", "ignore", "ignore"],
         },

@@ -930,6 +930,7 @@ server.listen(port, "127.0.0.1", () => {
   if (vpsConnection)
     stopVpsTunnel = startVpsTunnel({
       configuration: vpsConnection,
+      directory,
       binaryPath:
         process.env.SYNARA_MOBILE_CHISEL_PATH ||
         join(root, "bin", process.platform === "win32" ? "chisel.exe" : "chisel"),

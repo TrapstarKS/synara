@@ -20,7 +20,9 @@ import {
   readVpsConnection,
   validateVpsConnection,
   writeVpsConnection,
+  writeVpsSshFiles,
 } from "./vps-connection.mjs";
+import { sshFixture } from "./vps-ssh-fixture.mjs";
 
 const configuration = {
   version: 1,
@@ -72,6 +74,64 @@ test("VPS configuration enforces HTTPS, full fingerprints, bounded ports and cre
     (error) => !error.message.includes("secret-value"),
   );
   assert.throws(() => parseVpsConnection(" ".repeat(16385)), /too large/);
+});
+
+test("SSH imports validate the exact host, user, unencrypted PEM and pinned ed25519 key", () => {
+  const input = { ...configuration, ssh: sshFixture };
+  assert.deepEqual(validateVpsConnection(input), input);
+  for (const override of [
+    { host: "vps.example.test;command" },
+    { host: "user@vps.example.test" },
+    { port: 0 },
+    { port: 65536 },
+    { port: "22" },
+    { user: "root\ncommand" },
+    { user: "-option" },
+    { privateKey: "not a key" },
+    { privateKey: "x".repeat(8193) },
+    { privateKey: sshFixture.privateKey.replace("OPENSSH", "RSA") },
+    { hostKey: sshFixture.hostKey + "\nother-host other-key" },
+    { hostKey: "ssh-ed25519 AAAA" },
+    { hostKey: sshFixture.hostKey.replace("ssh-ed25519", "ssh-rsa") },
+    { proxyCommand: "anything" },
+  ])
+    assert.throws(() => validateVpsConnection({ ...input, ssh: { ...sshFixture, ...override } }));
+  assert.throws(() => validateVpsConnection({ ...input, ssh: null }));
+  assert.throws(() => validateVpsConnection({ ...input, ssh: {} }));
+  assert.equal(
+    validateVpsConnection({
+      ...input,
+      ssh: { ...sshFixture, privateKey: sshFixture.privateKey.replaceAll("\n", "\r\n") },
+    }).ssh.privateKey,
+    sshFixture.privateKey,
+  );
+});
+
+test("SSH files are written privately and pin both default and non-default port hostnames", (t) => {
+  const directory = fixture(t);
+  const input = { ...configuration, ssh: sshFixture };
+  writeVpsConnection(directory, input);
+  assert.deepEqual(readVpsConnection(directory), input);
+  const files = writeVpsSshFiles(directory, input);
+  assert.equal(readFileSync(files.privateKey, "utf8"), sshFixture.privateKey);
+  assert.equal(
+    readFileSync(files.knownHosts, "utf8"),
+    `${sshFixture.host} ${sshFixture.hostKey}\n`,
+  );
+  writeVpsSshFiles(directory, { ...input, ssh: { ...sshFixture, port: 2222 } });
+  assert.equal(
+    readFileSync(files.knownHosts, "utf8"),
+    `[${sshFixture.host}]:2222 ${sshFixture.hostKey}\n`,
+  );
+  if (process.platform !== "win32") {
+    for (const path of Object.values(files)) assert.equal(statSync(path).mode & 0o777, 0o600);
+    chmodSync(files.privateKey, 0o644);
+    assert.throws(() => writeVpsSshFiles(directory, input), /private/);
+    chmodSync(files.privateKey, 0o600);
+    rmSync(files.knownHosts);
+    symlinkSync(files.privateKey, files.knownHosts);
+    assert.throws(() => writeVpsSshFiles(directory, input), /regular file/);
+  }
 });
 
 test(
