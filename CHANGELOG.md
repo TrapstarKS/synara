@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.0.25] — 2026-11-11
+
+### Fixed
+
+- Remote Computers authorizes its desktop browser through the local owner and the configured hub before opening, instead of redirecting Windows and Mac users to phone setup. Phone QR pairing remains independent.
+- The remote shortcut recognizes desktop use on public hub addresses and stops showing a duplicate mobile shortcut once the native picker is available.
+
+### Improved
+
+- Reused the upstream computer picker inside the sidebar for both desktop and VPS sessions, showing the current computer, availability and offline choices. Selecting a computer opens its workspace without carrying another computer's thread or project IDs; pending editor changes must save before web navigation.
+
 ## [1.0.24] — 2026-11-11
 
 ### Added
