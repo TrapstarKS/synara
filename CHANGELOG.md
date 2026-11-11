@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.0.26] — 2026-11-11
+
+### Improved
+
+- Pasting, dropping or uploading an image adds a themed inline reference automatically. Click it to preview the image; deleting its last reference removes the draft attachment. Image labels remain stable while editing, survive saved and queued drafts, and match the final attachment order on send.
+- The sidebar's Claude usage selection now includes every enabled Claude account, with separate usage rings. Accounts awaiting usage data or needing authentication stay visible. Settings groups the Claude accounts under one control.
+
 ## [1.0.25] — 2026-11-11
 
 ### Fixed
