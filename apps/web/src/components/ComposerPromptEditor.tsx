@@ -124,6 +124,10 @@ function mentionReferencesSignature(mentions: ReadonlyArray<ProviderMentionRefer
   return mentions.map((mention) => `${mention.name}\u0000${mention.path}`).join("\u0001");
 }
 
+function imageReferencesSignature(images: readonly ComposerImageReference[]): string {
+  return images.map((image) => `${image.id}\u0000${image.label}`).join("\u0001");
+}
+
 function clampExpandedCursor(value: string, cursor: number): number {
   if (!Number.isFinite(cursor)) return value.length;
   return Math.max(0, Math.min(value.length, Math.floor(cursor)));
@@ -477,9 +481,8 @@ function $setComposerEditorPrompt(
       paragraph.append(
         $createComposerImageReferenceNode(
           segment.label,
-          previousImages.has(segment.label)
-            ? previousImages.get(segment.label)
-            : imageReferences.find((image) => image.label === segment.label)?.id,
+          previousImages.get(segment.label) ??
+            imageReferences.find((image) => image.label === segment.label)?.id,
         ),
       );
       continue;
@@ -1026,6 +1029,8 @@ function ComposerPromptEditorInner({
   const terminalContextsSignatureRef = useRef(terminalContextsSignature);
   const mentionsSignature = mentionReferencesSignature(mentionReferences);
   const mentionsSignatureRef = useRef(mentionsSignature);
+  const imagesSignature = imageReferencesSignature(imageReferences);
+  const imagesSignatureRef = useRef(imagesSignature);
   const snapshotRef = useRef({
     value,
     cursor: initialCursor,
@@ -1075,11 +1080,13 @@ function ComposerPromptEditorInner({
     const previousSnapshot = snapshotRef.current;
     const contextsChanged = terminalContextsSignatureRef.current !== terminalContextsSignature;
     const mentionsChanged = mentionsSignatureRef.current !== mentionsSignature;
+    const imagesChanged = imagesSignatureRef.current !== imagesSignature;
     if (
       previousSnapshot.value === value &&
       previousSnapshot.cursor === normalizedCursor &&
       !contextsChanged &&
-      !mentionsChanged
+      !mentionsChanged &&
+      !imagesChanged
     ) {
       return;
     }
@@ -1093,20 +1100,29 @@ function ComposerPromptEditorInner({
     };
     terminalContextsSignatureRef.current = terminalContextsSignature;
     mentionsSignatureRef.current = mentionsSignature;
+    imagesSignatureRef.current = imagesSignature;
 
     const rootElement = editor.getRootElement();
     const isFocused = Boolean(
       rootElement && document.hasFocus() && document.activeElement === rootElement,
     );
-    if (previousSnapshot.value === value && !contextsChanged && !mentionsChanged && !isFocused) {
+    if (
+      previousSnapshot.value === value &&
+      !contextsChanged &&
+      !mentionsChanged &&
+      !imagesChanged &&
+      !isFocused
+    ) {
       return;
     }
 
     isApplyingControlledUpdateRef.current = true;
+    const updateTags = isFocused ? [] : [SKIP_DOM_SELECTION_TAG];
+    if (imagesChanged && previousSnapshot.value === value) updateTags.push("history-merge");
     editor.update(
       () => {
         const shouldRewriteEditorState =
-          previousSnapshot.value !== value || contextsChanged || mentionsChanged;
+          previousSnapshot.value !== value || contextsChanged || mentionsChanged || imagesChanged;
         if (shouldRewriteEditorState) {
           $setComposerEditorPrompt(value, terminalContexts, mentionReferences, imageReferences);
         }
@@ -1115,7 +1131,7 @@ function ComposerPromptEditorInner({
         }
       },
       // Keep Lexical's draft cursor current without moving the user's DOM selection.
-      isFocused ? undefined : { tag: SKIP_DOM_SELECTION_TAG },
+      { tag: updateTags },
     );
     queueMicrotask(() => {
       isApplyingControlledUpdateRef.current = false;
@@ -1125,6 +1141,7 @@ function ComposerPromptEditorInner({
     editor,
     mentionReferences,
     imageReferences,
+    imagesSignature,
     mentionsSignature,
     terminalContexts,
     terminalContextsSignature,

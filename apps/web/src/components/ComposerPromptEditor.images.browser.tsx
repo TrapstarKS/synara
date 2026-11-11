@@ -126,9 +126,12 @@ describe("ComposerPromptEditor image references", () => {
     });
   });
 
-  it("hydrates controlled updates and retains unknown identities across reference changes", async () => {
-    const mounted = await mountEditor();
-    await mounted.update({ value: "A [image2]", cursor: 3 });
+  it("resolves restored references after same-value image hydration", async () => {
+    const mounted = await mountEditor({
+      value: "A [image2]",
+      cursor: 3,
+      imageReferences: [],
+    });
     expect(mounted.image("[image2]")?.disabled).toBe(true);
     expect(mounted.ref.current?.readSnapshot()).toMatchObject({
       value: "A [image2]",
@@ -136,10 +139,21 @@ describe("ComposerPromptEditor image references", () => {
       expandedCursor: 10,
     });
     await mounted.update({
-      imageReferences: [{ id: "new", label: "[image2]", name: "Different image.png" }],
-      mentionReferences: [{ name: "linear", path: "plugin://linear@openai-curated" }],
+      imageReferences: [{ id: "restored", label: "[image2]", name: "Restored image.png" }],
     });
-    expect(mounted.image("[image2]")?.disabled).toBe(true);
+    expect(mounted.image("[image2]")?.disabled).toBe(false);
+    await userEvent.click(mounted.image("[image2]")!);
+    expect(mounted.onOpenImageReference).toHaveBeenCalledExactlyOnceWith("restored");
+  });
+
+  it("does not rebind an unavailable image ID when another image reuses its label", async () => {
+    const mounted = await mountEditor({ value: "[image1]", cursor: 1 });
+    await mounted.update({ imageReferences: [] });
+    expect(mounted.image("[image1]")?.disabled).toBe(true);
+    await mounted.update({
+      imageReferences: [{ id: "replacement", label: "[image1]", name: "Replacement.png" }],
+    });
+    expect(mounted.image("[image1]")?.disabled).toBe(true);
     expect(mounted.onOpenImageReference).not.toHaveBeenCalled();
   });
 

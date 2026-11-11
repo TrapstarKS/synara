@@ -24,6 +24,7 @@ describe("Computer command with provider prompt formatting", () => {
   it("keeps the Synara command first when Claude uses a prompt-injected effort", () => {
     expect(
       formatOutgoingComposerPrompt({
+        images: [],
         provider: "claudeAgent",
         model: "claude-opus-4-6",
         effort: "ultrathink",
@@ -34,6 +35,7 @@ describe("Computer command with provider prompt formatting", () => {
   it("keeps ordinary prompts and providers on their existing formatting path", () => {
     expect(
       formatOutgoingComposerPrompt({
+        images: [],
         provider: "claudeAgent",
         model: "claude-opus-4-6",
         effort: "ultrathink",
@@ -42,6 +44,7 @@ describe("Computer command with provider prompt formatting", () => {
     ).toBe("Ultrathink:\nExplain this change");
     expect(
       formatOutgoingComposerPrompt({
+        images: [],
         provider: "codex",
         model: "gpt-5.6-sol",
         effort: "high",

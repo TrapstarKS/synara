@@ -82,6 +82,7 @@ async function dispatchQueuedComposerTurnOnce(
       return false;
     }
     const outgoingMessageText = formatOutgoingComposerPrompt({
+      images: [],
       provider: queuedTurn.selectedProvider,
       model: queuedTurn.selectedModel,
       effort: queuedTurn.selectedPromptEffort,

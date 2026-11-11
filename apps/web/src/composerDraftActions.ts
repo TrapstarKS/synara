@@ -20,6 +20,7 @@ import {
   insertComposerImageReferences,
   removeComposerImageReferences,
   removedComposerImageReferenceIds,
+  stabilizeComposerImageReferences,
 } from "./lib/composerImageReferences";
 import { hasActiveComposerSend } from "./lib/composerSendOwnership";
 
@@ -726,18 +727,24 @@ export const createComposerDraftStoreState =
     setPromptFromEditor: (threadId, prompt) => {
       if (!threadId) return;
       const current = get().draftsByThreadId[threadId];
-      const referenceImages = current
-        ? [
-            ...current.images,
-            ...current.persistedAttachments.filter(
-              (image) => !current.images.some((existing) => existing.id === image.id),
-            ),
-          ]
-        : [];
+      const stable = stabilizeComposerImageReferences(
+        current?.images ?? [],
+        current?.persistedAttachments ?? [],
+      );
+      const referenceImages = [
+        ...stable.images,
+        ...stable.persistedAttachments.filter(
+          (image) => !stable.images.some((existing) => existing.id === image.id),
+        ),
+      ];
       const removedIds = new Set(
         current ? removedComposerImageReferenceIds(current.prompt, prompt, referenceImages) : [],
       );
-      if (removedIds.size === 0) {
+      if (
+        removedIds.size === 0 &&
+        stable.images === current?.images &&
+        stable.persistedAttachments === current?.persistedAttachments
+      ) {
         if (current?.prompt !== prompt) get().setPrompt(threadId, prompt);
         return;
       }
@@ -746,8 +753,9 @@ export const createComposerDraftStoreState =
         const nextDraft = {
           ...existing,
           prompt,
-          images: existing.images.filter((image) => !removedIds.has(image.id)),
-          persistedAttachments: existing.persistedAttachments.filter(
+          imageReferenceCounter: Math.max(existing.imageReferenceCounter ?? 0, stable.counter),
+          images: stable.images.filter((image) => !removedIds.has(image.id)),
+          persistedAttachments: stable.persistedAttachments.filter(
             (image) => !removedIds.has(image.id),
           ),
           nonPersistedImageIds: existing.nonPersistedImageIds.filter((id) => !removedIds.has(id)),
@@ -1604,22 +1612,27 @@ export const createComposerDraftStoreState =
         if (!current) {
           return state;
         }
+        const stable = stabilizeComposerImageReferences(
+          current.images,
+          current.persistedAttachments,
+        );
         const nextDraft: ComposerThreadDraftState = {
           ...current,
+          imageReferenceCounter: Math.max(current.imageReferenceCounter ?? 0, stable.counter),
           prompt: removeComposerImageReferences(
             current.prompt,
             new Set([
-              ...current.images.flatMap((image, index) =>
+              ...stable.images.flatMap((image, index) =>
                 image.id === imageId ? [composerImageReferenceLabel(image, index)] : [],
               ),
-              ...current.persistedAttachments.flatMap((image, index) =>
+              ...stable.persistedAttachments.flatMap((image, index) =>
                 image.id === imageId ? [composerImageReferenceLabel(image, index)] : [],
               ),
             ]),
           ),
-          images: current.images.filter((image) => image.id !== imageId),
+          images: stable.images.filter((image) => image.id !== imageId),
           nonPersistedImageIds: current.nonPersistedImageIds.filter((id) => id !== imageId),
-          persistedAttachments: current.persistedAttachments.filter(
+          persistedAttachments: stable.persistedAttachments.filter(
             (attachment) => attachment.id !== imageId,
           ),
         };

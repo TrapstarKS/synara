@@ -1,5 +1,8 @@
 import { COMPOSER_IMAGE_REFERENCE_TOKEN_SOURCE } from "../composer-editor-mentions";
-import type { ComposerImageAttachment } from "../composerDraftStore";
+import type {
+  ComposerImageAttachment,
+  PersistedComposerImageAttachment,
+} from "../composerDraftStore";
 
 const IMAGE_REFERENCE = new RegExp(COMPOSER_IMAGE_REFERENCE_TOKEN_SOURCE, "g");
 
@@ -59,4 +62,41 @@ export function canonicalizeComposerImageReferences(
     const label = labels.get(token.slice(1, -1));
     return label ? `[${label}]` : token;
   });
+}
+
+export function stabilizeComposerImageReferences(
+  images: ComposerImageAttachment[],
+  persistedAttachments: PersistedComposerImageAttachment[],
+): {
+  images: ComposerImageAttachment[];
+  persistedAttachments: PersistedComposerImageAttachment[];
+  counter: number;
+} {
+  const labels = new Map(
+    persistedAttachments.map((image, index) => [
+      image.id,
+      composerImageReferenceLabel(image, index),
+    ]),
+  );
+  for (const [index, image] of images.entries()) {
+    labels.set(
+      image.id,
+      image.referenceLabel
+        ? composerImageReferenceLabel(image, index)
+        : (labels.get(image.id) ?? composerImageReferenceLabel(image, index)),
+    );
+  }
+  const missingImageLabels = images.some((image) => image.referenceLabel !== labels.get(image.id));
+  const missingPersistedLabels = persistedAttachments.some(
+    (image) => image.referenceLabel !== labels.get(image.id),
+  );
+  return {
+    images: missingImageLabels
+      ? images.map((image) => ({ ...image, referenceLabel: labels.get(image.id)! }))
+      : images,
+    persistedAttachments: missingPersistedLabels
+      ? persistedAttachments.map((image) => ({ ...image, referenceLabel: labels.get(image.id)! }))
+      : persistedAttachments,
+    counter: Math.max(0, ...Array.from(labels.values(), (label) => Number(label.slice(5)))),
+  };
 }

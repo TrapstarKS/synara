@@ -200,9 +200,9 @@ export function formatOutgoingComposerPrompt(params: {
   model: string | null;
   effort: string | null;
   text: string;
-  images?: readonly ComposerImageAttachment[];
+  images: readonly ComposerImageAttachment[];
 }): string {
-  const text = canonicalizeComposerImageReferences(params.text, params.images ?? []);
+  const text = canonicalizeComposerImageReferences(params.text, params.images);
   const caps = getModelCapabilities(params.provider, params.model);
   if (params.effort && caps.promptInjectedEffortLevels.includes(params.effort)) {
     const computerInvocation = parseComputerInvocation(text);

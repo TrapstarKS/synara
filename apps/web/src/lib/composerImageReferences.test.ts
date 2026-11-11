@@ -109,3 +109,19 @@ it.each(["codex", "claudeAgent"] as const)("keeps provider attachment order for 
     }),
   ).toBe("see [image1]");
 });
+
+it.each(["card", "editor"] as const)("pins legacy image identities before %s removal", (method) => {
+  const store = useComposerDraftStore.getState();
+  store.addImages(threadId, [
+    makeImage({ id: "legacy-a", name: "a.png" }),
+    makeImage({ id: "legacy-b", name: "b.png" }),
+  ]);
+  store.setPrompt(threadId, "[image1] then [image2]");
+  if (method === "card") store.removeImage(threadId, "legacy-a");
+  else store.setPromptFromEditor(threadId, " then [image2]");
+  const draft = useComposerDraftStore.getState().draftsByThreadId[threadId]!;
+  expect(draft.images.map((image) => [image.id, image.referenceLabel])).toEqual([
+    ["legacy-b", "image2"],
+  ]);
+  expect(canonicalizeComposerImageReferences(draft.prompt, draft.images)).toBe(" then [image1]");
+});

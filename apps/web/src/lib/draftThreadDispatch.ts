@@ -348,6 +348,7 @@ async function dispatchDraftThreadOnce(
     model: modelSelection.model,
     effort: resolvePromptEffortFromModelSelection(modelSelection),
     text: messageText || (composerImages.length > 0 ? IMAGE_ONLY_BOOTSTRAP_PROMPT : ""),
+    images: composerImages,
   });
   // Skill/mention filters must see the full text: after file conversion the sent
   // text is only a pointer and no longer mentions any references.

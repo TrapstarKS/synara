@@ -883,6 +883,7 @@ export function useChatTurnSubmission({
         model: selectedModelForSend,
         effort: selectedPromptEffortForSend,
         text: outgoingTextSeed,
+        images: composerImagesSnapshot,
       });
       const mentionedSkillsForSend = filterPromptSkillReferences(
         outgoingMessageText,

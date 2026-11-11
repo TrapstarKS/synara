@@ -204,6 +204,7 @@ export function useChatTurnFollowUps({
     const messageIdForSend = newMessageId();
     let messageCreatedAt = new Date().toISOString();
     const outgoingMessageText = formatOutgoingComposerPrompt({
+      images: [],
       provider: queuedTurn?.selectedProvider ?? selectedProvider,
       model: queuedTurn?.selectedModel ?? selectedModel,
       effort: queuedTurn?.selectedPromptEffort ?? selectedPromptEffort,
@@ -392,6 +393,7 @@ export function useChatTurnFollowUps({
         messageId,
       });
       const outgoingMessageText = formatOutgoingComposerPrompt({
+        images: [],
         provider: selectedProvider,
         model: selectedModel,
         effort: selectedPromptEffort,
@@ -565,6 +567,7 @@ export function useChatTurnFollowUps({
     const planMarkdown = activeProposedPlan.planMarkdown;
     const implementationPrompt = buildPlanImplementationPrompt(planMarkdown);
     const outgoingImplementationPrompt = formatOutgoingComposerPrompt({
+      images: [],
       provider: selectedProvider,
       model: selectedModel,
       effort: selectedPromptEffort,
