@@ -256,3 +256,22 @@ A bare `/ws` connection is not a valid backend smoke test. Synara first negotiat
 at `/ws/negotiate`, then opens `/ws` with the returned protocol revision and server
 generation. Use the flow in `lib/live.test.mjs`; an upstream negotiation refusal
 can appear as a proxy 502 even when the tunnel works.
+
+## Desktop computer picker
+
+Remote Computers and the sidebar computer picker use the Electron window's own
+session. The app now authorizes that session automatically through the local
+owner-only admin socket and the configured hub. The hub confirms a short-lived
+nonce through the already paired computer; tunnel credentials never become a
+browser session. Desktop tickets are one-use, expire after 30 seconds, and do not
+replace a pending phone QR code.
+
+The same upstream `ComputerPicker` control is used for VPS peers without treating
+them as cloud-account hosts. Offline entries cannot be selected. Web peer changes
+save pending editor buffers and start at the chosen computer's root; they do not
+reuse a thread/project path from another computer.
+
+Update the hub and independently installed companions together with the desktop
+app. An older companion without the owner-confirmation route cannot automatically
+pair the new desktop window. Phone pairing remains available through the normal
+private QR link.

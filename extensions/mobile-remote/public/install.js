@@ -3,8 +3,8 @@ if ("serviceWorker" in navigator)
 
 // A single optional DOM integration point, outside the upstream source tree.
 // Follow the existing trigger's styling and let the header allocate space.
-// The desktop app's remote window uses loopback; there it switches computers.
-const desktop = location.hostname === "127.0.0.1";
+// Presentation follows the input device, including desktop windows on a public hub.
+const desktop = matchMedia("(pointer: fine)").matches;
 const [href, label, glyph] = desktop
   ? ["/mobile/computers", "Trocar de computador", "devices"]
   : ["/mobile", "Notificações no celular", "bell"];
@@ -17,6 +17,11 @@ link.innerHTML = `<span data-slot="central-icon" aria-hidden="true" style="displ
 let scheduled = false;
 function attach() {
   scheduled = false;
+  if (document.querySelector("[data-synara-computer-picker]")) {
+    link.remove();
+    observer.disconnect();
+    return;
+  }
   if (link.isConnected) return;
   const trigger = document.querySelector('[data-slot="sidebar-trigger"]');
   if (!trigger?.parentElement) return;
@@ -24,7 +29,10 @@ function attach() {
   trigger.after(link);
 }
 const observer = new MutationObserver(() => {
-  if (!link.isConnected && !scheduled) {
+  if (
+    (!link.isConnected || document.querySelector("[data-synara-computer-picker]")) &&
+    !scheduled
+  ) {
     scheduled = true;
     requestAnimationFrame(attach);
   }

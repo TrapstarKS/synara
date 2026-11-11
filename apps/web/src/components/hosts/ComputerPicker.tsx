@@ -66,6 +66,8 @@ export function ComputerPicker({
   onChange,
   onManage,
   purpose = "Computer",
+  unavailableLabel = "Computer unavailable",
+  className,
 }: {
   computers: readonly ComputerChoice[];
   value: string;
@@ -73,21 +75,32 @@ export function ComputerPicker({
   onChange: (id: string) => void;
   onManage?: (() => void) | undefined;
   purpose?: string;
+  unavailableLabel?: string;
+  className?: string;
 }) {
   const selected = computers.find((computer) => computer.id === value);
   if (!onManage && computers.length === 1)
-    return <span className="text-ui text-foreground">{selected?.label}</span>;
+    return (
+      <span
+        className="text-ui text-foreground"
+        aria-label={`${purpose}: ${selected?.label ?? unavailableLabel}`}
+        title={selected?.detail}
+      >
+        {selected?.label ?? unavailableLabel}
+      </span>
+    );
   return (
     <Menu>
       <MenuTrigger
         render={
           <PickerTriggerButton
             icon={null}
-            label={selected?.label ?? "Computer unavailable"}
-            aria-label={`${purpose}: ${selected?.label ?? "unavailable"}`}
+            label={selected?.label ?? unavailableLabel}
+            aria-label={`${purpose}: ${selected?.label ?? unavailableLabel}`}
             title={selected?.detail}
             variant="ghost"
             disabled={disabled}
+            className={className}
           />
         }
       />
@@ -97,6 +110,7 @@ export function ComputerPicker({
           <MenuItem
             key={computer.id}
             disabled={!computer.available}
+            aria-current={computer.id === value ? true : undefined}
             onClick={() => onChange(computer.id)}
           >
             <span className="min-w-0 flex-1">

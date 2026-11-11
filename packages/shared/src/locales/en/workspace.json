@@ -1053,5 +1053,10 @@
   "seedConversation_message": "Message",
   "seedConversation_remove": "Remove message",
   "seedConversation_add": "Add message",
-  "seedConversation_saveFailed": "Couldn't save the opening conversation"
+  "seedConversation_saveFailed": "Couldn't save the opening conversation",
+  "remoteComputers_loading": "Loading computers…",
+  "remoteComputers_unavailable": "Computers unavailable",
+  "remoteComputers_offline": "Offline",
+  "remoteComputers_loadError": "Could not refresh computers.",
+  "remoteComputers_switchError": "Could not switch computers. Your current workspace is still open."
 }

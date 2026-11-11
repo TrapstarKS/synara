@@ -3,16 +3,24 @@ import * as Http from "node:http";
 import * as FS from "node:fs";
 import * as OS from "node:os";
 import * as Path from "node:path";
+import type { RemoteComputerDirectory } from "@synara/contracts";
 import { BrowserWindow, dialog, session, shell } from "electron";
 
-// The bundled mobile companion already pairs with this owner's other computers
-// over Tailscale and proxies their Synara UI. This window is a paired device of
-// the local companion, reached on loopback like the phone reaches it remotely.
 const PARTITION = "persist:synara-remote-computers";
-
 let remoteWindow: BrowserWindow | null = null;
+const pendingConnections = new Map<string, Promise<RemoteConnection>>();
 
-// Mirrors extensions/mobile-remote/lib/admin.mjs.
+interface RemoteOptions {
+  readonly log: (message: string) => void;
+  readonly directory?: string;
+  readonly port?: number;
+  readonly computerId?: string;
+}
+interface RemoteConnection {
+  readonly base: string;
+  readonly directory: RemoteComputerDirectory;
+}
+
 function companionDirectory(): string {
   return Path.resolve(process.env.SYNARA_MOBILE_HOME || Path.join(OS.homedir(), ".synara-mobile"));
 }
@@ -25,9 +33,8 @@ function adminAddress(directory: string): string {
   return `\\\\.\\pipe\\synara-mobile-${identity}`;
 }
 
-/** Mints a one-time pairing code through the companion's owner-only admin socket. */
-function requestPairingCode(directory: string): Promise<string> {
-  // The companion refuses to start on Windows unless this directory is private.
+/** Only the local owner can ask the companion to prove ownership to its configured hub. */
+function requestPairingLink(directory: string, hub: boolean): Promise<string> {
   const adminToken =
     process.platform === "win32"
       ? (
@@ -40,7 +47,7 @@ function requestPairingCode(directory: string): Promise<string> {
     const request = Http.request(
       {
         socketPath: adminAddress(directory),
-        path: "/pair",
+        path: hub ? "/desktop-pair" : "/pair",
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -50,14 +57,20 @@ function requestPairingCode(directory: string): Promise<string> {
       (response) => {
         let raw = "";
         response.setEncoding("utf8");
-        response.on("data", (chunk: string) => (raw += chunk));
+        response.on("data", (chunk: string) => {
+          raw += chunk;
+          if (Buffer.byteLength(raw) > 16_384)
+            response.destroy(new Error("Invalid pairing response"));
+        });
+        response.on("error", reject);
         response.on("end", () => {
           try {
-            const code = new URLSearchParams(
-              new URL((JSON.parse(raw) as { url: string }).url).hash.slice(1),
-            ).get("pair");
-            if (response.statusCode === 200 && code) resolve(code);
-            else reject(new Error(`pairing failed (${response.statusCode})`));
+            const data = JSON.parse(raw) as { url?: unknown; error?: unknown };
+            if (response.statusCode !== 200 || typeof data.url !== "string")
+              throw new Error(
+                "The remote service could not authorize this desktop. Update it and try again.",
+              );
+            resolve(data.url);
           } catch (error) {
             reject(error);
           }
@@ -65,70 +78,148 @@ function requestPairingCode(directory: string): Promise<string> {
       },
     );
     request.on("error", reject);
-    request.setTimeout(15_000, () => request.destroy(new Error("pairing timed out")));
+    request.setTimeout(15_000, () => request.destroy(new Error("Pairing timed out")));
     request.end("{}");
   });
 }
 
-async function isPaired(base: string): Promise<boolean> {
-  const response = await session
-    .fromPartition(PARTITION)
-    .fetch(`${base}/mobile/api/status`, { credentials: "include", cache: "no-store" });
-  return ((await response.json()) as { paired?: boolean }).paired === true;
+async function readJson(response: Response): Promise<Record<string, unknown>> {
+  if (!response.ok) throw new Error(`Remote service unavailable (${response.status})`);
+  let text = "";
+  let bytes = 0;
+  const decoder = new TextDecoder();
+  for await (const chunk of response.body ?? []) {
+    bytes += chunk.byteLength;
+    if (bytes > 65_536) throw new Error("Remote response exceeds limit");
+    text += decoder.decode(chunk, { stream: true });
+  }
+  text += decoder.decode();
+  return JSON.parse(text) as Record<string, unknown>;
 }
 
-export async function openRemoteComputersWindow(options: {
-  readonly log: (message: string) => void;
-  readonly directory?: string;
-  readonly port?: number;
-}): Promise<void> {
+async function connectRemote(options: RemoteOptions): Promise<RemoteConnection> {
   const localBase = `http://127.0.0.1:${options.port ?? Number(process.env.SYNARA_MOBILE_PORT ?? 58091)}`;
-  let base = localBase;
-  try {
-    const response = await fetch(`${localBase}/mobile/api/status`, {
+  const local = await readJson(
+    await fetch(`${localBase}/mobile/api/status`, {
       signal: AbortSignal.timeout(5_000),
       cache: "no-store",
-    });
-    const status = (await response.json()) as { hubOrigin?: unknown };
-    if (typeof status.hubOrigin === "string") {
-      const hub = new URL(status.hubOrigin);
-      if (
-        hub.protocol === "https:" &&
-        !hub.username &&
-        !hub.password &&
-        hub.pathname === "/" &&
-        !hub.search &&
-        !hub.hash
-      )
-        base = hub.origin;
-    }
-  } catch {
-    // The ordinary local availability check below retains its existing error UI.
+    }),
+  );
+  let base = localBase;
+  if (typeof local.hubOrigin === "string") {
+    const hub = new URL(local.hubOrigin);
+    if (
+      hub.protocol === "https:" &&
+      !hub.username &&
+      !hub.password &&
+      hub.pathname === "/" &&
+      !hub.search &&
+      !hub.hash
+    )
+      base = hub.origin;
   }
-  const picker = `${base}/mobile/computers`;
-  if (remoteWindow && !remoteWindow.isDestroyed()) {
-    void remoteWindow.loadURL(picker);
-    remoteWindow.show();
-    remoteWindow.focus();
-    return;
+  const client = session.fromPartition(PARTITION);
+  const status = () =>
+    client
+      .fetch(`${base}/mobile/api/status`, {
+        credentials: "include",
+        cache: "no-store",
+        signal: AbortSignal.timeout(10_000),
+      })
+      .then(readJson);
+  let current = await status();
+  if (current.paired !== true) {
+    const link = new URL(
+      await requestPairingLink(options.directory ?? companionDirectory(), base !== localBase),
+    );
+    const code = new URLSearchParams(link.hash.slice(1)).get("pair");
+    if (!code || !/^[A-Za-z0-9_-]{43}$/.test(code) || (base !== localBase && link.origin !== base))
+      throw new Error("Invalid desktop pairing response");
+    await readJson(
+      await client.fetch(`${base}/mobile/api/pair`, {
+        method: "POST",
+        credentials: "include",
+        signal: AbortSignal.timeout(10_000),
+        headers: { "Content-Type": "application/json", Origin: base },
+        body: JSON.stringify({ code, name: "Synara desktop" }),
+      }),
+    );
+    current = await status();
+    if (current.paired !== true) throw new Error("The remote session was not saved");
   }
-  let hash = "";
+  if (!Array.isArray(current.hosts) || current.hosts.length > 33)
+    throw new Error("Invalid computer directory");
+  const hosts = current.hosts.map((value: unknown) => {
+    if (!value || typeof value !== "object") throw new Error("Invalid computer directory");
+    const host = value as Record<string, unknown>;
+    if (
+      typeof host.id !== "string" ||
+      !/^[\w-]{1,64}$/.test(host.id) ||
+      typeof host.name !== "string" ||
+      host.name.length > 80 ||
+      typeof host.online !== "boolean"
+    )
+      throw new Error("Invalid computer directory");
+    const computer: { id: string; name: string; online: boolean; os?: string; origin?: string } = {
+      id: host.id,
+      name: host.name,
+      online: host.online,
+    };
+    if (typeof host.os === "string") computer.os = host.os;
+    if (typeof host.origin === "string") computer.origin = host.origin;
+    return computer;
+  });
+  const localId =
+    base === localBase
+      ? "local"
+      : (hosts.find((host) => host.origin === local.computerOrigin)?.id ?? null);
+  return {
+    base,
+    directory: { host: localId, hosts: hosts.map(({ origin: _origin, ...host }) => host) },
+  };
+}
+
+function prepareRemote(options: RemoteOptions): Promise<RemoteConnection> {
+  const key = `${options.directory ?? companionDirectory()}:${options.port ?? 58091}`;
+  const pending = pendingConnections.get(key);
+  if (pending) return pending;
+  const operation = connectRemote(options).finally(() => pendingConnections.delete(key));
+  pendingConnections.set(key, operation);
+  return operation;
+}
+
+export async function getRemoteComputerDirectory(
+  options: RemoteOptions,
+): Promise<RemoteComputerDirectory> {
   try {
-    // A login service installed from an older checkout can hold the port; it
-    // redirects this page and rejects the loopback origin, so say so plainly.
-    const page = await fetch(picker, { redirect: "manual", cache: "no-store" });
-    if (base === localBase && page.status !== 200) {
-      options.log(`remote computers: companion on ${base} has no picker (${page.status})`);
-      void dialog.showMessageBox({
-        type: "warning",
-        message: "An older Synara remote service is running",
-        detail:
-          "A Synara mobile login service installed from an older source checkout is using this computer's remote port, so this app's own service cannot start. Remove it with `node extensions/mobile-remote/service.mjs uninstall` in that checkout, then try again in a minute. Your paired phone keeps working.",
-      });
-      return;
+    const localBase = `http://127.0.0.1:${options.port ?? Number(process.env.SYNARA_MOBILE_PORT ?? 58091)}`;
+    const local = await readJson(
+      await fetch(`${localBase}/mobile/api/status`, {
+        signal: AbortSignal.timeout(5_000),
+        cache: "no-store",
+      }),
+    );
+    if (local.hasRemoteComputers === false) return { host: null, hosts: [] };
+  } catch (error) {
+    if (!FS.existsSync(Path.join(options.directory ?? companionDirectory(), "vps-connection.json")))
+      return { host: null, hosts: [] };
+    throw error;
+  }
+  return (await prepareRemote(options)).directory;
+}
+
+export async function openRemoteComputersWindow(options: RemoteOptions): Promise<void> {
+  let base: string;
+  let target: string;
+  try {
+    const connection = await prepareRemote(options);
+    base = connection.base;
+    target = `${base}/mobile/computers`;
+    if (options.computerId !== undefined) {
+      const computer = connection.directory.hosts.find((host) => host.id === options.computerId);
+      if (!computer?.online) throw new Error("The selected computer is unavailable");
+      target = `${base}/mobile/host/${encodeURIComponent(computer.id)}?to=/`;
     }
-    if (base === localBase && !(await isPaired(base)))
-      hash = `#pair=${await requestPairingCode(options.directory ?? companionDirectory())}`;
   } catch (error) {
     options.log(
       `remote computers unavailable: ${error instanceof Error ? error.message : String(error)}`,
@@ -136,9 +227,14 @@ export async function openRemoteComputersWindow(options: {
     void dialog.showMessageBox({
       type: "info",
       message: "Remote computers are unavailable",
-      detail:
-        "Synara's remote service is not running on this computer. Make sure Tailscale is connected, then try again in a minute.",
+      detail: "Check that Synara and your remote service are online and updated, then try again.",
     });
+    return;
+  }
+  if (remoteWindow && !remoteWindow.isDestroyed()) {
+    await remoteWindow.loadURL(target);
+    remoteWindow.show();
+    remoteWindow.focus();
     return;
   }
   const window = new BrowserWindow({
@@ -160,7 +256,6 @@ export async function openRemoteComputersWindow(options: {
   window.on("closed", () => {
     if (remoteWindow === window) remoteWindow = null;
   });
-  // Keep the window on the companion; anything else opens in the browser.
   const external = (url: string) => {
     if (/^https?:/i.test(url)) void shell.openExternal(url);
   };
@@ -174,5 +269,5 @@ export async function openRemoteComputersWindow(options: {
     event.preventDefault();
     external(url);
   });
-  await window.loadURL(picker + hash);
+  await window.loadURL(target);
 }

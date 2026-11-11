@@ -394,7 +394,7 @@ import { AUDIO_TRAIL_BETA_FEATURE, isBetaFeatureEnabled } from "@synara/shared/b
 import { hardenBrowserAnnotationWebviewPreferences } from "./browserAnnotations/webviewSecurity";
 import { LOCAL_HTML_PREVIEW_SCHEME } from "./localHtmlPreviewProtocol";
 import { startMobileCompanion } from "./mobileCompanion";
-import { openRemoteComputersWindow } from "./remoteComputersWindow";
+import { getRemoteComputerDirectory, openRemoteComputersWindow } from "./remoteComputersWindow";
 import {
   APP_SNAP_SETTINGS_PANE_URLS,
   registerAppSnapIpcHandlers,
@@ -5820,8 +5820,25 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.removeHandler(IPC.openRemoteComputers);
-  ipcMain.handle(IPC.openRemoteComputers, () =>
-    openRemoteComputersWindow({
+  ipcMain.handle(IPC.openRemoteComputers, (_event, input?: { computerId?: unknown }) => {
+    if (
+      input !== undefined &&
+      (!input ||
+        typeof input !== "object" ||
+        (input.computerId !== undefined &&
+          (typeof input.computerId !== "string" || !/^[\w-]{1,64}$/.test(input.computerId))))
+    )
+      throw new Error("Invalid remote computer");
+    return openRemoteComputersWindow({
+      log: writeDesktopLogHeader,
+      directory: MOBILE_COMPANION_DIRECTORY,
+      port: MOBILE_COMPANION_PORT,
+      ...(typeof input?.computerId === "string" ? { computerId: input.computerId } : {}),
+    });
+  });
+  ipcMain.removeHandler(IPC.getRemoteComputers);
+  ipcMain.handle(IPC.getRemoteComputers, () =>
+    getRemoteComputerDirectory({
       log: writeDesktopLogHeader,
       directory: MOBILE_COMPANION_DIRECTORY,
       port: MOBILE_COMPANION_PORT,

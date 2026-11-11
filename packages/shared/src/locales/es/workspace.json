@@ -1053,5 +1053,10 @@
   "seedConversation_message": "Mensaje",
   "seedConversation_remove": "Quitar mensaje",
   "seedConversation_add": "Añadir mensaje",
-  "seedConversation_saveFailed": "No se pudo guardar la conversación inicial"
+  "seedConversation_saveFailed": "No se pudo guardar la conversación inicial",
+  "remoteComputers_loading": "Cargando equipos…",
+  "remoteComputers_unavailable": "Equipos no disponibles",
+  "remoteComputers_offline": "Sin conexión",
+  "remoteComputers_loadError": "No se pudieron actualizar los equipos.",
+  "remoteComputers_switchError": "No se pudo cambiar de equipo. El espacio de trabajo actual sigue abierto."
 }

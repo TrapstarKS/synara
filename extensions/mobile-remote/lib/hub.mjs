@@ -67,44 +67,63 @@ export function hubPeerUrl(targets, origin, path) {
 export function hubPairingFetch(targets) {
   return (input, options) => {
     const identity = new URL(input);
-    const target = hubPeerUrl(targets, identity.origin, identity.pathname);
     if (identity.pathname !== "/mobile/api/pair" || options?.method !== "POST")
       throw new Error("Invalid hub pairing request");
-    return new Promise((resolve, reject) => {
-      const request = http.request(
-        target,
-        {
-          method: "POST",
-          signal: options.signal,
-          headers: {
-            Host: identity.host,
-            Origin: identity.origin,
-            "Content-Type": "application/json",
-          },
-        },
-        (response) => {
-          let bytes = 0;
-          response.on("data", (chunk) => {
-            bytes += chunk.length;
-            if (bytes > 16_384) response.destroy(new Error("Pairing response exceeds limit"));
-          });
-          response.on("end", () => {
-            const headers = new Headers();
-            for (const cookie of response.headers["set-cookie"] ?? [])
-              headers.append("Set-Cookie", cookie);
-            resolve({
-              ok: response.statusCode >= 200 && response.statusCode < 300,
-              status: response.statusCode,
-              headers,
-            });
-          });
-          response.on("error", () => reject(new Error("Configured computer is unavailable")));
-        },
-      );
-      request.on("error", () => reject(new Error("Configured computer is unavailable")));
-      request.end(options.body);
-    });
+    return requestMappedPeer(targets, identity, options);
   };
+}
+
+export async function confirmHubDesktopPeer(targets, peer, nonce, hubOrigin) {
+  const response = await requestMappedPeer(
+    targets,
+    new URL("/mobile/api/desktop-pair/verify", peer.origin),
+    {
+      method: "POST",
+      body: JSON.stringify({ nonce, hubOrigin }),
+      signal: AbortSignal.timeout(8_000),
+    },
+    peer.token,
+  );
+  return response.ok;
+}
+
+function requestMappedPeer(targets, identity, options, token) {
+  const target = hubPeerUrl(targets, identity.origin, identity.pathname);
+  return new Promise((resolve, reject) => {
+    const request = http.request(
+      target,
+      {
+        method: "POST",
+        signal: options.signal,
+        headers: {
+          Host: identity.host,
+          Origin: identity.origin,
+          "Content-Type": "application/json",
+          ...(token ? { Cookie: `synara-mobile=${token}` } : {}),
+        },
+      },
+      (response) => {
+        let bytes = 0;
+        response.on("data", (chunk) => {
+          bytes += chunk.length;
+          if (bytes > 16_384) response.destroy(new Error("Pairing response exceeds limit"));
+        });
+        response.on("end", () => {
+          const headers = new Headers();
+          for (const cookie of response.headers["set-cookie"] ?? [])
+            headers.append("Set-Cookie", cookie);
+          resolve({
+            ok: response.statusCode >= 200 && response.statusCode < 300,
+            status: response.statusCode,
+            headers,
+          });
+        });
+        response.on("error", () => reject(new Error("Configured computer is unavailable")));
+      },
+    );
+    request.on("error", () => reject(new Error("Configured computer is unavailable")));
+    request.end(options.body);
+  });
 }
 
 export function hubClientAddress(request, trustedProxyHops) {

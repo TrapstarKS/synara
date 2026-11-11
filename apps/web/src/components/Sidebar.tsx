@@ -7,6 +7,7 @@ import {
   type WorkspaceSidebarKeyboardEvent,
 } from "../lib/hosts/workspaceFrame";
 import { WorkspaceProjectItem, WorkspaceThreadRow } from "./hosts/WorkspaceProjects";
+import { RemoteComputerPicker } from "./hosts/RemoteComputerPicker";
 import { SidebarProjectRowContent } from "./SidebarProjectRowContent";
 import {
   readAvailableWorkspaceNavigation,
@@ -8071,6 +8072,7 @@ export default function Sidebar() {
         ) : null}
         <div className={isMobile ? "flex min-h-0 min-w-0 flex-1 flex-col" : "contents"}>
           <SidebarContent ref={setSidebarContentElement} className="gap-0 font-system-ui">
+            <RemoteComputerPicker />
             {showArm64IntelBuildWarning && arm64IntelBuildWarningDescription ? (
               <SidebarGroup className="px-2 pt-2 pb-0">
                 <Alert variant="warning" className="rounded-2xl border-warning/40 bg-warning/8">

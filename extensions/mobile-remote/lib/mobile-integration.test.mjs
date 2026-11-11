@@ -11,10 +11,12 @@ test("preferences entry waits for the native header, adopts its classes, and sur
   const context = vm.createContext({
     navigator: {},
     location: { hostname: "mac.tailnet.ts.net" },
+    matchMedia: () => ({ matches: false }),
     document: {
       body: {},
       createElement: () => link,
       querySelector: (selector) => {
+        if (selector === "[data-synara-computer-picker]") return null;
         assert.equal(selector, '[data-slot="sidebar-trigger"]');
         return trigger;
       },
@@ -51,11 +53,12 @@ test("preferences entry waits for the native header, adopts its classes, and sur
   assert.equal(link.className, trigger.className);
 });
 
-test("desktop loopback window links the header entry to the computer picker", () => {
+test("desktop public window links the header entry to the computer picker", () => {
   const link = { isConnected: false, dataset: {}, setAttribute() {} };
   const context = vm.createContext({
     navigator: {},
-    location: { hostname: "127.0.0.1" },
+    location: { hostname: "hub.example.test" },
+    matchMedia: () => ({ matches: true }),
     document: { body: {}, createElement: () => link, querySelector: () => null },
     MutationObserver: class {
       observe() {}

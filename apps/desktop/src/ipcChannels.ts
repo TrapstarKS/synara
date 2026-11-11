@@ -22,6 +22,7 @@ export const DESKTOP_IPC_CHANNELS = {
   },
   showInFolder: "desktop:show-in-folder",
   openRemoteComputers: "desktop:open-remote-computers",
+  getRemoteComputers: "desktop:get-remote-computers",
   clipboardWriteImage: "desktop:clipboard-write-image",
   clipboardWriteFile: "desktop:clipboard-write-file",
   windowMinimize: "desktop:window-minimize",

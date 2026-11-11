@@ -1053,5 +1053,10 @@
   "seedConversation_message": "消息",
   "seedConversation_remove": "移除消息",
   "seedConversation_add": "添加消息",
-  "seedConversation_saveFailed": "无法保存开场对话"
+  "seedConversation_saveFailed": "无法保存开场对话",
+  "remoteComputers_loading": "正在加载计算机…",
+  "remoteComputers_unavailable": "计算机不可用",
+  "remoteComputers_offline": "离线",
+  "remoteComputers_loadError": "无法刷新计算机列表。",
+  "remoteComputers_switchError": "无法切换计算机。当前工作区仍保持打开。"
 }

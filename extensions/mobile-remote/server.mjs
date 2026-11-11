@@ -28,7 +28,13 @@ import {
   safeTarget,
 } from "./lib/peers.mjs";
 import { ensureServe, tailnetStatus } from "./lib/tailscale.mjs";
-import { readHubOptions, hubPeerUrl, hubPairingFetch, hubClientAddress } from "./lib/hub.mjs";
+import {
+  readHubOptions,
+  hubPeerUrl,
+  hubPairingFetch,
+  hubClientAddress,
+  confirmHubDesktopPeer,
+} from "./lib/hub.mjs";
 import { readVpsConnection } from "./lib/vps-connection.mjs";
 import { startVpsTunnel } from "./lib/vps-tunnel.mjs";
 
@@ -69,6 +75,27 @@ const lock = join(directory, "server.lock");
 const processLock = acquireProcessLock(lock, { entryPath: fileURLToPath(import.meta.url) });
 process.on("exit", processLock.release);
 const { state, save } = store;
+// Owner challenges and browser tickets are separate from phone pairing and never persisted.
+const desktopChallenges = new Map();
+const desktopTickets = new Map();
+const DESKTOP_PAIRING_TTL = 30_000;
+function desktopSecret(entries, value) {
+  const now = Date.now();
+  for (const [key, item] of entries) if (item.expiresAt <= now) entries.delete(key);
+  if (entries.size >= 64) throw new Error("Too many desktop pairing requests");
+  const code = secret();
+  entries.set(hash(code), { ...value, expiresAt: now + DESKTOP_PAIRING_TTL });
+  return code;
+}
+function consumeDesktopSecret(entries, code, hubOrigin) {
+  if (typeof code !== "string" || code.length > 128) return false;
+  const key = hash(code);
+  const entry = entries.get(key);
+  if (!entry || entry.expiresAt <= Date.now() || (hubOrigin && entry.hubOrigin !== hubOrigin))
+    return false;
+  entries.delete(key);
+  return true;
+}
 state.peers ??= [];
 const localName = (process.env.SYNARA_MOBILE_NAME || startupTailnet?.name || hostname()).slice(
   0,
@@ -196,13 +223,17 @@ function safeOrigin(req) {
   );
 }
 async function body(req) {
-  let raw = "";
+  const chunks = [];
+  let bytes = 0;
   for await (const chunk of req) {
-    raw += chunk;
-    if (Buffer.byteLength(raw) > 16_384) throw new Error("Request too large");
+    const buffer = Buffer.from(chunk);
+    bytes += buffer.length;
+    if (bytes > 16_384) throw new Error("Request too large");
+    chunks.push(buffer);
   }
-  return JSON.parse(raw || "{}");
+  return JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
 }
+
 const sockets = new Map();
 const peerSockets = new Map();
 const peerRequests = new Map();
@@ -420,15 +451,50 @@ const server = http.createServer(async (req, res) => {
     }
     // These fixed assets are public. Origin enforcement applies to data and actions.
     if (req.headers.origin && !safeOrigin(req)) return json(res, 403, { error: "Invalid origin" });
+    if (url.pathname === "/mobile/api/desktop-pair/verify" && req.method === "POST") {
+      const device = deviceFor(req);
+      if (hub.enabled || !vpsConnection || !device || limited(req))
+        return json(res, 403, { error: "Desktop owner confirmation required" });
+      const input = await body(req);
+      const hubOrigin = new URL(vpsConnection.tunnelUrl).origin;
+      if (
+        input.hubOrigin !== hubOrigin ||
+        (device.hubOrigin && device.hubOrigin !== hubOrigin) ||
+        !consumeDesktopSecret(desktopChallenges, input.nonce, hubOrigin)
+      )
+        return json(res, 403, { error: "Invalid desktop owner confirmation" });
+      device.hubOrigin = hubOrigin;
+      save();
+      return json(res, 200, { ok: true });
+    }
+    if (url.pathname === "/mobile/api/desktop-pair" && req.method === "POST") {
+      if (!hub.enabled || limited(req))
+        return json(res, 403, { error: "Desktop pairing unavailable" });
+      const input = await body(req);
+      const peer = state.peers.find((entry) => entry.origin === input.origin);
+      if (
+        !peer ||
+        !hub.targets.has(peer.origin) ||
+        typeof input.nonce !== "string" ||
+        !/^[A-Za-z0-9_-]{43}$/.test(input.nonce)
+      )
+        return json(res, 403, { error: "Unknown desktop owner" });
+      if (!(await confirmHubDesktopPeer(hub.targets, peer, input.nonce, publicUrl.origin)))
+        return json(res, 403, { error: "Desktop owner was not confirmed" });
+      const code = desktopSecret(desktopTickets, {});
+      return json(res, 200, { url: `${publicUrl.origin}/mobile#pair=${code}` });
+    }
     if (url.pathname === "/mobile/api/pair" && req.method === "POST") {
       if (limited(req)) return json(res, 429, { error: "Espere um minuto e tente novamente." });
       const input = await body(req);
+      const desktopTicket = consumeDesktopSecret(desktopTickets, input.code);
       if (
-        typeof input.code !== "string" ||
-        input.code.length > 128 ||
-        !state.pairing ||
-        state.pairing.expiresAt < Date.now() ||
-        hash(input.code) !== state.pairing.hash
+        !desktopTicket &&
+        (typeof input.code !== "string" ||
+          input.code.length > 128 ||
+          !state.pairing ||
+          state.pairing.expiresAt < Date.now() ||
+          hash(input.code) !== state.pairing.hash)
       ) {
         return json(res, 401, { error: "Link expirado ou já usado. Gere outro link no Mac." });
       }
@@ -443,7 +509,7 @@ const server = http.createServer(async (req, res) => {
         preferences: { ...defaults },
       };
       state.devices.push(device);
-      delete state.pairing;
+      if (!desktopTicket) delete state.pairing;
       save();
       return json(res, 200, { ok: true }, { "Set-Cookie": cookie(token) });
     }
@@ -494,6 +560,8 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === "/mobile/api/status" && req.method === "GET") {
       const connection = {
         hub: hub.enabled,
+        computerOrigin: publicUrl.origin,
+        hasRemoteComputers: hub.enabled || Boolean(vpsConnection) || state.peers.length > 0,
         ...(vpsConnection ? { hubOrigin: new URL(vpsConnection.tunnelUrl).origin } : {}),
       };
       return json(
@@ -525,6 +593,7 @@ const server = http.createServer(async (req, res) => {
                 ...state.peers.map((peer) => ({
                   id: peer.id,
                   name: peer.name,
+                  origin: peer.origin,
                   os: peer.os,
                   online: Boolean(peerLinks.get(peer.id)?.online),
                   error: peerLinks.get(peer.id)?.error,
@@ -955,6 +1024,38 @@ const admin = http.createServer(async (req, res) => {
       return json(res, 403, { error: "Local administration credential required" });
     if (req.method === "POST" && req.url === "/pair")
       return json(res, 200, { url: newPairing(), expiresInMinutes: 15 });
+    if (req.method === "POST" && req.url === "/desktop-pair") {
+      if (!vpsConnection) return json(res, 400, { error: "This computer has no configured hub" });
+      const hubOrigin = new URL(vpsConnection.tunnelUrl).origin;
+      const nonce = desktopSecret(desktopChallenges, { hubOrigin });
+      try {
+        const response = await fetch(new URL("/mobile/api/desktop-pair", hubOrigin), {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Origin: hubOrigin },
+          body: JSON.stringify({ origin: publicUrl.origin, nonce }),
+          signal: AbortSignal.timeout(10_000),
+          redirect: "error",
+        });
+        if (!response.ok)
+          throw new Error(
+            "The hub could not confirm this desktop. Update the remote services on both computers.",
+          );
+        const result = await body(response.body);
+        const link = new URL(result.url);
+        if (
+          link.origin !== hubOrigin ||
+          link.username ||
+          link.password ||
+          link.search ||
+          link.pathname !== "/mobile" ||
+          !/^[A-Za-z0-9_-]{43}$/.test(new URLSearchParams(link.hash.slice(1)).get("pair") ?? "")
+        )
+          throw new Error("Invalid desktop pairing response");
+        return json(res, 200, { url: link.href });
+      } finally {
+        desktopChallenges.delete(hash(nonce));
+      }
+    }
     if (req.method === "GET" && req.url === "/devices")
       return json(res, 200, {
         devices: state.devices.map(({ id, name, expiresAt, subscription }) => ({

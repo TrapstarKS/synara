@@ -313,7 +313,13 @@ test(
       } catch {}
       await new Promise((resolve) => setTimeout(resolve, 25));
     }
-    assert.deepEqual(status, { paired: false, hub: false, hubOrigin: "https://hub.example.test" });
+    assert.deepEqual(status, {
+      paired: false,
+      hub: false,
+      computerOrigin: "https://mac.example.test",
+      hasRemoteComputers: true,
+      hubOrigin: "https://hub.example.test",
+    });
     const serialized = JSON.stringify(status);
     for (const privateValue of [
       configuration.auth,

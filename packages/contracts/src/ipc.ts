@@ -1127,6 +1127,19 @@ export type DesktopDiagnosticIssue = typeof DesktopDiagnosticIssue.Type;
 export const DESKTOP_DIAGNOSTIC_ISSUE_PREFIX = "SYNARA_DIAGNOSTIC_ISSUE ";
 export type DesktopDiagnosticReportStatus = "queued" | "sent" | "unavailable";
 
+/** Non-secret companion directory shown by the desktop computer picker. */
+export interface RemoteComputerSummary {
+  readonly id: string;
+  readonly name: string;
+  readonly online: boolean;
+  readonly os?: string;
+}
+
+export interface RemoteComputerDirectory {
+  readonly host: string | null;
+  readonly hosts: ReadonlyArray<RemoteComputerSummary>;
+}
+
 export interface DesktopBridge {
   productAnalytics?: DesktopProductAnalyticsBridge;
   /** Mirrors the renderer language onto native menus and startup dialogs; absent on older builds. */
@@ -1176,7 +1189,8 @@ export interface DesktopBridge {
   ) => Promise<T | null>;
   openExternal: (url: string) => Promise<boolean>;
   showInFolder: (path: string) => Promise<void>;
-  openRemoteComputers?: () => Promise<void>;
+  getRemoteComputers?: () => Promise<RemoteComputerDirectory>;
+  openRemoteComputers?: (input?: { readonly computerId?: string }) => Promise<void>;
   shell?: {
     showInFolder: (path: string) => Promise<void>;
   };
