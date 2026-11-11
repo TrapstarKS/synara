@@ -28,6 +28,7 @@ export function createDesktopBundleFilePatterns(
     "**/*",
     "!apps/desktop/resources/cloudflared/**",
     "!apps/desktop/prod-resources/cloudflared/**",
+    "!apps/desktop/mobile-remote/bin/**",
   ];
   if (!options.diagnostics) files.push(...DIAGNOSTIC_FILES);
 

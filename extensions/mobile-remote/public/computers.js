@@ -64,9 +64,21 @@ async function refresh() {
     }
     if (!status.paired) {
       $("connection").textContent = "Não conectado";
+      if (status.hub) {
+        location.replace("/mobile");
+        return;
+      }
       $("message").textContent =
         "Este app não está conectado ao serviço remoto. Feche esta janela e abra File → Remote Computers… de novo.";
       return;
+    }
+    if (status.hub) {
+      $("intro").textContent =
+        "Abra um dos seus computadores. As conversas, os projetos e os agentes continuam rodando lá.";
+      $("empty-title").textContent = "Nenhum computador conectado";
+      $("empty-help").textContent =
+        "Conecte um computador ao hub e mantenha o Synara aberto para acessá-lo aqui.";
+      $("network-footer").textContent = "Conectado ao seu hub privado Synara.";
     }
     $("message").textContent = "";
     const online = status.hosts.filter((host) => host.online).length;
@@ -74,7 +86,7 @@ async function refresh() {
     $("computers").replaceChildren(
       ...status.hosts.map((host) => card(host, host.id === status.host && host.id !== "local")),
     );
-    $("empty").hidden = status.hosts.length > 1;
+    $("empty").hidden = status.hosts.some((host) => host.id !== "local");
   } catch (error) {
     $("connection").textContent = "Reconectando…";
     $("message").textContent = error.message;

@@ -1,10 +1,62 @@
 import http from "node:http";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { readFileSync } from "node:fs";
+import { readFileSync, readSync } from "node:fs";
 import { adminAddress, mobileDirectory } from "./lib/admin.mjs";
 import { assertPrivateWindowsPath } from "./lib/windows.mjs";
-const [command, id, extra] = process.argv.slice(2);
+import { readVpsConnection, readVpsImport, writeVpsConnection } from "./lib/vps-connection.mjs";
+const [command, id, providedExtra] = process.argv.slice(2);
+let extra = providedExtra;
+const directory = mobileDirectory(process.env, homedir());
+if (command === "peer-add" && extra === "-") {
+  try {
+    const input = Buffer.alloc(4097);
+    let length = 0;
+    while (length < input.length) {
+      const bytes = readSync(0, input, length, input.length - length, null);
+      if (!bytes) break;
+      length += bytes;
+    }
+    if (length > 4096) throw new Error();
+    extra = input.subarray(0, length).toString("utf8").trim();
+    if (!/^https:\/\/\S+$/.test(extra)) throw new Error();
+  } catch {
+    console.error("Invalid private pairing link on stdin");
+    process.exit(1);
+  }
+}
+if (command === "vps-import" || command === "vps-connect" || command === "vps-status") {
+  try {
+    if (extra || (command !== "vps-status" && !id) || (command === "vps-status" && id))
+      throw new Error("Usage: node cli.mjs vps-import <configuration.json|-> | vps-status");
+    if (command === "vps-status") {
+      const configuration = readVpsConnection(directory);
+      console.log(
+        JSON.stringify(
+          configuration
+            ? {
+                configured: true,
+                publicOrigin: configuration.publicOrigin,
+                hubOrigin: new URL(configuration.tunnelUrl).origin,
+                reversePort: configuration.reversePort,
+              }
+            : { configured: false },
+          null,
+          2,
+        ),
+      );
+    } else {
+      const configuration = writeVpsConnection(directory, readVpsImport(id));
+      console.log(
+        `VPS connection saved for ${configuration.publicOrigin}. Restart Synara to connect.`,
+      );
+    }
+  } catch (error) {
+    console.error(error.message);
+    process.exitCode = 1;
+  }
+  process.exit(process.exitCode ?? 0);
+}
 const routes = {
   pair: ["POST", "/pair", {}],
   devices: ["GET", "/devices"],
@@ -19,12 +71,11 @@ if (
   (command === "peer-add" && !extra)
 ) {
   console.error(
-    "Usage: node cli.mjs pair | devices | revoke <device-id> | peers | peer-add <name> <pairing-link> | peer-remove <peer-id>",
+    "Usage: node cli.mjs pair | devices | revoke <device-id> | peers | peer-add <name> <pairing-link> | peer-remove <peer-id> | vps-import <configuration.json|-> | vps-status",
   );
   process.exit(1);
 }
 const [method, path, payload] = routes[command];
-const directory = mobileDirectory(process.env, homedir());
 let adminToken;
 if (process.platform === "win32") {
   assertPrivateWindowsPath(directory);

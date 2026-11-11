@@ -57,7 +57,7 @@ export function parseDesktopEnvironment(output, expectedHome) {
 }
 
 export function discoverDesktopUpstream({
-  desktopExecutable = DEFAULT_DESKTOP_EXECUTABLE,
+  desktopExecutable = process.env.SYNARA_MOBILE_DESKTOP_EXECUTABLE || DEFAULT_DESKTOP_EXECUTABLE,
   desktopHome = resolve(process.env.SYNARA_MOBILE_DESKTOP_HOME || join(homedir(), ".synara")),
   exec = run,
   platform = process.platform,

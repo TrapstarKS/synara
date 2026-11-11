@@ -1,0 +1,231 @@
+# Self-hosted mobile hub
+
+The VPS hub serves the existing Synara PWA and computer picker through one public
+HTTPS origin. The phone needs internet access, not Tailscale. Each computer opens
+an authenticated outbound Chisel tunnel to the VPS; its repositories, provider
+login and running agents stay on that computer. Keep the execution computer awake
+with Synara open. The gateway can read proxied traffic and holds peer sessions, so
+it is part of the trusted controller.
+
+```text
+Phone / browser → HTTPS hub.example.com → VPS companion hub
+                                             ↓ fixed loopback peer port
+                                   outbound Chisel tunnel from computer
+                                             ↓
+                                   companion → local Synara backend
+```
+
+This is separate from the built-in account-based [remote workspace transport](../../docs/remote-connections-v2.md).
+The PWA hub uses its own device pairing and does not need WorkOS or the account
+API. Native workspace connections retain their own account, pairing and transport
+requirements. Existing direct Tailscale access can remain available alongside
+the VPS connection.
+
+## VPS services
+
+Use a dedicated DNS name and valid HTTPS certificate for the hub. The deployed
+layout is:
+
+| Component              | Location / listener                                              |
+| ---------------------- | ---------------------------------------------------------------- |
+| Hub application        | `/opt/synara-hub/app/server.mjs` and `cli.mjs`                   |
+| Node runtime           | `/opt/synara-hub/runtime/bin/node` (24.13.1)                     |
+| Chisel server          | `/opt/synara-hub/chisel` (1.12.0), loopback port `8789`          |
+| Hub listener           | `127.0.0.1:8788`                                                 |
+| Hub device/peer state  | `/var/lib/synara-hub/state`, owned by `synara-hub`               |
+| Operator configuration | `/etc/synara-hub`, private to root                               |
+| Tunnel access rules    | `/var/lib/synara-tunnel/users.json`, readable by `synara-tunnel` |
+| Services               | `synara-hub.service`, `synara-tunnel.service`                    |
+| Nginx site             | `/etc/nginx/sites-available/synara-hub`                          |
+
+Install the application dependencies or deploy the bundled server/CLI. Create the
+two service users and their writable directories before running the operator
+tool. Run the hub service as `synara-hub`, with working directory
+`/opt/synara-hub/app`, `EnvironmentFile=/etc/synara-hub/hub.env`, and:
+
+```ini
+ExecStart=/opt/synara-hub/runtime/bin/node /opt/synara-hub/app/server.mjs
+Restart=on-failure
+```
+
+The tunnel service runs the pinned Chisel server as `synara-tunnel`, allows reverse
+forwarding, and reads its access rules from `users.json`. Keep its persistent
+server identity across restarts. Save its verified SHA256 fingerprint in
+`/etc/synara-hub/fingerprint`; the operator tool copies that fingerprint into each
+private connector configuration. A new key requires deliberate re-enrollment.
+Neither service needs a public listener of its own.
+
+Nginx terminates HTTPS on port 443 and forwards these routes:
+
+| Public route    | Private destination     |
+| --------------- | ----------------------- |
+| `/tunnel`       | `http://127.0.0.1:8789` |
+| All other paths | `http://127.0.0.1:8788` |
+
+Preserve the public `Host` and browser `Origin`; enable HTTP/1.1 WebSocket upgrades
+on both routes. Disable response buffering for application streams, allow the
+application's supported upload sizes, and set timeouts longer than the tunnel
+and peer heartbeats. Overwrite `X-Forwarded-For` with `$remote_addr` at this single
+public edge; do not append untrusted incoming values. Do not forward a supplied
+`Tailscale-User-Login`. The hub uses `SYNARA_MOBILE_TRUSTED_PROXY_HOPS=1`; change the
+count only when the actual trusted proxy chain changes. Do not expose ports 8788,
+8789 or the per-computer reverse ports through the VPS firewall.
+
+## Enroll an execution computer
+
+The following operator commands run from a checkout on the VPS. Replace
+`hub.example.com` with the chosen public origin. The example name `laptop` and
+port `62001` are placeholders; assign a different name and port to each computer.
+
+```sh
+sudo env SYNARA_HUB_ORIGIN=https://hub.example.com \
+  /opt/synara-hub/runtime/bin/node \
+  extensions/mobile-remote/deploy/manage-hub.mjs add laptop 62001
+```
+
+`manage-hub.mjs` requires root. It writes a private host registry, per-host tunnel
+access rules, the hub environment file and
+`/etc/synara-hub/connector-configs/laptop.json`, then restarts the two services if
+they are running. The accepted port range is 62000–62999; the hub supports at most
+32 mapped computers. The tool refuses reused names and ports.
+
+The connector file contains `version`, `publicOrigin`, `tunnelUrl`, `fingerprint`,
+`auth` and `reversePort`. Treat the entire file as a credential. Transfer it over
+an approved private channel; never put its contents in a commit, command argument,
+chat, screenshot or log. On the execution computer, as the user running Synara:
+
+```sh
+node extensions/mobile-remote/cli.mjs vps-import /private/path/laptop.json
+node extensions/mobile-remote/cli.mjs vps-status
+```
+
+`vps-import -` also accepts the file over stdin. The importer writes
+`vps-connection.json` in the selected mobile home with private permissions; it
+rejects oversized or invalid configurations and unsafe storage paths. `vps-status`
+prints only non-secret connection metadata. Restart Synara after import. The
+saved configuration's logical origin takes priority over an old
+`SYNARA_MOBILE_ORIGIN` inherited from a Tailscale service.
+
+Importing a VPS connector preserves existing phone pairings. When local
+Tailscale is available, the source companion verifies this machine's current
+`Self.DNSName` and accepts its HTTPS origin as a secondary route: port 8443 by
+default, or the port of an explicit `SYNARA_MOBILE_ORIGIN` naming that same
+machine. Its Host and Origin must match; forwarded headers and another
+computer's hostname cannot authorize an alias. Existing direct-route cookies
+continue working. The companion only reads local Tailscale status: it does not
+alter Serve routes or enable automatic peer pairing through the VPS's logical
+name. Preserve the existing Serve route to this installation's companion port.
+The VPS route starts independently when Tailscale is absent or unavailable.
+
+The logical name, for example `https://laptop.hub.example.com`, identifies the
+peer to the hub and companion. It needs neither public DNS nor a separate HTTPS
+certificate. Do not open it in the phone browser. The hub maps that exact origin
+to the assigned `http://127.0.0.1:62001` tunnel and preserves its Host/Origin on the
+private hop. Unmapped origins are rejected instead of resolved on the network.
+
+The operator tool generates these hub settings:
+
+| Variable                           | Purpose                                                        |
+| ---------------------------------- | -------------------------------------------------------------- |
+| `SYNARA_MOBILE_HUB=1`              | Run without a local desktop, monitor or fake local computer    |
+| `SYNARA_MOBILE_ORIGIN`             | Public HTTPS origin used by phones                             |
+| `SYNARA_MOBILE_HOME`               | Private hub device and peer state                              |
+| `SYNARA_MOBILE_PORT`               | Hub's loopback listener                                        |
+| `SYNARA_MOBILE_TRUSTED_PROXY_HOPS` | Exact trusted forwarding depth for rate limits                 |
+| `SYNARA_MOBILE_HUB_PEERS`          | JSON map of logical HTTPS origins to fixed loopback HTTP ports |
+
+Now pair the hub as a device of the execution computer. This is separate from
+tunnel enrollment. For example, pipe the execution computer's one-use pairing
+URL directly to the VPS, without putting it in an argument or printing it:
+
+```sh
+node extensions/mobile-remote/cli.mjs pair | \
+  ssh operator@vps.example.com \
+  'sudo -u synara-hub env SYNARA_MOBILE_HOME=/var/lib/synara-hub/state /opt/synara-hub/runtime/bin/node /opt/synara-hub/app/cli.mjs peer-add Laptop -'
+```
+
+Use an SSH identity with the necessary authorized administrative access. The
+remote CLI talks to the hub's owner-only admin socket; it never resolves the
+logical name directly. Pairing codes expire after 15 minutes and are single-use.
+The hub's peer session expires after 90 days; repeat this owner pairing when
+required. VPS mode does not automatically enroll or renew devices through
+Tailscale.
+
+## Open the PWA
+
+Generate a separate phone pairing link on the hub with its CLI `pair` command,
+running as `synara-hub` with the same `SYNARA_MOBILE_HOME`. Open the public hub
+link in the phone browser, install the PWA, and pair in that installed context.
+If another browser already consumed the link, generate a new one. Select a
+computer from the existing picker. An empty hub shows an empty picker until a
+computer is paired; the VPS does not become an execution computer.
+
+The desktop **Remote Computers** window also opens the public hub when an
+imported VPS connection advertises it. That window still needs normal hub device
+pairing; a tunnel credential never signs a browser in. Browser state remains on
+the public hub origin when switching computers. Push notifications are sent by
+the hub; alerts created while a peer link is down are not replayed.
+
+## Installation isolation and binaries
+
+Use the mobile home belonging to the intended installation for every CLI import,
+pairing or status command. Packaged defaults are:
+
+| Installation | Mobile home               | Companion port |
+| ------------ | ------------------------- | -------------- |
+| Stable       | `~/.synara-mobile`        | 58091          |
+| Beta         | `~/.synara-beta/mobile`   | 58092          |
+| Remote       | `~/.synara-remote/mobile` | 58093          |
+
+Custom app homes change the Beta/Remote mobile directory accordingly. Set
+`SYNARA_MOBILE_HOME` when using the source CLI for those installations; do not
+copy Stable's device state or connector credentials into Beta. Give each
+installation a distinct host enrollment if both will connect. A standalone
+`server.mjs` process also needs its own unused `SYNARA_MOBILE_PORT`. The legacy
+login service defaults to Stable's directory/port and is not a Beta service.
+
+Desktop artifacts include Chisel **1.12.0**, verified against the pinned archive
+SHA256 for their platform. Its executable and license are outside asar under
+`Resources/mobile-tunnel` (the Windows executable is `chisel.exe`). The runtime
+refuses another Chisel version. A source checkout can provision its binary with:
+
+```sh
+node scripts/provision-vps-tunnel.ts --destination extensions/mobile-remote/bin
+```
+
+The standalone companion finds `bin/chisel` or `bin/chisel.exe`; an absolute
+`SYNARA_MOBILE_CHISEL_PATH` may select a separately provisioned binary. The
+companion owns the tunnel runner, restarts failures with bounded backoff and
+stops it on shutdown. The tunnel auth value goes through the child environment,
+not argv or logs. A tunnel reconnect does not restart Synara's backend or replay
+failed user mutations.
+
+## Revoke and maintain
+
+- Lost phone/browser: use the hub CLI `devices`, then `revoke DEVICE_ID`. This
+  invalidates its cookie and closes its active WebSockets.
+- Remove a computer: use hub CLI `peers` and `peer-remove PEER_ID`, then run
+  `manage-hub.mjs revoke laptop` as root with the same `SYNARA_HUB_ORIGIN`.
+  The operator command removes its map and tunnel credential, restarting both
+  services to close established tunnels. Other computers reconnect after this
+  restart. Retire any old private connector export as well; revocation does not
+  delete exported files from either computer.
+- Reissue a computer: revoke the old enrollment before `add`; import its new
+  private configuration, restart Synara and repeat owner pairing.
+- Disable the VPS connector: stop its companion, remove only that
+  installation's `vps-connection.json`, then restart with its intended Tailscale
+  settings. Preserve `state.json`, pairing records and Synara's databases.
+- `manage-hub.mjs list` prints names/ports without credentials. `sync` rebuilds
+  access rules and environment from the private registry and restarts running
+  services. It does not start stopped services; use the service manager for that.
+
+Check service status and the non-secret CLI status before changing state. A
+working tunnel is not proof the local Synara backend is ready. Acceptance needs
+the real phone on cellular without a VPN: pairing, computer switching, a prompt
+and reply, an attachment, push with the app closed, reconnect and revocation.
+The isolated extension tests do not establish those physical-network results.
+
+A bare `/ws` connection is not a valid backend smoke test. Synara first negotiates
+at `/ws/negotiate`, then opens `/ws` with the returned protocol revision and server
+generation. Use the flow in `lib/live.test.mjs`; an upstream negotiation refusal
+can appear as a proxy 502 even when the tunnel works.

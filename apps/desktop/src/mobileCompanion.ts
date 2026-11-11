@@ -1,5 +1,6 @@
 import type { ChildProcess } from "node:child_process";
 import * as FS from "node:fs";
+import { dirname, join } from "node:path";
 import { probeMobileCompanion } from "@synara/shared/mobileCompanionHealth";
 import { spawnProcess } from "@synara/shared/processRuntime";
 
@@ -17,6 +18,11 @@ const MAX_HEALTH_FAILURES = 3;
 
 export interface MobileCompanionOptions {
   readonly entry: string;
+  readonly directory?: string;
+  readonly desktopHome?: string;
+  readonly desktopExecutable?: string;
+  readonly port?: number;
+  readonly tunnelPath?: string;
   readonly log: (message: string) => void;
 }
 
@@ -25,7 +31,7 @@ export interface MobileCompanionOptions {
  * discovers this backend itself, so backend restarts on a new port are followed.
  */
 export function startMobileCompanion(options: MobileCompanionOptions): () => void {
-  const port = Number(process.env.SYNARA_MOBILE_PORT ?? 58091);
+  const port = options.port ?? Number(process.env.SYNARA_MOBILE_PORT ?? 58091);
   let child: ChildProcess | null = null;
   let timer: NodeJS.Timeout | undefined;
   let stopChild: (() => void) | undefined;
@@ -54,6 +60,20 @@ export function startMobileCompanion(options: MobileCompanionOptions): () => voi
           ...process.env,
           ELECTRON_RUN_AS_NODE: "1",
           SYNARA_MOBILE_PARENT_STDIN: "1",
+          ...(options.directory ? { SYNARA_MOBILE_HOME: options.directory } : {}),
+          ...(options.desktopHome ? { SYNARA_MOBILE_DESKTOP_HOME: options.desktopHome } : {}),
+          ...(options.desktopExecutable
+            ? { SYNARA_MOBILE_DESKTOP_EXECUTABLE: options.desktopExecutable }
+            : {}),
+          ...(options.port !== undefined ? { SYNARA_MOBILE_PORT: String(options.port) } : {}),
+          SYNARA_MOBILE_CHISEL_PATH:
+            process.env.SYNARA_MOBILE_CHISEL_PATH ||
+            options.tunnelPath ||
+            join(
+              dirname(options.entry),
+              "bin",
+              process.platform === "win32" ? "chisel.exe" : "chisel",
+            ),
         },
         // Stdin stays open: EOF stops the companion if this process dies.
         stdio: ["pipe", "ignore", "pipe"],

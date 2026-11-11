@@ -37,6 +37,7 @@ import {
   validateDesktopNativeBuildHost,
 } from "./lib/desktop-platform-build-config.ts";
 import { stageCloudflared } from "./lib/cloudflared.ts";
+import { provisionVpsTunnel } from "./lib/vps-tunnel-binary.ts";
 import { stageDesktopRuntimeResources } from "./lib/desktop-runtime-resources.ts";
 import {
   SYNARA_PACKAGED_DESKTOP_FLAVORS,
@@ -1397,6 +1398,30 @@ const buildDesktopArtifact = Effect.fn("buildDesktopArtifact")(function* (
     })`bun build ${path.join(mobileRemoteDir, "server.mjs")} --target=node --format=esm --outfile ${path.join(stageMobileRemoteDir, "server.mjs")}`,
   );
   yield* fs.copy(path.join(mobileRemoteDir, "public"), path.join(stageMobileRemoteDir, "public"));
+  for (const [source, destination] of [
+    ["cli.mjs", "cli.mjs"],
+    ["lib/vps-tunnel-runner.mjs", "vps-tunnel-runner.mjs"],
+  ] as const) {
+    yield* runCommand(
+      ChildProcess.make({
+        cwd: repoRoot,
+        ...commandOutputOptions(options.verbose),
+      })`bun build ${path.join(mobileRemoteDir, source)} --target=node --format=esm --outfile ${path.join(stageMobileRemoteDir, destination)}`,
+    );
+  }
+  yield* Effect.tryPromise({
+    try: () =>
+      provisionVpsTunnel(
+        path.join(stageMobileRemoteDir, "bin"),
+        options.platform === "mac" ? "darwin" : options.platform === "win" ? "win32" : "linux",
+        options.arch,
+      ),
+    catch: (cause) => new BuildScriptError({ message: "VPS tunnel provisioning failed", cause }),
+  });
+  yield* fs.copyFile(
+    path.join(mobileRemoteDir, "CHISEL-LICENSE.txt"),
+    path.join(stageMobileRemoteDir, "bin", "LICENSE.txt"),
+  );
 
   if (options.platform === "mac" || options.platform === "linux") {
     const provisionCua = path.join(repoRoot, "apps/desktop/scripts/provision-cua-driver.mjs");

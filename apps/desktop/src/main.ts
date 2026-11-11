@@ -468,6 +468,16 @@ const BASE_DIR =
       : process.env.SYNARA_HOME?.trim()) ||
   Path.join(OS.homedir(), desktopIdentity.defaultHomeDirectoryName);
 const STATE_DIR = Path.join(BASE_DIR, "userdata");
+const MOBILE_COMPANION_DIRECTORY =
+  desktopFlavor === "beta" || desktopFlavor === "remote"
+    ? Path.join(BASE_DIR, "mobile")
+    : process.env.SYNARA_MOBILE_HOME || Path.join(OS.homedir(), ".synara-mobile");
+const MOBILE_COMPANION_PORT =
+  desktopFlavor === "beta"
+    ? 58092
+    : desktopFlavor === "remote"
+      ? 58093
+      : Number(process.env.SYNARA_MOBILE_PORT ?? 58091);
 const BACKEND_PORT_PATH = Path.join(STATE_DIR, "backend-port");
 const DESKTOP_WINDOW_STATE_PATH = Path.join(STATE_DIR, "desktop-window-state.json");
 const DESKTOP_APP_ICON_PATH = Path.join(STATE_DIR, "desktop-app-icon");
@@ -2248,7 +2258,12 @@ function configureApplicationMenu(): void {
             ]),
         {
           label: "Remote Computers...",
-          click: () => void openRemoteComputersWindow({ log: writeDesktopLogHeader }),
+          click: () =>
+            void openRemoteComputersWindow({
+              log: writeDesktopLogHeader,
+              directory: MOBILE_COMPANION_DIRECTORY,
+              port: MOBILE_COMPANION_PORT,
+            }),
         },
         { type: "separator" },
         { role: process.platform === "darwin" ? "close" : "quit" },
@@ -5806,7 +5821,11 @@ function registerIpcHandlers(): void {
 
   ipcMain.removeHandler(IPC.openRemoteComputers);
   ipcMain.handle(IPC.openRemoteComputers, () =>
-    openRemoteComputersWindow({ log: writeDesktopLogHeader }),
+    openRemoteComputersWindow({
+      log: writeDesktopLogHeader,
+      directory: MOBILE_COMPANION_DIRECTORY,
+      port: MOBILE_COMPANION_PORT,
+    }),
   );
 
   ipcMain.removeHandler(IPC.showInFolder);
@@ -6871,6 +6890,15 @@ async function bootstrap(): Promise<void> {
   if (app.isPackaged) {
     stopMobileCompanion = startMobileCompanion({
       entry: Path.join(__dirname, "../mobile-remote/server.mjs"),
+      directory: MOBILE_COMPANION_DIRECTORY,
+      desktopHome: BASE_DIR,
+      desktopExecutable: process.execPath,
+      port: MOBILE_COMPANION_PORT,
+      tunnelPath: Path.join(
+        process.resourcesPath,
+        "mobile-tunnel",
+        process.platform === "win32" ? "chisel.exe" : "chisel",
+      ),
       log: writeDesktopLogHeader,
     });
   }

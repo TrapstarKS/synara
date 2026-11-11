@@ -15,6 +15,16 @@ function excluded(path: string, patterns: string[]): boolean {
 }
 
 describe("desktop bundle file selection", () => {
+  it.each(["mac", "linux", "win"] as const)(
+    "keeps the %s mobile tunnel outside ASAR without excluding companion scripts",
+    (platform) => {
+      const patterns = createDesktopBundleFilePatterns(platform);
+      expect(excluded("apps/desktop/mobile-remote/bin/chisel", patterns)).toBe(true);
+      expect(excluded("apps/desktop/mobile-remote/bin/chisel.exe", patterns)).toBe(true);
+      expect(excluded("apps/desktop/mobile-remote/service.mjs", patterns)).toBe(false);
+    },
+  );
+
   it("drops dependency diagnostics by default, not executable JavaScript or runtime helper sources", () => {
     const patterns = createDesktopBundleFilePatterns("mac");
     for (const path of [

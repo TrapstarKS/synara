@@ -26,8 +26,7 @@ function adminAddress(directory: string): string {
 }
 
 /** Mints a one-time pairing code through the companion's owner-only admin socket. */
-function requestPairingCode(): Promise<string> {
-  const directory = companionDirectory();
+function requestPairingCode(directory: string): Promise<string> {
   // The companion refuses to start on Windows unless this directory is private.
   const adminToken =
     process.platform === "win32"
@@ -80,8 +79,32 @@ async function isPaired(base: string): Promise<boolean> {
 
 export async function openRemoteComputersWindow(options: {
   readonly log: (message: string) => void;
+  readonly directory?: string;
+  readonly port?: number;
 }): Promise<void> {
-  const base = `http://127.0.0.1:${Number(process.env.SYNARA_MOBILE_PORT ?? 58091)}`;
+  const localBase = `http://127.0.0.1:${options.port ?? Number(process.env.SYNARA_MOBILE_PORT ?? 58091)}`;
+  let base = localBase;
+  try {
+    const response = await fetch(`${localBase}/mobile/api/status`, {
+      signal: AbortSignal.timeout(5_000),
+      cache: "no-store",
+    });
+    const status = (await response.json()) as { hubOrigin?: unknown };
+    if (typeof status.hubOrigin === "string") {
+      const hub = new URL(status.hubOrigin);
+      if (
+        hub.protocol === "https:" &&
+        !hub.username &&
+        !hub.password &&
+        hub.pathname === "/" &&
+        !hub.search &&
+        !hub.hash
+      )
+        base = hub.origin;
+    }
+  } catch {
+    // The ordinary local availability check below retains its existing error UI.
+  }
   const picker = `${base}/mobile/computers`;
   if (remoteWindow && !remoteWindow.isDestroyed()) {
     void remoteWindow.loadURL(picker);
@@ -94,7 +117,7 @@ export async function openRemoteComputersWindow(options: {
     // A login service installed from an older checkout can hold the port; it
     // redirects this page and rejects the loopback origin, so say so plainly.
     const page = await fetch(picker, { redirect: "manual", cache: "no-store" });
-    if (page.status !== 200) {
+    if (base === localBase && page.status !== 200) {
       options.log(`remote computers: companion on ${base} has no picker (${page.status})`);
       void dialog.showMessageBox({
         type: "warning",
@@ -104,7 +127,8 @@ export async function openRemoteComputersWindow(options: {
       });
       return;
     }
-    if (!(await isPaired(base))) hash = `#pair=${await requestPairingCode()}`;
+    if (base === localBase && !(await isPaired(base)))
+      hash = `#pair=${await requestPairingCode(options.directory ?? companionDirectory())}`;
   } catch (error) {
     options.log(
       `remote computers unavailable: ${error instanceof Error ? error.message : String(error)}`,

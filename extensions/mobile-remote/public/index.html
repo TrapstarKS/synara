@@ -43,7 +43,7 @@
           ou o ícone de instalação na barra de endereço. Depois, abra pelo ícone do Synara.
         </p>
         <button id="install-app" type="button" hidden>Instalar Synara</button>
-        <p class="muted">
+        <p id="connection-help" class="muted">
           Mantenha o Tailscale conectado e o computador ligado, com o Synara aberto.
         </p>
       </section>
@@ -129,14 +129,14 @@
         <section>
           <h2>Este aparelho</h2>
           <p id="device-name"></p>
-          <p class="muted">
+          <p id="device-help" class="muted">
             Toque numa notificação para abrir a conversa e responder. As notificações precisam de
             internet; o controle remoto usa sua rede Tailscale.
           </p>
           <button id="logout" class="text-button">Desconectar aparelho</button>
         </section>
       </div>
-      <footer>Conectado pela sua rede privada Tailscale.</footer>
+      <footer id="network-footer">Conectado pela sua rede privada Tailscale.</footer>
     </main>
   </body>
 </html>

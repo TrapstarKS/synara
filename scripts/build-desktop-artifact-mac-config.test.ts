@@ -138,10 +138,11 @@ describe("createDesktopPlatformBuildConfig", () => {
       "Contents/Frameworks/synara-window-material.node",
       "Contents/Resources/cua-driver/cua-driver",
       "Contents/Resources/cloudflared/cloudflared",
+      "Contents/Resources/mobile-tunnel/chisel",
     ]);
     assert.equal(
       mac.x64ArchFiles,
-      "Contents/{Helpers/synara-appsnap-helper,Frameworks/synara-window-material.node,Resources/cua-driver/cua-driver,Resources/cloudflared/cloudflared}",
+      "Contents/{Helpers/synara-appsnap-helper,Frameworks/synara-window-material.node,Resources/cua-driver/cua-driver,Resources/cloudflared/cloudflared,Resources/mobile-tunnel/chisel}",
     );
     assert.equal(
       MAC_APPSNAP_HELPER_STAGE_PATH,
@@ -275,7 +276,7 @@ describe("createDesktopPlatformBuildConfig", () => {
     },
   );
 
-  it("packages the Linux driver as an external executable and leaves Windows unchanged", () => {
+  it("packages the Linux driver and each platform's mobile tunnel as external executables", () => {
     const linux = createDesktopPlatformBuildConfig({
       platform: "linux",
       target: "AppImage",
@@ -290,6 +291,7 @@ describe("createDesktopPlatformBuildConfig", () => {
     assert.equal(linux.extraFiles, undefined);
     assert.deepStrictEqual(linux.extraResources, [
       { from: "apps/desktop/resources/cloudflared", to: "cloudflared" },
+      { from: "apps/desktop/mobile-remote/bin", to: "mobile-tunnel" },
       { from: "apps/desktop/resources/cua-driver", to: "cua-driver" },
     ]);
     assert.ok(linux.files?.includes("!apps/desktop/resources/cua-driver/**"));
@@ -311,6 +313,7 @@ describe("createDesktopPlatformBuildConfig", () => {
     assert.equal(win.extraFiles, undefined);
     assert.deepStrictEqual(win.extraResources, [
       { from: "apps/desktop/resources/cloudflared", to: "cloudflared" },
+      { from: "apps/desktop/mobile-remote/bin", to: "mobile-tunnel" },
     ]);
     assert.deepStrictEqual(win.asarUnpack, ["node_modules/node-pty/**"]);
     assert.equal(WINDOWS_INSTALLER_GUID, "368107a8-afe6-5db5-ab3b-d4f331684868");

@@ -2,6 +2,7 @@ import type { ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
 import type { IncomingMessage, RequestOptions } from "node:http";
 import { PassThrough } from "node:stream";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({ spawn: vi.fn(), exists: vi.fn(), request: vi.fn() }));
@@ -158,6 +159,63 @@ describe("mobile companion recovery", () => {
     vi.advanceTimersByTime(120_000);
     expect(mocks.spawn).not.toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("passes the bundled Chisel binary path to the companion", () => {
+    vi.stubEnv("SYNARA_MOBILE_CHISEL_PATH", "");
+    stop = startMobileCompanion({ entry: "/app/mobile-remote/server.mjs", log });
+    expect(mocks.spawn.mock.calls[0]![2].env.SYNARA_MOBILE_CHISEL_PATH).toBe(
+      join("/app/mobile-remote", "bin", process.platform === "win32" ? "chisel.exe" : "chisel"),
+    );
+  });
+
+  it("preserves an explicitly provisioned Chisel binary path", () => {
+    vi.stubEnv("SYNARA_MOBILE_CHISEL_PATH", "/private/provisioned/chisel");
+    stop = startMobileCompanion({ entry: "/app/mobile-remote/server.mjs", log });
+    expect(mocks.spawn.mock.calls[0]![2].env.SYNARA_MOBILE_CHISEL_PATH).toBe(
+      "/private/provisioned/chisel",
+    );
+  });
+
+  it("uses the owning desktop executable for isolated app discovery", () => {
+    stop = startMobileCompanion({
+      entry: "/app/mobile-remote/server.mjs",
+      desktopExecutable: "/Applications/Synara Beta.app/Contents/MacOS/Synara Beta",
+      log,
+    });
+    expect(mocks.spawn.mock.calls[0]![2].env.SYNARA_MOBILE_DESKTOP_EXECUTABLE).toBe(
+      "/Applications/Synara Beta.app/Contents/MacOS/Synara Beta",
+    );
+  });
+
+  it("uses the packaged tunnel resource and the desktop's isolated mobile home", () => {
+    vi.stubEnv("SYNARA_MOBILE_CHISEL_PATH", "");
+    stop = startMobileCompanion({
+      entry: "/app/app.asar/mobile-remote/server.mjs",
+      directory: "/private/synara-beta/mobile",
+      desktopHome: "/private/synara-beta",
+      port: 58092,
+      tunnelPath: "/app/mobile-tunnel/chisel",
+      log,
+    });
+    const environment = mocks.spawn.mock.calls[0]![2].env;
+    expect(environment.SYNARA_MOBILE_HOME).toBe("/private/synara-beta/mobile");
+    expect(environment.SYNARA_MOBILE_DESKTOP_HOME).toBe("/private/synara-beta");
+    expect(environment.SYNARA_MOBILE_PORT).toBe("58092");
+    expect(environment.SYNARA_MOBILE_CHISEL_PATH).toBe("/app/mobile-tunnel/chisel");
+  });
+
+  it("probes the isolated port passed by the desktop instead of an inherited port", async () => {
+    vi.stubEnv("SYNARA_MOBILE_PORT", "58091");
+    reply = (probe) => probe.respond();
+    stop = startMobileCompanion({
+      entry: "/app/mobile-remote/server.mjs",
+      port: 58093,
+      log,
+    });
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(probes[0]!.options.port).toBe(58093);
+    expect(mocks.spawn.mock.calls[0]![2].env.SYNARA_MOBILE_PORT).toBe("58093");
   });
 
   it("recovers a live companion that never becomes available without overlapping children", async () => {

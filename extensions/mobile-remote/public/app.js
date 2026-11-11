@@ -52,7 +52,9 @@ async function api(path, value, signal) {
 }
 function renderHosts() {
   const host = status.hosts.find((entry) => entry.id === status.host) ?? status.hosts[0];
-  $("connection").textContent = host.name + (host.online ? " conectado" : " indisponível");
+  $("connection").textContent = host
+    ? host.name + (host.online ? " conectado" : " indisponível")
+    : "Nenhum computador conectado";
   $("hosts-section").hidden = false;
   $("hosts").replaceChildren(
     ...status.hosts.map((entry) => {
@@ -79,6 +81,12 @@ async function refresh({ availabilityOnly = false } = {}) {
     clearTimeout(timeout);
     if (statusRequest !== request || request.controller.signal.aborted) return;
     status = nextStatus;
+    if (status.hub) {
+      $("connection-help").textContent = "Mantenha o computador ligado, com o Synara aberto.";
+      $("device-help").textContent =
+        "Toque numa notificação para abrir a conversa e responder. O acesso remoto e as notificações precisam de internet.";
+      $("network-footer").textContent = "Conectado ao seu hub privado Synara.";
+    }
     // Notification reconciliation can wait on the browser or a POST. Only the
     // status GET owns the polling slot, so those waits cannot freeze availability.
     statusReadComplete = true;
@@ -99,7 +107,7 @@ async function refresh({ availabilityOnly = false } = {}) {
       refreshGeneration += 1;
       return;
     }
-    if (status.hosts?.length > 1) renderHosts();
+    if (status.hub || status.hosts?.length > 1) renderHosts();
     // Availability polling must not reset unsaved preferences or renew push endpoints.
     if (availabilityOnly && initialized) return;
     $("device-name").textContent = status.name;

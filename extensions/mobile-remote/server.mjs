@@ -28,32 +28,42 @@ import {
   safeTarget,
 } from "./lib/peers.mjs";
 import { ensureServe, tailnetStatus } from "./lib/tailscale.mjs";
+import { readHubOptions, hubPeerUrl, hubPairingFetch, hubClientAddress } from "./lib/hub.mjs";
+import { readVpsConnection } from "./lib/vps-connection.mjs";
+import { startVpsTunnel } from "./lib/vps-tunnel.mjs";
 
 const root = dirname(fileURLToPath(import.meta.url));
+const hub = readHubOptions();
+const directory = resolve(process.env.SYNARA_MOBILE_HOME ?? join(homedir(), ".synara-mobile"));
+const vpsConnection = hub.enabled ? null : readVpsConnection(directory);
 // Without an explicit origin, serve this computer's own MagicDNS name on :8443.
 // If Tailscale is not ready at login, let the desktop supervisor retry. A
 // localhost fallback would permanently reject the real tailnet host on recovery.
-const automaticOrigin = !process.env.SYNARA_MOBILE_ORIGIN;
+const automaticOrigin = !vpsConnection && !process.env.SYNARA_MOBILE_ORIGIN;
 const startupTailnet = automaticOrigin ? await tailnetStatus() : null;
 const publicUrl = new URL(
-  process.env.SYNARA_MOBILE_ORIGIN ?? `https://${startupTailnet.dnsName}:8443`,
+  vpsConnection?.publicOrigin ??
+    process.env.SYNARA_MOBILE_ORIGIN ??
+    `https://${startupTailnet.dnsName}:8443`,
 );
 const configuredUpstream = process.env.SYNARA_MOBILE_UPSTREAM?.trim() || undefined;
-const upstreamResolver = createUpstreamResolver({
-  upstream: configuredUpstream,
-  token: process.env.SYNARA_MOBILE_UPSTREAM_TOKEN,
-});
+const upstreamResolver = hub.enabled
+  ? null
+  : createUpstreamResolver({
+      upstream: configuredUpstream,
+      token: process.env.SYNARA_MOBILE_UPSTREAM_TOKEN,
+    });
 const port = Number(process.env.SYNARA_MOBILE_PORT ?? 58091);
 if (
   publicUrl.protocol !== "https:" ||
   publicUrl.pathname !== "/" ||
   publicUrl.search ||
   publicUrl.hash ||
-  publicUrl.username
+  publicUrl.username ||
+  publicUrl.password
 ) {
   throw new Error("SYNARA_MOBILE_ORIGIN must be an HTTPS origin");
 }
-const directory = resolve(process.env.SYNARA_MOBILE_HOME ?? join(homedir(), ".synara-mobile"));
 const store = openStore(directory);
 const lock = join(directory, "server.lock");
 const processLock = acquireProcessLock(lock, { entryPath: fileURLToPath(import.meta.url) });
@@ -75,28 +85,30 @@ function newPairing() {
 state.devices = state.devices.filter((device) => device.expiresAt > Date.now());
 save();
 const push = createPush(store, publicUrl.origin);
-let monitor = { state: "connecting" };
+let monitor = { state: hub.enabled ? "hub" : "connecting" };
 const eventClients = new Set();
-const stopMonitor = watchSynara({
-  resolveUpstream: () => upstreamResolver.resolve(),
-  scope: configuredUpstream ? new URL(configuredUpstream).origin : "synara-desktop",
-  onDisconnect: () => upstreamResolver.invalidate(),
-  checkpoint: state.checkpoint,
-  saveCheckpoint(checkpoint) {
-    state.checkpoint = checkpoint;
-    save();
-  },
-  onEvent: (event) => {
-    // With peers configured, a local alert must also switch the phone back here.
-    push.enqueue(state.peers.length ? { ...event, url: hostUrl("local", event.url) } : event);
-    const message = JSON.stringify(event);
-    for (const client of eventClients)
-      if (client.readyState === WebSocket.OPEN) client.send(message);
-  },
-  onStatus: (status) => {
-    monitor = status;
-  },
-});
+const stopMonitor = hub.enabled
+  ? () => {}
+  : watchSynara({
+      resolveUpstream: () => upstreamResolver.resolve(),
+      scope: configuredUpstream ? new URL(configuredUpstream).origin : "synara-desktop",
+      onDisconnect: () => upstreamResolver.invalidate(),
+      checkpoint: state.checkpoint,
+      saveCheckpoint(checkpoint) {
+        state.checkpoint = checkpoint;
+        save();
+      },
+      onEvent: (event) => {
+        // With peers configured, a local alert must also switch the phone back here.
+        push.enqueue(state.peers.length ? { ...event, url: hostUrl("local", event.url) } : event);
+        const message = JSON.stringify(event);
+        for (const client of eventClients)
+          if (client.readyState === WebSocket.OPEN) client.send(message);
+      },
+      onStatus: (status) => {
+        monitor = status;
+      },
+    });
 
 const cookieName = "synara-mobile";
 function readCookie(req, name) {
@@ -133,8 +145,42 @@ function json(res, status, value, headers = {}) {
 // The desktop app opens this companion directly on loopback. Requests relayed
 // by Tailscale Serve carry its identity headers and keep the public origin.
 const loopbackHost = `127.0.0.1:${port}`;
+let tailnetOrigin;
+let readingTailnetOrigin = false;
+async function refreshTailnetOrigin() {
+  if (!vpsConnection || readingTailnetOrigin || stopping) return;
+  readingTailnetOrigin = true;
+  try {
+    const tailnet = await tailnetStatus();
+    const name = tailnet.dnsName.toLowerCase();
+    if (!/^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+ts\.net$/.test(name))
+      throw new Error("Invalid local Tailscale hostname");
+    let origin = new URL(`https://${name}:8443`);
+    const configured = URL.parse(process.env.SYNARA_MOBILE_ORIGIN ?? "");
+    if (
+      configured?.protocol === "https:" &&
+      configured.hostname === name &&
+      configured.pathname === "/" &&
+      !configured.username &&
+      !configured.password &&
+      !configured.search &&
+      !configured.hash
+    )
+      origin = configured;
+    if (!stopping) tailnetOrigin = origin;
+  } catch {
+    if (!stopping) tailnetOrigin = undefined;
+  } finally {
+    readingTailnetOrigin = false;
+  }
+}
+function publicOriginFor(req) {
+  if (req.headers.host === publicUrl.host) return publicUrl;
+  if (req.headers.host === tailnetOrigin?.host) return tailnetOrigin;
+}
 function fromDesktop(req) {
   return (
+    !hub.enabled &&
     req.headers.host === loopbackHost &&
     !Object.keys(req.headers).some(
       (key) => key.startsWith("tailscale-") || key.startsWith("x-forwarded-"),
@@ -142,8 +188,10 @@ function fromDesktop(req) {
   );
 }
 function safeOrigin(req) {
+  const origin = publicOriginFor(req);
   return (
-    req.headers.origin === publicUrl.origin ||
+    Boolean(origin && req.headers.origin === origin.origin) ||
+    (req.headers.host === loopbackHost && req.headers.origin === publicUrl.origin) ||
     (fromDesktop(req) && req.headers.origin === `http://${loopbackHost}`)
   );
 }
@@ -156,9 +204,14 @@ async function body(req) {
   return JSON.parse(raw || "{}");
 }
 const sockets = new Map();
+const peerSockets = new Map();
+const peerRequests = new Map();
 const pendingNonces = new Set();
 function limited(req) {
-  const key = req.headers["tailscale-user-login"] ?? req.socket.remoteAddress;
+  const key = hub.enabled
+    ? hubClientAddress(req, hub.trustedProxyHops)
+    : (req.headers["tailscale-user-login"] ?? req.socket.remoteAddress);
+  if (hub.enabled && !attempts.has(key) && attempts.size >= 10_000) return true;
   const current = attempts.get(key) ?? { count: 0, until: Date.now() + 60_000 };
   if (current.until < Date.now()) {
     current.count = 0;
@@ -232,9 +285,14 @@ function peerHeaders(req, peer) {
   headers.cookie = [headers.cookie, `${cookieName}=${peer.token}`].filter(Boolean).join("; ");
   return headers;
 }
+function peerUrl(peer, path) {
+  const requested = new URL(path, publicUrl);
+  const route = requested.pathname + requested.search;
+  return hub.enabled ? hubPeerUrl(hub.targets, peer.origin, route) : new URL(route, peer.origin);
+}
 // The peer companion already injects the mobile shell into its HTML.
 function proxyPeer(req, res, peer) {
-  const targetUrl = new URL(req.url, peer.origin);
+  const targetUrl = peerUrl(peer, req.url);
   const target = (targetUrl.protocol === "https:" ? https : http).request(
     targetUrl,
     { method: req.method, headers: peerHeaders(req, peer) },
@@ -250,6 +308,13 @@ function proxyPeer(req, res, peer) {
       response.pipe(res);
     },
   );
+  const requests = peerRequests.get(peer.id) ?? new Set();
+  requests.add(target);
+  peerRequests.set(peer.id, requests);
+  target.once("close", () => {
+    requests.delete(target);
+    if (!requests.size) peerRequests.delete(peer.id);
+  });
   target.on("error", () => {
     if (!res.headersSent) offline(req, res);
     else res.destroy();
@@ -261,6 +326,13 @@ function proxyPeer(req, res, peer) {
 async function proxy(req, res) {
   const peer = selectedPeer(req);
   if (peer) return proxyPeer(req, res, peer);
+  if (hub.enabled) {
+    if (req.method === "GET" && new URL(req.url, publicUrl).pathname === "/") {
+      res.writeHead(302, { Location: "/mobile/computers", "Cache-Control": "no-store" });
+      return res.end();
+    }
+    return json(res, 409, { error: "Escolha um computador para continuar." });
+  }
   let targetConfig;
   try {
     targetConfig = await upstreamResolver.resolve();
@@ -328,10 +400,12 @@ async function proxy(req, res) {
 }
 const server = http.createServer(async (req, res) => {
   try {
-    if (req.headers.host !== publicUrl.host && req.headers.host !== loopbackHost)
+    const origin = publicOriginFor(req);
+    if (!origin && req.headers.host !== loopbackHost)
       return json(res, 403, { error: "Invalid host" });
-    const url = new URL(req.url, publicUrl);
-    if (url.origin !== publicUrl.origin) return json(res, 400, { error: "Invalid URL" });
+    const url = new URL(req.url, origin ?? publicUrl);
+    if (url.origin !== (origin ?? publicUrl).origin)
+      return json(res, 400, { error: "Invalid URL" });
     if (!["GET", "HEAD"].includes(req.method) && !safeOrigin(req))
       return json(res, 403, { error: "Invalid origin" });
     if (assetMap[url.pathname] && ["GET", "HEAD"].includes(req.method)) {
@@ -378,37 +452,38 @@ const server = http.createServer(async (req, res) => {
       return json(res, pendingNonces.delete(nonce) ? 200 : 404, {});
     }
     if (url.pathname === "/mobile/api/peer-pair" && req.method === "POST") {
+      if (hub.enabled) return json(res, 403, { error: "Pair this computer with an owner code." });
       if (limited(req)) return json(res, 429, { error: "Try again in a minute." });
       const input = await body(req);
-      const hub = new URL(input.origin);
+      const requestingHub = new URL(input.origin);
       const tailnet = await tailnetStatus();
       // Same Tailscale owner, a computer on this tailnet, and the hub itself
       // confirms the nonce over its own HTTPS name.
       if (
         !tailnet.login ||
         req.headers["tailscale-user-login"] !== tailnet.login ||
-        hub.protocol !== "https:" ||
-        hub.pathname !== "/" ||
-        !tailnet.computers.some((computer) => computer.dnsName === hub.hostname) ||
+        requestingHub.protocol !== "https:" ||
+        requestingHub.pathname !== "/" ||
+        !tailnet.computers.some((computer) => computer.dnsName === requestingHub.hostname) ||
         typeof input.nonce !== "string" ||
         input.nonce.length > 128
       )
         return json(res, 403, { error: "Not a computer of this Tailscale owner." });
-      const verified = await fetch(new URL("/mobile/api/peer-verify", hub.origin), {
+      const verified = await fetch(new URL("/mobile/api/peer-verify", requestingHub.origin), {
         method: "POST",
-        headers: { "Content-Type": "application/json", Origin: hub.origin },
+        headers: { "Content-Type": "application/json", Origin: requestingHub.origin },
         body: JSON.stringify({ nonce: input.nonce }),
         redirect: "error",
         signal: AbortSignal.timeout(10_000),
       });
       if (!verified.ok) return json(res, 403, { error: "Hub did not confirm the request." });
       const token = secret();
-      state.devices = state.devices.filter((entry) => entry.hubOrigin !== hub.origin);
+      state.devices = state.devices.filter((entry) => entry.hubOrigin !== requestingHub.origin);
       state.devices.push({
         id: randomUUID(),
         tokenHash: hash(token),
         name: String(input.name || "Hub").slice(0, 80),
-        hubOrigin: hub.origin,
+        hubOrigin: requestingHub.origin,
         expiresAt: Date.now() + 90 * 86400_000,
         preferences: { ...defaults },
       });
@@ -417,6 +492,10 @@ const server = http.createServer(async (req, res) => {
     }
     const device = deviceFor(req);
     if (url.pathname === "/mobile/api/status" && req.method === "GET") {
+      const connection = {
+        hub: hub.enabled,
+        ...(vpsConnection ? { hubOrigin: new URL(vpsConnection.tunnelUrl).origin } : {}),
+      };
       return json(
         res,
         200,
@@ -430,14 +509,19 @@ const server = http.createServer(async (req, res) => {
               monitor,
               lastPushAt: device.lastPushAt,
               pushError: device.pushError,
-              host: selectedPeer(req)?.id ?? "local",
+              ...connection,
+              host: selectedPeer(req)?.id ?? (hub.enabled ? null : "local"),
               hosts: [
-                {
-                  id: "local",
-                  name: localName,
-                  os: localOs,
-                  online: monitor.state === "connected",
-                },
+                ...(!hub.enabled
+                  ? [
+                      {
+                        id: "local",
+                        name: localName,
+                        os: localOs,
+                        online: monitor.state === "connected",
+                      },
+                    ]
+                  : []),
                 ...state.peers.map((peer) => ({
                   id: peer.id,
                   name: peer.name,
@@ -447,7 +531,7 @@ const server = http.createServer(async (req, res) => {
                 })),
               ],
             }
-          : { paired: false },
+          : { paired: false, ...connection },
       );
     }
     if (!device) {
@@ -464,7 +548,10 @@ const server = http.createServer(async (req, res) => {
     const hostMatch = /^\/mobile\/host\/([\w-]{1,64})$/.exec(url.pathname);
     if (hostMatch && req.method === "GET") {
       const id = hostMatch[1];
-      if (id !== "local" && !state.peers.some((peer) => peer.id === id))
+      if (
+        (id === "local" && hub.enabled) ||
+        (id !== "local" && !state.peers.some((peer) => peer.id === id))
+      )
         return json(res, 404, { error: "Computador não encontrado." });
       res.writeHead(302, {
         Location: safeTarget(url.searchParams.get("to")),
@@ -535,7 +622,7 @@ server.on("upgrade", async (req, socket, head) => {
   const device = deviceFor(req);
   const events = req.url === "/mobile/events";
   if (
-    (req.headers.host !== publicUrl.host && !fromDesktop(req)) ||
+    (!publicOriginFor(req) && !fromDesktop(req)) ||
     !safeOrigin(req) ||
     !device ||
     !(events || req.url.startsWith("/ws"))
@@ -560,12 +647,22 @@ server.on("upgrade", async (req, socket, head) => {
     return;
   }
   const peer = selectedPeer(req);
+  const peerToken = peer?.token;
   let targetUrl, headers;
   if (peer) {
-    targetUrl = new URL(req.url, peer.origin);
+    try {
+      targetUrl = peerUrl(peer, req.url);
+    } catch {
+      socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+      return;
+    }
     targetUrl.protocol = targetUrl.protocol === "https:" ? "wss:" : "ws:";
     headers = peerHeaders(req, peer);
   } else {
+    if (hub.enabled) {
+      socket.end("HTTP/1.1 409 Conflict\r\nConnection: close\r\n\r\n");
+      return;
+    }
     let targetConfig;
     try {
       targetConfig = await upstreamResolver.resolve();
@@ -584,7 +681,7 @@ server.on("upgrade", async (req, socket, head) => {
     handshakeTimeout: 10_000,
   });
   target.on("error", () => {
-    upstreamResolver.invalidate();
+    upstreamResolver?.invalidate();
     socket.destroy();
   });
   target.once("unexpected-response", (_request, response) => {
@@ -598,7 +695,10 @@ server.on("upgrade", async (req, socket, head) => {
       return;
     }
     // Revocation/expiry may have happened during the upstream handshake.
-    if (deviceFor(req)?.id !== device.id) {
+    if (
+      deviceFor(req)?.id !== device.id ||
+      (peer && !state.peers.some((entry) => entry.id === peer.id && entry.token === peerToken))
+    ) {
       target.terminate();
       socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
       return;
@@ -607,6 +707,11 @@ server.on("upgrade", async (req, socket, head) => {
       const set = sockets.get(device.id) ?? new Set();
       set.add(client);
       sockets.set(device.id, set);
+      if (peer) {
+        const clients = peerSockets.get(peer.id) ?? new Set();
+        clients.add(client);
+        peerSockets.set(peer.id, clients);
+      }
       const relay = (from, to) =>
         from.on("message", (data, binary) => {
           if (to.readyState !== WebSocket.OPEN || to.bufferedAmount > 16 * 1024 * 1024) {
@@ -623,10 +728,15 @@ server.on("upgrade", async (req, socket, head) => {
       client.on("close", () => {
         set.delete(client);
         if (!set.size) sockets.delete(device.id);
+        if (peer) {
+          const clients = peerSockets.get(peer.id);
+          clients?.delete(client);
+          if (!clients?.size) peerSockets.delete(peer.id);
+        }
         target.terminate();
       });
       target.on("close", () => {
-        upstreamResolver.invalidate();
+        upstreamResolver?.invalidate();
         client.close(1012, "Synara disconnected");
       });
     });
@@ -638,10 +748,20 @@ function watchPeer(peer) {
   peerLinks.set(peer.id, link);
   const connect = () => {
     if (link.stopped) return;
-    const url = new URL("/mobile/events", peer.origin);
+    let url;
+    try {
+      url = peerUrl(peer, "/mobile/events");
+    } catch {
+      link.error = "Computador não configurado neste hub.";
+      return;
+    }
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
     const ws = new WebSocket(url, {
-      headers: { origin: peer.origin, cookie: `${cookieName}=${peer.token}` },
+      headers: {
+        host: new URL(peer.origin).host,
+        origin: peer.origin,
+        cookie: `${cookieName}=${peer.token}`,
+      },
       handshakeTimeout: 10_000,
       maxPayload: 64 * 1024,
     });
@@ -771,6 +891,10 @@ async function discoverPeers() {
   }
 }
 function stopPeer(id) {
+  for (const socket of peerSockets.get(id) ?? []) socket.close(1008, "Computer disconnected");
+  peerSockets.delete(id);
+  for (const request of peerRequests.get(id) ?? []) request.destroy();
+  peerRequests.delete(id);
   const link = peerLinks.get(id);
   if (!link) return;
   link.stopped = true;
@@ -780,8 +904,12 @@ function stopPeer(id) {
 }
 for (const peer of state.peers) watchPeer(peer);
 // Discovery only makes sense on a real tailnet name, never in local fixtures.
-const discoveryTimer = publicUrl.hostname.endsWith(".ts.net")
-  ? setInterval(() => void discoverPeers(), 60_000)
+const discoveryTimer =
+  !hub.enabled && !vpsConnection && publicUrl.hostname.endsWith(".ts.net")
+    ? setInterval(() => void discoverPeers(), 60_000)
+    : undefined;
+const tailnetOriginTimer = vpsConnection
+  ? setInterval(() => void refreshTailnetOrigin(), 60_000)
   : undefined;
 const expiryTimer = setInterval(() => {
   for (const [id, clients] of sockets)
@@ -790,10 +918,20 @@ const expiryTimer = setInterval(() => {
     }
   for (const [key, value] of attempts) if (value.until < Date.now()) attempts.delete(key);
 }, 30_000);
+let stopVpsTunnel = () => {};
 server.listen(port, "127.0.0.1", () => {
   console.log(`Synara Mobile listening on 127.0.0.1:${port}`);
   console.log(`Open ${publicUrl.origin}/mobile; run node cli.mjs pair for a private pairing link.`);
   if (discoveryTimer) void discoverPeers();
+  if (vpsConnection) void refreshTailnetOrigin();
+  if (vpsConnection)
+    stopVpsTunnel = startVpsTunnel({
+      configuration: vpsConnection,
+      binaryPath:
+        process.env.SYNARA_MOBILE_CHISEL_PATH ||
+        join(root, "bin", process.platform === "win32" ? "chisel.exe" : "chisel"),
+      port,
+    });
 });
 // Windows named pipes additionally require a credential held in the private store.
 const adminPath = adminAddress(directory);
@@ -841,7 +979,11 @@ const admin = http.createServer(async (req, res) => {
       });
     if (req.method === "POST" && req.url === "/peers") {
       const input = await body(req);
-      const paired = await pairWithPeer(input.link, input.name);
+      const paired = await pairWithPeer(
+        input.link,
+        input.name,
+        hub.enabled ? { fetch: hubPairingFetch(hub.targets) } : {},
+      );
       if (paired.origin === publicUrl.origin) throw new Error("This is the hub itself.");
       const peer = upsertPeer(paired);
       return json(res, 200, { id: peer.id, name: peer.name, origin: peer.origin });
@@ -866,7 +1008,9 @@ function shutdown() {
   stopping = true;
   clearInterval(expiryTimer);
   clearInterval(discoveryTimer);
+  clearInterval(tailnetOriginTimer);
   stopMonitor();
+  stopVpsTunnel();
   for (const id of peerLinks.keys()) stopPeer(id);
   push.stop();
   admin.close();

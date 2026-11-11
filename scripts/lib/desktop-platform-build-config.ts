@@ -122,10 +122,11 @@ export function createDesktopPlatformBuildConfig(
     linuxGlibc: typeof report?.header?.glibcVersionRuntime === "string",
   });
   const connectorResources = { from: "apps/desktop/resources/cloudflared", to: "cloudflared" };
+  const tunnelResources = { from: "apps/desktop/mobile-remote/bin", to: "mobile-tunnel" };
   const nativePackaging = {
     asarUnpack: [...NODE_PTY_ASAR_UNPACK_GLOBS],
     files,
-    extraResources: [connectorResources],
+    extraResources: [connectorResources, tunnelResources],
     // TypeScript reads these declarations at runtime in the intelligence worker.
     // electron-builder otherwise removes every dependency .d.ts file.
     onNodeModuleFile: fileURLToPath(new URL("./desktop-runtime-files.cjs", import.meta.url)),
@@ -160,11 +161,12 @@ export function createDesktopPlatformBuildConfig(
         MAC_WINDOW_MATERIAL_ADDON_BUNDLE_PATH,
         "Contents/Resources/cua-driver/cua-driver",
         "Contents/Resources/cloudflared/cloudflared",
+        "Contents/Resources/mobile-tunnel/chisel",
       ],
       // The universal build stages the same pre-lipo'd helper and addon in both app trees.
       // @electron/universal needs this pattern to preserve those existing fat binaries.
       x64ArchFiles:
-        "Contents/{Helpers/synara-appsnap-helper,Frameworks/synara-window-material.node,Resources/cua-driver/cua-driver,Resources/cloudflared/cloudflared}",
+        "Contents/{Helpers/synara-appsnap-helper,Frameworks/synara-window-material.node,Resources/cua-driver/cua-driver,Resources/cloudflared/cloudflared,Resources/mobile-tunnel/chisel}",
       extendInfo: {
         NSMicrophoneUsageDescription: MICROPHONE_USAGE_DESCRIPTION,
         NSAudioCaptureUsageDescription: AUDIO_CAPTURE_USAGE_DESCRIPTION,
@@ -253,6 +255,7 @@ export function createDesktopPlatformBuildConfig(
       ],
       extraResources: [
         connectorResources,
+        tunnelResources,
         { from: "apps/desktop/resources/cua-driver", to: "cua-driver" },
       ],
       linux: {

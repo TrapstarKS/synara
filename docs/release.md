@@ -108,6 +108,25 @@ does not change Tailscale or use a user's pairing state. This verifies native
 packaging and local service availability, not connectivity to a particular user's
 computer over their tailnet.
 
+### VPS mobile companion artifacts
+
+Desktop staging also bundles the VPS-capable mobile companion, its CLI and its
+tunnel runner. `scripts/lib/vps-tunnel-binary.ts` pins Chisel **1.12.0** and verifies
+each platform archive's SHA256 before extraction. The executable and retained
+license are packaged outside asar under `Resources/mobile-tunnel`; macOS signing
+includes the executable. Universal macOS staging joins the verified arm64/x64
+binaries. The runtime refuses a different Chisel version.
+
+Do not package connector configurations, pairing links, host credentials or hub
+state. Those remain operator/device-owned data. Stable, Beta and Remote have
+separate companion homes and ports; updating a desktop must preserve that
+isolation. Run `node --test extensions/mobile-remote/lib/*.test.mjs` with the
+affected staging tests. A successful package build does not establish public
+VPS connectivity, browser pairing, phone push delivery or Windows runtime
+qualification. Follow the [VPS operator guide](../extensions/mobile-remote/VPS.md)
+for enrollment and real-device acceptance, and the normal release checks below
+before publishing.
+
 ### Verification record: September 19, 2026
 
 The [previous build-only run](https://github.com/TrapstarKS/synara/actions/runs/35435489024)

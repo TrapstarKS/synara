@@ -170,3 +170,32 @@ test("invalidation detaches older work without replacing a new pending discovery
   assert.equal(await resolver.resolve(), current);
   assert.equal(calls, 2);
 });
+
+test("discovery uses the explicit app executable without crossing into Stable", (t) => {
+  const previous = process.env.SYNARA_MOBILE_DESKTOP_EXECUTABLE;
+  t.after(() => {
+    if (previous === undefined) delete process.env.SYNARA_MOBILE_DESKTOP_EXECUTABLE;
+    else process.env.SYNARA_MOBILE_DESKTOP_EXECUTABLE = previous;
+  });
+  const beta = "/Applications/Synara Beta.app/Contents/MacOS/Synara Beta";
+  const betaHome = "/Users/test/.synara-beta";
+  process.env.SYNARA_MOBILE_DESKTOP_EXECUTABLE = beta;
+  const result = discoverDesktopUpstream({
+    desktopHome: betaHome,
+    platform: "darwin",
+    exec: (command, args) => {
+      if (args.includes("-axo"))
+        return (
+          table +
+          `\n 50 1 ${beta}\n 51 50 ${beta} /Applications/Synara Beta.app/Contents/Resources/app.asar/apps/server/dist/index.mjs`
+        );
+      if (command === "/bin/ps") {
+        assert.equal(args[2], "51");
+        return `${beta} SYNARA_MODE=desktop SYNARA_PORT=58010 SYNARA_HOME=${betaHome} SYNARA_AUTH_TOKEN=${token}`;
+      }
+      return "51\n";
+    },
+  });
+  assert.equal(result.origin, "http://127.0.0.1:58010");
+  assert.equal(result.scope, `desktop:${resolve(betaHome)}`);
+});

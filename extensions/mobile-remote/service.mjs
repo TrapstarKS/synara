@@ -3,6 +3,8 @@ import { mkdirSync, writeFileSync, existsSync, unlinkSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
+import { mobileDirectory } from "./lib/admin.mjs";
+import { readVpsConnection } from "./lib/vps-connection.mjs";
 import {
   parseLoadedJob,
   listenerPids,
@@ -29,6 +31,10 @@ for (let i = 0; i < args.length; i += 2) {
 }
 const root = dirname(fileURLToPath(import.meta.url));
 const repo = resolve(root, "../..");
+if (command === "install") {
+  const connection = readVpsConnection(mobileDirectory(process.env, homedir()));
+  options["--origin"] ??= connection?.publicOrigin;
+}
 if (process.platform === "win32") {
   // The task runs under the logged-in user and follows the already running desktop.
   if (process.env.SYNARA_MOBILE_HOME)
@@ -167,6 +173,10 @@ if (process.platform === "win32") {
         SYNARA_MOBILE_HOME: data,
         SYNARA_MOBILE_ORIGIN: settings.origin,
         SYNARA_MOBILE_PORT: "58091",
+        SYNARA_MOBILE_CHISEL_PATH:
+          process.env.SYNARA_MOBILE_CHISEL_PATH ||
+          previousEnvironment.SYNARA_MOBILE_CHISEL_PATH ||
+          join(root, "bin", "chisel"),
       },
       RunAtLoad: true,
       KeepAlive: true,

@@ -1,6 +1,6 @@
 # Synara Mobile
 
-An optional companion for this fork: the existing Synara UI, installed on Android/Samsung or iPhone, with per-device Web Push preferences. It runs alongside the desktop on Windows or macOS. The Windows bridge uses the desktop credential in the private server runtime file; build scripts, workspace manifests and Actions are unchanged.
+An optional companion for this fork: the existing Synara UI, installed on Android/Samsung or iPhone, with per-device Web Push preferences. It runs alongside the desktop on Windows or macOS, through either Tailscale or a self-hosted VPS hub. The Windows bridge uses the desktop credential in the private server runtime file. Desktop artifacts bundle the companion and its pinned VPS tunnel executable.
 
 ## Architecture
 
@@ -17,9 +17,18 @@ The companion serves `/mobile` and injects a manifest, service worker registrati
 
 The installed app opens the original Synara conversation surface. A bell beside the existing sidebar trigger opens mobile preferences; it adopts the trigger's classes and occupies normal header space. The one optional DOM hook is `[data-slot="sidebar-trigger"]`. If upstream removes it, `/mobile` remains directly available. Preferences reuse Synara's official logo/icons, neutral colors, and system UI font. After visiting Synara, the page follows its active color tokens via a local theme snapshot; a first visit follows the OS light/dark preference.
 
-Web Push is the same approach used by Colmeia. The host computer sends encrypted notifications to the browser's push service; the phone need not keep the app open. Push delivery needs internet. Opening and controlling a conversation requires Tailscale connectivity and an awake computer with Synara running. iPhone users need iOS 16.4 or later and must open the installed Home Screen app to grant notification permission. This is a PWA, not an App Store binary.
+Web Push is the same approach used by Colmeia. The companion sends encrypted notifications to the browser's push service; the phone need not keep the app open. Push delivery needs internet. Opening and controlling a conversation requires the configured Tailscale or VPS connection and an awake computer with Synara running. iPhone users need iOS 16.4 or later and must open the installed Home Screen app to grant notification permission. This is a PWA, not an App Store binary.
 
-## Run
+## VPS hub without Tailscale on the phone
+
+The [VPS setup and operator guide](VPS.md) covers HTTPS, outbound Chisel tunnels,
+private connector import, computer/device pairing and revocation. The hub reuses
+this PWA and computer picker; it does not run a second desktop or move agent work
+off its owning computer. Phones use one public HTTPS origin without a VPN. The
+built-in native remote workspace feature retains its separate account and
+transport requirements.
+
+## Run with Tailscale
 
 Prerequisites: Node 24.13.1+, Synara desktop installed and open, Tailscale on both devices, tailnet HTTPS enabled.
 
@@ -98,6 +107,11 @@ The hub pairs as a device of the peer and proxies the selected computer's UI and
 
 The desktop app reaches the same computers through **File → Remote Computers…** or **Help (?) → Remote computers** in the sidebar, which is the entry on Windows where the native menu is hidden. If a login service installed from an older checkout still holds port 58091, the window says so instead of opening; run `service.mjs uninstall` in that checkout so the app's bundled companion takes over. It pairs a separate window (partition `persist:synara-remote-computers`) as a device of the local companion through the owner-only admin socket, then loads `http://127.0.0.1:58091/mobile/computers`. The picker lists the peers with their OS and status, and **Abrir** uses the same `/mobile/host/<id>` switch as the phone. Inside a proxied UI, the header entry returns to the picker. Loopback requests count as desktop only when they carry no `Tailscale-*` or `X-Forwarded-*` headers, so Serve traffic cannot use the loopback Origin.
 
+With an imported VPS configuration, that window opens the public hub instead and
+uses normal hub device pairing. Stable, Beta and Remote keep separate companion
+homes and ports; see [installation isolation](VPS.md#installation-isolation-and-binaries)
+before importing a connector or running a source CLI for another flavor.
+
 ### Keep it running on this Mac
 
 Stop the terminal companion started above, then install the login service:
@@ -113,16 +127,28 @@ To remove the login services, run `node extensions/mobile-remote/service.mjs uni
 
 ## Configuration
 
-| Environment variable           | Default                                        | Meaning                                                              |
-| ------------------------------ | ---------------------------------------------- | -------------------------------------------------------------------- |
-| `SYNARA_MOBILE_ORIGIN`         | this computer's MagicDNS name on HTTPS `:8443` | Exact HTTPS origin used by the phone.                                |
-| `SYNARA_MOBILE_UPSTREAM`       | auto-discovered                                | Explicit loopback origin override for development and tests.         |
-| `SYNARA_MOBILE_DESKTOP_HOME`   | `~/.synara`                                    | Desktop data home used for discovery.                                |
-| `SYNARA_MOBILE_UPSTREAM_TOKEN` | unset                                          | Token for an explicit development upstream.                          |
-| `SYNARA_MOBILE_PORT`           | `58091`                                        | Companion loopback port.                                             |
-| `SYNARA_MOBILE_HOME`           | `~/.synara-mobile`                             | Private keys, sessions, preferences, checkpoint, and pending pushes. |
+| Environment variable               | Default                                        | Meaning                                                              |
+| ---------------------------------- | ---------------------------------------------- | -------------------------------------------------------------------- |
+| `SYNARA_MOBILE_ORIGIN`             | this computer's MagicDNS name on HTTPS `:8443` | Exact HTTPS origin used by the phone.                                |
+| `SYNARA_MOBILE_UPSTREAM`           | auto-discovered                                | Explicit loopback origin override for development and tests.         |
+| `SYNARA_MOBILE_DESKTOP_HOME`       | `~/.synara`                                    | Desktop data home used for discovery.                                |
+| `SYNARA_MOBILE_UPSTREAM_TOKEN`     | unset                                          | Token for an explicit development upstream.                          |
+| `SYNARA_MOBILE_PORT`               | `58091`                                        | Companion loopback port.                                             |
+| `SYNARA_MOBILE_HOME`               | `~/.synara-mobile`                             | Private keys, sessions, preferences, checkpoint, and pending pushes. |
+| `SYNARA_MOBILE_HUB`                | unset                                          | `1` runs the VPS hub without local desktop discovery.                |
+| `SYNARA_MOBILE_HUB_PEERS`          | unset                                          | Operator-owned logical HTTPS origin → fixed loopback URL map.        |
+| `SYNARA_MOBILE_TRUSTED_PROXY_HOPS` | `0`                                            | Exact trusted forwarding depth for hub rate limits, from `0` to `8`. |
+| `SYNARA_MOBILE_CHISEL_PATH`        | bundled/provisioned executable                 | Absolute path to the pinned Chisel 1.12.0 executable.                |
 
 Automatic discovery supports macOS and Windows. An explicit upstream override must accept the read-only companion connection from loopback; use it only for development or tests. The browser proxy preserves Synara's authentication policy and never sends the desktop credential to the phone.
+
+An imported private `vps-connection.json` takes precedence over
+`SYNARA_MOBILE_ORIGIN` for new hub pairing links. The source companion also
+preserves direct access through its verified local Tailscale hostname and
+existing device cookies, without changing Serve routes or automatically pairing
+peers. Tailscale availability does not block the VPS connection. Hub mode
+requires an explicit HTTPS origin. Use [the operator guide](VPS.md) for its
+trusted proxy and endpoint mapping rules.
 
 ## Devices and recovery
 
@@ -172,7 +198,11 @@ npm ci --prefix extensions/mobile-remote
 node --test extensions/mobile-remote/lib/*.test.mjs
 ```
 
-All custom source lives under `extensions/mobile-remote`. This minimizes textual merge conflicts, but no integration can promise permanent compatibility: protocol and HTML changes still require running the adapter/proxy tests and a real conversation smoke check. If upstream adds the same directory, resolve that naming collision explicitly.
+Companion source lives under `extensions/mobile-remote`; desktop launch/window
+integration and artifact staging also have changes in their owning packages.
+Protocol and HTML changes still require the adapter/proxy tests and a real
+conversation smoke check. If upstream adds the same directory, resolve that
+naming collision explicitly.
 
 ## Validation
 
@@ -182,7 +212,8 @@ node --test extensions/mobile-remote/lib/*.test.mjs
 
 Tests cover pairing, session revocation, preferences, proxy transport, URL restrictions, lifecycle baseline/deduplication, reconnection, and compatibility failure. A real iPhone acceptance check is still necessary: install, pair, allow push, receive test with the app closed, change categories, and open/respond to a real task from its notification.
 
-The root repository requires explicit user authorization before running its `bun fmt`, `bun lint`, and `bun typecheck` gates. These standalone tests do not replace those gates.
+These standalone tests do not replace the root repository's required formatting,
+lint, typecheck and affected-package checks. See [AGENTS.md](../../AGENTS.md).
 
 ## References
 
