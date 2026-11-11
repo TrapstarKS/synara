@@ -852,6 +852,35 @@ describe("migration backups", () => {
     });
   });
 
+  it("keeps consent required for an upstream tracker gap in the fork lineage", async () => {
+    const dbPath = await makeDbPath();
+    let replayStarted = false;
+    const blocked = await runWithDatabase(
+      dbPath,
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* runMigrations({ toMigrationInclusive: 135 });
+        yield* sql`INSERT INTO effect_sql_migrations (migration_id, name)
+          VALUES (141, 'ProjectionThreadsUsageLimitRecovery')`;
+        const result = yield* Effect.flip(
+          runWithPreMigrationBackup(
+            dbPath,
+            Effect.sync(() => {
+              replayStarted = true;
+            }),
+          ),
+        );
+        expect(yield* sql`SELECT name FROM effect_sql_migrations WHERE migration_id = 141`).toEqual(
+          [{ name: "ProjectionThreadsUsageLimitRecovery" }],
+        );
+        return result;
+      }),
+    );
+    expect(blocked).toBeInstanceOf(MigrationDivergenceConsentRequiredError);
+    expect(replayStarted).toBe(false);
+    expect(await backupPaths(dbPath)).toEqual([]);
+  });
+
   it("requires consent for divergence after a legacy migration-32 tracker row", async () => {
     const dbPath = await makeDbPath();
 

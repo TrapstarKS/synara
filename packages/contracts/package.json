@@ -18,6 +18,18 @@
     "./uiLocale": {
       "types": "./src/uiLocale.ts",
       "import": "./src/uiLocale.ts"
+    },
+    "./hostUsage": {
+      "types": "./src/hostUsage.ts",
+      "import": "./src/hostUsage.ts"
+    },
+    "./productAnalytics": {
+      "types": "./src/productAnalytics.ts",
+      "import": "./src/productAnalytics.ts"
+    },
+    "./composerSlashCommands": {
+      "types": "./src/composerSlashCommands.ts",
+      "import": "./src/composerSlashCommands.ts"
     }
   },
   "scripts": {
