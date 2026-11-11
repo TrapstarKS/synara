@@ -30,6 +30,7 @@ type ComposerSegmentLike =
   | { type: "slash-command"; command: ComposerSlashCommand }
   | { type: "terminal-context" }
   | { type: "agent-mention"; alias: string }
+  | { type: "image-reference"; label: string }
   | { type: "link"; url: string };
 
 const isInlineTokenSegment = (segment: ComposerSegmentLike): boolean => segment.type !== "text";
@@ -124,8 +125,8 @@ export function expandCollapsedComposerCursor(text: string, cursorInput: number)
       expandedCursor += expandedLength;
       continue;
     }
-    if (segment.type === "link") {
-      const expandedLength = segment.url.length;
+    if (segment.type === "link" || segment.type === "image-reference") {
+      const expandedLength = segment.type === "link" ? segment.url.length : segment.label.length;
       if (remaining <= 1) {
         return expandedCursor + (remaining === 0 ? 0 : expandedLength);
       }
@@ -242,8 +243,8 @@ export function collapseExpandedComposerCursor(text: string, cursorInput: number
       collapsedCursor += 1;
       continue;
     }
-    if (segment.type === "link") {
-      const expandedLength = segment.url.length;
+    if (segment.type === "link" || segment.type === "image-reference") {
+      const expandedLength = segment.type === "link" ? segment.url.length : segment.label.length;
       if (remaining === 0) {
         return collapsedCursor;
       }

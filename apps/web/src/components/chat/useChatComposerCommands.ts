@@ -12,6 +12,7 @@ import { resolveFollowUpDispatchMode } from "../../appSettings";
 import { collapseExpandedComposerCursor, detectComposerTrigger } from "../../composer-logic";
 import {
   captureComposerPromptHistorySavedDraft,
+  useComposerDraftStore,
   type QueuedComposerChatTurn,
 } from "../../composerDraftStore";
 import { useComposerSlashCommands } from "../../hooks/useComposerSlashCommands";
@@ -393,7 +394,7 @@ export function useChatComposerCommands({
         setRestoredQueuedSourceProposedPlan(threadId, null);
       }
       promptRef.current = nextPrompt;
-      setPrompt(nextPrompt);
+      useComposerDraftStore.getState().setPromptFromEditor(threadId, nextPrompt);
       if (composerCommandPicker !== null && nextPrompt.trim().length > 0) {
         setComposerCommandPicker(null);
       }

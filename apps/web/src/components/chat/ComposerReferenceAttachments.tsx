@@ -1,3 +1,4 @@
+import { composerImageReferenceLabel } from "../../lib/composerImageReferences";
 // FILE: ComposerReferenceAttachments.tsx
 // Purpose: Render assistant-selection, file-comment, pasted-text, pull-request-context,
 //   file, and image composer attachments in one reusable row.
@@ -128,7 +129,7 @@ export function ComposerReferenceAttachments({
           nonPersisted={nonPersistedImageIdSet.has(image.id)}
           onExpandImage={onExpandImage}
           onRemoveImage={onRemoveImage}
-          referenceLabel={onInsertReference ? `image${index + 1}` : undefined}
+          referenceLabel={onInsertReference ? composerImageReferenceLabel(image, index) : undefined}
           onInsertReference={onInsertReference}
         />
       ))}

@@ -1,3 +1,4 @@
+import { canonicalizeComposerImageReferences } from "./composerImageReferences";
 // FILE: composerSend.ts
 // Purpose: Shared composer send helpers for attachment intake, prompt formatting, and upload payloads.
 // Layer: Web composer utility
@@ -199,10 +200,12 @@ export function formatOutgoingComposerPrompt(params: {
   model: string | null;
   effort: string | null;
   text: string;
+  images?: readonly ComposerImageAttachment[];
 }): string {
+  const text = canonicalizeComposerImageReferences(params.text, params.images ?? []);
   const caps = getModelCapabilities(params.provider, params.model);
   if (params.effort && caps.promptInjectedEffortLevels.includes(params.effort)) {
-    const computerInvocation = parseComputerInvocation(params.text);
+    const computerInvocation = parseComputerInvocation(text);
     if (computerInvocation) {
       const prompt = applyClaudePromptEffortPrefix(
         computerInvocation.prompt,
@@ -210,9 +213,9 @@ export function formatOutgoingComposerPrompt(params: {
       );
       return `/computer-use ${prompt}`;
     }
-    return applyClaudePromptEffortPrefix(params.text, params.effort as ClaudeCodeEffort | null);
+    return applyClaudePromptEffortPrefix(text, params.effort as ClaudeCodeEffort | null);
   }
-  return params.text;
+  return text;
 }
 
 export function resolvePromptEffortFromModelSelection(
@@ -432,6 +435,7 @@ export async function hydratePendingBlobComposerAttachments(
         return {
           type: "image",
           id: attachment.id,
+          ...(attachment.referenceLabel ? { referenceLabel: attachment.referenceLabel } : {}),
           name: attachment.name,
           mimeType: attachment.mimeType,
           sizeBytes: attachment.sizeBytes,

@@ -108,7 +108,7 @@ describe("insertAppSnapCaptureIntoDraft", () => {
     await expect(insertAppSnapCaptureIntoDraft(threadId, captureFixture())).rejects.toThrow(
       "draft metadata was rejected",
     );
-    expect(addImage).toHaveBeenCalledWith(threadId, expect.anything());
+    expect(addImage).toHaveBeenCalledWith(threadId, expect.anything(), { insertReferences: true });
     expect(setPromptHistorySavedDraft).not.toHaveBeenCalled();
     expect(removeImage).toHaveBeenCalledWith(threadId, "image-1");
     expect(deleteComposerImageBlob).toHaveBeenCalledWith("blob-key-1");

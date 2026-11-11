@@ -15,6 +15,12 @@ import { getDefaultModel, normalizeModelSlug } from "@synara/shared/model";
 import * as Equal from "effect/Equal";
 import * as Schema from "effect/Schema";
 import type { StateCreator } from "zustand";
+import {
+  composerImageReferenceLabel,
+  insertComposerImageReferences,
+  removeComposerImageReferences,
+  removedComposerImageReferenceIds,
+} from "./lib/composerImageReferences";
 import { hasActiveComposerSend } from "./lib/composerSendOwnership";
 
 import {
@@ -716,6 +722,47 @@ export const createComposerDraftStoreState =
         }
         return { draftsByThreadId: nextDraftsByThreadId };
       });
+    },
+    setPromptFromEditor: (threadId, prompt) => {
+      if (!threadId) return;
+      const current = get().draftsByThreadId[threadId];
+      const referenceImages = current
+        ? [
+            ...current.images,
+            ...current.persistedAttachments.filter(
+              (image) => !current.images.some((existing) => existing.id === image.id),
+            ),
+          ]
+        : [];
+      const removedIds = new Set(
+        current ? removedComposerImageReferenceIds(current.prompt, prompt, referenceImages) : [],
+      );
+      if (removedIds.size === 0) {
+        if (current?.prompt !== prompt) get().setPrompt(threadId, prompt);
+        return;
+      }
+      set((state) => {
+        const existing = state.draftsByThreadId[threadId] ?? createEmptyThreadDraft();
+        const nextDraft = {
+          ...existing,
+          prompt,
+          images: existing.images.filter((image) => !removedIds.has(image.id)),
+          persistedAttachments: existing.persistedAttachments.filter(
+            (image) => !removedIds.has(image.id),
+          ),
+          nonPersistedImageIds: existing.nonPersistedImageIds.filter((id) => !removedIds.has(id)),
+        };
+        const draftsByThreadId = { ...state.draftsByThreadId };
+        if (shouldRemoveDraft(nextDraft)) delete draftsByThreadId[threadId];
+        else draftsByThreadId[threadId] = nextDraft;
+        return { draftsByThreadId };
+      });
+      for (const image of current?.images ?? [])
+        if (removedIds.has(image.id)) revokeObjectPreviewUrl(image.previewUrl);
+      const removedPersisted =
+        current?.persistedAttachments.filter((image) => removedIds.has(image.id)) ?? [];
+      if (removedPersisted.length)
+        deletePersistedComposerImageBlobs(removedPersisted, () => get().draftsByThreadId);
     },
     setPromptHistorySavedDraft: (threadId, savedDraft) => {
       if (threadId.length === 0) {
@@ -1457,14 +1504,14 @@ export const createComposerDraftStoreState =
         };
       });
     },
-    addImage: (threadId, image) => {
+    addImage: (threadId, image, options) => {
       if (threadId.length === 0) {
         revokeObjectPreviewUrl(image.previewUrl);
         return false;
       }
-      return get().addImages(threadId, [image]) === 1;
+      return get().addImages(threadId, [image], options) === 1;
     },
-    addImages: (threadId, images) => {
+    addImages: (threadId, images, options) => {
       if (threadId.length === 0 || images.length === 0) {
         for (const image of images) revokeObjectPreviewUrl(image.previewUrl);
         return 0;
@@ -1487,11 +1534,43 @@ export const createComposerDraftStoreState =
           if (consumesSlot) attachmentCount += 1;
         }
         if (insertedCount === 0) return state;
+        let counter = Math.max(
+          existing.imageReferenceCounter ?? 0,
+          ...existing.images.map((image, index) =>
+            Number(composerImageReferenceLabel(image, index).slice(5)),
+          ),
+          ...existing.persistedAttachments.map((image, index) =>
+            Number(composerImageReferenceLabel(image, index).slice(5)),
+          ),
+          0,
+        );
+        const existingIds = new Set(
+          [...existing.images, ...existing.persistedAttachments].map((image) => image.id),
+        );
+        const labels: string[] = [];
+        if (options?.insertReferences) {
+          mergedImages = mergedImages.map((image) => {
+            if (existingIds.has(image.id)) return image;
+            const referenceLabel = `image${++counter}`;
+            labels.push(referenceLabel);
+            return { ...image, referenceLabel };
+          });
+        }
+        const prompt =
+          labels.length > 0
+            ? insertComposerImageReferences(
+                existing.prompt,
+                labels,
+                options?.expectedPrompt === existing.prompt ? options.insertAt : undefined,
+              ).text
+            : existing.prompt;
         return {
           draftsByThreadId: {
             ...state.draftsByThreadId,
             [threadId]: {
               ...existing,
+              prompt,
+              ...(labels.length > 0 ? { imageReferenceCounter: counter } : {}),
               images: mergedImages,
             },
           },
@@ -1527,6 +1606,17 @@ export const createComposerDraftStoreState =
         }
         const nextDraft: ComposerThreadDraftState = {
           ...current,
+          prompt: removeComposerImageReferences(
+            current.prompt,
+            new Set([
+              ...current.images.flatMap((image, index) =>
+                image.id === imageId ? [composerImageReferenceLabel(image, index)] : [],
+              ),
+              ...current.persistedAttachments.flatMap((image, index) =>
+                image.id === imageId ? [composerImageReferenceLabel(image, index)] : [],
+              ),
+            ]),
+          ),
           images: current.images.filter((image) => image.id !== imageId),
           nonPersistedImageIds: current.nonPersistedImageIds.filter((id) => id !== imageId),
           persistedAttachments: current.persistedAttachments.filter(
@@ -2338,6 +2428,7 @@ export const createComposerDraftStoreState =
         const nextDraft: ComposerThreadDraftState = {
           ...current,
           prompt: "",
+          imageReferenceCounter: 0,
           promptHistorySavedDraft: null,
           images: [],
           files: [],

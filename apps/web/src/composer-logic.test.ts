@@ -12,6 +12,21 @@ import {
 } from "./composer-logic";
 import { INLINE_TERMINAL_CONTEXT_PLACEHOLDER } from "./lib/terminalContext";
 
+describe("image reference cursor offsets", () => {
+  it("counts known and unknown image references as one atomic position", () => {
+    const text = "a [image1][image99] z";
+    expect(clampCollapsedComposerCursor(text, 99)).toBe(6);
+    expect(expandCollapsedComposerCursor(text, 2)).toBe(2);
+    expect(expandCollapsedComposerCursor(text, 3)).toBe(10);
+    expect(expandCollapsedComposerCursor(text, 4)).toBe(19);
+    expect(collapseExpandedComposerCursor(text, 3)).toBe(3);
+    expect(collapseExpandedComposerCursor(text, 15)).toBe(4);
+    expect(isCollapsedCursorAdjacentToInlineToken(text, 2, "right")).toBe(true);
+    expect(isCollapsedCursorAdjacentToInlineToken(text, 3, "left")).toBe(true);
+    expect(isCollapsedCursorAdjacentToInlineToken(text, 4, "left")).toBe(true);
+  });
+});
+
 describe("detectComposerTrigger", () => {
   it("detects @mention trigger at cursor", () => {
     const text = "Please check @src/com";

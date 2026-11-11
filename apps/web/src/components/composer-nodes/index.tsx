@@ -46,6 +46,7 @@ import { AGENT_ROBOT_ICON_NAME, MessageCircleIcon } from "~/lib/icons";
 import { slashCommandIcon } from "~/lib/slashCommandIcons";
 import type { ComposerSlashCommand } from "~/composerSlashCommands";
 import { InlineLinkChip } from "../InlineLinkChip";
+import { ComposerImageReferenceChip } from "../ComposerImageReferenceChip";
 import { ComposerPendingTerminalContextChip } from "../chat/ComposerPendingTerminalContexts";
 import { createConnectorIconElement } from "../ConnectorIcon";
 import { createMentionChipIconElement, type MentionChipKind } from "../chat/MentionChipIcon";
@@ -106,6 +107,16 @@ export type SerializedComposerTerminalContextNode = Spread<
   {
     context: TerminalContextDraft;
     type: "composer-terminal-context";
+    version: 1;
+  },
+  SerializedLexicalNode
+>;
+
+export type SerializedComposerImageReferenceNode = Spread<
+  {
+    label: string;
+    imageId?: string;
+    type: "composer-image-reference";
     version: 1;
   },
   SerializedLexicalNode
@@ -650,6 +661,70 @@ export function $createComposerLinkNode(url: string): ComposerLinkNode {
   return $applyNodeReplacement(new ComposerLinkNode(url));
 }
 
+export class ComposerImageReferenceNode extends DecoratorNode<ReactElement> {
+  __label: string;
+  __imageId: string | undefined;
+
+  static override getType(): string {
+    return "composer-image-reference";
+  }
+
+  static override clone(node: ComposerImageReferenceNode): ComposerImageReferenceNode {
+    return new ComposerImageReferenceNode(node.__label, node.__imageId, node.__key);
+  }
+
+  static override importJSON(
+    serializedNode: SerializedComposerImageReferenceNode,
+  ): ComposerImageReferenceNode {
+    return $createComposerImageReferenceNode(serializedNode.label, serializedNode.imageId);
+  }
+
+  constructor(label: string, imageId?: string, key?: NodeKey) {
+    super(key);
+    this.__label = label;
+    this.__imageId = imageId;
+  }
+
+  override exportJSON(): SerializedComposerImageReferenceNode {
+    return {
+      ...super.exportJSON(),
+      label: this.__label,
+      ...(this.__imageId ? { imageId: this.__imageId } : {}),
+      type: "composer-image-reference",
+      version: 1,
+    };
+  }
+
+  override createDOM(): HTMLElement {
+    const dom = document.createElement("span");
+    dom.className = COMPOSER_INLINE_DECORATOR_HOST_CLASS_NAME;
+    return dom;
+  }
+
+  override updateDOM(): false {
+    return false;
+  }
+
+  override decorate(): ReactElement {
+    return <ComposerImageReferenceChip label={this.__label} imageId={this.__imageId} />;
+  }
+
+  override getTextContent(): string {
+    return this.__label;
+  }
+
+  override isInline(): true {
+    return true;
+  }
+}
+
+export function $createComposerImageReferenceNode(
+  label: string,
+  imageId?: string,
+): ComposerImageReferenceNode {
+  return $applyNodeReplacement(new ComposerImageReferenceNode(label, imageId));
+}
+
 // ── ComposerTerminalContextNode ───────────────────────────────────────
 
 function ComposerTerminalContextDecorator(props: { context: TerminalContextDraft }) {
@@ -724,6 +799,7 @@ export type ComposerInlineTokenNode =
   | ComposerSlashCommandNode
   | ComposerTerminalContextNode
   | ComposerAgentMentionNode
+  | ComposerImageReferenceNode
   | ComposerLinkNode;
 
 export function isComposerInlineTokenNode(
@@ -735,6 +811,7 @@ export function isComposerInlineTokenNode(
     candidate instanceof ComposerSlashCommandNode ||
     candidate instanceof ComposerTerminalContextNode ||
     candidate instanceof ComposerAgentMentionNode ||
+    candidate instanceof ComposerImageReferenceNode ||
     candidate instanceof ComposerLinkNode
   );
 }
@@ -746,5 +823,6 @@ export const COMPOSER_NODE_CLASSES = [
   ComposerSlashCommandNode,
   ComposerTerminalContextNode,
   ComposerAgentMentionNode,
+  ComposerImageReferenceNode,
   ComposerLinkNode,
 ] as const;

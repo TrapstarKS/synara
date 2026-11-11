@@ -1,6 +1,7 @@
 import { OrchestrationProposedPlanId, ProjectId, ThreadId } from "@synara/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  captureComposerPromptHistorySavedDraft,
   partializeComposerDraftStoreState,
   persistComposerDraftsNow,
   useComposerDraftStore,
@@ -28,6 +29,127 @@ import {
 } from "./lib/terminalContext";
 
 describe("composerDraftStore persisted-state hydration", () => {
+  it("preserves image references in live drafts, prompt-history snapshots and queued turns", () => {
+    resetComposerDraftStore();
+    const threadId = ThreadId.makeUnsafe("image-reference-roundtrip");
+    const image = {
+      ...makeImage({ id: "image-7", previewUrl: "data:image/png;base64,AQID" }),
+      referenceLabel: "Image7",
+    };
+    const attachment = {
+      id: image.id,
+      name: image.name,
+      mimeType: image.mimeType,
+      sizeBytes: image.sizeBytes,
+      dataUrl: image.previewUrl,
+      referenceLabel: image.referenceLabel,
+    };
+    const store = useComposerDraftStore.getState();
+    store.setPrompt(threadId, "Compare @Image7");
+    store.enqueueQueuedTurn(threadId, makeQueuedChatTurn("image-reference-queue", image));
+    useComposerDraftStore.setState((state) => {
+      const draft = {
+        ...state.draftsByThreadId[threadId]!,
+        images: [image],
+        persistedAttachments: [attachment],
+        imageReferenceCounter: 7,
+      };
+      return {
+        draftsByThreadId: {
+          ...state.draftsByThreadId,
+          [threadId]: {
+            ...draft,
+            promptHistorySavedDraft: captureComposerPromptHistorySavedDraft({
+              threadId,
+              draft,
+              prompt: draft.prompt,
+            }),
+          },
+        },
+      };
+    });
+
+    const serialized = JSON.stringify(
+      partializeComposerDraftStoreState(useComposerDraftStore.getState()),
+    );
+    const normalized = normalizeCurrentPersistedComposerDraftStoreState(JSON.parse(serialized));
+    const draft = toHydratedThreadDraft(threadId, normalized.draftsByThreadId[threadId]!);
+    const replayed = toHydratedThreadDraft(
+      threadId,
+      normalizeCurrentPersistedComposerDraftStoreState(JSON.parse(JSON.stringify(normalized)))
+        .draftsByThreadId[threadId]!,
+    );
+
+    for (const restored of [draft, replayed]) {
+      expect(restored.imageReferenceCounter).toBe(7);
+      expect(restored.images[0]?.referenceLabel).toBe("Image7");
+      expect(restored.persistedAttachments[0]?.referenceLabel).toBe("Image7");
+      expect(restored.promptHistorySavedDraft?.images[0]?.referenceLabel).toBe("Image7");
+      expect(restored.queuedTurns[0]).toMatchObject({ images: [{ referenceLabel: "Image7" }] });
+    }
+  });
+
+  it("keeps a counter after the last image is removed so reload cannot reuse its reference", () => {
+    resetComposerDraftStore();
+    const threadId = ThreadId.makeUnsafe("image-reference-counter-only");
+    const store = useComposerDraftStore.getState();
+    store.setPrompt(threadId, "temporary");
+    useComposerDraftStore.setState((state) => ({
+      draftsByThreadId: {
+        ...state.draftsByThreadId,
+        [threadId]: {
+          ...state.draftsByThreadId[threadId]!,
+          prompt: "",
+          imageReferenceCounter: 7,
+        },
+      },
+    }));
+
+    const normalized = normalizeCurrentPersistedComposerDraftStoreState(
+      JSON.parse(
+        JSON.stringify(partializeComposerDraftStoreState(useComposerDraftStore.getState())),
+      ),
+    );
+
+    expect(normalized.draftsByThreadId[threadId]).toMatchObject({
+      prompt: "",
+      attachments: [],
+      imageReferenceCounter: 7,
+    });
+    expect(
+      toHydratedThreadDraft(threadId, normalized.draftsByThreadId[threadId]!).imageReferenceCounter,
+    ).toBe(7);
+  });
+
+  it.each([undefined, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, "7"])(
+    "leaves legacy image references positional and ignores invalid counter %s",
+    (imageReferenceCounter) => {
+      const threadId = ThreadId.makeUnsafe("legacy-image-reference");
+      const normalized = normalizeCurrentPersistedComposerDraftStoreState({
+        draftsByThreadId: {
+          [threadId]: {
+            prompt: "legacy draft",
+            imageReferenceCounter,
+            attachments: [
+              {
+                id: "legacy-image",
+                name: "image.png",
+                mimeType: "image/png",
+                sizeBytes: 3,
+                dataUrl: "data:image/png;base64,AQID",
+              },
+            ],
+          },
+        },
+      });
+      const draft = toHydratedThreadDraft(threadId, normalized.draftsByThreadId[threadId]!);
+
+      expect(draft.imageReferenceCounter).toBeUndefined();
+      expect(draft.images[0]).not.toHaveProperty("referenceLabel");
+      expect(draft.persistedAttachments[0]).not.toHaveProperty("referenceLabel");
+    },
+  );
+
   it("flushes the latest full draft once before reload, preserving prompt, options and queued attachments", async () => {
     resetComposerDraftStore();
     const threadId = ThreadId.makeUnsafe("interface-update-persistence");

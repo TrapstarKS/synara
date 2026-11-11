@@ -173,6 +173,7 @@ async function dispatchQueuedComposerTurnOnce(
     model: queuedTurn.selectedModel,
     effort: queuedTurn.selectedPromptEffort,
     text: outgoingTextSeed,
+    images: queuedTurn.images,
   });
   const mentionedSkills = filterPromptSkillReferences(
     outgoingMessageText,

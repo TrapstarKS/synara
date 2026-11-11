@@ -94,7 +94,9 @@ export function useKanbanTaskScratchDraft(input: {
   );
   const commitImages = useCallback(
     (images: ComposerImageAttachment[]) =>
-      useComposerDraftStore.getState().addImages(scratchThreadId, images),
+      useComposerDraftStore
+        .getState()
+        .addImages(scratchThreadId, images, { insertReferences: true }),
     [scratchThreadId],
   );
   const handleImageError = useCallback((error: string | null) => {

@@ -241,9 +241,12 @@ export function useChatComposerDraft({ threadId }: ChatComposerDraftInput) {
     setComposerDraftPromptHistorySavedDraft(threadId, null);
   }, [setComposerDraftPromptHistorySavedDraft, threadId]);
   const addComposerImagesToDraft = useCallback(
-    (images: ComposerImageAttachment[]) => {
+    (
+      images: ComposerImageAttachment[],
+      options?: { insertReferences?: boolean; insertAt?: number; expectedPrompt?: string },
+    ) => {
       discardPromptHistoryNavigationForComposerMutation();
-      return addComposerDraftImages(threadId, images);
+      return addComposerDraftImages(threadId, images, options);
     },
     [addComposerDraftImages, discardPromptHistoryNavigationForComposerMutation, threadId],
   );

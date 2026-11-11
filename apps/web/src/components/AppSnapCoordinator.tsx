@@ -166,6 +166,7 @@ async function hydratePersistedAppSnaps(
           target.addImage({
             type: "image",
             id: attachment.id,
+            ...(attachment.referenceLabel ? { referenceLabel: attachment.referenceLabel } : {}),
             name: attachment.name,
             mimeType: attachment.mimeType,
             sizeBytes: attachment.sizeBytes,

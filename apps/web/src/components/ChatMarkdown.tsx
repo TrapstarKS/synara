@@ -82,7 +82,11 @@ import {
   resolveMarkdownFileLinkTarget,
   rewriteMarkdownFileUriHref,
 } from "../markdown-links";
-import type { ExpandedImagePreview } from "./chat/ExpandedImagePreview";
+import { buildExpandedImagePreview, type ExpandedImagePreview } from "./chat/ExpandedImagePreview";
+import {
+  ComposerImageReferenceChip,
+  ComposerImageReferencesContext,
+} from "./ComposerImageReferenceChip";
 import { GeneratedMarkdownImage } from "./chat/GeneratedMarkdownImage";
 import { TerminalContextInlineChip } from "./chat/TerminalContextInlineChip";
 import type { ParsedTerminalContextEntry } from "../lib/terminalContext";
@@ -1043,6 +1047,7 @@ function ComposerChipElement(props: {
   theme: "light" | "dark";
   mentionReferences: ReadonlyArray<ProviderMentionReference>;
 }) {
+  const { references: imageReferences } = useContext(ComposerImageReferencesContext);
   const segment = parseComposerChipSegment(props.serializedSegment);
   if (!segment) {
     return null;
@@ -1065,6 +1070,14 @@ function ComposerChipElement(props: {
   }
   if (segment.type === "slash-command") {
     return <InlineSlashCommandChip command={segment.command} />;
+  }
+  if (segment.type === "image-reference") {
+    return (
+      <ComposerImageReferenceChip
+        label={segment.label}
+        imageId={imageReferences.find((image) => image.label === segment.label)?.id}
+      />
+    );
   }
   return <InlineLinkChip url={segment.url} interactive />;
 }
@@ -1764,6 +1777,22 @@ function ChatMarkdown({
   const { resolvedTheme } = useTheme();
   const diffThemeName = resolveDiffThemeName(resolvedTheme);
   const isUserVariant = variant === "user";
+  const imageReferencesContext = useMemo(() => {
+    const images = isUserVariant
+      ? (imageAttachments ?? []).filter((attachment) => attachment.type === "image")
+      : [];
+    return {
+      references: images.flatMap((image, index) =>
+        image.previewUrl ? [{ id: image.id, name: image.name, label: `[image${index + 1}]` }] : [],
+      ),
+      onOpen: onImageExpand
+        ? (imageId: string) => {
+            const preview = buildExpandedImagePreview(images, imageId);
+            if (preview) onImageExpand(preview);
+          }
+        : undefined,
+    };
+  }, [imageAttachments, isUserVariant, onImageExpand]);
   // Resolve only this assistant message's immutable images, without rescanning streamed text.
   const imageAttachmentIdsBySource = useMemo(() => {
     const aliases = new Map<string, string>();
@@ -1911,13 +1940,15 @@ function ChatMarkdown({
       >
         <MarkdownRenderContext.Provider value={renderContext}>
           <MarkdownSourceTextContext.Provider value={sourceText}>
-            <ParsedMarkdown
-              text={renderedText}
-              splitBlocks={splitBlocks}
-              remarkPlugins={remarkPlugins}
-              rehypePlugins={rehypePlugins}
-              components={MARKDOWN_COMPONENTS}
-            />
+            <ComposerImageReferencesContext.Provider value={imageReferencesContext}>
+              <ParsedMarkdown
+                text={renderedText}
+                splitBlocks={splitBlocks}
+                remarkPlugins={remarkPlugins}
+                rehypePlugins={rehypePlugins}
+                components={MARKDOWN_COMPONENTS}
+              />
+            </ComposerImageReferencesContext.Provider>
           </MarkdownSourceTextContext.Provider>
         </MarkdownRenderContext.Provider>
       </ChatFindRenderProvider>

@@ -1,3 +1,5 @@
+import { buildExpandedImagePreview } from "./chat/ExpandedImagePreview";
+import { composerImageReferenceLabel } from "../lib/composerImageReferences";
 import { type LegendListRef } from "@legendapp/list/react";
 import {
   parseComputerInvocation,
@@ -3049,8 +3051,32 @@ export default function ChatView({
     [threadId],
   );
   const commitPreparedComposerImages = useCallback(
-    (images: ComposerImageAttachment[]) => addComposerImagesToDraft(images),
-    [addComposerImagesToDraft],
+    (images: ComposerImageAttachment[]) => {
+      const snapshot = composerEditorRef.current?.readSnapshot();
+      const before = useComposerDraftStore.getState().draftsByThreadId[threadId]?.prompt ?? "";
+      const at = snapshot?.value === before ? snapshot.expandedCursor : before.length;
+      const accepted = addComposerImagesToDraft(images, {
+        insertReferences: true,
+        insertAt: at,
+        expectedPrompt: before,
+      });
+      const after = useComposerDraftStore.getState().draftsByThreadId[threadId]?.prompt ?? before;
+      if (after !== before) {
+        promptRef.current = after;
+        const nextOffset = at + after.length - before.length;
+        setComposerCursor(collapseExpandedComposerCursor(after, nextOffset));
+        setComposerTrigger(detectComposerTrigger(after, nextOffset));
+      }
+      return accepted;
+    },
+    [
+      addComposerImagesToDraft,
+      composerEditorRef,
+      promptRef,
+      setComposerCursor,
+      setComposerTrigger,
+      threadId,
+    ],
   );
   const setComposerImagePreparationError = useCallback(
     (error: string | null) => setThreadError(threadId, error),
@@ -6819,6 +6845,15 @@ export default function ChatView({
                       ? composerTerminalContexts
                       : []
                   }
+                  imageReferences={composerImages.map((image, index) => ({
+                    id: image.id,
+                    label: `[${composerImageReferenceLabel(image, index)}]`,
+                    name: image.name,
+                  }))}
+                  onOpenImageReference={(imageId) => {
+                    const preview = buildExpandedImagePreview(composerImages, imageId);
+                    if (preview) setExpandedImage(preview);
+                  }}
                   mentionReferences={selectedComposerMentions}
                   onRemoveTerminalContext={removeComposerTerminalContextFromDraft}
                   onChange={handlePromptChange}

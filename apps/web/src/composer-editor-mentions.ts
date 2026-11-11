@@ -59,6 +59,10 @@ export type ComposerPromptSegment =
       /** URL/domain rendered as a tappable link chip. */
       type: "link";
       url: string;
+    }
+  | {
+      type: "image-reference";
+      label: string;
     };
 
 const SKILL_TOKEN_REGEX = /(^|\s)([$/])([a-zA-Z][a-zA-Z0-9_:-]*)(?=\s)/g;
@@ -90,6 +94,18 @@ const DISPLAY_LINK_TOKEN_FIRST_REGEX = new RegExp(LINK_TOKEN_DISPLAY_PATTERN);
 // Agent mention chip: @alias(
 // Keep plain @alias text editable while typing so the picker can stay open.
 const AGENT_MENTION_TOKEN_REGEX = /(^|\s)@([a-zA-Z0-9._-]+)(?=\()/g;
+// Keep word, path, URL, and backtick-adjacent examples literal.
+export const COMPOSER_IMAGE_REFERENCE_TOKEN_SOURCE = String.raw`(?<![\w./\\\x60"'=:?&#%+-])\[image[1-9]\d*\](?![\w/\\\x60"'=&%+-])`;
+const IMAGE_REFERENCE_TOKEN_REGEX = new RegExp(COMPOSER_IMAGE_REFERENCE_TOKEN_SOURCE, "g");
+const IMAGE_REFERENCE_TOKEN_FIRST_REGEX = new RegExp(COMPOSER_IMAGE_REFERENCE_TOKEN_SOURCE);
+
+export function matchComposerImageReferenceToken(
+  text: string,
+): { label: string; start: number; end: number } | null {
+  const match = IMAGE_REFERENCE_TOKEN_FIRST_REGEX.exec(text);
+  if (!match) return null;
+  return { label: match[0], start: match.index, end: match.index + match[0].length };
+}
 
 /**
  * Finds the first bare-URL token in `text` using the same rules as the segment split: while
@@ -158,6 +174,12 @@ type InlineTokenMatch =
       url: string;
       start: number;
       end: number;
+    }
+  | {
+      kind: "image-reference";
+      label: string;
+      start: number;
+      end: number;
     };
 
 function isComposerSlashCommandChipName(value: string): value is ComposerSlashCommand {
@@ -211,6 +233,14 @@ function collectInlineTokenMatches(
     const end = start + rawUrl.length;
     reservedRanges.push({ start, end });
     matches.push({ kind: "link", url, start, end });
+  }
+
+  for (const match of text.matchAll(IMAGE_REFERENCE_TOKEN_REGEX)) {
+    const start = match.index;
+    if (isReserved(start)) continue;
+    const end = start + match[0].length;
+    reservedRanges.push({ start, end });
+    matches.push({ kind: "image-reference", label: match[0], start, end });
   }
 
   // Track positions covered by agent mentions to avoid double-matching
@@ -322,6 +352,8 @@ function splitTextIntoPromptSegments(
 
     if (match.kind === "link") {
       segments.push({ type: "link", url: match.url });
+    } else if (match.kind === "image-reference") {
+      segments.push({ type: "image-reference", label: match.label });
     } else if (match.kind === "agent-mention") {
       segments.push({
         type: "agent-mention",

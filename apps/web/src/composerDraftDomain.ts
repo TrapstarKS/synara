@@ -81,6 +81,7 @@ const LegacyPersistedComposerAppSnapSource = Schema.Struct({
 });
 
 export const PersistedComposerImageAttachment = Schema.Struct({
+  referenceLabel: Schema.optionalKey(Schema.String),
   id: Schema.String,
   name: Schema.String,
   mimeType: Schema.String,
@@ -97,6 +98,7 @@ export type PersistedComposerImageAttachment = typeof PersistedComposerImageAtta
 export type ComposerAttachmentPersistenceResult = "persisted" | "rejected" | "unverified";
 
 export interface ComposerImageAttachment extends Omit<ChatImageAttachment, "previewUrl"> {
+  referenceLabel?: string;
   previewUrl: string;
   file: File;
   source?: ComposerImageSource | undefined;
@@ -190,6 +192,7 @@ export interface QueuedComposerPlanFollowUp {
 export type QueuedComposerTurn = QueuedComposerChatTurn | QueuedComposerPlanFollowUp;
 
 export interface ComposerThreadDraftState {
+  imageReferenceCounter?: number;
   pendingUserInputDrafts?: Record<string, PendingUserInputRecoveryDraft>;
   prompt: string;
   // Non-null only while composer prompt-history browsing is active: the user's
@@ -345,6 +348,7 @@ export interface ComposerDraftStoreState {
    */
   syncDraftWithThreadModelSelection: (threadId: ThreadId, modelSelection: ModelSelection) => void;
   setPrompt: (threadId: ThreadId, prompt: string) => void;
+  setPromptFromEditor: (threadId: ThreadId, prompt: string) => void;
   setPromptHistorySavedDraft: (
     threadId: ThreadId,
     savedDraft: ComposerPromptHistorySavedDraft | null,
@@ -407,8 +411,16 @@ export interface ComposerDraftStoreState {
   removeQueuedTurn: (threadId: ThreadId, queuedTurnId: string) => void;
   pauseQueuedTurnsAfterStop: (threadId: ThreadId, stoppedTurnId: string | null) => void;
   resumeQueuedTurns: (threadId: ThreadId, pausedTurnId: string | null) => void;
-  addImage: (threadId: ThreadId, image: ComposerImageAttachment) => boolean;
-  addImages: (threadId: ThreadId, images: ComposerImageAttachment[]) => number;
+  addImage: (
+    threadId: ThreadId,
+    image: ComposerImageAttachment,
+    options?: { insertReferences?: boolean },
+  ) => boolean;
+  addImages: (
+    threadId: ThreadId,
+    images: ComposerImageAttachment[],
+    options?: { insertReferences?: boolean; insertAt?: number; expectedPrompt?: string },
+  ) => number;
   removeImage: (threadId: ThreadId, imageId: string) => void;
   removeAppSnapCapture: (captureId: string) => void;
   addFiles: (threadId: ThreadId, files: ComposerFileAttachment[]) => number;
@@ -913,6 +925,7 @@ export function shouldRemoveDraft(draft: ComposerThreadDraftState): boolean {
   return (
     Object.keys(draft.pendingUserInputDrafts ?? {}).length === 0 &&
     draft.prompt.length === 0 &&
+    !draft.imageReferenceCounter &&
     draft.promptHistorySavedDraft === null &&
     draft.images.length === 0 &&
     draft.files.length === 0 &&

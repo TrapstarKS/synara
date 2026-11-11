@@ -1,3 +1,6 @@
+import { useComposerDraftStore } from "~/composerDraftStore";
+import { composerImageReferenceLabel } from "~/lib/composerImageReferences";
+import { buildExpandedImagePreview } from "../chat/ExpandedImagePreview";
 // FILE: KanbanNewTaskDialog.tsx
 // Purpose: Linear-style "New task" dialog — a compact composer that drafts a task
 //          (prompt + provider/model/effort + permissions + mode + environment + voice)
@@ -444,6 +447,7 @@ export function KanbanNewTaskDialog({
               onRemoveFileComments={clearComposerFileComments}
               onRemoveFile={ignoreComposerFileRemoval}
               onRemoveImage={removeComposerImage}
+              onInsertReference={setPromptAtEnd}
             />
             {isPreparingImages ? (
               <div
@@ -460,6 +464,15 @@ export function KanbanNewTaskDialog({
               value={prompt}
               cursor={composerCursor}
               terminalContexts={composerTerminalContexts}
+              imageReferences={composerImages.map((image, index) => ({
+                id: image.id,
+                label: `[${composerImageReferenceLabel(image, index)}]`,
+                name: image.name,
+              }))}
+              onOpenImageReference={(imageId) => {
+                const preview = buildExpandedImagePreview(composerImages, imageId);
+                if (preview) setExpandedImage(preview);
+              }}
               mentionReferences={composerMentions}
               disabled={voice.isVoiceTranscribing}
               placeholder={t("common:describeTheTaskTagFilesFoldersPasteImagesOr")}
@@ -469,7 +482,10 @@ export function KanbanNewTaskDialog({
                 "px-0 py-0",
               )}
               onRemoveTerminalContext={removeComposerTerminalContext}
-              onChange={onPromptChange}
+              onChange={(...args) => {
+                useComposerDraftStore.getState().setPromptFromEditor(scratchThreadId, args[0]);
+                onPromptChange(...args);
+              }}
               onCommandKeyDown={onComposerCommandKey}
               onPaste={onComposerPaste}
             />

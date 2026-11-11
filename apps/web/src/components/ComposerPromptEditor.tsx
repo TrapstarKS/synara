@@ -27,6 +27,7 @@ import {
   COMMAND_PRIORITY_HIGH,
   SKIP_DOM_SELECTION_TAG,
   KEY_BACKSPACE_COMMAND,
+  KEY_DELETE_COMMAND,
   PASTE_COMMAND,
   TextNode,
   $getRoot,
@@ -57,6 +58,7 @@ import {
 } from "~/composer-logic";
 import {
   matchComposerLinkToken,
+  matchComposerImageReferenceToken,
   matchComposerSlashCommandChipToken,
   splitPromptIntoComposerSegments,
 } from "~/composer-editor-mentions";
@@ -76,23 +78,26 @@ import {
 } from "./chat/composerPickerStyles";
 import {
   ComposerMentionNode,
-  ComposerSkillNode,
-  ComposerSlashCommandNode,
-  ComposerAgentMentionNode,
   ComposerTerminalContextNode,
-  ComposerLinkNode,
+  ComposerImageReferenceNode,
   $createComposerMentionNode,
   $createComposerSkillNode,
   $createComposerSlashCommandNode,
   $createComposerAgentMentionNode,
   $createComposerTerminalContextNode,
   $createComposerLinkNode,
+  $createComposerImageReferenceNode,
   isComposerInlineTokenNode,
   COMPOSER_NODE_CLASSES,
   type ComposerInlineTokenNode,
 } from "./composer-nodes";
+import {
+  ComposerImageReferencesContext,
+  type ComposerImageReference,
+} from "./ComposerImageReferenceChip";
 
 const COMPOSER_EDITOR_HMR_KEY = `composer-editor-${Math.random().toString(36).slice(2)}`;
+const EMPTY_IMAGE_REFERENCES: readonly ComposerImageReference[] = [];
 
 const ComposerRemoveTerminalContextContext = createContext<(contextId: string) => void>(() => {});
 
@@ -226,19 +231,11 @@ function getAbsoluteOffsetForPoint(node: LexicalNode, pointOffset: number): numb
     current = nextParent;
   }
 
-  if (node instanceof ComposerLinkNode || node instanceof ComposerTerminalContextNode) {
+  if (isComposerInlineTokenNode(node)) {
     return getAbsoluteOffsetForInlineTokenPoint(node, offset, pointOffset);
   }
 
   if ($isTextNode(node)) {
-    if (
-      node instanceof ComposerMentionNode ||
-      node instanceof ComposerSkillNode ||
-      node instanceof ComposerSlashCommandNode ||
-      node instanceof ComposerAgentMentionNode
-    ) {
-      return getAbsoluteOffsetForInlineTokenPoint(node, offset, pointOffset);
-    }
     return offset + Math.min(pointOffset, node.getTextContentSize());
   }
 
@@ -279,19 +276,11 @@ function getExpandedAbsoluteOffsetForPoint(node: LexicalNode, pointOffset: numbe
     current = nextParent;
   }
 
-  if (node instanceof ComposerLinkNode || node instanceof ComposerTerminalContextNode) {
+  if (isComposerInlineTokenNode(node)) {
     return getExpandedAbsoluteOffsetForInlineTokenPoint(node, offset, pointOffset);
   }
 
   if ($isTextNode(node)) {
-    if (
-      node instanceof ComposerMentionNode ||
-      node instanceof ComposerSkillNode ||
-      node instanceof ComposerSlashCommandNode ||
-      node instanceof ComposerAgentMentionNode
-    ) {
-      return getExpandedAbsoluteOffsetForInlineTokenPoint(node, offset, pointOffset);
-    }
     return offset + Math.min(pointOffset, node.getTextContentSize());
   }
 
@@ -317,14 +306,7 @@ function findSelectionPointAtOffset(
   node: LexicalNode,
   remainingRef: { value: number },
 ): { key: string; offset: number; type: "text" | "element" } | null {
-  if (
-    node instanceof ComposerMentionNode ||
-    node instanceof ComposerSkillNode ||
-    node instanceof ComposerSlashCommandNode ||
-    node instanceof ComposerAgentMentionNode ||
-    node instanceof ComposerLinkNode ||
-    node instanceof ComposerTerminalContextNode
-  ) {
+  if (isComposerInlineTokenNode(node)) {
     return findSelectionPointForInlineToken(node, remainingRef);
   }
 
@@ -444,8 +426,14 @@ function $setComposerEditorPrompt(
   prompt: string,
   terminalContexts: ReadonlyArray<TerminalContextDraft>,
   mentionReferences: ReadonlyArray<ProviderMentionReference> = [],
+  imageReferences: readonly ComposerImageReference[] = [],
 ): void {
   const root = $getRoot();
+  const previousImages = new Map(
+    (root.getTextContent() === prompt ? $nodesOfType(ComposerImageReferenceNode) : []).map(
+      (node) => [node.__label, node.__imageId],
+    ),
+  );
   root.clear();
   const paragraph = $createParagraphNode();
   root.append(paragraph);
@@ -485,6 +473,17 @@ function $setComposerEditorPrompt(
       paragraph.append($createComposerLinkNode(segment.url));
       continue;
     }
+    if (segment.type === "image-reference") {
+      paragraph.append(
+        $createComposerImageReferenceNode(
+          segment.label,
+          previousImages.has(segment.label)
+            ? previousImages.get(segment.label)
+            : imageReferences.find((image) => image.label === segment.label)?.id,
+        ),
+      );
+      continue;
+    }
     $appendTextWithLineBreaks(paragraph, segment.text);
   }
 }
@@ -519,6 +518,8 @@ interface ComposerPromptEditorProps {
   cursor: number;
   terminalContexts: ReadonlyArray<TerminalContextDraft>;
   mentionReferences?: ReadonlyArray<ProviderMentionReference>;
+  imageReferences?: readonly ComposerImageReference[];
+  onOpenImageReference?: (imageId: string) => void;
   disabled: boolean;
   placeholder: string;
   ariaLabel?: string | undefined;
@@ -619,6 +620,7 @@ function ComposerInlineTokenArrowPlugin() {
     const unregisterLeft = editor.registerCommand(
       KEY_ARROW_LEFT_COMMAND,
       (event) => {
+        if (event?.shiftKey) return false;
         let nextOffset: number | null = null;
         editor.getEditorState().read(() => {
           const selection = $getSelection();
@@ -645,6 +647,7 @@ function ComposerInlineTokenArrowPlugin() {
     const unregisterRight = editor.registerCommand(
       KEY_ARROW_RIGHT_COMMAND,
       (event) => {
+        if (event?.shiftKey) return false;
         let nextOffset: number | null = null;
         editor.getEditorState().read(() => {
           const selection = $getSelection();
@@ -706,69 +709,122 @@ function ComposerInlineTokenSelectionNormalizePlugin() {
   return null;
 }
 
-function ComposerInlineTokenBackspacePlugin() {
+function ComposerInlineTokenDeletePlugin() {
   const [editor] = useLexicalComposerContext();
   const onRemoveTerminalContext = useContext(ComposerRemoveTerminalContextContext);
 
   useEffect(() => {
-    return editor.registerCommand(
-      KEY_BACKSPACE_COMMAND,
-      (event) => {
-        const selection = $getSelection();
-        if (!$isRangeSelection(selection) || !selection.isCollapsed()) {
-          return false;
-        }
-
-        const anchorNode = selection.anchor.getNode();
-        const selectionOffset = $readSelectionOffsetFromEditorState(0);
-        const removeInlineTokenNode = (candidate: unknown): boolean => {
-          if (!isComposerInlineTokenNode(candidate)) {
+    const registerDelete = (backward: boolean) =>
+      editor.registerCommand(
+        backward ? KEY_BACKSPACE_COMMAND : KEY_DELETE_COMMAND,
+        (event) => {
+          const selection = $getSelection();
+          if (!$isRangeSelection(selection) || !selection.isCollapsed()) {
             return false;
           }
-          const tokenStart = getAbsoluteOffsetForPoint(candidate, 0);
-          candidate.remove();
-          if (candidate instanceof ComposerTerminalContextNode) {
-            onRemoveTerminalContext(candidate.__context.id);
-            $setSelectionAtComposerOffset(selectionOffset);
-          } else {
-            $setSelectionAtComposerOffset(tokenStart);
-          }
-          event?.preventDefault();
-          return true;
-        };
-        if (removeInlineTokenNode(anchorNode)) {
-          return true;
-        }
 
-        if ($isTextNode(anchorNode)) {
-          if (selection.anchor.offset > 0) {
-            return false;
-          }
-          if (removeInlineTokenNode(anchorNode.getPreviousSibling())) {
+          const anchorNode = selection.anchor.getNode();
+          const selectionOffset = $readSelectionOffsetFromEditorState(0);
+          const removeInlineTokenNode = (candidate: unknown): boolean => {
+            if (!isComposerInlineTokenNode(candidate)) {
+              return false;
+            }
+            const tokenStart = getAbsoluteOffsetForPoint(candidate, 0);
+            candidate.remove();
+            if (candidate instanceof ComposerTerminalContextNode) {
+              onRemoveTerminalContext(candidate.__context.id);
+              $setSelectionAtComposerOffset(backward ? selectionOffset : tokenStart);
+            } else {
+              $setSelectionAtComposerOffset(tokenStart);
+            }
+            event?.preventDefault();
+            return true;
+          };
+          if (backward && removeInlineTokenNode(anchorNode)) {
             return true;
           }
-          const parent = anchorNode.getParent();
-          if ($isElementNode(parent)) {
-            const index = anchorNode.getIndexWithinParent();
-            if (index > 0 && removeInlineTokenNode(parent.getChildAtIndex(index - 1))) {
+
+          if ($isTextNode(anchorNode)) {
+            if (selection.anchor.offset !== (backward ? 0 : anchorNode.getTextContentSize())) {
+              return false;
+            }
+            if (
+              removeInlineTokenNode(
+                backward ? anchorNode.getPreviousSibling() : anchorNode.getNextSibling(),
+              )
+            ) {
+              return true;
+            }
+            return false;
+          }
+
+          if ($isElementNode(anchorNode)) {
+            const childIndex = selection.anchor.offset - (backward ? 1 : 0);
+            if (childIndex >= 0 && removeInlineTokenNode(anchorNode.getChildAtIndex(childIndex))) {
               return true;
             }
           }
+
           return false;
-        }
-
-        if ($isElementNode(anchorNode)) {
-          const childIndex = selection.anchor.offset - 1;
-          if (childIndex >= 0 && removeInlineTokenNode(anchorNode.getChildAtIndex(childIndex))) {
-            return true;
-          }
-        }
-
-        return false;
-      },
-      COMMAND_PRIORITY_HIGH,
-    );
+        },
+        COMMAND_PRIORITY_HIGH,
+      );
+    const unregisterBackspace = registerDelete(true);
+    const unregisterDelete = registerDelete(false);
+    return () => {
+      unregisterBackspace();
+      unregisterDelete();
+    };
   }, [editor, onRemoveTerminalContext]);
+
+  return null;
+}
+
+function ComposerImageReferenceTransformPlugin({
+  imageReferences,
+}: {
+  imageReferences: readonly ComposerImageReference[];
+}) {
+  const [editor] = useLexicalComposerContext();
+
+  useEffect(() => {
+    const keepValidReference = (node: LexicalNode | null) => {
+      if (!(node instanceof ComposerImageReferenceNode)) return;
+      const prefix = node.getPreviousSibling()?.getTextContent().slice(-1) ?? "";
+      const suffix = node.getNextSibling()?.getTextContent().slice(0, 1) ?? "";
+      const match = matchComposerImageReferenceToken(`${prefix}${node.__label}${suffix}`);
+      if (!match || match.start !== prefix.length) {
+        node.replace($createTextNode(node.__label));
+      }
+    };
+    const unregisterImages = editor.registerNodeTransform(
+      ComposerImageReferenceNode,
+      keepValidReference,
+    );
+    const unregisterText = editor.registerNodeTransform(TextNode, (node) => {
+      if (isComposerInlineTokenNode(node)) return;
+      keepValidReference(node.getPreviousSibling());
+      keepValidReference(node.getNextSibling());
+      const prefix = node.getPreviousSibling()?.getTextContent().slice(-1) ?? "";
+      const suffix = node.getNextSibling()?.getTextContent().slice(0, 1) ?? "";
+      const match = matchComposerImageReferenceToken(`${prefix}${node.getTextContent()}${suffix}`);
+      if (!match) return;
+      const start = match.start - prefix.length;
+      const end = match.end - prefix.length;
+      const splitNodes = node.splitText(start, end);
+      const imageNode = start === 0 ? splitNodes[0] : splitNodes[1];
+      imageNode?.replace(
+        $createComposerImageReferenceNode(
+          match.label,
+          imageReferences.find((image) => image.label === match.label)?.id,
+        ),
+      );
+    });
+    return () => {
+      unregisterImages();
+      unregisterText();
+    };
+  }, [editor, imageReferences]);
 
   return null;
 }
@@ -942,6 +998,8 @@ function ComposerPromptEditorInner({
   cursor,
   terminalContexts,
   mentionReferences: mentionReferencesProp,
+  imageReferences: imageReferencesProp,
+  onOpenImageReference,
   disabled,
   placeholder,
   ariaLabel,
@@ -955,6 +1013,11 @@ function ComposerPromptEditorInner({
   editorRef,
 }: ComposerPromptEditorInnerProps) {
   const mentionReferences = mentionReferencesProp ?? [];
+  const imageReferences = imageReferencesProp ?? EMPTY_IMAGE_REFERENCES;
+  const imageReferencesContext = useMemo(
+    () => ({ references: imageReferences, onOpen: onOpenImageReference }),
+    [imageReferences, onOpenImageReference],
+  );
   const [editor] = useLexicalComposerContext();
   const isEditable = useLexicalEditable();
   const onChangeRef = useRef(onChange);
@@ -1045,7 +1108,7 @@ function ComposerPromptEditorInner({
         const shouldRewriteEditorState =
           previousSnapshot.value !== value || contextsChanged || mentionsChanged;
         if (shouldRewriteEditorState) {
-          $setComposerEditorPrompt(value, terminalContexts, mentionReferences);
+          $setComposerEditorPrompt(value, terminalContexts, mentionReferences, imageReferences);
         }
         if (shouldRewriteEditorState || isFocused) {
           $setSelectionAtComposerOffset(normalizedCursor);
@@ -1061,6 +1124,7 @@ function ComposerPromptEditorInner({
     cursor,
     editor,
     mentionReferences,
+    imageReferences,
     mentionsSignature,
     terminalContexts,
     terminalContextsSignature,
@@ -1223,55 +1287,58 @@ function ComposerPromptEditorInner({
 
   return (
     <ComposerRemoveTerminalContextContext.Provider value={onRemoveTerminalContext}>
-      <div className="relative">
-        <PlainTextPlugin
-          contentEditable={
-            <ContentEditable
-              className={cn(
-                "block max-h-[200px] w-full overflow-y-auto whitespace-pre-wrap break-words bg-transparent text-foreground focus:outline-none",
-                COMPOSER_EDITOR_TYPOGRAPHY_CLASS_NAME,
-                COMPOSER_EDITOR_MIN_HEIGHT_CLASS_NAME,
-                COMPOSER_EDITOR_CONTENT_RESET_CLASS_NAME,
-                singleLine && "min-h-[1lh]",
-                className,
-              )}
-              data-testid="composer-editor"
-              aria-placeholder={placeholder}
-              aria-label={ariaLabel}
-              placeholder={<span />}
-              onPaste={onPaste}
-            />
-          }
-          placeholder={
-            terminalContexts.length > 0 ? null : (
-              <div
+      <ComposerImageReferencesContext.Provider value={imageReferencesContext}>
+        <div className="relative">
+          <PlainTextPlugin
+            contentEditable={
+              <ContentEditable
                 className={cn(
-                  "pointer-events-none absolute inset-0",
-                  COMPOSER_PLACEHOLDER_TEXT_CLASS_NAME,
+                  "block max-h-[200px] w-full overflow-y-auto whitespace-pre-wrap break-words bg-transparent text-foreground focus:outline-none",
                   COMPOSER_EDITOR_TYPOGRAPHY_CLASS_NAME,
-                  singleLine && "truncate",
+                  COMPOSER_EDITOR_MIN_HEIGHT_CLASS_NAME,
+                  COMPOSER_EDITOR_CONTENT_RESET_CLASS_NAME,
+                  singleLine && "min-h-[1lh]",
+                  className,
                 )}
-              >
-                {placeholder}
-              </div>
-            )
-          }
-          ErrorBoundary={LexicalErrorBoundary}
-        />
-        <OnChangePlugin onChange={handleEditorChange} />
-        <ComposerCommandKeyPlugin {...(onCommandKeyDown ? { onCommandKeyDown } : {})} />
-        <ComposerInlineTokenArrowPlugin />
-        <ComposerInlineTokenSelectionNormalizePlugin />
-        <ComposerInlineTokenBackspacePlugin />
-        <ComposerSlashCommandTransformPlugin />
-        <ComposerLinkTransformPlugin />
-        <ComposerLinkPastePlugin />
-        <ComposerThreadMentionProviderPlugin />
-        {onCollapsePastedText ? (
-          <ComposerBigPastePlugin onCollapsePastedText={onCollapsePastedText} />
-        ) : null}
-        <HistoryPlugin />
-      </div>
+                data-testid="composer-editor"
+                aria-placeholder={placeholder}
+                aria-label={ariaLabel}
+                placeholder={<span />}
+                onPaste={onPaste}
+              />
+            }
+            placeholder={
+              terminalContexts.length > 0 ? null : (
+                <div
+                  className={cn(
+                    "pointer-events-none absolute inset-0",
+                    COMPOSER_PLACEHOLDER_TEXT_CLASS_NAME,
+                    COMPOSER_EDITOR_TYPOGRAPHY_CLASS_NAME,
+                    singleLine && "truncate",
+                  )}
+                >
+                  {placeholder}
+                </div>
+              )
+            }
+            ErrorBoundary={LexicalErrorBoundary}
+          />
+          <OnChangePlugin onChange={handleEditorChange} />
+          <ComposerCommandKeyPlugin {...(onCommandKeyDown ? { onCommandKeyDown } : {})} />
+          <ComposerInlineTokenArrowPlugin />
+          <ComposerInlineTokenSelectionNormalizePlugin />
+          <ComposerInlineTokenDeletePlugin />
+          <ComposerSlashCommandTransformPlugin />
+          <ComposerLinkTransformPlugin />
+          <ComposerImageReferenceTransformPlugin imageReferences={imageReferences} />
+          <ComposerLinkPastePlugin />
+          <ComposerThreadMentionProviderPlugin />
+          {onCollapsePastedText ? (
+            <ComposerBigPastePlugin onCollapsePastedText={onCollapsePastedText} />
+          ) : null}
+          <HistoryPlugin />
+        </div>
+      </ComposerImageReferencesContext.Provider>
     </ComposerRemoveTerminalContextContext.Provider>
   );
 }
@@ -1285,6 +1352,8 @@ export const ComposerPromptEditor = forwardRef<
     cursor,
     terminalContexts,
     mentionReferences,
+    imageReferences,
+    onOpenImageReference,
     disabled,
     placeholder,
     ariaLabel,
@@ -1303,6 +1372,8 @@ export const ComposerPromptEditor = forwardRef<
   // Normalize once at the wrapper boundary so the inner editor can treat mention refs as concrete.
   const normalizedMentionReferences = mentionReferences ?? [];
   const initialMentionReferencesRef = useRef(normalizedMentionReferences);
+  const normalizedImageReferences = imageReferences ?? EMPTY_IMAGE_REFERENCES;
+  const initialImageReferencesRef = useRef(normalizedImageReferences);
   const initialConfig: InitialConfigType = {
     namespace: "synara-composer-editor",
     editable: true,
@@ -1312,6 +1383,7 @@ export const ComposerPromptEditor = forwardRef<
         initialValueRef.current,
         initialTerminalContextsRef.current,
         initialMentionReferencesRef.current,
+        initialImageReferencesRef.current,
       );
     },
     onError: (error) => {
@@ -1326,6 +1398,8 @@ export const ComposerPromptEditor = forwardRef<
         cursor={cursor}
         terminalContexts={terminalContexts}
         mentionReferences={normalizedMentionReferences}
+        imageReferences={normalizedImageReferences}
+        {...(onOpenImageReference ? { onOpenImageReference } : {})}
         disabled={disabled}
         placeholder={placeholder}
         ariaLabel={ariaLabel}

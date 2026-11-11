@@ -31,6 +31,7 @@ export type ComposerChipSegment = Extract<
   | { type: "mention" }
   | { type: "agent-mention" }
   | { type: "link" }
+  | { type: "image-reference" }
   | { type: "slash-command" }
 >;
 
@@ -39,6 +40,7 @@ const CHIP_SEGMENT_TYPES = new Set<ComposerChipSegment["type"]>([
   "mention",
   "agent-mention",
   "link",
+  "image-reference",
   "slash-command",
 ]);
 

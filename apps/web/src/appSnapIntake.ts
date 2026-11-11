@@ -76,7 +76,7 @@ export async function insertAppSnapCaptureIntoDraft(
       file: appSnapImage.file,
     });
 
-    if (!draftStore.addImage(threadId, appSnapImage)) {
+    if (!draftStore.addImage(threadId, appSnapImage, { insertReferences: true })) {
       throw new Error(
         "The AppSnap was prepared, but this message already has the maximum number of references.",
       );
@@ -84,10 +84,16 @@ export async function insertAppSnapCaptureIntoDraft(
     imageAddedToDraft = true;
     const currentPersistedAttachments =
       useComposerDraftStore.getState().draftsByThreadId[threadId]?.persistedAttachments ?? [];
+    const referenceLabel = useComposerDraftStore
+      .getState()
+      .draftsByThreadId[threadId]?.images.find(
+        (image) => image.id === appSnapImage.id,
+      )?.referenceLabel;
     const result = await draftStore.syncPersistedAttachments(threadId, [
       ...currentPersistedAttachments.filter((attachment) => attachment.id !== appSnapImage.id),
       {
         id: appSnapImage.id,
+        ...(referenceLabel ? { referenceLabel } : {}),
         name: appSnapImage.name,
         mimeType: appSnapImage.mimeType,
         sizeBytes: appSnapImage.sizeBytes,

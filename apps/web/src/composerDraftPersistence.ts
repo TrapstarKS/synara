@@ -290,6 +290,7 @@ type PersistedComposerPromptHistorySavedDraft =
   typeof PersistedComposerPromptHistorySavedDraft.Type;
 
 const PersistedComposerThreadDraftState = Schema.Struct({
+  imageReferenceCounter: Schema.optionalKey(Schema.Number),
   pendingUserInputDrafts: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
   prompt: Schema.String,
   // Set only while composer prompt-history browsing is active: the user's real
@@ -993,6 +994,12 @@ function normalizePersistedDraftsByThreadId(
       continue;
     }
     const draftCandidate = draftValue as PersistedComposerThreadDraftState;
+    const imageReferenceCounter =
+      typeof draftCandidate.imageReferenceCounter === "number" &&
+      Number.isSafeInteger(draftCandidate.imageReferenceCounter) &&
+      draftCandidate.imageReferenceCounter >= 0
+        ? draftCandidate.imageReferenceCounter
+        : undefined;
     const pendingUserInputDrafts = normalizePendingUserInputDrafts(
       draftCandidate.pendingUserInputDrafts,
     );
@@ -1139,6 +1146,7 @@ function normalizePersistedDraftsByThreadId(
     const hasQueuedTurns = normalizedQueuedTurns.length > 0;
     const hasReferenceData = skills.length > 0 || mentions.length > 0;
     if (
+      !imageReferenceCounter &&
       Object.keys(pendingUserInputDrafts).length === 0 &&
       promptCandidate.length === 0 &&
       promptHistorySavedDraft === null &&
@@ -1162,6 +1170,7 @@ function normalizePersistedDraftsByThreadId(
       continue;
     }
     nextDraftsByThreadId[threadId as ThreadId] = {
+      ...(imageReferenceCounter !== undefined ? { imageReferenceCounter } : {}),
       ...(Object.keys(pendingUserInputDrafts).length > 0 ? { pendingUserInputDrafts } : {}),
       prompt,
       ...(promptHistorySavedDraft !== null ? { promptHistorySavedDraft } : {}),
@@ -1345,6 +1354,7 @@ export function partializeComposerDraftStoreState(
     const hasQueuedTurns = persistedQueuedTurns.length > 0;
     const hasReferenceData = draft.skills.length > 0 || draft.mentions.length > 0;
     if (
+      !draft.imageReferenceCounter &&
       Object.keys(draft.pendingUserInputDrafts ?? {}).length === 0 &&
       draft.prompt.length === 0 &&
       draft.promptHistorySavedDraft === null &&
@@ -1368,6 +1378,9 @@ export function partializeComposerDraftStoreState(
       continue;
     }
     const persistedDraft: DeepMutable<PersistedComposerThreadDraftState> = {
+      ...(draft.imageReferenceCounter !== undefined
+        ? { imageReferenceCounter: draft.imageReferenceCounter }
+        : {}),
       ...(Object.keys(draft.pendingUserInputDrafts ?? {}).length > 0
         ? { pendingUserInputDrafts: draft.pendingUserInputDrafts }
         : {}),
@@ -1699,6 +1712,9 @@ export function toHydratedThreadDraft(
   );
 
   return {
+    ...(persistedDraft.imageReferenceCounter !== undefined
+      ? { imageReferenceCounter: persistedDraft.imageReferenceCounter }
+      : {}),
     ...(persistedDraft.pendingUserInputDrafts
       ? {
           pendingUserInputDrafts: normalizePendingUserInputDrafts(

@@ -236,6 +236,7 @@ export function normalizePersistedAttachment(
   const sizeBytes = candidate.sizeBytes;
   const dataUrl = candidate.dataUrl;
   const blobKey = candidate.blobKey;
+  const referenceLabel = candidate.referenceLabel;
   const source = normalizeComposerImageSource(candidate.source);
   if (
     typeof id !== "string" ||
@@ -258,6 +259,7 @@ export function normalizePersistedAttachment(
     sizeBytes,
     ...(typeof dataUrl === "string" && dataUrl.length > 0 ? { dataUrl } : {}),
     ...(typeof blobKey === "string" && blobKey.length > 0 ? { blobKey } : {}),
+    ...(typeof referenceLabel === "string" ? { referenceLabel } : {}),
     ...(source ? { source } : {}),
   };
 }
@@ -279,6 +281,7 @@ function persistImageAttachmentFromDataUrl(input: {
   mimeType: string;
   sizeBytes: number;
   dataUrl: string;
+  referenceLabel?: string;
 }): PersistedComposerImageAttachment | null {
   return normalizePersistedAttachment(input);
 }
@@ -296,6 +299,7 @@ export function persistQueuedComposerImages(
       mimeType: image.mimeType,
       sizeBytes: image.sizeBytes,
       dataUrl: image.previewUrl,
+      ...(image.referenceLabel !== undefined ? { referenceLabel: image.referenceLabel } : {}),
     });
     return normalized ? [normalized] : [];
   });
@@ -608,6 +612,9 @@ export function hydrateImagesFromPersisted(
         sizeBytes: attachment.sizeBytes,
         previewUrl,
         file,
+        ...(attachment.referenceLabel !== undefined
+          ? { referenceLabel: attachment.referenceLabel }
+          : {}),
         ...(source ? { source } : {}),
       } satisfies ComposerImageAttachment,
     ];

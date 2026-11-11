@@ -43,6 +43,9 @@ async function stagePersistedComposerImageAttachments(input: {
               sizeBytes: image.sizeBytes,
               blobKey,
               source: image.source,
+              ...(image.referenceLabel !== undefined
+                ? { referenceLabel: image.referenceLabel }
+                : {}),
             });
             return;
           }
@@ -53,11 +56,17 @@ async function stagePersistedComposerImageAttachments(input: {
             mimeType: image.mimeType,
             sizeBytes: image.sizeBytes,
             dataUrl,
+            ...(image.referenceLabel !== undefined ? { referenceLabel: image.referenceLabel } : {}),
           });
         } catch {
           const existingPersisted = existingPersistedById.get(image.id);
           if (existingPersisted) {
-            stagedAttachmentById.set(image.id, existingPersisted);
+            stagedAttachmentById.set(image.id, {
+              ...existingPersisted,
+              ...(image.referenceLabel !== undefined
+                ? { referenceLabel: image.referenceLabel }
+                : {}),
+            });
           }
         }
       }),

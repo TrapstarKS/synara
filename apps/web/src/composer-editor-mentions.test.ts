@@ -2,11 +2,48 @@ import { describe, expect, it } from "vitest";
 
 import {
   matchComposerLinkToken,
+  matchComposerImageReferenceToken,
   matchComposerSlashCommandChipToken,
   splitPromptIntoComposerSegments,
   splitPromptIntoDisplaySegments,
 } from "./composer-editor-mentions";
 import { INLINE_TERMINAL_CONTEXT_PLACEHOLDER } from "./lib/terminalContext";
+
+describe("image references", () => {
+  it("recognizes complete positive image references immediately and keeps punctuation", () => {
+    expect(splitPromptIntoComposerSegments("Compare [image1], [image22]")).toEqual([
+      { type: "text", text: "Compare " },
+      { type: "image-reference", label: "[image1]" },
+      { type: "text", text: ", " },
+      { type: "image-reference", label: "[image22]" },
+    ]);
+    expect(matchComposerImageReferenceToken("See [image2]")).toEqual({
+      label: "[image2]",
+      start: 4,
+      end: 12,
+    });
+    expect(splitPromptIntoDisplaySegments("[image1][image2]")).toEqual([
+      { type: "image-reference", label: "[image1]" },
+      { type: "image-reference", label: "[image2]" },
+    ]);
+  });
+
+  it.each([
+    "[image0]",
+    "[image01]",
+    "[image-1]",
+    "[image1",
+    "image1",
+    "value[image1]",
+    "/tmp/[image1]",
+    "[image1]/file.png",
+    "`[image1]`",
+    "https://example.com/?image=[image1]",
+  ])("leaves invalid references and path-like tokens literal: %s", (text) => {
+    expect(matchComposerImageReferenceToken(text)).toBeNull();
+    expect(splitPromptIntoComposerSegments(text)).toEqual([{ type: "text", text }]);
+  });
+});
 
 describe("matchComposerLinkToken", () => {
   it("matches a URL only once a delimiter follows it while typing", () => {
