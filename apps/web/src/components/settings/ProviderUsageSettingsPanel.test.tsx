@@ -73,7 +73,7 @@ describe("ProviderUsageSettingsPanel", () => {
       ]);
       expect(markup).not.toContain("Show Codex usage at the bottom of the sidebar");
       expect(markup).not.toContain("Disabled usage");
-      expect(markup).toContain("Show Claude usage at the bottom of the sidebar");
+      expect(markup).toContain("Show Claude · All accounts usage at the bottom of the sidebar");
     } finally {
       appSettings.disabledProviders = [];
     }
@@ -89,7 +89,7 @@ describe("ProviderUsageSettingsPanel", () => {
 
     expect(markup).toContain('role="switch"');
     expect(markup).toContain("Show Codex usage at the bottom of the sidebar");
-    expect(markup).toContain("Show Claude usage at the bottom of the sidebar");
+    expect(markup).toContain("Show Claude · All accounts usage at the bottom of the sidebar");
     expect(markup).toContain("Personal allowance");
   });
 
@@ -226,8 +226,12 @@ describe("ProviderUsageSettingsPanel", () => {
 
     expect(markup).toContain("Work account");
     expect(markup).toContain("Research account");
-    expect(markup).toContain("Show Claude · Default account usage at the bottom of the sidebar");
-    expect(markup).toContain("Show Claude · Research account usage at the bottom of the sidebar");
+    expect(
+      markup.match(/Show Claude · All accounts usage at the bottom of the sidebar/g),
+    ).toHaveLength(1);
+    expect(markup).not.toContain(
+      "Show Claude · Research account usage at the bottom of the sidebar",
+    );
     expect(markup.indexOf("Work account")).toBeLessThan(markup.indexOf("Research account"));
     expect(markup.match(/Personal allowance/g)).toHaveLength(1);
     expect(markup.match(/Company allowance/g)).toHaveLength(1);

@@ -124,28 +124,27 @@ describe("AppRailUsage", () => {
     expect(settings.railUsageProviders).toEqual(["codex"]);
   });
 
-  it("selects two Claude accounts in Settings and shows each account's ring and hover card", async () => {
-    settings.railUsageInstanceIds = [];
-    const { rerender } = await renderAccounts(claudeSnapshots, claudeSettings, true);
-    const personalSwitch = page.getByRole("switch", {
-      name: "Show Claude · Default account usage at the bottom of the sidebar",
+  it("selects all Claude accounts as one choice alongside Codex and shows independent rings", async () => {
+    settings.railUsageInstanceIds = ["codex"];
+    const { rerender } = await renderAccounts(
+      [{ ...claudeSnapshots[0]!, provider: "codex", instanceId: "codex" }, ...claudeSnapshots],
+      claudeSettings,
+      true,
+    );
+    const claudeSwitch = page.getByRole("switch", {
+      name: "Show Claude · All accounts usage at the bottom of the sidebar",
     });
-    const workSwitch = page.getByRole("switch", {
-      name: "Show Claude · Work usage at the bottom of the sidebar",
-    });
-    await personalSwitch.click();
-    await rerender();
-    await workSwitch.click();
+    expect(page.getByRole("switch", { name: /^Show Claude/ }).elements()).toHaveLength(1);
+    await claudeSwitch.click();
     await rerender();
     expect(updateSettings).toHaveBeenLastCalledWith({
-      railUsageInstanceIds: ["claudeAgent", "claude_work"],
+      railUsageInstanceIds: ["codex", "claudeAgent"],
     });
-    await expect.element(personalSwitch).toBeChecked();
-    await expect.element(workSwitch).toBeChecked();
+    await expect.element(claudeSwitch).toBeChecked();
     await expect
       .element(
         page.getByRole("switch", {
-          name: "Show Codex usage at the bottom of the sidebar",
+          name: "Show OpenCode usage at the bottom of the sidebar",
         }),
       )
       .toBeDisabled();
@@ -154,6 +153,7 @@ describe("AppRailUsage", () => {
     const work = page.getByRole("button", { name: /^Claude · Work usage:/ });
     await expect.element(personal).toBeVisible();
     await expect.element(work).toBeVisible();
+    await expect.element(page.getByRole("button", { name: /^Codex usage:/ })).toBeVisible();
     expect(
       personal
         .element()
@@ -182,13 +182,13 @@ describe("AppRailUsage", () => {
       .getByTestId("usage-rail")
       .screenshot({ path: "node_modules/.cache/multiple-claude-accounts.png" });
 
-    await workSwitch.click();
+    await claudeSwitch.click();
     await rerender();
     await expect.element(work).not.toBeInTheDocument();
     await expect
       .element(
         page.getByRole("switch", {
-          name: "Show Codex usage at the bottom of the sidebar",
+          name: "Show OpenCode usage at the bottom of the sidebar",
         }),
       )
       .toBeEnabled();
@@ -200,10 +200,34 @@ describe("AppRailUsage", () => {
       claudeSnapshots.filter((snapshot) => snapshot.instanceId === "claude_work"),
       claudeSettings,
     );
-    await expect
-      .element(page.getByRole("button", { name: /Claude.*usage:/ }))
-      .not.toBeInTheDocument();
+    const personal = page.getByRole("button", { name: /^Claude · Default account usage:/ });
+    const work = page.getByRole("button", { name: /^Claude · Work usage:/ });
+    await expect.element(personal).toBeVisible();
+    await expect.element(work).toBeVisible();
+    expect(personal.element().querySelectorAll("circle[stroke-dasharray]")).toHaveLength(0);
+    expect(
+      work.element().querySelector("circle[stroke-dasharray]")?.getAttribute("stroke-dasharray"),
+    ).toBe("20 100");
   });
+
+  it.each(["needs-auth", "unsupported", "error"] as const)(
+    "keeps an empty Claude account ring for %s without borrowing sibling quota",
+    async (status) => {
+      settings.railUsageInstanceIds = ["claudeAgent"];
+      await renderAccounts(
+        [
+          ...claudeSnapshots.filter((snapshot) => snapshot.instanceId !== "claudeAgent"),
+          { ...claudeSnapshots[1]!, status, detail: "Account usage is unavailable", limits: [] },
+        ],
+        claudeSettings,
+      );
+      const personal = page.getByRole("button", { name: /^Claude · Default account usage:/ });
+      await expect.element(personal).toBeVisible();
+      expect(personal.element().querySelectorAll("circle[stroke-dasharray]")).toHaveLength(0);
+      await userEvent.hover(personal);
+      await expect.element(page.getByText("Account usage is unavailable")).toBeVisible();
+    },
+  );
 
   it("keeps the model picker's neutral marker for an additional account without an accent", async () => {
     settings.railUsageInstanceIds = ["claudeAgent", "claude_work"];
@@ -233,28 +257,26 @@ describe("AppRailUsage", () => {
       .getByRole("switch", { name: "Show Codex usage at the bottom of the sidebar" })
       .click();
     await rerender();
-    expect(settings.railUsageInstanceIds).toEqual(["claude_work"]);
-    await page
-      .getByRole("switch", { name: "Show Claude usage at the bottom of the sidebar" })
-      .click();
-    await rerender();
+    expect(settings.railUsageInstanceIds).toEqual(["claudeAgent"]);
     await page
       .getByRole("switch", { name: "Show Codex usage at the bottom of the sidebar" })
       .click();
     await rerender();
-    expect(settings.railUsageInstanceIds).toEqual(["claude_work", "claudeAgent", "codex"]);
+    expect(settings.railUsageInstanceIds).toEqual(["claudeAgent", "codex"]);
     client.setQueryData(serverQueryKeys.settings(), claudeSettings);
     await rerender();
     await expect
       .element(
-        page.getByRole("switch", { name: "Show Claude · Work usage at the bottom of the sidebar" }),
+        page.getByRole("switch", {
+          name: "Show Claude · All accounts usage at the bottom of the sidebar",
+        }),
       )
       .toBeChecked();
     await expect.element(page.getByRole("button", { name: /^Claude · Work usage:/ })).toBeVisible();
     await expect
       .element(page.getByRole("switch", { name: "Show Codex usage at the bottom of the sidebar" }))
-      .not.toBeChecked();
-    expect(settings.railUsageInstanceIds).toEqual(["claude_work", "claudeAgent", "codex"]);
+      .toBeChecked();
+    expect(settings.railUsageInstanceIds).toEqual(["claudeAgent", "codex"]);
   });
 
   it("hides disabled and removed accounts even when their usage remains cached", async () => {
@@ -266,9 +288,8 @@ describe("AppRailUsage", () => {
         providerInstances: { claude_work: { driver: "claudeAgent", enabled: false } },
       },
     );
-    await expect
-      .element(page.getByRole("button", { name: /Claude.*usage:/ }))
-      .not.toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: /^Claude usage:/ })).toBeVisible();
+    expect(page.getByRole("button", { name: /Claude.*usage:/ }).elements()).toHaveLength(1);
   });
 
   it("shows independent weekly and five-hour rings even when a model sublimit is tighter", async () => {

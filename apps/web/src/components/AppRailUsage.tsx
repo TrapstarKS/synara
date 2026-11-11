@@ -78,11 +78,15 @@ function AppRailUsageRing({
     providerSnapshot: snapshot ?? null,
   });
 
-  // A failed fetch keeps a dimmed, empty ring (its card says why) so a chosen provider does
-  // not vanish on a network blip. Otherwise nothing displayable (still loading, signed out,
-  // or no usage source) means no ring.
+  // Every selected Claude account stays visible while its usage is missing or unavailable.
+  // Empty tracks carry the existing status details without inventing remaining quota.
   const unavailable = snapshot?.status === "error";
-  if (!unavailable && model.rows.length === 0 && model.usageLines.length === 0) {
+  if (
+    provider !== "claudeAgent" &&
+    !unavailable &&
+    model.rows.length === 0 &&
+    model.usageLines.length === 0
+  ) {
     return null;
   }
 
@@ -227,13 +231,14 @@ export function AppRailUsage() {
   );
   const { settings } = useAppSettings();
   const settingsQuery = useQuery(serverSettingsQueryOptions());
+  const instances = deriveProviderInstances(settingsQuery.data ?? DEFAULT_SERVER_SETTINGS_VIEW);
   const accounts = resolveRailUsageAccounts(
-    settings.railUsageInstanceIds ?? settings.railUsageProviders,
-    getRailUsageAccounts(
-      deriveProviderInstances(settingsQuery.data ?? DEFAULT_SERVER_SETTINGS_VIEW),
-      settings.disabledProviders,
-      t,
+    (settings.railUsageInstanceIds ?? settings.railUsageProviders).map((id) =>
+      instances.find((instance) => instance.instanceId === id)?.driver === "claudeAgent"
+        ? "claudeAgent"
+        : id,
     ),
+    getRailUsageAccounts(instances, settings.disabledProviders, t),
   );
   const usageQuery = useQuery(serverAllProviderUsageQueryOptions({ enabled: accounts.length > 0 }));
 

@@ -10,13 +10,26 @@ import type { RailUsageWindow } from "~/appSettings";
 import { providerAccountQualifiedLabel } from "~/lib/providerInstancePresentation";
 import type { ProviderUsageDisplayRow } from "~/lib/providerUsageDisplay";
 
-/** The rail is one icon wide, so only a couple of rings fit above the Help button. */
-export const MAX_RAIL_USAGE_ACCOUNTS = 2;
+/** Claude accounts share one choice; other accounts each use one rail selection. */
+export const MAX_RAIL_USAGE_SELECTIONS = 2;
 
 export interface RailUsageAccount {
   readonly instance: ResolvedProviderInstance;
   readonly label: string;
   readonly dotted: boolean;
+}
+
+export function getRailUsageChoices(
+  available: ReadonlyArray<RailUsageAccount>,
+): ReadonlyArray<{ id: ProviderInstanceId; account: RailUsageAccount }> {
+  const seen = new Set<ProviderInstanceId>();
+  return available.flatMap((account) => {
+    const id =
+      account.instance.driver === "claudeAgent" ? "claudeAgent" : account.instance.instanceId;
+    if (seen.has(id)) return [];
+    seen.add(id);
+    return [{ id, account }];
+  });
 }
 
 /** Enabled usage-capable accounts, named consistently in Settings and the rail. */
@@ -51,18 +64,26 @@ export function getRailUsageAccounts(
   });
 }
 
-/** Stored selection → unique available accounts, capped after dropping stale ids. */
+/** Cap selected choices, then expand the Claude choice into all of its enabled accounts. */
 export function resolveRailUsageAccounts(
   selected: ReadonlyArray<ProviderInstanceId>,
   available: ReadonlyArray<RailUsageAccount>,
 ): ReadonlyArray<RailUsageAccount> {
   const byId = new Map(available.map((account) => [account.instance.instanceId, account]));
-  return [...new Set(selected)]
+  const choices = new Map(getRailUsageChoices(available).map((choice) => [choice.id, choice]));
+  const selectedChoices = selected.map((instanceId) =>
+    byId.get(instanceId)?.instance.driver === "claudeAgent" ? "claudeAgent" : instanceId,
+  );
+  return [...new Set(selectedChoices)]
+    .filter((id) => choices.has(id))
+    .slice(0, MAX_RAIL_USAGE_SELECTIONS)
     .flatMap((instanceId) => {
+      if (instanceId === "claudeAgent") {
+        return available.filter((account) => account.instance.driver === "claudeAgent");
+      }
       const account = byId.get(instanceId);
       return account ? [account] : [];
-    })
-    .slice(0, MAX_RAIL_USAGE_ACCOUNTS);
+    });
 }
 
 /** Next selection after a Settings toggle; an account past the cap is ignored. */
@@ -73,16 +94,29 @@ export function toggleRailUsageAccount(
   available: ReadonlyArray<RailUsageAccount>,
 ): ReadonlyArray<ProviderInstanceId> {
   const current = [...new Set(selected)];
+  const claudeIds = new Set([
+    "claudeAgent",
+    ...available
+      .filter((account) => account.instance.driver === "claudeAgent")
+      .map((account) => account.instance.instanceId),
+  ]);
+  const choiceId = claudeIds.has(instanceId) ? "claudeAgent" : instanceId;
+  const hasChoice = current.some((id) =>
+    choiceId === "claudeAgent" ? claudeIds.has(id) : id === choiceId,
+  );
   if (!enabled) {
-    return current.filter((entry) => entry !== instanceId);
+    return current.filter((id) =>
+      choiceId === "claudeAgent" ? !claudeIds.has(id) : id !== choiceId,
+    );
   }
   if (
-    current.includes(instanceId) ||
-    resolveRailUsageAccounts(current, available).length >= MAX_RAIL_USAGE_ACCOUNTS
+    hasChoice ||
+    getRailUsageChoices(resolveRailUsageAccounts(current, available)).length >=
+      MAX_RAIL_USAGE_SELECTIONS
   ) {
     return current;
   }
-  return [...current, instanceId];
+  return [...current, choiceId];
 }
 
 /**

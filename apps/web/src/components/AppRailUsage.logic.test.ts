@@ -7,8 +7,9 @@ import { resolveEnvironmentProviderUsageSummary } from "./chat/environment/Envir
 import { deriveProviderUsageDisplayRows } from "~/lib/providerUsageDisplay";
 
 import {
-  MAX_RAIL_USAGE_ACCOUNTS,
+  MAX_RAIL_USAGE_SELECTIONS,
   getRailUsageAccounts,
+  getRailUsageChoices,
   railUsageRingTone,
   selectRailUsageRows,
   resolveRailUsageAccounts,
@@ -44,11 +45,11 @@ describe("rail usage accounts", () => {
     expect(toggleRailUsageAccount(added, "opencode", false, visible)).toEqual(saved);
     expect(
       resolveRailUsageAccounts(added, accounts).map((account) => account.instance.instanceId),
-    ).toEqual(saved);
+    ).toEqual(["codex", "claudeAgent", "claude_work"]);
   });
 
-  it("allows two accounts of the same provider and distinguishes their names", () => {
-    const selected = resolveRailUsageAccounts(["claudeAgent", "claude_work"], accounts);
+  it("expands the Claude choice to every enabled account with distinct names", () => {
+    const selected = resolveRailUsageAccounts(["claudeAgent"], accounts);
     expect(selected.map((account) => account.label)).toEqual([
       "Claude · Default account",
       "Claude · Work",
@@ -62,16 +63,44 @@ describe("rail usage accounts", () => {
   it("drops duplicate, removed, and disabled accounts before applying the cap", () => {
     expect(
       selectedIds(["removed", "claude_disabled", "codex", "codex", "claude_work", "cursor"]),
-    ).toEqual(["codex", "claude_work"]);
-    expect(selectedIds(["codex", "claudeAgent", "claude_work"]).length).toBe(
-      MAX_RAIL_USAGE_ACCOUNTS,
-    );
+    ).toEqual(["codex", "claudeAgent", "claude_work"]);
+    expect(
+      getRailUsageChoices(
+        resolveRailUsageAccounts(["codex", "claudeAgent", "claude_work"], accounts),
+      ).length,
+    ).toBe(MAX_RAIL_USAGE_SELECTIONS);
     expect(selectedIds([])).toEqual([]);
   });
 
   it("keeps single-account provider labels and default account routing", () => {
     expect(resolveRailUsageAccounts(["codex"], accounts)[0]?.label).toBe("Codex");
-    expect(selectedIds(["codex", "claudeAgent"])).toEqual(["codex", "claudeAgent"]);
+    expect(selectedIds(["codex", "claudeAgent"])).toEqual(["codex", "claudeAgent", "claude_work"]);
+    expect(selectedIds(["claude_work"])).toEqual(["claudeAgent", "claude_work"]);
+  });
+
+  it("includes newly added Claude accounts without changing the saved choice", () => {
+    const added = getRailUsageAccounts(
+      deriveProviderInstances({
+        ...DEFAULT_SERVER_SETTINGS_VIEW,
+        providerInstances: {
+          claude_new: { driver: "claudeAgent", displayName: "New account" },
+        },
+      }),
+    );
+    expect(
+      resolveRailUsageAccounts(["codex", "claudeAgent"], added).map(
+        (account) => account.instance.instanceId,
+      ),
+    ).toEqual(["codex", "claudeAgent", "claude_new"]);
+  });
+
+  it("expands the group when its default account is disabled", () => {
+    const available = accounts.filter((account) => account.instance.instanceId !== "claudeAgent");
+    expect(
+      resolveRailUsageAccounts(["claudeAgent"], available).map(
+        (account) => account.instance.instanceId,
+      ),
+    ).toEqual(["claude_work"]);
   });
 });
 
@@ -82,20 +111,23 @@ describe("toggleRailUsageAccount", () => {
       providerInstances: { claude_work: { driver: "claudeAgent" } },
     }),
   );
-  it("adds a second Claude account while there is room and removes it again", () => {
+  it("adds the Claude group once and removes every saved member together", () => {
+    expect(toggleRailUsageAccount([], "claude_work", true, available)).toEqual(["claudeAgent"]);
     expect(toggleRailUsageAccount(["claudeAgent"], "claude_work", true, available)).toEqual([
       "claudeAgent",
-      "claude_work",
     ]);
     expect(
       toggleRailUsageAccount(["claudeAgent", "claude_work"], "claudeAgent", false, available),
-    ).toEqual(["claude_work"]);
+    ).toEqual([]);
   });
 
-  it("ignores another account past the cap", () => {
+  it("counts all Claude accounts as one selection and keeps the two-choice cap", () => {
     expect(
       toggleRailUsageAccount(["claudeAgent", "claude_work"], "codex", true, available),
-    ).toEqual(["claudeAgent", "claude_work"]);
+    ).toEqual(["claudeAgent", "claude_work", "codex"]);
+    expect(
+      toggleRailUsageAccount(["claudeAgent", "claude_work", "codex"], "opencode", true, available),
+    ).toEqual(["claudeAgent", "claude_work", "codex"]);
   });
 });
 

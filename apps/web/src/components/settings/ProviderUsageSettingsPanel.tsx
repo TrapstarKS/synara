@@ -15,8 +15,9 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { useAppSettings, type RailUsageWindow } from "~/appSettings";
 import {
-  MAX_RAIL_USAGE_ACCOUNTS,
+  MAX_RAIL_USAGE_SELECTIONS,
   getRailUsageAccounts,
+  getRailUsageChoices,
   resolveRailUsageAccounts,
   toggleRailUsageAccount,
 } from "~/components/AppRailUsage.logic";
@@ -189,14 +190,16 @@ export function ProviderUsageSettingsPanel() {
     t,
   );
   // Disabled accounts keep their saved choice; only deleted accounts are discarded.
-  const savedRailUsageInstanceIds = (
-    settings.railUsageInstanceIds ?? settings.railUsageProviders
-  ).filter((instanceId) => providerInstances.has(instanceId));
-  const railUsageInstanceIds = resolveRailUsageAccounts(
-    settings.railUsageInstanceIds ?? settings.railUsageProviders,
-    railUsageAccounts,
-  ).map((account) => account.instance.instanceId);
-  const railUsageFull = railUsageInstanceIds.length >= MAX_RAIL_USAGE_ACCOUNTS;
+  const savedRailUsageInstanceIds = (settings.railUsageInstanceIds ?? settings.railUsageProviders)
+    .filter((instanceId) => providerInstances.has(instanceId))
+    .map((instanceId) =>
+      providerInstances.get(instanceId)?.driver === "claudeAgent" ? "claudeAgent" : instanceId,
+    );
+  const railUsageChoices = getRailUsageChoices(railUsageAccounts);
+  const selectedRailUsageChoices = getRailUsageChoices(
+    resolveRailUsageAccounts(savedRailUsageInstanceIds, railUsageAccounts),
+  );
+  const railUsageFull = selectedRailUsageChoices.length >= MAX_RAIL_USAGE_SELECTIONS;
   const usageQuery = useQuery(serverAllProviderUsageQueryOptions());
   const refreshMutation = useMutation(
     serverRefreshAllProviderUsageMutationOptions({ queryClient }),
@@ -224,13 +227,14 @@ export function ProviderUsageSettingsPanel() {
     <>
       <SettingsSection
         translateTitle={false}
-        title={t("settings:sidebarUsageAccountLimit", { count: MAX_RAIL_USAGE_ACCOUNTS })}
+        title={t("settings:sidebarUsageAccountLimit", { count: MAX_RAIL_USAGE_SELECTIONS })}
       >
-        {railUsageAccounts.map(({ instance, label }) => {
-          const checked = railUsageInstanceIds.includes(instance.instanceId);
+        {railUsageChoices.map(({ id, account: { instance, label: accountLabel } }) => {
+          const label = id === "claudeAgent" ? t("settings:claudeUsageAllAccounts") : accountLabel;
+          const checked = selectedRailUsageChoices.some((choice) => choice.id === id);
           return (
             <SettingsListRow
-              key={instance.instanceId}
+              key={id}
               title={
                 <span className="flex items-center gap-2">
                   <ProviderAccountAvatar
@@ -249,7 +253,7 @@ export function ProviderUsageSettingsPanel() {
                     updateSettings({
                       railUsageInstanceIds: toggleRailUsageAccount(
                         savedRailUsageInstanceIds,
-                        instance.instanceId,
+                        id,
                         Boolean(next),
                         railUsageAccounts,
                       ),
