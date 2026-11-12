@@ -268,6 +268,25 @@ Providers expose different selection models:
 Synara normalizes these choices into the composer where possible without pretending that every
 provider has identical capabilities.
 
+### Switching accounts in an existing thread
+
+Codex and Claude accounts can be selected from the existing thread's model/account picker.
+The switch waits for the current turn, approvals, questions and background work to finish.
+Synara transfers that conversation's native session to the selected account and resumes the
+same session ID. The full saved history and compaction state are retained; an account switch
+does not replace them with a transcript summary. Credentials and account settings stay separate.
+Claude model-only changes continue to use the existing runtime's model control.
+
+If the native history is missing, conflicts with another saved copy, or cannot be resumed, the
+switch fails and the thread retains its previous account. Switching between different providers
+continues to use the existing transcript handoff.
+
+Preserving the native history avoids an extra summary/replay and preserves the prompt prefix
+where possible. It cannot guarantee a cache hit or free input tokens: cache lifetime, account
+scope, model changes and provider routing remain outside Synara's control. See the official
+[OpenAI](https://developers.openai.com/api/docs/guides/prompt-caching) and
+[Claude](https://platform.claude.com/docs/en/build-with-claude/prompt-caching) cache documentation.
+
 Native Claude subagents keep their own reported reasoning effort. The sidebar and subagent
 card use that saved value, including after reconnecting; a later model-only update does not
 replace it with the main conversation's effort. This metadata does not change the native

@@ -85,9 +85,11 @@ export interface ProviderSessionStartOutcomeOptions {
    * rebind). A persisted binding owned by another provider driver gives up its
    * native continuation, like the reset a handoff requests first, and the
    * fresh session carries the prior transcript instead. A binding of the same
-   * driver stays protected: another home or account still cannot take it over.
+   * driver stays protected unless an explicit native account transfer is requested.
    */
   readonly abandonOtherProviderContinuation?: boolean;
+  /** Explicit same-provider account handoff; require the full native session to resume. */
+  readonly preserveAccountContinuation?: boolean;
 }
 
 /** Durable identity of one Stop; its authority never transfers to a later turn. */

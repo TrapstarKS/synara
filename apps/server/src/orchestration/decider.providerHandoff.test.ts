@@ -17,6 +17,7 @@ const SOURCE: ModelSelection = { provider: "codex", model: "gpt-5.4" };
 
 function makeReadModel(
   session: OrchestrationReadModel["threads"][number]["session"] = null,
+  modelSelection: ModelSelection = SOURCE,
 ): OrchestrationReadModel {
   return {
     snapshotSequence: 1,
@@ -28,7 +29,7 @@ function makeReadModel(
         id: THREAD_ID,
         projectId: ProjectId.makeUnsafe("project-provider-handoff"),
         title: "Provider handoff",
-        modelSelection: SOURCE,
+        modelSelection,
         interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
         runtimeMode: "full-access",
         branch: "feature/handoff",
@@ -79,11 +80,26 @@ describe("decider same-thread provider handoff", () => {
     expect(single?.payload).not.toHaveProperty("branch");
   });
 
-  it("keeps same-provider account switches on the new-thread handoff", async () => {
+  it("allows native account switches on the same thread", async () => {
+    for (const provider of ["codex", "claudeAgent"] as const) {
+      const readModel = makeReadModel(null, { provider, model: "source" });
+      const event = await decideHandoff(
+        {
+          provider,
+          instanceId: `${provider}-work`,
+          model: "target",
+        },
+        readModel,
+      );
+      expect(Array.isArray(event) ? event[0]?.type : event.type).toBe("thread.meta-updated");
+    }
+  });
+
+  it("rejects a handoff to the same account", async () => {
     await expect(
       decideHandoff({
         provider: "codex",
-        instanceId: "codex-work",
+        instanceId: "codex",
         model: "gpt-5.4",
       }),
     ).rejects.toThrow(/hand off to a new thread instead/);

@@ -644,6 +644,7 @@ describe("ProviderCommandReactor", () => {
           : ThreadId.makeUnsafe(`thread-${sessionIndex}`);
       const session: ProviderSession = {
         provider: sessionModelSelection.provider,
+        ...(input.providerInstanceId ? { providerInstanceId: input.providerInstanceId } : {}),
         status: "ready" as const,
         runtimeMode:
           typeof input === "object" &&
@@ -25604,6 +25605,102 @@ describe("ProviderCommandReactor", () => {
 
   describe("same-thread provider handoff", () => {
     const threadId = ThreadId.makeUnsafe("thread-1");
+
+    it.each([
+      ["codex", false],
+      ["claudeAgent", false],
+      ["codex", true],
+      ["claudeAgent", true],
+    ] as const)(
+      "preserves the native %s session when switching accounts without replaying context (stop background=%s)",
+      async (provider, stopBackgroundTasks) => {
+        const model = provider === "codex" ? "gpt-5.4" : "claude-sonnet-4-6";
+        const instanceId = `${provider}-work`;
+        const harness = await createHarness({
+          threadModelSelection: { provider, model },
+          serverSettings: {
+            providerInstances: {
+              [instanceId]: { driver: provider, enabled: true },
+            },
+          },
+        });
+        await dispatchHarnessUserTurn(harness, {
+          messageId: "account-switch-first",
+          text: "Remember the complete context",
+          createdAt: new Date().toISOString(),
+        });
+        await waitFor(() => harness.sendTurn.mock.calls.length === 1);
+        harness.setRuntimeSessionTurnState({ threadId, status: "ready" });
+        const cursor = harness.persistedResumeCursors.get(threadId);
+        await Effect.runPromise(
+          harness.engine.dispatch({
+            type: "thread.session.set",
+            commandId: CommandId.makeUnsafe("account-switch-ready"),
+            threadId,
+            session: {
+              threadId,
+              status: "ready",
+              providerName: provider,
+              providerInstanceId: provider,
+              runtimeMode: "approval-required",
+              activeTurnId: null,
+              lastError: null,
+              updatedAt: new Date().toISOString(),
+            },
+            createdAt: new Date().toISOString(),
+          }),
+        );
+        if (stopBackgroundTasks) {
+          harness.hasLiveRuntimeTasks.mockReturnValue(Effect.succeed(true));
+          const stopRuntimeSession = harness.stopRuntimeSession.getMockImplementation()!;
+          harness.stopRuntimeSession.mockImplementation((input) => {
+            harness.hasLiveRuntimeTasks.mockReturnValue(Effect.succeed(false));
+            return stopRuntimeSession(input);
+          });
+        }
+        await Effect.runPromise(
+          harness.engine.dispatch({
+            type: "thread.meta.update",
+            commandId: CommandId.makeUnsafe("account-switch-target"),
+            threadId,
+            modelSelection: { provider, instanceId, model },
+            providerHandoff: true,
+            ...(stopBackgroundTasks ? { providerHandoffStopsBackgroundTasks: true } : {}),
+          }),
+        );
+        await waitFor(async () =>
+          Boolean(
+            (await readHarnessThread(harness))?.activities.some(
+              (activity) => activity.kind === "provider.handoff",
+            ),
+          ),
+        );
+        expect(harness.clearSessionResumeCursor).not.toHaveBeenCalled();
+        if (stopBackgroundTasks) expect(harness.stopRuntimeSession).toHaveBeenCalled();
+        expect(harness.startSessionWithOutcome.mock.calls[1]).toMatchObject([
+          threadId,
+          {
+            provider,
+            providerInstanceId: instanceId,
+            ...(!stopBackgroundTasks ? { resumeCursor: cursor } : {}),
+          },
+          {
+            preserveAccountContinuation: true,
+            registerPriorTranscriptBootstrapOnFreshStart: false,
+          },
+        ]);
+        expect(harness.persistedResumeCursors.get(threadId)).toEqual(cursor);
+        const activity = (await readHarnessThread(harness))?.activities.find(
+          (activity) => activity.kind === "provider.handoff",
+        );
+        expect(activity?.payload).toMatchObject({ nativeSessionPreserved: true });
+        expect(activity?.payload).not.toHaveProperty("contextText");
+        await sendSecondTurn(harness);
+        await waitFor(() => harness.sendTurn.mock.calls.length === 2);
+        expect(harness.sendTurn.mock.calls[1]?.[0].input).not.toContain("<thread_context>");
+        expect((await readHarnessThread(harness))?.session?.providerInstanceId).toBe(instanceId);
+      },
+    );
 
     async function runFirstGrokTurn(harness: Awaited<ReturnType<typeof createHarness>>) {
       const now = new Date().toISOString();

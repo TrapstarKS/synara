@@ -99,6 +99,10 @@ export function useChatProviderModels({
           ? activeThread.modelSelection.instanceId
           : undefined) ??
         boundProvider);
+  const lockedProviderInstanceId =
+    allowProviderHandoff === true && (boundProvider === "codex" || boundProvider === "claudeAgent")
+      ? null
+      : boundProviderInstanceId;
   // A provider explicitly picked over the bound one is a pending handoff.
   const handoffProvider: ProviderKind | null =
     allowProviderHandoff === true &&
@@ -164,7 +168,10 @@ export function useChatProviderModels({
     candidateInstanceId = activeProject.defaultModelSelection.instanceId;
   }
   const selectedProviderInstanceId =
-    sessionInstanceId ??
+    (selectedProvider === boundProvider ? lockedProviderInstanceId : null) ??
+    (allowProviderHandoff === true && candidateInstanceId
+      ? resolveSelectableProviderInstanceId(settings, selectedProvider, candidateInstanceId)
+      : sessionInstanceId) ??
     resolveSelectableProviderInstanceId(settings, selectedProvider, candidateInstanceId);
 
   const composerModelHintByProvider = useMemo<Record<ProviderKind, string | null>>(() => {
@@ -269,6 +276,8 @@ export function useChatProviderModels({
         draftModelSelectionForSelectedProvider.model === selectedModel
         ? draftModelSelectionForSelectedProvider.supportsAutoMode
         : activeThread?.modelSelection.provider === "claudeAgent" &&
+            (activeThread.modelSelection.instanceId ?? "claudeAgent") ===
+              selectedProviderInstanceId &&
             activeThread.modelSelection.model === selectedModel
           ? activeThread.modelSelection.supportsAutoMode
           : undefined
@@ -277,7 +286,9 @@ export function useChatProviderModels({
     const discovered = resolveRuntimeModelDescriptor({
       provider: selectedProvider,
       model: selectedModel,
-      runtimeModels: runtimeModelsByProvider[selectedProvider],
+      runtimeModels:
+        runtimeModelsByProviderInstance[selectedProviderInstanceId] ??
+        runtimeModelsByProvider[selectedProvider],
     });
     if (discovered) {
       return discovered;
@@ -290,7 +301,14 @@ export function useChatProviderModels({
           supportsAutoMode: persistedClaudeSupportsAutoMode,
         }
       : undefined;
-  }, [persistedClaudeSupportsAutoMode, runtimeModelsByProvider, selectedModel, selectedProvider]);
+  }, [
+    persistedClaudeSupportsAutoMode,
+    runtimeModelsByProvider,
+    runtimeModelsByProviderInstance,
+    selectedModel,
+    selectedProvider,
+    selectedProviderInstanceId,
+  ]);
   const composerProviderState = useMemo(
     () =>
       getComposerProviderState({
@@ -391,16 +409,14 @@ export function useChatProviderModels({
     () =>
       buildSearchableModelOptions({
         providerOptions: providerInstances
-          // Search mirrors the picker: disabled instances are not actionable,
-          // and a started thread is locked to its exact provider instance.
+          // Search mirrors the picker's account handoff availability.
           .filter(
             (instance) =>
               instance.enabled &&
               (lockedProvider === null || instance.instanceId === selectedProviderInstanceId) &&
-              // A handoff can change the provider, not the bound provider's account.
-              (boundProvider === null ||
+              (lockedProviderInstanceId === null ||
                 instance.provider !== boundProvider ||
-                instance.instanceId === boundProviderInstanceId),
+                instance.instanceId === lockedProviderInstanceId),
           )
           .map((instance) => ({
             value: instance.provider,
@@ -416,7 +432,7 @@ export function useChatProviderModels({
       }),
     [
       boundProvider,
-      boundProviderInstanceId,
+      lockedProviderInstanceId,
       lockedProvider,
       modelOptionsByProvider,
       modelOptionsByProviderInstance,
@@ -432,6 +448,7 @@ export function useChatProviderModels({
     lockedProvider,
     boundProvider,
     boundProviderInstanceId,
+    lockedProviderInstanceId,
     serverConfigQuery,
     selectedProvider,
     providerInstances,

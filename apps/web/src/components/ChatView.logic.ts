@@ -917,7 +917,7 @@ type ProviderLockingThread = Pick<
 >;
 
 /**
- * A send whose provider differs from the one an already-running thread uses.
+ * A send whose provider or account differs from the one the thread uses.
  * It must hand the thread off first: Hand off checks background tasks and
  * records the switch, which a plain settings save would skip.
  */
@@ -925,9 +925,15 @@ export function turnNeedsProviderHandoff(input: {
   readonly thread: ProviderLockingThread;
   readonly modelSelection: ModelSelection;
 }): boolean {
+  const sourceProvider = input.thread.session?.provider ?? input.thread.modelSelection.provider;
+  const sourceInstanceId =
+    input.thread.session?.providerInstanceId ??
+    input.thread.modelSelection.instanceId ??
+    sourceProvider;
   return (
     threadHasProviderLockingActivity(input.thread) &&
-    input.modelSelection.provider !== input.thread.modelSelection.provider
+    (input.modelSelection.provider !== sourceProvider ||
+      (input.modelSelection.instanceId ?? input.modelSelection.provider) !== sourceInstanceId)
   );
 }
 

@@ -240,16 +240,19 @@ export function canCreateThreadHandoff(input: {
   return true;
 }
 
-/**
- * Continuing in the same thread rebinds its session to another provider. A
- * live session cannot move between accounts of one provider in place, so
- * those targets only offer a new thread (the server enforces the same rule).
- */
+/** Continuing in place supports native account transfers for Codex and Claude. */
 export function canContinueThreadHandoff(input: {
   readonly sourceProvider: ProviderKind;
+  readonly sourceProviderInstanceId?: ProviderInstanceId | null | undefined;
   readonly targetProvider: ProviderKind;
+  readonly targetProviderInstanceId?: ProviderInstanceId | null | undefined;
 }): boolean {
-  return input.targetProvider !== input.sourceProvider;
+  if (input.targetProvider !== input.sourceProvider) return true;
+  return (
+    (input.sourceProvider === "codex" || input.sourceProvider === "claudeAgent") &&
+    (input.sourceProviderInstanceId ?? input.sourceProvider) !==
+      (input.targetProviderInstanceId ?? input.targetProvider)
+  );
 }
 
 // Mirrors the outcome rows ProviderCommandReactor appends for a same-thread

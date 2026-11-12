@@ -1313,6 +1313,51 @@ describe("voice helpers", () => {
     ).toBe(false);
   });
 
+  it.each(["codex", "claudeAgent"] as const)(
+    "hands off a send to another %s account",
+    (provider) => {
+      const thread = {
+        ...codexThreadWithTurn,
+        modelSelection: { provider, model: "source-model", instanceId: provider },
+      };
+      const accountSelection = { provider, model: "target-model", instanceId: `${provider}_work` };
+      expect(turnNeedsProviderHandoff({ thread, modelSelection: accountSelection })).toBe(true);
+      expect(
+        turnNeedsProviderHandoff({
+          thread,
+          modelSelection: { ...accountSelection, instanceId: provider },
+        }),
+      ).toBe(false);
+      expect(
+        accessModeModelSelectionToPersist({ thread, selectedModelSelection: accountSelection }),
+      ).toBeUndefined();
+      expect(
+        turnNeedsProviderHandoff({
+          thread: { ...thread, latestTurn: null },
+          modelSelection: accountSelection,
+        }),
+      ).toBe(false);
+    },
+  );
+
+  it("uses the live session account when checking a pending handoff", () => {
+    const targetSelection = {
+      provider: "codex" as const,
+      model: "gpt-5.5",
+      instanceId: "codex_work",
+    };
+    expect(
+      turnNeedsProviderHandoff({
+        thread: {
+          ...codexThreadWithTurn,
+          modelSelection: targetSelection,
+          session: { provider: "codex", providerInstanceId: "codex" } as never,
+        },
+        modelSelection: targetSelection,
+      }),
+    ).toBe(true);
+  });
+
   it("orders a message sent after a handoff behind the handoff row", () => {
     const handoffAt = "2999-01-01T00:00:00.000Z";
     expect(

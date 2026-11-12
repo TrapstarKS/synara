@@ -102,15 +102,11 @@ export function useThreadHandoff() {
     if (!canCreateThreadHandoff({ thread })) {
       throw new Error(t("common:thisThreadCannotBeHandedOffYet"));
     }
+    const sourceProvider = thread.session?.provider ?? thread.modelSelection.provider;
     const sourceProviderInstanceId =
-      thread.session?.providerInstanceId ??
-      thread.modelSelection.instanceId ??
-      thread.modelSelection.provider;
+      thread.session?.providerInstanceId ?? thread.modelSelection.instanceId ?? sourceProvider;
     const targetInstanceId = targetProviderInstanceId ?? targetProvider;
-    if (
-      targetProvider === thread.modelSelection.provider &&
-      targetInstanceId === sourceProviderInstanceId
-    ) {
+    if (targetProvider === sourceProvider && targetInstanceId === sourceProviderInstanceId) {
       throw new Error(t("common:thisHandoffTargetIsNotAvailableForTheCurrent"));
     }
     const targetAvailability = await resolveProviderSendAvailabilityWithRefresh({
@@ -179,7 +175,13 @@ export function useThreadHandoff() {
     options?: { readonly stopBackgroundTasks?: boolean },
   ): Promise<void> => {
     if (
-      !canContinueThreadHandoff({ sourceProvider: thread.modelSelection.provider, targetProvider })
+      !canContinueThreadHandoff({
+        sourceProvider: thread.session?.provider ?? thread.modelSelection.provider,
+        sourceProviderInstanceId:
+          thread.session?.providerInstanceId ?? thread.modelSelection.instanceId,
+        targetProvider,
+        targetProviderInstanceId,
+      })
     ) {
       throw new Error(t("common:handOffToANewThreadToSwitchBetween"));
     }

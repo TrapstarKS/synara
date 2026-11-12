@@ -180,14 +180,41 @@ describe("threadHandoff", () => {
     });
   });
 
-  it("continues in the same thread only when the provider changes", () => {
+  it("continues in the same thread for another provider or supported account", () => {
     expect(
       canContinueThreadHandoff({ sourceProvider: "codex", targetProvider: "claudeAgent" }),
     ).toBe(true);
-    // Another account of the same provider still needs a new thread.
     expect(canContinueThreadHandoff({ sourceProvider: "codex", targetProvider: "codex" })).toBe(
       false,
     );
+  });
+
+  it.each(["codex", "claudeAgent"] as const)("continues to another %s account", (provider) => {
+    expect(
+      canContinueThreadHandoff({
+        sourceProvider: provider,
+        targetProvider: provider,
+        targetProviderInstanceId: `${provider}_work`,
+      }),
+    ).toBe(true);
+    expect(
+      canContinueThreadHandoff({
+        sourceProvider: provider,
+        sourceProviderInstanceId: `${provider}_work`,
+        targetProvider: provider,
+        targetProviderInstanceId: `${provider}_work`,
+      }),
+    ).toBe(false);
+  });
+
+  it("keeps other same-provider account transfers on a new thread", () => {
+    expect(
+      canContinueThreadHandoff({
+        sourceProvider: "cursor",
+        targetProvider: "cursor",
+        targetProviderInstanceId: "cursor_work",
+      }),
+    ).toBe(false);
   });
 
   const readyStatus = (

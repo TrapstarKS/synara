@@ -296,6 +296,7 @@ import {
   shouldRenderProviderHealthBanner,
   shouldShowComposerProviderInstancePicker,
   shouldStartActiveTurnLayoutGrace,
+  turnNeedsProviderHandoff,
   type PendingFileUndo,
 } from "./ChatView.logic";
 import {
@@ -1495,6 +1496,7 @@ export default function ChatView({
     lockedProvider,
     boundProvider,
     boundProviderInstanceId,
+    lockedProviderInstanceId,
     serverConfigQuery,
     selectedProvider,
     providerInstances,
@@ -2767,7 +2769,8 @@ export default function ChatView({
     settings,
     configuredProviderStatuses: serverConfigQuery.data?.providers,
   });
-  const activeThreadProvider = activeThread?.modelSelection.provider ?? null;
+  const activeThreadProvider =
+    activeThread?.session?.provider ?? activeThread?.modelSelection.provider ?? null;
   const activeThreadProviderInstanceId =
     activeThread?.session?.providerInstanceId ?? activeThread?.modelSelection.instanceId;
   const handoffTargets = useMemo(
@@ -2789,10 +2792,12 @@ export default function ChatView({
           activeThreadProvider !== null &&
           canContinueThreadHandoff({
             sourceProvider: activeThreadProvider,
+            sourceProviderInstanceId: activeThreadProviderInstanceId,
             targetProvider: target.provider,
+            targetProviderInstanceId: target.instanceId,
           }),
       ),
-    [activeThreadProvider, handoffTargets],
+    [activeThreadProvider, activeThreadProviderInstanceId, handoffTargets],
   );
   const sidechatTargetProviders = useMemo(
     () => [...new Set(handoffTargets.map((target) => target.provider))],
@@ -4109,16 +4114,7 @@ export default function ChatView({
       }
       const resolvedInstanceId =
         selectionOptions?.instanceId ?? resolveDefaultProviderInstanceId(settings, provider);
-      // Picking another provider is a handoff, but the bound provider stays on
-      // its own account either way.
-      const instanceLockedProvider = lockedProvider ?? boundProvider;
-      const lockedInstanceId =
-        instanceLockedProvider !== null && provider === instanceLockedProvider
-          ? (activeThread.session?.providerInstanceId ??
-            activeThread.modelSelection.instanceId ??
-            // A thread that never stored an account runs in the one the composer shows.
-            selectedProviderInstanceId)
-          : undefined;
+      const lockedInstanceId = provider === boundProvider ? lockedProviderInstanceId : null;
       if (lockedInstanceId && resolvedInstanceId !== lockedInstanceId) {
         scheduleComposerFocus();
         return;
@@ -4189,6 +4185,7 @@ export default function ChatView({
       boundProvider,
       customModelsByProvider,
       lockedProvider,
+      lockedProviderInstanceId,
       modelOptionsByProvider,
       modelOptionsByProviderInstance,
       persistRuntimeModeChange,
@@ -4197,7 +4194,6 @@ export default function ChatView({
       runtimeModelsByProvider,
       runtimeModelsByProviderInstance,
       scheduleComposerFocus,
-      selectedProviderInstanceId,
       settings,
       setComposerDraftModelSelectionAndSticky,
       setComposerDraftProviderModelOptions,
@@ -4769,12 +4765,18 @@ export default function ChatView({
   // message shows, a failed handoff rolls the send back into the composer.
   const canSendWithProviderHandoff = useStableCallback(
     (modelSelection?: ModelSelection): boolean => {
-      const targetProvider = modelSelection?.provider ?? selectedProvider;
+      const targetSelection = modelSelection ?? selectedModelSelection;
+      const targetProvider = targetSelection.provider;
       if (
         !activeThread ||
-        boundProvider === null ||
-        targetProvider === boundProvider ||
-        !handoffDisabled
+        !turnNeedsProviderHandoff({ thread: activeThread, modelSelection: targetSelection }) ||
+        (!handoffDisabled &&
+          canContinueThreadHandoff({
+            sourceProvider: activeThread.session?.provider ?? activeThread.modelSelection.provider,
+            sourceProviderInstanceId: boundProviderInstanceId,
+            targetProvider,
+            targetProviderInstanceId: targetSelection.instanceId,
+          }))
       ) {
         return true;
       }
@@ -5187,8 +5189,8 @@ export default function ChatView({
       model={selectedModelForPickerWithCustomFallback}
       lockedProvider={lockedProvider}
       boundProviderInstance={
-        lockedProvider === null && boundProvider !== null && boundProviderInstanceId !== null
-          ? { provider: boundProvider, instanceId: boundProviderInstanceId }
+        lockedProvider === null && boundProvider !== null && lockedProviderInstanceId !== null
+          ? { provider: boundProvider, instanceId: lockedProviderInstanceId }
           : null
       }
       providers={providerStatuses}
@@ -5228,7 +5230,7 @@ export default function ChatView({
             selectedProviderInstanceId={selectedProviderInstanceId}
             selectionLocked={
               lockedProvider !== null ||
-              (boundProvider !== null && selectedProvider === boundProvider)
+              (lockedProviderInstanceId !== null && selectedProvider === boundProvider)
             }
             compact={isComposerFooterCompact}
             hideLabel={!composerFooterControlsPlan.showModelLabel}

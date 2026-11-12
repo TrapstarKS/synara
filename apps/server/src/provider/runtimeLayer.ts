@@ -55,7 +55,8 @@ export function makeServerProviderLayer(
     const credentials = yield* ProviderCredentials;
     const serverSettings = yield* ServerSettingsService;
     const resolveProviderServerPassword = makeProviderServerPasswordResolver(credentials);
-    const { logProviderEvents, providerEventLogPath } = yield* ServerConfig;
+    const serverConfig = yield* ServerConfig;
+    const { logProviderEvents, providerEventLogPath } = serverConfig;
     const nativeEventLogger = logProviderEvents
       ? yield* makeEventNdjsonLogger(providerEventLogPath, {
           stream: "native",
@@ -153,6 +154,7 @@ export function makeServerProviderLayer(
       // Provider sessions resolve persisted provider-instance settings before launch.
       Layer.provide(Layer.succeed(ServerSettingsService, serverSettings)),
       Layer.provide(ServerSecretStoreLive),
+      Layer.provide(Layer.succeed(ServerConfig, serverConfig)),
     );
     const providerDiscoveryLayer = ProviderDiscoveryServiceLive.pipe(
       Layer.provide(adapterRegistryLayer),

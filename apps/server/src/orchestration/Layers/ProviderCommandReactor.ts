@@ -2546,6 +2546,7 @@ const make = Effect.gen(function* () {
       readonly enableComputerControl?: boolean;
       readonly runtimeMode?: RuntimeMode;
       readonly registerPriorTranscriptBootstrapOnFreshStart?: boolean;
+      readonly preserveAccountContinuation?: boolean;
     },
   ) {
     const thread = yield* resolveThreadShell(threadId);
@@ -2575,6 +2576,7 @@ const make = Effect.gen(function* () {
           })
         : options?.modelSelection;
     const desiredModelSelection = requestedModelSelection ?? thread.modelSelection;
+    const preserveAccountContinuation = options?.preserveAccountContinuation === true;
     const desiredProviderInstanceId =
       desiredModelSelection.instanceId ?? desiredModelSelection.provider;
     const settings = yield* serverSettings.getSettings;
@@ -2680,7 +2682,8 @@ const make = Effect.gen(function* () {
     if (
       establishedProvider !== undefined &&
       requestedProviderInstanceChanged &&
-      !providerRebindRequested
+      !providerRebindRequested &&
+      !preserveAccountContinuation
     ) {
       return yield* new ProviderAdapterValidationError({
         provider: preferredProvider,
@@ -2815,6 +2818,13 @@ const make = Effect.gen(function* () {
       registerPriorTranscriptBootstrapOnFreshStart = false,
     ) =>
       Effect.gen(function* () {
+        if (preserveAccountContinuation && !providerService.startSessionWithOutcome) {
+          return yield* new ProviderAdapterValidationError({
+            provider: preferredProvider,
+            operation: "session/reconfigure",
+            issue: "The provider cannot confirm native session preservation for an account switch.",
+          });
+        }
         const pendingReconciliations =
           preferredProvider === "devin"
             ? yield* pendingDevinTaskReconciliations(yield* resolveThreadShell(threadId))
@@ -2829,6 +2839,7 @@ const make = Effect.gen(function* () {
           ? providerService.startSessionWithOutcome(threadId, startInput, {
               registerPriorTranscriptBootstrapOnFreshStart,
               ...(startsStoredProvider ? { abandonOtherProviderContinuation: true } : {}),
+              ...(preserveAccountContinuation ? { preserveAccountContinuation: true } : {}),
             })
           : providerService.startSession(threadId, startInput).pipe(
               Effect.map((session) => ({
@@ -2874,7 +2885,9 @@ const make = Effect.gen(function* () {
     // background tasks that way, after the user agrees to stop them.
     const replacesOtherProviderRuntime =
       activeSessionBeforeEnsure !== undefined &&
-      activeSessionBeforeEnsure.provider !== preferredProvider;
+      (activeSessionBeforeEnsure.provider !== preferredProvider ||
+        (activeSessionBeforeEnsure.providerInstanceId ?? activeSessionBeforeEnsure.provider) !==
+          desiredProviderInstanceId);
     // Background tasks may share the old process. Never kill them merely to
     // apply a project relocation, including when metadata cleared the projection.
     if (
@@ -2907,7 +2920,9 @@ const make = Effect.gen(function* () {
         activeSessionBeforeEnsure?.provider !== preferredProvider ||
         (requestedModelSelection !== undefined && desiredProvider !== boundProvider);
       const currentActiveProviderInstanceId =
-        activeSession?.providerInstanceId ?? currentProviderInstanceId;
+        activeSessionBeforeEnsure?.providerInstanceId ??
+        activeSession?.providerInstanceId ??
+        currentProviderInstanceId;
       const providerInstanceChanged =
         requestedModelSelection !== undefined &&
         desiredProviderInstanceId !== currentActiveProviderInstanceId;
@@ -3032,17 +3047,18 @@ const make = Effect.gen(function* () {
       // re-derived from the start input on every session start, so the new flag
       // takes effect on resume and dropping history would lose fidelity for
       // nothing.
-      const resumeCursor =
-        providerChanged ||
-        providerInstanceChanged ||
-        shouldRestartForModelChange ||
-        runtimeModeChanged ||
-        shouldDropResumeCursorForProviderOptionsChange({
-          requestedProvider: desiredRoutedModelSelection.provider,
-          providerOptionsChanged,
-          previousProviderOptions,
-          requestedProviderOptions: resolvedProviderOptions,
-        })
+      const resumeCursor = preserveAccountContinuation
+        ? activeSessionBeforeEnsure?.resumeCursor
+        : providerChanged ||
+            providerInstanceChanged ||
+            shouldRestartForModelChange ||
+            runtimeModeChanged ||
+            shouldDropResumeCursorForProviderOptionsChange({
+              requestedProvider: desiredRoutedModelSelection.provider,
+              providerOptionsChanged,
+              previousProviderOptions,
+              requestedProviderOptions: resolvedProviderOptions,
+            })
           ? undefined
           : (activeSessionBeforeEnsure?.resumeCursor ?? undefined);
       yield* Effect.logInfo("provider command reactor restarting provider session", {
@@ -3186,7 +3202,7 @@ const make = Effect.gen(function* () {
     }
 
     let bootstrapTranscriptIfResumeFails = false;
-    if (providerService.forkThread && thread.forkSourceThreadId) {
+    if (providerService.forkThread && thread.forkSourceThreadId && !preserveAccountContinuation) {
       // P1 activation stickiness: forks mint fresh control state. The child
       // starts at generation 0 with chat intent if and only if the parent's
       // chat intent is live; the fork command itself carries no computer
@@ -3284,6 +3300,7 @@ const make = Effect.gen(function* () {
 
     if (
       shouldRegisterContextBootstrap &&
+      !preserveAccountContinuation &&
       thread.sidechatSourceThreadId &&
       thread.forkSourceThreadId
     ) {
@@ -8763,11 +8780,8 @@ const make = Effect.gen(function* () {
     });
   });
 
-  // Same-thread Hand off: the stored selection already names the target, so
-  // ensuring the session now is the ordinary provider rebind (fresh session plus
-  // prior-transcript bootstrap on the next turn). Starting eagerly lets the
-  // timeline record the handoff only once the target is actually up, and a
-  // failed start restores the source selection so the thread stays usable.
+  // Start the stored target eagerly and record success only when it is ready.
+  // Account switches retain native history; different providers use a transcript bootstrap.
   const applyProviderHandoff = Effect.fnUntraced(function* (input: {
     // The requesting command id when there is one, so the client that asked
     // can wait for exactly this handoff's outcome row.
@@ -8783,7 +8797,13 @@ const make = Effect.gen(function* () {
     if (!thread) {
       return;
     }
-    const contextText = buildPriorTranscriptBootstrapText(thread, undefined);
+    const preserveAccountContinuation =
+      input.sourceModelSelection.provider === input.targetModelSelection.provider &&
+      (input.targetModelSelection.provider === "codex" ||
+        input.targetModelSelection.provider === "claudeAgent");
+    const contextText = preserveAccountContinuation
+      ? undefined
+      : buildPriorTranscriptBootstrapText(thread, undefined);
     const describe = (selection: ModelSelection) =>
       `${PROVIDER_DISPLAY_NAMES[selection.provider] ?? selection.provider} (${selection.model})`;
     // An explicit stop discards synthetic context, but a handoff has no other
@@ -8802,6 +8822,13 @@ const make = Effect.gen(function* () {
       // contention cannot erase this known result or quarantine the thread.
       timeout: Duration.millis(Duration.toMillis(commandEventTimeout) * 0.9),
       call: Effect.gen(function* () {
+        if (yield* hasLiveProviderTurn(input.threadId)) {
+          return yield* new ProviderAdapterValidationError({
+            provider: input.sourceModelSelection.provider,
+            operation: "thread.meta.update",
+            issue: "Wait for the current turn to finish before handing this thread off.",
+          });
+        }
         if (
           Array.from(pendingClaudeCacheResponses.values()).some(
             (response) => response.threadId === input.threadId,
@@ -8816,13 +8843,10 @@ const make = Effect.gen(function* () {
         // A settled foreground turn may still share its runtime with background
         // tasks. Keep that owner alive until its tasks finish or the user agrees
         // to stop them; the source stop below ends them with the runtime.
-        if (
-          !input.stopBackgroundTasks &&
+        const hasBackgroundTasks =
           providerService.hasLiveRuntimeTasks &&
-          (yield* providerService.hasLiveRuntimeTasks({
-            threadId: input.threadId,
-          }))
-        ) {
+          (yield* providerService.hasLiveRuntimeTasks({ threadId: input.threadId }));
+        if (!input.stopBackgroundTasks && hasBackgroundTasks) {
           blockedByBackgroundTasks = true;
           return yield* new ProviderAdapterValidationError({
             provider: input.sourceModelSelection.provider,
@@ -8830,15 +8854,26 @@ const make = Effect.gen(function* () {
             issue: "Finish or stop this thread's background tasks before handing it off.",
           });
         }
-        yield* providerService.clearSessionResumeCursor
-          ? providerService.clearSessionResumeCursor({
-              threadId: input.threadId,
-            })
-          : providerService.stopSession({ threadId: input.threadId });
-        sourceContinuationReset = true;
+        if (preserveAccountContinuation && hasBackgroundTasks && input.stopBackgroundTasks) {
+          if (!providerService.stopRuntimeSession) {
+            return yield* new ProviderAdapterValidationError({
+              provider: input.sourceModelSelection.provider,
+              operation: "thread.meta.update",
+              issue: "The provider cannot stop background work while preserving native history.",
+            });
+          }
+          yield* providerService.stopRuntimeSession({ threadId: input.threadId });
+        }
+        if (!preserveAccountContinuation) {
+          yield* providerService.clearSessionResumeCursor
+            ? providerService.clearSessionResumeCursor({ threadId: input.threadId })
+            : providerService.stopSession({ threadId: input.threadId });
+          sourceContinuationReset = true;
+        }
         yield* ensureSessionForThread(input.threadId, input.occurredAt, {
           modelSelection: input.targetModelSelection,
-          registerPriorTranscriptBootstrapOnFreshStart: true,
+          registerPriorTranscriptBootstrapOnFreshStart: !preserveAccountContinuation,
+          ...(preserveAccountContinuation ? { preserveAccountContinuation: true } : {}),
           ...(cachedProviderOptions !== undefined
             ? { providerOptions: cachedProviderOptions }
             : {}),
@@ -8886,10 +8921,10 @@ const make = Effect.gen(function* () {
     };
     if (startFailure === null) {
       threadSessionModelSelections.set(input.threadId, input.targetModelSelection);
-      providerHandoffContextThreadIds.add(input.threadId);
+      if (!preserveAccountContinuation) providerHandoffContextThreadIds.add(input.threadId);
       // Same metadata a new-thread handoff carries, so surfaces that already
       // show "handed off from <provider>" (the sidebar avatar pair) show it here.
-      // "completed": the context travels through the prior-transcript bootstrap.
+      // Both native continuation and transcript handoffs are ready for the next turn.
       yield* persistHandoffOutcome({
         type: "thread.meta.update",
         commandId: CommandId.makeUnsafe(`server:provider-handoff-meta:${input.handoffKey}`),
@@ -8912,8 +8947,9 @@ const make = Effect.gen(function* () {
           summary: `Handed off from ${describe(input.sourceModelSelection)} to ${describe(input.targetModelSelection)}`,
           payload: {
             ...payload,
-            contextText,
-            contextCharacters: contextText?.length ?? 0,
+            ...(preserveAccountContinuation
+              ? { nativeSessionPreserved: true }
+              : { contextText: contextText ?? null, contextCharacters: contextText?.length ?? 0 }),
           },
           turnId: null,
           createdAt,

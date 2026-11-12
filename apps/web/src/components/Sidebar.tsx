@@ -3626,7 +3626,7 @@ export default function Sidebar() {
       const canSnooze = canSnoozeThread(thread);
       const handoffTargets = canHandoff
         ? resolveAvailableHandoffTargets({
-            sourceProvider: thread.modelSelection.provider,
+            sourceProvider: thread.session?.provider ?? thread.modelSelection.provider,
             sourceProviderInstanceId:
               thread.session?.providerInstanceId ?? thread.modelSelection.instanceId,
             providerInstances: getProviderInstanceOptions(appSettings),
@@ -3635,8 +3635,11 @@ export default function Sidebar() {
         : [];
       const continueHandoffTargets = handoffTargets.filter((target) =>
         canContinueThreadHandoff({
-          sourceProvider: thread.modelSelection.provider,
+          sourceProvider: thread.session?.provider ?? thread.modelSelection.provider,
+          sourceProviderInstanceId:
+            thread.session?.providerInstanceId ?? thread.modelSelection.instanceId,
           targetProvider: target.provider,
+          targetProviderInstanceId: target.instanceId,
         }),
       );
       const handoffTargetById = new Map(

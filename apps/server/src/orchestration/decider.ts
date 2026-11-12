@@ -263,12 +263,16 @@ function validateProviderHandoff(
   thread: OrchestrationThread,
 ) {
   const target = command.modelSelection;
-  // A live session cannot switch between instances of one provider in place
-  // (the turn path rejects that), so those handoffs keep using a new thread.
+  const source = thread.modelSelection;
+  const sameProvider = target?.provider === source.provider;
+  const sameAccount =
+    target !== undefined &&
+    (target.instanceId ?? target.provider) === (source.instanceId ?? source.provider);
   const detail =
     target === undefined
       ? "A provider handoff needs a target model selection."
-      : target.provider === thread.modelSelection.provider
+      : sameProvider &&
+          (sameAccount || (target.provider !== "codex" && target.provider !== "claudeAgent"))
         ? `Thread '${command.threadId}' already runs on '${target.provider}'; hand off to a new thread instead.`
         : thread.session?.status === "starting" || thread.session?.status === "running"
           ? `Thread '${command.threadId}' still has a running turn.`

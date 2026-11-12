@@ -5069,11 +5069,15 @@ describe("ChatView transcript geometry (full app)", () => {
         >[0],
       ) => void,
       respondDelayMs = 50,
+      configureFixture?: (fixture: TestFixture) => void,
     ) {
       const mounted = await mountChatView({
         viewport: DEFAULT_VIEWPORT,
         snapshot,
-        configureFixture: withClaudeReady,
+        configureFixture: (nextFixture) => {
+          withClaudeReady(nextFixture);
+          configureFixture?.(nextFixture);
+        },
       });
       const previousNativeApi = window.nativeApi;
       const api = readNativeApi()!;
@@ -5353,12 +5357,15 @@ describe("ChatView transcript geometry (full app)", () => {
                         modelSelection: {
                           provider: targetProvider,
                           model: targetModel,
+                          ...(modelSelection?.instanceId
+                            ? { instanceId: modelSelection.instanceId }
+                            : {}),
                         },
                         session: {
                           threadId: THREAD_ID,
                           status: "ready" as const,
                           providerName: targetProvider,
-                          providerInstanceId: targetProvider,
+                          providerInstanceId: modelSelection?.instanceId ?? targetProvider,
                           runtimeMode: "full-access" as const,
                           activeTurnId: null,
                           lastError: null,
@@ -5493,6 +5500,130 @@ describe("ChatView transcript geometry (full app)", () => {
         await mounted.cleanup();
       }
     });
+
+    it.each([
+      ["codex", "gpt-5.5"],
+      ["claudeAgent", "claude-sonnet-4-6"],
+    ] as const)(
+      "switches %s accounts in the same thread before sending",
+      async (provider, model) => {
+        const targetInstanceId = `${provider}_work`;
+        const base = createSnapshotForTargetUser({
+          targetMessageId: MessageId.makeUnsafe(`account-switch-${provider}`),
+          targetText: "Continue with the same native context",
+          modelSelection: { provider, model, instanceId: provider },
+        });
+        const snapshot = {
+          ...base,
+          threads: base.threads.map((thread) => ({
+            ...thread,
+            session: thread.session
+              ? {
+                  ...thread.session,
+                  providerName: provider,
+                  providerInstanceId: provider,
+                }
+              : null,
+          })),
+        };
+        const mounted = await mountWithCapturedCommands(
+          snapshot,
+          respondToHandoff("completed"),
+          50,
+          (nextFixture) => {
+            nextFixture.serverSettings = {
+              ...nextFixture.serverSettings,
+              providerInstances: {
+                ...nextFixture.serverSettings.providerInstances,
+                [targetInstanceId]: {
+                  driver: provider,
+                  displayName: "Work",
+                  enabled: true,
+                  config: {},
+                },
+              },
+            };
+            const providers = [
+              ...nextFixture.serverConfig.providers,
+              {
+                provider,
+                instanceId: targetInstanceId,
+                driver: provider,
+                displayName: "Work",
+                status: "ready" as const,
+                available: true,
+                authStatus: "authenticated" as const,
+                checkedAt: NOW_ISO,
+              },
+            ];
+            nextFixture.serverConfig = { ...nextFixture.serverConfig, providers };
+            nextFixture.providerStatusesSnapshot = providers;
+          },
+        );
+        try {
+          await page
+            .getByRole("button", { name: "Change model and reasoning", exact: true })
+            .click();
+          await page
+            .getByRole("tab", {
+              name: provider === "codex" ? "Codex · Work" : "Claude · Work",
+              exact: true,
+            })
+            .click();
+          await page
+            .getByRole("menuitem", {
+              name: provider === "codex" ? /^GPT-5\.5/u : /^Claude Sonnet 4\.6/u,
+            })
+            .click();
+          await expect
+            .element(page.getByRole("button", { name: "Change model and reasoning", exact: true }))
+            .toHaveTextContent("Work");
+          await vi.waitFor(() =>
+            expect(
+              useComposerDraftStore.getState().draftsByThreadId[THREAD_ID]?.activeProvider,
+            ).toBe(targetInstanceId),
+          );
+          await new Promise((resolve) => setTimeout(resolve, 350));
+          expect(
+            mounted.commands.some(
+              (command) =>
+                command.type === "thread.meta.update" &&
+                command.modelSelection?.instanceId === targetInstanceId,
+            ),
+          ).toBe(false);
+          useComposerDraftStore.getState().setPrompt(THREAD_ID, "Keep working on this account");
+          const sendButton = await waitForSendButton();
+          await vi.waitFor(() => expect(sendButton.disabled).toBe(false));
+          sendButton.click();
+          await vi.waitFor(() =>
+            expect(mounted.commands.some((command) => command.type === "thread.turn.start")).toBe(
+              true,
+            ),
+          );
+          const handoffIndex = mounted.commands.findIndex(
+            (command) => command.type === "thread.meta.update" && command.providerHandoff === true,
+          );
+          const turnStartIndex = mounted.commands.findIndex(
+            (command) => command.type === "thread.turn.start",
+          );
+          expect(handoffIndex).toBeGreaterThanOrEqual(0);
+          expect(turnStartIndex).toBeGreaterThan(handoffIndex);
+          expect(mounted.commands[handoffIndex]).toMatchObject({
+            threadId: THREAD_ID,
+            modelSelection: { provider, instanceId: targetInstanceId },
+          });
+          expect(mounted.commands[turnStartIndex]).toMatchObject({
+            threadId: THREAD_ID,
+            modelSelection: { provider, instanceId: targetInstanceId },
+          });
+          expect(mounted.commands.some((command) => command.type === "thread.handoff.create")).toBe(
+            false,
+          );
+        } finally {
+          await mounted.cleanup();
+        }
+      },
+    );
 
     it("never persists a provider switch before its explicit handoff", async () => {
       const mounted = await mountWithCapturedCommands(undefined, respondToHandoff("completed"));

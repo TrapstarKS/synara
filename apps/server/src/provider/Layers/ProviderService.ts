@@ -124,6 +124,8 @@ import {
 } from "../../agentGateway/sessionLease.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
 import { ServerSecretStore } from "../../auth/Services/ServerSecretStore.ts";
+import { ServerConfig } from "../../config.ts";
+import { transferNativeAccountContinuation } from "../nativeAccountContinuation.ts";
 import {
   codexSharedContinuationGeneration,
   codexSharedContinuationIdentityIsSafeMigration,
@@ -1006,6 +1008,7 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
     const registry = yield* ProviderAdapterRegistry;
     const directory = yield* ProviderSessionDirectory;
     const serverSettings = yield* ServerSettingsService;
+    const serverConfig = Option.getOrUndefined(yield* Effect.serviceOption(ServerConfig));
     const secretStore = yield* ServerSecretStore;
     const credentialsFingerprintKey = yield* secretStore.getOrCreateRandom(
       PROVIDER_OPTIONS_FINGERPRINT_HMAC_SECRET,
@@ -3158,22 +3161,77 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
           input.runtimeMode,
         );
         let retiredSession: ProviderSession | undefined;
+        let sourceAccountProviderOptions: ProviderStartOptions | undefined;
         let preparedStart: ProviderAdapterShape<ProviderAdapterError>["startSession"] | undefined;
-        const prepareReplacement = adapter.prepareSessionReplacement
-          ? Effect.gen(function* () {
-              const binding = Option.getOrUndefined(yield* directory.getBinding(threadId));
-              const { resolved } = yield* resolveStartInstance(binding);
-              const prepared = yield* adapter.prepareSessionReplacement!({
-                ...input,
-                providerInstanceId: resolved.instance.instanceId,
-                ...(resolved.providerOptions !== undefined
-                  ? { providerOptions: resolved.providerOptions }
-                  : {}),
-              });
-              retiredSession = prepared?.previousSession;
-              preparedStart = prepared?.startSession;
-            })
-          : undefined;
+        const prepareReplacement =
+          adapter.prepareSessionReplacement || outcomeOptions?.preserveAccountContinuation
+            ? Effect.gen(function* () {
+                const binding = Option.getOrUndefined(yield* directory.getBinding(threadId));
+                if (outcomeOptions?.preserveAccountContinuation) {
+                  if (
+                    !binding ||
+                    binding.provider !== input.provider ||
+                    (input.provider !== "codex" && input.provider !== "claudeAgent") ||
+                    readPersistedInstanceId(binding) === requestedProviderInstanceId ||
+                    readPersistedContinuationResetRequested(binding.runtimePayload) ||
+                    input.forkSourceResumeCursor !== undefined
+                  ) {
+                    return yield* toValidationError(
+                      "ProviderService.startSession",
+                      "Account switching requires an existing native Codex or Claude session.",
+                    );
+                  }
+                  const source = yield* resolveLaunchProviderInstance({
+                    operation: "ProviderService.startSession",
+                    provider: binding.provider as ProviderKind,
+                    providerInstanceId: readPersistedInstanceId(binding),
+                    providerOptions: readPersistedProviderOptions(binding.runtimePayload),
+                    allowDisabled: true,
+                  });
+                  if (
+                    !persistedLaunchMatchesExactly({
+                      binding,
+                      provider: source.instance.driver,
+                      providerInstanceId: source.instance.instanceId,
+                      providerOptions: source.providerOptions,
+                      credentialsFingerprintKey,
+                    })
+                  ) {
+                    return yield* toValidationError(
+                      "ProviderService.startSession",
+                      "The original account configuration changed. Restore it before switching this native session.",
+                    );
+                  }
+                  sourceAccountProviderOptions = source.providerOptions;
+                  const sourceAdapter = yield* getAdapterForBinding(binding);
+                  const sourceSession = (yield* sourceAdapter.listSessions()).find(
+                    (session) => session.threadId === threadId,
+                  );
+                  if (
+                    sourceSession?.status === "running" ||
+                    sourceSession?.status === "connecting" ||
+                    sourceSession?.activeTurnId != null ||
+                    (dispatchStateByThread.get(threadId)?.inFlightGenerations.size ?? 0) > 0
+                  ) {
+                    return yield* toValidationError(
+                      "ProviderService.startSession",
+                      "Wait for the current turn to finish before switching accounts.",
+                    );
+                  }
+                }
+                if (!adapter.prepareSessionReplacement) return;
+                const { resolved } = yield* resolveStartInstance(binding);
+                const prepared = yield* adapter.prepareSessionReplacement({
+                  ...input,
+                  providerInstanceId: resolved.instance.instanceId,
+                  ...(resolved.providerOptions !== undefined
+                    ? { providerOptions: resolved.providerOptions }
+                    : {}),
+                });
+                retiredSession = prepared?.previousSession;
+                preparedStart = prepared?.startSession;
+              })
+            : undefined;
         return yield* lifecycle.run(
           threadId,
           (lease) =>
@@ -3236,6 +3294,22 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
               const continuationResetRequested =
                 persistedBinding !== undefined &&
                 readPersistedContinuationResetRequested(persistedBinding.runtimePayload);
+              const preserveAccountContinuation =
+                outcomeOptions?.preserveAccountContinuation === true &&
+                persistedBinding !== undefined &&
+                persistedBinding.provider === resolved.instance.driver &&
+                persistedProviderInstanceId !== resolved.instance.instanceId &&
+                (resolved.instance.driver === "codex" ||
+                  resolved.instance.driver === "claudeAgent") &&
+                hasAvailableResumeCursor &&
+                !continuationResetRequested &&
+                input.forkSourceResumeCursor === undefined;
+              if (outcomeOptions?.preserveAccountContinuation && !preserveAccountContinuation) {
+                return yield* toValidationError(
+                  "ProviderService.startSession",
+                  "Account switching requires an existing native Codex or Claude session.",
+                );
+              }
               // Only a switch to another driver may abandon the persisted
               // continuation implicitly; a same-driver home or account change
               // still has to be resolved by the user.
@@ -3251,6 +3325,7 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
                 persistedBinding !== undefined &&
                 !continuationResetRequested &&
                 !abandonsOtherProviderContinuation &&
+                !preserveAccountContinuation &&
                 ((!hasAvailableResumeCursor && !exactPersistedLaunchMatch) ||
                   (hasAvailableResumeCursor && !continuationCompatible)) &&
                 (providerUsesProtectedNativeContinuation(persistedBinding.provider) ||
@@ -3268,16 +3343,30 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
                   }),
                 );
               }
-              const effectiveResumeCursor =
+              const nativeResumeCursor =
                 input.forkSourceResumeCursor !== undefined
                   ? undefined
-                  : (input.resumeCursor ??
-                    // A replacement retired for another account or endpoint must
-                    // not hand its native cursor to the new runtime.
-                    (canReusePersistedResumeCursor ? retiredSession?.resumeCursor : undefined) ??
-                    (persistedBinding && canReusePersistedResumeCursor
-                      ? persistedBinding.resumeCursor
-                      : undefined));
+                  : preserveAccountContinuation
+                    ? (retiredSession?.resumeCursor ??
+                      input.resumeCursor ??
+                      persistedBinding?.resumeCursor)
+                    : (input.resumeCursor ??
+                      // A replacement retired for another account or endpoint must
+                      // not hand its native cursor to the new runtime.
+                      (canReusePersistedResumeCursor ? retiredSession?.resumeCursor : undefined) ??
+                      (persistedBinding && canReusePersistedResumeCursor
+                        ? persistedBinding.resumeCursor
+                        : undefined));
+              // Cache warmth is account-scoped evidence; the native history and counters survive.
+              const effectiveResumeCursor =
+                preserveAccountContinuation &&
+                resolved.instance.driver === "claudeAgent" &&
+                nativeResumeCursor !== null &&
+                typeof nativeResumeCursor === "object"
+                  ? Object.fromEntries(
+                      Object.entries(nativeResumeCursor).filter(([key]) => key !== "claudeCache"),
+                    )
+                  : nativeResumeCursor;
               const expectedCodexContinuationGeneration =
                 hasResumeCursor(effectiveResumeCursor) && resolved.instance.driver === "codex"
                   ? codexSharedContinuationGeneration(currentContinuationIdentity)
@@ -3292,7 +3381,8 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
               const effectiveProviderOptions = resolved.providerOptions;
               const effectiveComputerControl =
                 input.enableComputerControl ??
-                (persistedBinding !== undefined && bindingMatchesResolvedInstance
+                (persistedBinding !== undefined &&
+                (bindingMatchesResolvedInstance || preserveAccountContinuation)
                   ? readPersistedComputerControl(persistedBinding.runtimePayload)
                   : false);
               const effectiveAutoApproveSynaraTools =
@@ -3312,6 +3402,47 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
                   provider: resolved.instance.driver,
                   providerInstanceId: resolved.instance.instanceId,
                 });
+                if (preserveAccountContinuation && persistedBinding) {
+                  if (!serverConfig) {
+                    return yield* toValidationError(
+                      "ProviderService.startSession",
+                      "Account switching requires the server's native session paths.",
+                    );
+                  }
+                  const sourceProviderOptions = sourceAccountProviderOptions;
+                  const continuationCwd =
+                    input.cwd ?? readPersistedCwd(persistedBinding.runtimePayload);
+                  yield* Effect.tryPromise({
+                    try: () =>
+                      transferNativeAccountContinuation({
+                        provider: resolved.instance.driver as "codex" | "claudeAgent",
+                        resumeCursor: effectiveResumeCursor,
+                        source: {
+                          providerInstanceId: persistedProviderInstanceId!,
+                          ...(sourceProviderOptions
+                            ? { providerOptions: sourceProviderOptions }
+                            : {}),
+                        },
+                        target: {
+                          providerInstanceId: resolved.instance.instanceId,
+                          ...(effectiveProviderOptions
+                            ? { providerOptions: effectiveProviderOptions }
+                            : {}),
+                        },
+                        ...(continuationCwd ? { cwd: continuationCwd } : {}),
+                        homeDir: serverConfig.homeDir,
+                        stateDir: serverConfig.stateDir,
+                      }),
+                    catch: (cause) =>
+                      new ProviderValidationError({
+                        operation: "ProviderService.startSession",
+                        issue:
+                          cause instanceof Error
+                            ? cause.message
+                            : "Could not transfer the native session to the selected account.",
+                      }),
+                  });
+                }
                 const resolvedAdapterStartInput = {
                   ...adapterStartInput,
                   provider: resolved.instance.driver,
@@ -3399,6 +3530,12 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
                   nativeResumeAttempted && !staleSessionFallbackOccurred
                     ? (adapter.didResumeSession?.(resolvedAdapterStartInput, session) ?? true)
                     : false;
+                if (preserveAccountContinuation && !nativeResumeSucceeded) {
+                  return yield* toValidationError(
+                    "ProviderService.startSession",
+                    "The selected account could not resume the complete native session. The account switch was cancelled.",
+                  );
+                }
                 const priorTranscriptBootstrapPending =
                   persistedPriorTranscriptBootstrapPending ||
                   staleSessionFallbackOccurred ||
@@ -3467,9 +3604,11 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
               const previousAdapter = yield* getAdapterForBinding(persistedBinding);
               // A retained but inactive context still needs cleanup, but only a
               // live source is restored when the replacement fails.
-              const previousSessionLive = yield* previousAdapter.hasSession(threadId);
+              const previousSessionLive =
+                retiredSession !== undefined || (yield* previousAdapter.hasSession(threadId));
               const previousSessionRetained = previousAdapter.hasRetainedSession
-                ? yield* previousAdapter.hasRetainedSession(threadId)
+                ? retiredSession !== undefined ||
+                  (yield* previousAdapter.hasRetainedSession(threadId))
                 : previousSessionLive;
               if (!previousSessionRetained) {
                 return yield* startAndPersistReplacement;
@@ -3482,6 +3621,9 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
               const previousProviderOptions = readPersistedProviderOptions(
                 persistedBinding.runtimePayload,
               );
+              const restoreProviderOptions = preserveAccountContinuation
+                ? sourceAccountProviderOptions
+                : previousProviderOptions;
               const previousProviderCredentialsFingerprint = readPersistedCredentialsFingerprint(
                 persistedBinding.runtimePayload,
               );
@@ -3533,8 +3675,8 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
                           ...(previousModelSelection !== undefined
                             ? { modelSelection: previousModelSelection }
                             : {}),
-                          ...(previousProviderOptions !== undefined
-                            ? { providerOptions: previousProviderOptions }
+                          ...(restoreProviderOptions !== undefined
+                            ? { providerOptions: restoreProviderOptions }
                             : {}),
                           ...(restoredComputerControl ? { enableComputerControl: true } : {}),
                           ...(restoredAutoApproveSynaraTools
@@ -3545,8 +3687,12 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
                                 additionalDirectories: previousAdditionalDirectories,
                               }
                             : {}),
-                          ...(persistedBinding.resumeCursor !== undefined
-                            ? { resumeCursor: persistedBinding.resumeCursor }
+                          ...((retiredSession?.resumeCursor ?? persistedBinding.resumeCursor) !==
+                          undefined
+                            ? {
+                                resumeCursor:
+                                  retiredSession?.resumeCursor ?? persistedBinding.resumeCursor,
+                              }
                             : {}),
                         });
                         if (restored.provider !== previousAdapter.provider) {
@@ -3568,7 +3714,7 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
                           upsertSessionBinding(restoredWithInstance, threadId, {
                             lifecycleGeneration: previousGeneration,
                             modelSelection: previousModelSelection,
-                            providerOptions: previousProviderOptions,
+                            providerOptions: restoreProviderOptions,
                             enableComputerControl: restoredComputerControl,
                             autoApproveSynaraTools: restoredAutoApproveSynaraTools,
                             additionalDirectories: previousAdditionalDirectories,

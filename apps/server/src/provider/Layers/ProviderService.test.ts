@@ -107,6 +107,8 @@ import {
 } from "../../persistence/Layers/Sqlite.ts";
 import { AGENT_GATEWAY_TURN_AUTHORITY_RETIRED } from "../../agentGateway/sessionLease.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
+import { ServerConfig } from "../../config.ts";
+import { claudeProjectKey } from "../claudeSeedSession.ts";
 import { PersistenceSqlError } from "../../persistence/Errors.ts";
 import { OrchestrationEventDeliveryRepositoryLive } from "../../persistence/Layers/OrchestrationEventDeliveries.ts";
 import {
@@ -893,6 +895,386 @@ replacementRouting.layer("Claude replacement preparation", (it) => {
     );
   }
 });
+
+const ACCOUNT_SWITCH_NATIVE_ID = "d651318f-ad93-492e-b91e-b6b5d770cfd7";
+
+function makeNativeAccountSwitchFixture(
+  provider: "codex" | "claudeAgent",
+  nativeResumeSucceeded = true,
+) {
+  return Effect.gen(function* () {
+    const root = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), "provider-account-switch-")),
+    );
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => fs.rmSync(root, { recursive: true, force: true })),
+    );
+    const cwd = path.join(root, "workspace");
+    const stateDir = path.join(root, "state");
+    const sourceHome = path.join(
+      root,
+      "source",
+      ...(provider === "claudeAgent" ? [".claude"] : []),
+    );
+    const targetHome = path.join(
+      root,
+      "target",
+      ...(provider === "claudeAgent" ? [".claude"] : []),
+    );
+    for (const directory of [cwd, sourceHome, targetHome])
+      fs.mkdirSync(directory, { recursive: true });
+    const sourceId = asProviderInstanceId(`${provider}_source`);
+    const targetId = asProviderInstanceId(`${provider}_target`);
+    const environment = [{ name: "SYNARA_HOME", value: stateDir, sensitive: false }];
+    if (provider === "codex") {
+      for (const homePath of [sourceHome, targetHome]) {
+        fs.writeFileSync(path.join(homePath, "config.toml"), "");
+        yield* Effect.promise(() =>
+          buildCodexProcessEnv({ env: { ...process.env, SYNARA_HOME: stateDir }, homePath }),
+        );
+      }
+    }
+    const instance = (homePath: string) => ({
+      driver: provider,
+      environment:
+        provider === "codex"
+          ? environment
+          : [{ name: "CLAUDE_CONFIG_DIR", value: homePath, sensitive: false }],
+      config: provider === "codex" ? { homePath } : {},
+    });
+    const relative =
+      provider === "codex"
+        ? path.join(
+            "sessions",
+            "2026",
+            "11",
+            "12",
+            `rollout-2026-11-12T10-00-00-${ACCOUNT_SWITCH_NATIVE_ID}.jsonl`,
+          )
+        : path.join("projects", claudeProjectKey(cwd), `${ACCOUNT_SWITCH_NATIVE_ID}.jsonl`);
+    const sourceFile = path.join(sourceHome, relative);
+    const targetFile = path.join(targetHome, relative);
+    const content = Buffer.from(
+      `${JSON.stringify({ sessionId: ACCOUNT_SWITCH_NATIVE_ID, type: "user", content: "Full native prompt — preserved" })}\n`,
+    );
+    fs.mkdirSync(path.dirname(sourceFile), { recursive: true });
+    fs.writeFileSync(sourceFile, content);
+    fs.writeFileSync(path.join(sourceHome, ".credentials.json"), "source credentials");
+    fs.writeFileSync(path.join(targetHome, ".credentials.json"), "target credentials");
+    const resumeCursor =
+      provider === "codex"
+        ? { threadId: ACCOUNT_SWITCH_NATIVE_ID, opaque: "native-codex-state" }
+        : {
+            resume: ACCOUNT_SWITCH_NATIVE_ID,
+            trackedTasks: [{ id: "native-task", status: "pending" }],
+            tokenCounts: { inputTokens: 1234 },
+            claudeCache: { lastRequestAt: "2026-11-12T12:00:00.000Z", cacheReadTokens: 1234 },
+          };
+    const { claudeCache: _cache, ...transferredResumeCursor } = resumeCursor as Record<
+      string,
+      unknown
+    >;
+    const fake = makeFakeCodexAdapter(provider, {
+      didResumeSession: (input) => input.providerInstanceId !== targetId || nativeResumeSucceeded,
+    });
+    if (provider === "claudeAgent") {
+      fake.prepareSessionReplacement.mockImplementation((input) =>
+        Effect.gen(function* () {
+          const previousSession = (yield* fake.listSessions()).find(
+            (session) => session.threadId === input.threadId,
+          );
+          if (!previousSession) return undefined;
+          yield* fake.stopSession(input.threadId);
+          return { previousSession, startSession: fake.startSession };
+        }),
+      );
+    }
+    const registry: typeof ProviderAdapterRegistry.Service = {
+      getByProvider: (requested) =>
+        requested === provider
+          ? Effect.succeed(fake.adapter)
+          : Effect.fail(new ProviderUnsupportedError({ provider: requested })),
+      listProviders: () => Effect.succeed([provider]),
+    };
+    const runtimeRepositoryLayer = ProviderSessionRuntimeRepositoryLive.pipe(
+      Layer.provide(SqlitePersistenceMemory),
+    );
+    const directoryLayer = ProviderSessionDirectoryLive.pipe(Layer.provide(runtimeRepositoryLayer));
+    const layer = Layer.merge(
+      makeProviderServiceLive().pipe(
+        Layer.provide(Layer.succeed(ProviderAdapterRegistry, registry)),
+        Layer.provide(directoryLayer),
+        Layer.provide(
+          ServerSettingsService.layerTest({
+            providerInstances: {
+              [sourceId]: instance(sourceHome),
+              [targetId]: instance(targetHome),
+            },
+          }),
+        ),
+        Layer.provide(ServerConfig.layerTest(cwd, stateDir, { homeDir: root, stateDir })),
+        Layer.provide(NodeServices.layer),
+      ),
+      directoryLayer,
+    );
+    return {
+      root,
+      cwd,
+      sourceId,
+      targetId,
+      sourceHome,
+      targetHome,
+      sourceFile,
+      targetFile,
+      content,
+      resumeCursor,
+      transferredResumeCursor,
+      fake,
+      layer,
+    };
+  });
+}
+
+it.effect.each(["codex", "claudeAgent"] as const)(
+  "preserves complete native %s context through an account roundtrip",
+  (providerKind) =>
+    Effect.gen(function* () {
+      const data = yield* makeNativeAccountSwitchFixture(providerKind);
+      yield* Effect.gen(function* () {
+        const provider = yield* ProviderService;
+        const directory = yield* ProviderSessionDirectory;
+        const threadId = asThreadId(`native-${providerKind}-roundtrip`);
+        const initial = yield* provider.startSession(threadId, {
+          threadId,
+          provider: providerKind,
+          providerInstanceId: data.sourceId,
+          resumeCursor: data.resumeCursor,
+          cwd: data.cwd,
+          runtimeMode: "full-access",
+        });
+        const outcome = yield* provider.startSessionWithOutcome!(
+          threadId,
+          {
+            threadId,
+            provider: providerKind,
+            providerInstanceId: data.targetId,
+            cwd: data.cwd,
+            runtimeMode: "full-access",
+          },
+          { preserveAccountContinuation: true, registerPriorTranscriptBootstrapOnFreshStart: true },
+        );
+        assert.deepEqual(initial.resumeCursor, data.resumeCursor);
+        assert.deepEqual(outcome.session.resumeCursor, data.transferredResumeCursor);
+        assert.isTrue(outcome.nativeResumeAttempted);
+        assert.isTrue(outcome.nativeResumeSucceeded);
+        assert.isFalse(outcome.priorTranscriptBootstrapPending);
+        assert.equal(outcome.session.providerInstanceId, data.targetId);
+        assert.deepEqual(fs.readFileSync(data.targetFile), data.content);
+        const targetStart = data.fake.startSession.mock.calls.at(-1)?.[0];
+        assert.equal(targetStart?.providerInstanceId, data.targetId);
+        assert.deepEqual(targetStart?.resumeCursor, data.transferredResumeCursor);
+        if (providerKind === "claudeAgent")
+          assert.notProperty(targetStart?.resumeCursor, "claudeCache");
+        if (providerKind === "codex")
+          assert.equal(targetStart?.providerOptions?.codex?.homePath, data.targetHome);
+        else
+          assert.equal(
+            targetStart?.providerOptions?.claudeAgent?.environment?.CLAUDE_CONFIG_DIR,
+            data.targetHome,
+          );
+        const continued = Buffer.concat([
+          data.content,
+          Buffer.from('{"type":"assistant","content":"new native reply"}\n'),
+        ]);
+        fs.writeFileSync(data.targetFile, continued);
+        const returned = yield* provider.startSessionWithOutcome!(
+          threadId,
+          {
+            threadId,
+            provider: providerKind,
+            providerInstanceId: data.sourceId,
+            cwd: data.cwd,
+            runtimeMode: "full-access",
+          },
+          { preserveAccountContinuation: true },
+        );
+        assert.deepEqual(returned.session.resumeCursor, data.transferredResumeCursor);
+        assert.isTrue(returned.nativeResumeSucceeded);
+        assert.isFalse(returned.priorTranscriptBootstrapPending);
+        assert.deepEqual(fs.readFileSync(data.sourceFile), continued);
+        const binding = Option.getOrThrow(yield* directory.getBinding(threadId));
+        assert.equal(binding.providerInstanceId, data.sourceId);
+        assert.deepEqual(binding.resumeCursor, data.transferredResumeCursor);
+        assert.equal(
+          asRuntimePayloadRecord(binding.runtimePayload).priorTranscriptBootstrapPending,
+          false,
+        );
+        assert.equal(
+          fs.readFileSync(path.join(data.sourceHome, ".credentials.json"), "utf8"),
+          "source credentials",
+        );
+        assert.equal(
+          fs.readFileSync(path.join(data.targetHome, ".credentials.json"), "utf8"),
+          "target credentials",
+        );
+        assert.equal(data.fake.sendTurn.mock.calls.length, 0);
+      }).pipe(Effect.provide(data.layer));
+    }).pipe(Effect.scoped),
+);
+
+for (const liveState of ["running", "connecting", "active-turn"] as const) {
+  it.effect.each(["codex", "claudeAgent"] as const)(
+    `rejects native %s account transfer before retirement when the source is ${liveState}`,
+    (providerKind) =>
+      Effect.gen(function* () {
+        const data = yield* makeNativeAccountSwitchFixture(providerKind);
+        yield* Effect.gen(function* () {
+          const provider = yield* ProviderService;
+          const directory = yield* ProviderSessionDirectory;
+          const threadId = asThreadId(`native-${providerKind}-${liveState}`);
+          yield* provider.startSession(threadId, {
+            threadId,
+            provider: providerKind,
+            providerInstanceId: data.sourceId,
+            resumeCursor: data.resumeCursor,
+            cwd: data.cwd,
+            runtimeMode: "full-access",
+          });
+          const before = Option.getOrThrow(yield* directory.getBinding(threadId));
+          assert.equal(before.status, "running");
+          assert.equal(asRuntimePayloadRecord(before.runtimePayload).activeTurnId, null);
+          assert.equal((yield* data.fake.listSessions())[0]?.status, "ready");
+          const listSessions = data.fake.listSessions.getMockImplementation()!;
+          data.fake.listSessions.mockImplementation(() =>
+            listSessions().pipe(
+              Effect.map((sessions) =>
+                sessions.map((session) =>
+                  session.threadId === threadId
+                    ? {
+                        ...session,
+                        status: liveState === "active-turn" ? ("ready" as const) : liveState,
+                        ...(liveState === "active-turn"
+                          ? { activeTurnId: asTurnId("native-turn-in-flight") }
+                          : {}),
+                      }
+                    : session,
+                ),
+              ),
+            ),
+          );
+          const starts = data.fake.startSession.mock.calls.length;
+          const stops = data.fake.stopSession.mock.calls.length;
+          const preparations = data.fake.prepareSessionReplacement.mock.calls.length;
+          const result = yield* provider.startSessionWithOutcome!(
+            threadId,
+            {
+              threadId,
+              provider: providerKind,
+              providerInstanceId: data.targetId,
+              cwd: data.cwd,
+              runtimeMode: "full-access",
+            },
+            { preserveAccountContinuation: true },
+          ).pipe(Effect.result);
+          assert.equal(result._tag, "Failure");
+          if (result._tag === "Failure") {
+            assert.equal(result.failure._tag, "ProviderValidationError");
+            assert.include(String(result.failure), "Wait for the current turn to finish");
+          }
+          assert.equal(data.fake.startSession.mock.calls.length, starts);
+          assert.equal(data.fake.stopSession.mock.calls.length, stops);
+          assert.equal(data.fake.prepareSessionReplacement.mock.calls.length, preparations);
+          assert.deepEqual(Option.getOrThrow(yield* directory.getBinding(threadId)), before);
+          assert.isTrue(yield* data.fake.hasSession(threadId));
+          assert.deepEqual(fs.readFileSync(data.sourceFile), data.content);
+          assert.isFalse(fs.existsSync(data.targetFile));
+        }).pipe(Effect.provide(data.layer));
+      }).pipe(Effect.scoped),
+  );
+}
+
+it.effect.each(["missing", "divergent", "resume-failed"] as const)(
+  "restores a retired Claude source when native account continuation is %s",
+  (failure) =>
+    Effect.gen(function* () {
+      const data = yield* makeNativeAccountSwitchFixture(
+        "claudeAgent",
+        failure !== "resume-failed",
+      );
+      yield* Effect.gen(function* () {
+        const provider = yield* ProviderService;
+        const directory = yield* ProviderSessionDirectory;
+        const threadId = asThreadId(`native-claude-${failure}`);
+        yield* provider.startSession(threadId, {
+          threadId,
+          provider: "claudeAgent",
+          providerInstanceId: data.sourceId,
+          resumeCursor: data.resumeCursor,
+          cwd: data.cwd,
+          runtimeMode: "full-access",
+        });
+        const before = Option.getOrThrow(yield* directory.getBinding(threadId));
+        if (failure === "missing") fs.rmSync(data.sourceFile);
+        if (failure === "divergent") {
+          fs.mkdirSync(path.dirname(data.targetFile), { recursive: true });
+          fs.writeFileSync(data.targetFile, "divergent native history\n");
+        }
+        const result = yield* provider.startSessionWithOutcome!(
+          threadId,
+          {
+            threadId,
+            provider: "claudeAgent",
+            providerInstanceId: data.targetId,
+            cwd: data.cwd,
+            runtimeMode: "full-access",
+          },
+          { preserveAccountContinuation: true },
+        ).pipe(Effect.result);
+        assert.equal(result._tag, "Failure");
+        if (result._tag === "Failure") {
+          assert.equal(result.failure._tag, "ProviderValidationError");
+          assert.include(
+            String(result.failure),
+            failure === "missing"
+              ? "could not be found"
+              : failure === "divergent"
+                ? "different version"
+                : "could not resume",
+          );
+        }
+        const after = Option.getOrThrow(yield* directory.getBinding(threadId));
+        assert.equal(after.providerInstanceId, data.sourceId);
+        assert.deepEqual(after.resumeCursor, before.resumeCursor);
+        assert.equal(after.lifecycleGeneration, before.lifecycleGeneration);
+        assert.deepEqual(
+          asRuntimePayloadRecord(after.runtimePayload).providerOptions,
+          asRuntimePayloadRecord(before.runtimePayload).providerOptions,
+        );
+        assert.isTrue(yield* data.fake.hasSession(threadId));
+        const active = (yield* data.fake.listSessions()).find(
+          (session) => session.threadId === threadId,
+        );
+        assert.equal(active?.providerInstanceId, data.sourceId);
+        assert.deepEqual(active?.resumeCursor, data.resumeCursor);
+        const restoredStart = data.fake.startSession.mock.calls.at(-1)?.[0];
+        assert.equal(restoredStart?.providerInstanceId, data.sourceId);
+        assert.equal(
+          restoredStart?.providerOptions?.claudeAgent?.environment?.CLAUDE_CONFIG_DIR,
+          data.sourceHome,
+        );
+        assert.equal(restoredStart?.lifecycleGeneration, before.lifecycleGeneration);
+        if (failure === "divergent")
+          assert.equal(fs.readFileSync(data.targetFile, "utf8"), "divergent native history\n");
+        assert.equal(
+          data.fake.startSession.mock.calls.filter(
+            ([input]) => input.providerInstanceId === data.targetId,
+          ).length,
+          failure === "resume-failed" ? 1 : 0,
+        );
+        assert.equal(data.fake.sendTurn.mock.calls.length, 0);
+      }).pipe(Effect.provide(data.layer));
+    }).pipe(Effect.scoped),
+);
 
 const rotationRetryPersistAttempts = new Map<string, number>();
 const ROTATION_RETRY_FAILURE_EVENT_ID = "terminal-rotation-settlement-retry";
