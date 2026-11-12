@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.0.27] — 2026-11-12
+
+### Improved
+
+- Codex and Claude accounts can switch within the same thread between turns. The model picker keeps the selected account and uses its available models.
+- Account switches preserve the complete native conversation, session ID and compaction state instead of replaying a shortened transcript. Only the current session is transferred; account credentials and settings remain isolated. Missing, conflicting or unresumable history cancels the switch and retains the previous account.
+- Claude model-only changes keep their existing in-session behavior. Account switches discard stale cache-warmth indicators while retaining context; actual cache reuse depends on the provider.
+
 ## [1.0.26] — 2026-11-11
 
 ### Improved
