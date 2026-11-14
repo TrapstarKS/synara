@@ -4,6 +4,12 @@ import {
   ServerDesktopUpdateStatus,
 } from "./desktopUpdate";
 import {
+  ServerStorageUsageInput,
+  ServerStorageUsageResult,
+  ServerStorageCleanupInput,
+  ServerStorageCleanupResult,
+} from "./storage";
+import {
   AccountSaveInboxRecapInput,
   SavedInboxRecap,
   ListSavedInboxRecapsInput,
@@ -1615,6 +1621,16 @@ export const WsServerListWorktreesRpc = Rpc.make(WS_METHODS.serverListWorktrees,
   success: ServerListWorktreesResult,
   error: WsRpcError,
 });
+export const WsServerGetStorageUsageRpc = Rpc.make(WS_METHODS.serverGetStorageUsage, {
+  payload: ServerStorageUsageInput,
+  success: ServerStorageUsageResult,
+  error: WsRpcError,
+});
+export const WsServerCleanupStorageRpc = Rpc.make(WS_METHODS.serverCleanupStorage, {
+  payload: ServerStorageCleanupInput,
+  success: ServerStorageCleanupResult,
+  error: WsRpcError,
+});
 
 export const WsServerListLocalServersRpc = Rpc.make(WS_METHODS.serverListLocalServers, {
   payload: Schema.Struct({}),
@@ -2626,6 +2642,8 @@ const WsServerProviderFeatureRpcGroup = RpcGroup.make(
   WsServerDisconnectMcpConnectorRpc,
   WsServerGetMcpConnectorSetupRpc,
   WsServerListWorktreesRpc,
+  WsServerGetStorageUsageRpc,
+  WsServerCleanupStorageRpc,
   WsServerListLocalServersRpc,
   WsServerStopLocalServerRpc,
   WsServerGetProviderUsageSnapshotRpc,

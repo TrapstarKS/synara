@@ -279,6 +279,23 @@ describe("TerminalManager", () => {
     return { logsDir, ptyAdapter, manager };
   }
 
+  it("reports only open workspace ownership without exposing terminal history", async () => {
+    const { manager } = makeManager();
+    await manager.open({
+      threadId: "storage-owner",
+      terminalId: DEFAULT_TERMINAL_ID,
+      cwd: process.cwd(),
+      cols: 80,
+      rows: 24,
+    });
+    expect(manager.listOpenWorkspaces()).toEqual([
+      { threadId: "storage-owner", cwd: process.cwd() },
+    ]);
+    await manager.close({ threadId: "storage-owner" });
+    expect(manager.listOpenWorkspaces()).toEqual([]);
+    manager.dispose();
+  });
+
   it("closes an authentication attempt cancelled while its account is still being prepared", async () => {
     let finish!: (launch: import("../providerAuthentication").ProviderAuthenticationLaunch) => void;
     const resolver = vi.fn(

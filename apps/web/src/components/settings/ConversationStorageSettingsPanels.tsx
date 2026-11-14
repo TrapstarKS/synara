@@ -51,7 +51,7 @@ export function WorktreesSettingsPanel({ active }: { readonly active: boolean })
   const { t } = useTranslation();
 
   const queryClient = useQueryClient();
-  const worktreesQuery = useQuery(serverWorktreesQueryOptions());
+  const worktreesQuery = useQuery({ ...serverWorktreesQueryOptions(), enabled: active });
   const removeWorktreeMutation = useMutation(gitRemoveWorktreeMutationOptions({ queryClient }));
   const removeDeletedThreadFromClientState = useStore(
     (store) => store.removeDeletedThreadFromClientState,

@@ -5,6 +5,37 @@ home. They do not inspect the other release channel's home. Development and
 tests use isolated temporary homes; none of the measurements below involved
 deleting production data.
 
+## Storage settings
+
+**Settings → Storage** scans the computer serving the current workspace. It shows
+logical file sizes for managed worktrees, conversations and attachments, logs,
+generated icon caches, recovery snapshots and other instance data. Other computers,
+cloud storage and external provider homes are not included. A bounded or unreadable
+scan is marked incomplete; its totals are a lower bound.
+
+Choose 30, 60 or 90 days, then **Free up space** to review and select items. Scanning
+and refreshing do not delete anything. Cleanup requires confirmation and only accepts
+the server-issued item IDs from that preview; previews expire after ten minutes.
+
+- Worktrees qualify only when every known owner is archived or deleted, both the
+  ownership dates and filesystem activity exceed the selected age, and no provider,
+  terminal, queued turn or development server uses the checkout. Unowned, detached,
+  locked and dirty checkouts stay protected. Ignored personal files such as `.env`
+  also protect a checkout; recognized dependency/cache directories can be reclaimed.
+- Before removal, Synara rechecks ownership and runtime activity, saves a recovery
+  snapshot and checks again. Git removes the worktree without force and retains its
+  branch. Snapshot retention remains thirty days. Restoring the chat may require
+  recreating its checkout from that branch.
+- Old rotated logs and generated icon-cache files can be removed. Current logs,
+  terminal history, conversations, attachments, credentials, settings and provider
+  sessions are protected. Database and provider-artifact maintenance keep their
+  existing policies below.
+
+Files that changed since the preview are skipped. The result reports successfully
+removed items and their logical size, not a guaranteed change in physical free space.
+Concurrent changes from external programs can still race the final filesystem check;
+the feature does not claim a system-wide filesystem lock.
+
 | Data                              | Automatic policy                                                                                                                                                                                     | Protected data                                                                                                                                                                                                              |
 | --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Database backups                  | At startup, after successful migrations, and during daily SQLite maintenance: newest migration snapshot; at most two recognized manual snapshots, with older manual snapshots expiring after 30 days | Active/failed migration marker, completed migration provenance, newly created snapshot, and newest manual snapshot regardless of age. Invalid recovery records stop finished-backup cleanup.                                |

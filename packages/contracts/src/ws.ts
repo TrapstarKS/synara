@@ -7,6 +7,7 @@ import { RemoteAgentCall } from "./remoteAgentGateway";
 import { RemoteAccessInput } from "./remotePairing";
 import { Schema, Struct } from "effect";
 import { ServerDesktopUpdateInput } from "./desktopUpdate";
+import { ServerStorageUsageInput, ServerStorageCleanupInput } from "./storage";
 import { EditorDebugStartInput, EditorDebugActionInput, EditorDebugPollInput } from "./editorDebug";
 import { EditorIntelligenceInput } from "./editorIntelligence";
 import {
@@ -417,6 +418,8 @@ export const WS_METHODS = {
   serverDisconnectMcpConnector: "server.disconnectMcpConnector",
   serverGetMcpConnectorSetup: "server.getMcpConnectorSetup",
   serverListWorktrees: "server.listWorktrees",
+  serverGetStorageUsage: "server.getStorageUsage",
+  serverCleanupStorage: "server.cleanupStorage",
   serverListLocalServers: "server.listLocalServers",
   serverStopLocalServer: "server.stopLocalServer",
   serverGetProviderUsageSnapshot: "server.getProviderUsageSnapshot",
@@ -783,6 +786,8 @@ const WebSocketRequestBody = Schema.Union([
   tagRequestBody(WS_METHODS.serverDisconnectMcpConnector, McpConnectorDisconnectInput),
   tagRequestBody(WS_METHODS.serverGetMcpConnectorSetup, Schema.Struct({})),
   tagRequestBody(WS_METHODS.serverListWorktrees, Schema.Struct({})),
+  tagRequestBody(WS_METHODS.serverGetStorageUsage, ServerStorageUsageInput),
+  tagRequestBody(WS_METHODS.serverCleanupStorage, ServerStorageCleanupInput),
   tagRequestBody(WS_METHODS.serverListLocalServers, Schema.Struct({})),
   tagRequestBody(WS_METHODS.serverStopLocalServer, ServerStopLocalServerInput),
   tagRequestBody(WS_METHODS.serverGetProviderUsageSnapshot, ServerGetProviderUsageSnapshotInput),

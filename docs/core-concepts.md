@@ -430,6 +430,11 @@ several tasks in the same repository.
 
 ### Cleaning up worktrees
 
+**Settings → Storage** shows disk usage and offers a reviewed cleanup of old, unused
+managed worktrees, rotated logs and generated icon caches. It keeps conversation
+history, active work, local changes and branches. Choose an inactivity window and
+review the selected items before confirming; see [storage settings](disk-retention.md#storage-settings).
+
 Deleting a task offers to delete its worktree when no other task uses it. Turn on **Delete worktree
 on archive** in **Settings → General** to remove a finished task's clean checkout after its Undo
 period ends. If another task still refers to the checkout, the session has not stopped, or Git finds

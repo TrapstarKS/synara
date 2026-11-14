@@ -58,6 +58,20 @@ export function settingsSearchEntryTarget(entry: SettingsSearchEntry): string | 
 // null while inactive, so the sidebar cannot read every row at runtime; keep this list in sync
 // when rows are added, renamed, hidden conditionally, or represented as panel-level results.
 export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
+  {
+    id: "storage:usage",
+    section: "storage",
+    title: "settings:storageDiskUsed",
+    keywords: "settings:storageDescription",
+    target: "setting-storage-usage",
+  },
+  {
+    id: "storage:cleanup",
+    section: "storage",
+    title: "settings:storageCleanup",
+    keywords: "settings:storageCleanupDescription",
+    target: "setting-storage-cleanup",
+  },
   // ── General ────────────────────────────────────────────────────────────────
   {
     id: "general:share-product-analytics",

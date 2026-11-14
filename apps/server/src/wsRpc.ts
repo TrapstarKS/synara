@@ -25,6 +25,8 @@ import { readEventLoopStatus } from "./eventLoopMonitor";
 import { makeGitActionRunner } from "./git/gitActionRunner";
 import { AgentGatewaySessionRegistry } from "./agentGateway/Services/AgentGatewaySessionRegistry";
 import { execFile } from "node:child_process";
+import { isPathInside } from "@synara/shared/pathContainment";
+import { makeStorageManagement } from "./storageManagement";
 
 import {
   CommandId,
@@ -603,6 +605,63 @@ const makeWsRpcHandlersLayer = () =>
       const serverSettings = yield* ServerSettingsService;
       const keepAwake = yield* KeepAwakeService;
       const terminalManager = yield* TerminalManager;
+      const storageManagement = makeStorageManagement({
+        config,
+        git,
+        snapshotQuery: projectionReadModelQuery,
+        isWorktreeInUse: (worktreePath, threadIds) =>
+          Effect.gen(function* () {
+            // Old embedders without terminal inspection cannot prove a checkout is idle.
+            if (!terminalManager.listOpenWorkspaces) return true;
+            const [sessions, retained, terminals, servers, queued, snapshot] = yield* Effect.all(
+              [
+                providerService.listSessions(),
+                providerService.listRetainedSessions?.() ?? Effect.succeed([]),
+                terminalManager.listOpenWorkspaces,
+                devServerManager.list,
+                queuedTurnPromotions.listPendingThreadIds,
+                projectionReadModelQuery.getShellSnapshot(),
+              ],
+              { concurrency: "unbounded" },
+            );
+            const owners = new Set(threadIds);
+            const busyCwd = Effect.fn(function* (cwd: string | undefined) {
+              if (!cwd) return false;
+              const canonical = yield* realpathNearestExisting(cwd);
+              return isPathInside(worktreePath, canonical);
+            });
+            for (const session of [...sessions, ...retained]) {
+              if (owners.has(session.threadId) || (yield* busyCwd(session.cwd))) return true;
+            }
+            for (const terminal of terminals) {
+              if (owners.has(terminal.threadId) || (yield* busyCwd(terminal.cwd))) return true;
+            }
+            for (const server of servers.servers) {
+              if (yield* busyCwd(server.cwd)) return true;
+            }
+            if (queued.some((threadId) => owners.has(threadId))) return true;
+            for (const thread of snapshot.threads) {
+              if (!owners.has(thread.id)) continue;
+              if (thread.session && thread.session.status !== "stopped") return true;
+              if (
+                thread.latestTurn?.state === "running" ||
+                thread.hasPendingApprovals ||
+                thread.hasPendingUserInput
+              )
+                return true;
+              if (
+                providerService.hasLiveRuntimeTasks &&
+                (yield* providerService.hasLiveRuntimeTasks({ threadId: thread.id }))
+              )
+                return true;
+            }
+            return false;
+          }).pipe(
+            Effect.provideService(FileSystem.FileSystem, fileSystem),
+            Effect.provideService(Path.Path, path),
+            Effect.mapError((cause) => (cause instanceof Error ? cause : new Error(String(cause)))),
+          ),
+      });
       const textGeneration = yield* TextGeneration;
       const workspaceEntries = yield* WorkspaceEntries;
       const workspaceFileSystem = yield* WorkspaceFileSystem;
@@ -2764,6 +2823,14 @@ const makeWsRpcHandlersLayer = () =>
           rpcEffect(
             pruneManagedWorktrees.pipe(Effect.map((worktrees) => ({ worktrees }))),
             "Failed to list managed worktrees",
+          ),
+        [WS_METHODS.serverGetStorageUsage]: (input) =>
+          requireWsOwnerSession.pipe(
+            Effect.andThen(rpcEffect(storageManagement.getUsage(input), "Failed to scan storage")),
+          ),
+        [WS_METHODS.serverCleanupStorage]: (input) =>
+          requireWsOwnerSession.pipe(
+            Effect.andThen(rpcEffect(storageManagement.cleanup(input), "Failed to clean storage")),
           ),
         [WS_METHODS.serverListLocalServers]: () =>
           rpcEffect(

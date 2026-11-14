@@ -6,6 +6,7 @@ import type {
   ServerListProviderUsageInput,
   ServerProviderStatus,
   ServerStopLocalServerInput,
+  ServerStorageUsageInput,
   StatsGetRecapInput,
   ThreadId,
 } from "@synara/contracts";
@@ -29,6 +30,8 @@ export const serverQueryKeys = {
   environment: () => ["server", "environment"] as const,
   settings: () => ["server", "settings"] as const,
   worktrees: () => ["server", "worktrees"] as const,
+  storageRoot: () => ["server", "storage"] as const,
+  storage: (inactiveDays: number) => ["server", "storage", inactiveDays] as const,
   localServers: () => ["server", "localServers"] as const,
   providerUsage: (provider: ProviderKind | null | undefined, homePath?: string | null) =>
     ["server", "providerUsage", provider ?? null, homePath ?? null] as const,
@@ -332,6 +335,17 @@ export function serverWorktreesQueryOptions() {
     staleTime: 30_000,
     refetchOnWindowFocus: true,
     refetchOnReconnect: true,
+  });
+}
+
+export function serverStorageQueryOptions(input: ServerStorageUsageInput) {
+  return queryOptions({
+    queryKey: serverQueryKeys.storage(input.inactiveDays),
+    queryFn: () => ensureNativeApi().server.getStorageUsage(input),
+    staleTime: 60_000,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    retry: false,
   });
 }
 

@@ -56,6 +56,7 @@ import { APP_VERSION } from "../branding";
 import { EditorLanguageReloadNotice } from "~/components/codeEditor/EditorLanguageReloadNotice";
 import { ProductAnalyticsSettingsPanel } from "~/components/settings/ProductAnalyticsSettingsPanel";
 import { AdvancedSettingsPanel } from "~/components/settings/AdvancedSettingsPanel";
+import { StorageSettingsPanel } from "~/components/settings/StorageSettingsPanel";
 import { AppIconPicker } from "~/components/settings/AppIconPicker";
 import {
   ArchivedSettingsPanel,
@@ -1939,7 +1940,7 @@ function SettingsRouteView() {
                       {t(activeSectionItem.description)}
                     </p>
                   </div>
-                  {activeSection === "shortcuts" ? (
+                  {activeSection === "storage" ? null : activeSection === "shortcuts" ? (
                     <KeyboardShortcutsResetButton />
                   ) : (
                     <Button
@@ -1979,6 +1980,7 @@ function SettingsRouteView() {
                   updateSettings={updateSettings}
                 />
                 <WorktreesSettingsPanel active={activeSection === "worktrees"} />
+                <StorageSettingsPanel active={activeSection === "storage"} />
                 <ArchivedSettingsPanel active={activeSection === "archived"} />
                 <ModelsSettingsPanel
                   active={activeSection === "models"}

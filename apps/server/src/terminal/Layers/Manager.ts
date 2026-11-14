@@ -1296,6 +1296,12 @@ export class TerminalManagerRuntime extends EventEmitter<TerminalManagerEvents> 
     );
   }
 
+  listOpenWorkspaces(): Array<{ threadId: string; cwd: string }> {
+    return [...this.sessions.values()]
+      .filter((session) => session.process !== null)
+      .map((session) => ({ threadId: session.threadId, cwd: session.cwd }));
+  }
+
   private async closeThreadSessions(
     threadId: string,
     deleteHistory: boolean,
@@ -2568,6 +2574,7 @@ export const TerminalManagerLive = Layer.effect(
     );
 
     return {
+      listOpenWorkspaces: Effect.sync(() => runtime.listOpenWorkspaces()),
       open: (input) =>
         Effect.tryPromise({
           try: () => runtime.open(input),

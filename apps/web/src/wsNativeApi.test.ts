@@ -187,6 +187,22 @@ afterEach(() => {
 });
 
 describe("wsNativeApi", () => {
+  it("routes storage previews and cleanup to the selected execution server with bounded deadlines", async () => {
+    const { createWsNativeApi } = await import("./wsNativeApi");
+    const api = createWsNativeApi();
+    await api.server.getStorageUsage({ inactiveDays: 60 });
+    await api.server.cleanupStorage({ scanId: "review", itemIds: ["selected"] });
+    expect(requestMock).toHaveBeenCalledWith(
+      WS_METHODS.serverGetStorageUsage,
+      { inactiveDays: 60 },
+      { timeoutMs: 120_000 },
+    );
+    expect(requestMock).toHaveBeenCalledWith(
+      WS_METHODS.serverCleanupStorage,
+      { scanId: "review", itemIds: ["selected"] },
+      { timeoutMs: 120_000 },
+    );
+  });
   it("binds coordination actions to the selected thread and exact question or wait", async () => {
     const { createWsNativeApi } = await import("./wsNativeApi");
     const api = createWsNativeApi().coordination!;

@@ -26,6 +26,7 @@ export const SETTINGS_SECTION_IDS = [
   "connectors",
   "integrations",
   "connections",
+  "storage",
   "advanced",
 ] as const;
 
@@ -215,6 +216,14 @@ const ALL_SETTINGS_NAV_ITEMS: readonly SettingsNavItem[] = [
     description: "settings:reviewAndCleanUpIsolatedWorkspacesCreatedBySynara",
     icon: "branch-simple",
     eyebrow: "Workspace management",
+  },
+  {
+    id: "storage",
+    group: "system",
+    label: "settings:storageTitle",
+    description: "settings:storageDescription",
+    icon: "storage",
+    eyebrow: "settings:storageEyebrow",
   },
   {
     id: "advanced",

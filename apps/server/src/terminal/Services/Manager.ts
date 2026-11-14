@@ -117,6 +117,10 @@ export interface TerminalCloseOpenedAtOrBeforeInput {
  * TerminalManagerShape - Service API for terminal session lifecycle operations.
  */
 export interface TerminalManagerShape {
+  /** Read-only workspace ownership for storage cleanup; excludes terminal contents. */
+  readonly listOpenWorkspaces?: Effect.Effect<
+    ReadonlyArray<{ readonly threadId: string; readonly cwd: string }>
+  >;
   /**
    * Open or attach to a terminal session.
    *

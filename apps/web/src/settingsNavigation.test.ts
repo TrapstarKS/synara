@@ -37,4 +37,12 @@ describe("settings sections", () => {
     expect(normalizeSettingsSection("nope")).toBe("general");
     expect(normalizeSettingsSection(undefined)).toBe("general");
   });
+
+  it("makes Storage available under system settings", () => {
+    expect(normalizeSettingsSection("storage")).toBe("storage");
+    expect(SETTINGS_NAV_ITEMS.find((item) => item.id === "storage")).toMatchObject({
+      group: "system",
+      label: "settings:storageTitle",
+    });
+  });
 });

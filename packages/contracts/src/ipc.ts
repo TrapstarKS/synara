@@ -393,6 +393,12 @@ import type {
   ServerVoiceTranscriptionResult,
 } from "./server";
 import type {
+  ServerStorageUsageInput,
+  ServerStorageUsageResult,
+  ServerStorageCleanupInput,
+  ServerStorageCleanupResult,
+} from "./storage";
+import type {
   TerminalAckOutputInput,
   TerminalClearInput,
   TerminalCloseInput,
@@ -1555,6 +1561,8 @@ export interface NativeApi {
     refreshProviders: () => Promise<ServerRefreshProvidersResult>;
     updateProvider: (input: ServerProviderUpdateInput) => Promise<ServerProviderUpdateResult>;
     listWorktrees: () => Promise<ServerListWorktreesResult>;
+    getStorageUsage: (input: ServerStorageUsageInput) => Promise<ServerStorageUsageResult>;
+    cleanupStorage: (input: ServerStorageCleanupInput) => Promise<ServerStorageCleanupResult>;
     listLocalServers: () => Promise<ServerListLocalServersResult>;
     stopLocalServer: (input: ServerStopLocalServerInput) => Promise<ServerStopLocalServerResult>;
     getProviderUsageSnapshot: (

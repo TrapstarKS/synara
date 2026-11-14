@@ -40,6 +40,7 @@ export * from "./ws";
 export * from "./wsCompatibility";
 export * from "./keybindings";
 export * from "./server";
+export * from "./storage";
 export * from "./stats";
 export * from "./settings";
 export * from "./git";
