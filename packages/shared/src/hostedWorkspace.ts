@@ -20,3 +20,10 @@ export function normalizeHostedWorkspaceUrl(value: string): string | null {
     return null;
   }
 }
+
+export function normalizeHostedWorkspaceOrigin(value: string): string | null {
+  const normalized = normalizeHostedWorkspaceUrl(value);
+  if (!normalized) return null;
+  const url = new URL(normalized);
+  return url.protocol === "https:" ? url.origin : null;
+}

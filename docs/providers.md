@@ -430,6 +430,10 @@ installs, updates, or selects the retired Luna Max Fast fork. Old settings that
 name that fork return to normal `codex` lookup; retired `bin/codex` symlinks are
 skipped, while unrelated explicit binary paths remain configured. Fast mode is
 reported from the selected options rather than inferred from a model name.
+Fast uses `serviceTier: "fast"`; Ultrafast uses `serviceTier: "ultrafast"`.
+Start, resume, fork, ordinary turns and parent continuations after native
+subagents retain the selected tier. Tier selection is independent of reasoning
+effort; neither the purple control nor a requested tier measures token throughput.
 
 Interactive sessions use the configured `CODEX_HOME`, normally `~/.codex`, or the
 explicitly selected account home. Synara's MCP endpoint and browser integration

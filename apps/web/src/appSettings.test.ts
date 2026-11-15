@@ -90,7 +90,7 @@ describe("interface language preference", () => {
 });
 
 describe("hosted workspace settings", () => {
-  it("defaults to no hosted workspace and persists its URL only on this computer", () => {
+  it("shares only the workspace origin and keeps notifications local", () => {
     const defaults = Schema.decodeUnknownSync(AppSettingsSchema)({});
     expect(defaults.hostedWorkspaceUrl).toBe("");
     expect(defaults.hostedWorkspaceNotifications).toBe(false);
@@ -106,10 +106,31 @@ describe("hosted workspace settings", () => {
     );
     expect(
       appSettingsPatchToServerSettingsPatch({ hostedWorkspaceUrl: settings.hostedWorkspaceUrl }),
-    ).toEqual({});
+    ).toEqual({ hostedWorkspaceUrl: "https://workspace.example" });
     expect(buildInitialServerSettingsMigrationPatch(settings)).not.toHaveProperty(
       "hostedWorkspaceUrl",
     );
+    expect(serverSettingsToAppSettings(DEFAULT_SERVER_SETTINGS_VIEW)).not.toHaveProperty(
+      "hostedWorkspaceUrl",
+    );
+    expect(
+      serverSettingsToAppSettings({
+        ...DEFAULT_SERVER_SETTINGS_VIEW,
+        hostedWorkspaceUrl: "https://workspace.example",
+      }),
+    ).toMatchObject({ hostedWorkspaceUrl: "https://workspace.example" });
+    expect(appSettingsPatchToServerSettingsPatch({ hostedWorkspaceUrl: "" })).toEqual({
+      hostedWorkspaceUrl: "",
+    });
+    expect(
+      appSettingsPatchToServerSettingsPatch(
+        { hostedWorkspaceUrl: "https://workspace.example/path" },
+        {
+          providers: DEFAULT_SERVER_SETTINGS_VIEW.providers,
+          hostedWorkspaceUrl: "https://workspace.example",
+        },
+      ),
+    ).toEqual({});
   });
 
   it("drops unsafe saved URLs without resetting unrelated settings", () => {

@@ -38,6 +38,28 @@ describe("hosted workspace projections", () => {
     expect(result.tasks[0]?.url).toBe("https://workspace.example/org/o/c/c");
     expect(JSON.stringify(result)).not.toMatch(/secret|private|token/);
   });
+  it("keeps message navigation without forwarding arbitrary query or fragment values", () => {
+    const messageId = "11111111-2222-4333-8444-555555555555";
+    const result = projectHostedWorkspaceOverview("https://workspace.example", {
+      agents: {},
+      channels: {
+        channels: [{ id: "one", url: "https://workspace.example/org/o/c/c?token=secret#private" }],
+      },
+      tasks: {
+        tasks: [
+          {
+            task_id: "one",
+            message_url: `https://workspace.example/org/o/c/c?m=${messageId}&token=secret#private`,
+          },
+          { task_id: "two", message_url: "https://workspace.example/org/o/c/c?m=secret" },
+        ],
+      },
+    });
+    expect(result.channels[0]?.url).toBe("https://workspace.example/org/o/c/c");
+    expect(result.tasks[0]?.url).toBe(`https://workspace.example/org/o/c/c?m=${messageId}`);
+    expect(result.tasks[1]?.url).toBe("https://workspace.example/org/o/c/c");
+    expect(JSON.stringify(result)).not.toMatch(/secret|private|token/);
+  });
   it("uses structured results and rejects RPC/tool errors", () => {
     expect(
       hostedWorkspaceToolData({

@@ -83,7 +83,7 @@ export interface RailAvailability {
 
 /** Whether an item exists on this host at all: the rail and its Customize list agree. */
 export function isRailItemAvailable(id: RailOrderableItemId, availability: RailAvailability) {
-  if (id === "studio" || id === "bots") return availability.studioAvailable;
+  if (id === "studio") return availability.studioAvailable;
   if (id === "inbox") return availability.inboxAvailable;
   return true;
 }

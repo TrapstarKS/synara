@@ -7193,44 +7193,49 @@ describe("handleServerNotification error normalization", () => {
     expect(context.gatewayCredentialRetired).toBe(false);
   });
 
-  it("coalesces child results into one empty-input continuation of the idle parent", async () => {
-    vi.useFakeTimers();
-    try {
-      const { manager, context } = createCollabNotificationHarness();
-      (manager as unknown as { sessions: Map<string, unknown> }).sessions.set(
-        String(context.session.threadId),
-        context,
-      );
-      const sendRequest = vi
-        .spyOn(
-          manager as unknown as { sendRequest: (...args: unknown[]) => Promise<unknown> },
-          "sendRequest",
-        )
-        .mockResolvedValue({});
-      const notify = (method: string, threadId: string, turnId: string) =>
-        handleServerNotificationForTest(manager, context, {
-          method,
-          params: { threadId, turn: { id: turnId, status: "completed" } },
+  it.each([undefined, "ultrafast"])(
+    "coalesces child results while retaining tier %s",
+    async (serviceTier) => {
+      vi.useFakeTimers();
+      try {
+        const { manager, context } = createCollabNotificationHarness();
+        Object.assign(context, { serviceTier });
+        (manager as unknown as { sessions: Map<string, unknown> }).sessions.set(
+          String(context.session.threadId),
+          context,
+        );
+        const sendRequest = vi
+          .spyOn(
+            manager as unknown as { sendRequest: (...args: unknown[]) => Promise<unknown> },
+            "sendRequest",
+          )
+          .mockResolvedValue({});
+        const notify = (method: string, threadId: string, turnId: string) =>
+          handleServerNotificationForTest(manager, context, {
+            method,
+            params: { threadId, turn: { id: turnId, status: "completed" } },
+          });
+        notify("turn/started", "provider_parent", "turn_parent");
+        notify("turn/completed", "provider_parent", "turn_parent");
+        notify("turn/completed", "child-one", "child-one-turn");
+        notify("turn/completed", "child-two", "child-two-turn");
+        await vi.advanceTimersByTimeAsync(500);
+        expect(sendRequest).toHaveBeenCalledExactlyOnceWith(context, "turn/start", {
+          threadId: "provider_parent",
+          input: [],
+          turnTrigger: "subagent_completion",
+          ...(serviceTier !== undefined ? { serviceTier } : {}),
         });
-      notify("turn/started", "provider_parent", "turn_parent");
-      notify("turn/completed", "provider_parent", "turn_parent");
-      notify("turn/completed", "child-one", "child-one-turn");
-      notify("turn/completed", "child-two", "child-two-turn");
-      await vi.advanceTimersByTimeAsync(500);
-      expect(sendRequest).toHaveBeenCalledExactlyOnceWith(context, "turn/start", {
-        threadId: "provider_parent",
-        input: [],
-        turnTrigger: "subagent_completion",
-      });
-      notify("turn/started", "provider_parent", "resumed-parent");
-      notify("turn/completed", "provider_parent", "resumed-parent");
-      notify("turn/completed", "child-one", "child-one-turn");
-      await vi.advanceTimersByTimeAsync(500);
-      expect(sendRequest).toHaveBeenCalledOnce();
-    } finally {
-      vi.useRealTimers();
-    }
-  });
+        notify("turn/started", "provider_parent", "resumed-parent");
+        notify("turn/completed", "provider_parent", "resumed-parent");
+        notify("turn/completed", "child-one", "child-one-turn");
+        await vi.advanceTimersByTimeAsync(500);
+        expect(sendRequest).toHaveBeenCalledOnce();
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it.each(["new-turn", "user-stop", "session-stop"] as const)(
     "does not auto-resume after %s supersedes the pending child continuation",

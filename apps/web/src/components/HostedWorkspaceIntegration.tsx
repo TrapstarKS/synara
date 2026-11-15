@@ -1,5 +1,6 @@
 import { useNavigate } from "@tanstack/react-router";
-import { useCallback, useEffect } from "react";
+import { useCallback, useEffect, useRef } from "react";
+import { normalizeHostedWorkspaceOrigin } from "@synara/shared/hostedWorkspace";
 
 import { useAppSettings } from "~/appSettings";
 import { toastManager } from "~/components/ui/toast";
@@ -8,9 +9,23 @@ import { useTranslation } from "~/i18n";
 import { normalizeHostedWorkspaceUrl } from "~/lib/hostedWorkspaceUrl";
 
 export function HostedWorkspaceIntegration() {
-  const { settings } = useAppSettings();
+  const { settings, serverSettings, updateSettingsAndWait } = useAppSettings();
+  const migratedAddress = useRef(false);
   const navigate = useNavigate();
   const { t } = useTranslation();
+  useEffect(() => {
+    if (
+      !window.desktopBridge ||
+      !serverSettings ||
+      serverSettings.hostedWorkspaceUrl !== undefined ||
+      migratedAddress.current
+    )
+      return;
+    const origin = normalizeHostedWorkspaceOrigin(settings.hostedWorkspaceUrl);
+    if (!origin) return;
+    migratedAddress.current = true;
+    void updateSettingsAndWait({ hostedWorkspaceUrl: origin });
+  }, [serverSettings, settings.hostedWorkspaceUrl, updateSettingsAndWait]);
   const open = useCallback(
     (url: string) => {
       const target = normalizeHostedWorkspaceUrl(url);

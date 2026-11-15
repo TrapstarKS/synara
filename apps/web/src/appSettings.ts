@@ -64,6 +64,7 @@ import {
 } from "./appRail.logic";
 import { ensureNativeApi } from "./nativeApi";
 import { normalizeHostedWorkspaceUrl } from "./lib/hostedWorkspaceUrl";
+import { normalizeHostedWorkspaceOrigin } from "@synara/shared/hostedWorkspace";
 import { githubInboxQueryKeys } from "./lib/githubInboxQueryOptions";
 import { providerDiscoveryQueryKeys } from "./lib/providerDiscoveryReactQuery";
 import {
@@ -457,7 +458,7 @@ export const AppSettingsSchema = Schema.Struct({
   githubLinkOpenTarget: GitHubLinkOpenTarget.pipe(
     withDefaults(() => DEFAULT_GITHUB_LINK_OPEN_TARGET),
   ),
-  // Local browser preference; hosted workspaces own their accounts and data.
+  // Address is shared with paired clients; hosted login and notification preferences stay local.
   hostedWorkspaceUrl: Schema.String.check(Schema.isMaxLength(4096)).pipe(withDefaults(() => "")),
   hostedWorkspaceNotifications: Schema.Boolean.pipe(withDefaults(() => false)),
   // Local-only GitHub inbox view state: the filters the page reopens with (URL parameters
@@ -1611,6 +1612,9 @@ export function didProviderCommandDiscoverySettingsChange(
 
 export function serverSettingsToAppSettings(settings: ServerSettingsView): Partial<AppSettings> {
   return {
+    ...(settings.hostedWorkspaceUrl !== undefined
+      ? { hostedWorkspaceUrl: settings.hostedWorkspaceUrl }
+      : {}),
     claudeBinaryPath: settings.providers.claudeAgent.binaryPath,
     claudeEnableArtifacts: settings.providers.claudeAgent.enableArtifacts,
     claudeEnableChrome: settings.providers.claudeAgent.enableChrome,
@@ -1761,10 +1765,18 @@ function pruneProviderPatchAgainstCurrentSettings(
 
 export function appSettingsPatchToServerSettingsPatch(
   patch: Partial<AppSettings>,
-  currentSettings?: Pick<ServerSettingsView, "providers">,
+  currentSettings?: Pick<ServerSettingsView, "providers" | "hostedWorkspaceUrl">,
 ): ServerSettingsPatch {
   const providers: MutableServerSettingsProvidersPatch = {};
   const serverPatch: MutableServerSettingsPatch = {};
+
+  if (hasOwn(patch, "hostedWorkspaceUrl")) {
+    const value = patch.hostedWorkspaceUrl?.trim() ?? "";
+    const origin = normalizeHostedWorkspaceOrigin(value);
+    if ((!value || origin) && (origin ?? "") !== currentSettings?.hostedWorkspaceUrl) {
+      serverPatch.hostedWorkspaceUrl = origin ?? "";
+    }
+  }
 
   if (hasOwn(patch, "enableAssistantStreaming")) {
     serverPatch.enableAssistantStreaming = Boolean(patch.enableAssistantStreaming);

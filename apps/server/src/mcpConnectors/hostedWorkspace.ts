@@ -45,7 +45,13 @@ export function projectHostedWorkspaceOverview(
     if (typeof value !== "string" || value.length > 4096) return null;
     try {
       const url = new URL(value);
-      return url.origin === origin && !url.username && !url.password ? url.href : null;
+      if (url.origin !== origin || url.username || url.password) return null;
+      const messageId = url.searchParams.get("m");
+      url.search = "";
+      url.hash = "";
+      if (messageId && /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(messageId))
+        url.searchParams.set("m", messageId);
+      return url.href;
     } catch {
       return null;
     }

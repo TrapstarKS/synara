@@ -68,7 +68,7 @@ describe("rail item order", () => {
         studioAvailable: false,
         inboxAvailable: false,
       }),
-    ).toEqual(["home", "kanban", "tasks", "pullRequests", "automations"]);
+    ).toEqual(["home", "kanban", "tasks", "pullRequests", "automations", "bots"]);
     expect(
       buildRailItemOrder({
         order,
@@ -89,6 +89,7 @@ describe("rail item order", () => {
       "tasks",
       "pullRequests",
       "automations",
+      "bots",
     ]);
     expect(isRailItemAvailable("inbox", { studioAvailable: false, inboxAvailable: true })).toBe(
       true,

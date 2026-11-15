@@ -18,6 +18,7 @@ vi.mock("~/nativeApi", () => ({
     server: {
       updateSettings: harness.updateSettings,
       listMcpConnectors: harness.listMcpConnectors,
+      getAuthSession: async () => ({ authenticated: true, role: "owner" }),
     },
   }),
 }));
@@ -29,11 +30,18 @@ import { useHostedWorkspaceStore } from "~/hostedWorkspaceStore";
 
 let mounted: { unmount(): void | Promise<void> } | null = null;
 
-async function mount() {
+async function mount(options: { role?: "owner" | "client"; sharedUrl?: string } = {}) {
   const client = new QueryClient({
     defaultOptions: { queries: { enabled: false, retry: false } },
   });
-  client.setQueryData(serverQueryKeys.settings(), DEFAULT_SERVER_SETTINGS_VIEW);
+  client.setQueryData(serverQueryKeys.settings(), {
+    ...DEFAULT_SERVER_SETTINGS_VIEW,
+    ...(options.sharedUrl ? { hostedWorkspaceUrl: options.sharedUrl } : {}),
+  });
+  client.setQueryData(serverQueryKeys.authSession(), {
+    authenticated: true,
+    role: options.role ?? "owner",
+  });
   mounted = await render(
     <QueryClientProvider client={client}>
       <HostedWorkspaceCard />
@@ -49,6 +57,10 @@ describe("HostedWorkspaceCard", () => {
     harness.openExternal.mockReset();
     harness.openExternal.mockResolvedValue(undefined);
     harness.updateSettings.mockReset();
+    harness.updateSettings.mockImplementation(async (patch) => ({
+      ...DEFAULT_SERVER_SETTINGS_VIEW,
+      ...patch,
+    }));
   });
 
   afterEach(async () => {
@@ -73,7 +85,11 @@ describe("HostedWorkspaceCard", () => {
     expect(JSON.parse(localStorage.getItem(APP_SETTINGS_STORAGE_KEY)!).hostedWorkspaceUrl).toBe(
       "https://workspace.example/agents",
     );
-    expect(harness.updateSettings).not.toHaveBeenCalled();
+    await vi.waitFor(() =>
+      expect(harness.updateSettings).toHaveBeenCalledWith({
+        hostedWorkspaceUrl: "https://workspace.example",
+      }),
+    );
 
     await mounted?.unmount();
     await mount();
@@ -118,5 +134,16 @@ describe("HostedWorkspaceCard", () => {
       .element(page.getByRole("alert"))
       .toHaveTextContent("Could not open the workspace.");
     await expect.element(page.getByRole("button", { name: "Open in browser" })).toBeEnabled();
+  });
+
+  it("opens the shared workspace for a remote client with empty browser storage", async () => {
+    await mount({ role: "client", sharedUrl: "https://workspace.example" });
+    await expect
+      .element(page.getByRole("button", { name: "Connect to Synara agents" }))
+      .toBeDisabled();
+    await page.getByRole("button", { name: "Open in browser" }).click();
+    expect(harness.openExternal).toHaveBeenCalledExactlyOnceWith("https://workspace.example/");
+    expect(page.getByRole("button", { name: "Change address" }).elements()).toHaveLength(0);
+    expect(harness.updateSettings).not.toHaveBeenCalled();
   });
 });

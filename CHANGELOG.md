@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.0.34] — 2026-11-15
+
+### Fixed
+
+- Keep the selected Codex service tier explicit when a parent thread continues after native subagents complete.
+- Show Bots independently of the Hubs sidebar setting and share the configured hosted workspace address with paired Remote Control clients.
+- Load hosted agents, channels and recent tasks in Remote Control through the existing connection, with browser access to the full workspace.
+
+### Security
+
+- Restrict paired workspace reads to the owner's configured HTTPS origin and existing MCP connection. Keep address changes and connector authorization owner-only, and filter unrelated query parameters from workspace navigation links.
+
 ## [1.0.33] — 2026-11-15
 
 ### Added

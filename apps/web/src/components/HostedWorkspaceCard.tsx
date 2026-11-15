@@ -12,6 +12,8 @@ import { isElectron } from "~/env";
 import { useHostedWorkspaceStore } from "~/hostedWorkspaceStore";
 import { McpConnectorConnectDialog } from "~/components/settings/McpConnectorConnectDialog";
 import { MCP_CONNECTORS_QUERY_KEY, mcpConnectorsQueryOptions } from "~/lib/mcpConnectorsReactQuery";
+import { readExecutionContext } from "~/lib/hosts/executionContext";
+import { serverAuthSessionQueryOptions } from "~/lib/serverReactQuery";
 
 export function HostedWorkspaceCard() {
   const { t } = useTranslation();
@@ -19,18 +21,21 @@ export function HostedWorkspaceCard() {
   const id = useId();
   const queryClient = useQueryClient();
   const connectors = useQuery(mcpConnectorsQueryOptions());
+  const authSession = useQuery(serverAuthSessionQueryOptions());
+  const canEdit = authSession.data?.role === "owner" || Boolean(window.desktopBridge);
   const [connecting, setConnecting] = useState(false);
   const [draftUrl, setDraftUrl] = useState<string | null>(null);
   const [error, setError] = useState<"invalid" | "open" | null>(null);
   const [opening, setOpening] = useState(false);
   const savedUrl = normalizeHostedWorkspaceUrl(settings.hostedWorkspaceUrl);
-  const editing = draftUrl !== null || !savedUrl;
+  const editing = canEdit && (draftUrl !== null || !savedUrl);
   const mcpUrl = savedUrl ? new URL("/mcp", savedUrl).href : null;
   const connected =
     connectors.data?.some(
       (connector) =>
         connector.transport !== "stdio" &&
-        connector.url === mcpUrl &&
+        (connector.url === mcpUrl ||
+          connector.url === (savedUrl ? new URL(savedUrl).origin : null)) &&
         connector.status === "connected",
     ) ?? false;
 
@@ -87,28 +92,41 @@ export function HostedWorkspaceCard() {
                 size="sm"
                 shape="capsule"
                 variant="outline"
-                disabled={connected || connectors.isPending}
+                disabled={
+                  !canEdit ||
+                  !savedUrl ||
+                  connected ||
+                  connectors.isPending ||
+                  Boolean(readExecutionContext()?.remote)
+                }
                 onClick={() => setConnecting(true)}
               >
                 {t(
                   connected ? "bots:hostedWorkspaceMcpConnected" : "bots:hostedWorkspaceConnectMcp",
                 )}
               </Button>
-              <Button size="sm" shape="capsule" disabled={opening} onClick={() => void open()}>
-                {t(isElectron ? "bots:hostedWorkspaceOpenInSynara" : "bots:hostedWorkspaceOpen")}
-                <ArrowUpRightIcon className="size-3.5" />
-              </Button>
               <Button
                 size="sm"
                 shape="capsule"
-                variant="outline"
-                onClick={() => {
-                  setDraftUrl(settings.hostedWorkspaceUrl);
-                  setError(null);
-                }}
+                disabled={!savedUrl || opening}
+                onClick={() => void open()}
               >
-                {t("bots:hostedWorkspaceChange")}
+                {t(isElectron ? "bots:hostedWorkspaceOpenInSynara" : "bots:hostedWorkspaceOpen")}
+                <ArrowUpRightIcon className="size-3.5" />
               </Button>
+              {canEdit ? (
+                <Button
+                  size="sm"
+                  shape="capsule"
+                  variant="outline"
+                  onClick={() => {
+                    setDraftUrl(settings.hostedWorkspaceUrl);
+                    setError(null);
+                  }}
+                >
+                  {t("bots:hostedWorkspaceChange")}
+                </Button>
+              ) : null}
             </div>
           ) : null}
         </div>

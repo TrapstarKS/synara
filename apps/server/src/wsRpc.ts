@@ -9,6 +9,7 @@ import { QueuedTurnPromotionRepository } from "./persistence/Services/QueuedTurn
 import { AutomationRepository } from "./persistence/Services/AutomationRepository";
 import { RemoteAgentResult } from "@synara/contracts";
 import { parseComputerInvocation } from "@synara/shared/computerInvocation";
+import { normalizeHostedWorkspaceOrigin } from "@synara/shared/hostedWorkspace";
 import { superviseHostConnections } from "./hostConnections/supervisor";
 import { remoteConnectionsUnavailableReason } from "./remoteFeaturePolicy";
 import { accountStateDirectory } from "./accountAuth";
@@ -71,6 +72,8 @@ import {
   type ServerDiagnosticsResult,
   type ServerLifecycleStreamEvent,
   type ServerSettings,
+  type ServerSettingsPatch,
+  type HostedWorkspaceOverview,
 } from "@synara/contracts";
 import { clamp } from "effect/Number";
 import { Effect, FileSystem, Layer, Option, Path, Queue, Schema, Scope, Stream } from "effect";
@@ -220,11 +223,15 @@ import { ThreadSearchQuery } from "./threadSearch";
 import { redactSensitiveProcessArgs } from "./processArgumentRedaction";
 import { ServerEnvironment } from "./environment/Services/ServerEnvironment";
 import { ExternalMcpService } from "./externalMcp/Services/ExternalMcpService";
-import { type McpConnectorError, McpConnectors } from "./mcpConnectors/Services/McpConnectors";
+import {
+  type McpConnectorError,
+  type McpConnectorsShape,
+  McpConnectors,
+} from "./mcpConnectors/Services/McpConnectors";
 import { ServerLifecycleEvents } from "./serverLifecycleEvents";
 import { ServerRuntimeStartup } from "./serverRuntimeStartup";
 import { KeepAwakeService } from "./keepAwake";
-import { ServerSettingsService } from "./serverSettings";
+import { type ServerSettingsShape, ServerSettingsService } from "./serverSettings";
 import { ChatGptConnector } from "./provider/chatgptConnector/Services/ChatGptConnector";
 import { openChatGptLogin } from "./provider/chatgptConnector/login";
 import { ChatGptExternalBrowser } from "./provider/chatgptConnector/Services/ChatGptExternalBrowser";
@@ -306,6 +313,52 @@ import {
 
 export function canManageExternalMcp(role: "owner" | "client"): boolean {
   return isOwnerRole(role);
+}
+
+export function readConfiguredHostedWorkspace(
+  connectorId: string,
+  settings: Pick<ServerSettingsShape, "getSettings">,
+  connectors: Pick<McpConnectorsShape, "enabled" | "list" | "readHostedWorkspace">,
+): Effect.Effect<HostedWorkspaceOverview, WsRpcError> {
+  const unavailable = () =>
+    new WsRpcError({ message: "Workspace access is unavailable.", retryable: false });
+  return Effect.gen(function* () {
+    // This identity comes only from a server-issued paired-device lease.
+    const principal = yield* CurrentManagedAttachmentPrincipal;
+    if (principal.ownerKind !== "session" || !principal.ownerId.startsWith("remote-device:"))
+      return yield* Effect.fail(unavailable());
+    if (!connectors.enabled) return yield* Effect.fail(unavailable());
+    const configured = (yield* settings.getSettings).hostedWorkspaceUrl;
+    const origin = configured ? normalizeHostedWorkspaceOrigin(configured) : null;
+    if (!origin) return yield* Effect.fail(unavailable());
+    const connector = (yield* connectors.list()).find((entry) => entry.connectorId === connectorId);
+    if (!connector || connector.transport === "stdio") return yield* Effect.fail(unavailable());
+    let endpoint: URL;
+    try {
+      endpoint = new URL(connector.url);
+    } catch {
+      return yield* Effect.fail(unavailable());
+    }
+    if (
+      endpoint.origin !== origin ||
+      endpoint.username ||
+      endpoint.password ||
+      endpoint.pathname.replace(/\/$/, "") !== "/mcp"
+    ) {
+      return yield* Effect.fail(unavailable());
+    }
+    return yield* connectors.readHostedWorkspace(connectorId);
+  }).pipe(Effect.mapError(unavailable));
+}
+
+export function updateServerSettingsForSession(
+  input: ServerSettingsPatch,
+  settings: Pick<ServerSettingsShape, "updateSettingsView">,
+) {
+  return Effect.gen(function* () {
+    if (input.hostedWorkspaceUrl !== undefined) yield* requireWsOwnerSession;
+    return yield* settings.updateSettingsView(input);
+  });
 }
 
 const MAX_DIAGNOSTIC_CHILD_PROCESSES = 80;
@@ -2770,7 +2823,10 @@ const makeWsRpcHandlersLayer = () =>
         [WS_METHODS.serverGetSettings]: () =>
           rpcEffect(serverSettings.getSettingsView, "Failed to load server settings"),
         [WS_METHODS.serverUpdateSettings]: (input) =>
-          rpcEffect(serverSettings.updateSettingsView(input), "Failed to update server settings"),
+          rpcEffect(
+            updateServerSettingsForSession(input, serverSettings),
+            "Failed to update server settings",
+          ),
         [WS_METHODS.serverRefreshProviders]: () =>
           rpcEffect(
             providerHealth.refresh.pipe(Effect.map((providers) => ({ providers }))),
@@ -2801,8 +2857,25 @@ const makeWsRpcHandlersLayer = () =>
             "Failed to refresh external MCP pairing",
           ),
         [WS_METHODS.serverReadHostedWorkspace]: (input) =>
-          connectorRpc(
-            mcpConnectors.readHostedWorkspace(input.connectorId),
+          rpcEffect(
+            requireConnectorsEnabled.pipe(
+              Effect.andThen(
+                requireLoopbackOwner("").pipe(
+                  Effect.as(true),
+                  Effect.catch(() => Effect.succeed(false)),
+                ),
+              ),
+              Effect.flatMap((isOwner) =>
+                Effect.gen(function* () {
+                  if (isOwner) return yield* mcpConnectors.readHostedWorkspace(input.connectorId);
+                  return yield* readConfiguredHostedWorkspace(
+                    input.connectorId,
+                    serverSettings,
+                    mcpConnectors,
+                  );
+                }),
+              ),
+            ),
             "Failed to read workspace",
           ),
         [WS_METHODS.serverListMcpConnectors]: () => listConnectorsForSession,

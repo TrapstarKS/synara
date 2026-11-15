@@ -4954,6 +4954,7 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
         threadId: parentId,
         input: [],
         turnTrigger: "subagent_completion",
+        ...(context.serviceTier !== undefined ? { serviceTier: context.serviceTier } : {}),
       })
         .catch((error) => {
           if (

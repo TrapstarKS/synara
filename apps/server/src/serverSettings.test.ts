@@ -41,6 +41,74 @@ const runWithSettings = <A, E>(
 ) => Effect.runPromise(effect.pipe(Effect.provide(testLayer)) as Effect.Effect<A, E, never>);
 
 describe("ServerSettingsService", () => {
+  it("leaves the hosted workspace absent until configured", () => {
+    expect(Schema.decodeSync(ServerSettingsSchema)({})).not.toHaveProperty("hostedWorkspaceUrl");
+  });
+
+  it("persists only the shared workspace origin and reloads it", async () => {
+    const result = await runWithSettings(
+      Effect.gen(function* () {
+        const service = yield* ServerSettingsService;
+        const config = yield* ServerConfig;
+        const fs = yield* FileSystem.FileSystem;
+        yield* service.start;
+        yield* service.updateSettings({
+          hostedWorkspaceUrl: " https://Workspace.Example/app?token=private#secret ",
+        });
+        const raw = yield* fs.readFileString(config.settingsPath);
+        const settings = yield* Effect.gen(function* () {
+          const restarted = yield* ServerSettingsService;
+          yield* restarted.start;
+          return yield* restarted.getSettingsView;
+        }).pipe(
+          Effect.provide(
+            ServerSettingsLive.pipe(
+              Layer.provide(Layer.merge(NodeServices.layer, Layer.succeed(ServerConfig, config))),
+            ),
+          ),
+        );
+        return { raw, settings };
+      }),
+    );
+    expect(result.settings.hostedWorkspaceUrl).toBe("https://workspace.example");
+    expect(result.raw).not.toMatch(/private|secret/);
+  });
+
+  it.each([
+    "not a URL",
+    "http://workspace.example",
+    "http://localhost:3000",
+    "https://user:password@workspace.example",
+  ])("rejects invalid workspace settings without replacing the current origin: %s", async (url) => {
+    const result = await Effect.runPromise(
+      Effect.gen(function* () {
+        const service = yield* ServerSettingsService;
+        const error = yield* service.updateSettings({ hostedWorkspaceUrl: url }).pipe(Effect.flip);
+        return { error, settings: yield* service.getSettings };
+      }).pipe(
+        Effect.provide(
+          ServerSettingsService.layerTest({ hostedWorkspaceUrl: "https://workspace.example" }),
+        ),
+      ),
+    );
+    expect(result.error.detail).toBe("Hosted workspace URL must use HTTPS without credentials.");
+    expect(result.settings.hostedWorkspaceUrl).toBe("https://workspace.example");
+  });
+
+  it("keeps an explicit empty workspace URL to override client-local fallback", async () => {
+    const settings = await Effect.runPromise(
+      Effect.gen(function* () {
+        const service = yield* ServerSettingsService;
+        return yield* service.updateSettings({ hostedWorkspaceUrl: " " });
+      }).pipe(
+        Effect.provide(
+          ServerSettingsService.layerTest({ hostedWorkspaceUrl: "https://workspace.example" }),
+        ),
+      ),
+    );
+    expect(settings.hostedWorkspaceUrl).toBe("");
+  });
+
   it("defaults usage-limit recovery off and persists policy invalidation across restart", async () => {
     expect(Schema.decodeSync(ServerSettingsSchema)({})).toMatchObject({
       autoResumeAfterUsageLimits: false,

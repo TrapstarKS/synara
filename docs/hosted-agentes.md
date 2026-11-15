@@ -1,11 +1,16 @@
 # Hosted agentes.chat alongside Synara
 
 Synara can open a separately hosted agentes.chat workspace from **Bots →
-agentes.chat workspace**. Enter its HTTPS URL once on each viewing computer.
+agentes.chat workspace**. The owner saves its HTTPS address on the execution
+computer; paired Remote Control clients receive only that origin automatically.
+Bots remains available when the Hubs sidebar section is hidden.
 On desktop, **Open in Synara** embeds it using a sandboxed browser session with
 no access to Synara’s native bridge. **Connect to Synara agents** adds its official
 MCP through OAuth; workspace tasks and replies then become available to Synara
-agents. Web and mobile retain an external-browser fallback.
+agents. Web, mobile and Remote Control retain an external-browser fallback.
+Their overview can read only the configured workspace through an existing MCP
+connection; connector authorization and address changes remain owner actions.
+Browser logins and notification preferences are not copied between devices.
 
 The two applications keep their own authentication, databases, permissions and
 provider configuration. Opening the workspace does not copy Synara sessions or

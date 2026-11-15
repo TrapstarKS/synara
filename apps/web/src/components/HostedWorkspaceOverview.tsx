@@ -18,7 +18,8 @@ export function HostedWorkspaceOverview() {
   const connector = connectors.data?.find(
     (entry) =>
       entry.transport !== "stdio" &&
-      entry.url === (saved ? new URL("/mcp", saved).href : null) &&
+      (entry.url === (saved ? new URL("/mcp", saved).href : null) ||
+        entry.url === (saved ? new URL(saved).origin : null)) &&
       entry.status === "connected",
   );
   const overview = useQuery({

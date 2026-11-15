@@ -16,14 +16,17 @@ import { serverQueryKeys } from "~/lib/serverReactQuery";
 import { MCP_CONNECTORS_QUERY_KEY } from "~/lib/mcpConnectorsReactQuery";
 import { HostedWorkspaceOverview } from "./HostedWorkspaceOverview";
 let mounted: { unmount(): void | Promise<void> } | null = null;
-async function mount() {
+async function mount(remote = false) {
   const client = new QueryClient({ defaultOptions: { queries: { enabled: false, retry: false } } });
-  client.setQueryData(serverQueryKeys.settings(), DEFAULT_SERVER_SETTINGS_VIEW);
+  client.setQueryData(serverQueryKeys.settings(), {
+    ...DEFAULT_SERVER_SETTINGS_VIEW,
+    ...(remote ? { hostedWorkspaceUrl: "https://workspace.example" } : {}),
+  });
   client.setQueryData(MCP_CONNECTORS_QUERY_KEY, [
     {
       connectorId: "test",
       transport: "http",
-      url: "https://workspace.example/mcp",
+      url: remote ? "https://workspace.example" : "https://workspace.example/mcp",
       status: "connected",
     },
   ]);
@@ -49,7 +52,7 @@ describe("HostedWorkspaceOverview", () => {
     localStorage.removeItem(APP_SETTINGS_STORAGE_KEY);
     localStorage.removeItem("synara:server-settings-migrated:v1");
   });
-  it("shows workspace metadata and opens the exact agent conversation", async () => {
+  it.each([false, true])("opens the exact agent conversation with remote=%s", async (remote) => {
     harness.read.mockResolvedValue({
       agents: [{ id: "lodi", name: "Lodi", handle: "lodi", role: "Helper", canMessage: true }],
       channels: [
@@ -70,7 +73,8 @@ describe("HostedWorkspaceOverview", () => {
         },
       ],
     });
-    await mount();
+    if (remote) localStorage.removeItem(APP_SETTINGS_STORAGE_KEY);
+    await mount(remote);
     await expect
       .element(page.getByRole("heading", { name: "Agents", exact: true }))
       .toBeInTheDocument();

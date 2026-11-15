@@ -31,6 +31,7 @@ import {
   settingsChangedBeyondNewThreadDefaults,
 } from "@synara/shared/serverSettings";
 import { isRetiredCodexExecutable } from "@synara/shared/codexExecutable";
+import { normalizeHostedWorkspaceOrigin } from "@synara/shared/hostedWorkspace";
 import {
   Cause,
   Deferred,
@@ -524,8 +525,21 @@ function normalizeSettings(
     preserveRedactedProviderInstanceEnvironment(current, patch),
   );
   const next = applyServerSettingsPatch(current, preservedPatch);
+  const hostedWorkspaceUrl = next.hostedWorkspaceUrl?.trim();
+  const hostedWorkspaceOrigin = hostedWorkspaceUrl
+    ? normalizeHostedWorkspaceOrigin(hostedWorkspaceUrl)
+    : hostedWorkspaceUrl;
+  if (hostedWorkspaceOrigin === null) {
+    return Effect.fail(
+      new ServerSettingsError({
+        settingsPath,
+        detail: "Hosted workspace URL must use HTTPS without credentials.",
+      }),
+    );
+  }
   return Schema.decodeUnknownEffect(ServerSettings)({
     ...next,
+    ...(hostedWorkspaceOrigin !== undefined ? { hostedWorkspaceUrl: hostedWorkspaceOrigin } : {}),
     usageLimitRecoveryEpoch:
       current.usageLimitRecoveryEpoch +
       (current.autoResumeAfterUsageLimits && !next.autoResumeAfterUsageLimits ? 1 : 0),
@@ -688,9 +702,24 @@ function decodeSettingsFromJson(settingsPath: string, raw: string) {
     if (decoded._tag === "Failure") {
       return { _tag: "Failure" as const, error: Cause.pretty(decoded.cause) };
     }
+    const hostedWorkspaceUrl = decoded.value.hostedWorkspaceUrl?.trim();
+    const hostedWorkspaceOrigin = hostedWorkspaceUrl
+      ? normalizeHostedWorkspaceOrigin(hostedWorkspaceUrl)
+      : hostedWorkspaceUrl;
+    if (hostedWorkspaceOrigin === null) {
+      return {
+        _tag: "Failure" as const,
+        error: "Hosted workspace URL must use HTTPS without credentials.",
+      };
+    }
     return {
       _tag: "Success" as const,
-      value: decoded.value,
+      value: {
+        ...decoded.value,
+        ...(hostedWorkspaceOrigin !== undefined
+          ? { hostedWorkspaceUrl: hostedWorkspaceOrigin }
+          : {}),
+      },
       revision:
         envelope && Number.isSafeInteger(envelope.revision) && Number(envelope.revision) >= 0
           ? Number(envelope.revision)
