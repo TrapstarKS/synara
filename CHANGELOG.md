@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.0.28] — 2026-11-15
+
+### Fixed
+
+- Keep Synara's authenticated MCP tools available when Codex opens, resumes or forks a thread. Thread configuration previously removed the internal server, leaving agents without cross-thread messaging tools and causing unauthenticated fallback requests to return 401.
+- Remove formatting-only whitespace from new Synara tool JSON results without changing text, images, fields or pagination. Hub context includes the shared memory index once.
+
+### Added
+
+- Settings → Storage shows local usage by category and previews cleanup of eligible inactive worktrees, conversations, caches, logs and snapshots, with safeguards for active work and uncommitted changes.
+- A Bots dashboard for existing Hub coordinators, with configuration, conversation access and pause/resume controls. It uses the existing Hub and automation runtime.
+
 ## [1.0.27] — 2026-11-12
 
 ### Improved
