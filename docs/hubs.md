@@ -7,6 +7,9 @@ same instructions and memory, and files the threads deliver land in one shared L
 A hub does not need a repository. It works just as well for research, writing, planning, or any
 other non-code work.
 
+The [Bots dashboard](./bots.md) gives coordinators a dedicated entry point, with
+connected-service setup and scheduled routines using the same Hub runtime.
+
 > **Stable and Beta.** Hubs are available in Synara 1.0.2 Stable and Synara Beta.
 > Each app keeps its own Hubs, chats, settings, and data home; Beta data is not copied back to Stable.
 

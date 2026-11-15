@@ -4,11 +4,18 @@
 // Layer: Group settings dialog
 // Exports: GroupSettingsDialog
 
-import type { ModelSelection, ProjectAgentOverview, ProjectId } from "@synara/contracts";
-import { useEffect, useRef, useState, type ComponentType } from "react";
+import type {
+  AutomationId,
+  ModelSelection,
+  ProjectAgentOverview,
+  ProjectId,
+  ThreadId,
+} from "@synara/contracts";
+import { useNavigate } from "@tanstack/react-router";
+import { useEffect, useMemo, useRef, useState, type ComponentType } from "react";
 
 import { createCentralIconComponent } from "~/lib/central-icons";
-import { FolderOpenIcon } from "~/lib/icons";
+import { ClockIcon, FolderOpenIcon, McpIcon } from "~/lib/icons";
 import { SidebarLeadingIcon } from "~/components/SidebarLeadingIcon";
 import {
   AlertDialog,
@@ -50,9 +57,11 @@ import { useStore } from "~/store";
 import { useWorkspacePathsStore } from "~/workspacePathsStore";
 
 import { GroupEnvironmentSection } from "./GroupEnvironmentSection";
+import { GroupConnectionsSection } from "./GroupConnectionsSection";
 import { GroupGeneralSection } from "./GroupGeneralSection";
 import { GroupLifecycleSection } from "./GroupLifecycleSection";
 import { GroupMemorySection } from "./GroupMemorySection";
+import { GroupRoutinesSection } from "./GroupRoutinesSection";
 import { GroupPluginsSection } from "./GroupPluginsSection";
 import {
   GROUP_SETTINGS_SECTION_LABELS,
@@ -78,6 +87,8 @@ const GROUP_SETTINGS_SECTION_ICONS: Record<
   memory: createCentralIconComponent("brain"),
   environment: FolderOpenIcon,
   plugins: createCentralIconComponent("plugin-1"),
+  connections: McpIcon,
+  routines: ClockIcon,
 };
 
 export function GroupSettingsDialog(props: {
@@ -96,6 +107,7 @@ export function GroupSettingsDialog(props: {
   readonly onSaved?: ((overview: ProjectAgentOverview) => void) | undefined;
 }) {
   const { t } = useTranslation();
+  const navigate = useNavigate();
 
   const agent = useProjectAgent({ projectId: props.projectId, enabled: props.open });
   const homeDir = useWorkspacePathsStore((store) => store.homeDir);
@@ -130,6 +142,17 @@ export function GroupSettingsDialog(props: {
   const seededNameRef = useRef(props.projectName);
 
   const config = agent.overview?.config ?? null;
+  const memberThreadIds = useMemo(() => {
+    const ids = new Set<ThreadId>();
+    for (const task of agent.tasks) {
+      if (task.assignedThreadId) ids.add(task.assignedThreadId);
+    }
+    for (const entry of agent.threads) {
+      if (!entry.excluded && !entry.archived) ids.add(entry.threadId);
+    }
+    if (config?.coordinatorThreadId) ids.add(config.coordinatorThreadId);
+    return ids;
+  }, [agent.tasks, agent.threads, config?.coordinatorThreadId]);
 
   useEffect(() => {
     if (props.open && !openRef.current) {
@@ -397,7 +420,11 @@ export function GroupSettingsDialog(props: {
                           <SectionIcon className={SETTINGS_SIDEBAR_ICON_CLASS_NAME} />
                         </SidebarLeadingIcon>
                         <span className={SETTINGS_SIDEBAR_ITEM_LABEL_CLASS_NAME}>
-                          {GROUP_SETTINGS_SECTION_LABELS[id]}
+                          {id === "connections"
+                            ? t("bots:connections")
+                            : id === "routines"
+                              ? t("bots:routines")
+                              : GROUP_SETTINGS_SECTION_LABELS[id]}
                         </span>
                         {dirtySections.has(id) ? (
                           <span
@@ -460,6 +487,27 @@ export function GroupSettingsDialog(props: {
                     setDraft((current) => (current ? { ...current, ...patch } : current))
                   }
                 />
+              ) : section === "connections" ? (
+                <GroupConnectionsSection />
+              ) : section === "routines" ? (
+                agent.overview?.configured === true ? (
+                  <GroupRoutinesSection
+                    projectId={props.projectId}
+                    memberThreadIds={memberThreadIds}
+                    onOpenAutomation={(automationId) => {
+                      props.onOpenChange(false);
+                      void navigate({
+                        to: "/automations/$automationId",
+                        params: { automationId: automationId as AutomationId },
+                      });
+                    }}
+                    onNavigateToAutomations={() => props.onOpenChange(false)}
+                  />
+                ) : (
+                  <p className="text-ui text-muted-foreground" role="status">
+                    {t("bots:routinesSaveFirst")}
+                  </p>
+                )
               ) : (
                 <GroupPluginsSection workspacePath={props.workspacePath} />
               )}

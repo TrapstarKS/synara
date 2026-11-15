@@ -15,7 +15,14 @@ import { isDefaultGroupCoordinatorName } from "../../../lib/groupCoordinatorName
 import { getFormatLocale } from "~/i18n";
 import { deepEqualJson } from "../../../storeNormalization";
 
-export const GROUP_SETTINGS_SECTIONS = ["general", "memory", "environment", "plugins"] as const;
+export const GROUP_SETTINGS_SECTIONS = [
+  "general",
+  "memory",
+  "environment",
+  "plugins",
+  "connections",
+  "routines",
+] as const;
 export type GroupSettingsSection = (typeof GROUP_SETTINGS_SECTIONS)[number];
 
 export const GROUP_SETTINGS_SECTION_LABELS: Record<GroupSettingsSection, string> = {
@@ -23,6 +30,8 @@ export const GROUP_SETTINGS_SECTION_LABELS: Record<GroupSettingsSection, string>
   memory: "Memory",
   environment: "Environment",
   plugins: "Plugins",
+  connections: "Connections",
+  routines: "Routines",
 };
 
 export const GROUP_NAME_MAX_CHARS = 160;

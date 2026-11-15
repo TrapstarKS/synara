@@ -36,5 +36,18 @@
   "pause": "暂停",
   "resume": "恢复",
   "pauseFailed": "无法暂停机器人",
-  "resumeFailed": "无法恢复机器人"
+  "resumeFailed": "无法恢复机器人",
+  "connections": "连接",
+  "connectionsScopeNote": "MCP 连接保存在此电脑上，所有机器人和新的提供方会话均可共用。",
+  "connectionsDialogDescription": "管理机器人可从此电脑连接的服务。",
+  "starterTasksTitle": "入门任务",
+  "starterTasksDescription": "连接所需服务后，可以让机器人尝试这些任务。",
+  "starterTaskUnreadEmail": "总结未读邮件",
+  "starterTaskAgenda": "准备今天的日程",
+  "starterTaskFindDocument": "查找文档",
+  "routines": "例程",
+  "routinesIntro": "为此机器人及其协调员或成员线程安排任务。",
+  "routinesSaveFirst": "请先保存此机器人，再查看或创建例程。",
+  "routinesLoadError": "无法加载例程，请重试。",
+  "manageRoutines": "创建或管理例程"
 }

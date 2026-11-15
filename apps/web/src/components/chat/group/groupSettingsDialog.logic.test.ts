@@ -578,6 +578,8 @@ describe("character counters and section guards", () => {
 
   it("validates section names", () => {
     expect(isGroupSettingsSection("memory")).toBe(true);
+    expect(isGroupSettingsSection("connections")).toBe(true);
+    expect(isGroupSettingsSection("routines")).toBe(true);
     expect(isGroupSettingsSection("nope")).toBe(false);
   });
 });

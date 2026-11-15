@@ -11,14 +11,23 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Button } from "~/components/ui/button";
 import { Spinner } from "~/components/ui/spinner";
 import { GroupSettingsDialog } from "~/components/chat/group/GroupSettingsDialog";
+import { GroupConnectionsSection } from "~/components/chat/group/GroupConnectionsSection";
 import { resolveCoordinatorAppearance } from "~/components/chat/group/coordinatorAppearance";
 import { useProjectAgent } from "~/components/chat/project/useProjectAgent";
 import { useProjectAgentSummaries } from "~/components/chat/project/useProjectAgentSummaries";
 import { RouteInsetSurface } from "~/components/RouteInsetSurface";
 import { RouteSurface, RouteSurfaceHeader } from "~/components/RouteSurface";
 import { RenameDialog } from "~/components/RenameDialog";
+import {
+  Dialog,
+  DialogDescription,
+  DialogHeader,
+  DialogPanel,
+  DialogPopup,
+  DialogTitle,
+} from "~/components/ui/dialog";
 import { activateThreadWhenHydrated } from "~/components/SidebarGroupsSurface.logic";
-import { ArrowUpRightIcon, PauseIcon, PlayIcon, AddPlusIcon } from "~/lib/icons";
+import { ArrowUpRightIcon, PauseIcon, PlayIcon, AddPlusIcon, McpIcon } from "~/lib/icons";
 import { collectGroupProjectIds, createGroupProject } from "~/lib/groupProjects";
 import { cn } from "~/lib/utils";
 import { toastManager } from "~/components/ui/toast";
@@ -52,6 +61,7 @@ export function BotsDashboard() {
   const groupsWorkspaceRoot = useWorkspacePathsStore((state) => state.groupsWorkspaceRoot);
   const { summariesByProjectId, loaded, membersLoaded, refresh } = useProjectAgentSummaries();
   const [createOpen, setCreateOpen] = useState(false);
+  const [connectionsOpen, setConnectionsOpen] = useState(false);
   const [settingsTarget, setSettingsTarget] = useState<SettingsTarget | null>(null);
   const [summaryLoadExpired, setSummaryLoadExpired] = useState(false);
   const [summaryLoadAttempt, setSummaryLoadAttempt] = useState(0);
@@ -148,6 +158,15 @@ export function BotsDashboard() {
             <Button
               size="sm"
               shape="capsule"
+              variant="outline"
+              onClick={() => setConnectionsOpen(true)}
+            >
+              <McpIcon className="size-3.5" />
+              {t("bots:connections")}
+            </Button>
+            <Button
+              size="sm"
+              shape="capsule"
               className="ml-auto"
               disabled={!groupsWorkspaceRoot}
               onClick={() => setCreateOpen(true)}
@@ -186,6 +205,8 @@ export function BotsDashboard() {
                 </Link>
               </div>
             </section>
+
+            <StarterTasksSection />
 
             <section aria-labelledby="bots-list-heading" className="flex flex-col gap-4">
               <div className="flex min-w-0 items-end justify-between gap-3 px-1">
@@ -270,6 +291,18 @@ export function BotsDashboard() {
         </main>
       </RouteSurface>
 
+      <Dialog open={connectionsOpen} onOpenChange={setConnectionsOpen}>
+        <DialogPopup className="h-[min(90vh,900px)] max-w-6xl">
+          <DialogHeader className="border-b border-[color:var(--color-border-light)] px-5 pb-3">
+            <DialogTitle>{t("bots:connections")}</DialogTitle>
+            <DialogDescription>{t("bots:connectionsDialogDescription")}</DialogDescription>
+          </DialogHeader>
+          <DialogPanel className="min-h-0">
+            <GroupConnectionsSection showHeading={false} />
+          </DialogPanel>
+        </DialogPopup>
+      </Dialog>
+
       <RenameDialog
         open={createOpen}
         title={t("bots:createBot")}
@@ -305,6 +338,41 @@ export function BotsDashboard() {
         />
       ) : null}
     </RouteInsetSurface>
+  );
+}
+
+function StarterTasksSection() {
+  const { t } = useTranslation();
+  const tasks = [
+    t("bots:starterTaskUnreadEmail"),
+    t("bots:starterTaskAgenda"),
+    t("bots:starterTaskFindDocument"),
+  ];
+
+  return (
+    <section
+      aria-labelledby="bots-starter-tasks-heading"
+      className="rounded-2xl border border-border/70 bg-background/45 p-4 sm:p-5"
+    >
+      <div className="mb-3">
+        <h2 id="bots-starter-tasks-heading" className="text-ui-lg font-semibold text-foreground">
+          {t("bots:starterTasksTitle")}
+        </h2>
+        <p className="mt-0.5 text-ui-sm text-muted-foreground">
+          {t("bots:starterTasksDescription")}
+        </p>
+      </div>
+      <ul className="flex flex-wrap gap-2">
+        {tasks.map((task) => (
+          <li
+            key={task}
+            className="rounded-full border border-border/60 bg-muted/35 px-3 py-1.5 text-ui-sm text-foreground"
+          >
+            {task}
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }
 

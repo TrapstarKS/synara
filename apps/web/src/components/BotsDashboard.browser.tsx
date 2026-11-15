@@ -110,6 +110,15 @@ vi.mock("~/components/chat/group/GroupSettingsDialog", () => ({
     ) : null,
 }));
 
+vi.mock("~/components/chat/group/GroupConnectionsSection", () => ({
+  GroupConnectionsSection: () => (
+    <div data-testid="bot-connections-settings">
+      MCP connections are saved on this computer and shared by every bot and new provider session
+      here.
+    </div>
+  ),
+}));
+
 import type { CSSProperties } from "react";
 
 import { BotsDashboard } from "./BotsDashboard";
@@ -303,6 +312,27 @@ describe("BotsDashboard", () => {
         params: { threadId: NEW_THREAD_ID },
       }),
     );
+  });
+
+  it("opens shared connector settings from the dashboard and shows starter task examples", async () => {
+    await mount();
+
+    await expect.element(page.getByRole("heading", { name: "Starter tasks" })).toBeInTheDocument();
+    await expect.element(page.getByText("Summarize unread email")).toBeInTheDocument();
+    await expect.element(page.getByText("Prepare today's agenda")).toBeInTheDocument();
+    await expect.element(page.getByText("Find a document")).toBeInTheDocument();
+
+    await page.getByRole("button", { name: "Connections", exact: true }).click();
+    await expect
+      .element(page.getByRole("dialog").getByTestId("bot-connections-settings"))
+      .toBeInTheDocument();
+    await expect
+      .element(
+        page.getByText("Manage the services bots can connect to from this computer.", {
+          exact: true,
+        }),
+      )
+      .toBeInTheDocument();
   });
 
   it("keeps the bot card within a 320px viewport", async () => {

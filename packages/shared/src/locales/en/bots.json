@@ -36,5 +36,18 @@
   "pause": "Pause",
   "resume": "Resume",
   "pauseFailed": "Unable to pause bot",
-  "resumeFailed": "Unable to resume bot"
+  "resumeFailed": "Unable to resume bot",
+  "connections": "Connections",
+  "connectionsScopeNote": "MCP connections are saved on this computer and shared by every bot and new provider session here.",
+  "connectionsDialogDescription": "Manage the services bots can connect to from this computer.",
+  "starterTasksTitle": "Starter tasks",
+  "starterTasksDescription": "Try these with a bot after connecting the services they need.",
+  "starterTaskUnreadEmail": "Summarize unread email",
+  "starterTaskAgenda": "Prepare today's agenda",
+  "starterTaskFindDocument": "Find a document",
+  "routines": "Routines",
+  "routinesIntro": "Scheduled tasks for this bot and its coordinator or member threads.",
+  "routinesSaveFirst": "Save this bot before viewing or creating its routines.",
+  "routinesLoadError": "Could not load routines. Try again.",
+  "manageRoutines": "Create or manage routines"
 }

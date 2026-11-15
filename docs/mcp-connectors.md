@@ -20,7 +20,7 @@ call into Synara.
 
 | Step     | What happens                                                                                                                                                                                                                                                                                             |
 | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Connect  | The server sends an unauthenticated MCP `initialize` to the connector URL. A valid JSON-RPC initialize result means no sign-in is needed. Existing OAuth connections retain their credentials if initialization is public. A 401 starts OAuth.                                                           |
+| Connect  | The server sends an unauthenticated MCP `initialize` to the connector URL. A valid JSON-RPC initialize result normally means no sign-in is needed; Google presets explicitly require OAuth because their catalogs are public. Existing OAuth connections retain their credentials. A 401 starts OAuth.   |
 | Sign-in  | The MCP SDK's OAuth client discovers the protected-resource and authorization-server metadata, registers Synara with Dynamic Client Registration, and builds a PKCE (S256) authorization URL with a single-use `state` and the RFC 8707 `resource`. The web app opens it in the default browser.         |
 | Callback | The browser returns to `GET /oauth/mcp/callback` on Synara's loopback port. The `state` is the only authority (the browser carries no Synara session); it expires after ten minutes. The code is exchanged for tokens.                                                                                   |
 | Storage  | All connectors and their tokens are one entry (`mcp-connectors`) in the server secret store: a `0600` file under the Synara home. Tokens never reach the web app or provider processes.                                                                                                                  |
@@ -51,9 +51,9 @@ elicitation requests other than tool approvals.
 
 ## Catalog
 
-The presets live in `packages/shared/src/mcpConnectors.ts`. Each one was checked against the live
-server: it either answers anonymously (Hugging Face) or accepts dynamic registration from an
-unknown client. Vercel documents that it admits only clients it has reviewed, yet a full sign-in
+The presets live in `packages/shared/src/mcpConnectors.ts`. Hosted presets support anonymous
+access or OAuth. Google and Slack require the user's own OAuth app; the remaining OAuth presets
+use dynamic registration. Vercel documents that it admits only clients it has reviewed, yet a full sign-in
 from Synara succeeded on 2026-10-14; its consent page names Synara "An MCP client" until Vercel
 approves it through its [client review form](https://forms.gle/FQ3nYPbovoHvbfmz9). Todoist
 (`ai.todoist.net/mcp`) accepted a test registration from Synara on 2026-10-14. Slack registers no
@@ -154,10 +154,29 @@ See [Vercel’s scope reference](https://vercel.com/docs/sign-in-with-vercel/sco
 - Connecting needs a loopback-only instance, because the OAuth redirect targets this machine's
   loopback port. The desktop picks a new port per launch, so every sign-in registers a fresh
   client.
-- A user's own OAuth app (Slack) accepts only the redirect URL registered with it, and that URL
+- A user's own OAuth app (Google or Slack) accepts only the redirect URL registered with it, and that URL
   carries the current port. After the desktop restarts, reconnecting fails until the app's
   redirect URL is updated to the one the connect dialog shows.
 - The MCP 2026-07-28 revision prefers Client ID Metadata Documents over Dynamic Client
   Registration. Supporting it needs a hosted client metadata document on a Synara domain.
 - Disconnecting invalidates pending sign-ins, deletes the tokens locally and attempts RFC 7009 revocation when the server
   advertises a revocation endpoint.
+
+## Direct Google Workspace
+
+The Google catalog uses Google's own MCP servers, with a separate connection
+for Gmail, Drive, Calendar, Docs, Sheets, Slides, Contacts, Chat and Classroom.
+They require Google's Developer Preview access and the user's own OAuth web
+application. See [Bots and Google setup](./bots.md#google-directly).
+
+Google serves `initialize` and `tools/list` publicly. Synara still requires OAuth
+before recording these presets as connected: discovering a schema is not access
+to the account. The authorization request selects the preset's service-specific
+scopes rather than every scope in discovery, adds `access_type=offline` and
+`prompt=consent` only on Google's authorization origin, and keeps refresh-token
+rotation in the existing secret-store path.
+
+A remote server requesting an unsupported client method such as
+`elicitation/create` during an SSE call now produces a prompt error instead of
+waiting for the full timeout or silently approving it. The proxy does not run
+sensitive actions on the user's behalf without the supported confirmation path.

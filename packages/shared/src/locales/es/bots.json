@@ -36,5 +36,18 @@
   "pause": "Pausar",
   "resume": "Reanudar",
   "pauseFailed": "No se pudo pausar el bot",
-  "resumeFailed": "No se pudo reanudar el bot"
+  "resumeFailed": "No se pudo reanudar el bot",
+  "connections": "Conexiones",
+  "connectionsScopeNote": "Las conexiones MCP se guardan en este equipo y se comparten con todos los bots y las nuevas sesiones de proveedor.",
+  "connectionsDialogDescription": "Administra los servicios a los que pueden conectarse los bots desde este equipo.",
+  "starterTasksTitle": "Tareas para empezar",
+  "starterTasksDescription": "Prueba estas tareas con un bot después de conectar los servicios que necesitan.",
+  "starterTaskUnreadEmail": "Resumir los correos sin leer",
+  "starterTaskAgenda": "Preparar la agenda de hoy",
+  "starterTaskFindDocument": "Buscar un documento",
+  "routines": "Rutinas",
+  "routinesIntro": "Tareas programadas para este bot y sus hilos de coordinación o miembros.",
+  "routinesSaveFirst": "Guarda este bot antes de ver o crear sus rutinas.",
+  "routinesLoadError": "No se pudieron cargar las rutinas. Inténtalo de nuevo.",
+  "manageRoutines": "Crear o administrar rutinas"
 }

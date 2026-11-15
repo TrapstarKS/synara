@@ -11,6 +11,20 @@ const PROJECT_ID = ProjectId.makeUnsafe("project-group-1");
 const LINKED_ID = ProjectId.makeUnsafe("project-linked");
 const CANDIDATE_ID = ProjectId.makeUnsafe("project-candidate");
 
+const automationHarness = vi.hoisted(() => ({
+  navigate: vi.fn(),
+  closeDialog: vi.fn(),
+  useAutomations: vi.fn(),
+  refetch: vi.fn(),
+  automations: {
+    data: { definitions: [] as Array<Record<string, unknown>> },
+    isLoading: false,
+    refetch: vi.fn(),
+    updateMutation: { isPending: false, mutate: vi.fn() },
+    runsByAutomationId: new Map(),
+  },
+}));
+
 const api = vi.hoisted(() => {
   const readDocumentResult = {
     head: {
@@ -71,10 +85,65 @@ vi.mock("~/components/PluginLibrary", () => ({
   PluginLibrary: () => <div data-testid="plugin-library-stub">PluginLibrary stub</div>,
 }));
 
+vi.mock("~/components/settings/McpConnectorsSettingsPanel", () => ({
+  McpConnectorsSettingsPanel: () => <div data-testid="mcp-connectors-settings-stub" />,
+}));
+
+vi.mock("@tanstack/react-router", async (importOriginal) => {
+  const original = await importOriginal<typeof import("@tanstack/react-router")>();
+  return {
+    ...original,
+    useNavigate: () => automationHarness.navigate,
+    Link: (props: {
+      to: string;
+      className?: string;
+      onClick?: () => void;
+      children: React.ReactNode;
+    }) => (
+      <a
+        href={props.to}
+        className={props.className}
+        onClick={(event) => {
+          event.preventDefault();
+          props.onClick?.();
+        }}
+      >
+        {props.children}
+      </a>
+    ),
+  };
+});
+
+vi.mock("~/routes/-automations.shared", () => ({
+  automationQueryKey: ["automations"],
+  useAutomations: () => automationHarness.useAutomations(),
+}));
+
+vi.mock("~/components/chat/project/GroupOverview", () => ({
+  GroupAutomationsSection: (props: {
+    definitions: Array<{ id: string; name: string }>;
+    onOpenAutomation: (automationId: string) => void;
+  }) => (
+    <div data-testid="routines-list">
+      {props.definitions.map((definition) => (
+        <button
+          key={definition.id}
+          type="button"
+          onClick={() => props.onOpenAutomation(definition.id)}
+        >
+          {definition.name}
+        </button>
+      ))}
+    </div>
+  ),
+}));
+
 import { makeProject } from "~/storeTestFixtures";
 import { useStore } from "~/store";
 
 import { GroupSettingsDialog } from "./GroupSettingsDialog";
+
+let queryClientForDialog: QueryClient | null = null;
 
 function overview(overrides: Partial<ProjectAgentOverview> = {}): ProjectAgentOverview {
   return {
@@ -115,6 +184,7 @@ function overview(overrides: Partial<ProjectAgentOverview> = {}): ProjectAgentOv
 
 function renderDialog(props: Partial<Parameters<typeof GroupSettingsDialog>[0]> = {}) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  queryClientForDialog = queryClient;
   return render(
     <QueryClientProvider client={queryClient}>
       <GroupSettingsDialog
@@ -134,6 +204,9 @@ function renderDialog(props: Partial<Parameters<typeof GroupSettingsDialog>[0]> 
 describe("GroupSettingsDialog", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    automationHarness.useAutomations.mockReturnValue(automationHarness.automations);
+    automationHarness.automations.data.definitions = [];
+    automationHarness.automations.isLoading = false;
     api.projectAgent.getOverview.mockResolvedValue(overview());
     api.projectAgent.configure.mockResolvedValue(overview());
     useStore.setState({ projects: [], sidebarThreadSummaryById: {} });
@@ -152,6 +225,97 @@ describe("GroupSettingsDialog", () => {
 
     await page.getByRole("button", { name: "Plugins" }).click();
     await expect.element(page.getByTestId("plugin-library-stub")).toBeInTheDocument();
+
+    await page.getByRole("button", { name: "Connections" }).click();
+    await expect.element(page.getByTestId("mcp-connectors-settings-stub")).toBeInTheDocument();
+    await expect
+      .element(
+        page.getByText(/saved on this computer and shared by every bot and new provider session/i),
+      )
+      .toBeInTheDocument();
+
+    await page.getByRole("button", { name: "Routines" }).click();
+    await expect
+      .element(page.getByRole("link", { name: "Create or manage routines" }))
+      .toBeInTheDocument();
+  });
+
+  it("scopes routines to the bot and coordinator threads, then opens the selected routine", async () => {
+    const coordinatorId = ThreadId.makeUnsafe("thread-1");
+    automationHarness.automations.data.definitions = [
+      {
+        id: "automation-project",
+        name: "Project routine",
+        projectId: PROJECT_ID,
+        sourceThreadId: null,
+        targetThreadId: null,
+        archivedAt: null,
+      },
+      {
+        id: "automation-coordinator",
+        name: "Coordinator routine",
+        projectId: ProjectId.makeUnsafe("other-project"),
+        sourceThreadId: coordinatorId,
+        targetThreadId: null,
+        archivedAt: null,
+      },
+      {
+        id: "automation-unrelated",
+        name: "Unrelated routine",
+        projectId: ProjectId.makeUnsafe("other-project"),
+        sourceThreadId: null,
+        targetThreadId: null,
+        archivedAt: null,
+      },
+    ];
+    const screen = await renderDialog({ onOpenChange: automationHarness.closeDialog });
+
+    await page.getByRole("button", { name: "Routines" }).click();
+    await expect.element(page.getByRole("button", { name: "Project routine" })).toBeInTheDocument();
+    await expect
+      .element(page.getByRole("button", { name: "Coordinator routine" }))
+      .toBeInTheDocument();
+    await expect.element(page.getByText("Unrelated routine")).not.toBeInTheDocument();
+
+    await page.getByRole("button", { name: "Project routine" }).click();
+    expect(automationHarness.closeDialog).toHaveBeenCalledWith(false);
+    expect(automationHarness.navigate).toHaveBeenCalledWith({
+      to: "/automations/$automationId",
+      params: { automationId: "automation-project" },
+    });
+    await screen.unmount();
+  });
+
+  it("shows setup guidance without loading routines for an unconfigured bot", async () => {
+    api.projectAgent.getOverview.mockResolvedValue(overview({ configured: false, config: null }));
+    await renderDialog({ mode: "onboarding" });
+    automationHarness.useAutomations.mockClear();
+
+    await page.getByRole("button", { name: "Routines" }).click();
+
+    await expect
+      .element(page.getByText("Save this bot before viewing or creating its routines."))
+      .toBeInTheDocument();
+    expect(automationHarness.useAutomations).not.toHaveBeenCalled();
+  });
+
+  it("shows a retry state when routines fail to load", async () => {
+    await renderDialog();
+    await queryClientForDialog!
+      .fetchQuery({
+        queryKey: ["automations"],
+        queryFn: async () => {
+          throw new Error("unavailable");
+        },
+      })
+      .catch(() => undefined);
+
+    await page.getByRole("button", { name: "Routines" }).click();
+    await expect
+      .element(page.getByRole("alert").getByText("Could not load routines. Try again."))
+      .toBeInTheDocument();
+    await page.getByRole("button", { name: "Try again" }).click();
+    expect(automationHarness.automations.refetch).toHaveBeenCalledOnce();
   });
 
   it("opens at initialSection when provided", async () => {
