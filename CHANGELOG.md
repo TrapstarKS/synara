@@ -1,5 +1,21 @@
 # Changelog
 
+## [1.0.31] — 2026-11-15
+
+### Added
+
+- Bots can open an independently hosted agentes.chat workspace using a saved HTTPS address. Its accounts and data remain separate from Synara.
+- Bot settings can grant all, selected or no Synara-managed MCP connectors. Coordinators and workers inherit the same selection; revoking access blocks subsequent proxy calls in running sessions.
+
+### Fixed
+
+- Filter connector tool catalogs before provider startup and preserve connector restrictions when credentials rotate. Orphaned bot workers keep restricted access after their bot is removed.
+- Cancel delayed Codex and Antigravity startup before launching a provider process, and release credentials acquired during the cancellation.
+
+### Documentation
+
+- Document separate hosting, direct Google integration without Composio, persistent credentials, backups and the boundary between native Bots and agentes.chat.
+
 ## [1.0.30] — 2026-11-15
 
 ### Added
