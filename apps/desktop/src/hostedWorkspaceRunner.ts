@@ -5,6 +5,7 @@ import * as Path from "node:path";
 import type { DesktopHostedRunnerState } from "@synara/contracts";
 import { normalizeHostedWorkspaceUrl } from "@synara/shared/hostedWorkspace";
 import { spawnProcess } from "@synara/shared/processRuntime";
+import { prepareHostedRunnerTools } from "./hostedRunnerTools";
 
 const MAX_BUNDLE = 32 * 1024 * 1024;
 const MAX_LINE = 1024 * 1024;
@@ -268,6 +269,10 @@ export class HostedWorkspaceRunner {
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
     }
+    const environment = await prepareHostedRunnerTools(
+      home,
+      hostedRunnerEnvironment(Path.join(home, "profile")),
+    );
     this.emit({ status: "starting", error: null });
     const ready = new Promise<void>((resolve, reject) => {
       this.readyResolve = resolve;
@@ -281,7 +286,7 @@ export class HostedWorkspaceRunner {
         [entry, "app", "--home", stateHome],
         {
           cwd: home,
-          env: hostedRunnerEnvironment(Path.join(home, "profile")),
+          env: environment,
           stdio: "pipe",
           requireExecutable: true,
         },
