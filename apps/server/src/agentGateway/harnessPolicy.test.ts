@@ -10,6 +10,14 @@ import {
 } from "./harnessPolicy.ts";
 
 describe("Synara harness policy", () => {
+  it("keeps independent recurring checks out of growing conversations", () => {
+    const policy = renderSynaraHarnessPolicy({ gatewayControlAvailable: true });
+    assert.include(policy, "Independent checks: standalone + brief memory");
+    assert.include(policy, "inspect changes only");
+    assert.include(policy, "Dedicated/heartbeat keeps growing context");
+    assert.include(policy, "No model calls to keep caches warm");
+  });
+
   it("defers duplicate automation authoring text while preserving tool routing and run rules", () => {
     const inline = renderSynaraHarnessPolicy({ gatewayControlAvailable: true });
     const deferred = renderSynaraHarnessPolicy({

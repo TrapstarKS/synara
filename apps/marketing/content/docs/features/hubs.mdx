@@ -9,6 +9,12 @@ description: Coordinate related work across agents and repositories with shared 
 
 Hubs are available in **Synara 1.0.2 Stable** and **Synara Beta**. A Hub combines one coordinator conversation, worker chats, shared context, and a Library of delivered files. It can cover several repositories or work without a repository for research, writing, and planning.
 
+## Bots
+
+Open **Bots** in the sidebar to see Hub coordinators together, open their conversations, or configure them. Each bot uses its Hub's existing instructions, memory, linked projects, provider account and lifecycle controls. Creating or configuring one does not start a model turn. **Automations** schedules its recurring work; the computer executing that work must be running.
+
+Keep the coordinator's memory focused on decisions, constraints and current work. Give independent investigations their own worker conversations and bring back concise results. A single long conversation still sends its active history to the model on every request, even when most of it is cached. The memory index is included once per Hub context packet; automatic thread notes remain separate.
+
 ## Create a Hub
 
 Open **Hubs → New hub**, name it, and finish setup. Choose coordinator and thread models in **General**, add shared instructions in **Memory**, and link repositories in **Environment**. Setup alone does not launch a model; send the coordinator your first request when ready. If the Hubs destination is hidden, enable it in **Settings → Sidebar sections**.

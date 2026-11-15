@@ -4465,6 +4465,47 @@ it.effect("shows the hub goal once when the active goal repeats it", () => {
   }).pipe(Effect.provide(harness.layer));
 });
 
+it.effect("includes the memory index once while keeping automatic thread notes", () => {
+  const harness = makeTestLayer();
+  return Effect.gen(function* () {
+    const service = yield* ProjectAgentService;
+    const overview = yield* service.configure(
+      {
+        requestId: "req-memory-dedup",
+        projectId: groupId,
+        coordinatorModelSelection: modelSelection,
+        autoMemoryEnabled: true,
+      },
+      { kind: "user" },
+    );
+    const coordinatorThreadId = overview.config!.coordinatorThreadId!;
+    const memoryIndex = "# Memory\n\nUNIQUE-HUB-MEMORY-INDEX";
+    const threadMemory = "# Thread notes\n\nUNIQUE-HUB-THREAD-NOTE";
+    for (const [logicalPath, content] of [
+      [MEMORY_AUTO_DOCUMENT_PATH, memoryIndex],
+      [memoryThreadDocumentPath(groupMemberThreadId), threadMemory],
+    ] as const) {
+      yield* service.writeDocument(
+        {
+          requestId: `req-memory-dedup-${logicalPath}`,
+          projectId: groupId,
+          logicalPath,
+          content,
+        },
+        logicalPath === MEMORY_AUTO_DOCUMENT_PATH
+          ? { kind: "user" }
+          : { kind: "group-member", projectId: groupId, threadId: groupMemberThreadId },
+      );
+    }
+    for (const threadId of [coordinatorThreadId, groupMemberThreadId]) {
+      const packet = yield* service.formatContextPacketForTurn(threadId);
+      assert.equal(packet.split("UNIQUE-HUB-MEMORY-INDEX").length - 1, 1);
+      assert.include(packet, sectionHeading("Hub memory index", "hub-records"));
+      assert.include(packet, threadMemory);
+    }
+  }).pipe(Effect.provide(harness.layer));
+});
+
 it.effect("keeps instructions and the memory index when the packet truncates", () => {
   const harness = makeTestLayer();
   return Effect.gen(function* () {

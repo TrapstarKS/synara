@@ -55,6 +55,8 @@ Using targets discovered from `synara_capabilities`, agent-authored standalone a
 
 Heartbeat automations continue an existing task session and inherit its provider selection. An explicit replacement target is rejected for a heartbeat. For updates to a standalone or dedicated automation, omitting the target preserves the saved selection. Once a dedicated automation has started its task, its provider is fixed; supported models and options can still change within that provider. Create another automation to use a different provider. A disabled definition is separate from a pending automation proposal.
 
+For independent recurring checks, prefer **standalone** with short automation memory: the last inspected revision, unresolved findings, and identifiers needed for the next run. Inspect changes since that revision. Use **dedicated** or **heartbeat** when the work needs the existing native conversation. They send a growing active context on each run; a cache hit reduces processing cost but does not remove that input. Do not add model calls just to keep a cache warm. A scheduled automation still calls a model each time it starts, even when it concludes that nothing changed.
+
 ## Choose the environment
 
 | Environment               | Use it when                                                                                 |

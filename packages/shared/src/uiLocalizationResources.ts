@@ -1,3 +1,4 @@
+import bots0 from "./locales/en/bots.json";
 import chat0 from "./locales/en/chat.json";
 import onboarding0 from "./locales/en/onboarding.json";
 import workspace0 from "./locales/en/workspace.json";
@@ -6,6 +7,7 @@ import common0 from "./locales/en/common.json";
 import computer0 from "./locales/en/computer.json";
 import automation0 from "./locales/en/automation.json";
 import git0 from "./locales/en/git.json";
+import bots1 from "./locales/es/bots.json";
 import chat1 from "./locales/es/chat.json";
 import onboarding1 from "./locales/es/onboarding.json";
 import workspace1 from "./locales/es/workspace.json";
@@ -14,6 +16,7 @@ import common1 from "./locales/es/common.json";
 import computer1 from "./locales/es/computer.json";
 import automation1 from "./locales/es/automation.json";
 import git1 from "./locales/es/git.json";
+import bots2 from "./locales/zh-CN/bots.json";
 import chat2 from "./locales/zh-CN/chat.json";
 import onboarding2 from "./locales/zh-CN/onboarding.json";
 import workspace2 from "./locales/zh-CN/workspace.json";
@@ -24,6 +27,7 @@ import automation2 from "./locales/zh-CN/automation.json";
 import git2 from "./locales/zh-CN/git.json";
 export const uiLocalizationResources = {
   en: {
+    bots: bots0,
     chat: chat0,
     onboarding: onboarding0,
     workspace: workspace0,
@@ -34,6 +38,7 @@ export const uiLocalizationResources = {
     git: git0,
   },
   es: {
+    bots: bots1,
     chat: chat1,
     onboarding: onboarding1,
     workspace: workspace1,
@@ -44,6 +49,7 @@ export const uiLocalizationResources = {
     git: git1,
   },
   "zh-CN": {
+    bots: bots2,
     chat: chat2,
     onboarding: onboarding2,
     workspace: workspace2,

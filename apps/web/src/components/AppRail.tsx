@@ -21,6 +21,7 @@ import { useEditorRailStore, type EditorRailItem } from "~/editorRailStore";
 import { createCentralIconComponent } from "~/lib/central-icons";
 import {
   ClockIcon,
+  BotIcon,
   CodeReviewIcon,
   FoldersIcon,
   HomeIcon,
@@ -92,6 +93,7 @@ type HugeiconRailItemId =
   | "inbox"
   | "pullRequests"
   | "automations"
+  | "bots"
   | "tasks"
   | "spaces"
   | "studio";
@@ -100,6 +102,7 @@ const RAIL_HUGEICON_GLYPHS: Record<HugeiconRailItemId, AppRailGlyphs> = {
   inbox: sameGlyphs(InboxIcon),
   pullRequests: sameGlyphs(CodeReviewIcon),
   automations: sameGlyphs(ClockIcon),
+  bots: sameGlyphs(BotIcon),
   tasks: sameGlyphs(TasksIcon),
   spaces: sameGlyphs(FoldersIcon),
   // Hubs (stored id "studio"): the Hugeicons `dashboard-circle` circles.
@@ -172,6 +175,7 @@ export const APP_RAIL_LABEL_KEYS = {
   tasks: "chat:tasks",
   pullRequests: "workspace:codeReview",
   automations: "automation:detail_breadcrumb",
+  bots: "bots:title",
   studio: "common:hubs",
   mind: "workspace:railMind",
   settings: "workspace:toast_settings",

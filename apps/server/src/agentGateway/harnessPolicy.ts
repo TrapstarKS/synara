@@ -50,7 +50,7 @@ export function renderSynaraHarnessPolicy(capabilities: SynaraHarnessCapabilitie
         "After an operationId, retry the same requestId and exact plan. Report failures; no replacement threads without a new user request. Hub retries are server-owned.",
         "Synara automations support heartbeat, standalone, and dedicated modes plus interval, once, daily, weekdays, weekly, and cron schedules. Existing everyMinutes heartbeat calls remain supported. Use fastInterval: true only when the user explicitly accepts a sub-minute bounded loop.",
         "Mode controls execution: heartbeat appends to an idle target thread; standalone opens a fresh thread per independent run; dedicated reuses one automation-owned thread so runs build on each other without writing into another thread.",
-        "Prefer dedicated for ongoing observation or tracking: standalone runs cannot see prior runs beyond memory, while dedicated keeps one growing thread.",
+        "Independent checks: standalone + brief memory; inspect changes only. Dedicated/heartbeat keeps growing context. No model calls to keep caches warm.",
         'Stop conditions work in both modes: completionPolicy {"type":"ai-evaluated","stopWhen":"..."} disables a successful match; prefer it over encoding the stop condition in the prompt. maxIterations is the backstop; automation-dispatched runs may always call synara_cancel_automation on their own automation.',
         // Claude discovers these same instructions on create/update tool schemas.
         ...(capabilities.automationAuthoring === "tool-descriptions"

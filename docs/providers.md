@@ -589,6 +589,15 @@ the native resume cursor and incorporates native resume metadata when the runtim
 Compare equivalent CLI, SDK, and Synara runs before attributing a cache miss to the wrapper;
 transcript file size and base64 image size are not model token counts.
 
+For conversations kept across days, the visible transcript and the model's active context are
+different. Native compaction keeps the visible history but summarizes the input used by future
+requests. Compact at a natural task boundary while the cache is still warm when that tradeoff
+fits the work; compacting after expiry still reads the old context once. Keep durable decisions
+and unresolved work in project or Hub memory, and put independent investigations in separate
+threads with short completion reports. Native account continuation preserves the conversation,
+not a guarantee that another account can reuse its server-side cache.
+See [token efficiency](token-efficiency.md) for the local audit and bot guidance.
+
 Like embedded Claude Code, Synara sends after a long pause without asking by default; the first
 request then re-caches the full history once. Turning on **Ask before resuming a long idle session** in
 Settings → Providers → Claude adds Claude Code's interactive resume prompt (checked against Claude Code

@@ -5165,11 +5165,8 @@ export const makeProjectAgentService = Effect.gen(function* () {
           ? (yield* repository
               .listDocumentHeads(principal.projectId)
               .pipe(Effect.catch(() => Effect.succeed([]))))
-              .filter(
-                (head) =>
-                  head.logicalPath === MEMORY_AUTO_DOCUMENT_PATH ||
-                  isMemoryThreadDocumentPath(head.logicalPath),
-              )
+              // The shared index already leads the packet; only add thread notes here.
+              .filter((head) => isMemoryThreadDocumentPath(head.logicalPath))
               .toSorted((left, right) => right.updatedAt.localeCompare(left.updatedAt))
           : [];
         const memoryDocuments =

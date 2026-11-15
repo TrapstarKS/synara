@@ -1479,6 +1479,7 @@ export default function Sidebar() {
   const isOnKanban = workspaceSurfacePath.startsWith("/kanban");
   const isOnTasks = workspaceSurfacePath.startsWith("/tasks");
   const isOnAutomations = workspaceSurfacePath.startsWith("/automations");
+  const isOnBots = workspaceSurfacePath === "/bots" || workspaceSurfacePath.startsWith("/bots/");
   const isOnPullRequests = workspaceSurfacePath.startsWith("/pull-requests");
   const isOnMind = workspaceSurfacePath.startsWith("/mind");
   const isOnInbox = workspaceSurfacePath.startsWith("/inbox");
@@ -7683,6 +7684,7 @@ export default function Sidebar() {
     !isOnTasks &&
     !isOnPullRequests &&
     !isOnAutomations &&
+    !isOnBots &&
     !isOnInbox;
   const sidebarHelpMenuProps = {
     onOpenShortcuts: () => void navigate({ to: "/settings", search: { section: "shortcuts" } }),
@@ -7747,6 +7749,17 @@ export default function Sidebar() {
         onSelect: () => openRailStudio?.(),
       };
     }
+    if (id === "bots") {
+      return {
+        ...base,
+        badge: null,
+        active: railActiveItem === "bots",
+        onSelect: () => {
+          selectRailRouteItem("bots");
+          void navigate({ to: "/bots" });
+        },
+      };
+    }
     const item = sidebarNavDescriptors[id];
     return {
       ...base,
@@ -7769,7 +7782,7 @@ export default function Sidebar() {
   });
   const railItems: AppRailItem[] = railVisibleItemIds.map(railItemFor);
   const searchPaletteNavigationActions: SidebarSearchAction[] = (
-    ["inbox", "kanban", "studio", "automations"] as const
+    ["inbox", "kanban", "studio", "bots", "automations"] as const
   )
     .filter((id) => isRailItemAvailable(id, railAvailability))
     .map((id) => {

@@ -27,7 +27,11 @@ export type RailPanelItemId = (typeof RAIL_PANEL_ITEM_IDS)[number];
  * Rail items that navigate to a route. "New thread" stays in the panel, never the rail;
  * Inbox is available in Stable and Beta (see INBOX_ON).
  */
-export type RailRouteItemId = Exclude<SidebarNavItemId, "newThread"> | "studio" | "settings";
+export type RailRouteItemId =
+  | Exclude<SidebarNavItemId, "newThread">
+  | "studio"
+  | "bots"
+  | "settings";
 export type RailItemId = RailPanelItemId | RailRouteItemId;
 
 /**
@@ -43,6 +47,7 @@ export const RAIL_ORDERABLE_ITEM_IDS = [
   "tasks",
   "pullRequests",
   "automations",
+  "bots",
   "studio",
 ] as const;
 export type RailOrderableItemId = (typeof RAIL_ORDERABLE_ITEM_IDS)[number];
@@ -78,7 +83,7 @@ export interface RailAvailability {
 
 /** Whether an item exists on this host at all: the rail and its Customize list agree. */
 export function isRailItemAvailable(id: RailOrderableItemId, availability: RailAvailability) {
-  if (id === "studio") return availability.studioAvailable;
+  if (id === "studio" || id === "bots") return availability.studioAvailable;
   if (id === "inbox") return availability.inboxAvailable;
   return true;
 }
@@ -185,7 +190,9 @@ export function resolveActiveRailShortcutKey(input: {
  * their page layout.
  */
 export function railItemShowsPanel(id: RailItemId): boolean {
-  return id !== "kanban" && id !== "tasks" && id !== "pullRequests" && id !== "inbox";
+  return (
+    id !== "kanban" && id !== "tasks" && id !== "pullRequests" && id !== "inbox" && id !== "bots"
+  );
 }
 
 function matchesRoute(pathname: string, route: string): boolean {
@@ -199,6 +206,7 @@ export function railItemForPathname(pathname: string): RailRouteItemId | null {
   if (matchesRoute(pathname, "/tasks")) return "tasks";
   if (matchesRoute(pathname, "/pull-requests")) return "pullRequests";
   if (matchesRoute(pathname, "/automations")) return "automations";
+  if (matchesRoute(pathname, "/bots")) return "bots";
   // The rail item keeps its stored id "studio"; Hubs live at /hubs with legacy redirects.
   if (
     matchesRoute(pathname, "/hubs") ||
