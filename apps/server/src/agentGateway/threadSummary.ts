@@ -86,7 +86,7 @@ export function summarizeThreadShell(
   };
 }
 
-export const READ_THREAD_DEFAULT_MESSAGE_LIMIT = 20;
+export const READ_THREAD_DEFAULT_MESSAGE_LIMIT = 10;
 export const READ_THREAD_MAX_MESSAGE_LIMIT = 100;
 export const READ_THREAD_DEFAULT_MESSAGE_CHARS = 1500;
 export const READ_THREAD_MAX_MESSAGE_CHARS = 20_000;

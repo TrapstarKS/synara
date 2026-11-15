@@ -84,6 +84,23 @@ describe("deriveAgentThreadStatus", () => {
 });
 
 describe("paginateThreadMessages", () => {
+  it("keeps the default page small and recovers all older messages", () => {
+    const messages = Array.from({ length: 25 }, (_, index) => makeMessage(index));
+    const indexes: number[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = paginateThreadMessages({ messages, ...(cursor ? { cursor } : {}) });
+      assert.equal(page.effectiveMessageLimit, 10);
+      assert.isAtMost(page.messages.length, 10);
+      indexes.push(...page.messages.map((message) => message.index));
+      cursor = page.nextCursor;
+    } while (cursor !== undefined);
+    assert.deepEqual(
+      indexes.toSorted((a, b) => a - b),
+      messages.map((_, index) => index),
+    );
+  });
+
   it("returns the newest messages first call and pages older ones via cursor", () => {
     const messages = Array.from({ length: 45 }, (_, index) => makeMessage(index));
     const firstPage = paginateThreadMessages({ messages, messageLimit: 20 });
@@ -120,7 +137,7 @@ describe("paginateThreadMessages", () => {
     });
     assert.equal(page.messages[0]?.truncated, true);
     assert.include(page.messages[0]?.text, "[... truncated 4900 chars]");
-    assert.equal(page.effectiveMessageLimit, 20);
+    assert.equal(page.effectiveMessageLimit, 10);
     assert.equal(page.effectiveMaxMessageChars, 100);
   });
 

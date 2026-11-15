@@ -6,6 +6,7 @@ import {
   type UsageLimitWindows,
 } from "../usageLimit.ts";
 import { restoreClaudeImportedCopyDates } from "../claudeImportedCopyDates.ts";
+import { claudeOutputSettings } from "../claudeOutputSettings.ts";
 /**
  * ClaudeAdapterLive - Scoped live implementation for the Claude Agent provider adapter.
  *
@@ -7463,7 +7464,13 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
                 : input.runtimeMode === "approval-required"
                   ? "default"
                   : undefined));
+        const { claudeSdkEnv, snapshotSupported } =
+          preflight ?? (yield* resolveClaudeStartPreflight(input));
+        const outputSettings = yield* Effect.promise(() =>
+          claudeOutputSettings({ ...(input.cwd ? { cwd: input.cwd } : {}), env: claudeSdkEnv }),
+        );
         const settings = {
+          ...outputSettings,
           // Pin only explicit non-native overrides. Otherwise Claude Code owns
           // resolution via server tuning, settings.json, and
           // CLAUDE_CODE_AUTO_COMPACT_WINDOW.
@@ -7481,8 +7488,6 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
           ...(ultracode ? { ultracode: true } : {}),
         };
         const claudeSubagents = buildClaudeSdkSubagents();
-        const { claudeSdkEnv, snapshotSupported } =
-          preflight ?? (yield* resolveClaudeStartPreflight(input));
         const failedStartupProcessOwner = failedStartupProcessOwners.get(threadId);
         if (failedStartupProcessOwner) {
           // A prior createQuery failure may have happened after spawning. Do

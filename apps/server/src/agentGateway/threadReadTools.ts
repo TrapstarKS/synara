@@ -27,6 +27,7 @@ import {
 } from "./targetResolver.ts";
 import {
   deriveAgentThreadStatus,
+  READ_THREAD_DEFAULT_MESSAGE_LIMIT,
   READ_THREAD_MAX_MESSAGE_CHARS,
   READ_THREAD_MAX_MESSAGE_LIMIT,
   summarizeThreadDetail,
@@ -377,7 +378,7 @@ export function makeThreadReadTools(input: ThreadReadToolsInput): ReadonlyArray<
             type: "integer",
             minimum: 1,
             maximum: READ_THREAD_MAX_MESSAGE_LIMIT,
-            description: `Messages per transcript page (default 20, max ${READ_THREAD_MAX_MESSAGE_LIMIT}).`,
+            description: `Messages per transcript page (default ${READ_THREAD_DEFAULT_MESSAGE_LIMIT}, max ${READ_THREAD_MAX_MESSAGE_LIMIT}).`,
           },
           maxMessageChars: {
             type: "integer",

@@ -139,3 +139,63 @@ Validation lives in the existing ClaudeAdapter fake-SDK suite, token/result
 normalization tests, runtime projection/schema tests, Profile Stats and archive
 tests, migration 103's upgrade test, context-window tests, and harness/tool
 description tests. These need no Claude inference or live account data.
+
+## Bounded tool output
+
+New Claude queries request a 12,000-character native successful-command output
+limit instead of the native 30,000-character default. Claude Code retains the
+complete output in its own file and supplies a preview and path; the agent can
+retrieve a missing section. Synara does not truncate the native transcript or
+rewrite earlier messages. This applies to Bash and, on supported runtimes,
+PowerShell. Claude Code before 2.1.261 does not support this setting.
+
+An explicit `bashOutputMaxChars` in the selected account's configuration or a
+workspace/ancestor `.claude/settings.json` or `.claude/settings.local.json`
+leaves the setting entirely to Claude. An explicit `BASH_MAX_OUTPUT_LENGTH`,
+including one in those settings' `env`, also prevents the override. Unreadable
+or invalid configuration conservatively retains native behavior. This is a
+presence check, not a reimplementation of Claude's settings precedence;
+managed policy remains authoritative. Existing live queries keep their current
+setting until restarted. The check runs once per new query, without inference.
+
+`synara_read_thread` returns ten recent messages by default instead of twenty.
+Its existing cursor retrieves older pages; explicit page sizes, per-message
+limits, and lossless single-message slices are unchanged.
+
+### Native probe results
+
+Isolated synthetic probes on 2026-11-15 used Claude Code 2.1.322, Agent SDK
+0.3.296, and the operator's already-selected `claude-fable-5-2`. They read only
+temporary fixtures; no project conversation was compacted. Counts below come
+from native usage, not text-length estimates.
+
+| Probe                                            | Result                                                                                                                                                                                       |
+| ------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Resume after closing the runtime                 | 26,701 cache-read tokens, 15 cache-write tokens; restarting the process did not itself discard the cache.                                                                                    |
+| Native `/compact` with a retained test key       | Native boundary: 26,725 → 995 tokens. The next request used 1,815 input/cache tokens and returned the exact key.                                                                             |
+| Cost of that compact                             | The difference in cumulative model usage was 26,701 cache-read, 2,033 uncached input, 5 cache-write, and 894 output tokens. `result.usage` was zero; that does not mean compaction was free. |
+| A 21,148-character command output, old 30k limit | Correct answer; two model requests, 9,739 cache-write and 5,764 cache-read tokens.                                                                                                           |
+| Same command, 12k limit                          | Correct answer after a targeted follow-up lookup; three requests, 2,174 cache-write and 10,196 cache-read tokens.                                                                            |
+
+A separate 1,387-character output probe produced the same correct answer and
+identical usage with both limits: two requests, 1,658 cache-write tokens and
+5,764 cache-read tokens.
+
+The command comparison reused the same fixture and had the same first-request
+usage (2 uncached input, 994 cache-write, 2,385 cache-read tokens). Total processed
+tokens including output fell from 15,608 to 12,580 (19.4%); cache writes fell
+77.7%. It also needed one additional tool/model round trip. These are results
+for a verbose synthetic command, not a promised percentage for real projects,
+subscription quota, or every short session. Small outputs are unaffected.
+
+No timer-driven model call is added. Compaction can reduce a later cold input,
+but must first summarize the existing history and causes the next conversation
+cache to be rebuilt. Running it on every idle session can spend tokens on
+conversations never used again. Native auto-compaction, explicit `/compact`,
+selected context windows, and the existing opt-in cold-resume review retain
+their behavior; this change does not impose a 100k threshold or keep caches warm
+with synthetic messages.
+
+Sources: [native output limit](https://code.claude.com/docs/en/settings-reference#bashoutputmaxchars),
+[compaction and cache lifetime](https://code.claude.com/docs/en/prompt-caching#compacting-the-conversation),
+[SDK usage accounting](https://platform.claude.com/docs/en/agent-sdk/cost-tracking).

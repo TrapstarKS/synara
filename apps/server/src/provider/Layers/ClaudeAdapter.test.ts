@@ -1427,6 +1427,31 @@ describe("ClaudeAdapterLive", () => {
     );
   });
 
+  it.effect("respects the selected Claude account's explicit output limit", () => {
+    const root = mkdtempSync(path.join(os.tmpdir(), "claude-output-account-"));
+    const home = path.join(root, "account");
+    mkdirSync(path.join(home, ".claude"), { recursive: true });
+    writeFileSync(path.join(home, ".claude", "settings.json"), '{"bashOutputMaxChars":28000}');
+    const harness = makeHarness({ cwd: root, baseDir: root });
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+      yield* adapter.startSession({
+        threadId: THREAD_ID,
+        provider: "claudeAgent",
+        cwd: root,
+        runtimeMode: "approval-required",
+        providerOptions: { claudeAgent: { homePath: home } },
+      });
+      const settings = harness.getLastCreateQueryInput()?.options.settings;
+      assert.isObject(settings);
+      assert.notProperty(settings, "bashOutputMaxChars");
+    }).pipe(
+      Effect.provideService(Random.Random, makeDeterministicRandomService()),
+      Effect.provide(harness.layer),
+      Effect.ensuring(Effect.sync(() => rmSync(root, { recursive: true, force: true }))),
+    );
+  });
+
   it.effect("forwards the 1m Claude auto-compact budget and selects extended context", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {
@@ -1508,6 +1533,7 @@ describe("ClaudeAdapterLive", () => {
       assert.equal(createInput?.options.model, "claude-sonnet-5");
       assert.equal(createInput?.options.effort, undefined);
       assert.deepEqual(createInput?.options.settings, {
+        bashOutputMaxChars: 12_000,
         autoCompactEnabled: true,
         autoCompactWindow: 200_000,
         effortLevel: "xhigh",
@@ -1563,6 +1589,7 @@ describe("ClaudeAdapterLive", () => {
 
       const createInput = harness.getLastCreateQueryInput();
       assert.deepEqual(createInput?.options.settings, {
+        bashOutputMaxChars: 12_000,
         autoCompactEnabled: true,
         alwaysThinkingEnabled: false,
       });
@@ -1591,6 +1618,7 @@ describe("ClaudeAdapterLive", () => {
 
       const createInput = harness.getLastCreateQueryInput();
       assert.deepEqual(createInput?.options.settings, {
+        bashOutputMaxChars: 12_000,
         autoCompactEnabled: true,
         autoCompactWindow: 200_000,
       });
@@ -1619,6 +1647,7 @@ describe("ClaudeAdapterLive", () => {
 
       const createInput = harness.getLastCreateQueryInput();
       assert.deepEqual(createInput?.options.settings, {
+        bashOutputMaxChars: 12_000,
         autoCompactEnabled: true,
         autoCompactWindow: 200_000,
         fastMode: true,
@@ -1702,6 +1731,7 @@ describe("ClaudeAdapterLive", () => {
 
       const createInput = harness.getLastCreateQueryInput();
       assert.deepEqual(createInput?.options.settings, {
+        bashOutputMaxChars: 12_000,
         autoCompactEnabled: true,
         autoCompactWindow: 200_000,
       });
