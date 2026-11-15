@@ -1229,5 +1229,15 @@
   "storageScanning": "正在扫描存储…",
   "storageNoData": "暂无存储信息。",
   "storageDeleteSelected_one": "移除 {{count}} 项",
-  "storageDeleteSelected_other": "移除 {{count}} 项"
+  "storageDeleteSelected_other": "移除 {{count}} 项",
+  "connectorGoogleSetup": "Google 开发者预览版。需要已启用的 Google Cloud 项目，以及勾选“将此客户端用于 AI 代理”的 Web OAuth 应用。请注册下方的重定向地址。Gmail 用于准备草稿，请在 Gmail 中发送。 Google 授权页面会显示请求的权限；部分工具可能需要额外权限或明确确认。",
+  "connectorGmailDescription": "搜索和阅读邮件、整理标签、准备草稿。Google 预览版。",
+  "connectorGoogleDriveDescription": "查找和阅读文件，创建或复制文档。Google 预览版。",
+  "connectorGoogleCalendarDescription": "查看日程、查找会议时间和管理活动。Google 预览版。",
+  "connectorGoogleDocsDescription": "阅读和编辑文档。Google 预览版。",
+  "connectorGoogleSheetsDescription": "读取和更新表格、公式和行。Google 预览版。",
+  "connectorGoogleSlidesDescription": "阅读和更新演示文稿。Google 预览版。",
+  "connectorGoogleContactsDescription": "查找人员、联系人和个人资料。Google 预览版。",
+  "connectorGoogleChatDescription": "搜索对话、阅读消息和发送回复。Google 预览版。",
+  "connectorGoogleClassroomDescription": "阅读课程和作业，准备公告。Google 预览版。"
 }

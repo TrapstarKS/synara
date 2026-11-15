@@ -68,6 +68,15 @@ const CATEGORY_LABELS: Record<McpConnectorCategory, string> = {
 };
 
 const PRESET_DESCRIPTION_KEYS: Readonly<Record<string, string>> = {
+  gmail: "settings:connectorGmailDescription",
+  googledrive: "settings:connectorGoogleDriveDescription",
+  googlecalendar: "settings:connectorGoogleCalendarDescription",
+  googledocs: "settings:connectorGoogleDocsDescription",
+  googlesheets: "settings:connectorGoogleSheetsDescription",
+  googleslides: "settings:connectorGoogleSlidesDescription",
+  googlecontacts: "settings:connectorGoogleContactsDescription",
+  googlechat: "settings:connectorGoogleChatDescription",
+  googleclassroom: "settings:connectorGoogleClassroomDescription",
   supabase: "settings:connectorSupabaseDescription",
   vercel: "settings:connectorVercelDescription",
   workos: "settings:connectorWorkosDescription",
@@ -111,6 +120,7 @@ function presetTarget(preset: McpConnectorPreset): McpConnectorTarget {
     docsUrl: preset.docsUrl,
     ...(preset.requiresOwnApp ? { requiresOwnApp: true } : {}),
     appSetupUrl: preset.appSetupUrl ?? null,
+    ...(preset.setupKind ? { setupKind: preset.setupKind } : {}),
   };
 }
 

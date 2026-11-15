@@ -1229,5 +1229,15 @@
   "storageScanning": "Scanning storage…",
   "storageNoData": "No storage information is available.",
   "storageDeleteSelected_one": "Remove {{count}} item",
-  "storageDeleteSelected_other": "Remove {{count}} items"
+  "storageDeleteSelected_other": "Remove {{count}} items",
+  "connectorGoogleSetup": "Google Developer Preview. Requires an enabled Google Cloud project and your own web OAuth app with “Use this client for an AI-powered agent” selected. Register the redirect URL below. Gmail prepares drafts; send them from Gmail. The access requested is shown on Google’s consent page; some tools may require additional scopes or an explicit confirmation.",
+  "connectorGmailDescription": "Search and read email, organize labels, and prepare drafts. Google preview.",
+  "connectorGoogleDriveDescription": "Find and read files, and create or copy documents. Google preview.",
+  "connectorGoogleCalendarDescription": "Read your agenda, find meeting times, and manage events. Google preview.",
+  "connectorGoogleDocsDescription": "Read and edit documents. Google preview.",
+  "connectorGoogleSheetsDescription": "Read and update spreadsheets, formulas, and rows. Google preview.",
+  "connectorGoogleSlidesDescription": "Read and update presentations. Google preview.",
+  "connectorGoogleContactsDescription": "Look up people, contacts, and your profile. Google preview.",
+  "connectorGoogleChatDescription": "Search conversations, read messages, and send replies. Google preview.",
+  "connectorGoogleClassroomDescription": "Read courses and assignments, and prepare announcements. Google preview."
 }

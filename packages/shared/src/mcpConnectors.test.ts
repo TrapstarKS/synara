@@ -9,6 +9,7 @@ import {
   findMcpConnectorPreset,
   MCP_CONNECTOR_CATEGORIES,
   MCP_CONNECTOR_PRESETS,
+  GOOGLE_WORKSPACE_MCP_PRESETS,
   mcpConnectorServerName,
   mcpConnectorSlug,
   normalizeMcpConnectorUrl,
@@ -37,6 +38,19 @@ describe("MCP_CONNECTOR_PRESETS", () => {
   it("marks presets that need the user's own OAuth app", () => {
     expect(findMcpConnectorPreset("slack")).toMatchObject({ requiresOwnApp: true });
     expect(findMcpConnectorPreset("supabase")?.requiresOwnApp).toBeUndefined();
+  });
+
+  it("requires sign-in for Google even when its discovery endpoints are public", () => {
+    expect(GOOGLE_WORKSPACE_MCP_PRESETS).toHaveLength(9);
+    for (const preset of GOOGLE_WORKSPACE_MCP_PRESETS) {
+      expect(preset).toMatchObject({
+        requiresOwnApp: true,
+        oauthRequired: true,
+        setupKind: "google-workspace",
+      });
+      expect(preset.oauthScopes.length).toBeGreaterThan(0);
+      expect(preset.oauthScopes).not.toContain("https://mail.google.com/");
+    }
   });
 
   it("leaves out vendors that refuse an unregistered client", () => {

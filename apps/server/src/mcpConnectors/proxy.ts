@@ -104,6 +104,7 @@ export class SseJsonRpcCollector {
   private readonly pending: Set<string>;
   private buffer = "";
   private carriageReturn = false;
+  unsupportedServerRequestMethod: string | undefined;
   readonly messages: unknown[] = [];
 
   constructor(private readonly expectedIds: ReadonlyArray<string>) {
@@ -122,6 +123,10 @@ export class SseJsonRpcCollector {
     while (boundary >= 0) {
       this.readEvent(this.buffer.slice(0, boundary));
       this.buffer = this.buffer.slice(boundary + 2);
+      if (this.unsupportedServerRequestMethod !== undefined) {
+        this.buffer = "";
+        return true;
+      }
       boundary = this.buffer.indexOf("\n\n");
     }
     return this.isComplete();
@@ -135,7 +140,10 @@ export class SseJsonRpcCollector {
   }
 
   isComplete(): boolean {
-    return this.expectedIds.length > 0 && this.pending.size === 0;
+    return (
+      this.unsupportedServerRequestMethod !== undefined ||
+      (this.expectedIds.length > 0 && this.pending.size === 0)
+    );
   }
 
   /** Responses to the expected ids, in request order. */
@@ -164,6 +172,20 @@ export class SseJsonRpcCollector {
     }
     for (const message of Array.isArray(parsed) ? parsed : [parsed]) {
       this.messages.push(message);
+      if (
+        isRecord(message) &&
+        typeof message.method === "string" &&
+        "id" in message &&
+        message.id !== null &&
+        message.id !== undefined &&
+        !("result" in message) &&
+        !("error" in message)
+      ) {
+        this.unsupportedServerRequestMethod = message.method
+          .replace(/[\u0000-\u001f\u007f]/gu, " ")
+          .slice(0, 100);
+        return;
+      }
       if (isRecord(message) && "id" in message && ("result" in message || "error" in message)) {
         this.pending.delete(idKey(message.id));
       }
@@ -241,6 +263,12 @@ export async function forwardMcpConnectorRequest(
   if (isEventStream(response.headers) && response.status < 300) {
     collector ??= new SseJsonRpcCollector(requestIds);
     if (!collector.isComplete()) collector.finish();
+    if (collector.unsupportedServerRequestMethod !== undefined) {
+      return jsonRpcErrorResult(
+        request.body,
+        `${displayName} requested unsupported MCP client method "${collector.unsupportedServerRequestMethod}". Synara cannot answer server-initiated requests.`,
+      );
+    }
     if (requestIds.length === 0) return { status: 202, sessionId, body: { kind: "empty" } };
     const responses = collector.responses();
     if (!collector.isComplete()) {

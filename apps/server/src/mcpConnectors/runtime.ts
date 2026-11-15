@@ -271,6 +271,8 @@ interface ConnectorTarget {
   readonly url: string;
   readonly slug: string;
   readonly requiresOwnApp: boolean;
+  readonly oauthRequired?: boolean;
+  readonly oauthScopes?: readonly string[];
 }
 
 interface PendingAuthorization {
@@ -329,6 +331,8 @@ function presetTarget(preset: McpConnectorPreset): ConnectorTarget {
     url: preset.url,
     slug: preset.id,
     requiresOwnApp: preset.requiresOwnApp === true,
+    ...(preset.oauthRequired ? { oauthRequired: true } : {}),
+    ...(preset.oauthScopes ? { oauthScopes: preset.oauthScopes } : {}),
   };
 }
 
@@ -428,7 +432,11 @@ export class McpConnectorRuntime {
         connector: toContract({ ...existing, status: "unreachable" }),
       };
     }
-    if ((probe.kind === "open" || probe.kind === "unavailable") && !existing?.oauth) {
+    if (
+      (probe.kind === "open" || probe.kind === "unavailable") &&
+      !existing?.oauth &&
+      !target.oauthRequired
+    ) {
       let connector!: StoredConnector;
       await this.commit(() => {
         const upsert = this.withUpserted(
@@ -454,16 +462,24 @@ export class McpConnectorRuntime {
         ? existing.oauth.clientInformation
         : undefined;
     if (target.requiresOwnApp && !ownClient) throw ownAppRequired(target.name);
+    if (target.oauthRequired && !ownClient?.client_secret) {
+      throw new McpConnectorFailure(
+        `${target.name} needs the client ID and client secret of your Google Cloud web application.`,
+        MCP_CONNECTOR_CLIENT_REQUIRED_ERROR_CODE,
+      );
+    }
     const authorization: ConnectorAuthorizationState = {
       redirectUrl: this.deps.redirectUrl(),
       state: randomBytes(32).toString("base64url"),
+      ...(target.oauthRequired ? { requestGoogleOfflineAccess: true } : {}),
       ...(existing?.oauth ? { discovery: existing.oauth.discovery } : {}),
       ...(ownClient ? { clientInformation: ownClient } : {}),
     };
     const { auth } = await loadMcpAuth();
     // Vercel issues a refresh token only with offline_access. Preserve its
     // requested scopes so a saved connection can renew after the desktop restarts.
-    const requestedScope = probe.kind === "oauth" ? probe.scope : undefined;
+    const requestedScope =
+      target.oauthScopes?.join(" ") ?? (probe.kind === "oauth" ? probe.scope : undefined);
     const authorizationScope =
       new URL(target.url).origin === "https://mcp.vercel.com"
         ? [

@@ -1229,5 +1229,15 @@
   "storageScanning": "Analizando almacenamiento…",
   "storageNoData": "No hay información de almacenamiento disponible.",
   "storageDeleteSelected_one": "Eliminar {{count}} elemento",
-  "storageDeleteSelected_other": "Eliminar {{count}} elementos"
+  "storageDeleteSelected_other": "Eliminar {{count}} elementos",
+  "connectorGoogleSetup": "Vista previa para desarrolladores de Google. Requiere un proyecto de Google Cloud habilitado y tu propia aplicación OAuth web con “Usar este cliente para un agente con IA” seleccionado. Registra la URL de redirección que aparece abajo. Gmail prepara borradores; envíalos desde Gmail. La página de autorización de Google muestra el acceso solicitado; algunas herramientas requieren permisos adicionales o confirmación explícita.",
+  "connectorGmailDescription": "Busca y lee correos, organiza etiquetas y prepara borradores. Vista previa de Google.",
+  "connectorGoogleDriveDescription": "Busca y lee archivos, y crea o copia documentos. Vista previa de Google.",
+  "connectorGoogleCalendarDescription": "Consulta tu agenda, busca horarios y administra eventos. Vista previa de Google.",
+  "connectorGoogleDocsDescription": "Lee y edita documentos. Vista previa de Google.",
+  "connectorGoogleSheetsDescription": "Lee y actualiza hojas de cálculo, fórmulas y filas. Vista previa de Google.",
+  "connectorGoogleSlidesDescription": "Lee y actualiza presentaciones. Vista previa de Google.",
+  "connectorGoogleContactsDescription": "Busca personas, contactos y tu perfil. Vista previa de Google.",
+  "connectorGoogleChatDescription": "Busca conversaciones, lee mensajes y envía respuestas. Vista previa de Google.",
+  "connectorGoogleClassroomDescription": "Lee cursos y tareas, y prepara anuncios. Vista previa de Google."
 }

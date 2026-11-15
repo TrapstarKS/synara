@@ -44,6 +44,7 @@ export interface McpConnectorTarget {
   readonly requiresOwnApp?: boolean;
   readonly reuseSavedClient?: boolean;
   readonly appSetupUrl?: string | null;
+  readonly setupKind?: "google-workspace";
 }
 
 function isClientRequiredError(error: unknown): boolean {
@@ -186,7 +187,10 @@ export function McpConnectorConnectDialog(props: {
 
   const brandColor = readableBrandColor(mcpConnectorArtwork(target?.presetId ?? null).color);
   const busy = connectMutation.isPending || waitingSince !== null;
-  const missingOwnApp = needsOwnApp && !target?.reuseSavedClient && !clientId.trim();
+  const missingOwnApp =
+    needsOwnApp &&
+    !target?.reuseSavedClient &&
+    (!clientId.trim() || (target?.setupKind === "google-workspace" && !clientSecret.trim()));
   const name = target?.name ?? "";
 
   return (
@@ -199,7 +203,7 @@ export function McpConnectorConnectDialog(props: {
     >
       <DialogPopup className="max-w-[440px]">
         {target ? (
-          <div className="flex min-h-0 flex-col items-center gap-5 overflow-y-auto px-6 pt-9 pb-6">
+          <div className="flex min-h-0 flex-col items-center gap-5 overflow-y-auto overscroll-contain px-6 pt-9 pb-6">
             <span className="flex items-center gap-3" aria-hidden="true">
               <AppIconTile
                 size="xl"
@@ -255,6 +259,12 @@ export function McpConnectorConnectDialog(props: {
                 ) : null}
               </ConsentSection>
             </SettingsCard>
+
+            {target.setupKind ? (
+              <p className="w-full rounded-xl border border-border/60 bg-muted/30 p-3 text-ui-sm leading-relaxed text-muted-foreground">
+                {t("settings:connectorGoogleSetup")}
+              </p>
+            ) : null}
 
             {needsOwnApp ? (
               <SettingsCard className="w-full">

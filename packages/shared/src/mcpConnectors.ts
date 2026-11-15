@@ -26,11 +26,123 @@ export interface McpConnectorPreset {
    */
   readonly requiresOwnApp?: boolean;
   readonly appSetupUrl?: string;
+  /** Some servers expose initialize/tools anonymously but require OAuth for data. */
+  readonly oauthRequired?: boolean;
+  readonly oauthScopes?: readonly string[];
+  readonly setupKind?: "google-workspace";
 }
 
+const GOOGLE_WORKSPACE_SETUP = {
+  category: "productivity",
+  docsUrl: "https://developers.google.com/workspace/guides/configure-mcp-servers",
+  requiresOwnApp: true,
+  oauthRequired: true,
+  setupKind: "google-workspace",
+  appSetupUrl: "https://console.cloud.google.com/auth/clients",
+} as const;
+
+export const GOOGLE_WORKSPACE_MCP_PRESETS = [
+  {
+    ...GOOGLE_WORKSPACE_SETUP,
+    id: "gmail",
+    name: "Gmail",
+    description:
+      "Search and read email, organize labels, and prepare drafts. Google Developer Preview.",
+    url: "https://gmailmcp.googleapis.com/mcp/v1",
+    oauthScopes: [
+      "https://www.googleapis.com/auth/gmail.readonly",
+      "https://www.googleapis.com/auth/gmail.compose",
+      "https://www.googleapis.com/auth/gmail.labels",
+    ],
+  },
+  {
+    ...GOOGLE_WORKSPACE_SETUP,
+    id: "googledrive",
+    name: "Google Drive",
+    description: "Find and read files, and create or copy documents. Google Developer Preview.",
+    url: "https://drivemcp.googleapis.com/mcp/v1",
+    oauthScopes: [
+      "https://www.googleapis.com/auth/drive.readonly",
+      "https://www.googleapis.com/auth/drive.file",
+    ],
+  },
+  {
+    ...GOOGLE_WORKSPACE_SETUP,
+    id: "googlecalendar",
+    name: "Google Calendar",
+    description:
+      "Read your agenda, find meeting times, and manage events. Google Developer Preview.",
+    url: "https://calendarmcp.googleapis.com/mcp/v1",
+    oauthScopes: [
+      "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
+      "https://www.googleapis.com/auth/calendar.events",
+      "https://www.googleapis.com/auth/calendar.events.freebusy",
+    ],
+  },
+  {
+    ...GOOGLE_WORKSPACE_SETUP,
+    id: "googledocs",
+    name: "Google Docs",
+    description: "Read and edit documents. Google Developer Preview.",
+    url: "https://docsmcp.googleapis.com/mcp/v1",
+    oauthScopes: ["https://www.googleapis.com/auth/documents"],
+  },
+  {
+    ...GOOGLE_WORKSPACE_SETUP,
+    id: "googlesheets",
+    name: "Google Sheets",
+    description: "Read and update spreadsheets, formulas, and rows. Google Developer Preview.",
+    url: "https://sheetsmcp.googleapis.com/mcp/v1",
+    oauthScopes: ["https://www.googleapis.com/auth/spreadsheets"],
+  },
+  {
+    ...GOOGLE_WORKSPACE_SETUP,
+    id: "googleslides",
+    name: "Google Slides",
+    description: "Read and update presentations. Google Developer Preview.",
+    url: "https://slidesmcp.googleapis.com/mcp/v1",
+    oauthScopes: ["https://www.googleapis.com/auth/presentations"],
+  },
+  {
+    ...GOOGLE_WORKSPACE_SETUP,
+    id: "googlecontacts",
+    name: "Google Contacts",
+    description: "Look up people, contacts, and your profile. Google Developer Preview.",
+    url: "https://people.googleapis.com/mcp/v1",
+    oauthScopes: [
+      "https://www.googleapis.com/auth/contacts.readonly",
+      "https://www.googleapis.com/auth/userinfo.profile",
+    ],
+  },
+  {
+    ...GOOGLE_WORKSPACE_SETUP,
+    id: "googlechat",
+    name: "Google Chat",
+    description: "Search conversations, read messages, and send replies. Google Developer Preview.",
+    url: "https://chatmcp.googleapis.com/mcp/v1",
+    oauthScopes: [
+      "https://www.googleapis.com/auth/chat.spaces.readonly",
+      "https://www.googleapis.com/auth/chat.messages",
+    ],
+  },
+  {
+    ...GOOGLE_WORKSPACE_SETUP,
+    id: "googleclassroom",
+    name: "Google Classroom",
+    description:
+      "Read courses and assignments, and prepare announcements. Google Developer Preview.",
+    url: "https://classroommcp.googleapis.com/mcp/v1",
+    oauthScopes: [
+      "https://www.googleapis.com/auth/classroom.courses.readonly",
+      "https://www.googleapis.com/auth/classroom.coursework.students",
+      "https://www.googleapis.com/auth/classroom.announcements",
+    ],
+  },
+] as const satisfies readonly McpConnectorPreset[];
+
 /**
- * Hosted MCP servers that work with one click: each accepts an anonymous
- * client through OAuth dynamic client registration or needs no sign-in.
+ * Hosted MCP servers: most accept dynamic client registration or need no
+ * sign-in. Google requires a user-owned OAuth app and Developer Preview access.
  * Vercel documents an allowlist of reviewed clients but admitted Synara end to
  * end (2026-10-14); until it reviews Synara, its consent page says "An MCP client".
  * Slack registers no clients, so its preset asks for the user's own Slack app.
@@ -39,6 +151,7 @@ export interface McpConnectorPreset {
  * user's own app.
  */
 export const MCP_CONNECTOR_PRESETS = [
+  ...GOOGLE_WORKSPACE_MCP_PRESETS,
   {
     id: "supabase",
     name: "Supabase",

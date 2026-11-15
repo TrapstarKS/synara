@@ -8,6 +8,43 @@ import { page } from "vitest/browser";
 import type { McpConnectorProposal } from "@synara/contracts";
 import { McpConnectorsSettingsPanel } from "./McpConnectorsSettingsPanel";
 
+it("offers direct Google sign-in with setup instructions and no Composio dependency", async () => {
+  api.listMcpConnectors.mockResolvedValue([]);
+  api.listMcpConnectorProposals.mockResolvedValue([]);
+  api.getMcpConnectorSetup.mockResolvedValue({
+    redirectUrl: "http://127.0.0.1:5999/oauth/mcp/callback",
+  });
+  api.connectMcpConnector.mockResolvedValue({
+    authorizationUrl: "https://accounts.google.com/o/oauth2/v2/auth",
+    connector: null,
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const screen = await render(
+    <QueryClientProvider client={client}>
+      <McpConnectorsSettingsPanel active />
+    </QueryClientProvider>,
+  );
+  try {
+    await screen.getByRole("button", { name: /^Gmail / }).click();
+    await expect.element(screen.getByText(/Google Developer Preview. Requires/)).toBeVisible();
+    await expect.element(screen.getByRole("button", { name: "Continue to Gmail" })).toBeDisabled();
+    await screen.getByRole("textbox", { name: "Client ID" }).fill("fixture-client");
+    await expect.element(screen.getByRole("button", { name: "Continue to Gmail" })).toBeDisabled();
+    await screen.getByRole("textbox", { name: "Client secret" }).fill("fixture-secret");
+    await screen.getByRole("button", { name: "Continue to Gmail" }).click();
+    await expect
+      .poll(() => api.connectMcpConnector.mock.calls.at(-1)?.[0])
+      .toEqual({ presetId: "gmail", clientId: "fixture-client", clientSecret: "fixture-secret" });
+    await expect
+      .poll(() => api.openExternal.mock.calls.at(-1)?.[0])
+      .toBe("https://accounts.google.com/o/oauth2/v2/auth");
+  } finally {
+    await screen.unmount();
+    client.clear();
+    vi.clearAllMocks();
+  }
+});
+
 const api = vi.hoisted(() => ({
   listMcpConnectors: vi.fn(),
   getMcpConnectorSetup: vi.fn(),

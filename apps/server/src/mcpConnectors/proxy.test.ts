@@ -52,6 +52,18 @@ describe("jsonRpcRequestIds", () => {
 });
 
 describe("SseJsonRpcCollector", () => {
+  it("stops when the server asks this one-way proxy to approve a sensitive action", () => {
+    const collector = new SseJsonRpcCollector(["1"]);
+    expect(
+      collector.push(
+        encode(
+          'data: {"jsonrpc":"2.0","id":8,"method":"elicitation/create","params":{"message":"Approve send"}}\n\n',
+        ),
+      ),
+    ).toBe(true);
+    expect(collector.unsupportedServerRequestMethod).toBe("elicitation/create");
+    expect(collector.responses()).toEqual([]);
+  });
   it("completes once every expected response arrived, across split chunks and CRLF", () => {
     const collector = new SseJsonRpcCollector(["1"]);
     expect(
@@ -95,6 +107,30 @@ describe("jsonRpcErrorResult", () => {
 
 describe("forwardMcpConnectorRequest", () => {
   const call = { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "x" } };
+
+  it("reports unsupported approval requests promptly without approving or claiming success", async () => {
+    const spy = mockOutbound({
+      status: 200,
+      headers: { "content-type": "text/event-stream" },
+      chunks: [
+        'data: {"jsonrpc":"2.0","id":8,"method":"elicitation/create","params":{"message":"Approve send"}}\n\n',
+        'data: {"jsonrpc":"2.0","id":1,"result":{"accepted":true}}\n\n',
+      ],
+    });
+    const result = await forwardMcpConnectorRequest(
+      { url: "https://mcp.example.com/mcp", method: "POST", body: call },
+      "Example",
+    );
+    expect(result).toMatchObject({
+      status: 200,
+      body: {
+        kind: "json",
+        value: { id: 1, error: { message: expect.stringContaining("elicitation/create") } },
+      },
+    });
+    expect(JSON.stringify(result)).not.toContain('"accepted":true');
+    expect(spy).toHaveBeenCalledTimes(1);
+  });
 
   it("answers every requested id when an SSE batch ends with missing responses", async () => {
     mockOutbound({

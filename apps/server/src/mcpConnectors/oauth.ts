@@ -96,6 +96,7 @@ export interface ConnectorAuthorizationState {
   codeVerifier?: string;
   discovery?: OAuthDiscoveryState;
   authorizationUrl?: URL;
+  readonly requestGoogleOfflineAccess?: boolean;
 }
 
 /**
@@ -124,6 +125,13 @@ export function makeConnectorOAuthProvider(
       authorization.tokens = tokens;
     },
     redirectToAuthorization: (authorizationUrl) => {
+      if (
+        authorization.requestGoogleOfflineAccess &&
+        authorizationUrl.origin === "https://accounts.google.com"
+      ) {
+        authorizationUrl.searchParams.set("access_type", "offline");
+        authorizationUrl.searchParams.set("prompt", "consent");
+      }
       authorization.authorizationUrl = authorizationUrl;
     },
     saveCodeVerifier: (codeVerifier) => {

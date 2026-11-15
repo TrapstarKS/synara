@@ -358,6 +358,28 @@ describe("McpConnectorRuntime.connect", () => {
 });
 
 describe("McpConnectorRuntime with the user's own OAuth app", () => {
+  it("does not mistake public Google discovery for an authorized account", async () => {
+    const harness = makeRuntime();
+    mocks.probe.mockResolvedValue({ kind: "open" });
+    await expect(harness.runtime.connect({ presetId: "gmail" })).rejects.toMatchObject({
+      code: "mcp-connector-client-required",
+    });
+    expect(harness.runtime.list()).toEqual([]);
+    expect(harness.saved()).toBeNull();
+    expect(mocks.auth).not.toHaveBeenCalled();
+  });
+
+  it("requires the Google web application's secret as well as its client ID", async () => {
+    const harness = makeRuntime();
+    mocks.probe.mockResolvedValue({ kind: "open" });
+    await expect(
+      harness.runtime.connect({ presetId: "gmail", clientId: "google-web-client" }),
+    ).rejects.toMatchObject({ code: "mcp-connector-client-required" });
+    expect(harness.runtime.list()).toEqual([]);
+    expect(harness.saved()).toBeNull();
+    expect(mocks.auth).not.toHaveBeenCalled();
+  });
+
   it("asks for an app when the preset needs one", async () => {
     const harness = makeRuntime();
     mocks.probe.mockResolvedValue({
