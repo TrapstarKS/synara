@@ -1,5 +1,22 @@
 # Changelog
 
+## [1.0.30] — 2026-11-15
+
+### Added
+
+- Direct Google Workspace connectors for Gmail, Drive, Calendar, Docs, Sheets, Slides, Contacts, Chat and Classroom, using Google's MCP preview and the user's own OAuth application. No Composio account is required. Availability follows Google's preview rollout; Gmail currently supports drafts rather than sending, and Classroom may advertise no tools.
+- Bots gains shared connection management, task examples and a Routines settings tab backed by existing Automations. Connections belong to the execution computer and are shared across its supported provider sessions.
+
+### Fixed
+
+- Google connections require account authorization even when their public MCP discovery succeeds. Service-specific scopes, offline consent and stored refresh tokens preserve sign-in across restarts.
+- Unsupported MCP server-initiated requests now return an explicit error promptly instead of leaving calls waiting for a timeout.
+
+### Improved
+
+- Claude command previews and default thread reads use bounded output to avoid unnecessary context growth. Explicit output settings still take precedence; no idle compaction or cache keepalive turns are added.
+- Bot instructions use connected-service tools for focused searches and drafts, and keep scheduled checks bounded to new information.
+
 ## [1.0.29] — 2026-11-15
 
 ### Fixed
