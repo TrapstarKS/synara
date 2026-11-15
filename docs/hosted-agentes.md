@@ -119,3 +119,13 @@ for sending, deleting or other sensitive operations. Multiple Google accounts
 need separate connector authorizations. A successful OAuth redirect alone is
 not proof that Gmail or Drive works: verify a bounded read call with the selected
 account before enabling routines or publishing a release.
+
+## Incoming events
+
+Hosted webhook routines can call a chosen bot when an external event arrives.
+The [event bridge](../extensions/agent-events/README.md) connects explicitly
+selected Discord channels and the direct Google connection to those routines,
+with local filtering, signed delivery and a durable retry queue. Routine events
+use the hosted bot's existing Synara permissions. Connecting Gmail for tools
+alone does not enable background mail monitoring; select its account and filters
+before starting a watcher.

@@ -1,0 +1,1071 @@
+diff --git a/.env.example b/.env.example
+index e270ccc32..6a8cd0b30 100644
+--- a/.env.example
++++ b/.env.example
+@@ -381,6 +381,10 @@ AGENTES_SECRET=
+
+ # ── Connectors ──────────────────────────────────────────────────
+
++# Private JSON worker registry for Synara event sources. Each worker has id, orgId, name, kinds and an isolated bearer token. Requires FILES_DIR.
++# Optional.
++# SYNARA_EVENT_WORKERS=
++
+ # Client id of the GitHub OAuth app used to connect GitHub for agents (not sign-in). Set together with CONNECTOR_GITHUB_CLIENT_SECRET. Redirect URI: {PUBLIC_URL}/api/app/connectors/oauth/callback. Without it, GitHub can still be connected with an API key.
+ # Optional.
+ # CONNECTOR_GITHUB_CLIENT_ID=
+diff --git a/apps/server/src/app.ts b/apps/server/src/app.ts
+index 62098ed91..80f4b24f6 100644
+--- a/apps/server/src/app.ts
++++ b/apps/server/src/app.ts
+@@ -61,6 +61,7 @@ import { sandboxRoutes } from "./routes/app/sandboxes";
+ import { secretRoutes } from "./routes/app/secrets";
+ import { skillRoutes } from "./routes/app/skills";
+ import { storageRoutes } from "./routes/app/storage";
++import { synaraEventRoutes } from "./routes/app/synara-events";
+ import { teamWeekRoutes } from "./routes/app/team-week";
+ import { telemetryRoutes } from "./routes/app/telemetry";
+ import { threadRoutes } from "./routes/app/threads";
+@@ -212,6 +213,7 @@ export function createApp(options: AppOptions) {
+     api.route("/app", missionRoutes(deps));
+     api.route("/app", wikiRoutes(deps));
+     api.route("/app", routineRoutes(deps));
++    api.route("/app", synaraEventRoutes(deps));
+     api.route("/app", calendarRoutes(deps));
+     api.route("/app", skillRoutes(deps));
+     api.route("/app", agentImportRoutes(deps));
+diff --git a/apps/server/src/routes/app/synara-events.ts b/apps/server/src/routes/app/synara-events.ts
+new file mode 100644
+index 000000000..b3674b0d2
+--- /dev/null
++++ b/apps/server/src/routes/app/synara-events.ts
+@@ -0,0 +1,230 @@
++import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
++import { lstat, mkdir, readFile, rename, writeFile } from "node:fs/promises";
++import { dirname, join } from "node:path";
++import { and, eq, schema } from "@agenteschat/db";
++import {
++  managedWebhookRoutine,
++  newRoutineHookSecret,
++  openSecret,
++  routineHookView,
++  WEBHOOK_EVENT,
++} from "@agenteschat/engine";
++import { z } from "@hono/zod-openapi";
++import { type AppDeps, createAppRouter, requireSession, routineHookDeps } from "./context";
++
++const Snowflake = z.string().regex(/^\d{15,22}$/);
++const Strings = z.array(z.string().trim().min(1).max(320)).max(50).optional();
++const Source = z.discriminatedUnion("type", [
++  z
++    .object({
++      workerId: z.string().min(1).max(64),
++      type: z.literal("discord"),
++      enabled: z.boolean(),
++      channelId: Snowflake,
++      guildId: Snowflake.optional(),
++      authorIds: z.array(Snowflake).max(50).optional(),
++      contains: z.string().trim().max(200).optional(),
++      includeBots: z.boolean().optional(),
++    })
++    .strict(),
++  z
++    .object({
++      workerId: z.string().min(1).max(64),
++      type: z.literal("gmail"),
++      enabled: z.boolean(),
++      account: z.email().max(320),
++      filters: z
++        .object({ from: Strings, subjectContains: Strings, labelsAll: Strings })
++        .strict()
++        .refine((filters) => Object.values(filters).some((value) => value?.length), "Choose at least one mail filter"),
++    })
++    .strict(),
++]);
++const Worker = z.object({
++  id: z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/),
++  orgId: z.uuid(),
++  name: z.string().min(1).max(100),
++  kinds: z.array(z.enum(["gmail", "discord"])).min(1),
++  token: z.string().min(32),
++});
++type WorkerConfig = z.infer<typeof Worker>;
++type EventSource = z.infer<typeof Source>;
++type StoredSource = { orgId: string; routineId: string; source: EventSource };
++type Status = { checkedAt: string; error: boolean; queued: number; pending: number };
++type EventState = {
++  version: 1;
++  sources: Record<string, StoredSource>;
++  statuses: Record<string, Status>;
++  workers: Record<string, string>;
++};
++const reports = z
++  .object({
++    reports: z
++      .array(
++        z
++          .object({
++            id: z.uuid(),
++            error: z.boolean(),
++            queued: z.number().int().min(0).max(1000),
++            pending: z.number().int().min(0).max(1000),
++          })
++          .strict(),
++      )
++      .max(50)
++      .default([]),
++  })
++  .strict();
++
++export function synaraEventRoutes(deps: AppDeps) {
++  const app = createAppRouter(deps);
++  const configured = deps.config.SYNARA_EVENT_WORKERS;
++  const workers: WorkerConfig[] = configured ? z.array(Worker).max(20).parse(JSON.parse(configured)) : [];
++  const path = deps.config.FILES_DIR ? join(deps.config.FILES_DIR, ".synara-events", "state.json") : null;
++  let queue: Promise<unknown> = Promise.resolve();
++  const transact = <T>(run: (state: EventState) => Promise<T>, save = false): Promise<T> => {
++    const operation = queue.then(async () => {
++      if (!path) throw new Error("Event storage is not configured");
++      await mkdir(dirname(path), { recursive: true, mode: 0o700 });
++      const directoryInfo = await lstat(dirname(path));
++      if (!directoryInfo.isDirectory() || directoryInfo.isSymbolicLink() || directoryInfo.mode & 0o077)
++        throw new Error("Event storage is not private");
++      let state: EventState;
++      try {
++        const info = await lstat(path);
++        if (!info.isFile() || info.isSymbolicLink() || info.mode & 0o077)
++          throw new Error("Event storage is not private");
++        state = JSON.parse(await readFile(path, "utf8"));
++      } catch (error) {
++        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw new Error("Event configuration is unavailable");
++        state = { version: 1, sources: {}, statuses: {}, workers: {} };
++      }
++      if (state.version !== 1) throw new Error("Unsupported event configuration");
++      const result = await run(state);
++      if (save) {
++        const directory = dirname(path);
++        await mkdir(directory, { recursive: true, mode: 0o700 });
++        const temporary = join(directory, `${randomUUID()}.tmp`);
++        await writeFile(temporary, JSON.stringify(state), { mode: 0o600, flag: "wx" });
++        await rename(temporary, path);
++      }
++      return result;
++    });
++    queue = operation.catch(() => {});
++    return operation;
++  };
++  const safeWorkers = (orgId: string, state: EventState) =>
++    workers
++      .filter((worker) => worker.orgId === orgId)
++      .map(({ id, name, kinds }) => ({
++        id,
++        name,
++        kinds,
++        online: Date.now() - Date.parse(state.workers[id] ?? "") < 180_000,
++      }));
++  const base = "/organizations/:orgId/routines/:id/synara-source";
++  app.use("/organizations/*", requireSession(deps.auth));
++  app.get(base, async (c) => {
++    const { orgId, id } = c.req.param();
++    await managedWebhookRoutine(deps.db, c.get("user").id, orgId, id);
++    if (!path || !workers.length) return c.json({ available: false, workers: [], source: null, status: null });
++    return c.json(
++      await transact(async (state) => ({
++        available: true,
++        workers: safeWorkers(orgId, state),
++        source: state.sources[id]?.orgId === orgId ? state.sources[id]?.source : null,
++        status: state.statuses[id] ?? null,
++      })),
++    );
++  });
++  app.put(base, async (c) => {
++    const { orgId, id } = c.req.param();
++    const routine = await managedWebhookRoutine(deps.db, c.get("user").id, orgId, id);
++    if (!path) return c.json({ error: { code: "not_configured", message: "Event workers are not configured" } }, 503);
++    const parsed = Source.safeParse(await c.req.json());
++    if (!parsed.success)
++      return c.json({ error: { code: "invalid_source", message: "Check the event source and filters" } }, 400);
++    const source = parsed.data;
++    const worker = workers.find(
++      (item) => item.id === source.workerId && item.orgId === orgId && item.kinds.includes(source.type),
++    );
++    if (!worker) return c.json({ error: { code: "invalid_worker", message: "Choose a worker for this source" } }, 400);
++    if (source.enabled) {
++      const hooks = routineHookDeps(deps);
++      const hook = await routineHookView(hooks, routine);
++      if (!hook.signed) await newRoutineHookSecret(hooks, c.get("user").id, routine);
++    }
++    return c.json(
++      await transact(async (state) => {
++        if (!state.sources[id] && Object.keys(state.sources).length >= 500) throw new Error("Too many event sources");
++        state.sources[id] = { orgId, routineId: id, source };
++        delete state.statuses[id];
++        return { available: true, workers: safeWorkers(orgId, state), source, status: null };
++      }, true),
++    );
++  });
++  app.delete(base, async (c) => {
++    const { orgId, id } = c.req.param();
++    await managedWebhookRoutine(deps.db, c.get("user").id, orgId, id);
++    if (path)
++      await transact(async (state) => {
++        delete state.sources[id];
++        delete state.statuses[id];
++      }, true);
++    return c.body(null, 204);
++  });
++  // Workers use an isolated bearer credential, never a person's session cookie.
++  app.post("/synara-event-worker/poll", async (c) => {
++    const bearer = c.req.header("authorization")?.replace(/^Bearer /, "") ?? "";
++    const digest = (value: string) => createHash("sha256").update(value).digest();
++    const worker = workers.find((item) => timingSafeEqual(digest(item.token), digest(bearer)));
++    if (!worker || !path)
++      return c.json({ error: { code: "unauthorized", message: "Worker authentication failed" } }, 401);
++    const report = reports.safeParse(await c.req.json());
++    if (!report.success) return c.json({ error: { code: "invalid_report", message: "Invalid worker status" } }, 400);
++    const sources = await transact(async (state) => {
++      const now = new Date().toISOString();
++      state.workers[worker.id] = now;
++      for (const item of report.data.reports) {
++        const stored = state.sources[item.id];
++        if (stored?.orgId === worker.orgId && stored.source.workerId === worker.id)
++          state.statuses[item.id] = { checkedAt: now, error: item.error, queued: item.queued, pending: item.pending };
++      }
++      return Object.values(state.sources).filter(
++        (item) => item.orgId === worker.orgId && item.source.workerId === worker.id,
++      );
++    }, true);
++    const result = [];
++    for (const { routineId, source } of sources) {
++      const [routine] = await deps.db
++        .select()
++        .from(schema.routines)
++        .where(and(eq(schema.routines.id, routineId), eq(schema.routines.orgId, worker.orgId)));
++      if (!routine || routine.deletedAt || routine.event !== WEBHOOK_EVENT) continue;
++      const [hook] = await deps.db
++        .select()
++        .from(schema.routineHooks)
++        .where(eq(schema.routineHooks.routineId, routineId));
++      if (!hook) continue;
++      const enabled = source.enabled && routine.active;
++      let destination: { url: string; secret: string } | undefined;
++      if (enabled && hook.secretCiphertext && hook.secretWrappedKey && hook.secretKekId) {
++        const secret = await openSecret(
++          [deps.adapters.keyWrapper, ...deps.adapters.legacyKeyWrappers],
++          { ciphertext: hook.secretCiphertext, wrappedDataKey: hook.secretWrappedKey, kekId: hook.secretKekId },
++          `routine-hook|${worker.orgId}|${routineId}`,
++        );
++        const view = await routineHookView(routineHookDeps(deps), routine);
++        destination = { url: view.url, secret };
++      }
++      result.push({
++        ...source,
++        id: routineId,
++        enabled: enabled && !!destination,
++        ...(destination ? { destination } : {}),
++      });
++    }
++    c.header("cache-control", "no-store");
++    return c.json({ sources: result });
++  });
++  return app;
++}
+diff --git a/apps/server/test/synara-events.test.ts b/apps/server/test/synara-events.test.ts
+new file mode 100644
+index 000000000..fae545c91
+--- /dev/null
++++ b/apps/server/test/synara-events.test.ts
+@@ -0,0 +1,102 @@
++import { afterEach, expect, test } from "bun:test";
++import { mkdtemp, readFile, rm } from "node:fs/promises";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++import { synaraEventRoutes } from "../src/routes/app/synara-events";
++import { browser, createTestServer, ORIGIN, seedOrg, signUp, type TestServer } from "./harness";
++
++let server: TestServer | undefined;
++let directory: string | undefined;
++afterEach(async () => {
++  await server?.close();
++  if (directory) await rm(directory, { recursive: true, force: true });
++});
++
++test("website source settings isolate workers and tenants, keep secrets off the browser, and follow routine pause", async () => {
++  directory = await mkdtemp(join(tmpdir(), "agentes-events-"));
++  // A stable organization ID lets the worker registry exist before server creation.
++  const workerToken = "isolated-test-worker-token-not-for-browser";
++  server = await createTestServer({
++    env: {
++      FILES_DIR: directory,
++      SYNARA_EVENT_WORKERS: JSON.stringify([
++        { id: "vps", orgId: "10000000-0000-4000-8000-000000000001", name: "VPS", kinds: ["gmail"], token: workerToken },
++      ]),
++    },
++  });
++  const owner = browser(server);
++  await signUp(owner, "events@example.com");
++  const { orgId, agentId } = await seedOrg(owner);
++  const api = (path: string, init?: Parameters<typeof owner>[1]) =>
++    owner(`/api/app/organizations/${orgId}${path}`, init);
++  const made = await api("/routines", {
++    json: {
++      name: "Incoming events",
++      agentId,
++      prompt: "Summarize incoming events",
++      target: { type: "dm" },
++      trigger: { type: "webhook" },
++    },
++  });
++  const routine = (await made.json()) as { id: string };
++  const path = `/routines/${routine.id}/synara-source`;
++  const view = await api(path);
++  expect(view.status).toBe(200);
++  expect(await view.text()).not.toContain(workerToken);
++  const source = {
++    workerId: "vps",
++    type: "gmail",
++    enabled: false,
++    account: "reader@example.com",
++    filters: { labelsAll: ["INBOX"] },
++  };
++  // Registry belongs to a different workspace: guessing its ID cannot connect this workspace.
++  expect((await api(path, { method: "PUT", json: source })).status).toBe(400);
++  const unauthorized = await server.app.request("/api/app/synara-event-worker/poll", {
++    method: "POST",
++    headers: { origin: ORIGIN, "content-type": "application/json" },
++    body: JSON.stringify({ reports: [] }),
++  });
++  expect(unauthorized.status).toBe(401);
++  const authorized = await server.app.request("/api/app/synara-event-worker/poll", {
++    method: "POST",
++    headers: { origin: ORIGIN, "content-type": "application/json", authorization: `Bearer ${workerToken}` },
++    body: JSON.stringify({ reports: [] }),
++  });
++  expect(authorized.status).toBe(200);
++  const routes = synaraEventRoutes({
++    db: server.db,
++    auth: server.auth,
++    adapters: server.adapters,
++    config: {
++      ...server.config,
++      SYNARA_EVENT_WORKERS: JSON.stringify([{ id: "vps", orgId, name: "VPS", kinds: ["gmail"], token: workerToken }]),
++    },
++  });
++  const local = (path: string, method = "GET", body?: unknown, token?: string) =>
++    routes.request(path, {
++      method,
++      headers: {
++        origin: ORIGIN,
++        "content-type": "application/json",
++        cookie: owner.cookie(),
++        ...(token ? { authorization: `Bearer ${token}` } : {}),
++      },
++      ...(body ? { body: JSON.stringify(body) } : {}),
++    });
++  const localPath = `/organizations/${orgId}${path}`;
++  expect((await local(localPath, "PUT", { ...source, enabled: true })).status).toBe(200);
++  expect(await readFile(join(directory, ".synara-events/state.json"), "utf8")).not.toContain(workerToken);
++  const poll = await local("/synara-event-worker/poll", "POST", { reports: [] }, workerToken);
++  expect(poll.status).toBe(200);
++  const received = (await poll.json()) as { sources: { destination: { secret: string; url: string } }[] };
++  expect(received.sources[0]?.destination.secret.length).toBeGreaterThan(30);
++  const safeView = await (await local(localPath)).text();
++  expect(safeView).not.toContain(received.sources[0]?.destination.secret ?? "missing secret");
++  await api(`/routines/${routine.id}`, { method: "PATCH", json: { active: false } });
++  const paused = (await (await local("/synara-event-worker/poll", "POST", { reports: [] }, workerToken)).json()) as {
++    sources: { enabled: boolean }[];
++  };
++  expect(paused.sources[0]?.enabled).toBe(false);
++  expect((await local(localPath, "DELETE")).status).toBe(204);
++});
+diff --git a/apps/web/src/components/SynaraEventSource.tsx b/apps/web/src/components/SynaraEventSource.tsx
+new file mode 100644
+index 000000000..530fdca47
+--- /dev/null
++++ b/apps/web/src/components/SynaraEventSource.tsx
+@@ -0,0 +1,471 @@
++import { createRequester } from "@agenteschat/client";
++import { Button, Field, FormActions, Input, Select, SettingRow, Switch } from "@agenteschat/ui";
++import { useQuery, useQueryClient } from "@tanstack/react-query";
++import { useId, useState } from "react";
++import { useTranslation } from "react-i18next";
++
++type SourceType = "gmail" | "discord";
++interface Source {
++  workerId: string;
++  type: SourceType;
++  enabled: boolean;
++  account?: string;
++  channelId?: string;
++  guildId?: string;
++  includeBots?: boolean;
++  authorIds?: string[];
++  contains?: string;
++  filters?: { from?: string[]; subjectContains?: string[]; labelsAll?: string[] };
++}
++interface SourceState {
++  available: boolean;
++  workers: { id: string; name: string; kinds: SourceType[]; online: boolean }[];
++  source: Source | null;
++  status: { checkedAt: string; error?: boolean; queued: number; pending: number } | null;
++}
++const request = createRequester();
++const snowflake = /^\d{15,22}$/;
++const words = {
++  "pt-BR": {
++    title: "Eventos pelo Synara",
++    description: "Verifica a cada minuto a partir da ativação. Ativar exige assinatura neste webhook.",
++    worker: "Instância do Synara",
++    chooseWorker: "Escolha uma instância",
++    missingWorker: "Instância indisponível",
++    type: "Fonte de eventos",
++    chooseType: "Escolha uma fonte",
++    enabled: "Receber novos eventos",
++    account: "Conta do Gmail",
++    accountExample: "ex.: voce@gmail.com",
++    accountError: "Informe o e-mail da conta conectada ao Synara.",
++    from: "Remetentes",
++    fromExample: "ex.: pedidos@loja.com, equipe@loja.com",
++    subject: "Assunto contém",
++    subjectExample: "ex.: Pedido pago, Pagamento aprovado",
++    labels: "Todos os marcadores",
++    labelsExample: "ex.: INBOX, Label_123",
++    filterError: "Preencha ao menos um filtro do Gmail.",
++    channel: "ID do canal do Discord",
++    guild: "ID do servidor (opcional)",
++    authors: "IDs dos autores (opcional)",
++    authorsExample: "ex.: 123456789012345678, 987654321098765432",
++    idError: "Use IDs com 15 a 22 dígitos.",
++    contains: "Mensagem contém (opcional)",
++    bots: "Incluir mensagens de bots",
++    online: "Online",
++    offline: "Offline",
++    checked: "Última verificação",
++    failed: "A última verificação falhou. Confira a conexão no Synara.",
++    queued: "Na fila",
++    pending: "Pendentes",
++    loading: "Carregando fontes do Synara…",
++    loadError: "Não foi possível carregar as fontes do Synara.",
++    saveError: "Não foi possível salvar. Tente novamente.",
++    removeError: "Não foi possível remover. Tente novamente.",
++    retry: "Tentar novamente",
++    refresh: "Atualizar estado",
++    save: "Salvar fonte",
++    saved: "Fonte salva.",
++    remove: "Remover fonte",
++    removed: "Fonte removida.",
++  },
++  en: {
++    title: "Events through Synara",
++    description: "Checks every minute from activation. Enabling requires a signature on this webhook.",
++    worker: "Synara instance",
++    chooseWorker: "Choose an instance",
++    missingWorker: "Instance unavailable",
++    type: "Event source",
++    chooseType: "Choose a source",
++    enabled: "Receive new events",
++    account: "Gmail account",
++    accountExample: "e.g. you@gmail.com",
++    accountError: "Enter the email of the account connected to Synara.",
++    from: "Senders",
++    fromExample: "e.g. orders@shop.com, team@shop.com",
++    subject: "Subject contains",
++    subjectExample: "e.g. Order paid, Payment approved",
++    labels: "All labels",
++    labelsExample: "e.g. INBOX, Label_123",
++    filterError: "Fill in at least one Gmail filter.",
++    channel: "Discord channel ID",
++    guild: "Server ID (optional)",
++    authors: "Author IDs (optional)",
++    authorsExample: "e.g. 123456789012345678, 987654321098765432",
++    idError: "Use IDs with 15 to 22 digits.",
++    contains: "Message contains (optional)",
++    bots: "Include bot messages",
++    online: "Online",
++    offline: "Offline",
++    checked: "Last check",
++    failed: "The last check failed. Check the connection in Synara.",
++    queued: "Queued",
++    pending: "Pending",
++    loading: "Loading Synara sources…",
++    loadError: "Could not load Synara sources.",
++    saveError: "Could not save. Try again.",
++    removeError: "Could not remove. Try again.",
++    retry: "Try again",
++    refresh: "Refresh status",
++    save: "Save source",
++    saved: "Source saved.",
++    remove: "Remove source",
++    removed: "Source removed.",
++  },
++};
++
++const split = (value: string) =>
++  value
++    .split(",")
++    .map((part) => part.trim())
++    .filter(Boolean);
++const draftOf = (source: Source | null) => ({
++  workerId: source?.workerId ?? "",
++  type: source?.type ?? ("gmail" as SourceType),
++  enabled: source?.enabled ?? false,
++  account: source?.account ?? "",
++  channelId: source?.channelId ?? "",
++  guildId: source?.guildId ?? "",
++  includeBots: source?.includeBots ?? false,
++  authorIds: source?.authorIds?.join(", ") ?? "",
++  contains: source?.contains ?? "",
++  from: source?.filters?.from?.join(", ") ?? "",
++  subjectContains: source?.filters?.subjectContains?.join(", ") ?? "",
++  labelsAll: source?.filters?.labelsAll?.join(", ") ?? "",
++});
++
++export function SynaraEventSource({ orgId, routineId }: { orgId: string; routineId: string }) {
++  const { i18n } = useTranslation();
++  const copy = words[i18n.language.startsWith("pt") ? "pt-BR" : "en"];
++  const queryKey = ["synara-source", orgId, routineId];
++  const path = `/api/app/organizations/${encodeURIComponent(orgId)}/routines/${encodeURIComponent(routineId)}/synara-source`;
++  const query = useQuery({
++    queryKey,
++    queryFn: () => request<SourceState>(path),
++    refetchInterval: 60_000,
++    retry: false,
++  });
++  const client = useQueryClient();
++  if (query.data?.available === false) return null;
++  if (!query.data) {
++    return (
++      <div className="routine-hook__part">
++        <span className="ac-field__label">{copy.title}</span>
++        <p className="small muted" role={query.isError ? "alert" : "status"}>
++          {query.isError ? copy.loadError : copy.loading}
++        </p>
++        {query.isError && (
++          <div className="routine-hook__actions">
++            <Button type="button" size="sm" onClick={() => void query.refetch()}>
++              {copy.retry}
++            </Button>
++          </div>
++        )}
++      </div>
++    );
++  }
++  return (
++    <SourceForm
++      key={`${orgId}/${routineId}`}
++      data={query.data}
++      copy={copy}
++      language={i18n.language}
++      refreshing={query.isFetching}
++      loadError={query.isError}
++      refresh={() => void query.refetch()}
++      save={async (source) => {
++        await client.cancelQueries({ queryKey });
++        const next = await request<SourceState>(path, { method: "PUT", json: source });
++        client.setQueryData(queryKey, next);
++        return next;
++      }}
++      remove={async () => {
++        await client.cancelQueries({ queryKey });
++        await request<void>(path, { method: "DELETE" });
++        client.setQueryData<SourceState>(queryKey, (old) => old && { ...old, source: null, status: null });
++      }}
++    />
++  );
++}
++
++function SourceForm({
++  data,
++  copy,
++  language,
++  refreshing,
++  loadError,
++  refresh,
++  save,
++  remove,
++}: {
++  data: SourceState;
++  copy: (typeof words)["en"];
++  language: string;
++  refreshing: boolean;
++  loadError: boolean;
++  refresh: () => void;
++  save: (source: Source) => Promise<SourceState>;
++  remove: () => Promise<void>;
++}) {
++  const [draft, setDraft] = useState(() => draftOf(data.source));
++  const [busy, setBusy] = useState<"save" | "remove" | null>(null);
++  const [message, setMessage] = useState("");
++  const [error, setError] = useState("");
++  const switchId = useId();
++  const botsId = useId();
++  const worker = data.workers.find((item) => item.id === draft.workerId);
++  const filters = {
++    from: split(draft.from),
++    subjectContains: split(draft.subjectContains),
++    labelsAll: split(draft.labelsAll),
++  };
++  const validFilters = Object.values(filters).some((items) => items.length > 0);
++  const validIds =
++    snowflake.test(draft.channelId.trim()) &&
++    (!draft.guildId.trim() || snowflake.test(draft.guildId.trim())) &&
++    split(draft.authorIds).every((id) => snowflake.test(id));
++  const validAccount = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(draft.account.trim());
++  const valid =
++    worker?.kinds.includes(draft.type) && (draft.type === "gmail" ? validAccount && validFilters : validIds);
++  const change = <K extends keyof typeof draft>(key: K, value: (typeof draft)[K]) => {
++    setDraft((old) => ({ ...old, [key]: value }));
++    setMessage("");
++    setError("");
++  };
++  const submit = async () => {
++    if (!valid || busy) return;
++    const source: Source = { workerId: draft.workerId, type: draft.type, enabled: draft.enabled };
++    if (draft.type === "gmail") {
++      source.account = draft.account.trim();
++      source.filters = Object.fromEntries(Object.entries(filters).filter(([, values]) => values.length));
++    } else {
++      source.channelId = draft.channelId.trim();
++      source.includeBots = draft.includeBots;
++      if (draft.guildId.trim()) source.guildId = draft.guildId.trim();
++      if (draft.contains.trim()) source.contains = draft.contains.trim();
++      if (split(draft.authorIds).length) source.authorIds = split(draft.authorIds);
++    }
++    setBusy("save");
++    setError("");
++    setMessage("");
++    try {
++      const next = await save(source);
++      setDraft(draftOf(next.source));
++      setMessage(copy.saved);
++    } catch {
++      setError(copy.saveError);
++    } finally {
++      setBusy(null);
++    }
++  };
++  const clear = async () => {
++    setBusy("remove");
++    setError("");
++    setMessage("");
++    try {
++      await remove();
++      setDraft(draftOf(null));
++      setMessage(copy.removed);
++    } catch {
++      setError(copy.removeError);
++    } finally {
++      setBusy(null);
++    }
++  };
++  return (
++    <section className="routine-hook__part" aria-label={copy.title}>
++      <span className="ac-field__label">{copy.title}</span>
++      <p className="small muted">{copy.description}</p>
++      <div className="ac-form">
++        <Field label={copy.worker}>
++          <Select
++            value={draft.workerId}
++            placeholder={copy.chooseWorker}
++            disabled={busy !== null}
++            options={[
++              ...(!worker && draft.workerId
++                ? [{ value: draft.workerId, label: copy.missingWorker, disabled: true }]
++                : []),
++              ...data.workers.map((item) => ({
++                value: item.id,
++                label: `${item.name} · ${item.online ? copy.online : copy.offline}`,
++              })),
++            ]}
++            onValueChange={(value) => {
++              const next = data.workers.find((item) => item.id === value);
++              setDraft((old) => ({
++                ...old,
++                workerId: value,
++                type: next?.kinds.includes(old.type) ? old.type : (next?.kinds[0] ?? "gmail"),
++              }));
++              setMessage("");
++              setError("");
++            }}
++          />
++        </Field>
++        <Field label={copy.type}>
++          <Select
++            value={draft.type}
++            placeholder={copy.chooseType}
++            disabled={busy !== null || !worker}
++            options={(worker?.kinds ?? [draft.type]).map((type) => ({
++              value: type,
++              label: type === "gmail" ? "Gmail" : "Discord",
++            }))}
++            onValueChange={(value) => change("type", value)}
++          />
++        </Field>
++        {draft.type === "gmail" ? (
++          <>
++            <Field
++              label={copy.account}
++              example={copy.accountExample}
++              error={draft.account && !validAccount ? copy.accountError : undefined}
++            >
++              <Input
++                type="email"
++                maxLength={320}
++                autoComplete="off"
++                value={draft.account}
++                disabled={busy !== null}
++                onChange={(event) => change("account", event.target.value)}
++              />
++            </Field>
++            {(
++              [
++                ["from", copy.from, copy.fromExample],
++                ["subjectContains", copy.subject, copy.subjectExample],
++                ["labelsAll", copy.labels, copy.labelsExample],
++              ] as const
++            ).map(([key, label, example]) => (
++              <Field key={key} label={label} example={example}>
++                <Input
++                  value={draft[key]}
++                  disabled={busy !== null}
++                  onChange={(event) => change(key, event.target.value)}
++                />
++              </Field>
++            ))}
++            {!validFilters && <p className="small muted">{copy.filterError}</p>}
++          </>
++        ) : (
++          <>
++            <Field
++              label={copy.channel}
++              error={draft.channelId && !snowflake.test(draft.channelId.trim()) ? copy.idError : undefined}
++            >
++              <Input
++                inputMode="numeric"
++                maxLength={22}
++                value={draft.channelId}
++                disabled={busy !== null}
++                onChange={(event) => change("channelId", event.target.value)}
++              />
++            </Field>
++            <Field
++              label={copy.guild}
++              error={draft.guildId && !snowflake.test(draft.guildId.trim()) ? copy.idError : undefined}
++            >
++              <Input
++                inputMode="numeric"
++                maxLength={22}
++                value={draft.guildId}
++                disabled={busy !== null}
++                onChange={(event) => change("guildId", event.target.value)}
++              />
++            </Field>
++            <Field
++              label={copy.authors}
++              example={copy.authorsExample}
++              error={!split(draft.authorIds).every((id) => snowflake.test(id)) ? copy.idError : undefined}
++            >
++              <Input
++                value={draft.authorIds}
++                disabled={busy !== null}
++                onChange={(event) => change("authorIds", event.target.value)}
++              />
++            </Field>
++            <Field label={copy.contains}>
++              <Input
++                maxLength={200}
++                value={draft.contains}
++                disabled={busy !== null}
++                onChange={(event) => change("contains", event.target.value)}
++              />
++            </Field>
++            <SettingRow title={copy.bots} htmlFor={botsId}>
++              <Switch
++                id={botsId}
++                checked={draft.includeBots}
++                disabled={busy !== null}
++                onCheckedChange={(value) => change("includeBots", value)}
++              />
++            </SettingRow>
++          </>
++        )}
++        <SettingRow title={copy.enabled} htmlFor={switchId}>
++          <Switch
++            id={switchId}
++            checked={draft.enabled}
++            disabled={busy !== null}
++            onCheckedChange={(value) => change("enabled", value)}
++          />
++        </SettingRow>
++        {data.status && (
++          <div className="routine-hook__part">
++            <p className="small muted">
++              {copy.checked}: {new Date(data.status.checkedAt).toLocaleString(language)}
++            </p>
++            <p className="small muted">
++              {copy.queued}: {data.status.queued} · {copy.pending}: {data.status.pending}
++            </p>
++            {data.status.error && (
++              <p className="small" role="alert">
++                {copy.failed}
++              </p>
++            )}
++          </div>
++        )}
++        {loadError && (
++          <p className="small" role="alert">
++            {copy.loadError}
++          </p>
++        )}
++        {error && (
++          <p className="small" role="alert">
++            {error}
++          </p>
++        )}
++        {message && (
++          <p className="small" role="status">
++            {message}
++          </p>
++        )}
++        <FormActions>
++          <Button type="button" variant="ghost" disabled={busy !== null || refreshing} onClick={refresh}>
++            {copy.refresh}
++          </Button>
++          {data.source && (
++            <Button
++              type="button"
++              variant="ghost"
++              disabled={busy !== null}
++              loading={busy === "remove"}
++              onClick={() => void clear()}
++            >
++              {copy.remove}
++            </Button>
++          )}
++          <Button
++            type="button"
++            disabled={!valid || busy !== null}
++            loading={busy === "save"}
++            onClick={() => void submit()}
++          >
++            {copy.save}
++          </Button>
++        </FormActions>
++      </div>
++    </section>
++  );
++}
+diff --git a/apps/web/src/pages/RoutinesPage.tsx b/apps/web/src/pages/RoutinesPage.tsx
+index b7feafc70..6c6dd9b24 100644
+--- a/apps/web/src/pages/RoutinesPage.tsx
++++ b/apps/web/src/pages/RoutinesPage.tsx
+@@ -155,6 +155,7 @@ import { CommandBlock } from "@/components/machine-bits";
+ import { useOrg } from "@/components/org-context";
+ import { RoutineReachWarnings } from "@/components/RoutineReachWarnings";
+ import { RoutineTemplateSelect } from "@/components/RoutineTemplates";
++import { SynaraEventSource } from "@/components/SynaraEventSource";
+ import { useComputerEdition, useNamesComputers } from "@/components/WorkspaceComputer";
+ import { ZoneSelect } from "@/components/ZoneSelect";
+ import { useDirectory } from "@/hooks/useDirectory";
+@@ -2123,6 +2124,7 @@ function WebhookPanel({ routine: r, runs }: { routine: Routine; runs: RoutineRun
+     });
+   return (
+     <div className="routine-hook">
++      {r.canManage && <SynaraEventSource orgId={org.id} routineId={r.id} />}
+       <div className="routine-hook__part">
+         <span className="ac-hintline">
+           <span className="ac-field__label">{t("routines.webhook.address")}</span>
+diff --git a/apps/web/test/synara-event-source.test.tsx b/apps/web/test/synara-event-source.test.tsx
+new file mode 100644
+index 000000000..07bbaf75b
+--- /dev/null
++++ b/apps/web/test/synara-event-source.test.tsx
+@@ -0,0 +1,171 @@
++import { afterEach, describe, expect, test } from "bun:test";
++import { setupDom } from "@agenteschat/ui/testing/dom";
++
++setupDom();
++
++import { act, cleanup, fireEvent } from "@testing-library/react";
++import { SynaraEventSource } from "@/components/SynaraEventSource";
++import { createFakeApi, ORG_ID, seedState } from "./fake-api";
++import { pick } from "./new-agent-flow";
++import { renderPage, screen, settle, showIn } from "./render";
++
++const nativeFetch = globalThis.fetch;
++afterEach(() => {
++  cleanup();
++  globalThis.fetch = nativeFetch;
++});
++
++const click = (element: Element) => act(async () => fireEvent.click(element));
++const type = (label: string, value: string) =>
++  act(async () => fireEvent.change(screen().getByLabelText(label), { target: { value } }));
++const worker = { id: "home", name: "Meu Synara", kinds: ["gmail", "discord"], online: true };
++const empty = { available: true, workers: [worker], source: null, status: null };
++
++async function open(state: unknown = empty, send?: (init: RequestInit) => Response) {
++  const calls: { url: string; init: RequestInit }[] = [];
++  globalThis.fetch = (async (url, init = {}) => {
++    calls.push({ url: String(url), init });
++    return send?.(init) ?? Response.json(state);
++  }) as typeof fetch;
++  const result = await renderPage(<SynaraEventSource orgId={ORG_ID} routineId="routine-1" />, {
++    api: createFakeApi(seedState()),
++  });
++  await settle(6);
++  return { ...result, calls };
++}
++
++describe("Synara routine event source", () => {
++  test("unconfigured instances add no controls to the routine", async () => {
++    const { calls } = await open({ available: false, workers: [], source: null, status: null });
++    expect(screen().queryByRole("region", { name: "Eventos pelo Synara" })).toBeNull();
++    expect(calls[0]?.url).toBe(`/api/app/organizations/${ORG_ID}/routines/routine-1/synara-source`);
++    expect(calls[0]?.init.credentials).toBe("same-origin");
++  });
++
++  test("Gmail requires an explicit account and filter, saves trimmed arrays and starts disabled", async () => {
++    const { calls } = await open(empty, (init) => {
++      if (init.method === "PUT") return Response.json({ ...empty, source: JSON.parse(String(init.body)) });
++      return Response.json(empty);
++    });
++    await pick(screen().getByRole("combobox", { name: "Instância do Synara" }), "Meu Synara · Online");
++    const save = screen().getByRole("button", { name: "Salvar fonte" });
++    expect(save.hasAttribute("disabled")).toBe(true);
++    expect(screen().getByRole("switch", { name: "Receber novos eventos" }).getAttribute("aria-checked")).toBe("false");
++    await type("Conta do Gmail", " person@gmail.com ");
++    expect(save.hasAttribute("disabled")).toBe(true);
++    await type("Remetentes", " orders@shop.com, , billing@shop.com ");
++    await type("Assunto contém", " Pago, Recibo ");
++    await type("Todos os marcadores", " INBOX, Pedidos ");
++    await click(save);
++    await settle(6);
++    const saved = calls.find((call) => call.init.method === "PUT");
++    expect(saved?.init.headers).toMatchObject({ "content-type": "application/json" });
++    expect(JSON.parse(String(saved?.init.body))).toEqual({
++      workerId: "home",
++      type: "gmail",
++      enabled: false,
++      account: "person@gmail.com",
++      filters: {
++        from: ["orders@shop.com", "billing@shop.com"],
++        subjectContains: ["Pago", "Recibo"],
++        labelsAll: ["INBOX", "Pedidos"],
++      },
++    });
++    expect(screen().getByRole("status").textContent).toBe("Fonte salva.");
++    expect(screen().getByRole("button", { name: "Remover fonte" })).toBeTruthy();
++  });
++
++  test("Discord writes only Discord fields and preserves explicit enablement", async () => {
++    const state = {
++      ...empty,
++      source: {
++        workerId: "home",
++        type: "gmail",
++        enabled: false,
++        account: "person@gmail.com",
++        filters: { from: ["orders@shop.com"] },
++      },
++    };
++    const { calls } = await open(state, (init) =>
++      init.method === "PUT" ? Response.json({ ...empty, source: JSON.parse(String(init.body)) }) : Response.json(state),
++    );
++    await pick(screen().getByRole("combobox", { name: "Fonte de eventos" }), "Discord");
++    await type("ID do canal do Discord", "123");
++    expect(screen().getByRole("button", { name: "Salvar fonte" }).hasAttribute("disabled")).toBe(true);
++    expect(screen().getByText("Use IDs com 15 a 22 dígitos.")).toBeTruthy();
++    await type("ID do canal do Discord", "123456789012345678");
++    await type("ID do servidor (opcional)", "987654321098765432");
++    await type("IDs dos autores (opcional)", " 111111111111111111, , 222222222222222222 ");
++    await type("Mensagem contém (opcional)", " new order ");
++    await click(screen().getByRole("switch", { name: "Incluir mensagens de bots" }));
++    await click(screen().getByRole("switch", { name: "Receber novos eventos" }));
++    await click(screen().getByRole("button", { name: "Salvar fonte" }));
++    await settle(6);
++    expect(JSON.parse(String(calls.find((call) => call.init.method === "PUT")?.init.body))).toEqual({
++      workerId: "home",
++      type: "discord",
++      enabled: true,
++      channelId: "123456789012345678",
++      guildId: "987654321098765432",
++      authorIds: ["111111111111111111", "222222222222222222"],
++      contains: "new order",
++      includeBots: true,
++    });
++  });
++
++  test("load failures show a safe retry and never render server details", async () => {
++    let fail = true;
++    await open(empty, () =>
++      fail
++        ? Response.json({ error: { code: "internal", message: "private-worker-token" } }, { status: 500 })
++        : Response.json(empty),
++    );
++    expect(screen().getByRole("alert").textContent).toBe("Não foi possível carregar as fontes do Synara.");
++    expect(document.body.textContent).not.toContain("private-worker-token");
++    fail = false;
++    await click(screen().getByRole("button", { name: "Tentar novamente" }));
++    await settle(6);
++    expect(screen().getByRole("combobox", { name: "Instância do Synara" })).toBeTruthy();
++  });
++
++  test("refresh preserves unsaved edits and removal clears the source", async () => {
++    const state = {
++      ...empty,
++      source: {
++        workerId: "home",
++        type: "gmail",
++        enabled: true,
++        account: "person@gmail.com",
++        filters: { labelsAll: ["INBOX"] },
++      },
++      status: { checkedAt: "2026-11-15T12:00:00Z", error: true, queued: 2, pending: 1 },
++    };
++    const { calls } = await open(state, (init) =>
++      init.method === "DELETE" ? new Response(null, { status: 204 }) : Response.json(state),
++    );
++    expect(screen().getByRole("alert").textContent).toContain("A última verificação falhou");
++    await type("Conta do Gmail", "other@gmail.com");
++    await click(screen().getByRole("button", { name: "Atualizar estado" }));
++    await settle(6);
++    expect((screen().getByLabelText("Conta do Gmail") as HTMLInputElement).value).toBe("other@gmail.com");
++    await click(screen().getByRole("button", { name: "Remover fonte" }));
++    await settle(6);
++    expect(calls.some((call) => call.init.method === "DELETE")).toBe(true);
++    expect(screen().getByRole("status").textContent).toBe("Fonte removida.");
++    expect(screen().queryByRole("button", { name: "Remover fonte" })).toBeNull();
++    expect(screen().getByRole("switch", { name: "Receber novos eventos" }).getAttribute("aria-checked")).toBe("false");
++  });
++
++  test("English labels and a missing worker leave the saved source removable", async () => {
++    const { services } = await open({
++      ...empty,
++      workers: [],
++      source: { workerId: "gone", type: "discord", enabled: false, channelId: "123456789012345678" },
++    });
++    await showIn(services, "en");
++    expect(screen().getByRole("combobox", { name: "Synara instance" }).textContent).toContain("Instance unavailable");
++    expect(screen().getByRole("button", { name: "Save source" }).hasAttribute("disabled")).toBe(true);
++    expect(screen().getByRole("button", { name: "Remove source" }).hasAttribute("disabled")).toBe(false);
++    expect(document.body.textContent).toContain("Checks every minute from activation");
++  });
++});
+diff --git a/packages/config/src/schema.ts b/packages/config/src/schema.ts
+index a65dc29b9..c2cba3d26 100644
+--- a/packages/config/src/schema.ts
++++ b/packages/config/src/schema.ts
+@@ -662,6 +662,13 @@ export const envVars = {
+     description: "agentes.chat's own servers: the least a workspace's limit above may be, however few its members.",
+     section: "Chat",
+   },
++  SYNARA_EVENT_WORKERS: {
++    schema: z.string().optional(),
++    description:
++      "Private JSON worker registry for Synara event sources. Each worker has id, orgId, name, kinds and an isolated bearer token. Requires FILES_DIR.",
++    section: "Connectors",
++    secret: true,
++  },
+   CONNECTOR_GITHUB_CLIENT_ID: {
+     schema: z.string().optional(),
+     description:

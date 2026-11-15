@@ -1,0 +1,20 @@
+[Unit]
+Description=Selected events for Synara hosted agents
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/opt/synara-agent-events/app
+Environment=SYNARA_EVENTS_HOME=/opt/synara-agent-events/state
+ExecStart=/opt/synara-agent-events/runtime/bin/node /opt/synara-agent-events/app/extensions/agent-events/cli.mjs run
+Restart=on-failure
+RestartSec=30
+TimeoutStopSec=120
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

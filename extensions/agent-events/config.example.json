@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "sources": [
+    {
+      "id": "discord-project",
+      "enabled": false,
+      "type": "discord",
+      "cliPath": "/absolute/path/to/approved/discord.mjs",
+      "channelId": "000000000000000000",
+      "includeBots": false,
+      "contains": "release",
+      "destination": {
+        "url": "https://bots.example.com/api/hooks/REPLACE_WITH_PRIVATE_TOKEN",
+        "secret": "REPLACE_WITH_ROUTINE_SIGNATURE_SECRET"
+      }
+    },
+    {
+      "id": "gmail-inbox",
+      "enabled": false,
+      "type": "gmail",
+      "container": "synara-google-workspace-mcp-1",
+      "account": "you@example.com",
+      "filters": { "labelsAll": ["INBOX"], "from": ["alerts@example.com"] },
+      "destination": {
+        "url": "https://bots.example.com/api/hooks/REPLACE_WITH_PRIVATE_TOKEN",
+        "secret": "REPLACE_WITH_ROUTINE_SIGNATURE_SECRET"
+      }
+    }
+  ]
+}
