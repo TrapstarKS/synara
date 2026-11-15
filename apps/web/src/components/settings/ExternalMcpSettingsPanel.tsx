@@ -70,6 +70,9 @@ export function ExternalMcpSettingsPanel(props: { active: boolean }) {
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [manualOpen, setManualOpen] = useState(false);
   const [allowProjectRead, setAllowProjectRead] = useState(false);
+  const [allowTaskWrite, setAllowTaskWrite] = useState(false);
+  const [allowAutomationRead, setAllowAutomationRead] = useState(false);
+  const [allowAutomationWrite, setAllowAutomationWrite] = useState(false);
   const [allowLocal, setAllowLocal] = useState(false);
   const [allowFullAccess, setAllowFullAccess] = useState(false);
   const [allowComputerControl, setAllowComputerControl] = useState(false);
@@ -99,11 +102,22 @@ export function ExternalMcpSettingsPanel(props: { active: boolean }) {
   const capabilities = useMemo(() => {
     const next = [...CORE_CAPABILITIES];
     if (allowProjectRead) next.push("tasks:read-project");
+    if (allowTaskWrite) next.push("tasks:write");
+    if (allowAutomationRead || allowAutomationWrite) next.push("automations:read");
+    if (allowAutomationWrite) next.push("automations:write");
     if (allowLocal) next.push("runtime:local");
     if (allowFullAccess) next.push("runtime:full-access");
     if (allowComputerControl) next.push("computer:control");
     return next;
-  }, [allowComputerControl, allowFullAccess, allowLocal, allowProjectRead]);
+  }, [
+    allowAutomationRead,
+    allowAutomationWrite,
+    allowComputerControl,
+    allowFullAccess,
+    allowLocal,
+    allowProjectRead,
+    allowTaskWrite,
+  ]);
 
   const createMutation = useMutation({
     mutationFn: () =>
@@ -342,6 +356,39 @@ export function ExternalMcpSettingsPanel(props: { active: boolean }) {
                   </div>
                 </div>
                 <Switch checked={allowProjectRead} onCheckedChange={setAllowProjectRead} />
+              </div>
+              <div className="flex items-start justify-between gap-4">
+                <div>
+                  <div className="text-ui leading-snug font-medium">
+                    {t("settings:writeExistingThreads")}
+                  </div>
+                  <div className="mt-0.5 text-ui-sm leading-relaxed text-muted-foreground">
+                    {t("settings:writeExistingThreadsDescription")}
+                  </div>
+                </div>
+                <Switch checked={allowTaskWrite} onCheckedChange={setAllowTaskWrite} />
+              </div>
+              <div className="flex items-start justify-between gap-4">
+                <div>
+                  <div className="text-ui leading-snug font-medium">
+                    {t("settings:readAutomations")}
+                  </div>
+                  <div className="mt-0.5 text-ui-sm leading-relaxed text-muted-foreground">
+                    {t("settings:readAutomationsDescription")}
+                  </div>
+                </div>
+                <Switch checked={allowAutomationRead} onCheckedChange={setAllowAutomationRead} />
+              </div>
+              <div className="flex items-start justify-between gap-4">
+                <div>
+                  <div className="text-ui leading-snug font-medium">
+                    {t("settings:manageAutomations")}
+                  </div>
+                  <div className="mt-0.5 text-ui-sm leading-relaxed text-muted-foreground">
+                    {t("settings:manageAutomationsDescription")}
+                  </div>
+                </div>
+                <Switch checked={allowAutomationWrite} onCheckedChange={setAllowAutomationWrite} />
               </div>
               <div className="flex items-start justify-between gap-4">
                 <div>

@@ -208,6 +208,14 @@ export function describeExternalMcpPermissions(
   if (capabilities.includes("tasks:read-project")) {
     descriptions.push(translate("settings:externalPermission_readProject"));
   }
+  if (capabilities.includes("tasks:write")) {
+    descriptions.push(translate("settings:externalPermission_writeThreads"));
+  }
+  if (capabilities.includes("automations:write")) {
+    descriptions.push(translate("settings:externalPermission_manageAutomations"));
+  } else if (capabilities.includes("automations:read")) {
+    descriptions.push(translate("settings:externalPermission_readAutomations"));
+  }
   if (capabilities.includes("runtime:local")) {
     descriptions.push(translate("settings:externalPermission_local"));
   }

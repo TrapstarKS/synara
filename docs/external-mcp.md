@@ -2,6 +2,9 @@
 
 External MCP lets another local application—such as Codex, Claude Code, or an MCP-capable desktop
 client—create and inspect restricted Synara tasks through a user-approved integration.
+The hosted agentes.chat setup can also reach this gateway through a paired
+computer's fixed VPS relay; the backend still binds to loopback and requires
+the integration's own credential on every call.
 
 It is separate from the internal Agent Gateway injected into supported provider sessions already
 running inside Synara.
@@ -15,6 +18,19 @@ running inside Synara.
 
 Use External MCP when work begins outside Synara but should execute through Synara's durable task
 and worktree pipeline.
+
+Hosted connections can additionally grant `tasks:write`, `automations:read` and
+`automations:write`. They expose bounded existing-thread discovery, queue/steer,
+interrupt, automation list/detail/create/update/run/pause/archive, and run cancellation.
+Existing chats retain their model, account and provider context. Writes enforce
+the target's local/full-access scopes and cannot interrupt active persistent
+goals. Project-managed automations remain read-only. Revocation stops subsequent
+requests; it does not cancel an already dispatched turn.
+
+`synara_send_message` uses a stable `requestId` for durable replay protection.
+Automation creation is not idempotent: inspect the automation list after a lost
+response before retrying. The hosted setup enables only known tools, preserves
+sensitive-tool approval classification, and does not send provider credentials.
 
 ## Create the integration
 
@@ -140,6 +156,15 @@ The advertised catalog is filtered by the integration's granted scopes. It expos
 - `synara_wait_for_task` — wait for an authorized task without changing it.
 - `synara_read_task` — read tasks created by the integration. Reading other tasks requires the
   separate `tasks:read-project` scope.
+- `synara_list_threads` — find existing threads in permitted projects without loading their history.
+- `synara_send_message` — queue or steer an existing thread using a stable request ID.
+- `synara_interrupt_thread` — request interruption, except while a persistent goal is active.
+- `synara_list_automations` and `synara_read_automation` — inspect schedules and recent runs.
+- `synara_create_automation` and `synara_update_automation` — create or edit permitted schedules.
+- `synara_run_automation` — request a run with the saved execution permissions.
+- `synara_cancel_automation` — pause a schedule without interrupting its active run.
+- `synara_delete_automation` — archive a schedule while retaining its run history.
+- `synara_cancel_automation_run` — stop a permitted run without deleting its history.
 
 Creation requires an explicit `projectId`, `provider`, `model`, `prompt`, and stable `requestId`.
 The default environment is a managed worktree and the default runtime is approval-required. Local

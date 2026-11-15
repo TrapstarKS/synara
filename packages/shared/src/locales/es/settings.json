@@ -1239,5 +1239,14 @@
   "connectorGoogleSlidesDescription": "Lee y actualiza presentaciones. Vista previa de Google.",
   "connectorGoogleContactsDescription": "Busca personas, contactos y tu perfil. Vista previa de Google.",
   "connectorGoogleChatDescription": "Busca conversaciones, lee mensajes y envía respuestas. Vista previa de Google.",
-  "connectorGoogleClassroomDescription": "Lee cursos y tareas, y prepara anuncios. Vista previa de Google."
+  "connectorGoogleClassroomDescription": "Lee cursos y tareas, y prepara anuncios. Vista previa de Google.",
+  "writeExistingThreads": "Enviar trabajo a chats existentes",
+  "writeExistingThreadsDescription": "Continuar o interrumpir chats de los proyectos elegidos. Se conservan sus permisos de ejecución.",
+  "readAutomations": "Leer automatizaciones",
+  "readAutomationsDescription": "Consultar horarios, configuración y ejecuciones recientes de los proyectos elegidos.",
+  "manageAutomations": "Administrar automatizaciones",
+  "manageAutomationsDescription": "Crear, cambiar, iniciar, pausar o archivar horarios en los proyectos elegidos. Incluye su lectura.",
+  "externalPermission_writeThreads": "Enviar trabajo a chats existentes",
+  "externalPermission_readAutomations": "Leer automatizaciones",
+  "externalPermission_manageAutomations": "Administrar automatizaciones"
 }

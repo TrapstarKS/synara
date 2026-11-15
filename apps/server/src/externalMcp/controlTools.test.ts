@@ -1,0 +1,400 @@
+import { describe, expect, it, vi } from "vitest";
+import { Effect, Option } from "effect";
+import {
+  ProjectId,
+  ThreadId,
+  AutomationId,
+  type AutomationDefinition,
+  type AutomationRun,
+  type ExternalMcpCapability,
+  type OrchestrationCommand,
+  type OrchestrationThreadShell,
+} from "@synara/contracts";
+import { fingerprintOrchestrationCommand } from "../orchestration/commandFingerprint";
+import { GatewayToolError } from "../agentGateway/toolRuntime";
+import { makeExternalControlTools } from "./controlTools";
+import type { OrchestrationCommandReceipt } from "../persistence/Services/OrchestrationCommandReceipts";
+import { ExternalMcpError, type ExternalMcpVerifiedClient } from "./Services/ExternalMcpService";
+import type { AutomationServiceShape } from "../automation/Services/AutomationService";
+
+const projectId = ProjectId.makeUnsafe("allowed");
+const target: OrchestrationThreadShell = {
+  id: ThreadId.makeUnsafe("existing"),
+  projectId,
+  title: "Old game updates",
+  modelSelection: {
+    provider: "codex",
+    model: "gpt-6.1-sol",
+    options: { fastMode: true, ultrafastMode: true },
+  },
+  runtimeMode: "approval-required",
+  interactionMode: "default",
+  worktreePath: "/tmp/worktree",
+  archivedAt: null,
+  goal: null,
+  goalPausedAt: null,
+  latestTurn: null,
+  session: null,
+  updatedAt: "2026-11-15T00:00:00.000Z",
+} as unknown as OrchestrationThreadShell;
+const automation = {
+  id: AutomationId.makeUnsafe("job"),
+  projectId,
+  name: "Game release checks",
+  prompt: "Inspect changed files",
+  mode: "standalone",
+  targetThreadId: null,
+  runtimeMode: "approval-required",
+  worktreeMode: "worktree",
+  modelSelection: target.modelSelection,
+  schedule: { type: "interval", everySeconds: 3600 },
+  enabled: true,
+  managedByProject: false,
+  archivedAt: null,
+  providerOptions: { secret: "private" },
+} as unknown as AutomationDefinition;
+const capabilities: ExternalMcpCapability[] = [
+  "projects:read",
+  "tasks:read-project",
+  "tasks:write",
+  "automations:read",
+  "automations:write",
+];
+function harness(
+  options: {
+    target?: Partial<OrchestrationThreadShell>;
+    capabilities?: ExternalMcpCapability[];
+    definitions?: AutomationDefinition[];
+    revoked?: boolean;
+    activeRuns?: ReadonlyArray<AutomationRun>;
+  } = {},
+) {
+  const thread = { ...target, ...options.target };
+  const definitions = options.definitions ?? [automation];
+  const receipts = new Map<string, OrchestrationCommandReceipt>();
+  const commands: OrchestrationCommand[] = [];
+  const create = vi.fn((input) => Effect.succeed({ ...automation, ...input }));
+  const update = vi.fn((input) => Effect.succeed({ ...automation, ...input }));
+  const runNow = vi.fn(() =>
+    Effect.succeed({
+      run: {
+        id: "run",
+        permissionSnapshot: {
+          providerOptions: { secret: "private" },
+          modelSelection: target.modelSelection,
+          runtimeMode: "approval-required",
+          worktreeMode: "worktree",
+        },
+      },
+    }),
+  );
+  const remove = vi.fn(() => Effect.void);
+  const resolveTarget = vi.fn((selection) => Effect.succeed(selection));
+  const service = {
+    list: () => Effect.succeed({ definitions, runs: [] }),
+    create,
+    update,
+    delete: remove,
+    runNow,
+    listRunsForDefinition: () => Effect.succeed([]),
+  } as unknown as AutomationServiceShape;
+  const context = {
+    client: {
+      integration: { integrationId: "one" },
+      capabilities: new Set(options.capabilities ?? capabilities),
+      allowedProjectIds: new Set([projectId]),
+    } as unknown as ExternalMcpVerifiedClient,
+    assertActive: () =>
+      options.revoked ? Effect.fail(new GatewayToolError("revoked", "Revoked")) : Effect.void,
+  };
+  const tools = makeExternalControlTools({
+    externalMcp: {
+      assertProject: (_client, id) =>
+        id === projectId
+          ? Effect.void
+          : Effect.fail(
+              new ExternalMcpError({ code: "project_denied", message: "Denied project" }),
+            ),
+    },
+    snapshot: {
+      getThreadShellById: () => Effect.succeed(Option.some(thread)),
+      getShellSnapshot: () =>
+        Effect.succeed({
+          threads: [
+            thread,
+            {
+              ...target,
+              id: ThreadId.makeUnsafe("denied"),
+              projectId: ProjectId.makeUnsafe("denied"),
+            },
+          ],
+          projects: [],
+          spaces: [],
+          snapshotSequence: 0,
+          updatedAt: "",
+        }),
+    },
+    engine: {
+      dispatch: (command) =>
+        Effect.sync(() => {
+          commands.push(command);
+          const fingerprint = fingerprintOrchestrationCommand(command);
+          receipts.set(command.commandId, {
+            commandId: command.commandId,
+            aggregateId: thread.id,
+            aggregateKind: "thread",
+            acceptedAt: "createdAt" in command ? command.createdAt : "",
+            status: "accepted",
+            resultSequence: commands.length,
+            error: null,
+            fingerprintVersion: fingerprint.version,
+            commandFingerprint: fingerprint.value,
+          });
+          return { sequence: commands.length };
+        }),
+    },
+    receipts: {
+      getByCommandId: ({ commandId }) =>
+        Effect.succeed(Option.fromNullishOr(receipts.get(commandId))),
+    },
+    automations: service,
+    activeAutomationRuns: () => Effect.succeed(options.activeRuns ?? []),
+    resolveTarget,
+  });
+  const call = async (name: string, args: Record<string, unknown> = {}) => {
+    const entry = tools.find((candidate) => candidate.definition.name === name)!;
+    const result = await Effect.runPromise(entry.handler(args, context));
+    return { ...result, value: JSON.parse((result.content[0] as { text: string }).text) };
+  };
+  return { call, tools, commands, create, update, runNow, remove, resolveTarget, context };
+}
+
+describe("external Synara control", () => {
+  it("lists only allowed thread metadata", async () => {
+    const h = harness();
+    const result = await h.call("synara_list_threads");
+    expect(result.value.threads).toHaveLength(1);
+    expect(result.value.threads[0].threadId).toBe("existing");
+    expect((await h.call("synara_list_threads", { projectId: "denied" })).isError).toBe(true);
+  });
+  it("denies missing grants and revoked clients before reading", async () => {
+    expect((await harness({ capabilities: [] }).call("synara_list_threads")).value.error.code).toBe(
+      "capability_denied",
+    );
+    expect((await harness({ revoked: true }).call("synara_list_threads")).value.error.code).toBe(
+      "revoked",
+    );
+  });
+  it("sends into the existing thread without changing model or account and deduplicates retries", async () => {
+    const h = harness();
+    const args = {
+      threadId: "existing",
+      requestId: "send-one",
+      message: "Check the new game release",
+      mode: "steer",
+    };
+    expect((await h.call("synara_send_message", args)).value.replayed).toBe(false);
+    expect((await h.call("synara_send_message", args)).value.replayed).toBe(true);
+    expect(h.commands).toHaveLength(1);
+    expect(h.commands[0]).toMatchObject({
+      type: "thread.turn.start",
+      threadId: "existing",
+      dispatchMode: "steer",
+      runtimeMode: "approval-required",
+    });
+    expect(h.commands[0]).not.toHaveProperty("modelSelection");
+    expect(
+      (await h.call("synara_send_message", { ...args, message: "Different" })).value.error.code,
+    ).toBe("idempotency_conflict");
+  });
+  it.each([
+    { projectId: ProjectId.makeUnsafe("denied") },
+    { runtimeMode: "full-access" as const },
+    { runtimeMode: "auto" as const },
+    { worktreePath: null },
+    { archivedAt: "2026-11-15T00:00:00.000Z" },
+  ])("refuses thread writes beyond runtime/project grants: %j", async (patch) => {
+    const h = harness({ target: patch });
+    expect(
+      (
+        await h.call("synara_send_message", {
+          threadId: "existing",
+          requestId: "one",
+          message: "Work",
+        })
+      ).isError,
+    ).toBe(true);
+    expect(h.commands).toHaveLength(0);
+  });
+  it("protects active goals from steering while allowing queued messages", async () => {
+    const h = harness({ target: { goal: "Finish the release", goalPausedAt: null } });
+    const message = { threadId: "existing", requestId: "goal-message", message: "Check this" };
+    expect(
+      (await h.call("synara_send_message", { ...message, mode: "steer" })).value.error.code,
+    ).toBe("capability_denied");
+    expect(h.commands).toHaveLength(0);
+    expect((await h.call("synara_send_message", message)).isError).not.toBe(true);
+    expect(h.commands).toHaveLength(1);
+    expect(h.commands[0]).toMatchObject({ dispatchMode: "queue" });
+    const paused = harness({
+      target: { goal: "Finish the release", goalPausedAt: "2026-11-15T00:00:00Z" },
+    });
+    expect(
+      (await paused.call("synara_send_message", { ...message, mode: "steer" })).isError,
+    ).not.toBe(true);
+  });
+  it("permits explicitly granted local full-access without changing that runtime", async () => {
+    const h = harness({
+      target: { runtimeMode: "full-access", worktreePath: null },
+      capabilities: [...capabilities, "runtime:local", "runtime:full-access"],
+    });
+    expect(
+      (
+        await h.call("synara_send_message", {
+          threadId: "existing",
+          requestId: "one",
+          message: "Work",
+        })
+      ).isError,
+    ).not.toBe(true);
+    expect(h.commands[0]).toMatchObject({ runtimeMode: "full-access" });
+  });
+  it("does not interrupt active persistent goals", async () => {
+    const h = harness({ target: { goal: "Finish the game", goalPausedAt: null } });
+    expect((await h.call("synara_interrupt_thread", { threadId: "existing" })).isError).toBe(true);
+    expect(h.commands).toHaveLength(0);
+  });
+  it("returns bounded automation metadata without prompts or provider options", async () => {
+    const h = harness({
+      definitions: [
+        automation,
+        {
+          ...automation,
+          id: AutomationId.makeUnsafe("hidden"),
+          projectId: ProjectId.makeUnsafe("denied"),
+        },
+      ],
+    });
+    const result = await h.call("synara_list_automations");
+    expect(result.value.automations).toHaveLength(1);
+    expect(JSON.stringify(result)).not.toMatch(/private|Inspect changed files/);
+    expect(
+      JSON.stringify(await h.call("synara_read_automation", { automationId: "job" })),
+    ).not.toContain("private");
+  });
+  it("denies foreign and project-managed automation mutations", async () => {
+    for (const value of [
+      { ...automation, projectId: ProjectId.makeUnsafe("denied") },
+      { ...automation, managedByProject: true },
+    ]) {
+      const h = harness({ definitions: [value] });
+      expect((await h.call("synara_cancel_automation", { automationId: "job" })).isError).toBe(
+        true,
+      );
+      expect(h.update).not.toHaveBeenCalled();
+    }
+  });
+  it("creates an automation with exact model options and validates target first", async () => {
+    const h = harness();
+    const result = await h.call("synara_create_automation", {
+      projectId: "allowed",
+      name: "Check game releases",
+      prompt: "Check new releases only",
+      schedule: { type: "interval", everySeconds: 3600 },
+      modelSelection: target.modelSelection,
+      worktreeMode: "worktree",
+    });
+    expect(result.isError).not.toBe(true);
+    expect(h.resolveTarget).toHaveBeenCalledWith(
+      { ...target.modelSelection, instanceId: "codex" },
+      "allowed",
+    );
+    expect(h.create.mock.calls[0]?.[0].modelSelection).toEqual({
+      ...target.modelSelection,
+      instanceId: "codex",
+    });
+    expect(
+      h.tools.find((t) => t.definition.name === "synara_create_automation")?.definition.annotations
+        ?.idempotentHint,
+    ).toBe(false);
+    expect(
+      h.tools.find((t) => t.definition.name === "synara_update_automation")?.definition.annotations
+        ?.idempotentHint,
+    ).toBe(false);
+  });
+  it("rejects unsupported fast intervals and forged provider secrets", async () => {
+    const h = harness();
+    const args = {
+      projectId: "allowed",
+      name: "Check game releases",
+      prompt: "Check new releases only",
+      schedule: { type: "interval", everySeconds: 10 },
+      modelSelection: target.modelSelection,
+      worktreeMode: "worktree",
+    };
+    expect((await h.call("synara_create_automation", args)).isError).toBe(true);
+    expect(
+      (
+        await h.call("synara_create_automation", {
+          ...args,
+          schedule: { type: "interval", everySeconds: 3600 },
+          providerOptions: { secret: "private" },
+        })
+      ).isError,
+    ).toBe(true);
+    expect(h.create).not.toHaveBeenCalled();
+  });
+  it("pauses automations without requiring elevated runtime grants", async () => {
+    const h = harness({
+      definitions: [{ ...automation, runtimeMode: "full-access", worktreeMode: "local" }],
+    });
+    expect((await h.call("synara_cancel_automation", { automationId: "job" })).isError).not.toBe(
+      true,
+    );
+    expect(h.update).toHaveBeenCalledWith({ id: "job", enabled: false });
+  });
+  it("does not expose provider options when a manual run starts", async () => {
+    const h = harness();
+    const result = await h.call("synara_run_automation", { automationId: "job" });
+    expect(result.isError).not.toBe(true);
+    expect(JSON.stringify(result)).not.toContain("private");
+    expect(h.runNow).toHaveBeenCalledOnce();
+  });
+  it("checks the new project before updating an automation", async () => {
+    const h = harness();
+    expect(
+      (await h.call("synara_update_automation", { id: "job", projectId: "denied" })).isError,
+    ).toBe(true);
+    expect(h.update).not.toHaveBeenCalled();
+  });
+  it("refuses archiving when a run has an active persistent goal", async () => {
+    const h = harness({
+      target: { goal: "Complete game release", goalPausedAt: null },
+      activeRuns: [{ threadId: target.id } as AutomationRun],
+    });
+    expect((await h.call("synara_delete_automation", { automationId: "job" })).isError).toBe(true);
+    expect(h.remove).not.toHaveBeenCalled();
+  });
+  it("archives idle automation history and does not delete a thread", async () => {
+    const h = harness();
+    expect((await h.call("synara_delete_automation", { automationId: "job" })).value).toEqual({
+      automationId: "job",
+      archived: true,
+    });
+    expect(h.remove).toHaveBeenCalledExactlyOnceWith({ id: "job" });
+    expect(h.commands).toHaveLength(0);
+  });
+  it("does not accept automation proposal resolutions or provider options", async () => {
+    const h = harness();
+    for (const patch of [
+      { proposalState: "accepted" },
+      { providerOptions: { allow: true } },
+      { sourceThreadId: "denied" },
+    ]) {
+      expect((await h.call("synara_update_automation", { id: "job", ...patch })).isError).toBe(
+        true,
+      );
+    }
+    expect(h.update).not.toHaveBeenCalled();
+  });
+});

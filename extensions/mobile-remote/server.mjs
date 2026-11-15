@@ -321,6 +321,189 @@ function peerUrl(peer, path) {
   const route = requested.pathname + requested.search;
   return hub.enabled ? hubPeerUrl(hub.targets, peer.origin, route) : new URL(route, peer.origin);
 }
+const hostedMcpPath = "/mcp/external";
+const hostedMcpBodyLimit = 1024 * 1024;
+const hostedMcpResponseLimit = 2 * 1024 * 1024;
+const hostedMcpRequests = new Set();
+let hostedMcpInFlight = 0;
+function hostedMcpError(res, status, message) {
+  return json(
+    res,
+    status,
+    { jsonrpc: "2.0", id: null, error: { code: -32000, message } },
+    {
+      ...(status === 401 ? { "WWW-Authenticate": "Bearer" } : {}),
+      ...(status === 405 ? { Allow: "POST" } : {}),
+    },
+  );
+}
+function readHostedMcpBody(req) {
+  return new Promise((resolve, reject) => {
+    let bytes = 0;
+    let settled = false;
+    const chunks = [];
+    const finish = (error, value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      req.off("data", data);
+      req.off("end", end);
+      req.off("aborted", failed);
+      if (error) {
+        req.resume();
+        reject(error);
+      } else resolve(value);
+    };
+    const data = (chunk) => {
+      bytes += chunk.length;
+      if (bytes > hostedMcpBodyLimit) finish(413);
+      else chunks.push(chunk);
+    };
+    const end = () => {
+      const value = Buffer.concat(chunks);
+      try {
+        JSON.parse(value.toString("utf8"));
+        finish(null, value);
+      } catch {
+        finish(400);
+      }
+    };
+    const failed = () => finish(400);
+    const timer = setTimeout(() => finish(408), 10_000);
+    timer.unref();
+    req.on("data", data);
+    req.on("end", end);
+    req.on("error", failed);
+    req.on("aborted", failed);
+  });
+}
+function forwardHostedMcp(res, targetUrl, headers, payload, peerId) {
+  return new Promise((resolve) => {
+    let finished = false;
+    const complete = () => {
+      if (finished) return false;
+      finished = true;
+      clearTimeout(timer);
+      res.off("close", disconnected);
+      resolve();
+      return true;
+    };
+    const unavailable = () => {
+      if (complete() && !res.destroyed) hostedMcpError(res, 503, "Synara computer is unavailable.");
+    };
+    const target = http.request(targetUrl, { method: "POST", headers }, (response) => {
+      if (response.statusCode === 202) {
+        if (complete()) res.writeHead(202, { "Cache-Control": "no-store" }).end();
+        target.destroy();
+        return;
+      }
+      if (
+        ![200, 400, 401, 403, 404, 405, 409, 413, 429].includes(response.statusCode) ||
+        !String(response.headers["content-type"]).startsWith("application/json")
+      ) {
+        unavailable();
+        target.destroy();
+        return;
+      }
+      let bytes = 0;
+      const chunks = [];
+      response.on("data", (chunk) => {
+        bytes += chunk.length;
+        if (bytes > hostedMcpResponseLimit) {
+          unavailable();
+          target.destroy();
+        } else chunks.push(chunk);
+      });
+      response.on("end", () => {
+        try {
+          const value = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+          if (complete()) json(res, response.statusCode, value);
+        } catch {
+          unavailable();
+        }
+      });
+      response.on("error", unavailable);
+    });
+    const disconnected = () => {
+      complete();
+      target.destroy();
+    };
+    const timer = setTimeout(() => target.destroy(), 605_000);
+    timer.unref();
+    target.on("error", unavailable);
+    hostedMcpRequests.add(target);
+    target.once("close", () => hostedMcpRequests.delete(target));
+    res.on("close", disconnected);
+    if (peerId) {
+      const requests = peerRequests.get(peerId) ?? new Set();
+      requests.add(target);
+      peerRequests.set(peerId, requests);
+      target.once("close", () => {
+        requests.delete(target);
+        if (!requests.size) peerRequests.delete(peerId);
+      });
+    }
+    target.end(payload);
+  });
+}
+async function hostedMcp(req, res, url) {
+  if (!/^Bearer syn_mcp_v1_[A-Za-z0-9_-]{32,128}$/.test(req.headers.authorization ?? ""))
+    return hostedMcpError(res, 401, "A Synara integration credential is required.");
+  if (req.method !== "POST") return hostedMcpError(res, 405, "Only POST is supported.");
+  if (req.headers.origin && !safeOrigin(req)) return hostedMcpError(res, 403, "Invalid origin.");
+  if (url.search) return hostedMcpError(res, 400, "Query parameters are not supported.");
+  let peer;
+  if (hub.enabled) {
+    const id = /^\/mcp\/hosts\/([\w-]{1,64})$/.exec(url.pathname)?.[1];
+    peer = id && state.peers.find((entry) => entry.id === id && hub.targets.has(entry.origin));
+    if (!peer) return hostedMcpError(res, 404, "Synara computer was not found.");
+  } else if (url.pathname !== hostedMcpPath || !deviceFor(req)) {
+    return hostedMcpError(res, 401, "A paired Synara hub is required.");
+  }
+  if (!/^application\/json(?:\s*;|$)/i.test(req.headers["content-type"] ?? ""))
+    return hostedMcpError(res, 415, "A JSON request is required.");
+  if (Number(req.headers["content-length"] ?? 0) > hostedMcpBodyLimit)
+    return hostedMcpError(res, 413, "Request exceeds the 1 MiB limit.");
+  if (hostedMcpInFlight >= 8)
+    return hostedMcpError(res, 429, "Too many Synara integration requests.");
+  hostedMcpInFlight += 1;
+  try {
+    let payload;
+    try {
+      payload = await readHostedMcpBody(req);
+    } catch (status) {
+      return hostedMcpError(
+        res,
+        status,
+        status === 413 ? "Request exceeds the 1 MiB limit." : "Invalid or incomplete JSON request.",
+      );
+    }
+    const targetConfig = peer ? null : await upstreamResolver.resolve();
+    const targetUrl = peer
+      ? peerUrl(peer, hostedMcpPath)
+      : new URL(hostedMcpPath, targetConfig.origin);
+    // Only the fixed external gateway receives this bearer; no desktop owner credential is used.
+    await forwardHostedMcp(
+      res,
+      targetUrl,
+      {
+        Host: peer ? new URL(peer.origin).host : targetUrl.host,
+        Origin: peer ? peer.origin : targetUrl.origin,
+        Authorization: req.headers.authorization,
+        Accept: "application/json",
+        "Content-Type": "application/json",
+        "Content-Length": payload.length,
+        ...(peer ? { Cookie: `${cookieName}=${peer.token}` } : {}),
+      },
+      payload,
+      peer?.id,
+    );
+  } catch {
+    if (!res.headersSent) hostedMcpError(res, 503, "Synara computer is unavailable.");
+  } finally {
+    hostedMcpInFlight -= 1;
+  }
+}
 // The peer companion already injects the mobile shell into its HTML.
 function proxyPeer(req, res, peer) {
   const targetUrl = peerUrl(peer, req.url);
@@ -437,6 +620,11 @@ const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, origin ?? publicUrl);
     if (url.origin !== (origin ?? publicUrl).origin)
       return json(res, 400, { error: "Invalid URL" });
+    if (
+      (hub.enabled && url.pathname.startsWith("/mcp/hosts")) ||
+      (!hub.enabled && url.pathname === hostedMcpPath)
+    )
+      return await hostedMcp(req, res, url);
     if (!["GET", "HEAD"].includes(req.method) && !safeOrigin(req))
       return json(res, 403, { error: "Invalid origin" });
     if (assetMap[url.pathname] && ["GET", "HEAD"].includes(req.method)) {
@@ -1116,6 +1304,7 @@ function shutdown() {
   clearInterval(tailnetOriginTimer);
   stopMonitor();
   stopVpsTunnel();
+  for (const request of hostedMcpRequests) request.destroy();
   for (const id of peerLinks.keys()) stopPeer(id);
   push.stop();
   admin.close();

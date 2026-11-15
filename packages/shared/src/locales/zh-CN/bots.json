@@ -121,5 +121,14 @@
   "hostedComputerName": "计算机名称（可选）",
   "hostedComputerCommands": "允许本地命令",
   "hostedComputerLimits": "使用独立的工作目录和 AI 登录。Codex 和 Claude 需要本地命令权限及已安装的 CLI。此连接不支持屏幕控制、浏览器控制或交互式终端。",
-  "hostedComputerConnect": "连接此计算机"
+  "hostedComputerConnect": "连接此计算机",
+  "hostedSettingsTitle": "工作区设置",
+  "hostedSettingsDescription": "管理工作区连接及其在此电脑上的访问权限。",
+  "hostedSynaraTitle": "Synara 连接",
+  "hostedSynaraDescription": "允许工作区智能体读取此电脑上的项目和现有对话、发送任务并管理自动化。执行仍遵守 Synara 的权限和审批。",
+  "hostedSynaraConnect": "连接 Synara",
+  "hostedSynaraDisconnect": "断开 Synara",
+  "hostedSynaraConnected": "已连接此 Synara",
+  "hostedSynaraDisconnected": "尚未连接此 Synara",
+  "hostedSynaraFailed": "无法更新连接。请登录工作区并检查远程控制，然后重试。"
 }

@@ -1239,5 +1239,14 @@
   "connectorGoogleSlidesDescription": "阅读和更新演示文稿。Google 预览版。",
   "connectorGoogleContactsDescription": "查找人员、联系人和个人资料。Google 预览版。",
   "connectorGoogleChatDescription": "搜索对话、阅读消息和发送回复。Google 预览版。",
-  "connectorGoogleClassroomDescription": "阅读课程和作业，准备公告。Google 预览版。"
+  "connectorGoogleClassroomDescription": "阅读课程和作业，准备公告。Google 预览版。",
+  "writeExistingThreads": "向现有对话发送任务",
+  "writeExistingThreadsDescription": "继续或中断所选项目的对话，仍遵守对话的执行权限。",
+  "readAutomations": "读取自动化",
+  "readAutomationsDescription": "查看所选项目的计划、设置和最近运行。",
+  "manageAutomations": "管理自动化",
+  "manageAutomationsDescription": "创建、修改、启动、暂停或归档所选项目的计划，包含读取权限。",
+  "externalPermission_writeThreads": "向现有对话发送任务",
+  "externalPermission_readAutomations": "读取自动化",
+  "externalPermission_manageAutomations": "管理自动化"
 }

@@ -151,6 +151,26 @@ The hub's peer session expires after 90 days; repeat this owner pairing when
 required. VPS mode does not automatically enroll or renew devices through
 Tailscale.
 
+## Connect a hosted MCP client
+
+A hosted application such as agentes.chat can call one paired computer at
+`https://hub.example.com/mcp/hosts/<peer-id>`. Use the peer ID returned by the
+hub's existing peer enrollment, not a hostname or an arbitrary upstream URL.
+Both the hub and that computer's companion need the hosted MCP relay version.
+
+Create and pair a separate Synara external integration on that computer, then
+store its `syn_mcp_v1_…` credential as the hosted client's bearer API key. Its
+project and capability grants remain authoritative on the execution computer.
+The hub's browser pairing, tunnel credential and desktop startup token do not
+grant MCP authority and must not be used as API keys.
+
+This endpoint accepts bounded JSON `POST` requests only. It relays to the fixed
+`/mcp/external` route over the configured private tunnel, adds the hub's existing
+peer session only on that internal hop, and forwards no browser cookies. It does
+not accept target URLs, query overrides, redirects or server-sent event sessions.
+The computer verifies each external credential and can revoke it independently;
+removing the computer from the hub also stops its in-flight relay requests.
+
 ## Open the PWA
 
 Generate a separate phone pairing link on the hub with its CLI `pair` command,

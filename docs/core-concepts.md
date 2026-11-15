@@ -562,10 +562,10 @@ Undo, even after the current configuration changes. See [checkpoint exclusions](
 
 ## Hubs
 
-**Bots** lists Hub coordinators in one place, with actions to open their conversation,
-configure instructions and memory, and pause or resume their work. It uses the same
-coordinators and permission boundaries as Hubs. Opening or configuring a bot does not
-start a model turn; schedules are managed in Automations.
+**Bots** opens the configured agentes.chat workspace. Its workspace settings connect
+hosted agents to this computer's Synara threads and automations through scoped MCP
+access. Existing Hub coordinators, instructions, memory and schedules remain available
+in Hubs and Automations; replacing the Bots dashboard does not remove their data.
 
 A hub is a coordinated home for related work. You talk to one coordinator conversation, and it
 answers directly or starts threads (tasks) that run in parallel — in the hub's own folder or in

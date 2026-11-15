@@ -17,6 +17,7 @@ import { ComposerPickerMenuPopup } from "~/components/chat/ComposerPickerMenuPop
 import { Menu, MenuItem, MenuTrigger } from "~/components/ui/menu";
 import { hostedWorkspaceDevicesUrl } from "~/lib/hostedWorkspaceUrl";
 import { ensureNativeApi } from "~/nativeApi";
+import { HostedWorkspaceSettingsDialog } from "./HostedWorkspaceSettings";
 
 interface WorkspaceWebview extends HTMLElement {
   getURL(): string;
@@ -42,6 +43,7 @@ export function HostedWorkspacePanel() {
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const devicesUrl =
     currentUrl && savedUrl && new URL(currentUrl).origin === new URL(savedUrl).origin
       ? hostedWorkspaceDevicesUrl(currentUrl)
@@ -123,8 +125,9 @@ export function HostedWorkspacePanel() {
 
   useEffect(() => {
     // A native webview paints above DOM popups; move it out of their way.
-    if (guest.current) guest.current.style.transform = menuOpen ? "translateX(-200vw)" : "";
-  }, [menuOpen]);
+    if (guest.current)
+      guest.current.style.transform = menuOpen || settingsOpen ? "translateX(-200vw)" : "";
+  }, [menuOpen, settingsOpen]);
 
   const openExternal = () => {
     const url = currentUrl ?? savedUrl;
@@ -132,87 +135,88 @@ export function HostedWorkspacePanel() {
   };
 
   return (
-    <RouteInsetSurface>
-      <RouteSurface>
-        <RouteSurfaceHeader>
-          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2 [-webkit-app-region:no-drag]">
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={() => useHostedWorkspaceStore.getState().close()}
-            >
-              {t("bots:hostedWorkspaceBack")}
-            </Button>
-            <h2 className="mr-auto truncate text-ui-lg font-semibold">
-              {t("bots:hostedWorkspaceTitle")}
-            </h2>
-            <label className="flex items-center gap-2 text-ui-sm">
-              <Switch
-                checked={settings.hostedWorkspaceNotifications}
-                onCheckedChange={(checked) =>
-                  updateSettings({ hostedWorkspaceNotifications: checked })
-                }
-              />
-              {t("bots:hostedWorkspaceNotifications")}
-            </label>
-            {workspaceBase ? (
-              <Menu onOpenChange={setMenuOpen}>
-                <MenuTrigger render={<Button size="sm" variant="outline" />}>
-                  {t("bots:hostedNavigate")}
-                </MenuTrigger>
-                <ComposerPickerMenuPopup>
-                  {destinations.map(([path, key]) => (
-                    <MenuItem
-                      key={path}
-                      onClick={() => navigateWorkspace(`${workspaceBase}/${path}`)}
-                    >
-                      {t(`bots:${key}`)}
-                    </MenuItem>
-                  ))}
-                </ComposerPickerMenuPopup>
-              </Menu>
-            ) : null}
-            {devicesUrl ? (
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => void guest.current?.loadURL(devicesUrl).catch(() => setFailed(true))}
-              >
-                {t("bots:hostedWorkspaceConnectComputer")}
+    <>
+      <RouteInsetSurface>
+        <RouteSurface>
+          <RouteSurfaceHeader>
+            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2 [-webkit-app-region:no-drag]">
+              <Button size="sm" variant="ghost" onClick={() => setSettingsOpen(true)}>
+                {t("bots:hostedSettingsTitle")}
               </Button>
-            ) : null}
-            <Button size="sm" variant="ghost" onClick={() => guest.current?.reload()}>
-              {t("bots:hostedWorkspaceReload")}
-            </Button>
-            <Button size="sm" variant="ghost" onClick={openExternal}>
-              {t("bots:hostedWorkspaceOpen")}
-            </Button>
-          </div>
-        </RouteSurfaceHeader>
-        <div className="flex min-h-0 flex-1 flex-col">
-          {loading ? (
-            <div
-              role="status"
-              className="flex items-center gap-2 border-b border-border px-4 py-2 text-ui-sm"
-            >
-              <Spinner className="size-4" />
-              {t("bots:hostedWorkspaceLoading")}
-            </div>
-          ) : null}
-          {failed ? (
-            <div
-              role="alert"
-              className="flex items-center justify-between gap-3 border-b border-border px-4 py-3 text-ui-sm"
-            >
-              <span>{t("bots:hostedWorkspaceLoadFailed")}</span>
-              <Button size="sm" variant="outline" onClick={() => guest.current?.reload()}>
+              <h2 className="mr-auto truncate text-ui-lg font-semibold">
+                {t("bots:hostedWorkspaceTitle")}
+              </h2>
+              <label className="flex items-center gap-2 text-ui-sm">
+                <Switch
+                  checked={settings.hostedWorkspaceNotifications}
+                  onCheckedChange={(checked) =>
+                    updateSettings({ hostedWorkspaceNotifications: checked })
+                  }
+                />
+                {t("bots:hostedWorkspaceNotifications")}
+              </label>
+              {workspaceBase ? (
+                <Menu onOpenChange={setMenuOpen}>
+                  <MenuTrigger render={<Button size="sm" variant="outline" />}>
+                    {t("bots:hostedNavigate")}
+                  </MenuTrigger>
+                  <ComposerPickerMenuPopup>
+                    {destinations.map(([path, key]) => (
+                      <MenuItem
+                        key={path}
+                        onClick={() => navigateWorkspace(`${workspaceBase}/${path}`)}
+                      >
+                        {t(`bots:${key}`)}
+                      </MenuItem>
+                    ))}
+                  </ComposerPickerMenuPopup>
+                </Menu>
+              ) : null}
+              {devicesUrl ? (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() =>
+                    void guest.current?.loadURL(devicesUrl).catch(() => setFailed(true))
+                  }
+                >
+                  {t("bots:hostedWorkspaceConnectComputer")}
+                </Button>
+              ) : null}
+              <Button size="sm" variant="ghost" onClick={() => guest.current?.reload()}>
                 {t("bots:hostedWorkspaceReload")}
               </Button>
+              <Button size="sm" variant="ghost" onClick={openExternal}>
+                {t("bots:hostedWorkspaceOpen")}
+              </Button>
             </div>
-          ) : null}
-          <div ref={host} className="flex min-h-0 flex-1" />
-        </div>
-      </RouteSurface>
-    </RouteInsetSurface>
+          </RouteSurfaceHeader>
+          <div className="flex min-h-0 flex-1 flex-col">
+            {loading ? (
+              <div
+                role="status"
+                className="flex items-center gap-2 border-b border-border px-4 py-2 text-ui-sm"
+              >
+                <Spinner className="size-4" />
+                {t("bots:hostedWorkspaceLoading")}
+              </div>
+            ) : null}
+            {failed ? (
+              <div
+                role="alert"
+                className="flex items-center justify-between gap-3 border-b border-border px-4 py-3 text-ui-sm"
+              >
+                <span>{t("bots:hostedWorkspaceLoadFailed")}</span>
+                <Button size="sm" variant="outline" onClick={() => guest.current?.reload()}>
+                  {t("bots:hostedWorkspaceReload")}
+                </Button>
+              </div>
+            ) : null}
+            <div ref={host} className="flex min-h-0 flex-1" />
+          </div>
+        </RouteSurface>
+      </RouteInsetSurface>
+      <HostedWorkspaceSettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} />
+    </>
   );
 }

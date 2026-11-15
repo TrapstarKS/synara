@@ -121,5 +121,14 @@
   "hostedComputerName": "Computer name (optional)",
   "hostedComputerCommands": "Allow local commands",
   "hostedComputerLimits": "Uses a separate workspace and separate AI logins. Codex and Claude require local commands and an installed CLI. Screen control, browser control and interactive terminals are not supported by this connection.",
-  "hostedComputerConnect": "Connect this computer"
+  "hostedComputerConnect": "Connect this computer",
+  "hostedSettingsTitle": "Workspace settings",
+  "hostedSettingsDescription": "Manage the workspace connection and what it can use on this computer.",
+  "hostedSynaraTitle": "Synara connection",
+  "hostedSynaraDescription": "Let workspace agents read projects and existing chats, send work, and manage automations on this computer. Execution keeps Synara’s permissions and approvals.",
+  "hostedSynaraConnect": "Connect Synara",
+  "hostedSynaraDisconnect": "Disconnect Synara",
+  "hostedSynaraConnected": "Connected to this Synara",
+  "hostedSynaraDisconnected": "Not connected to this Synara",
+  "hostedSynaraFailed": "Could not update the connection. Sign in to the workspace and check Remote Control, then try again."
 }

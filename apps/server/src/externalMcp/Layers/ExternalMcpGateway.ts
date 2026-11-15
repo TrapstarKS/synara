@@ -14,6 +14,10 @@ import {
 } from "@synara/contracts";
 import { Effect, Layer, Option, Schema } from "effect";
 import { deriveProviderInstances, isProviderKind } from "@synara/shared/providerInstances";
+import { AutomationService } from "../../automation/Services/AutomationService";
+import { OrchestrationCommandReceiptRepository } from "../../persistence/Services/OrchestrationCommandReceipts";
+import { AutomationRepository } from "../../persistence/Services/AutomationRepository";
+import { makeExternalControlTools } from "../controlTools";
 
 import { GitCore } from "../../git/Services/GitCore.ts";
 import { ServerConfig } from "../../config.ts";
@@ -55,6 +59,7 @@ import {
   loadAgentGatewayProviderCatalog,
   listDriverAccounts,
   pickDriverStatus,
+  resolveAgentGatewayTarget,
   type AgentGatewayProviderAvailability,
   type AgentGatewayProviderInstanceAvailability,
 } from "../../agentGateway/targetResolver.ts";
@@ -184,6 +189,13 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
   const git = yield* GitCore;
   const serverConfig = yield* ServerConfig;
   const operationRepository = yield* AgentGatewayOperationRepository;
+  const automationService = Option.getOrUndefined(yield* Effect.serviceOption(AutomationService));
+  const commandReceipts = Option.getOrUndefined(
+    yield* Effect.serviceOption(OrchestrationCommandReceiptRepository),
+  );
+  const automationRepository = Option.getOrUndefined(
+    yield* Effect.serviceOption(AutomationRepository),
+  );
 
   yield* recoverInterruptedAgentGatewayOperations({
     operationRepository: {
@@ -723,6 +735,31 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
     createTaskTool,
     waitTaskTool,
     readTaskTool,
+    ...makeExternalControlTools({
+      externalMcp,
+      snapshot: snapshotQuery,
+      engine: orchestrationEngine,
+      receipts: commandReceipts,
+      automations: automationService,
+      ...(automationRepository
+        ? {
+            activeAutomationRuns: (automationId) =>
+              automationRepository.listActiveRunsForDefinition({ automationId }),
+          }
+        : {}),
+      resolveTarget: (target, projectId) =>
+        Effect.gen(function* () {
+          const project = yield* snapshotQuery.getProjectShellById(projectId);
+          if (Option.isNone(project)) throw new ToolInputError("Project was not found.");
+          const availability = (yield* loadProviderAvailabilities).get(target.provider);
+          return yield* resolveAgentGatewayTarget({
+            target,
+            discovery: providerDiscovery,
+            ...(availability ? { availability } : {}),
+            cwd: project.value.workspaceRoot,
+          });
+        }),
+    }),
   ];
   const toolsByName = new Map(tools.map((tool) => [tool.definition.name, tool]));
 

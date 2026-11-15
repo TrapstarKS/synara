@@ -121,5 +121,14 @@
   "hostedComputerName": "Nombre del equipo (opcional)",
   "hostedComputerCommands": "Permitir comandos locales",
   "hostedComputerLimits": "Usa un espacio y sesiones de IA separados. Codex y Claude requieren comandos locales y una CLI instalada. Esta conexión no admite control de pantalla, navegador ni terminales interactivos.",
-  "hostedComputerConnect": "Conectar este equipo"
+  "hostedComputerConnect": "Conectar este equipo",
+  "hostedSettingsTitle": "Configuración del espacio",
+  "hostedSettingsDescription": "Administra la conexión y lo que puede usar en este equipo.",
+  "hostedSynaraTitle": "Conexión con Synara",
+  "hostedSynaraDescription": "Permite que los agentes lean proyectos y chats existentes, envíen trabajo y administren automatizaciones en este equipo. La ejecución conserva los permisos y las aprobaciones de Synara.",
+  "hostedSynaraConnect": "Conectar Synara",
+  "hostedSynaraDisconnect": "Desconectar Synara",
+  "hostedSynaraConnected": "Conectado a este Synara",
+  "hostedSynaraDisconnected": "Sin conexión con este Synara",
+  "hostedSynaraFailed": "No se pudo actualizar la conexión. Inicia sesión en el espacio, comprueba Remote Control e inténtalo de nuevo."
 }

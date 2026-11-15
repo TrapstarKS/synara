@@ -1,0 +1,365 @@
+import { randomBytes, randomUUID } from "node:crypto";
+import * as FS from "node:fs/promises";
+import * as Path from "node:path";
+import * as OS from "node:os";
+import type { DesktopHostedSynaraConnectionState } from "@synara/contracts";
+import { normalizeHostedWorkspaceOrigin } from "@synara/shared/hostedWorkspace";
+
+const CAPABILITIES = [
+  "projects:read",
+  "tasks:create",
+  "tasks:wait",
+  "tasks:read",
+  "tasks:read-project",
+  "tasks:write",
+  "automations:read",
+  "automations:write",
+  "runtime:local",
+  "runtime:full-access",
+];
+const ID = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
+const ALLOWED_TOOLS = new Set([
+  "synara_overview",
+  "synara_capabilities",
+  "synara_list_allowed_projects",
+  "synara_create_task",
+  "synara_wait_for_task",
+  "synara_read_task",
+  "synara_list_threads",
+  "synara_send_message",
+  "synara_interrupt_thread",
+  "synara_list_automations",
+  "synara_read_automation",
+  "synara_create_automation",
+  "synara_update_automation",
+  "synara_run_automation",
+  "synara_delete_automation",
+  "synara_cancel_automation",
+  "synara_cancel_automation_run",
+]);
+type SavedConnection = {
+  origin: string;
+  endpoint: string;
+  integrationId: string;
+  connectorId: string;
+  orgId: string;
+  expiresAt: string;
+};
+const emptyState = (): DesktopHostedSynaraConnectionState => ({
+  status: "disconnected",
+  origin: null,
+  endpoint: null,
+  integrationId: null,
+  expiresAt: null,
+});
+
+/** The hosted app receives one scoped credential, never the desktop's owner token. */
+export class HostedSynaraConnection {
+  private operation: Promise<unknown> = Promise.resolve();
+  private workspaceUrl: string | null = null;
+  constructor(
+    private readonly options: {
+      file: string;
+      configuredOrigin: () => Promise<string | null>;
+      localRequest: (path: string, body?: unknown) => Promise<unknown>;
+      endpoint: () => Promise<string>;
+      hostedFetch: typeof fetch;
+    },
+  ) {}
+
+  observeWorkspace(url: string): void {
+    const parsed = URL.parse(url);
+    const orgId = parsed && /^\/org\/([^/]+)(?:\/|$)/.exec(parsed.pathname)?.[1];
+    if (parsed && orgId && ID.test(orgId)) this.workspaceUrl = url;
+  }
+
+  private serialize<T>(work: () => Promise<T>): Promise<T> {
+    const next = this.operation.catch(() => undefined).then(work);
+    this.operation = next;
+    return next;
+  }
+
+  private async saved(): Promise<SavedConnection | null> {
+    try {
+      const stat = await FS.lstat(this.options.file);
+      if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 8192) return null;
+      const value = JSON.parse(await FS.readFile(this.options.file, "utf8"));
+      if (
+        normalizeHostedWorkspaceOrigin(value.origin ?? "") !== value.origin ||
+        !ID.test(value.connectorId ?? "") ||
+        !ID.test(value.orgId ?? "") ||
+        !/^mcp_int_[\w-]+$/.test(value.integrationId ?? "") ||
+        !Number.isFinite(Date.parse(value.expiresAt)) ||
+        !this.validEndpoint(value.endpoint)
+      )
+        return null;
+      return value;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+      throw new Error("Could not read the Synara workspace connection.", { cause: error });
+    }
+  }
+
+  private validEndpoint(value: unknown): value is string {
+    const url = typeof value === "string" ? URL.parse(value) : null;
+    return Boolean(
+      url &&
+      url.protocol === "https:" &&
+      !url.username &&
+      !url.password &&
+      !url.search &&
+      !url.hash &&
+      /^\/mcp\/hosts\/[\w-]{1,64}$/.test(url.pathname),
+    );
+  }
+
+  private async store(saved: SavedConnection | null): Promise<void> {
+    if (!saved) {
+      await FS.rm(this.options.file, { force: true });
+      return;
+    }
+    const directory = Path.dirname(this.options.file);
+    await FS.mkdir(directory, { recursive: true, mode: 0o700 });
+    const stat = await FS.lstat(directory);
+    if (!stat.isDirectory() || stat.isSymbolicLink())
+      throw new Error("Unsafe connection directory.");
+    const temporary = `${this.options.file}.${randomUUID()}.tmp`;
+    try {
+      await FS.writeFile(temporary, JSON.stringify(saved), { flag: "wx", mode: 0o600 });
+      await FS.rename(temporary, this.options.file);
+    } finally {
+      await FS.rm(temporary, { force: true });
+    }
+  }
+
+  private async hosted(origin: string, path: string, method = "GET", body?: unknown): Promise<any> {
+    const response = await this.options.hostedFetch(new URL(path, origin), {
+      method,
+      credentials: "include",
+      redirect: "error",
+      signal: AbortSignal.timeout(30_000),
+      headers: {
+        Origin: origin,
+        ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+      },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+    if (!response.ok) {
+      if (response.status === 401) throw new Error("Sign in to agentes.chat inside Synara first.");
+      if (response.status === 403)
+        throw new Error("Your workspace account cannot manage connections.");
+      throw new Error(`The workspace connection failed (${response.status}).`);
+    }
+    if (response.status === 204) return null;
+    let text = "";
+    const decoder = new TextDecoder();
+    for await (const chunk of response.body ?? []) {
+      text += decoder.decode(chunk, { stream: true });
+      if (text.length > 2 * 1024 * 1024) throw new Error("Workspace response exceeds the limit.");
+    }
+    text += decoder.decode();
+    try {
+      return JSON.parse(text);
+    } catch {
+      throw new Error("Invalid workspace response.");
+    }
+  }
+
+  private currentOrg(origin: string): string | null {
+    const current = this.workspaceUrl ? URL.parse(this.workspaceUrl) : null;
+    return current?.origin === origin
+      ? (/^\/org\/([^/]+)(?:\/|$)/.exec(current.pathname)?.[1] ?? null)
+      : null;
+  }
+
+  private async active(saved: SavedConnection): Promise<boolean> {
+    const integrations = await this.options.localRequest("/api/mcp/external/integrations");
+    if (
+      !Array.isArray(integrations) ||
+      !integrations.some(
+        (entry) =>
+          entry.integrationId === saved.integrationId &&
+          entry.pairedAt &&
+          !entry.revokedAt &&
+          Date.parse(entry.expiresAt) > Date.now(),
+      )
+    )
+      return false;
+    const listing = await this.hosted(
+      saved.origin,
+      `/api/app/organizations/${saved.orgId}/connectors/custom`,
+    );
+    return (
+      Array.isArray(listing.servers) &&
+      listing.servers.some(
+        (server: any) =>
+          server.id === saved.connectorId &&
+          server.serverUrl === saved.endpoint &&
+          server.status === "active",
+      )
+    );
+  }
+
+  private connectedState(
+    saved: Pick<SavedConnection, "origin" | "endpoint" | "integrationId" | "expiresAt">,
+  ): DesktopHostedSynaraConnectionState {
+    return {
+      status: "connected",
+      origin: saved.origin,
+      endpoint: saved.endpoint,
+      integrationId: saved.integrationId,
+      expiresAt: saved.expiresAt,
+    };
+  }
+
+  async getState(): Promise<DesktopHostedSynaraConnectionState> {
+    const saved = await this.saved();
+    if (
+      !saved ||
+      saved.origin !== (await this.options.configuredOrigin()) ||
+      Date.parse(saved.expiresAt) <= Date.now()
+    )
+      return emptyState();
+    const orgId = this.currentOrg(saved.origin);
+    if (orgId && orgId !== saved.orgId) return emptyState();
+    try {
+      if (saved.endpoint !== (await this.options.endpoint()) || !(await this.active(saved)))
+        return emptyState();
+      return this.connectedState(saved);
+    } catch {
+      return emptyState();
+    }
+  }
+
+  connect(input: { url: string }): Promise<DesktopHostedSynaraConnectionState> {
+    return this.serialize(async () => {
+      const origin = normalizeHostedWorkspaceOrigin(input?.url ?? "");
+      if (!origin || origin !== (await this.options.configuredOrigin()))
+        throw new Error("Save this HTTPS workspace address in Synara before connecting.");
+      const existing = await this.saved();
+      const endpoint = await this.options.endpoint();
+      if (!this.validEndpoint(endpoint))
+        throw new Error("No valid Synara remote endpoint is available.");
+      const currentOrg = this.currentOrg(origin);
+      const me = await this.hosted(origin, "/api/app/me");
+      const organizations = Array.isArray(me.organizations) ? me.organizations : [];
+      const organization = currentOrg
+        ? organizations.find((entry: { id: string }) => entry.id === currentOrg)
+        : organizations.length === 1
+          ? organizations[0]
+          : null;
+      if (!organization || !ID.test(organization.id))
+        throw new Error("Open the intended workspace inside Synara before connecting.");
+      const orgId = organization.id;
+      if (
+        existing &&
+        existing.origin === origin &&
+        existing.orgId === orgId &&
+        existing.endpoint === endpoint &&
+        Date.parse(existing.expiresAt) > Date.now() &&
+        (await this.active(existing))
+      )
+        return this.connectedState(existing);
+      const label = `Synara · ${OS.hostname()}`.slice(0, 80);
+      const created = (await this.options.localRequest("/api/mcp/external/integrations", {
+        name: label,
+        projectScope: "all",
+        capabilities: CAPABILITIES,
+        expiresInDays: 365,
+        clientKind: "other",
+      })) as { integration: { integrationId: string; expiresAt: string }; pairingCode: string };
+      if (!created.integration?.integrationId || !created.pairingCode)
+        throw new Error("Synara could not create the workspace connection.");
+      const integrationId = created.integration.integrationId;
+      let connectorId: string | null = null;
+      try {
+        const credential = `syn_mcp_v1_${randomBytes(32).toString("base64url")}`;
+        await this.options.localRequest("/api/mcp/external/pair", {
+          pairingCode: created.pairingCode,
+          credential,
+        });
+        const base = `/api/app/organizations/${orgId}/connectors/custom`;
+        const connected = await this.hosted(origin, base, "POST", {
+          serverUrl: endpoint,
+          apiKey: credential,
+          label,
+        });
+        if (connected.status !== "connected" || !ID.test(connected.server?.id ?? ""))
+          throw new Error("The workspace could not save the Synara connection.");
+        connectorId = connected.server.id;
+        const server = await this.hosted(origin, `${base}/${connectorId}/refresh`, "POST", {});
+        if (
+          !Array.isArray(server.tools) ||
+          !server.tools.some((tool: any) => tool.name === "synara_overview")
+        )
+          throw new Error(
+            "The workspace cannot reach Synara yet. Update both computers and try again.",
+          );
+        const tools = server.tools.filter((tool: any) => ALLOWED_TOOLS.has(tool.name));
+        await this.hosted(origin, `${base}/${connectorId}/tools`, "PUT", {
+          label,
+          tools: tools.map((tool: any) => ({
+            name: tool.name,
+            label: tool.label || tool.name,
+            access: tool.readOnlyHint === true ? "read" : tool.sensitive ? "approval" : "write",
+            confirmed: true,
+          })),
+        });
+        await this.store({
+          origin,
+          endpoint,
+          integrationId,
+          connectorId: connected.server.id,
+          orgId,
+          expiresAt: created.integration.expiresAt,
+        });
+      } catch (error) {
+        await this.options
+          .localRequest("/api/mcp/external/integrations/revoke", { integrationId })
+          .catch(() => undefined);
+        if (connectorId)
+          await this.hosted(
+            origin,
+            `/api/app/organizations/${orgId}/connectors/custom/${connectorId}`,
+            "DELETE",
+          ).catch(() => undefined);
+        throw error;
+      }
+      if (existing) {
+        await this.options
+          .localRequest("/api/mcp/external/integrations/revoke", {
+            integrationId: existing.integrationId,
+          })
+          .catch(() => undefined);
+        await this.hosted(
+          existing.origin,
+          `/api/app/organizations/${existing.orgId}/connectors/custom/${existing.connectorId}`,
+          "DELETE",
+        ).catch(() => undefined);
+      }
+      return this.connectedState({
+        origin,
+        endpoint,
+        integrationId,
+        expiresAt: created.integration.expiresAt,
+      });
+    });
+  }
+
+  disconnect(): Promise<DesktopHostedSynaraConnectionState> {
+    return this.serialize(async () => {
+      const saved = await this.saved();
+      if (!saved) return emptyState();
+      await this.options.localRequest("/api/mcp/external/integrations/revoke", {
+        integrationId: saved.integrationId,
+      });
+      await this.store(null);
+      await this.hosted(
+        saved.origin,
+        `/api/app/organizations/${saved.orgId}/connectors/custom/${saved.connectorId}`,
+        "DELETE",
+      ).catch(() => undefined);
+      return emptyState();
+    });
+  }
+}

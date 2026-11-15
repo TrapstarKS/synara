@@ -1161,6 +1161,14 @@ export interface DesktopHostedRunnerState {
   pairing: { code: string; url: string; expiresAt: string } | null;
 }
 
+export interface DesktopHostedSynaraConnectionState {
+  status: "disconnected" | "connected";
+  origin: string | null;
+  endpoint: string | null;
+  integrationId: string | null;
+  expiresAt: string | null;
+}
+
 export interface DesktopBridge {
   productAnalytics?: DesktopProductAnalyticsBridge;
   /** Mirrors the renderer language onto native menus and startup dialogs; absent on older builds. */
@@ -1214,6 +1222,11 @@ export interface DesktopBridge {
   openRemoteComputers?: (input?: { readonly computerId?: string }) => Promise<void>;
   hostedWorkspace?: {
     setVisible: (visible: boolean) => Promise<void>;
+    synaraConnection?: {
+      getState: () => Promise<DesktopHostedSynaraConnectionState>;
+      connect: (input: { url: string }) => Promise<DesktopHostedSynaraConnectionState>;
+      disconnect: () => Promise<DesktopHostedSynaraConnectionState>;
+    };
     runner: {
       getState: () => Promise<DesktopHostedRunnerState>;
       connect: (input: {

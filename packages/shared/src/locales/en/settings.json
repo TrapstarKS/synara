@@ -1239,5 +1239,14 @@
   "connectorGoogleSlidesDescription": "Read and update presentations. Google preview.",
   "connectorGoogleContactsDescription": "Look up people, contacts, and your profile. Google preview.",
   "connectorGoogleChatDescription": "Search conversations, read messages, and send replies. Google preview.",
-  "connectorGoogleClassroomDescription": "Read courses and assignments, and prepare announcements. Google preview."
+  "connectorGoogleClassroomDescription": "Read courses and assignments, and prepare announcements. Google preview.",
+  "writeExistingThreads": "Send work to existing chats",
+  "writeExistingThreadsDescription": "Continue or interrupt chats in the selected projects. Their execution permissions still apply.",
+  "readAutomations": "Read automations",
+  "readAutomationsDescription": "Inspect schedules, settings and recent runs in the selected projects.",
+  "manageAutomations": "Manage automations",
+  "manageAutomationsDescription": "Create, change, start, pause or archive schedules in the selected projects. Includes reading them.",
+  "externalPermission_writeThreads": "Send work to existing chats",
+  "externalPermission_readAutomations": "Read automations",
+  "externalPermission_manageAutomations": "Manage automations"
 }

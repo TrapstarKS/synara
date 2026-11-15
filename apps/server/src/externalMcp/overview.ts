@@ -79,5 +79,17 @@ export function buildExternalMcpOverviewNextSteps(
     ...(capabilities.has("tasks:read")
       ? ["Read permitted task results with synara_read_task."]
       : []),
+    ...(capabilities.has("tasks:read-project")
+      ? ["Discover existing project threads with synara_list_threads."]
+      : []),
+    ...(capabilities.has("tasks:write")
+      ? ["Continue an existing thread with synara_send_message, keeping its model and context."]
+      : []),
+    ...(capabilities.has("automations:read")
+      ? ["Inspect schedules and results with synara_list_automations and synara_read_automation."]
+      : []),
+    ...(capabilities.has("automations:write")
+      ? ["Create and manage permitted schedules with the automation tools."]
+      : []),
   ];
 }

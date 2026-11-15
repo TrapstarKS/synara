@@ -111,6 +111,12 @@ describe("external MCP guided setup", () => {
     expect(description).not.toContain("runtime:local");
   });
 
+  it("describes existing chat and automation scopes", () => {
+    expect(
+      describeExternalMcpPermissions(["tasks:write", "automations:read", "automations:write"]),
+    ).toBe("Create and follow its own tasks · Send work to existing chats · Manage automations");
+  });
+
   it("offers a non-destructive resume path when only the pairing code expired", () => {
     expect(
       externalMcpSetupAction({

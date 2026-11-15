@@ -1,16 +1,22 @@
 # Hosted agentes.chat alongside Synara
 
-Synara can open a separately hosted agentes.chat workspace from **Bots →
-agentes.chat workspace**. The owner saves its HTTPS address on the execution
+The **Bots** icon opens the configured agentes.chat workspace directly.
+Its **Workspace settings** dialog retains connection and computer controls.
+The owner saves its HTTPS address on the execution
 computer; paired Remote Control clients receive only that origin automatically.
 Bots remains available when the Hubs sidebar section is hidden.
 On desktop, **Open in Synara** embeds it using a sandboxed browser session with
 no access to Synara’s native bridge. **Connect to Synara agents** adds its official
 MCP through OAuth; workspace tasks and replies then become available to Synara
 agents. Web, mobile and Remote Control retain an external-browser fallback.
-Their overview can read only the configured workspace through an existing MCP
-connection; connector authorization and address changes remain owner actions.
+Connector authorization and address changes remain owner actions.
 Browser logins and notification preferences are not copied between devices.
+
+For a phone, open the hosted HTTPS address in Safari and add it to the Home
+Screen as a web app, then enable browser notices in its notification settings.
+This uses the hosted server's Web Push support and does not require the Mac to
+stay online. The iPhone test helper described below instead lets agents control
+the phone through the Mac; it is not the mobile chat client.
 
 The two applications keep their own authentication, databases, permissions and
 provider configuration. Opening the workspace does not copy Synara sessions or
@@ -18,10 +24,8 @@ connectors, and does not start a model request.
 
 ## Inside Synara
 
-The Bots overview reads agents, channels and recent tasks through the connected
-workspace MCP. It fetches only display metadata, on opening or refreshing the
-view; it does not ask a model to generate the dashboard. Select a row to open the
-corresponding conversation. The embedded workspace keeps its page alive when
+The former native Bots dashboard is retired without removing existing Hub
+projects, coordinator threads or automation data. The embedded workspace keeps its page alive when
 switching between Synara routes. Its Workspace menu opens conversations, tasks,
 wiki, files, calendar, routines, approvals, notifications, connections, accounts
 and devices. Those features still use agentes.chat’s own permissions.
@@ -40,6 +44,25 @@ finish after the runner stops. Pause stops new work; disconnect revokes pairing.
 The connection resumes with Synara if enabled. **Stop** disables startup until
 resumed. Windows, macOS and other computers enroll separately; remote-control
 pairing and hosted-workspace enrollment are separate connections.
+
+On macOS, iPhone setup uses the Apple account signed in to Xcode to sign its
+test helper. The runner keeps its own provider profiles; only `xcrun xcodebuild`
+and the build processes it starts receive the native Mac home. A private shell
+profile keeps that tool selection stable without changing the user's shell
+configuration. If signing reports “No Accounts”, sign in under Xcode Settings →
+Apple Accounts. The iPhone must also trust the developer certificate under
+Settings → General → VPN & Device Management before the helper can start.
+
+**Connect Synara**, in Workspace settings, creates the reverse connection: hosted
+agents receive scoped access to that computer’s projects, existing threads, task
+creation and continuation, and automations. Setup uses the logged-in hosted
+session to create an encrypted custom MCP credential there. It does not pass the
+desktop owner token or provider credentials. A previously paired Synara hub
+provides the fixed HTTPS route, and each computer must connect separately.
+Disconnect revokes the local integration before removing the remote connector.
+The hosted organization’s agents share this connector, subject to its tool
+classification and Synara’s project/runtime checks. Project-managed schedules
+and active persistent goals retain their existing protection.
 
 ## Hosting boundaries
 

@@ -1,0 +1,187 @@
+import * as FS from "node:fs/promises";
+import * as Path from "node:path";
+import * as OS from "node:os";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { HostedSynaraConnection } from "./hostedSynaraConnection";
+
+const origin = "https://workspace.example";
+const orgId = "11111111-2222-4333-8444-555555555555";
+const connectorId = "22222222-2222-4333-8444-555555555555";
+const roots: string[] = [];
+afterEach(async () => {
+  await Promise.all(roots.splice(0).map((root) => FS.rm(root, { recursive: true, force: true })));
+});
+
+async function harness(
+  options: { unavailable?: boolean; savedOrigin?: string; ambiguous?: boolean } = {},
+) {
+  const root = await FS.mkdtemp(Path.join(OS.tmpdir(), "synara-hosted-link-"));
+  roots.push(root);
+  const expiresAt = "2099-01-01T00:00:00.000Z";
+  const integrations: any[] = [];
+  const servers: any[] = [];
+  let createdServers = 0;
+  const local = vi.fn(async (path: string, input?: any) => {
+    if (path.endsWith("/integrations/revoke")) {
+      const integration = integrations.find((entry) => entry.integrationId === input.integrationId);
+      if (integration) integration.revokedAt = expiresAt;
+      return { revoked: true };
+    }
+    if (path.endsWith("/pair")) return { integrationId: "mcp_int_test", expiresAt };
+    if (input) {
+      const integrationId = integrations.length
+        ? `mcp_int_test_${integrations.length}`
+        : "mcp_int_test";
+      integrations.push({ integrationId, pairedAt: expiresAt, expiresAt, revokedAt: null });
+      return {
+        integration: { integrationId, expiresAt },
+        pairingCode: "syn_pair_v1_test",
+      };
+    }
+    return integrations;
+  });
+  const hosted = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+    const path = new URL(String(url)).pathname;
+    if (path === "/api/app/me")
+      return Response.json({
+        organizations: options.ambiguous ? [{ id: orgId }, { id: connectorId }] : [{ id: orgId }],
+      });
+    if (path.endsWith("/refresh"))
+      return Response.json({
+        tools: options.unavailable
+          ? []
+          : [
+              { name: "synara_overview", readOnlyHint: true, label: "Overview" },
+              { name: "synara_send_message", readOnlyHint: false, sensitive: true, label: "Send" },
+              { name: "untrusted_other_tool", readOnlyHint: true, label: "Other" },
+            ],
+      });
+    if (init?.method === "DELETE") {
+      const index = servers.findIndex((server) => path.endsWith(`/${server.id}`));
+      if (index >= 0) servers.splice(index, 1);
+      return new Response(null, { status: 204 });
+    }
+    if (path.endsWith("/tools")) return Response.json({ id: connectorId });
+    if (init?.method === "POST") {
+      const id = createdServers++ ? "33333333-2222-4333-8444-555555555555" : connectorId;
+      const server = {
+        id,
+        serverUrl: JSON.parse(String(init.body)).serverUrl,
+        status: "active",
+        orgId: path.split("/")[4],
+      };
+      servers.push(server);
+      return Response.json({ status: "connected", server });
+    }
+    return Response.json({
+      servers: servers.filter((server) => server.orgId === path.split("/")[4]),
+    });
+  });
+  const endpoint = vi.fn(async () => "https://hub.example/mcp/hosts/this-computer");
+  const file = Path.join(root, "connection.json");
+  const connection = new HostedSynaraConnection({
+    file,
+    configuredOrigin: async () => options.savedOrigin ?? origin,
+    localRequest: local,
+    endpoint,
+    hostedFetch: hosted as typeof fetch,
+  });
+  return { connection, local, hosted, endpoint, file, servers, integrations };
+}
+
+describe("HostedSynaraConnection", () => {
+  it("registers one scoped credential without storing or returning it and keeps sensitive tools gated", async () => {
+    const h = await harness();
+    const state = await h.connection.connect({ url: origin });
+    expect(state.status).toBe("connected");
+    const paired = h.local.mock.calls.find(([path]) => path.endsWith("/pair"))![1];
+    expect(paired.credential).toMatch(/^syn_mcp_v1_[\w-]{43}$/);
+    const registration = h.hosted.mock.calls.find(
+      ([url, init]) => String(url).endsWith("/custom") && init?.method === "POST",
+    )!;
+    expect(JSON.parse(String(registration[1]!.body)).apiKey).toBe(paired.credential);
+    const classification = h.hosted.mock.calls.find(([url]) => String(url).endsWith("/tools"))!;
+    expect(JSON.parse(String(classification[1]!.body)).tools).toEqual([
+      { name: "synara_overview", label: "Overview", access: "read", confirmed: true },
+      { name: "synara_send_message", label: "Send", access: "approval", confirmed: true },
+    ]);
+    expect(JSON.stringify(state)).not.toContain(paired.credential);
+    expect(await FS.readFile(h.file, "utf8")).not.toContain(paired.credential);
+    const createdBefore = h.local.mock.calls.length;
+    await h.connection.connect({ url: origin });
+    expect(h.local.mock.calls.slice(createdBefore).every(([, input]) => input === undefined)).toBe(
+      true,
+    );
+    expect(await h.connection.disconnect()).toMatchObject({ status: "disconnected" });
+    await expect(FS.stat(h.file)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("refuses an unconfigured origin before sending any request", async () => {
+    const h = await harness();
+    await expect(h.connection.connect({ url: "https://other.example" })).rejects.toThrow(
+      "Save this HTTPS",
+    );
+    expect(h.hosted).not.toHaveBeenCalled();
+    expect(h.local).not.toHaveBeenCalled();
+  });
+
+  it("requires an unambiguous signed-in organization before granting access", async () => {
+    const h = await harness({ ambiguous: true });
+    await expect(h.connection.connect({ url: origin })).rejects.toThrow(
+      "Open the intended workspace",
+    );
+    expect(h.local).not.toHaveBeenCalled();
+    h.connection.observeWorkspace(`${origin}/org/${orgId}/home`);
+    expect(await h.connection.connect({ url: origin })).toMatchObject({ status: "connected" });
+  });
+
+  it("revokes the credential and removes the remote connector when discovery fails", async () => {
+    const h = await harness({ unavailable: true });
+    await expect(h.connection.connect({ url: origin })).rejects.toThrow("cannot reach Synara");
+    expect(h.local).toHaveBeenCalledWith("/api/mcp/external/integrations/revoke", {
+      integrationId: "mcp_int_test",
+    });
+    expect(h.hosted.mock.calls.some(([, init]) => init?.method === "DELETE")).toBe(true);
+    expect(await h.connection.getState()).toMatchObject({ status: "disconnected" });
+  });
+
+  it("recreates a connector removed in the workspace without reusing its old grant", async () => {
+    const h = await harness();
+    await h.connection.connect({ url: origin });
+    h.servers.splice(0);
+    expect(await h.connection.getState()).toMatchObject({ status: "disconnected" });
+    expect(await h.connection.connect({ url: origin })).toMatchObject({
+      status: "connected",
+      integrationId: "mcp_int_test_1",
+    });
+    expect(h.integrations[0].revokedAt).toBeTruthy();
+    expect(h.servers).toHaveLength(1);
+  });
+
+  it("reconnects when this computer's hub endpoint changes", async () => {
+    const h = await harness();
+    await h.connection.connect({ url: origin });
+    const endpoint = "https://hub.example/mcp/hosts/new-computer";
+    h.endpoint.mockResolvedValue(endpoint);
+    expect(await h.connection.getState()).toMatchObject({ status: "disconnected" });
+    expect(await h.connection.connect({ url: origin })).toMatchObject({
+      status: "connected",
+      endpoint,
+    });
+    expect(h.integrations[0].revokedAt).toBeTruthy();
+    expect(h.servers.at(-1).serverUrl).toBe(endpoint);
+    expect(h.servers).toHaveLength(1);
+  });
+
+  it("uses the currently open organization before considering a saved connection", async () => {
+    const h = await harness({ ambiguous: true });
+    h.connection.observeWorkspace(`${origin}/org/${orgId}/home`);
+    await h.connection.connect({ url: origin });
+    h.connection.observeWorkspace(`${origin}/org/${connectorId}/home`);
+    expect(await h.connection.getState()).toMatchObject({ status: "disconnected" });
+    expect(await h.connection.connect({ url: origin })).toMatchObject({ status: "connected" });
+    expect(h.integrations[0].revokedAt).toBeTruthy();
+    expect(h.servers.at(-1).orgId).toBe(connectorId);
+    expect(h.servers).toHaveLength(1);
+  });
+});

@@ -296,6 +296,16 @@ describe("desktop remote computers", () => {
     expect(JSON.stringify(directory)).not.toContain("origin");
     expect(mocks.request).not.toHaveBeenCalled();
   });
+  it("derives the hosted MCP endpoint only from the paired hub and this computer", async () => {
+    mocks.paired = true;
+    const { getHostedSynaraEndpoint } = await import("./remoteComputersWindow");
+    expect(await getHostedSynaraEndpoint(options)).toBe("https://hub.example.com/mcp/hosts/mac");
+  });
+  it("refuses a hosted MCP endpoint without a configured HTTPS hub", async () => {
+    vi.mocked(fetch).mockImplementation(async () => response({ hasRemoteComputers: true }));
+    const { getHostedSynaraEndpoint } = await import("./remoteComputersWindow");
+    await expect(getHostedSynaraEndpoint(options)).rejects.toThrow("remote service first");
+  });
   it.each(["missing", "offline"])("refuses an unavailable selection: %s", async (computerId) => {
     mocks.paired = true;
     const { openRemoteComputersWindow } = await import("./remoteComputersWindow");

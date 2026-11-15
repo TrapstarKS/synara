@@ -287,6 +287,17 @@ export async function getRemoteComputerDirectory(
   return (await prepareRemote(options)).directory;
 }
 
+/** Only the paired hub and this computer's assigned identity become an MCP endpoint. */
+export async function getHostedSynaraEndpoint(options: RemoteOptions): Promise<string> {
+  const connection = await prepareRemote(options);
+  const url = new URL(connection.base);
+  const id = connection.directory.host;
+  if (url.protocol !== "https:" || !id || id === "local" || !/^[\w-]{1,64}$/.test(id)) {
+    throw new Error("Connect this computer to your Synara remote service first.");
+  }
+  return new URL(`/mcp/hosts/${encodeURIComponent(id)}`, url.origin).href;
+}
+
 export async function openRemoteComputersWindow(options: RemoteOptions): Promise<void> {
   let base: string;
   let target: string;

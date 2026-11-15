@@ -20,11 +20,16 @@ import { BackendIssueDetector } from "./backendIssueDetector";
 import { attachAppSubframeNavigationGuard } from "./subframeNavigationGuard";
 import { attachHostedWorkspaceGuest, hardenHostedWorkspacePreferences } from "./hostedWorkspace";
 import { HostedWorkspaceRunner } from "./hostedWorkspaceRunner";
+import { HostedSynaraConnection } from "./hostedSynaraConnection";
+import { createLocalControllerRequest } from "./localControllerRequest";
 import {
   HostedWorkspaceNotifications,
   PendingHostedWorkspaceNavigation,
 } from "./hostedWorkspaceNotifications";
-import { HOSTED_WORKSPACE_PARTITION } from "@synara/shared/hostedWorkspace";
+import {
+  HOSTED_WORKSPACE_PARTITION,
+  normalizeHostedWorkspaceOrigin,
+} from "@synara/shared/hostedWorkspace";
 import {
   createUnreadOverlayBitmap,
   describeUnreadOverlay,
@@ -403,6 +408,7 @@ import { LOCAL_HTML_PREVIEW_SCHEME } from "./localHtmlPreviewProtocol";
 import { startMobileCompanion } from "./mobileCompanion";
 import {
   getRemoteComputerDirectory,
+  getHostedSynaraEndpoint,
   openRemoteComputersWindow,
   isRemoteNotificationSender,
   remoteNotificationTarget,
@@ -711,6 +717,7 @@ let browserPerfInterval: ReturnType<typeof setInterval> | null = null;
 let hostedWorkspaceNotifications: HostedWorkspaceNotifications | null = null;
 let hostedWorkspaceVisible = false;
 let hostedWorkspaceRunner: HostedWorkspaceRunner | null = null;
+let hostedSynaraConnection: HostedSynaraConnection | null = null;
 const hostedWorkspaceNavigation = new PendingHostedWorkspaceNavigation();
 const annotationGuestPreload = Path.join(__dirname, "guestPreload.js");
 const browserOsKeyStore = {
@@ -2683,6 +2690,38 @@ function getHostedWorkspaceRunner(): HostedWorkspaceRunner {
     onState: (state) => mainWindow?.webContents.send(IPC.hostedWorkspace.runner.state, state),
   });
   return hostedWorkspaceRunner;
+}
+
+function getHostedSynaraConnection(): HostedSynaraConnection {
+  hostedSynaraConnection ??= new HostedSynaraConnection({
+    file: Path.join(STATE_DIR, "hosted-synara-connection.json"),
+    configuredOrigin: async () => {
+      const settingsPath = Path.join(BASE_DIR, isDevelopment ? "dev" : "userdata", "settings.json");
+      const raw = JSON.parse(await FS.promises.readFile(settingsPath, "utf8"));
+      return normalizeHostedWorkspaceOrigin((raw.settings ?? raw).hostedWorkspaceUrl ?? "");
+    },
+    endpoint: () =>
+      getHostedSynaraEndpoint({
+        directory: MOBILE_COMPANION_DIRECTORY,
+        port: MOBILE_COMPANION_PORT,
+        log: writeDesktopLogHeader,
+      }),
+    hostedFetch: (url, init) =>
+      session
+        .fromPartition(HOSTED_WORKSPACE_PARTITION)
+        .fetch(url instanceof URL ? url.href : url, init),
+    localRequest: createLocalControllerRequest({
+      controller: () =>
+        backendHttpUrl && backendAuthToken && backendProcess
+          ? {
+              origin: backendHttpUrl,
+              bootstrapCredential: backendAuthToken,
+              identity: backendProcess,
+            }
+          : null,
+    }),
+  });
+  return hostedSynaraConnection;
 }
 
 /**
@@ -5745,6 +5784,25 @@ function registerIpcHandlers(): void {
   });
   ipcMain.removeHandler(IPC.hostedWorkspace.setNotificationsEnabled);
   ipcMain.removeHandler(IPC.hostedWorkspace.setVisible);
+  for (const method of ["getState", "connect", "disconnect"] as const) {
+    ipcMain.removeHandler(IPC.hostedWorkspace.synaraConnection[method]);
+    ipcMain.handle(IPC.hostedWorkspace.synaraConnection[method], (event, input: unknown) => {
+      if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame)
+        throw new Error("Invalid Synara connection request.");
+      const connection = getHostedSynaraConnection();
+      if (method === "connect") {
+        if (
+          !input ||
+          typeof input !== "object" ||
+          !("url" in input) ||
+          typeof input.url !== "string"
+        )
+          throw new Error("Invalid workspace address.");
+        return connection.connect({ url: input.url });
+      }
+      return connection[method]();
+    });
+  }
   ipcMain.handle(IPC.hostedWorkspace.setVisible, (event, visible: unknown) => {
     if (
       typeof visible !== "boolean" ||
@@ -6587,6 +6645,12 @@ function createWindow(): BrowserWindow {
     attachHostedWorkspaceGuest(contents, window);
     if (contents.session === session.fromPartition(HOSTED_WORKSPACE_PARTITION)) {
       getHostedWorkspaceNotifications().attachGuest(contents);
+      const observeWorkspace = () => {
+        if (!contents.isDestroyed())
+          getHostedSynaraConnection().observeWorkspace(contents.getURL());
+      };
+      contents.on("did-navigate", observeWorkspace);
+      contents.on("did-navigate-in-page", observeWorkspace);
     }
   });
 

@@ -288,6 +288,8 @@ export function makeServerRuntimeServicesLayer(
   );
   const externalMcpGatewayLayer = ExternalMcpGatewayLive.pipe(
     Layer.provideMerge(externalMcpServiceLayer),
+    Layer.provideMerge(automationServiceLayer),
+    Layer.provideMerge(OrchestrationCommandReceiptRepositoryLive),
     Layer.provideMerge(ExternalMcpRepositoryLive),
     Layer.provideMerge(runtimeServicesLayer),
     Layer.provideMerge(GitCoreLive),
