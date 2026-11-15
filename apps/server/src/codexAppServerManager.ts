@@ -1358,7 +1358,7 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
         readonly acquireSessionLease: (
           threadId: ThreadId,
           capabilityInput?: AgentGatewayCapabilityInput,
-        ) => AgentGatewaySessionLease;
+        ) => AgentGatewaySessionLease | Promise<AgentGatewaySessionLease>;
       }
     | undefined;
   private readonly spawnAppServer: typeof spawnCodexAppServer;
@@ -1428,7 +1428,7 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
         readonly acquireSessionLease: (
           threadId: ThreadId,
           capabilityInput?: AgentGatewayCapabilityInput,
-        ) => AgentGatewaySessionLease;
+        ) => AgentGatewaySessionLease | Promise<AgentGatewaySessionLease>;
       };
       readonly spawnAppServer?: typeof spawnCodexAppServer;
       readonly teardownProcessTree?: typeof teardownProviderProcessTree;
@@ -1605,10 +1605,11 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
           : {}),
       });
       signal.throwIfAborted();
-      gatewaySessionLease = this.agentGatewayMcp?.acquireSessionLease(
+      gatewaySessionLease = await this.agentGatewayMcp?.acquireSessionLease(
         threadId,
         input.agentGatewayCapabilityInput,
       );
+      signal.throwIfAborted();
       const processLaunch = await this.buildSessionProcess(
         normalizedCodexOptions,
         gatewaySessionLease?.connection.bearerToken,
@@ -2715,9 +2716,10 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
       // A fork carries the same computer-control fact a start does, so the
       // forked runtime leases like-for-like capabilities instead of dropping
       // `computer:control` at the fork boundary.
-      gatewaySessionLease = this.agentGatewayMcp?.acquireSessionLease(threadId, {
+      gatewaySessionLease = await this.agentGatewayMcp?.acquireSessionLease(threadId, {
         enableComputerControl: input.enableComputerControl === true,
       });
+      signal.throwIfAborted();
       const processLaunch = await this.buildSessionProcess(
         normalizedCodexOptions,
         gatewaySessionLease?.connection.bearerToken,
@@ -3389,9 +3391,10 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
         await new Promise<void>((resolve) => setTimeout(resolve, 25));
       }
       if (!unloaded || !this.isContextRoutable(context)) return false;
-      replacement = this.agentGatewayMcp.acquireSessionLease(threadId, {
+      replacement = await this.agentGatewayMcp.acquireSessionLease(threadId, {
         enableComputerControl: context.enableComputerControl === true,
       });
+      if (!this.isContextRoutable(context)) return false;
       const resumed = this.readObject(
         await this.sendThreadOpenRequest(context, "thread/resume", {
           threadId: providerThreadId,

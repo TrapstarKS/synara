@@ -70,6 +70,7 @@ type AgentGatewaySessionLeaseCredentials = Pick<
       | "issueStdioBootstrapToken"
       | "retireSessionTurn"
       | "nativeMcpCalls"
+      | "prepareConnectorAccess"
     >
   >;
 
@@ -85,6 +86,8 @@ export const AGENT_GATEWAY_TURN_AUTHORITY_RETIRED = "synaraGatewayTurnAuthorityR
  * and every later path becomes a no-op.
  */
 export interface AgentGatewaySessionLease {
+  /** Preserve the prepared connector policy when rotating this session's bearer. */
+  readonly connectorIds?: readonly string[] | null;
   readonly nativeMcpCalls?: {
     readonly startTurn: (turnId: string) => void;
     readonly start: (call: NativeMcpCall) => void;
@@ -213,10 +216,13 @@ export function acquireAgentGatewaySessionLease(
   threadId: ThreadId,
   provider: ProviderKind,
   capabilityInput: AgentGatewayCapabilityInput,
+  connectorIds?: readonly string[] | null,
 ): AgentGatewaySessionLease | undefined {
   if (credentials === undefined) return undefined;
 
-  const options = agentGatewaySessionLeaseOptionsFor(capabilityInput);
+  const capabilityOptions = agentGatewaySessionLeaseOptionsFor(capabilityInput);
+  const options =
+    connectorIds === undefined ? capabilityOptions : { ...capabilityOptions, connectorIds };
   const connection =
     options === undefined
       ? credentials.connectionForThread(threadId, provider)
@@ -226,6 +232,7 @@ export function acquireAgentGatewaySessionLease(
   nativeCalls?.enable(connection.bearerToken);
 
   return {
+    ...(connectorIds === undefined ? {} : { connectorIds }),
     connection,
     ...(nativeCalls
       ? {
@@ -264,6 +271,30 @@ export function acquireAgentGatewaySessionLease(
       credentials.revokeSessionToken(connection.bearerToken);
     },
   };
+}
+
+/** Resolve current server-owned grants before exposing connector schemas to a provider. */
+export function prepareAgentGatewaySessionLease(
+  credentials: AgentGatewaySessionLeaseCredentials | undefined,
+  threadId: ThreadId,
+  provider: ProviderKind,
+  capabilityInput: AgentGatewayCapabilityInput,
+): Effect.Effect<AgentGatewaySessionLease | undefined> {
+  return Effect.promise(
+    () => credentials?.prepareConnectorAccess?.(threadId) ?? Promise.resolve(undefined),
+  ).pipe(
+    Effect.flatMap((connectorIds) =>
+      Effect.sync(() =>
+        acquireAgentGatewaySessionLease(
+          credentials,
+          threadId,
+          provider,
+          capabilityInput,
+          connectorIds,
+        ),
+      ),
+    ),
+  );
 }
 
 /**

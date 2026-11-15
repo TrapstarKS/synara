@@ -12,6 +12,7 @@ import { Button } from "~/components/ui/button";
 import { Spinner } from "~/components/ui/spinner";
 import { GroupSettingsDialog } from "~/components/chat/group/GroupSettingsDialog";
 import { GroupConnectionsSection } from "~/components/chat/group/GroupConnectionsSection";
+import { HostedWorkspaceCard } from "~/components/HostedWorkspaceCard";
 import { resolveCoordinatorAppearance } from "~/components/chat/group/coordinatorAppearance";
 import { useProjectAgent } from "~/components/chat/project/useProjectAgent";
 import { useProjectAgentSummaries } from "~/components/chat/project/useProjectAgentSummaries";
@@ -205,6 +206,8 @@ export function BotsDashboard() {
                 </Link>
               </div>
             </section>
+
+            <HostedWorkspaceCard />
 
             <StarterTasksSection />
 

@@ -56,7 +56,7 @@ import {
 import { AgentGatewayCredentials } from "../../agentGateway/Services/AgentGatewayCredentials.ts";
 import { PROVIDER_ADAPTER_RUNTIME_EVENT_BUFFER_CAPACITY } from "../Services/ProviderAdapter.ts";
 import {
-  acquireAgentGatewaySessionLease,
+  prepareAgentGatewaySessionLease,
   cancelAgentGatewayTurn,
   startAgentGatewaySessionLeaseExitWatcher,
   type AgentGatewaySessionLease,
@@ -1078,7 +1078,7 @@ export function makeGrokAdapter(
           const pendingUserInputs = new Map<ApprovalRequestId, PendingUserInput>();
           const sessionScope = yield* Scope.make("sequential");
           let sessionScopeTransferred = false;
-          const gatewaySessionLease = acquireAgentGatewaySessionLease(
+          const gatewaySessionLease = yield* prepareAgentGatewaySessionLease(
             agentGatewayCredentials,
             input.threadId,
             PROVIDER,

@@ -140,7 +140,7 @@ import {
 import { AgentGatewayCredentials } from "../../agentGateway/Services/AgentGatewayCredentials.ts";
 import { PROVIDER_ADAPTER_RUNTIME_EVENT_BUFFER_CAPACITY } from "../Services/ProviderAdapter.ts";
 import {
-  acquireAgentGatewaySessionLease,
+  prepareAgentGatewaySessionLease,
   cancelAgentGatewayTurn,
   type AgentGatewaySessionLease,
   withAgentGatewayTurnCancellation,
@@ -7526,7 +7526,7 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
               )
             : undefined;
 
-        const gatewaySessionLease = acquireAgentGatewaySessionLease(
+        const gatewaySessionLease = yield* prepareAgentGatewaySessionLease(
           agentGatewayCredentials,
           threadId,
           PROVIDER,

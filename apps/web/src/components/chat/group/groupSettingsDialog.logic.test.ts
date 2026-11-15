@@ -64,6 +64,7 @@ function makeDraft(overrides: Partial<GroupSettingsDraft> = {}): GroupSettingsDr
     workerEnvironment: "local",
     maxConcurrentWorkers: 4,
     autoMemoryEnabled: true,
+    connectorIds: null,
     libraryPath: "",
     libraryRemoteUrl: "",
     libraryPushOnChange: false,
@@ -87,6 +88,7 @@ describe("buildGroupSettingsDraft", () => {
         goal: "keep it tidy",
         workerRouting: { modelSelection: claudeSelection, environment: "worktree" },
         autoMemoryEnabled: false,
+        connectorIds: ["connector-b", "connector-a"],
         libraryPath: "/tmp/lib",
         libraryRemoteUrl: "https://example.com/lib.git",
         libraryPushOnChange: true,
@@ -101,6 +103,7 @@ describe("buildGroupSettingsDraft", () => {
     expect(draft.workerEnvironment).toBe("worktree");
     expect(draft.maxConcurrentWorkers).toBe(4);
     expect(draft.autoMemoryEnabled).toBe(false);
+    expect(draft.connectorIds).toEqual(["connector-b", "connector-a"]);
     expect(draft.libraryPath).toBe("/tmp/lib");
     expect(draft.libraryRemoteUrl).toBe("https://example.com/lib.git");
     expect(draft.libraryPushOnChange).toBe(true);
@@ -115,6 +118,7 @@ describe("buildGroupSettingsDraft", () => {
     expect(withDefault.coordinatorModelSelection).toEqual(claudeSelection);
     expect(withDefault.workerModelSelection).toEqual(claudeSelection);
     expect(withDefault.maxConcurrentWorkers).toBe(3);
+    expect(withDefault.connectorIds).toBeNull();
 
     const noDefault = buildGroupSettingsDraft({
       config: null,
@@ -175,6 +179,21 @@ describe("groupSettingsDirtySections", () => {
   it("marks memory for autoMemoryEnabled only", () => {
     expect(groupSettingsDirtySections(makeDraft({ autoMemoryEnabled: false }), baseline)).toEqual(
       new Set(["memory"]),
+    );
+  });
+
+  it("marks connections when the bot connector allowlist changes", () => {
+    expect(
+      groupSettingsDirtySections(makeDraft({ connectorIds: ["connector-1"] }), baseline),
+    ).toEqual(new Set(["connections"]));
+    expect(
+      groupSettingsDirtySections(
+        makeDraft({ connectorIds: ["connector-2", "connector-1"] }),
+        makeDraft({ connectorIds: ["connector-1", "connector-2"] }),
+      ),
+    ).toEqual(new Set());
+    expect(groupSettingsDirtySections(makeDraft({ connectorIds: [] }), baseline)).toEqual(
+      new Set(["connections"]),
     );
   });
 
@@ -388,6 +407,27 @@ describe("buildGroupConfigureInput", () => {
       maxRepairRoundsPerTask: 2,
     });
     expect(input.captureEnabled).toBe(true);
+    expect(input.connectorIds).toBeNull();
+  });
+
+  it("sends the connector selection, including explicit none", () => {
+    const selected = buildGroupConfigureInput({
+      projectId,
+      requestId: "req-selected",
+      mode: "edit",
+      draft: makeDraft({ connectorIds: ["connector-2", "connector-1"] }),
+      baseline: makeBaseline({ connectorIds: null }),
+    });
+    expect(selected.connectorIds).toEqual(["connector-2", "connector-1"]);
+
+    const none = buildGroupConfigureInput({
+      projectId,
+      requestId: "req-none",
+      mode: "edit",
+      draft: makeDraft({ connectorIds: [] }),
+      baseline: makeBaseline({ connectorIds: null }),
+    });
+    expect(none.connectorIds).toEqual([]);
   });
 
   it("names the coordinator after the hub only when general is dirty or onboarding", () => {

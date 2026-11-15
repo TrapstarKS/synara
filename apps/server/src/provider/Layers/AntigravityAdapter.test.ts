@@ -252,6 +252,61 @@ describe("Antigravity CLI integration helpers", () => {
     expect(output.byteLength).toBe(13);
   });
 
+  it("does not spawn after the session stops during connector policy preparation", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "synara-antigravity-policy-stop-"));
+    let resolvePolicy!: (ids: readonly string[]) => void;
+    const pendingPolicy = new Promise<readonly string[]>((resolve) => {
+      resolvePolicy = resolve;
+    });
+    const prepareConnectorAccess = vi.fn(() => pendingPolicy);
+    const revokeSessionToken = vi.fn();
+    const spawnProcess = vi.fn();
+    const credentials = {
+      prepareConnectorAccess,
+      connectionForThread: () => ({ url: "http://localhost/mcp", bearerToken: "late-lease" }),
+      revokeSessionToken,
+    } as unknown as AgentGatewayCredentialsShape;
+    try {
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const adapter = yield* AntigravityAdapter;
+          const threadId = ThreadId.makeUnsafe("thread-antigravity-policy-stop");
+          yield* adapter.startSession({
+            provider: "antigravity",
+            threadId,
+            runtimeMode: "full-access",
+            cwd: root,
+            providerOptions: { antigravity: { binaryPath: "/fake/agy" } },
+          });
+          const turn = yield* adapter
+            .sendTurn({ threadId, input: "turn A", attachments: [] })
+            .pipe(Effect.forkChild);
+          yield* Effect.promise(() =>
+            vi.waitFor(() => expect(prepareConnectorAccess).toHaveBeenCalled()),
+          );
+          yield* adapter.stopSession(threadId);
+          resolvePolicy([]);
+          expect(Exit.isFailure(yield* Fiber.await(turn))).toBe(true);
+          expect(revokeSessionToken).toHaveBeenCalledWith("late-lease");
+          expect(spawnProcess).not.toHaveBeenCalled();
+          expect(yield* adapter.listSessions()).toEqual([]);
+        }).pipe(
+          Effect.provide(
+            makeAntigravityAdapterLive({ ensurePlugin: async () => undefined, spawnProcess }).pipe(
+              Layer.provide(Layer.succeed(AgentGatewayCredentials, credentials)),
+              Layer.provideMerge(
+                ServerConfig.layerTest(root, { prefix: "antigravity-policy-stop-test-" }),
+              ),
+              Layer.provideMerge(NodeServices.layer),
+            ),
+          ),
+        ),
+      );
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("rotates the gateway lease per print turn and rejects a retained prior bootstrap", async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), "synara-antigravity-turn-lease-"));
     const liveTokens = new Set<string>();

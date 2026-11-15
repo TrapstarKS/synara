@@ -55,6 +55,11 @@ export interface AgentGatewayStdioProxySpawn {
 }
 
 export interface AgentGatewayCredentialsShape {
+  /** Server-owned policy resolver; provider input cannot grant connectors. */
+  readonly setConnectorAccessResolver?: (
+    resolve: (threadId: ThreadId) => Promise<readonly string[] | null>,
+  ) => void;
+  readonly prepareConnectorAccess?: (threadId: ThreadId) => Promise<readonly string[] | null>;
   readonly nativeMcpCalls?: NativeMcpCalls;
   /** Streamable-HTTP MCP endpoint served by this Synara instance. */
   readonly mcpEndpointUrl: string;
@@ -111,7 +116,10 @@ export interface AgentGatewayCredentialsShape {
   readonly connectionForThread: (
     threadId: ThreadId,
     provider: ProviderKind,
-    options?: { readonly additionalCapabilities?: readonly AgentGatewayCapability[] },
+    options?: {
+      readonly additionalCapabilities?: readonly AgentGatewayCapability[];
+      readonly connectorIds?: readonly string[] | null;
+    },
   ) => AgentGatewayMcpConnection;
   /** Spawn spec for the stdio->HTTP proxy used by stdio-only MCP clients. */
   readonly stdioProxy: AgentGatewayStdioProxySpawn;

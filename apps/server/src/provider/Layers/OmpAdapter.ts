@@ -50,7 +50,7 @@ import {
   resolveProviderSessionInstanceId,
 } from "../Services/ProviderAdapter.ts";
 import {
-  acquireAgentGatewaySessionLease,
+  prepareAgentGatewaySessionLease,
   cancelAgentGatewayTurn,
   startAgentGatewaySessionLeaseExitWatcher,
   type AgentGatewaySessionLease,
@@ -847,7 +847,7 @@ export function makeOmpAdapter(
           const pendingUserInputs = new Map<ApprovalRequestId, PendingUserInput>();
           const sessionScope = yield* Scope.make("sequential");
           let sessionScopeTransferred = false;
-          const gatewaySessionLease = acquireAgentGatewaySessionLease(
+          const gatewaySessionLease = yield* prepareAgentGatewaySessionLease(
             agentGatewayCredentials,
             input.threadId,
             PROVIDER,

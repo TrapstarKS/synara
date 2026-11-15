@@ -1,4 +1,5 @@
 import Migration0142 from "./Migrations/142_AuthAccessOrigin.ts";
+import Migration0143 from "./Migrations/143_ProjectAgentConnectorGrants.ts";
 import Migration0140 from "./Migrations/140_RemoteAccessControls.ts";
 import Migration0139 from "./Migrations/139_RemoteConnectionPreferences.ts";
 import Migration0138 from "./Migrations/138_RemoteDeviceTrust.ts";
@@ -369,6 +370,7 @@ export const migrationEntries = [
   [158, "RemoteAccessControls", Migration0140],
   [159, "ProjectionThreadsUsageLimitRecovery", Migration0141],
   [160, "AuthAccessOrigin", Migration0142],
+  [161, "ProjectAgentConnectorGrants", Migration0143],
 ] as const;
 
 export const makeMigrationLoader = (throughId?: number) =>

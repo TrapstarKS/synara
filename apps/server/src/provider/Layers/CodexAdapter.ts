@@ -66,7 +66,7 @@ import {
 } from "../acp/AcpTurnIdleWatchdog.ts";
 import { AgentGatewayCredentials } from "../../agentGateway/Services/AgentGatewayCredentials.ts";
 import {
-  acquireAgentGatewaySessionLease,
+  prepareAgentGatewaySessionLease,
   AGENT_GATEWAY_NO_CAPABILITIES,
   captureAgentGatewayCapabilityInput,
 } from "../../agentGateway/sessionLease.ts";
@@ -2206,12 +2206,14 @@ const makeCodexAdapter = (options?: CodexAdapterLiveOptions) =>
                     // session restarts. The manager carries the start input's
                     // capability facts; review runtimes request none.
                     acquireSessionLease: (threadId, capabilityInput) =>
-                      acquireAgentGatewaySessionLease(
-                        agentGatewayCredentials,
-                        threadId,
-                        PROVIDER,
-                        capabilityInput ?? AGENT_GATEWAY_NO_CAPABILITIES,
-                      )!,
+                      Effect.runPromise(
+                        prepareAgentGatewaySessionLease(
+                          agentGatewayCredentials,
+                          threadId,
+                          PROVIDER,
+                          capabilityInput ?? AGENT_GATEWAY_NO_CAPABILITIES,
+                        ),
+                      ).then((lease) => lease!),
                   },
                 }
               : {}),

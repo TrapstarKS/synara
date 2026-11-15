@@ -63,6 +63,7 @@ import {
   RAIL_ORDERABLE_ITEM_IDS,
 } from "./appRail.logic";
 import { ensureNativeApi } from "./nativeApi";
+import { normalizeHostedWorkspaceUrl } from "./lib/hostedWorkspaceUrl";
 import { githubInboxQueryKeys } from "./lib/githubInboxQueryOptions";
 import { providerDiscoveryQueryKeys } from "./lib/providerDiscoveryReactQuery";
 import {
@@ -456,6 +457,8 @@ export const AppSettingsSchema = Schema.Struct({
   githubLinkOpenTarget: GitHubLinkOpenTarget.pipe(
     withDefaults(() => DEFAULT_GITHUB_LINK_OPEN_TARGET),
   ),
+  // Local browser preference; hosted workspaces own their accounts and data.
+  hostedWorkspaceUrl: Schema.String.check(Schema.isMaxLength(4096)).pipe(withDefaults(() => "")),
   // Local-only GitHub inbox view state: the filters the page reopens with (URL parameters
   // override them for one visit; search text lives only in the URL). The column widths are not
   // stored: the page always opens at even fractions.
@@ -1515,6 +1518,7 @@ function normalizeAppSettings(settings: AppSettings): AppSettings {
     : DEFAULT_CODEX_ACCOUNT_ID;
   return {
     ...currentSettings,
+    hostedWorkspaceUrl: normalizeHostedWorkspaceUrl(settings.hostedWorkspaceUrl) ?? "",
     railUsageInstanceIds: settings.railUsageInstanceIds ?? settings.railUsageProviders,
     enableAppSnap: settings.enableAppSnap || legacyEnableAppshots === true,
     // Read the legacy Studio key once: it defaults to true, so only an explicit

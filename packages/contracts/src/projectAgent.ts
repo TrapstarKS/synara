@@ -67,6 +67,10 @@ export const LibraryRemoteUrl = TrimmedNonEmptyString.check(
   Schema.isPattern(LIBRARY_REMOTE_URL_PATTERN),
 );
 
+export const ProjectAgentConnectorIds = Schema.NullOr(
+  Schema.Array(TrimmedNonEmptyString.check(Schema.isMaxLength(256))).check(Schema.isMaxLength(64)),
+);
+
 export const ProjectAgentConfig = Schema.Struct({
   projectId: ProjectId,
   coordinatorThreadId: ThreadId,
@@ -87,6 +91,7 @@ export const ProjectAgentConfig = Schema.Struct({
   coordinatorIcon: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(64))),
   coordinatorColor: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(32))),
   autoMemoryEnabled: Schema.optional(Schema.Boolean),
+  connectorIds: Schema.optional(ProjectAgentConnectorIds),
   linkedProjectIds: Schema.optional(Schema.Array(ProjectId)),
   libraryPath: Schema.optional(TrimmedNonEmptyString),
   libraryRemoteUrl: Schema.optional(LibraryRemoteUrl),
@@ -524,6 +529,7 @@ export const ProjectAgentConfigureInput = Schema.Struct({
     Schema.NullOr(TrimmedNonEmptyString.check(Schema.isMaxLength(32))),
   ),
   autoMemoryEnabled: Schema.optional(Schema.Boolean),
+  connectorIds: Schema.optional(ProjectAgentConnectorIds),
   userDisplayName: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(120))),
   libraryPath: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   libraryRemoteUrl: Schema.optional(Schema.NullOr(LibraryRemoteUrl)),

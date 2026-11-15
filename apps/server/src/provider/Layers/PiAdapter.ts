@@ -64,6 +64,7 @@ import {
 import { SYNARA_COMPUTER_TOOL_NAMES } from "../../agentGateway/computerToolPermission.ts";
 import {
   acquireAgentGatewaySessionLease,
+  prepareAgentGatewaySessionLease,
   cancelAgentGatewayTurn,
   captureAgentGatewayCapabilityInput,
   releaseAgentGatewaySessionLeaseOnInterrupt,
@@ -2570,6 +2571,7 @@ const makePiAdapter = (options?: PiAdapterLiveOptions) =>
           context.session.threadId,
           PROVIDER,
           context.gatewayCapabilityInput,
+          outgoingLease.connectorIds,
         );
         if (replacementLease) {
           context.gatewaySessionLease = replacementLease;
@@ -3382,7 +3384,7 @@ const makePiAdapter = (options?: PiAdapterLiveOptions) =>
         const sessionManager = sessionFile
           ? piSdk.SessionManager.open(sessionFile, undefined, cwd)
           : piSdk.SessionManager.create(cwd, storagePaths.sessionDir);
-        const agentGatewaySessionLease = acquireAgentGatewaySessionLease(
+        const agentGatewaySessionLease = yield* prepareAgentGatewaySessionLease(
           agentGatewayCredentials,
           input.threadId,
           PROVIDER,

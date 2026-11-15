@@ -38,7 +38,7 @@ import {
   type AgentGatewayMcpConnection,
 } from "../../agentGateway/Services/AgentGatewayCredentials.ts";
 import {
-  acquireAgentGatewaySessionLease,
+  prepareAgentGatewaySessionLease,
   agentGatewayCapabilitiesFor,
   cancelAgentGatewayTurn,
   captureAgentGatewayCapabilityInput,
@@ -2610,12 +2610,18 @@ const makeAntigravityAdapter = (dependencies: AntigravityAdapterDependencies = {
               cause,
             }),
         });
-        const gatewaySessionLease = acquireAgentGatewaySessionLease(
+        context.interrupted = false;
+        const gatewaySessionLease = yield* prepareAgentGatewaySessionLease(
           agentGatewayCredentials,
           input.threadId,
           PROVIDER,
           context.gatewayCapabilityInput,
         );
+        if (sessions.get(input.threadId) !== context || context.stopped || context.interrupted) {
+          gatewaySessionLease?.release();
+          yield* Effect.promise(() => fs.rm(runDir, { recursive: true, force: true }));
+          return yield* Effect.interrupt;
+        }
         const gatewayBootstrapToken = gatewaySessionLease?.issueStdioBootstrapToken?.();
         if (gatewaySessionLease && !gatewayBootstrapToken) {
           gatewaySessionLease.release();
@@ -2653,7 +2659,6 @@ const makeAntigravityAdapter = (dependencies: AntigravityAdapterDependencies = {
         context.surfacedToolCallCounts.clear();
         context.hookToolCallCounts.clear();
         context.sawAssistant = false;
-        context.interrupted = false;
         context.turnTerminalEmitted = false;
         delete context.toolRepeat;
         delete context.stopTeardownRequested;

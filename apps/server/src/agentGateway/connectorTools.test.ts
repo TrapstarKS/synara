@@ -7,6 +7,7 @@ import {
   type AgentGatewayCredentialsShape,
 } from "./Services/AgentGatewayCredentials.ts";
 import { makeConnectorTools } from "./connectorTools.ts";
+import type { McpConnectorsShape } from "../mcpConnectors/Services/McpConnectors.ts";
 import type { ToolContext } from "./toolRuntime.ts";
 
 const context: ToolContext = {
@@ -37,6 +38,7 @@ it("chat creates only an inert proposal, rejects forged approval, and keeps secr
         connectors,
         surface: surfaced,
         resolveWorkspaceRoot: () => Effect.succeed(process.cwd()),
+        connectorIds: () => Effect.succeed(null),
       });
       const add = tools.find((tool) => tool.definition.name === "synara_add_mcp_connector")!;
       const input = {
@@ -87,6 +89,47 @@ it("chat creates only an inert proposal, rejects forged approval, and keeps secr
     } as unknown as AgentGatewayCredentialsShape),
   );
   await Effect.runPromise(program);
+});
+
+it("filters the connector catalogue with live grants and refuses a failed policy lookup", async () => {
+  let allowed: readonly string[] | null = ["gmail"];
+  let failed = false;
+  const tools = makeConnectorTools({
+    connectors: {
+      enabled: true,
+      list: () =>
+        Effect.succeed([
+          {
+            connectorId: "gmail",
+            name: "Gmail",
+            url: "https://gmail.example/mcp",
+            status: "connected",
+          },
+          {
+            connectorId: "drive",
+            name: "Drive",
+            url: "https://drive.example/mcp",
+            status: "connected",
+          },
+        ]),
+    } as unknown as McpConnectorsShape,
+    resolveWorkspaceRoot: () => Effect.succeed(null),
+    connectorIds: () =>
+      failed ? Effect.fail(new Error("policy unavailable")) : Effect.succeed(allowed),
+    surface: () => Effect.void,
+  });
+  const list = tools.find((tool) => tool.definition.name === "synara_list_mcp_connectors")!;
+  const initial = await Effect.runPromise(list.handler({}, context));
+  expect(JSON.stringify(initial)).toContain("Gmail");
+  expect(JSON.stringify(initial)).not.toContain("Drive");
+  allowed = [];
+  expect(JSON.stringify(await Effect.runPromise(list.handler({}, context)))).not.toContain("Gmail");
+  allowed = null;
+  expect(JSON.stringify(await Effect.runPromise(list.handler({}, context)))).toContain("Drive");
+  failed = true;
+  const failure = await Effect.runPromise(list.handler({}, context));
+  expect(failure.isError).toBe(true);
+  expect(JSON.stringify(failure)).not.toContain("Gmail");
 });
 
 it("a disabled connector service refuses proposals without reading connector secrets", async () => {

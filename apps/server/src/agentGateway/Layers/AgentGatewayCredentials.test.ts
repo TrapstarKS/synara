@@ -75,6 +75,14 @@ describe("makeAgentGatewayStdioBootstrapRegistry", () => {
 describe("makeAgentGatewayConnectorRegistry", () => {
   const supabase = { name: "supabase_connector", connectorId: "mcp_conn_1" };
   const linear = { name: "linear_connector", connectorId: "mcp_conn_2" };
+  it("exposes only selected connectors and distinguishes none from inherited access", () => {
+    const registry = makeAgentGatewayConnectorRegistry({ sessionIsActive: () => true });
+    registry.set([supabase, linear]);
+    expect(registry.grant("selected", "codex", ["mcp_conn_2"])).toEqual([linear]);
+    expect(registry.canUse("selected", "mcp_conn_1")).toBe(false);
+    expect(registry.grant("none", "claudeAgent", [])).toEqual([]);
+    expect(registry.grant("legacy", "claudeAgent", null)).toEqual([supabase, linear]);
+  });
 
   it("lets a bearer reach only the connectors it was issued with", () => {
     const live = new Set(["early", "late", "pi"]);

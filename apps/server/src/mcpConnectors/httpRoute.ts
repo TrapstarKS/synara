@@ -21,6 +21,10 @@ import { MCP_CONNECTOR_OAUTH_CALLBACK_PATH } from "./Layers/McpConnectors.ts";
 import type { McpConnectorProxyResult } from "./proxy.ts";
 import type { McpConnectorCallbackOutcome } from "./runtime.ts";
 import { McpConnectors } from "./Services/McpConnectors.ts";
+import { ProjectAgentService } from "../projectAgent/Services/ProjectAgentService.ts";
+import { ProjectAgentRepository } from "../persistence/Services/ProjectAgentRepository.ts";
+import { projectAgentConnectorIds } from "../projectAgent/connectorAccess.ts";
+import { ProjectionSnapshotQuery } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 
 const CONNECTOR_ROUTE = `${AGENT_GATEWAY_CONNECTORS_PATH}/:connectorId`;
 
@@ -135,7 +139,8 @@ const authorizeConnectorRequest = Effect.gen(function* () {
   const request = yield* HttpServerRequest.HttpServerRequest;
   const credentials = yield* AgentGatewayCredentials;
   const token = extractBearerToken(request.headers.authorization);
-  if (!token || credentials.verifySession(token) === null) {
+  const session = token ? credentials.verifySession(token) : null;
+  if (!token || session === null) {
     return { kind: "unauthorized" as const };
   }
   const { connectorId } = yield* HttpRouter.params;
@@ -143,6 +148,19 @@ const authorizeConnectorRequest = Effect.gen(function* () {
   if (!connectorId || !(credentials.canUseConnector?.(token, connectorId) ?? false)) {
     return { kind: "not-found" as const };
   }
+  const service = yield* ProjectAgentService;
+  const repository = yield* ProjectAgentRepository;
+  const snapshot = yield* ProjectionSnapshotQuery;
+  const allowed = yield* projectAgentConnectorIds(
+    session.threadId,
+    service,
+    repository,
+    snapshot,
+  ).pipe(
+    Effect.map((ids) => ids === null || ids.includes(connectorId)),
+    Effect.catch(() => Effect.succeed(false)),
+  );
+  if (!allowed) return { kind: "not-found" as const };
   return {
     kind: "ok" as const,
     connectors,

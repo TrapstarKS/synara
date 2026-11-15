@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   acquireAgentGatewaySessionLease,
+  prepareAgentGatewaySessionLease,
   AGENT_GATEWAY_NO_CAPABILITIES,
   agentGatewayCapabilitiesFor,
   cancelAgentGatewayTurn,
@@ -13,6 +14,97 @@ import {
 } from "./sessionLease.ts";
 
 describe("AgentGatewaySessionLease", () => {
+  it("resolves connector grants before issuing the session and never mints on lookup failure", async () => {
+    const connectionForThread = vi.fn(() => ({
+      url: "http://localhost/mcp",
+      bearerToken: "token",
+    }));
+    const credentials = {
+      prepareConnectorAccess: vi.fn(async () => ["gmail"]),
+      connectionForThread,
+      revokeSessionToken: vi.fn(),
+    };
+    await Effect.runPromise(
+      prepareAgentGatewaySessionLease(
+        credentials,
+        ThreadId.makeUnsafe("thread"),
+        "claudeAgent",
+        {},
+      ),
+    );
+    expect(connectionForThread).toHaveBeenCalledWith("thread", "claudeAgent", {
+      connectorIds: ["gmail"],
+    });
+    connectionForThread.mockClear();
+    credentials.prepareConnectorAccess.mockRejectedValueOnce(new Error("unreadable policy"));
+    await expect(
+      Effect.runPromise(
+        prepareAgentGatewaySessionLease(
+          credentials,
+          ThreadId.makeUnsafe("thread"),
+          "claudeAgent",
+          {},
+        ),
+      ),
+    ).rejects.toThrow("unreadable policy");
+    expect(connectionForThread).not.toHaveBeenCalled();
+  });
+
+  it.each([null, [], ["gmail"]])(
+    "preserves the prepared connector policy through rotation (%j)",
+    async (connectorIds) => {
+      const connectionForThread = vi.fn(() => ({
+        url: "http://localhost/mcp",
+        bearerToken: "token",
+      }));
+      const credentials = {
+        prepareConnectorAccess: async () => connectorIds,
+        connectionForThread,
+        revokeSessionToken: vi.fn(),
+      };
+      const lease = await Effect.runPromise(
+        prepareAgentGatewaySessionLease(credentials, ThreadId.makeUnsafe("thread"), "pi", {}),
+      );
+      expect(lease?.connectorIds).toEqual(connectorIds);
+      acquireAgentGatewaySessionLease(
+        credentials,
+        ThreadId.makeUnsafe("thread"),
+        "pi",
+        {},
+        lease?.connectorIds,
+      );
+      expect(connectionForThread).toHaveBeenLastCalledWith("thread", "pi", { connectorIds });
+    },
+  );
+
+  it("does not mint a lease when startup is interrupted during connector preparation", async () => {
+    let resolvePolicy!: (ids: readonly string[]) => void;
+    const policy = new Promise<readonly string[]>((resolve) => {
+      resolvePolicy = resolve;
+    });
+    const connectionForThread = vi.fn(() => ({
+      url: "http://localhost/mcp",
+      bearerToken: "token",
+    }));
+    const prepareConnectorAccess = vi.fn(() => policy);
+    const fiber = Effect.runFork(
+      prepareAgentGatewaySessionLease(
+        {
+          prepareConnectorAccess,
+          connectionForThread,
+          revokeSessionToken: vi.fn(),
+        },
+        ThreadId.makeUnsafe("thread"),
+        "claudeAgent",
+        {},
+      ),
+    );
+    await vi.waitFor(() => expect(prepareConnectorAccess).toHaveBeenCalled());
+    await Effect.runPromise(Fiber.interrupt(fiber));
+    resolvePolicy(["gmail"]);
+    await policy;
+    expect(connectionForThread).not.toHaveBeenCalled();
+  });
   it("cancels one exact turn while the provider session lease is live", async () => {
     const cancelSessionTurnRequests = vi.fn(() => Promise.resolve());
     const lease = acquireAgentGatewaySessionLease(

@@ -117,6 +117,8 @@ import { ServerSettingsService } from "../../serverSettings.ts";
 import { providerDisabledSettingsMessage } from "../../provider/enabledProviderAdapter.ts";
 import { ProviderHealth } from "../../provider/Services/ProviderHealth.ts";
 import { ProviderService } from "../../provider/Services/ProviderService.ts";
+import { AgentGatewayCredentials } from "../../agentGateway/Services/AgentGatewayCredentials.ts";
+import { projectAgentConnectorIds } from "../connectorAccess.ts";
 import { ProjectionThreadSessionRepository } from "../../persistence/Services/ProjectionThreadSessions.ts";
 import { GitCore } from "../../git/Services/GitCore.ts";
 import { TextGeneration } from "../../git/Services/TextGeneration.ts";
@@ -3049,6 +3051,12 @@ export const makeProjectAgentService = Effect.gen(function* () {
                   : {}),
             autoMemoryEnabled:
               input.autoMemoryEnabled ?? existingConfig?.autoMemoryEnabled ?? false,
+            connectorIds:
+              input.connectorIds === undefined
+                ? (existingConfig?.connectorIds ?? null)
+                : input.connectorIds === null
+                  ? null
+                  : [...new Set(input.connectorIds)],
             linkedProjectIds: existingConfig?.linkedProjectIds ?? [],
             ...(input.libraryPath === null
               ? {}
@@ -5198,6 +5206,17 @@ export const makeProjectAgentService = Effect.gen(function* () {
             text: packet.instructions,
           },
           { label: sectionLabel("Hub memory index", "hub-records"), text: memoryIndexText },
+          ...(Option.isSome(config) && config.value.connectorIds != null
+            ? [
+                {
+                  label: sectionLabel("Connected service permissions", "server-state"),
+                  text:
+                    config.value.connectorIds.length === 0
+                      ? "This bot has no Synara-managed connectors. Do not try those connector tools. Ask the user to change this bot's Connections settings when needed."
+                      : "This bot has a selected set of Synara-managed connectors. Use synara_list_mcp_connectors to see permitted services; do not probe other connector servers. Only the user can change these permissions.",
+                },
+              ]
+            : []),
           ...(workItem && workItem.projectId === principal.projectId
             ? [
                 {
@@ -7077,6 +7096,12 @@ export const makeProjectAgentService = Effect.gen(function* () {
       return saved;
     });
 
+  const gatewayCredentials = yield* Effect.serviceOption(AgentGatewayCredentials);
+  if (Option.isSome(gatewayCredentials)) {
+    gatewayCredentials.value.setConnectorAccessResolver?.((threadId) =>
+      Effect.runPromise(projectAgentConnectorIds(threadId, impl, repository, snapshotQuery)),
+    );
+  }
   return impl satisfies ProjectAgentServiceShape;
 });
 

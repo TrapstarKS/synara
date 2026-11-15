@@ -569,6 +569,57 @@ it.effect("replays the same requestId without importing another greeting", () =>
   }).pipe(Effect.provide(harness.layer));
 });
 
+it.effect("preserves connector grants on unrelated saves and only accepts user changes", () => {
+  const harness = makeTestLayer();
+  return Effect.gen(function* () {
+    const service = yield* ProjectAgentService;
+    const first = yield* service.configure(
+      {
+        requestId: "connector-grants-create",
+        projectId: groupId,
+        coordinatorModelSelection: modelSelection,
+        connectorIds: ["gmail", "gmail"],
+      },
+      { kind: "user" },
+    );
+    assert.deepEqual(first.config?.connectorIds, ["gmail"]);
+    const next = yield* service.configure(
+      {
+        requestId: "connector-grants-rename",
+        projectId: groupId,
+        coordinatorModelSelection: modelSelection,
+        coordinatorName: "Renamed",
+        expectedRevision: first.config!.revision,
+      },
+      { kind: "user" },
+    );
+    assert.deepEqual(next.config?.connectorIds, ["gmail"]);
+    const refused = yield* Effect.exit(
+      service.configure(
+        {
+          requestId: "connector-grants-agent",
+          projectId: groupId,
+          coordinatorModelSelection: modelSelection,
+          connectorIds: null,
+        },
+        { kind: "coordinator", projectId: groupId, threadId: first.config!.coordinatorThreadId },
+      ),
+    );
+    assert.equal(refused._tag, "Failure");
+    const denied = yield* service.configure(
+      {
+        requestId: "connector-grants-none",
+        projectId: groupId,
+        coordinatorModelSelection: modelSelection,
+        expectedRevision: next.config!.revision,
+        connectorIds: [],
+      },
+      { kind: "user" },
+    );
+    assert.deepEqual(denied.config?.connectorIds, []);
+  }).pipe(Effect.provide(harness.layer));
+});
+
 it.effect("does not replay a receipt from another project", () => {
   const harness = makeTestLayer();
   return Effect.gen(function* () {

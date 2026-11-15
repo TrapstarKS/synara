@@ -71,7 +71,10 @@ const api = vi.hoisted(() => {
       })),
     },
     orchestration: { dispatchCommand: vi.fn(async () => ({ sequence: 1 })) },
-    server: { getConfig: vi.fn(async () => ({ cwd: "/srv" })) },
+    server: {
+      getConfig: vi.fn(async () => ({ cwd: "/srv" })),
+      listMcpConnectors: vi.fn(),
+    },
     provider: { listModels: vi.fn(async () => ({ models: [], source: "disabled" })) },
   };
 });
@@ -209,6 +212,7 @@ describe("GroupSettingsDialog", () => {
     automationHarness.automations.isLoading = false;
     api.projectAgent.getOverview.mockResolvedValue(overview());
     api.projectAgent.configure.mockResolvedValue(overview());
+    api.server.listMcpConnectors.mockResolvedValue([]);
     useStore.setState({ projects: [], sidebarThreadSummaryById: {} });
   });
 
@@ -229,15 +233,65 @@ describe("GroupSettingsDialog", () => {
     await page.getByRole("button", { name: "Connections" }).click();
     await expect.element(page.getByTestId("mcp-connectors-settings-stub")).toBeInTheDocument();
     await expect
-      .element(
-        page.getByText(/saved on this computer and shared by every bot and new provider session/i),
-      )
+      .element(page.getByText(/MCP connectors are saved on this computer/i))
       .toBeInTheDocument();
 
     await page.getByRole("button", { name: "Routines" }).click();
     await expect
       .element(page.getByRole("link", { name: "Create or manage routines" }))
       .toBeInTheDocument();
+  });
+
+  it("edits the bot connector allowlist and includes disconnected saved connectors", async () => {
+    const initial = overview();
+    api.projectAgent.getOverview.mockResolvedValue({
+      ...initial,
+      config: { ...initial.config!, connectorIds: ["connector-github"] },
+    });
+    api.server.listMcpConnectors.mockResolvedValue([
+      {
+        connectorId: "connector-github",
+        presetId: "github",
+        name: "GitHub",
+        serverName: "github_connector",
+        authKind: "oauth",
+        status: "connected",
+        createdAt: "2026-09-01T00:00:00.000Z",
+        updatedAt: "2026-09-01T00:00:00.000Z",
+        transport: "remote-http",
+        url: "https://mcp.github.com/mcp",
+      },
+      {
+        connectorId: "connector-local",
+        presetId: null,
+        name: "Local tools",
+        serverName: "local_tools",
+        authKind: "none",
+        status: "unreachable",
+        createdAt: "2026-09-01T00:00:00.000Z",
+        updatedAt: "2026-09-01T00:00:00.000Z",
+        transport: "stdio",
+        command: "local-mcp",
+        args: [],
+        envKeys: [],
+      },
+    ]);
+    await renderDialog({ initialSection: "connections" });
+
+    await expect.element(page.getByRole("switch", { name: "Allow GitHub" })).toBeChecked();
+    await expect.element(page.getByText("Not running")).toBeInTheDocument();
+    await expect.element(page.getByRole("switch", { name: "Allow Local tools" })).not.toBeChecked();
+    await expect.element(page.getByTestId("mcp-connectors-settings-stub")).toBeInTheDocument();
+
+    await page.getByRole("switch", { name: "Allow GitHub" }).click();
+    await expect
+      .element(page.getByText("No connectors are allowed for this bot."))
+      .toBeInTheDocument();
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+
+    await vi.waitFor(() => expect(api.projectAgent.configure).toHaveBeenCalledOnce());
+    const payload = api.projectAgent.configure.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(payload.connectorIds).toEqual([]);
   });
 
   it("scopes routines to the bot and coordinator threads, then opens the selected routine", async () => {

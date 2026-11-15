@@ -499,6 +499,60 @@ describe("Codex startup admission", () => {
     }
   });
 
+  it.each(["start", "fork"] as const)(
+    "releases an asynchronously acquired gateway lease after %s startup is cancelled",
+    async (operation) => {
+      const fake = createSyntheticCodexAppServer();
+      const releaseLease = vi.fn();
+      let resolveLease!: () => void;
+      const pendingLease = new Promise<void>((resolve) => {
+        resolveLease = resolve;
+      });
+      const acquireSessionLease = vi.fn(async () => {
+        await pendingLease;
+        return {
+          connection: { url: "http://localhost/mcp", bearerToken: "late-lease" },
+          cancelTurn: async () => {},
+          retireTurn: async () => {},
+          release: releaseLease,
+        };
+      });
+      const { manager } = createSyntheticCodexManager(fake, undefined, {
+        endpointUrl: () => "http://localhost/mcp",
+        acquireSessionLease,
+      });
+      const build = vi.spyOn(
+        manager as unknown as { buildSessionProcess: () => Promise<unknown> },
+        "buildSessionProcess",
+      );
+      const controller = new AbortController();
+      const started =
+        operation === "start"
+          ? manager.startSession(startInput(1), controller.signal)
+          : manager.forkThread(
+              {
+                sourceThreadId: asThreadId("source-thread"),
+                sourceResumeCursor: { threadId: "provider-source-thread" },
+                threadId: startInput(1).threadId,
+                runtimeMode: "full-access",
+              },
+              controller.signal,
+            );
+      const rejected = expect(started).rejects.toThrow();
+      await vi.waitFor(() => expect(acquireSessionLease).toHaveBeenCalled());
+      controller.abort(new Error("cancelled"));
+      resolveLease();
+      try {
+        await rejected;
+        expect(releaseLease).toHaveBeenCalledOnce();
+        expect(build).not.toHaveBeenCalled();
+        expect(fake.children).toHaveLength(0);
+      } finally {
+        await manager.stopAll();
+      }
+    },
+  );
+
   it("fences discovery calls waiting for stale-session cleanup during stopAll", async () => {
     const fake = createSyntheticCodexAppServer();
     const { manager } = createSyntheticCodexManager(fake);

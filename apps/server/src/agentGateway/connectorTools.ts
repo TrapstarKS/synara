@@ -28,6 +28,7 @@ const proposalResult = (proposal: McpConnectorProposal) => ({
 export function makeConnectorTools(deps: {
   readonly connectors: McpConnectorsShape;
   readonly resolveWorkspaceRoot: (context: ToolContext) => Effect.Effect<string | null>;
+  readonly connectorIds: (context: ToolContext) => Effect.Effect<readonly string[] | null, unknown>;
   readonly surface: (proposal: McpConnectorProposal) => Effect.Effect<void, unknown>;
 }): readonly ToolEntry[] {
   if (!deps.connectors.enabled) return [];
@@ -68,22 +69,27 @@ export function makeConnectorTools(deps: {
         inputSchema: { type: "object", properties: {}, additionalProperties: false },
         annotations: READ_ONLY_TOOL_ANNOTATIONS,
       },
-      handler: guarded(() =>
-        deps.connectors.list().pipe(
-          Effect.map((connectors) => ({
-            connectors: connectors.map((connector) => ({
-              connectorId: connector.connectorId,
-              name: connector.name,
-              transport: connector.transport ?? "remote-http",
-              status: connector.status,
-              ...(connector.transport === "stdio"
-                ? { command: connector.command }
-                : { url: new URL(connector.url).origin, urlPathHidden: true }),
-              providers: MCP_CONNECTOR_PROVIDER_IDS,
+      handler: guarded((_args, context) =>
+        Effect.gen(function* () {
+          const allowed = yield* deps.connectorIds(context);
+          return yield* deps.connectors.list().pipe(
+            Effect.map((connectors) => ({
+              connectors: connectors
+                .filter((connector) => allowed === null || allowed.includes(connector.connectorId))
+                .map((connector) => ({
+                  connectorId: connector.connectorId,
+                  name: connector.name,
+                  transport: connector.transport ?? "remote-http",
+                  status: connector.status,
+                  ...(connector.transport === "stdio"
+                    ? { command: connector.command }
+                    : { url: new URL(connector.url).origin, urlPathHidden: true }),
+                  providers: MCP_CONNECTOR_PROVIDER_IDS,
+                })),
+              message: availability,
             })),
-            message: availability,
-          })),
-        ),
+          );
+        }),
       ),
     },
     {

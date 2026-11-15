@@ -79,6 +79,14 @@ vi.mock("~/nativeApi", () => ({
   ensureNativeApi: () => harness.api,
 }));
 
+vi.mock("~/appSettings", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("~/appSettings")>()),
+  useAppSettings: () => ({
+    settings: { hostedWorkspaceUrl: "" },
+    updateSettings: vi.fn(),
+  }),
+}));
+
 vi.mock("~/components/chat/group/GroupSettingsDialog", () => ({
   GroupSettingsDialog: (props: {
     open: boolean;

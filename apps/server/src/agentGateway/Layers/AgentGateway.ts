@@ -128,6 +128,7 @@ import { LOCAL_LOOPBACK_ATTACHMENT_PRINCIPAL } from "../../managedAttachmentPrin
 import { makeAgentGatewayAutomationTools } from "../automationTools.ts";
 import { makeAgentGatewayMemoryTools } from "../memoryTools.ts";
 import { makeConnectorTools } from "../connectorTools.ts";
+import { projectAgentConnectorIds } from "../../projectAgent/connectorAccess.ts";
 import { McpConnectors } from "../../mcpConnectors/Services/McpConnectors.ts";
 import { makeAgentGatewayBrowserTools } from "../browserTools.ts";
 import { makeAgentGatewayComputerBrowserTools } from "../computerBrowserTools.ts";
@@ -1430,6 +1431,15 @@ export const makeAgentGateway = Effect.gen(function* () {
     ? makeConnectorTools({
         connectors: mcpConnectors,
         resolveWorkspaceRoot,
+        connectorIds: (context) =>
+          projectRepository
+            ? projectAgentConnectorIds(
+                ThreadId.makeUnsafe(context.callerThreadId),
+                projectAgentService,
+                projectRepository,
+                snapshotQuery,
+              )
+            : Effect.succeed([]),
         surface: (proposal) =>
           orchestrationEngine
             .dispatch({

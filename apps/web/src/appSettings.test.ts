@@ -89,6 +89,37 @@ describe("interface language preference", () => {
   });
 });
 
+describe("hosted workspace settings", () => {
+  it("defaults to no hosted workspace and persists its URL only on this computer", () => {
+    const defaults = Schema.decodeUnknownSync(AppSettingsSchema)({});
+    expect(defaults.hostedWorkspaceUrl).toBe("");
+    const settings = applyLocalAppSettingsPatch(defaults, {
+      hostedWorkspaceUrl: " https://workspace.example/agents ",
+    });
+    expect(settings.hostedWorkspaceUrl).toBe("https://workspace.example/agents");
+    expect(Schema.encodeSync(AppSettingsSchema)(settings).hostedWorkspaceUrl).toBe(
+      "https://workspace.example/agents",
+    );
+    expect(
+      appSettingsPatchToServerSettingsPatch({ hostedWorkspaceUrl: settings.hostedWorkspaceUrl }),
+    ).toEqual({});
+    expect(buildInitialServerSettingsMigrationPatch(settings)).not.toHaveProperty(
+      "hostedWorkspaceUrl",
+    );
+  });
+
+  it("drops unsafe saved URLs without resetting unrelated settings", () => {
+    const settings = Schema.decodeUnknownSync(AppSettingsSchema)({
+      hostedWorkspaceUrl: "javascript:alert(1)",
+      chatFontSizePx: 15,
+    });
+    expect(normalizeStoredAppSettings(settings)).toMatchObject({
+      hostedWorkspaceUrl: "",
+      chatFontSizePx: 15,
+    });
+  });
+});
+
 describe("provider process priority settings", () => {
   it("defaults on and forwards explicit opt-out and reset to the server", () => {
     expect(Schema.decodeSync(AppSettingsSchema)({}).lowerProviderProcessPriority).toBe(true);

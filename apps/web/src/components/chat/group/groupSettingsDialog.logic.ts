@@ -75,6 +75,7 @@ export interface GroupSettingsDraft {
   readonly workerEnvironment: "local" | "worktree";
   readonly maxConcurrentWorkers: number;
   readonly autoMemoryEnabled: boolean;
+  readonly connectorIds: null | string[];
   readonly libraryPath: string;
   readonly libraryRemoteUrl: string;
   readonly libraryPushOnChange: boolean;
@@ -131,6 +132,7 @@ export function buildGroupSettingsDraft(input: {
     workerEnvironment: config?.workerRouting?.environment ?? "local",
     maxConcurrentWorkers: config?.limits.maxConcurrentWorkers ?? NEW_HUB_MAX_CONCURRENT_WORKERS,
     autoMemoryEnabled: config?.autoMemoryEnabled ?? true,
+    connectorIds: config?.connectorIds == null ? null : [...config.connectorIds],
     libraryPath: config?.libraryPath ?? "",
     libraryRemoteUrl: config?.libraryRemoteUrl ?? "",
     libraryPushOnChange: config?.libraryPushOnChange ?? false,
@@ -171,7 +173,7 @@ function settingsConfigFields(config: ProjectAgentConfig) {
     linkedProjectIds: _linkedProjectIds,
     ...settings
   } = config;
-  return settings;
+  return { ...settings, connectorIds: config.connectorIds ?? null };
 }
 
 /**
@@ -211,6 +213,9 @@ export function groupSettingsDirtySections(
   if (draft.autoMemoryEnabled !== baseline.autoMemoryEnabled) {
     dirty.add("memory");
   }
+  if (!connectorIdsEqual(draft.connectorIds, baseline.connectorIds)) {
+    dirty.add("connections");
+  }
   if (
     draft.workerEnvironment !== baseline.workerEnvironment ||
     draft.libraryPath !== baseline.libraryPath ||
@@ -220,6 +225,17 @@ export function groupSettingsDirtySections(
     dirty.add("environment");
   }
   return dirty;
+}
+
+function connectorIdsEqual(
+  a: null | ReadonlyArray<string>,
+  b: null | ReadonlyArray<string>,
+): boolean {
+  if (a === null || b === null) return a === b;
+  if (a.length !== b.length) return false;
+  const sortedA = [...a].sort();
+  const sortedB = [...b].sort();
+  return sortedA.every((id, index) => id === sortedB[index]);
 }
 
 export function buildGroupConfigureInput(input: {
@@ -305,6 +321,7 @@ export function buildGroupConfigureInput(input: {
         ? { coordinatorColor: null }
         : {}),
     autoMemoryEnabled: draft.autoMemoryEnabled,
+    connectorIds: draft.connectorIds,
     ...(input.userDisplayName?.trim() ? { userDisplayName: input.userDisplayName.trim() } : {}),
     ...(libraryPath.length > 0
       ? { libraryPath }

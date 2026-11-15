@@ -185,6 +185,7 @@ export function makeServerRuntimeServicesLayer(
     Layer.provideMerge(runtimeServicesLayer),
   );
   const projectAgentServiceLayer = ProjectAgentServiceLive.pipe(
+    Layer.provideMerge(agentGatewayCredentialsLayer),
     Layer.provideMerge(HubWorkRepositoryLive),
     Layer.provideMerge(ProjectAgentRepositoryLive),
     Layer.provideMerge(automationServiceLayer),

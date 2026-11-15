@@ -2,8 +2,8 @@ import http from "node:http";
 
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { ThreadId } from "@synara/contracts";
-import { Effect, Exit, Layer, Scope } from "effect";
+import { ProjectId, ThreadId, type ProjectAgentConfig } from "@synara/contracts";
+import { Effect, Exit, Layer, Option, Scope } from "effect";
 import { HttpRouter } from "effect/unstable/http";
 import { describe, expect, it } from "vitest";
 
@@ -14,11 +14,28 @@ import {
 import { mcpConnectorsRouteLayer, renderConnectorCallbackPage } from "./httpRoute.ts";
 import type { McpConnectorForwardRequest } from "./runtime.ts";
 import { McpConnectors, type McpConnectorsShape } from "./Services/McpConnectors.ts";
+import {
+  ProjectAgentService,
+  type ProjectAgentServiceShape,
+} from "../projectAgent/Services/ProjectAgentService.ts";
+import {
+  ProjectAgentRepository,
+  type ProjectAgentRepositoryShape,
+} from "../persistence/Services/ProjectAgentRepository.ts";
+import {
+  ProjectionSnapshotQuery,
+  type ProjectionSnapshotQueryShape,
+} from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 
 const VALID_TOKEN = "sagw_session_connector_route_test";
 
 async function withConnectorServer(
-  options: { readonly enabled: boolean; readonly cleanupFailed?: boolean },
+  options: {
+    readonly enabled: boolean;
+    readonly cleanupFailed?: boolean;
+    readonly connectorIds?: () => readonly string[] | null;
+    readonly policyFails?: boolean;
+  },
   run: (input: {
     readonly origin: string;
     readonly forwarded: ReadonlyArray<{ connectorId: string; request: McpConnectorForwardRequest }>;
@@ -106,6 +123,25 @@ async function withConnectorServer(
             Layer.mergeAll(
               Layer.succeed(McpConnectors, connectors),
               Layer.succeed(AgentGatewayCredentials, credentials),
+              Layer.succeed(ProjectAgentService, {
+                resolvePrincipalForThread: () =>
+                  options.policyFails
+                    ? Effect.fail(new Error("Policy lookup failed"))
+                    : Effect.succeed({
+                        kind: "coordinator",
+                        projectId: ProjectId.makeUnsafe("bot"),
+                        threadId,
+                      }),
+              } as unknown as ProjectAgentServiceShape),
+              Layer.succeed(ProjectAgentRepository, {
+                getConfig: () =>
+                  Effect.succeed(
+                    Option.some({
+                      connectorIds: options.connectorIds?.() ?? null,
+                    } as ProjectAgentConfig),
+                  ),
+              } as unknown as ProjectAgentRepositoryShape),
+              Layer.succeed(ProjectionSnapshotQuery, {} as ProjectionSnapshotQueryShape),
               NodeServices.layer,
             ),
           ),
@@ -127,6 +163,41 @@ async function withConnectorServer(
 const call = { jsonrpc: "2.0", id: 1, method: "tools/list" };
 
 describe("mcpConnectorsRouteLayer", () => {
+  it("revokes a bot's connector immediately for existing HTTP and stdio proxy bearers", async () => {
+    let connectorIds: readonly string[] | null = null;
+    await withConnectorServer(
+      { enabled: true, connectorIds: () => connectorIds },
+      async ({ origin, forwarded }) => {
+        const request = () =>
+          fetch(`${origin}/mcp/connectors/mcp_conn_1`, {
+            method: "POST",
+            headers: { Authorization: `Bearer ${VALID_TOKEN}` },
+            body: JSON.stringify(call),
+          });
+        expect((await request()).status).toBe(200);
+        connectorIds = [];
+        expect((await request()).status).toBe(404);
+        expect(forwarded).toHaveLength(1);
+        connectorIds = ["mcp_conn_1"];
+        expect((await request()).status).toBe(200);
+      },
+    );
+  });
+
+  it("does not forward when the bot policy cannot be read", async () => {
+    await withConnectorServer(
+      { enabled: true, policyFails: true },
+      async ({ origin, forwarded }) => {
+        const response = await fetch(`${origin}/mcp/connectors/mcp_conn_1`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${VALID_TOKEN}` },
+          body: JSON.stringify(call),
+        });
+        expect(response.status).toBe(404);
+        expect(forwarded).toHaveLength(0);
+      },
+    );
+  });
   it("answers 404 everywhere when connectors are disabled", async () => {
     await withConnectorServer({ enabled: false }, async ({ origin, forwarded, callbacks }) => {
       const post = await fetch(`${origin}/mcp/connectors/mcp_conn_1`, {

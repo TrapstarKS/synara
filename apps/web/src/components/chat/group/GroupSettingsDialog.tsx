@@ -142,6 +142,7 @@ export function GroupSettingsDialog(props: {
   const seededNameRef = useRef(props.projectName);
 
   const config = agent.overview?.config ?? null;
+  const coordinatorThreadId = config?.coordinatorThreadId;
   const memberThreadIds = useMemo(() => {
     const ids = new Set<ThreadId>();
     for (const task of agent.tasks) {
@@ -150,9 +151,9 @@ export function GroupSettingsDialog(props: {
     for (const entry of agent.threads) {
       if (!entry.excluded && !entry.archived) ids.add(entry.threadId);
     }
-    if (config?.coordinatorThreadId) ids.add(config.coordinatorThreadId);
+    if (coordinatorThreadId) ids.add(coordinatorThreadId);
     return ids;
-  }, [agent.tasks, agent.threads, config?.coordinatorThreadId]);
+  }, [agent.tasks, agent.threads, coordinatorThreadId]);
 
   useEffect(() => {
     if (props.open && !openRef.current) {
@@ -488,7 +489,12 @@ export function GroupSettingsDialog(props: {
                   }
                 />
               ) : section === "connections" ? (
-                <GroupConnectionsSection />
+                <GroupConnectionsSection
+                  connectorIds={draft.connectorIds}
+                  onConnectorIdsChange={(connectorIds) =>
+                    setDraft((current) => (current ? { ...current, connectorIds } : current))
+                  }
+                />
               ) : section === "routines" ? (
                 agent.overview?.configured === true ? (
                   <GroupRoutinesSection

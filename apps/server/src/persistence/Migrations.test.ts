@@ -752,6 +752,7 @@ managedAttachmentsLegacyLayer("managed attachment migration after private migrat
         [158, "RemoteAccessControls"],
         [159, "ProjectionThreadsUsageLimitRecovery"],
         [160, "AuthAccessOrigin"],
+        [161, "ProjectAgentConnectorGrants"],
       ]);
 
       const tracker = yield* trackerRows(sql);
@@ -864,6 +865,7 @@ managedAttachmentsLegacyLayer("managed attachment migration after private migrat
           { migration_id: 158, name: "RemoteAccessControls" },
           { migration_id: 159, name: "ProjectionThreadsUsageLimitRecovery" },
           { migration_id: 160, name: "AuthAccessOrigin" },
+          { migration_id: 161, name: "ProjectAgentConnectorGrants" },
         ],
       );
       const groupConfigColumns = yield* sql<{ readonly name: string }>`
@@ -880,6 +882,10 @@ managedAttachmentsLegacyLayer("managed attachment migration after private migrat
       assert.include(
         groupConfigColumns.map((row) => row.name),
         "auto_memory_enabled",
+      );
+      assert.include(
+        groupConfigColumns.map((row) => row.name),
+        "connector_ids_json",
       );
       assert.include(
         groupConfigColumns.map((row) => row.name),
@@ -1056,6 +1062,7 @@ agentGatewayRetentionLegacyLayer(
           [158, "RemoteAccessControls"],
           [159, "ProjectionThreadsUsageLimitRecovery"],
           [160, "AuthAccessOrigin"],
+          [161, "ProjectAgentConnectorGrants"],
         ]);
 
         const columns = yield* sql<{ readonly name: string }>`
@@ -1211,6 +1218,7 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
         [158, "RemoteAccessControls"],
         [159, "ProjectionThreadsUsageLimitRecovery"],
         [160, "AuthAccessOrigin"],
+        [161, "ProjectAgentConnectorGrants"],
       ]);
 
       const tracker = yield* trackerRows(sql);
@@ -1307,6 +1315,7 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
           [158, "RemoteAccessControls"],
           [159, "ProjectionThreadsUsageLimitRecovery"],
           [160, "AuthAccessOrigin"],
+          [161, "ProjectAgentConnectorGrants"],
         ],
       );
 
@@ -1457,6 +1466,7 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
         [158, "RemoteAccessControls"],
         [159, "ProjectionThreadsUsageLimitRecovery"],
         [160, "AuthAccessOrigin"],
+        [161, "ProjectAgentConnectorGrants"],
       ]);
 
       const tracker = yield* trackerRows(sql);
@@ -1549,6 +1559,7 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
           [158, "RemoteAccessControls"],
           [159, "ProjectionThreadsUsageLimitRecovery"],
           [160, "AuthAccessOrigin"],
+          [161, "ProjectAgentConnectorGrants"],
         ],
       );
       const preservedSpaces = yield* sql<{ readonly spaceId: string }>`

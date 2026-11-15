@@ -36,9 +36,14 @@ callback port can change after a restart: update the registered redirect URI
 before reconnecting if Google reports `redirect_uri_mismatch`.
 
 The connection belongs to the **execution computer**, not the viewing phone or
-remote window. Current connector grants are shared across supported provider
-sessions on that computer. These are not per-bot permissions. New connections
-are included in new provider sessions. For an existing bot, finish its current
+remote window. In **Configure → Connections**, a bot can use all saved connectors,
+only selected connectors, or none. Existing bots keep access to all connectors
+until you change this setting. The coordinator and its workers inherit the same
+selection. Revoking a connector blocks subsequent proxy requests, including from
+running sessions; it does not cancel a request already dispatched upstream.
+These permissions cover Synara-managed MCP connectors, not a provider CLI's own
+tools or shell access. New connections are included in new provider sessions.
+For an existing bot, finish its current
 work and use **Configure → General → Restart coordinator** to load the new set;
 its native transcript is retained. Remote clients see sanitized connection
 metadata, not credentials, and manage sign-in on the owning computer.
@@ -67,10 +72,27 @@ IDs in automation memory, and report only useful changes. Connections and their
 catalog do not poll a model or load every email automatically. No idle cache
 keepalive requests are added.
 
+## Hosted agentes.chat workspace
+
+The **agentes.chat workspace** card on **Bots** saves the HTTPS address of an
+independently hosted installation and opens it in your browser. The address is
+saved on the viewing computer; HTTP is accepted only for loopback development.
+The hosted workspace has its own account, permissions, provider configuration
+and database. Synara does not transfer chats, credentials or connector grants.
+
+Use the hosted application for its native channels, wiki, mailbox workflows,
+imports, approvals and other features. This is access to the original product,
+not a reimplementation of those features inside Synara. Its Google sign-in is
+separate from granting Gmail or Drive access. The original Gmail integration
+requires Composio; Synara's direct Google MCP connection remains available
+without Composio and requires Google's preview enrollment. A separately hosted
+Workspace MCP service can connect standard Google APIs to agentes.chat without
+that preview; see [hosting and direct Google setup](hosted-agentes.md).
+
 ## Comparison with agentes.chat
 
 The comparison is based on the public [feature list](https://github.com/agentes-chat/agentes-chat)
-and revision `50ca784dd4c83efbc7ca916a6f07faa8accfe7f6`, inspected on 2026-11-15.
+and revision `eabfe34e263f3a1afc461ba74ebe05261203e761`, inspected on 2026-11-15.
 No implementation or artwork from that AGPL project is copied into Synara.
 
 | Capability                                                                | Synara                                                                                              |
@@ -82,11 +104,11 @@ No implementation or artwork from that AGPL project is copied into Synara.
 | Browser and connected computers                                           | Existing Synara browser/computer/remote surfaces                                                    |
 | Google services                                                           | Direct Google MCP with the user's own OAuth app; preview prerequisites apply                        |
 | Other integrations                                                        | Existing hosted, custom HTTP and local MCP connectors                                               |
-| Separate permissions for each bot                                         | Not implemented; connectors are computer-wide                                                       |
+| Separate permissions for each bot                                         | Selection for Synara-managed MCP connectors; independent of CLI tools and shell access              |
 | Human workspace channels, DMs and automatic routing between people/agents | Not equivalent to Synara's task conversations                                                       |
 | Gmail/Outlook/IMAP mailboxes with direct send and inbound events          | Not equivalent; Google MCP drafts/read access only, other mail servers require a separate connector |
 | Per-agent monthly spending cap                                            | Not implemented; existing usage and task limits are not monthly billing enforcement                 |
 | Wiki graph, Obsidian and other bot-app import/export                      | Not implemented as agentes.chat-compatible features                                                 |
 
-This release improves Bots and adds direct Google integration; it is not a claim
-of complete agentes.chat parity.
+The hosted workspace supplies agentes.chat's own feature set separately; native
+Synara Bots do not implement every agentes.chat feature.

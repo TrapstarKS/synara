@@ -93,12 +93,13 @@ function splitArguments(argumentList: string): string[] {
 /** The fourth argument of every `acquireAgentGatewaySessionLease` call, in source order. */
 function capabilityArgumentsIn(source: string): string[] {
   const withoutComments = stripLineComments(source);
-  const call = "acquireAgentGatewaySessionLease(";
+  const calls = [...withoutComments.matchAll(/(?:acquire|prepare)AgentGatewaySessionLease\(/g)];
+  const call = "AgentGatewaySessionLease(";
   const capabilityArguments: string[] = [];
-  let cursor = withoutComments.indexOf(call);
+  let cursor = calls.shift()?.index ?? -1;
   while (cursor !== -1) {
     let depth = 1;
-    let index = cursor + call.length;
+    let index = withoutComments.indexOf("(", cursor) + 1;
     const start = index;
     while (index < withoutComments.length && depth > 0) {
       const character = withoutComments[index];
@@ -108,9 +109,13 @@ function capabilityArgumentsIn(source: string): string[] {
     }
     expect(depth, `unbalanced ${call} call`).toBe(0);
     const args = splitArguments(withoutComments.slice(start, index - 1));
-    expect(args.length, `expected four arguments, got: ${args.join(" | ")}`).toBe(4);
+    expect(
+      args.length,
+      `expected capability input, got: ${args.join(" | ")}`,
+    ).toBeGreaterThanOrEqual(4);
+    expect(args.length).toBeLessThanOrEqual(5);
     capabilityArguments.push(args[3]!.replace(/\s+/g, " "));
-    cursor = withoutComments.indexOf(call, index);
+    cursor = calls.shift()?.index ?? -1;
   }
   return capabilityArguments;
 }
@@ -120,7 +125,7 @@ describe("agent gateway lease call sites", () => {
     const adapters = readdirSync(ADAPTER_SOURCE_ROOT).filter(
       (file) =>
         file.endsWith("Adapter.ts") &&
-        readAdapterSource(file).includes("acquireAgentGatewaySessionLease("),
+        readAdapterSource(file).match(/(?:acquire|prepare)AgentGatewaySessionLease\(/),
     );
     expect(LEASE_SITES.map((site) => site.file).toSorted()).toEqual(adapters.toSorted());
   });
@@ -149,6 +154,12 @@ describe("agent gateway lease call sites", () => {
     // start input reaches the lease through one stored capability input.
     expect(readAdapterSource("CodexAdapter.ts")).toContain(
       "agentGatewayCapabilityInput: captureAgentGatewayCapabilityInput(input)",
+    );
+  });
+
+  it("preserves Pi's prepared connector policy when rotating its credential", () => {
+    expect(readAdapterSource("PiAdapter.ts")).toMatch(
+      /context\.gatewayCapabilityInput,\s*outgoingLease\.connectorIds,/,
     );
   });
 

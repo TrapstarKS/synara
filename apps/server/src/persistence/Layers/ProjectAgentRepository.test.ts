@@ -85,6 +85,7 @@ layer("ProjectAgentRepository", (it) => {
         libraryPath: "/tmp/library",
         libraryRemoteUrl: "https://example.com/library.git",
         libraryPushOnChange: true,
+        connectorIds: ["gmail-connection"],
       };
       yield* repository.saveConfig(
         {
@@ -104,7 +105,19 @@ layer("ProjectAgentRepository", (it) => {
         assert.equal(loaded.value.libraryPath, "/tmp/library");
         assert.equal(loaded.value.libraryRemoteUrl, "https://example.com/library.git");
         assert.equal(loaded.value.libraryPushOnChange, true);
+        assert.deepEqual(loaded.value.connectorIds, ["gmail-connection"]);
       }
+      const stored = Option.getOrThrow(loaded);
+      yield* repository.saveConfig({ ...stored, connectorIds: [], revision: 2 }, 1);
+      assert.deepEqual(
+        Option.getOrThrow(yield* repository.getConfig(stored.projectId)).connectorIds,
+        [],
+      );
+      yield* repository.saveConfig({ ...stored, connectorIds: null, revision: 3 }, 2);
+      assert.equal(
+        Option.getOrThrow(yield* repository.getConfig(stored.projectId)).connectorIds,
+        null,
+      );
     }),
   );
 

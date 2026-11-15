@@ -9,7 +9,7 @@
  */
 import { randomUUID } from "node:crypto";
 
-import type { ProviderKind } from "@synara/contracts";
+import type { ProviderKind, ThreadId } from "@synara/contracts";
 import { providerSupportsMcpConnectors } from "@synara/shared/mcpConnectors";
 import { Effect, Layer } from "effect";
 
@@ -95,8 +95,13 @@ export function makeAgentGatewayConnectorRegistry(input: {
     grant: (
       token: string,
       provider: ProviderKind,
+      allowedIds?: readonly string[] | null,
     ): ReadonlyArray<AgentGatewayConnectorRegistration> => {
-      const granted = providerSupportsMcpConnectors(provider) ? registrations : [];
+      const granted = providerSupportsMcpConnectors(provider)
+        ? registrations.filter(
+            (entry) => allowedIds == null || allowedIds.includes(entry.connectorId),
+          )
+        : [];
       if (granted.length > 0) {
         grants.set(token, new Set(granted.map((registration) => registration.connectorId)));
       }
@@ -141,6 +146,9 @@ export const makeAgentGatewayCredentials = Effect.gen(function* () {
   const sessionRegistry = yield* AgentGatewaySessionRegistry;
   const inFlightRequests = makeAgentGatewayInFlightRequestRegistry();
   const nativeMcpCalls = makeNativeMcpCalls();
+  let connectorAccessResolver:
+    | ((threadId: ThreadId) => Promise<readonly string[] | null>)
+    | undefined;
 
   const endpoint = makeAgentGatewayEndpoint(config.host, config.port);
   const stdioProxyScriptPath = yield* ensureAgentGatewayStdioProxyScript(config.stateDir);
@@ -203,6 +211,11 @@ export const makeAgentGatewayCredentials = Effect.gen(function* () {
   };
 
   return {
+    setConnectorAccessResolver: (resolve) => {
+      connectorAccessResolver = resolve;
+    },
+    prepareConnectorAccess: (threadId) =>
+      connectorAccessResolver?.(threadId) ?? Promise.resolve([]),
     nativeMcpCalls,
     get mcpEndpointUrl() {
       return endpoint.url;
@@ -223,10 +236,12 @@ export const makeAgentGatewayCredentials = Effect.gen(function* () {
     revokeSessionToken,
     connectionForThread: (threadId, provider, options) => {
       const bearerToken = issueSessionToken(threadId, provider, options);
-      const granted = connectors.grant(bearerToken, provider).map((registration) => ({
-        name: registration.name,
-        url: agentGatewayConnectorUrl(endpoint.url, registration.connectorId),
-      }));
+      const granted = connectors
+        .grant(bearerToken, provider, options?.connectorIds)
+        .map((registration) => ({
+          name: registration.name,
+          url: agentGatewayConnectorUrl(endpoint.url, registration.connectorId),
+        }));
       return {
         url: endpoint.url,
         bearerToken,
