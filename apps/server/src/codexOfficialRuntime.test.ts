@@ -16,6 +16,7 @@ import {
 } from "@synara/shared/jsonrpc-stdio";
 import { buildCodexProcessEnv } from "./codexProcessEnv";
 import { buildCodexRuntimeConfig } from "./codexRuntimeConfig";
+import { CodexAppServerManager } from "./codexAppServerManager";
 import { teardownChildProcessTree } from "./platform/supervisedProcessTeardown";
 
 const binary = process.env.SYNARA_CODEX_SMOKE_BINARY;
@@ -41,8 +42,10 @@ it.skipIf(!binary)(
     await writeFile(configPath, sourceConfig);
     const token = "synara-native-smoke-fixture-token";
     const mcpMethods: string[] = [];
+    let unauthorizedRequests = 0;
     const server = http.createServer(async (request, response) => {
       if (request.headers.authorization !== `Bearer ${token}`) {
+        unauthorizedRequests++;
         response.writeHead(401).end();
         return;
       }
@@ -73,8 +76,8 @@ it.skipIf(!binary)(
             ? {
                 tools: [
                   {
-                    name: "smoke_read",
-                    description: "Read-only smoke fixture",
+                    name: "synara_send_message",
+                    description: "Thread-message discovery fixture; never executes",
                     inputSchema: { type: "object", properties: {} },
                   },
                 ],
@@ -162,6 +165,79 @@ it.skipIf(!binary)(
       await call("mcpServerStatus/list", { detail: "full", limit: 100 });
       expect(mcpMethods).toContain("initialize");
       expect(mcpMethods).toContain("tools/list");
+      const manager = new CodexAppServerManager();
+      const threadConfig = await (
+        manager as unknown as {
+          gatewayThreadConfig: (
+            context: unknown,
+            connection: { url: string; bearerToken: string },
+          ) => Promise<unknown>;
+        }
+      ).gatewayThreadConfig(
+        { gatewayMcpServerName: runtime.gatewayMcpServerName },
+        { url: endpointUrl, bearerToken: token },
+      );
+      const opened = (await call("thread/start", {
+        cwd: root,
+        approvalPolicy: "never",
+        sandbox: "danger-full-access",
+        config: threadConfig,
+      })) as { thread: { id: string } };
+      const readThreadMcpStatus = () =>
+        call("mcpServerStatus/list", {
+          detail: "full",
+          limit: 100,
+          threadId: opened.thread.id,
+        }) as Promise<{ data: Array<{ name: string; tools: Record<string, unknown> }> }>;
+      const assertGatewayTools = async () => {
+        const status = await readThreadMcpStatus();
+        const gateways = status.data.filter(
+          (server) => server.name === runtime.gatewayMcpServerName,
+        );
+        expect(gateways).toHaveLength(1);
+        expect(gateways[0]?.tools).toHaveProperty("synara_send_message");
+        expect(status.data.find((server) => server.name === "synara")?.tools).toEqual({});
+      };
+      await assertGatewayTools();
+      const rolloutPath = path.join(root, "resume-fixture.jsonl");
+      await writeFile(
+        rolloutPath,
+        `${JSON.stringify({
+          timestamp: new Date().toISOString(),
+          type: "session_meta",
+          payload: {
+            id: "00000000-0000-4000-8000-000000000001",
+            timestamp: new Date().toISOString(),
+            cwd: root,
+            originator: "synara_runtime_smoke",
+            cli_version: "0.167.1",
+            source: "cli",
+            model_provider: "openai",
+          },
+        })}\n`,
+      );
+      const resumed = (await call("thread/resume", {
+        threadId: "00000000-0000-4000-8000-000000000001",
+        path: rolloutPath,
+        cwd: root,
+        approvalPolicy: "never",
+        sandbox: "danger-full-access",
+        config: threadConfig,
+      })) as { thread: { id: string } };
+      const resumedStatus = (await call("mcpServerStatus/list", {
+        detail: "full",
+        limit: 100,
+        threadId: resumed.thread.id,
+      })) as { data: Array<{ name: string; tools: Record<string, unknown> }> };
+      expect(
+        resumedStatus.data.find((server) => server.name === runtime.gatewayMcpServerName)?.tools,
+      ).toHaveProperty("synara_send_message");
+      expect(unauthorizedRequests).toBe(0);
+      expect(
+        await fetch(endpointUrl, { method: "POST", body: "{}" }).then(
+          (response) => response.status,
+        ),
+      ).toBe(401);
       expect(await readFile(configPath, "utf8")).toBe(sourceConfig);
     } finally {
       requests.rejectAll(new Error("Codex smoke complete"));

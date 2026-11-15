@@ -1377,9 +1377,13 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
     connection: AgentGatewaySessionLease["connection"],
   ): Promise<ReturnType<typeof buildCodexMcpThreadConfig>> {
     const config = await this.gatewayThreadConfigWithConnectors(context, connection);
-    // The process-local CLI override already serves the gateway under its own
-    // namespace; a second thread-config entry would duplicate every Synara tool.
-    if (context.gatewayMcpServerName) delete config.mcp_servers[SYNARA_MCP_SERVER_NAME];
+    // thread/start and thread/resume replace the process MCP table. Retain the
+    // gateway under its existing namespace without adding a duplicate client.
+    if (context.gatewayMcpServerName) {
+      const gateway = config.mcp_servers[SYNARA_MCP_SERVER_NAME];
+      delete config.mcp_servers[SYNARA_MCP_SERVER_NAME];
+      config.mcp_servers[context.gatewayMcpServerName] = gateway!;
+    }
     return config;
   }
 

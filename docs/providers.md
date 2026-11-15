@@ -436,7 +436,9 @@ explicitly selected account home. Synara's MCP endpoint and browser integration
 settings travel as process-local CLI overrides; the gateway bearer remains in
 that process's environment and is masked in its shell tools. A unique MCP name
 avoids merging the internal HTTP transport with an existing user or project
-stdio entry. Ordinary MCP changes made in Synara now persist in the native home.
+stdio entry. Thread start, resume and fork retain that same authenticated
+namespace in the thread's MCP configuration; an empty override would remove
+the process-configured gateway. Ordinary MCP changes made in Synara now persist in the native home.
 See [Codex configuration](https://developers.openai.com/codex/config-advanced).
 
 Additional Codex accounts without a dedicated home use a private directory under

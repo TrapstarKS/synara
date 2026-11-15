@@ -535,6 +535,26 @@ const fullAccessTurnOverrides = {
   sandboxPolicy: { type: "dangerFullAccess" },
 } as const;
 
+it("keeps the authenticated gateway in the thread MCP table under its process namespace", async () => {
+  const manager = new CodexAppServerManager();
+  const configure = manager as unknown as {
+    gatewayThreadConfig: (
+      context: unknown,
+      connection: { url: string; bearerToken: string },
+    ) => Promise<{ mcp_servers: Record<string, unknown> }>;
+  };
+  const config = await configure.gatewayThreadConfig(
+    { gatewayMcpServerName: "synara_session1" },
+    { url: "http://127.0.0.1:3773/mcp", bearerToken: "session-token" },
+  );
+  expect(config.mcp_servers).toEqual({
+    synara_session1: {
+      url: "http://127.0.0.1:3773/mcp",
+      http_headers: { Authorization: "Bearer session-token" },
+    },
+  });
+});
+
 it.each(["global", "project"] as const)(
   "does not overlay a connector onto the user's same-named Codex MCP server (%s)",
   async (layer) => {
@@ -2216,10 +2236,11 @@ describe("startSession", () => {
     const fake = createSyntheticCodexAppServer();
     const { manager } = createSyntheticCodexManager(fake);
     vi.spyOn(
-      manager as unknown as { buildSessionProcessEnv: () => Promise<unknown> },
-      "buildSessionProcessEnv",
+      manager as unknown as { buildSessionProcess: () => Promise<unknown> },
+      "buildSessionProcess",
     ).mockResolvedValue({
       env: {},
+      configOverrides: [],
       authTracking,
       authFingerprint: readCodexPreparedAuthTrackingFingerprint(authTracking),
     });
