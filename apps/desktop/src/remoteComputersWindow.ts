@@ -5,10 +5,89 @@ import * as OS from "node:os";
 import * as Path from "node:path";
 import type { RemoteComputerDirectory } from "@synara/contracts";
 import { BrowserWindow, dialog, session, shell } from "electron";
+import { DESKTOP_IPC_CHANNELS } from "./ipcChannels";
 
 const PARTITION = "persist:synara-remote-computers";
 let remoteWindow: BrowserWindow | null = null;
 const pendingConnections = new Map<string, Promise<RemoteConnection>>();
+const notificationContexts = new WeakMap<
+  Electron.WebContents,
+  {
+    base: string;
+    hostIds: ReadonlySet<string>;
+    local: boolean;
+    generation: number;
+  }
+>();
+
+export function isRemoteNotificationSender(event: Electron.IpcMainInvokeEvent): boolean {
+  const context = notificationContexts.get(event.sender);
+  if (!context || event.sender.isDestroyed() || event.senderFrame !== event.sender.mainFrame)
+    return false;
+  try {
+    return new URL(event.senderFrame.url).origin === context.base;
+  } catch {
+    return false;
+  }
+}
+
+export async function remoteNotificationTarget(
+  event: Electron.IpcMainInvokeEvent,
+  threadId?: string,
+) {
+  if (!isRemoteNotificationSender(event)) return null;
+  const context = notificationContexts.get(event.sender)!;
+  const generation = context.generation;
+  const cookies = await event.sender.session.cookies
+    .get({ url: context.base, name: "synara-host" })
+    .catch(() => null);
+  if (!cookies) return null;
+  if (
+    !isRemoteNotificationSender(event) ||
+    notificationContexts.get(event.sender) !== context ||
+    context.generation !== generation
+  )
+    return null;
+  const hostId =
+    cookies.find((cookie) => cookie.name === "synara-host")?.value ??
+    (context.local ? "local" : undefined);
+  if (!hostId || !context.hostIds.has(hostId)) return null;
+  const window = BrowserWindow.fromWebContents(event.sender);
+  if (!window || window.isDestroyed()) return null;
+  return {
+    window,
+    scope: `${context.base}|${hostId}`,
+    activate: () => {
+      if (window.isDestroyed()) return;
+      if (window.isMinimized()) window.restore();
+      window.show();
+      window.focus();
+      if (!threadId) return;
+      void (async () => {
+        const current = await event.sender.session.cookies
+          .get({ url: context.base, name: "synara-host" })
+          .catch(() => null);
+        const currentHost =
+          current?.find((cookie) => cookie.name === "synara-host")?.value ??
+          (context.local ? "local" : undefined);
+        if (window.isDestroyed()) return;
+        if (
+          notificationContexts.get(event.sender) === context &&
+          context.generation === generation &&
+          current !== null &&
+          isRemoteNotificationSender(event) &&
+          currentHost === hostId
+        ) {
+          event.sender.send(DESKTOP_IPC_CHANNELS.remoteNotificationOpen, threadId);
+        } else {
+          await window.loadURL(
+            `${context.base}/mobile/host/${encodeURIComponent(hostId)}?to=${encodeURIComponent(`/${encodeURIComponent(threadId)}`)}`,
+          );
+        }
+      })().catch(() => undefined);
+    },
+  };
+}
 
 interface RemoteOptions {
   readonly log: (message: string) => void;
@@ -211,8 +290,9 @@ export async function getRemoteComputerDirectory(
 export async function openRemoteComputersWindow(options: RemoteOptions): Promise<void> {
   let base: string;
   let target: string;
+  let connection: RemoteConnection;
   try {
-    const connection = await prepareRemote(options);
+    connection = await prepareRemote(options);
     base = connection.base;
     target = `${base}/mobile/computers`;
     if (options.computerId !== undefined) {
@@ -232,6 +312,12 @@ export async function openRemoteComputersWindow(options: RemoteOptions): Promise
     return;
   }
   if (remoteWindow && !remoteWindow.isDestroyed()) {
+    notificationContexts.set(remoteWindow.webContents, {
+      base,
+      hostIds: new Set(connection.directory.hosts.map((host) => host.id)),
+      local: connection.directory.host === "local",
+      generation: 0,
+    });
     await remoteWindow.loadURL(target);
     remoteWindow.show();
     remoteWindow.focus();
@@ -246,6 +332,7 @@ export async function openRemoteComputersWindow(options: RemoteOptions): Promise
     backgroundColor: "#101010",
     autoHideMenuBar: true,
     webPreferences: {
+      preload: Path.join(__dirname, "remotePreload.js"),
       partition: PARTITION,
       contextIsolation: true,
       nodeIntegration: false,
@@ -253,6 +340,16 @@ export async function openRemoteComputersWindow(options: RemoteOptions): Promise
     },
   });
   remoteWindow = window;
+  notificationContexts.set(window.webContents, {
+    base,
+    hostIds: new Set(connection.directory.hosts.map((host) => host.id)),
+    local: connection.directory.host === "local",
+    generation: 0,
+  });
+  window.webContents.on("did-start-navigation", (_event, _url, _inPlace, mainFrame) => {
+    const context = notificationContexts.get(window.webContents);
+    if (mainFrame && context) context.generation++;
+  });
   window.on("closed", () => {
     if (remoteWindow === window) remoteWindow = null;
   });

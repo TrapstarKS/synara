@@ -19,6 +19,8 @@ The installed app opens the original Synara conversation surface. A bell beside 
 
 Web Push is the same approach used by Colmeia. The companion sends encrypted notifications to the browser's push service; the phone need not keep the app open. Push delivery needs internet. Opening and controlling a conversation requires the configured Tailscale or VPS connection and an awake computer with Synara running. iPhone users need iOS 16.4 or later and must open the installed Home Screen app to grant notification permission. This is a PWA, not an App Store binary.
 
+The desktop **Remote Control** window delivers native notifications on the computer viewing the remote session, using its Synara notification settings. A completed thread alerts when it is not visible or that remote window is unfocused. Clicking the alert returns to the originating computer and thread. This requires the remote window to remain open; phone notifications continue through Web Push. The remote window has a notification-only preload and cannot access the local desktop bridge.
+
 ## VPS hub without Tailscale on the phone
 
 The [VPS setup and operator guide](VPS.md) covers HTTPS, outbound Chisel tunnels,

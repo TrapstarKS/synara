@@ -23,6 +23,7 @@ import { playAppSnapCaptureSound } from "~/lib/appSnapSound";
 import { CentralIcon } from "~/lib/central-icons";
 import { cn } from "~/lib/utils";
 import { isElectron } from "~/env";
+import { desktopNotificationBridge } from "~/notifications/desktopBridge";
 import {
   buildNotificationSettingsSupportText,
   readBrowserNotificationPermissionState,
@@ -100,7 +101,7 @@ export function NotificationsSettingsPanel({
       return;
     }
 
-    if (isElectron) {
+    if (desktopNotificationBridge()) {
       updateSettings({ enableSystemTaskCompletionNotifications: true });
       return;
     }
@@ -125,8 +126,9 @@ export function NotificationsSettingsPanel({
     const title = t("settings:activityNotification");
     const body = "Notification test for chats and terminal agents.";
 
-    if (window.desktopBridge) {
-      const shown = await window.desktopBridge.notifications.show({ title, body, silent: false });
+    const desktop = desktopNotificationBridge();
+    if (desktop) {
+      const shown = await desktop.notifications.show({ title, body, silent: false });
       toastManager.add({
         type: shown ? "success" : "warning",
         title: shown

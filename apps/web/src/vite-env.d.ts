@@ -1,6 +1,6 @@
 /// <reference types="vite/client" />
 
-import type { NativeApi, DesktopBridge } from "@synara/contracts";
+import type { NativeApi, DesktopBridge, DesktopNotificationBridge } from "@synara/contracts";
 
 interface ImportMetaEnv {
   readonly APP_VERSION: string;
@@ -16,5 +16,6 @@ declare global {
   interface Window {
     nativeApi?: NativeApi;
     desktopBridge?: DesktopBridge;
+    synaraNotifications?: DesktopNotificationBridge;
   }
 }

@@ -1,5 +1,14 @@
 import { EventEmitter } from "node:events";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
+interface MockWindow {
+  options: { webPreferences: Record<string, unknown> };
+  webContents: {
+    on: ReturnType<typeof vi.fn>;
+    mainFrame: { url: string };
+    send: ReturnType<typeof vi.fn>;
+  };
+  focus: ReturnType<typeof vi.fn>;
+}
 const mocks = vi.hoisted(() => ({
   loadURL: vi.fn(),
   dialog: vi.fn(),
@@ -10,15 +19,32 @@ const mocks = vi.hoisted(() => ({
   saveSession: true,
   pairStatus: 200,
   linkOrigin: "https://hub.example.com",
+  windows: [] as MockWindow[],
+  cookies: vi.fn(),
 }));
 vi.mock("electron", () => ({
   BrowserWindow: class {
-    webContents = { setWindowOpenHandler: vi.fn(), on: vi.fn() };
+    constructor(readonly options: MockWindow["options"]) {
+      mocks.windows.push(this);
+    }
+    static fromWebContents(contents: unknown) {
+      return mocks.windows.find((window) => window.webContents === contents) ?? null;
+    }
+    webContents = {
+      setWindowOpenHandler: vi.fn(),
+      on: vi.fn(),
+      isDestroyed: () => false,
+      mainFrame: { url: "https://hub.example.com/" },
+      session: { cookies: { get: mocks.cookies } },
+      send: vi.fn(),
+    };
     loadURL = mocks.loadURL;
     on = vi.fn();
     isDestroyed = () => false;
     show = vi.fn();
     focus = vi.fn();
+    isMinimized = () => false;
+    restore = vi.fn();
   },
   dialog: { showMessageBox: mocks.dialog },
   session: { fromPartition: () => ({ fetch: mocks.sessionFetch }) },
@@ -52,6 +78,8 @@ beforeEach(() => {
   mocks.pairStatus = 200;
   mocks.linkOrigin = "https://hub.example.com";
   mocks.exists.mockReturnValue(true);
+  mocks.windows.length = 0;
+  mocks.cookies.mockResolvedValue([{ name: "synara-host", value: "mac" }]);
   mocks.loadURL.mockResolvedValue(undefined);
   vi.stubGlobal(
     "fetch",
@@ -125,6 +153,138 @@ describe("desktop remote computers", () => {
     const { openRemoteComputersWindow } = await import("./remoteComputersWindow");
     await openRemoteComputersWindow({ ...options, computerId: "win" });
     expect(mocks.loadURL).toHaveBeenLastCalledWith("https://hub.example.com/mobile/host/win?to=/");
+  });
+  it("gives remote content only the dedicated notification preload", async () => {
+    const { openRemoteComputersWindow } = await import("./remoteComputersWindow");
+    await openRemoteComputersWindow({ ...options, computerId: "mac" });
+    expect(mocks.windows[0]!.options.webPreferences).toMatchObject({
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      preload: expect.stringContaining("remotePreload.js"),
+    });
+  });
+  it("activates the originating remote thread in its own window", async () => {
+    const { openRemoteComputersWindow, remoteNotificationTarget } =
+      await import("./remoteComputersWindow");
+    await openRemoteComputersWindow({ ...options, computerId: "mac" });
+    const window = mocks.windows[0]!;
+    const target = await remoteNotificationTarget(
+      { sender: window.webContents, senderFrame: window.webContents.mainFrame } as never,
+      "thread-1",
+    );
+    expect(target?.window).toBe(window);
+    expect(target?.scope).toBe("https://hub.example.com|mac");
+    target?.activate();
+    await vi.waitFor(() =>
+      expect(window.webContents.send).toHaveBeenCalledWith(
+        "desktop:remote-notification-open",
+        "thread-1",
+      ),
+    );
+    expect(window.focus).toHaveBeenCalled();
+  });
+  it("returns to the original computer when a notification is clicked after switching", async () => {
+    const { openRemoteComputersWindow, remoteNotificationTarget } =
+      await import("./remoteComputersWindow");
+    await openRemoteComputersWindow({ ...options, computerId: "mac" });
+    const window = mocks.windows[0]!;
+    const target = await remoteNotificationTarget(
+      { sender: window.webContents, senderFrame: window.webContents.mainFrame } as never,
+      "thread-1",
+    );
+    mocks.cookies.mockResolvedValue([{ name: "synara-host", value: "win" }]);
+    target?.activate();
+    await vi.waitFor(() =>
+      expect(mocks.loadURL).toHaveBeenLastCalledWith(
+        "https://hub.example.com/mobile/host/mac?to=%2Fthread-1",
+      ),
+    );
+    expect(window.webContents.send).not.toHaveBeenCalled();
+  });
+  it("refuses unknown windows, subframes, foreign origins and unknown computers", async () => {
+    const { openRemoteComputersWindow, remoteNotificationTarget } =
+      await import("./remoteComputersWindow");
+    await openRemoteComputersWindow({ ...options, computerId: "mac" });
+    const sender = mocks.windows[0]!.webContents;
+    expect(
+      await remoteNotificationTarget({
+        sender: { ...sender },
+        senderFrame: sender.mainFrame,
+      } as never),
+    ).toBeNull();
+    expect(
+      await remoteNotificationTarget({
+        sender,
+        senderFrame: { url: sender.mainFrame.url },
+      } as never),
+    ).toBeNull();
+    sender.mainFrame.url = "https://foreign.example.com/";
+    expect(
+      await remoteNotificationTarget({ sender, senderFrame: sender.mainFrame } as never),
+    ).toBeNull();
+    sender.mainFrame.url = "https://hub.example.com/";
+    mocks.cookies.mockResolvedValue([{ name: "synara-host", value: "unknown" }]);
+    expect(
+      await remoteNotificationTarget({ sender, senderFrame: sender.mainFrame } as never),
+    ).toBeNull();
+  });
+  it("does not bind a notification across a navigation while reading the host cookie", async () => {
+    const { openRemoteComputersWindow, remoteNotificationTarget } =
+      await import("./remoteComputersWindow");
+    await openRemoteComputersWindow({ ...options, computerId: "mac" });
+    const sender = mocks.windows[0]!.webContents;
+    let finish!: (value: unknown[]) => void;
+    mocks.cookies.mockReturnValue(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    const pending = remoteNotificationTarget({ sender, senderFrame: sender.mainFrame } as never);
+    const navigation = sender.on.mock.calls.find(([name]) => name === "did-start-navigation")?.[1];
+    navigation({}, "https://hub.example.com/", false, true);
+    finish([{ name: "synara-host", value: "mac" }]);
+    expect(await pending).toBeNull();
+  });
+  it("opens a deep link after a reload instead of sending to an unready listener", async () => {
+    const { openRemoteComputersWindow, remoteNotificationTarget } =
+      await import("./remoteComputersWindow");
+    await openRemoteComputersWindow({ ...options, computerId: "mac" });
+    const sender = mocks.windows[0]!.webContents;
+    const target = await remoteNotificationTarget(
+      { sender, senderFrame: sender.mainFrame } as never,
+      "thread/with?#reserved",
+    );
+    const navigation = sender.on.mock.calls.find(([name]) => name === "did-start-navigation")?.[1];
+    navigation({}, "https://hub.example.com/", false, true);
+    target?.activate();
+    await vi.waitFor(() =>
+      expect(mocks.loadURL).toHaveBeenLastCalledWith(
+        "https://hub.example.com/mobile/host/mac?to=%2Fthread%252Fwith%253F%2523reserved",
+      ),
+    );
+    expect(sender.send).not.toHaveBeenCalled();
+  });
+  it("uses the captured host when cookie storage fails during activation", async () => {
+    const { openRemoteComputersWindow, remoteNotificationTarget } =
+      await import("./remoteComputersWindow");
+    await openRemoteComputersWindow({ ...options, computerId: "mac" });
+    const sender = mocks.windows[0]!.webContents;
+    const target = await remoteNotificationTarget(
+      { sender, senderFrame: sender.mainFrame } as never,
+      "thread-1",
+    );
+    mocks.cookies.mockRejectedValue(new Error("Cookie storage unavailable"));
+    target?.activate();
+    await vi.waitFor(() =>
+      expect(mocks.loadURL).toHaveBeenLastCalledWith(
+        "https://hub.example.com/mobile/host/mac?to=%2Fthread-1",
+      ),
+    );
+    expect(sender.send).not.toHaveBeenCalled();
+    expect(
+      await remoteNotificationTarget({ sender, senderFrame: sender.mainFrame } as never),
+    ).toBeNull();
   });
   it("returns sanitized metadata with the current physical computer selected", async () => {
     mocks.paired = true;

@@ -887,6 +887,9 @@ export interface DesktopNotificationInput {
   notificationId?: string;
 }
 
+/** Restricted bridge for the remote-computer renderer; no local machine access. */
+export type DesktopNotificationBridge = Pick<DesktopBridge, "notifications" | "onMenuAction">;
+
 export interface DesktopWindowState {
   isMaximized: boolean;
   isFullscreen: boolean;

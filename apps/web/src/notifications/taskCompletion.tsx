@@ -9,7 +9,7 @@ import { useMemo, useEffect, useRef, useState } from "react";
 import { toastManager } from "../components/ui/toast";
 import { resolveVisibleToastThreadIds } from "../components/ui/toastRouteVisibility";
 import { useAppSettings } from "../appSettings";
-import { isElectron } from "../env";
+import { desktopNotificationBridge } from "./desktopBridge";
 import { useDiffRouteSearch } from "../hooks/useDiffRouteSearch";
 import { selectSplitView, useSplitViewStore } from "../splitViewStore";
 import { selectRightDockState, useRightDockStore } from "../rightDockStore";
@@ -89,7 +89,7 @@ function isMobileRemoteShell(): boolean {
   return (
     typeof document !== "undefined" &&
     document.querySelector('meta[name="synara-mobile-remote"][content="true"]') !== null &&
-    !(typeof navigator !== "undefined" && navigator.userAgent.includes("Electron"))
+    !desktopNotificationBridge()
   );
 }
 
@@ -128,12 +128,13 @@ async function showSystemThreadNotification(
       ? undefined
       : threadNotificationIdentity({ hostId: notificationHostId(), threadId, eventId });
 
-  if (window.desktopBridge) {
-    const supported = await window.desktopBridge.notifications.isSupported();
+  const desktop = desktopNotificationBridge();
+  if (desktop) {
+    const supported = await desktop.notifications.isSupported();
     if (!supported) {
       return false;
     }
-    return window.desktopBridge.notifications.show({
+    return desktop.notifications.show({
       title,
       body,
       silent: false,
@@ -225,7 +226,7 @@ export function TaskCompletionNotifications() {
   const notifiedAttentionKeysRef = useRef(new Set<string>());
 
   useEffect(() => {
-    const onMenuAction = window.desktopBridge?.onMenuAction;
+    const onMenuAction = desktopNotificationBridge()?.onMenuAction;
     if (typeof onMenuAction !== "function") {
       return;
     }
@@ -448,7 +449,7 @@ export function TaskCompletionNotifications() {
 export function buildNotificationSettingsSupportText(
   permissionState: BrowserNotificationPermissionState,
 ): string {
-  if (isElectron) {
+  if (desktopNotificationBridge()) {
     return t("common:desktopAppNotificationsUseYourOperatingSystemNotificationCenter");
   }
   switch (permissionState) {

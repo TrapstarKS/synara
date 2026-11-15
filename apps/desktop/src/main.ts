@@ -394,7 +394,12 @@ import { AUDIO_TRAIL_BETA_FEATURE, isBetaFeatureEnabled } from "@synara/shared/b
 import { hardenBrowserAnnotationWebviewPreferences } from "./browserAnnotations/webviewSecurity";
 import { LOCAL_HTML_PREVIEW_SCHEME } from "./localHtmlPreviewProtocol";
 import { startMobileCompanion } from "./mobileCompanion";
-import { getRemoteComputerDirectory, openRemoteComputersWindow } from "./remoteComputersWindow";
+import {
+  getRemoteComputerDirectory,
+  openRemoteComputersWindow,
+  isRemoteNotificationSender,
+  remoteNotificationTarget,
+} from "./remoteComputersWindow";
 import {
   APP_SNAP_SETTINGS_PANE_URLS,
   registerAppSnapIpcHandlers,
@@ -2539,7 +2544,7 @@ function resolveUnreadOverlayIcon(): Electron.NativeImage {
 }
 
 // Count minimized, hidden, or unfocused windows as background notification targets.
-function isMainWindowForeground(window: BrowserWindow | null): boolean {
+function isWindowForeground(window: BrowserWindow | null): boolean {
   if (!window || window.isDestroyed()) {
     return false;
   }
@@ -2587,6 +2592,8 @@ function showDesktopNotification(input: {
   suppressWhenForeground?: boolean;
   threadId?: string;
   notificationId?: string;
+  targetWindow?: BrowserWindow;
+  activate?: () => void;
 }): boolean {
   const title = typeof input.title === "string" ? input.title.trim() : "";
   const body = typeof input.body === "string" ? input.body.trim() : "";
@@ -2599,7 +2606,10 @@ function showDesktopNotification(input: {
   if (!notificationLedger.claim(input.notificationId)) {
     return false;
   }
-  if (input.suppressWhenForeground === true && isMainWindowForeground(mainWindow)) {
+  if (
+    input.suppressWhenForeground === true &&
+    isWindowForeground(input.targetWindow ?? mainWindow)
+  ) {
     return false;
   }
 
@@ -2611,6 +2621,10 @@ function showDesktopNotification(input: {
     ...(iconPath ? { icon: iconPath } : {}),
   });
   notification.on("click", () => {
+    if (input.activate) {
+      input.activate();
+      return;
+    }
     focusMainWindow();
     if (!mainWindow) {
       return;
@@ -6198,13 +6212,19 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.removeHandler(IPC.notificationsIsSupported);
-  ipcMain.handle(IPC.notificationsIsSupported, async () => Notification.isSupported());
+  ipcMain.handle(
+    IPC.notificationsIsSupported,
+    async (event) =>
+      ((event.sender === mainWindow?.webContents && event.senderFrame === event.sender.mainFrame) ||
+        isRemoteNotificationSender(event)) &&
+      Notification.isSupported(),
+  );
 
   ipcMain.removeHandler(IPC.notificationsShow);
   ipcMain.handle(
     IPC.notificationsShow,
     async (
-      _event,
+      event,
       input:
         | {
             title?: unknown;
@@ -6216,17 +6236,29 @@ function registerIpcHandlers(): void {
           }
         | null
         | undefined,
-    ) =>
-      showDesktopNotification({
-        title: typeof input?.title === "string" ? input.title : "",
-        body: typeof input?.body === "string" ? input.body : "",
+    ) => {
+      const local =
+        event.sender === mainWindow?.webContents && event.senderFrame === event.sender.mainFrame;
+      const threadId =
+        typeof input?.threadId === "string" && input.threadId.length <= 512
+          ? input.threadId.trim()
+          : undefined;
+      const remote = local ? null : await remoteNotificationTarget(event, threadId);
+      if (!local && !remote) return false;
+      return showDesktopNotification({
+        title: typeof input?.title === "string" ? input.title.slice(0, 256) : "",
+        body: typeof input?.body === "string" ? input.body.slice(0, 4096) : "",
         silent: input?.silent === true,
         suppressWhenForeground: input?.suppressWhenForeground === true,
-        ...(typeof input?.threadId === "string" ? { threadId: input.threadId } : {}),
+        ...(threadId ? { threadId } : {}),
         ...(typeof input?.notificationId === "string"
-          ? { notificationId: input.notificationId.slice(0, 512) }
+          ? {
+              notificationId: `${remote ? remote.scope : "local"}|${input.notificationId.slice(0, 512)}`,
+            }
           : {}),
-      }),
+        ...(remote ? { targetWindow: remote.window, activate: remote.activate } : {}),
+      });
+    },
   );
 
   ipcMain.removeAllListeners(IPC.notificationsSetPendingCount);
