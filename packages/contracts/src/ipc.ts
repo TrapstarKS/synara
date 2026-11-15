@@ -1200,6 +1200,15 @@ export interface DesktopBridge {
   showInFolder: (path: string) => Promise<void>;
   getRemoteComputers?: () => Promise<RemoteComputerDirectory>;
   openRemoteComputers?: (input?: { readonly computerId?: string }) => Promise<void>;
+  hostedWorkspace?: {
+    setNotificationsEnabled: (enabled: boolean) => Promise<void>;
+    getPendingNavigation: () => Promise<string | null>;
+    acknowledgeNavigation: (url: string) => Promise<void>;
+    onNavigate: (listener: (url: string) => void) => () => void;
+    onNotification: (
+      listener: (notice: { title: string; body: string; url: string }) => void,
+    ) => () => void;
+  };
   shell?: {
     showInFolder: (path: string) => Promise<void>;
   };

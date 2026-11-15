@@ -2,6 +2,11 @@
 
 Synara can open a separately hosted agentes.chat workspace from **Bots →
 agentes.chat workspace**. Enter its HTTPS URL once on each viewing computer.
+On desktop, **Open in Synara** embeds it using a sandboxed browser session with
+no access to Synara’s native bridge. **Connect to Synara agents** adds its official
+MCP through OAuth; workspace tasks and replies then become available to Synara
+agents. Web and mobile retain an external-browser fallback.
+
 The two applications keep their own authentication, databases, permissions and
 provider configuration. Opening the workspace does not copy Synara sessions or
 connectors, and does not start a model request.
@@ -28,7 +33,8 @@ limits. Issue a certificate only after DNS resolves to that server. Check
 existing Synara host.
 
 Connected computers use agentes.chat's own runner and enrollment flow. They do
-not inherit Synara's remote-control pairing. Do not give agents unrestricted
+not inherit Synara's remote-control pairing. The workspace header’s **Connect a
+computer** opens its Devices page to pair Windows, macOS and Linux runners. Do not give agents unrestricted
 commands on a shared production VPS merely to enable the web workspace. Pair a
 dedicated computer or isolated runner when computer tools are needed.
 

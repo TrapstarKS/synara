@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { normalizeHostedWorkspaceUrl } from "./hostedWorkspaceUrl";
+import { hostedWorkspaceDevicesUrl, normalizeHostedWorkspaceUrl } from "./hostedWorkspaceUrl";
 
 describe("normalizeHostedWorkspaceUrl", () => {
   it.each([
@@ -30,5 +30,14 @@ describe("normalizeHostedWorkspaceUrl", () => {
     `https://workspace.example/${"a".repeat(4096)}`,
   ])("rejects %s", (value) => {
     expect(normalizeHostedWorkspaceUrl(value)).toBeNull();
+  });
+});
+
+describe("hostedWorkspaceDevicesUrl", () => {
+  it("opens devices for the current workspace", () => {
+    expect(hostedWorkspaceDevicesUrl("https://workspace.example/org/abc-123/dm/agent/lodi")).toBe(
+      "https://workspace.example/org/abc-123/settings/devices",
+    );
+    expect(hostedWorkspaceDevicesUrl("https://workspace.example/login")).toBeNull();
   });
 });

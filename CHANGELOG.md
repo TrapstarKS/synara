@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.0.32] — 2026-11-15
+
+### Added
+
+- Open the hosted agentes.chat workspace inside Synara desktop with an isolated sign-in session. Its full conversations, agents, connectors and device settings stay available from Bots.
+- Connect the workspace’s official MCP to Synara agents for delegated tasks and replies, using the existing OAuth connector flow.
+- Open the workspace’s computer pairing flow from the embedded header to connect Windows, macOS and Linux computers.
+- Optional bot notifications use the operating system and Synara toasts, deduplicate replies, open the relevant workspace inbox, and stay quiet for the conversation being viewed. Notification checks continue while Synara runs after leaving the Bots page and do not call a model.
+
+### Security
+
+- Hosted content has a separate cookie partition, no Synara native bridge or Node access, and restricted navigation and permissions. Provider credentials and workspace data remain separate.
+
 ## [1.0.31] — 2026-11-15
 
 ### Added

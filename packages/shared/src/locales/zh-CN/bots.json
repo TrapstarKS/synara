@@ -64,7 +64,7 @@
   "routinesLoadError": "无法加载例程，请重试。",
   "manageRoutines": "创建或管理例程",
   "hostedWorkspaceTitle": "agentes.chat 工作区",
-  "hostedWorkspaceDescription": "在浏览器中打开完整的托管工作区。它使用独立的账户和数据；此地址仅保存在这台电脑上。",
+  "hostedWorkspaceDescription": "在桌面版 Synara 内使用完整工作区。连接其 MCP，让 Synara 智能体委派任务并读取回复。账户和权限仍由工作区管理。",
   "hostedWorkspaceUrlLabel": "工作区地址",
   "hostedWorkspaceUrlPlaceholder": "https://workspace.example.com",
   "hostedWorkspaceSave": "保存地址",
@@ -72,5 +72,15 @@
   "hostedWorkspaceCancel": "取消",
   "hostedWorkspaceOpen": "在浏览器中打开",
   "hostedWorkspaceInvalidUrl": "请输入不含用户名或密码的 HTTPS 地址。HTTP 仅允许用于这台电脑。",
-  "hostedWorkspaceOpenFailed": "无法打开工作区，请重试。"
+  "hostedWorkspaceOpenFailed": "无法打开工作区，请重试。",
+  "hostedWorkspaceOpenInSynara": "在 Synara 中打开",
+  "hostedWorkspaceBack": "返回 Bots",
+  "hostedWorkspaceNotifications": "机器人通知",
+  "hostedWorkspaceConnectComputer": "连接电脑",
+  "hostedWorkspaceReload": "重新加载",
+  "hostedWorkspaceLoading": "正在加载工作区…",
+  "hostedWorkspaceLoadFailed": "无法加载工作区。请检查连接后重试。",
+  "hostedWorkspaceConnectMcp": "连接 Synara 智能体",
+  "hostedWorkspaceMcpConnected": "已连接 Synara 智能体",
+  "hostedWorkspaceNotificationOpen": "打开对话"
 }

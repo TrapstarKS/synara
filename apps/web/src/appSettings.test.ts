@@ -93,6 +93,10 @@ describe("hosted workspace settings", () => {
   it("defaults to no hosted workspace and persists its URL only on this computer", () => {
     const defaults = Schema.decodeUnknownSync(AppSettingsSchema)({});
     expect(defaults.hostedWorkspaceUrl).toBe("");
+    expect(defaults.hostedWorkspaceNotifications).toBe(false);
+    expect(appSettingsPatchToServerSettingsPatch({ hostedWorkspaceNotifications: true })).toEqual(
+      {},
+    );
     const settings = applyLocalAppSettingsPatch(defaults, {
       hostedWorkspaceUrl: " https://workspace.example/agents ",
     });

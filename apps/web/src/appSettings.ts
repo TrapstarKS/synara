@@ -459,6 +459,7 @@ export const AppSettingsSchema = Schema.Struct({
   ),
   // Local browser preference; hosted workspaces own their accounts and data.
   hostedWorkspaceUrl: Schema.String.check(Schema.isMaxLength(4096)).pipe(withDefaults(() => "")),
+  hostedWorkspaceNotifications: Schema.Boolean.pipe(withDefaults(() => false)),
   // Local-only GitHub inbox view state: the filters the page reopens with (URL parameters
   // override them for one visit; search text lives only in the URL). The column widths are not
   // stored: the page always opens at even fractions.

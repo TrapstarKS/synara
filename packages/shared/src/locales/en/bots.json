@@ -64,7 +64,7 @@
   "routinesLoadError": "Could not load routines. Try again.",
   "manageRoutines": "Create or manage routines",
   "hostedWorkspaceTitle": "agentes.chat workspace",
-  "hostedWorkspaceDescription": "Open the full hosted workspace in your browser. It uses its own account and data; this address is saved only on this computer.",
+  "hostedWorkspaceDescription": "Use the full workspace inside Synara on desktop. Connect its MCP to let Synara agents delegate tasks and read replies. Your account and permissions stay with the workspace.",
   "hostedWorkspaceUrlLabel": "Workspace address",
   "hostedWorkspaceUrlPlaceholder": "https://workspace.example.com",
   "hostedWorkspaceSave": "Save address",
@@ -72,5 +72,15 @@
   "hostedWorkspaceCancel": "Cancel",
   "hostedWorkspaceOpen": "Open in browser",
   "hostedWorkspaceInvalidUrl": "Enter an HTTPS address without a username or password. HTTP is allowed only on this computer.",
-  "hostedWorkspaceOpenFailed": "Could not open the workspace. Try again."
+  "hostedWorkspaceOpenFailed": "Could not open the workspace. Try again.",
+  "hostedWorkspaceOpenInSynara": "Open in Synara",
+  "hostedWorkspaceBack": "Back to Bots",
+  "hostedWorkspaceNotifications": "Bot notifications",
+  "hostedWorkspaceConnectComputer": "Connect a computer",
+  "hostedWorkspaceReload": "Reload",
+  "hostedWorkspaceLoading": "Loading workspace…",
+  "hostedWorkspaceLoadFailed": "The workspace could not load. Check the connection and try again.",
+  "hostedWorkspaceConnectMcp": "Connect to Synara agents",
+  "hostedWorkspaceMcpConnected": "Connected to Synara agents",
+  "hostedWorkspaceNotificationOpen": "Open conversation"
 }

@@ -75,10 +75,30 @@ keepalive requests are added.
 ## Hosted agentes.chat workspace
 
 The **agentes.chat workspace** card on **Bots** saves the HTTPS address of an
-independently hosted installation and opens it in your browser. The address is
-saved on the viewing computer; HTTP is accepted only for loopback development.
+independently hosted installation. On desktop, **Open in Synara** displays the full
+application inside Bots, with a separate browser session; web and mobile open it
+in the browser. The address is saved on the viewing computer; HTTP is accepted
+only for loopback development.
 The hosted workspace has its own account, permissions, provider configuration
 and database. Synara does not transfer chats, credentials or connector grants.
+
+**Connect to Synara agents** authorizes the workspace’s official `/mcp` endpoint
+through the existing connector sign-in flow. Synara agents can then discover
+agents and channels, delegate tasks, and read their replies with your workspace
+permissions. Approval decisions stay in the hosted application. This does not
+merge transcripts or copy provider credentials.
+
+Inside the workspace, **Connect a computer** opens its Devices settings. Pair
+each Windows, macOS or Linux computer with the official runner and select who
+may use it. Synara remote-control pairing and workspace runner pairing remain
+independent. Mobile clients can control connected computers and the VPS.
+
+Enable **Bot notifications** in the desktop workspace header for system notices
+and Synara toasts. The desktop reads notification metadata every ten seconds
+while Synara is running, including after leaving Bots. The first snapshot is
+silent, repeated items are deduplicated, and the active conversation is quiet
+while Synara has focus. Sign in once inside Synara’s isolated workspace session;
+its cookies are separate from your external browser and agent browser.
 
 Use the hosted application for its native channels, wiki, mailbox workflows,
 imports, approvals and other features. This is access to the original product,

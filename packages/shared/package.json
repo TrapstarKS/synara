@@ -4,6 +4,10 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./hostedWorkspace": {
+      "types": "./src/hostedWorkspace.ts",
+      "import": "./src/hostedWorkspace.ts"
+    },
     "./providerApiErrorText": {
       "types": "./src/providerApiErrorText.ts",
       "import": "./src/providerApiErrorText.ts"

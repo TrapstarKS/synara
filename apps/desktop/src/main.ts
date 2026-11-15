@@ -18,6 +18,12 @@ import {
 } from "./desktopPreferences";
 import { BackendIssueDetector } from "./backendIssueDetector";
 import { attachAppSubframeNavigationGuard } from "./subframeNavigationGuard";
+import { attachHostedWorkspaceGuest, hardenHostedWorkspacePreferences } from "./hostedWorkspace";
+import {
+  HostedWorkspaceNotifications,
+  PendingHostedWorkspaceNavigation,
+} from "./hostedWorkspaceNotifications";
+import { HOSTED_WORKSPACE_PARTITION } from "@synara/shared/hostedWorkspace";
 import {
   createUnreadOverlayBitmap,
   describeUnreadOverlay,
@@ -701,6 +707,8 @@ const notificationLedger = new NotificationLedger();
 const pendingCountSenders = new WeakSet<Electron.WebContents>();
 const desktopNotificationRetainer = createDesktopNotificationRetainer<Notification>();
 let browserPerfInterval: ReturnType<typeof setInterval> | null = null;
+let hostedWorkspaceNotifications: HostedWorkspaceNotifications | null = null;
+const hostedWorkspaceNavigation = new PendingHostedWorkspaceNavigation();
 const annotationGuestPreload = Path.join(__dirname, "guestPreload.js");
 const browserOsKeyStore = {
   available: async () => {
@@ -2637,6 +2645,32 @@ function showDesktopNotification(input: {
   desktopNotificationRetainer.retain(notification);
   notification.show();
   return true;
+}
+
+function getHostedWorkspaceNotifications(): HostedWorkspaceNotifications {
+  hostedWorkspaceNotifications ??= new HostedWorkspaceNotifications({
+    file: Path.join(STATE_DIR, "hosted-workspace-notifications.json"),
+    fetch: (url, init) => session.fromPartition(HOSTED_WORKSPACE_PARTITION).fetch(url, init),
+    foreground: () => isWindowForeground(mainWindow),
+    show: (url, notificationId) => {
+      const title = t("desktop:hostedWorkspaceNotificationTitle");
+      const body = t("desktop:hostedWorkspaceNotificationBody");
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send(IPC.hostedWorkspace.notification, { title, body, url });
+      }
+      showDesktopNotification({
+        title,
+        body,
+        notificationId,
+        activate: () => {
+          hostedWorkspaceNavigation.set(url);
+          focusMainWindow();
+          mainWindow?.webContents.send(IPC.hostedWorkspace.navigate, url);
+        },
+      });
+    },
+  });
+  return hostedWorkspaceNotifications;
 }
 
 /**
@@ -5696,6 +5730,34 @@ function registerIpcHandlers(): void {
       },
     });
   });
+  ipcMain.removeHandler(IPC.hostedWorkspace.setNotificationsEnabled);
+  ipcMain.handle(IPC.hostedWorkspace.setNotificationsEnabled, (event, enabled: unknown) => {
+    if (
+      typeof enabled !== "boolean" ||
+      event.sender !== mainWindow?.webContents ||
+      event.senderFrame !== event.sender.mainFrame
+    )
+      throw new Error("Invalid hosted workspace notification preference");
+    getHostedWorkspaceNotifications().setEnabled(enabled);
+  });
+  ipcMain.removeHandler(IPC.hostedWorkspace.getPendingNavigation);
+  ipcMain.handle(IPC.hostedWorkspace.getPendingNavigation, (event) => {
+    if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame) {
+      throw new Error("Invalid hosted workspace navigation request");
+    }
+    return hostedWorkspaceNavigation.get();
+  });
+  ipcMain.removeHandler(IPC.hostedWorkspace.acknowledgeNavigation);
+  ipcMain.handle(IPC.hostedWorkspace.acknowledgeNavigation, (event, url: unknown) => {
+    if (
+      typeof url !== "string" ||
+      url.length > 4096 ||
+      event.sender !== mainWindow?.webContents ||
+      event.senderFrame !== event.sender.mainFrame
+    )
+      throw new Error("Invalid hosted workspace navigation acknowledgement");
+    hostedWorkspaceNavigation.acknowledge(url);
+  });
   ipcMain.handle(IPC.setTheme, async (_event, rawTheme: unknown) => {
     const theme = getSafeTheme(rawTheme);
     if (!theme) {
@@ -6463,6 +6525,10 @@ function createWindow(): BrowserWindow {
 
   window.webContents.on("will-attach-webview", (event, webPreferences, params) => {
     const partition = params.partition;
+    if (partition === HOSTED_WORKSPACE_PARTITION) {
+      if (!hardenHostedWorkspacePreferences(webPreferences, params)) event.preventDefault();
+      return;
+    }
     if (
       partition === undefined ||
       !hardenBrowserAnnotationWebviewPreferences({
@@ -6473,6 +6539,12 @@ function createWindow(): BrowserWindow {
       })
     ) {
       event.preventDefault();
+    }
+  });
+  window.webContents.on("did-attach-webview", (_event, contents) => {
+    attachHostedWorkspaceGuest(contents, window);
+    if (contents.session === session.fromPartition(HOSTED_WORKSPACE_PARTITION)) {
+      getHostedWorkspaceNotifications().attachGuest(contents);
     }
   });
 
@@ -6917,6 +6989,7 @@ async function bootstrap(): Promise<void> {
   app.once("will-quit", () => {
     keepAwakeController?.dispose();
     keepAwakeController = undefined;
+    hostedWorkspaceNotifications?.dispose();
   });
   const disposeRemoteResources = registerRemoteResourceBroker({
     trustedRenderer: () =>
@@ -7087,6 +7160,7 @@ if (hasSingleInstanceLock) {
       registerMacAppearanceIconSync();
       refreshMacIconCacheOnVersionChange();
       configureMediaPermissions();
+      getHostedWorkspaceNotifications();
       initializeDesktopAppSnap();
       configureApplicationMenu();
       try {

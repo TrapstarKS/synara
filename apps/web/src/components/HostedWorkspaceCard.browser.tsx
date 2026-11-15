@@ -9,18 +9,23 @@ import { render } from "vitest-browser-react";
 const harness = vi.hoisted(() => ({
   openExternal: vi.fn(async (_url: string) => {}),
   updateSettings: vi.fn(),
+  listMcpConnectors: vi.fn(async () => []),
 }));
 
 vi.mock("~/nativeApi", () => ({
   ensureNativeApi: () => ({
     shell: { openExternal: harness.openExternal },
-    server: { updateSettings: harness.updateSettings },
+    server: {
+      updateSettings: harness.updateSettings,
+      listMcpConnectors: harness.listMcpConnectors,
+    },
   }),
 }));
 
 import { APP_SETTINGS_STORAGE_KEY } from "~/appSettingsStorage";
 import { serverQueryKeys } from "~/lib/serverReactQuery";
 import { HostedWorkspaceCard } from "./HostedWorkspaceCard";
+import { useHostedWorkspaceStore } from "~/hostedWorkspaceStore";
 
 let mounted: { unmount(): void | Promise<void> } | null = null;
 
@@ -40,6 +45,7 @@ describe("HostedWorkspaceCard", () => {
   beforeEach(() => {
     localStorage.removeItem(APP_SETTINGS_STORAGE_KEY);
     localStorage.setItem("synara:server-settings-migrated:v1", "1");
+    useHostedWorkspaceStore.getState().close();
     harness.openExternal.mockReset();
     harness.openExternal.mockResolvedValue(undefined);
     harness.updateSettings.mockReset();
@@ -75,7 +81,9 @@ describe("HostedWorkspaceCard", () => {
     expect(harness.openExternal).toHaveBeenCalledExactlyOnceWith(
       "https://workspace.example/agents",
     );
-    await expect.element(page.getByText(/It uses its own account and data/)).toBeInTheDocument();
+    await expect
+      .element(page.getByText(/Your account and permissions stay with the workspace/))
+      .toBeInTheDocument();
   });
 
   it("cancels address edits and lets the user remove the saved address", async () => {

@@ -1,0 +1,66 @@
+import { useNavigate } from "@tanstack/react-router";
+import { useCallback, useEffect } from "react";
+
+import { useAppSettings } from "~/appSettings";
+import { toastManager } from "~/components/ui/toast";
+import { useHostedWorkspaceStore } from "~/hostedWorkspaceStore";
+import { useTranslation } from "~/i18n";
+import { normalizeHostedWorkspaceUrl } from "~/lib/hostedWorkspaceUrl";
+
+export function HostedWorkspaceIntegration() {
+  const { settings } = useAppSettings();
+  const navigate = useNavigate();
+  const { t } = useTranslation();
+  const open = useCallback(
+    (url: string) => {
+      const target = normalizeHostedWorkspaceUrl(url);
+      const saved = normalizeHostedWorkspaceUrl(settings.hostedWorkspaceUrl);
+      if (!target || !saved || new URL(target).origin !== new URL(saved).origin) return false;
+      useHostedWorkspaceStore.getState().show(target);
+      void navigate({ to: "/bots" });
+      return true;
+    },
+    [navigate, settings.hostedWorkspaceUrl],
+  );
+
+  useEffect(() => {
+    const bridge = window.desktopBridge?.hostedWorkspace;
+    if (!bridge) return;
+    void bridge
+      .setNotificationsEnabled(
+        Boolean(normalizeHostedWorkspaceUrl(settings.hostedWorkspaceUrl)) &&
+          settings.hostedWorkspaceNotifications,
+      )
+      .catch(() => undefined);
+    let active = true;
+    const openAndAcknowledge = (url: string) => {
+      if (active && open(url)) void bridge.acknowledgeNavigation(url).catch(() => undefined);
+    };
+    const disposeNavigate = bridge.onNavigate(openAndAcknowledge);
+    void bridge
+      .getPendingNavigation()
+      .then((url) => {
+        if (url) openAndAcknowledge(url);
+      })
+      .catch(() => undefined);
+    const disposeNotification = bridge.onNotification((notice) => {
+      toastManager.add({
+        title: notice.title,
+        description: notice.body,
+        timeout: 8000,
+        data: { allowCrossThreadVisibility: true },
+        actionProps: {
+          children: t("bots:hostedWorkspaceNotificationOpen"),
+          onClick: () => open(notice.url),
+        },
+      });
+    });
+    return () => {
+      active = false;
+      disposeNavigate();
+      disposeNotification();
+    };
+  }, [open, settings.hostedWorkspaceNotifications, settings.hostedWorkspaceUrl, t]);
+
+  return null;
+}

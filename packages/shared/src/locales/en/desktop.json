@@ -160,5 +160,7 @@
   "automaticUpdatesAreDisabledByTheSYNARADISABLEAUTO": "Automatic updates are disabled by the SYNARA_DISABLE_AUTO_UPDATE setting.",
   "automaticUpdatesOnLinuxRequireRunningTheAppImageBuild": "Automatic updates on Linux require running the AppImage build.",
   "substitutions": "Substitutions",
-  "speech": "Speech"
+  "speech": "Speech",
+  "hostedWorkspaceNotificationTitle": "agentes.chat",
+  "hostedWorkspaceNotificationBody": "Your bot has an update. Open the workspace to view it."
 }

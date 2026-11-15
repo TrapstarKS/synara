@@ -15,6 +15,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Outlet, createFileRoute, useLocation, useNavigate } from "@tanstack/react-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChatShell } from "../components/ChatShell";
+import { HostedWorkspaceIntegration } from "../components/HostedWorkspaceIntegration";
 
 import {
   goBackInAppHistory,
@@ -675,6 +676,7 @@ function ChatRouteLayout() {
       <ChatShell open={false} controls={workspaceSidebarControls}>
         <WorkspaceFrameNavigation />
         <ChatRouteGlobalShortcuts />
+        <HostedWorkspaceIntegration />
         <div className="relative flex h-svh min-h-0 min-w-0 flex-1">
           <Outlet />
         </div>
@@ -691,6 +693,7 @@ function ChatRouteLayout() {
     <ChatShell defaultOpen open={resolvedSidebarOpen} onOpenChange={handleSidebarOpenChange}>
       <ThreadRetentionMaintenanceToast />
       <ChatRouteGlobalShortcuts />
+      <HostedWorkspaceIntegration />
       <AppRailSlotProvider value={railSlot}>
         <SidebarLeadingControlsDock routeColumn={routeColumn} railSlot={railSlot}>
           {isMobile ? (

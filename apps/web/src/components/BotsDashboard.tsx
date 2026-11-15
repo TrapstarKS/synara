@@ -13,6 +13,8 @@ import { Spinner } from "~/components/ui/spinner";
 import { GroupSettingsDialog } from "~/components/chat/group/GroupSettingsDialog";
 import { GroupConnectionsSection } from "~/components/chat/group/GroupConnectionsSection";
 import { HostedWorkspaceCard } from "~/components/HostedWorkspaceCard";
+import { HostedWorkspacePanel } from "~/components/HostedWorkspacePanel";
+import { useHostedWorkspaceStore } from "~/hostedWorkspaceStore";
 import { resolveCoordinatorAppearance } from "~/components/chat/group/coordinatorAppearance";
 import { useProjectAgent } from "~/components/chat/project/useProjectAgent";
 import { useProjectAgentSummaries } from "~/components/chat/project/useProjectAgentSummaries";
@@ -52,6 +54,7 @@ type SettingsTarget = {
 
 export function BotsDashboard() {
   const { t } = useTranslation();
+  const hostedOpen = useHostedWorkspaceStore((state) => state.open);
   const navigate = useNavigate();
   const { prewarmThreadDetail } = useThreadDetailPrewarm();
   const projects = useStore((state) => state.projects);
@@ -147,6 +150,8 @@ export function BotsDashboard() {
     setSummaryLoadAttempt((attempt) => attempt + 1);
     void refresh();
   };
+
+  if (hostedOpen) return <HostedWorkspacePanel />;
 
   return (
     <RouteInsetSurface>

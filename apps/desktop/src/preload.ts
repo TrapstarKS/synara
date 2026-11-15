@@ -183,6 +183,37 @@ contextBridge.exposeInMainWorld("desktopBridge", {
   showInFolder: (path: string) => ipcRenderer.invoke(IPC.showInFolder, path),
   getRemoteComputers: () => ipcRenderer.invoke(IPC.getRemoteComputers),
   openRemoteComputers: (input) => ipcRenderer.invoke(IPC.openRemoteComputers, input),
+  hostedWorkspace: {
+    setNotificationsEnabled: (enabled) =>
+      ipcRenderer.invoke(IPC.hostedWorkspace.setNotificationsEnabled, enabled),
+    getPendingNavigation: () => ipcRenderer.invoke(IPC.hostedWorkspace.getPendingNavigation),
+    acknowledgeNavigation: (url) =>
+      ipcRenderer.invoke(IPC.hostedWorkspace.acknowledgeNavigation, url),
+    onNavigate: (listener) => {
+      const wrapped = (_event: Electron.IpcRendererEvent, url: unknown) => {
+        if (typeof url === "string" && url.length <= 4096) listener(url);
+      };
+      ipcRenderer.on(IPC.hostedWorkspace.navigate, wrapped);
+      return () => ipcRenderer.removeListener(IPC.hostedWorkspace.navigate, wrapped);
+    },
+    onNotification: (listener) => {
+      const wrapped = (_event: Electron.IpcRendererEvent, notice: unknown) => {
+        if (!notice || typeof notice !== "object") return;
+        const value = notice as Record<string, unknown>;
+        if (
+          typeof value.title === "string" &&
+          value.title.length <= 160 &&
+          typeof value.body === "string" &&
+          value.body.length <= 320 &&
+          typeof value.url === "string" &&
+          value.url.length <= 4096
+        )
+          listener({ title: value.title, body: value.body, url: value.url });
+      };
+      ipcRenderer.on(IPC.hostedWorkspace.notification, wrapped);
+      return () => ipcRenderer.removeListener(IPC.hostedWorkspace.notification, wrapped);
+    },
+  },
   shell: {
     showInFolder: (path: string) => ipcRenderer.invoke(IPC.showInFolder, path),
   },

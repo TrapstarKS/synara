@@ -23,6 +23,13 @@ export const DESKTOP_IPC_CHANNELS = {
   showInFolder: "desktop:show-in-folder",
   openRemoteComputers: "desktop:open-remote-computers",
   getRemoteComputers: "desktop:get-remote-computers",
+  hostedWorkspace: {
+    setNotificationsEnabled: "desktop:hosted-workspace-notifications-enabled",
+    getPendingNavigation: "desktop:hosted-workspace-pending-navigation",
+    acknowledgeNavigation: "desktop:hosted-workspace-acknowledge-navigation",
+    navigate: "desktop:hosted-workspace-navigate",
+    notification: "desktop:hosted-workspace-notification",
+  },
   clipboardWriteImage: "desktop:clipboard-write-image",
   clipboardWriteFile: "desktop:clipboard-write-file",
   windowMinimize: "desktop:window-minimize",

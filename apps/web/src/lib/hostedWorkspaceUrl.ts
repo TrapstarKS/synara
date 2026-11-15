@@ -1,19 +1,10 @@
-import { isMcpLoopbackHostname } from "@synara/shared/mcpConnectors";
+export { normalizeHostedWorkspaceUrl } from "@synara/shared/hostedWorkspace";
 
-export function normalizeHostedWorkspaceUrl(value: string): string | null {
-  const trimmed = value.trim();
-  if (!trimmed || trimmed.length > 4096) return null;
-
+export function hostedWorkspaceDevicesUrl(value: string): string | null {
   try {
-    const url = new URL(trimmed);
-    if (url.username || url.password) return null;
-    if (
-      url.protocol !== "https:" &&
-      !(url.protocol === "http:" && isMcpLoopbackHostname(url.hostname))
-    ) {
-      return null;
-    }
-    return url.href;
+    const url = new URL(value);
+    const org = /^\/org\/([\w-]+)(?:\/|$)/.exec(url.pathname)?.[1];
+    return org ? new URL(`/org/${org}/settings/devices`, url).href : null;
   } catch {
     return null;
   }

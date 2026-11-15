@@ -64,7 +64,7 @@
   "routinesLoadError": "No se pudieron cargar las rutinas. Inténtalo de nuevo.",
   "manageRoutines": "Crear o administrar rutinas",
   "hostedWorkspaceTitle": "Espacio de agentes.chat",
-  "hostedWorkspaceDescription": "Abre el espacio completo en tu navegador. Tiene su propia cuenta y datos; esta dirección se guarda solo en este equipo.",
+  "hostedWorkspaceDescription": "Usa el espacio completo dentro de Synara en el escritorio. Conecta su MCP para que los agentes de Synara deleguen tareas y lean las respuestas. Tu cuenta y permisos permanecen en el espacio.",
   "hostedWorkspaceUrlLabel": "Dirección del espacio",
   "hostedWorkspaceUrlPlaceholder": "https://workspace.example.com",
   "hostedWorkspaceSave": "Guardar dirección",
@@ -72,5 +72,15 @@
   "hostedWorkspaceCancel": "Cancelar",
   "hostedWorkspaceOpen": "Abrir en el navegador",
   "hostedWorkspaceInvalidUrl": "Introduce una dirección HTTPS sin usuario ni contraseña. HTTP solo se permite en este equipo.",
-  "hostedWorkspaceOpenFailed": "No se pudo abrir el espacio. Inténtalo de nuevo."
+  "hostedWorkspaceOpenFailed": "No se pudo abrir el espacio. Inténtalo de nuevo.",
+  "hostedWorkspaceOpenInSynara": "Abrir en Synara",
+  "hostedWorkspaceBack": "Volver a Bots",
+  "hostedWorkspaceNotifications": "Avisos de bots",
+  "hostedWorkspaceConnectComputer": "Conectar un equipo",
+  "hostedWorkspaceReload": "Recargar",
+  "hostedWorkspaceLoading": "Cargando el espacio…",
+  "hostedWorkspaceLoadFailed": "No se pudo cargar el espacio. Comprueba la conexión e inténtalo de nuevo.",
+  "hostedWorkspaceConnectMcp": "Conectar con agentes de Synara",
+  "hostedWorkspaceMcpConnected": "Conectado con agentes de Synara",
+  "hostedWorkspaceNotificationOpen": "Abrir conversación"
 }
