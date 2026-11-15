@@ -34,6 +34,10 @@ provider-side trimming, so they should not be used to estimate billing.
 
 - Hub packets include the shared memory index once, while retaining automatic thread
   notes. No saved memory or conversation is deleted.
+- Synara tool results use compact JSON, including device observation metadata. Only
+  formatting whitespace is removed; nested values, message text, line breaks inside
+  strings, images and pagination remain intact. This applies to new tool results,
+  including those delivered to Claude; saved native transcripts are not rewritten.
 - Independent scheduled checks should use standalone runs with short automation memory:
   the last checked revision, unresolved findings and useful references. Dedicated and
   heartbeat runs remain available when native conversational continuity is needed.

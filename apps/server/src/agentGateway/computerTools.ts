@@ -105,7 +105,7 @@ import {
   COMPUTER_HELP_TOPICS,
   type ComputerHelpTopic,
 } from "./computerGuidance.ts";
-import { mcpToolResultError, type McpToolCallResult } from "./protocol.ts";
+import { mcpToolResultError, mcpToolResultJson, type McpToolCallResult } from "./protocol.ts";
 import {
   ToolInputError,
   errorText,
@@ -123,11 +123,6 @@ import {
   type ToolEntry,
 } from "./toolRuntime.ts";
 import { ToolGuidanceCadence } from "./toolGuidanceCadence.ts";
-
-/** Compact only Computer result JSON; preserve every value and other tool families. */
-function mcpToolResultJson(value: unknown): McpToolCallResult {
-  return { content: [{ type: "text", text: JSON.stringify(value) }] };
-}
 
 export const COMPUTER_CONTROL_CAPABILITY = "computer:control" as const;
 
@@ -729,8 +724,7 @@ function targetProperties(): Record<string, unknown> {
 /**
  * The refusal payload a session without an approval gate reports — shared
  * with the browser surface so both families name the same code and say the
- * same words. Each side serializes it its own way: the desktop family
- * pretty-prints through `mcpToolResultJson`, the browser family compact.
+ * same words. Both surfaces serialize it as compact JSON.
  */
 export function computerApprovalRequiredError(name: string): {
   readonly code: "ComputerApprovalRequired";
@@ -745,8 +739,7 @@ export function computerApprovalRequiredError(name: string): {
 /**
  * The failure payload a typed driver refusal reports — `error` is the
  * refusal code, not a message, because the model branches on it. Shared
- * with the browser surface, which serializes it compact rather than
- * through `mcpToolResultJson`.
+ * with the browser surface.
  */
 export function cuaActionErrorPayload(error: CuaActionError): {
   readonly error: string;

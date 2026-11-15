@@ -2,12 +2,26 @@ import { assert, describe, it } from "@effect/vitest";
 
 import {
   buildMcpInitializeResult,
+  mcpToolResultJson,
   negotiateMcpProtocolVersion,
   parseMcpMessage,
   MCP_DEFAULT_PROTOCOL_VERSION,
 } from "./protocol.ts";
 
 describe("agent gateway MCP protocol", () => {
+  it("compacts result formatting while preserving nested values and text whitespace", () => {
+    const value = {
+      messages: [{ role: "assistant", text: "  First line\n\n  Indented second line\t" }],
+      metadata: { count: 2, complete: false, cursor: null, labels: ["ação", "🎮"] },
+    };
+    const result = mcpToolResultJson(value);
+    assert.deepEqual(result, { content: [{ type: "text", text: JSON.stringify(value) }] });
+    const block = result.content[0];
+    assert.equal(block?.type, "text");
+    if (block?.type !== "text") return;
+    assert.deepEqual(JSON.parse(block.text), value);
+  });
+
   it("parses a JSON-RPC request with params", () => {
     const parsed = parseMcpMessage({
       jsonrpc: "2.0",

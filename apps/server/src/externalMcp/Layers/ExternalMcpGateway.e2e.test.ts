@@ -725,11 +725,11 @@ describe("external MCP gateway stdio flow", () => {
         expect(overview.status).toBe(200);
         expect(overviewJson).toContain(PROJECT_ID);
         expect(overviewJson).toContain("External MCP project");
-        expect(overviewJson).toContain('\\"projectScope\\": \\"selected\\"');
         // Thread titles stay behind tasks:read-project; projects:read alone
         // gets counts only.
         expect(overviewJson).not.toContain("recentThreads");
         const overviewPayload = toolPayload(overview.body as Record<string, unknown>);
+        expect(overviewPayload.integration).toMatchObject({ projectScope: "selected" });
         expect(overviewPayload.nextSteps).toEqual([
           "Call synara_capabilities with a projectId to list the exact provider/model targets available to this integration.",
         ]);

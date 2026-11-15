@@ -271,7 +271,7 @@ function observedResult(
   };
   return prebuilt({
     content: [
-      { type: "text", text: JSON.stringify(metadata, null, 2) },
+      ...mcpToolResultJson(metadata).content,
       {
         type: "text",
         text:
@@ -1014,9 +1014,8 @@ export function makeAgentGatewayDeviceTools(
               const { bytesBase64, proofBytesBase64: _proofBytesBase64, ...metadata } = result;
               const described = { ...metadata, coordinates: "device points", ...artifact };
               return {
-                ...mcpToolResultJson(described),
                 content: [
-                  { type: "text" as const, text: JSON.stringify(described, null, 2) },
+                  ...mcpToolResultJson(described).content,
                   { type: "image" as const, data: bytesBase64, mimeType: "image/png" as const },
                 ],
               } satisfies McpToolCallResult;
