@@ -11,6 +11,31 @@ The two applications keep their own authentication, databases, permissions and
 provider configuration. Opening the workspace does not copy Synara sessions or
 connectors, and does not start a model request.
 
+## Inside Synara
+
+The Bots overview reads agents, channels and recent tasks through the connected
+workspace MCP. It fetches only display metadata, on opening or refreshing the
+view; it does not ask a model to generate the dashboard. Select a row to open the
+corresponding conversation. The embedded workspace keeps its page alive when
+switching between Synara routes. Its Workspace menu opens conversations, tasks,
+wiki, files, calendar, routines, approvals, notifications, connections, accounts
+and devices. Those features still use agentes.chat’s own permissions.
+
+On desktop, **This computer** pairs an app-managed runner with that workspace.
+Choose local commands, Codex and/or Claude Code before enrolling, then approve
+the pairing in the workspace. Synara downloads the runner from the chosen HTTPS
+origin, stores its hash and checks that hash on subsequent launches. It does not
+automatically update downloaded runner code. Each origin gets a separate private
+profile and working directory; Synara never copies its provider credentials.
+Installed local provider CLIs and separate logins are required to use local AI.
+Screen control, browser control and interactive terminals are not supported by
+this connection. The upstream runner may let already launched background jobs
+finish after the runner stops. Pause stops new work; disconnect revokes pairing.
+
+The connection resumes with Synara if enabled. **Stop** disables startup until
+resumed. Windows, macOS and other computers enroll separately; remote-control
+pairing and hosted-workspace enrollment are separate connections.
+
 ## Hosting boundaries
 
 Run the official agentes.chat application and PostgreSQL in a separate Compose

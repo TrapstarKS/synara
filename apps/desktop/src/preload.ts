@@ -184,6 +184,23 @@ contextBridge.exposeInMainWorld("desktopBridge", {
   getRemoteComputers: () => ipcRenderer.invoke(IPC.getRemoteComputers),
   openRemoteComputers: (input) => ipcRenderer.invoke(IPC.openRemoteComputers, input),
   hostedWorkspace: {
+    setVisible: (visible) => ipcRenderer.invoke(IPC.hostedWorkspace.setVisible, visible),
+    runner: {
+      getState: () => ipcRenderer.invoke(IPC.hostedWorkspace.runner.getState),
+      connect: (input) => ipcRenderer.invoke(IPC.hostedWorkspace.runner.connect, input),
+      pause: () => ipcRenderer.invoke(IPC.hostedWorkspace.runner.pause),
+      resume: () => ipcRenderer.invoke(IPC.hostedWorkspace.runner.resume),
+      stop: () => ipcRenderer.invoke(IPC.hostedWorkspace.runner.stop),
+      disconnect: () => ipcRenderer.invoke(IPC.hostedWorkspace.runner.disconnect),
+      onState: (listener) => {
+        const wrapped = (
+          _event: Electron.IpcRendererEvent,
+          state: Parameters<typeof listener>[0],
+        ) => listener(state);
+        ipcRenderer.on(IPC.hostedWorkspace.runner.state, wrapped);
+        return () => ipcRenderer.removeListener(IPC.hostedWorkspace.runner.state, wrapped);
+      },
+    },
     setNotificationsEnabled: (enabled) =>
       ipcRenderer.invoke(IPC.hostedWorkspace.setNotificationsEnabled, enabled),
     getPendingNavigation: () => ipcRenderer.invoke(IPC.hostedWorkspace.getPendingNavigation),

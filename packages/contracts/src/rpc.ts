@@ -1,3 +1,4 @@
+import { HostedWorkspaceReadInput, HostedWorkspaceOverview } from "./hostedWorkspace";
 import {
   ServerDesktopUpdateInput,
   ServerDesktopUpdateResult,
@@ -1581,6 +1582,12 @@ export const WsServerListMcpConnectorsRpc = Rpc.make(WS_METHODS.serverListMcpCon
   error: WsRpcError,
 });
 
+export const WsServerReadHostedWorkspaceRpc = Rpc.make(WS_METHODS.serverReadHostedWorkspace, {
+  payload: HostedWorkspaceReadInput,
+  success: HostedWorkspaceOverview,
+  error: WsRpcError,
+});
+
 export const WsServerListMcpConnectorProposalsRpc = Rpc.make(
   WS_METHODS.serverListMcpConnectorProposals,
   {
@@ -2635,6 +2642,7 @@ const WsServerProviderFeatureRpcGroup = RpcGroup.make(
   WsServerCreateExternalMcpIntegrationRpc,
   WsServerRevokeExternalMcpIntegrationRpc,
   WsServerRefreshExternalMcpPairingRpc,
+  WsServerReadHostedWorkspaceRpc,
   WsServerListMcpConnectorsRpc,
   WsServerListMcpConnectorProposalsRpc,
   WsServerResolveMcpConnectorProposalRpc,

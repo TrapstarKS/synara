@@ -23,6 +23,26 @@ vi.mock("electron", () => ({
 it("exposes only preference and bounded navigation/notification callbacks", async () => {
   await import("./preload");
   const bridge = (ipc.expose.mock.calls[0]![1] as DesktopBridge).hostedWorkspace!;
+  await bridge.setVisible(false);
+  expect(ipc.invoke).toHaveBeenCalledWith(IPC.hostedWorkspace.setVisible, false);
+  await bridge.runner.getState();
+  expect(ipc.invoke).toHaveBeenCalledWith(IPC.hostedWorkspace.runner.getState);
+  const configuration = {
+    url: "https://workspace.example",
+    tools: { codex: false, claude: false, commands: false },
+  };
+  await bridge.runner.connect(configuration);
+  expect(ipc.invoke).toHaveBeenCalledWith(IPC.hostedWorkspace.runner.connect, configuration);
+  const runnerState = vi.fn();
+  const stopRunnerState = bridge.runner.onState(runnerState);
+  const onRunnerState = ipc.on.mock.calls.find(
+    ([name]) => name === IPC.hostedWorkspace.runner.state,
+  )![1];
+  const state = { status: "pairing", origin: "https://workspace.example" };
+  onRunnerState({}, state);
+  expect(runnerState).toHaveBeenCalledExactlyOnceWith(state);
+  stopRunnerState();
+  expect(ipc.removeListener).toHaveBeenCalledWith(IPC.hostedWorkspace.runner.state, onRunnerState);
   await bridge.setNotificationsEnabled(true);
   expect(ipc.invoke).toHaveBeenCalledWith(IPC.hostedWorkspace.setNotificationsEnabled, true);
   await bridge.getPendingNavigation();

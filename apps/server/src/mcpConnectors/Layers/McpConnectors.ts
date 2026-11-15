@@ -89,6 +89,13 @@ export const makeMcpConnectors = (options: { readonly enabled?: boolean } = {}) 
 
     return {
       enabled,
+      readHostedWorkspace: (connectorId) =>
+        enabled
+          ? Effect.tryPromise({
+              try: () => runtime.readHostedWorkspace(connectorId),
+              catch: toConnectorError("Could not read the workspace."),
+            })
+          : unavailable,
       listProposals: () => (enabled ? Effect.sync(() => runtime.listProposals()) : unavailable),
       proposeAdd: (input, threadId, cwd, source) =>
         enabled

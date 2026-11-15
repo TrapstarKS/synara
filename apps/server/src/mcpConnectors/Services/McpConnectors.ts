@@ -1,3 +1,4 @@
+import type { HostedWorkspaceOverview } from "@synara/contracts";
 /**
  * McpConnectors - Connectors: remote MCP servers the user signs in to
  * from Settings. Holds their tokens, and proxies provider sessions to them
@@ -32,6 +33,9 @@ export interface McpConnectorsShape {
   /** When disabled, management refuses and the routes answer 404. */
   readonly enabled: boolean;
   readonly list: () => Effect.Effect<ReadonlyArray<McpConnector>, McpConnectorError>;
+  readonly readHostedWorkspace: (
+    connectorId: string,
+  ) => Effect.Effect<HostedWorkspaceOverview, McpConnectorError>;
   readonly connect: (
     input: McpConnectorConnectInput,
   ) => Effect.Effect<McpConnectorConnectResult, McpConnectorError>;

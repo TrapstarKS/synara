@@ -19,6 +19,7 @@ import {
 import { BackendIssueDetector } from "./backendIssueDetector";
 import { attachAppSubframeNavigationGuard } from "./subframeNavigationGuard";
 import { attachHostedWorkspaceGuest, hardenHostedWorkspacePreferences } from "./hostedWorkspace";
+import { HostedWorkspaceRunner } from "./hostedWorkspaceRunner";
 import {
   HostedWorkspaceNotifications,
   PendingHostedWorkspaceNavigation,
@@ -708,6 +709,8 @@ const pendingCountSenders = new WeakSet<Electron.WebContents>();
 const desktopNotificationRetainer = createDesktopNotificationRetainer<Notification>();
 let browserPerfInterval: ReturnType<typeof setInterval> | null = null;
 let hostedWorkspaceNotifications: HostedWorkspaceNotifications | null = null;
+let hostedWorkspaceVisible = false;
+let hostedWorkspaceRunner: HostedWorkspaceRunner | null = null;
 const hostedWorkspaceNavigation = new PendingHostedWorkspaceNavigation();
 const annotationGuestPreload = Path.join(__dirname, "guestPreload.js");
 const browserOsKeyStore = {
@@ -2651,7 +2654,7 @@ function getHostedWorkspaceNotifications(): HostedWorkspaceNotifications {
   hostedWorkspaceNotifications ??= new HostedWorkspaceNotifications({
     file: Path.join(STATE_DIR, "hosted-workspace-notifications.json"),
     fetch: (url, init) => session.fromPartition(HOSTED_WORKSPACE_PARTITION).fetch(url, init),
-    foreground: () => isWindowForeground(mainWindow),
+    foreground: () => hostedWorkspaceVisible && isWindowForeground(mainWindow),
     show: (url, notificationId) => {
       const title = t("desktop:hostedWorkspaceNotificationTitle");
       const body = t("desktop:hostedWorkspaceNotificationBody");
@@ -2664,6 +2667,7 @@ function getHostedWorkspaceNotifications(): HostedWorkspaceNotifications {
         notificationId,
         activate: () => {
           hostedWorkspaceNavigation.set(url);
+          if (!mainWindow || mainWindow.isDestroyed()) mainWindow = createWindow();
           focusMainWindow();
           mainWindow?.webContents.send(IPC.hostedWorkspace.navigate, url);
         },
@@ -2671,6 +2675,14 @@ function getHostedWorkspaceNotifications(): HostedWorkspaceNotifications {
     },
   });
   return hostedWorkspaceNotifications;
+}
+
+function getHostedWorkspaceRunner(): HostedWorkspaceRunner {
+  hostedWorkspaceRunner ??= new HostedWorkspaceRunner({
+    directory: Path.join(BASE_DIR, "hosted-runner"),
+    onState: (state) => mainWindow?.webContents.send(IPC.hostedWorkspace.runner.state, state),
+  });
+  return hostedWorkspaceRunner;
 }
 
 /**
@@ -5438,6 +5450,7 @@ async function shutdownDesktopRuntime(reason: string): Promise<void> {
   const shutdown = runAfterDesktopShutdown(
     stopBackendAndWaitForExit(),
     async () => {
+      await hostedWorkspaceRunner?.dispose();
       clearUpdateBackgroundBlurTimer();
       clearUpdateCheckTimeoutTimer();
       clearUpdatePollTimer();
@@ -5731,6 +5744,34 @@ function registerIpcHandlers(): void {
     });
   });
   ipcMain.removeHandler(IPC.hostedWorkspace.setNotificationsEnabled);
+  ipcMain.removeHandler(IPC.hostedWorkspace.setVisible);
+  ipcMain.handle(IPC.hostedWorkspace.setVisible, (event, visible: unknown) => {
+    if (
+      typeof visible !== "boolean" ||
+      event.sender !== mainWindow?.webContents ||
+      event.senderFrame !== event.sender.mainFrame
+    )
+      throw new Error("Invalid hosted workspace visibility");
+    hostedWorkspaceVisible = visible;
+  });
+  for (const method of ["getState", "connect", "pause", "resume", "stop", "disconnect"] as const) {
+    ipcMain.removeHandler(IPC.hostedWorkspace.runner[method]);
+    ipcMain.handle(IPC.hostedWorkspace.runner[method], (event, input: unknown) => {
+      if (
+        event.sender !== mainWindow?.webContents ||
+        event.senderFrame !== event.sender.mainFrame
+      ) {
+        throw new Error("Invalid local computer request");
+      }
+      const runner = getHostedWorkspaceRunner();
+      if (method === "connect") {
+        if (!input || typeof input !== "object" || !("url" in input) || !("tools" in input))
+          throw new Error("Invalid local computer configuration");
+        return runner.connect(input as Parameters<HostedWorkspaceRunner["connect"]>[0]);
+      }
+      return runner[method]();
+    });
+  }
   ipcMain.handle(IPC.hostedWorkspace.setNotificationsEnabled, (event, enabled: unknown) => {
     if (
       typeof enabled !== "boolean" ||
@@ -6477,6 +6518,7 @@ function getDesktopCustomTitleBarState() {
 }
 
 function createWindow(): BrowserWindow {
+  hostedWorkspaceVisible = false;
   const savedWindowState = readDesktopWindowState(DESKTOP_WINDOW_STATE_PATH);
   const primaryDisplay = screen.getPrimaryDisplay();
   const restoredBounds = savedWindowState
@@ -7161,6 +7203,7 @@ if (hasSingleInstanceLock) {
       refreshMacIconCacheOnVersionChange();
       configureMediaPermissions();
       getHostedWorkspaceNotifications();
+      void getHostedWorkspaceRunner().restore();
       initializeDesktopAppSnap();
       configureApplicationMenu();
       try {

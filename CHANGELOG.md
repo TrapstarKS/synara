@@ -1,5 +1,22 @@
 # Changelog
 
+## [1.0.33] — 2026-11-15
+
+### Added
+
+- Native Bots overview for the hosted workspace’s agents, channels and recent tasks. Open the corresponding conversation directly without a model call.
+- Desktop-managed computer enrollment with separate profiles, explicit command/Codex/Claude grants, pairing codes, pause, resume, stop and disconnect controls.
+- Workspace navigation shortcuts for conversations, tasks, wiki, files, calendar, routines, approvals, notifications, connections, accounts and devices.
+
+### Fixed
+
+- Keep the hosted page and its current conversation alive when switching between Synara routes.
+- Keep native notifications active when the hosted page is in the background, and reopen a closed Synara window when a notification is selected.
+
+### Security
+
+- Verify the downloaded runner’s pinned hash on each launch, restrict downloads to the selected origin, and keep runner credentials separate from Synara’s provider profiles. Local screen control, browser control and interactive terminals are not enabled by this integration.
+
 ## [1.0.32] — 2026-11-15
 
 ### Added

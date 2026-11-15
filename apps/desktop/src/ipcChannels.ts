@@ -24,6 +24,16 @@ export const DESKTOP_IPC_CHANNELS = {
   openRemoteComputers: "desktop:open-remote-computers",
   getRemoteComputers: "desktop:get-remote-computers",
   hostedWorkspace: {
+    setVisible: "desktop:hosted-workspace-visible",
+    runner: {
+      getState: "desktop:hosted-runner-state",
+      connect: "desktop:hosted-runner-connect",
+      pause: "desktop:hosted-runner-pause",
+      resume: "desktop:hosted-runner-resume",
+      stop: "desktop:hosted-runner-stop",
+      disconnect: "desktop:hosted-runner-disconnect",
+      state: "desktop:hosted-runner-state-changed",
+    },
     setNotificationsEnabled: "desktop:hosted-workspace-notifications-enabled",
     getPendingNavigation: "desktop:hosted-workspace-pending-navigation",
     acknowledgeNavigation: "desktop:hosted-workspace-acknowledge-navigation",

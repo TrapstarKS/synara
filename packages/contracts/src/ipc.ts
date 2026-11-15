@@ -1,3 +1,4 @@
+import type { HostedWorkspaceReadInput, HostedWorkspaceOverview } from "./hostedWorkspace";
 import { UiLanguagePreference } from "./uiLocale";
 import type {
   AccountSaveInboxRecapInput,
@@ -1149,6 +1150,17 @@ export interface RemoteComputerDirectory {
   readonly hosts: ReadonlyArray<RemoteComputerSummary>;
 }
 
+export interface DesktopHostedRunnerState {
+  status: "missing" | "stopped" | "starting" | "pairing" | "connected" | "paused" | "error";
+  paired: boolean;
+  origin: string | null;
+  version: string | null;
+  machineName: string | null;
+  workspace: string | null;
+  error: string | null;
+  pairing: { code: string; url: string; expiresAt: string } | null;
+}
+
 export interface DesktopBridge {
   productAnalytics?: DesktopProductAnalyticsBridge;
   /** Mirrors the renderer language onto native menus and startup dialogs; absent on older builds. */
@@ -1201,6 +1213,20 @@ export interface DesktopBridge {
   getRemoteComputers?: () => Promise<RemoteComputerDirectory>;
   openRemoteComputers?: (input?: { readonly computerId?: string }) => Promise<void>;
   hostedWorkspace?: {
+    setVisible: (visible: boolean) => Promise<void>;
+    runner: {
+      getState: () => Promise<DesktopHostedRunnerState>;
+      connect: (input: {
+        url: string;
+        name?: string;
+        tools: { codex: boolean; claude: boolean; commands: boolean };
+      }) => Promise<DesktopHostedRunnerState>;
+      pause: () => Promise<DesktopHostedRunnerState>;
+      resume: () => Promise<DesktopHostedRunnerState>;
+      stop: () => Promise<DesktopHostedRunnerState>;
+      disconnect: () => Promise<DesktopHostedRunnerState>;
+      onState: (listener: (state: DesktopHostedRunnerState) => void) => () => void;
+    };
     setNotificationsEnabled: (enabled: boolean) => Promise<void>;
     getPendingNavigation: () => Promise<string | null>;
     acknowledgeNavigation: (url: string) => Promise<void>;
@@ -1560,6 +1586,7 @@ export interface NativeApi {
     refreshExternalMcpPairing: (
       input: ExternalMcpRefreshPairingInput,
     ) => Promise<ExternalMcpCreateIntegrationResult>;
+    readHostedWorkspace: (input: HostedWorkspaceReadInput) => Promise<HostedWorkspaceOverview>;
     listMcpConnectors: () => Promise<ReadonlyArray<McpConnector>>;
     listMcpConnectorProposals: () => Promise<ReadonlyArray<McpConnectorProposal>>;
     resolveMcpConnectorProposal: (

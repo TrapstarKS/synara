@@ -152,6 +152,38 @@ beforeEach(() => {
 });
 
 describe("McpConnectorRuntime.connect", () => {
+  it("reads only workspace metadata tools through the existing connector", async () => {
+    const harness = makeRuntime();
+    await harness.runtime.init();
+    mocks.probe.mockResolvedValue({ kind: "open", serverName: "workspace" });
+    await harness.runtime.connect({ url: "https://workspace.example/mcp", name: "Workspace" });
+    const connector = harness.runtime.list()[0]!;
+    mocks.forward.mockImplementation(async (request) => {
+      const name = request.body.params.name;
+      const data =
+        name === "list_agents"
+          ? { agents: [{ id: "agent-1", name: "Lodi", can_message: true, secret: "omit" }] }
+          : name === "list_channels"
+            ? { channels: [] }
+            : { tasks: [] };
+      return ok({ result: { structuredContent: data } });
+    });
+    await expect(harness.runtime.readHostedWorkspace(connector.connectorId)).resolves.toEqual({
+      agents: [{ id: "agent-1", name: "Lodi", handle: "", role: "", canMessage: true }],
+      channels: [],
+      tasks: [],
+    });
+    expect(
+      mocks.forward.mock.calls.map(([request]) => request.body.params.name).toSorted(),
+    ).toEqual(["list_agents", "list_channels", "list_recent_tasks", "list_recent_tasks"]);
+    expect(
+      mocks.forward.mock.calls.every(([request]) => request.body.params.arguments.limit === 50),
+    ).toBe(true);
+    await expect(harness.runtime.readHostedWorkspace("missing")).rejects.toThrow(
+      "connected workspace",
+    );
+  });
+
   it("keeps a rotated refresh token usable when the disk write fails", async () => {
     const harness = makeRuntime();
     const connector = await connectSupabase(harness);

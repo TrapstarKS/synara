@@ -1,3 +1,5 @@
+import type { HostedWorkspaceOverview } from "@synara/contracts";
+import { hostedWorkspaceToolData, projectHostedWorkspaceOverview } from "./hostedWorkspace";
 // FILE: runtime.ts
 // Purpose: Owns connector state: the persisted document, pending sign-ins, token
 //   refresh, and per-request proxying. Wrapped by the McpConnectors Effect layer.
@@ -665,6 +667,43 @@ export class McpConnectorRuntime {
       });
     }
     return true;
+  }
+
+  async readHostedWorkspace(connectorId: string): Promise<HostedWorkspaceOverview> {
+    const connector = this.find(connectorId);
+    if (!connector || new URL(connector.url).pathname.replace(/\/$/, "") !== "/mcp") {
+      throw new McpConnectorFailure("Choose the connected workspace MCP endpoint.");
+    }
+    const read = async (name: string, scope?: "working") =>
+      hostedWorkspaceToolData(
+        await this.forward(connectorId, {
+          method: "POST",
+          protocolVersion: "2025-06-18",
+          signal: AbortSignal.timeout(15_000),
+          body: {
+            jsonrpc: "2.0",
+            id: randomUUID(),
+            method: "tools/call",
+            params: { name, arguments: { limit: 50, ...(scope ? { scope } : {}) } },
+          },
+        }),
+      );
+    const [agents, channels, tasks, working] = await Promise.all([
+      read("list_agents"),
+      read("list_channels"),
+      read("list_recent_tasks"),
+      read("list_recent_tasks", "working"),
+    ]);
+    return projectHostedWorkspaceOverview(new URL(connector.url).origin, {
+      agents,
+      channels,
+      tasks: {
+        tasks: [
+          ...(Array.isArray(working.tasks) ? working.tasks : []),
+          ...(Array.isArray(tasks.tasks) ? tasks.tasks : []),
+        ],
+      },
+    });
   }
 
   async forward(

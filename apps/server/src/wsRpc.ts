@@ -2800,6 +2800,11 @@ const makeWsRpcHandlersLayer = () =>
             requireOwner.pipe(Effect.andThen(externalMcp.refreshPairing(input))),
             "Failed to refresh external MCP pairing",
           ),
+        [WS_METHODS.serverReadHostedWorkspace]: (input) =>
+          connectorRpc(
+            mcpConnectors.readHostedWorkspace(input.connectorId),
+            "Failed to read workspace",
+          ),
         [WS_METHODS.serverListMcpConnectors]: () => listConnectorsForSession,
         [WS_METHODS.serverListMcpConnectorProposals]: () =>
           connectorRpc(mcpConnectors.listProposals(), "Failed to list connector proposals"),

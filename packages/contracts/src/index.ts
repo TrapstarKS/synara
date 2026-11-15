@@ -36,6 +36,7 @@ export * from "./threadCoordination";
 export * from "./externalMcp";
 export * from "./mcp";
 export * from "./mcpConnectors";
+export * from "./hostedWorkspace";
 export * from "./ws";
 export * from "./wsCompatibility";
 export * from "./keybindings";

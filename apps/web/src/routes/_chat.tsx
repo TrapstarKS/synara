@@ -16,6 +16,7 @@ import { Outlet, createFileRoute, useLocation, useNavigate } from "@tanstack/rea
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChatShell } from "../components/ChatShell";
 import { HostedWorkspaceIntegration } from "../components/HostedWorkspaceIntegration";
+import { HostedWorkspaceSurface } from "../components/HostedWorkspaceSurface";
 
 import {
   goBackInAppHistory,
@@ -666,7 +667,9 @@ function ChatRouteLayout() {
           <SidebarRail placement="content-seam" />
         </SidebarInstanceProvider>
       )}
-      <Outlet />
+      <HostedWorkspaceSurface>
+        <Outlet />
+      </HostedWorkspaceSurface>
       <WorkspacePanels />
     </div>
   );
@@ -678,7 +681,9 @@ function ChatRouteLayout() {
         <ChatRouteGlobalShortcuts />
         <HostedWorkspaceIntegration />
         <div className="relative flex h-svh min-h-0 min-w-0 flex-1">
-          <Outlet />
+          <HostedWorkspaceSurface>
+            <Outlet />
+          </HostedWorkspaceSurface>
         </div>
       </ChatShell>
     );
