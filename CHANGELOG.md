@@ -1,5 +1,22 @@
 # Changelog
 
+## [1.0.35] — 2026-11-15
+
+### Added
+
+- Configure Discord and direct Gmail event sources in the hosted workspace's webhook routine details, with filters, worker status, pause and removal controls.
+- Deliver selected events through signed webhooks with durable retries, bounded payloads and no model calls during polling.
+- Let hosted agents access authorized Synara projects, existing threads and automations through the paired reverse MCP connection.
+
+### Changed
+
+- Open the full hosted agentes.chat workspace directly from Bots while preserving existing Hub data.
+- Pin the hosted integration to agentes.chat 0.1.2 and keep its website extension as a reproducible public patch.
+
+### Fixed
+
+- Use the Mac's signed-in Xcode account when building the iPhone test helper, while keeping hosted provider profiles isolated.
+
 ## [1.0.34] — 2026-11-15
 
 ### Fixed
