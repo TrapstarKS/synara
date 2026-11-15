@@ -172,7 +172,9 @@ describe("Google connector OAuth", () => {
     expect(authorization.searchParams.get("access_type")).toBe("offline");
     expect(authorization.searchParams.get("prompt")).toBe("consent");
     expect(authorization.searchParams.get("scope")).not.toContain("https://mail.google.com/");
-    expect(authorization.searchParams.get("scope")).toContain("gmail.readonly");
+    expect(authorization.searchParams.get("scope")).toBe(
+      "https://www.googleapis.com/auth/gmail.modify",
+    );
     expect(authorization.searchParams.get("code_challenge_method")).toBe("S256");
     expect(
       await runtime.completeAuthorization({

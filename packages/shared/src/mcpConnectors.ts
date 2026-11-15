@@ -49,11 +49,7 @@ export const GOOGLE_WORKSPACE_MCP_PRESETS = [
     description:
       "Search and read email, organize labels, and prepare drafts. Google Developer Preview.",
     url: "https://gmailmcp.googleapis.com/mcp/v1",
-    oauthScopes: [
-      "https://www.googleapis.com/auth/gmail.readonly",
-      "https://www.googleapis.com/auth/gmail.compose",
-      "https://www.googleapis.com/auth/gmail.labels",
-    ],
+    oauthScopes: ["https://www.googleapis.com/auth/gmail.modify"],
   },
   {
     ...GOOGLE_WORKSPACE_SETUP,

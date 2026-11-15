@@ -53,6 +53,12 @@ describe("MCP_CONNECTOR_PRESETS", () => {
     }
   });
 
+  it("requests the Gmail scope needed for reading, drafts and message labels", () => {
+    expect(findMcpConnectorPreset("gmail")?.oauthScopes).toEqual([
+      "https://www.googleapis.com/auth/gmail.modify",
+    ]);
+  });
+
   it("leaves out vendors that refuse an unregistered client", () => {
     for (const id of ["figma", "github"]) {
       expect(findMcpConnectorPreset(id)).toBeUndefined();

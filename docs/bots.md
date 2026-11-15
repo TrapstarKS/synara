@@ -29,7 +29,9 @@ Client secrets and tokens are stored only in this Synara installation's existing
 secret store. They are not put in chat, agent configuration or source control.
 Google receives its own OAuth credentials directly. Synara uses PKCE and a
 single-use state, asks for service-specific scopes, and requests offline access
-so a saved connection can refresh without another hourly login. The desktop's
+so a saved connection can refresh without another hourly login. Gmail uses the
+`gmail.modify` scope needed for reading, drafts and message labels, without
+requesting full-mail access. The desktop's
 callback port can change after a restart: update the registered redirect URI
 before reconnecting if Google reports `redirect_uri_mismatch`.
 
