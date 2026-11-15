@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.0.29] — 2026-11-15
+
+### Fixed
+
+- Remote Control windows now deliver native notifications on the viewing computer when another thread finishes or the remote window is unfocused. Notification clicks return to the originating computer and thread, including after switching devices or reloading.
+- Remote notification settings and test notifications use a restricted native bridge instead of browser notification permissions. Phone Web Push behavior is unchanged.
+
 ## [1.0.28] — 2026-11-15
 
 ### Fixed
