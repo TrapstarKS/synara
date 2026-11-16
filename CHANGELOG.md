@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.0.39] — 2026-11-16
+
+### Fixed
+
+- Reduce Windows antivirus false positives: the installer no longer writes node-pty build sources and scripts to disk, and the per-user installer omits the `elevate.exe` helper.
+- Hosted agents no longer point Codex and Claude at profile folders that were never created.
+- Remote Control opens the Bots workspace inside Synara when the workspace shares Synara's site, instead of a browser tab.
+- Phones: long-press opens thread, project and hub menus; the drawer and right dock fit the screen and close after choosing a destination; message and panel actions are reachable by touch.
+- Phones: inputs no longer trigger iOS focus zoom, bottom controls clear the home indicator, and update toasts stay below the header and remember dismissal.
+- Opening a thread link or notification lands on that thread instead of the last visited screen.
+- Mobile companion: the notifications link stays available, page loads no longer show raw JSON, and offline computers are not tappable.
+
 ## [1.0.38] — 2026-11-16
 
 ### Fixed
