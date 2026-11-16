@@ -10,7 +10,8 @@ export type AgentGatewayCapability =
   | "browser:control"
   | "device:control"
   | "memory:use"
-  | "computer:control";
+  | "computer:control"
+  | "turn:plan";
 
 export interface AgentGatewaySessionIdentity {
   readonly sessionKey: string;

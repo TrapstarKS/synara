@@ -27,6 +27,8 @@
     "perf",
     "scripts/production-assets*.ts",
     "scripts/reactCompiler*.ts",
+    "scripts/settingsSearchRows.ts",
+    "scripts/generate-settings-search-rows.ts",
     "vite.config.ts",
     "../../scripts/lib/live-ui-compatibility.ts",
     "../../scripts/update-release-package-versions.ts",

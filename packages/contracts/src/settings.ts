@@ -66,10 +66,11 @@ export const ClaudeServerProviderSettings = Schema.Struct({
   // Spawns Claude Code with `--chrome` so the Claude in Chrome extension's
   // browser tools are available. Toggled from Settings or `/chrome`.
   enableChrome: Schema.Boolean.pipe(Schema.withDecodingDefault(() => false)),
-  // Off by default: embedded (SDK) Claude Code never asks before resuming a
-  // large session after a long pause. When on, Synara asks the way Claude
-  // Code's interactive resume prompt does.
-  confirmColdCacheResume: Schema.Boolean.pipe(Schema.withDecodingDefault(() => false)),
+  // On by default: resuming a large session after a long pause re-caches the
+  // whole history in one request, which can take several percent of a usage
+  // window. Synara asks the way Claude Code's interactive resume prompt does;
+  // embedded (SDK) Claude Code alone never asks.
+  confirmColdCacheResume: Schema.Boolean.pipe(Schema.withDecodingDefault(() => true)),
 });
 export type ClaudeServerProviderSettings = typeof ClaudeServerProviderSettings.Type;
 

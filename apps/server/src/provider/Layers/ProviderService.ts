@@ -41,6 +41,7 @@ import {
   type ProviderRuntimeEvent,
   type ProviderSession,
 } from "@synara/contracts";
+import { reportReliabilityIssue } from "../../reliability";
 import {
   mergeProviderStartOptions,
   providerStartOptionsFromInstance,
@@ -56,6 +57,7 @@ import { createHash, createHmac, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
   Cause,
+  Clock,
   Deferred,
   Duration,
   Effect,
@@ -274,6 +276,8 @@ type InteractionResponse =
  */
 const PROVIDER_START_SESSION_TIMEOUT = Duration.seconds(60);
 const PROVIDER_STOP_SESSION_TIMEOUT = Duration.seconds(10);
+// Leave the rest of the desktop watchdog budget for provider teardown and finalizers.
+const PROVIDER_SHUTDOWN_EXIT_DRAIN_TIMEOUT = Duration.seconds(1);
 const PRIOR_TRANSCRIPT_BOOTSTRAP_PENDING = "priorTranscriptBootstrapPending";
 
 function toValidationError(
@@ -542,14 +546,17 @@ function readPersistedContinuationResetRequested(
   return runtimePayloadRecord(runtimePayload).continuationResetRequested === true;
 }
 
-// Claude launch options that only change how the runtime behaves. They never
-// decide which native session store or account owns a resume cursor, so
-// changing one in Settings (Artifacts, for example) must keep existing threads
-// resumable. Home, binary, and environment still have to match.
+// Compare the launch options that affect native session ownership. Claude
+// behavior-only settings and the location of the Pi installation can change
+// while the same profile still owns a saved session.
 function continuationOwningProviderOptions(
   provider: ProviderKind,
   options: ProviderStartOptions | undefined,
 ): unknown {
+  if (provider === "pi" && options?.pi !== undefined) {
+    const { binaryPath: _binaryPath, ...owning } = options.pi;
+    return Object.keys(owning).length > 0 ? owning : undefined;
+  }
   if (provider !== "claudeAgent" || options?.claudeAgent === undefined) {
     return options?.[provider];
   }
@@ -1430,19 +1437,17 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
             `Model selection provider '${input.modelSelection.provider}' does not match provider instance '${instance.instanceId}' driver '${instance.driver}'.`,
           );
         }
+        const configuredOptions = providerStartOptionsFromInstance(instance);
         return {
           instance,
           modelSelection: modelSelectionForInstance(input.modelSelection, instance),
+          // Pi loads an SDK in-process. Session input, including old bindings, cannot select it.
           providerOptions:
-            input.providerOptionsPrecedence === "caller"
-              ? mergeProviderStartOptions(
-                  providerStartOptionsFromInstance(instance),
-                  input.providerOptions,
-                )
-              : mergeProviderStartOptions(
-                  input.providerOptions,
-                  providerStartOptionsFromInstance(instance),
-                ),
+            instance.driver === "pi"
+              ? configuredOptions
+              : input.providerOptionsPrecedence === "caller"
+                ? mergeProviderStartOptions(configuredOptions, input.providerOptions)
+                : mergeProviderStartOptions(input.providerOptions, configuredOptions),
         } as const;
       });
 
@@ -1720,6 +1725,39 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
 
     let runtimeCursorWriteVersion = 0;
     let shutdownStartedAt: string | undefined;
+    let shutdownSessionExits:
+      | {
+          readonly pending: Map<
+            ThreadId,
+            {
+              readonly provider: ProviderSession["provider"];
+              readonly generation: string | undefined;
+            }
+          >;
+          readonly drained: Deferred.Deferred<void>;
+        }
+      | undefined;
+    const recordShutdownSessionExit = (event: ProviderRuntimeEvent): Effect.Effect<void> =>
+      Effect.sync(() => {
+        if (
+          event.type !== "session.exited" ||
+          isSubagentChildRuntimeEvent(event) ||
+          !shutdownSessionExits
+        )
+          return;
+        const expected = shutdownSessionExits.pending.get(event.threadId);
+        if (
+          !expected ||
+          expected.provider !== event.provider ||
+          expected.generation !== event.lifecycleGeneration
+        ) {
+          return;
+        }
+        shutdownSessionExits.pending.delete(event.threadId);
+        if (shutdownSessionExits.pending.size === 0) {
+          Deferred.doneUnsafe(shutdownSessionExits.drained, Effect.void);
+        }
+      });
     const latestRuntimeCursorWriteByThread = new Map<
       ThreadId,
       { readonly version: number; readonly resumeCursor: unknown }
@@ -2266,6 +2304,7 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
                     }).pipe(
                       Effect.andThen(updateSessionBindingFromRuntimeEvent(canonicalEvent)),
                       Effect.andThen(publishRuntimeEvent(canonicalEvent, persisted)),
+                      Effect.andThen(recordShutdownSessionExit(canonicalEvent)),
                       Effect.andThen(scheduleRetiredGatewaySessionRecovery(canonicalEvent)),
                     ),
                   ),
@@ -2657,6 +2696,12 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
             };
             // Prompt construction has already happened here. Only explicit startup
             // may replace lost native history and request a transcript recap.
+            if (shutdownStartedAt !== undefined) {
+              return yield* toValidationError(
+                input.operation,
+                "The provider service is shutting down.",
+              );
+            }
             inheritedRuntimeGenerations.delete(threadId);
             const resumed = yield* adapter.startSession(resumeStartInput);
             if (resumed.provider !== adapter.provider) {
@@ -2715,7 +2760,10 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
       }
 
       return Effect.suspend(() => {
-        if (retiredGatewaySessionRecoveries.has(event.threadId)) {
+        if (
+          shutdownStartedAt !== undefined ||
+          retiredGatewaySessionRecoveries.has(event.threadId)
+        ) {
           return Effect.void;
         }
         retiredGatewaySessionRecoveries.add(event.threadId);
@@ -2726,7 +2774,7 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
           // next turn does not pay for process teardown and thread/resume.
           yield* Effect.yieldNow;
           const binding = Option.getOrUndefined(yield* directory.getBinding(event.threadId));
-          if (!binding) return;
+          if (!binding || shutdownStartedAt !== undefined) return;
           yield* recoverSessionForThread({
             binding,
             operation: "ProviderService.proactiveGatewayCredentialRotation",
@@ -5432,6 +5480,16 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
           : (liveRuntimeTaskIds.get(input.threadId)?.size ?? 0) > 0,
       );
 
+    const getSessionAdditionalDirectories: NonNullable<
+      ProviderServiceShape["getSessionAdditionalDirectories"]
+    > = (threadId) =>
+      directory.getBinding(threadId).pipe(
+        Effect.map((bindingOption) => {
+          const binding = Option.getOrUndefined(bindingOption);
+          return binding ? readPersistedAdditionalDirectories(binding.runtimePayload) : undefined;
+        }),
+      );
+
     stopIdleRuntimeSession = (threadId, generation, cleanupStarted = false) => {
       const stopEffect = Effect.gen(function* () {
         if (!isRuntimeIdleGenerationCurrent(threadId, generation)) {
@@ -6017,6 +6075,24 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
             .flatMap((sessions) => sessions)
             .map(({ adapter, session }) => [session.threadId, { adapter, session }] as const),
         );
+        if (options?.persistRuntimeEvent && activeSessionByThreadId.size > 0) {
+          // In the durable runtime, even a native-ready session can have a
+          // completion queued behind another journal write. Its exit is the
+          // barrier for earlier events from that session.
+          const pending = new Map(
+            [...activeSessionByThreadId.values()].map(
+              ({ session }) =>
+                [
+                  session.threadId,
+                  {
+                    provider: session.provider,
+                    generation: lifecycle.currentGeneration(session.threadId),
+                  },
+                ] as const,
+            ),
+          );
+          shutdownSessionExits = { pending, drained: Deferred.makeUnsafe<void>() };
+        }
         const activeSessionWrites = yield* Effect.forEach(
           activeSessionByThreadId.values(),
           ({ adapter, session }) =>
@@ -6074,6 +6150,28 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
         yield* settleConcurrentTeardowns(shutdownWork, (teardown) => teardown);
       });
 
+    const awaitShutdownSessionExits = Effect.suspend(() => {
+      const exits = shutdownSessionExits;
+      if (!exits || exits.pending.size === 0) return Effect.void;
+      return Deferred.await(exits.drained).pipe(
+        Effect.timeoutOption(PROVIDER_SHUTDOWN_EXIT_DRAIN_TIMEOUT),
+        // This is a process shutdown deadline, measured against the desktop
+        // watchdog's real time even when the application clock is controlled.
+        Effect.provideService(Clock.Clock, Clock.Clock.defaultValue()),
+        Effect.flatMap((outcome) =>
+          Option.isNone(outcome)
+            ? Effect.logWarning("provider session exit events did not finish during shutdown", {
+                remaining: exits.pending.size,
+              }).pipe(
+                Effect.tap(() =>
+                  Effect.sync(() => reportReliabilityIssue("recovery.shutdown_event_timeout")),
+                ),
+              )
+            : Effect.void,
+        ),
+      );
+    });
+
     const awaitRuntimeEventFanoutDrained: Effect.Effect<void> = Effect.suspend(() =>
       PubSub.isEmpty(runtimeEventPubSub).pipe(
         Effect.flatMap((empty) =>
@@ -6111,9 +6209,10 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
               ),
             ),
           ),
-          // Keep subscriptions alive until adapters have emitted terminal
-          // events. Closing waits for an in-flight canonical event because its
-          // persistence and publication section is uninterruptible.
+          // stopAll can enqueue an exit behind a journal write already in flight.
+          // Give active-session exits a bounded chance to reach the journal and
+          // subscribers before interrupting the adapter pumps.
+          Effect.andThen(awaitShutdownSessionExits),
           Effect.andThen(Scope.close(runtimeEventProducerScope, Exit.void)),
           // Downstream subscribers transfer every published event into their
           // own drainable workers before the publication owner is shut down.
@@ -6146,6 +6245,7 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
       getRuntimeSessionStopTarget,
       withRuntimeSessionStopTarget,
       hasLiveRuntimeTasks,
+      getSessionAdditionalDirectories,
       clearSessionResumeCursor,
       listSessions,
       listRetainedSessions,

@@ -30,6 +30,7 @@ describe("RIGHT_DOCK_PANE_KINDS (single source of truth)", () => {
       "terminal",
       "sidechat",
       "subagents",
+      "backgroundTasks",
       "git",
       "pullRequest",
     ]);

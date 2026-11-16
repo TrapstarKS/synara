@@ -284,15 +284,18 @@ jobs:
         with:
           ref: ${{ needs.preflight.outputs.ref }}
 
+      - name: Setup Node
+        uses: actions/setup-node@v6
+        with:
+          node-version-file: package.json
+
+      # scripts/mac-icon-catalog.ts owns the source selection (brand-assets.ts),
+      # actool arguments and Xcode pin shared with the cached producer. The fork
+      # packages only the production icon, as its earlier inline actool call did.
       - name: Compile Icon Composer catalog
         env:
           DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
-        run: |
-          set -euo pipefail
-          xcodebuild -version
-          mkdir -p "$RUNNER_TEMP/mac-icon"
-          xcrun actool assets/prod/Synara.icon --compile "$RUNNER_TEMP/mac-icon" --platform macosx --minimum-deployment-target 26.0 --app-icon Synara --include-all-app-icons --output-partial-info-plist "$RUNNER_TEMP/icon-partial.plist" --output-format human-readable-text
-          test -s "$RUNNER_TEMP/mac-icon/Assets.car"
+        run: node scripts/mac-icon-catalog.ts compile --flavor production --output "$RUNNER_TEMP/mac-icon"
 
       - name: Upload icon catalog
         uses: actions/upload-artifact@v7
@@ -801,6 +804,14 @@ jobs:
         with:
           node-version-file: package.json
 
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+
+      - name: Install release script dependencies
+        run: bun install --frozen-lockfile --ignore-scripts --filter @synara/scripts --production
+
       - name: Download all desktop artifacts
         uses: actions/download-artifact@v8
         with:
@@ -971,6 +982,14 @@ jobs:
             release-assets/*.exe
             release-assets/*.blockmap
           )
+          # The pinned compatibility release predates ARM64 Linux and stays on
+          # the x64 trio; its ARM64 feed ships only with the versioned release.
+          pinned_payloads=()
+          for payload in "${payloads[@]}"; do
+            [[ "$payload" == *-arm64.AppImage* ]] && continue
+            pinned_payloads+=("$payload")
+          done
+          payloads=("${pinned_payloads[@]}")
           manifests=(
             "release-assets/${UPDATE_CHANNEL}-mac.yml"
             "release-assets/${UPDATE_CHANNEL}.yml"

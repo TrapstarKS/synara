@@ -133,6 +133,7 @@ export function SidebarThreadRowContent({
   pendingStatusColorClass,
   coordinationStatus,
   suffix,
+  hideLeadingGlyph = false,
 }: {
   thread: SidebarThreadSummary;
   terminalEntryPoint: boolean;
@@ -145,6 +146,11 @@ export function SidebarThreadRowContent({
   pendingStatusColorClass?: string | null | undefined;
   coordinationStatus?: ThreadCoordinationBadge | undefined;
   suffix?: ReactNode;
+  /**
+   * Keeps the glyph's space but hides it, for a pinned parent whose child-count chip sits on
+   * top of it. Rows without a glyph still reserve one, so the chip never covers the title.
+   */
+  hideLeadingGlyph?: boolean;
 }) {
   const subagentIndentPx = subagentIndentPxProp ?? 0;
   // Orchestrator children are full threads: keep their provider avatar and title,
@@ -152,6 +158,16 @@ export function SidebarThreadRowContent({
   const isOrchestratorChild = variant === "standard" && nested && !thread.parentThreadId;
   const showThreadProviderAvatar = !isGenericChatThreadTitle(thread.title);
   const hasPendingDraft = useThreadHasPendingDraft(thread.id);
+
+  const leadingGlyph = terminalEntryPoint ? (
+    <SidebarGlyph icon={TerminalIcon} variant="chrome" />
+  ) : showThreadProviderAvatar ? (
+    <ProviderAvatarWithTerminal
+      thread={thread}
+      terminalStatus={terminalStatus}
+      terminalCount={terminalCount}
+    />
+  ) : null;
 
   return (
     <>
@@ -164,15 +180,13 @@ export function SidebarThreadRowContent({
           <span className="absolute left-1 top-0 bottom-0 w-px bg-border/50" />
         </span>
       ) : null}
-      {terminalEntryPoint ? (
-        <SidebarGlyph icon={TerminalIcon} variant="chrome" />
-      ) : showThreadProviderAvatar ? (
-        <ProviderAvatarWithTerminal
-          thread={thread}
-          terminalStatus={terminalStatus}
-          terminalCount={terminalCount}
-        />
-      ) : null}
+      {hideLeadingGlyph ? (
+        <span aria-hidden="true" className="invisible flex shrink-0 items-center">
+          {leadingGlyph ?? <span className="size-3" />}
+        </span>
+      ) : (
+        leadingGlyph
+      )}
       <div className="flex min-w-0 flex-1 items-center gap-1.5 text-left">
         <span
           className={cn(

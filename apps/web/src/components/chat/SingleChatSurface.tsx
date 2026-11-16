@@ -94,6 +94,7 @@ import { SubagentsPanel } from "./SubagentsPanel";
 import { ThreadImagesPanel } from "./ImagesPanel";
 import { SidechatDockPane, useSidechatDockPanePruning } from "./SidechatDockPane";
 import { SubagentsDockPane } from "./SubagentsDockPane";
+import { BackgroundTasksDockPane } from "./BackgroundTasksDockPane";
 import {
   buildRightDockPaneLabelOverrides,
   getRightDockPaneMeta,
@@ -1009,6 +1010,8 @@ export function SingleChatSurface(props: {
         );
       case "subagents":
         return <SubagentsDockPane hostThreadId={props.threadId} />;
+      case "backgroundTasks":
+        return <BackgroundTasksDockPane hostThreadId={props.threadId} />;
       case "images":
         return <ThreadImagesPanel threadId={props.threadId} cwd={workspaceRoot} />;
       case "sidechat":

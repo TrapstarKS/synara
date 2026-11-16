@@ -115,6 +115,19 @@ const HANDLED_RELEASED_DIVERGENCES: readonly MigrationLineageAllowance[] = [
   { id: 134, name: "ProjectionThreadsForkSourceMessage" },
   { id: 135, name: "ProjectionMessageTurnActivityIndex" },
   { id: 141, name: "ProjectionThreadsUsageLimitRecovery" },
+  // Upstream v1.5.0–v1.6.0 moved the Remote slots 136–140 into main and appended
+  // 142–144; the fork carries them at 154–158 and 160–163. No fork release wrote
+  // these pairs. An official tracker that records them also records
+  // AccountUsageSync at 136, which `classifyAccountMigrationLineage` rejects before
+  // any tracker change, so such a database fails closed instead of replaying.
+  { id: 136, name: "AccountUsageSync" },
+  { id: 137, name: "AccountUsageSyncIdentity" },
+  { id: 138, name: "RemoteDeviceTrust" },
+  { id: 139, name: "RemoteConnectionPreferences" },
+  { id: 140, name: "RemoteAccessControls" },
+  { id: 142, name: "AuthAccessOrigin" },
+  { id: 143, name: "UsageAnalyticsDeletedTokens" },
+  { id: 144, name: "ProjectionThreadsPullRequestLinks" },
 ];
 
 const entriesBlockPattern = /export const migrationEntries\s*=\s*\[([\s\S]*?)\]\s*as const;/u;

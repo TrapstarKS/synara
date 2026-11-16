@@ -183,6 +183,20 @@ describe("hosted workspace settings authority", () => {
     expect(updateSettingsView).toHaveBeenCalledTimes(2);
   });
 
+  it("requires owner authority to import legacy provider settings", async () => {
+    const updateSettingsView = vi.fn(() => Effect.succeed(DEFAULT_SERVER_SETTINGS));
+    for (const input of [{ legacyProviders: {} }, { legacyProviderInstances: {} }]) {
+      await expect(
+        Effect.runPromise(
+          updateServerSettingsForSession(input, { updateSettingsView }).pipe(
+            Effect.provideService(CurrentWsSessionRole, "client"),
+          ),
+        ),
+      ).rejects.toThrow("Owner authorization");
+    }
+    expect(updateSettingsView).not.toHaveBeenCalled();
+  });
+
   it("preserves paired clients' existing access to other settings", async () => {
     const updateSettingsView = vi.fn(() => Effect.succeed(DEFAULT_SERVER_SETTINGS));
     await Effect.runPromise(

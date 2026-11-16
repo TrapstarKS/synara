@@ -6,11 +6,16 @@ import {
   ProjectId,
   ThreadId,
   TrimmedNonEmptyString,
+  TurnId,
 } from "./baseSchemas";
 import { KeybindingCommand, KeybindingRule, ResolvedKeybindingsConfig } from "./keybindings";
 import { EditorId } from "./editor";
 import { ModelSelection, ProviderKind, ProviderStartOptions } from "./orchestration";
-import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance";
+import {
+  ProviderDriverKind,
+  ProviderInstanceConfigMap,
+  ProviderInstanceId,
+} from "./providerInstance";
 import { KeepAwakeMode, ServerSettingsPatch, ServerSettingsView } from "./settings";
 import { ExecutionEnvironmentDescriptor } from "./environment";
 import { AutomationCompletionPolicy, AutomationMode, AutomationSchedule } from "./automation";
@@ -109,6 +114,8 @@ const ServerProviderStatusWire = Schema.Struct({
   authStatus: ServerProviderAuthStatus,
   authType: Schema.optional(TrimmedNonEmptyString),
   authLabel: Schema.optional(TrimmedNonEmptyString),
+  accountEmail: Schema.optional(TrimmedNonEmptyString),
+  accountOrganization: Schema.optional(TrimmedNonEmptyString),
   voiceTranscriptionAvailable: Schema.optional(Schema.Boolean),
   supportsAutoRuntimeMode: Schema.optional(Schema.Boolean),
   autoRuntimeModeBinaryPath: Schema.optional(TrimmedNonEmptyString),
@@ -155,6 +162,8 @@ const ServerProviderStatusSource = Schema.Struct({
   authStatus: ServerProviderAuthStatus,
   authType: Schema.optional(TrimmedNonEmptyString),
   authLabel: Schema.optional(TrimmedNonEmptyString),
+  accountEmail: Schema.optional(TrimmedNonEmptyString),
+  accountOrganization: Schema.optional(TrimmedNonEmptyString),
   voiceTranscriptionAvailable: Schema.optional(Schema.Boolean),
   supportsAutoRuntimeMode: Schema.optional(Schema.Boolean),
   autoRuntimeModeBinaryPath: Schema.optional(TrimmedNonEmptyString),
@@ -540,6 +549,28 @@ export const ServerGenerateThreadRecapResult = Schema.Struct({
 });
 export type ServerGenerateThreadRecapResult = typeof ServerGenerateThreadRecapResult.Type;
 
+/** Longest composer suggestion the server returns; longer output is cut at a word boundary. */
+export const COMPOSER_PREDICTION_MAX_CHARS = 320;
+
+// Composer predictions: one predicted next user message for the thread's
+// settled latest turn. The client sends only ids; the server derives the
+// conversation, provider, and account from the read model. A stale turn, an
+// unavailable provider, or any generation failure returns `suggestion: null`.
+export const ServerGenerateComposerPredictionInput = Schema.Struct({
+  threadId: ThreadId.check(Schema.isMaxLength(256)),
+  expectedTurnId: TurnId.check(Schema.isMaxLength(256)),
+});
+export type ServerGenerateComposerPredictionInput =
+  typeof ServerGenerateComposerPredictionInput.Type;
+
+export const ServerGenerateComposerPredictionResult = Schema.Struct({
+  suggestion: Schema.NullOr(
+    TrimmedNonEmptyString.check(Schema.isMaxLength(COMPOSER_PREDICTION_MAX_CHARS)),
+  ),
+});
+export type ServerGenerateComposerPredictionResult =
+  typeof ServerGenerateComposerPredictionResult.Type;
+
 // Schema-validated automation intent extraction for composer-triggered creation.
 // The UI still owns confirmation/error copy; this result only describes what the model understood.
 export const ServerAutomationIntentMissingField = Schema.Literals([
@@ -746,10 +777,19 @@ export type ServerGetSettingsResult = typeof ServerGetSettingsResult.Type;
 export const ServerGetEnvironmentResult = ExecutionEnvironmentDescriptor;
 export type ServerGetEnvironmentResult = typeof ServerGetEnvironmentResult.Type;
 
-export const ServerUpdateSettingsInput = ServerSettingsPatch;
+export const ServerUpdateSettingsInput = Schema.Struct({
+  ...ServerSettingsPatch.fields,
+  /** Import provider defaults and explicit instances from the owner's legacy browser settings. */
+  legacyProviders: ServerSettingsPatch.fields.providers,
+  legacyProviderInstances: Schema.optionalKey(ProviderInstanceConfigMap),
+});
 export type ServerUpdateSettingsInput = typeof ServerUpdateSettingsInput.Type;
 
-export const ServerUpdateSettingsResult = ServerSettingsView;
+export const ServerUpdateSettingsResult = Schema.Struct({
+  ...ServerSettingsView.fields,
+  /** The authoritative server processed and recorded this legacy provider import. */
+  legacyProviderImportAcknowledged: Schema.optionalKey(Schema.Literal(true)),
+});
 export type ServerUpdateSettingsResult = typeof ServerUpdateSettingsResult.Type;
 
 /** Aggregate runtime counters only: safe for the unauthenticated health route. */

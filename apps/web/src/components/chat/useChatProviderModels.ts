@@ -9,13 +9,17 @@ import { normalizeModelSlug } from "@synara/shared/model";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo } from "react";
 import { useProviderStatusesForLocalConfig } from "~/hooks/useProviderStatusesForLocalConfig";
-import { resolveUnsentComposerProvider } from "~/lib/providerAvailability";
+import {
+  findUsableProviderStatus,
+  providerStatusInstanceKey,
+  resolveUnsentComposerProvider,
+} from "~/lib/providerAvailability";
 import { resolveProviderDiscoveryCwd } from "~/lib/providerDiscovery";
 import {
   hasReconciledServerProviderStatuses,
   serverConfigQueryOptions,
 } from "~/lib/serverReactQuery";
-import type { AppSettings } from "../../appSettings";
+import type { AppSettings, NewChatDefault } from "../../appSettings";
 import {
   getProviderInstanceOptions,
   getProviderStartOptions,
@@ -45,6 +49,8 @@ interface ChatProviderModelsInput {
   activeProject: Project | undefined;
   composerDraft: ReturnType<typeof useComposerThreadDraft>;
   settings: AppSettings;
+  /** Agent new chats start on (see useNewChatDefault). */
+  newChatDefault: NewChatDefault;
   resolvedThreadWorktreePath: string | null;
   // The picker may leave the thread's provider: picking another one hands the
   // thread off to it in place when the next message is sent.
@@ -57,6 +63,7 @@ export function useChatProviderModels({
   activeProject,
   composerDraft,
   settings,
+  newChatDefault,
   resolvedThreadWorktreePath,
   allowProviderHandoff,
 }: ChatProviderModelsInput) {
@@ -122,7 +129,7 @@ export function useChatProviderModels({
       resolveUnsentComposerProvider({
         explicitProvider: selectedProviderByThreadId,
         threadProvider,
-        defaultProvider: settings.defaultProvider,
+        defaultProvider: newChatDefault.defaultProvider,
         statuses: providerStatusesReconciled ? localProviderStatuses : EMPTY_PROVIDER_STATUSES,
         providerOrder: settings.providerOrder,
         hiddenProviders: settings.hiddenProviders,
@@ -133,7 +140,7 @@ export function useChatProviderModels({
       localProviderStatuses,
       providerStatusesReconciled,
       selectedProviderByThreadId,
-      settings.defaultProvider,
+      newChatDefault.defaultProvider,
       settings.hiddenProviders,
       settings.providerOrder,
       threadProvider,
@@ -167,12 +174,33 @@ export function useChatProviderModels({
   ) {
     candidateInstanceId = activeProject.defaultModelSelection.instanceId;
   }
+  const configuredInstanceId = resolveSelectableProviderInstanceId(
+    settings,
+    selectedProvider,
+    candidateInstanceId,
+  );
+  // An explicit enabled choice can report its own setup error; only implicit
+  // selection may switch to a healthy sibling.
+  const usableFallback =
+    providerStatusesReconciled && candidateInstanceId !== configuredInstanceId
+      ? findUsableProviderStatus(
+          localProviderStatuses,
+          selectedProvider,
+          configuredInstanceId,
+          providerInstances,
+        )
+      : null;
+  const resolvedConfiguredInstanceId = usableFallback
+    ? providerStatusInstanceKey(usableFallback)
+    : configuredInstanceId;
+  // A locked account wins; an account picked during a handoff beats the live session's.
   const selectedProviderInstanceId =
     (selectedProvider === boundProvider ? lockedProviderInstanceId : null) ??
     (allowProviderHandoff === true && candidateInstanceId
-      ? resolveSelectableProviderInstanceId(settings, selectedProvider, candidateInstanceId)
+      ? resolvedConfiguredInstanceId
       : sessionInstanceId) ??
-    resolveSelectableProviderInstanceId(settings, selectedProvider, candidateInstanceId);
+    (boundProvider === selectedProvider ? boundProviderInstanceId : null) ??
+    resolvedConfiguredInstanceId;
 
   const composerModelHintByProvider = useMemo<Record<ProviderKind, string | null>>(() => {
     const threadModelSelection = activeThread?.modelSelection ?? null;

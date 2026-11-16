@@ -4,7 +4,7 @@
 // Exports: SidebarRowHoverActions
 
 import type { ReactNode } from "react";
-import { cn } from "~/lib/utils";
+import { RowHoverActions } from "./RowHoverActions";
 
 export function SidebarRowHoverActions({
   threadId,
@@ -14,15 +14,13 @@ export function SidebarRowHoverActions({
   children: ReactNode;
 }) {
   return (
-    <div
+    <RowHoverActions
+      group="thread-row"
       data-testid={`thread-hover-actions-${threadId}`}
-      className={cn(
-        "pointer-events-none absolute inset-y-0 right-0 my-auto inline-flex items-center",
-        "max-md:pointer-events-auto max-md:static max-md:my-0 max-md:opacity-100",
-        "opacity-0 transition-opacity group-hover/thread-row:pointer-events-auto group-hover/thread-row:opacity-100 group-focus-within/thread-row:pointer-events-auto group-focus-within/thread-row:opacity-100",
-      )}
+      // Touch layouts have no hover: keep the actions visible and in the row's flow.
+      className="max-md:pointer-events-auto max-md:static max-md:my-0 max-md:opacity-100"
     >
       {children}
-    </div>
+    </RowHoverActions>
   );
 }

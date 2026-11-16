@@ -20,7 +20,6 @@ import {
   serverProfileStatsQueryOptions,
   serverProfileTokenStatsQueryOptions,
 } from "~/lib/serverReactQuery";
-import { accountUsageSummaryQueryOptions } from "~/lib/accountReactQuery";
 import {
   type AccountUsageView,
   localDayKey,
@@ -57,7 +56,11 @@ import {
   toDisplayName,
 } from "../profile/profileFormatting";
 import { SettingsSegmentedControl } from "./SettingControls";
+import { useSynaraPlan } from "./BillingSettingsPanel";
+import { SettingsRow, SettingsSection } from "./SettingsPanelPrimitives";
+import { accountUsageSummaryQueryOptions } from "~/lib/accountReactQuery";
 import { profileShareUrl } from "~/lib/accountLogic";
+import { signOutWithToast } from "../account/signOutWithToast";
 import { openExternalLink } from "~/lib/linkChips";
 import { ExternalLinkIcon } from "~/lib/icons";
 import { getFormatLocale, t, useTranslation } from "~/i18n";
@@ -272,7 +275,7 @@ function ProfileContent({
         />
       )}
 
-      <DeleteAccountControl />
+      {userId ? <SynaraAccountSection /> : null}
       <EditProfileDialog
         open={editOpen}
         onOpenChange={setEditOpen}
@@ -787,4 +790,43 @@ function formatEstimatedEquivalentTitle(tokenStats: ProfileTokenStats | null): s
     return `Current token-rate equivalent; this is not your subscription bill.${rateDate}`;
   }
   return `Current token-rate equivalent covering ${coverage}% of recorded token volume; this is not your subscription bill.${rateDate}`;
+}
+
+// Signed-in account actions grouped in one card: identity + sign out, plan, delete.
+function SynaraAccountSection() {
+  const { t } = useTranslation();
+  const account = useAccount();
+  const plan = useSynaraPlan();
+  return (
+    <SettingsSection title="settings:profile_synaraAccount">
+      <SettingsRow
+        title={t("settings:profile_signedIn")}
+        description={account.me?.email ?? ""}
+        control={
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={account.signOut.isPending}
+            onClick={() => void signOutWithToast(account)}
+          >
+            {t("settings:signOut")}
+          </Button>
+        }
+      />
+      {plan ? (
+        <SettingsRow
+          title={t("settings:profile_plan")}
+          description={
+            plan.granted ? t("settings:altoProPlan") : t("settings:profile_planDescriptionFree")
+          }
+          control={
+            <Button variant="outline" size="sm" onClick={plan.open}>
+              {t("settings:profile_seePlans")}
+            </Button>
+          }
+        />
+      ) : null}
+      <DeleteAccountControl />
+    </SettingsSection>
+  );
 }

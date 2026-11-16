@@ -58,7 +58,16 @@ import {
   type ProjectionRepositoryError,
 } from "../../persistence/Errors.ts";
 import { normalizePersistedModelSelection } from "../../persistence/modelSelectionCompatibility.ts";
+import {
+  PullRequestLinksJsonColumn,
+  resolveStoredPullRequestLinks,
+} from "../../persistence/pullRequestLinksColumn.ts";
 import { deriveThreadSummaryMetadata } from "@synara/shared/threadSummary";
+import {
+  BACKGROUND_TASKS_CHANGED_NATIVE_EVENT_TYPE,
+  canSessionFinishBackgroundTasks,
+  foldOutstandingBackgroundTaskIds,
+} from "@synara/shared/backgroundTasks";
 import { ProjectionCheckpoint } from "../../persistence/Services/ProjectionCheckpoints.ts";
 import { ProjectionProject } from "../../persistence/Services/ProjectionProjects.ts";
 import { ProjectionSpace } from "../../persistence/Services/ProjectionSpaces.ts";
@@ -131,6 +140,7 @@ const ProjectionThreadDbRowSchema = ProjectionThread.mapFields(
       Schema.NullOr(Schema.fromJsonString(PendingClaudeCacheReview)),
     ),
     lastKnownPr: Schema.NullOr(Schema.fromJsonString(OrchestrationThreadPullRequest)),
+    pullRequests: Schema.optional(PullRequestLinksJsonColumn),
     sidechatContext: Schema.optional(Schema.NullOr(Schema.fromJsonString(ThreadSidechatContext))),
     pinnedMessages: Schema.NullOr(Schema.fromJsonString(ThreadPinnedMessages)),
     goalAchievements: Schema.optional(
@@ -160,6 +170,7 @@ const ProjectionThreadShellDbRowSchema = Schema.Struct(ProjectionThreadShellFiel
       Schema.NullOr(Schema.fromJsonString(PendingClaudeCacheReview)),
     ),
     lastKnownPr: Schema.NullOr(Schema.fromJsonString(OrchestrationThreadPullRequest)),
+    pullRequests: Schema.optional(PullRequestLinksJsonColumn),
     sidechatContext: Schema.optional(Schema.NullOr(Schema.fromJsonString(ThreadSidechatContext))),
     modelSelection: ModelSelectionJsonUnknown,
   }),
@@ -184,6 +195,17 @@ const ProjectionThreadActivityDbRowSchema = ProjectionThreadActivity.mapFields(
     sequenceSource: Schema.optional(Schema.NullOr(Schema.Literal("orchestration"))),
   }),
 );
+// Only the activities that can change a thread's outstanding background tasks,
+// with the payload the shared fold reads and the keys that order the fold.
+const BackgroundTaskActivityDbRowSchema = Schema.Struct({
+  activityId: Schema.String,
+  threadId: ThreadId,
+  kind: Schema.String,
+  payload: Schema.fromJsonString(Schema.Unknown),
+  sequence: Schema.NullOr(Schema.Number),
+  createdAt: Schema.String,
+});
+type BackgroundTaskActivityDbRow = typeof BackgroundTaskActivityDbRowSchema.Type;
 type PendingInteractionRow = typeof OrchestrationPendingInteraction.Type;
 const ProjectionThreadSessionDbRowSchema = ProjectionThreadSession;
 const ProjectionCheckpointDbRowSchema = ProjectionCheckpoint.mapFields(
@@ -745,10 +767,54 @@ function toProjectedProjectShell(row: ProjectionProjectDbRow): OrchestrationProj
   };
 }
 
+// An end sorts after a patch or notice that shares its sequence and timestamp.
+function backgroundTaskActivityLifecycleRank(kind: string): number {
+  return kind === "task.completed" ? 2 : 1;
+}
+
+// The web client's activity order (compareActivitiesByOrder in
+// apps/web/src/workLog.ts) restricted to these kinds: sequence-less rows first,
+// then sequence, created_at, lifecycle rank (an end after a patch) and id.
+function compareBackgroundTaskActivityRows(
+  left: BackgroundTaskActivityDbRow,
+  right: BackgroundTaskActivityDbRow,
+): number {
+  if (left.sequence !== null && right.sequence !== null) {
+    if (left.sequence !== right.sequence) return left.sequence - right.sequence;
+  } else if (left.sequence !== null) {
+    return 1;
+  } else if (right.sequence !== null) {
+    return -1;
+  }
+  const createdAtComparison = left.createdAt.localeCompare(right.createdAt);
+  if (createdAtComparison !== 0) return createdAtComparison;
+  const rankComparison =
+    backgroundTaskActivityLifecycleRank(left.kind) -
+    backgroundTaskActivityLifecycleRank(right.kind);
+  if (rankComparison !== 0) return rankComparison;
+  return left.activityId.localeCompare(right.activityId);
+}
+
+function countPendingBackgroundTasksByThread(
+  rows: ReadonlyArray<BackgroundTaskActivityDbRow>,
+): Map<string, number> {
+  const rowsByThread = new Map<string, BackgroundTaskActivityDbRow[]>();
+  for (const row of rows) {
+    pushGrouped(rowsByThread, row.threadId, row);
+  }
+  const counts = new Map<string, number>();
+  for (const [threadId, threadRows] of rowsByThread) {
+    threadRows.sort(compareBackgroundTaskActivityRows);
+    counts.set(threadId, foldOutstandingBackgroundTaskIds(threadRows).length);
+  }
+  return counts;
+}
+
 function toProjectedThreadShellFromStoredSummary(input: {
   readonly threadRow: ProjectionThreadShellDbRow;
   readonly latestTurn: OrchestrationLatestTurn | null;
   readonly session: OrchestrationSession | null;
+  readonly pendingBackgroundTaskCount: number;
 }): OrchestrationThreadShell {
   const { threadRow } = input;
   return {
@@ -785,6 +851,7 @@ function toProjectedThreadShellFromStoredSummary(input: {
     sidechatLastActivityAt: threadRow.sidechatLastActivityAt ?? null,
     sidechatExpiredAt: threadRow.sidechatExpiredAt ?? null,
     lastKnownPr: threadRow.lastKnownPr,
+    pullRequests: resolveStoredPullRequestLinks(threadRow),
     latestTurn: input.latestTurn,
     latestUserMessageAt: threadRow.latestUserMessageAt,
     latestHumanMessageAt: threadRow.latestHumanMessageAt ?? null,
@@ -814,6 +881,7 @@ function toProjectedThreadShellFromStoredSummary(input: {
     goalBlockCount: threadRow.goalBlockCount ?? 0,
     goalBlockLastTurnId: threadRow.goalBlockLastTurnId ?? null,
     session: input.session,
+    pendingBackgroundTaskCount: input.pendingBackgroundTaskCount,
   };
 }
 
@@ -863,6 +931,7 @@ function toProjectedThread(input: {
     sidechatLastActivityAt: threadRow.sidechatLastActivityAt ?? null,
     sidechatExpiredAt: threadRow.sidechatExpiredAt ?? null,
     lastKnownPr: threadRow.lastKnownPr,
+    pullRequests: resolveStoredPullRequestLinks(threadRow),
     latestTurn: input.latestTurn,
     createdAt: threadRow.createdAt,
     updatedAt: threadRow.updatedAt,
@@ -1106,6 +1175,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
           sidechat_last_activity_at AS "sidechatLastActivityAt",
           sidechat_expired_at AS "sidechatExpiredAt",
           last_known_pr_json AS "lastKnownPr",
+          pull_requests_json AS "pullRequests",
           latest_turn_id AS "latestTurnId",
           handoff_json AS "handoff",
           ${projectImportProvenance} AS "isProjectImport",
@@ -1176,6 +1246,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
           sidechat_last_activity_at AS "sidechatLastActivityAt",
           sidechat_expired_at AS "sidechatExpiredAt",
           last_known_pr_json AS "lastKnownPr",
+          pull_requests_json AS "pullRequests",
           latest_turn_id AS "latestTurnId",
           handoff_json AS "handoff",
           ${projectImportProvenance} AS "isProjectImport",
@@ -1860,6 +1931,16 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
       `,
   });
 
+  const readThreadEventExists = SqlSchema.findOne({
+    Request: Schema.Void,
+    Result: Schema.Struct({ exists: Schema.Number }),
+    execute: () => sql`
+      SELECT EXISTS (
+        SELECT 1 FROM orchestration_events WHERE aggregate_kind = 'thread'
+      ) AS "exists"
+    `,
+  });
+
   // Cheap targeted reads avoid hydrating the full snapshot for startup and diff lookups.
   const readProjectionCounts = SqlSchema.findOne({
     Request: Schema.Void,
@@ -2045,6 +2126,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
           sidechat_last_activity_at AS "sidechatLastActivityAt",
           sidechat_expired_at AS "sidechatExpiredAt",
           last_known_pr_json AS "lastKnownPr",
+          pull_requests_json AS "pullRequests",
           latest_turn_id AS "latestTurnId",
           handoff_json AS "handoff",
           ${projectImportProvenance} AS "isProjectImport",
@@ -2125,6 +2207,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
           sidechat_last_activity_at AS "sidechatLastActivityAt",
           sidechat_expired_at AS "sidechatExpiredAt",
           last_known_pr_json AS "lastKnownPr",
+          pull_requests_json AS "pullRequests",
           latest_turn_id AS "latestTurnId",
           handoff_json AS "handoff",
           ${projectImportProvenance} AS "isProjectImport",
@@ -2187,25 +2270,31 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
           created_at AS "createdAt",
           updated_at AS "updatedAt"
         FROM (
-          SELECT
-            thread_id,
-            message_id,
-            ROW_NUMBER() OVER (
-              PARTITION BY thread_id
-              ORDER BY
-                CASE WHEN sequence IS NULL THEN 0 ELSE 1 END DESC,
-                sequence DESC,
-                created_at DESC,
-                message_id DESC
-            ) AS message_rank
+          SELECT thread_id, message_id
+          FROM (
+            SELECT
+              thread_id,
+              message_id
+            FROM projection_thread_messages
+            WHERE thread_id = ${threadId}
+            ORDER BY sequence DESC, created_at DESC, message_id DESC
+            LIMIT CASE
+              WHEN ${maxMessages} IS NULL THEN -1
+              ELSE MAX(0, CAST(${maxMessages} AS INTEGER))
+            END
+          )
+          UNION
+          -- Unanswered questions stay visible beyond the capped tail; this
+          -- matches the partial idx_projection_messages_pending_async_input.
+          SELECT thread_id, message_id
           FROM projection_thread_messages
           WHERE thread_id = ${threadId}
-        ) AS ranks
+            AND role = 'assistant'
+            AND async_user_input_json IS NOT NULL
+            AND json_extract(async_user_input_json, '$.response') IS NULL
+        ) AS tail
         JOIN projection_thread_messages USING (thread_id, message_id)
         WHERE thread_id = ${threadId}
-          AND (${maxMessages} IS NULL OR message_rank <= ${maxMessages}
-            OR (role = 'assistant' AND async_user_input_json IS NOT NULL
-              AND json_extract(async_user_input_json, '$.response') IS NULL))
         ORDER BY
           CASE WHEN sequence IS NULL THEN 0 ELSE 1 END ASC,
           sequence ASC,
@@ -2644,6 +2733,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
           sidechat_last_activity_at AS "sidechatLastActivityAt",
           sidechat_expired_at AS "sidechatExpiredAt",
           last_known_pr_json AS "lastKnownPr",
+          pull_requests_json AS "pullRequests",
           latest_turn_id AS "latestTurnId",
           handoff_json AS "handoff",
           ${projectImportProvenance} AS "isProjectImport",
@@ -2676,6 +2766,33 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
         WHERE thread_id IN ${sql.in(threadIds)}
           AND deleted_at IS NULL
         ORDER BY created_at ASC, thread_id ASC
+      `,
+  });
+
+  // Served by the (kind, thread_id, ...) index from migration 043: one seek per
+  // kind and thread instead of a walk over the thread's whole activity
+  // history. Rows are ordered in memory (compareBackgroundTaskActivityRows):
+  // with an ORDER BY here SQLite prefers the (thread_id, sequence) indexes and
+  // walks every activity of the thread (3 ms vs 0.1 ms on a 4.4k-activity one).
+  const listBackgroundTaskActivityRowsByThreads = SqlSchema.findAll({
+    Request: ThreadIdsLookupInput,
+    Result: BackgroundTaskActivityDbRowSchema,
+    execute: ({ threadIds }) =>
+      sql`
+        SELECT
+          activity_id AS "activityId",
+          thread_id AS "threadId",
+          kind,
+          payload_json AS "payload",
+          sequence,
+          created_at AS "createdAt"
+        FROM projection_thread_activities
+        WHERE kind IN ('task.updated', 'task.completed', 'runtime.warning')
+          AND thread_id IN ${sql.in(threadIds)}
+          AND (
+            kind <> 'runtime.warning'
+            OR json_extract(payload_json, '$.nativeEventType') = ${BACKGROUND_TASKS_CHANGED_NATIVE_EVENT_TYPE}
+          )
       `,
   });
 
@@ -3314,7 +3431,31 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
         }),
       );
 
-  const getShellSnapshot: ProjectionSnapshotQueryShape["getShellSnapshot"] = () =>
+  // Background tasks only count while their session can still finish them (the
+  // web client's rule); other threads report 0 without reading activity history.
+  const loadPendingBackgroundTaskCounts = (
+    sessionRows: Iterable<Pick<ProjectionThreadSessionDbRow, "threadId" | "status">>,
+    tracePrefix: string,
+  ) => {
+    const threadIds: ThreadId[] = [];
+    for (const row of sessionRows) {
+      if (canSessionFinishBackgroundTasks(row.status)) threadIds.push(row.threadId);
+    }
+    if (threadIds.length === 0) {
+      return Effect.succeed(new Map<string, number>());
+    }
+    return listBackgroundTaskActivityRowsByThreads({ threadIds }).pipe(
+      Effect.mapError(
+        toPersistenceSqlOrDecodeError(
+          `${tracePrefix}:listBackgroundTaskActivities:query`,
+          `${tracePrefix}:listBackgroundTaskActivities:decodeRows`,
+        ),
+      ),
+      Effect.map(countPendingBackgroundTasksByThread),
+    );
+  };
+
+  const getShellSnapshot: ProjectionSnapshotQueryShape["getShellSnapshot"] = (options) =>
     sql
       .withTransaction(
         Effect.gen(function* () {
@@ -3384,14 +3525,21 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
 
           const latestTurns = collectProjectedLatestTurns(latestTurnRows);
           const sessions = collectProjectedSessions(sessionRows);
+          const liveThreadIds = new Set(
+            threadRows.filter((row) => row.deletedAt === null).map((row) => row.threadId),
+          );
+          const pendingBackgroundTaskCounts = yield* loadPendingBackgroundTaskCounts(
+            sessionRows.filter((row) => liveThreadIds.has(row.threadId)),
+            "ProjectionSnapshotQuery.getShellSnapshot",
+          );
 
           let updatedAt = collectBaseUpdatedAt({ spaceRows, projectRows, threadRows, stateRows });
           updatedAt = maxOptionalIso(updatedAt, latestTurns.updatedAt);
           updatedAt = maxOptionalIso(updatedAt, sessions.updatedAt);
 
+          const hasLiveThreads = threadRows.some((row) => row.deletedAt === null);
           const shellIsEmpty =
-            !projectRows.some((row) => row.deletedAt === null) &&
-            !threadRows.some((row) => row.deletedAt === null);
+            !projectRows.some((row) => row.deletedAt === null) && !hasLiveThreads;
           const requiresEmptyProjectShellRepair = shellIsEmpty
             ? yield* readEmptyProjectShellRepair(undefined).pipe(
                 Effect.mapError(
@@ -3404,9 +3552,26 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
               )
             : false;
 
+          // No thread history means there is nothing for a thread projector to catch up on.
+          // Only queried snapshots request this proof; subscription snapshots omit it.
+          const emptyThreadShellVerified = options?.verifyEmptyThreads
+            ? !hasLiveThreads &&
+              !requiresEmptyProjectShellRepair &&
+              (yield* readThreadEventExists(undefined).pipe(
+                Effect.mapError(
+                  toPersistenceSqlOrDecodeError(
+                    "ProjectionSnapshotQuery.getShellSnapshot:threadEventExists:query",
+                    "ProjectionSnapshotQuery.getShellSnapshot:threadEventExists:decodeRow",
+                  ),
+                ),
+                Effect.map((row) => row.exists === 0),
+              ))
+            : undefined;
+
           const snapshot = {
             snapshotSequence: yield* computeSnapshotSequence(stateRows),
             requiresEmptyProjectShellRepair,
+            ...(emptyThreadShellVerified === undefined ? {} : { emptyThreadShellVerified }),
             spaces: spaceRows.filter((row) => row.deletedAt === null).map(toProjectedSpaceShell),
             projects: projectRows
               .filter((row) => row.deletedAt === null)
@@ -3418,6 +3583,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
                   threadRow: row,
                   latestTurn: latestTurns.byThread.get(row.threadId) ?? null,
                   session: sessions.byThread.get(row.threadId) ?? null,
+                  pendingBackgroundTaskCount: pendingBackgroundTaskCounts.get(row.threadId) ?? 0,
                 }),
               ),
             updatedAt: updatedAt ?? new Date(0).toISOString(),
@@ -3818,6 +3984,11 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
         ),
       ]);
 
+      const pendingBackgroundTaskCounts = yield* loadPendingBackgroundTaskCounts(
+        Option.toArray(sessionRow),
+        tracePrefix,
+      );
+
       return Option.some(
         toProjectedThreadShellFromStoredSummary({
           threadRow: threadRow.value,
@@ -3829,6 +4000,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
             onNone: () => null,
             onSome: (row) => toProjectedSession(row),
           }),
+          pendingBackgroundTaskCount: pendingBackgroundTaskCounts.get(threadId) ?? 0,
         }),
       );
     });
@@ -3896,11 +4068,16 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
           const messageActivityByThread = new Map(
             messageActivityRows.map((row) => [row.threadId, row.updatedAt] as const),
           );
+          const pendingBackgroundTaskCounts = yield* loadPendingBackgroundTaskCounts(
+            sessionRows,
+            tracePrefix,
+          );
           return threadRows.map((threadRow) => {
             const thread = toProjectedThreadShellFromStoredSummary({
               threadRow,
               latestTurn: latestTurnByThread.get(threadRow.threadId) ?? null,
               session: sessionByThread.get(threadRow.threadId) ?? null,
+              pendingBackgroundTaskCount: pendingBackgroundTaskCounts.get(threadRow.threadId) ?? 0,
             });
             const messageActivityAt = messageActivityByThread.get(threadRow.threadId);
             return messageActivityAt === undefined
@@ -4283,7 +4460,9 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
           sql<{ historyRevisionSequence: number }>`
             SELECT COALESCE(MAX(sequence), 0) AS "historyRevisionSequence"
             FROM orchestration_events
-            WHERE aggregate_kind = 'thread' AND stream_id = ${threadId}
+            -- The unary plus keeps SQLite off the per-stream index, which would walk every
+            -- event of the thread. It then seeks the (event_type, stream_id) index instead.
+            WHERE +aggregate_kind = 'thread' AND stream_id = ${threadId}
               AND event_type IN ('thread.reverted', 'thread.conversation-rolled-back')
               AND sequence <= COALESCE((
                 SELECT MIN(last_applied_sequence) FROM projection_state

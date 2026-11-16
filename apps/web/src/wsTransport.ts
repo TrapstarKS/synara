@@ -8,6 +8,7 @@ import {
   ProductTurnObserver,
   productRpcActivity,
   trackProductAnalytics,
+  trackReliabilityIssue,
 } from "./lib/productAnalytics";
 import { recordRendererActivity, rendererRpcActivity } from "./lib/rendererErrorDiagnostics";
 
@@ -521,7 +522,23 @@ function makeProtocolLayer(url: string, hooks?: ProtocolLayerHooks) {
                 const responses = parser.decode(message) as Array<
                   Parameters<Parameters<RpcClient.Protocol["Service"]["run"]>[0]>[0]
                 >;
-                return Effect.forEach(responses, writeResponse, { discard: true });
+                return Effect.forEach(
+                  responses,
+                  (response) =>
+                    response._tag === "Defect"
+                      ? // Effect broadcasts this frame to every in-flight RPC. Treat
+                        // their delivery as unknown so mutations can reconcile it.
+                        reportFailure(
+                          new RpcClientError.RpcClientError({
+                            reason: new RpcClientError.RpcClientDefect({
+                              message: "Server sent a connection-wide RPC defect",
+                              cause: undefined,
+                            }),
+                          }),
+                        )
+                      : writeResponse(response),
+                  { discard: true },
+                );
               } catch (cause) {
                 return reportFailure(
                   new RpcClientError.RpcClientError({
@@ -1048,6 +1065,7 @@ export class WsTransport {
   private clientPromise: Promise<RpcClientInstance>;
   private reconnectPromise: Promise<RpcClientInstance> | null = null;
   private reconnectFailures = 0;
+  private readonly backendReady: Promise<void> | null;
   private remoteRecoveryVersion = 0;
   private remoteConnectionPause: {
     readonly error: unknown;
@@ -1100,6 +1118,12 @@ export class WsTransport {
       ? "remote"
       : "local";
     this.protocolOpenTimeoutMs = options?.protocolOpenTimeoutMs;
+    // The desktop opens its window before its backend listens. Connecting
+    // earlier only fails and then waits out a backoff step.
+    this.backendReady =
+      url === undefined
+        ? (window.desktopBridge?.whenBackendReady?.().catch(() => undefined) ?? null)
+        : null;
     this.clientPromise = this.createSession().clientPromise;
     void this.clientPromise.catch((error) => {
       if (this.disposed || isTerminalConnectionFailure(error)) return;
@@ -1398,6 +1422,24 @@ export class WsTransport {
         const finishSettlement = trackWsTurnSettlement(uncertainTurn.threadId);
         try {
           return (await this.settleTurnDispatch(uncertainTurn, requestOptions.signal)) as T;
+        } catch (settlementError) {
+          if (!(settlementError instanceof WsTransportRpcError))
+            trackReliabilityIssue("chat.settlement_unavailable");
+          if (
+            !(settlementError instanceof WsTransportRpcError) &&
+            (this.lifetime.signal.aborted || requestOptions.signal?.aborted)
+          ) {
+            throw new WsTransportRequestInterruptedError({
+              message:
+                "Message delivery could not be checked. Reconnect and check the conversation before sending again.",
+              code: "WS_TURN_SETTLEMENT_UNAVAILABLE",
+              method: ORCHESTRATION_WS_METHODS.settleTurnDispatch,
+              retryable: false,
+              delivery: "unknown",
+              cause: settlementError,
+            });
+          }
+          throw settlementError;
         } finally {
           finishSettlement();
         }
@@ -1621,8 +1663,8 @@ export class WsTransport {
     this.disposed = true;
     this.unaryRequestQueue.close(new Error("Transport disposed"));
     this.clearRecoveryEscalationTimer();
-    // Abort before anything else: a pending negotiate must fail now rather
-    // than resolve later and build a runtime this teardown will not see.
+    // Abort pending startup waits and negotiation before either can create
+    // a runtime this teardown will not see.
     this.lifetime.abort(new Error("Transport disposed"));
     this.setState("disposed");
     this.resetAllStreamCapacityRetries();
@@ -1729,6 +1771,10 @@ export class WsTransport {
     const cachedCompatibility = this.compatibility?.remoteAttachmentId ? null : this.compatibility;
     const featureSession: FeatureSession = { id: ++this.featureSessionCounter, failed: false };
     const clientPromise = (async () => {
+      if (this.backendReady) {
+        await awaitWithAbort(this.backendReady, this.lifetime.signal);
+        if (this.disposed) throw new Error("Transport disposed");
+      }
       const compatibility = cachedCompatibility ?? (await this.negotiateCompatibility());
       if (this.disposed || this.sessionVersion !== sessionVersion) {
         throw new Error("WebSocket session superseded during compatibility negotiation.");

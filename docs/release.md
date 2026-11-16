@@ -201,6 +201,10 @@ for this optimization.
   - platform installers (`.exe`, `.dmg`, plus macOS `.zip` for Squirrel.Mac update payloads)
   - `synara-mac.yml` and `synara.yml` metadata
   - the current macOS/Windows matrix includes `synara-mac.yml`, `synara.yml`, `latest-mac.yml`, and `latest.yml`; Linux publication is not enabled in this workflow
+  - if Linux publication is enabled, each Linux architecture owns one feed: electron-updater
+    appends the architecture to Linux manifest names (`synara-linux.yml` for x64,
+    `synara-linux-arm64.yml` for arm64, beside `latest-linux.yml` and `latest-linux-arm64.yml`).
+    The pinned 0.4.x compatibility release stays on the x64 trio because it predates arm64.
   - `*.blockmap` files, except the macOS update `.zip.blockmap` removed during zip finalization
 - Enforced upgrade path:
   - Stable clean Synara releases are created with `make_latest=true` and carry both manifest names for each published platform in the versioned release.
@@ -211,10 +215,12 @@ for this optimization.
 - macOS metadata note:
   - Installed macOS apps persist alternate icon choices using `NSWorkspace` custom-icon metadata, and reapply the saved choice on launch after an update. Default removes the override so the bundled icon follows system appearance. This requires a writable app bundle; development Electron bundles are not customized.
   - Custom icons leave signed `Contents` unchanged, but add Finder metadata that `codesign --verify --strict` rejects on a customized installation. Validate pristine distribution artifacts with the strict checks below. A local notarized app copy retained normal signature verification and Gatekeeper acceptance after customization; signed release/update testing must still cover this path.
-  - The DMG release path asks electron-builder for the DMG only. After notarization,
-    the finalizer creates the updater ZIP once with `ditto` and writes its
-    `latest-mac.yml` hash/size for each architecture; there is no preliminary ZIP
-    or ZIP blockmap to generate and discard.
+  - The DMG release path asks electron-builder for the DMG only. The app is
+    notarized and stapled before the DMG is built. While Apple notarizes the
+    DMG, the finalizer creates the updater ZIP once from that app with `ditto`
+    and writes its `latest-mac.yml` hash/size for each architecture; there is no
+    preliminary ZIP or ZIP blockmap to generate and discard. Both must succeed
+    before any artifact leaves the stage.
   - The workflow merges the per-arch macOS metadata, then keeps the merged manifest as `latest-mac.yml` and copies it to `synara-mac.yml` for stable releases.
   - The desktop build script reuses the builder's `.zip` when its Electron framework symlinks are intact and both the original and extracted app signatures are valid. Matching the resource seal, signed executable, and plist also rejects a validly signed ZIP from another build. It patches the matching `latest-mac*.yml` hash/size and removes `.zip.blockmap` to retain full-archive updates. Legacy ZIPs with missing or flattened framework symlinks are rebuilt with `ditto` and pass the same checks. Unsealed build-only apps retain the previous rebuild-from-source behavior. Archive read/extraction errors and invalid or mismatched signatures otherwise fail the build.
   - macOS updater downloads intentionally use the full zip payload so Squirrel.Mac installs the exact signed archive validated by release build.
@@ -308,6 +314,10 @@ The native macOS release runner uses macOS 15. Native helpers and the pinned
 Cua apple-metal bridge build with Xcode 16.4's macOS 15 SDK. A separate macOS 26
 job compiles the architecture-independent Icon Composer catalog with Xcode 26.3
 from the same release checkout and passes it through a required workflow artifact.
+`scripts/mac-icon-catalog.ts` owns the source selection, `actool` arguments and
+Xcode pin for every compile, including the manual producer in `cua-release-cache.yml`;
+the fork's release compiles the production catalog directly instead of restoring that
+producer's cache.
 `SYNARA_MAC_ICON_CATALOG` points packaging at that catalog; a missing file fails
 the build. This avoids Apple's AssetRuntime framework crash on macOS 15 without
 changing the native SDK. Local builds without that variable compile icons with

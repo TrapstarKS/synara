@@ -10,12 +10,14 @@ import {
   deriveProviderInstances,
   type ResolvedProviderInstance,
 } from "@synara/shared/providerInstances";
+import { providerUsageDisplayName } from "@synara/shared/providerUsage";
 import { useQuery } from "@tanstack/react-query";
 
 import {
   ProviderUsageMenuPopup,
   useProviderUsageMenuModel,
 } from "~/components/ProviderUsageMenuControl";
+import { formatRateLimitMessage, type RateLimitStatus } from "~/lib/rateLimitStatus";
 import { ProviderIcon } from "~/components/ProviderIcon";
 import { MenuTrigger } from "~/components/ui/menu";
 import {
@@ -23,10 +25,7 @@ import {
   serverSettingsQueryOptions,
 } from "~/lib/serverReactQuery";
 
-import {
-  resolveEnvironmentProviderUsageSummary,
-  resolveProviderUsageAccounts,
-} from "./EnvironmentUsageSection.logic";
+import { resolveEnvironmentProviderUsageSummary } from "./EnvironmentUsageSection.logic";
 import {
   ENVIRONMENT_ROW_CLASS_NAME,
   ENVIRONMENT_ROW_ICON_CLASS_NAME,
@@ -40,12 +39,14 @@ function EnvironmentUsageAccountRow({
   instance,
   snapshot,
   label,
+  rateLimitStatus,
 }: {
   instance: ResolvedProviderInstance;
-  snapshot: ServerProviderUsageSnapshot;
+  snapshot: ServerProviderUsageSnapshot | undefined;
   label: string;
+  rateLimitStatus: RateLimitStatus | null;
 }) {
-  const { t } = useTranslation();
+  const { t, formatLocale } = useTranslation();
   const provider = instance.driver;
   const model = useProviderUsageMenuModel(provider, {
     instanceId: instance.instanceId,
@@ -61,6 +62,8 @@ function EnvironmentUsageAccountRow({
     t,
   );
 
+  const warning = rateLimitStatus ? formatRateLimitMessage(rateLimitStatus, t, formatLocale) : null;
+
   return (
     <ProviderUsageMenuPopup provider={provider} model={model} align="start" showUsageLines={true}>
       <MenuTrigger
@@ -68,7 +71,11 @@ function EnvironmentUsageAccountRow({
           <button
             type="button"
             className={ENVIRONMENT_ROW_CLASS_NAME}
-            aria-label={summary.ariaLabel}
+            aria-label={
+              warning
+                ? t("settings:usageProviderSummary", { provider: label, summary: warning })
+                : summary.ariaLabel
+            }
           />
         }
       >
@@ -80,7 +87,16 @@ function EnvironmentUsageAccountRow({
               className={ENVIRONMENT_ROW_ICON_CLASS_NAME}
             />
           }
-          label={label}
+          label={
+            warning ? (
+              <span className="flex flex-col gap-0.5">
+                <span>{label}</span>
+                <span className="whitespace-normal text-ui-xs text-warning">{warning}</span>
+              </span>
+            ) : (
+              label
+            )
+          }
           trailing={
             <span className="flex items-center gap-1.5">
               {summary.rows.length > 0 ? (
@@ -96,7 +112,7 @@ function EnvironmentUsageAccountRow({
                     </span>
                   ))}
                 </span>
-              ) : (
+              ) : warning ? null : (
                 <span className="text-ui-xs text-[var(--color-text-foreground-secondary)]">
                   {summary.statusLabel}
                 </span>
@@ -110,27 +126,75 @@ function EnvironmentUsageAccountRow({
   );
 }
 
-export function EnvironmentUsageSection({ provider }: { provider: ProviderKind }) {
+export function EnvironmentUsageSection({
+  provider,
+  activeInstanceId,
+  rateLimitStatus = null,
+}: {
+  provider: ProviderKind;
+  activeInstanceId?: string | undefined;
+  rateLimitStatus?: RateLimitStatus | null | undefined;
+}) {
   const { t } = useTranslation();
 
   const usageQuery = useQuery(serverAllProviderUsageQueryOptions());
   const settingsQuery = useQuery(serverSettingsQueryOptions());
-  const accounts = resolveProviderUsageAccounts({
-    provider,
-    instances: deriveProviderInstances(settingsQuery.data ?? DEFAULT_SERVER_SETTINGS_VIEW),
-    snapshots: usageQuery.data ?? [],
+  const providerInstances = deriveProviderInstances(
+    settingsQuery.data ?? DEFAULT_SERVER_SETTINGS_VIEW,
+  ).filter((instance) => instance.enabled && instance.driver === provider);
+  const accounts = providerInstances.flatMap((instance) => {
+    const snapshot = usageQuery.data?.find(
+      (entry) =>
+        entry.provider === provider && (entry.instanceId ?? entry.provider) === instance.instanceId,
+    );
+    const accountRateLimitStatus =
+      instance.instanceId === (activeInstanceId ?? provider) ? rateLimitStatus : null;
+    if (!snapshot && !accountRateLimitStatus) return [];
+    const hasUsage =
+      (snapshot?.limits.length ?? 0) > 0 ||
+      (snapshot?.usageLines.length ?? 0) > 0 ||
+      (snapshot?.resetCredits?.availableCount ?? 0) > 0;
+    // Unused default providers should not crowd the panel. Configured extra
+    // accounts stay visible so an expired login or failed usage check is clear.
+    if (
+      instance.isDefault &&
+      providerInstances.length === 1 &&
+      !instance.raw.displayName &&
+      !hasUsage &&
+      !accountRateLimitStatus &&
+      (snapshot?.status === "needs-auth" || (snapshot?.status ?? "ok") === "ok")
+    )
+      return [];
+    const providerName = providerUsageDisplayName(provider);
+    const showAccountName =
+      !instance.isDefault || providerInstances.length > 1 || instance.displayName !== providerName;
+    const accountName =
+      instance.isDefault && instance.displayName === providerName
+        ? "Default"
+        : instance.displayName;
+    return [
+      {
+        instance,
+        snapshot,
+        accountRateLimitStatus,
+        label: showAccountName
+          ? t("common:symbol9", { value0: providerName, value1: accountName })
+          : providerName,
+      },
+    ];
   });
 
   if (accounts.length === 0) return null;
 
   return (
     <EnvironmentLabeledSection label={t("chat:general_usage")}>
-      {accounts.map(({ instance, snapshot, label }) => (
+      {accounts.map(({ instance, snapshot, label, accountRateLimitStatus }) => (
         <EnvironmentUsageAccountRow
           key={instance.instanceId}
           instance={instance}
           snapshot={snapshot}
           label={label}
+          rateLimitStatus={accountRateLimitStatus}
         />
       ))}
     </EnvironmentLabeledSection>

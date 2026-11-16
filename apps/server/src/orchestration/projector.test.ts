@@ -246,6 +246,7 @@ describe("orchestration projector", () => {
         lastKnownPr: null,
         goalBlockCount: 0,
         goalBlockLastTurnId: null,
+        pullRequests: [],
         latestTurn: null,
         createdAt: now,
         updatedAt: now,

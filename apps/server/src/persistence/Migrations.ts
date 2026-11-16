@@ -183,6 +183,8 @@ import ProjectionTurnsWorkspaceInitializationMigration from "./Migrations/133_Pr
 import ProjectionThreadsForkSourceMessageMigration from "./Migrations/134_ProjectionThreadsForkSourceMessage.ts";
 import ProjectionMessageTurnActivityIndexMigration from "./Migrations/135_ProjectionMessageTurnActivityIndex.ts";
 import Migration0141 from "./Migrations/141_ProjectionThreadsUsageLimitRecovery.ts";
+import UsageAnalyticsDeletedTokensMigration from "./Migrations/143_UsageAnalyticsDeletedTokens.ts";
+import ProjectionThreadsPullRequestLinksMigration from "./Migrations/144_ProjectionThreadsPullRequestLinks.ts";
 
 /**
  * Migration loader with all migrations defined inline.
@@ -371,6 +373,9 @@ export const migrationEntries = [
   [159, "ProjectionThreadsUsageLimitRecovery", Migration0141],
   [160, "AuthAccessOrigin", Migration0142],
   [161, "ProjectAgentConnectorGrants", Migration0143],
+  // Upstream v1.6.0 migrations, appended after the fork lineage (files keep upstream numbering).
+  [162, "UsageAnalyticsDeletedTokens", UsageAnalyticsDeletedTokensMigration],
+  [163, "ProjectionThreadsPullRequestLinks", ProjectionThreadsPullRequestLinksMigration],
 ] as const;
 
 export const makeMigrationLoader = (throughId?: number) =>

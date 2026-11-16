@@ -21,6 +21,7 @@ export const RIGHT_DOCK_PANE_KINDS = [
   "terminal",
   "sidechat",
   "subagents",
+  "backgroundTasks",
   "git",
   "pullRequest",
 ] as const;
