@@ -1,11 +1,12 @@
 import { createHash } from "node:crypto";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import * as FS from "node:fs/promises";
+import * as OS from "node:os";
 import * as Path from "node:path";
 import type { DesktopHostedRunnerState } from "@synara/contracts";
 import { normalizeHostedWorkspaceUrl } from "@synara/shared/hostedWorkspace";
 import { spawnProcess } from "@synara/shared/processRuntime";
-import { prepareHostedRunnerTools } from "./hostedRunnerTools";
+import { hostedRunnerAccountEnvironment, prepareHostedRunnerTools } from "./hostedRunnerTools";
 
 const MAX_BUNDLE = 32 * 1024 * 1024;
 const MAX_LINE = 1024 * 1024;
@@ -110,6 +111,9 @@ export class HostedWorkspaceRunner {
   getState(): DesktopHostedRunnerState {
     return { ...this.state };
   }
+  isRunning(): boolean {
+    return this.child !== null || this.starting || this.download !== null;
+  }
   private emit(patch: Partial<DesktopHostedRunnerState>) {
     this.state = { ...this.state, ...patch };
     this.options.onState(this.getState());
@@ -139,7 +143,7 @@ export class HostedWorkspaceRunner {
     this.saving = saving;
     return saving;
   }
-  async restore(): Promise<void> {
+  async restore(startIfEnabled = true): Promise<void> {
     const generation = this.startGeneration;
     return this.serialize(async () => {
       try {
@@ -166,7 +170,7 @@ export class HostedWorkspaceRunner {
           origin: value.origin,
           paired: this.saved.paired,
         });
-        if (value.enabled === true) await this.start(true, generation);
+        if (startIfEnabled && value.enabled === true) await this.start(true, generation);
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
         this.emit({
@@ -361,7 +365,11 @@ export class HostedWorkspaceRunner {
     }
     const environment = await prepareHostedRunnerTools(
       home,
-      hostedRunnerEnvironment(Path.join(home, "profile")),
+      hostedRunnerAccountEnvironment(
+        hostedRunnerEnvironment(Path.join(home, "profile")),
+        process.env,
+        OS.userInfo().homedir,
+      ),
     );
     this.checkStart(generation);
     this.starting = true;

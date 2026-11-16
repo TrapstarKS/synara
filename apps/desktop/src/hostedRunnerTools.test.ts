@@ -3,7 +3,11 @@ import * as FS from "node:fs/promises";
 import * as OS from "node:os";
 import * as Path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { hostedRunnerXcrunScript, prepareHostedRunnerTools } from "./hostedRunnerTools";
+import {
+  hostedRunnerAccountEnvironment,
+  hostedRunnerXcrunScript,
+  prepareHostedRunnerTools,
+} from "./hostedRunnerTools";
 import { hostedRunnerEnvironment } from "./hostedWorkspaceRunner";
 
 const directories: string[] = [];
@@ -18,6 +22,84 @@ async function fixture() {
   directories.push(directory);
   return directory;
 }
+
+describe("hosted runner account environment", () => {
+  it("uses the native macOS account without forcing a custom Claude Keychain namespace", () => {
+    const environment = hostedRunnerEnvironment("/isolated", {});
+    const result = hostedRunnerAccountEnvironment(
+      environment,
+      { HOME: "/inherited", ANTHROPIC_API_KEY: "private", OPENAI_API_KEY: "private" },
+      "/Users/person",
+      "darwin",
+    );
+    expect(result.HOME).toBe("/Users/person");
+    expect(result.USERPROFILE).toBe("/Users/person");
+    expect(result.CODEX_HOME).toBeUndefined();
+    expect(result.CLAUDE_CONFIG_DIR).toBeUndefined();
+    expect(result.CLAUDE_SECURESTORAGE_CONFIG_DIR).toBeUndefined();
+    expect(result.ANTHROPIC_API_KEY).toBeUndefined();
+    expect(result.OPENAI_API_KEY).toBeUndefined();
+    expect(result.SYNARA_HOME).toBe(environment.SYNARA_HOME);
+    expect(environment.HOME).toBe("/isolated");
+  });
+
+  it("preserves only explicitly configured account directories", () => {
+    const result = hostedRunnerAccountEnvironment(
+      { CLAUDE_SECURESTORAGE_CONFIG_DIR: "/isolated/secure" },
+      { CODEX_HOME: "/accounts/codex", CLAUDE_CONFIG_DIR: "/accounts/claude" },
+      "/Users/person",
+      "darwin",
+    );
+    expect(result.CODEX_HOME).toBe("/accounts/codex");
+    expect(result.CLAUDE_CONFIG_DIR).toBe("/accounts/claude");
+    expect(result.CLAUDE_SECURESTORAGE_CONFIG_DIR).toBeUndefined();
+  });
+
+  it("restores Windows account paths case-insensitively without duplicate environment keys", () => {
+    const result = hostedRunnerAccountEnvironment(
+      { Home: "isolated", UserProfile: "isolated", AppData: "isolated", codex_home: "isolated" },
+      {
+        AppData: "D:\\Roaming",
+        localappdata: "E:\\Local",
+        Codex_Home: "D:\\Codex",
+        Claude_Config_Dir: "D:\\Claude",
+        claude_securestorage_config_dir: "D:\\Secure",
+      },
+      "C:\\Users\\person",
+      "win32",
+    );
+    expect(result).toEqual({
+      HOME: "C:\\Users\\person",
+      USERPROFILE: "C:\\Users\\person",
+      APPDATA: "D:\\Roaming",
+      LOCALAPPDATA: "E:\\Local",
+      CODEX_HOME: "D:\\Codex",
+      CLAUDE_CONFIG_DIR: "D:\\Claude",
+      CLAUDE_SECURESTORAGE_CONFIG_DIR: "D:\\Secure",
+    });
+  });
+
+  it("uses native Windows AppData defaults and removes blank account overrides", () => {
+    const result = hostedRunnerAccountEnvironment(
+      {
+        APPDATA: "isolated",
+        LOCALAPPDATA: "isolated",
+        CODEX_HOME: "isolated",
+        CLAUDE_CONFIG_DIR: "isolated",
+        CLAUDE_SECURESTORAGE_CONFIG_DIR: "isolated",
+      },
+      { APPDATA: " ", CLAUDE_CONFIG_DIR: " " },
+      "C:\\Users\\person",
+      "win32",
+    );
+    expect(result).toEqual({
+      HOME: "C:\\Users\\person",
+      USERPROFILE: "C:\\Users\\person",
+      APPDATA: "C:\\Users\\person\\AppData\\Roaming",
+      LOCALAPPDATA: "C:\\Users\\person\\AppData\\Local",
+    });
+  });
+});
 
 describe("hosted runner tools", () => {
   it("changes HOME only for the exact xcodebuild subcommand and preserves arguments and provider homes", async () => {

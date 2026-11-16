@@ -37,8 +37,11 @@ origin, stores its hash and checks that hash on subsequent launches. After a
 Synara update, it refreshes the runner from that same origin on the next start.
 The previous runner remains available if downloading or starting its replacement
 fails; pairing, permissions and local profiles are retained. Each origin gets a separate private
-profile and working directory; Synara never copies its provider credentials.
-Installed local provider CLIs and separate logins are required to use local AI.
+working directory. Local AI uses the computer user's existing CLI login by default;
+credentials remain in the provider's own store, including the macOS login Keychain.
+Explicit provider configuration directories are preserved. Accounts added in the
+hosted workspace still use their own account directories; Synara does not copy
+provider credentials to the workspace or VPS. Installed local provider CLIs are required.
 Screen control, browser control and interactive terminals are not supported by
 this connection. The upstream runner may let already launched background jobs
 finish after the runner stops. Pause stops new work; disconnect revokes pairing.

@@ -12,6 +12,7 @@ const MIN_HEALTHY_RUN_MS = 60_000;
 const INITIAL_RESTART_DELAY_MS = 5_000;
 const MAX_RESTART_DELAY_MS = 60_000;
 const SHUTDOWN_GRACE_MS = 5_000;
+const SHUTDOWN_TIMEOUT_MS = 10_000;
 const STARTUP_GRACE_MS = 120_000;
 const HEALTH_INTERVAL_MS = 15_000;
 const MAX_HEALTH_FAILURES = 3;
@@ -30,12 +31,13 @@ export interface MobileCompanionOptions {
  * Runs the bundled phone companion for as long as the desktop app lives. It
  * discovers this backend itself, so backend restarts on a new port are followed.
  */
-export function startMobileCompanion(options: MobileCompanionOptions): () => void {
+export function startMobileCompanion(options: MobileCompanionOptions): () => Promise<void> {
   const port = options.port ?? Number(process.env.SYNARA_MOBILE_PORT ?? 58091);
   let child: ChildProcess | null = null;
   let timer: NodeJS.Timeout | undefined;
   let stopChild: (() => void) | undefined;
   let stopped = false;
+  let stopping: Promise<void> | undefined;
   let restartDelay = INITIAL_RESTART_DELAY_MS;
 
   const scheduleRestart = () => {
@@ -156,10 +158,30 @@ export function startMobileCompanion(options: MobileCompanionOptions): () => voi
 
   spawn();
   return () => {
-    if (stopped) return;
+    if (stopping) return stopping;
     stopped = true;
     clearTimeout(timer);
     timer = undefined;
+    const current = child;
+    if (!current) return Promise.resolve();
+    stopping = new Promise<void>((resolve, reject) => {
+      const finish = (error?: Error) => {
+        clearTimeout(timeout);
+        current.removeListener("close", onClose);
+        if (error) reject(error);
+        else resolve();
+      };
+      const onClose = () => finish();
+      const timeout = setTimeout(
+        () => finish(new Error("The mobile companion did not stop")),
+        SHUTDOWN_TIMEOUT_MS,
+      );
+      timeout.unref();
+      current.once("close", onClose);
+    }).finally(() => {
+      stopping = undefined;
+    });
     stopChild?.();
+    return stopping;
   };
 }

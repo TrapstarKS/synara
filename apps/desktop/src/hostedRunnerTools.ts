@@ -5,6 +5,38 @@ import * as Path from "node:path";
 
 const quote = (value: string) => `'${value.replaceAll("'", `'"'"'`)}'`;
 
+export function hostedRunnerAccountEnvironment(
+  environment: NodeJS.ProcessEnv,
+  source: NodeJS.ProcessEnv,
+  nativeHome: string,
+  platform: NodeJS.Platform = process.platform,
+): NodeJS.ProcessEnv {
+  const result = { ...environment };
+  const sourceValue = (name: string) =>
+    (platform === "win32"
+      ? Object.entries(source).find(([key]) => key.toUpperCase() === name)?.[1]
+      : source[name]
+    )?.trim();
+  const configKeys = ["CODEX_HOME", "CLAUDE_CONFIG_DIR", "CLAUDE_SECURESTORAGE_CONFIG_DIR"];
+  const restoredKeys = ["HOME", "USERPROFILE", ...configKeys];
+  if (platform === "win32") restoredKeys.push("APPDATA", "LOCALAPPDATA");
+  for (const key of Object.keys(result)) {
+    if (restoredKeys.includes(platform === "win32" ? key.toUpperCase() : key)) delete result[key];
+  }
+  result.HOME = nativeHome;
+  result.USERPROFILE = nativeHome;
+  if (platform === "win32") {
+    result.APPDATA = sourceValue("APPDATA") || Path.win32.join(nativeHome, "AppData", "Roaming");
+    result.LOCALAPPDATA =
+      sourceValue("LOCALAPPDATA") || Path.win32.join(nativeHome, "AppData", "Local");
+  }
+  for (const key of configKeys) {
+    const value = sourceValue(key);
+    if (value) result[key] = value;
+  }
+  return result;
+}
+
 export function hostedRunnerXcrunScript(nativeHome: string): string {
   return [
     "#!/bin/sh",
@@ -31,7 +63,7 @@ async function writeOwnedFile(directory: string, name: string, content: string, 
   }
 }
 
-/** Xcode alone needs the native Apple account; provider profiles keep their isolated HOME. */
+/** Keep the Xcode wrapper ahead of system tools after login-shell PATH hydration. */
 export async function prepareHostedRunnerTools(
   home: string,
   environment: NodeJS.ProcessEnv,

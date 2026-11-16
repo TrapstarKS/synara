@@ -42,7 +42,7 @@ describe("mobile companion recovery", () => {
   const children: ReturnType<typeof makeChild>[] = [];
   const probes: ReturnType<typeof makeProbe>[] = [];
   let reply: (probe: ReturnType<typeof makeProbe>) => void;
-  let stop: (() => void) | undefined;
+  let stop: (() => Promise<void>) | undefined;
   const log = vi.fn();
 
   beforeEach(() => {
@@ -63,14 +63,15 @@ describe("mobile companion recovery", () => {
     });
   });
 
-  afterEach(() => {
-    stop?.();
+  afterEach(async () => {
+    const stopped = stop?.();
     stop = undefined;
     for (const child of children.splice(0)) {
       child.emit("close", 0, null);
       child.stdin.destroy();
       child.stderr.destroy();
     }
+    await stopped;
     probes.length = 0;
     vi.unstubAllEnvs();
     vi.useRealTimers();
@@ -151,6 +152,39 @@ describe("mobile companion recovery", () => {
     children[0]!.emit("close", null, "SIGTERM");
     vi.advanceTimersByTime(120_000);
     expect(children).toHaveLength(1);
+  });
+
+  it("waits for close after exit and shares an in-flight stop", async () => {
+    stop = startMobileCompanion({ entry: "/app/mobile-remote/server.mjs", log });
+    const child = children[0]!;
+    const settled = vi.fn();
+    const stopped = stop();
+    void stopped.then(settled);
+    expect(stop()).toBe(stopped);
+    child.exitCode = 0;
+    child.emit("exit", 0, null);
+    await vi.advanceTimersByTimeAsync(9000);
+    expect(settled).not.toHaveBeenCalled();
+    expect(child.kill).not.toHaveBeenCalled();
+    child.emit("close", 0, null);
+    await stopped;
+    expect(settled).toHaveBeenCalledOnce();
+    await stop();
+    expect(children).toHaveLength(1);
+  });
+
+  it("rejects a bounded stop if the owned child never closes and permits a later close", async () => {
+    stop = startMobileCompanion({ entry: "/app/mobile-remote/server.mjs", log });
+    const stopped = expect(stop()).rejects.toThrow("The mobile companion did not stop");
+    await vi.advanceTimersByTimeAsync(10_000);
+    await stopped;
+    expect(children[0]!.kill.mock.calls).toEqual([[]]);
+    const retried = stop();
+    children[0]!.emit("close", null, "SIGTERM");
+    await retried;
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(children).toHaveLength(1);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("does not start or keep retrying a missing bundled entry", () => {

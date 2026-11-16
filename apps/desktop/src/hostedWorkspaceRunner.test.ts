@@ -155,6 +155,42 @@ describe("hosted workspace runner", () => {
     expect(requests).toContain('"type":"unpair"');
   });
 
+  it("retires the child without disabling its saved connection and restores only when requested", async () => {
+    const { saved } = await seedSaved();
+    const { runner } = manager();
+    expect(runner.isRunning()).toBe(false);
+    await runner.restore();
+    expect(runner.isRunning()).toBe(true);
+    await runner.dispose();
+    expect(runner.isRunning()).toBe(false);
+    expect(await readSaved()).toEqual(saved);
+
+    const idle = manager();
+    await idle.runner.restore(false);
+    expect(idle.runner.isRunning()).toBe(false);
+    expect(idle.runner.getState()).toMatchObject({ status: "stopped", paired: true });
+    await idle.runner.resume();
+    expect(idle.runner.isRunning()).toBe(true);
+    await idle.runner.dispose();
+
+    const restored = manager();
+    await restored.runner.restore();
+    expect(restored.runner.isRunning()).toBe(true);
+  });
+
+  it("keeps a manually stopped connection disabled when restoring after retirement", async () => {
+    await seedSaved();
+    const { runner } = manager();
+    await runner.restore();
+    await runner.dispose();
+    await runner.stop();
+    await runner.dispose();
+    expect(await readSaved()).toMatchObject({ enabled: false, paired: true });
+    const restored = manager();
+    await restored.runner.restore();
+    expect(restored.runner.isRunning()).toBe(false);
+  });
+
   it("does not start an altered cached runner", async () => {
     const { runner, download } = manager();
     await runner.connect(input);

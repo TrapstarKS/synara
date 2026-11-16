@@ -20,6 +20,7 @@ import { BackendIssueDetector } from "./backendIssueDetector";
 import { attachAppSubframeNavigationGuard } from "./subframeNavigationGuard";
 import { attachHostedWorkspaceGuest, hardenHostedWorkspacePreferences } from "./hostedWorkspace";
 import { HostedWorkspaceRunner } from "./hostedWorkspaceRunner";
+import { retireUpdateRuntimes } from "./updateRuntimeRetirement";
 import { HostedSynaraConnection } from "./hostedSynaraConnection";
 import { createLocalControllerRequest } from "./localControllerRequest";
 import {
@@ -676,7 +677,9 @@ let backendProcess: ChildProcess.ChildProcess | null = null;
 let backendPort = 0;
 let backendAuthToken = "";
 let backendHttpUrl = "";
-let stopMobileCompanion: (() => void) | undefined;
+let stopMobileCompanion: (() => Promise<void>) | undefined;
+let updateRuntimeRetirement: ReturnType<typeof retireUpdateRuntimes> | null = null;
+let updateRuntimeRecovery: Promise<void> | null = null;
 let backendWsUrl = "";
 let backendReadinessAbortController: AbortController | null = null;
 let backendInitialWindowOpenInFlight: Promise<void> | null = null;
@@ -717,6 +720,7 @@ let browserPerfInterval: ReturnType<typeof setInterval> | null = null;
 let hostedWorkspaceNotifications: HostedWorkspaceNotifications | null = null;
 let hostedWorkspaceVisible = false;
 let hostedWorkspaceRunner: HostedWorkspaceRunner | null = null;
+let hostedRunnerStopGeneration = 0;
 let hostedSynaraConnection: HostedSynaraConnection | null = null;
 const hostedWorkspaceNavigation = new PendingHostedWorkspaceNavigation();
 const annotationGuestPreload = Path.join(__dirname, "guestPreload.js");
@@ -1279,6 +1283,21 @@ function recoverDesktopAfterUpdaterInstallFailure(): void {
   // The backend was already stopped for install preparation. When no quit was
   // requested in the meantime, restore the live app and its update polling.
   startBackend();
+  const retirement = updateRuntimeRetirement;
+  updateRuntimeRetirement = null;
+  if (retirement) {
+    const recovery = retirement
+      .recover()
+      .catch((error: unknown) => {
+        console.error(
+          `[desktop-updater] Failed to restore app runtimes: ${formatErrorMessage(error)}`,
+        );
+      })
+      .finally(() => {
+        if (updateRuntimeRecovery === recovery) updateRuntimeRecovery = null;
+      });
+    updateRuntimeRecovery = recovery;
+  }
   scheduleUpdatePoll();
 }
 
@@ -2697,6 +2716,63 @@ function getHostedWorkspaceRunner(): HostedWorkspaceRunner {
   return hostedWorkspaceRunner;
 }
 
+function startDesktopMobileCompanion(): void {
+  if (!app.isPackaged || stopMobileCompanion || isQuitting) return;
+  stopMobileCompanion = startMobileCompanion({
+    entry: Path.join(__dirname, "../mobile-remote/server.mjs"),
+    directory: MOBILE_COMPANION_DIRECTORY,
+    desktopHome: BASE_DIR,
+    desktopExecutable: process.execPath,
+    port: MOBILE_COMPANION_PORT,
+    tunnelPath: Path.join(
+      process.resourcesPath,
+      "mobile-tunnel",
+      process.platform === "win32" ? "chisel.exe" : "chisel",
+    ),
+    log: writeDesktopLogHeader,
+  });
+}
+
+async function retireDesktopRuntimesForUpdate(): Promise<void> {
+  const runner = hostedWorkspaceRunner;
+  const runnerWasRunning = runner?.isRunning() ?? false;
+  const runnerStopGeneration = hostedRunnerStopGeneration;
+  const stopCompanion = stopMobileCompanion;
+  const canRecover = () => !isQuitting && desktopShutdownPromise === null;
+  updateRuntimeRetirement = retireUpdateRuntimes([
+    ...(runner
+      ? [
+          {
+            stop: () => runner.dispose(),
+            recover: async () => {
+              // A stop requested while the installer was pending may still be saving.
+              await runner.dispose();
+              if (hostedWorkspaceRunner !== runner || !canRecover()) return;
+              hostedWorkspaceRunner = null;
+              await getHostedWorkspaceRunner().restore(
+                runnerWasRunning && runnerStopGeneration === hostedRunnerStopGeneration,
+              );
+            },
+          },
+        ]
+      : []),
+    ...(stopCompanion
+      ? [
+          {
+            stop: stopCompanion,
+            recover: async () => {
+              await stopCompanion();
+              if (stopMobileCompanion !== stopCompanion || !canRecover()) return;
+              stopMobileCompanion = undefined;
+              startDesktopMobileCompanion();
+            },
+          },
+        ]
+      : []),
+  ]);
+  await updateRuntimeRetirement.stopped;
+}
+
 function getHostedSynaraConnection(): HostedSynaraConnection {
   hostedSynaraConnection ??= new HostedSynaraConnection({
     file: Path.join(STATE_DIR, "hosted-synara-connection.json"),
@@ -4105,6 +4181,8 @@ async function runDownloadedUpdateInstall(
     clearUpdatePollTimer();
     await stopBackendAndWaitForExit();
     updateInstallPreparation.requireActive(preparationAttempt);
+    if (process.platform === "win32") await retireDesktopRuntimesForUpdate();
+    updateInstallPreparation.requireActive(preparationAttempt);
     await logMacUpdateDiagnostics("before install handoff");
     updateInstallPreparation.requireActive(preparationAttempt);
     if (!(await verifyUpdateArtifactIdentity(artifact))) {
@@ -4161,6 +4239,7 @@ async function installDownloadedUpdate(): Promise<{
   // A recheck can replace electron-updater's selected payload before its transfer starts.
   if (
     isQuitting ||
+    updateRuntimeRecovery !== null ||
     liveUiUpdates?.isBusy() ||
     !updaterConfigured ||
     updateCheckInFlight ||
@@ -5489,11 +5568,16 @@ async function shutdownDesktopRuntime(reason: string): Promise<void> {
   liveUiStartupAbort.abort();
   liveUiUpdates?.dispose();
   hideDesktopWindowForImmediateQuit();
-  stopMobileCompanion?.();
+  const companionStopped = stopMobileCompanion?.().catch((error: unknown) => {
+    writeDesktopLogHeader(
+      `${reason} mobile companion shutdown failed message=${formatErrorMessage(error)}`,
+    );
+  });
   writeDesktopLogHeader(`${reason} shutdown start`);
   const shutdown = runAfterDesktopShutdown(
     stopBackendAndWaitForExit(),
     async () => {
+      await companionStopped;
       await hostedWorkspaceRunner?.dispose();
       clearUpdateBackgroundBlurTimer();
       clearUpdateCheckTimeoutTimer();
@@ -5827,6 +5911,10 @@ function registerIpcHandlers(): void {
         throw new Error("Invalid local computer request");
       }
       const runner = getHostedWorkspaceRunner();
+      if (isQuitting && method !== "getState" && method !== "stop") {
+        throw new Error("Synara is preparing to restart.");
+      }
+      if (method === "stop") hostedRunnerStopGeneration++;
       if (method === "connect") {
         if (!input || typeof input !== "object" || !("url" in input) || !("tools" in input))
           throw new Error("Invalid local computer configuration");
@@ -7120,21 +7208,7 @@ async function bootstrap(): Promise<void> {
   await startCuaHost();
   startBackend();
   writeDesktopLogHeader("bootstrap backend start requested");
-  if (app.isPackaged) {
-    stopMobileCompanion = startMobileCompanion({
-      entry: Path.join(__dirname, "../mobile-remote/server.mjs"),
-      directory: MOBILE_COMPANION_DIRECTORY,
-      desktopHome: BASE_DIR,
-      desktopExecutable: process.execPath,
-      port: MOBILE_COMPANION_PORT,
-      tunnelPath: Path.join(
-        process.resourcesPath,
-        "mobile-tunnel",
-        process.platform === "win32" ? "chisel.exe" : "chisel",
-      ),
-      log: writeDesktopLogHeader,
-    });
-  }
+  startDesktopMobileCompanion();
 
   if (isDevelopment) {
     void waitForBackendWindowReady(backendHttpUrl)

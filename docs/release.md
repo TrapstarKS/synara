@@ -192,6 +192,7 @@ for this optimization.
   - New updates are prepared/downloaded in the background after detection; install/restart stays manual.
   - The desktop UI shows a rocket update button while preparing and switches to an install action once the update is ready.
 - Provider (fork): GitLab Generic Package Registry (`provider: generic`) at `https://gitlab.com/api/v4/projects/87841179/packages/generic/synara-desktop/latest/`, overridable with `SYNARA_DESKTOP_UPDATE_URL`. The project's package registry must allow anonymous pulls (`package_registry_access_level: public`). Publish a local build with `scripts/publish-gitlab-update-feed.sh <assets-dir> [synara|beta]`, which uploads payloads before manifests.
+- The fork's manual-download fallback opens `https://gitlab.com/NotTrap/synara/-/releases/permalink/latest`, where the installer links are listed.
 - Provider (GitHub, opt-in): GitHub Releases (`provider: github`) when `SYNARA_DESKTOP_UPDATE_REPOSITORY` is set.
 - Repository visibility: public. The authenticated private-repository provider does not honor custom channel filenames.
 - Runtime channel: `synara`. Stable clean-lane releases publish both `latest` and `synara` metadata; the 0.4.x compatibility release remains available for historical migration.
@@ -217,6 +218,7 @@ for this optimization.
   - The workflow merges the per-arch macOS metadata, then keeps the merged manifest as `latest-mac.yml` and copies it to `synara-mac.yml` for stable releases.
   - The desktop build script reuses the builder's `.zip` when its Electron framework symlinks are intact and both the original and extracted app signatures are valid. Matching the resource seal, signed executable, and plist also rejects a validly signed ZIP from another build. It patches the matching `latest-mac*.yml` hash/size and removes `.zip.blockmap` to retain full-archive updates. Legacy ZIPs with missing or flattened framework symlinks are rebuilt with `ditto` and pass the same checks. Unsealed build-only apps retain the previous rebuild-from-source behavior. Archive read/extraction errors and invalid or mismatched signatures otherwise fail the build.
   - macOS updater downloads intentionally use the full zip payload so Squirrel.Mac installs the exact signed archive validated by release build.
+- Windows install handoff waits for the app-owned hosted runner and mobile companion to close, because both use the installed executable. Failed handoffs restore their previous connection state. A stale NSIS installer is a separate process: diagnose its exact executable and PID before closing it; never kill every process named Synara or remove user data to recover an update.
 - Local smoke test:
   - Run `bun run release:smoke:mac-update -- --skip-build --build-version 0.1.5` on macOS after local desktop/server/web dist files exist.
   - The smoke builds a mock update artifact, validates manifest hash/size, serves a HEAD-only local endpoint, confirms the manifest and zip are addressable without downloading the zip body, then cleans up its temp output.
