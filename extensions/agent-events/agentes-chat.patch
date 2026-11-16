@@ -31240,7 +31240,7 @@ index 7cc56a6fe..2471c3d06 100644
 
  /** The endpoint of a stored key, as Automático maps its tiers onto it; null for any other provider or a key without one. */
 diff --git a/packages/engine/src/brain-settings.ts b/packages/engine/src/brain-settings.ts
-index 4a3c1157f..35569df3f 100644
+index 4a3c1157f..90b2e2dca 100644
 --- a/packages/engine/src/brain-settings.ts
 +++ b/packages/engine/src/brain-settings.ts
 @@ -38,6 +38,7 @@ import {
@@ -31519,7 +31519,7 @@ index 4a3c1157f..35569df3f 100644
      changed ||
      model !== agent.brainModel ||
      fallback !== agent.brainFallback ||
-@@ -1182,6 +1231,38 @@ export async function setAgentBrain(
+@@ -1182,6 +1231,55 @@ export async function setAgentBrain(
      planForOthers !== agent.planForOthers;
    if (!thinks && !audience) return view(agent, machine, machines, accounts, userId);
    const { row, released } = await deps.db.transaction(async (tx) => {
@@ -31532,7 +31532,24 @@ index 4a3c1157f..35569df3f 100644
 +        .where(and(eq(schema.agents.orgId, orgId), eq(schema.agents.id, agentId)))
 +        .for("update");
 +      if (!locked || locked.archivedAt) throw new NotFoundError("Agent not found");
-+      if (locked.machineId !== agent.machineId || locked.brainAccountId !== agent.brainAccountId) {
++      const settings = [
++        "machineId",
++        "brain",
++        "brainModel",
++        "brainFallback",
++        "brainExtraUsage",
++        "brainAccountId",
++        "brainAccountLentBy",
++        "brainEffort",
++        "brainSpeed",
++        "contextTokens",
++        "planForOthers",
++        "ownerUserId",
++      ] as const;
++      if (
++        locked.updatedAt.getTime() !== agent.updatedAt.getTime() ||
++        settings.some((key) => locked[key] !== agent[key])
++      ) {
 +        throw new ConflictError("The agent's AI changed; choose its account again", "brain.changed");
 +      }
 +      const [active] = await tx
@@ -31558,7 +31575,7 @@ index 4a3c1157f..35569df3f 100644
      // A login made for one agent thinks for one: the check is taken again under its row's lock, so two agents
      // picking it at once can't both have it.
      if (account && account !== agent.brainAccountId) {
-@@ -1217,6 +1298,7 @@ export async function setAgentBrain(
+@@ -1217,6 +1315,7 @@ export async function setAgentBrain(
      const [row] = await tx
        .update(schema.agents)
        .set({
@@ -31566,7 +31583,7 @@ index 4a3c1157f..35569df3f 100644
          brain,
          brainModel: model,
          brainFallback: fallback,
-@@ -1287,8 +1369,19 @@ export async function setAgentBrain(
+@@ -1287,8 +1386,19 @@ export async function setAgentBrain(
            effort: agent.brainEffort,
            speed: agent.brainSpeed,
            contextTokens: agent.contextTokens,
@@ -31587,7 +31604,7 @@ index 4a3c1157f..35569df3f 100644
          ...(rightHand ? { planForOthers: { from: agent.planForOthers, to: planForOthers } } : {}),
          ...options.audit,
        },
-@@ -1346,7 +1439,7 @@ export async function setAgentBrain(
+@@ -1346,7 +1456,7 @@ export async function setAgentBrain(
    const shownMachine = shown.machineId === machine?.id ? machine : await agentMachine(deps.db, orgId, shown.machineId);
    const fresh =
      account !== agent.brainAccountId || shownMachine !== machine
@@ -31596,7 +31613,7 @@ index 4a3c1157f..35569df3f 100644
        : accounts;
    return view(shown, shownMachine, machines, fresh, userId);
  }
-@@ -1354,7 +1447,7 @@ export async function setAgentBrain(
+@@ -1354,7 +1464,7 @@ export async function setAgentBrain(
  /**
   * The account the agent will run with (ADR 0041 §4, ADR 0059 §1–3): kept
   * when nothing asks otherwise, cleared when the brain kind changes. The choice is among the
@@ -33044,7 +33061,7 @@ index d467866e6..c3f7eff7c 100644
        async (handle) => {
          entered = true;
 diff --git a/packages/engine/test/brain-settings.test.ts b/packages/engine/test/brain-settings.test.ts
-index d63521d9b..b91ec8c92 100644
+index d63521d9b..f55f8a7fe 100644
 --- a/packages/engine/test/brain-settings.test.ts
 +++ b/packages/engine/test/brain-settings.test.ts
 @@ -16,6 +16,7 @@ import {
@@ -33055,7 +33072,7 @@ index d63521d9b..b91ec8c92 100644
    NO_PERSON,
    newAgentBrainMachines,
    releaseAgents,
-@@ -596,6 +597,208 @@ describe("a plan answers its owner until it answers other people (Atende outras
+@@ -596,6 +597,235 @@ describe("a plan answers its owner until it answers other people (Atende outras
    });
  });
 
@@ -33200,6 +33217,33 @@ index d63521d9b..b91ec8c92 100644
 +        sourceMachineId: w.machineId,
 +      }),
 +    ).rejects.toMatchObject({ code: "account.invalid" });
++  });
++
++  test("a concurrent model change is retained instead of overwritten by a source change", async () => {
++    const w = await world();
++    const source = await remote(w);
++    const account = await on(w, source);
++    let raced = false;
++    const db = new Proxy(w.fx.db, {
++      get(target, key) {
++        if (key === "transaction" && !raced)
++          return async (...args: Parameters<typeof target.transaction>) => {
++            raced = true;
++            await target.update(schema.agents).set({ brainModel: "opus" }).where(eq(schema.agents.id, w.fx.agent.id));
++            return target.transaction(...args);
++          };
++        const value = Reflect.get(target, key);
++        return typeof value === "function" ? value.bind(target) : value;
++      },
++    });
++    await expect(
++      setAgentBrain({ db }, w.fx.owner.id, w.fx.org.id, w.fx.agent.id, {
++        brain: "claude_code",
++        account,
++      }),
++    ).rejects.toMatchObject({ code: "brain.changed" });
++    expect(raced).toBe(true);
++    expect(await w.row()).toMatchObject({ machineId: w.machineId, brainAccountId: null, brainModel: "opus" });
 +  });
 +
 +  test("invalid accounts, unavailable remote CLIs and active runs leave source and account unchanged", async () => {
