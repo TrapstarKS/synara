@@ -51,16 +51,21 @@ async function api(path, value, signal) {
   return result;
 }
 function renderHosts() {
-  const host = status.hosts.find((entry) => entry.id === status.host) ?? status.hosts[0];
+  const host = status.hosts.find((entry) => entry.id === status.host);
   $("connection").textContent = host
     ? host.name + (host.online ? " conectado" : " indisponível")
-    : "Nenhum computador conectado";
+    : status.hosts.length
+      ? "Nenhum computador selecionado"
+      : "Nenhum computador conectado";
   $("hosts-section").hidden = false;
   $("hosts").replaceChildren(
     ...status.hosts.map((entry) => {
       const link = document.createElement("a");
       link.className = entry.id === status.host ? "button" : "button secondary";
-      link.href = "/mobile/host/" + encodeURIComponent(entry.id) + "?to=/";
+      // Selecting an offline computer would strand the phone on a reconnect screen.
+      if (entry.online || entry.id === status.host)
+        link.href = "/mobile/host/" + encodeURIComponent(entry.id) + "?to=/";
+      else link.setAttribute("aria-disabled", "true");
       if (entry.id === status.host) link.setAttribute("aria-current", "true");
       link.textContent =
         entry.name + (entry.online ? "" : entry.error ? " · " + entry.error : " · offline");

@@ -290,8 +290,17 @@ function proxyHeaders(req, target) {
     if (key.startsWith("x-forwarded-") || key.startsWith("tailscale-")) delete headers[key];
   return headers;
 }
+// A document navigation, as opposed to API/XHR traffic that expects JSON.
+function pageRequest(req) {
+  return req.method === "GET" && String(req.headers.accept).includes("text/html");
+}
+// The standalone PWA has no URL bar, so raw JSON on a page navigation is a dead end.
+function redirect(res, location) {
+  res.writeHead(302, { Location: location, "Cache-Control": "no-store" });
+  res.end();
+}
 function offline(req, res) {
-  if (req.method === "GET" && String(req.headers.accept).includes("text/html")) {
+  if (pageRequest(req)) {
     res.writeHead(503, {
       "Content-Type": "text/html; charset=utf-8",
       "Cache-Control": "no-store",
@@ -541,10 +550,8 @@ async function proxy(req, res) {
   const peer = selectedPeer(req);
   if (peer) return proxyPeer(req, res, peer);
   if (hub.enabled) {
-    if (req.method === "GET" && new URL(req.url, publicUrl).pathname === "/") {
-      res.writeHead(302, { Location: "/mobile/computers", "Cache-Control": "no-store" });
-      return res.end();
-    }
+    if (pageRequest(req) || (req.method === "GET" && new URL(req.url, publicUrl).pathname === "/"))
+      return redirect(res, "/mobile/computers");
     return json(res, 409, { error: "Escolha um computador para continuar." });
   }
   let targetConfig;
@@ -809,7 +816,9 @@ const server = http.createServer(async (req, res) => {
         (id === "local" && hub.enabled) ||
         (id !== "local" && !state.peers.some((peer) => peer.id === id))
       )
-        return json(res, 404, { error: "Computador não encontrado." });
+        return pageRequest(req)
+          ? redirect(res, "/mobile")
+          : json(res, 404, { error: "Computador não encontrado." });
       res.writeHead(302, {
         Location: safeTarget(url.searchParams.get("to")),
         "Cache-Control": "no-store",
@@ -868,7 +877,8 @@ const server = http.createServer(async (req, res) => {
       for (const ws of sockets.get(device.id) ?? []) ws.close(1008, "Device disconnected");
       return json(res, 200, { ok: true }, { "Set-Cookie": cookie("", 0) });
     }
-    if (url.pathname.startsWith("/mobile/")) return json(res, 404, { error: "Not found" });
+    if (url.pathname.startsWith("/mobile/"))
+      return pageRequest(req) ? redirect(res, "/mobile") : json(res, 404, { error: "Not found" });
     await proxy(req, res);
   } catch (error) {
     if (!res.headersSent) json(res, 400, { error: error.message });

@@ -197,6 +197,13 @@ test(
       (await fetch(base + "/mobile/host/local", { headers: { Cookie: cookie } })).status,
       404,
     );
+    const page = (path, value = cookie) =>
+      fetch(base + path, {
+        headers: { Cookie: value, Accept: "text/html" },
+        redirect: "manual",
+      }).then((response) => [response.status, response.headers.get("location")]);
+    assert.deepEqual(await page("/mobile/host/local"), [302, "/mobile"]);
+    assert.deepEqual(await page("/mobile/missing"), [302, "/mobile"]);
     assert.equal((await post("/mobile/api/preferences", {}, cookie, { Origin: base })).status, 403);
     assert.equal((await post("/mobile/api/peer-pair", {}, cookie)).status, 403);
     const unknown = await admin("/peers", {
@@ -238,6 +245,7 @@ test(
     await closed;
     assert.deepEqual((await readStatus()).hosts, []);
     assert.equal((await fetch(base + "/resource", { headers: { Cookie: selected } })).status, 409);
+    assert.deepEqual(await page("/thread-1", selected), [302, "/mobile/computers"]);
     for (let index = 0; index < 11; index++) {
       const limited = await post("/mobile/api/pair", { code: "wrong" }, null, {
         "X-Forwarded-For": `198.51.100.${index}, 203.0.113.9`,

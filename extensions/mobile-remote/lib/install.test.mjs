@@ -61,3 +61,8 @@ test("the React computer picker replaces the legacy injected link", () => {
   fixture.showNative();
   assert.equal(fixture.link.isConnected, false);
 });
+test("phones keep the notification link after the sidebar mounts the picker", () => {
+  const fixture = run({ fine: false });
+  fixture.showNative();
+  assert.equal(fixture.link.isConnected, true);
+});
