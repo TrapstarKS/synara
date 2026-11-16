@@ -32,6 +32,10 @@ export function hostedRunnerEnvironment(home: string, source = process.env): Nod
     "PATH",
     "Path",
     "SystemRoot",
+    "SystemDrive",
+    "ProgramFiles",
+    "ProgramW6432",
+    "ProgramFiles(x86)",
     "WINDIR",
     "COMSPEC",
     "PATHEXT",
@@ -43,7 +47,8 @@ export function hostedRunnerEnvironment(home: string, source = process.env): Nod
     "USER",
     "USERNAME",
   ]) {
-    if (source[key]) env[key] = source[key];
+    const sourceKey = Object.keys(source).find((name) => name.toLowerCase() === key.toLowerCase());
+    if (sourceKey && source[sourceKey]) env[key] = source[sourceKey];
   }
   return {
     ...env,

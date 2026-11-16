@@ -74,6 +74,25 @@ describe("hosted workspace runner", () => {
     );
   });
 
+  it("keeps Windows installation locations while isolating account profiles", () => {
+    const env = hostedRunnerEnvironment("/isolated", {
+      PROGRAMFILES: "D:\\Program Files",
+      ProgramW6432: "D:\\Program Files",
+      "PROGRAMFILES(X86)": "D:\\Program Files (x86)",
+      SYSTEMDRIVE: "D:",
+      LOCALAPPDATA: "D:\\Users\\person\\AppData\\Local",
+      USERPROFILE: "D:\\Users\\person",
+      ANTHROPIC_API_KEY: "secret",
+    });
+    expect(env.ProgramFiles).toBe("D:\\Program Files");
+    expect(env.ProgramW6432).toBe("D:\\Program Files");
+    expect(env["ProgramFiles(x86)"]).toBe("D:\\Program Files (x86)");
+    expect(env.SystemDrive).toBe("D:");
+    expect(env.LOCALAPPDATA).toBe(Path.join("/isolated", "AppData", "Local"));
+    expect(env.USERPROFILE).toBe("/isolated");
+    expect(env.ANTHROPIC_API_KEY).toBeUndefined();
+  });
+
   it("downloads once, exchanges the control handshake and stops only its owned child", async () => {
     const { runner, download, onState } = manager();
     await runner.connect(input);

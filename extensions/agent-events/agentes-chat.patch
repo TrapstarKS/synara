@@ -13,6 +13,93 @@ index e270ccc32..6a8cd0b30 100644
  # Client id of the GitHub OAuth app used to connect GitHub for agents (not sign-in). Set together with CONNECTOR_GITHUB_CLIENT_SECRET. Redirect URI: {PUBLIC_URL}/api/app/connectors/oauth/callback. Without it, GitHub can still be connected with an API key.
  # Optional.
  # CONNECTOR_GITHUB_CLIENT_ID=
+diff --git a/apps/desktop/scripts/server-smoke.ts b/apps/desktop/scripts/server-smoke.ts
+index 4e0e8e0df..11ece80e2 100644
+--- a/apps/desktop/scripts/server-smoke.ts
++++ b/apps/desktop/scripts/server-smoke.ts
+@@ -30,6 +30,9 @@ const KEPT = [
+   "TZ",
+   "SystemRoot",
+   "SystemDrive",
++  "ProgramFiles",
++  "ProgramFiles(x86)",
++  "ProgramW6432",
+   "windir",
+   "ComSpec",
+   "PATHEXT",
+diff --git a/apps/desktop/src-tauri/src/local_server.rs b/apps/desktop/src-tauri/src/local_server.rs
+index 4dbf533de..2dcdd15e0 100644
+--- a/apps/desktop/src-tauri/src/local_server.rs
++++ b/apps/desktop/src-tauri/src/local_server.rs
+@@ -666,6 +666,9 @@ impl Launch {
+ const WINDOWS_ENV: &[&str] = &[
+     "SystemRoot",
+     "SystemDrive",
++    "ProgramFiles",
++    "ProgramFiles(x86)",
++    "ProgramW6432",
+     "windir",
+     "ComSpec",
+     "PATHEXT",
+diff --git a/apps/desktop/test/local-server.test.ts b/apps/desktop/test/local-server.test.ts
+index a0d4021c3..9ab1b2bab 100644
+--- a/apps/desktop/test/local-server.test.ts
++++ b/apps/desktop/test/local-server.test.ts
+@@ -234,3 +234,13 @@ describe("what the popover, the cover and Preferences say", () => {
+     ]);
+   });
+ });
++
++test("Windows Chrome installation roots survive both desktop server launch and its smoke", async () => {
++  const rust = await Bun.file(new URL("../src-tauri/src/local_server.rs", import.meta.url)).text();
++  const smoke = await Bun.file(new URL("../scripts/server-smoke.ts", import.meta.url)).text();
++  const kept = rust.split("const WINDOWS_ENV: &[&str] = &[")[1]?.split("];")[0] ?? "";
++  for (const key of ["ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"]) {
++    expect(kept).toContain(`"${key}"`);
++    expect(smoke).toContain(`"${key}"`);
++  }
++});
+diff --git a/apps/server/runner/browser.ts b/apps/server/runner/browser.ts
+index 58c20ca2c..7a50be349 100644
+--- a/apps/server/runner/browser.ts
++++ b/apps/server/runner/browser.ts
+@@ -61,6 +61,7 @@ import { BROWSER_WM_CLASS } from "./desktop-look";
+ import type { DesktopSessions } from "./desktop-session";
+ import { RunnerError } from "./errors";
+ import { processStartedAt } from "./exec";
++import { envValue } from "./executors";
+ import {
+   type Box,
+   HUMAN,
+@@ -547,9 +548,27 @@ export function chromeCandidates(
+     return [path.join("/Applications", app), path.join(home, "Applications", app)];
+   }
+   if (platform === "win32") {
+-    return [env.ProgramFiles, env["ProgramFiles(x86)"], env.LOCALAPPDATA]
++    const localAppData = envValue(env, "LOCALAPPDATA", "win32");
++    const drive = envValue(env, "SystemDrive", "win32") || "C:";
++    const dirs = [
++      envValue(env, "ProgramFiles", "win32"),
++      envValue(env, "ProgramFiles(x86)", "win32"),
++      localAppData,
++      envValue(env, "ProgramW6432", "win32"),
++      path.win32.join(`${drive}\\`, "Program Files"),
++      path.win32.join(`${drive}\\`, "Program Files (x86)"),
++      !localAppData && path.win32.join(home, "AppData", "Local"),
++    ];
++    const candidates = dirs
+       .filter((dir): dir is string => !!dir)
+       .map((dir) => path.win32.join(dir, "Google", "Chrome", "Application", "chrome.exe"));
++    const seen = new Set<string>();
++    return candidates.filter((exe) => {
++      const key = exe.toLowerCase();
++      if (seen.has(key)) return false;
++      seen.add(key);
++      return true;
++    });
+   }
+   return usesChromium(platform, arch) ? [GOOGLE_CHROME_LINUX, ...CHROMIUM_LINUX] : [GOOGLE_CHROME_LINUX];
+ }
 diff --git a/apps/server/src/app.ts b/apps/server/src/app.ts
 index 62098ed91..80f4b24f6 100644
 --- a/apps/server/src/app.ts
@@ -269,6 +356,46 @@ index 000000000..b3674b0d2
 +  });
 +  return app;
 +}
+diff --git a/apps/server/test/runner/browser.test.ts b/apps/server/test/runner/browser.test.ts
+index 28a035c03..7409db114 100644
+--- a/apps/server/test/runner/browser.test.ts
++++ b/apps/server/test/runner/browser.test.ts
+@@ -281,6 +281,35 @@ test("release target, session cap and Chrome names", () => {
+   expect(defaultMaxSessions(64 * GB)).toBe(8);
+ });
+
++test("Windows Chrome candidates survive a filtered environment and read variable names without case", () => {
++  expect(
++    chromeCandidates("C:\\Users\\ana", "win32", {
++      programfiles: "D:\\Apps",
++      "programfiles(x86)": "D:\\Apps (x86)",
++      localappdata: "D:\\Users\\ana\\AppData\\Local",
++      programw6432: "D:\\APPS",
++      systemdrive: "D:",
++    }),
++  ).toEqual([
++    "D:\\Apps\\Google\\Chrome\\Application\\chrome.exe",
++    "D:\\Apps (x86)\\Google\\Chrome\\Application\\chrome.exe",
++    "D:\\Users\\ana\\AppData\\Local\\Google\\Chrome\\Application\\chrome.exe",
++    "D:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
++    "D:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
++  ]);
++  expect(chromeCandidates("C:\\Users\\ana", "win32", { PATH: "D:\\Downloads" })).toEqual([
++    "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
++    "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
++    "C:\\Users\\ana\\AppData\\Local\\Google\\Chrome\\Application\\chrome.exe",
++  ]);
++  expect(chromeCandidates("D:\\Users\\ana", "win32", { SystemDrive: "D:", ProgramW6432: "E:\\Programs" })).toEqual([
++    "E:\\Programs\\Google\\Chrome\\Application\\chrome.exe",
++    "D:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
++    "D:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
++    "D:\\Users\\ana\\AppData\\Local\\Google\\Chrome\\Application\\chrome.exe",
++  ]);
++});
++
+ test("only the computer's Google Chrome is driven, at its standard path on each system", () => {
+   const home = tempDir("chrome-home-");
+   dirs.push(home);
 diff --git a/apps/server/test/synara-events.test.ts b/apps/server/test/synara-events.test.ts
 new file mode 100644
 index 000000000..fae545c91
@@ -1265,10 +1392,10 @@ index a65dc29b9..c2cba3d26 100644
      schema: z.string().optional(),
      description:
 diff --git a/packages/i18n/src/en.ts b/packages/i18n/src/en.ts
-index 4d02b5231..ea74c00ee 100644
+index bce3e34d8..2bb31c660 100644
 --- a/packages/i18n/src/en.ts
 +++ b/packages/i18n/src/en.ts
-@@ -7372,6 +7372,14 @@ export const en = {
+@@ -7383,6 +7383,14 @@ export const en = {
        people: "I help with hiring, onboarding and the team's questions.",
        research: "I research a topic and deliver a summary with sources.",
        assistant: "I take care of the calendar, emails and reminders.",
@@ -1283,7 +1410,7 @@ index 4d02b5231..ea74c00ee 100644
      },
      /** A personal starter's instructions and first tasks (ADR 0164), as a ready-made role's. */
      starters: {
-@@ -7444,6 +7452,78 @@ export const en = {
+@@ -7455,6 +7463,78 @@ export const en = {
            c: "What is each client waiting for today?",
          },
        },
@@ -1362,7 +1489,7 @@ index 4d02b5231..ea74c00ee 100644
      },
    },
    /** A new agent's dialog (ADR 0164): pick on the left, its card edited in place on the right; its chat's band. */
-@@ -20553,6 +20633,38 @@ export const en = {
+@@ -20593,6 +20673,38 @@ export const en = {
          routine: "List what each client is waiting for today",
          task: "Write a short proposal for this client:",
        },
@@ -1402,10 +1529,10 @@ index 4d02b5231..ea74c00ee 100644
      channels: {
        iara: "support",
 diff --git a/packages/i18n/src/locales/de.json b/packages/i18n/src/locales/de.json
-index 6cd70fa8c..ed293e4db 100644
+index c132dfce4..a55ec2521 100644
 --- a/packages/i18n/src/locales/de.json
 +++ b/packages/i18n/src/locales/de.json
-@@ -6941,7 +6941,15 @@
+@@ -6948,7 +6948,15 @@
        "finance": "Ich behalte Zahlungen, Rechnungen und Ausgaben im Blick.",
        "people": "Ich helfe bei Einstellungen, beim Onboarding und bei Fragen des Teams.",
        "research": "Ich recherchiere ein Thema und liefere eine Zusammenfassung mit Quellen.",
@@ -1422,7 +1549,7 @@ index 6cd70fa8c..ed293e4db 100644
      },
      "starters": {
        "clara": {
-@@ -7015,6 +7023,70 @@
+@@ -7022,6 +7030,70 @@
            "b": "Wer hat noch nicht bezahlt?",
            "c": "Worauf wartet jeder Kunde heute?"
          }
@@ -1493,7 +1620,7 @@ index 6cd70fa8c..ed293e4db 100644
        }
      }
    },
-@@ -20011,6 +20083,38 @@
+@@ -20038,6 +20110,38 @@
          "line": "Bleibt mit deinen Kunden in Kontakt, schreibt Angebote und Rechnungen und erinnert alle, die noch nicht bezahlt haben.",
          "routine": "Auflisten, worauf jeder Kunde heute wartet",
          "task": "Schreib ein kurzes Angebot für diesen Kunden:"
@@ -1533,10 +1660,10 @@ index 6cd70fa8c..ed293e4db 100644
      },
      "channels": {
 diff --git a/packages/i18n/src/locales/de.source.json b/packages/i18n/src/locales/de.source.json
-index 84808b68f..0d24bc3fe 100644
+index ee3b5f4cc..eab96d547 100644
 --- a/packages/i18n/src/locales/de.source.json
 +++ b/packages/i18n/src/locales/de.source.json
-@@ -49198,5 +49198,173 @@
+@@ -49249,5 +49249,173 @@
    },
    "feedback.offer.askFirst": {
      "value": "Ask before sending"
@@ -1711,10 +1838,10 @@ index 84808b68f..0d24bc3fe 100644
    }
  }
 diff --git a/packages/i18n/src/locales/es.json b/packages/i18n/src/locales/es.json
-index 950c57a36..440d5e7b3 100644
+index 529298d84..336f0ab79 100644
 --- a/packages/i18n/src/locales/es.json
 +++ b/packages/i18n/src/locales/es.json
-@@ -7133,7 +7133,15 @@
+@@ -7140,7 +7140,15 @@
        "finance": "Sigo los pagos, los cobros y los gastos.",
        "people": "Ayudo con contrataciones, bienvenidas y dudas del equipo.",
        "research": "Investigo un tema y entrego un resumen con fuentes.",
@@ -1731,7 +1858,7 @@ index 950c57a36..440d5e7b3 100644
      },
      "starters": {
        "clara": {
-@@ -7207,6 +7215,70 @@
+@@ -7214,6 +7222,70 @@
            "b": "¿Quién no ha pagado todavía?",
            "c": "¿Qué espera hoy cada cliente?"
          }
@@ -1802,7 +1929,7 @@ index 950c57a36..440d5e7b3 100644
        }
      }
    },
-@@ -20567,6 +20639,38 @@
+@@ -20594,6 +20666,38 @@
          "line": "Da seguimiento a tus clientes, escribe propuestas y facturas, y le recuerda a quien no pagó.",
          "routine": "Listar lo que cada cliente espera hoy",
          "task": "Escribe una propuesta corta para este cliente:"
@@ -1842,10 +1969,10 @@ index 950c57a36..440d5e7b3 100644
      },
      "channels": {
 diff --git a/packages/i18n/src/locales/es.source.json b/packages/i18n/src/locales/es.source.json
-index 84808b68f..0d24bc3fe 100644
+index ee3b5f4cc..eab96d547 100644
 --- a/packages/i18n/src/locales/es.source.json
 +++ b/packages/i18n/src/locales/es.source.json
-@@ -49198,5 +49198,173 @@
+@@ -49249,5 +49249,173 @@
    },
    "feedback.offer.askFirst": {
      "value": "Ask before sending"
@@ -2020,10 +2147,10 @@ index 84808b68f..0d24bc3fe 100644
    }
  }
 diff --git a/packages/i18n/src/locales/fr.json b/packages/i18n/src/locales/fr.json
-index cbe5fd9e1..531a4dd42 100644
+index 32da0b74e..b76d95d3a 100644
 --- a/packages/i18n/src/locales/fr.json
 +++ b/packages/i18n/src/locales/fr.json
-@@ -7185,7 +7185,15 @@
+@@ -7192,7 +7192,15 @@
        "finance": "Je suis les paiements, les factures et les dépenses.",
        "people": "J'aide pour les recrutements, l'accueil et les questions de l'équipe.",
        "research": "Je fais des recherches sur un sujet et je livre un résumé avec les sources.",
@@ -2040,7 +2167,7 @@ index cbe5fd9e1..531a4dd42 100644
      },
      "starters": {
        "clara": {
-@@ -7259,6 +7267,70 @@
+@@ -7266,6 +7274,70 @@
            "b": "Qui n'a pas encore payé ?",
            "c": "Qu'attend chaque client aujourd'hui ?"
          }
@@ -2111,7 +2238,7 @@ index cbe5fd9e1..531a4dd42 100644
        }
      }
    },
-@@ -20711,6 +20783,38 @@
+@@ -20738,6 +20810,38 @@
          "line": "Suit tes clients, rédige propositions et factures, et relance ceux qui n'ont pas payé.",
          "routine": "Lister ce que chaque client attend aujourd'hui",
          "task": "Rédige une courte proposition pour ce client :"
@@ -2151,10 +2278,10 @@ index cbe5fd9e1..531a4dd42 100644
      },
      "channels": {
 diff --git a/packages/i18n/src/locales/fr.source.json b/packages/i18n/src/locales/fr.source.json
-index 84808b68f..0d24bc3fe 100644
+index ee3b5f4cc..eab96d547 100644
 --- a/packages/i18n/src/locales/fr.source.json
 +++ b/packages/i18n/src/locales/fr.source.json
-@@ -49198,5 +49198,173 @@
+@@ -49249,5 +49249,173 @@
    },
    "feedback.offer.askFirst": {
      "value": "Ask before sending"
@@ -2329,10 +2456,10 @@ index 84808b68f..0d24bc3fe 100644
    }
  }
 diff --git a/packages/i18n/src/locales/id.json b/packages/i18n/src/locales/id.json
-index 60d4a4367..ab615259e 100644
+index 56c5e8e51..9f97d3cde 100644
 --- a/packages/i18n/src/locales/id.json
 +++ b/packages/i18n/src/locales/id.json
-@@ -6715,7 +6715,15 @@
+@@ -6722,7 +6722,15 @@
        "finance": "Aku memantau pembayaran, tagihan, dan pengeluaran.",
        "people": "Aku membantu rekrutmen, orientasi, dan pertanyaan tim.",
        "research": "Aku meriset sebuah topik dan memberikan ringkasan dengan sumber.",
@@ -2349,7 +2476,7 @@ index 60d4a4367..ab615259e 100644
      },
      "starters": {
        "clara": {
-@@ -6789,6 +6797,70 @@
+@@ -6796,6 +6804,70 @@
            "b": "Siapa yang belum bayar?",
            "c": "Apa yang ditunggu tiap klien hari ini?"
          }
@@ -2420,7 +2547,7 @@ index 60d4a4367..ab615259e 100644
        }
      }
    },
-@@ -19494,6 +19566,38 @@
+@@ -19521,6 +19593,38 @@
          "line": "Menindaklanjuti klienmu, menulis proposal dan tagihan, dan mengingatkan yang belum bayar.",
          "routine": "Mendaftar apa yang ditunggu tiap klien hari ini",
          "task": "Tulis proposal singkat untuk klien ini:"
@@ -2460,10 +2587,10 @@ index 60d4a4367..ab615259e 100644
      },
      "channels": {
 diff --git a/packages/i18n/src/locales/id.source.json b/packages/i18n/src/locales/id.source.json
-index 84808b68f..0d24bc3fe 100644
+index ee3b5f4cc..eab96d547 100644
 --- a/packages/i18n/src/locales/id.source.json
 +++ b/packages/i18n/src/locales/id.source.json
-@@ -49198,5 +49198,173 @@
+@@ -49249,5 +49249,173 @@
    },
    "feedback.offer.askFirst": {
      "value": "Ask before sending"
@@ -2638,10 +2765,10 @@ index 84808b68f..0d24bc3fe 100644
    }
  }
 diff --git a/packages/i18n/src/locales/it.json b/packages/i18n/src/locales/it.json
-index 0fa30c97f..8ad8c24fc 100644
+index 8f7ccbd8c..4a85c2fc3 100644
 --- a/packages/i18n/src/locales/it.json
 +++ b/packages/i18n/src/locales/it.json
-@@ -7192,7 +7192,15 @@
+@@ -7199,7 +7199,15 @@
        "finance": "Seguo pagamenti, incassi e spese.",
        "people": "Aiuto con assunzioni, accoglienza e dubbi del team.",
        "research": "Ricerco un argomento e consegno un riepilogo con le fonti.",
@@ -2658,7 +2785,7 @@ index 0fa30c97f..8ad8c24fc 100644
      },
      "starters": {
        "clara": {
-@@ -7266,6 +7274,70 @@
+@@ -7273,6 +7281,70 @@
            "b": "Chi non ha ancora pagato?",
            "c": "Cosa aspetta oggi ogni cliente?"
          }
@@ -2729,7 +2856,7 @@ index 0fa30c97f..8ad8c24fc 100644
        }
      }
    },
-@@ -20717,6 +20789,38 @@
+@@ -20744,6 +20816,38 @@
          "line": "Segue i tuoi clienti, scrive proposte e fatture, e ricorda a chi non ha pagato.",
          "routine": "Elencare cosa aspetta oggi ogni cliente",
          "task": "Scrivi una breve proposta per questo cliente:"
@@ -2769,10 +2896,10 @@ index 0fa30c97f..8ad8c24fc 100644
      },
      "channels": {
 diff --git a/packages/i18n/src/locales/it.source.json b/packages/i18n/src/locales/it.source.json
-index 84808b68f..0d24bc3fe 100644
+index ee3b5f4cc..eab96d547 100644
 --- a/packages/i18n/src/locales/it.source.json
 +++ b/packages/i18n/src/locales/it.source.json
-@@ -49198,5 +49198,173 @@
+@@ -49249,5 +49249,173 @@
    },
    "feedback.offer.askFirst": {
      "value": "Ask before sending"
@@ -2947,10 +3074,10 @@ index 84808b68f..0d24bc3fe 100644
    }
  }
 diff --git a/packages/i18n/src/locales/ja.json b/packages/i18n/src/locales/ja.json
-index da5e4257b..0864bb59b 100644
+index 4833406c9..dcdb3251b 100644
 --- a/packages/i18n/src/locales/ja.json
 +++ b/packages/i18n/src/locales/ja.json
-@@ -6687,7 +6687,15 @@
+@@ -6694,7 +6694,15 @@
        "finance": "支払い、請求、支出を管理します。",
        "people": "採用、受け入れ、チームの質問を手伝います。",
        "research": "テーマを調べて、出典つきのまとめを届けます。",
@@ -2967,7 +3094,7 @@ index da5e4257b..0864bb59b 100644
      },
      "starters": {
        "clara": {
-@@ -6761,6 +6769,70 @@
+@@ -6768,6 +6776,70 @@
            "b": "まだ払っていないのは誰？",
            "c": "今日、各お客さんが待っていることは？"
          }
@@ -3038,7 +3165,7 @@ index da5e4257b..0864bb59b 100644
        }
      }
    },
-@@ -19392,6 +19464,38 @@
+@@ -19419,6 +19491,38 @@
          "line": "クライアントをフォローし、提案書や請求書を書き、未払いの人にリマインドします。",
          "routine": "各クライアントが今日待っていることを一覧にする",
          "task": "このクライアント向けの短い提案書を書いてください:"
@@ -3078,10 +3205,10 @@ index da5e4257b..0864bb59b 100644
      },
      "channels": {
 diff --git a/packages/i18n/src/locales/ja.source.json b/packages/i18n/src/locales/ja.source.json
-index 84808b68f..0d24bc3fe 100644
+index ee3b5f4cc..eab96d547 100644
 --- a/packages/i18n/src/locales/ja.source.json
 +++ b/packages/i18n/src/locales/ja.source.json
-@@ -49198,5 +49198,173 @@
+@@ -49249,5 +49249,173 @@
    },
    "feedback.offer.askFirst": {
      "value": "Ask before sending"
@@ -3256,10 +3383,10 @@ index 84808b68f..0d24bc3fe 100644
    }
  }
 diff --git a/packages/i18n/src/locales/ko.json b/packages/i18n/src/locales/ko.json
-index cd9e7deb7..00989a880 100644
+index 5797007ea..1de7edefd 100644
 --- a/packages/i18n/src/locales/ko.json
 +++ b/packages/i18n/src/locales/ko.json
-@@ -6684,7 +6684,15 @@
+@@ -6691,7 +6691,15 @@
        "finance": "결제, 청구, 지출을 챙겨요.",
        "people": "채용, 온보딩, 팀의 질문을 도와요.",
        "research": "주제를 조사하고, 출처가 달린 요약을 드려요.",
@@ -3276,7 +3403,7 @@ index cd9e7deb7..00989a880 100644
      },
      "starters": {
        "clara": {
-@@ -6758,6 +6766,70 @@
+@@ -6765,6 +6773,70 @@
            "b": "아직 안 낸 사람은 누구야?",
            "c": "오늘 고객마다 기다리는 게 뭐야?"
          }
@@ -3347,7 +3474,7 @@ index cd9e7deb7..00989a880 100644
        }
      }
    },
-@@ -19384,6 +19456,38 @@
+@@ -19411,6 +19483,38 @@
          "line": "고객을 챙기고, 제안서와 청구서를 쓰고, 아직 결제하지 않은 사람에게 알려요.",
          "routine": "오늘 고객마다 기다리는 것 목록 만들기",
          "task": "이 고객에게 보낼 짧은 제안서를 써 주세요:"
@@ -3387,10 +3514,10 @@ index cd9e7deb7..00989a880 100644
      },
      "channels": {
 diff --git a/packages/i18n/src/locales/ko.source.json b/packages/i18n/src/locales/ko.source.json
-index 84808b68f..0d24bc3fe 100644
+index ee3b5f4cc..eab96d547 100644
 --- a/packages/i18n/src/locales/ko.source.json
 +++ b/packages/i18n/src/locales/ko.source.json
-@@ -49198,5 +49198,173 @@
+@@ -49249,5 +49249,173 @@
    },
    "feedback.offer.askFirst": {
      "value": "Ask before sending"
@@ -3565,10 +3692,10 @@ index 84808b68f..0d24bc3fe 100644
    }
  }
 diff --git a/packages/i18n/src/locales/nl.json b/packages/i18n/src/locales/nl.json
-index 4bac265fd..0ec9e58fe 100644
+index 283dfed5c..9f2a3ed28 100644
 --- a/packages/i18n/src/locales/nl.json
 +++ b/packages/i18n/src/locales/nl.json
-@@ -6981,7 +6981,15 @@
+@@ -6988,7 +6988,15 @@
        "finance": "Ik houd betalingen, facturen en uitgaven bij.",
        "people": "Ik help met werving, onboarding en vragen van het team.",
        "research": "Ik onderzoek een onderwerp en lever een samenvatting met bronnen.",
@@ -3585,7 +3712,7 @@ index 4bac265fd..0ec9e58fe 100644
      },
      "starters": {
        "clara": {
-@@ -7055,6 +7063,70 @@
+@@ -7062,6 +7070,70 @@
            "b": "Wie heeft nog niet betaald?",
            "c": "Waar wacht elke klant vandaag op?"
          }
@@ -3656,7 +3783,7 @@ index 4bac265fd..0ec9e58fe 100644
        }
      }
    },
-@@ -20190,6 +20262,38 @@
+@@ -20217,6 +20289,38 @@
          "line": "Volgt je klanten op, schrijft voorstellen en facturen en herinnert wie nog niet heeft betaald.",
          "routine": "Opsommen waar elke klant vandaag op wacht",
          "task": "Schrijf een kort voorstel voor deze klant:"
@@ -3696,10 +3823,10 @@ index 4bac265fd..0ec9e58fe 100644
      },
      "channels": {
 diff --git a/packages/i18n/src/locales/nl.source.json b/packages/i18n/src/locales/nl.source.json
-index 84808b68f..0d24bc3fe 100644
+index ee3b5f4cc..eab96d547 100644
 --- a/packages/i18n/src/locales/nl.source.json
 +++ b/packages/i18n/src/locales/nl.source.json
-@@ -49198,5 +49198,173 @@
+@@ -49249,5 +49249,173 @@
    },
    "feedback.offer.askFirst": {
      "value": "Ask before sending"
@@ -3874,10 +4001,10 @@ index 84808b68f..0d24bc3fe 100644
    }
  }
 diff --git a/packages/i18n/src/locales/pl.json b/packages/i18n/src/locales/pl.json
-index 9fb16aa97..eaa1a8665 100644
+index 25688ed48..d7c1b6e5e 100644
 --- a/packages/i18n/src/locales/pl.json
 +++ b/packages/i18n/src/locales/pl.json
-@@ -7415,7 +7415,15 @@
+@@ -7422,7 +7422,15 @@
        "finance": "Pilnuję płatności, należności i wydatków.",
        "people": "Pomagam przy rekrutacji, wdrażaniu nowych osób i pytaniach zespołu.",
        "research": "Badam temat i dostarczam podsumowanie ze źródłami.",
@@ -3894,7 +4021,7 @@ index 9fb16aa97..eaa1a8665 100644
      },
      "starters": {
        "clara": {
-@@ -7489,6 +7497,70 @@
+@@ -7496,6 +7504,70 @@
            "b": "Kto jeszcze nie zapłacił?",
            "c": "Na co dziś czeka każdy klient?"
          }
@@ -3965,7 +4092,7 @@ index 9fb16aa97..eaa1a8665 100644
        }
      }
    },
-@@ -21260,6 +21332,38 @@
+@@ -21287,6 +21359,38 @@
          "line": "Pilnuje twoich klientów, pisze oferty i faktury oraz przypomina tym, którzy nie zapłacili.",
          "routine": "Wypisać, na co dziś czeka każdy klient",
          "task": "Napisz krótką ofertę dla tego klienta:"
@@ -4005,10 +4132,10 @@ index 9fb16aa97..eaa1a8665 100644
      },
      "channels": {
 diff --git a/packages/i18n/src/locales/pl.source.json b/packages/i18n/src/locales/pl.source.json
-index 84808b68f..0d24bc3fe 100644
+index ee3b5f4cc..eab96d547 100644
 --- a/packages/i18n/src/locales/pl.source.json
 +++ b/packages/i18n/src/locales/pl.source.json
-@@ -49198,5 +49198,173 @@
+@@ -49249,5 +49249,173 @@
    },
    "feedback.offer.askFirst": {
      "value": "Ask before sending"
@@ -4183,10 +4310,10 @@ index 84808b68f..0d24bc3fe 100644
    }
  }
 diff --git a/packages/i18n/src/locales/ru.json b/packages/i18n/src/locales/ru.json
-index 6bbe0113a..f980309b3 100644
+index 0f3659694..312514359 100644
 --- a/packages/i18n/src/locales/ru.json
 +++ b/packages/i18n/src/locales/ru.json
-@@ -7373,7 +7373,15 @@
+@@ -7380,7 +7380,15 @@
        "finance": "Я слежу за платежами, счетами и расходами.",
        "people": "Я помогаю с наймом, адаптацией и вопросами команды.",
        "research": "Я изучаю тему и даю сводку с источниками.",
@@ -4203,7 +4330,7 @@ index 6bbe0113a..f980309b3 100644
      },
      "starters": {
        "clara": {
-@@ -7447,6 +7455,70 @@
+@@ -7454,6 +7462,70 @@
            "b": "Кто ещё не заплатил?",
            "c": "Чего сегодня ждёт каждый клиент?"
          }
@@ -4274,7 +4401,7 @@ index 6bbe0113a..f980309b3 100644
        }
      }
    },
-@@ -21178,6 +21250,38 @@
+@@ -21205,6 +21277,38 @@
          "line": "Ведёт ваших клиентов, пишет предложения и счета и напоминает тем, кто не заплатил.",
          "routine": "Составить список того, чего сегодня ждёт каждый клиент",
          "task": "Напиши короткое предложение для этого клиента:"
@@ -4314,10 +4441,10 @@ index 6bbe0113a..f980309b3 100644
      },
      "channels": {
 diff --git a/packages/i18n/src/locales/ru.source.json b/packages/i18n/src/locales/ru.source.json
-index 84808b68f..0d24bc3fe 100644
+index ee3b5f4cc..eab96d547 100644
 --- a/packages/i18n/src/locales/ru.source.json
 +++ b/packages/i18n/src/locales/ru.source.json
-@@ -49198,5 +49198,173 @@
+@@ -49249,5 +49249,173 @@
    },
    "feedback.offer.askFirst": {
      "value": "Ask before sending"
@@ -4492,10 +4619,10 @@ index 84808b68f..0d24bc3fe 100644
    }
  }
 diff --git a/packages/i18n/src/locales/tr.json b/packages/i18n/src/locales/tr.json
-index 17e5b15dc..3e8759e65 100644
+index 99e1d3c72..feb2b1dbc 100644
 --- a/packages/i18n/src/locales/tr.json
 +++ b/packages/i18n/src/locales/tr.json
-@@ -6902,7 +6902,15 @@
+@@ -6909,7 +6909,15 @@
        "finance": "Ödemeleri, tahsilatları ve harcamaları takip ederim.",
        "people": "İşe alım, oryantasyon ve ekibin sorularında yardım ederim.",
        "research": "Bir konuyu araştırır, kaynaklarıyla bir özet sunarım.",
@@ -4512,7 +4639,7 @@ index 17e5b15dc..3e8759e65 100644
      },
      "starters": {
        "clara": {
-@@ -6976,6 +6984,70 @@
+@@ -6983,6 +6991,70 @@
            "b": "Kim henüz ödemedi?",
            "c": "Bugün her müşteri ne bekliyor?"
          }
@@ -4583,7 +4710,7 @@ index 17e5b15dc..3e8759e65 100644
        }
      }
    },
-@@ -19942,6 +20014,38 @@
+@@ -19969,6 +20041,38 @@
          "line": "Müşterilerini takip eder, teklif ve fatura yazar, ödemeyenlere hatırlatır.",
          "routine": "Her müşterinin bugün ne beklediğini listele",
          "task": "Bu müşteri için kısa bir teklif yaz:"
@@ -4623,10 +4750,10 @@ index 17e5b15dc..3e8759e65 100644
      },
      "channels": {
 diff --git a/packages/i18n/src/locales/tr.source.json b/packages/i18n/src/locales/tr.source.json
-index 84808b68f..0d24bc3fe 100644
+index ee3b5f4cc..eab96d547 100644
 --- a/packages/i18n/src/locales/tr.source.json
 +++ b/packages/i18n/src/locales/tr.source.json
-@@ -49198,5 +49198,173 @@
+@@ -49249,5 +49249,173 @@
    },
    "feedback.offer.askFirst": {
      "value": "Ask before sending"
@@ -4801,10 +4928,10 @@ index 84808b68f..0d24bc3fe 100644
    }
  }
 diff --git a/packages/i18n/src/locales/zh-Hans.json b/packages/i18n/src/locales/zh-Hans.json
-index c9a8bc4e7..3beec0ba6 100644
+index 2b17cbba4..b6c38114a 100644
 --- a/packages/i18n/src/locales/zh-Hans.json
 +++ b/packages/i18n/src/locales/zh-Hans.json
-@@ -6726,7 +6726,15 @@
+@@ -6733,7 +6733,15 @@
        "finance": "我管理付款、收款和开销。",
        "people": "我协助招聘、入职和团队的问题。",
        "research": "我调研一个主题，给出带来源的总结。",
@@ -4821,7 +4948,7 @@ index c9a8bc4e7..3beec0ba6 100644
      },
      "starters": {
        "clara": {
-@@ -6800,6 +6808,70 @@
+@@ -6807,6 +6815,70 @@
            "b": "谁还没付款？",
            "c": "今天每位客户在等什么？"
          }
@@ -4892,7 +5019,7 @@ index c9a8bc4e7..3beec0ba6 100644
        }
      }
    },
-@@ -19571,6 +19643,38 @@
+@@ -19598,6 +19670,38 @@
          "line": "跟进你的客户，撰写方案和发票，并提醒还没付款的人。",
          "routine": "列出每位客户今天在等什么",
          "task": "为这位客户写一份简短方案："
@@ -4932,10 +5059,10 @@ index c9a8bc4e7..3beec0ba6 100644
      },
      "channels": {
 diff --git a/packages/i18n/src/locales/zh-Hans.source.json b/packages/i18n/src/locales/zh-Hans.source.json
-index 84808b68f..0d24bc3fe 100644
+index ee3b5f4cc..eab96d547 100644
 --- a/packages/i18n/src/locales/zh-Hans.source.json
 +++ b/packages/i18n/src/locales/zh-Hans.source.json
-@@ -49198,5 +49198,173 @@
+@@ -49249,5 +49249,173 @@
    },
    "feedback.offer.askFirst": {
      "value": "Ask before sending"
@@ -5110,10 +5237,10 @@ index 84808b68f..0d24bc3fe 100644
    }
  }
 diff --git a/packages/i18n/src/pt-BR.ts b/packages/i18n/src/pt-BR.ts
-index 81284d020..a58094cee 100644
+index 5d0563acb..01ee4b4ef 100644
 --- a/packages/i18n/src/pt-BR.ts
 +++ b/packages/i18n/src/pt-BR.ts
-@@ -7343,6 +7343,14 @@ export const ptBR = {
+@@ -7352,6 +7352,14 @@ export const ptBR = {
        people: "Ajudo com contratação, boas-vindas e dúvidas do time.",
        research: "Pesquiso um assunto e entrego um resumo com fontes.",
        assistant: "Cuido da agenda, dos e-mails e dos lembretes.",
@@ -5128,7 +5255,7 @@ index 81284d020..a58094cee 100644
      },
      /** A personal starter's instructions and first tasks (ADR 0164), as a ready-made role's. */
      starters: {
-@@ -7419,6 +7427,78 @@ export const ptBR = {
+@@ -7428,6 +7436,78 @@ export const ptBR = {
            c: "O que cada cliente espera hoje?",
          },
        },
@@ -5207,7 +5334,7 @@ index 81284d020..a58094cee 100644
      },
    },
    /** A new agent's dialog (ADR 0164): pick on the left, its card edited in place on the right; its chat's band. */
-@@ -20533,6 +20613,38 @@ export const ptBR = {
+@@ -20563,6 +20643,38 @@ export const ptBR = {
          routine: "Listar o que cada cliente está esperando hoje",
          task: "Escreva uma proposta curta para este cliente:",
        },

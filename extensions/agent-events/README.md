@@ -36,6 +36,13 @@ Selecting a starter creates nothing until **Create** is pressed, adds no routine
 and suggests no additional app grants. Existing workspace permissions still apply.
 Synara tools are available only when that connection has been authorized.
 
+The pinned revision includes upstream usage-by-kind reporting and the updated
+right-hand agent routing. The patch also preserves Windows Chrome installation
+locations in desktop launchers and checks standard installation folders when
+environment variables are missing. It does not change browser permissions or
+read personal Chrome profiles. Existing paired runners need their downloaded
+runner refreshed before this detection change applies.
+
 For services posting their own webhooks, the routine still exposes its normal
 address and signature controls. Use narrow instructions, for example:
 
