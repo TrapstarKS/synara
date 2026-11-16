@@ -10,7 +10,15 @@ import { prepareHostedRunnerTools } from "./hostedRunnerTools";
 const MAX_BUNDLE = 32 * 1024 * 1024;
 const MAX_LINE = 1024 * 1024;
 type Tools = { codex: boolean; claude: boolean; commands: boolean };
-type Saved = { origin: string; hash: string; enabled: boolean; tools: Tools; paired: boolean };
+type Saved = {
+  origin: string;
+  hash: string;
+  filename?: string;
+  checkedVersion?: string;
+  enabled: boolean;
+  tools: Tools;
+  paired: boolean;
+};
 type Pending = {
   resolve: (value: unknown) => void;
   reject: (error: Error) => void;
@@ -86,6 +94,8 @@ export class HostedWorkspaceRunner {
   private disposed = false;
   private download: AbortController | null = null;
   private saving: Promise<void> = Promise.resolve();
+  private starting = false;
+  private startGeneration = 0;
 
   constructor(
     private readonly options: {
@@ -93,6 +103,7 @@ export class HostedWorkspaceRunner {
       onState: (state: DesktopHostedRunnerState) => void;
       fetch?: typeof fetch;
       executable?: string;
+      appVersion?: string;
     },
   ) {}
 
@@ -115,8 +126,8 @@ export class HostedWorkspaceRunner {
     this.operation = operation;
     return operation;
   }
-  private save(): Promise<void> {
-    const snapshot = JSON.stringify(this.saved);
+  private save(saved = this.saved): Promise<void> {
+    const snapshot = JSON.stringify(saved);
     const saving = this.saving
       .catch(() => undefined)
       .then(async () => {
@@ -129,44 +140,50 @@ export class HostedWorkspaceRunner {
     return saving;
   }
   async restore(): Promise<void> {
-    try {
-      const file = Path.join(this.options.directory, "connection.json");
-      if ((await FS.stat(file)).size > 4096) return;
-      const value = JSON.parse(await FS.readFile(file, "utf8"));
-      if (
-        !value ||
-        hostedRunnerOrigin(value.origin) !== value.origin ||
-        !/^[a-f0-9]{64}$/.test(value.hash)
-      )
-        return;
-      if (
-        !value.tools ||
-        ["claude", "codex", "commands"].some((key) => typeof value.tools[key] !== "boolean")
-      )
-        return;
-      this.saved = value as Saved;
-      this.saved.paired = value.paired === true;
-      this.emit({
-        status: this.saved.paired ? "stopped" : "missing",
-        origin: value.origin,
-        paired: this.saved.paired,
-      });
-      if (value.enabled === true) await this.serialize(() => this.start());
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
-      this.emit({
-        status: "error",
-        error: "The saved computer connection could not start. Reconnect it.",
-      });
-    }
+    const generation = this.startGeneration;
+    return this.serialize(async () => {
+      try {
+        const file = Path.join(this.options.directory, "connection.json");
+        if ((await FS.stat(file)).size > 4096) return;
+        const value = JSON.parse(await FS.readFile(file, "utf8"));
+        if (
+          !value ||
+          hostedRunnerOrigin(value.origin) !== value.origin ||
+          !/^[a-f0-9]{64}$/.test(value.hash) ||
+          (value.filename !== undefined && value.filename !== `runner-${value.hash}.mjs`) ||
+          (value.checkedVersion !== undefined && typeof value.checkedVersion !== "string")
+        )
+          return;
+        if (
+          !value.tools ||
+          ["claude", "codex", "commands"].some((key) => typeof value.tools[key] !== "boolean")
+        )
+          return;
+        this.saved = value as Saved;
+        this.saved.paired = value.paired === true;
+        this.emit({
+          status: this.saved.paired ? "stopped" : "missing",
+          origin: value.origin,
+          paired: this.saved.paired,
+        });
+        if (value.enabled === true) await this.start(true, generation);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+        this.emit({
+          status: "error",
+          error: "The saved computer connection could not start. Reconnect it.",
+        });
+      }
+    });
   }
   async connect(input: {
     url: string;
     name?: string;
     tools: Tools;
   }): Promise<DesktopHostedRunnerState> {
+    const generation = this.startGeneration;
     return this.serialize(async () => {
-      if (this.disposed) throw new Error("Synara is shutting down");
+      this.checkStart(generation);
       const origin = hostedRunnerOrigin(input?.url);
       if (
         !origin ||
@@ -184,46 +201,14 @@ export class HostedWorkspaceRunner {
       this.emit({ origin, status: "starting", error: null, pairing: null });
       try {
         if (!this.saved || this.saved.origin !== origin) {
-          const home = this.home(origin);
-          await FS.mkdir(home, { recursive: true, mode: 0o700 });
-          this.download = new AbortController();
-          const response = await (this.options.fetch ?? fetch)(
-            `${origin}/runner/agentes-runner.mjs`,
-            {
-              redirect: "error",
-              signal: AbortSignal.any([this.download.signal, AbortSignal.timeout(30_000)]),
-              credentials: "omit",
-            },
-          );
-          if (!response.ok || !response.body)
-            throw new Error("The workspace runner download failed");
-          const chunks: Uint8Array[] = [];
-          let bytes = 0;
-          const reader = response.body.getReader();
-          try {
-            while (true) {
-              const chunk = await reader.read();
-              if (chunk.done) break;
-              bytes += chunk.value.byteLength;
-              if (bytes > MAX_BUNDLE) {
-                await reader.cancel();
-                throw new Error("The workspace runner is too large");
-              }
-              chunks.push(chunk.value);
-            }
-          } finally {
-            reader.releaseLock();
-          }
-          const bundle = Buffer.concat(chunks);
-          if (!bundle.length) throw new Error("The workspace runner download was empty");
-          const hash = createHash("sha256").update(bundle).digest("hex");
-          await FS.writeFile(Path.join(home, "runner.mjs"), bundle, { mode: 0o600 });
-          this.saved = { origin, hash, enabled: false, tools: input.tools, paired: false };
-          this.download = null;
-          await this.save();
+          const bundle = await this.downloadBundle(origin);
+          this.checkStart(generation);
+          this.saved = { origin, ...bundle, enabled: false, tools: input.tools, paired: false };
+          await this.start(false, generation);
+          if (this.options.appVersion) this.saved.checkedVersion = this.options.appVersion;
         }
         this.saved.tools = input.tools;
-        await this.start();
+        await this.start(true, generation);
         const status = (await this.request({ type: "status" })) as { paired?: boolean };
         if (status.paired) await this.applyTools(input.tools);
         else {
@@ -250,18 +235,118 @@ export class HostedWorkspaceRunner {
       }
     });
   }
-  private async start(): Promise<void> {
+  private checkStart(generation: number): void {
     if (this.disposed) throw new Error("Synara is shutting down");
-    if (this.child) return this.ready ?? Promise.resolve();
-    const saved = this.saved;
-    if (!saved) throw new Error("Connect this computer first");
-    const home = this.home();
-    const entry = Path.join(home, "runner.mjs");
+    if (generation !== this.startGeneration)
+      throw new Error("The workspace runner start was canceled");
+  }
+  private async downloadBundle(origin: string): Promise<{ hash: string; filename: string }> {
+    const home = this.home(origin);
+    const controller = new AbortController();
+    this.download = controller;
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(30_000)]);
+    try {
+      await FS.mkdir(home, { recursive: true, mode: 0o700 });
+      signal.throwIfAborted();
+      const response = await (this.options.fetch ?? fetch)(`${origin}/runner/agentes-runner.mjs`, {
+        redirect: "error",
+        signal,
+        credentials: "omit",
+      });
+      if (
+        !response.ok ||
+        !response.body ||
+        (response.url && new URL(response.url).origin !== origin)
+      )
+        throw new Error("The workspace runner download failed");
+      const chunks: Uint8Array[] = [];
+      let bytes = 0;
+      const reader = response.body.getReader();
+      try {
+        while (true) {
+          signal.throwIfAborted();
+          const chunk = await reader.read();
+          if (chunk.done) break;
+          bytes += chunk.value.byteLength;
+          if (bytes > MAX_BUNDLE) {
+            await reader.cancel();
+            throw new Error("The workspace runner is too large");
+          }
+          chunks.push(chunk.value);
+        }
+      } finally {
+        reader.releaseLock();
+      }
+      signal.throwIfAborted();
+      const bundle = Buffer.concat(chunks);
+      if (!bundle.length) throw new Error("The workspace runner download was empty");
+      const hash = createHash("sha256").update(bundle).digest("hex");
+      const filename = `runner-${hash}.mjs`;
+      const entry = Path.join(home, filename);
+      await FS.writeFile(`${entry}.tmp`, bundle, { mode: 0o600 });
+      signal.throwIfAborted();
+      await FS.rename(`${entry}.tmp`, entry);
+      return { hash, filename };
+    } catch (error) {
+      if (controller.signal.aborted) throw new Error("The workspace runner download was canceled");
+      throw error;
+    } finally {
+      this.download = null;
+    }
+  }
+  private async verifiedEntry(saved: Saved): Promise<string> {
+    const entry = Path.join(this.home(saved.origin), saved.filename ?? "runner.mjs");
     if ((await FS.stat(entry)).size > MAX_BUNDLE)
       throw new Error("The cached workspace runner is too large");
     const content = await FS.readFile(entry);
     if (createHash("sha256").update(content).digest("hex") !== saved.hash)
       throw new Error("The workspace runner changed on disk. Reconnect after reviewing it.");
+    return entry;
+  }
+  private async start(refresh = true, generation = this.startGeneration): Promise<void> {
+    this.checkStart(generation);
+    if (this.closing) await this.closing;
+    this.checkStart(generation);
+    if (this.child) return this.ready ?? Promise.resolve();
+    const saved = this.saved;
+    if (!saved) throw new Error("Connect this computer first");
+    await this.verifiedEntry(saved);
+    this.checkStart(generation);
+    if (refresh && this.options.appVersion && saved.checkedVersion !== this.options.appVersion) {
+      let bundle: { hash: string; filename: string } | undefined;
+      try {
+        bundle = await this.downloadBundle(saved.origin);
+      } catch (error) {
+        if (
+          this.disposed ||
+          generation !== this.startGeneration ||
+          (error instanceof Error && error.message === "The workspace runner download was canceled")
+        )
+          throw error;
+      }
+      if (bundle) {
+        const candidate = { ...saved, ...bundle, checkedVersion: this.options.appVersion };
+        try {
+          const status = await this.launch(candidate, generation);
+          this.starting = true;
+          await this.save(candidate);
+          this.saved = candidate;
+          this.readStatus(status);
+          return;
+        } catch (error) {
+          await this.stopChild();
+          this.saved = saved;
+          this.checkStart(generation);
+        } finally {
+          this.starting = false;
+        }
+      }
+    }
+    this.readStatus(await this.launch(saved, generation));
+  }
+  private async launch(saved: Saved, generation: number): Promise<unknown> {
+    const entry = await this.verifiedEntry(saved);
+    const home = this.home(saved.origin);
     await FS.mkdir(Path.join(home, "profile"), { recursive: true, mode: 0o700 });
     const stateHome = Path.join(home, "state");
     await FS.mkdir(stateHome, { recursive: true, mode: 0o700 });
@@ -278,6 +363,8 @@ export class HostedWorkspaceRunner {
       home,
       hostedRunnerEnvironment(Path.join(home, "profile")),
     );
+    this.checkStart(generation);
+    this.starting = true;
     this.emit({ status: "starting", error: null });
     const ready = new Promise<void>((resolve, reject) => {
       this.readyResolve = resolve;
@@ -300,6 +387,7 @@ export class HostedWorkspaceRunner {
       this.ready = null;
       this.readyResolve = null;
       this.readyReject = null;
+      this.starting = false;
       throw error;
     }
     this.child = child;
@@ -317,6 +405,7 @@ export class HostedWorkspaceRunner {
     );
     child.stdout.setEncoding("utf8");
     child.stdout.on("data", (chunk: string) => {
+      if (this.child !== child) return;
       buffer += chunk;
       if (buffer.length > MAX_LINE && !buffer.includes("\n")) {
         fail(new Error("The workspace runner returned an oversized message"));
@@ -355,8 +444,24 @@ export class HostedWorkspaceRunner {
       this.pending.clear();
       if (!this.closing) this.emit({ status: "error", error: error.message });
     });
-    await ready.finally(() => clearTimeout(timeout));
-    await this.request({ type: "status" }).then((status) => this.readStatus(status));
+    try {
+      await ready;
+      const status = await this.request({ type: "status" });
+      if (
+        !status ||
+        typeof status !== "object" ||
+        typeof (status as { paired?: unknown }).paired !== "boolean"
+      )
+        throw new Error("The workspace runner returned an invalid status");
+      this.checkStart(generation);
+      return status;
+    } catch (error) {
+      await this.stopChild();
+      throw error;
+    } finally {
+      clearTimeout(timeout);
+      this.starting = false;
+    }
   }
   private receive(raw: unknown): void {
     if (!raw || typeof raw !== "object") throw new Error("Invalid control frame");
@@ -386,6 +491,7 @@ export class HostedWorkspaceRunner {
           ),
         );
     } else if (msg.type === "event") {
+      if (this.starting) return;
       const event = msg.event;
       if (event?.kind === "status") this.readStatus(event.status);
       if (event?.kind === "pair.code") {
@@ -513,9 +619,10 @@ export class HostedWorkspaceRunner {
     });
   }
   resume(): Promise<DesktopHostedRunnerState> {
+    const generation = this.startGeneration;
     return this.serialize(async () => {
       if (!this.saved) throw new Error("Connect this computer first");
-      await this.start();
+      await this.start(true, generation);
       this.readStatus(await this.request({ type: "status" }));
       if (!this.state.paired) {
         await this.stopChild();
@@ -530,6 +637,7 @@ export class HostedWorkspaceRunner {
     });
   }
   stop(): Promise<DesktopHostedRunnerState> {
+    this.startGeneration++;
     this.download?.abort();
     return this.serialize(async () => {
       if (this.saved) {
@@ -543,6 +651,7 @@ export class HostedWorkspaceRunner {
     });
   }
   disconnect(): Promise<DesktopHostedRunnerState> {
+    this.startGeneration++;
     this.download?.abort();
     return this.serialize(async () => {
       if (this.saved) {
@@ -596,6 +705,7 @@ export class HostedWorkspaceRunner {
   }
   async dispose(): Promise<void> {
     this.disposed = true;
+    this.startGeneration++;
     this.download?.abort();
     await this.operation.catch(() => undefined);
     await this.stopChild();

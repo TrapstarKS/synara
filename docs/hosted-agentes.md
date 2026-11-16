@@ -33,8 +33,10 @@ and devices. Those features still use agentes.chat’s own permissions.
 On desktop, **This computer** pairs an app-managed runner with that workspace.
 Choose local commands, Codex and/or Claude Code before enrolling, then approve
 the pairing in the workspace. Synara downloads the runner from the chosen HTTPS
-origin, stores its hash and checks that hash on subsequent launches. It does not
-automatically update downloaded runner code. Each origin gets a separate private
+origin, stores its hash and checks that hash on subsequent launches. After a
+Synara update, it refreshes the runner from that same origin on the next start.
+The previous runner remains available if downloading or starting its replacement
+fails; pairing, permissions and local profiles are retained. Each origin gets a separate private
 profile and working directory; Synara never copies its provider credentials.
 Installed local provider CLIs and separate logins are required to use local AI.
 Screen control, browser control and interactive terminals are not supported by

@@ -36,14 +36,15 @@ describe("hosted workspace runner", () => {
     await Promise.all(managers.splice(0).map((runner) => runner.dispose()));
     await FS.rm(directory, { recursive: true, force: true });
   });
-  function manager(bundle = source) {
-    const download = vi.fn(async () => new Response(bundle));
+  function manager(bundle = source, appVersion?: string) {
+    const download = vi.fn<typeof fetch>(async () => new Response(bundle));
     const onState = vi.fn();
     const runner = new HostedWorkspaceRunner({
       directory,
       fetch: download,
       executable: process.execPath,
       onState,
+      ...(appVersion ? { appVersion } : {}),
     });
     managers.push(runner);
     return { runner, download, onState };
@@ -52,6 +53,37 @@ describe("hosted workspace runner", () => {
     url: "https://workspace.example/",
     tools: { codex: false, claude: false, commands: false },
   };
+  const pairedSource = source.replace(
+    "paired:false,connection:'unpaired'",
+    "paired:fs.existsSync(path.join(home,'paired')),connection:'online'",
+  );
+  async function seedSaved(bundle = pairedSource, checkedVersion?: string) {
+    const origin = "https://workspace.example";
+    const home = Path.join(
+      directory,
+      createHash("sha256").update(origin).digest("hex").slice(0, 24),
+    );
+    await FS.mkdir(Path.join(home, "state"), { recursive: true });
+    await FS.mkdir(Path.join(home, "profile", ".codex"), { recursive: true });
+    await FS.writeFile(Path.join(home, "runner.mjs"), bundle);
+    await FS.writeFile(Path.join(home, "state", "paired"), "yes");
+    await FS.writeFile(Path.join(home, "state", "token"), "paired-token");
+    await FS.writeFile(Path.join(home, "state", "grants.json"), '{"browser":true}');
+    await FS.writeFile(Path.join(home, "profile", ".codex", "auth.json"), "profile-auth");
+    const saved = {
+      origin,
+      hash: createHash("sha256").update(bundle).digest("hex"),
+      enabled: true,
+      tools: { codex: true, claude: false, commands: true },
+      paired: true,
+      ...(checkedVersion ? { checkedVersion } : {}),
+    };
+    await FS.writeFile(Path.join(directory, "connection.json"), JSON.stringify(saved));
+    return { home, saved };
+  }
+  async function readSaved() {
+    return JSON.parse(await FS.readFile(Path.join(directory, "connection.json"), "utf8"));
+  }
 
   it("strips inherited credentials and keeps profiles separate", () => {
     const env = hostedRunnerEnvironment("/isolated", {
@@ -131,7 +163,8 @@ describe("hosted workspace runner", () => {
       .update("https://workspace.example")
       .digest("hex")
       .slice(0, 24);
-    await FS.appendFile(Path.join(directory, folder, "runner.mjs"), "\n//changed");
+    const saved = await readSaved();
+    await FS.appendFile(Path.join(directory, folder, saved.filename), "\n//changed");
     await expect(runner.connect(input)).rejects.toThrow("changed on disk");
     expect(download).toHaveBeenCalledTimes(1);
     expect(runner.getState().status).toBe("error");
@@ -140,6 +173,214 @@ describe("hosted workspace runner", () => {
   it("rejects incompatible control protocols before pairing", async () => {
     const { runner } = manager(source.replace("control:1", "control:2"));
     await expect(runner.connect(input)).rejects.toThrow("Unsupported workspace runner protocol");
+  });
+
+  it("refreshes legacy cached runners after an app update without changing pairing or permissions", async () => {
+    const { home, saved } = await seedSaved();
+    const updated = pairedSource.replace("version:'fixture'", "version:'updated'");
+    const { runner, download } = manager(updated, "2.0.0");
+    await runner.restore();
+    expect(runner.getState()).toMatchObject({
+      paired: true,
+      status: "connected",
+      version: "updated",
+    });
+    expect(download).toHaveBeenCalledTimes(1);
+    const persisted = await readSaved();
+    expect(persisted).toMatchObject({
+      ...saved,
+      hash: createHash("sha256").update(updated).digest("hex"),
+      checkedVersion: "2.0.0",
+    });
+    expect(persisted.filename).toBe(`runner-${persisted.hash}.mjs`);
+    expect(await FS.readFile(Path.join(home, "runner.mjs"), "utf8")).toBe(pairedSource);
+    expect(await FS.readFile(Path.join(home, "state", "token"), "utf8")).toBe("paired-token");
+    expect(await FS.readFile(Path.join(home, "state", "grants.json"), "utf8")).toBe(
+      '{"browser":true}',
+    );
+    expect(await FS.readFile(Path.join(home, "profile", ".codex", "auth.json"), "utf8")).toBe(
+      "profile-auth",
+    );
+    const requests = await FS.readFile(Path.join(home, "state", "requests.jsonl"), "utf8");
+    expect(requests).not.toMatch(/"type":"(?:pair.start|unpair|tools.set)"/);
+    await runner.dispose();
+    const next = manager(updated, "2.0.0");
+    await next.runner.restore();
+    expect(next.runner.getState().version).toBe("updated");
+    expect(next.download).not.toHaveBeenCalled();
+  });
+
+  it("checks unchanged bundles once per app version, including later versions", async () => {
+    const { saved } = await seedSaved();
+    const first = manager(pairedSource, "2.0.0");
+    await first.runner.restore();
+    expect(await readSaved()).toMatchObject({ hash: saved.hash, checkedVersion: "2.0.0" });
+    await first.runner.stop();
+    await first.runner.resume();
+    expect(first.download).toHaveBeenCalledTimes(1);
+    await first.runner.dispose();
+    const next = manager(pairedSource, "3.0.0");
+    await next.runner.restore();
+    expect(next.download).toHaveBeenCalledTimes(1);
+    expect(await readSaved()).toMatchObject({ hash: saved.hash, checkedVersion: "3.0.0" });
+  });
+
+  it("keeps the previous connection checkpoint until the new runner reports its status", async () => {
+    const { home, saved } = await seedSaved();
+    const updated = pairedSource.replace(
+      "if(m.type==='pair.start')",
+      "if(m.type==='status'){fs.writeFileSync(path.join(home,'status-requested'),'yes');const timer=setInterval(()=>{if(fs.existsSync(path.join(home,'release-status'))){clearInterval(timer);out({type:'reply',id:m.id,ok:true,data:status});}},5);return;}\nif(m.type==='pair.start')",
+    );
+    const { runner } = manager(updated, "2.0.0");
+    const restoring = runner.restore();
+    await vi.waitFor(async () =>
+      expect(await FS.readFile(Path.join(home, "state", "status-requested"), "utf8")).toBe("yes"),
+    );
+    expect(await readSaved()).toEqual(saved);
+    expect(await FS.readFile(Path.join(home, "runner.mjs"), "utf8")).toBe(pairedSource);
+    await FS.writeFile(Path.join(home, "state", "release-status"), "yes");
+    await restoring;
+    expect(await readSaved()).toMatchObject({ checkedVersion: "2.0.0" });
+  });
+
+  it("rejects a tampered legacy cache before downloading a replacement", async () => {
+    const { home, saved } = await seedSaved();
+    await FS.appendFile(Path.join(home, "runner.mjs"), "\n// tampered");
+    const { runner, download } = manager(pairedSource, "2.0.0");
+    await runner.restore();
+    expect(runner.getState().status).toBe("error");
+    expect(download).not.toHaveBeenCalled();
+    expect(await readSaved()).toEqual(saved);
+    expect(await FS.stat(Path.join(home, "state", "requests.jsonl")).catch(() => null)).toBeNull();
+  });
+
+  it.each(["network", "oversized", "redirect"])(
+    "keeps the trusted runner and retries after a %s download failure",
+    async (failure) => {
+      const { saved } = await seedSaved();
+      const { runner, download } = manager(pairedSource, "2.0.0");
+      if (failure === "network") download.mockRejectedValueOnce(new Error("offline"));
+      if (failure === "oversized")
+        download.mockResolvedValueOnce(new Response(new Uint8Array(32 * 1024 * 1024 + 1)));
+      if (failure === "redirect") {
+        const response = new Response(pairedSource);
+        Object.defineProperty(response, "url", { value: "https://other.example/runner.mjs" });
+        download.mockResolvedValueOnce(response);
+      }
+      await runner.restore();
+      expect(runner.getState()).toMatchObject({
+        paired: true,
+        status: "connected",
+        version: "fixture",
+      });
+      expect(await readSaved()).toEqual(saved);
+      await runner.stop();
+      await runner.resume();
+      expect(download).toHaveBeenCalledTimes(2);
+      expect(await readSaved()).toMatchObject({ checkedVersion: "2.0.0" });
+    },
+  );
+
+  it.each(["protocol", "status"])(
+    "rolls back an update with an invalid %s without persisting its hash",
+    async (failure) => {
+      const { home, saved } = await seedSaved();
+      const updated =
+        failure === "protocol"
+          ? pairedSource.replace("control:1", "control:2")
+          : pairedSource.replace("m.type==='status'?status:{}", "m.type==='status'?{}:{}");
+      const { runner, download } = manager(updated, "2.0.0");
+      await runner.restore();
+      expect(runner.getState()).toMatchObject({
+        paired: true,
+        status: "connected",
+        version: "fixture",
+      });
+      expect(await readSaved()).toEqual(saved);
+      expect(await FS.readFile(Path.join(home, "state", "token"), "utf8")).toBe("paired-token");
+      await runner.stop();
+      download.mockResolvedValueOnce(new Response(pairedSource));
+      await runner.resume();
+      expect(download).toHaveBeenCalledTimes(2);
+      expect(await readSaved()).toMatchObject({ checkedVersion: "2.0.0" });
+    },
+  );
+
+  it("keeps the old checkpoint and runner when committing the downloaded runner fails", async () => {
+    const { saved } = await seedSaved();
+    await FS.mkdir(Path.join(directory, "connection.json.tmp"));
+    const updated = pairedSource.replace("version:'fixture'", "version:'updated'");
+    const { runner, download } = manager(updated, "2.0.0");
+    await runner.restore();
+    expect(runner.getState()).toMatchObject({
+      paired: true,
+      status: "connected",
+      version: "fixture",
+    });
+    expect(await readSaved()).toEqual(saved);
+    await FS.rmdir(Path.join(directory, "connection.json.tmp"));
+    await runner.stop();
+    await runner.resume();
+    expect(download).toHaveBeenCalledTimes(2);
+    expect(runner.getState().version).toBe("updated");
+    expect(await readSaved()).toMatchObject({ checkedVersion: "2.0.0" });
+  });
+
+  it("cancels a refresh when stopped without starting a child or marking the version checked", async () => {
+    const { home, saved } = await seedSaved();
+    const { runner, download } = manager(pairedSource, "2.0.0");
+    let started!: () => void;
+    const downloading = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    download.mockImplementationOnce(async (_url, options) => {
+      started();
+      return new Promise<Response>((_resolve, reject) =>
+        options!.signal!.addEventListener("abort", () => reject(new Error("aborted")), {
+          once: true,
+        }),
+      );
+    });
+    const restoring = runner.restore();
+    await downloading;
+    await runner.stop();
+    await restoring;
+    expect(runner.getState()).toMatchObject({ paired: true, status: "stopped" });
+    expect(await readSaved()).toEqual({ ...saved, enabled: false });
+    expect(await FS.stat(Path.join(home, "state", "requests.jsonl")).catch(() => null)).toBeNull();
+  });
+
+  it("does not restart the old runner when shutdown cancels a refresh", async () => {
+    const { home, saved } = await seedSaved();
+    const { runner, download } = manager(pairedSource, "2.0.0");
+    let started!: () => void;
+    const downloading = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    download.mockImplementationOnce(async (_url, options) => {
+      started();
+      return new Promise<Response>((_resolve, reject) =>
+        options!.signal!.addEventListener("abort", () => reject(new Error("aborted")), {
+          once: true,
+        }),
+      );
+    });
+    const restoring = runner.restore();
+    await downloading;
+    await runner.dispose();
+    await restoring;
+    expect(await readSaved()).toEqual(saved);
+    expect(await FS.stat(Path.join(home, "state", "requests.jsonl")).catch(() => null)).toBeNull();
+  });
+
+  it("serializes restore with an immediate stop before any download or child startup", async () => {
+    const { home, saved } = await seedSaved();
+    const { runner, download } = manager(pairedSource, "2.0.0");
+    await Promise.all([runner.restore(), runner.stop()]);
+    expect(runner.getState()).toMatchObject({ paired: true, status: "stopped" });
+    expect(download).not.toHaveBeenCalled();
+    expect(await readSaved()).toEqual({ ...saved, enabled: false });
+    expect(await FS.stat(Path.join(home, "state", "requests.jsonl")).catch(() => null)).toBeNull();
   });
 
   it("pairs with every tool off before applying the explicit local selection", async () => {

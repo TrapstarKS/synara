@@ -2691,6 +2691,7 @@ function getHostedWorkspaceNotifications(): HostedWorkspaceNotifications {
 function getHostedWorkspaceRunner(): HostedWorkspaceRunner {
   hostedWorkspaceRunner ??= new HostedWorkspaceRunner({
     directory: Path.join(BASE_DIR, "hosted-runner"),
+    appVersion: app.getVersion(),
     onState: (state) => mainWindow?.webContents.send(IPC.hostedWorkspace.runner.state, state),
   });
   return hostedWorkspaceRunner;
