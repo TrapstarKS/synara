@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.0.38] — 2026-11-16
+
+### Fixed
+
+- Wait for the hosted computer runner and mobile companion to close before handing a Windows update to the installer, preserving pairing and restoring the connections if installation fails.
+- Open the latest release downloads from the manual-update fallback for the fork’s GitLab feed.
+- Let hosted agents use the computer’s existing CLI login by default and keep the real macOS home available for Keychain access; separately added accounts retain their own configuration directories.
+
 ## [1.0.37] — 2026-11-16
 
 ### Fixed
