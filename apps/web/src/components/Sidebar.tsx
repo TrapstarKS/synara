@@ -9,6 +9,7 @@ import {
 import { WorkspaceProjectItem, WorkspaceThreadRow } from "./hosts/WorkspaceProjects";
 import { RemoteComputerPicker } from "./hosts/RemoteComputerPicker";
 import { SidebarProjectRowContent } from "./SidebarProjectRowContent";
+import { installLongPressContextMenu } from "./sidebarThreadRowGestures";
 import {
   readAvailableWorkspaceNavigation,
   useWorkspaceSessions,
@@ -7765,6 +7766,7 @@ export default function Sidebar() {
             return;
           }
           void navigate({ to: "/bots" });
+          if (isMobile) setOpenMobile(false);
         },
       };
     }
@@ -7776,6 +7778,8 @@ export default function Sidebar() {
       onSelect: () => {
         selectRailRouteItem(id);
         item.onClick();
+        // Automations lists its entries in the drawer panel, so the drawer stays for the pick.
+        if (isMobile && id !== "automations") setOpenMobile(false);
       },
       onMouseEnter: item.onMouseEnter,
       onFocus: item.onFocus,
@@ -8087,8 +8091,16 @@ export default function Sidebar() {
       ) : null}
       {/* Phones show the sidebar as a sheet over the shell, so the rail rides inside it,
           beside the panel. On desktop both wrappers vanish (`contents`) and the rail is
-          portaled into the shell instead. */}
-      <div className={isMobile ? "flex min-h-0 flex-1" : "contents"}>
+          portaled into the shell instead. A long-press there opens the row's context menu,
+          so the drawer drops iOS text selection, link callouts, and touch drag lifts. */}
+      <div
+        ref={isMobile ? installLongPressContextMenu : undefined}
+        className={
+          isMobile
+            ? "flex min-h-0 flex-1 select-none [-webkit-touch-callout:none] pointer-coarse:**:[-webkit-user-drag:none]"
+            : "contents"
+        }
+      >
         {isMobile ? (
           <div ref={setMobileRailElement} className="flex shrink-0">
             <AppRail {...appRailProps} />
@@ -8137,6 +8149,7 @@ export default function Sidebar() {
                         target: options?.target,
                       }),
                     });
+                    if (isMobile) setOpenMobile(false);
                   }}
                 />
               </SidebarGroup>

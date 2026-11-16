@@ -520,7 +520,10 @@ export function SidebarGroupsSurface({
                     <SidebarMenuSubButton
                       render={<div role="button" tabIndex={0} />}
                       size="sm"
-                      className={cn("text-muted-foreground", SIDEBAR_ROW_LABEL_TEXT_CLASS_NAME)}
+                      className={cn(
+                        "text-muted-foreground max-md:pr-20",
+                        SIDEBAR_ROW_LABEL_TEXT_CLASS_NAME,
+                      )}
                       aria-label={t("workspace:archivedHub", {
                         value0: resolveSidebarProjectRowLabel(project),
                       })}
@@ -541,7 +544,7 @@ export function SidebarGroupsSurface({
                       type="button"
                       className={cn(
                         "sidebar-icon-button absolute right-1.5 top-1/2 z-20 -translate-y-1/2 cursor-pointer rounded-sm px-1 text-ui-xs text-muted-foreground transition-opacity hover:text-foreground focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-ring",
-                        "pointer-events-none opacity-0 md:group-hover/archived-row:pointer-events-auto md:group-hover/archived-row:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100",
+                        "pointer-events-none opacity-0 max-md:pointer-events-auto max-md:opacity-100 md:group-hover/archived-row:pointer-events-auto md:group-hover/archived-row:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100",
                       )}
                       aria-label={t("workspace:unarchive", {
                         value0: resolveSidebarProjectRowLabel(project),
