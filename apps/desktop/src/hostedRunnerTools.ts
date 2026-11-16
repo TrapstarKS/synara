@@ -18,10 +18,10 @@ export function hostedRunnerAccountEnvironment(
       : source[name]
     )?.trim();
   const configKeys = ["CODEX_HOME", "CLAUDE_CONFIG_DIR", "CLAUDE_SECURESTORAGE_CONFIG_DIR"];
-  const restoredKeys = ["HOME", "USERPROFILE", ...configKeys];
-  if (platform === "win32") restoredKeys.push("APPDATA", "LOCALAPPDATA");
+  // The isolated profile's AppData folders are never created; only Windows gets native ones back.
+  const restoredKeys = new Set(["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", ...configKeys]);
   for (const key of Object.keys(result)) {
-    if (restoredKeys.includes(platform === "win32" ? key.toUpperCase() : key)) delete result[key];
+    if (restoredKeys.has(platform === "win32" ? key.toUpperCase() : key)) delete result[key];
   }
   result.HOME = nativeHome;
   result.USERPROFILE = nativeHome;
