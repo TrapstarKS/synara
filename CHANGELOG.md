@@ -1,5 +1,22 @@
 # Changelog
 
+## [1.0.36] — 2026-11-16
+
+### Added
+
+- Request an exact Opus 5.5 subagent from an older Opus conversation with `@opus-5.5(task)`.
+- Eight editable hosted agent starters for game updates, bug triage, code review, upstream changes, releases, infrastructure, inbox triage and focused context.
+
+### Changed
+
+- Show the bot name and message preview in desktop notifications, with direct links to conversations and a five-second refresh interval.
+- Align the hosted workspace with agentes.chat revision `8c1065e79`, preserving Synara event sources and workflow starters.
+
+### Fixed
+
+- Preserve Windows Chrome installation paths in isolated computer connections and detect standard installations when environment variables are missing.
+- Keep bot alerts enabled for other conversations while the notification inbox is open.
+
 ## [1.0.35] — 2026-11-15
 
 ### Added
