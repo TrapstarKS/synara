@@ -22,7 +22,11 @@ export function preserveDependencyDiagnostics(env: NodeJS.ProcessEnv): boolean {
 
 export function createDesktopBundleFilePatterns(
   platform: "mac" | "linux" | "win",
-  options: { readonly diagnostics?: boolean; readonly linuxGlibc?: boolean } = {},
+  options: {
+    readonly arch?: "arm64" | "x64" | "universal";
+    readonly diagnostics?: boolean;
+    readonly linuxGlibc?: boolean;
+  } = {},
 ): string[] {
   const files = [
     "**/*",
@@ -36,11 +40,26 @@ export function createDesktopBundleFilePatterns(
   // interchangeable; retain both same-platform architectures for universal Mac.
   if (platform !== "mac") files.push("!node_modules/node-pty/prebuilds/darwin-*/**");
   if (platform !== "win") files.push("!node_modules/node-pty/prebuilds/win32-*/**");
+  // Windows Electron loads prebuilds/win32-<its own arch>, even under emulation.
+  if (platform === "win" && options.arch === "x64") {
+    files.push("!node_modules/node-pty/prebuilds/win32-arm64/**");
+  }
+  if (platform === "win" && options.arch === "arm64") {
+    files.push("!node_modules/node-pty/prebuilds/win32-x64/**");
+  }
   files.push("!node_modules/node-pty/lib/*.test.js");
-  // MSVC leaves incremental-link inputs and build logs next to the rebuilt
-  // addon. These are build products, not DLLs, executables, or native addons.
+  // node-pty is unpacked from ASAR, so every file it keeps is written loose to
+  // disk by the installer. At runtime it loads only lib/**/*.js and the
+  // binaries loadNativeModule resolves from build/Release or prebuilds:
+  // pty/conpty/conpty_console_list .node, winpty.dll, winpty-agent.exe,
+  // conpty/{conpty.dll,OpenConsole.exe} and spawn-helper. winpty sources (with
+  // .sh/.ps1/.bat/.py helpers), C++ sources, install scripts, third_party
+  // conpty copies and gyp/MSVC outputs are build inputs that only add
+  // antivirus heuristic surface.
   files.push(
-    "!node_modules/node-pty/build/**/*.{iobj,ipdb,tlog,vcxproj,filters,recipe,lastbuildstate,exp,lib}",
+    "!node_modules/node-pty/{binding.gyp,deps,node-addon-api,scripts,src,third_party,typings}{,/**}",
+    "!node_modules/node-pty/build/**",
+    "node_modules/node-pty/build/Release/{*.node,*.dll,*.exe,spawn-helper,conpty/*}",
   );
 
   // All icon preferences for the target OS and the menu fallback remain intact.

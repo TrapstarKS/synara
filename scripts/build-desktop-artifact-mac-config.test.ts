@@ -319,6 +319,7 @@ describe("createDesktopPlatformBuildConfig", () => {
     assert.equal(WINDOWS_INSTALLER_GUID, "368107a8-afe6-5db5-ab3b-d4f331684868");
     assert.deepStrictEqual(win.nsis, {
       guid: WINDOWS_INSTALLER_GUID,
+      packElevateHelper: false,
     });
     assert.deepStrictEqual(win.win, {
       target: ["nsis"],

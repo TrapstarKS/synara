@@ -8,10 +8,33 @@ import {
 // These are the real platform preference names, not a second copy of the UI map.
 import { desktopAppIconResourceName } from "../apps/desktop/src/desktopAppIcon.ts";
 
-import { matchesGlob } from "node:path";
+import { realpathSync } from "node:fs";
+import { createRequire } from "node:module";
+
+// Use electron-builder's own matcher: the last matching pattern wins, and a
+// rejected directory prunes everything below it.
+const { FileMatcher } = createRequire(
+  realpathSync(createRequire(import.meta.url).resolve("electron-builder/package.json")),
+)("app-builder-lib/out/fileMatcher") as {
+  FileMatcher: new (
+    from: string,
+    to: string,
+    expand: (pattern: string) => string,
+    patterns: string[],
+  ) => { createFilter(): (file: string, stat: { isDirectory(): boolean }) => boolean };
+};
 
 function excluded(path: string, patterns: string[]): boolean {
-  return patterns.some((pattern) => pattern.startsWith("!") && matchesGlob(path, pattern.slice(1)));
+  const filter = new FileMatcher("/stage", "/stage", (pattern) => pattern, patterns).createFilter();
+  const segments = path.split("/");
+  // Packages are walked from their own root, below the top-level node_modules.
+  return !segments.every(
+    (_, index) =>
+      (index === 0 && segments[0] === "node_modules") ||
+      filter(`/stage/${segments.slice(0, index + 1).join("/")}`, {
+        isDirectory: () => index < segments.length - 1,
+      }),
+  );
 }
 
 describe("desktop bundle file selection", () => {
@@ -123,34 +146,94 @@ describe("desktop bundle file selection", () => {
     }
   });
 
-  it("removes MSVC build intermediates, not terminal runtime binaries", () => {
-    const patterns = createDesktopBundleFilePatterns("win");
-    for (const file of [
-      "build/Release/winpty-agent.iobj",
-      "build/Release/pty.ipdb",
-      "build/deps/winpty/src/Release/obj/winpty/winpty.tlog/CL.read.1.tlog",
-      "build/pty.vcxproj",
-      "build/Release/pty.lib",
-    ]) {
-      expect(excluded(`node_modules/node-pty/${file}`, patterns), file).toBe(true);
-    }
-    for (const file of [
-      "build/Release/conpty.node",
-      "build/Release/winpty.dll",
-      "build/Release/winpty-agent.exe",
-      "third_party/conpty/1.23.251008001/win10-x64/OpenConsole.exe",
-    ]) {
-      expect(excluded(`node_modules/node-pty/${file}`, patterns), file).toBe(false);
-    }
+  // node-pty is unpacked from ASAR, so everything kept here lands loose on disk.
+  const NODE_PTY_RUNTIME = [
+    "package.json",
+    "LICENSE",
+    "lib/index.js",
+    "lib/conpty_console_list_agent.js",
+    "lib/shared/conout.js",
+    "lib/worker/conoutSocketWorker.js",
+  ];
+  const NODE_PTY_BUILD_INPUTS = [
+    "binding.gyp",
+    "deps/winpty/misc/build32.sh",
+    "deps/winpty/misc/ConinMode.ps1",
+    "deps/winpty/misc/DebugServer.py",
+    "deps/winpty/vcbuild.bat",
+    "src/win/conpty.h",
+    "src/index.ts",
+    "scripts/post-install.js",
+    "third_party/conpty/1.23.251008001/win10-x64/OpenConsole.exe",
+    "typings/node-pty.d.ts",
+    "node-addon-api/node_addon_api.Makefile",
+    "lib/terminal.test.js",
+    "build/pty.vcxproj",
+    "build/Release/pty.pdb",
+    "build/Release/pty.lib",
+    "build/Release/winpty-agent.iobj",
+    "build/Release/obj/conpty/conpty.log",
+    "build/deps/winpty/src/Release/obj/winpty/winpty.tlog/CL.read.1.tlog",
+    "build/Release/node-addon-api/node_addon_api_except.stamp",
+  ];
+  const WINDOWS_PTY_BINARIES = [
+    "conpty.node",
+    "conpty_console_list.node",
+    "pty.node",
+    "winpty.dll",
+    "winpty-agent.exe",
+    "conpty/conpty.dll",
+    "conpty/OpenConsole.exe",
+  ];
+
+  function shippedNodePty(patterns: string[], files: ReadonlyArray<string>): string[] {
+    return files.filter((file) => !excluded(`node_modules/node-pty/${file}`, patterns));
+  }
+
+  it("ships only the Windows terminal runtime for the target architecture", () => {
+    const x64 = WINDOWS_PTY_BINARIES.map((file) => `prebuilds/win32-x64/${file}`);
+    const rebuilt = WINDOWS_PTY_BINARIES.map((file) => `build/Release/${file}`);
+    const runtime = [...NODE_PTY_RUNTIME, ...x64, ...rebuilt];
+    const patterns = createDesktopBundleFilePatterns("win", { arch: "x64" });
+    expect(
+      shippedNodePty(patterns, [
+        ...runtime,
+        ...NODE_PTY_BUILD_INPUTS,
+        "prebuilds/win32-arm64/pty.node",
+        "prebuilds/darwin-arm64/pty.node",
+      ]),
+    ).toEqual(runtime);
+    const arm64 = createDesktopBundleFilePatterns("win", { arch: "arm64" });
+    expect(
+      shippedNodePty(arm64, ["prebuilds/win32-arm64/pty.node", "prebuilds/win32-x64/pty.node"]),
+    ).toEqual(["prebuilds/win32-arm64/pty.node"]);
   });
 
-  it("keeps native PTY prebuilds for the target platform, including both Mac architectures", () => {
-    const mac = createDesktopBundleFilePatterns("mac");
-    expect(excluded("node_modules/node-pty/prebuilds/darwin-arm64/pty.node", mac)).toBe(false);
-    expect(excluded("node_modules/node-pty/prebuilds/darwin-x64/spawn-helper", mac)).toBe(false);
-    expect(excluded("node_modules/node-pty/prebuilds/win32-x64/pty.node", mac)).toBe(true);
-    const win = createDesktopBundleFilePatterns("win");
-    expect(excluded("node_modules/node-pty/prebuilds/win32-x64/conpty.node", win)).toBe(false);
-    expect(excluded("node_modules/node-pty/prebuilds/darwin-arm64/pty.node", win)).toBe(true);
+  it("keeps native PTY prebuilds for both Mac architectures and the Linux rebuild", () => {
+    const mac = [
+      "prebuilds/darwin-arm64/pty.node",
+      "prebuilds/darwin-arm64/spawn-helper",
+      "prebuilds/darwin-x64/pty.node",
+      "prebuilds/darwin-x64/spawn-helper",
+      "build/Release/pty.node",
+      "build/Release/spawn-helper",
+    ];
+    expect(
+      shippedNodePty(createDesktopBundleFilePatterns("mac", { arch: "universal" }), [
+        ...NODE_PTY_RUNTIME,
+        ...mac,
+        ...NODE_PTY_BUILD_INPUTS,
+        "prebuilds/win32-x64/pty.node",
+      ]),
+    ).toEqual([...NODE_PTY_RUNTIME, ...mac]);
+    const linux = ["build/Release/pty.node", "build/Release/spawn-helper"];
+    expect(
+      shippedNodePty(createDesktopBundleFilePatterns("linux", { arch: "x64" }), [
+        ...NODE_PTY_RUNTIME,
+        ...linux,
+        ...NODE_PTY_BUILD_INPUTS,
+        "prebuilds/darwin-arm64/pty.node",
+      ]),
+    ).toEqual([...NODE_PTY_RUNTIME, ...linux]);
   });
 });
