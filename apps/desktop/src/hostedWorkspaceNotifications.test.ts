@@ -8,6 +8,7 @@ import {
   HostedWorkspaceNotifications,
   PendingHostedWorkspaceNavigation,
   hostedWorkspaceTarget,
+  hostedNoticeUrl,
   isHostedNoticeVisible,
   parseHostedNotices,
 } from "./hostedWorkspaceNotifications";
@@ -114,10 +115,10 @@ describe("hosted workspace notifications", () => {
     expect(JSON.stringify(parsed)).not.toContain("readAt");
   });
 
-  it("suppresses only the matching conversation or inbox", () => {
+  it("suppresses only the matching conversation, not the inbox", () => {
     const current = parseHostedNotices({ items: [notice()], nextCursor: null }).notices[0]!;
     expect(isHostedNoticeVisible(`${base}/dm/agent/${agent}`, target, current)).toBe(true);
-    expect(isHostedNoticeVisible(`${base}/notifications`, target, current)).toBe(true);
+    expect(isHostedNoticeVisible(`${base}/notifications`, target, current)).toBe(false);
     expect(isHostedNoticeVisible(`${base}/home`, target, current)).toBe(false);
     expect(
       isHostedNoticeVisible(`https://other.example/org/${org}/notifications`, target, current),
@@ -125,6 +126,204 @@ describe("hosted workspace notifications", () => {
     const threaded = { ...current, threadId: thread };
     expect(isHostedNoticeVisible(`${base}/dm/agent/${agent}`, target, threaded)).toBe(false);
     expect(isHostedNoticeVisible(`${base}/threads/${thread}`, target, threaded)).toBe(true);
+  });
+
+  it("reads bounded plain text and only uses validated identifiers for destinations", () => {
+    const item = notice();
+    const parsed = parseHostedNotices({
+      items: [
+        {
+          ...item,
+          source: { ...item.source, label: "**Game** <b>updates</b>\u202e" },
+          latest: {
+            title: "## Release `ready`",
+            text: "**Finished** [checks](javascript:alert)\n<b>All good</b>\u0000",
+          },
+        },
+      ],
+    }).notices[0]!;
+    expect(parsed).toMatchObject({
+      label: "Game updates",
+      title: "Release ready",
+      preview: "Finished checks All good",
+      messageId: item.id,
+    });
+    expect(hostedNoticeUrl(target, parsed)).toBe(`${base}/dm/agent/${agent}?m=${item.id}`);
+    expect(hostedNoticeUrl(target, { ...parsed, threadId: thread })).toBe(
+      `${base}/threads/${thread}?m=${item.id}`,
+    );
+    const channelNotice = { ...parsed, channelId: thread };
+    delete channelNotice.dmId;
+    delete channelNotice.agentId;
+    expect(hostedNoticeUrl(target, channelNotice)).toBe(`${base}/c/${thread}?m=${item.id}`);
+    for (const kind of ["approval", "run_failed", "routine_failed", "mission_stopped"]) {
+      expect(hostedNoticeUrl(target, { ...parsed, kind })).toBe(
+        `${base}/notifications?open=${item.id}`,
+      );
+    }
+    expect(hostedNoticeUrl(target, { ...parsed, kind: "routine_finished" })).toBe(
+      `${base}/notifications?open=${item.id}`,
+    );
+    expect(hostedNoticeUrl(target, { ...parsed, kind: "mission_finished", threadId: thread })).toBe(
+      `${base}/threads/${thread}?m=${item.id}`,
+    );
+    const invalid = parseHostedNotices({
+      items: [
+        {
+          ...item,
+          actors: [],
+          source: {
+            channelId: "//evil.example",
+            threadId: "../../evil",
+            messageId: "bad",
+            url: "javascript:alert(1)",
+          },
+        },
+      ],
+    }).notices[0]!;
+    expect(hostedNoticeUrl(target, invalid)).toBe(`${base}/notifications?open=${item.id}`);
+    const long = parseHostedNotices({
+      items: [
+        {
+          ...item,
+          source: { label: "l".repeat(1_000) },
+          latest: { title: "t".repeat(1_000), text: "😀".repeat(1_000) },
+        },
+      ],
+    }).notices[0]!;
+    expect(long.preview?.length).toBeLessThanOrEqual(280);
+    expect(long.preview).not.toMatch(/[\ud800-\udbff]…$/u);
+    expect(long.label).toHaveLength(120);
+    expect(long.title).toHaveLength(120);
+  });
+
+  it("shows previews and cached agent names without persisting message content", async () => {
+    const f = fixture();
+    const first = notice();
+    const reply = {
+      ...first,
+      source: { ...first.source, label: "Updates" },
+      latest: { title: "Release ready", text: "**Private preview**" },
+    };
+    let items: unknown[] = [];
+    f.fetch.mockImplementation(
+      async (url) =>
+        new Response(
+          JSON.stringify(
+            url.endsWith("/agents")
+              ? {
+                  agents: [
+                    { id: agent, name: "**Nico**" },
+                    { id: "invalid", name: "Wrong" },
+                  ],
+                }
+              : { items, nextCursor: null },
+          ),
+        ),
+    );
+    await f.monitor.poll();
+    expect(f.fetch).toHaveBeenCalledTimes(1);
+    items = [reply];
+    await f.monitor.poll();
+    expect(f.show).toHaveBeenLastCalledWith(
+      `${base}/dm/agent/${agent}?m=${reply.id}`,
+      expect.any(String),
+      {
+        agentName: "Nico",
+        label: "Updates",
+        title: "Release ready",
+        preview: "Private preview",
+      },
+    );
+    const second = {
+      ...notice("55555555-5555-5555-5555-555555555555", 2),
+      latest: { text: "Second private preview" },
+    };
+    items = [second, reply];
+    await f.monitor.poll();
+    expect(f.fetch.mock.calls.filter(([url]) => url.endsWith("/agents"))).toHaveLength(1);
+    const state = FS.readFileSync(Path.join(directory, "state.json"), "utf8");
+    for (const text of [
+      "Nico",
+      "Updates",
+      "Release ready",
+      "Private preview",
+      "Second private preview",
+    ])
+      expect(state).not.toContain(text);
+  });
+
+  it("still alerts without directory access and never suppresses other work from the inbox", async () => {
+    const f = fixture(true);
+    f.guest.getURL = () => `${base}/notifications`;
+    f.page([]);
+    await f.monitor.poll();
+    f.fetch.mockImplementation(async (url) =>
+      url.endsWith("/agents")
+        ? new Response("private directory error", { status: 403 })
+        : new Response(
+            JSON.stringify({
+              items: [{ ...notice(), latest: { text: "Ready" } }],
+              nextCursor: null,
+            }),
+          ),
+    );
+    await f.monitor.poll();
+    expect(f.show).toHaveBeenCalledExactlyOnceWith(
+      `${base}/dm/agent/${agent}?m=${notice().id}`,
+      expect.any(String),
+      { preview: "Ready" },
+    );
+    const state = JSON.parse(FS.readFileSync(Path.join(directory, "state.json"), "utf8"));
+    expect(state.initialized).toBe(true);
+    expect(state.latestAt).toBe(Date.parse(notice().updatedAt));
+    expect(state.seen).toHaveLength(1);
+  });
+
+  it.each(["malformed", "oversized"])(
+    "keeps alerting when the optional directory is %s",
+    async (kind) => {
+      const f = fixture();
+      let items: unknown[] = [];
+      const cancel = vi.fn();
+      f.fetch.mockImplementation(async (url) => {
+        if (!url.endsWith("/agents"))
+          return new Response(JSON.stringify({ items, nextCursor: null }));
+        if (kind === "malformed") return new Response("{broken private directory");
+        return new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(new Uint8Array(1024 * 1024 + 1));
+            },
+            cancel,
+          }),
+        );
+      });
+      await f.monitor.poll();
+      items = [{ ...notice(), latest: { text: "First preview" } }];
+      await f.monitor.poll();
+      expect(f.show).toHaveBeenCalledTimes(1);
+      const next = notice("55555555-5555-5555-5555-555555555555", 2);
+      items = [next, ...items];
+      await f.monitor.poll();
+      expect(f.show).toHaveBeenCalledTimes(2);
+      expect(f.fetch.mock.calls.filter(([url]) => url.endsWith("/agents"))).toHaveLength(1);
+      const state = JSON.parse(FS.readFileSync(Path.join(directory, "state.json"), "utf8"));
+      expect(state.initialized).toBe(true);
+      expect(state.seen).toHaveLength(2);
+      if (kind === "oversized") expect(cancel).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("checks for new notices every five seconds", async () => {
+    const f = fixture();
+    const timeout = vi.spyOn(globalThis, "setTimeout");
+    try {
+      await f.monitor.poll();
+      expect(timeout).toHaveBeenLastCalledWith(expect.any(Function), 5_000);
+    } finally {
+      timeout.mockRestore();
+    }
   });
 
   it("silently records the baseline, reports new messages and deduplicates across restart", async () => {
@@ -136,8 +335,9 @@ describe("hosted workspace notifications", () => {
     f.page([next, notice()]);
     await f.monitor.poll();
     expect(f.show).toHaveBeenCalledExactlyOnceWith(
-      `${base}/notifications?open=${next.id}`,
+      `${base}/dm/agent/${agent}?m=${next.id}`,
       expect.stringContaining(next.id),
+      {},
     );
     f.page([next, notice()]);
     await f.monitor.poll();

@@ -5,7 +5,8 @@ import { normalizeHostedWorkspaceUrl } from "@synara/shared/hostedWorkspace";
 
 const ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const MAX_SEEN = 500;
-const POLL_MS = 10_000;
+const POLL_MS = 5_000;
+const DIRECTORY_TTL_MS = 5 * 60_000;
 const BOT_KINDS = new Set([
   "agent_reply",
   "agent_question",
@@ -24,13 +25,21 @@ interface Target {
   origin: string;
   orgId: string;
 }
-interface Notice {
+export interface HostedWorkspaceNoticeMetadata {
+  agentName?: string;
+  label?: string;
+  preview?: string;
+  title?: string;
+}
+interface Notice extends HostedWorkspaceNoticeMetadata {
   id: string;
   kind: string;
   key: string;
   updatedAt: number;
   channelId?: string;
+  dmId?: string;
   threadId?: string;
+  messageId?: string;
   agentId?: string;
 }
 interface State {
@@ -66,6 +75,56 @@ export class PendingHostedWorkspaceNavigation {
   }
 }
 
+function plainNoticeText(raw: unknown, limit: number): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const text = raw
+    .slice(0, 4_096)
+    .replace(/&(?:amp|lt|gt|quot|apos|#39);/g, (entity) => {
+      const decoded: Record<string, string> = {
+        "&amp;": "&",
+        "&lt;": "<",
+        "&gt;": ">",
+        "&quot;": '"',
+        "&apos;": "'",
+        "&#39;": "'",
+      };
+      return decoded[entity] ?? "";
+    })
+    .replace(/<[^>]*>/g, "")
+    .replace(/^\s*```[^\n]*$/gm, "")
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)/gm, "")
+    .replace(/[`*_~]/g, "")
+    .replace(/[\p{Cc}\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!text) return undefined;
+  return text.length > limit
+    ? `${text.slice(0, limit - 1).replace(/[\ud800-\udbff]$/u, "")}…`
+    : text;
+}
+
+/** Uses only validated identifiers, never a URL supplied by a notification. */
+export function hostedNoticeUrl(target: Target, notice: Notice): string {
+  let route: string | null = null;
+  if (
+    ["agent_reply", "agent_question", "dm", "mission_finished", "routine_finished"].includes(
+      notice.kind,
+    )
+  ) {
+    if (notice.threadId) route = `/threads/${notice.threadId}`;
+    else if (!["mission_finished", "routine_finished"].includes(notice.kind)) {
+      if (notice.dmId && notice.agentId) route = `/dm/agent/${notice.agentId}`;
+      else if (notice.channelId) route = `/c/${notice.channelId}`;
+      else if (notice.agentId) route = `/dm/agent/${notice.agentId}`;
+    }
+  }
+  const url = new URL(`/org/${target.orgId}${route ?? "/notifications"}`, target.origin);
+  if (route && notice.messageId) url.searchParams.set("m", notice.messageId);
+  if (!route) url.searchParams.set("open", notice.id);
+  return url.href;
+}
+
 export function parseHostedNotices(raw: unknown): { notices: Notice[]; cursor: string | null } {
   if (!raw || typeof raw !== "object" || !("items" in raw) || !Array.isArray(raw.items)) {
     throw new Error("Invalid hosted notifications");
@@ -73,7 +132,7 @@ export function parseHostedNotices(raw: unknown): { notices: Notice[]; cursor: s
   const notices: Notice[] = [];
   for (const item of raw.items.slice(0, 100)) {
     if (!item || typeof item !== "object") continue;
-    const { id, kind, source, actors, readAt, doneAt, snoozedUntil, updatedAt } = item;
+    const { id, kind, source, latest, actors, readAt, doneAt, snoozedUntil, updatedAt } = item;
     if (
       typeof id !== "string" ||
       !ID.test(id) ||
@@ -98,16 +157,25 @@ export function parseHostedNotices(raw: unknown): { notices: Notice[]; cursor: s
         ? (source[name] as string)
         : undefined;
     const messageId = field("messageId");
-    const channelId = field("channelId") ?? field("dmId");
+    const channelId = field("channelId");
+    const dmId = field("dmId");
     const threadId = field("threadId");
+    const label = plainNoticeText(source?.label, 120);
+    const title = plainNoticeText(latest?.title, 120);
+    const preview = plainNoticeText(latest?.text, 280);
     notices.push({
       id,
       kind,
       key: `${id}:${messageId ?? updatedAt}`,
       updatedAt: timestamp,
       ...(channelId ? { channelId } : {}),
+      ...(dmId ? { dmId } : {}),
       ...(threadId ? { threadId } : {}),
-      ...(agent ? { agentId: agent.id } : {}),
+      ...(messageId ? { messageId } : {}),
+      ...(agent ? { agentId: agent.id } : field("agentId") ? { agentId: field("agentId") } : {}),
+      ...(label ? { label } : {}),
+      ...(title ? { title } : {}),
+      ...(preview ? { preview } : {}),
     });
   }
   const cursor =
@@ -122,11 +190,10 @@ export function isHostedNoticeVisible(raw: string, target: Target, notice: Notic
   if (!active || active.origin !== target.origin || active.orgId !== target.orgId) return false;
   const url = new URL(raw);
   const route = url.pathname.slice(`/org/${target.orgId}`.length);
-  if (route === "/notifications") return true;
   if (notice.threadId) return route === `/threads/${notice.threadId}`;
   if (notice.agentId && route === `/dm/agent/${notice.agentId}`) return true;
+  if (notice.dmId && route === `/dm/${notice.dmId}`) return true;
   if (!notice.channelId) return false;
-  if (route === `/dm/${notice.channelId}`) return true;
   return route === `/c/${notice.channelId}`;
 }
 
@@ -172,13 +239,15 @@ export class HostedWorkspaceNotifications {
   private generation = 0;
   private disposed = false;
   private polling = false;
+  private directory: { target: string; fetchedAt: number; names: Map<string, string> } | null =
+    null;
 
   constructor(
     private readonly options: {
       file: string;
       fetch: (url: string, init: RequestInit) => Promise<Response>;
       foreground: () => boolean;
-      show: (url: string, id: string) => void;
+      show: (url: string, id: string, metadata: HostedWorkspaceNoticeMetadata) => void;
     },
   ) {
     this.state = readState(options.file);
@@ -241,6 +310,75 @@ export class HostedWorkspaceNotifications {
     this.timer.unref();
   }
 
+  private async fetchJson(url: string, timeout = 8_000, resetOnAuth = true): Promise<unknown> {
+    const response = await this.options.fetch(url, {
+      credentials: "include",
+      redirect: "error",
+      signal: AbortSignal.timeout(timeout),
+    });
+    if (!response.ok) {
+      if (resetOnAuth && (response.status === 401 || response.status === 403)) {
+        this.state.initialized = false;
+        this.state.latestAt = 0;
+        this.state.seen = [];
+        this.save();
+      }
+      throw new Error("Hosted workspace request failed");
+    }
+    if (!response.body) throw new Error("Empty hosted workspace response");
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let body = "";
+    let bytes = 0;
+    try {
+      while (true) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        bytes += chunk.value.byteLength;
+        if (bytes > 1024 * 1024) {
+          await reader.cancel();
+          throw new Error("Hosted workspace response is too large");
+        }
+        body += decoder.decode(chunk.value, { stream: true });
+      }
+      body += decoder.decode();
+    } finally {
+      reader.releaseLock();
+    }
+    return JSON.parse(body);
+  }
+
+  private async agentNames(target: Target): Promise<Map<string, string>> {
+    const key = `${target.origin}/org/${target.orgId}`;
+    if (this.directory?.target === key && Date.now() - this.directory.fetchedAt < DIRECTORY_TTL_MS)
+      return this.directory.names;
+    const directory = { target: key, fetchedAt: Date.now(), names: new Map<string, string>() };
+    this.directory = directory;
+    try {
+      const raw = await this.fetchJson(
+        `${target.origin}/api/app/organizations/${target.orgId}/agents`,
+        3_000,
+        false,
+      );
+      if (raw && typeof raw === "object" && "agents" in raw && Array.isArray(raw.agents)) {
+        for (const agent of raw.agents.slice(0, 500)) {
+          if (
+            !agent ||
+            typeof agent !== "object" ||
+            typeof agent.id !== "string" ||
+            !ID.test(agent.id)
+          )
+            continue;
+          const name = plainNoticeText(agent.name, 120);
+          if (name) directory.names.set(agent.id, name);
+        }
+      }
+    } catch {
+      // Names are optional: a failed directory lookup must not hide a new notification.
+    }
+    return directory.names;
+  }
+
   async poll(): Promise<void> {
     const target = this.state.target;
     if (!target || !this.state.enabled || this.disposed) return;
@@ -258,41 +396,7 @@ export class HostedWorkspaceNotifications {
         url.searchParams.set("filter", "unread");
         url.searchParams.set("limit", "100");
         if (cursor) url.searchParams.set("cursor", cursor);
-        const response = await this.options.fetch(url.href, {
-          credentials: "include",
-          redirect: "error",
-          signal: AbortSignal.timeout(8_000),
-        });
-        if (!response.ok) {
-          if (response.status === 401 || response.status === 403) {
-            this.state.initialized = false;
-            this.state.latestAt = 0;
-            this.state.seen = [];
-            this.save();
-          }
-          return;
-        }
-        if (!response.body) return;
-        const reader = response.body.getReader();
-        const decoder = new TextDecoder();
-        let body = "";
-        let bytes = 0;
-        try {
-          while (true) {
-            const chunk = await reader.read();
-            if (chunk.done) break;
-            bytes += chunk.value.byteLength;
-            if (bytes > 1024 * 1024) {
-              await reader.cancel();
-              return;
-            }
-            body += decoder.decode(chunk.value, { stream: true });
-          }
-          body += decoder.decode();
-        } finally {
-          reader.releaseLock();
-        }
-        const parsed = parseHostedNotices(JSON.parse(body));
+        const parsed = parseHostedNotices(await this.fetchJson(url.href));
         notices.push(...parsed.notices);
         cursor = parsed.cursor;
         if (!cursor) break;
@@ -300,6 +404,7 @@ export class HostedWorkspaceNotifications {
       if (generation !== this.generation || this.disposed) return;
       const seen = new Set(this.state.seen);
       const active = this.guest && !this.guest.isDestroyed() && this.guest.getURL();
+      const pending: Notice[] = [];
       for (const notice of notices.toReversed()) {
         if (seen.has(notice.key) || notice.updatedAt < this.state.latestAt) continue;
         seen.add(notice.key);
@@ -308,8 +413,28 @@ export class HostedWorkspaceNotifications {
           (active && this.options.foreground() && isHostedNoticeVisible(active, target, notice))
         )
           continue;
-        const url = `${target.origin}/org/${target.orgId}/notifications?open=${encodeURIComponent(notice.id)}`;
-        this.options.show(url, `hosted:${target.origin}:${target.orgId}:${notice.key}`);
+        pending.push(notice);
+      }
+      const names = pending.some((notice) => notice.agentId)
+        ? await this.agentNames(target)
+        : new Map<string, string>();
+      if (generation !== this.generation || this.disposed) return;
+      for (const notice of pending) {
+        const current = this.guest && !this.guest.isDestroyed() && this.guest.getURL();
+        if (current && this.options.foreground() && isHostedNoticeVisible(current, target, notice))
+          continue;
+        const { label, preview, title } = notice;
+        const agentName = notice.agentId ? names.get(notice.agentId) : undefined;
+        this.options.show(
+          hostedNoticeUrl(target, notice),
+          `hosted:${target.origin}:${target.orgId}:${notice.key}`,
+          {
+            ...(agentName ? { agentName } : {}),
+            ...(label ? { label } : {}),
+            ...(preview ? { preview } : {}),
+            ...(title ? { title } : {}),
+          },
+        );
       }
       this.state.initialized = true;
       this.state.latestAt = Math.max(

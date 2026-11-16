@@ -2662,9 +2662,13 @@ function getHostedWorkspaceNotifications(): HostedWorkspaceNotifications {
     file: Path.join(STATE_DIR, "hosted-workspace-notifications.json"),
     fetch: (url, init) => session.fromPartition(HOSTED_WORKSPACE_PARTITION).fetch(url, init),
     foreground: () => hostedWorkspaceVisible && isWindowForeground(mainWindow),
-    show: (url, notificationId) => {
-      const title = t("desktop:hostedWorkspaceNotificationTitle");
-      const body = t("desktop:hostedWorkspaceNotificationBody");
+    show: (url, notificationId, notice) => {
+      const title =
+        notice.agentName ??
+        notice.title ??
+        notice.label ??
+        t("desktop:hostedWorkspaceNotificationTitle");
+      const body = notice.preview ?? notice.title ?? t("desktop:hostedWorkspaceNotificationBody");
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send(IPC.hostedWorkspace.notification, { title, body, url });
       }
