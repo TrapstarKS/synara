@@ -126,7 +126,7 @@ export function ComposerBackgroundTasksPanel({
                     variant="ghost"
                     size="icon-xs"
                     className={cn(
-                      "shrink-0 opacity-0 group-hover:opacity-100 focus-visible:opacity-100",
+                      "shrink-0 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100",
                       COMPOSER_STACKED_PANEL_ICON_BUTTON_CLASS_NAME,
                     )}
                     onClick={() => onStopTask(row)}

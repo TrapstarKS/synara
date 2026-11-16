@@ -121,7 +121,7 @@ function ActiveSubagentRow({
                 <span
                   aria-hidden
                   className={cn(
-                    "hidden shrink-0 group-focus-within/subagent:block group-hover/subagent:block",
+                    "hidden shrink-0 group-focus-within/subagent:block group-hover/subagent:block pointer-coarse:block",
                     actionCount === 2 ? "w-12" : "w-6",
                   )}
                 />
@@ -150,7 +150,7 @@ function ActiveSubagentRow({
         onClick={() => onOpen(item.threadId)}
       />
       {actionCount > 0 ? (
-        <div className="pointer-events-none invisible absolute top-0.5 right-2 flex items-center opacity-0 transition-opacity group-focus-within/subagent:pointer-events-auto group-focus-within/subagent:visible group-focus-within/subagent:opacity-100 group-hover/subagent:pointer-events-auto group-hover/subagent:visible group-hover/subagent:opacity-100">
+        <div className="pointer-events-none invisible absolute top-0.5 right-2 flex items-center opacity-0 transition-opacity group-focus-within/subagent:pointer-events-auto group-focus-within/subagent:visible group-focus-within/subagent:opacity-100 group-hover/subagent:pointer-events-auto group-hover/subagent:visible group-hover/subagent:opacity-100 pointer-coarse:pointer-events-auto pointer-coarse:visible pointer-coarse:opacity-100">
           {showBackground ? (
             <IconButton
               label={t("chat:runInBackground", { value0: item.primaryLabel })}

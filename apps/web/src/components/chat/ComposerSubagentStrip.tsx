@@ -199,7 +199,7 @@ export const ComposerSubagentStrip = function ComposerSubagentStrip({
                     variant="ghost"
                     size="icon-xs"
                     className={cn(
-                      "shrink-0 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100",
+                      "shrink-0 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100",
                       COMPOSER_STACKED_PANEL_ICON_BUTTON_CLASS_NAME,
                     )}
                     onClick={() => onBackgroundItem(item)}
@@ -215,7 +215,7 @@ export const ComposerSubagentStrip = function ComposerSubagentStrip({
                     variant="ghost"
                     size="icon-xs"
                     className={cn(
-                      "shrink-0 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100",
+                      "shrink-0 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100",
                       COMPOSER_STACKED_PANEL_ICON_BUTTON_CLASS_NAME,
                     )}
                     onClick={() => onStopItem(item)}

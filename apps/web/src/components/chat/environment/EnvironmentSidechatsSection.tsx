@@ -67,7 +67,7 @@ export function EnvironmentSidechatsSection({
                     ) : null}
                     <span
                       aria-hidden
-                      className="hidden w-7 group-focus-within/sidechat:block group-hover/sidechat:block sm:w-6"
+                      className="hidden w-7 group-focus-within/sidechat:block group-hover/sidechat:block sm:w-6 pointer-coarse:block"
                     />
                   </>
                 }
@@ -81,7 +81,7 @@ export function EnvironmentSidechatsSection({
               <IconButton
                 label={t("chat:deleteSideChat2", { value0: sidechat.title })}
                 tooltip={t("chat:deleteSideChat")}
-                className="absolute top-1/2 right-2 -translate-y-1/2 opacity-0 transition-opacity group-hover/sidechat:opacity-100 focus-visible:opacity-100"
+                className="absolute top-1/2 right-2 -translate-y-1/2 opacity-0 transition-opacity group-hover/sidechat:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100"
                 onClick={() => onDelete(sidechat)}
               >
                 <TrashCanIcon className="size-3.5" />

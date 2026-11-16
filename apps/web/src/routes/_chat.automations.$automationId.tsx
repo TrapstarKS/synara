@@ -1262,7 +1262,7 @@ function RunRow({
         <span className="text-muted-foreground"> · {runResultSummary(run)}</span>
       </div>
       {triageActionable ? (
-        <div className="flex shrink-0 items-center gap-1.5 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
+        <div className="flex shrink-0 items-center gap-1.5 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100">
           <button
             type="button"
             onClick={(event) => {

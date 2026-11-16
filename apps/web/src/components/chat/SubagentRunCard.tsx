@@ -190,7 +190,7 @@ function SubagentRunRowView({
             type="button"
             variant="ghost"
             size="xs"
-            className="shrink-0 opacity-0 transition-opacity group-hover/subagent-row:opacity-100 group-focus-within/subagent-row:opacity-100 focus-visible:opacity-100"
+            className="shrink-0 opacity-0 transition-opacity group-hover/subagent-row:opacity-100 group-focus-within/subagent-row:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100"
             onClick={openThread}
           >
             <ChatBubbleIcon className="size-3" />
@@ -202,7 +202,7 @@ function SubagentRunRowView({
             type="button"
             variant="ghost"
             size="icon-xs"
-            className="shrink-0 opacity-0 transition-opacity group-hover/subagent-row:opacity-100 group-focus-within/subagent-row:opacity-100 focus-visible:opacity-100"
+            className="shrink-0 opacity-0 transition-opacity group-hover/subagent-row:opacity-100 group-focus-within/subagent-row:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100"
             onClick={() => void onBackground(row.item)}
             aria-label={t("chat:runInBackgroundCtrlB")}
             title={t("chat:runInBackgroundCtrlB")}
