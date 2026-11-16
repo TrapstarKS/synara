@@ -21,7 +21,13 @@ import { HostedWorkspaceSettingsDialog } from "./HostedWorkspaceSettings";
 
 interface WorkspaceWebview extends HTMLElement {
   getURL(): string;
-  loadURL(url: string): Promise<void>;
+  reload(): void;
+}
+
+/** Desktop uses a native webview; browsers (Remote Control) use a sandboxed frame. */
+interface WorkspaceGuest {
+  element: HTMLElement;
+  navigate(url: string): void;
   reload(): void;
 }
 
@@ -38,7 +44,7 @@ export function HostedWorkspacePanel() {
     sameOrigin(normalizeHostedWorkspaceUrl(targetUrl ?? "")) ?? sameOrigin(previousUrl) ?? savedUrl,
   );
   const host = useRef<HTMLDivElement>(null);
-  const guest = useRef<WorkspaceWebview | null>(null);
+  const guest = useRef<WorkspaceGuest | null>(null);
   const [currentUrl, setCurrentUrl] = useState(initialUrl.current);
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
@@ -50,7 +56,7 @@ export function HostedWorkspacePanel() {
       : null;
   const workspaceBase = devicesUrl ? devicesUrl.replace(/\/settings\/devices$/, "") : null;
   const navigateWorkspace = (url: string) => {
-    guest.current?.setAttribute("src", url);
+    guest.current?.navigate(url);
   };
   const destinations = [
     ["home", "hostedHome"],
@@ -71,9 +77,46 @@ export function HostedWorkspacePanel() {
   useEffect(() => {
     const container = host.current;
     const url = initialUrl.current;
-    if (!isElectron || !container || !url) return;
+    if (!container || !url) return;
+    if (!isElectron) {
+      const frame = document.createElement("iframe");
+      frame.className = "h-full w-full flex-1 border-0";
+      frame.title = "agentes.chat";
+      // The guest keeps its own origin and cannot navigate Synara's top window.
+      frame.setAttribute(
+        "sandbox",
+        "allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads allow-modals",
+      );
+      frame.allow = "clipboard-read; clipboard-write; microphone; camera; fullscreen";
+      const loaded = () => setLoading(false);
+      frame.addEventListener("load", loaded);
+      const navigate = (next: string) => {
+        setLoading(true);
+        setFailed(false);
+        setCurrentUrl(next);
+        useHostedWorkspaceStore.getState().remember(next);
+        frame.src = next;
+      };
+      guest.current = {
+        element: frame,
+        navigate,
+        // A cross-origin frame cannot report its current page; reload the last target.
+        reload: () => navigate(frame.src),
+      };
+      container.append(frame);
+      navigate(url);
+      return () => {
+        frame.removeEventListener("load", loaded);
+        frame.remove();
+        guest.current = null;
+      };
+    }
     const view = document.createElement("webview") as WorkspaceWebview;
-    guest.current = view;
+    guest.current = {
+      element: view,
+      navigate: (next) => view.setAttribute("src", next),
+      reload: () => view.reload(),
+    };
     view.className = "h-full w-full flex-1";
     view.style.display = "flex";
     view.setAttribute("partition", HOSTED_WORKSPACE_PARTITION);
@@ -119,14 +162,14 @@ export function HostedWorkspacePanel() {
   useEffect(() => {
     const url = targetUrl && normalizeHostedWorkspaceUrl(targetUrl);
     if (url && savedUrl && new URL(url).origin === new URL(savedUrl).origin && guest.current) {
-      guest.current.setAttribute("src", url);
+      guest.current.navigate(url);
     }
   }, [targetUrl, savedUrl, navigationVersion]);
 
   useEffect(() => {
     // A native webview paints above DOM popups; move it out of their way.
-    if (guest.current)
-      guest.current.style.transform = menuOpen || settingsOpen ? "translateX(-200vw)" : "";
+    if (isElectron && guest.current)
+      guest.current.element.style.transform = menuOpen || settingsOpen ? "translateX(-200vw)" : "";
   }, [menuOpen, settingsOpen]);
 
   const openExternal = () => {
@@ -176,9 +219,7 @@ export function HostedWorkspacePanel() {
                 <Button
                   size="sm"
                   variant="outline"
-                  onClick={() =>
-                    void guest.current?.loadURL(devicesUrl).catch(() => setFailed(true))
-                  }
+                  onClick={() => guest.current?.navigate(devicesUrl)}
                 >
                   {t("bots:hostedWorkspaceConnectComputer")}
                 </Button>

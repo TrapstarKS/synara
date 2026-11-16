@@ -2,11 +2,10 @@ import { useQuery } from "@tanstack/react-query";
 import { useAppSettings } from "~/appSettings";
 import { Button } from "~/components/ui/button";
 import { Spinner } from "~/components/ui/spinner";
-import { isElectron } from "~/env";
 import { useHostedWorkspaceStore } from "~/hostedWorkspaceStore";
 import { useTranslation } from "~/i18n";
 import { mcpConnectorsQueryOptions } from "~/lib/mcpConnectorsReactQuery";
-import { normalizeHostedWorkspaceUrl } from "~/lib/hostedWorkspaceUrl";
+import { canEmbedHostedWorkspace, normalizeHostedWorkspaceUrl } from "~/lib/hostedWorkspaceUrl";
 import { ensureNativeApi } from "~/nativeApi";
 
 export function HostedWorkspaceOverview() {
@@ -39,7 +38,7 @@ export function HostedWorkspaceOverview() {
     (currentUrl && new URL(currentUrl).origin === new URL(saved).origin ? currentUrl : saved);
   const org = /^\/org\/([\w-]+)(?:\/|$)/.exec(new URL(workspaceUrl).pathname)?.[1];
   const open = (url: string) => {
-    if (isElectron) useHostedWorkspaceStore.getState().show(url);
+    if (canEmbedHostedWorkspace(url)) useHostedWorkspaceStore.getState().show(url);
     else void ensureNativeApi().shell.openExternal(url);
   };
   const agentUrl = (id: string) =>

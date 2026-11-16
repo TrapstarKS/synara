@@ -174,7 +174,7 @@ import {
 } from "../appRail.logic";
 import { useRailShellStore } from "../railShellStore";
 import { isElectron } from "../env";
-import { normalizeHostedWorkspaceUrl } from "~/lib/hostedWorkspaceUrl";
+import { canEmbedHostedWorkspace, normalizeHostedWorkspaceUrl } from "~/lib/hostedWorkspaceUrl";
 import { mindListQueryKey } from "../lib/mindListQuery";
 import { formatRelativeTime } from "../lib/relativeTime";
 import {
@@ -7758,7 +7758,7 @@ export default function Sidebar() {
         onSelect: () => {
           selectRailRouteItem("bots");
           const url = normalizeHostedWorkspaceUrl(appSettings.hostedWorkspaceUrl);
-          if (!isElectron && url) {
+          if (url && !canEmbedHostedWorkspace(url)) {
             void ensureNativeApi()
               .shell.openExternal(url)
               .catch(() => navigate({ to: "/bots" }));

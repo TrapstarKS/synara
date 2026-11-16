@@ -2,15 +2,15 @@ import { useLocation } from "@tanstack/react-router";
 import { useEffect, useState, type ReactNode } from "react";
 import { useAppSettings } from "~/appSettings";
 import { HostedWorkspacePanel } from "./HostedWorkspacePanel";
-import { isElectron } from "~/env";
-import { normalizeHostedWorkspaceUrl } from "~/lib/hostedWorkspaceUrl";
+import { canEmbedHostedWorkspace, normalizeHostedWorkspaceUrl } from "~/lib/hostedWorkspaceUrl";
 
 /** Keep the guest page alive while the user works in other Synara routes. */
 export function HostedWorkspaceSurface({ children }: { children: ReactNode }) {
   const onBots = useLocation({ select: (location) => location.pathname === "/bots" });
   const { settings } = useAppSettings();
-  const configured = Boolean(normalizeHostedWorkspaceUrl(settings.hostedWorkspaceUrl));
-  const active = onBots && isElectron && configured;
+  const savedUrl = normalizeHostedWorkspaceUrl(settings.hostedWorkspaceUrl);
+  const configured = canEmbedHostedWorkspace(savedUrl);
+  const active = onBots && configured;
   const [visited, setVisited] = useState(active);
   useEffect(() => {
     if (active) setVisited(true);
