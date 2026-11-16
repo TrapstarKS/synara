@@ -3763,3 +3763,21 @@ diffs-container {
 [data-dock-maximized="true"] .editor-markdown-preview__body {
   max-width: 1120px;
 }
+
+/* Phones: iOS zooms into any focused field under 16px. Unlayered so it beats the text-ui
+   utilities; max() keeps a larger Settings font size. The Lexical composer gets the same floor
+   through COMPOSER_EDITOR_TYPOGRAPHY_CLASS_NAME so its placeholder stays aligned. */
+@media (max-width: 767px) {
+  input:not([type="checkbox"], [type="radio"], [type="range"]),
+  textarea,
+  select {
+    font-size: max(16px, var(--app-font-size-ui, 0px));
+  }
+}
+
+/* Touch: key-chord chips in menu and palette rows mean nothing without a keyboard. */
+@media (pointer: coarse) {
+  :is([role="option"], [role^="menuitem"]) kbd {
+    display: none;
+  }
+}
