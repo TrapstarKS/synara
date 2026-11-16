@@ -8980,6 +8980,7 @@ await agent("Draft the spec", { label: "delta-agent", phase: "Two" });
         threadId: THREAD_ID,
         provider: "claudeAgent",
         runtimeMode: "full-access",
+        modelSelection: { provider: "claudeAgent", model: "claude-opus-4-5" },
       });
 
       const createInput = harness.getLastCreateQueryInput();
@@ -8987,6 +8988,7 @@ await agent("Draft the spec", { label: "delta-agent", phase: "Two" });
       assert.deepEqual(Object.keys(createInput?.options.agents ?? {}).toSorted(), [
         "build",
         "explore",
+        "opus-5-5",
         "plan",
         "review",
         "worker-high",
@@ -9001,6 +9003,8 @@ await agent("Draft the spec", { label: "delta-agent", phase: "Two" });
       const workerHigh = createInput?.options.agents?.["worker-high"];
       assert.equal(workerHigh?.effort, "high");
       assert.equal(workerHigh?.model, undefined);
+      assert.equal(createInput?.options.agents?.["opus-5-5"]?.model, "claude-opus-5-5");
+      assert.equal(createInput?.options.model, "claude-opus-4-5");
       const systemPrompt = createInput?.options.systemPrompt;
       const append =
         systemPrompt &&
@@ -9011,6 +9015,7 @@ await agent("Draft the spec", { label: "delta-agent", phase: "Two" });
           : undefined;
       assert.include(append ?? "", "worker-xhigh");
       assert.include(append ?? "", "`model` parameter");
+      assert.include(append ?? "", "use subagent_type opus-5-5 and omit the model parameter");
     }).pipe(
       Effect.provideService(Random.Random, makeDeterministicRandomService()),
       Effect.provide(harness.layer),

@@ -41,6 +41,19 @@ describe("parseAgentMentionInvocations", () => {
 });
 
 describe("buildClaudeSubagentPrompt", () => {
+  it("keeps an exact Opus version in the agent definition instead of the family parameter", () => {
+    const rewritten = buildClaudeSubagentPrompt("@opus-5.5(check the migration)");
+
+    expect(rewritten.invocations[0]?.definition).toMatchObject({
+      agentName: "opus-5-5",
+      model: "claude-opus-5-5",
+    });
+    expect(rewritten.prompt).toContain(
+      'Use the "opus-5-5" agent without the Agent tool\'s model parameter',
+    );
+    expect(rewritten.prompt).toContain("its definition pins claude-opus-5-5");
+  });
+
   it("leaves plain prompts untouched when no Claude mentions exist", () => {
     expect(buildClaudeSubagentPrompt("Just answer directly")).toEqual({
       prompt: "Just answer directly",

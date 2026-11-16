@@ -126,6 +126,19 @@ describe("agentMentions", () => {
         tools: ["Read", "Grep", "Glob", "TodoWrite"],
         model: "sonnet",
       },
+      {
+        alias: "opus-5.5",
+        provider: "claudeAgent",
+        kind: "claude-subagent",
+        agentName: "opus-5-5",
+        displayName: "Opus 5.5",
+        color: "fuchsia",
+        description:
+          "General-purpose worker pinned to Opus 5.5, including when the parent uses an older Opus version. Omit the Agent tool model parameter to preserve this version.",
+        prompt:
+          "You are an implementation-focused coding teammate. Complete the assigned task with targeted changes and appropriate verification, respecting the user's model, effort, permissions, and project instructions. Return a concise report with results and remaining risks.",
+        model: "claude-opus-5-5",
+      },
     ]);
   });
 

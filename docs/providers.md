@@ -480,6 +480,14 @@ You can continue in the same task.
 
 ### Provider-native subagents
 
+Claude's `Agent` tool accepts model families such as `opus`, not exact version IDs.
+An `opus` child can therefore inherit an Opus 4.5 parent's version. Use
+`@opus-5.5(task)` to request Opus 5.5 explicitly: Synara registers the `opus-5-5`
+agent with `model: claude-opus-5-5` and instructs the launcher to omit the tool's
+`model` parameter, which would override the definition. This leaves the parent
+model and existing family-alias behavior unchanged. The selected Claude account
+must have access to Opus 5.5; the child displays the model reported by the runtime.
+
 Each subagent a Claude or Codex agent launches gets its own child thread under the task. Its
 brief, and any later message its launcher sends it on resume, opens the child thread as a
 message marked as sent by the agent. A resumed Claude subagent continues on the same child

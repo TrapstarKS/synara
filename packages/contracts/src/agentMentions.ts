@@ -114,6 +114,18 @@ const CODEX_AGENT_MENTION_ALIASES: Record<string, CodexAgentAliasDefinition> = {
 };
 
 const CLAUDE_AGENT_MENTION_ALIASES: Record<string, ClaudeSubagentAliasDefinition> = {
+  "opus-5.5": {
+    provider: "claudeAgent",
+    kind: "claude-subagent",
+    agentName: "opus-5-5",
+    displayName: "Opus 5.5",
+    color: "fuchsia",
+    description:
+      "General-purpose worker pinned to Opus 5.5, including when the parent uses an older Opus version. Omit the Agent tool model parameter to preserve this version.",
+    prompt:
+      "You are an implementation-focused coding teammate. Complete the assigned task with targeted changes and appropriate verification, respecting the user's model, effort, permissions, and project instructions. Return a concise report with results and remaining risks.",
+    model: "claude-opus-5-5",
+  },
   explore: {
     provider: "claudeAgent",
     kind: "claude-subagent",
@@ -232,7 +244,7 @@ export const AGENT_MENTION_ALIASES: Record<string, AgentAliasDefinition> = Objec
 
 const AGENT_MENTION_AUTOCOMPLETE_ALIASES_BY_PROVIDER: Record<ProviderKind, readonly string[]> = {
   codex: ["sol", "luna", "5.5", "5.4", "mini", "5.3-codex", "spark"],
-  claudeAgent: ["explore", "review", "build", "plan"],
+  claudeAgent: ["explore", "review", "build", "plan", "opus-5.5"],
   cursor: [],
   antigravity: [],
   grok: [],

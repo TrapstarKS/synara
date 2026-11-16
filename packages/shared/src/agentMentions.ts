@@ -131,7 +131,11 @@ export function buildClaudeSubagentPrompt(text: string): {
   const directiveLines = invocations
     .map(
       (invocation, index) =>
-        `${index + 1}. Use the "${invocation.definition.agentName}" agent for this task:\n${invocation.task}`,
+        `${index + 1}. Use the "${invocation.definition.agentName}" agent${
+          invocation.definition.model?.startsWith("claude-")
+            ? ` without the Agent tool's model parameter (its definition pins ${invocation.definition.model})`
+            : ""
+        } for this task:\n${invocation.task}`,
     )
     .join("\n\n");
 
