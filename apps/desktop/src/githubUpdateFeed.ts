@@ -46,8 +46,8 @@ export function buildGitHubReleasesPageUrl(source: GitHubUpdateSource, tag?: str
 
 const GITLAB_GENERIC_PACKAGE_PATH = /^\/api\/v4\/projects\/([^/]+)\/packages\/generic\//;
 
-// Manual-download fallback for the configured feed: GitHub release pages, or
-// the owning project page for a GitLab Generic Package Registry feed.
+// Manual-download fallback for the configured feed: release pages when the
+// project path is known, otherwise the owning GitLab project page.
 export function resolveUpdateReleasesPageUrl(
   rawConfig: Record<string, string> | null,
 ): string | null {
@@ -63,5 +63,22 @@ export function resolveUpdateReleasesPageUrl(
   }
   const projectId = GITLAB_GENERIC_PACKAGE_PATH.exec(feedUrl.pathname)?.[1];
   if (feedUrl.protocol !== "https:" || !projectId) return null;
+  if (feedUrl.origin === "https://gitlab.com" && projectId === "87841179") {
+    return "https://gitlab.com/NotTrap/synara/-/releases/permalink/latest";
+  }
+
+  let projectPath: string[];
+  try {
+    projectPath = decodeURIComponent(projectId).split("/");
+  } catch {
+    return null;
+  }
+  if (projectPath.length > 1) {
+    if (!projectPath.every((part) => /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/.test(part))) return null;
+    return new URL(
+      `/${projectPath.join("/")}/-/releases/permalink/latest`,
+      feedUrl.origin,
+    ).toString();
+  }
   return new URL(`/projects/${projectId}`, feedUrl.origin).toString();
 }

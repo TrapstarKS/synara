@@ -65,13 +65,55 @@ describe("resolveUpdateReleasesPageUrl", () => {
     ).toBe("https://github.com/openai/codex/releases/latest");
   });
 
-  it("points GitLab generic package feeds at the owning project", () => {
+  it("points the default GitLab feed at the latest release downloads", () => {
     expect(
       resolveUpdateReleasesPageUrl({
         provider: "generic",
         url: "https://gitlab.com/api/v4/projects/87841179/packages/generic/synara-desktop/latest/",
       }),
-    ).toBe("https://gitlab.com/projects/87841179");
+    ).toBe("https://gitlab.com/NotTrap/synara/-/releases/permalink/latest");
+  });
+
+  it.each([
+    ["https://gitlab.com", "123456"],
+    ["https://gitlab.example.com", "87841179"],
+  ])("preserves the project fallback for numeric IDs on %s", (origin, projectId) => {
+    expect(
+      resolveUpdateReleasesPageUrl({
+        provider: "generic",
+        url: `${origin}/api/v4/projects/${projectId}/packages/generic/desktop/latest/`,
+      }),
+    ).toBe(`${origin}/projects/${projectId}`);
+  });
+
+  it("resolves encoded GitLab project paths including subgroups", () => {
+    expect(
+      resolveUpdateReleasesPageUrl({
+        provider: "generic",
+        url: "https://gitlab.example.com/api/v4/projects/team%2Fapps%2fsynara/packages/generic/desktop/latest/",
+      }),
+    ).toBe("https://gitlab.example.com/team/apps/synara/-/releases/permalink/latest");
+  });
+
+  it.each(["team%2F..%2Fother", "team%2F%2Fevil.example.com", "team%2Fapp%23fragment", "%ZZ"])(
+    "rejects malformed or unsafe encoded project paths: %s",
+    (projectId) => {
+      expect(
+        resolveUpdateReleasesPageUrl({
+          provider: "generic",
+          url: `https://gitlab.com/api/v4/projects/${projectId}/packages/generic/desktop/latest/`,
+        }),
+      ).toBeNull();
+    },
+  );
+
+  it("rejects an insecure GitLab generic feed", () => {
+    expect(
+      resolveUpdateReleasesPageUrl({
+        provider: "generic",
+        url: "http://gitlab.com/api/v4/projects/87841179/packages/generic/synara-desktop/latest/",
+      }),
+    ).toBeNull();
   });
 
   it("returns null for mock and unknown generic feeds", () => {
