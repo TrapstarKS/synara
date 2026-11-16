@@ -7326,7 +7326,7 @@ export default function ChatView({
                   </div>
                 </div>
                 {/* Positioned so it paints above the ASCII background. */}
-                <div className="relative w-full shrink-0 pb-3 sm:pb-4">
+                <div className="relative w-full shrink-0 pb-[max(--spacing(3),env(safe-area-inset-bottom))] sm:pb-4">
                   {activeThread.error ? (
                     <div className="flex shrink-0 justify-center px-3 pt-2">
                       <ThreadErrorBanner
@@ -7559,7 +7559,7 @@ export default function ChatView({
                       <div
                         ref={composerStatusRowRef}
                         data-chat-composer-status-row=""
-                        className="@container flex min-h-9 w-full min-w-0 flex-wrap items-center gap-1 pb-1.5 pt-1"
+                        className="@container flex min-h-9 w-full min-w-0 flex-wrap items-center gap-1 pb-[max(--spacing(1.5),env(safe-area-inset-bottom))] pt-1"
                       >
                         <RuntimeUsageControls {...runtimeUsageControlsProps} className="shrink-0" />
                         {showTrailingBranchToolbar ? (

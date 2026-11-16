@@ -10,8 +10,36 @@ import {
   goBackInAppHistory,
   goForwardInAppHistory,
   resolveAppNavigationState,
+  resolveInitialScopedRoute,
   syncAppNavigationState,
 } from "./appNavigation";
+
+const at = (href: string) => ({ pathname: href.split("?")[0]!, href });
+
+describe("resolveInitialScopedRoute", () => {
+  it("restores the remembered route only when a fresh load opens the app root", () => {
+    expect(resolveInitialScopedRoute(at("/"), undefined, "pc", "/bots")).toBe("/bots");
+    expect(resolveInitialScopedRoute(at("/?to=/"), undefined, "pc", "/bots")).toBe("/bots");
+  });
+
+  it("keeps a deep link or notification target instead of the remembered route", () => {
+    expect(resolveInitialScopedRoute(at("/thread-1"), undefined, "pc", "/bots")).toBe("/thread-1");
+    expect(
+      resolveInitialScopedRoute(at("/settings?section=providers"), undefined, "pc", "/bots"),
+    ).toBe("/settings?section=providers");
+  });
+
+  it("keeps the current entry on a same-scope reload and recovers a foreign-scope entry", () => {
+    expect(resolveInitialScopedRoute(at("/thread-1"), "pc", "pc", "/bots")).toBe("/thread-1");
+    expect(resolveInitialScopedRoute(at("/thread-9"), "other", "pc", "/bots")).toBe("/bots");
+    expect(resolveInitialScopedRoute(at("/thread-9"), "other", "pc", null)).toBe("/");
+  });
+
+  it("ignores remembered values that are not app paths", () => {
+    expect(resolveInitialScopedRoute(at("/"), undefined, "pc", "//evil.example")).toBe("/");
+    expect(resolveInitialScopedRoute(at("/"), undefined, "pc", "https://x")).toBe("/");
+  });
+});
 
 describe("resolveAppNavigationState", () => {
   it("tracks back and forward availability from the TanStack history index", () => {

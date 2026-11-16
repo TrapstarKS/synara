@@ -8,7 +8,12 @@ Bots remains available when the Hubs sidebar section is hidden.
 On desktop, **Open in Synara** embeds it using a sandboxed browser session with
 no access to Synara’s native bridge. **Connect to Synara agents** adds its official
 MCP through OAuth; workspace tasks and replies then become available to Synara
-agents. Web, mobile and Remote Control retain an external-browser fallback.
+agents. Web, mobile and Remote Control embed it in a sandboxed frame when the
+workspace shares Synara's site (for example `bots.example.com` beside
+`synara.example.com`), because its session cookie is `SameSite=Lax`. The workspace
+must list that Synara origin in its `frame-ancestors` policy and omit
+`X-Frame-Options: DENY`; the reference deployment rewrites both in nginx. Other
+origins keep the external-browser fallback.
 Connector authorization and address changes remain owner actions.
 Browser logins and notification preferences are not copied between devices.
 

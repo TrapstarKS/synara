@@ -117,6 +117,7 @@ export function createDesktopPlatformBuildConfig(
       ? (process.report.getReport() as { header?: { glibcVersionRuntime?: string } })
       : undefined;
   const files = createDesktopBundleFilePatterns(input.platform, {
+    ...(input.arch ? { arch: input.arch } : {}),
     diagnostics: preserveDependencyDiagnostics(process.env),
     linuxGlibc: typeof report?.header?.glibcVersionRuntime === "string",
   });
@@ -282,6 +283,11 @@ export function createDesktopPlatformBuildConfig(
           : input.flavor === "beta"
             ? SYNARA_BETA_WINDOWS_INSTALLER_GUID
             : WINDOWS_INSTALLER_GUID,
+      // The one-click installer is per-user. electron-updater runs
+      // resources/elevate.exe only for per-machine installs or after spawning
+      // the installer failed, so drop this UAC helper that antivirus
+      // heuristics flag. NSIS forces it back if perMachine is ever enabled.
+      packElevateHelper: false,
     },
     win: {
       target: [input.target],

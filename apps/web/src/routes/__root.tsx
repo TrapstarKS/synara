@@ -1,6 +1,7 @@
 import { readWorkspaceFrame } from "../lib/hosts/workspaceFrame";
 import { subscribeWorkspaceKeybindings } from "../lib/hosts/workspaceKeybindings";
 import { onControllerStateChange } from "../lib/hosts/connectionClients";
+import { executionStorage } from "../lib/hosts/executionStorage";
 import { EditorDirtyRouteGuard } from "../components/EditorDirtyRouteGuard";
 import { useDesktopInterfaceUpdateCoordinator } from "../hooks/useDesktopInterfaceUpdate";
 import {
@@ -255,6 +256,32 @@ const PENDING_SHELL_EVENT_BUFFER_LIMIT = 1_024;
 const PENDING_THREAD_EVENT_BUFFER_LIMIT = 512;
 const IMMEDIATE_ASSISTANT_FLUSH_ID_LIMIT = 512;
 const seenProviderUpdateNotificationKeys = new Set<string>();
+// Dismissed update prompts stay dismissed across reloads and PWA relaunches (per computer).
+const DISMISSED_PROVIDER_UPDATE_KEYS_STORAGE_KEY = "provider-update-dismissed:v1";
+const DISMISSED_PROVIDER_UPDATE_KEYS_LIMIT = 20;
+
+function readDismissedProviderUpdateKeys(): string[] {
+  try {
+    const parsed: unknown = JSON.parse(
+      executionStorage.getItem(DISMISSED_PROVIDER_UPDATE_KEYS_STORAGE_KEY) ?? "[]",
+    );
+    return Array.isArray(parsed) ? parsed.filter((key) => typeof key === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+function rememberDismissedProviderUpdateKey(key: string): void {
+  const keys = readDismissedProviderUpdateKeys().filter((entry) => entry !== key);
+  try {
+    executionStorage.setItem(
+      DISMISSED_PROVIDER_UPDATE_KEYS_STORAGE_KEY,
+      JSON.stringify([...keys, key].slice(-DISMISSED_PROVIDER_UPDATE_KEYS_LIMIT)),
+    );
+  } catch {
+    // Storage full or unavailable: the prompt simply returns next launch.
+  }
+}
 
 function providerStatusDisplayName(provider: ServerProviderStatus): string {
   if (provider.displayName?.trim()) {
@@ -796,7 +823,8 @@ function ProviderUpdateNotifications({
       !notificationKey ||
       isUpdatingAll ||
       activeToastRef.current ||
-      seenProviderUpdateNotificationKeys.has(notificationKey)
+      seenProviderUpdateNotificationKeys.has(notificationKey) ||
+      readDismissedProviderUpdateKeys().includes(notificationKey)
     ) {
       return;
     }
@@ -822,6 +850,7 @@ function ProviderUpdateNotifications({
 
     let toastId!: ProviderUpdateToastId;
     const closeTrackedPrompt = () => {
+      rememberDismissedProviderUpdateKey(notificationKey);
       if (activeToastRef.current?.toastId === toastId) {
         activeToastRef.current = null;
       }
@@ -835,6 +864,7 @@ function ProviderUpdateNotifications({
       actionProps: {
         children: t("common:providerReviewUpdates"),
         onClick: () => {
+          rememberDismissedProviderUpdateKey(notificationKey);
           if (activeToastRef.current?.toastId === toastId) {
             toastManager.close(toastId);
             activeToastRef.current = null;

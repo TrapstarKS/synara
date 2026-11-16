@@ -13,7 +13,10 @@ const element = () => ({
     ["completed", "failed", "approval", "input"].map((name) => [name, {}]),
   ),
   addEventListener() {},
-  setAttribute() {},
+  attributes: {},
+  setAttribute(name, value) {
+    this.attributes[name] = value;
+  },
   removeAttribute() {},
   append(child) {
     this.children.push(child);
@@ -80,6 +83,20 @@ test("hub preferences handle zero or one computer without requiring Tailscale", 
   });
   assert.equal(one.get("hosts").children.length, 1);
   assert.equal(one.get("hosts").children[0].href, "/mobile/host/mac?to=/");
+  assert.equal(one.get("connection").textContent, "Nenhum computador selecionado");
+  const offline = await render("app.js", {
+    ...status,
+    hosts: [
+      { id: "mac", name: "Mac", online: false },
+      { id: "pc", name: "PC", online: false },
+    ],
+    host: "pc",
+  });
+  const [unavailable, current] = offline.get("hosts").children;
+  assert.equal(unavailable.href, undefined);
+  assert.equal(unavailable.attributes["aria-disabled"], "true");
+  assert.equal(current.href, "/mobile/host/pc?to=/");
+  assert.equal(offline.get("connection").textContent, "PC indisponível");
 });
 
 test("hub picker shows its empty state, opens a single peer and sends unpaired phones to pairing", async () => {

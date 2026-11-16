@@ -15,9 +15,11 @@ link.title = label;
 link.dataset.synaraMobile = "settings";
 link.innerHTML = `<span data-slot="central-icon" aria-hidden="true" style="display:inline-block;width:16px;height:16px;background:currentColor;mask:url(/central-icons-reversed/${glyph}.svg) center/contain no-repeat;-webkit-mask:url(/central-icons-reversed/${glyph}.svg) center/contain no-repeat"></span>`;
 let scheduled = false;
+// The React picker only replaces the desktop computer switcher; phones keep the bell.
+const replaced = () => desktop && document.querySelector("[data-synara-computer-picker]");
 function attach() {
   scheduled = false;
-  if (document.querySelector("[data-synara-computer-picker]")) {
+  if (replaced()) {
     link.remove();
     observer.disconnect();
     return;
@@ -29,10 +31,7 @@ function attach() {
   trigger.after(link);
 }
 const observer = new MutationObserver(() => {
-  if (
-    (!link.isConnected || document.querySelector("[data-synara-computer-picker]")) &&
-    !scheduled
-  ) {
+  if ((!link.isConnected || replaced()) && !scheduled) {
     scheduled = true;
     requestAnimationFrame(attach);
   }

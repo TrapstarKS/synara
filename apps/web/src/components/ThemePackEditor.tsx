@@ -182,7 +182,7 @@ export function ThemePackEditor({
           >
             <SelectTrigger
               size="sm"
-              className={cn(SETTINGS_CONTROL_RADIUS_CLASS_NAME, "ml-1 min-w-52 gap-2")}
+              className={cn(SETTINGS_CONTROL_RADIUS_CLASS_NAME, "ml-1 gap-2 sm:min-w-52")}
               aria-label={t("common:codeTheme", { value0: titleLabel })}
             >
               <SelectValue className="flex-1 text-left">
@@ -420,8 +420,10 @@ function ThemeRow({ label, children }: { label: string; children: React.ReactNod
         "flex min-h-12 items-center justify-between gap-3",
       )}
     >
-      <span className="text-ui leading-snug text-foreground/90">{label}</span>
-      <div className="flex shrink-0 items-center gap-2">{children}</div>
+      <span className="text-ui leading-snug text-foreground/90 max-md:shrink-0">{label}</span>
+      <div className="flex shrink-0 items-center gap-2 max-md:min-w-0 max-md:shrink">
+        {children}
+      </div>
     </div>
   );
 }
@@ -653,7 +655,11 @@ function FontInput({
       onBlur={() => setDraft(null)}
       spellCheck={false}
       aria-label={ariaLabel}
-      className={cn(SETTINGS_CONTROL_RADIUS_CLASS_NAME, "w-56", mono && "font-chat-code")}
+      className={cn(
+        SETTINGS_CONTROL_RADIUS_CLASS_NAME,
+        "w-56 max-md:w-full max-md:max-w-56",
+        mono && "font-chat-code",
+      )}
     />
   );
 }

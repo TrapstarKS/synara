@@ -40,11 +40,14 @@ function createAppHistory(): RouterHistory {
     push(href, { ...state, synaraExecution: scope }, options);
   history.replace = (href, state, options) =>
     replace(href, { ...state, synaraExecution: scope }, options);
-  const previousScope = history.location.state.synaraExecution;
-  const remembered = executionSessionStorage.getItem("last-route:v1");
-  if (previousScope !== scope && remembered?.startsWith("/") && !remembered.startsWith("//"))
-    history.replace(remembered);
-  else history.replace(previousScope && previousScope !== scope ? "/" : history.location.href);
+  history.replace(
+    resolveInitialScopedRoute(
+      history.location,
+      history.location.state.synaraExecution,
+      scope,
+      executionSessionStorage.getItem("last-route:v1"),
+    ),
+  );
   history.flush();
   history.subscribe(() => {
     if (history.location.state.synaraExecution !== scope) {
@@ -54,6 +57,25 @@ function createAppHistory(): RouterHistory {
     executionSessionStorage.setItem("last-route:v1", history.location.href);
   });
   return history;
+}
+
+// A fresh load restores the remembered route only at the app root: deep links and
+// notification taps must land on the thread they name. An entry left by another scope
+// (Back across a computer switch) still falls back to this scope's last route.
+export function resolveInitialScopedRoute(
+  location: { readonly pathname: string; readonly href: string },
+  previousScope: string | undefined,
+  scope: string,
+  remembered: string | null,
+): string {
+  if (
+    previousScope !== scope &&
+    (previousScope || location.pathname === "/") &&
+    remembered?.startsWith("/") &&
+    !remembered.startsWith("//")
+  )
+    return remembered;
+  return previousScope && previousScope !== scope ? "/" : location.href;
 }
 
 export const appHistory: RouterHistory = createAppHistory();

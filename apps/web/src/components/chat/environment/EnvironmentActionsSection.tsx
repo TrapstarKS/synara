@@ -103,7 +103,7 @@ export function EnvironmentActionsSection({
                     ) : null}
                     <span
                       aria-hidden
-                      className="hidden w-7 group-focus-within/action:block group-hover/action:block sm:w-6"
+                      className="hidden w-7 group-focus-within/action:block group-hover/action:block sm:w-6 pointer-coarse:block"
                     />
                   </>
                 }
@@ -113,7 +113,7 @@ export function EnvironmentActionsSection({
               <IconButton
                 label={t("workspace:edit", { value0: script.name })}
                 tooltip={t("workspace:editProjectAction")}
-                className="absolute top-1/2 right-2 -translate-y-1/2 opacity-0 transition-opacity group-hover/action:opacity-100 focus-visible:opacity-100"
+                className="absolute top-1/2 right-2 -translate-y-1/2 opacity-0 transition-opacity group-hover/action:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100"
                 onClick={() => openEditDialog(script)}
               >
                 <SettingsIcon className="size-3.5" />

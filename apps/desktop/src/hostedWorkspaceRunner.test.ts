@@ -211,6 +211,20 @@ describe("hosted workspace runner", () => {
     await expect(runner.connect(input)).rejects.toThrow("Unsupported workspace runner protocol");
   });
 
+  it("launches providers with the native home instead of uncreated profile folders", async () => {
+    const recordEnv =
+      "fs.writeFileSync(path.join(home,'env.json'),JSON.stringify(process.env));\nconst out=";
+    const { runner } = manager(source.replace("const out=", recordEnv));
+    await runner.connect(input);
+    const folder = (await FS.readdir(directory)).find((x) => x !== "connection.json");
+    const env = JSON.parse(
+      await FS.readFile(Path.join(directory, folder!, "state", "env.json"), "utf8"),
+    ) as Record<string, string>;
+    expect(env.HOME).toBe(OS.userInfo().homedir);
+    const profile = Path.join(directory, folder!, "profile");
+    expect(Object.entries(env).filter(([, value]) => value.startsWith(profile))).toEqual([]);
+  });
+
   it("refreshes legacy cached runners after an app update without changing pairing or permissions", async () => {
     const { home, saved } = await seedSaved();
     const updated = pairedSource.replace("version:'fixture'", "version:'updated'");

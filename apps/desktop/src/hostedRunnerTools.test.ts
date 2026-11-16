@@ -34,6 +34,8 @@ describe("hosted runner account environment", () => {
     );
     expect(result.HOME).toBe("/Users/person");
     expect(result.USERPROFILE).toBe("/Users/person");
+    expect(result.APPDATA).toBeUndefined();
+    expect(result.LOCALAPPDATA).toBeUndefined();
     expect(result.CODEX_HOME).toBeUndefined();
     expect(result.CLAUDE_CONFIG_DIR).toBeUndefined();
     expect(result.CLAUDE_SECURESTORAGE_CONFIG_DIR).toBeUndefined();

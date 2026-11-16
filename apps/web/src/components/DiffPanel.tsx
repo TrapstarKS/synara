@@ -28,6 +28,7 @@ import { useVisibleDiffFilePath } from "../hooks/useVisibleDiffFilePath";
 import { serverConfigQueryOptions } from "../lib/serverReactQuery";
 import { shortcutLabelForCommand } from "../keybindings";
 import { useLocalStorage } from "../hooks/useLocalStorage";
+import { useIsMobile } from "../hooks/useMediaQuery";
 import {
   DEFAULT_DIFF_RENDER_MODE,
   DIFF_RENDER_MODE_STORAGE_KEY,
@@ -481,9 +482,12 @@ export default function DiffPanel({
   const { resolvedTheme } = useTheme();
   const { settings } = useAppSettings();
   const newChatDefault = useNewChatDefault(settings);
+  // Phones start stacked: split leaves two ~120px columns. A stored Settings or
+  // per-thread choice still wins, since this only fills an empty storage key.
+  const isMobile = useIsMobile();
   const [defaultDiffRenderMode, setDefaultDiffRenderMode] = useLocalStorage(
     DIFF_RENDER_MODE_STORAGE_KEY,
-    DEFAULT_DIFF_RENDER_MODE,
+    isMobile ? "stacked" : DEFAULT_DIFF_RENDER_MODE,
     DiffRenderModeSchema,
   );
   const [diffWordWrap, setDiffWordWrap] = useState(settings.diffWordWrap);

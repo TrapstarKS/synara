@@ -397,7 +397,8 @@ a {
   min-width: 72px;
   text-align: center;
 }
-.computer .button[aria-disabled="true"] {
+.computer .button[aria-disabled="true"],
+#hosts .button[aria-disabled="true"] {
   opacity: 0.45;
   pointer-events: none;
 }
@@ -419,4 +420,27 @@ a {
   background: var(--secondary);
   border-color: var(--border);
   color: var(--foreground);
+}
+/* Desktop opens /mobile/computers in the app window; only phones need a way back to /mobile. */
+.computers-page .back {
+  display: none;
+}
+/* Touch: 44px tap targets. Desktop keeps the compact sizes above. */
+@media (pointer: coarse) {
+  button,
+  a.button {
+    min-height: 44px;
+  }
+  a.button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .back,
+  .computers-page .back {
+    display: flex;
+    width: 44px;
+    height: 44px;
+    margin-left: -13px;
+  }
 }

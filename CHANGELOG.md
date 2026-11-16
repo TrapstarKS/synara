@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.0.40] — 2026-11-16
+
+### Changed
+
+- Merge upstream Synara 1.6.0 (entries below), preserving the fork's hosted workspace, remote computers, mobile companion, account sources and migration lineage. Upstream migrations run as 162 and 163 after the fork's 161.
+- The Pi SDK now loads from the user's Pi CLI install instead of shipping inside the app, which also removes the `pi-tui` files Windows antivirus flagged.
+
+### Fixed
+
+- Restore Spanish and Chinese translations for every new string, the Alto plans link to Usage › Billing, the background-task completion alert when the server reports no outstanding work, and the live elapsed time on background command rows.
+
 ## [upstream 1.6.0] — 2026-11-15
 
 **Composer suggestions, clearer tables and a lighter desktop.**
@@ -110,6 +121,18 @@ The release checkpoint records local checks and their inputs. The exact-tag work
 ### Verification
 
 Local release checks and the independent migration review are recorded in the release checkpoint. The exact-tag workflow must pass quality, server tests, all native packages including Linux ARM64, macOS signing and notarization, Windows Defender, provenance and packaged startup before publication. Windows uses the version-scoped unsigned exception. Manual installation, installed-app upgrades and live-provider behavior are not established by packaged startup checks.
+
+## [1.0.39] — 2026-11-16
+
+### Fixed
+
+- Reduce Windows antivirus false positives: the installer no longer writes node-pty build sources and scripts to disk, and the per-user installer omits the `elevate.exe` helper.
+- Hosted agents no longer point Codex and Claude at profile folders that were never created.
+- Remote Control opens the Bots workspace inside Synara when the workspace shares Synara's site, instead of a browser tab.
+- Phones: long-press opens thread, project and hub menus; the drawer and right dock fit the screen and close after choosing a destination; message and panel actions are reachable by touch.
+- Phones: inputs no longer trigger iOS focus zoom, bottom controls clear the home indicator, and update toasts stay below the header and remember dismissal.
+- Opening a thread link or notification lands on that thread instead of the last visited screen.
+- Mobile companion: the notifications link stays available, page loads no longer show raw JSON, and offline computers are not tappable.
 
 ## [1.0.38] — 2026-11-16
 

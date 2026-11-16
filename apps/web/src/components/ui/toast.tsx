@@ -644,6 +644,8 @@ function Toasts({ position: positionProp }: { position: ToastPosition }) {
           // Vertical positioning; corner toasts clear the top bar
           // (CHAT_SURFACE_HEADER_HEIGHT_PX, literal so Tailwind can scan it).
           "data-[position=top-center]:top-4",
+          // Phones: the centered toast also clears the header instead of covering its buttons.
+          "max-md:data-[position=top-center]:top-[calc(var(--toast-inset)+44px)]",
           "data-[position=top-left]:top-[calc(var(--toast-inset)+44px)]",
           "data-[position=top-right]:top-[calc(var(--toast-inset)+44px)]",
           "data-[position*=bottom]:bottom-(--toast-inset)",

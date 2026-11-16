@@ -1069,6 +1069,11 @@ body,
   overscroll-behavior-y: none;
 }
 
+/* viewport-fit=cover: keep landscape iPhone content out of the notch; env() is 0 elsewhere. */
+#root {
+  padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
+}
+
 /* Preserve inset variant rounding (inherits from the main element) */
 [data-slot="sidebar"][data-variant="inset"]
   ~ [data-slot="sidebar-inset"]
@@ -4139,4 +4144,22 @@ diffs-container {
 /* Expanded document panes retain a readable line length while using more space. */
 [data-dock-maximized="true"] .editor-markdown-preview__body {
   max-width: 1120px;
+}
+
+/* Phones: iOS zooms into any focused field under 16px. Unlayered so it beats the text-ui
+   utilities; max() keeps a larger Settings font size. The Lexical composer gets the same floor
+   through COMPOSER_EDITOR_TYPOGRAPHY_CLASS_NAME so its placeholder stays aligned. */
+@media (max-width: 767px) {
+  input:not([type="checkbox"], [type="radio"], [type="range"]),
+  textarea,
+  select {
+    font-size: max(16px, var(--app-font-size-ui, 0px));
+  }
+}
+
+/* Touch: key-chord chips in menu and palette rows mean nothing without a keyboard. */
+@media (pointer: coarse) {
+  :is([role="option"], [role^="menuitem"]) kbd {
+    display: none;
+  }
 }
