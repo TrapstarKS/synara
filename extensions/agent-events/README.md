@@ -51,6 +51,12 @@ handoffs close when the destination changes. Both computers must remain online.
 Existing missions and direct CLI background jobs retain their local execution and
 login requirements.
 
+The agent's AI picker lists eligible accounts across connected computers, with
+the source computer beside each account. Choosing one changes the AI source
+atomically while preserving **Where it works**; an active turn must finish first.
+Account ownership, sharing and computer access rules still apply. A signed-out
+account must be reconnected on its source computer before it can run.
+
 Operator model limits use `MODEL_POLICY` in the hosted service environment. They
 filter disabled model families, cap explicit and automatic effort, and guard API
 requests and updated Claude runners. The default is empty; personal choices stay

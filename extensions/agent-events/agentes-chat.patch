@@ -70,6 +70,234 @@ index a0d4021c3..9ab1b2bab 100644
 +    expect(smoke).toContain(`"${key}"`);
 +  }
 +});
+diff --git a/apps/mobile/src/features/ai/AgentAiScreen.tsx b/apps/mobile/src/features/ai/AgentAiScreen.tsx
+index 64549d6a8..322cd788b 100644
+--- a/apps/mobile/src/features/ai/AgentAiScreen.tsx
++++ b/apps/mobile/src/features/ai/AgentAiScreen.tsx
+@@ -1,5 +1,13 @@
+ import type { AgentBrain, AgentBrainInput, BrainScope, MachineAccount } from "@agenteschat/client";
+-import { keys, useAgentBrain, useAiAccounts, useApi, useMachines, useModels } from "@agenteschat/client";
++import {
++  keys,
++  useAgentBrain,
++  useAiAccounts,
++  useApi,
++  useComputerSetup,
++  useMachines,
++  useModels,
++} from "@agenteschat/client";
+ import {
+   accountChoices,
+   offersSignInAgain,
+@@ -9,9 +17,9 @@ import {
+ } from "@agenteschat/client/lib/ai-accounts";
+ import { brainLine, thinksWith } from "@agenteschat/client/lib/brain";
+ import { advancedContents, viewSpeedFits } from "@agenteschat/client/lib/brain-advanced";
+-import { computerNameOf } from "@agenteschat/client/lib/computer";
++import { computerEdition, computerNameOf } from "@agenteschat/client/lib/computer";
+ import { agentGrammar } from "@agenteschat/client/lib/grammar";
+-import { aiChoiceOf, planOfKind } from "@agenteschat/client/lib/no-ai";
++import { accountGate, aiChoiceOf, gateDims, planOfKind } from "@agenteschat/client/lib/no-ai";
+ import { can } from "@agenteschat/client/lib/permissions";
+ import { modelLimitText } from "@agenteschat/client/lib/plan-usage";
+ import { brainPlan, geminiPersonal, isPlanId, planFreeHint, planOf } from "@agenteschat/client/lib/plans";
+@@ -113,6 +121,7 @@ export function AgentAiScreen({ agentId }: { agentId: string }) {
+   const { t, i18n } = useTranslation();
+   const { orgId, org } = useOrg();
+   const hold = usePlanHold(orgId, org);
++  const edition = computerEdition(useComputerSetup(orgId).data);
+   const api = useApi();
+   const c = useColors();
+   const insets = useSafeAreaInsets();
+@@ -219,7 +228,7 @@ export function AgentAiScreen({ agentId }: { agentId: string }) {
+         ) : (
+           <>
+             {/* The account first: on the phone the account list is the plan choice, which the model then follows. */}
+-            {kind && view.accountsSupported && view.computer ? (
++            {kind && (choices.length > 0 || (view.accountsSupported && view.computer)) ? (
+               <>
+                 <GroupedHeader>{t("agentPage.work.brain.account")}</GroupedHeader>
+                 <GroupedList>
+@@ -237,7 +246,10 @@ export function AgentAiScreen({ agentId }: { agentId: string }) {
+                       key={c.login.id}
+                       row={accountRow(t, c, name, i18n.language)}
+                       checked={c.login.id === view.account}
+-                      disabled={!mayPick}
++                      disabled={
++                        !mayPick ||
++                        gateDims(accountGate({ account: c.login, brain: view, edition, standing: org?.standing }))
++                      }
+                       onPress={() => (c.also ? connect(c.login, true) : choose(c.login))}
+                     />
+                   ))}
+@@ -297,7 +309,9 @@ export function AgentAiScreen({ agentId }: { agentId: string }) {
+                           ? t("aiAccounts.usage.offer.useUnknown", { label: a.label })
+                           : t("aiAccounts.usage.offer.use", { label: a.label, pct: used })
+                       }
+-                      disabled={busy}
++                      disabled={
++                        busy || gateDims(accountGate({ account: a, brain: view, edition, standing: org?.standing }))
++                      }
+                       onPress={() => choose(a)}
+                     />
+                   ))}
+diff --git a/apps/mobile/src/features/ai/ConnectAiSteps.tsx b/apps/mobile/src/features/ai/ConnectAiSteps.tsx
+index 6204089a3..83241d8cf 100644
+--- a/apps/mobile/src/features/ai/ConnectAiSteps.tsx
++++ b/apps/mobile/src/features/ai/ConnectAiSteps.tsx
+@@ -35,6 +35,7 @@ import {
+ } from "@agenteschat/client/lib/machines";
+ import {
+   type AiChoice,
++  accountGate,
+   behindComputer,
+   catchUp,
+   dimmedLine,
+@@ -192,7 +193,8 @@ export function usePlanGates(orgId: string, agentId: string | undefined, poll: n
+   const retry = useCallback(() => {
+     for (const again of [brainAgain, accountsAgain, setupAgain]) void again();
+   }, [brainAgain, accountsAgain, setupAgain]);
+-  return { gateOf, view, row, failed, retry, edition, waited, markWaited, catching };
++  const gateFor = (account: MachineAccount) => accountGate({ account, brain: view, edition, standing: org?.standing });
++  return { gateOf, gateFor, view, row, failed, retry, edition, waited, markWaited, catching };
+ }
+
+ export type PlanGates = ReturnType<typeof usePlanGates>;
+@@ -470,27 +472,32 @@ export function ConnectAiFlow(props: ConnectAiFlowProps) {
+             go(next);
+           }}
+           dims={dims}
+-          dimmedWhy={(choice) =>
+-            dimmedLine(t, gateAt(choice), {
++          dimmedWhy={(choice, account) =>
++            dimmedLine(t, account ? gates.gateFor(account) : gateAt(choice), {
+               edition: gates.edition ?? bareGates.edition,
+               kind: kindOf(choice),
+               computer: computerName(
+                 t,
+                 org?.name ?? "",
+-                managedNamed(gates.view?.computer ?? bareGates.at(choice).computer),
++                managedNamed(
++                  account?.computer
++                    ? { name: account.computer }
++                    : (gates.view?.computer ?? bareGates.at(choice).computer),
++                ),
+                 isPersonal(org),
+               ),
+-              machine: machineAt(choice),
++              machine: account?.machineId ? machines.data?.find((m) => m.id === account.machineId) : machineAt(choice),
+             })
+           }
+-          dimmedOut={(choice) => {
+-            const gate = gateAt(choice);
+-            const m = machineAt(choice);
++          dimmedOut={(choice, account) => {
++            const gate = account ? gates.gateFor(account) : gateAt(choice);
++            const m = account?.machineId ? machines.data?.find((m) => m.id === account.machineId) : machineAt(choice);
+             return gate.state === "unsupported" && gate.reason === "tool_off" && m && m.kind !== "managed" ? (
+               <ToolOffWayOut machine={m} tool={brainTool(kindOf(choice))} style={styles.footerOut} />
+             ) : null;
+           }}
+           have={have}
++          accountDims={(account) => gateDims(gates.gateFor(account))}
+           haveFor={startAgentId || theirs ? undefined : forAgent?.name}
+           busy={busy}
+           onHave={pickHave}
+@@ -529,6 +536,7 @@ function Home({
+   dimmedWhy,
+   dimmedOut,
+   have,
++  accountDims,
+   haveFor,
+   busy,
+   onHave,
+@@ -536,10 +544,11 @@ function Home({
+   onView: (v: FlowView) => void;
+   dims: (choice: PlanChoice) => boolean;
+   /** Why a plan is dimmed, said once under the rows it dims. */
+-  dimmedWhy: (choice: PlanChoice) => string;
++  dimmedWhy: (choice: PlanChoice, account?: MachineAccount) => string;
+   /** Its way out where there is one (a program off there), under that line. */
+-  dimmedOut: (choice: PlanChoice) => ReactNode;
++  dimmedOut: (choice: PlanChoice, account?: MachineAccount) => ReactNode;
+   have: ReturnType<typeof existingRows>;
++  accountDims: (account: MachineAccount) => boolean;
+   /** The agent they are for, where the screen's title doesn't say it. */
+   haveFor?: string;
+   busy: boolean;
+@@ -548,7 +557,7 @@ function Home({
+   const { t } = useTranslation();
+   const { org } = useAiOrg();
+   const dimmed = have.flatMap((r) =>
+-    r.row.kind === "account" && dims(planOfAccount(r.row.choice.login)) ? [planOfAccount(r.row.choice.login)] : [],
++    r.row.kind === "account" && accountDims(r.row.choice.login) ? [r.row.choice.login] : [],
+   )[0];
+   const noPlan = PLAN_CHOICES.every(dims);
+   return (
+@@ -568,8 +577,7 @@ function Home({
+                 key={r.key}
+                 row={r}
+                 disabled={
+-                  busy ||
+-                  (r.row.kind === "account" && (r.row.act === "locked" || dims(planOfAccount(r.row.choice.login))))
++                  busy || (r.row.kind === "account" && (r.row.act === "locked" || accountDims(r.row.choice.login)))
+                 }
+                 onPress={() => onHave(r.row)}
+               />
+@@ -583,8 +591,8 @@ function Home({
+               />
+             ) : null}
+           </GroupedList>
+-          {dimmed && !noPlan ? <GroupedFooter>{dimmedWhy(dimmed)}</GroupedFooter> : null}
+-          {dimmed && !noPlan ? dimmedOut(dimmed) : null}
++          {dimmed && !noPlan ? <GroupedFooter>{dimmedWhy(planOfAccount(dimmed), dimmed)}</GroupedFooter> : null}
++          {dimmed && !noPlan ? dimmedOut(planOfAccount(dimmed), dimmed) : null}
+           <GroupedHeader>{t("connectAi.have.other")}</GroupedHeader>
+         </>
+       ) : null}
+@@ -1096,7 +1104,9 @@ function PlanSteps({
+   const toast = useToast();
+   const { colors: c } = useTheme();
+   const { view, edition } = gates;
+-  const gate = gates.gateOf(choice);
++  const loginAccount = view?.accounts.find((a) => a.id === login?.from);
++  const sourceId = loginAccount?.machineId ?? view?.computer?.machineId;
++  const gate = loginAccount ? gates.gateFor(loginAccount) : gates.gateOf(choice);
+   const machines = useMachines(orgId, edition !== null);
+   const kind = kindOf(choice);
+   const coding = isPlanId(choice);
+@@ -1110,7 +1120,8 @@ function PlanSteps({
+
+   const managed = machines.data?.find((m) => m.kind === "managed");
+   const computer =
+-    edition === "cloud" ? computerName(t, org?.name ?? "", managed, isPersonal(org)) : (view?.computer?.name ?? "");
++    loginAccount?.computer ??
++    (edition === "cloud" ? computerName(t, org?.name ?? "", managed, isPersonal(org)) : (view?.computer?.name ?? ""));
+   const refresh = () => {
+     for (const key of [
+       keys.agentBrain(orgId, agentId),
+@@ -1182,7 +1193,7 @@ function PlanSteps({
+       gate={gate}
+       kind={kind}
+       coding={coding}
+-      machineId={view?.computer?.machineId}
++      machineId={sourceId}
+       computer={computer}
+       edition={edition}
+       signingIn={signingIn}
+@@ -1260,10 +1271,10 @@ function PlanSteps({
+       ) : null}
+       {steps && (!choosing || other) ? (
+         <AddAccount
+-          machineId={view?.computer?.machineId ?? ""}
++          machineId={sourceId ?? ""}
+           kind={kind}
+           // The Cloud's one computer goes unnamed in the account choice: the sign-in is about the account, not where.
+-          computer={edition === "cloud" ? t("connectAi.theComputer") : computer}
++          computer={edition === "cloud" && !loginAccount ? t("connectAi.theComputer") : computer}
+           {...(isPlanId(choice)
+             ? { provider: choice }
+             : signInProviderOf(signedOut?.provider)
 diff --git a/apps/mobile/src/features/computer/usePickComputer.ts b/apps/mobile/src/features/computer/usePickComputer.ts
 index 39eee0812..427b1a254 100644
 --- a/apps/mobile/src/features/computer/usePickComputer.ts
@@ -414,8 +642,34 @@ index dca8e7020..6acdf8140 100644
      const app = githubApp.current();
      return prepareAgentCode(
        {
+diff --git a/apps/server/src/routes/app/agents.ts b/apps/server/src/routes/app/agents.ts
+index 4c512e759..31e969379 100644
+--- a/apps/server/src/routes/app/agents.ts
++++ b/apps/server/src/routes/app/agents.ts
+@@ -1949,7 +1949,7 @@ export function agentRoutes(deps: AppDeps) {
+       tags,
+       security,
+       summary:
+-        "Choose who thinks for the agent (an admin or the agent's owner; audited); only what its computer has can be chosen. A plan (Claude Code or Codex) answers only the agent's owner at first; letting others talk to it is the owner's choice (`onlyOwner: false`).",
++        "Choose who thinks for the agent (an admin or the agent's owner; audited), from eligible AI-source computers while preserving its work computer. A plan (Claude Code or Codex) answers only the agent's owner at first; letting others talk to it is the owner's choice (`onlyOwner: false`).",
+       request: {
+         params: AgentParams,
+         body: body(
+@@ -1975,7 +1975,11 @@ export function agentRoutes(deps: AppDeps) {
+             }),
+             account: z.uuid().nullable().optional().openapi({
+               description:
+-                "An account on the agent's computer of the brain's kind (ADR 0041); null = the computer's own sign-in; omitted = keep (cleared when the brain kind changes). One of the agent's owner's accounts, chosen by its owner or an admin (`account.not_owner`), or anyone's there that serves the whole workspace (`account.lent` in the audit).",
++                "An account on an eligible AI-source computer of the brain's kind (ADR 0041); choosing it moves the AI source and keeps the work computer. Null = the source's own sign-in; omitted = keep (cleared when the brain kind changes). Its owner or an admin chooses among the agent owner's accounts or accounts serving the workspace (`account.not_owner`; `account.lent` in the audit).",
++            }),
++            sourceMachineId: z.uuid().nullable().optional().openapi({
++              description:
++                "The AI source for its own sign-in; a selected account must belong to this computer. Work stays on its current computer.",
+             }),
+             moveAccount: z.boolean().optional().openapi({
+               description: "The account thinks for another agent (`account.in_use`): take it from that one (audited).",
 diff --git a/apps/server/src/routes/app/schemas.ts b/apps/server/src/routes/app/schemas.ts
-index db3fd5022..a069924b8 100644
+index db3fd5022..ed279ebf8 100644
 --- a/apps/server/src/routes/app/schemas.ts
 +++ b/apps/server/src/routes/app/schemas.ts
 @@ -463,6 +463,8 @@ export const AgentSetupChecklist = z
@@ -427,6 +681,24 @@ index db3fd5022..a069924b8 100644
      id: z.uuid(),
      name: z.string(),
      handle: z.string(),
+@@ -1001,6 +1003,8 @@ export const AccountKind = z.enum(ACCOUNT_KINDS).openapi("AccountKind");
+ export const MachineAccount = z
+   .object({
+     id: z.uuid(),
++    machineId: z.uuid().optional(),
++    computer: z.string().optional(),
+     kind: AccountKind,
+     label: z.string(),
+     email: z.string().nullable().openapi({ description: "Only for its owner." }),
+@@ -1101,7 +1105,7 @@ export const AgentBrain = z
+     }),
+     accounts: z.array(MachineAccount).openapi({
+       description:
+-        "The agent's owner's accounts on its computer, both kinds, and the one it thinks with (ADR 0059); every one there for `canUseOthersPlans`.",
++        "Eligible accounts across AI-source computers: the agent owner's, those serving the workspace, and its current one (ADR 0059); only an account's owner sees its private metadata.",
+     }),
+     canManageAccounts: z.boolean().openapi({
+       description:
 diff --git a/apps/server/src/routes/app/synara-events.ts b/apps/server/src/routes/app/synara-events.ts
 new file mode 100644
 index 000000000..b3674b0d2
@@ -708,6 +980,61 @@ index b63fc316c..4b3a3d2cd 100644
    // On agentes.chat Cloud a restriction names its kind and how to contest it, elsewhere it reads as before.
    setRestrictionNotices(config.PUBLIC_URL);
    // The links to messages that agents write and their tools return.
+diff --git a/apps/server/test/agent-brain.test.ts b/apps/server/test/agent-brain.test.ts
+index 7de15f921..f1676a3ed 100644
+--- a/apps/server/test/agent-brain.test.ts
++++ b/apps/server/test/agent-brain.test.ts
+@@ -329,6 +329,50 @@ test("the agent list says who thinks: the brain, its model's label, the computer
+   expect(edited.brain).toEqual({ kind: "claude_code", model: "Opus 5.5", computer: "mac", account: "Claude" });
+ });
+
++test("brain accounts include other AI sources and choosing one preserves work, including undo to its own sign-in", async () => {
++  const { api, agentId, orgId } = await workspace();
++  const current = await pairMac(api);
++  const remote = await pairComputer(t, api, { ...RUNNER, os: "windows", exec: true }, { name: "Windows" });
++  await api(`/agents/${agentId}/computer/target`, { method: "PUT", json: { machineId: current.machineId } });
++  for (const machineId of [current.machineId, remote.machineId]) {
++    await t.db
++      .update(schema.machines)
++      .set({ executors: { claude: { version: "2.1.318" } } })
++      .where(eq(schema.machines.id, machineId));
++  }
++  const [owner] = await t.db
++    .select({ id: schema.users.id })
++    .from(schema.users)
++    .where(eq(schema.users.email, "owner@example.com"));
++  if (!owner) throw new Error("no owner");
++  const account = crypto.randomUUID();
++  await t.db.insert(schema.machineAccounts).values({
++    id: account,
++    orgId,
++    machineId: remote.machineId,
++    kind: "claude_code",
++    label: "Claude Ultra",
++    status: "active",
++    createdBy: owner.id,
++    shared: true,
++  });
++  const before = await api(`/agents/${agentId}/brain`);
++  expect(await before.json()).toMatchObject({
++    accounts: [expect.objectContaining({ id: account, machineId: remote.machineId, computer: "Windows" })],
++  });
++  const selected = await api(`/agents/${agentId}/brain`, { method: "PUT", json: { brain: "claude_code", account } });
++  expect(selected.status).toBe(200);
++  expect(await selected.json()).toMatchObject({ account, computer: { machineId: remote.machineId } });
++  const rows = () => t.db.select().from(schema.agents).where(eq(schema.agents.id, agentId));
++  expect((await rows())[0]).toMatchObject({ machineId: remote.machineId, workMachineId: current.machineId });
++  const undo = await api(`/agents/${agentId}/brain`, {
++    method: "PUT",
++    json: { account: null, sourceMachineId: current.machineId },
++  });
++  expect(undo.status).toBe(200);
++  expect((await rows())[0]).toMatchObject({ machineId: current.machineId, workMachineId: null, brainAccountId: null });
++});
++
+ test("the agent list carries a plan agent's account and its last windows, for everyone (ADR 0063 §5)", async () => {
+   const { api, asBia, agentId, orgId } = await workspace();
+   type Listed = { id: string; brain?: { account?: string; usage?: PlanUsage } };
 diff --git a/apps/server/test/runner/browser.test.ts b/apps/server/test/runner/browser.test.ts
 index 28a035c03..7409db114 100644
 --- a/apps/server/test/runner/browser.test.ts
@@ -922,6 +1249,30 @@ index 339d9d45e..4254bde6d 100644
        description: t(`computers.agents.state.${computerState(m)}`),
      })),
    ].map((o) => ({ ...o, leading: iconOf(o.value) }));
+diff --git a/apps/web/src/components/ConnectAi.tsx b/apps/web/src/components/ConnectAi.tsx
+index beacea168..ec5b43abb 100644
+--- a/apps/web/src/components/ConnectAi.tsx
++++ b/apps/web/src/components/ConnectAi.tsx
+@@ -944,7 +944,8 @@ function ConnectAiDialog({
+     // For the whole team (ADR 0160, addendum): which AI under one line saying for whom, whom of them, then the plan's
+     // steps (one login per agent in turn where it can't share one sign-in there), and who woke.
+     const ready = loaded;
+-    const dims = (c: PlanChoice) => agents.length > 0 && gateDims(gateOf(c));
++    const dims = (c: PlanChoice, account?: MachineAccount) =>
++      agents.length > 0 && gateDims(account ? gates.gateFor(account) : gateOf(c));
+     // Only what thinks for all of them at once: the person's own accounts there, signed in, shared with all their agents.
+     const rows = (have.rows ?? []).filter(
+       (r) =>
+@@ -1279,7 +1280,8 @@ function ConnectAiDialog({
+   if (band && asked) {
+     const ready = loaded;
+     const stepping = chosen && !connected;
+-    const dims = (c: PlanChoice) => (agents.length > 0 || bare) && gateDims(gateOf(c));
++    const dims = (c: PlanChoice, account?: MachineAccount) =>
++      (agents.length > 0 || bare) && gateDims(account ? gates.gateFor(account) : gateOf(c));
+     // For every agent, only what thinks for all of its owner's agents there; for this one, everything it may use.
+     const rows = (have.rows ?? []).filter(
+       (r) => !wide || (r.kind === "account" && r.act === "use" && r.choice.login.shared === true),
 diff --git a/apps/web/src/components/SynaraEventSource.tsx b/apps/web/src/components/SynaraEventSource.tsx
 new file mode 100644
 index 000000000..530fdca47
@@ -1399,6 +1750,203 @@ index 000000000..530fdca47
 +    </section>
 +  );
 +}
+diff --git a/apps/web/src/components/ai/ConnectAiSteps.tsx b/apps/web/src/components/ai/ConnectAiSteps.tsx
+index c5306a58a..8a08538a2 100644
+--- a/apps/web/src/components/ai/ConnectAiSteps.tsx
++++ b/apps/web/src/components/ai/ConnectAiSteps.tsx
+@@ -37,6 +37,7 @@ import { brainTool, installableCli } from "@agenteschat/client/lib/machines";
+ import {
+   type AiChoice,
+   ALL_AGENTS,
++  accountGate,
+   behindComputer,
+   catchUp,
+   dimmedLine,
+@@ -190,7 +191,8 @@ export function usePlanGates(orgId: string, agentId: string | undefined, poll: n
+   const retry = useCallback(() => {
+     for (const again of [brainAgain, accountsAgain, setupAgain]) void again();
+   }, [brainAgain, accountsAgain, setupAgain]);
+-  return { gateOf, view, row, failed, retry, edition, waited, markWaited, catching };
++  const gateFor = (account: MachineAccount) => accountGate({ account, brain: view, edition, standing: org.standing });
++  return { gateOf, gateFor, view, row, failed, retry, edition, waited, markWaited, catching };
+ }
+
+ export type PlanGates = ReturnType<typeof usePlanGates>;
+@@ -455,16 +457,22 @@ export function ExistingRows({
+   // A row a plan's gate dims is off for a reason the panel under the picker may not be showing: said once, under them.
+   const dimmed = rows.flatMap((r) => {
+     if (r.kind !== "account") return [];
+-    const gate = gates.gateOf(planOfAccount(r.choice.login));
+-    return gateDims(gate) ? [{ gate, kind: r.choice.login.kind }] : [];
++    const gate = gates.gateFor(r.choice.login);
++    return gateDims(gate) ? [{ gate, kind: r.choice.login.kind, account: r.choice.login }] : [];
+   })[0];
+-  const dimmedOn = machines.data?.find((m) => m.id === view.computer?.machineId);
++  const dimmedId = dimmed?.account.machineId ?? view.computer?.machineId;
++  const dimmedOn = machines.data?.find((m) => m.id === dimmedId);
+   const dimmedWhy =
+     dimmed &&
+     dimmedLine(t, dimmed.gate, {
+       ...dimmed,
+       edition: gates.edition,
+-      computer: computerName(t, org.name, managedNamed(view.computer), isPersonal(org)),
++      computer: computerName(
++        t,
++        org.name,
++        managedNamed(dimmed?.account.computer ? { name: dimmed.account.computer } : view.computer),
++        isPersonal(org),
++      ),
+       machine: dimmedOn,
+     });
+   // A program off there: its way out under the line, as in its plan's panel.
+@@ -508,7 +516,7 @@ export function ExistingRows({
+       <OptionCard
+         key={a.id}
+         pressed={signIn?.from === a.id}
+-        disabled={r.act === "locked" || busy || gateDims(gates.gateOf(choice))}
++        disabled={r.act === "locked" || busy || gateDims(gates.gateFor(a))}
+         onClick={pick}
+         className="ai-picker__key ac-mediarow ac-mediarow--row"
+       >
+@@ -1098,7 +1106,9 @@ function PlanSteps({
+   const qc = useQueryClient();
+   const toast = useToast();
+   const { view, edition } = gates;
+-  const gate = gates.gateOf(choice);
++  const loginAccount = view?.accounts.find((a) => a.id === login?.from);
++  const sourceId = loginAccount?.machineId ?? view?.computer?.machineId;
++  const gate = use ? gates.gateFor(use) : loginAccount ? gates.gateFor(loginAccount) : gates.gateOf(choice);
+   const machines = useMachines(org.id, edition !== null);
+   const kind = kindOf(choice);
+   const coding = isPlanId(choice);
+@@ -1142,9 +1152,10 @@ function PlanSteps({
+   }, [gate.state, markWaited]);
+
+   const computer =
+-    edition === "cloud"
++    loginAccount?.computer ??
++    (edition === "cloud"
+       ? computerName(t, org.name, managedOf(machines.data), isPersonal(org))
+-      : (view?.computer?.name ?? "");
++      : (view?.computer?.name ?? ""));
+   const refresh = (agentIds: string[]) => {
+     for (const key of [
+       ...agentIds.map((id) => keys.agentBrain(org.id, id)),
+@@ -1345,7 +1356,7 @@ function PlanSteps({
+     <GateWait
+       gate={gate}
+       kind={kind}
+-      machineId={view?.computer?.machineId}
++      machineId={sourceId}
+       computer={computer}
+       coding={coding}
+       edition={edition}
+@@ -1546,10 +1557,10 @@ function PlanSteps({
+       {steps && (!choosing || otherChosen) && (
+         <AddAccount
+           key={turn?.id ?? login?.from}
+-          machineId={view?.computer?.machineId ?? ""}
++          machineId={sourceId ?? ""}
+           kind={kind}
+           // The Cloud's one computer goes unnamed in the account choice: the sign-in is about the account, not where.
+-          computer={edition === "cloud" ? t("connectAi.theComputer") : computer}
++          computer={edition === "cloud" && !loginAccount ? t("connectAi.theComputer") : computer}
+           {...(coding
+             ? { provider: choice }
+             : signInProviderOf(signedOut?.provider)
+@@ -1558,7 +1569,7 @@ function PlanSteps({
+           again={login ? login.again : signedOut?.id}
+           fresh={existing.length > 0 && otherChosen}
+           email={turn && sameAs ? sameAs : login ? login.email : signedOut?.email}
+-          local={view?.ownSignIn}
++          local={sourceId === view?.computer?.machineId && view?.ownSignIn}
+           ready={ready}
+           loading={gates.catching}
+           {...(perAgent
+diff --git a/apps/web/src/components/arrival/ConnectHave.tsx b/apps/web/src/components/arrival/ConnectHave.tsx
+index 0a28fdbd6..f9a6c93ba 100644
+--- a/apps/web/src/components/arrival/ConnectHave.tsx
++++ b/apps/web/src/components/arrival/ConnectHave.tsx
+@@ -1,6 +1,5 @@
+-import type { PlanUsage } from "@agenteschat/client";
++import type { MachineAccount, PlanUsage } from "@agenteschat/client";
+ import { accountAbout, accountTitle, type ExistingAi } from "@agenteschat/client/lib/ai-accounts";
+-import { namesText } from "@agenteschat/client/lib/format";
+ import { type PlanChoice, planOfAccount } from "@agenteschat/client/lib/no-ai";
+ import { keyLine } from "@agenteschat/client/lib/providers";
+ import { Icon, ProviderLogo, planState, Radio, RadioGroup } from "@agenteschat/ui";
+@@ -64,10 +63,10 @@ export function sortHave<T extends Rankable>(items: readonly T[]): T[] {
+ }
+
+ /** A row the person can't pick: someone else's they may not use, or a plan that can't run on that computer now. */
+-const offOf = (r: ExistingAi, dims: (choice: PlanChoice) => boolean) =>
+-  r.kind === "account" && (r.act === "locked" || dims(planOfAccount(r.choice.login)));
++const offOf = (r: ExistingAi, dims: (choice: PlanChoice, account?: MachineAccount) => boolean) =>
++  r.kind === "account" && (r.act === "locked" || dims(planOfAccount(r.choice.login), r.choice.login));
+
+-const rankOf = (r: ExistingAi, dims: (choice: PlanChoice) => boolean): Rankable => ({
++const rankOf = (r: ExistingAi, dims: (choice: PlanChoice, account?: MachineAccount) => boolean): Rankable => ({
+   usage: r.kind === "account" ? r.choice.login.usage : null,
+   off: offOf(r, dims),
+   signIn: r.kind === "account" && r.act !== "use" && r.act !== "move",
+@@ -75,7 +74,10 @@ const rankOf = (r: ExistingAi, dims: (choice: PlanChoice) => boolean): Rankable
+ });
+
+ /** The row a list opens on: the usable one with most room, never one at its limit while another has room. */
+-export function bestHave(rows: readonly ExistingAi[], dims: (choice: PlanChoice) => boolean): string | undefined {
++export function bestHave(
++  rows: readonly ExistingAi[],
++  dims: (choice: PlanChoice, account?: MachineAccount) => boolean,
++): string | undefined {
+   const first = sortHave(rows.map((r) => ({ r, ...rankOf(r, dims) }))).find((x) => !x.off);
+   return first ? haveId(first.r) : undefined;
+ }
+@@ -86,7 +88,12 @@ export const HAVE_SHOWN = 3;
+ const firstName = (name: string | null | undefined) => name?.split(" ")[0] ?? "";
+
+ /** What the person already has (`ExistingAi`), as the list's rows. */
+-function itemOf(t: TFunction, r: ExistingAi, agentName: string, dims: (choice: PlanChoice) => boolean): HaveItem {
++function itemOf(
++  t: TFunction,
++  r: ExistingAi,
++  agentName: string,
++  dims: (choice: PlanChoice, account?: MachineAccount) => boolean,
++): HaveItem {
+   if (r.kind === "key") {
+     return {
+       id: haveId(r),
+@@ -100,7 +107,6 @@ function itemOf(t: TFunction, r: ExistingAi, agentName: string, dims: (choice: P
+     };
+   }
+   const a = r.choice.login;
+-  const others = [...new Set(a.usedBy)].filter((n) => n !== agentName);
+   const whose = a.mine
+     ? t("connectAi.chat.yours")
+     : t("agentPage.work.brain.accountOf", { name: firstName(a.ownerName) });
+@@ -108,12 +114,8 @@ function itemOf(t: TFunction, r: ExistingAi, agentName: string, dims: (choice: P
+     id: haveId(r),
+     title: accountTitle(a),
+     // In its owner's group, who else thinks with it; someone else's says nothing more there.
+-    about: !a.mine
+-      ? undefined
+-      : others.length > 0 && a.shared === true
+-        ? t("agentPage.work.brain.accountAlso", { agents: namesText(t, others, 2) })
+-        : accountAbout(t, r.choice, agentName),
+-    whose,
++    about: accountAbout(t, r.choice, agentName),
++    whose: a.computer ? `${whose} · ${t("aiAccounts.page.on", { computer: a.computer })}` : whose,
+     group: a.mine ? { key: "mine", label: t("connectAi.chat.mine") } : { key: `owner:${a.ownerId}`, label: whose },
+     mark: <ProviderLogo id={a.provider ?? a.kind} size="xs" />,
+     ...rankOf(r, dims),
+@@ -361,7 +363,7 @@ export function ConnectHave({
+   value: string | undefined;
+   onChange: (id: string) => void;
+   /** A plan that can't sign in on that computer now: its rows are off. */
+-  dims: (choice: PlanChoice) => boolean;
++  dims: (choice: PlanChoice, account?: MachineAccount) => boolean;
+   /** Every account, with the search. */
+   all?: boolean;
+   /** Past `HAVE_SHOWN` rows: opens the list of all of them. */
 diff --git a/apps/web/src/pages/RoutinesPage.tsx b/apps/web/src/pages/RoutinesPage.tsx
 index b7feafc70..6c6dd9b24 100644
 --- a/apps/web/src/pages/RoutinesPage.tsx
@@ -1557,10 +2105,20 @@ index dad2325b7..a5d9ce242 100644
    const profileActions = useBrowserProfileMutations(org.id);
    const profiles = useBrowserProfiles(org.id);
 diff --git a/apps/web/src/pages/agent/brain/BrainDialog.tsx b/apps/web/src/pages/agent/brain/BrainDialog.tsx
-index 7e59b3db7..2130bc70d 100644
+index 7e59b3db7..c12344b54 100644
 --- a/apps/web/src/pages/agent/brain/BrainDialog.tsx
 +++ b/apps/web/src/pages/agent/brain/BrainDialog.tsx
-@@ -267,7 +267,7 @@ function BrainFlow({ view, onClose, at }: { view: AgentBrain; onClose: () => voi
+@@ -245,7 +245,8 @@ function BrainFlow({ view, onClose, at }: { view: AgentBrain; onClose: () => voi
+       }
+       return result;
+     }
+-    if (row.moves) await setTarget.mutateAsync({ agentId: agent.id, machineId: row.moves.machineId });
++    if (row.moves && row.kind !== "account")
++      await setTarget.mutateAsync({ agentId: agent.id, machineId: row.moves.machineId });
+     // Another plan has other models: it starts on its own default, and an agent on Automático stays automatic.
+     const auto = view.brain === "model" ? isAuto(view.effort) : isAuto(view.effectiveModel);
+     return api.agents.setBrain(org.id, agent.id, {
+@@ -267,7 +268,7 @@ function BrainFlow({ view, onClose, at }: { view: AgentBrain; onClose: () => voi
          brain: view.brain,
          account: view.account,
          model: view.model,
@@ -1569,11 +2127,94 @@ index 7e59b3db7..2130bc70d 100644
          key: saved.key,
          apiModel: saved.model,
          onlyOwner: view.onlyOwner,
+@@ -361,7 +362,7 @@ function BrainFlow({ view, onClose, at }: { view: AgentBrain; onClose: () => voi
+     const { row, before: b, others } = switched;
+     setBusy(true);
+     try {
+-      if (row.moves)
++      if (row.moves && row.kind !== "account")
+         await setTarget.mutateAsync({ agentId: agent.id, machineId: b.machineId === NO_COMPUTER ? null : b.machineId });
+       // Only a key picked by name changed the key (and maybe the model): those go back.
+       if (row.kind === "key" && row.keyId !== undefined)
+@@ -374,7 +375,15 @@ function BrainFlow({ view, onClose, at }: { view: AgentBrain; onClose: () => voi
+           agent.id,
+           b.brain === "model"
+             ? { brain: "model", ...share }
+-            : { brain: b.brain, account: b.account, model: b.model, ...share },
++            : {
++                brain: b.brain,
++                account: b.account,
++                model: b.model,
++                ...(!view.scope && b.account === null
++                  ? { sourceMachineId: b.machineId === NO_COMPUTER ? null : b.machineId }
++                  : {}),
++                ...share,
++              },
+         );
+       for (const o of others)
+         await api.agents
+@@ -395,7 +404,7 @@ function BrainFlow({ view, onClose, at }: { view: AgentBrain; onClose: () => voi
+   const confirm = (row: BrainRow) => {
+     if (row.act === "also" || row.act === "again") {
+       // A sign-in happens on the agent's computer: with none there is nothing to sign in on (its button is off).
+-      if (!row.account || !view.computer) return;
++      if (!row.account || !(row.account.machineId ?? view.computer?.machineId)) return;
+       setAdding(row.act === "also" ? { row, also: row.account } : { row, again: row.account });
+       return go("add");
+     }
+@@ -1046,10 +1055,13 @@ function BrainFlow({ view, onClose, at }: { view: AgentBrain; onClose: () => voi
+           label={title}
+         />
+       );
+-    if (screen === "add" && adding && addAcc && view.computer) {
++    if (screen === "add" && adding && addAcc && (addAcc.machineId ?? view.computer?.machineId)) {
++      const sourceId = addAcc.machineId ?? view.computer?.machineId ?? "";
++      const sourceName = addAcc.computer ?? view.computer?.name ?? "";
+       const coding = isPlanId(adding.row.choice) ? adding.row.choice : undefined;
+       const provider = coding ?? signInProviderOf(addAcc.provider);
+-      const signedIn = (a: MachineAccount) => {
++      const signedIn = (created: MachineAccount) => {
++        const a = { ...created, machineId: sourceId, computer: sourceName };
+         setAdded((list) => [...list.filter((x) => x.id !== a.id), a]);
+         // The account in use signed in again: nothing to switch, it thinks again.
+         if (a.id === view.account) {
+@@ -1064,14 +1076,14 @@ function BrainFlow({ view, onClose, at }: { view: AgentBrain; onClose: () => voi
+         <div className="arrival-main__steps">
+           <AddAccount
+             key={addAcc.id}
+-            machineId={view.computer.machineId}
++            machineId={sourceId}
+             kind={addAcc.kind}
+-            computer={s.computerName}
++            computer={s.nameOf(sourceName)}
+             again={adding.again?.id}
+             fresh
+             {...(provider ? { provider } : {})}
+             email={addAcc.email}
+-            local={view.ownSignIn}
++            local={sourceId === view.computer?.machineId && view.ownSignIn}
+             onAdded={signedIn}
+             onUse={signedIn}
+             onSigningIn={setSigningIn}
 diff --git a/apps/web/src/pages/agent/brain/state.tsx b/apps/web/src/pages/agent/brain/state.tsx
-index 9c74b4ec3..b32dd43bf 100644
+index 9c74b4ec3..68a97fb87 100644
 --- a/apps/web/src/pages/agent/brain/state.tsx
 +++ b/apps/web/src/pages/agent/brain/state.tsx
-@@ -50,6 +50,7 @@ import { apiProviderOf, isAuto, keyLine, keySource, modelChoices } from "@agente
+@@ -24,10 +24,12 @@ import { advancedContents, effortOf, viewSpeedFits } from "@agenteschat/client/l
+ import { computerNameOf, setupView } from "@agenteschat/client/lib/computer";
+ import { contextChoices, isContextLimit } from "@agenteschat/client/lib/context-limits";
+ import { holdText } from "@agenteschat/client/lib/errors";
+-import { firstName, namesText } from "@agenteschat/client/lib/format";
++import { firstName } from "@agenteschat/client/lib/format";
+ import {
+   type AiChoice,
++  accountGate,
+   aiChoiceOf,
++  gateDims,
+   gateLine,
+   kindOf,
+   planHoldOf,
+@@ -50,6 +52,7 @@ import { apiProviderOf, isAuto, keyLine, keySource, modelChoices } from "@agente
  import { isPersonal, modeKey } from "@agenteschat/client/lib/workspace-mode";
  import { Icon, type IconName, ProviderLogo, planState } from "@agenteschat/ui";
  import { useTranslation } from "react-i18next";
@@ -1581,7 +2222,16 @@ index 9c74b4ec3..b32dd43bf 100644
  import { modelOptions as apiModelOptions, DEFAULT_KEY } from "@/components/AgentFields";
  import type { HaveItem } from "@/components/arrival/ConnectHave";
  import { useOrg } from "@/components/org-context";
-@@ -112,19 +113,20 @@ export function useBrainState(view: AgentBrain, opts: { added: readonly MachineA
+@@ -86,7 +89,7 @@ export interface BrainRow extends HaveItem {
+   /** Someone else's plan: its owner hears of it by email. */
+   lends: boolean;
+   ownerName?: string;
+-  /** The plan runs on another computer only: the agent moves there first. */
++  /** A plan with no account needs this computer selected first. */
+   moves: BrainMachine | null;
+ }
+
+@@ -112,19 +115,20 @@ export function useBrainState(view: AgentBrain, opts: { added: readonly MachineA
    const machines = view.machines;
    const nameOf = (name: string) => computerNameOf(t, org.name, name, isPersonal(org));
    const computerName = nameOf(view.computer?.name ?? "");
@@ -1606,7 +2256,7 @@ index 9c74b4ec3..b32dd43bf 100644
    // Accounts live on the agent's computer: none for a plan that would move it elsewhere, or where the app is old.
    const accountsOn = (c: AiChoice) => c !== "key" && view.accountsSupported && view.computer !== null && !movesOf(c);
    // While a sign-in is under way on the agent's computer, no brain there reads as offline.
-@@ -175,7 +177,7 @@ export function useBrainState(view: AgentBrain, opts: { added: readonly MachineA
+@@ -175,7 +179,7 @@ export function useBrainState(view: AgentBrain, opts: { added: readonly MachineA
              ? t("agentPage.work.brain.offCloud", { computer: nameOf(where.name) })
              : t("agentPage.work.brain.off", { computer: nameOf(where.name) }),
        };
@@ -1615,6 +2265,103 @@ index 9c74b4ec3..b32dd43bf 100644
      return { icon: "computer", text: t("agentPage.work.brain.moves", { computer: nameOf(where.name) }) };
    };
    /** Why a plan can't think on the agent's computer now, in the words of its panel. */
+@@ -212,25 +216,23 @@ export function useBrainState(view: AgentBrain, opts: { added: readonly MachineA
+     const a = c.login;
+     const plan = planOfAccount(a);
+     const current = a.id === view.account && kind !== "model";
++    const source = rowOf(a.machineId ?? view.computer?.machineId);
++    const maySignIn = source?.canAdd ?? (a.machineId ? false : signs);
+     const others = [...new Set(a.usedBy)].filter((n) => n !== agent.name);
+     const taken = others.length > 0 && a.shared !== true;
+     const may = usable(a) ?? a.mine;
+     let act: RowAct;
+     if (current) act = "current";
+     else if (!may) act = "locked";
+-    else if (c.also) act = signs && a.mine ? "also" : "locked";
++    else if (c.also) act = maySignIn && !hold && a.mine ? "also" : "locked";
+     else if (a.status === "signed_out") {
+       // A signed-out login another agent thinks with thinks for nobody until its owner signs it in again.
+       if (taken) return null;
+-      act = signs && a.mine ? "again" : "locked";
++      act = maySignIn && !hold && a.mine ? "again" : "locked";
+     } else act = taken ? "move" : "use";
+     const whose = a.mine
+       ? t("connectAi.chat.yours")
+       : t("agentPage.work.brain.accountOf", { name: firstName(a.ownerName ?? "") });
+-    const alsoUsed =
+-      others.length > 0 && a.shared === true
+-        ? t("agentPage.work.brain.accountAlso", { agents: namesText(t, others, 2) })
+-        : undefined;
+     return {
+       id: `account:${a.id}`,
+       kind: "account",
+@@ -241,13 +243,14 @@ export function useBrainState(view: AgentBrain, opts: { added: readonly MachineA
+       current,
+       title: accountTitle(a),
+       // Under its owner's name the group says whose it is; the one in use says it on its own line.
+-      about: !a.mine && !current ? undefined : (alsoUsed ?? accountAbout(t, c, agent.name)),
+-      whose,
++      about: accountAbout(t, c, agent.name),
++      whose: a.computer ? `${whose} · ${t("aiAccounts.page.on", { computer: a.computer })}` : whose,
+       group: a.mine ? mine : { key: `owner:${a.ownerId}`, label: whose },
+       mark: <ProviderLogo id={a.provider ?? a.kind} size="xs" />,
+       usage: a.usage,
+-      // An account lives on the agent's computer: it thinks there only if its plan runs there.
+-      off: act === "locked" || (!current && !runsHere(plan)),
++      off:
++        act === "locked" ||
++        (!current && gateDims(accountGate({ account: a, brain: view, edition, standing: org.standing }))),
+       signIn: act === "also" || act === "again",
+       lends: !a.mine && a.ownerId !== agent.ownerUserId,
+       ownerName: firstName(a.ownerName ?? ""),
+diff --git a/apps/web/test/agent-brain-accounts.test.tsx b/apps/web/test/agent-brain-accounts.test.tsx
+index e1e9c3816..8b50a9bfb 100644
+--- a/apps/web/test/agent-brain-accounts.test.tsx
++++ b/apps/web/test/agent-brain-accounts.test.tsx
+@@ -117,6 +117,43 @@ describe("Quem pensa: the account on the computer and the effort (ADR 0041)", ()
+     return open(state, api);
+   }
+
++  test("a remote account stays selectable when the current AI source cannot run its CLI", async () => {
++    const remote: MachineAccount = {
++      ...work,
++      id: "acct_windows",
++      label: "ClaudeUltra",
++      plan: "Ultra",
++      machineId: "windows",
++      computer: "Windows",
++      shared: true,
++    };
++    const { state } = await onMac({
++      brain: "codex",
++      account: null,
++      accounts: [remote],
++      options: [
++        { kind: "claude_code", available: false, reason: "not_installed", models: [], defaultModel: null },
++        { kind: "codex", available: true, models: [], defaultModel: null },
++      ],
++      machines: [
++        {
++          machineId: "windows",
++          name: "Windows",
++          online: true,
++          options: [{ kind: "claude_code", available: true, models: [], defaultModel: null }],
++        },
++      ],
++    });
++    const d = await brainDialog();
++    await toScreen(d, "Trocar de conta");
++    expect(brainRows(d).find((r) => r.title === "ClaudeUltra · Ultra")).toMatchObject({ off: false });
++    expect(d.textContent).toContain("no Windows");
++    await pickRow(d, "ClaudeUltra");
++    await click(mainButton(d) as HTMLElement);
++    expect(brainCalls(state).at(-1)).toMatchObject({ brain: "claude_code", account: "acct_windows" });
++    expect(state.calls.filter((c) => c.method === "agents.setTarget")).toEqual([]);
++  });
++
+   test("the cell names the account when the computer has more than one; the effort and the account each save on their own screen", async () => {
+     const { state } = await onMac();
+     // The computer's own sign-in by the name the Connect cards give it, never the computer's.
 diff --git a/apps/web/test/agent-brain.test.tsx b/apps/web/test/agent-brain.test.tsx
 index 87b3bead1..f0fe2d53e 100644
 --- a/apps/web/test/agent-brain.test.tsx
@@ -2001,10 +2748,10 @@ index 000000000..07bbaf75b
 +});
 diff --git a/docs/adr/0184-ai-login-and-work-computer.md b/docs/adr/0184-ai-login-and-work-computer.md
 new file mode 100644
-index 000000000..41e5d2e8e
+index 000000000..682ab217d
 --- /dev/null
 +++ b/docs/adr/0184-ai-login-and-work-computer.md
-@@ -0,0 +1,17 @@
+@@ -0,0 +1,19 @@
 +# 0184. Keep the AI login on its computer when work moves
 +
 +- Status: Accepted
@@ -2018,6 +2765,8 @@ index 000000000..41e5d2e8e
 +The work-only target operation does not change the AI account or session. An AI turn whose tools run elsewhere uses the existing locked chat profile so the CLI cannot act through its native shell or file tools on the login computer. Every action goes through the gateway and the selected computer's permissions. Runner frames include the agent on both computers, but the account grant is sent only to the AI computer.
 +
 +The settings keep “Who thinks” and “Where it works” separate. Moving the AI still uses its existing picker. Moving where it works changes the tool destination only. The login computer must remain online; credentials are never copied to the work computer or returned to the browser.
++
++The AI picker lists eligible accounts across the workspace's accessible computers, including a person's right-hand account picker. Each account identifies its source computer, and readiness is evaluated on that computer. Selecting a different account changes the AI source and account together while retaining the effective work computer. This follows the existing ownership, lending and computer-access rules and refuses a source change during an active turn.
 +
 +Existing missions keep their pinned computer and executor, including the executor's local login requirement. Shell tasks on the work computer need no model login. Starting a new Claude/Codex background task directly on that computer remains a local CLI operation; it does not inherit the AI computer's credential.
 +
@@ -2109,7 +2858,7 @@ index fb840dd7c..14c58cefb 100644
    });
  }
 diff --git a/packages/client/src/api/types.ts b/packages/client/src/api/types.ts
-index 412a2034d..57c1fd088 100644
+index 412a2034d..06129a856 100644
 --- a/packages/client/src/api/types.ts
 +++ b/packages/client/src/api/types.ts
 @@ -803,6 +803,10 @@ export interface ForeignMailbox {
@@ -2123,6 +2872,69 @@ index 412a2034d..57c1fd088 100644
    id: string;
    name: string;
    handle: string;
+@@ -5978,8 +5982,8 @@ export interface AgentBrain {
+   /** The most context it reads, in tokens (200K, 400K or 1M), any brain; null = its model's window. */
+   contextTokens?: number | null;
+   /**
+-   * The agent's owner's accounts on its computer (both kinds) and the one it thinks with; "Conta deste
+-   * computador" isn't listed. A plan thinks only for its owner's agents (ADR 0059).
++   * Eligible accounts across AI-source computers, including the agent owner's and those serving the workspace.
++   * "Conta deste computador" isn't listed. Only an account's owner sees its private metadata (ADR 0059).
+    */
+   accounts: MachineAccount[];
+   /** The viewer may add an account there for this agent: its owner, on a computer where they add accounts. */
+@@ -6020,6 +6024,9 @@ export type MachineAccountKind = "claude_code" | "codex" | "cursor" | "opencode"
+ /** ADR 0041 §3, ADR 0059: a Claude Code or Codex account signed in on a connected computer (metadata only). */
+ export interface MachineAccount {
+   id: string;
++  /** The account's AI source in an agent's account picker; absent on older servers and machine-local lists. */
++  machineId?: string;
++  computer?: string;
+   kind: MachineAccountKind;
+   label: string;
+   /** Only for its owner. */
+@@ -6141,6 +6148,8 @@ export interface AgentBrainInput {
+   onlyOwner?: boolean;
+   /** One of the viewer's own accounts; null = "Conta deste computador". */
+   account?: string | null;
++  /** Explicit AI source for its own sign-in, without moving work; an account must belong to this source. */
++  sourceMachineId?: string | null;
+   /** The account thinks for another agent: take it from that one. */
+   moveAccount?: boolean;
+   effort?: BrainEffortSetting | null;
+diff --git a/packages/client/src/lib/ai-accounts.ts b/packages/client/src/lib/ai-accounts.ts
+index 9b5236eaa..a5ad69162 100644
+--- a/packages/client/src/lib/ai-accounts.ts
++++ b/packages/client/src/lib/ai-accounts.ts
+@@ -226,7 +226,7 @@ export const onSeveralComputers = (accounts: readonly { machineId: string }[]) =
+  * agents it would be taken from (or those it thinks for too, made for all of its owner's agents), else its key's end
+  * or its email. One the computer couldn't check says so, never signed out.
+  */
+-export function accountAbout(
++function accountDetails(
+   t: TFunction,
+   { login: a, usedBy, also }: AccountChoice<MachineAccount>,
+   agentName: string,
+@@ -247,6 +247,19 @@ export function accountAbout(
+   return a.keyHint ? t("aiAccounts.page.keyEnds", { hint: a.keyHint }) : (a.email ?? undefined);
+ }
+
++/** The account's status and source computer, shared by every account picker. */
++export function accountAbout(
++  t: TFunction,
++  choice: AccountChoice<MachineAccount>,
++  agentName: string,
++): string | undefined {
++  const details = accountDetails(t, choice, agentName);
++  const computer = choice.login.computer;
++  return (
++    [details, computer ? t("aiAccounts.page.on", { computer }) : undefined].filter(Boolean).join(" · ") || undefined
++  );
++}
++
+ /**
+  * Someone else's plan that a person who may use other people's plans (`canUseOthersPlans`, ADR 0059 §3) can give the
+  * agent named `agentName`: signed in, and thinking for nobody else or for all of its owner's agents there. It is
 diff --git a/packages/client/src/lib/errors.ts b/packages/client/src/lib/errors.ts
 index a5f85beaa..d6aa293e9 100644
 --- a/packages/client/src/lib/errors.ts
@@ -2190,6 +3002,60 @@ index 7d2471c36..4af519a64 100644
  };
 
  /** An app's level on a new agent's card (ADR 0164): it reads, or reads and writes. */
+diff --git a/packages/client/src/lib/no-ai.ts b/packages/client/src/lib/no-ai.ts
+index de0b8c0c6..63a27f543 100644
+--- a/packages/client/src/lib/no-ai.ts
++++ b/packages/client/src/lib/no-ai.ts
+@@ -512,6 +512,34 @@ export function planGate({
+   return { state: "ready" };
+ }
+
++/** Whether an existing account can think, using its own computer rather than the agent's current AI source. */
++export function accountGate({
++  account,
++  brain,
++  edition,
++  standing,
++}: {
++  account: Pick<MachineAccount, "kind" | "machineId">;
++  brain: AgentBrain | undefined;
++  edition: Edition | null;
++  standing?: Pick<OrgStanding, "state" | "reason"> | null;
++}): PlanGate {
++  const hold = planHoldOf(edition, standing);
++  if (hold) return { state: "billing", hold };
++  if (!brain || !edition) return { state: "loading" };
++  if (!brain.canUsePlans && !brain.canUseOthersPlans) return { state: "locked", who: "owner" };
++  const machineId = account.machineId ?? brain.computer?.machineId;
++  const source =
++    brain.machines.find((m) => m.machineId === machineId) ??
++    (brain.computer?.machineId === machineId ? { ...brain.computer, options: brain.options } : undefined);
++  if (!source) return { state: "missing" };
++  if (!source.online) return { state: "offline" };
++  const option = source.options.find((o) => o.kind === account.kind);
++  if (!option?.available)
++    return unsupportedGate(option?.reason ?? "not_reported", edition, null, undefined, option?.codexVersion);
++  return { state: "ready" };
++}
++
+ /**
+  * `planGate` for a person who owns no agent yet: a plan signs in on a computer they may add accounts to, and the
+  * account then thinks for the agents they create there. Read off the computers' `/ai-accounts` rows (no agent, no
+diff --git a/packages/client/test/ai-accounts-lib.test.ts b/packages/client/test/ai-accounts-lib.test.ts
+index 42278fdf9..b697b1fe1 100644
+--- a/packages/client/test/ai-accounts-lib.test.ts
++++ b/packages/client/test/ai-accounts-lib.test.ts
+@@ -535,3 +535,10 @@ describe("a batch removal takes only what the viewer may remove (`removableLogin
+     expect(removableLogins([], "grok")).toEqual([]);
+   });
+ });
++
++test("account descriptions identify the source computer when provided", () => {
++  const t = ((key: string, params: { computer?: string }) =>
++    key === "aiAccounts.page.on" ? `on ${params.computer}` : key) as TFunction;
++  const account = login("windows", { label: "ClaudeUltra", provider: null, keyHint: null, computer: "Windows" });
++  expect(accountAbout(t, { login: account, usedBy: [], also: false }, "Ada")).toBe("on Windows");
++});
 diff --git a/packages/client/test/new-agent-levels-lib.test.ts b/packages/client/test/new-agent-levels-lib.test.ts
 index 22173fc8c..21ab1ee43 100644
 --- a/packages/client/test/new-agent-levels-lib.test.ts
@@ -2265,6 +3131,68 @@ index 22173fc8c..21ab1ee43 100644
 +    }
 +  });
 +});
+diff --git a/packages/client/test/no-ai-lib.test.ts b/packages/client/test/no-ai-lib.test.ts
+index 78be35e88..c40e36667 100644
+--- a/packages/client/test/no-ai-lib.test.ts
++++ b/packages/client/test/no-ai-lib.test.ts
+@@ -17,6 +17,7 @@ import {
+   type AgentAi,
+   type AiChoice,
+   ALL_AGENTS,
++  accountGate,
+   agentAi,
+   agentPlan,
+   aiChoiceOf,
+@@ -132,6 +133,49 @@ const MAC: AiComputer = {
+ const gate = (patch: Partial<Parameters<typeof planGate>[0]> = {}) =>
+   planGate({ choice: "claude", edition: "selfhost", setup: null, brain: brain(), computer: MAC, ...patch });
+
++describe("accountGate: an account runs on its own AI source", () => {
++  const account = { kind: "claude_code" as const, machineId: "windows" };
++  const view = brain({
++    accountsSupported: false,
++    canManageAccounts: false,
++    options: [option("claude_code", { available: false, reason: "not_installed" })],
++    machines: [{ machineId: "windows", name: "Windows", online: true, options: [option("claude_code")] }],
++  });
++
++  test("an active remote source is ready even when the current source cannot run that CLI or add accounts", () => {
++    expect(accountGate({ account, brain: view, edition: "selfhost" })).toEqual({ state: "ready" });
++  });
++
++  test("a remote source's own capability and presence determine availability", () => {
++    expect(accountGate({ account, brain: { ...view, machines: [] }, edition: "selfhost" })).toEqual({
++      state: "missing",
++    });
++    expect(
++      accountGate({
++        account,
++        brain: {
++          ...view,
++          machines: [
++            {
++              machineId: "windows",
++              name: "Windows",
++              online: true,
++              options: [option("claude_code", { available: false, reason: "tool_off" })],
++            },
++          ],
++        },
++        edition: "selfhost",
++      }),
++    ).toMatchObject({ state: "unsupported", reason: "tool_off" });
++  });
++
++  test("old account responses keep using the current source", () => {
++    expect(accountGate({ account: { kind: "claude_code" }, brain: brain(), edition: "selfhost" })).toEqual({
++      state: "ready",
++    });
++  });
++});
++
+ describe("planGate: what a plan's panel can do now", () => {
+   test("the Cloud's computer on its way (preparing, a capacity wait, a problem) waits in place, before anything loads", () => {
+     for (const view of [setup(), setup({ state: "waiting", reason: "capacity" }), setup({ state: "problem" })]) {
 diff --git a/packages/config/scripts/generate-docs.ts b/packages/config/scripts/generate-docs.ts
 index 58805af6b..84b3d05b7 100644
 --- a/packages/config/scripts/generate-docs.ts
@@ -30312,7 +31240,7 @@ index 7cc56a6fe..2471c3d06 100644
 
  /** The endpoint of a stored key, as Automático maps its tiers onto it; null for any other provider or a key without one. */
 diff --git a/packages/engine/src/brain-settings.ts b/packages/engine/src/brain-settings.ts
-index 4a3c1157f..6a8f7c939 100644
+index 4a3c1157f..35569df3f 100644
 --- a/packages/engine/src/brain-settings.ts
 +++ b/packages/engine/src/brain-settings.ts
 @@ -38,6 +38,7 @@ import {
@@ -30323,7 +31251,17 @@ index 4a3c1157f..6a8f7c939 100644
    modelProvider,
    parseCustomModel,
  } from "@agenteschat/providers";
-@@ -234,9 +235,9 @@ export function brainModelOptions(
+@@ -102,7 +103,9 @@ import { planLentGroup, planModelDroppedGroup } from "./notification-producers";
+ import { resolveNotifications } from "./notifications";
+ import { can, getMembership, requirePermission } from "./organizations";
+ import { isRightHand, personalBrain, personalModel } from "./right-hand";
++import { toolMachineId } from "./right-hand-seats";
+ import { orgModelProvider } from "./router";
++import { ACTIVE_RUN_STATUSES } from "./run-inbox";
+ import { readRefusal } from "./standing";
+ import { wakeAgentUsageWaits } from "./usage-pause";
+
+@@ -234,9 +237,9 @@ export function brainModelOptions(
    kind: BrainKind,
    machine?: { executors?: schema.MachineExecutors | null } | null,
  ): BrainModelOption[] {
@@ -30336,7 +31274,7 @@ index 4a3c1157f..6a8f7c939 100644
  }
 
  function modelChoices(kind: BrainKind, machine?: { executors?: schema.MachineExecutors | null } | null) {
-@@ -276,6 +277,12 @@ export function normalizeBrainModel(kind: BrainKind, value: unknown, stored?: st
+@@ -276,6 +279,12 @@ export function normalizeBrainModel(kind: BrainKind, value: unknown, stored?: st
    if (value === null || value === undefined || value === "") return null;
    if (typeof value !== "string") throw new ValidationError("The model is a name", "brain.invalid_model");
    const v = value.trim();
@@ -30349,6 +31287,324 @@ index 4a3c1157f..6a8f7c939 100644
    if (kind === "model") {
      throw new ValidationError("The API brain uses the agent's model", "brain.invalid_model");
    }
+@@ -495,10 +504,10 @@ export interface AgentBrainView {
+   /** The most context it reads, in tokens (`CONTEXT_LIMITS`, any brain); null = its model's window. */
+   contextTokens: ContextLimit | null;
+   /**
+-   * The accounts on its computer it may think with, both kinds ([] without a computer): its owner's, every one that
+-   * serves the whole workspace (ADR 0059 §3), and the one it thinks with; emails only of the caller's own.
++   * The accounts it may think with on eligible computers: its owner's, every one that serves the whole workspace
++   * (ADR 0059 §3), and the one it thinks with; emails only of the caller's own.
+    */
+-  accounts: MachineAccountView[];
++  accounts: (MachineAccountView & { machineId: string; computer: string })[];
+   /** The caller may add an account there for this agent: its owner, on a computer where they add accounts. */
+   canManageAccounts: boolean;
+   /** The computer's runner knows accounts (protocol 13). */
+@@ -512,7 +521,7 @@ export interface AgentBrainView {
+   canUsePlans: boolean;
+   /**
+    * Always true since plans serve the whole workspace (ADR 0059 §3, amended 2026-11-12): `accounts` lists every plan
+-   * there that serves everyone, whoever connected it, and the caller may give it any of them. Older apps read it.
++   * on eligible sources that serves everyone, whoever connected it. Older apps read it.
+    */
+   canUseOthersPlans: boolean;
+   /** The computer's own sign-in can think for it: the person who connected the computer owns the agent. */
+@@ -530,16 +539,13 @@ export interface AgentBrainView {
+
+ /** The account part of the brain view. */
+ interface BrainAccounts {
+-  accounts: MachineAccountView[];
++  accounts: AgentBrainView["accounts"];
+   canManageAccounts: boolean;
+   accountsSupported: boolean;
+ }
+
+-const NO_ACCOUNTS: BrainAccounts = { accounts: [], canManageAccounts: false, accountsSupported: false };
+-
+ /**
+- * The accounts on the agent's computer it may think with: its owner's, every one that serves the whole workspace
+- * (ADR 0059 §3), and the one it uses; and whether the caller adds one there for it.
++ * Eligible accounts across the available AI sources; adding an account still belongs to the current source.
+  */
+ async function brainAccounts(
+   db: Database,
+@@ -547,18 +553,24 @@ async function brainAccounts(
+   orgId: string,
+   agent: Pick<Agent, "ownerUserId" | "brainAccountId" | "builtin">,
+   machine: Pick<MachineRow, "id" | "protocol" | "pairedByUserId" | "kind"> | null,
++  machines: readonly BrainMachineOptions[],
+ ): Promise<BrainAccounts> {
+-  if (!machine) return NO_ACCOUNTS;
+-  const supported = machine.protocol >= ACCOUNTS_PROTOCOL;
+-  const accounts = await listMachineAccounts({ db }, orgId, machine.id, userId);
+-  return {
+-    accounts: accounts.filter(
+-      (a) =>
+-        (a.ownerId !== null && a.serves === "everyone") ||
+-        (agent.ownerUserId !== null && a.ownerId === agent.ownerUserId) ||
+-        a.id === agent.brainAccountId,
++  const supported = Boolean(machine && machine.protocol >= ACCOUNTS_PROTOCOL);
++  const accounts = await Promise.all(
++    machines.map(async (m) =>
++      (await listMachineAccounts({ db }, orgId, m.machineId, userId))
++        .filter(
++          (a) =>
++            (a.ownerId !== null && a.serves === "everyone") ||
++            (agent.ownerUserId !== null && a.ownerId === agent.ownerUserId) ||
++            a.id === agent.brainAccountId,
++        )
++        .map((a) => ({ ...a, machineId: m.machineId, computer: m.name })),
+     ),
+-    canManageAccounts: supported && agent.ownerUserId === userId && mayAddAccounts(machine, userId),
++  );
++  return {
++    accounts: accounts.flat(),
++    canManageAccounts: supported && agent.ownerUserId === userId && !!machine && mayAddAccounts(machine, userId),
+     accountsSupported: supported,
+   };
+ }
+@@ -621,6 +633,7 @@ async function candidateMachines(
+   orgId: string,
+   admin: boolean,
+   current: string | null,
++  rightHand = false,
+ ): Promise<BrainMachineOptions[]> {
+   const rows = await db
+     .select()
+@@ -629,8 +642,9 @@ async function candidateMachines(
+   return rows
+     .filter(
+       (m) =>
+-        (admin || m.kind !== "connected" || m.pairedByUserId === userId || m.id === current) &&
+-        (mayBeHome(m) || m.id === current),
++        rightHand ||
++        ((admin || m.kind !== "connected" || m.pairedByUserId === userId || m.id === current) &&
++          (mayBeHome(m) || m.id === current)),
+     )
+     .map((m) => ({ machineId: m.id, name: m.name, online: machineOnline(m), options: brainOptions(m) }));
+ }
+@@ -704,8 +718,6 @@ async function personalAgent(db: Database, agent: Agent, userId: string, account
+     brainExtraUsage: false,
+     planForOthers: false,
+   };
+-  // ponytail: the computer of their first plan, so plans on a second computer don't list here; loop over their
+-  // computers if self-hosted people connect plans on several.
+   const [first] =
+     account === undefined && !own
+       ? await db
+@@ -761,13 +773,16 @@ async function workspaceAi(db: Database, agent: Agent, userId: string): Promise<
+
+ async function personalView(db: Database, userId: string, orgId: string, agent: Agent): Promise<AgentBrainView> {
+   const mine = await personalAgent(db, agent, userId);
+-  const machine = await agentMachine(db, orgId, mine.machineId);
++  const [machine, machines] = await Promise.all([
++    agentMachine(db, orgId, mine.machineId),
++    candidateMachines(db, userId, orgId, false, mine.machineId, true),
++  ]);
+   const [accounts, fallback] = await Promise.all([
+-    brainAccounts(db, userId, orgId, mine, machine),
++    brainAccounts(db, userId, orgId, mine, machine, machines),
+     workspaceAi(db, agent, userId),
+   ]);
+   return {
+-    ...view(mine, machine, [], accounts, userId),
++    ...view(mine, machine, machines, accounts, userId),
+     scope: "mine",
+     workspaceAi: fallback,
+     // It serves the caller alone, never through a computer's own sign-in.
+@@ -941,15 +956,15 @@ export async function getAgentBrain(
+   const agent = await settingsAgent(deps.db, access.agent, userId);
+   const machineLook = agentMachine(deps.db, orgId, agent.machineId);
+   const { providerCredentials } = schema;
+-  const [machine, machines, accounts, keys] = await Promise.all([
++  const [machine, machines, keys] = await Promise.all([
+     machineLook,
+-    candidateMachines(deps.db, userId, orgId, admin, agent.machineId),
+-    machineLook.then((m) => brainAccounts(deps.db, userId, orgId, agent, m)),
++    candidateMachines(deps.db, userId, orgId, admin, agent.machineId, isRightHand(agent)),
+     deps.db
+       .select({ id: providerCredentials.id, provider: providerCredentials.provider })
+       .from(providerCredentials)
+       .where(and(eq(providerCredentials.orgId, orgId), isNull(providerCredentials.revokedAt))),
+   ]);
++  const accounts = await brainAccounts(deps.db, userId, orgId, agent, machine, machines);
+   return {
+     ...view(agent, machine, machines, accounts, userId),
+     keys,
+@@ -986,12 +1001,13 @@ export interface AgentBrainInput {
+    */
+   onlyOwner?: unknown;
+   /**
+-   * The account its computer brain runs with (ADR 0041): an account on the
+-   * agent's computer of the brain's kind, or null for the computer's own
+-   * sign-in. One of the agent's owner's accounts, chosen by its owner or an admin.
++   * The account its computer brain runs with (ADR 0041): one on an eligible AI source of the brain's kind,
++   * or null for the current computer's own sign-in. Its owner or an admin chooses among eligible accounts.
+    * Omitted = keep it (cleared when the brain kind changes).
+    */
+   account?: unknown;
++  /** An explicit AI source for its own sign-in; an account, when given, must belong to this source. */
++  sourceMachineId?: unknown;
+   /** The account thinks for another agent: take it from that one, which loses it (`releaseAgents`). */
+   moveAccount?: unknown;
+   /** `low`…`max`, `auto` (picked per run), or null for the CLI's default. Omitted = keep it. */
+@@ -1041,8 +1057,14 @@ export async function setAgentBrain(
+ ): Promise<AgentBrainView> {
+   const access = await agentBrainAccess(deps.db, userId, orgId, agentId, input.scope);
+   const { admin, membership } = access;
+-  if (access.scope === "mine") return setPersonalBrain(deps, userId, orgId, access.agent, input);
+   const rightHand = isRightHand(access.agent);
++  if (
++    input.sourceMachineId !== undefined &&
++    (rightHand || (input.sourceMachineId !== null && typeof input.sourceMachineId !== "string"))
++  ) {
++    throw new ValidationError("Choose the account's AI source", "account.invalid");
++  }
++  if (access.scope === "mine") return setPersonalBrain(deps, userId, orgId, access.agent, input);
+   const agent = await settingsAgent(deps.db, access.agent, userId, input.account);
+   const from = brainOf(agent.brain);
+   if (input.brain !== undefined && !isBrainKind(input.brain)) {
+@@ -1059,11 +1081,37 @@ export async function setAgentBrain(
+   }
+   const brain = (input.brain as BrainKind | undefined) ?? from;
+   const changed = brain !== from;
+-  const [machine, machines] = await Promise.all([
+-    agentMachine(deps.db, orgId, agent.machineId),
+-    candidateMachines(deps.db, userId, orgId, admin, agent.machineId),
+-  ]);
+-  if (changed && isComputerBrain(brain)) {
++  const machines = await candidateMachines(deps.db, userId, orgId, admin, agent.machineId, rightHand);
++  let machine = await agentMachine(deps.db, orgId, agent.machineId);
++  if (input.sourceMachineId !== undefined) {
++    if (input.sourceMachineId !== null && !machines.some((m) => m.machineId === input.sourceMachineId)) {
++      throw new ForbiddenError("You cannot use this computer as the agent's AI source", "machine.forbidden");
++    }
++    machine = await agentMachine(deps.db, orgId, input.sourceMachineId as string | null);
++    if (input.account === undefined && agent.brainAccountId && machine?.id !== agent.machineId) {
++      throw new ValidationError("Choose an account on the new AI source", "account.invalid");
++    }
++  }
++  if (!rightHand && typeof input.account === "string" && input.account) {
++    const [placed] = await deps.db
++      .select({ machineId: schema.machineAccounts.machineId })
++      .from(schema.machineAccounts)
++      .where(and(eq(schema.machineAccounts.orgId, orgId), eq(schema.machineAccounts.id, input.account)));
++    if (!placed) throw new ValidationError("Choose an account of this brain", "account.invalid", { brain });
++    if (input.sourceMachineId !== undefined && input.sourceMachineId !== placed.machineId) {
++      throw new ValidationError("The account belongs to another AI source", "account.invalid");
++    }
++    if (!machines.some((m) => m.machineId === placed.machineId)) {
++      throw new ForbiddenError("You cannot use this computer as the agent's AI source", "machine.forbidden");
++    }
++    machine = await agentMachine(deps.db, orgId, placed.machineId);
++  }
++  const sourceChanged =
++    !rightHand &&
++    (input.sourceMachineId !== undefined || typeof input.account === "string") &&
++    (machine?.id ?? null) !== agent.machineId;
++  const selectedAccountChanged = typeof input.account === "string" && input.account !== access.agent.brainAccountId;
++  if ((changed || sourceChanged || (rightHand && selectedAccountChanged)) && isComputerBrain(brain)) {
+     const option = brainOptions(machine).find((o) => o.kind === brain);
+     if (!option?.available) {
+       throw new ConflictError(
+@@ -1169,8 +1217,9 @@ export async function setAgentBrain(
+         ),
+       );
+   }
+-  const accounts = await brainAccounts(deps.db, userId, orgId, agent, machine);
++  const accounts = await brainAccounts(deps.db, userId, orgId, agent, machine, machines);
+   const thinks =
++    sourceChanged ||
+     changed ||
+     model !== agent.brainModel ||
+     fallback !== agent.brainFallback ||
+@@ -1182,6 +1231,38 @@ export async function setAgentBrain(
+     planForOthers !== agent.planForOthers;
+   if (!thinks && !audience) return view(agent, machine, machines, accounts, userId);
+   const { row, released } = await deps.db.transaction(async (tx) => {
++    let source: { machineId: string | null; workMachineId: string | null } | undefined;
++    if (sourceChanged) {
++      // Runs take an agent foreign-key lock: hold its row before checking, as when moving its work computer.
++      const [locked] = await tx
++        .select()
++        .from(schema.agents)
++        .where(and(eq(schema.agents.orgId, orgId), eq(schema.agents.id, agentId)))
++        .for("update");
++      if (!locked || locked.archivedAt) throw new NotFoundError("Agent not found");
++      if (locked.machineId !== agent.machineId || locked.brainAccountId !== agent.brainAccountId) {
++        throw new ConflictError("The agent's AI changed; choose its account again", "brain.changed");
++      }
++      const [active] = await tx
++        .select({ id: schema.agentRuns.id })
++        .from(schema.agentRuns)
++        .where(
++          and(
++            eq(schema.agentRuns.orgId, orgId),
++            eq(schema.agentRuns.agentId, agentId),
++            inArray(schema.agentRuns.status, [...ACTIVE_RUN_STATUSES]),
++          ),
++        )
++        .limit(1);
++      if (active) {
++        throw new ConflictError(
++          "Wait for the agent's current work to finish or stop it before changing its AI computer",
++          "machine.agent_busy",
++        );
++      }
++      const workMachineId = await toolMachineId(tx, locked);
++      source = { machineId: machine?.id ?? null, workMachineId: workMachineId === machine?.id ? null : workMachineId };
++    }
+     // A login made for one agent thinks for one: the check is taken again under its row's lock, so two agents
+     // picking it at once can't both have it.
+     if (account && account !== agent.brainAccountId) {
+@@ -1217,6 +1298,7 @@ export async function setAgentBrain(
+     const [row] = await tx
+       .update(schema.agents)
+       .set({
++        ...source,
+         brain,
+         brainModel: model,
+         brainFallback: fallback,
+@@ -1287,8 +1369,19 @@ export async function setAgentBrain(
+           effort: agent.brainEffort,
+           speed: agent.brainSpeed,
+           contextTokens: agent.contextTokens,
++          ...(sourceChanged ? { machineId: agent.machineId } : {}),
++        },
++        to: {
++          brain,
++          model,
++          fallback,
++          extraUsage,
++          account,
++          effort,
++          speed,
++          contextTokens,
++          ...(sourceChanged ? { machineId: machine?.id } : {}),
+         },
+-        to: { brain, model, fallback, extraUsage, account, effort, speed, contextTokens },
+         ...(rightHand ? { planForOthers: { from: agent.planForOthers, to: planForOthers } } : {}),
+         ...options.audit,
+       },
+@@ -1346,7 +1439,7 @@ export async function setAgentBrain(
+   const shownMachine = shown.machineId === machine?.id ? machine : await agentMachine(deps.db, orgId, shown.machineId);
+   const fresh =
+     account !== agent.brainAccountId || shownMachine !== machine
+-      ? await brainAccounts(deps.db, userId, orgId, shown, shownMachine)
++      ? await brainAccounts(deps.db, userId, orgId, shown, shownMachine, machines)
+       : accounts;
+   return view(shown, shownMachine, machines, fresh, userId);
+ }
+@@ -1354,7 +1447,7 @@ export async function setAgentBrain(
+ /**
+  * The account the agent will run with (ADR 0041 §4, ADR 0059 §1–3): kept
+  * when nothing asks otherwise, cleared when the brain kind changes. The choice is among the
+- * accounts on the agent's computer, of the brain's kind, that serve everyone in the workspace or are the agent's
++ * accounts on the chosen AI source, of the brain's kind, that serve everyone in the workspace or are the agent's
+  * owner's (one made for one agent that another uses only with `move`), or the computer's own sign-in when they
+  * connected it. The agent's owner or an admin chooses. Another person's account (`lent`) is never taken from an
+  * agent that thinks with it.
 diff --git a/packages/engine/src/brains/claude-code.ts b/packages/engine/src/brains/claude-code.ts
 index 85c68c9d9..81f241a1d 100644
 --- a/packages/engine/src/brains/claude-code.ts
@@ -31787,6 +33043,227 @@ index d467866e6..c3f7eff7c 100644
        },
        async (handle) => {
          entered = true;
+diff --git a/packages/engine/test/brain-settings.test.ts b/packages/engine/test/brain-settings.test.ts
+index d63521d9b..b91ec8c92 100644
+--- a/packages/engine/test/brain-settings.test.ts
++++ b/packages/engine/test/brain-settings.test.ts
+@@ -16,6 +16,7 @@ import {
+   canTalkTo,
+   ForbiddenError,
+   getAgentBrain,
++  machineAgents,
+   NO_PERSON,
+   newAgentBrainMachines,
+   releaseAgents,
+@@ -596,6 +597,208 @@ describe("a plan answers its owner until it answers other people (Atende outras
+   });
+ });
+
++describe("AI accounts across computers", () => {
++  async function remote(ctx: Awaited<ReturnType<typeof world>>, name = "Windows", owner = ctx.fx.owner.id) {
++    const { fx } = ctx;
++    const { machineId } = await pairMachine({ db: fx.db, pubsub: fx.pubsub }, owner, fx.org.id, {
++      name,
++      protocol: ACCOUNTS_PROTOCOL,
++      exec: true,
++    });
++    await fx.db
++      .update(schema.machines)
++      .set({ executors: { claude: { version: "2.1.304" }, detectedAt: new Date().toISOString() } })
++      .where(eq(schema.machines.id, machineId));
++    return machineId;
++  }
++
++  async function on(ctx: Awaited<ReturnType<typeof world>>, machineId: string, createdBy = ctx.fx.owner.id) {
++    const id = crypto.randomUUID();
++    await ctx.fx.db.insert(schema.machineAccounts).values({
++      id,
++      orgId: ctx.fx.org.id,
++      machineId,
++      kind: "claude_code",
++      label: "Claude Ultra",
++      status: "active",
++      createdBy,
++      shared: true,
++      email: "private@example.com",
++      keyHint: "1234",
++      providerOrgId: "private-provider-org",
++    });
++    return id;
++  }
++
++  test("lists eligible sources with location and only the viewer's private metadata", async () => {
++    const w = await world();
++    await w.account(ANAS, w.fx.owner.id);
++    await w.fx.db.update(schema.agents).set({ ownerUserId: w.bia.id }).where(eq(schema.agents.id, w.fx.agent.id));
++    const ownSource = await remote(w, "Windows", w.bia.id);
++    const own = await on(w, ownSource, w.bia.id);
++    const otherSource = await remote(w, "Shared host");
++    await w.fx.db.update(schema.machines).set({ kind: "host" }).where(eq(schema.machines.id, otherSource));
++    const shared = await on(w, otherSource);
++    const privateId = await on(w, otherSource);
++    await w.fx.db
++      .update(schema.machineAccounts)
++      .set({ serves: "owner" })
++      .where(eq(schema.machineAccounts.id, privateId));
++    const deletedSource = await remote(w, "Removed");
++    await on(w, deletedSource);
++    await w.fx.db.update(schema.machines).set({ deletedAt: new Date() }).where(eq(schema.machines.id, deletedSource));
++    const inaccessible = await remote(w, "Caio's PC", w.caio.id);
++    const inaccessibleAccount = await on(w, inaccessible, w.caio.id);
++    const view = await getAgentBrain(w.deps, w.bia.id, w.fx.org.id, w.fx.agent.id);
++    expect(view.accounts.map((a) => a.id).sort()).toEqual([ANAS, own, shared].sort());
++    expect(view.accounts.find((a) => a.id === own)).toMatchObject({
++      machineId: ownSource,
++      computer: "Windows",
++      email: "private@example.com",
++      providerOrgId: "private-provider-org",
++    });
++    expect(view.accounts.find((a) => a.id === shared)).toMatchObject({
++      machineId: otherSource,
++      computer: "Shared host",
++      email: null,
++      keyHint: null,
++      providerOrgId: null,
++    });
++    const admin = await getAgentBrain(w.deps, w.caio.id, w.fx.org.id, w.fx.agent.id);
++    expect(admin.accounts.some((a) => a.id === inaccessibleAccount)).toBe(true);
++    expect(admin.canManageAccounts).toBe(false);
++    await expect(
++      setAgentBrain(w.deps, w.bia.id, w.fx.org.id, w.fx.agent.id, {
++        brain: "claude_code",
++        account: inaccessibleAccount,
++      }),
++    ).rejects.toMatchObject({ code: "machine.forbidden" });
++    await expect(
++      setAgentBrain(w.deps, w.bia.id, w.fx.org.id, w.fx.agent.id, {
++        account: null,
++        sourceMachineId: inaccessible,
++      }),
++    ).rejects.toMatchObject({ code: "machine.forbidden" });
++    await expect(
++      setAgentBrain(w.deps, w.bia.id, w.fx.org.id, w.fx.agent.id, {
++        brain: "claude_code",
++        account: privateId,
++      }),
++    ).rejects.toMatchObject({ code: "account.not_owner" });
++  });
++
++  test("choosing a remote account moves only the AI source and retains stored model, work and sessions", async () => {
++    const w = await world();
++    await w.account(ANAS, w.fx.owner.id);
++    const source = await remote(w);
++    const account = await on(w, source);
++    await w.fx.db
++      .update(schema.agents)
++      .set({ brain: "claude_code", brainAccountId: ANAS, brainModel: "opus", brainEffort: "high" })
++      .where(eq(schema.agents.id, w.fx.agent.id));
++    const [run] = await w.fx.db
++      .insert(schema.agentRuns)
++      .values({
++        orgId: w.fx.org.id,
++        agentId: w.fx.agent.id,
++        channelId: w.fx.general.id,
++        threadRootId: crypto.randomUUID(),
++        triggerMessageId: crypto.randomUUID(),
++        trigger: "mention",
++        hop: 1,
++        status: "done",
++        brainSessionId: "existing-session",
++        transcript: { messages: ["existing history"] },
++      })
++      .returning();
++    if (!run) throw new Error("no run");
++    const view = await setAgentBrain(w.deps, w.fx.owner.id, w.fx.org.id, w.fx.agent.id, { account });
++    expect(view).toMatchObject({ account, computer: { machineId: source }, model: "opus", effort: "high" });
++    expect(await w.row()).toMatchObject({ machineId: source, workMachineId: w.machineId, brainAccountId: account });
++    expect((await w.fx.db.select().from(schema.agentRuns).where(eq(schema.agentRuns.id, run.id)))[0]).toEqual(run);
++    const ai = (await machineAgents(w.fx.db, w.fx.org.id, source)).find((a) => a.id === w.fx.agent.id);
++    const work = (await machineAgents(w.fx.db, w.fx.org.id, w.machineId)).find((a) => a.id === w.fx.agent.id);
++    expect(ai?.account).toBe(account);
++    expect(work?.account).toBeUndefined();
++    expect(work?.containers).toBe(true);
++    await setAgentBrain(w.deps, w.fx.owner.id, w.fx.org.id, w.fx.agent.id, { account: ANAS });
++    expect(await w.row()).toMatchObject({ machineId: w.machineId, workMachineId: null });
++    const separateWork = await remote(w, "VPS");
++    await w.fx.db.update(schema.agents).set({ workMachineId: separateWork }).where(eq(schema.agents.id, w.fx.agent.id));
++    await setAgentBrain(w.deps, w.fx.owner.id, w.fx.org.id, w.fx.agent.id, { account });
++    expect(await w.row()).toMatchObject({ machineId: source, workMachineId: separateWork });
++    await setAgentBrain(w.deps, w.fx.owner.id, w.fx.org.id, w.fx.agent.id, {
++      account: null,
++      sourceMachineId: w.machineId,
++    });
++    expect(await w.row()).toMatchObject({ machineId: w.machineId, workMachineId: separateWork, brainAccountId: null });
++    await expect(
++      setAgentBrain(w.deps, w.fx.owner.id, w.fx.org.id, w.fx.agent.id, {
++        account,
++        sourceMachineId: w.machineId,
++      }),
++    ).rejects.toMatchObject({ code: "account.invalid" });
++  });
++
++  test("invalid accounts, unavailable remote CLIs and active runs leave source and account unchanged", async () => {
++    const w = await world();
++    const source = await remote(w);
++    const account = await on(w, source);
++    const input = { brain: "claude_code", account };
++    await w.fx.db
++      .update(schema.machines)
++      .set({ executors: { detectedAt: new Date().toISOString() } })
++      .where(eq(schema.machines.id, source));
++    await expect(setAgentBrain(w.deps, w.fx.owner.id, w.fx.org.id, w.fx.agent.id, input)).rejects.toMatchObject({
++      code: "brain.unavailable",
++    });
++    await w.fx.db
++      .update(schema.machines)
++      .set({ executors: { claude: { version: "2.1.304" } } })
++      .where(eq(schema.machines.id, source));
++    await w.fx.db
++      .update(schema.machineAccounts)
++      .set({ status: "removing" })
++      .where(eq(schema.machineAccounts.id, account));
++    await expect(setAgentBrain(w.deps, w.fx.owner.id, w.fx.org.id, w.fx.agent.id, input)).rejects.toMatchObject({
++      code: "account.invalid",
++    });
++    await w.fx.db
++      .update(schema.machineAccounts)
++      .set({ status: "active" })
++      .where(eq(schema.machineAccounts.id, account));
++    const [run] = await w.fx.db
++      .insert(schema.agentRuns)
++      .values({
++        orgId: w.fx.org.id,
++        agentId: w.fx.agent.id,
++        channelId: w.fx.general.id,
++        threadRootId: crypto.randomUUID(),
++        triggerMessageId: crypto.randomUUID(),
++        trigger: "mention",
++        hop: 1,
++        status: "running",
++      })
++      .returning();
++    if (!run) throw new Error("no run");
++    for (const status of ["queued", "running", "waiting_approval", "waiting_input"] as const) {
++      await w.fx.db.update(schema.agentRuns).set({ status }).where(eq(schema.agentRuns.id, run.id));
++      await expect(setAgentBrain(w.deps, w.fx.owner.id, w.fx.org.id, w.fx.agent.id, input)).rejects.toMatchObject({
++        code: "machine.agent_busy",
++      });
++      await expect(
++        setAgentBrain(w.deps, w.fx.owner.id, w.fx.org.id, w.fx.agent.id, {
++          sourceMachineId: source,
++          account: null,
++        }),
++      ).rejects.toMatchObject({ code: "machine.agent_busy" });
++      expect(await w.row()).toMatchObject({ machineId: w.machineId, brainAccountId: null, workMachineId: null });
++    }
++    await w.fx.db.update(schema.agentRuns).set({ status: "done" }).where(eq(schema.agentRuns.id, run.id));
++    expect(await setAgentBrain(w.deps, w.fx.owner.id, w.fx.org.id, w.fx.agent.id, input)).toMatchObject({ account });
++  });
++});
++
+ describe("a plan thinks only for its owner's agents, one account each", () => {
+   test("the agent's owner's accounts only, picked by its owner or an admin; another agent's with moveAccount, unless for all", async () => {
+     const { fx, deps, machineId, bia, caio, account, row, audits, editor } = await world();
 diff --git a/packages/engine/test/browser-handoff.test.ts b/packages/engine/test/browser-handoff.test.ts
 index a904e55d4..9184abd05 100644
 --- a/packages/engine/test/browser-handoff.test.ts
@@ -32294,6 +33771,70 @@ index 000000000..4c4620f73
 +  expect(needsRemoteWorkTools({ machineId: "source", workMachineId: "work" }, "work")).toBe(false);
 +  expect(needsRemoteWorkTools({ machineId: "source", workMachineId: null }, "source")).toBe(false);
 +});
+diff --git a/packages/engine/test/right-hand-own-ai.test.ts b/packages/engine/test/right-hand-own-ai.test.ts
+index c05e763ff..7b0287190 100644
+--- a/packages/engine/test/right-hand-own-ai.test.ts
++++ b/packages/engine/test/right-hand-own-ai.test.ts
+@@ -120,6 +120,59 @@ async function world() {
+
+ const codeOf = (p: Promise<unknown>) => p.then(() => null).catch((e: { code?: string }) => e.code);
+
++test("Lodi's personal and workspace pickers include accounts on other computers", async () => {
++  const { fx, deps, machineId, bia, lodi } = await world();
++  const remote = await pairMachine({ db: fx.db, pubsub: fx.pubsub }, fx.owner.id, fx.org.id, {
++    name: "Windows",
++    protocol: ACCOUNTS_PROTOCOL,
++    exec: true,
++  });
++  await fx.db
++    .update(schema.machines)
++    .set({
++      executors: { claude: { version: "2.1.318" }, detectedAt: new Date().toISOString() },
++    })
++    .where(eq(schema.machines.id, remote.machineId));
++  const account = crypto.randomUUID();
++  await fx.db.insert(schema.machineAccounts).values({
++    id: account,
++    orgId: fx.org.id,
++    machineId: remote.machineId,
++    kind: "claude_code",
++    label: "Claude Ultra",
++    status: "active",
++    createdBy: fx.owner.id,
++    shared: true,
++    email: "private@example.com",
++    keyHint: "1234",
++    providerOrgId: "private-org",
++  });
++  for (const [viewer, scope] of [
++    [bia.id, "mine"],
++    [fx.owner.id, "workspace"],
++  ] as const) {
++    const before = await getAgentBrain(deps, viewer, fx.org.id, lodi.id, scope);
++    expect(before.account).toBeNull();
++    expect(before.machines.map((m) => m.machineId)).toContain(machineId);
++    expect(before.machines.map((m) => m.machineId)).toContain(remote.machineId);
++    expect(before.accounts.find((a) => a.id === account)).toMatchObject({
++      machineId: remote.machineId,
++      computer: "Windows",
++      email: viewer === bia.id ? null : "private@example.com",
++      keyHint: viewer === bia.id ? null : "1234",
++      providerOrgId: viewer === bia.id ? null : "private-org",
++    });
++    const selected = await setAgentBrain(deps, viewer, fx.org.id, lodi.id, {
++      scope,
++      brain: "claude_code",
++      account,
++    });
++    expect(selected).toMatchObject({ account, computer: { machineId: remote.machineId } });
++  }
++  const [stored] = await fx.db.select().from(schema.agents).where(eq(schema.agents.id, lodi.id));
++  expect(stored).toMatchObject({ machineId: null, workMachineId: null });
++});
++
+ test("a member gives their own DM with Lodi their plan; everyone else keeps the workspace's", async () => {
+   const { fx, deps, machineId, bia, caio, lodi, runIn } = await world();
+   const before = await getAgentBrain(deps, bia.id, fx.org.id, lodi.id, "mine");
 diff --git a/packages/engine/test/work-computer.test.ts b/packages/engine/test/work-computer.test.ts
 new file mode 100644
 index 000000000..4c538b502

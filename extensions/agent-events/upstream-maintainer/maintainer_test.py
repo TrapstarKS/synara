@@ -142,6 +142,15 @@ class MaintainerTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "required production mounts"):
             m.rendered_config(result, self.destination, IMAGE)
 
+    def test_cross_device_accounts_root_is_supported(self):
+        self.payload()
+        config = {"name": "synara-agentes", "services": {"agentes": {"volumes": [
+            {"type": "bind", "source": str(m.HOME / "build-cross-device-accounts" / p),
+             "target": "/app/" + p, "read_only": True} for p in m.PATHS]}}}
+        result = m.rendered_config(config, self.destination, IMAGE)
+        self.assertTrue(all(v["source"].startswith(str(self.destination))
+                            for v in result["services"]["agentes"]["volumes"]))
+
     def test_existing_private_release_directory_becomes_traversable(self):
         home = self.root / "home"
         home.mkdir()

@@ -160,7 +160,8 @@ Before installing, the operator must verify all of the following:
   The helper checks the backup command's exit code; it cannot establish a valid
   backup if the existing script hides failures.
 - The app service is named `agentes` in project `synara-agentes`; its read-only
-  binds point from `build-shared-login` or `build-model-policy` to the same
+  binds point from `build-shared-login`, `build-model-policy` or
+  `build-cross-device-accounts` to the same
   `/app/` paths in `PATHS`. `packages/providers/package.json` is required so the
   policy module's export remains available after an update.
   `packages/providers/src` and `packages/adapters/src` are added as fixed read-only

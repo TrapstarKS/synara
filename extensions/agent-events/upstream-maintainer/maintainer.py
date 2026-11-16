@@ -377,7 +377,7 @@ def rendered_config(config, release, image):
         require(relative in PATHS + OPTIONAL_PATHS and relative not in found, "unexpected or duplicate application mount")
         require(volume.get("type") == "bind" and volume.get("read_only") is True, "application mounts must be read-only binds")
         source = volume.get("source", "")
-        allowed = any(source == str(HOME / root / relative) for root in ("build-shared-login", "build-model-policy"))
+        allowed = any(source == str(HOME / root / relative) for root in ("build-shared-login", "build-model-policy", "build-cross-device-accounts"))
         if source.startswith(str(RELEASES) + "/"):
             suffix = source[len(str(RELEASES)) + 1:]
             release_name, separator, payload = suffix.partition("/")
