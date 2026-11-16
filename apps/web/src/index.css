@@ -776,6 +776,11 @@ body,
   overscroll-behavior-y: none;
 }
 
+/* viewport-fit=cover: keep landscape iPhone content out of the notch; env() is 0 elsewhere. */
+#root {
+  padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
+}
+
 /* Preserve inset variant rounding (inherits from the main element) */
 [data-slot="sidebar"][data-variant="inset"]
   ~ [data-slot="sidebar-inset"]
