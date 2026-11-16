@@ -1,0 +1,12 @@
+[Unit]
+Description=Check frozen agentes.chat candidates and owner approvals every minute
+
+[Timer]
+OnBootSec=1min
+OnUnitInactiveSec=1min
+AccuracySec=5s
+Persistent=true
+Unit=synara-upstream-maintainer.service
+
+[Install]
+WantedBy=timers.target

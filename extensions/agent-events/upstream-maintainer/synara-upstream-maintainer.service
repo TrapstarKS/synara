@@ -1,0 +1,17 @@
+[Unit]
+Description=Honor explicit owner approval for a frozen agentes.chat candidate
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+UMask=0077
+ExecStart=/usr/bin/python3 -I /opt/synara-upstream-maintainer/watcher.py
+TimeoutStartSec=20min
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=read-only
+ProtectSystem=strict
+ReadWritePaths=/opt/synara-agentes /var/backups/synara-agentes /home/agentes-runner/workspace

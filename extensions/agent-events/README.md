@@ -51,6 +51,15 @@ handoffs close when the destination changes. Both computers must remain online.
 Existing missions and direct CLI background jobs retain their local execution and
 login requirements.
 
+Operator model limits use `MODEL_POLICY` in the hosted service environment. They
+filter disabled model families, cap explicit and automatic effort, and guard API
+requests and updated Claude runners. The default is empty; personal choices stay
+in private operator configuration. Claude runners apply native per-model effort
+caps to nested work too. Paired devices need the updated runner for those native
+limits. See [approved upstream maintenance](upstream-maintainer/README.md) for
+daily checks, frozen candidates, owner approval and publication without exposing
+production credentials to the bot.
+
 For services posting their own webhooks, the routine still exposes its normal
 address and signature controls. Use narrow instructions, for example:
 

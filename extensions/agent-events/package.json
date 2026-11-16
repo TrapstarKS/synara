@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test lib/*.test.mjs && python3 -m unittest discover -s . -p '*_test.py'",
+    "test": "node --test lib/*.test.mjs && python3 -m unittest discover -s . -p '*_test.py' && python3 -m unittest discover -s upstream-maintainer -p '*_test.py'",
     "start": "node cli.mjs run"
   },
   "engines": {
