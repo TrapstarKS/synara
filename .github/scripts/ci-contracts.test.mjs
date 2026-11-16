@@ -167,8 +167,10 @@ test("caches restore in every consumer and save from one owner per key", () => {
     .map((job) => job.split(":")[0]);
   assert.deepEqual(savers, ["static-typecheck", "build"]);
   assert.equal(workflow.match(/save-modules: "true"/g)?.length, 2);
-  // Turbo: pull requests restore main's newest entry; only pushes to main save.
-  const main = "github.event_name == 'push' && github.ref == 'refs/heads/main'";
+  // Turbo: pull requests restore the default branch's newest entry; only non-PR
+  // runs on the default branch save (the fork has no push triggers).
+  const main =
+    "github.event_name != 'pull_request' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)";
   assert.ok(steps["Restore Turbo outputs"].includes("uses: actions/cache/restore@v5"));
   assert.ok(steps["Restore Turbo outputs"].includes(`inputs.turbo == 'true' && !(${main})`));
   assert.ok(steps["Cache Turbo outputs (main)"].includes("uses: actions/cache@v5"));
@@ -177,6 +179,13 @@ test("caches restore in every consumer and save from one owner per key", () => {
     .filter(([, step]) => step.includes("uses: actions/cache@"))
     .map(([name]) => name);
   assert.deepEqual(saving, ["Cache Turbo outputs (main)", "Cache Electron runtime"]);
+  // One path list for both Turbo steps: actions/cache versions entries by path.
+  const turboPaths = (step) => step.split("path: |\n")[1].split("        key:")[0];
+  assert.equal(
+    turboPaths(steps["Restore Turbo outputs"]),
+    turboPaths(steps["Cache Turbo outputs (main)"]),
+  );
+  assert.ok(turboPaths(steps["Restore Turbo outputs"]).includes("react-compiler"));
 });
 test("Windows install uses the runner-volume cache without changing other platforms", () => {
   const install = setup.match(

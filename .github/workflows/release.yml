@@ -146,6 +146,8 @@ jobs:
 
       - name: Setup workspace
         uses: ./.github/actions/setup-workspace
+        with:
+          save-modules: "true"
 
       - name: Verify Synara identity
         run: bun run brand:check

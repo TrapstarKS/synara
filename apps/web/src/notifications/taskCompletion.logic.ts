@@ -559,13 +559,18 @@ function isCompletionNotificationSettled(thread: Thread | undefined): boolean {
   if (!thread?.latestTurn?.startedAt || !thread.latestTurn.completedAt) {
     return false;
   }
+  // The server's count of 0 is authoritative: local activity can be frozen for a
+  // thread whose detail is not live here.
+  const backgroundSettled =
+    thread.pendingBackgroundTaskCount === 0 ||
+    deriveActiveBackgroundTasksState(thread.activities, thread.latestTurn.turnId) === null;
   if (!thread.session) {
-    return deriveActiveBackgroundTasksState(thread.activities, thread.latestTurn.turnId) === null;
+    return backgroundSettled;
   }
   if (thread.session.activeTurnId != null || thread.session.orchestrationStatus === "running") {
     return false;
   }
-  return deriveActiveBackgroundTasksState(thread.activities, thread.latestTurn.turnId) === null;
+  return backgroundSettled;
 }
 
 // Compare consecutive snapshots and emit fresh settled completions, even if the

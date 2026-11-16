@@ -16,6 +16,7 @@ import { useAccountDialogStore } from "../account/accountDialogStore";
 import { SegmentedPicker } from "../SegmentedPicker";
 import { Button } from "../ui/button";
 import { ConnectionsOtherComputers } from "./ConnectionsOtherComputers";
+import { SYNARA_PLAN_SECTION_ID } from "./BillingSettingsPanel";
 import { ConnectionsThisComputer } from "./ConnectionsThisComputer";
 import { SettingsListRow, SettingsSection } from "./SettingsPanelPrimitives";
 
@@ -101,7 +102,11 @@ export function ConnectionsSettingsPanel({
             onRefreshBilling={billingEnabled ? () => void billing.refetch() : undefined}
             onViewProPlans={
               canViewProPlans
-                ? () => void navigate({ to: "/settings", search: { section: "profile" } })
+                ? () =>
+                    void navigate({
+                      to: "/settings",
+                      search: { section: "usage", target: SYNARA_PLAN_SECTION_ID },
+                    })
                 : undefined
             }
           />

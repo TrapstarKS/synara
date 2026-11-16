@@ -664,6 +664,30 @@ describe("collectCompletedThreadCandidates", () => {
       ]);
     });
 
+    it("trusts the server count of zero over frozen activity from the latest turn", () => {
+      const held = wokenTurnThread({
+        activities: [
+          {
+            id: EventId.makeUnsafe("latest-turn-task-started"),
+            tone: "info",
+            kind: "task.started",
+            summary: "Subagent task started",
+            payload: { taskId: "agent-b", taskType: "subagent" },
+            turnId: TurnId.makeUnsafe("turn-2"),
+            createdAt: "2026-04-05T10:02:01.000Z",
+          },
+        ],
+        pendingBackgroundTaskCount: 1,
+      });
+      const released = { ...held, pendingBackgroundTaskCount: 0 };
+      const options = { waitForSubagents: true };
+
+      expect(collectCompletedThreadCandidates(previous, [held], options)).toEqual([]);
+      expect(collectCompletedThreadCandidates([held], [released], options)).toEqual([
+        expect.objectContaining({ turnId: held.latestTurn?.turnId }),
+      ]);
+    });
+
     it("does not alert for a subagent's own thread", () => {
       const parentThreadId = ThreadId.makeUnsafe("parent-thread");
       const next = [wokenTurnThread({ parentThreadId })];

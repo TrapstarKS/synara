@@ -109,9 +109,13 @@ and lifecycle patches still run on cache hits. Lifecycle scripts use `--concurre
 scope: multiple workspace `prepare` hooks patch the same TypeScript files, and
 parallel hooks can read a partially written compiler file. Scripts and dependency
 patches remain enabled. The September measurements below predate this serialization.
-Turbo persistence is opt-in (Desktop Build). Pull requests restore the newest
-main entry and never save; only pushes to `main` save a per-commit entry, so PR
-runs stop adding PR-scoped archives that no other branch can read.
+Turbo persistence is opt-in (Desktop Build, release tests). Pull requests restore
+the newest default-branch entry and never save; only non-PR runs on the default
+branch save a per-commit entry, so PR runs stop adding PR-scoped archives that no
+other branch can read. This fork has no push triggers, so manual CI and release
+runs on `codex/mobile-remote` are the savers. The Turbo restore and save steps
+share one path list, including the React Compiler cache, because `actions/cache`
+versions entries by path. The release Verify job owns the release modules key.
 OS, architecture and lockfile boundaries prevent incompatible archive reuse.
 Test and typecheck task results remain uncached.
 

@@ -725,9 +725,9 @@ export const TimelineWorkEntryRow = memo(function TimelineWorkEntryRow(props: {
     [workEntry],
   );
   const isSubagentTaskRow = workEntry.itemType === "collab_agent_tool_call";
-  // Only a subagent row shows ticking time; other running rows need no clock.
+  // Subagent and background rows show ticking time; other running rows need no clock.
   const liveActivityNowMs = useLiveActivityNow(
-    isSubagentTaskRow ? workEntry.liveActivity : undefined,
+    isSubagentTaskRow || workEntry.liveActivity?.background ? workEntry.liveActivity : undefined,
   );
   // A failed call says so explicitly, with its exit code, instead of the
   // generic lifecycle meta. The output itself stays behind the disclosure.
