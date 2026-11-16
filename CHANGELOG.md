@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.0.37] — 2026-11-16
+
+### Fixed
+
+- Refresh the hosted computer runner after a Synara update so existing connections receive upstream browser startup and timeout fixes on Windows and macOS.
+- Preserve pairing, permissions and local profiles during runner updates, retain the previous runner if an update fails, and cancel startup when the connection is stopped.
+
 ## [1.0.36] — 2026-11-16
 
 ### Added
