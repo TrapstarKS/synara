@@ -42,6 +42,14 @@ credentials remain in the provider's own store, including the macOS login Keycha
 Explicit provider configuration directories are preserved. Accounts added in the
 hosted workspace still use their own account directories; Synara does not copy
 provider credentials to the workspace or VPS. Installed local provider CLIs are required.
+In an agent's **Who thinks** setting, choose the account where it is already signed in.
+Use **Where it works** to choose another connected computer for its browser, desktop,
+files and commands. That selection keeps the AI account and session on the source
+computer; both computers must be online while remote work runs. Work changes wait
+until the current AI turn finishes or is stopped. The runner does not copy provider
+credentials to the target. Direct Claude/Codex background jobs still require their
+own login on the computer where those jobs run; shell jobs do not.
+
 Screen control, browser control and interactive terminals are not supported by
 this connection. The upstream runner may let already launched background jobs
 finish after the runner stops. Pause stops new work; disconnect revokes pairing.

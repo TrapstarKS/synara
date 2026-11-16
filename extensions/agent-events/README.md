@@ -43,6 +43,14 @@ environment variables are missing. It does not change browser permissions or
 read personal Chrome profiles. Existing paired runners need their downloaded
 runner refreshed before this detection change applies.
 
+The hosted patch also separates the AI account's computer from **Where it works**.
+An agent keeps its CLI session on the signed-in computer while its browser, desktop,
+file and command tools act on the selected device. Credentials never move to that
+device. Switching waits for an active AI turn to finish, and old screens and
+handoffs close when the destination changes. Both computers must remain online.
+Existing missions and direct CLI background jobs retain their local execution and
+login requirements.
+
 For services posting their own webhooks, the routine still exposes its normal
 address and signature controls. Use narrow instructions, for example:
 
