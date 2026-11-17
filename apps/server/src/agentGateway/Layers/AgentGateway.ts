@@ -20,6 +20,9 @@ import { ProjectionThreadMessageRepository } from "../../persistence/Services/Pr
  */
 import { computerSpaceDesignationForMessages } from "../../computer/computerSpaceDesignation.ts";
 import { randomUUID } from "node:crypto";
+import { WorkspaceEntries } from "../../workspace/Services/WorkspaceEntries";
+import { WorkspaceFileSystem } from "../../workspace/Services/WorkspaceFileSystem";
+import { makeWorkspaceExecutionTools } from "../workspaceExecutionTools";
 
 import {
   COMPUTER_SETUP_REQUIRED_ACTIVITY_KIND,
@@ -246,6 +249,8 @@ export const makeAgentGateway = Effect.gen(function* () {
   const providerRuntimeEvents = yield* ProviderRuntimeEventRepository;
   const diagnostics = yield* ThreadDiagnosticsQuery;
   const serverConfig = yield* ServerConfig;
+  const workspaceEntries = Option.getOrUndefined(yield* Effect.serviceOption(WorkspaceEntries));
+  const workspaceFiles = Option.getOrUndefined(yield* Effect.serviceOption(WorkspaceFileSystem));
   const browserAutomationHost = Option.getOrElse(
     yield* Effect.serviceOption(BrowserAutomationHost),
     () => makeBrowserAutomationHost({}),
@@ -2009,8 +2014,66 @@ export const makeAgentGateway = Effect.gen(function* () {
     },
   });
 
+  const executionTools =
+    workspaceEntries && workspaceFiles
+      ? makeWorkspaceExecutionTools({
+          entries: workspaceEntries,
+          files: workspaceFiles,
+          nativeRead: (context, path, maxBytes) =>
+            providerService?.readWorkspaceFile
+              ? providerService.readWorkspaceFile({
+                  threadId: ThreadId.makeUnsafe(context.callerThreadId),
+                  gatewaySessionKey: context.callerSessionKey,
+                  path,
+                  maxBytes,
+                })
+              : Effect.succeed(null),
+          resolveWorkspace: (context) =>
+            Effect.gen(function* () {
+              const thread = yield* requireThreadShell(context.callerThreadId);
+              if (thread.runtimeMode !== "full-access") {
+                return yield* Effect.fail(
+                  new ToolInputError(
+                    "Batch workspace reads require a full-access thread. Use the provider's native read tools in other permission modes.",
+                  ),
+                );
+              }
+              const root = yield* resolveWorkspaceRoot(context);
+              if (!root)
+                return yield* Effect.fail(new ToolInputError("Thread workspace is unavailable."));
+              return root;
+            }),
+          audit: (context, detail) => {
+            const createdAt = isoNow();
+            return orchestrationEngine
+              .dispatch({
+                type: "thread.activity.append",
+                commandId: CommandId.makeUnsafe(`agent:${detail.executionId}:execute`),
+                threadId: ThreadId.makeUnsafe(context.callerThreadId),
+                activity: {
+                  id: EventId.makeUnsafe(`gateway:${detail.executionId}:execute`),
+                  tone: detail.status === "completed" ? "info" : "error",
+                  kind: "workspace.execution",
+                  summary: `Workspace reads: ${detail.status} (${detail.operations})`,
+                  payload: { ...detail },
+                  turnId: context.callerTurnId ? TurnId.makeUnsafe(context.callerTurnId) : null,
+                  createdAt,
+                },
+                createdAt,
+              })
+              .pipe(
+                Effect.asVoid,
+                Effect.catch((cause) =>
+                  Effect.logWarning("workspace.execution.audit_failed", { cause }),
+                ),
+              );
+          },
+        })
+      : [];
+
   const tools: ReadonlyArray<ToolEntry> = [
     ...readTools,
+    ...executionTools,
     ...diagnosticTools,
     ...usageTools,
     createThreads,

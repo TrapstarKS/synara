@@ -16,6 +16,7 @@ import { verifyEditorLanguageRuntime } from "./editor/runtimeSmoke";
 import { loadAcpSdk } from "./provider/acp/AcpSdk.ts";
 import { loadClaudeAgentSdk } from "./provider/claudeAgentSdk.ts";
 import { resolvePiInstallation } from "./provider/piSdkImports.ts";
+import { runReadOnlyScript } from "./agentGateway/executeScript";
 
 // Exercise the actual sibling entry and its owned child, not an in-process import.
 async function verifyOfflineCompactorRuntime(): Promise<void> {
@@ -90,6 +91,17 @@ async function verifyOfflineCompactorRuntime(): Promise<void> {
 const smokeMode = process.env.SYNARA_RUNTIME_SMOKE;
 const piOnly = smokeMode === "pi-absent" || smokeMode === "pi-installed";
 if (!piOnly) {
+  assert.equal(
+    await runReadOnlyScript({
+      code: "return 1 + 1;",
+      signal: new AbortController().signal,
+      call: async () => {
+        throw new Error("Unexpected host call in sandbox smoke.");
+      },
+    }),
+    2,
+  );
+  if (smokeMode === "workspace-execute") process.exit(0);
   await verifyRemoteTlsRuntime();
   if (smokeMode === "remote-tls") process.exit(0);
 

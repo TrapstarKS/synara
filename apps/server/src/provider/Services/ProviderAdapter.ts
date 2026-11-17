@@ -160,6 +160,16 @@ export type ProviderAdapterForkThreadInput = ProviderForkThreadInput &
   ProviderContinuationLaunchRequirements;
 
 export interface ProviderAdapterShape<TError> {
+  /** Native read-policy enforcement for host-side workspace tools; never starts a model turn. */
+  readonly readWorkspaceFile?: (input: {
+    readonly threadId: ThreadId;
+    readonly gatewaySessionKey: string;
+    readonly path: string;
+    readonly maxBytes: number;
+  }) => Effect.Effect<
+    { readonly contents: string; readonly absPath: string; readonly truncated?: boolean } | null,
+    TError
+  >;
   /**
    * Provider kind implemented by this adapter.
    */

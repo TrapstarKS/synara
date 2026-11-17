@@ -307,6 +307,7 @@ export function makeServerRuntimeServicesLayer(
     Layer.provideMerge(agentGatewayCredentialsLayer),
   );
   const agentGatewayBaseLayer = AgentGatewayLive.pipe(
+    Layer.provideMerge(WorkspaceLayerLive),
     Layer.provideMerge(mcpConnectorsLayer),
     Layer.provideMerge(ServerEnvironmentLive),
     Layer.provideMerge(HostConnectionRegistryLive),

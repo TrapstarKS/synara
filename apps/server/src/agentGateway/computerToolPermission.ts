@@ -182,6 +182,9 @@ const SYNARA_GATEWAY_OWNED_TOOL_NAMES = [
   "synara_read_thread",
   "synara_wait_for_threads",
   "synara_orchestrator_status",
+  // Read-only workspace batching (full-access only, enforced by the gateway).
+  "synara_execute",
+  "synara_read_execution",
   // Kanban tools (kanbanTools.ts)
   "synara_read_kanban_board",
   "synara_read_kanban_card",

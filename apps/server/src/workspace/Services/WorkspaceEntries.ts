@@ -21,6 +21,12 @@ import type {
   ProjectSearchLocalEntriesResult,
 } from "@synara/contracts";
 
+export interface WorkspaceContentSearchOptions {
+  readonly signal?: AbortSignal;
+  /** Applied to both indexed and canonical paths before reading any content. */
+  readonly allowFile?: (relativePath: string) => boolean;
+}
+
 export interface WorkspaceEntriesShape {
   readonly stat: (
     input: FilesystemStatInput,
@@ -33,6 +39,7 @@ export interface WorkspaceEntriesShape {
   ) => Effect.Effect<ProjectSearchEntriesResult, WorkspaceEntriesError>;
   readonly searchContent: (
     input: ProjectSearchContentInput,
+    options?: WorkspaceContentSearchOptions,
   ) => Effect.Effect<ProjectSearchContentResult, WorkspaceEntriesError>;
   // Fire-and-forget index warm-up; resolves before the build completes.
   readonly prewarmSearchIndex: (

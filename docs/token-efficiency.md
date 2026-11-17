@@ -30,8 +30,68 @@ The evidence supports large repeated input with working caching, not a claim tha
 Synara always misses the cache. Tool output sizes are not token counts and can include
 provider-side trimming, so they should not be used to estimate billing.
 
+## Long-idle audit, November 17, 2026
+
+An expanded read-only sample covered 18 native transcripts and 34,057 main-conversation
+requests. It includes both terminal and Synara sessions and different workloads; it
+is not an A/B comparison of the two clients. The report groups the first request after
+an observed user prompt by time since the previous response's final block. It excludes
+tool-loop requests without a new user prompt, synthetic errors and child requests.
+
+| Observed idle gap | Prompted requests | Input served from cache | Median reprocessed input |
+| ----------------- | ----------------: | ----------------------: | -----------------------: |
+| Under 5 minutes   |               702 |                   98.3% |             1,168 tokens |
+| 5 to 60 minutes   |               229 |                   93.6% |             1,355 tokens |
+| 1 to 24 hours     |               102 |                    9.8% |           107,201 tokens |
+| At least 24 hours |                 2 |                   13.1% |            94,774 tokens |
+
+Reprocessed input is uncached input plus cache writes. The last group is too small
+for a general conclusion. These are token counters, not billing or quota percentages.
+An earlier exploratory grouping used gaps between assistant responses; the table
+above uses actual observed user prompts so a long-running task is not called idle.
+
+The pattern is consistent with cache expiry: a large context is inexpensive to reuse
+while active but expensive to rebuild after an hour. A ten-minute process shutdown
+does not itself imply a cache miss, and keeping the process alive does not refresh
+the provider's cache. Native resume and cross-account transcript transfer already
+retain history without adding a second textual transcript. Increasing process lifetime
+or sending periodic model requests solely to keep caches warm is not a demonstrated
+saving. The latter would spend tokens while the user is away.
+
+### Code Mode and available controls
+
+The [official Code Mode requirements](https://code.claude.com/docs/en/code-mode#requirements)
+exclude `-p` and the Agent SDK, including on the locally inspected Claude Code 2.1.326.
+Setting `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1` is not a working Synara provider toggle.
+Code Mode sessions also require Code Mode to resume and cannot move into an SDK host.
+Do not expose a switch that implies otherwise or rewrite the session to bypass this
+restriction. Revisit when Anthropic explicitly supports the SDK protocol.
+
+The [cache controls](https://code.claude.com/docs/en/prompt-caching#choose-the-ttl-yourself)
+support five minutes or one hour, not days. Included subscription usage already uses
+one hour for the main conversation. `promptCacheTtl: "1h"` in the account's native
+settings can help API/usage-credit sessions with shorter breaks, but writes cost more
+and it cannot help a multi-hour gap. Keep automatic selection unless that tradeoff
+matches a measured workload. Subagent TTL is independent.
+
+The [native idle-compaction feature](https://code.claude.com/docs/en/settings-reference#idlecompaction)
+does not run in Agent SDK sessions. Compaction after cache expiry still reads the
+old context once. Before a known long break, the existing **Compact now** action can
+trade detailed active history for a summary while the prefix is warm; it is not free
+and should follow a completed subtask. No new automatic 100k threshold, idle timer,
+background summary request or blanket truncation is introduced by this audit.
+
+A second sample of 1,675 successful Bash results already fit the 12k preview cap.
+Simulating an 8k cap removed only 3.2% of those result characters; that is not a token
+or end-to-end saving, and a smaller preview can require extra reads. The existing
+measured 12k default and explicit native overrides remain unchanged.
+
 ## Changes and operating guidance
 
+- [Batched workspace reads](workspace-execution.md) let full-access provider sessions
+  search/read/filter text in one isolated MCP call and return concise evidence. The
+  harness and tool description teach the API; this does not enable native Code Mode
+  or keep a provider cache warm.
 - Hub packets include the shared memory index once, while retaining automatic thread
   notes. No saved memory or conversation is deleted.
 - Synara tool results use compact JSON, including device observation metadata. Only

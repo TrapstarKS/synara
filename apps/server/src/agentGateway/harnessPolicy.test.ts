@@ -10,6 +10,15 @@ import {
 } from "./harnessPolicy.ts";
 
 describe("Synara harness policy", () => {
+  it("points to batched reads without exceeding the shared prompt budget", () => {
+    const policy = renderSynaraHarnessPolicy({ gatewayControlAvailable: true });
+    assert.include(policy, "prefer synara_execute");
+    assert.include(policy, "full-access only");
+    assert.notInclude(
+      renderSynaraHarnessPolicy({ gatewayControlAvailable: false }),
+      "synara_execute",
+    );
+  });
   it("keeps independent recurring checks out of growing conversations", () => {
     const policy = renderSynaraHarnessPolicy({ gatewayControlAvailable: true });
     assert.include(policy, "Independent checks: standalone + brief memory");

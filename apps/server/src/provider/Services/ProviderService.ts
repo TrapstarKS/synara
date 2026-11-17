@@ -45,6 +45,7 @@ import { ServiceMap } from "effect";
 import type { Deferred, Effect, Stream } from "effect";
 
 import type { ProviderServiceError } from "../Errors.ts";
+import type { ProviderAdapterShape } from "./ProviderAdapter.ts";
 import type { PersistedProviderRuntimeEvent } from "../../persistence/Services/ProviderRuntimeEvents.ts";
 import type {
   ProviderAdapterCapabilities,
@@ -121,6 +122,9 @@ export interface PersistedProviderSessionProfile {
  * ProviderServiceShape - Service API for provider session and turn orchestration.
  */
 export interface ProviderServiceShape {
+  readonly readWorkspaceFile?: NonNullable<
+    ProviderAdapterShape<ProviderServiceError>["readWorkspaceFile"]
+  >;
   readonly startClaudeCompaction?: (input: {
     readonly threadId: ThreadId;
     readonly turnId: TurnId;

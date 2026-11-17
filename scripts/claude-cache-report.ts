@@ -241,6 +241,58 @@ export async function analyzeClaudeCache(lines: Iterable<string> | AsyncIterable
         comparable && newPrompt !== null ? seconds(previous.lastAssistantAt, newPrompt.at) : null,
     };
   });
+  // Compare actual user resumptions, not long model/tool execution gaps. Missing
+  // timing or counters never become zero-cost observations.
+  const idleBuckets = {
+    under5Minutes: [] as typeof timeline,
+    from5To60Minutes: [] as typeof timeline,
+    from1To24Hours: [] as typeof timeline,
+    atLeast24Hours: [] as typeof timeline,
+    unknown: [] as typeof timeline,
+  };
+  for (const request of timeline) {
+    if (request.scope !== "main" || request.newPrompt === null) continue;
+    const gap = request.idleBeforePromptSeconds;
+    const bucket =
+      gap === null || gap < 0
+        ? "unknown"
+        : gap < 300
+          ? "under5Minutes"
+          : gap < 3_600
+            ? "from5To60Minutes"
+            : gap < 86_400
+              ? "from1To24Hours"
+              : "atLeast24Hours";
+    idleBuckets[bucket].push(request);
+  }
+  const byIdleBeforePrompt = Object.fromEntries(
+    Object.entries(idleBuckets).map(([bucket, entries]) => {
+      const known = entries.filter((entry) => entry.contextTokens !== null);
+      const inputTokens = known.reduce((sum, entry) => sum + entry.contextTokens!, 0);
+      const cacheReadTokens = known.reduce(
+        (sum, entry) => sum + entry.usage.cacheReadInputTokens!,
+        0,
+      );
+      const reprocessed = known
+        .map((entry) => entry.usage.inputTokens! + entry.usage.cacheCreationInputTokens!)
+        .sort((a, b) => a - b);
+      const middle = Math.floor(reprocessed.length / 2);
+      return [
+        bucket,
+        {
+          ...summarize(entries),
+          requestsWithCompleteInputCounters: known.length,
+          cacheReadFraction: inputTokens > 0 ? cacheReadTokens / inputTokens : null,
+          medianReprocessedInputTokens:
+            reprocessed.length === 0
+              ? null
+              : reprocessed.length % 2
+                ? reprocessed[middle]
+                : (reprocessed[middle - 1]! + reprocessed[middle]!) / 2,
+        },
+      ];
+    }),
+  );
   return {
     formatVersion: 1,
     lines: line,
@@ -254,6 +306,7 @@ export async function analyzeClaudeCache(lines: Iterable<string> | AsyncIterable
         summarize(values.filter((request) => request.scope === scope)),
       ]),
     ),
+    byIdleBeforePrompt,
     compactions,
     timeline,
   };

@@ -3,6 +3,7 @@ import { ServiceMap } from "effect";
 
 export type AgentGatewayCapability =
   | "thread:read"
+  | "workspace:read"
   | "thread:write"
   | "automation:write"
   | "diagnostics:read"

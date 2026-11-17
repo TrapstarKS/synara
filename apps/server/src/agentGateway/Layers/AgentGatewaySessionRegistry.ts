@@ -12,6 +12,7 @@ import {
 
 const PROVIDER_SESSION_CAPABILITIES = [
   "thread:read",
+  "workspace:read",
   "thread:write",
   "automation:write",
   "diagnostics:read",

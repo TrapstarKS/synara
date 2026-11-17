@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.0.41] — 2026-11-17
+
+### Added
+
+- Agents in local full-access threads can group project searches and file reads in one call, filter the results and retrieve the original bounded outputs for up to an hour. The tool includes a usage example. Claude reads use the active session's native permissions.
+- The Claude cache report groups resumed prompts by idle time and shows the share of input served from cache and the median number of tokens reprocessed in each group.
+
 ## [1.0.40] — 2026-11-16
 
 ### Changed

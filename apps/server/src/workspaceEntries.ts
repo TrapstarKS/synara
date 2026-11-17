@@ -1,5 +1,5 @@
 import fs from "node:fs/promises";
-import type { Dirent } from "node:fs";
+import { constants as FsConstants, type Dirent } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { runProcess } from "./processRunner";
@@ -39,6 +39,7 @@ import {
 } from "@synara/shared/path";
 import { normalizeWorkspaceEntrySearchQuery } from "@synara/shared/searchQuery";
 import { isContainedPath, resolveRealPathWithinRoot } from "./workspace/realPathContainment";
+import type { WorkspaceContentSearchOptions } from "./workspace/Services/WorkspaceEntries";
 
 const WORKSPACE_CACHE_TTL_MS = 15_000;
 const WORKSPACE_CACHE_MAX_KEYS = 4;
@@ -1009,16 +1010,27 @@ async function searchFileContent(
   cwd: string,
   relativePath: string,
   normalizedQuery: string,
+  options?: WorkspaceContentSearchOptions,
 ): Promise<ContentSearchMatch[] | null> {
+  options?.signal?.throwIfAborted();
+  if (options?.allowFile && !options.allowFile(relativePath)) return null;
   const absolutePath = await resolveRealPathWithinRoot(cwd, path.join(cwd, relativePath)).catch(
     () => null,
   );
   if (!absolutePath) {
     return null;
   }
+  options?.signal?.throwIfAborted();
+  if (options?.allowFile) {
+    const realRoot = await fs.realpath(cwd);
+    if (!options.allowFile(path.relative(realRoot, absolutePath))) return null;
+  }
   let fileHandle: Awaited<ReturnType<typeof fs.open>>;
   try {
-    fileHandle = await fs.open(absolutePath, "r");
+    fileHandle = await fs.open(
+      absolutePath,
+      FsConstants.O_RDONLY | (process.platform === "win32" ? 0 : FsConstants.O_NONBLOCK),
+    );
   } catch {
     return null;
   }
@@ -1036,7 +1048,9 @@ async function searchFileContent(
       return null;
     }
 
-    const contents = await fileHandle.readFile("utf8");
+    options?.signal?.throwIfAborted();
+    const contents = await fileHandle.readFile({ encoding: "utf8", signal: options?.signal });
+    options?.signal?.throwIfAborted();
     // Whole-file miss check before the line split: most files don't contain
     // the query at all, and skipping the split + per-line scan cuts 50-68% off
     // scan cost for typical queries (measured on this repo). The pathological
@@ -1075,7 +1089,9 @@ async function searchFileContent(
 // per-file match caps so a query in a large repository stays responsive.
 export async function searchWorkspaceContent(
   input: ProjectSearchContentInput,
+  options?: WorkspaceContentSearchOptions,
 ): Promise<ProjectSearchContentResult> {
+  options?.signal?.throwIfAborted();
   const normalizedQuery = input.query.trim().toLowerCase();
   if (normalizedQuery.length < CONTENT_SEARCH_MIN_QUERY_LENGTH) {
     return { matches: [], truncated: false };
@@ -1087,11 +1103,14 @@ export async function searchWorkspaceContent(
   );
 
   const index = await getWorkspaceIndex(input.cwd);
+  options?.signal?.throwIfAborted();
   // Scan every indexed file: the time budget is the only scan bound. A fixed
   // file-count cap over the localeCompare-sorted index would permanently
   // exclude directories late in the alphabet, silently, on every query.
   const filePaths = index.entries
-    .filter((entry) => entry.kind === "file")
+    .filter(
+      (entry) => entry.kind === "file" && (!options?.allowFile || options.allowFile(entry.path)),
+    )
     .map((entry) => entry.path);
 
   const deadline = Date.now() + CONTENT_SEARCH_TIME_BUDGET_MS;
@@ -1104,6 +1123,7 @@ export async function searchWorkspaceContent(
     { length: Math.max(1, Math.min(CONTENT_SEARCH_LINE_READ_CONCURRENCY, filePaths.length)) },
     async () => {
       while (nextIndex < filePaths.length) {
+        options?.signal?.throwIfAborted();
         if (Date.now() > deadline) {
           truncated = true;
           break;
@@ -1114,6 +1134,7 @@ export async function searchWorkspaceContent(
           input.cwd,
           filePaths[currentIndex] as string,
           normalizedQuery,
+          options,
         );
         scannedFiles += 1;
         if (fileMatches && fileMatches.length > 0) {
@@ -1123,6 +1144,7 @@ export async function searchWorkspaceContent(
     },
   );
   await Promise.all(workers);
+  options?.signal?.throwIfAborted();
 
   if (Date.now() > deadline) {
     truncated = true;

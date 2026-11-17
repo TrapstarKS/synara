@@ -5768,6 +5768,18 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
           ),
         );
 
+    const readWorkspaceFile: NonNullable<ProviderServiceShape["readWorkspaceFile"]> = (input) =>
+      Effect.gen(function* () {
+        const routed = yield* resolveRoutableSession({
+          threadId: input.threadId,
+          operation: "ProviderService.readWorkspaceFile",
+          allowRecovery: false,
+        });
+        return routed.adapter.readWorkspaceFile
+          ? yield* routed.adapter.readWorkspaceFile(input)
+          : null;
+      });
+
     const getClaudeCacheObservation: NonNullable<
       ProviderServiceShape["getClaudeCacheObservation"]
     > = (threadId) =>
@@ -6251,6 +6263,7 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
       listRetainedSessions,
       getCapabilities,
       getClaudeCacheObservation,
+      readWorkspaceFile,
       startClaudeCompaction,
       cancelClaudeCompactionDiscovery,
       rollbackConversation,

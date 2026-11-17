@@ -658,6 +658,10 @@ interface ClaudeStopSessionOptions {
 }
 
 interface ClaudeQueryRuntime extends AsyncIterable<SDKMessage> {
+  readonly readFile?: (
+    path: string,
+    options?: { maxBytes?: number; encoding?: "utf-8" | "base64" },
+  ) => Promise<{ contents: string; absPath: string; truncated?: boolean } | null>;
   readonly interrupt: () => Promise<void>;
   readonly stopTask: (taskId: string) => Promise<void>;
   readonly backgroundTasks: (toolUseId?: string) => Promise<boolean>;
@@ -8241,6 +8245,27 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
     const startSession: ClaudeAdapterShape["startSession"] = (input) =>
       withSessionLifecycleLock(input.threadId, startSessionUnlocked(input));
 
+    const readWorkspaceFile: NonNullable<ClaudeAdapterShape["readWorkspaceFile"]> = (input) =>
+      Effect.gen(function* () {
+        const context = yield* requireSession(input.threadId);
+        const ownsSession = () => {
+          const token = context.gatewaySessionLease?.connection.bearerToken;
+          return (
+            !context.stopped &&
+            sessions.get(input.threadId) === context &&
+            token !== undefined &&
+            agentGatewayCredentials?.verifySession(token)?.sessionKey === input.gatewaySessionKey
+          );
+        };
+        if (!ownsSession() || !context.query.readFile) return null;
+        const result = yield* Effect.tryPromise({
+          try: () =>
+            context.query.readFile!(input.path, { maxBytes: input.maxBytes, encoding: "utf-8" }),
+          catch: (cause) => cause,
+        }).pipe(Effect.orElseSucceed(() => null));
+        return ownsSession() ? result : null;
+      });
+
     const getClaudeCacheObservation: NonNullable<
       ClaudeAdapterShape["getClaudeCacheObservation"]
     > = (threadId) =>
@@ -9793,6 +9818,7 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
       didResumeSession,
       prepareSessionReplacement,
       getClaudeCacheObservation,
+      readWorkspaceFile,
       startClaudeCompaction,
       cancelClaudeCompactionDiscovery,
       sendTurn,

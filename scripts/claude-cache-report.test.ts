@@ -50,6 +50,75 @@ describe("Claude cache report", () => {
       newPrompt: { line: 4, at: "2026-01-01T00:32:00.000Z" },
     });
     expect(JSON.stringify(report)).not.toMatch(/PRIVATE|private-session|total_cost/u);
+    expect(report.byIdleBeforePrompt.from5To60Minutes).toMatchObject({
+      requests: 1,
+      requestsWithCompleteInputCounters: 1,
+      cacheReadFraction: 1_000 / 1_102,
+      medianReprocessedInputTokens: 102,
+    });
+  });
+
+  it("groups user idle time without counting long-running responses or child requests", async () => {
+    const prompt = (at: string | null) => ({
+      type: "user",
+      sessionId: "private-session",
+      isSidechain: false,
+      timestamp: at,
+      message: { content: "PRIVATE" },
+    });
+    const report = await analyze([
+      assistant("first", "2026-01-01T00:00:00Z"),
+      prompt("2026-01-01T00:01:00Z"),
+      assistant("slow", "2026-01-01T02:00:00Z"),
+      prompt("2026-01-01T03:00:00Z"),
+      assistant("cold", "2026-01-01T03:00:01Z", {
+        message: {
+          id: "cold",
+          usage: { ...usage, cache_read_input_tokens: 0, cache_creation_input_tokens: 100_000 },
+        },
+      }),
+      prompt(null),
+      assistant("missing", "2026-01-01T03:02:00Z", {
+        message: { id: "missing", usage: { input_tokens: 3 } },
+      }),
+      assistant("child", "2026-01-03T03:03:00Z", { agentId: "private-agent" }),
+    ]);
+    expect(report.byIdleBeforePrompt.under5Minutes?.requests).toBe(1);
+    expect(report.byIdleBeforePrompt.from1To24Hours).toMatchObject({
+      requests: 1,
+      cacheReadFraction: 0,
+      medianReprocessedInputTokens: 100_002,
+    });
+    expect(report.byIdleBeforePrompt.unknown).toMatchObject({
+      requests: 1,
+      requestsWithCompleteInputCounters: 0,
+      cacheReadFraction: null,
+      medianReprocessedInputTokens: null,
+    });
+    expect(report.byIdleBeforePrompt.atLeast24Hours?.requests).toBe(0);
+  });
+
+  it.each([
+    [299, "under5Minutes"],
+    [300, "from5To60Minutes"],
+    [3_599, "from5To60Minutes"],
+    [3_600, "from1To24Hours"],
+    [86_400, "atLeast24Hours"],
+  ])("places an idle gap of %s seconds in %s", async (gap, bucket) => {
+    const start = Date.parse("2026-01-01T00:00:00Z");
+    const at = new Date(start + Number(gap) * 1_000).toISOString();
+    const report = await analyze([
+      assistant("first", new Date(start).toISOString()),
+      {
+        type: "user",
+        sessionId: "private-session",
+        isSidechain: false,
+        timestamp: at,
+        message: { content: "PRIVATE" },
+      },
+      assistant("second", at),
+    ]);
+    expect(report.byIdleBeforePrompt[bucket]?.requests).toBe(1);
   });
 
   it("keeps partial usage and unknown counters distinct from zero", async () => {

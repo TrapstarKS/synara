@@ -33,6 +33,15 @@ gap to the next assistant response. Missing timestamps, anonymous child streams,
 and unknown main/child ownership produce unavailable gaps. Main and identified
 subagent usage is separated; a transcript need not contain all child requests.
 
+`byIdleBeforePrompt` groups main-conversation requests that follow an observed user
+prompt into gaps under five minutes, five minutes to one hour, one to 24 hours,
+and at least 24 hours. Unknown or negative gaps stay separate. Long tool or model
+execution without a new user prompt is excluded. Each group reports raw counters,
+the cache-read fraction of inputs with complete counters, and the median input
+reprocessed (uncached input plus cache writes). Missing counters never become zero.
+These groups describe observations, not a TTL guarantee, causal experiment, dollar
+cost, or percentage of a subscription allowance.
+
 The report contains line numbers, timestamps, model/version/entrypoint metadata,
 opaque stream numbers, and token counters. It excludes prompts, system prompts,
 tool results, image payloads, local paths, and session/agent IDs. Keep source

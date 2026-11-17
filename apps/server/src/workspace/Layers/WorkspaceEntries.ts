@@ -31,9 +31,13 @@ export const WorkspaceEntriesLive = Layer.succeed(WorkspaceEntries, {
       try: () => searchWorkspaceEntries(input),
       catch: (cause) => toWorkspaceEntriesError("search workspace entries", cause),
     }),
-  searchContent: (input) =>
+  searchContent: (input, options) =>
     Effect.tryPromise({
-      try: () => searchWorkspaceContent(input),
+      try: (signal) =>
+        searchWorkspaceContent(input, {
+          ...options,
+          signal: options?.signal ? AbortSignal.any([signal, options.signal]) : signal,
+        }),
       catch: (cause) => toWorkspaceEntriesError("search workspace content", cause),
     }),
   prewarmSearchIndex: (input) => Effect.sync(() => prewarmWorkspaceSearchIndex(input)),

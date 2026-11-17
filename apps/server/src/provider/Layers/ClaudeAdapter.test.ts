@@ -105,6 +105,19 @@ class FakeClaudeQuery implements AsyncIterable<SDKMessage> {
   public supportedCommandList: Array<{ name: string; description: string; argumentHint: string }> =
     [];
   public supportedCommandsNeverResolves = false;
+  public readFileResult: { contents: string; absPath: string; truncated?: boolean } | null = null;
+  public readonly readFileCalls: Array<{
+    path: string;
+    maxBytes?: number;
+    encoding?: "utf-8" | "base64";
+  }> = [];
+  async readFile(
+    filePath: string,
+    options?: { maxBytes?: number; encoding?: "utf-8" | "base64" },
+  ): Promise<typeof this.readFileResult> {
+    this.readFileCalls.push({ path: filePath, ...options });
+    return this.readFileResult;
+  }
 
   emit(message: SDKMessage): void {
     if (this.done) {
@@ -1002,6 +1015,57 @@ describe("ClaudeAdapterLive", () => {
       assert.deepEqual(createInput?.options.settingSources, ["user", "project", "local"]);
       assert.equal(createInput?.options.permissionMode, "bypassPermissions");
       assert.equal(createInput?.options.allowDangerouslySkipPermissions, true);
+    }).pipe(
+      Effect.provideService(Random.Random, makeDeterministicRandomService()),
+      Effect.provide(harness.layer),
+    );
+  });
+
+  it.effect("uses the owning Claude session's native read policy without sending a turn", () => {
+    const gateway = makeGatewayCredentialsHarness();
+    const harness = makeMultiQueryHarness({
+      gatewayCredentials: {
+        ...gateway.credentials,
+        verifySession: (token) =>
+          token === "gateway-token-1"
+            ? {
+                sessionKey: "read-session",
+                threadId: THREAD_ID,
+                provider: "claudeAgent",
+                issuedAt: 0,
+                capabilities: new Set(),
+              }
+            : null,
+      },
+    });
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+      yield* adapter.startSession({
+        threadId: THREAD_ID,
+        provider: "claudeAgent",
+        runtimeMode: "full-access",
+      });
+      const query = harness.queries[0]!;
+      query.readFileResult = { contents: "native content", absPath: "/workspace/file.ts" };
+      const input = {
+        threadId: THREAD_ID,
+        gatewaySessionKey: "read-session",
+        path: "/workspace/file.ts",
+        maxBytes: 256,
+      };
+      assert.deepEqual(yield* adapter.readWorkspaceFile!(input), query.readFileResult);
+      query.readFileResult = null;
+      assert.isNull(yield* adapter.readWorkspaceFile!(input));
+      assert.isNull(
+        yield* adapter.readWorkspaceFile!({ ...input, gatewaySessionKey: "wrong-session" }),
+      );
+      assert.equal(query.readFileCalls.length, 2);
+      assert.deepEqual(query.readFileCalls[0], {
+        path: input.path,
+        maxBytes: 256,
+        encoding: "utf-8",
+      });
+      yield* adapter.stopSession(THREAD_ID);
     }).pipe(
       Effect.provideService(Random.Random, makeDeterministicRandomService()),
       Effect.provide(harness.layer),

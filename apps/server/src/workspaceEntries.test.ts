@@ -646,6 +646,29 @@ describe("discoverProjectScripts", () => {
 });
 
 describe("searchWorkspaceContent", () => {
+  it("rejects a cancelled search before scanning the workspace", async () => {
+    const controller = new AbortController();
+    controller.abort(new Error("cancelled search"));
+    await expect(
+      searchWorkspaceContent(
+        { cwd: "/unavailable", query: "cache" },
+        { signal: controller.signal },
+      ),
+    ).rejects.toThrow("cancelled search");
+  });
+
+  it("filters canonical targets as well as indexed paths", async () => {
+    const cwd = makeTempDir("synara-content-policy-");
+    writeFile(cwd, "protected/value.txt", "classified-codeword");
+    writeFile(cwd, "public.txt", "classified-codeword");
+    fs.symlinkSync(path.join(cwd, "protected/value.txt"), path.join(cwd, "alias.txt"));
+    const result = await searchWorkspaceContent(
+      { cwd, query: "classified-codeword" },
+      { allowFile: (file) => !file.startsWith("protected") },
+    );
+    expect(result.matches.map((match) => match.path)).toEqual(["public.txt"]);
+  });
+
   afterEach(() => {
     vi.restoreAllMocks();
     for (const dir of tempDirs.splice(0, tempDirs.length)) {
