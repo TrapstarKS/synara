@@ -112,9 +112,19 @@ export function isSupportedLocalPreviewFilePath(filePath: string): boolean {
 
 // Built from the canonical extensions list so the web regex never drifts from the
 // server allowlist. Anchored at end-of-string to match `.png`-style suffixes only.
-export const SUPPORTED_LOCAL_IMAGE_EXTENSION_REGEX: RegExp = (() => {
-  const escaped = SUPPORTED_LOCAL_IMAGE_EXTENSIONS.map((extension) =>
+function extensionSuffixRegex(extensions: readonly string[]): RegExp {
+  const escaped = extensions.map((extension) =>
     extension.slice(1).replaceAll(/[.*+?^${}()|[\]\\]/g, "\\$&"),
   );
   return new RegExp(`\\.(?:${escaped.join("|")})$`, "i");
-})();
+}
+
+// Built from the canonical extensions lists so the web regexes never drift from
+// the server allowlist. Anchored at end-of-string to match `.png`-style suffixes only.
+export const SUPPORTED_LOCAL_IMAGE_EXTENSION_REGEX: RegExp = extensionSuffixRegex(
+  SUPPORTED_LOCAL_IMAGE_EXTENSIONS,
+);
+
+export const SUPPORTED_LOCAL_VIDEO_EXTENSION_REGEX: RegExp = extensionSuffixRegex(
+  SUPPORTED_LOCAL_VIDEO_EXTENSIONS,
+);

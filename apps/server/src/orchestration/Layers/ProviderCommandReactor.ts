@@ -90,6 +90,7 @@ import {
   PROVIDER_DELIVERY_BLOCK_SUMMARY,
 } from "@synara/shared/providerDeliveryBlock";
 import { buildStalePendingRequestFailureDetail } from "@synara/shared/threadSummary";
+import { resolveTurnResumeTarget, TURN_RESUME_MESSAGE_ID_PREFIX } from "@synara/shared/turnResume";
 import { resolveThreadWorkspaceState } from "@synara/shared/threadEnvironment";
 import {
   buildProjectFoldersPreamble,
@@ -179,6 +180,8 @@ import { ProjectionThreadActivityRepository } from "../../persistence/Services/P
 import { ProjectionThreadActivityRepositoryLive } from "../../persistence/Layers/ProjectionThreadActivities.ts";
 import { ProjectionThreadMessageRepository } from "../../persistence/Services/ProjectionThreadMessages.ts";
 import { ProjectionThreadMessageRepositoryLive } from "../../persistence/Layers/ProjectionThreadMessages.ts";
+import { ProjectionTurnRepositoryLive } from "../../persistence/Layers/ProjectionTurns.ts";
+import { ProjectionTurnRepository } from "../../persistence/Services/ProjectionTurns.ts";
 import { orchestrationMessageFromStoredMessage } from "../../persistence/projectionThreadMessageRow.ts";
 import {
   OrchestrationEventDeliveryRepository,
@@ -548,6 +551,11 @@ function attachmentTitleSeed(attachment: ChatAttachment | undefined): string {
   return attachment.text.trim();
 }
 
+// Provider input for a resumed turn. The old provider process is gone, so the
+// agent re-checks the workspace instead of assuming its last command finished.
+const TURN_RESUME_INPUT =
+  "Continue the interrupted task from the existing conversation and working state. First verify which operations have already completed; avoid repeating them and resume the remaining work.";
+
 const serverCommandId = (tag: string): CommandId =>
   CommandId.makeUnsafe(`server:${tag}:${crypto.randomUUID()}`);
 
@@ -812,6 +820,7 @@ export function resolvePreTurnBaselineTimeoutMs(env: NodeJS.ProcessEnv = process
 }
 const PRE_TURN_BASELINE_REF_PROBE_TIMEOUT = Duration.seconds(1);
 const PROVIDER_CACHE_RESPONSE_TIMEOUT = Duration.minutes(15);
+const USAGE_LIMIT_BINDING_READ_TIMEOUT = Duration.seconds(8);
 const GATEWAY_OPERATION_COMPLETION_WAIT_TIMEOUT = Duration.seconds(120);
 const PROVIDER_INPUT_SAFETY_MARGIN_CHARS = 1_000;
 const THREAD_MENTION_CONTEXT_SUFFIX_PREFIX_CHARS = 2;
@@ -1104,6 +1113,7 @@ export interface ProviderCommandReactorLiveOptions {
   readonly commandEventTimeout?: Duration.Duration;
   readonly preTurnBaselineTimeout?: Duration.Duration;
   readonly cacheResponseTimeout?: Duration.Duration;
+  readonly usageLimitBindingReadTimeout?: Duration.Duration;
   readonly gatewayOperationCompletionWaitTimeout?: Duration.Duration;
   readonly gatewayOperationCompletionNegativeCacheTtl?: Duration.Duration;
 }
@@ -1112,6 +1122,7 @@ interface ProviderCommandReactorConfigShape {
   readonly commandEventTimeout: Duration.Duration;
   readonly preTurnBaselineTimeout: Duration.Duration;
   readonly cacheResponseTimeout: Duration.Duration;
+  readonly usageLimitBindingReadTimeout: Duration.Duration;
   readonly gatewayOperationCompletionWaitTimeout: Duration.Duration;
   readonly gatewayOperationCompletionNegativeCacheTtl: Duration.Duration;
 }
@@ -1141,6 +1152,7 @@ const make = Effect.gen(function* () {
     commandEventTimeout,
     preTurnBaselineTimeout,
     cacheResponseTimeout,
+    usageLimitBindingReadTimeout,
     gatewayOperationCompletionWaitTimeout,
     gatewayOperationCompletionNegativeCacheTtl,
   } = yield* ProviderCommandReactorConfig;
@@ -1161,6 +1173,7 @@ const make = Effect.gen(function* () {
   const pendingInteractions = yield* ProjectionPendingInteractionRepository;
   const projectionThreadActivityRepository = yield* ProjectionThreadActivityRepository;
   const projectionThreadMessageRepository = yield* ProjectionThreadMessageRepository;
+  const projectionTurns = yield* ProjectionTurnRepository;
   const runtimeEventRepository = yield* ProviderRuntimeEventRepository;
   const checkpointStore = yield* CheckpointStore;
   const hubOutputReactor = yield* HubOutputReactor;
@@ -1991,6 +2004,7 @@ const make = Effect.gen(function* () {
     readonly session: OrchestrationSession;
     readonly expectedSession?: Pick<OrchestrationSession, "status" | "updatedAt">;
     readonly expectedPendingMessageId?: MessageId | null;
+    readonly pendingResumeMessageId?: MessageId;
     readonly createdAt: string;
   }) =>
     orchestrationEngine.dispatch({
@@ -1998,6 +2012,9 @@ const make = Effect.gen(function* () {
       commandId: serverCommandId("provider-session-set"),
       threadId: input.threadId,
       session: input.session,
+      ...(input.pendingResumeMessageId !== undefined
+        ? { pendingResumeMessageId: input.pendingResumeMessageId }
+        : {}),
       ...(input.expectedSession !== undefined
         ? {
             expectedSessionStatus: input.expectedSession.status,
@@ -2751,6 +2768,8 @@ const make = Effect.gen(function* () {
       readonly runtimeMode?: RuntimeMode;
       readonly registerPriorTranscriptBootstrapOnFreshStart?: boolean;
       readonly preserveAccountContinuation?: boolean;
+      /** The user explicitly requested a same-thread handoff. */
+      readonly providerHandoff?: boolean;
     },
   ) {
     const thread = yield* resolveThreadShell(threadId);
@@ -2883,10 +2902,13 @@ const make = Effect.gen(function* () {
     const preferredProvider: ProviderKind = providerRebindRequested
       ? thread.modelSelection.provider
       : (boundProvider ?? desiredProvider);
+    // Only Hand off may move a started thread to another account of its
+    // provider: the replacement starts fresh from the transcript.
     if (
       establishedProvider !== undefined &&
       requestedProviderInstanceChanged &&
       !providerRebindRequested &&
+      options?.providerHandoff !== true &&
       !preserveAccountContinuation
     ) {
       return yield* new ProviderAdapterValidationError({
@@ -2922,7 +2944,6 @@ const make = Effect.gen(function* () {
         ? providerStartOptionsFromInstance(desiredProviderInstance)
         : undefined,
     );
-    const effectiveCwd = yield* resolveProjectedThreadWorkspaceCwd(thread);
     const workspaceState = resolveThreadWorkspaceState({
       envMode: thread.envMode,
       worktreePath: thread.worktreePath,
@@ -2949,7 +2970,16 @@ const make = Effect.gen(function* () {
             }),
         ),
       );
-    const additionalDirectories = Option.getOrUndefined(workspaceProject)?.additionalFolders ?? [];
+    const project = Option.getOrUndefined(workspaceProject);
+    const effectiveCwd = project
+      ? resolveThreadWorkspaceCwd({
+          thread,
+          projects: [project],
+          dedicatedChatWorkspaceParent:
+            preferredProvider === "pi" ? serverConfig.chatWorkspaceRoot : undefined,
+        })
+      : undefined;
+    const additionalDirectories = project?.additionalFolders ?? [];
     if (additionalDirectories.length > 0) {
       const folderIssue = projectFoldersSessionIssue({ provider: preferredProvider });
       if (folderIssue !== null) {
@@ -3042,6 +3072,9 @@ const make = Effect.gen(function* () {
               registerPriorTranscriptBootstrapOnFreshStart,
               ...(startsStoredProvider ? { abandonOtherProviderContinuation: true } : {}),
               ...(preserveAccountContinuation ? { preserveAccountContinuation: true } : {}),
+              ...(options?.providerHandoff && !preserveAccountContinuation
+                ? { startFreshForAccountHandoff: true }
+                : {}),
             })
           : providerService.startSession(threadId, startInput).pipe(
               Effect.map((session) => ({
@@ -7203,7 +7236,7 @@ const make = Effect.gen(function* () {
     }).pipe(
       Effect.provideService(ServerConfig, serverConfig),
       Effect.provideService(ServerSettingsService, serverSettings),
-      Effect.timeoutOption("8 seconds"),
+      Effect.timeoutOption(usageLimitBindingReadTimeout),
       Effect.catch(() => Effect.succeed(Option.none())),
     );
     const settings = yield* serverSettings.getSettings;
@@ -7324,7 +7357,8 @@ const make = Effect.gen(function* () {
       sourceEventSequence: event.sequence,
       messageId: MessageId.makeUnsafe(`usage-limit:${recovery.id}`),
       messageText:
-        "Continue the remaining task after the provider usage limit. Check the conversation and current workspace state, verify whether pending operations already completed before repeating them, and preserve pending approvals and user decisions.",
+        "I hit my usage limit while you were working, but it has reset now. Please continue from where you left off. " +
+        "Check the conversation and current workspace state, verify whether pending operations already completed before repeating them, and preserve pending approvals and user decisions.",
       dispatchOrigin: "automation",
       runtimeMode: thread.runtimeMode,
       interactionMode: thread.interactionMode,
@@ -7403,6 +7437,195 @@ const make = Effect.gen(function* () {
     }
   });
 
+  // `thread.turn.resume` (Resume, Continue task, quit resume). The decider only
+  // saw the command model, which lacks the linked transcript, so the target is
+  // picked here, under the session lease, after the same live-work checks as a
+  // goal continuation. A stale request (work moved on) does nothing.
+  const processManualResume = Effect.fnUntraced(function* (
+    event: Extract<ProviderIntentEvent, { type: "thread.goal-continuation-requested" }>,
+  ) {
+    const threadId = event.payload.threadId;
+    const messageId = MessageId.makeUnsafe(`${TURN_RESUME_MESSAGE_ID_PREFIX}${event.eventId}`);
+    const thread = yield* resolveThreadShell(threadId);
+    if (
+      !thread ||
+      thread.archivedAt != null ||
+      thread.claudeCacheReview != null ||
+      thread.usageLimitRecovery != null ||
+      (event.payload.sourceTurnId !== undefined &&
+        thread.latestTurn?.turnId !== event.payload.sourceTurnId)
+    ) {
+      return;
+    }
+    const pendingInteractionCounts = yield* pendingInteractions.getPendingCountsByThreadId({
+      threadId,
+    });
+    // A retryable persistence failure can leave this delivery's own durable start in place.
+    const pendingStart =
+      thread.session?.status === "starting"
+        ? yield* projectionTurns.getPendingTurnStartByThreadId({ threadId })
+        : Option.none();
+    if (
+      pendingInteractionCounts.pendingApprovalCount > 0 ||
+      pendingInteractionCounts.pendingUserInputCount > 0 ||
+      (thread.session?.status === "starting" &&
+        Option.getOrUndefined(pendingStart)?.messageId !== messageId) ||
+      thread.session?.status === "running" ||
+      (yield* hasLiveProviderTurn(threadId))
+    ) {
+      return;
+    }
+    // Queued user work always wins over a continuation.
+    yield* drainQueuedTurnsForSession(threadId);
+    if (yield* hasPendingQueuedTurnForSession(threadId)) {
+      return;
+    }
+    const detail = yield* projectionSnapshotQuery.getThreadDetailSnapshotById(threadId);
+    if (Option.isNone(detail)) {
+      return;
+    }
+    const target = resolveTurnResumeTarget(detail.value.thread);
+    if (target === null) {
+      return;
+    }
+    if (target.kind === "resend") {
+      // Re-request the turn for the stored message: the normal send path
+      // delivers it and links it to the turn it starts, so it is never resent
+      // twice and the chat gains no new message.
+      const message = detail.value.thread.messages.find(
+        (candidate) => candidate.id === target.messageId,
+      );
+      // The newest request for the message carries what the stored row does not:
+      // the plan it implements, a native review target, and its computer access.
+      const original = yield* orchestrationEngine
+        .readThreadEventsThrough(threadId, 0, event.sequence, [
+          "thread.turn-start-requested",
+          "thread.turn-queued",
+        ])
+        .pipe(
+          Stream.filter(
+            (candidate) =>
+              (candidate.type === "thread.turn-start-requested" ||
+                candidate.type === "thread.turn-queued") &&
+              candidate.payload.messageId === target.messageId,
+          ),
+          Stream.runLast,
+          Effect.map((last) =>
+            Option.isSome(last) &&
+            (last.value.type === "thread.turn-start-requested" ||
+              last.value.type === "thread.turn-queued")
+              ? last.value.payload
+              : undefined,
+          ),
+        );
+      // Computer access needs the resuming person's current generation, the
+      // same consent a fresh send gives (Stop bumps it, so a stale grant from
+      // the original request cannot revive control). No consent: off.
+      const originalComputerMode = original?.computerControlMode ?? "off";
+      const consentGeneration = event.payload.resumeComputerControlGeneration;
+      const computerFields =
+        originalComputerMode !== "off" && consentGeneration !== undefined
+          ? {
+              enableComputerControl: true,
+              computerControlMode: originalComputerMode,
+              computerControlGeneration: consentGeneration,
+            }
+          : {};
+      yield* orchestrationEngine
+        .dispatch({
+          type: "thread.turn.dispatch-queued",
+          // Keyed by the session state it saw: a doubled Resume that reaches this
+          // point before the first request is projected hits the same command id
+          // and is dropped instead of sending the message twice. A later retry
+          // sees a newer session, so it gets a new id.
+          commandId: CommandId.makeUnsafe(
+            `server:turn-resume-resend:${threadId}:${target.messageId}:${thread.session?.updatedAt ?? "none"}`,
+          ),
+          threadId,
+          messageId: target.messageId,
+          ...computerFields,
+          ...(original?.sourceProposedPlan !== undefined
+            ? { sourceProposedPlan: original.sourceProposedPlan }
+            : {}),
+          ...(original?.reviewTarget !== undefined ? { reviewTarget: original.reviewTarget } : {}),
+          ...(original?.assistantDeliveryMode !== undefined
+            ? { assistantDeliveryMode: original.assistantDeliveryMode }
+            : {}),
+          dispatchMode: "queue",
+          dispatchOrigin: original?.dispatchOrigin ?? message?.dispatchOrigin ?? "user",
+          runtimeMode: thread.runtimeMode,
+          interactionMode: thread.interactionMode,
+          createdAt: event.payload.createdAt,
+        })
+        .pipe(Effect.catchTag("OrchestrationCommandIdentityCollisionError", () => Effect.void));
+      return;
+    }
+    const createdAt = event.payload.createdAt;
+    const providerName = thread.session?.providerName ?? thread.modelSelection.provider;
+    const turnStartSession = deriveTurnStartSession({
+      threadId,
+      currentSession: thread.session,
+      providerName,
+      providerInstanceId:
+        thread.session?.providerInstanceId ?? thread.modelSelection.instanceId ?? providerName,
+      requestedRuntimeMode: thread.runtimeMode,
+      requestedAt: createdAt,
+    });
+    if (turnStartSession !== null) {
+      yield* setThreadSession({
+        threadId,
+        session: turnStartSession,
+        pendingResumeMessageId: messageId,
+        createdAt,
+      });
+    }
+    yield* dispatchTurnForThread({
+      threadId,
+      sourceEventSequence: event.sequence,
+      messageId,
+      messageText: event.payload.resumePrompt ?? TURN_RESUME_INPUT,
+      dispatchOrigin: "user",
+      runtimeMode: thread.runtimeMode,
+      interactionMode: thread.interactionMode,
+      dispatchMode: "queue",
+      // No chat message: same transcript and skill handling as a goal turn.
+      turnKind: "goal-continuation",
+      createdAt,
+    }).pipe(
+      Effect.catchCause((cause) => {
+        if (Cause.hasInterruptsOnly(cause)) return Effect.failCause(cause);
+        const outcome = classifyProviderAttemptOutcome(Exit.failCause(cause));
+        if (outcome._tag === "safe_retry") return Effect.failCause(cause);
+        const detail = Cause.pretty(cause);
+        const session = turnStartSession ?? thread.session;
+        // Reporting is best-effort. Keep the original failure for the durable delivery worker.
+        return appendProviderFailureActivity({
+          threadId,
+          kind: "provider.turn.start.failed",
+          summary: "Resume failed",
+          detail,
+          turnId: null,
+          createdAt,
+          ...(outcome._tag === "uncertain" ? { settlementStatus: "uncertain" } : {}),
+        }).pipe(
+          Effect.ignore,
+          Effect.andThen(
+            session?.status === "starting"
+              ? setThreadSessionError({
+                  threadId,
+                  runtimeMode: thread.runtimeMode,
+                  expectedSession: session,
+                  detail,
+                  createdAt,
+                }).pipe(Effect.ignore)
+              : Effect.void,
+          ),
+          Effect.andThen(Effect.failCause(cause)),
+        );
+      }),
+    );
+  });
+
   const processGoalContinuationRequested = (
     event: Extract<ProviderIntentEvent, { type: "thread.goal-continuation-requested" }>,
   ) =>
@@ -7411,6 +7634,10 @@ const make = Effect.gen(function* () {
       Effect.gen(function* () {
         if (event.payload.usageLimitRecovery) {
           yield* processUsageLimitContinuation(event);
+          return;
+        }
+        if (event.payload.trigger === "manual-resume") {
+          yield* processManualResume(event);
           return;
         }
         // A soft-deleted thread reads as missing.
@@ -9083,8 +9310,31 @@ const make = Effect.gen(function* () {
       : undefined;
 
   type ProviderHandoffRequest = NonNullable<ReturnType<typeof readProviderHandoff>>;
-  const describeHandoffSelection = (selection: ModelSelection) =>
-    `${PROVIDER_DISPLAY_NAMES[selection.provider] ?? selection.provider} (${selection.model})`;
+  // "Claude (model)", or "Claude · Work (model)" when the handoff switches
+  // accounts of one provider: the provider alone would read the same on both
+  // sides. Mobile clients parse this summary, so keep its shape.
+  const describeHandoffEndpoints = Effect.fnUntraced(function* (input: ProviderHandoffRequest) {
+    const { sourceModelSelection: source, targetModelSelection: target } = input;
+    const settings =
+      source.provider === target.provider
+        ? yield* serverSettings.getSettings.pipe(Effect.catch(() => Effect.succeed(null)))
+        : null;
+    const describe = (selection: ModelSelection) => {
+      const providerName = PROVIDER_DISPLAY_NAMES[selection.provider] ?? selection.provider;
+      const accountName =
+        settings === null
+          ? undefined
+          : resolveProviderInstance(settings, {
+              instanceId: resolveModelSelectionInstanceId(selection),
+            })?.displayName;
+      const name =
+        accountName && !accountName.toLowerCase().includes(providerName.toLowerCase())
+          ? `${providerName} · ${accountName}`
+          : providerName;
+      return `${name} (${selection.model})`;
+    };
+    return { source: describe(source), target: describe(target) };
+  });
   const handoffPayload = (input: ProviderHandoffRequest) => ({
     sourceProvider: input.sourceModelSelection.provider,
     sourceModel: input.sourceModelSelection.model,
@@ -9138,6 +9388,7 @@ const make = Effect.gen(function* () {
         return changed ? Effect.succeed(false) : Effect.fail(error);
       }),
     );
+    const endpoints = yield* describeHandoffEndpoints(input);
     yield* persistHandoffOutcome({
       type: "thread.activity.append",
       commandId: CommandId.makeUnsafe(`server:provider-handoff-failed:${input.handoffKey}`),
@@ -9147,8 +9398,8 @@ const make = Effect.gen(function* () {
         tone: "error",
         kind: PROVIDER_HANDOFF_FAILED_ACTIVITY_KIND,
         summary: restoredSource
-          ? `Handoff to ${describeHandoffSelection(input.targetModelSelection)} failed; the thread stays on ${describeHandoffSelection(input.sourceModelSelection)}.`
-          : `Handoff to ${describeHandoffSelection(input.targetModelSelection)} failed.`,
+          ? `Handoff to ${endpoints.target} failed; the thread stays on ${endpoints.source}.`
+          : `Handoff to ${endpoints.target} failed.`,
         payload: {
           ...handoffPayload(input),
           detail,
@@ -9183,9 +9434,8 @@ const make = Effect.gen(function* () {
     // way to carry the conversation to the new provider.
     suppressContextBootstrapOnNextStartThreadIds.delete(input.threadId);
     const cachedProviderOptions = threadProviderOptions.get(input.threadId);
-    // The source's native continuation (e.g. a Codex resume cursor) is
-    // protected: ProviderService refuses another provider on the thread until
-    // the handoff explicitly abandons it. This also stops the source runtime.
+    const accountHandoff =
+      input.sourceModelSelection.provider === input.targetModelSelection.provider;
     let sourceContinuationReset = false;
     let blockedByBackgroundTasks = false;
     const startOutcome = yield* runBoundedProviderCall({
@@ -9237,7 +9487,18 @@ const make = Effect.gen(function* () {
           }
           yield* providerService.stopRuntimeSession({ threadId: input.threadId });
         }
-        if (!preserveAccountContinuation) {
+        if (!preserveAccountContinuation && accountHandoff) {
+          if (!providerService.stopRuntimeSession || !providerService.startSessionWithOutcome) {
+            return yield* new ProviderAdapterValidationError({
+              provider: input.sourceModelSelection.provider,
+              operation: "thread.meta.update",
+              issue:
+                "This server cannot hand off between accounts while preserving the source session.",
+            });
+          }
+          // Keep the source binding usable until startup commits the target account.
+          yield* providerService.stopRuntimeSession({ threadId: input.threadId });
+        } else if (!preserveAccountContinuation) {
           yield* providerService.clearSessionResumeCursor
             ? providerService.clearSessionResumeCursor({ threadId: input.threadId })
             : providerService.stopSession({ threadId: input.threadId });
@@ -9247,6 +9508,7 @@ const make = Effect.gen(function* () {
           modelSelection: input.targetModelSelection,
           registerPriorTranscriptBootstrapOnFreshStart: !preserveAccountContinuation,
           ...(preserveAccountContinuation ? { preserveAccountContinuation: true } : {}),
+          providerHandoff: true,
           ...(cachedProviderOptions !== undefined
             ? { providerOptions: cachedProviderOptions }
             : {}),
@@ -9270,6 +9532,7 @@ const make = Effect.gen(function* () {
     if (startFailure === null) {
       threadSessionModelSelections.set(input.threadId, input.targetModelSelection);
       if (!preserveAccountContinuation) providerHandoffContextThreadIds.add(input.threadId);
+      const endpoints = yield* describeHandoffEndpoints(input);
       // Same metadata a new-thread handoff carries, so surfaces that already
       // show "handed off from <provider>" (the sidebar avatar pair) show it here.
       // Both native continuation and transcript handoffs are ready for the next turn.
@@ -9292,7 +9555,7 @@ const make = Effect.gen(function* () {
           id: EventId.makeUnsafe(`provider-handoff:${input.handoffKey}`),
           tone: "info",
           kind: PROVIDER_HANDOFF_ACTIVITY_KIND,
-          summary: `Handed off from ${describeHandoffSelection(input.sourceModelSelection)} to ${describeHandoffSelection(input.targetModelSelection)}`,
+          summary: `Handed off from ${endpoints.source} to ${endpoints.target}`,
           payload: {
             ...handoffPayload(input),
             ...(preserveAccountContinuation
@@ -9415,19 +9678,22 @@ const make = Effect.gen(function* () {
         createdAt,
       });
     }
+    const manualResume = event.payload.trigger === "manual-resume";
     yield* appendProviderFailureActivity({
       threadId: event.payload.threadId,
       kind: "provider.turn.start.failed",
-      summary: "Goal continuation timed out",
+      summary: manualResume ? "Resume timed out" : "Goal continuation timed out",
       detail,
       turnId: null,
       createdAt,
       settlementStatus: "uncertain",
     });
-    yield* pauseActiveThreadGoal({
-      threadId: event.payload.threadId,
-      expectedGoalStartedAt: event.payload.goalStartedAt,
-    });
+    if (!manualResume) {
+      yield* pauseActiveThreadGoal({
+        threadId: event.payload.threadId,
+        expectedGoalStartedAt: event.payload.goalStartedAt,
+      });
+    }
   });
 
   const processDomainEvent = (event: ProviderIntentEvent) =>
@@ -12148,6 +12414,8 @@ export const makeProviderCommandReactorLive = (options?: ProviderCommandReactorL
   const preTurnBaselineTimeout =
     options?.preTurnBaselineTimeout ?? Duration.millis(resolvePreTurnBaselineTimeoutMs());
   const cacheResponseTimeout = options?.cacheResponseTimeout ?? PROVIDER_CACHE_RESPONSE_TIMEOUT;
+  const usageLimitBindingReadTimeout =
+    options?.usageLimitBindingReadTimeout ?? USAGE_LIMIT_BINDING_READ_TIMEOUT;
   const gatewayOperationCompletionWaitTimeout =
     options?.gatewayOperationCompletionWaitTimeout ?? GATEWAY_OPERATION_COMPLETION_WAIT_TIMEOUT;
   const gatewayOperationCompletionNegativeCacheTtl =
@@ -12156,6 +12424,7 @@ export const makeProviderCommandReactorLive = (options?: ProviderCommandReactorL
   for (const [name, duration] of Object.entries({
     preTurnBaselineTimeout,
     cacheResponseTimeout,
+    usageLimitBindingReadTimeout,
     gatewayOperationCompletionWaitTimeout,
     gatewayOperationCompletionNegativeCacheTtl,
   })) {
@@ -12167,11 +12436,13 @@ export const makeProviderCommandReactorLive = (options?: ProviderCommandReactorL
   return Layer.effect(ProviderCommandReactor, make).pipe(
     Layer.provide(ProjectionThreadActivityRepositoryLive),
     Layer.provide(ProjectionThreadMessageRepositoryLive),
+    Layer.provideMerge(ProjectionTurnRepositoryLive),
     Layer.provide(
       Layer.succeed(ProviderCommandReactorConfig, {
         commandEventTimeout: options?.commandEventTimeout ?? PROVIDER_COMMAND_EVENT_TIMEOUT,
         preTurnBaselineTimeout,
         cacheResponseTimeout,
+        usageLimitBindingReadTimeout,
         gatewayOperationCompletionWaitTimeout,
         gatewayOperationCompletionNegativeCacheTtl,
       }),

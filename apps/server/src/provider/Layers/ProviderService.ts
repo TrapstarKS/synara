@@ -3296,11 +3296,15 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
                   `Provider instance '${resolved.instance.instanceId}' changed while its session was starting.`,
                 );
               }
+              const freshAccountHandoff =
+                outcomeOptions?.startFreshForAccountHandoff === true &&
+                persistedBinding?.provider === resolved.instance.driver &&
+                persistedProviderInstanceId !== resolved.instance.instanceId;
               const hasExplicitResumeCursor = input.resumeCursor !== undefined;
               const currentContinuationIdentity =
-                (hasExplicitResumeCursor && resolved.instance.driver === "codex") ||
-                (persistedBinding !== undefined &&
-                  persistedBinding.provider === resolved.instance.driver)
+                !freshAccountHandoff &&
+                ((hasExplicitResumeCursor && resolved.instance.driver === "codex") ||
+                  persistedBinding?.provider === resolved.instance.driver)
                   ? yield* prepareContinuationIdentityForCompatibility({
                       operation: "ProviderService.startSession",
                       provider: resolved.instance.driver,
@@ -3374,6 +3378,7 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
                 !continuationResetRequested &&
                 !abandonsOtherProviderContinuation &&
                 !preserveAccountContinuation &&
+                !freshAccountHandoff &&
                 ((!hasAvailableResumeCursor && !exactPersistedLaunchMatch) ||
                   (hasAvailableResumeCursor && !continuationCompatible)) &&
                 (providerUsesProtectedNativeContinuation(persistedBinding.provider) ||
@@ -3392,7 +3397,7 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
                 );
               }
               const nativeResumeCursor =
-                input.forkSourceResumeCursor !== undefined
+                freshAccountHandoff || input.forkSourceResumeCursor !== undefined
                   ? undefined
                   : preserveAccountContinuation
                     ? (retiredSession?.resumeCursor ??
@@ -3588,6 +3593,7 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
                   persistedPriorTranscriptBootstrapPending ||
                   staleSessionFallbackOccurred ||
                   abandonsOtherProviderContinuation ||
+                  freshAccountHandoff ||
                   ((nativeResumeAttempted ||
                     outcomeOptions?.registerPriorTranscriptBootstrapOnFreshStart === true) &&
                     !nativeResumeSucceeded);
@@ -3601,6 +3607,10 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
                 const sessionWithInstance: ProviderSession = {
                   ...session,
                   providerInstanceId: resolved.instance.instanceId,
+                  // An account can start before it has a cursor to persist.
+                  ...(freshAccountHandoff && session.resumeCursor === undefined
+                    ? { resumeCursor: null }
+                    : {}),
                 };
 
                 yield* withBindingWriteLock(

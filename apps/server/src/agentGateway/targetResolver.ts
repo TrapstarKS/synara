@@ -163,6 +163,7 @@ type ProviderOptionValidation =
       readonly capability: "supportsFastMode" | "supportsUltrafastMode" | "supportsThinkingToggle";
     }
   | { readonly kind: "context-window" }
+  | { readonly kind: "ultrafast" }
   | { readonly kind: "non-empty-string" };
 
 interface ProviderTargetOptionRuleSpec extends Omit<AgentGatewayTargetOptionRule, "key"> {
@@ -226,6 +227,10 @@ const PROVIDER_TARGET_OPTION_RULES = {
       ultrafastMode: providerOptionRule("boolean", [], "model-discovery", {
         advertised: false,
         validation: { kind: "boolean-capability", capability: "supportsUltrafastMode" },
+      }),
+      serviceTier: providerOptionRule("string", ["ultrafast"], "model-discovery", {
+        advertised: false,
+        validation: { kind: "ultrafast" },
       }),
     },
   }),
@@ -645,6 +650,7 @@ function validateOptionsWithoutCatalog(target: ModelSelection): void {
           failUnavailableOption(target, optionId);
         }
         break;
+      case "ultrafast":
       case "context-window":
         failUnavailableOption(target, optionId);
       case "non-empty-string":
@@ -716,6 +722,11 @@ function validateKnownProviderOption(
     case "boolean-capability":
       if (typeof value !== "boolean") failUnavailableOption(target, rule.key);
       if (value === true && descriptor[rule.validation.capability] !== true) {
+        failUnavailableOption(target, rule.key);
+      }
+      return;
+    case "ultrafast":
+      if (value !== "ultrafast" || descriptor.supportsUltrafastMode !== true) {
         failUnavailableOption(target, rule.key);
       }
       return;

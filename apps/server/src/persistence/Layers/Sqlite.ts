@@ -68,6 +68,82 @@ interface SqliteSetupOptions {
   readonly divergenceConsent?: string | undefined;
 }
 
+interface MigratedSchemaSnapshot {
+  readonly tables: ReadonlyArray<string>;
+  readonly rows: ReadonlyArray<{
+    readonly table: string;
+    readonly rows: ReadonlyArray<Record<string, unknown>>;
+  }>;
+  readonly dependents: ReadonlyArray<string>;
+}
+
+/**
+ * In-memory databases are created once per test, and replaying every migration
+ * dominates test time. The fully migrated schema (and any rows migrations seed)
+ * is captured the first time and replayed as plain DDL afterwards. Only the
+ * in-memory layer uses this; file databases always run the real migrator.
+ */
+let migratedMemorySnapshot: MigratedSchemaSnapshot | undefined;
+
+const captureMigratedSchema = (sql: SqlClient.SqlClient) =>
+  Effect.gen(function* () {
+    const schema = yield* sql<{
+      readonly type: string;
+      readonly name: string;
+      readonly sql: string;
+      readonly tableKind: string | null;
+    }>`
+      SELECT s.type, s.name, s.sql, t.type AS tableKind FROM sqlite_schema AS s
+      LEFT JOIN pragma_table_list AS t ON t.schema = 'main' AND t.name = s.tbl_name
+      WHERE s.sql IS NOT NULL AND s.name NOT GLOB 'sqlite_*'
+        AND (t.type IS NULL OR t.type != 'shadow')
+      ORDER BY s.rowid ASC
+    `;
+    // Virtual tables create their own shadow schema. A populated virtual table may
+    // rely on rowids or module-specific state, so replay real migrations in that case.
+    const virtualTables = new Set(
+      schema.filter((row) => row.tableKind === "virtual").map((row) => row.name),
+    );
+    const tableNames = schema.filter((row) => row.type === "table").map((row) => row.name);
+    const rows = [];
+    for (const table of [...tableNames, "sqlite_sequence"]) {
+      const exists = yield* sql`SELECT 1 FROM sqlite_schema WHERE name = ${table} LIMIT 1`;
+      if (exists.length === 0) continue;
+      const tableRows = yield* sql.unsafe<Record<string, unknown>>(`SELECT * FROM "${table}"`);
+      if (tableRows.length > 0 && virtualTables.has(table)) return undefined;
+      if (tableRows.length > 0 || table === "sqlite_sequence")
+        rows.push({ table, rows: tableRows });
+    }
+    return {
+      tables: schema.filter((row) => row.type === "table").map((row) => row.sql),
+      rows,
+      dependents: schema.filter((row) => row.type !== "table").map((row) => row.sql),
+    } satisfies MigratedSchemaSnapshot;
+  });
+
+const restoreMigratedSchema = (sql: SqlClient.SqlClient, snapshot: MigratedSchemaSnapshot) =>
+  Effect.gen(function* () {
+    yield* sql`PRAGMA foreign_keys = OFF;`;
+    yield* sql.withTransaction(
+      Effect.gen(function* () {
+        for (const statement of snapshot.tables) yield* sql.unsafe(statement);
+        for (const { table, rows } of snapshot.rows) {
+          // Inserting seed data can advance counters. Copy the original counters exactly.
+          if (table === "sqlite_sequence") yield* sql.unsafe("DELETE FROM sqlite_sequence");
+          for (const row of rows) {
+            const columns = Object.keys(row);
+            yield* sql.unsafe(
+              `INSERT INTO "${table}" (${columns.map((c) => `"${c}"`).join(", ")}) VALUES (${columns.map(() => "?").join(", ")})`,
+              columns.map((column) => row[column] as never),
+            );
+          }
+        }
+        for (const statement of snapshot.dependents) yield* sql.unsafe(statement);
+      }),
+    );
+    yield* sql`PRAGMA foreign_keys = ON;`;
+  });
+
 const makeSetup = ({
   dbPath,
   pendingRecovery = null,
@@ -158,7 +234,17 @@ const makeSetup = ({
         ? pendingRecovery
           ? resumeMarkedMigration(dbPath, pendingRecovery, runMigrations(), { divergenceConsent })
           : runWithPreMigrationBackup(dbPath, runMigrations(), { divergenceConsent })
-        : runMigrations();
+        : undefined;
+      if (migrations === undefined) {
+        if (migratedMemorySnapshot === undefined) {
+          yield* runMigrations();
+          const captured = yield* captureMigratedSchema(sql);
+          migratedMemorySnapshot ??= captured;
+        } else {
+          yield* restoreMigratedSchema(sql, migratedMemorySnapshot);
+        }
+        return;
+      }
       yield* migrations.pipe(
         Effect.catch((cause) =>
           cause instanceof MigrationSchemaTooNewError && dbPath

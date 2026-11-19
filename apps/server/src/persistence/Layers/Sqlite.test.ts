@@ -9,7 +9,7 @@ import { Effect, Layer } from "effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { makeSqlitePersistenceLive } from "./Sqlite.ts";
+import { makeSqlitePersistenceLive, SqlitePersistenceMemory } from "./Sqlite.ts";
 import { resolveSqliteMemoryBudget } from "../sqliteMemoryBudget.ts";
 import { runProcess } from "../../processRunner.ts";
 
@@ -49,6 +49,20 @@ afterEach(async () => {
   );
 });
 
+it("restores a fresh in-memory database with a working full-text index", async () => {
+  const useIndex = Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`INSERT INTO mind_memories
+      (id, project_id, text, type, text_hash, peak_weight, created_at, last_accessed_at)
+      VALUES ('probe', 'project', 'needle', 'semantic', 'hash', 1, 'now', 'now')`;
+    const rows = yield* sql<{ text: string }>`
+      SELECT text FROM mind_memories_fts WHERE mind_memories_fts MATCH 'needle'`;
+    expect(rows).toEqual([{ text: "needle" }]);
+  });
+  await Effect.runPromise(useIndex.pipe(Effect.provide(SqlitePersistenceMemory)));
+  await Effect.runPromise(useIndex.pipe(Effect.provide(SqlitePersistenceMemory)));
+});
+
 describe("SQLite persistence", () => {
   it("enables incremental reclamation before Bun's client can create a WAL database", async () => {
     const dbPath = await makeDbPath();
@@ -56,7 +70,7 @@ describe("SQLite persistence", () => {
       import { Effect, Layer } from "effect";
       import * as NodeServices from "@effect/platform-node/NodeServices";
       import * as SqlClient from "effect/unstable/sql/SqlClient";
-      import { makeSqlitePersistenceLive } from ${JSON.stringify(new URL("./Sqlite.ts", import.meta.url).href)};
+      import { makeSqlitePersistenceLive, SqlitePersistenceMemory } from ${JSON.stringify(new URL("./Sqlite.ts", import.meta.url).href)};
       await Effect.runPromise(Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
         const [mode] = yield* sql\x60PRAGMA auto_vacuum\x60;

@@ -3,11 +3,12 @@ import type { ModelSelection } from "@synara/contracts";
 export function resolveCodexServiceTier(
   modelSelection: ModelSelection | undefined,
 ): "ultrafast" | "fast" | "default" | undefined {
-  if (modelSelection?.provider !== "codex" || modelSelection.options?.fastMode === undefined) {
-    return undefined;
-  }
+  if (modelSelection?.provider !== "codex") return undefined;
+  const { serviceTier, fastMode } = modelSelection.options ?? {};
+  if (serviceTier === "ultrafast") return serviceTier;
 
-  // Omitting the tier preserves Codex's previous value, including Fast mode.
-  if (!modelSelection.options.fastMode) return "default";
-  return modelSelection.options.ultrafastMode === true ? "ultrafast" : "fast";
+  // An omitted tier preserves the current Codex speed.
+  if (fastMode === undefined) return undefined;
+  if (!fastMode) return "default";
+  return modelSelection.options?.ultrafastMode ? "ultrafast" : "fast";
 }

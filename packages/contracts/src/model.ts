@@ -116,6 +116,7 @@ export const CodexModelOptions = Schema.Struct({
   fastMode: Schema.optional(Schema.Boolean),
   // The Ultrafast speed tier. Only meaningful together with fastMode: true.
   ultrafastMode: Schema.optional(Schema.Boolean),
+  serviceTier: Schema.optional(Schema.Literal("ultrafast")),
 });
 export type CodexModelOptions = typeof CodexModelOptions.Type;
 

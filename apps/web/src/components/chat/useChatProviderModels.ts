@@ -118,6 +118,14 @@ export function useChatProviderModels({
     selectedProviderByThreadId !== boundProvider
       ? selectedProviderByThreadId
       : null;
+  // So is another account of the bound provider.
+  const handoffAccountPending =
+    allowProviderHandoff === true &&
+    boundProvider !== null &&
+    selectedProviderByThreadId === boundProvider &&
+    selectedProviderInstanceIdByThreadId !== null &&
+    (composerDraft.modelSelectionByProvider[selectedProviderInstanceIdByThreadId]?.instanceId ??
+      selectedProviderInstanceIdByThreadId) !== boundProviderInstanceId;
   const lockedProvider: ProviderKind | null = allowProviderHandoff === true ? null : boundProvider;
   const serverConfigQuery = useQuery(serverConfigQueryOptions());
   const localProviderStatuses = useProviderStatusesForLocalConfig();
@@ -147,7 +155,7 @@ export function useChatProviderModels({
     ],
   );
   const sessionInstanceId =
-    activeThread?.session?.provider === selectedProvider
+    !handoffAccountPending && activeThread?.session?.provider === selectedProvider
       ? activeThread.session.providerInstanceId
       : undefined;
   let candidateInstanceId: ProviderInstanceId | undefined =

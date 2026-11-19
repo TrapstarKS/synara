@@ -3,6 +3,7 @@
   "compilerOptions": {
     "composite": true,
     "allowImportingTsExtensions": true,
+    "rewriteRelativeImportExtensions": true,
     "jsx": "react-jsx",
     "lib": ["ES2023", "DOM", "DOM.Iterable"],
     "types": ["vite/client"],
@@ -25,8 +26,13 @@
   "include": [
     "src",
     "perf",
+    "../../scripts/bun-lockfile.ts",
+    "scripts/compiler-cache-key.ts",
     "scripts/production-assets*.ts",
     "scripts/reactCompiler*.ts",
+    "scripts/transform-cache*.ts",
+    "scripts/parallel-transform*.ts",
+    "scripts/react-compiler-plugin.d.mts",
     "scripts/settingsSearchRows.ts",
     "scripts/generate-settings-search-rows.ts",
     "vite.config.ts",

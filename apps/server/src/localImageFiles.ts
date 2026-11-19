@@ -13,6 +13,7 @@ import {
   LOCAL_IMAGE_ROUTE_PATH,
   isSupportedLocalImagePath,
   isSupportedLocalPreviewFilePath,
+  isSupportedLocalVideoPath,
 } from "@synara/shared/localPreviewFiles";
 import { SCRATCH_WORKSPACES_DIRNAME } from "@synara/shared/threadWorkspace";
 
@@ -203,15 +204,18 @@ export async function resolveAllowedLocalPreviewFile(input: {
     return resolved;
   }
 
-  // Generic files are intentionally limited to the workspace/scratch/grant
-  // checks above. Generated-image roots and broad temp roots stay image-only.
-  if (!isSupportedLocalPreviewFilePath(realFilePath)) {
+  // The generated-image and temp-dir roots exist for agent-produced media in
+  // chat markdown; they never serve documents. Temp-dir roots also serve
+  // videos (agent tools write recordings such as `simulator-*.mp4` to
+  // os.tmpdir()); Codex `generated_images` roots stay image-only.
+  const isImage = isSupportedLocalImagePath(realFilePath);
+  if (!isImage && !isSupportedLocalVideoPath(realFilePath)) {
     return null;
   }
-
-  // The generated-image and temp-dir roots exist for agent-produced images in
-  // chat markdown; keep them image-only so they never serve documents.
-  if (!isSupportedLocalImagePath(realFilePath)) {
+  if (tempRoots.some((root) => isPathInside(realFilePath, root))) {
+    return resolved;
+  }
+  if (!isImage) {
     return null;
   }
   // A provided empty array means settings/live sessions intentionally allow no Codex homes.
@@ -237,11 +241,10 @@ export async function resolveAllowedLocalPreviewFile(input: {
         : null;
     }),
   ).then((roots) => roots.filter((root): root is string => root !== null));
-  const allowed =
-    generatedImagesRoots.some((root) => isPathInside(realFilePath, root)) ||
-    tempRoots.some((root) => isPathInside(realFilePath, root)) ||
-    (await isLegacyCodexProfileImage(realFilePath));
-  return allowed ? resolved : null;
+  return generatedImagesRoots.some((root) => isPathInside(realFilePath, root)) ||
+    (await isLegacyCodexProfileImage(realFilePath))
+    ? resolved
+    : null;
 }
 
 const LEGACY_CODEX_PROFILE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

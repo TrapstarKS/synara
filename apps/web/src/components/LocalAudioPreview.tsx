@@ -58,6 +58,8 @@ export function LocalAudioPreview(props: {
         {readyUrl !== previewUrl ? (
           <Loader2Icon className="size-4 animate-spin text-muted-foreground" />
         ) : null}
+        {/* A local audio file has no companion caption track. */}
+        {/* oxlint-disable-next-line jsx-a11y/media-has-caption */}
         <audio
           className="w-full"
           src={previewUrl}

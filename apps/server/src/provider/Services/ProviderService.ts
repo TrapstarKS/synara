@@ -91,6 +91,8 @@ export interface ProviderSessionStartOutcomeOptions {
   readonly abandonOtherProviderContinuation?: boolean;
   /** Explicit same-provider account handoff; require the full native session to resume. */
   readonly preserveAccountContinuation?: boolean;
+  /** An explicit handoff to another account of this driver starts a fresh session. */
+  readonly startFreshForAccountHandoff?: true;
 }
 
 /** Durable identity of one Stop; its authority never transfers to a later turn. */

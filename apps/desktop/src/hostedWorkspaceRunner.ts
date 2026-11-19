@@ -337,7 +337,7 @@ export class HostedWorkspaceRunner {
           this.saved = candidate;
           this.readStatus(status);
           return;
-        } catch (error) {
+        } catch {
           await this.stopChild();
           this.saved = saved;
           this.checkStart(generation);

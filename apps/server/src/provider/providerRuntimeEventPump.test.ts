@@ -558,7 +558,9 @@ describe("providerRuntimeEventPump", () => {
                   }
                   // Small synchronous event work must not accumulate into one long batch stall.
                   const end = performance.now() + 1;
-                  while (performance.now() < end) {}
+                  while (performance.now() < end) {
+                    // Keep this simulated synchronous callback busy for one millisecond.
+                  }
                 }).pipe(
                   Effect.andThen(
                     Effect.suspend(() =>

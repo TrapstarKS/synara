@@ -46,7 +46,10 @@ import {
   cloneComposerImageAttachment,
   stageUploadComposerAttachments,
 } from "../../lib/composerSend";
-import { armQueuedComposerSteerGate } from "../../lib/queuedComposerDrain";
+import {
+  armQueuedComposerSteerGate,
+  cancelQueuedComposerWorktreeHandoff,
+} from "../../lib/queuedComposerDrain";
 import { clearPendingTurnDispatch } from "../../pendingTurnDispatch";
 import { useStore } from "../../store";
 import { getThreadFromState } from "../../threadDerivation";
@@ -294,6 +297,7 @@ export function useChatTurnExecution({
       let createdWorktreeForSendPath: string | null = null;
       let switchedToLocalCheckout = false;
       let turnStartSucceeded = false;
+      let setupCancelled = false;
       let attemptedTurnStart = false;
       let settledLocalBranchUpdatedForSend = false;
       await (async () => {
@@ -752,7 +756,7 @@ export function useChatTurnExecution({
         }
         // A user-cancelled worktree setup unwinds through this same rollback,
         // but silently: no error styling on the step row, no thread error.
-        const setupCancelled = err instanceof WorktreeSetupCancelledError;
+        setupCancelled = err instanceof WorktreeSetupCancelledError;
         const turnUnsettled = attemptedTurnStart && composerTurnMayHaveBeenSent(err);
         const canRollback = !turnStartSucceeded && !turnUnsettled;
         // Uploads start in parallel with workspace/session preparation. If any
@@ -982,6 +986,9 @@ export function useChatTurnExecution({
           // A resolved setup (cancelled, or switched to local and then failed)
           // has no error step to hold on screen — release the marker directly.
           resetLocalDispatch();
+        }
+        if (setupCancelled) {
+          cancelQueuedComposerWorktreeHandoff(threadIdForSend, messageIdForSend);
         }
       }
       return turnStartSucceeded;

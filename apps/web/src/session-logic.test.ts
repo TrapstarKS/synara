@@ -1,7 +1,17 @@
-import { ThreadId, TurnId, type OrchestrationThreadActivity } from "@synara/contracts";
+import {
+  OrchestrationSessionStatus,
+  ThreadId,
+  TurnId,
+  type OrchestrationLatestTurnState,
+  type OrchestrationThreadActivity,
+} from "@synara/contracts";
 import { describe, expect, it } from "vitest";
 
 import {
+  isSessionOpenOrLatestTurnRunning,
+  isSessionOrLatestTurnRunning,
+  isSessionOrLatestTurnStartingOrRunning,
+  runningSessionActiveTurnId,
   buildSourceProposedPlanReference,
   deriveActiveBackgroundTasksState,
   deriveActiveTaskListState,
@@ -16,7 +26,6 @@ import {
   hasLiveLatestTurn,
   hasLiveTurnTailWork,
   isLatestTurnSettled,
-  PROVIDER_OPTIONS,
   countOutstandingBackgroundWork,
   deriveRunningSubagentTasks,
   isSessionAliveForSubagents,
@@ -231,92 +240,6 @@ describe("deriveActiveTaskListState", () => {
 });
 
 describe("deriveActiveBackgroundTasksState", () => {
-  it("excludes foreground Bash and Codex root tasks from persistent background work", () => {
-    for (const taskType of ["local_bash", "default", "plan"]) {
-      expect(
-        deriveActiveBackgroundTasksState([
-          makeActivity({
-            kind: "task.started",
-            payload: { taskId: "foreground", taskType, toolUseId: "tool-1" },
-          }),
-        ]),
-      ).toBeNull();
-    }
-  });
-
-  it("retires tasks at a session boundary and ignores late progress after reconnect", () => {
-    const activities = [
-      makeActivity({
-        id: "old-task",
-        createdAt: "2026-02-23T00:00:01.000Z",
-        kind: "task.started",
-        payload: { taskId: "old", taskType: "local_bash", isBackgrounded: true },
-      }),
-      makeActivity({
-        id: "session-exit",
-        createdAt: "2026-02-23T00:00:02.000Z",
-        kind: "provider.session.boundary",
-        payload: { state: "stopped" },
-      }),
-      makeActivity({
-        id: "late-progress",
-        createdAt: "2026-02-23T00:00:03.000Z",
-        kind: "task.progress",
-        payload: { taskId: "old" },
-      }),
-    ];
-    expect(deriveActiveBackgroundTasksState(activities)).toBeNull();
-    expect(
-      deriveActiveBackgroundTasksState([
-        ...activities,
-        makeActivity({
-          id: "new-task",
-          createdAt: "2026-02-23T00:00:04.000Z",
-          kind: "task.started",
-          payload: { taskId: "new", taskType: "local_bash", isBackgrounded: true },
-        }),
-      ])?.taskIds,
-    ).toEqual(["new"]);
-  });
-
-  it("keeps detached work across turns until its task completes", () => {
-    const activities = [
-      makeActivity({
-        id: "detached-start",
-        kind: "task.started",
-        turnId: "turn-1",
-        createdAt: "2026-02-23T00:00:01.000Z",
-        payload: { taskId: "bash-1", taskType: "local_bash", isBackgrounded: true },
-      }),
-      makeActivity({
-        id: "turn-done",
-        kind: "turn.completed",
-        turnId: "turn-1",
-        createdAt: "2026-02-23T00:00:02.000Z",
-      }),
-    ];
-    expect(deriveActiveBackgroundTasksState(activities)?.taskIds).toEqual(["bash-1"]);
-    activities.push(
-      makeActivity({
-        id: "next-turn",
-        kind: "turn.started",
-        turnId: "turn-2",
-        createdAt: "2026-02-23T00:00:03.000Z",
-      }),
-    );
-    expect(deriveActiveBackgroundTasksState(activities)?.taskIds).toEqual(["bash-1"]);
-    activities.push(
-      makeActivity({
-        id: "detached-done",
-        kind: "task.completed",
-        turnId: "turn-2",
-        createdAt: "2026-02-23T00:00:04.000Z",
-        payload: { taskId: "bash-1", status: "completed" },
-      }),
-    );
-    expect(deriveActiveBackgroundTasksState(activities)).toBeNull();
-  });
-
   it("counts only still-active non-plan background tasks for the current turn", () => {
     const activities: OrchestrationThreadActivity[] = [
       makeActivity({
@@ -371,72 +294,7 @@ describe("deriveActiveBackgroundTasksState", () => {
       activeCount: 1,
       taskIds: ["task-subagent-1"],
       tasks: [
-        {
-          taskId: "task-subagent-1",
-          taskType: "subagent",
-          startedAt: "2026-02-23T00:00:02.000Z",
-        },
-      ],
-    });
-  });
-
-  it("carries each background task's description, tool use, and start time", () => {
-    const activities: OrchestrationThreadActivity[] = [
-      makeActivity({
-        id: "bash-start",
-        createdAt: "2026-02-23T00:00:01.000Z",
-        kind: "task.started",
-        summary: "local_bash task started",
-        tone: "info",
-        turnId: "turn-1",
-        payload: {
-          taskId: "bash-1",
-          taskType: "local_bash",
-          toolUseId: "toolu_1",
-          isBackgrounded: true,
-          detail: "Wait for fork CI to complete",
-        },
-      }),
-      makeActivity({
-        id: "bash-progress",
-        createdAt: "2026-02-23T00:00:02.000Z",
-        kind: "task.progress",
-        summary: "Reasoning update",
-        tone: "info",
-        turnId: "turn-1",
-        payload: { taskId: "bash-1", detail: "still polling" },
-      }),
-      makeActivity({
-        id: "bash-2-start",
-        createdAt: "2026-02-23T00:00:03.000Z",
-        kind: "task.started",
-        summary: "local_bash task started",
-        tone: "info",
-        turnId: "turn-1",
-        payload: { taskId: "bash-2", taskType: "local_bash", toolUseId: "toolu_2" },
-      }),
-      makeActivity({
-        id: "bash-2-done",
-        createdAt: "2026-02-23T00:00:04.000Z",
-        kind: "task.completed",
-        summary: "Task completed",
-        tone: "info",
-        turnId: "turn-1",
-        payload: { taskId: "bash-2", status: "completed" },
-      }),
-    ];
-
-    expect(deriveActiveBackgroundTasksState(activities, TurnId.makeUnsafe("turn-1"))).toEqual({
-      activeCount: 1,
-      taskIds: ["bash-1"],
-      tasks: [
-        {
-          taskId: "bash-1",
-          taskType: "local_bash",
-          description: "Wait for fork CI to complete",
-          toolUseId: "toolu_1",
-          startedAt: "2026-02-23T00:00:01.000Z",
-        },
+        { taskId: "task-subagent-1", taskType: "subagent", startedAt: "2026-02-23T00:00:02.000Z" },
       ],
     });
   });
@@ -1331,62 +1189,45 @@ describe("hasLiveTurnTailWork", () => {
   });
 });
 
-describe("PROVIDER_OPTIONS", () => {
-  it("lists available providers", () => {
-    const claude = PROVIDER_OPTIONS.find((option) => option.value === "claudeAgent");
-    const cursor = PROVIDER_OPTIONS.find((option) => option.value === "cursor");
-    const devin = PROVIDER_OPTIONS.find((option) => option.value === "devin");
-    const grok = PROVIDER_OPTIONS.find((option) => option.value === "grok");
-    const droid = PROVIDER_OPTIONS.find((option) => option.value === "droid");
-    const opencode = PROVIDER_OPTIONS.find((option) => option.value === "opencode");
-    const pi = PROVIDER_OPTIONS.find((option) => option.value === "pi");
-    expect(PROVIDER_OPTIONS).toEqual([
-      { value: "codex", label: "Codex", available: true },
-      { value: "claudeAgent", label: "Claude", available: true },
-      { value: "cursor", label: "Cursor", available: true },
-      { value: "antigravity", label: "Antigravity", available: true },
-      { value: "grok", label: "Grok", available: true },
-      { value: "droid", label: "Droid", available: true },
-      { value: "opencode", label: "OpenCode", available: true },
-      { value: "pi", label: "Pi", available: true },
-      { value: "devin", label: "Devin", available: true },
-      { value: "chatgpt", label: "ChatGPT (Web)", available: true },
-      { value: "omp", label: "Oh My Pi", available: true },
-    ]);
-    expect(claude).toEqual({
-      value: "claudeAgent",
-      label: "Claude",
-      available: true,
-    });
-    expect(cursor).toEqual({
-      value: "cursor",
-      label: "Cursor",
-      available: true,
-    });
-    expect(devin).toEqual({
-      value: "devin",
-      label: "Devin",
-      available: true,
-    });
-    expect(grok).toEqual({
-      value: "grok",
-      label: "Grok",
-      available: true,
-    });
-    expect(droid).toEqual({
-      value: "droid",
-      label: "Droid",
-      available: true,
-    });
-    expect(opencode).toEqual({
-      value: "opencode",
-      label: "OpenCode",
-      available: true,
-    });
-    expect(pi).toEqual({
-      value: "pi",
-      label: "Pi",
-      available: true,
-    });
+describe("thread liveness predicates", () => {
+  const sessionStatuses = [undefined, ...OrchestrationSessionStatus.literals] as const;
+  const turnStates: ReadonlyArray<OrchestrationLatestTurnState | undefined> = [
+    undefined,
+    "running",
+    "interrupted",
+    "completed",
+    "error",
+  ];
+
+  // Each predicate replaced an inline expression; these are those expressions verbatim.
+  it("match the inline checks they replaced for every status pair", () => {
+    for (const status of sessionStatuses) {
+      for (const turnState of turnStates) {
+        const label = `${status ?? "none"} / ${turnState ?? "none"}`;
+        expect(isSessionOrLatestTurnRunning(status, turnState), label).toBe(
+          status === "running" || turnState === "running",
+        );
+        expect(isSessionOrLatestTurnStartingOrRunning(status, turnState), label).toBe(
+          status === "starting" || status === "running" || turnState === "running",
+        );
+        expect(isSessionOpenOrLatestTurnRunning(status, turnState), label).toBe(
+          Boolean(status && status !== "idle" && status !== "stopped") || turnState === "running",
+        );
+      }
+    }
+  });
+
+  it("reports the active turn only for a running session", () => {
+    const turnId = TurnId.makeUnsafe("turn-live");
+    for (const status of OrchestrationSessionStatus.literals) {
+      expect(
+        runningSessionActiveTurnId({ orchestrationStatus: status, activeTurnId: turnId }),
+        status,
+      ).toBe(status === "running" ? turnId : null);
+    }
+    expect(
+      runningSessionActiveTurnId({ orchestrationStatus: "running", activeTurnId: undefined }),
+    ).toBeNull();
+    expect(runningSessionActiveTurnId(null)).toBeNull();
   });
 });

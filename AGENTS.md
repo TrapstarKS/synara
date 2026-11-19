@@ -47,6 +47,17 @@ Synara ships two desktop apps from the same `main`: **Synara** (Stable) and **Sy
 
 Always skip Windows signing when publishing a release. Before dispatching `release.yml` with `publish_release=true`, set the repository variable to the exact version being released, for example `gh variable set SYNARA_ALLOW_UNSIGNED_WINDOWS_RELEASE -R TrapstarKS/synara --body X.Y.Z`. The Windows job then builds an unsigned installer instead of failing because the Azure Trusted Signing secrets are missing. The value applies to one version only, so set it again for every release. Follow the rest of the [release guide](docs/release.md).
 
+## Test isolation
+
+Test files run in parallel worker processes, and the web unit suite runs in random order (`--sequence.shuffle`). A test must pass in any order and leave nothing behind for the next test or file:
+
+- Reproduce an order failure with the seed Vitest prints: `--sequence.seed=<seed>`. Fix the leak; never pin an order, add a retry or widen a timeout.
+- Restore what you change before the next test: stores to their full initial state (`useStore.setState(useStore.getInitialState(), true)`), spies with `vi.restoreAllMocks()`, globals with `vi.unstubAllGlobals()`, env with `vi.unstubAllEnvs()`, and stubbed storage or maps cleared in `beforeEach`.
+- `vi.clearAllMocks()` keeps implementations. A test that changes a mock's implementation (`mockReturnValue`, `mockImplementation`) must have it re-set in `beforeEach`.
+- Create temp directories, servers, ports and databases per test file, never shared across files, and close them in `afterEach`/`afterAll`.
+- A test that defines a non-configurable global (for example, the WebMCP bridge) belongs in its own file.
+- Never leave an empty `describe`; delete the shell together with its last test.
+
 ## Local instance isolation
 
 Use a separate home directory and unused server/web ports when another Synara instance is running. Check the dev runner's dry-run output before starting an isolated instance; do not reset the user's database or reuse production state to make a test pass.

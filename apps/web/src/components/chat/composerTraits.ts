@@ -4,6 +4,7 @@
 // Depends on: shared model capability helpers and provider model option types.
 
 import {
+  type CodexModelOptions,
   type ProviderOptionDescriptor,
   type ProviderKind,
   type ProviderModelDescriptor,
@@ -268,11 +269,12 @@ export function getComposerTraitSelection(
     Boolean(fastModeDescriptor) &&
     (fastModeDescriptor?.currentValue ??
       (provider === "cursor" ? getCursorBooleanModelParameter(model, "fast") : false)) === true;
-
+  const supportsUltrafastMode =
+    provider === "codex" && runtimeModel?.supportsUltrafastMode === true;
   const ultrafastModeEnabled =
-    fastModeEnabled &&
-    caps.supportsUltrafastMode === true &&
-    (modelOptions as { ultrafastMode?: unknown } | null | undefined)?.ultrafastMode === true;
+    supportsUltrafastMode &&
+    ((modelOptions as CodexModelOptions | undefined)?.serviceTier === "ultrafast" ||
+      (fastModeEnabled && (modelOptions as CodexModelOptions | undefined)?.ultrafastMode === true));
 
   const contextWindow = resolvedContextWindow ?? defaultContextWindow;
 
@@ -292,6 +294,7 @@ export function getComposerTraitSelection(
     effortLevels,
     thinkingEnabled,
     fastModeEnabled,
+    supportsUltrafastMode,
     ultrafastModeEnabled,
     contextWindowOptions,
     contextWindow,

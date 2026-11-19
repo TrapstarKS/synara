@@ -17,9 +17,9 @@ import { useComposerDraftStore } from "../composerDraftStore";
 import { useProviderStatusesForLocalConfig } from "./useProviderStatusesForLocalConfig";
 import { useRefreshProviderStatusesNow } from "./useProviderStatusRefresh";
 import {
+  canContinueThreadHandoff,
   buildThreadHandoffImportedActivities,
   buildThreadHandoffImportedMessages,
-  canContinueThreadHandoff,
   canCreateThreadHandoff,
   ProviderHandoffBackgroundTasksError,
   type ProviderHandoffOutcome,
