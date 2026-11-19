@@ -11,10 +11,10 @@ it.effect(
   () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      yield* runMigrations({ toMigrationInclusive: 135 });
+      yield* runMigrations({ toMigrationInclusive: 158 });
       yield* sql`INSERT INTO projection_threads (thread_id, project_id, title, created_at, updated_at)
       VALUES ('existing-failure', 'project', 'Keep this', '2026-10-31T10:00:00.000Z', '2026-10-31T10:00:00.000Z')`;
-      yield* runMigrations({ toMigrationInclusive: 141 });
+      yield* runMigrations({ toMigrationInclusive: 159 });
       const read = () => sql<{
         title: string;
         recovery: string | null;
