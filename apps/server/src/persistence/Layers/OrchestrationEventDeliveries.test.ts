@@ -32,7 +32,7 @@ layer("OrchestrationEventDeliveryRepository", (it) => {
         WITH RECURSIVE events(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM events WHERE n < 4)
         INSERT INTO orchestration_events (event_id, aggregate_kind, stream_id, stream_version,
           event_type, occurred_at, command_id, actor_kind, payload_json, metadata_json)
-        SELECT 'sequence-page-' || n, 'thread', 'sequence-page', n, 'thread.activity-appended',
+        SELECT 'sequence-page-' || n, 'project', 'sequence-page', n, 'project.meta-updated',
           ${now}, 'sequence-page-' || n, 'user', 'unreadable payload', '{}' FROM events
         RETURNING sequence`;
       const [first, deleted, third, fourth] = rows;

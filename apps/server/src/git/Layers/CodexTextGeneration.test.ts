@@ -423,6 +423,7 @@ function withFakeCodexEnv<A, E, R>(input: FakeCodexOptions, effect: Effect.Effec
       const releaseLock = yield* acquireCodexEnvLock();
       const fs = yield* FileSystem.FileSystem;
       const tempDir = yield* fs.makeTempDirectoryScoped({ prefix: "synara-codex-text-" });
+      const testAuthHome = yield* fs.makeTempDirectoryScoped({ prefix: "synara-codex-test-auth-" });
       const binDir = yield* makeFakeCodexBinary(tempDir, input);
       const previousPath = process.env.PATH;
       const previousSynaraHome = process.env.SYNARA_HOME;
@@ -463,6 +464,7 @@ function withFakeCodexEnv<A, E, R>(input: FakeCodexOptions, effect: Effect.Effec
       yield* Effect.sync(() => {
         process.env.PATH = `${binDir}:${previousPath ?? ""}`;
         process.env.SYNARA_HOME = tempDir;
+        process.env.CODEX_HOME = testAuthHome;
         if (input.permissiveUmask) process.umask(0);
         process.env.SYNARA_FAKE_CODEX_OUTPUT_B64 = Buffer.from(input.output, "utf8").toString(
           "base64",
@@ -1206,6 +1208,7 @@ it.layer(CodexTextGenerationTestLayer)("CodexTextGenerationLive", (it) => {
           providerOptions: {
             codex: {
               binaryPath: missingBinary,
+              homePath: cwd,
             },
           },
         })
