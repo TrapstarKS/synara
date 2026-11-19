@@ -95,6 +95,15 @@ describe("decider same-thread provider handoff", () => {
     }
   });
 
+  it("keeps other same-provider account transfers on a new thread", async () => {
+    await expect(
+      decideHandoff(
+        { provider: "cursor", instanceId: "cursor-work", model: "target" },
+        makeReadModel(null, { provider: "cursor", model: "source" }),
+      ),
+    ).rejects.toThrow(/hand off to a new thread instead/);
+  });
+
   it("rejects a handoff to the same account", async () => {
     await expect(
       decideHandoff({

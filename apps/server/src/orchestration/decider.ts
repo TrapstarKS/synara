@@ -267,7 +267,7 @@ function validateAutoRuntimeMode(
 
 /**
  * A same-thread provider handoff restarts the session on another provider or
- * another account of the same one, so it shares Hand off's preconditions: no
+ * another Codex or Claude account, so it shares Hand off's preconditions: no
  * running turn, pending approval, or pending question the new session could
  * not settle.
  */
@@ -276,13 +276,17 @@ function validateProviderHandoff(
   thread: OrchestrationThread,
 ) {
   const target = command.modelSelection;
+  const source = thread.modelSelection;
+  const sameProvider = target?.provider === source.provider;
+  const sameAccount =
+    target !== undefined &&
+    (target.instanceId ?? target.provider) === (source.instanceId ?? source.provider);
   const detail =
     target === undefined
       ? "A provider handoff needs a target model selection."
-      : target.provider === thread.modelSelection.provider &&
-          (target.instanceId ?? target.provider) ===
-            (thread.modelSelection.instanceId ?? thread.modelSelection.provider)
-        ? `Thread '${command.threadId}' already runs on '${target.instanceId ?? target.provider}'.`
+      : sameProvider &&
+          (sameAccount || (target.provider !== "codex" && target.provider !== "claudeAgent"))
+        ? `Thread '${command.threadId}' already runs on '${target.provider}'; hand off to a new thread instead.`
         : thread.session?.status === "starting" || thread.session?.status === "running"
           ? `Thread '${command.threadId}' still has a running turn.`
           : thread.hasPendingApprovals || thread.hasPendingUserInput
