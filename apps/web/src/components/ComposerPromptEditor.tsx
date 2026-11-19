@@ -798,6 +798,13 @@ function ComposerImageReferenceTransformPlugin({
 }) {
   const [editor] = useLexicalComposerContext();
 
+  const imageReferencesRef = useRef(imageReferences);
+  useLayoutEffect(() => {
+    imageReferencesRef.current = imageReferences;
+  }, [imageReferences]);
+
+  // Register once. Registering a text transform marks existing nodes dirty,
+  // which can restore Lexical's selection after focus has moved to a picker.
   useEffect(() => {
     const keepValidReference = (node: LexicalNode | null) => {
       if (!(node instanceof ComposerImageReferenceNode)) return;
@@ -827,7 +834,7 @@ function ComposerImageReferenceTransformPlugin({
       imageNode?.replace(
         $createComposerImageReferenceNode(
           match.label,
-          imageReferences.find((image) => image.label === match.label)?.id,
+          imageReferencesRef.current.find((image) => image.label === match.label)?.id,
         ),
       );
     });
@@ -835,7 +842,7 @@ function ComposerImageReferenceTransformPlugin({
       unregisterImages();
       unregisterText();
     };
-  }, [editor, imageReferences]);
+  }, [editor]);
 
   return null;
 }
