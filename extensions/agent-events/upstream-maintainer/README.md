@@ -228,6 +228,13 @@ is authoritative. Replacing or editing the public file grants nothing. Status
 candidate or operator inspection. A successful `deployed` entry records the
 current SHA/digest. Keep the private ledger to preserve replay protection.
 
+The November 19 upgrade backfills task assignments once. The single-service
+Compose replacement stops the old container before the new process migrates.
+For a rollout with additional app replicas or workers, drain every old writer
+before starting that migration. An old process can otherwise change the legacy
+assignment fields after the new table has copied them. Recover the old version
+with its matching database backup if this migration has run.
+
 ## Failure and recovery
 
 No automatic rollback starts old code after a failure: migrations may already
