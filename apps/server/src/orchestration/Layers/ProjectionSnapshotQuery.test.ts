@@ -1997,7 +1997,7 @@ projectionSnapshotLayer("ProjectionSnapshotQuery", (it) => {
       yield* sql`DELETE FROM projection_state`;
       yield* sql`INSERT INTO projection_projects
         (project_id, title, workspace_root, default_model_selection_json, scripts_json,
-         created_at, updated_at)
+         created_at, updated_at, deleted_at)
         VALUES ('project-imported-shape', 'Imported Shape Project', '/tmp/imported-shape',
           '{"instanceId":"codex","model":"imported-project-model","options":[{"id":"reasoningEffort","value":"medium"}]}',
           '[]',
