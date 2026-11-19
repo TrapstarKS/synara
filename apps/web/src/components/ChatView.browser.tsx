@@ -10248,6 +10248,31 @@ describe("ChatView transcript geometry (full app)", () => {
     }
   });
 
+  it.each([DEFAULT_VIEWPORT, TEXT_VIEWPORT_MATRIX[2]])(
+    "opens the model picker on the first click with an unsent draft on $name",
+    async (viewport) => {
+      const mounted = await mountChatView({
+        viewport,
+        snapshot: createSnapshotForTargetUser({
+          targetMessageId: MessageId.makeUnsafe("model-picker-draft"),
+          targetText: "Previous turn",
+        }),
+      });
+      try {
+        const editor = await waitForComposerEditor();
+        await page.getByTestId("composer-editor").click();
+        await userEvent.keyboard("Keep this draft");
+        await page.getByRole("button", { name: "Change model and reasoning", exact: true }).click();
+        await waitForLayout();
+        await expect.element(page.getByRole("menu")).toBeVisible();
+        await page.getByRole("menuitem").first().click();
+        expect(editor.textContent).toBe("Keep this draft");
+      } finally {
+        await mounted.cleanup();
+      }
+    },
+  );
+
   it("opens the composer model picker with configured keybinding labels loaded", async () => {
     const mounted = await mountChatView({
       viewport: DEFAULT_VIEWPORT,
