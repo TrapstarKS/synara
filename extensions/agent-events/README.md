@@ -36,8 +36,13 @@ Selecting a starter creates nothing until **Create** is pressed, adds no routine
 and suggests no additional app grants. Existing workspace permissions still apply.
 Synara tools are available only when that connection has been authorized.
 
-The pinned revision includes upstream usage-by-kind reporting and the updated
-right-hand agent routing. The patch also preserves Windows Chrome installation
+The pin follows the November 19 upstream revision with a published Linux image.
+Its migration journal starts with the exact history of this fork, including
+`0281_agent_work_machine`. The next three upstream SQL files use numbers
+0282 through 0284 here. A new install and an existing fork install reach the
+same schema while retaining each agent's selected work computer. Databases
+upgraded from the published upstream image keep their original migration
+records and apply the work-computer migration once after 0308. The patch also preserves Windows Chrome installation
 locations in desktop launchers and checks standard installation folders when
 environment variables are missing. It does not change browser permissions or
 read personal Chrome profiles. Existing paired runners need their downloaded

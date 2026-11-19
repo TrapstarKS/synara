@@ -1,6 +1,6 @@
 {
   "repository": "https://github.com/agentes-chat/agentes-chat",
-  "revision": "8c1065e79d2ac0bd304fd1bbd42d09ab8cd730da",
-  "image": "ghcr.io/agentes-chat/agentes@sha256:41b4dd6bc07b076fb7ef006b2f3eb3d982d149e121d4d6af601d92685d00be0e",
+  "revision": "1f5a33148278c6f4b06913980d506bfd214c332f",
+  "image": "ghcr.io/agentes-chat/agentes@sha256:afa334fc7bd36e04d5f362d3ce4e54c67e3d8ad52b8e9458a9c487672dbd0b53",
   "license": "AGPL-3.0-only"
 }
