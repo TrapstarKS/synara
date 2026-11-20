@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.0.42] — 2026-11-19
+
+- Fixed the desktop chat model picker closing immediately when the draft contained text. You can switch models before sending and keep your draft.
+- Synced with Synara upstream through 1.6.3. Long chats reuse parsed Markdown, the working indicator names the running tool, and Codex Ultrafast appears in the picker when available.
+- Added inline playback for local recordings in chat, improved managed worktree creation, and retained the fork’s same-thread account switching for Codex and Claude.
+- Updated the hosted agentes.chat integration to the November 19 published image. Both existing database histories can upgrade and reopen while preserving work computers and task assignments.
+
 ## [1.0.41] — 2026-11-17
 
 ### Added
