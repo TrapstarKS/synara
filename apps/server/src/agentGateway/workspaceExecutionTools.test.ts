@@ -85,9 +85,53 @@ async function fixture(overrides: Partial<WorkspaceExecutionToolsInput> = {}) {
 }
 
 describe("workspace execution tools", () => {
+  it("loads the batch helper and a working example upfront for Claude", async () => {
+    const f = await fixture();
+    const [execute, retrieve] = f.tools;
+    expect(execute!.definition._meta?.["anthropic/alwaysLoad"]).toBe(true);
+    expect(retrieve!.definition._meta?.["anthropic/alwaysLoad"]).toBeUndefined();
+    const schema = execute!.definition.inputSchema.properties as { code: { description: string } };
+    const example = schema.code.description.split("Example: ")[1]!;
+    await writeFile(join(f.root, "a.ts"), "first");
+    await writeFile(join(f.root, "b.ts"), "second");
+    expect(json(await f.execute(example)).result).toEqual(["first", "second"]);
+  });
+
+  it("accepts string paths and queries through the same bounded operations", async () => {
+    const f = await fixture();
+    const reply = await f.execute(`
+      const found = await tools.search("cache");
+      const file = await tools.read(found.matches[0].path);
+      return file.contents;
+    `);
+    expect(reply.isError).toBeUndefined();
+    expect(json(reply).result).toContain("export const cache = 1;");
+    expect(json(reply).operations).toEqual([
+      { id: 1, tool: "search" },
+      { id: 2, tool: "read" },
+    ]);
+    expect((await f.execute("return tools.read('../outside.ts')")).isError).toBe(true);
+  });
+
+  it("identifies the inner helper and shows how to correct invalid arguments", async () => {
+    const f = await fixture();
+    for (const [name, example] of [
+      ["read", "tools.read({path:"],
+      ["search", "tools.search({query:"],
+    ] as const) {
+      const output = json(await f.execute(`return tools.${name}([])`));
+      expect(output.operations[0].error).toContain(example);
+      expect(output.error).toBe(output.operations[0].error);
+    }
+    const extra = await f.execute("return tools.read('src/cache.ts', {startLine: 2})");
+    expect(extra.isError).toBe(true);
+    expect(json(extra).error).toContain("tools.read({path:");
+  });
+
   it("honors Claude native denial and never falls back to the filesystem", async () => {
     const f = await fixture({ nativeRead: () => Effect.succeed(null) });
     expect((await f.execute("return await tools.read({path:'src/cache.ts'});")).isError).toBe(true);
+    expect((await f.execute("return await tools.read('src/cache.ts');")).isError).toBe(true);
     const search = json(await f.execute("return await tools.search({query:'cache'});"));
     expect(search.result).toEqual({ matches: [], truncated: true });
     expect(search.operations[0].warning).toContain("native read policy");

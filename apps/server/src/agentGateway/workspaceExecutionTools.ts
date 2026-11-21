@@ -5,7 +5,7 @@ import { Cause, Effect } from "effect";
 import type { WorkspaceEntriesShape } from "../workspace/Services/WorkspaceEntries";
 import type { WorkspaceFileSystemShape } from "../workspace/Services/WorkspaceFileSystem";
 import { resolveRealPathWithinRoot } from "../workspace/realPathContainment";
-import { runReadOnlyScript } from "./executeScript";
+import { runReadOnlyScript, workspaceArgumentHints } from "./executeScript";
 import { mcpToolResultJson } from "./protocol";
 import { errorText } from "./toolInput";
 import {
@@ -93,9 +93,10 @@ export function isExecutionPathAllowed(value: string): boolean {
   );
 }
 
-function objectArgs(value: unknown): Record<string, unknown> {
+function operationArgs(tool: Operation["tool"], value: unknown): Record<string, unknown> {
+  if (typeof value === "string") return tool === "read" ? { path: value } : { query: value };
   if (!value || typeof value !== "object" || Array.isArray(value)) {
-    throw new Error("Arguments must be an object.");
+    throw new Error(workspaceArgumentHints[tool]);
   }
   return value as Record<string, unknown>;
 }
@@ -160,21 +161,27 @@ export function makeWorkspaceExecutionTools(input: WorkspaceExecutionToolsInput)
     definition: {
       name: "synara_execute",
       description: [
-        "Batch related workspace searches and file reads in isolated JavaScript, returning only what you need. Available for local full-access threads; never bypass native Read permissions in other modes.",
-        "Code is an async function body: use await, Promise.all, arrays/objects, and return a JSON value. No imports, filesystem, network, terminal, timers, or other tools.",
-        "tools.search({query, limit?}) searches literal case-insensitive text in indexed project files; query 2–256 chars, limit 1–100 (default 50). Returns {matches:[{path,lineNumber,lineText}],truncated}.",
-        "tools.read({path,startLine?,endLine?,maxBytes?}) reads a workspace-relative text file; lines are 1-based, maxBytes defaults to 65536 and caps at 262144. Returns {path,contents,startLine,endLine,truncated}. Check truncated before claiming a complete read.",
-        "Example: const found = await tools.search({query:'cache'}); const paths = [...new Set(found.matches.map(m=>m.path))].slice(0,3); return await Promise.all(paths.map(async path=>({path,...await tools.read({path,startLine:1,endLine:60})})));",
-        "32 operations, 4 concurrent, 15 seconds total, bounded memory. Current thread workspace only; protected configuration/key paths are excluded. All operation errors remain in the result, even if caught in code.",
-        "Keep return values concise. Full operation results are retrievable with synara_read_execution for up to 1 hour, subject to cache eviction or server restart. They are bounded reads, not guaranteed complete files/searches.",
+        "Use first for related project searches and reads in local full-access threads. Return only the findings you need.",
+        "tools.search(query or {query,limit?}) finds literal text (2–256 chars, up to 100 matches): {matches:[{path,lineNumber,lineText}],truncated}.",
+        "tools.read(path or {path,startLine?,endLine?,maxBytes?}) reads workspace-relative text: {path,contents,startLine,endLine,truncated}. Lines start at 1; default 64 KiB, max 256 KiB.",
+        "Each helper takes one argument. Isolated JS, 32 operations, 15s. Check truncated; retrieve bounded originals with synara_read_execution.",
       ].join("\n"),
       inputSchema: {
         type: "object",
-        properties: { code: { type: "string", minLength: 1, maxLength: 16_384 } },
+        properties: {
+          code: {
+            type: "string",
+            minLength: 1,
+            maxLength: 16_384,
+            description:
+              "Async JS body. Example: return await Promise.all(['a.ts','b.ts'].map(async path => (await tools.read({path,startLine:1,endLine:5})).contents))",
+          },
+        },
         required: ["code"],
         additionalProperties: false,
       },
       annotations: { ...READ_ONLY_TOOL_ANNOTATIONS, title: "Batch workspace reads" },
+      _meta: { "anthropic/alwaysLoad": true },
     },
     handler: (args, context) =>
       Effect.gen(function* () {
@@ -245,7 +252,7 @@ export function makeWorkspaceExecutionTools(input: WorkspaceExecutionToolsInput)
                 try {
                   callSignal.throwIfAborted();
                   await Effect.runPromise(check(), { signal: callSignal });
-                  const params = objectArgs(value);
+                  const params = operationArgs(name, value);
                   if (name === "search") {
                     onlyKeys(params, ["query", "limit"]);
                     if (

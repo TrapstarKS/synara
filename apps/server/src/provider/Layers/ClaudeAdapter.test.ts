@@ -1132,6 +1132,7 @@ describe("ClaudeAdapterLive", () => {
       }
       assert.include(systemPrompt.append ?? "", "use browser_* autonomously");
       assert.include(systemPrompt.append ?? "", "canonical, complete control surface");
+      assert.include(systemPrompt.append ?? "", "use synara_execute first");
     }).pipe(
       Effect.provideService(Random.Random, makeDeterministicRandomService()),
       Effect.provide(harness.layer),
@@ -9844,7 +9845,8 @@ await agent("Draft the spec", { label: "delta-agent", phase: "Two" });
   });
 
   it.effect("passes Claude resume ids without pinning a stale assistant checkpoint", () => {
-    const harness = makeHarness();
+    const gateway = makeGatewayCredentialsHarness();
+    const harness = makeMultiQueryHarness({ gatewayCredentials: gateway.credentials });
     return Effect.gen(function* () {
       const adapter = yield* ClaudeAdapter;
 
@@ -9868,10 +9870,12 @@ await agent("Draft the spec", { label: "delta-agent", phase: "Two" });
         turnCount: 3,
       });
 
-      const createInput = harness.getLastCreateQueryInput();
+      const createInput = harness.createInputs[0];
       assert.equal(createInput?.options.resume, "550e8400-e29b-41d4-a716-446655440000");
       assert.equal(createInput?.options.sessionId, undefined);
       assert.equal(createInput?.options.resumeSessionAt, undefined);
+      assert.isDefined(createInput?.options.mcpServers?.synara);
+      assert.include(JSON.stringify(createInput?.options.systemPrompt), "use synara_execute first");
     }).pipe(
       Effect.provideService(Random.Random, makeDeterministicRandomService()),
       Effect.provide(harness.layer),

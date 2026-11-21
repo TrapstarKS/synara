@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.0.43] — 2026-11-21
+
+- Fixed batched workspace reads rejecting a file path passed as a string. Both `tools.read("src/app.ts")` and `tools.search("text")` now work alongside their object forms. Invalid helper arguments show a corrected example.
+- Claude receives the `synara_execute` schema and a runnable example up front. Synara directs agents in local full-access threads to use it first for related file reads and searches.
+
 ## [1.0.42] — 2026-11-19
 
 - Fixed the desktop chat model picker closing immediately when the draft contained text. You can switch models before sending and keep your draft.

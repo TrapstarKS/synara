@@ -12,8 +12,10 @@ import {
 describe("Synara harness policy", () => {
   it("points to batched reads without exceeding the shared prompt budget", () => {
     const policy = renderSynaraHarnessPolicy({ gatewayControlAvailable: true });
-    assert.include(policy, "prefer synara_execute");
-    assert.include(policy, "full-access only");
+    assert.include(
+      policy,
+      "local full-access threads, use synara_execute first for related file reads or searches",
+    );
     assert.notInclude(
       renderSynaraHarnessPolicy({ gatewayControlAvailable: false }),
       "synara_execute",

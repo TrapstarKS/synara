@@ -16,6 +16,12 @@ const MAX_ERROR_MESSAGE_CHARS = 1024;
 
 type ReadToolName = "search" | "read";
 
+export const workspaceArgumentHints = {
+  read: 'Inside code, pass one argument: tools.read("src/file.ts") or tools.read({path:"src/file.ts", startLine:1, endLine:20}).',
+  search:
+    'Inside code, pass one argument: tools.search("text") or tools.search({query:"text", limit:10}).',
+} as const;
+
 export class ReadOnlyScriptError extends Error {
   override readonly name = "ReadOnlyScriptError";
 }
@@ -344,7 +350,7 @@ export async function runReadOnlyScript({
   };
 
   const createToolFunction = (name: ReadToolName): JSValueHandle =>
-    vm!.newFunction(`tools_${name}`, (arg) => {
+    vm!.newFunction(`tools_${name}`, (arg, extra) => {
       const deferred = vm!.newPromise();
       const entry: PendingCall = { name, args: null, deferred, settled: false };
       pendingCalls.add(entry);
@@ -357,12 +363,15 @@ export async function runReadOnlyScript({
       }
 
       try {
-        if (!arg) throw new ReadOnlyScriptError("Tool arguments must be JSON-serializable");
+        // A discarded positional option could otherwise widen a requested range or limit.
+        if (!arg || (arg.isString && extra !== undefined)) {
+          throw new ReadOnlyScriptError(workspaceArgumentHints[name]);
+        }
         const argsJson = serializeGuestJson(
           arg,
           MAX_TOOL_ARGUMENT_BYTES,
           `Tool arguments exceed the ${MAX_TOOL_ARGUMENT_BYTES}-byte limit`,
-          "Tool arguments must be JSON-serializable",
+          workspaceArgumentHints[name],
         );
         const argsBytes = byteLength(argsJson);
         if (bridgeBytes + argsBytes > MAX_BRIDGE_BYTES) {

@@ -4,10 +4,10 @@
 call. It works through the ordinary Synara gateway, including Claude Agent SDK
 sessions. It is independent of Anthropic's interactive-only Code Mode.
 
-The tool description teaches the API and includes an example. The shared harness
-also recommends it for related searches/reads, while retaining native tools for
-single operations and other permission modes. No user command or prompt is needed
-after a new provider session loads the catalog.
+In local full-access threads the host instructs agents to use this tool first for
+related searches or reads. The catalog marks this tool to load upfront for Claude,
+with a runnable example on the `code` field. Single operations and other permission
+modes can use native tools. A project-specific instruction is optional.
 
 ```js
 const found = await tools.search({ query: "cache", limit: 20 });
@@ -19,6 +19,11 @@ return await Promise.all(
   }),
 );
 ```
+
+Each helper takes one argument. `tools.read("src/app.ts")` and `tools.search("cache")`
+use the defaults. Put a line range, byte cap or result limit in the same object as
+`path` or `query`, as shown above. If the response lists a failed operation, the
+outer `{code}` was accepted. Correct the helper call inside the script.
 
 `tools.search` performs literal, case-insensitive search over the existing workspace
 index. It accepts `query` (2–256 characters) and `limit` (1–100, default 50). Results
