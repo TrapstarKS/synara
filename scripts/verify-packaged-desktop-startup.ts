@@ -449,6 +449,7 @@ export async function verifyPackagedDesktopStartup(
   let child: ChildProcess | null = null;
   let logDirectory: string | null = null;
   let outputTail = "";
+  let startupFailure: { error: unknown } | undefined;
   try {
     mkdirSync(extractionRoot, { recursive: true });
     const launch = prepareLaunch(options, extractionRoot);
@@ -499,6 +500,7 @@ export async function verifyPackagedDesktopStartup(
 
     const deadline = Date.now() + options.timeoutMs;
     const startupSignal = AbortSignal.timeout(options.timeoutMs);
+    let passed = false;
     while (Date.now() < deadline) {
       if (childOutcome.launchError) {
         throw new Error(`Packaged app could not start: ${childOutcome.launchError.message}`);
@@ -516,41 +518,59 @@ export async function verifyPackagedDesktopStartup(
         console.log(
           `Packaged ${options.platform}/${options.arch} startup smoke passed with its mobile companion from isolated state.`,
         );
-        return;
+        passed = true;
+        break;
       }
       await new Promise((resolveDelay) => setTimeout(resolveDelay, 200));
     }
-    throw new Error(
-      `Packaged backend, window and mobile companion startup proof timed out after ${options.timeoutMs}ms.`,
-    );
+    if (!passed)
+      throw new Error(
+        `Packaged backend, window and mobile companion startup proof timed out after ${options.timeoutMs}ms.`,
+      );
   } catch (error) {
+    startupFailure = { error };
     if (logDirectory) {
       console.error(readPackagedStartupLogTails(logDirectory));
     }
     console.error(`Packaged startup process output:\n${outputTail || "(no output)"}`);
-    throw error;
-  } finally {
-    if (child) {
-      await terminateProcessTree(child);
-    }
+  }
+  let cleanupFailure: { error: unknown } | undefined;
+  if (child) {
     try {
-      rmSync(temporaryRoot, {
-        recursive: true,
-        force: true,
-        maxRetries: process.platform === "win32" ? 20 : 0,
-        retryDelay: process.platform === "win32" ? 250 : 100,
-      });
+      await terminateProcessTree(child);
     } catch (error) {
-      if (
-        process.platform !== "win32" ||
-        !(error instanceof Error && "code" in error && error.code === "EPERM")
-      ) {
-        throw error;
+      cleanupFailure = { error };
+      if (startupFailure) console.error("Packaged smoke process cleanup failed:", error);
+    }
+  }
+  try {
+    rmSync(temporaryRoot, {
+      recursive: true,
+      force: true,
+      maxRetries: process.platform === "win32" ? 20 : 0,
+      retryDelay: process.platform === "win32" ? 250 : 100,
+    });
+  } catch (error) {
+    if (
+      process.platform !== "win32" ||
+      !(error instanceof Error && "code" in error && error.code === "EPERM")
+    ) {
+      if (startupFailure || cleanupFailure) {
+        console.error("Packaged smoke directory cleanup failed:", error);
+      } else {
+        cleanupFailure = { error };
       }
+    } else {
       console.warn(
         `Could not remove Windows smoke temp directory; leaving it for runner cleanup: ${temporaryRoot}`,
       );
     }
+  }
+  if (startupFailure) {
+    throw startupFailure.error;
+  }
+  if (cleanupFailure) {
+    throw cleanupFailure.error;
   }
 }
 

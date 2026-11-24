@@ -401,7 +401,7 @@ layer("pinned thread results", (it) => {
                 'intermediate text', NULL, 1, 'native', ${hasAssistantMessageId ? 3 : 1}, ${now}, ${later}),
               (${h.threadId}, 'later-window-answer', 'later-window-run', 'assistant',
                 'unrelated later output', NULL, 0, 'native', 100, ${later}, ${later}),
-              ('foreign-window-thread', 'old-window-answer', 'old-window-run', 'assistant',
+              (${`foreign-${h.threadId}`}, 'old-window-answer', 'old-window-run', 'assistant',
                 'unrelated foreign output', NULL, 0, 'native', 200, ${later}, ${later})
           `;
           const chunks = ["old ", "\uD83D", "\uDE80 answer"];

@@ -5,7 +5,7 @@ import * as SqlClient from "effect/unstable/sql/SqlClient";
 import type { ProjectionSnapshotQueryShape } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import {
   joinMessageTextChunks,
-  selectMessageTextChunks,
+  selectPinnedMessageTextChunks,
 } from "../persistence/messageTextChunks.ts";
 import type { ProjectionTurnRepositoryShape } from "../persistence/Services/ProjectionTurns.ts";
 import { PROVIDER_RUNTIME_INGESTION_CONSUMER } from "../persistence/Services/ProviderRuntimeEvents.ts";
@@ -376,7 +376,7 @@ export const makePinnedThreadResultReader = (
         if (messages.some((message) => message.streaming)) return null;
         const storedRow = (yield* sql`
           SELECT message.text, message.text_json AS "encodedText",
-            ${selectMessageTextChunks(sql, "message")},
+            ${selectPinnedMessageTextChunks(sql, "message")},
             EXISTS (SELECT 1 FROM projection_thread_messages AS pending
               WHERE pending.thread_id = message.thread_id AND pending.turn_id = message.turn_id
                 AND pending.role = 'assistant' AND pending.is_streaming = 1) AS "hasStreaming"

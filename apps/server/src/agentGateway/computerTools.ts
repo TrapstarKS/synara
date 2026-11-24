@@ -31,7 +31,6 @@ import {
   COMPUTER_TEXT_MAX_LENGTH,
   COMPUTER_WAIT_MAX_MS,
   type ComputerActionResult,
-  type ComputerApp,
   type ComputerAvailability,
   type ComputerBuildSignature,
   type ComputerInputModifier,
@@ -42,7 +41,6 @@ import {
   type ComputerState,
   type ComputerTarget,
   type ComputerUiNode,
-  type ComputerWindow,
 } from "@synara/contracts";
 
 import {
