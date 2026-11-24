@@ -332,7 +332,7 @@ CMD = {
 }
 TOOLS = {
     "tap_consultar": (
-        "Consulte contas, histórico, próximos passos, alarmes, cobertura e finanças TAP. Em finance.byMonth, paid soma pagamentos, realSavings compara valores confirmados e promoValue estima o valor dos dias de acesso ao preço de referência. Datas ISO, fim exclusivo, moeda em centavos.",
+        "Consulte contas, histórico, próximos passos, alarmes, cobertura e finanças TAP. Em finance.byMonth, paid soma pagamentos, realSavings compara valores confirmados e promoValue estima o valor dos dias de acesso ao preço de referência. Use assessment.rotation para comparar cobertura, lacunas e sobreposições. calendar.intervals contém a renovação projetada da conta reassinada. future contém as sugestões para novas contas. Datas ISO, fim exclusivo, moeda em centavos.",
         {"type": "object", "properties": {}, "additionalProperties": False},
     ),
     "tap_registrar": (

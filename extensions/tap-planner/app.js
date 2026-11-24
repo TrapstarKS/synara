@@ -291,6 +291,7 @@ $("form").addEventListener("submit", async (ev) => {
   }
 });
 const acct = (k) => state.accounts[k]?.name || "Nova conta";
+const daysLabel = (count) => count + (count === 1 ? " dia" : " dias");
 function gapsText(gaps) {
   if (!gaps.length) return "Nenhum intervalo.";
   return gaps
@@ -645,7 +646,8 @@ function render() {
         start: p.start,
         end: p.end,
         status: p.status,
-        signup: state.accounts[p.account]?.signup,
+        signup: p.signup ?? state.accounts[p.account]?.signup,
+        source: p.source,
         change: p.status === "estimada" ? add(p.start, -1) : null,
       })),
     ...state.future.map((x) => ({ ...x, start: x.renewal, status: "simulada" })),
@@ -656,17 +658,24 @@ function render() {
     if (!previousEnd || previousEnd < x.end) previousEnd = x.end;
     return [
       acct(x.account),
-      x.signup ? date(x.signup) : "Já assinada",
+      x.signup
+        ? date(x.signup) +
+          (x.source === "contratacaoPendente" ||
+          (x.source === "reassinaturaPlanejada" && x.signup < state.asOf)
+            ? " · confirmar"
+            : "")
+        : "Já assinada",
       x.change ? date(x.change) : "—",
       date(x.start),
       date(add(x.end, -1)),
+      date(x.end),
       gap == null
         ? "—"
         : gap === 0
           ? "Em seguida"
           : gap > 0
             ? gap + (gap === 1 ? " dia sem promoção" : " dias sem promoção")
-            : "Sobreposição",
+            : daysLabel(Math.min(-gap, remaining(x.start, x.end))) + " de sobreposição",
       x.status === "simulada"
         ? btn("Planejar", () =>
             openForm("accounts", x.account || crypto.randomUUID(), {
@@ -677,16 +686,74 @@ function render() {
           )
         : x.status === "confirmada"
           ? "Confirmada"
-          : "Estimada",
+          : x.source === "reassinaturaPlanejada"
+            ? "Se reassinar e receber a oferta"
+            : x.source === "cicloEstimado"
+              ? "Se o ciclo e a oferta se confirmarem"
+              : "Estimada",
     ];
   });
+  const rotation = state.assessment.rotation;
+  const previousLimit = state.finance.comparison.find(
+    (row) => row.count === state.scenario.limit - 1,
+  );
   $("slots").replaceChildren(
     node("h3", "Sequência de promoções"),
+    ...(rotation
+      ? [
+          node(
+            "p",
+            date(rotation.firstDay) +
+              " a " +
+              date(rotation.lastDayInclusive) +
+              " · " +
+              rotation.promoDays +
+              " de " +
+              rotation.days +
+              " dias com promoção estimada.",
+          ),
+          node(
+            "p",
+            daysLabel(rotation.gapDays) +
+              " sem promoção · " +
+              gapsText(rotation.gaps) +
+              " | " +
+              daysLabel(rotation.overlapDays) +
+              " de sobreposição · " +
+              gapsText(rotation.overlap),
+          ),
+          node(
+            "p",
+            rotation.serviceScenarioGaps.length
+              ? "Sem acesso previsto se executar o plano · " +
+                  gapsText(rotation.serviceScenarioGaps)
+              : "Acesso previsto em todos esses dias se realizar as assinaturas planejadas.",
+          ),
+          ...(previousLimit
+            ? [
+                node(
+                  "small",
+                  "Nesse mesmo período, " +
+                    previousLimit.count +
+                    (previousLimit.count === 1 ? " conta cobre " : " contas cobrem ") +
+                    previousLimit.rotationPromoDays +
+                    " dias de promoção. Com " +
+                    state.scenario.limit +
+                    " contas, são " +
+                    state.assessment.cap.rotationPromoDays +
+                    " dias. Cada nova conta no plano integral custa " +
+                    money(state.scenario.regular) +
+                    " por ciclo.",
+                ),
+              ]
+            : []),
+        ]
+      : []),
     node(
       "p",
       "Para novas contas, a simulação considera a primeira renovação " +
         (fixed ? "após " + state.scenario.fixed + " dias" : "após um mês civil") +
-        " e uma oferta de sete dias. O último dia exibido ainda tem promoção. Planejar uma assinatura ativa o lembrete de contratação.",
+        " e uma oferta de sete dias. Uma nova oferta da conta reassinada depende da elegibilidade. Se o acesso acabar no último dia da promoção, a reassinatura manual ocorre no dia seguinte.",
     ),
     sequenceRows.length
       ? table(
@@ -696,6 +763,7 @@ function render() {
             "Conferir troca",
             "Primeiro dia",
             "Último dia",
+            "Reassinar se expirar",
             "Encaixe",
             "Situação",
           ],
@@ -787,7 +855,7 @@ function render() {
                 (x.planned
                   ? " (reassinatura planejada)"
                   : x.conditional
-                    ? " (se reassinar)"
+                    ? " (se reassinar e mantiver o ciclo)"
                     : x.estimatedDate
                       ? " (estimada)"
                       : ""),
@@ -810,7 +878,7 @@ function render() {
         "Contas",
         "Integral / ciclo",
         "Inferior / ciclo",
-        "Dias somados (teto)",
+        "Uma oferta por conta (dias)",
         "Dias distintos no período¹",
         "Ganho da conta adicional¹",
         "Dias sem promoção¹",

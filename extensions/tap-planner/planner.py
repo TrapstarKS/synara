@@ -152,8 +152,8 @@ def apply(state, kind, key, patch):
             "resubFixed": None,
             "price": patch["amount"],
             "eligibility": "desconhecida",
-            "cycle": "desconhecido",
-            "fixed": None,
+            "cycle": state["accounts"][key].get("resubCycle") or "desconhecido",
+            "fixed": state["accounts"][key].get("resubFixed"),
             "anchor": None,
         }
         if patch.get("plan"):
@@ -265,34 +265,45 @@ def spans(dates):
 
 
 def placements(today, end, occupied, count, scenario):
-    """Choose full disjoint offers, then the most next-day handoffs, then the earliest dates."""
+    """Fill gaps between existing offers, then maximize distinct days and handoffs."""
     if count <= 0:
         return []
-    renewals = {}
+    anchors = occupied.intersection(days(today, end))
+    between = set(days(min(anchors), max(anchors))) - anchors if anchors else set()
+    renewals, gains = {}, {}
     for signup in days(today, end):
         start = next_bill(signup, scenario["cycle"], scenario["fixed"], None)
         finish = start + CHANCE * DAY
-        if finish <= end and occupied.isdisjoint(days(start, finish)):
+        if finish > end:
+            continue
+        window = set(days(start, finish))
+        bridge = len(window & between)
+        if bridge or occupied.isdisjoint(window):
             renewals.setdefault(start, signup)
+            gains[start] = (bridge, len(window - occupied))
     slots = sorted(renewals)
 
     @lru_cache(None)
     def best(pos, left, touches_previous):
         if pos == len(slots) or left == 0:
-            return 0, ()
+            return (0, 0, 0, 0), ()
         start = slots[pos]
         finish = start + CHANCE * DAY
         after = bisect_left(slots, finish, lo=pos + 1)
-        joins, following = best(
+        score, following = best(
             after, left - 1, after < len(slots) and slots[after] == finish
         )
-        joins += int(touches_previous or start - DAY in occupied) + int(
+        bridge, distinct = gains[start]
+        joins = int(touches_previous or start - DAY in occupied) + int(
             finish in occupied
         )
-        take = (joins, (start,) + following)
+        take = (
+            (score[0] + bridge, score[1] + distinct, score[2] + joins, score[3] - 1),
+            (start,) + following,
+        )
         skip = best(pos + 1, left, False)
         # On equal scores, taking this start is the earliest feasible sequence.
-        return take if (len(take[1]), take[0]) >= (len(skip[1]), skip[0]) else skip
+        return take if take[0] >= skip[0] else skip
 
     return [
         {
@@ -377,6 +388,31 @@ def analyse(s, today=None):
         )
     warnings, reminders, live, planned, forecast = [], [], [], [], {}
 
+    def offer(key, due, source, signup=None):
+        if (
+            not due
+            or not now <= due < planning_end
+            or accounts[key]["eligibility"] == "indisponível"
+        ):
+            return False
+        finish = due + CHANCE * DAY
+        span = days(due, min(finish, planning_end))
+        if not by_account[key].isdisjoint(span):
+            return False
+        opportunities.update(span)
+        by_account[key].update(span)
+        intervals.append(
+            {
+                "account": key,
+                "start": due.isoformat(),
+                "end": finish.isoformat(),
+                "status": "estimada",
+                "source": source,
+                "signup": signup.isoformat() if signup else None,
+            }
+        )
+        return True
+
     def alert(key, when, until, message):
         reminders.append(
             {
@@ -390,18 +426,28 @@ def analyse(s, today=None):
     repurchases = {}
     for key, a in accounts.items():
         label = a["name"]
-        if a.get("resubscribe"):
+        planned_resub = a.get("resubscribe") if a["status"] == "ativa" else None
+        if (
+            planned_resub
+            and planned_resub <= now.isoformat()
+            and a["renewal"]
+            and a["renewal"] > planned_resub
+        ):
+            planned_resub = None
+        if planned_resub:
             signup = day(a["resubscribe"])
             predicted = next_bill(
                 signup, a.get("resubCycle"), a.get("resubFixed"), None
             )
-            if predicted and signup >= now:
-                service_expected.update(days(signup, min(predicted, horizon)))
+            if predicted and predicted >= now:
+                service_expected.update(days(max(now, signup), min(predicted, horizon)))
             repurchases[key] = {
                 "signup": signup.isoformat(),
                 "price": a.get("resubPrice"),
                 "firstRenewal": predicted.isoformat() if predicted else None,
             }
+            if predicted and (not a["renewal"] or a["renewal"] < predicted.isoformat()):
+                offer(key, predicted, "reassinaturaPlanejada", signup)
             if signup >= now:
                 alert(
                     f"resub/{key}/{signup}",
@@ -418,16 +464,6 @@ def analyse(s, today=None):
                         "planned": True,
                     }
                 )
-                if predicted and predicted < horizon:
-                    forecast.setdefault(predicted.strftime("%Y-%m"), []).append(
-                        {
-                            "account": key,
-                            "date": predicted.isoformat(),
-                            "price": a.get("resubPrice"),
-                            "estimatedDate": True,
-                            "conditional": True,
-                        }
-                    )
             else:
                 warnings.append(
                     (
@@ -435,6 +471,21 @@ def analyse(s, today=None):
                         "resub",
                         f"{label}: confirme se a reassinatura planejada foi feita e qual renovação o TAP exibiu.",
                     )
+                )
+            due = predicted
+            while due and due < horizon:
+                if due >= now and (not a["renewal"] or a["renewal"] < due.isoformat()):
+                    forecast.setdefault(due.strftime("%Y-%m"), []).append(
+                        {
+                            "account": key,
+                            "date": due.isoformat(),
+                            "price": a.get("resubPrice"),
+                            "estimatedDate": True,
+                            "conditional": True,
+                        }
+                    )
+                due = next_bill(
+                    due, a.get("resubCycle"), a.get("resubFixed"), signup.day
                 )
         if a["status"] == "planejada":
             planned.append(key)
@@ -449,16 +500,12 @@ def analyse(s, today=None):
                 first_due = next_bill(
                     signup, scenario["cycle"], scenario["fixed"], None
                 )
-                if signup >= now and first_due < planning_end:
-                    opportunities.update(days(first_due, first_due + CHANCE * DAY))
-                    intervals.append(
-                        {
-                            "account": key,
-                            "start": first_due.isoformat(),
-                            "end": (first_due + CHANCE * DAY).isoformat(),
-                            "status": "estimada",
-                        }
-                    )
+                offer(
+                    key,
+                    first_due,
+                    "contratacaoPlanejada" if signup >= now else "contratacaoPendente",
+                    signup,
+                )
                 if signup < now:
                     warnings.append(
                         (
@@ -479,11 +526,16 @@ def analyse(s, today=None):
                     min(day(until), horizon),
                 )
             )
-        if a["renewal"]:
+        renewal = day(a["renewal"]) if a["renewal"] else None
+        if not renewal and a.get("latestStart"):
+            renewal = next_bill(
+                day(a["latestStart"]), a["cycle"], a["fixed"], a["anchor"]
+            )
+        if renewal:
             service_expected.update(
                 days(
                     max(now, day(a["start"]) if a["start"] else now),
-                    min(day(a["renewal"]), horizon),
+                    min(renewal, horizon),
                 )
             )
 
@@ -497,8 +549,8 @@ def analyse(s, today=None):
             )
         if not a["renewal"]:
             warnings.append((key, "renewal", f"{label}: falta a data de renovação."))
+        if not renewal:
             continue
-        renewal = day(a["renewal"])
         for offset, message in (
             (2, "faltam dois dias para a cobrança"),
             (1, "confira hoje a oferta e decida manualmente sobre a troca"),
@@ -509,7 +561,7 @@ def analyse(s, today=None):
                 f"renew/{key}/{renewal}/{offset}",
                 due,
                 due,
-                f"{label}: {message}. Renovação confirmada: {renewal:%d/%m/%Y}.",
+                f"{label}: {message}. Renovação {'confirmada' if a['renewal'] else 'estimada'}: {renewal:%d/%m/%Y}.",
             )
         if renewal < now:
             warnings.append(
@@ -528,47 +580,67 @@ def analyse(s, today=None):
                 )
             )
         prior_extension = any(
-            p["account"] == key and p["start"] <= a["renewal"] <= p["end"]
+            p["account"] == key and p["start"] <= renewal.isoformat() <= p["end"]
             for p in s["promos"].values()
         )
-        if (
-            renewal >= now
-            and a["eligibility"] != "indisponível"
-            and (not prior_extension or a["eligibility"] == "confirmada")
-        ):
-            offered = days(renewal, min(renewal + CHANCE * DAY, planning_end))
-            opportunities.update(offered)
-            intervals.append(
-                {
-                    "account": key,
-                    "start": renewal.isoformat(),
-                    "end": (renewal + CHANCE * DAY).isoformat(),
-                    "status": "estimada",
-                }
+        projected_offer = False
+        if not prior_extension or a["eligibility"] == "confirmada":
+            projected_offer = offer(
+                key,
+                renewal,
+                "renovacao" if a["renewal"] else "cicloEstimado",
+                day(a["latestStart"]) if a.get("latestStart") else None,
             )
-            by_account[key].update(offered)
         due = renewal
         anchor = a["anchor"] or renewal.day
+        if a.get("latestStart") and not a["anchor"]:
+            paid_on = day(a["latestStart"])
+            if next_bill(paid_on, a["cycle"], a["fixed"], None) == renewal:
+                anchor = paid_on.day
         while due < horizon:
-            if (
-                a.get("resubscribe")
-                and due > renewal
-                and due.isoformat() >= a["resubscribe"]
-            ):
+            if planned_resub and due > renewal and due.isoformat() >= a["resubscribe"]:
                 break
             if due >= now:
+                # One future offer per continuing subscription. A plan change could move every later bill.
+                if (
+                    due > renewal
+                    and not projected_offer
+                    and not planned_resub
+                    and (not until or due < day(until))
+                ):
+                    projected_offer = offer(key, due, "cicloEstimado")
                 entry = forecast.setdefault(due.strftime("%Y-%m"), [])
                 entry.append(
                     {
                         "account": key,
                         "date": due.isoformat(),
                         "price": a["price"],
-                        "estimatedDate": due != renewal,
+                        "estimatedDate": due != renewal or not a["renewal"],
                     }
                 )
             due = next_bill(due, a["cycle"], a["fixed"], anchor)
             if due is None:
                 break
+    scheduled_keys = {r["key"] for r in reminders}
+    for window in intervals:
+        if window.get("source") not in (
+            "reassinaturaPlanejada",
+            "cicloEstimado",
+            "contratacaoPlanejada",
+        ):
+            continue
+        start = day(window["start"])
+        for offset in (2, 1):
+            key = f"renew/{window['account']}/{start}/{offset}"
+            when = start - DAY * offset
+            if key not in scheduled_keys and when >= now:
+                alert(
+                    key,
+                    when,
+                    when,
+                    f"{accounts[window['account']]['name']}: renovação estimada em {start:%d/%m/%Y}. Confira a data e a oferta no TAP antes de trocar o plano.",
+                )
+                scheduled_keys.add(key)
     for k, typ, msg in warnings:
         row = accounts[k]
         fingerprint = (
@@ -582,11 +654,8 @@ def analyse(s, today=None):
         ) or "unknown"
         alert(f"issue/{k}/{typ}/{fingerprint}", now, now, msg)
     occupied = set(confirmed) | set(opportunities)
-    booked = [
-        k
-        for k in planned
-        if accounts[k]["signup"] and accounts[k]["signup"] >= now.isoformat()
-    ]
+    # A past signup awaiting confirmation still reserves its account slot.
+    booked = [k for k in planned if accounts[k]["signup"]]
     limit = scenario["limit"]
     remaining = max(0, limit - len(live) - len(booked))
     additions = placements(now, planning_end, occupied, remaining, scenario)
@@ -602,6 +671,31 @@ def analyse(s, today=None):
     candidate_ids = [k for k in planned if not accounts[k]["signup"]]
     for i, x in enumerate(additions):
         x["account"] = candidate_ids[i] if i < len(candidate_ids) else None
+    # Compare every account limit over the same upcoming rotation, including the January tail.
+    next_windows = [
+        (day(p["start"]), day(p["end"]))
+        for p in intervals
+        if p["status"] != "confirmada" or p["start"] >= now.isoformat()
+    ]
+    next_windows.extend((day(x["renewal"]), day(x["end"])) for x in additions)
+    rotation_days = set()
+    if next_windows:
+        rotation_days.update(
+            days(
+                max(now, min(a for a, _ in next_windows)),
+                min(planning_end, max(b for _, b in next_windows)),
+            )
+        )
+    use = confirmed + opportunities
+    service_with_signups = service_expected | set(use)
+    for p in intervals:
+        if p.get("signup"):
+            service_with_signups.update(
+                days(max(now, day(p["signup"])), min(planning_end, day(p["start"])))
+            )
+    for x in additions:
+        use.update(days(day(x["renewal"]), day(x["end"])))
+        service_with_signups.update(days(day(x["signup"]), day(x["end"])))
     monthly, yearly = Counter(), Counter()
     posted = [p for p in s["payments"].values() if p["date"] <= now.isoformat()]
     comparable = [p for p in posted if p.get("baseline") is not None]
@@ -646,17 +740,12 @@ def analyse(s, today=None):
         best_days = -1
         best_keys = []
         best_base = set()
+        rotation_covered = 0
         for chosen in combinations(sample, min(len(sample), n)):
             base = set().union(*(by_account[k] for k in chosen))
             used_new = 0
             for k in booked[: max(0, n - len(chosen))]:
-                due = next_bill(
-                    day(accounts[k]["signup"]),
-                    scenario["cycle"],
-                    scenario["fixed"],
-                    None,
-                )
-                base.update(days(due, due + DAY * CHANCE))
+                base.update(by_account[k])
                 used_new += 1
             if len(chosen) == len(live) and used_new == len(booked):
                 base = occupied.copy()
@@ -665,11 +754,15 @@ def analyse(s, today=None):
             )
             for slot in extra:
                 base.update(days(day(slot["renewal"]), day(slot["end"])))
-            base &= target_days
-            if len(base) > best_days:
-                best_days = len(base)
+            covered = base & target_days
+            if (len(covered), len(base & rotation_days)) > (
+                best_days,
+                rotation_covered,
+            ):
+                best_days = len(covered)
                 best_keys = list(chosen)
-                best_base = base
+                best_base = covered
+                rotation_covered = len(base & rotation_days)
         gaps = spans(target_days - best_base)
         gross = n * scenario["regular"]
         cheaper = scenario["cheaper"]
@@ -681,6 +774,7 @@ def analyse(s, today=None):
                 "maxPromo": CHANCE * n,
                 "extraCost": (n - 1) * scenario["regular"],
                 "distinctScenarioDays": best_days,
+                "rotationPromoDays": rotation_covered,
                 "uncoveredScenarioDays": len(target_days) - best_days,
                 "gaps": gaps,
                 "displayGaps": [
@@ -725,8 +819,26 @@ def analyse(s, today=None):
     service_confirmed.update(confirmed)
     service_expected.update(service_confirmed)
     service_expected.update(opportunities)
+    rotation = None
+    if rotation_days:
+        gaps = rotation_days - use.keys()
+        overlap = {d for d in rotation_days if use[d] > 1}
+        rotation = {
+            "firstDay": min(rotation_days).isoformat(),
+            "lastDayInclusive": max(rotation_days).isoformat(),
+            "days": len(rotation_days),
+            "promoDays": len(rotation_days) - len(gaps),
+            "gapDays": len(gaps),
+            "overlapDays": len(overlap),
+            "gaps": spans(gaps),
+            "overlap": spans(overlap),
+            "serviceScenarioGaps": spans(
+                rotation_days - service_with_signups - service_confirmed
+            ),
+        }
     return {
         "assessment": {
+            "rotation": rotation,
             "from": focus.isoformat(),
             "until": target_end.isoformat(),
             "days": len(target_days),
@@ -736,7 +848,7 @@ def analyse(s, today=None):
             "serviceUnconfirmed": spans(target_days - service_confirmed),
             "serviceScenarioGaps": spans(target_days - service_expected),
         },
-        "dateConvention": "Os intervalos e future.end usam fim exclusivo. O último dia com promoção é o dia anterior a end. Na conversa, use firstDay e lastDayInclusive de displayGaps para os dias descobertos. future encadeia ofertas completas de sete dias no horizonte, inclusive na virada do mês. São estimativas condicionadas à elegibilidade.",
+        "dateConvention": "Os intervalos e future.end usam fim exclusivo. O último dia com promoção é o dia anterior a end. Na conversa, use firstDay e lastDayInclusive de displayGaps para os dias descobertos. assessment.rotation contém datas inclusivas da rotação, dias sem promoção, sobreposições e lacunas de acesso no cenário com as assinaturas planejadas. calendar.intervals inclui a renovação condicional após reassinar. future lista apenas as novas contratações sugeridas. São estimativas condicionadas à elegibilidade.",
         "asOf": now.isoformat(),
         "through": horizon.isoformat(),
         "accounts": accounts,

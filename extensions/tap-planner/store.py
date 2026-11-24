@@ -3,7 +3,7 @@ import sqlite3
 from contextlib import closing
 from datetime import UTC, datetime
 
-SCHEDULE_VERSION = "2/"
+SCHEDULE_VERSION = "3/"
 
 from planner import analyse, apply, empty, local_today
 

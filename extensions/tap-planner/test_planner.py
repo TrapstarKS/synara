@@ -202,10 +202,16 @@ class CalendarTests(unittest.TestCase):
             set(days(today + DAY * 7, today + DAY * 14)),
         ]:
             options = {"cycle": "fixo", "fixed": 2}
+            between = (
+                set(days(min(occupied), max(occupied))) - occupied
+                if occupied
+                else set()
+            )
             slots = [
                 d
                 for d in days(today + DAY * 2, end - DAY * (CHANCE - 1))
                 if occupied.isdisjoint(days(d, d + DAY * CHANCE))
+                or not between.isdisjoint(days(d, d + CHANCE * DAY))
             ]
             feasible = [
                 cs
@@ -214,11 +220,18 @@ class CalendarTests(unittest.TestCase):
                 if all(a + DAY * CHANCE <= b for a, b in itertools.pairwise(cs))
             ]
 
-            def rank(cs, occupied=occupied):
+            def rank(cs, occupied=occupied, between=between):
                 joins = sum(
                     d - DAY in occupied or d - DAY * CHANCE in cs for d in cs
                 ) + sum(d + DAY * CHANCE in occupied for d in cs)
-                return (-len(cs), -joins, cs)
+                covered = {d for start in cs for d in days(start, start + DAY * CHANCE)}
+                return (
+                    -len(covered & between),
+                    -len(covered - occupied),
+                    -joins,
+                    len(cs),
+                    cs,
+                )
 
             expected = min(feasible, key=rank)
             actual = placements(today, end, occupied, 3, options)
@@ -330,6 +343,154 @@ class CalendarTests(unittest.TestCase):
         self.assertIsNone(v["accounts"]["A"]["start"])
         self.assertEqual(v["accounts"]["A"]["latestStart"], "2030-11-28")
 
+    def test_existing_repurchase_fills_rotation_and_all_views(self):
+        s = empty()
+        apply(
+            s,
+            "accounts",
+            "1",
+            {
+                "name": "Conta 1",
+                "renewal": "2026-11-27",
+                "expires": "2026-11-28",
+                "resubscribe": "2026-11-28",
+                "resubCycle": "mensal",
+                "resubPrice": 3999,
+            },
+        )
+        apply(
+            s,
+            "promos",
+            "p",
+            {"account": "1", "start": "2026-11-21", "end": "2026-11-28"},
+        )
+        apply(s, "accounts", "2", {"name": "Conta 2", "renewal": "2026-12-16"})
+        for k in "345":
+            apply(s, "accounts", k, {"name": k, "status": "planejada"})
+        v = analyse(s, day("2026-11-24"))
+        r = v["assessment"]["rotation"]
+        self.assertEqual(
+            [(x["account"], x["signup"], x["renewal"]) for x in v["future"]],
+            [
+                ("3", "2026-11-24", "2026-12-24"),
+                ("4", "2026-12-04", "2027-01-04"),
+                ("5", "2026-12-11", "2027-01-11"),
+            ],
+        )
+        self.assertEqual(
+            (
+                r["firstDay"],
+                r["lastDayInclusive"],
+                r["promoDays"],
+                r["gapDays"],
+                r["overlapDays"],
+            ),
+            ("2026-12-16", "2027-01-17", 32, 1, 3),
+        )
+        self.assertEqual(
+            (r["gaps"], r["overlap"], r["serviceScenarioGaps"]),
+            ([["2026-12-23", "2026-12-24"]], [["2026-12-28", "2026-12-31"]], []),
+        )
+        self.assertEqual(
+            [x["rotationPromoDays"] for x in v["finance"]["comparison"][3:6]],
+            [25, 32, 32],
+        )
+        new_offer = next(
+            x
+            for x in v["calendar"]["intervals"]
+            if x.get("source") == "reassinaturaPlanejada"
+        )
+        self.assertEqual(
+            (
+                new_offer["account"],
+                new_offer["signup"],
+                new_offer["start"],
+                new_offer["end"],
+            ),
+            ("1", "2026-11-28", "2026-12-28", "2027-01-04"),
+        )
+        self.assertTrue(
+            any(
+                x["key"] == "renew/1/2026-12-28/1" and x["day"] == "2026-12-27"
+                for x in v["reminders"]
+            )
+        )
+        self.assertEqual(v["finance"]["entries"], 0)
+        self.assertTrue(
+            any(
+                x["conditional"] and x["date"] == "2027-01-28"
+                for x in v["finance"]["forecast"]["2027-01"]
+            )
+        )
+        self.assertFalse(
+            any(x["start"] == "2027-01-28" for x in v["calendar"]["intervals"])
+        )
+        apply(s, "accounts", "3", {"signup": "2026-11-24"})
+        pending = analyse(s, day("2026-11-25"))
+        self.assertEqual(pending["future"], v["future"][1:])
+        self.assertTrue(
+            any(
+                x.get("source") == "contratacaoPendente" and x["account"] == "3"
+                for x in pending["calendar"]["intervals"]
+            )
+        )
+        self.assertEqual(pending["assessment"]["rotation"], r)
+        apply(s, "accounts", "1", {"eligibility": "indisponível"})
+        self.assertFalse(
+            any(
+                x.get("source") == "reassinaturaPlanejada"
+                for x in analyse(s, day("2026-11-24"))["calendar"]["intervals"]
+            )
+        )
+
+    def test_estimated_cycle_after_payment_yields_to_actual_bill(self):
+        s = empty()
+        apply(
+            s,
+            "accounts",
+            "A",
+            {
+                "name": "A",
+                "resubscribe": "2028-01-31",
+                "resubCycle": "mensal",
+                "resubPrice": 3999,
+            },
+        )
+        apply(
+            s,
+            "resubscribe",
+            "A",
+            {"date": "2028-01-31", "amount": 3999, "receipt": "p"},
+        )
+        v = analyse(s, day("2028-02-01"))
+        self.assertIsNone(v["accounts"]["A"]["renewal"])
+        self.assertEqual(
+            [(p["start"], p["source"]) for p in v["calendar"]["intervals"]],
+            [("2028-02-29", "cicloEstimado")],
+        )
+        self.assertEqual(v["finance"]["forecast"]["2028-03"][0]["date"], "2028-03-31")
+        apply(s, "accounts", "A", {"renewal": "2028-03-01"})
+        v = analyse(s, day("2028-02-01"))
+        self.assertEqual(
+            [p["start"] for p in v["calendar"]["intervals"]], ["2028-03-01"]
+        )
+        self.assertFalse(any("2028-02-29" in r["key"] for r in v["reminders"]))
+        apply(
+            s,
+            "promos",
+            "used",
+            {"account": "A", "start": "2028-02-23", "end": "2028-03-01"},
+        )
+        v = analyse(s, day("2028-02-25"))
+        self.assertEqual(
+            [
+                p["start"]
+                for p in v["calendar"]["intervals"]
+                if p["status"] == "estimada"
+            ],
+            ["2028-04-01"],
+        )
+
     def test_limit_includes_committed_signups_and_ambiguous_change(self):
         s = empty()
         apply(s, "accounts", "A", {"name": "A", "renewal": "2030-12-16", "price": 3999})
@@ -404,6 +565,55 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual(
             self.store.view(self.today)["history"][0]["previous"]["renewal"],
             "2028-02-28",
+        )
+
+    def test_conditional_repurchase_reminders_move_to_the_confirmed_date(self):
+        self.store.change(
+            self.cmd
+            | {
+                "operation": "plan",
+                "revision": 1,
+                "fields": {
+                    "resubscribe": "2028-02-29",
+                    "resubCycle": "mensal",
+                    "resubPrice": 3999,
+                },
+            },
+            "Painel",
+            self.today,
+        )
+        self.assertTrue(
+            any(
+                r["key"] == "renew/A/2028-03-29/1"
+                for r in self.store.view(self.today)["reminders"]
+            )
+        )
+        self.store.change(
+            self.cmd
+            | {
+                "kind": "resubscribe",
+                "operation": "pago",
+                "revision": 2,
+                "fields": {
+                    "date": "2028-02-29",
+                    "renewal": "2028-04-01",
+                    "amount": 3999,
+                    "receipt": "recibo",
+                },
+            },
+            "Painel",
+            day("2028-02-29"),
+        )
+        store = Store(self.file)
+        delivered = []
+        for d in ("2028-03-27", "2028-03-28", "2028-03-30", "2028-03-31", "2028-03-31"):
+            store.dispatch(
+                lambda _, rs: delivered.extend(r["id"] for r in rs),
+                datetime.fromisoformat(d + "T09:30:00").replace(tzinfo=ZONE),
+            )
+        self.assertEqual(
+            [k for k in delivered if k.startswith("renew/")],
+            ["renew/A/2028-04-01/2", "renew/A/2028-04-01/1"],
         )
 
 
