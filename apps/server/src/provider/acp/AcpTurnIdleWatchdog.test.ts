@@ -1,4 +1,4 @@
-import { Deferred, Effect, Exit, Scope } from "effect";
+import { Deferred, Effect, Exit, Fiber, Scope } from "effect";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -169,6 +169,37 @@ describe("forkAcpTurnIdleWatchdog", () => {
 
     const fired = await Effect.runPromise(program);
     expect(fired).toBe(false);
+  });
+
+  it("enforces a selected run deadline even while activity keeps the idle timer fresh", async () => {
+    const deadline = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const scope = yield* Effect.scope;
+          let elapsed = false;
+          const fiber = yield* forkAcpTurnIdleWatchdog({
+            scope: yield* Scope.fork(scope, "sequential"),
+            deadline: {
+              at: 0,
+              onElapsed: () =>
+                Effect.sync(() => {
+                  elapsed = true;
+                }),
+            },
+            idleTimeoutMs: 60_000,
+            checkIntervalMs: 1,
+            isTurnActive: () => true,
+            isAwaitingHuman: () => false,
+            lastActivityAt: Date.now,
+            touchActivity: () => {},
+            onIdleTimeout: () => Effect.die("unexpected idle timeout"),
+          });
+          yield* Fiber.join(fiber);
+          return elapsed;
+        }),
+      ),
+    );
+    expect(deadline).toBe(true);
   });
 
   it("uses the live timeout override for provider work hidden from the parent stream", async () => {

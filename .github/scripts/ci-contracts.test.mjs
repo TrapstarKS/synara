@@ -68,12 +68,12 @@ test("install scopes preserve lifecycle limits and the scripts workspace links",
   assert.ok(setup.includes("full) bun install --frozen-lockfile --concurrent-scripts=1"));
   assert.ok(
     setup.includes(
-      "static) bun install --frozen-lockfile --concurrent-scripts=1 --filter './' --filter '@synara/scripts'",
+      "static) bun install --frozen-lockfile --filter './' --filter '@synara/scripts' --concurrent-scripts=1",
     ),
   );
   assert.ok(
     setup.includes(
-      "runtime) bun install --frozen-lockfile --concurrent-scripts=1 --filter '!@synara/marketing'",
+      "runtime) bun install --frozen-lockfile --filter '!@synara/marketing' --concurrent-scripts=1",
     ),
   );
   assert.ok(!setup.includes("--ignore-scripts"));
@@ -85,8 +85,6 @@ test("install scopes preserve lifecycle limits and the scripts workspace links",
 });
 test("shared TypeScript patches have one postinstall owner and propagate failures", () => {
   const root = JSON.parse(read("../../package.json"));
-  const scripts = JSON.parse(read("../../scripts/package.json"));
-  assert.equal(scripts.scripts["patch:typescript"], "effect-language-service patch");
   for (const path of [
     "../../apps/web/package.json",
     "../../apps/server/package.json",
@@ -113,7 +111,7 @@ test("shared TypeScript patches have one postinstall owner and propagate failure
       [
         "-e",
         "-c",
-        `bun() { printf 'legacy:%s\\n' "$*"; return "$LEGACY_EXIT"; }
+        `node() { printf 'legacy:%s\\n' "$*"; return "$LEGACY_EXIT"; }
 effect-tsgo() { printf 'native:%s\\n' "$*"; return "$NATIVE_EXIT"; }
 ${root.scripts.postinstall}`,
       ],
@@ -124,7 +122,7 @@ ${root.scripts.postinstall}`,
     );
     assert.equal(result.status, Number(legacyExit) || Number(nativeExit), result.stderr);
     assert.deepEqual(result.stdout.trim().split("\n"), [
-      "legacy:run --cwd scripts patch:typescript",
+      "legacy:scripts/patch-workspace-typescript.ts",
       ...(legacyExit === "0"
         ? ["native:patch --typescript --typescript-package @typescript/native"]
         : []),
@@ -222,7 +220,7 @@ test("Windows install uses the runner-volume cache without changing other platfo
     assert.ok(result.stdout.includes(`cache=${expectedCache}\n`), platform);
     assert.ok(
       result.stdout.includes(
-        "arg=install\narg=--frozen-lockfile\narg=--concurrent-scripts=1\narg=--filter\narg=!@synara/marketing\n",
+        "arg=install\narg=--frozen-lockfile\narg=--filter\narg=!@synara/marketing\narg=--concurrent-scripts=1\n",
       ),
       platform,
     );

@@ -11,9 +11,9 @@ deleting production data.
 logical file sizes for managed worktrees, conversations and attachments, logs,
 generated icon caches, recovery snapshots and other instance data. Other computers,
 cloud storage and external provider homes are not included. A bounded or unreadable
-scan is marked incomplete; its totals are a lower bound.
+scan is marked incomplete; its totals are a lower bound. Details list the largest items first. Open this panel on the host computer using its owner session. After a connection failure during cleanup, Synara obtains a fresh inventory and requires you to review it before another removal.
 
-Choose 30, 60 or 90 days, then **Free up space** to review and select items. Scanning
+Choose 30, 60 or 90 days, then **Free up space** to review all eligible items. Expand a category to review and clean just that category. Scanning
 and refreshing do not delete anything. Cleanup requires confirmation and only accepts
 the server-issued item IDs from that preview; previews expire after ten minutes.
 

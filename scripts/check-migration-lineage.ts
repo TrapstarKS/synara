@@ -128,6 +128,8 @@ const HANDLED_RELEASED_DIVERGENCES: readonly MigrationLineageAllowance[] = [
   { id: 142, name: "AuthAccessOrigin" },
   { id: 143, name: "UsageAnalyticsDeletedTokens" },
   { id: 144, name: "ProjectionThreadsPullRequestLinks" },
+  { id: 145, name: "ProjectionThreadSessionSteering" },
+  { id: 146, name: "AgentGatewayOperationWaves" },
 ];
 
 const entriesBlockPattern = /export const migrationEntries\s*=\s*\[([\s\S]*?)\]\s*as const;/u;

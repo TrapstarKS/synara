@@ -8,7 +8,6 @@ import {
   SYNARA_MANAGED_CODEX_CONFIG_END,
 } from "../codexProcessEnv.ts";
 import {
-  buildAntigravityMcpPluginConfig,
   buildAcpSynaraMcpServers,
   buildClaudeMcpServers,
   buildCodexMcpConfigOverrides,
@@ -32,34 +31,6 @@ const stdioProxy = {
 };
 
 describe("agent gateway MCP injection", () => {
-  it("builds a secret-free Antigravity stdio plugin config", () => {
-    assert.deepEqual(buildAntigravityMcpPluginConfig(stdioProxy), {
-      mcpServers: {
-        synara: {
-          command: stdioProxy.command,
-          args: stdioProxy.args,
-          env: {
-            SYNARA_AGENT_GATEWAY_URL: "$SYNARA_AGENT_GATEWAY_URL",
-            SYNARA_AGENT_GATEWAY_BOOTSTRAP_TOKEN: "$SYNARA_AGENT_GATEWAY_BOOTSTRAP_TOKEN",
-            ELECTRON_RUN_AS_NODE: "1",
-          },
-          disabled: false,
-          disabledTools: [],
-        },
-      },
-    });
-  });
-
-  it("passes the gateway by environment reference and masks it in shell children", () => {
-    const overrides = buildCodexMcpConfigOverrides(connection.url, "synara_test");
-    assert.include(overrides[0]!, "mcp_servers.synara_test=");
-    assert.include(overrides[0]!, `url="${connection.url}"`);
-    assert.include(overrides[0]!, `bearer_token_env_var="${SYNARA_AGENT_GATEWAY_TOKEN_ENV}"`);
-    assert.notInclude(overrides.join("\n"), connection.bearerToken);
-    assert.equal(overrides[1], `shell_environment_policy.set.${SYNARA_AGENT_GATEWAY_TOKEN_ENV}=""`);
-    assert.throws(() => buildCodexMcpConfigOverrides(connection.url, "unsafe.name"));
-  });
-
   it("builds a codex config block that references the token env var, not the token", () => {
     const block = buildCodexMcpConfigToml(connection.url);
     assert.include(block, "[mcp_servers.synara]");

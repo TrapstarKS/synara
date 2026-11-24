@@ -972,6 +972,12 @@ export function resolveAntigravityPrintTimeout(
   );
 }
 
+export function antigravityTurnTimeoutMs(options: AntigravityModelOptions | undefined): number {
+  const value = resolveAntigravityPrintTimeout(options);
+  const parts = ANTIGRAVITY_PRINT_TIMEOUT_PATTERN.exec(value);
+  return parts ? (Number(parts[1] ?? 0) * 60 + Number(parts[2] ?? 0)) * 60_000 : 0;
+}
+
 export function normalizeAntigravityModelOptions(
   model: string | null | undefined,
   modelOptions: AntigravityModelOptions | null | undefined,

@@ -220,6 +220,7 @@ export function forkAcpAdapterTurnIdleWatchdog(input: {
   };
   readonly turnId: TurnId;
   readonly idleTimeoutMs: number;
+  readonly deadline?: { at: number; onElapsed: () => Effect.Effect<void> };
   readonly currentIdleTimeoutMs?: () => number;
   readonly checkIntervalMs: number;
   readonly onIdleTimeout: (idleMs: number) => Effect.Effect<void>;
@@ -227,6 +228,7 @@ export function forkAcpAdapterTurnIdleWatchdog(input: {
   const { context } = input;
   return forkAcpTurnIdleWatchdog({
     idleTimeoutMs: input.idleTimeoutMs,
+    ...(input.deadline ? { deadline: input.deadline } : {}),
     ...(input.currentIdleTimeoutMs ? { currentIdleTimeoutMs: input.currentIdleTimeoutMs } : {}),
     checkIntervalMs: input.checkIntervalMs,
     scope: context.scope,

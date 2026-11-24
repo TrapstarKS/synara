@@ -27,6 +27,8 @@ it.layer(NodeServices.layer)("stageDesktopRuntimeResources", (it) => {
       const bundleOnlyFiles = [
         "dmgly/assets/dmg-background.png",
         "dmgly/assets/app-icon.png",
+        "cua-driver/cua-driver",
+        "cloudflared/cloudflared",
         "localizations/zh-Hans.lproj/InfoPlist.strings",
       ];
       const retiredArchive = "codex-luna-max-fast-aarch64-apple-darwin.tar.gz";
@@ -52,6 +54,8 @@ it.layer(NodeServices.layer)("stageDesktopRuntimeResources", (it) => {
       assert.equal(yield* fs.exists(path.join(runtimeResources, "dmgly")), false);
       assert.equal(yield* fs.exists(path.join(runtimeResources, retiredArchive)), false);
       assert.equal(yield* fs.exists(path.join(runtimeResources, "localizations")), false);
+      assert.equal(yield* fs.exists(path.join(runtimeResources, "cua-driver")), false);
+      assert.equal(yield* fs.exists(path.join(runtimeResources, "cloudflared")), false);
       for (const file of bundleOnlyFiles) {
         assert.equal(
           yield* fs.readFileString(path.join(buildResources, file)),

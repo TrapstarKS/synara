@@ -43,6 +43,7 @@ export function isAcpTurnProgressEventTag(tag: string): boolean {
 export interface AcpTurnIdleWatchdogParams {
   /** How long the turn may go without any inbound ACP activity before it is force-failed. */
   readonly idleTimeoutMs: number;
+  readonly deadline?: { at: number; onElapsed: () => Effect.Effect<void> };
   /** Optional live override for work whose liveness is known outside the parent ACP stream. */
   readonly currentIdleTimeoutMs?: () => number;
   /** Cadence at which the watchdog re-evaluates idle progress. */
@@ -135,6 +136,10 @@ export const forkAcpTurnIdleWatchdog = (
           idleTimeoutMs: currentIdleTimeoutMs,
         });
         if (decision === "stop") {
+          return;
+        }
+        if (params.deadline && Date.now() >= params.deadline.at) {
+          yield* params.deadline.onElapsed();
           return;
         }
         if (decision === "touch") {

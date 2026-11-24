@@ -1616,7 +1616,43 @@ describe("ClaudeAdapterLive", () => {
     }).pipe(Effect.provideService(Random.Random, makeDeterministicRandomService())),
   );
 
-  it.effect("forwards Sonnet 5 ultracode as xhigh plus the Claude Code setting", () => {
+  it.effect.each([
+    {
+      label: "Sonnet 5 ultracode becomes xhigh plus the Claude Code setting",
+      model: "claude-sonnet-5",
+      options: { effort: "ultracode" },
+      settings: { effortLevel: "xhigh", ultracode: true },
+    },
+    {
+      label: "adaptive effort is ignored for Haiku 4.5",
+      model: "claude-haiku-4-5",
+      options: { effort: "high" },
+    },
+    {
+      label: "thinking toggle reaches SDK settings for Haiku 4.5",
+      model: "claude-haiku-4-5",
+      options: { thinking: false },
+      settings: { alwaysThinkingEnabled: false },
+    },
+    {
+      label: "thinking toggle is ignored for non-Haiku models",
+      model: "claude-sonnet-4-6",
+      options: { thinking: false },
+      settings: {},
+    },
+    {
+      label: "fast mode reaches SDK settings for Opus",
+      model: "claude-opus-4-6",
+      options: { fastMode: true },
+      settings: { fastMode: true },
+    },
+    {
+      label: "fast mode is ignored for non-Opus models",
+      model: "claude-sonnet-4-6",
+      options: { fastMode: true },
+      settings: {},
+    },
+  ] as const)("model options: $label", ({ model, options, ...expected }) => {
     const harness = makeHarness();
     return Effect.gen(function* () {
       const adapter = yield* ClaudeAdapter;
@@ -1638,7 +1674,6 @@ describe("ClaudeAdapterLive", () => {
       assert.equal(createInput?.options.effort, undefined);
       assert.deepEqual(createInput?.options.settings, {
         bashOutputMaxChars: 12_000,
-        autoCompactEnabled: true,
         autoCompactWindow: 200_000,
         effortLevel: "xhigh",
         ultracode: true,
@@ -1694,7 +1729,6 @@ describe("ClaudeAdapterLive", () => {
       const createInput = harness.getLastCreateQueryInput();
       assert.deepEqual(createInput?.options.settings, {
         bashOutputMaxChars: 12_000,
-        autoCompactEnabled: true,
         alwaysThinkingEnabled: false,
       });
     }).pipe(
@@ -1723,7 +1757,6 @@ describe("ClaudeAdapterLive", () => {
       const createInput = harness.getLastCreateQueryInput();
       assert.deepEqual(createInput?.options.settings, {
         bashOutputMaxChars: 12_000,
-        autoCompactEnabled: true,
         autoCompactWindow: 200_000,
       });
     }).pipe(
@@ -1752,7 +1785,6 @@ describe("ClaudeAdapterLive", () => {
       const createInput = harness.getLastCreateQueryInput();
       assert.deepEqual(createInput?.options.settings, {
         bashOutputMaxChars: 12_000,
-        autoCompactEnabled: true,
         autoCompactWindow: 200_000,
         fastMode: true,
       });
@@ -1836,7 +1868,6 @@ describe("ClaudeAdapterLive", () => {
       const createInput = harness.getLastCreateQueryInput();
       assert.deepEqual(createInput?.options.settings, {
         bashOutputMaxChars: 12_000,
-        autoCompactEnabled: true,
         autoCompactWindow: 200_000,
       });
     }).pipe(
@@ -10811,7 +10842,7 @@ await agent("Draft the spec", { label: "delta-agent", phase: "Two" });
     );
   });
 
-  it.effect("enables auto-compaction pinned to the default 200k window", () => {
+  it.effect("lets the Claude profile control automatic and idle compaction", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {
       const adapter = yield* ClaudeAdapter;
@@ -10826,10 +10857,12 @@ await agent("Draft the spec", { label: "delta-agent", phase: "Two" });
         runtimeMode: "full-access",
       });
 
-      const settings = harness.getLastCreateQueryInput()?.options.settings;
-      assert.ok(settings && typeof settings === "object");
-      assert.equal((settings as { autoCompactEnabled?: boolean }).autoCompactEnabled, true);
-      assert.equal((settings as { autoCompactWindow?: number }).autoCompactWindow, 200_000);
+      const options = harness.getLastCreateQueryInput()?.options;
+      assert.sameMembers(options?.settingSources ?? [], ["user", "project", "local"]);
+      assert.deepEqual(options?.settings, {
+        bashOutputMaxChars: 12_000,
+        autoCompactWindow: 200_000,
+      });
 
       const configuredEvent = yield* Fiber.join(configuredEventFiber);
       assert.equal(configuredEvent._tag, "Some");

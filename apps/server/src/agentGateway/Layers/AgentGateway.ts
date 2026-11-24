@@ -636,6 +636,11 @@ export const makeAgentGateway = Effect.gen(function* () {
             description:
               "Durably wait for this batch's exact initial messages and continue the creator once with all results. Returns immediately; finish your response when independent work is done. Each entry may override this setting.",
           },
+          resumeCreatorOnComplete: {
+            type: "boolean",
+            description:
+              "Resume this same local thread once all initial runs finish, if the creating turn still owns it. Use only when the user asks for asynchronous continuation.",
+          },
           threads: {
             type: "array",
             minItems: 1,
@@ -708,6 +713,11 @@ export const makeAgentGateway = Effect.gen(function* () {
             type: "boolean",
             description:
               "Durably wait for this exact initial message and continue this creator once with the result. Returns immediately; finish this response when independent work is done.",
+          },
+          resumeCreatorOnComplete: {
+            type: "boolean",
+            description:
+              "Resume this same local thread once the initial run finishes. Use only when the user asks for asynchronous continuation.",
           },
           notifyCreatorOnComplete: {
             type: "boolean",
@@ -792,6 +802,9 @@ export const makeAgentGateway = Effect.gen(function* () {
         return createWithHubQueue(
           decodeCreateThreadsInput({
             requestId: readStringArg(args, "requestId", { required: true }),
+            ...(args.resumeCreatorOnComplete === undefined
+              ? {}
+              : { resumeCreatorOnComplete: args.resumeCreatorOnComplete }),
             threads: [spec],
           }),
           context,

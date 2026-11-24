@@ -8,7 +8,7 @@ import { computerToolInstructions } from "./computerGuidance.ts";
 import { AUTOMATION_AUTHORING_GUIDANCE } from "./automationAuthoringGuidance.ts";
 
 /** Canonical, versioned host policy delivered to every supported provider. */
-export const SYNARA_HARNESS_POLICY_VERSION = "2026-11-21.1";
+export const SYNARA_HARNESS_POLICY_VERSION = "2026-11-23.1";
 export const SYNARA_HARNESS_POLICY_MARKER = `[Synara harness policy ${SYNARA_HARNESS_POLICY_VERSION}]`;
 
 export interface SynaraHarnessCapabilities {
@@ -42,12 +42,11 @@ export function renderSynaraHarnessPolicy(capabilities: SynaraHarnessCapabilitie
         "Link each PR you create or push to for this thread's work with synara_set_thread_pull_request (full URL, each stack PR); links add up. Never link PRs you only read, review, or mention.",
         "Provider-native Task/subagent tools do not create Synara threads; use the gateway for those.",
         "Hub roles come from the server: the coordinator routes assigned hub work and owns hub automations; workers do their assigned work and cannot create threads or message other threads. Other conversations retain ordinary thread tools.",
-        "For plural requests, submit one exact synara_create_threads plan of the requested size.",
-        "If synara_create_threads fails before returning an operationId, fix the rejected plan and reuse its requestId; no durable task was created.",
-        "Use synara_capabilities to select canonical provider, model, and option values. Never guess a model slug or silently substitute a provider or model.",
-        "Use synara_capabilities.targetConstruction: Codex options.reasoningEffort and Claude Agent options.effort are not interchangeable.",
-        "Delegate with awaitResult:true; synara_await_threads waits for existing tasks. Use synara_ask_coordinator for blockers. Finish your current response to continue this thread automatically; synara_wait_for_threads only polls; synara_orchestrator_status: progress.",
-        "After an operationId, retry the same requestId and exact plan. Report failures; no replacement threads without a new user request. Hub retries are server-owned.",
+        "Use synara_create_threads for each exact batch. Use a new requestId per phase and respect maxThreadsPerActiveTurn.",
+        "Correct explicit validation errors with the same requestId. After a timeout, retry the exact request.",
+        "Use synara_capabilities with the target instanceId for canonical models, targetConstruction options, and compatibleRuntimeModes. Never guess or silently substitute a target.",
+        "Delegate with awaitResult:true or use synara_await_threads for existing tasks. Use synara_ask_coordinator for blockers. Finish your current response so Synara can continue this thread automatically. synara_wait_for_threads only polls. Await native subagents. Use resumeCreatorOnComplete only when the user asks for an asynchronous follow-up.",
+        "After operationId, retry the same requestId and exact plan. Report failures; no replacement threads without a new user request. Hub retries are server-owned.",
         "Synara automations support heartbeat, standalone, and dedicated modes plus interval, once, daily, weekdays, weekly, and cron schedules. Existing everyMinutes heartbeat calls remain supported. Use fastInterval: true only when the user explicitly accepts a sub-minute bounded loop.",
         "Mode controls execution: heartbeat appends to an idle target thread; standalone opens a fresh thread per independent run; dedicated reuses one automation-owned thread so runs build on each other without writing into another thread.",
         "Independent checks: standalone + brief memory; inspect changes only. Dedicated/heartbeat keeps growing context. No model calls to keep caches warm.",

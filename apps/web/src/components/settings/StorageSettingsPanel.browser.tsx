@@ -4,7 +4,7 @@ import type { ServerStorageUsageResult } from "@synara/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
-import { render } from "vitest-browser-react";
+import { cleanup, render } from "vitest-browser-react";
 
 const api = vi.hoisted(() => ({
   getStorageUsage: vi.fn(),
@@ -83,9 +83,9 @@ beforeEach(() => {
   api.listWorktrees.mockReset();
 });
 
-afterEach(() => {
+afterEach(async () => {
+  await cleanup();
   clients.splice(0).forEach((client) => client.clear());
-  document.body.innerHTML = "";
   document.documentElement.className = originalTheme;
 });
 
@@ -189,20 +189,63 @@ it("requires acknowledgement and removes only selected eligible IDs from the rev
   expect(api.listWorktrees).not.toHaveBeenCalled();
 });
 
-it("keeps the reviewed selection open after a failed cleanup", async () => {
-  api.cleanupStorage.mockRejectedValueOnce(new Error("The scan expired. Refresh and try again."));
+it("refreshes an uncertain cleanup and requires a new review without resending it", async () => {
+  api.getStorageUsage
+    .mockResolvedValueOnce(usage)
+    .mockResolvedValue({ ...usage, scanId: "scan-2" });
+  api.cleanupStorage.mockRejectedValueOnce(
+    Object.assign(new Error("connection interrupted"), { code: "WS_REQUEST_RECONNECTED" }),
+  );
   await mount();
-  await expect.element(page.getByRole("button", { name: "Free up space…" })).toBeEnabled();
-  await page.getByRole("button", { name: "Free up space…" }).click();
-  await page.getByRole("checkbox", { name: "I understand this cleanup cannot be undone." }).click();
+  const open = page.getByRole("button", { name: "Free up space…" });
+  await open.click();
+  const consent = page.getByRole("checkbox", {
+    name: "I understand this cleanup cannot be undone.",
+  });
+  await consent.click();
   await page.getByRole("button", { name: "Remove 2 items" }).click();
-  await expect.element(page.getByRole("alertdialog")).toBeVisible();
+  await expect.element(page.getByRole("alertdialog")).not.toBeInTheDocument();
+  await expect.element(page.getByRole("alert")).toHaveTextContent("Review the refreshed inventory");
+  await open.click();
+  await expect.element(consent).not.toBeChecked();
+  expect(api.cleanupStorage).toHaveBeenCalledTimes(1);
+  await consent.click();
+  await page.getByRole("button", { name: "Remove 2 items" }).click();
+  await vi.waitFor(() =>
+    expect(api.cleanupStorage).toHaveBeenLastCalledWith({
+      scanId: "scan-2",
+      itemIds: ["old-tree", "old-log"],
+    }),
+  );
+});
+
+it("explains owner-only storage without retrying a paired client", async () => {
+  api.getStorageUsage.mockRejectedValue(
+    new Error("Owner authorization is required for this operation."),
+  );
+  await mount();
   await expect
     .element(page.getByRole("alert"))
-    .toHaveTextContent("The scan expired. Refresh and try again.");
+    .toHaveTextContent("on the computer that hosts this workspace");
+  expect(api.getStorageUsage).toHaveBeenCalledTimes(1);
+});
+
+it("limits a category review to its eligible files", async () => {
+  await mount();
+  await page.getByRole("button", { name: /^Worktrees/ }).click();
+  await page.getByRole("button", { name: /^Review .+ for cleanup/ }).click();
+  const review = page.getByRole("alertdialog");
   await expect
-    .element(page.getByRole("checkbox", { name: "Select /home/me/.synara/worktrees/old" }))
-    .toBeChecked();
-  await page.getByRole("button", { name: "Cancel" }).click();
-  await expect.element(page.getByRole("alertdialog")).not.toBeInTheDocument();
+    .element(review.getByRole("checkbox", { name: /server.log/ }))
+    .not.toBeInTheDocument();
+  await review
+    .getByRole("checkbox", { name: "I understand this cleanup cannot be undone." })
+    .click();
+  await review.getByRole("button", { name: "Remove 1 item" }).click();
+  await vi.waitFor(() =>
+    expect(api.cleanupStorage).toHaveBeenCalledExactlyOnceWith({
+      scanId: "scan-1",
+      itemIds: ["old-tree"],
+    }),
+  );
 });

@@ -14,6 +14,8 @@ import DurableProviderCommandDeliveryMigration from "./Migrations/064_DurablePro
 import ProjectionThreadsGatewayProvenanceMigration from "./Migrations/071_ProjectionThreadsGatewayProvenance.ts";
 import ProjectPullRequestPinsMigration from "./Migrations/069_ProjectPullRequestPins.ts";
 import PullRequestAutoFixMigration from "./Migrations/130_PullRequestAutoFix.ts";
+import UsageLimitRecoveryMigration from "./Migrations/141_ProjectionThreadsUsageLimitRecovery.ts";
+import SessionSteeringMigration from "./Migrations/145_ProjectionThreadSessionSteering.ts";
 import ForkSourceMessageMigration from "./Migrations/134_ProjectionThreadsForkSourceMessage.ts";
 import WorkspaceInitializationMigration from "./Migrations/133_ProjectionTurnsWorkspaceInitialization.ts";
 import SpacesMigration from "./Migrations/079_Spaces.ts";
@@ -72,6 +74,28 @@ const tableIndexNames = (sql: SqlClient.SqlClient, tableName: string) =>
   sql<{ readonly name: string }>`
     SELECT name FROM pragma_index_list(${tableName})
   `.pipe(Effect.map((rows) => rows.map((row) => row.name)));
+
+it.effect(
+  "preserves existing provider sessions and negotiated values when the steering migration replays",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ toMigrationInclusive: 163 });
+      yield* sql`INSERT INTO projection_thread_sessions (thread_id, status, provider_name, updated_at)
+      VALUES ('original-thread', 'ready', 'antigravity', '2026-11-22')`;
+      yield* runMigrations();
+      const read = () => sql`SELECT thread_id, status, supports_native_turn_steering
+      FROM projection_thread_sessions WHERE thread_id = 'original-thread'`;
+      assert.deepStrictEqual(yield* read(), [
+        { thread_id: "original-thread", status: "ready", supports_native_turn_steering: null },
+      ]);
+      yield* sql`UPDATE projection_thread_sessions SET supports_native_turn_steering = 1 WHERE thread_id = 'original-thread'`;
+      yield* SessionSteeringMigration;
+      assert.deepStrictEqual(yield* read(), [
+        { thread_id: "original-thread", status: "ready", supports_native_turn_steering: 1 },
+      ]);
+    }).pipe(Effect.provide(NodeSqliteClient.layerMemory())),
+);
 
 layer("reconcileMigrationLineage", (it) => {
   // An imported database whose tracker high-water
@@ -160,6 +184,41 @@ layer("reconcileMigrationLineage", (it) => {
         yield* ForkSourceMessageMigration;
         assert.deepStrictEqual(yield* read(), [{ title: "Keep this", cutoff: "chosen-message" }]);
       }),
+  );
+
+  it.effect("upgrades the released main tracker gap without losing usage-limit recovery", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ toMigrationInclusive: 135 });
+      // Released main reserved Remote's slots 136–140 and applied the common migration at 141.
+      yield* UsageLimitRecoveryMigration;
+      yield* sql`INSERT INTO effect_sql_migrations (migration_id, name)
+        VALUES (141, 'ProjectionThreadsUsageLimitRecovery')`;
+      yield* sql`INSERT INTO projection_threads (
+        thread_id, project_id, title, created_at, updated_at, usage_limit_recovery_json,
+        usage_limit_recovery_source_json, usage_limit_recovery_cancelled_at,
+        usage_limit_recovery_cancelled_turn_id, usage_limit_recovery_last_reset_at
+      ) VALUES ('main-upgrade', 'project', 'Keep this', '2026-10-31', '2026-10-31',
+        '{"id":"recovery-sentinel"}', '{"turnId":"turn-sentinel"}',
+        'cancelled-sentinel', 'turn-sentinel', 'reset-sentinel')`;
+      const read = () => sql`SELECT title, usage_limit_recovery_json,
+        usage_limit_recovery_source_json, usage_limit_recovery_cancelled_at,
+        usage_limit_recovery_cancelled_turn_id, usage_limit_recovery_last_reset_at
+        FROM projection_threads WHERE thread_id = 'main-upgrade'`;
+      const before = yield* read();
+
+      const executed = yield* runMigrations();
+      assert.deepStrictEqual(
+        executed.map(([id]) => id),
+        migrationEntries.filter(([id]) => id >= 136).map(([id]) => id),
+      );
+      assert.deepStrictEqual(yield* read(), before);
+      assert.deepStrictEqual(
+        (yield* trackerRows(sql)).map((row) => [row.migration_id, row.name]),
+        migrationEntries.map(([id, name]) => [id, name]),
+      );
+      assert.deepStrictEqual(yield* runMigrations(), []);
+    }).pipe(Effect.provide(NodeSqliteClient.layerMemory())),
   );
 
   it.effect("leaves a healthy tracker alone", () =>
@@ -788,6 +847,8 @@ managedAttachmentsLegacyLayer("managed attachment migration after private migrat
         [161, "ProjectAgentConnectorGrants"],
         [162, "UsageAnalyticsDeletedTokens"],
         [163, "ProjectionThreadsPullRequestLinks"],
+        [164, "ProjectionThreadSessionSteering"],
+        [165, "AgentGatewayOperationWaves"],
       ]);
 
       const tracker = yield* trackerRows(sql);
@@ -903,6 +964,8 @@ managedAttachmentsLegacyLayer("managed attachment migration after private migrat
           { migration_id: 161, name: "ProjectAgentConnectorGrants" },
           { migration_id: 162, name: "UsageAnalyticsDeletedTokens" },
           { migration_id: 163, name: "ProjectionThreadsPullRequestLinks" },
+          { migration_id: 164, name: "ProjectionThreadSessionSteering" },
+          { migration_id: 165, name: "AgentGatewayOperationWaves" },
         ],
       );
       const groupConfigColumns = yield* sql<{ readonly name: string }>`
@@ -1102,6 +1165,8 @@ agentGatewayRetentionLegacyLayer(
           [161, "ProjectAgentConnectorGrants"],
           [162, "UsageAnalyticsDeletedTokens"],
           [163, "ProjectionThreadsPullRequestLinks"],
+          [164, "ProjectionThreadSessionSteering"],
+          [165, "AgentGatewayOperationWaves"],
         ]);
 
         const columns = yield* sql<{ readonly name: string }>`
@@ -1260,6 +1325,8 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
         [161, "ProjectAgentConnectorGrants"],
         [162, "UsageAnalyticsDeletedTokens"],
         [163, "ProjectionThreadsPullRequestLinks"],
+        [164, "ProjectionThreadSessionSteering"],
+        [165, "AgentGatewayOperationWaves"],
       ]);
 
       const tracker = yield* trackerRows(sql);
@@ -1359,6 +1426,8 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
           [161, "ProjectAgentConnectorGrants"],
           [162, "UsageAnalyticsDeletedTokens"],
           [163, "ProjectionThreadsPullRequestLinks"],
+          [164, "ProjectionThreadSessionSteering"],
+          [165, "AgentGatewayOperationWaves"],
         ],
       );
 
@@ -1512,6 +1581,8 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
         [161, "ProjectAgentConnectorGrants"],
         [162, "UsageAnalyticsDeletedTokens"],
         [163, "ProjectionThreadsPullRequestLinks"],
+        [164, "ProjectionThreadSessionSteering"],
+        [165, "AgentGatewayOperationWaves"],
       ]);
 
       const tracker = yield* trackerRows(sql);
@@ -1607,6 +1678,8 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
           [161, "ProjectAgentConnectorGrants"],
           [162, "UsageAnalyticsDeletedTokens"],
           [163, "ProjectionThreadsPullRequestLinks"],
+          [164, "ProjectionThreadSessionSteering"],
+          [165, "AgentGatewayOperationWaves"],
         ],
       );
       const preservedSpaces = yield* sql<{ readonly spaceId: string }>`

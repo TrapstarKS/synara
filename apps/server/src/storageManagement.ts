@@ -29,6 +29,8 @@ const DAY_MS = 24 * 60 * 60 * 1_000;
 const SCAN_TTL_MS = 10 * 60 * 1_000;
 const MAX_SCANS = 8;
 const MAX_ITEMS = 2_000;
+const MAX_SCAN_BYTES = 1_048_576;
+const SCAN_BUDGET_MS = 60_000;
 const MAX_ENTRIES = 100_000;
 const MAX_DEPTH = 32;
 const CATEGORIES: ReadonlyArray<StorageCategoryId> = [
@@ -128,7 +130,7 @@ async function safePath(root: string, target: string): Promise<boolean> {
 
 async function measure(
   target: string,
-  budget: { remaining: number },
+  budget: { remaining: number; deadline?: number },
   excluded: ReadonlySet<string> = new Set(),
   allowInternalLinks = false,
 ): Promise<TreeInfo> {
@@ -138,7 +140,11 @@ async function measure(
   const hash = createHash("sha256");
   async function visit(filename: string, depth: number): Promise<void> {
     if (excluded.has(filename)) return;
-    if (--budget.remaining < 0 || depth > MAX_DEPTH) {
+    if (
+      --budget.remaining < 0 ||
+      depth > MAX_DEPTH ||
+      (budget.deadline !== undefined && Date.now() >= budget.deadline)
+    ) {
       incomplete = true;
       return;
     }
@@ -172,7 +178,16 @@ async function measure(
       } finally {
         await directory.close().catch(() => {});
       }
-      for (const name of names.toSorted()) await visit(path.join(filename, name), depth + 1);
+      for (const name of names.toSorted()) {
+        if (
+          budget.remaining <= 0 ||
+          (budget.deadline !== undefined && Date.now() >= budget.deadline)
+        ) {
+          incomplete = true;
+          break;
+        }
+        await visit(path.join(filename, name), depth + 1);
+      }
     } catch {
       incomplete = true;
       hash.update("unavailable");
@@ -196,22 +211,38 @@ async function children(directory: string, onTruncated: () => void = () => {}): 
     }
     return result.toSorted();
   } catch (cause) {
-    if (isMissing(cause)) return [];
-    throw cause;
+    if (!isMissing(cause)) onTruncated();
+    return [];
   }
 }
 
-async function worktreeOwners(threads: ReadonlyArray<ManagedWorktreeThreadRef>, target: string) {
-  const owners: ManagedWorktreeThreadRef[] = [];
+async function indexWorktreeOwners(threads: ReadonlyArray<ManagedWorktreeThreadRef>) {
+  const paths = new Map<string, string>();
+  const owners = new Map<string, ManagedWorktreeThreadRef[]>();
   for (const thread of threads) {
+    const linked = new Set<string>();
     for (const recorded of [thread.worktreePath, thread.associatedWorktreePath]) {
-      if (recorded && (await canonical(recorded)) === target) {
-        owners.push(thread);
-        break;
-      }
+      if (!recorded) continue;
+      const target = paths.get(recorded) ?? (await canonical(recorded));
+      paths.set(recorded, target);
+      linked.add(target);
+    }
+    for (const target of linked) {
+      const group = owners.get(target);
+      if (group) group.push(thread);
+      else owners.set(target, [thread]);
     }
   }
   return owners;
+}
+
+async function scanStat(filename: string, onTruncated: () => void) {
+  try {
+    return await fs.lstat(filename);
+  } catch (cause) {
+    if (!isMissing(cause)) onTruncated();
+    return null;
+  }
 }
 const ownerKey = (owners: ReadonlyArray<ManagedWorktreeThreadRef>) =>
   JSON.stringify(
@@ -252,7 +283,15 @@ export function makeStorageManagement(deps: Dependencies) {
       const ignored = yield* deps.git.execute({
         operation: "StorageManagement.worktreeIgnoredFiles",
         cwd: worktreePath,
-        args: ["ls-files", "--others", "--ignored", "--exclude-standard", "-z"],
+        args: [
+          "ls-files",
+          "--others",
+          "--ignored",
+          "--exclude-standard",
+          "--directory",
+          "--no-empty-directory",
+          "-z",
+        ],
         timeoutMs: 5_000,
         maxOutputBytes: 1_048_576,
       });
@@ -312,7 +351,8 @@ export function makeStorageManagement(deps: Dependencies) {
         const scanId = randomUUID();
         const candidates = new Map<string, Candidate>();
         const items: ServerStorageItem[] = [];
-        const budget = { remaining: MAX_ENTRIES };
+        const budget = { remaining: MAX_ENTRIES, deadline: now + SCAN_BUDGET_MS };
+        let payloadBytes = 0;
         let truncated = false;
         const add = (
           category: StorageCategoryId,
@@ -336,6 +376,11 @@ export function makeStorageManagement(deps: Dependencies) {
             canDelete: reason === null && !tree.incomplete,
             reason: tree.incomplete ? "unavailable" : reason,
           };
+          payloadBytes += Buffer.byteLength(JSON.stringify(item));
+          if (payloadBytes > MAX_SCAN_BYTES) {
+            truncated = true;
+            return;
+          }
           items.push(item);
           if (item.canDelete && extra)
             candidates.set(item.id, {
@@ -350,19 +395,51 @@ export function makeStorageManagement(deps: Dependencies) {
         const stateRoot = yield* io(() => canonical(deps.config.stateDir));
         const worktreesRoot = yield* io(() => canonical(deps.config.worktreesDir));
         const worktreesOwned = yield* io(() => ownedDirectory(baseRoot, deps.config.worktreesDir));
+        const markTruncated = () => {
+          truncated = true;
+        };
+        const scanLimitReached = () => {
+          if (
+            budget.remaining > 0 &&
+            Date.now() < budget.deadline &&
+            items.length < MAX_ITEMS &&
+            payloadBytes <= MAX_SCAN_BYTES
+          )
+            return false;
+          markTruncated();
+          return true;
+        };
         const worktrees = worktreesOwned
           ? yield* listManagedWorktrees({
               worktreesDir: worktreesRoot,
               git: deps.git,
-            })
+            }).pipe(
+              Effect.timeout(15_000),
+              Effect.catch(() => {
+                markTruncated();
+                return Effect.succeed([]);
+              }),
+            )
           : [];
-        const threads = yield* deps.snapshotQuery.listManagedWorktreeThreads();
+        const ownersByPath = worktrees.length
+          ? yield* deps.snapshotQuery
+              .listManagedWorktreeThreads()
+              .pipe(Effect.flatMap((threads) => io(() => indexWorktreeOwners(threads))))
+          : new Map<string, ManagedWorktreeThreadRef[]>();
         for (const entry of worktrees.slice(0, MAX_ITEMS)) {
+          if (scanLimitReached()) break;
           const tree = yield* io(() => measure(entry.path, budget, undefined, true));
-          const owners = yield* io(() => worktreeOwners(threads, entry.path));
-          let reason = ownerReason(owners, cutoff);
+          const owners = ownersByPath.get(entry.path) ?? [];
+          let reason: StorageProtectionReason | null = tree.incomplete
+            ? "unavailable"
+            : ownerReason(owners, cutoff);
           if (!reason && tree.newestMs > cutoff) reason = "recent";
-          if (!reason && !(yield* io(() => safePath(worktreesRoot, entry.path))))
+          if (
+            !reason &&
+            !(yield* io(() => safePath(worktreesRoot, entry.path)).pipe(
+              Effect.catch(() => Effect.succeed(false)),
+            ))
+          )
             reason = "unavailable";
           if (
             !reason &&
@@ -385,18 +462,18 @@ export function makeStorageManagement(deps: Dependencies) {
           });
         }
         truncated ||= worktrees.length > MAX_ITEMS;
-        const unmanaged = yield* io(() =>
-          measure(
-            worktreesOwned ? worktreesRoot : deps.config.worktreesDir,
-            budget,
-            new Set(worktrees.map(({ path }) => path)),
-          ),
-        );
-        if (unmanaged.bytes > 0 || unmanaged.incomplete)
+        const unmanaged = (yield* io(() => scanStat(deps.config.worktreesDir, markTruncated)))
+          ? yield* io(() =>
+              measure(
+                worktreesOwned ? worktreesRoot : deps.config.worktreesDir,
+                budget,
+                new Set(worktrees.map(({ path }) => path)),
+              ),
+            )
+          : null;
+        if (unmanaged && (unmanaged.bytes > 0 || unmanaged.incomplete))
           add("worktrees", worktreesRoot, unmanaged, "unowned");
-        const markTruncated = () => {
-          truncated = true;
-        };
+
         if (!stateOwned)
           add(
             "other",
@@ -413,11 +490,13 @@ export function makeStorageManagement(deps: Dependencies) {
           const found: string[] = [];
           const visit = async (directory: string, depth: number): Promise<void> => {
             for (const filename of await children(directory, markTruncated)) {
-              if (found.length >= MAX_ITEMS) {
+              if (scanLimitReached() || found.length >= MAX_ITEMS) {
                 truncated = true;
                 break;
               }
-              const stat = await fs.lstat(filename);
+              budget.remaining--;
+              const stat = await scanStat(filename, markTruncated);
+              if (!stat) continue;
               if (stat.isDirectory() && !stat.isSymbolicLink() && depth < 5)
                 await visit(filename, depth + 1);
               else found.push(filename);
@@ -427,9 +506,11 @@ export function makeStorageManagement(deps: Dependencies) {
           return found;
         });
         for (const filename of logFiles) {
+          if (scanLimitReached()) break;
           const tree = yield* io(() => measure(filename, budget));
           const relative = path.relative(logsRoot, filename);
-          const stat = yield* io(() => fs.lstat(filename));
+          const stat = yield* io(() => scanStat(filename, markTruncated));
+          if (!stat) continue;
           const eligible =
             stat.isFile() &&
             /\.log\.[1-9]\d*$/.test(filename) &&
@@ -443,8 +524,10 @@ export function makeStorageManagement(deps: Dependencies) {
         for (const filename of stateOwned
           ? yield* io(() => children(iconsRoot, markTruncated))
           : []) {
+          if (scanLimitReached()) break;
           const tree = yield* io(() => measure(filename, budget));
-          const stat = yield* io(() => fs.lstat(filename));
+          const stat = yield* io(() => scanStat(filename, markTruncated));
+          if (!stat) continue;
           const eligible =
             stat.isFile() && /\.(?:png|ico|jpe?g|webp)$/i.test(filename) && tree.newestMs <= cutoff;
           add("caches", filename, tree, eligible ? null : "recent", {
@@ -453,13 +536,14 @@ export function makeStorageManagement(deps: Dependencies) {
           });
         }
         for (const filename of stateChildren) {
+          if (scanLimitReached()) break;
           if (
             [path.join(stateRoot, path.basename(deps.config.logsDir)), iconsRoot].includes(
               path.resolve(filename),
             )
           )
             continue;
-          const tree = yield* io(() => measure(filename, budget));
+          const tree = yield* io(() => measure(filename, budget, undefined, true));
           const category =
             path.resolve(filename) ===
               path.join(stateRoot, path.basename(deps.config.attachmentsDir)) ||
@@ -472,6 +556,7 @@ export function makeStorageManagement(deps: Dependencies) {
         for (const filename of yield* io(() =>
           children(managedWorktreeSnapshotsDir(deps.config.homeDir), markTruncated),
         )) {
+          if (scanLimitReached()) break;
           const belongs = yield* io(async () => {
             try {
               const manifestPath = path.join(filename, "snapshot.json");
@@ -506,10 +591,16 @@ export function makeStorageManagement(deps: Dependencies) {
             }
           });
           if (belongs)
-            add("snapshots", filename, yield* io(() => measure(filename, budget)), "read-only");
+            add(
+              "snapshots",
+              filename,
+              yield* io(() => measure(filename, budget, undefined, true)),
+              "read-only",
+            );
         }
         // Include instance-level state, excluding another channel's state and managed worktrees.
         for (const filename of yield* io(() => children(baseRoot, markTruncated))) {
+          if (scanLimitReached()) break;
           if (
             [
               stateRoot,
@@ -519,9 +610,15 @@ export function makeStorageManagement(deps: Dependencies) {
           )
             continue;
           if (["dev", "userdata"].includes(path.basename(filename))) continue;
-          add("other", filename, yield* io(() => measure(filename, budget)), "read-only");
+          add(
+            "other",
+            filename,
+            yield* io(() => measure(filename, budget, undefined, true)),
+            "read-only",
+          );
         }
-        scans.set(scanId, { createdAt: now, inactiveDays: input.inactiveDays, candidates });
+        const finishedAt = Date.now();
+        scans.set(scanId, { createdAt: finishedAt, inactiveDays: input.inactiveDays, candidates });
         const categories = CATEGORIES.map((id) => {
           const selected = items.filter((item) => item.category === id);
           return {
@@ -536,7 +633,7 @@ export function makeStorageManagement(deps: Dependencies) {
         });
         return {
           scanId,
-          scannedAt: new Date(now).toISOString(),
+          scannedAt: new Date(finishedAt).toISOString(),
           inactiveDays: input.inactiveDays,
           rootPath: baseRoot,
           totalBytes: categories.reduce((n, item) => n + item.totalBytes, 0),
@@ -595,7 +692,9 @@ export function makeStorageManagement(deps: Dependencies) {
                     const verify = Effect.gen(function* () {
                       if (!(yield* remove)) return false;
                       const threads = yield* deps.snapshotQuery.listManagedWorktreeThreads();
-                      const owners = yield* io(() => worktreeOwners(threads, candidate.item.path));
+                      const owners =
+                        (yield* io(() => indexWorktreeOwners(threads))).get(candidate.item.path) ??
+                        [];
                       if (
                         ownerKey(owners) !== candidate.ownerKey ||
                         ownerReason(owners, Date.now() - scan.inactiveDays * DAY_MS) !== null

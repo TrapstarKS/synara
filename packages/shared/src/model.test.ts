@@ -25,6 +25,7 @@ import {
   normalizeAntigravityModelOptions,
   normalizeAntigravityPrintTimeout,
   resolveAntigravityPrintTimeout,
+  antigravityTurnTimeoutMs,
   normalizeClaudeModelOptions,
   resolveNewestKnownClaudeFamilyModel,
   normalizeCursorModelOptions,
@@ -1135,6 +1136,8 @@ describe("Antigravity print timeout", () => {
   });
 
   it("falls back to the two-hour default for absent or invalid values", () => {
+    expect(antigravityTurnTimeoutMs({ printTimeout: "0" })).toBe(0);
+    expect(antigravityTurnTimeoutMs({ printTimeout: "1h30m" })).toBe(5_400_000);
     expect(resolveAntigravityPrintTimeout(undefined)).toBe("2h");
     expect(resolveAntigravityPrintTimeout({ printTimeout: "nope" })).toBe("2h");
     expect(resolveAntigravityPrintTimeout({ printTimeout: "0" })).toBe("0");

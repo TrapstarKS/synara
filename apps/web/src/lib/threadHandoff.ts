@@ -240,7 +240,7 @@ export function canCreateThreadHandoff(input: {
   return true;
 }
 
-/** Continuing in place supports native account transfers for Codex and Claude. */
+/** Codex and Claude preserve native sessions. Other accounts use transcript handoff. */
 export function canContinueThreadHandoff(input: {
   readonly sourceProvider: ProviderKind;
   readonly sourceProviderInstanceId?: ProviderInstanceId | null | undefined;
@@ -249,9 +249,8 @@ export function canContinueThreadHandoff(input: {
 }): boolean {
   if (input.targetProvider !== input.sourceProvider) return true;
   return (
-    (input.sourceProvider === "codex" || input.sourceProvider === "claudeAgent") &&
     (input.sourceProviderInstanceId ?? input.sourceProvider) !==
-      (input.targetProviderInstanceId ?? input.targetProvider)
+    (input.targetProviderInstanceId ?? input.targetProvider)
   );
 }
 

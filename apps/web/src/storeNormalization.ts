@@ -127,6 +127,7 @@ export function threadSessionsEqual(
   if (left == null || right == null) return false;
   return (
     left.provider === right.provider &&
+    left.supportsNativeTurnSteering === right.supportsNativeTurnSteering &&
     left.status === right.status &&
     left.orchestrationStatus === right.orchestrationStatus &&
     left.runtimeMode === right.runtimeMode &&
@@ -975,6 +976,9 @@ function readModelSessionFromThreadSession(
       previousThread?.runtimeMode ??
       incomingSession?.runtimeMode ??
       "full-access",
+    ...(previousSession.supportsNativeTurnSteering !== undefined
+      ? { supportsNativeTurnSteering: previousSession.supportsNativeTurnSteering }
+      : {}),
     activeTurnId: previousSession.activeTurnId ?? null,
     lastError: previousSession.lastError ?? null,
     updatedAt: previousSession.updatedAt,
@@ -1819,6 +1823,9 @@ export function normalizeThreadSession(
     status: toLegacySessionStatus(incoming.status),
     orchestrationStatus: incoming.status,
     runtimeMode: incoming.runtimeMode,
+    ...(incoming.supportsNativeTurnSteering !== undefined
+      ? { supportsNativeTurnSteering: incoming.supportsNativeTurnSteering }
+      : {}),
     activeTurnId: incoming.activeTurnId ?? undefined,
     createdAt: incoming.updatedAt,
     updatedAt: incoming.updatedAt,
@@ -1831,6 +1838,7 @@ export function normalizeThreadSession(
     previous.status === nextSession.status &&
     previous.orchestrationStatus === nextSession.orchestrationStatus &&
     previous.runtimeMode === nextSession.runtimeMode &&
+    previous.supportsNativeTurnSteering === nextSession.supportsNativeTurnSteering &&
     previous.activeTurnId === nextSession.activeTurnId &&
     previous.createdAt === nextSession.createdAt &&
     previous.updatedAt === nextSession.updatedAt &&

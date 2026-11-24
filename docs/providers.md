@@ -297,6 +297,26 @@ provider feature is supported through Synara.
 5. **Start a small test task.** Use a harmless objective in a test repository before relying on a
    newly configured provider for important work.
 
+### Devin CLI
+
+On the machine running Synara, check the installed CLI with `devin --version` and the default
+CLI account with `devin auth status`. If the CLI is signed out, run `devin auth login`. For a
+separate Synara account profile, use **Sign in** on that profile so Devin saves the login in
+the selected account environment.
+
+If a turn stalls, run `devin update`, then start a new Devin thread in Synara to launch the
+updated executable. Cognition's 3000.14.30821 stable release shortened stalled model stream
+retries from four minutes to 40 seconds. See the [Devin CLI changelog](https://docs.devin.ai/cli/changelog/stable).
+
+Synara passes its thread-scoped orchestration tools and granted connectors through ACP when
+creating or reopening a Devin session. Devin keeps using its own login, skills, and MCP settings.
+Call `synara_capabilities` from a Devin thread to inspect the available Orchestrator v2 targets
+and runtime modes. A coordinator can pre-approve recognized Synara MCP tools for one call.
+**Approval required** keeps command approval for tracked shell calls when Devin omits the
+type from its ACP permission request.
+On Windows, Synara prepares process tracking before launching Devin so Stop can verify that the
+CLI and its child processes have exited before Synara starts a replacement runtime.
+
 ## Enable or disable providers
 
 In **Settings → Providers → Enabled providers**, turn a provider off to hide it
@@ -344,6 +364,10 @@ Native Claude subagents keep their own reported reasoning effort. The sidebar an
 card use that saved value, including after reconnecting; a later model-only update does not
 replace it with the main conversation's effort. This metadata does not change the native
 worker's execution settings.
+Antigravity uses the active ACP session's model catalog when available. Its model picker keeps
+planner IDs distinct and shows the thinking levels each model advertises. Older runtimes use
+the CLI catalog. A saved planner that the session no longer offers requires a new selection.
+
 OMP's internal sub-agent roles are not user-selectable models. Synara discovers the runtime's
 model catalog without reading `modelRoles` from repository configuration. A stale saved `role:`
 selection that the runtime does not advertise requires an explicit model choice; Synara does
@@ -546,6 +570,21 @@ agent with `model: claude-opus-5-5` and instructs the launcher to omit the tool'
 `model` parameter, which would override the definition. This leaves the parent
 model and existing family-alias behavior unchanged. The selected Claude account
 must have access to Opus 5.5; the child displays the model reported by the runtime.
+Antigravity runs Google's official `agy acp` and uses the sign-in saved by the CLI.
+Use **Approval required** to review native permission requests in the conversation.
+**Full access** can grant a request once. Native Plan mode keeps its tool restrictions.
+Google documents personal Google sign-in for interactive, single-user development
+with eligible Gemini models. For automated Gemini workflows, use a Gemini API key
+or Gemini Enterprise. [Google ACP guidance](https://antigravity.google/docs/ide/extensions/acp/)
+
+Antigravity shows native questions in the composer, including in Full Access. For ACP
+sessions that identify Antigravity 1.5.0 or newer, steering sends the message to the active
+session and lets its child work continue. Older or unidentified runtimes use interrupt and queue.
+
+### Provider-native subagents
+
+Antigravity shows native launch roles and prompts in the transcript. Child details appear when
+the active provider profile records that the child belongs to that launch.
 
 Each subagent a Claude or Codex agent launches gets its own child thread under the task. Its
 brief, and any later message its launcher sends it on resume, opens the child thread as a
@@ -856,6 +895,9 @@ same account as the login. Imported directories and explicit environment values 
 These account environments block ambient API credentials; explicitly configured secrets remain
 available to managed sessions and the selected login process, and are never written into terminal shims.
 
+Antigravity account limits appear in **Settings → Usage**. Synara runs the official CLI quota
+report in the background with the selected account, using the sign-in already managed by Antigravity.
+
 On macOS, managed Claude accounts keep the system home and username for Keychain access.
 Separate `CLAUDE_CONFIG_DIR` and `CLAUDE_SECURESTORAGE_CONFIG_DIR` values isolate each account;
 login, chats, health checks, and usage use the same resolved account directories. Explicit home
@@ -894,19 +936,14 @@ launch tests use disposable CLI fixtures and do not authenticate personal accoun
 
 ## Antigravity run limits and context
 
-- **Run timeout.** Each Antigravity run passes `agy --print-timeout`. The model picker's **Timeout**
+- **Run timeout.** Synara enforces a time limit on each ACP turn. The model picker's **Timeout**
   row (Antigravity only) offers 15m, 30m, 1h, 2h (default), 4h, 8h, Unlimited and a custom
-  duration (`45m`, `3h`, `1h30m`, up to 168h). Unlimited maps to `--print-timeout 0`, which agy
-  documents as "wait until the turn completes". The choice is stored with the model's sticky
+  duration (`45m`, `3h`, `1h30m`, up to 168h). Unlimited removes the total run limit. ACP still checks for an unresponsive process. The selection is stored in the thread’s model
   options and applies to the next run; a running turn keeps the timeout it started with.
 - **Loop guard.** When agy issues the same tool call with identical arguments 8 times in a row,
   Synara posts a warning in the thread. It never stops the turn on its own.
-- **Context ring.** agy 1.5.3 reports per-call token usage in `stream-json` `step_update` records,
-  so the composer ring shows the latest call's token count. agy exposes no context-window size
-  (`agy models` lists only ids and names), so Synara shows no percentage and never guesses one; the
-  70/85/95% warnings appear only for providers that report a context limit.
-- **Compaction.** agy 1.5.3 has no compaction command or flag, so Synara offers no compact action
-  for Antigravity. Start a new thread or hand off when a conversation grows too long.
+- **Context ring.** The composer displays the token count reported by ACP. A percentage is available when the CLI also reports the context window size.
+- **Compaction.** Synara does not expose a manual compact action for Antigravity.
 - **Quota.** The account quota is a separate meter in the usage panel and is unrelated to the
   context ring.
 
@@ -1069,9 +1106,21 @@ Sources: [OpenAI app-server documentation](https://developers.openai.com/codex/a
 
 ## Passive results from delegated tasks
 
+Use `synara_capabilities` with `instanceId` for a specific provider account's catalog. The
+response lists `runtimeModes` and `compatibleRuntimeModes` for the caller. The Agent Gateway
+requires Full access to delegate to Antigravity. The gateway enforces this before creating
+a thread or worktree. An external OpenCode
+server configured by URL does not receive the thread-scoped Synara MCP credential.
+
+Ordinary Synara threads may submit successive creation batches in the same active turn, up
+to 20 tasks across all batches on that destination. Use a new `requestId` for each phase and
+repeat the exact ID and arguments for a retry. Hub work continues to use its existing durable
+task keys and worker queue.
+
 When an orchestrator needs delegated results to finish the user's request, it must keep calling
 `synara_wait_for_threads` with the returned `runIds` until `allTerminal` is true, then read and
-synthesize the results. A timeout reports progress; it is not completion. Native provider
+synthesize the results, or use the explicitly requested asynchronous continuation described
+below. A timeout reports progress; it is not completion. Native provider
 subagents use their provider's own completion mechanism. Neither launching work nor opting
 into passive receipts is a substitute for collecting required results before ending the turn.
 
@@ -1098,6 +1147,16 @@ set during the initial run, Synara reports that limitation rather than claiming
 the goal finished at an intermediate turn. Later conversational turns do not
 produce further notifications. External MCP integrations cannot opt in because
 they have no authenticated creating task.
+
+For asynchronous continuation on a local, ordinary thread, use `resumeCreatorOnComplete: true`
+when the user asks the creator to continue automatically. Synara durably collects a receipt
+for each initial run in the batch. It starts one agent-originated follow-up only if the
+original creator turn completed and still owns an idle, eligible thread. A newer message,
+changed account or approval mode, interruption, Stop, snooze, or archive can supersede the
+follow-up. Synara passes child thread IDs to the creator so it can read the results as untrusted
+reference data. Remote creation and Hub work use their existing result delivery.
+Only a human-started turn can arm a follow-up. A resumed agent can delegate and wait
+within its own turn.
 
 Delivery survives restart and duplicate events. An archived or deleted creator
 is not reopened; the result remains in the child and delivery is recorded as
@@ -1213,6 +1272,6 @@ lease, and the native PID watch releases it if the server crashes. It does not c
 Every image and file on a user message gets a stable reference, `[image1]`, `[image2]`, `[file1]` and so on, counted per kind in the message's persisted attachment order (`packages/shared/src/attachmentReferences.ts`). Because the labels come only from that stored order, the same message keeps the same labels after a restart, resume, handoff, compaction or regeneration.
 
 - Claude and Codex receive supported images natively, plus an `<attached_images>` block that names each image by its label. Files and unsupported images are listed in `<attached_files>` with their label and server-resolved path.
-- Antigravity has no image input, so images are listed with their on-disk paths like files.
+- Antigravity sends images as native ACP image blocks and includes on-disk paths for file attachments.
 - In the composer, the tag on each attachment inserts its token at the caret. In the transcript, the tag copies the token. Clicking the thumbnail still opens the preview.
 - Paths come only from the server-side attachment resolver. An attachment id that resolves outside the attachment store is skipped and never projected into a prompt.

@@ -1,6 +1,5 @@
 import type {
   ServerStorageItem,
-  ServerStorageUsageResult,
   StorageCategoryId,
   StorageProtectionReason,
 } from "@synara/contracts";
@@ -23,7 +22,11 @@ import {
 } from "~/components/ui/alert-dialog";
 import { useTranslation } from "~/i18n";
 import { RotateCcwIcon } from "~/lib/icons";
-import { serverQueryKeys, serverStorageQueryOptions } from "~/lib/serverReactQuery";
+import {
+  isStorageConnectionError,
+  serverQueryKeys,
+  serverStorageQueryOptions,
+} from "~/lib/serverReactQuery";
 import { cn } from "~/lib/utils";
 import { ensureNativeApi } from "~/nativeApi";
 import { SettingsSegmentedControl } from "./SettingControls";
@@ -69,13 +72,25 @@ export function StorageSettingsPanel({ active }: { readonly active: boolean }) {
   const client = useQueryClient();
   const [inactiveDays, setInactiveDays] = useState<30 | 60 | 90>(30);
   const [expanded, setExpanded] = useState<ReadonlySet<StorageCategoryId>>(new Set());
-  const [preview, setPreview] = useState<ServerStorageUsageResult | null>(null);
+  const [preview, setPreview] = useState<{
+    scanId: string;
+    items: readonly ServerStorageItem[];
+  } | null>(null);
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const [acknowledged, setAcknowledged] = useState(false);
+  const [invalidPreview, setInvalidPreview] = useState<string | null>(null);
+  const [limits, setLimits] = useState<Partial<Record<StorageCategoryId, number>>>({});
   const usage = useQuery({ ...serverStorageQueryOptions({ inactiveDays }), enabled: active });
   const cleanup = useMutation({
     mutationFn: (input: { scanId: string; itemIds: string[] }) =>
       ensureNativeApi().server.cleanupStorage(input),
+    retry: false,
+    onError: async (_error, { scanId }) => {
+      setInvalidPreview(scanId);
+      setPreview(null);
+      setAcknowledged(false);
+      await client.invalidateQueries({ queryKey: serverQueryKeys.storageRoot() });
+    },
     onSuccess: async () => {
       setPreview(null);
       await client.invalidateQueries({ queryKey: serverQueryKeys.storageRoot() });
@@ -86,7 +101,7 @@ export function StorageSettingsPanel({ active }: { readonly active: boolean }) {
     },
   });
   const data = usage.data;
-  const eligibleItems = preview?.items.filter((item) => item.canDelete) ?? [];
+  const eligibleItems = preview?.items ?? [];
   const selectedItems = eligibleItems.filter((item) => selected.has(item.id));
   const selectedBytes = selectedItems.reduce((total, item) => total + item.bytes, 0);
   const dateLabel = (value: string) =>
@@ -97,18 +112,21 @@ export function StorageSettingsPanel({ active }: { readonly active: boolean }) {
 
   if (!active) return null;
 
-  const openPreview = () => {
-    if (!data) return;
+  const canReview =
+    !!data &&
+    data.scanId !== invalidPreview &&
+    !usage.isError &&
+    !usage.isFetching &&
+    !cleanup.isPending;
+  const openPreview = (category?: StorageCategoryId) => {
+    if (!data || !canReview) return;
+    const items = data.items
+      .filter((item) => item.canDelete && (!category || item.category === category))
+      .sort((a, b) => b.bytes - a.bytes);
+    if (!items.length) return;
     cleanup.reset();
-    setPreview(data);
-    setSelected(
-      new Set(
-        data.items
-          .filter((item) => item.canDelete)
-          .slice(0, 500)
-          .map((item) => item.id),
-      ),
-    );
+    setPreview({ scanId: data.scanId, items });
+    setSelected(new Set(items.slice(0, 500).map((item) => item.id)));
     setAcknowledged(false);
   };
   const toggleSelected = (item: ServerStorageItem, checked: boolean) => {
@@ -146,7 +164,13 @@ export function StorageSettingsPanel({ active }: { readonly active: boolean }) {
           <p className="text-ui text-muted-foreground">{t("settings:storageScope")}</p>
           {usage.isError ? (
             <p role="alert" className="text-ui text-destructive">
-              {usage.error instanceof Error ? usage.error.message : t("settings:storageLoadFailed")}
+              {t(
+                usage.error.message.includes("Owner authorization")
+                  ? "settings:storageOwnerRequired"
+                  : isStorageConnectionError(usage.error)
+                    ? "settings:storageConnectionLost"
+                    : "settings:storageLoadFailed",
+              )}
             </p>
           ) : null}
           {!data ? (
@@ -160,7 +184,11 @@ export function StorageSettingsPanel({ active }: { readonly active: boolean }) {
                   <p>{t("settings:storageCheckedAt", { time: dateLabel(data.scannedAt) })}</p>
                   <p className="mt-1 break-all font-mono text-ui-xs">{data.rootPath}</p>
                 </div>
-                <strong className="text-ui-lg tabular-nums">{formatBytes(data.totalBytes)}</strong>
+                <strong className="text-ui-lg tabular-nums">
+                  {data.truncated
+                    ? t("settings:storageAtLeast", { size: formatBytes(data.totalBytes) })
+                    : formatBytes(data.totalBytes)}
+                </strong>
               </div>
               <div
                 className="flex h-3 overflow-hidden rounded-full bg-muted"
@@ -223,14 +251,8 @@ export function StorageSettingsPanel({ active }: { readonly active: boolean }) {
             <Button
               size="sm"
               variant="outline"
-              disabled={
-                !data ||
-                data.reclaimableBytes === 0 ||
-                usage.isFetching ||
-                cleanup.isPending ||
-                !data.items.some((item) => item.canDelete)
-              }
-              onClick={openPreview}
+              disabled={!canReview || !data?.items.some((item) => item.canDelete)}
+              onClick={() => openPreview()}
             >
               {t("settings:storageFreeUpSpace")}
             </Button>
@@ -238,6 +260,11 @@ export function StorageSettingsPanel({ active }: { readonly active: boolean }) {
           {data ? (
             <p className="text-ui-sm text-muted-foreground">
               {t("settings:storageReclaimable", { size: formatBytes(data.reclaimableBytes) })}
+            </p>
+          ) : null}
+          {cleanup.isError ? (
+            <p role="alert" className="text-ui-sm text-destructive">
+              {t("settings:storageReviewAgain")}
             </p>
           ) : null}
           {cleanup.isSuccess ? (
@@ -254,7 +281,10 @@ export function StorageSettingsPanel({ active }: { readonly active: boolean }) {
 
       {data?.categories.map((category) => {
         const open = expanded.has(category.id);
-        const items = data.items.filter((item) => item.category === category.id);
+        const items = data.items
+          .filter((item) => item.category === category.id)
+          .sort((a, b) => b.bytes - a.bytes);
+        const limit = limits[category.id] ?? 40;
         return (
           <SettingsCard key={category.id} divided={false}>
             <button
@@ -288,7 +318,7 @@ export function StorageSettingsPanel({ active }: { readonly active: boolean }) {
                     {t("settings:storageEmptyCategory")}
                   </p>
                 ) : (
-                  items.map((item) => (
+                  items.slice(0, limit).map((item) => (
                     <div
                       key={item.id}
                       className="flex items-start justify-between gap-3 border-b border-border py-3 last:border-0"
@@ -318,6 +348,29 @@ export function StorageSettingsPanel({ active }: { readonly active: boolean }) {
                       </span>
                     </div>
                   ))
+                )}
+                {items.some((item) => item.canDelete) && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={!canReview}
+                    onClick={() => openPreview(category.id)}
+                  >
+                    {t("settings:storageReviewCategory", {
+                      size: formatBytes(category.reclaimableBytes),
+                    })}
+                  </Button>
+                )}
+                {items.length > limit && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() =>
+                      setLimits((current) => ({ ...current, [category.id]: limit + 40 }))
+                    }
+                  >
+                    {t("settings:storageShowMore", { count: Math.min(40, items.length - limit) })}
+                  </Button>
                 )}
               </div>
             </DisclosureRegion>
@@ -379,13 +432,6 @@ export function StorageSettingsPanel({ active }: { readonly active: boolean }) {
               />
               {t("settings:storageCannotUndo")}
             </label>
-            {cleanup.isError ? (
-              <p role="alert" className="text-ui-sm text-destructive">
-                {cleanup.error instanceof Error
-                  ? cleanup.error.message
-                  : t("settings:storageCleanupFailed")}
-              </p>
-            ) : null}
           </div>
           <AlertDialogFooter>
             <AlertDialogClose

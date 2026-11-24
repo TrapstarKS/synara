@@ -207,14 +207,14 @@ describe("threadHandoff", () => {
     ).toBe(false);
   });
 
-  it("keeps other same-provider account transfers on a new thread", () => {
+  it("continues in place on other accounts using the transcript", () => {
     expect(
       canContinueThreadHandoff({
         sourceProvider: "cursor",
         targetProvider: "cursor",
         targetProviderInstanceId: "cursor_work",
       }),
-    ).toBe(false);
+    ).toBe(true);
   });
 
   const readyStatus = (

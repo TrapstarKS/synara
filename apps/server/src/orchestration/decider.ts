@@ -267,7 +267,7 @@ function validateAutoRuntimeMode(
 
 /**
  * A same-thread provider handoff restarts the session on another provider or
- * another Codex or Claude account, so it shares Hand off's preconditions: no
+ * another account, so it shares Hand off's preconditions: no
  * running turn, pending approval, or pending question the new session could
  * not settle.
  */
@@ -284,8 +284,7 @@ function validateProviderHandoff(
   const detail =
     target === undefined
       ? "A provider handoff needs a target model selection."
-      : sameProvider &&
-          (sameAccount || (target.provider !== "codex" && target.provider !== "claudeAgent"))
+      : sameProvider && sameAccount
         ? `Thread '${command.threadId}' already runs on '${target.provider}'; hand off to a new thread instead.`
         : thread.session?.status === "starting" || thread.session?.status === "running"
           ? `Thread '${command.threadId}' still has a running turn.`
@@ -2547,6 +2546,30 @@ const decideCommand = Effect.fn("decideOrchestrationCommand")(function* ({
           });
         }
       }
+      const gatewayCompletion = command.gatewayCompletionPrecondition;
+      // Stop records this turn's cancellation before the provider updates its status.
+      if (
+        gatewayCompletion !== undefined &&
+        (targetThread.archivedAt != null ||
+          targetThread.snoozedUntil != null ||
+          targetThread.session?.status === "stopped" ||
+          targetThread.usageLimitRecoveryCancelledTurnId === gatewayCompletion.sourceTurnId ||
+          targetThread.claudeCacheReview != null ||
+          targetThread.hasPendingApprovals ||
+          targetThread.hasPendingUserInput ||
+          threadHasInFlightTurn(targetThread) ||
+          targetThread.latestTurn?.state !== "completed" ||
+          targetThread.latestTurn.turnId !== gatewayCompletion.sourceTurnId ||
+          targetThread.modelSelection.provider !== gatewayCompletion.provider ||
+          targetThread.modelSelection.instanceId !== gatewayCompletion.instanceId ||
+          targetThread.runtimeMode !== gatewayCompletion.runtimeMode ||
+          (targetThread.latestUserMessageAt ?? null) !== gatewayCompletion.latestUserMessageAt)
+      ) {
+        return yield* new OrchestrationCommandInvariantError({
+          commandType: command.type,
+          detail: "The delegated wave no longer owns an idle creator thread.",
+        });
+      }
       // Native reviews accept only their review target, never prompt attachments.
       // Reject before message acceptance so callers can preserve and resend the draft.
       if (command.reviewTarget !== undefined && command.message.attachments.length > 0) {
@@ -2632,12 +2655,14 @@ const decideCommand = Effect.fn("decideOrchestrationCommand")(function* ({
       const runtimeMode =
         command.resumePrecondition === undefined &&
         command.awaitPrecondition === undefined &&
+        gatewayCompletion === undefined &&
         !questionResponse
           ? command.runtimeMode
           : targetThread.runtimeMode;
       const interactionMode =
         command.resumePrecondition === undefined &&
         command.awaitPrecondition === undefined &&
+        gatewayCompletion === undefined &&
         !questionResponse
           ? command.interactionMode
           : targetThread.interactionMode;
@@ -2699,7 +2724,11 @@ const decideCommand = Effect.fn("decideOrchestrationCommand")(function* ({
         targetThread.parentThreadId === null &&
         (targetThread.claudeCacheReview != null ||
           (isThreadRunning &&
-            (dispatchMode === "queue" || !providerSupportsNativeTurnSteering(activeProvider))));
+            (dispatchMode === "queue" ||
+              !providerSupportsNativeTurnSteering(
+                activeProvider,
+                targetThread.session?.supportsNativeTurnSteering,
+              ))));
       const snoozeEvents: Array<Omit<OrchestrationEvent, "sequence">> =
         (command.dispatchOrigin ?? "user") === "user" &&
         (targetThread.snoozedUntil != null || targetThread.snoozeReminderAt != null)
