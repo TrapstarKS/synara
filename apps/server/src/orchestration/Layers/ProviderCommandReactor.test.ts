@@ -1561,11 +1561,23 @@ describe("ProviderCommandReactor", () => {
     ) {
       const createdAt = await seedLimitSource(harness, queuedText);
       const selection = (await readHarnessThread(harness))!.modelSelection;
+      const wait = {
+        id: "usage-limit-delivery-episode",
+        turnId: limitedTurnId,
+        resetAt: new Date(Date.now() - 1_000).toISOString(),
+        autoResume: true as const,
+        provider: selection.provider,
+        providerInstanceId: selection.instanceId ?? selection.provider,
+        model: selection.model,
+        bindingKey,
+        policyEpoch: 0,
+      };
       harness.setRuntimeSessionTurnState({ threadId, status: "ready" });
       await Effect.runPromise(
         harness.engine.dispatch({
           type: "thread.session.set",
           commandId: CommandId.makeUnsafe("usage-limit-failed-source"),
+          usageLimitRecovery: wait,
           threadId,
           session: {
             threadId,
@@ -1580,32 +1592,12 @@ describe("ProviderCommandReactor", () => {
           createdAt,
         }),
       );
-      const sourceBeforeSchedule = await readHarnessThread(harness);
-      expect(sourceBeforeSchedule?.latestTurn).toMatchObject({
+      const failedThread = await readHarnessThread(harness);
+      expect(failedThread?.latestTurn).toMatchObject({
         turnId: limitedTurnId,
         state: "error",
       });
-      expect(sourceBeforeSchedule?.usageLimitRecoveryCancelledTurnId).not.toBe(limitedTurnId);
-      const wait = {
-        id: "usage-limit-delivery-episode",
-        turnId: limitedTurnId,
-        resetAt: new Date(Date.now() - 1_000).toISOString(),
-        autoResume: true as const,
-        provider: selection.provider,
-        providerInstanceId: selection.instanceId ?? selection.provider,
-        model: selection.model,
-        bindingKey,
-        policyEpoch: 0,
-      };
-      await Effect.runPromise(
-        harness.engine.dispatch({
-          type: "thread.usage-limit.schedule",
-          commandId: CommandId.makeUnsafe("usage-limit-arm"),
-          threadId,
-          recovery: wait,
-          createdAt,
-        }),
-      );
+      expect(failedThread?.usageLimitRecoveryCancelledTurnId).not.toBe(limitedTurnId);
       await waitFor(
         async () => (await readHarnessThread(harness))?.usageLimitRecovery?.id === wait.id,
       );
