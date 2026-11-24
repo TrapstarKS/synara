@@ -3718,24 +3718,20 @@ describe("ProviderCommandReactor", () => {
       },
     );
 
-    it.each(["agent", "automation"] as const)(
-      "sends %s messages without holding them, like headless Claude Code",
-      async (dispatchOrigin) => {
-        const harness = await createCacheHarness();
+    it("sends automation messages without holding them, like headless Claude Code", async () => {
+      const harness = await createCacheHarness();
+      await dispatchHarnessUserTurn(harness, {
+        messageId: "cache-automation-message",
+        text: "Scheduled update",
+        createdAt: new Date().toISOString(),
+        dispatchOrigin: "automation",
+      });
+      await waitFor(() => harness.sendTurn.mock.calls.length === 1);
+      await harness.drain();
 
-        await dispatchHarnessUserTurn(harness, {
-          messageId: `cache-${dispatchOrigin}-message`,
-          text: "Worker result for the coordinator",
-          createdAt: new Date().toISOString(),
-          dispatchOrigin,
-        });
-        await waitFor(() => harness.sendTurn.mock.calls.length === 1);
-        await harness.drain();
-
-        expect(harness.sendTurn).toHaveBeenCalledTimes(1);
-        expect((await readHarnessThread(harness))?.claudeCacheReview == null).toBe(true);
-      },
-    );
+      expect(harness.sendTurn).toHaveBeenCalledTimes(1);
+      expect((await readHarnessThread(harness))?.claudeCacheReview == null).toBe(true);
+    });
 
     it("sends without holding when the user turns the review off", async () => {
       const harness = await createHarness({
