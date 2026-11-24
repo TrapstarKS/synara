@@ -5867,13 +5867,14 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
           return yield* live.adapter.claudeCacheKeepWarm(input.threadId, input.hours);
         });
 
+        // Cache controls operate on the current runtime. Publishing a new
+        // generation here would make the binding fail its own ownership check.
+        const onCurrentSession = lifecycle.runCurrent(input.threadId, () => readOrConfigure);
         return input.hours === undefined
-          ? yield* readOrConfigure
-          : yield* runIdleSensitiveProviderWork(
-              input.threadId,
-              lifecycle.run(input.threadId, () => readOrConfigure),
-              { scheduleIdleStopOnSuccess: true },
-            );
+          ? yield* onCurrentSession
+          : yield* runIdleSensitiveProviderWork(input.threadId, onCurrentSession, {
+              scheduleIdleStopOnSuccess: true,
+            });
       });
 
     const getCapabilities: ProviderServiceShape["getCapabilities"] = (provider) =>

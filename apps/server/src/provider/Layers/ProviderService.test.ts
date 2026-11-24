@@ -9242,18 +9242,49 @@ piInteractionRouting.layer("ProviderServiceLive Pi interaction generation", (it)
 });
 
 const idleClaudeCacheKeepWarmUntil = new Map<ThreadId, string>();
-const idleClaudeCacheKeepWarm = vi.fn((threadId: ThreadId) =>
-  Effect.sync(() => ({
-    until: idleClaudeCacheKeepWarmUntil.get(threadId) ?? null,
-    lastRefreshAt: null,
-    reason: null,
-  })),
+const idleClaudeCacheKeepWarm = vi.fn((threadId: ThreadId, hours?: number) =>
+  Effect.sync(() => {
+    if (hours === 0) idleClaudeCacheKeepWarmUntil.delete(threadId);
+    else if (hours !== undefined)
+      idleClaudeCacheKeepWarmUntil.set(
+        threadId,
+        new Date(Date.now() + hours * 3_600_000).toISOString(),
+      );
+    return {
+      until: idleClaudeCacheKeepWarmUntil.get(threadId) ?? null,
+      lastRefreshAt: null,
+      reason: null,
+    };
+  }),
 );
 const idleCleanup = makeProviderServiceLayer(
   { runtimeIdleStopMs: 100 },
   { claudeCacheKeepWarm: idleClaudeCacheKeepWarm },
 );
 idleCleanup.layer("ProviderServiceLive idle cleanup", (it) => {
+  it.effect("enables, reads and disables keep-warm on the same live Claude session", () =>
+    Effect.gen(function* () {
+      const provider = yield* ProviderService;
+      const threadId = asThreadId("thread-claude-configure-keep-warm");
+      yield* provider.startSession(threadId, {
+        provider: "claudeAgent",
+        threadId,
+        runtimeMode: "approval-required",
+      });
+      const active = yield* provider.claudeCacheKeepWarm!({ threadId, hours: 2 });
+      assert.equal(active.reason, null);
+      assert.isString(active.until);
+      assert.deepEqual(yield* provider.claudeCacheKeepWarm!({ threadId }), active);
+      assert.isNull((yield* provider.claudeCacheKeepWarm!({ threadId, hours: 0 })).until);
+      assert.isFalse(idleClaudeCacheKeepWarmUntil.has(threadId));
+      yield* provider.stopSession({ threadId });
+      assert.equal(
+        (yield* provider.claudeCacheKeepWarm!({ threadId, hours: 2 })).reason,
+        "session-changed",
+      );
+    }).pipe(Effect.ensuring(Effect.sync(() => idleClaudeCacheKeepWarmUntil.clear()))),
+  );
+
   it.effect("rechecks idle Claude retirement when a keep-warm lease expires", () =>
     Effect.gen(function* () {
       const provider = yield* ProviderService;

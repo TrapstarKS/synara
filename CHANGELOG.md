@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.0.45] — 2026-11-24
+
+- Fixed the Claude cache ring repeatedly asking for another turn when enabling keep-warm on an active session.
+
 ## [1.0.44] — 2026-11-24
 
 - Added optional prompt cache renewal in the Claude context ring. Choose up to 12 hours for the current thread or turn it off at any time. Renewals use the signed-in Claude subscription and stop on expiry or an unconfirmed cache read.
