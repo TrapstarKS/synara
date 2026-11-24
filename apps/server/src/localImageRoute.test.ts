@@ -338,7 +338,7 @@ describe("localImageEffectRouteLayer", () => {
         expect(part.headers.get("content-length")).toBe("2");
         expect(Buffer.from(await part.arrayBuffer())).toEqual(Buffer.from(bytes));
       }
-      for (const range of ["bytes=10-20", "bytes=3-1", "bytes=-0", "bytes=0-1,2-3", "bytes=a-b"]) {
+      for (const range of ["bytes=10-20", "bytes=3-1", "bytes=-0"]) {
         const invalid = await fetch(`${origin}/api/local-image?${params}`, {
           headers: { Range: range },
         });
@@ -347,6 +347,16 @@ describe("localImageEffectRouteLayer", () => {
       }
 
       params.set("download", "1");
+      for (const range of ["bytes=0-1,2-3", "bytes=a-b"]) {
+        const full = await fetch(`${origin}/api/local-image?${params}`, {
+          headers: { Range: range },
+        });
+        expect(full.status).toBe(200);
+        expect(full.headers.get("content-range")).toBeNull();
+        expect(Buffer.from(await full.arrayBuffer())).toEqual(
+          Buffer.from([0x89, 0x50, 0x4e, 0x47]),
+        );
+      }
       const downloadResponse = await fetch(`${origin}/api/local-image?${params}`);
       expect(downloadResponse.status).toBe(200);
       expect(downloadResponse.headers.get("content-disposition")).toBe(

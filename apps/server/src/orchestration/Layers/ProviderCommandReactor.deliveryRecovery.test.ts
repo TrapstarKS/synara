@@ -2997,7 +2997,10 @@ describe("ProviderCommandReactor", () => {
         createdAt: new Date().toISOString(),
       });
       await harness.drain();
-      expect(harness.sendTurn).toHaveBeenCalledTimes(recovered ? 1 : 0);
+      // A newer user message can also supersede a turn whose start was never confirmed.
+      expect(harness.sendTurn).toHaveBeenCalledTimes(
+        recovered || scenario === "expired turn start" ? 1 : 0,
+      );
     },
   );
 
