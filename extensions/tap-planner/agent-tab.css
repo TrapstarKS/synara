@@ -1,0 +1,53 @@
+.tap-agent-tabs {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  padding: 5px var(--space-4, 16px);
+  align-self: stretch;
+  border-bottom: 1px solid var(--line);
+  flex: none;
+  color: var(--ink);
+  background: var(--pane);
+}
+.tap-agent-tabs button {
+  appearance: none;
+  color: var(--muted);
+  background: transparent;
+  border: 1px solid transparent;
+  font: 600 13px/1.2 var(--font-sans, system-ui);
+  border-radius: var(--radius-sm, 8px);
+  min-height: 32px;
+  padding: 5px 13px;
+  cursor: pointer;
+}
+.tap-agent-tabs button[aria-pressed="true"] {
+  color: var(--ink);
+  background: var(--plate);
+  border-color: var(--line);
+}
+.tap-agent-tabs button:focus-visible {
+  outline: 2px solid var(--agent);
+  outline-offset: 1px;
+}
+@media (hover: hover) {
+  .tap-agent-tabs button:hover {
+    background: var(--plate-soft);
+    color: var(--ink);
+  }
+}
+#tap-agent-panel {
+  display: none;
+  border: 0;
+  width: 100%;
+  min-height: 0;
+  flex: 1 1 0;
+  align-self: stretch;
+}
+main.tap-is-open.shell__main--chat
+  > :not(.channel__header):not(.tap-agent-tabs):not(#tap-agent-panel) {
+  display: none !important;
+}
+main.tap-is-open.shell__main--chat > #tap-agent-panel {
+  display: block;
+  height: 100%;
+}

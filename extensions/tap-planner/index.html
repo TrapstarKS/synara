@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Assinaturas TAP · agentes.chat</title>
+    <link rel="stylesheet" href="app.css" />
+    <script defer src="app.js"></script>
+  </head>
+  <body>
+    <header>
+      <strong>agentes.chat <span>/</span> Pessoal</strong
+      ><a id="chat" hidden>Conversar com Gestor TAP ↗</a>
+    </header>
+    <main>
+      <div class="page-title">
+        <div>
+          <h1>Assinaturas TAP</h1>
+          <p id="updated" class="muted" role="status">Carregando o planejamento…</p>
+        </div>
+        <button id="quick-limit" class="soft">Limite de contas</button>
+      </div>
+      <p id="error" role="alert" hidden></p>
+      <button id="connect" hidden>Conectar o agente e os lembretes</button>
+      <nav class="view-nav" aria-label="Seções do painel">
+        <a href="#visao">Visão geral</a><a href="#contas">Contas</a
+        ><a href="#calendario">Calendário</a><a href="#planejamento">Planejamento</a
+        ><a href="#financas">Finanças</a><a href="#historico">Histórico</a>
+      </nav>
+      <section id="visao" aria-label="Visão geral">
+        <div class="overview">
+          <article class="coverage-card">
+            <div class="card-heading">
+              <h2>Cobertura promocional</h2>
+              <span id="period" class="pill"></span>
+            </div>
+            <p class="hero-stat"><strong id="hero-days"></strong><span id="hero-unit"></span></p>
+            <div
+              id="coverage-strip"
+              class="strip"
+              aria-label="Cobertura estimada de cada dia"
+            ></div>
+            <div class="strip-axis" id="strip-axis"></div>
+            <div class="chart-key"><span>Com promoção</span><span>Intervalo descoberto</span></div>
+            <p id="hero-gap"></p>
+            <a href="#planejamento">Comparar cenários <span aria-hidden="true">→</span></a>
+          </article>
+          <article class="action-card">
+            <div class="card-heading">
+              <h2>Próximas ações</h2>
+              <canvas id="portrait" width="36" height="36" aria-hidden="true" hidden></canvas>
+            </div>
+            <div id="action-feed"></div>
+            <a href="#planejamento">Ver todos os lembretes <span aria-hidden="true">→</span></a>
+          </article>
+        </div>
+        <div class="stats" id="stats" aria-label="Resumo financeiro"></div>
+        <div class="heading">
+          <h2>Suas contas</h2>
+          <a href="#contas">Gerenciar contas <span aria-hidden="true">→</span></a>
+        </div>
+        <div id="overview-accounts"></div>
+      </section>
+      <section id="contas">
+        <div class="heading">
+          <h2>Contas</h2>
+          <button id="add">Adicionar conta</button>
+        </div>
+        <div id="cards" class="cards"></div>
+      </section>
+      <section id="calendario">
+        <div class="heading">
+          <h2>Cobertura promocional</h2>
+          <div class="controls">
+            <button id="prev" aria-label="Mês anterior">←</button><strong id="month"></strong
+            ><button id="next" aria-label="Mês seguinte">→</button>
+          </div>
+        </div>
+        <label class="scenario-toggle"
+          ><input id="include-slots" type="checkbox" />Incluir contratações simuladas no limite
+          escolhido</label
+        >
+        <div class="legend">
+          <i class="confirmed"></i>Confirmada <i class="possible"></i>Estimada
+          <i class="overlap"></i>Sobreposição <i class="gap"></i>Sem promoção conhecida
+        </div>
+        <div class="grid" id="calendar"></div>
+        <p id="day-detail" aria-live="polite"></p>
+        <h3>Linha do tempo</h3>
+        <div id="timeline"></div>
+      </section>
+      <section id="planejamento">
+        <div class="heading">
+          <h2>Planejamento</h2>
+          <button id="scenario">Ajustar limite e simulação</button>
+        </div>
+        <p id="advice"></p>
+        <div id="warnings"></div>
+        <div id="gaps"></div>
+        <div id="slots"></div>
+        <h3>Lembretes</h3>
+        <p class="muted">
+          Às 9h de São Paulo. Uma alteração de data substitui os avisos pendentes.
+        </p>
+        <div id="reminders"></div>
+      </section>
+      <section id="financas">
+        <div class="heading">
+          <h2>Controle financeiro</h2>
+          <button id="payment">Registrar pagamento</button>
+        </div>
+        <div id="finance"></div>
+      </section>
+      <section id="historico">
+        <h2>Histórico de alterações</h2>
+        <div id="history"></div>
+      </section>
+    </main>
+    <dialog id="edit" aria-labelledby="dialog-title">
+      <form id="form">
+        <div class="heading">
+          <h2 id="dialog-title"></h2>
+          <button type="button" id="close" aria-label="Fechar">×</button>
+        </div>
+        <div id="fields"></div>
+        <p id="form-error" role="alert"></p>
+        <footer>
+          <button type="button" id="cancel">Cancelar</button
+          ><button type="submit" class="primary">Salvar</button>
+        </footer>
+      </form>
+    </dialog>
+  </body>
+</html>

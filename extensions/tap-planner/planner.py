@@ -1,0 +1,737 @@
+"""Civil-date planning for manually managed subscriptions. Monetary amounts are BRL cents."""
+
+import calendar
+from collections import Counter
+from datetime import date, datetime, timedelta
+from functools import lru_cache
+from itertools import combinations
+from zoneinfo import ZoneInfo
+
+ZONE = ZoneInfo("America/Sao_Paulo")
+DAY = timedelta(days=1)
+REGULAR = 3999
+CHANCE = 7
+
+
+def day(value):
+    if not isinstance(value, str) or len(value) != 10:
+        raise ValueError("Informe uma data completa no formato AAAA-MM-DD.")
+    parsed = date.fromisoformat(value)
+    if parsed.isoformat() != value or not 2000 <= parsed.year <= 2199:
+        raise ValueError("Data fora do intervalo aceito.")
+    return parsed
+
+
+def local_today():
+    return datetime.now(ZONE).date()
+
+
+def month(d, shift, anchor=None):
+    total = d.year * 12 + d.month - 1 + shift
+    year, m = divmod(total, 12)
+    m += 1
+    return date(year, m, min(anchor or d.day, calendar.monthrange(year, m)[1]))
+
+
+def next_bill(d, cycle, fixed, anchor):
+    if cycle == "mensal":
+        return month(d, 1, anchor)
+    if cycle == "fixo":
+        return d + DAY * fixed
+    return None
+
+
+ACCOUNT = {
+    "name",
+    "identifier",
+    "start",
+    "plan",
+    "price",
+    "original",
+    "renewal",
+    "status",
+    "cycle",
+    "fixed",
+    "anchor",
+    "eligibility",
+    "signup",
+    "changed",
+    "serviceUntil",
+    "expires",
+    "resubscribe",
+    "resubPrice",
+    "resubCycle",
+    "resubFixed",
+    "latestStart",
+}
+PROMO = {"account", "start", "end"}
+PAYMENT = {"account", "date", "amount", "baseline", "note"}
+DEFAULT = {
+    "identifier": "",
+    "start": None,
+    "plan": "",
+    "price": None,
+    "original": None,
+    "renewal": None,
+    "status": "ativa",
+    "cycle": "desconhecido",
+    "fixed": None,
+    "anchor": None,
+    "eligibility": "desconhecida",
+    "signup": None,
+    "changed": None,
+    "serviceUntil": None,
+    "expires": None,
+    "resubscribe": None,
+    "resubPrice": None,
+    "resubCycle": "desconhecido",
+    "resubFixed": None,
+    "latestStart": None,
+}
+SCENARIO = {
+    "cycle": "mensal",
+    "fixed": 30,
+    "regular": REGULAR,
+    "cheaper": None,
+    "limit": 5,
+    "monthOffset": 1,
+}
+
+
+def empty():
+    return {"accounts": {}, "promos": {}, "payments": {}, "scenario": SCENARIO.copy()}
+
+
+def text_value(v, maximum, required=False):
+    if not isinstance(v, str) or len(v) > maximum or (required and not v.strip()):
+        raise ValueError("Texto ausente ou longo demais.")
+
+
+def number(v, lower, upper, optional=True):
+    if v is None and optional:
+        return
+    if type(v) is not int or not lower <= v <= upper:
+        raise ValueError(f"Informe um número inteiro de {lower} a {upper}.")
+
+
+def apply(state, kind, key, patch):
+    if not isinstance(patch, dict) or not patch:
+        raise ValueError("Informe os campos a atualizar.")
+    text_value(key, 64, True)
+    if kind == "resubscribe":
+        if key not in state["accounts"] or set(patch) - {
+            "date",
+            "amount",
+            "renewal",
+            "receipt",
+            "plan",
+        }:
+            raise ValueError("Conta ou confirmação inválida.")
+        actual = day(patch.get("date"))
+        number(patch.get("amount"), 0, 10000000, False)
+        receipt = patch.get("receipt")
+        text_value(receipt, 64, True)
+        if receipt in state["payments"]:
+            raise ValueError(
+                "Esse pagamento já foi registrado. Edite o lançamento existente."
+            )
+        if patch.get("renewal") and day(patch["renewal"]) <= actual:
+            raise ValueError("A nova renovação precisa ser posterior à reassinatura.")
+        update = {
+            "status": "ativa",
+            "renewal": patch.get("renewal"),
+            "expires": None,
+            "changed": None,
+            "serviceUntil": None,
+            "resubscribe": None,
+            "resubPrice": None,
+            "resubCycle": "desconhecido",
+            "resubFixed": None,
+            "price": patch["amount"],
+            "eligibility": "desconhecida",
+            "cycle": "desconhecido",
+            "fixed": None,
+            "anchor": None,
+        }
+        if patch.get("plan"):
+            update["plan"] = patch["plan"]
+        else:
+            update["plan"] = ""
+        update["latestStart"] = actual.isoformat()
+        apply(state, "accounts", key, update)
+        apply(
+            state,
+            "payments",
+            receipt,
+            {
+                "account": key,
+                "date": actual.isoformat(),
+                "amount": patch["amount"],
+                "note": "Reassinatura manual confirmada",
+            },
+        )
+        return
+    if kind == "scenario":
+        if key != "default" or set(patch) - SCENARIO.keys():
+            raise ValueError("Parâmetro de simulação desconhecido.")
+        row = SCENARIO | state["scenario"] | patch
+        if row["cycle"] not in ("mensal", "fixo") or row["regular"] is None:
+            raise ValueError("Informe a regra e o preço a simular.")
+        number(row["fixed"], 1, 366, False)
+        number(row["limit"], 1, 12, False)
+        number(row["monthOffset"], 0, 2, False)
+        number(row["regular"], 0, 10000000, False)
+        number(row["cheaper"], 0, 10000000)
+        state["scenario"] = row
+        return
+    allowed = {"accounts": ACCOUNT, "promos": PROMO, "payments": PAYMENT}
+    if kind not in allowed or set(patch) - allowed[kind]:
+        raise ValueError("Registro ou campo desconhecido.")
+    rows = state[kind]
+    row = (DEFAULT if kind == "accounts" else {}) | rows.get(key, {}) | patch
+    if kind == "accounts":
+        text_value(row.get("name"), 100, True)
+        text_value(row["identifier"], 120)
+        text_value(row["plan"], 120)
+        for k in (
+            "start",
+            "original",
+            "renewal",
+            "signup",
+            "changed",
+            "serviceUntil",
+            "expires",
+            "resubscribe",
+            "latestStart",
+        ):
+            if row[k] is not None:
+                day(row[k])
+        if row["status"] not in ("ativa", "planejada", "encerrada", "pausada"):
+            raise ValueError("Status desconhecido.")
+        if row["eligibility"] not in ("desconhecida", "confirmada", "indisponível"):
+            raise ValueError("Elegibilidade desconhecida.")
+        if row["cycle"] not in ("mensal", "fixo", "desconhecido"):
+            raise ValueError("Ciclo desconhecido.")
+        number(row["fixed"], 1, 366, row["cycle"] != "fixo")
+        number(row["anchor"], 1, 31)
+        number(row["price"], 0, 10000000)
+        number(row["resubPrice"], 0, 10000000)
+        if row["resubCycle"] not in ("mensal", "fixo", "desconhecido"):
+            raise ValueError("Ciclo de reassinatura desconhecido.")
+        number(row["resubFixed"], 1, 366, row["resubCycle"] != "fixo")
+        if row["start"] and row["renewal"] and row["renewal"] < row["start"]:
+            raise ValueError("A renovação é anterior à contratação.")
+    else:
+        if row.get("account") not in state["accounts"]:
+            raise ValueError("Conta não encontrada.")
+        if kind == "promos":
+            if day(row.get("end")) <= day(row.get("start")):
+                raise ValueError(
+                    "O fim exclusivo precisa ser posterior ao início da promoção."
+                )
+            if any(k != key and v == row for k, v in rows.items()):
+                raise ValueError("Esta promoção já está registrada.")
+        else:
+            day(row.get("date"))
+            number(row.get("amount"), 0, 10000000, False)
+            number(row.get("baseline"), 0, 10000000)
+            text_value(row.get("note", ""), 240)
+    if kind == "accounts":
+        if patch.get("renewal"):
+            row["awaitingRenewal"] = False
+        elif patch.get("changed") and patch["changed"] != (rows.get(key) or {}).get(
+            "changed"
+        ):
+            row["awaitingRenewal"] = True
+    rows[key] = row
+
+
+def days(start, end):
+    return [start + DAY * n for n in range((end - start).days)]
+
+
+def spans(dates):
+    spans_ = []
+    for d in sorted(dates):
+        if spans_ and spans_[-1][1] == d:
+            spans_[-1][1] = d + DAY
+        else:
+            spans_.append([d, d + DAY])
+    return [[a.isoformat(), b.isoformat()] for a, b in spans_]
+
+
+def placements(today, end, occupied, count, scenario, focus=None):
+    # Optimize the union on a finite horizon; ties prefer earlier newly covered dates.
+    if count <= 0:
+        return []
+    renewals = {}
+    for signup in days(today, end):
+        renewal = next_bill(signup, scenario["cycle"], scenario["fixed"], None)
+        if (
+            renewal + CHANCE * DAY <= end
+            if focus is None
+            else renewal < end and renewal + CHANCE * DAY > focus
+        ):
+            renewals.setdefault(renewal, signup)
+    slots = sorted(renewals)
+    horizon = (end - today).days
+    weights = {
+        d: (1 << horizon) + (1 << (horizon - (d - today).days - 1))
+        for d in days(focus or today, end)
+        if d not in occupied
+    }
+
+    @lru_cache(None)
+    def best(pos, left, previous_end):
+        if pos == len(slots) or left == 0:
+            return 0, ()
+        skip = best(
+            pos + 1,
+            left,
+            max(previous_end, slots[pos + 1]) if pos + 1 < len(slots) else previous_end,
+        )
+        start = slots[pos]
+        finish = start + CHANCE * DAY
+        gain = sum(weights.get(d, 0) for d in days(max(start, previous_end), finish))
+        if gain <= 0:
+            return skip
+        score, rest = best(pos + 1, left - 1, finish)
+        take = (gain + score, (start,) + rest)
+        return take if (take[0], -len(take[1])) >= (skip[0], -len(skip[1])) else skip
+
+    return [
+        {
+            "signup": renewals[d].isoformat(),
+            "renewal": d.isoformat(),
+            "change": (d - DAY).isoformat(),
+            "end": (d + DAY * CHANCE).isoformat(),
+        }
+        for d in best(0, count, today)[1]
+    ]
+
+
+def analyse(s, today=None):
+    now = today or local_today()
+    horizon = now + 91 * DAY
+    accounts = s["accounts"]
+    scenario = SCENARIO | s["scenario"]
+    focus = max(now, month(now.replace(day=1), scenario["monthOffset"]))
+    target_end = month(focus.replace(day=1), 1)
+    target_days = set(days(focus, target_end))
+    service_confirmed = set()
+    service_expected = set()
+    confirmed = Counter()
+    for p in s["promos"].values():
+        confirmed.update(days(day(p["start"]), day(p["end"])))
+    opportunities = Counter()
+    intervals = [{**p, "status": "confirmada"} for p in s["promos"].values()]
+    by_account = {key: set() for key in accounts}
+    for p in s["promos"].values():
+        by_account[p["account"]].update(
+            days(max(now, day(p["start"])), min(horizon, day(p["end"])))
+        )
+    warnings, reminders, live, planned, forecast = [], [], [], [], {}
+
+    def alert(key, when, until, message):
+        reminders.append(
+            {
+                "key": key,
+                "day": when.isoformat(),
+                "until": until.isoformat(),
+                "message": message,
+            }
+        )
+
+    repurchases = {}
+    for key, a in accounts.items():
+        label = a["name"]
+        if a.get("resubscribe"):
+            signup = day(a["resubscribe"])
+            predicted = next_bill(
+                signup, a.get("resubCycle"), a.get("resubFixed"), None
+            )
+            if predicted and signup >= now:
+                service_expected.update(days(signup, min(predicted, horizon)))
+            repurchases[key] = {
+                "signup": signup.isoformat(),
+                "price": a.get("resubPrice"),
+                "firstRenewal": predicted.isoformat() if predicted else None,
+            }
+            if signup >= now:
+                alert(
+                    f"resub/{key}/{signup}",
+                    signup,
+                    signup,
+                    f"{label}: reassinatura manual planejada para hoje. Confira antes se a renovação anterior foi cobrada e depois informe a nova data do TAP.",
+                )
+                forecast.setdefault(signup.strftime("%Y-%m"), []).append(
+                    {
+                        "account": key,
+                        "date": signup.isoformat(),
+                        "price": a.get("resubPrice"),
+                        "estimatedDate": True,
+                        "planned": True,
+                    }
+                )
+                if predicted and predicted < horizon:
+                    forecast.setdefault(predicted.strftime("%Y-%m"), []).append(
+                        {
+                            "account": key,
+                            "date": predicted.isoformat(),
+                            "price": a.get("resubPrice"),
+                            "estimatedDate": True,
+                            "conditional": True,
+                        }
+                    )
+            else:
+                warnings.append(
+                    (
+                        key,
+                        "resub",
+                        f"{label}: confirme se a reassinatura planejada foi feita e qual renovação o TAP exibiu.",
+                    )
+                )
+        if a["status"] == "planejada":
+            planned.append(key)
+            if a["signup"]:
+                signup = day(a["signup"])
+                alert(
+                    f"signup/{key}/{signup}",
+                    signup,
+                    signup,
+                    f"{label}: reveja hoje a contratação planejada. A contratação é manual.",
+                )
+                first_due = next_bill(
+                    signup, scenario["cycle"], scenario["fixed"], None
+                )
+                if signup >= now and first_due < horizon:
+                    opportunities.update(days(first_due, first_due + CHANCE * DAY))
+                    intervals.append(
+                        {
+                            "account": key,
+                            "start": first_due.isoformat(),
+                            "end": (first_due + CHANCE * DAY).isoformat(),
+                            "status": "estimada",
+                        }
+                    )
+                if signup < now:
+                    warnings.append(
+                        (
+                            key,
+                            "signup",
+                            f"{label}: a data de contratação passou. Confirme se a conta foi criada ou reagende.",
+                        )
+                    )
+            continue
+        if a["status"] != "ativa":
+            continue
+        live.append(key)
+        until = a.get("serviceUntil") or a.get("expires")
+        if until:
+            service_confirmed.update(
+                days(
+                    max(now, day(a["start"]) if a["start"] else now),
+                    min(day(until), horizon),
+                )
+            )
+        if a["renewal"]:
+            service_expected.update(
+                days(
+                    max(now, day(a["start"]) if a["start"] else now),
+                    min(day(a["renewal"]), horizon),
+                )
+            )
+
+        if a["price"] is None:
+            warnings.append(
+                (
+                    key,
+                    "price",
+                    f"{label}: confirme o valor do plano atual para estimar a próxima cobrança.",
+                )
+            )
+        if not a["renewal"]:
+            warnings.append((key, "renewal", f"{label}: falta a data de renovação."))
+            continue
+        renewal = day(a["renewal"])
+        for offset, message in (
+            (2, "faltam dois dias para a cobrança"),
+            (1, "confira hoje a oferta e decida manualmente sobre a troca"),
+            (0, "há risco de cobrança hoje; confira o TAP e registre o resultado"),
+        ):
+            due = renewal - offset * DAY
+            alert(
+                f"renew/{key}/{renewal}/{offset}",
+                due,
+                due,
+                f"{label}: {message}. Renovação confirmada: {renewal:%d/%m/%Y}.",
+            )
+        if renewal < now:
+            warnings.append(
+                (
+                    key,
+                    "passed",
+                    f"{label}: a renovação passou. Informe a data e o pagamento que o TAP mostrou.",
+                )
+            )
+        if a.get("awaitingRenewal"):
+            warnings.append(
+                (
+                    key,
+                    "change",
+                    f"{label}: troca informada, confirme o resultado e a nova renovação.",
+                )
+            )
+        prior_extension = any(
+            p["account"] == key and p["end"] == a["renewal"]
+            for p in s["promos"].values()
+        )
+        if (
+            renewal >= now
+            and a["eligibility"] != "indisponível"
+            and (not prior_extension or a["eligibility"] == "confirmada")
+        ):
+            offered = days(renewal, min(renewal + CHANCE * DAY, horizon))
+            opportunities.update(offered)
+            intervals.append(
+                {
+                    "account": key,
+                    "start": renewal.isoformat(),
+                    "end": (renewal + CHANCE * DAY).isoformat(),
+                    "status": "estimada",
+                }
+            )
+            by_account[key].update(offered)
+        due = renewal
+        anchor = a["anchor"] or renewal.day
+        while due < horizon:
+            if (
+                a.get("resubscribe")
+                and due > renewal
+                and due.isoformat() >= a["resubscribe"]
+            ):
+                break
+            if due >= now:
+                entry = forecast.setdefault(due.strftime("%Y-%m"), [])
+                entry.append(
+                    {
+                        "account": key,
+                        "date": due.isoformat(),
+                        "price": a["price"],
+                        "estimatedDate": due != renewal,
+                    }
+                )
+            due = next_bill(due, a["cycle"], a["fixed"], anchor)
+            if due is None:
+                break
+    for k, typ, msg in warnings:
+        row = accounts[k]
+        fingerprint = (
+            row["signup"]
+            if typ == "signup"
+            else row.get("resubscribe")
+            if typ == "resub"
+            else row["changed"]
+            if typ == "change"
+            else row["renewal"] or row["start"]
+        ) or "unknown"
+        alert(f"issue/{k}/{typ}/{fingerprint}", now, now, msg)
+    occupied = set(confirmed) | set(opportunities)
+    booked = [
+        k
+        for k in planned
+        if accounts[k]["signup"] and accounts[k]["signup"] >= now.isoformat()
+    ]
+    limit = scenario["limit"]
+    remaining = max(0, limit - len(live) - len(booked))
+    additions = placements(now, target_end, occupied, remaining, scenario, focus)
+    if len(live) + len(booked) > limit:
+        warnings.append(
+            (
+                "limit",
+                "cap",
+                f"O limite é {limit}, mas existem {len(live)} contas ativas e {len(booked)} contratações planejadas. Reveja as datas antes de contratar.",
+            )
+        )
+        alert(f"limit/{limit}/{len(live)}/{len(booked)}", now, now, warnings[-1][2])
+    candidate_ids = [k for k in planned if not accounts[k]["signup"]]
+    for i, x in enumerate(additions):
+        x["account"] = candidate_ids[i] if i < len(candidate_ids) else None
+    monthly, yearly = Counter(), Counter()
+    comparable = [p for p in s["payments"].values() if p.get("baseline") is not None]
+    for p in s["payments"].values():
+        monthly[p["date"][:7]] += p["amount"]
+        yearly[p["date"][:4]] += p["amount"]
+    average = None
+    if monthly:
+        first, last = [
+            day(k + "-01")
+            for k in (min(monthly), max(max(monthly), now.strftime("%Y-%m")))
+        ]
+        average = round(
+            sum(monthly.values())
+            / ((last.year - first.year) * 12 + last.month - first.month + 1)
+        )
+    paid = [
+        k
+        for k in live
+        if (accounts[k]["serviceUntil"] or accounts[k].get("expires"))
+        and now < day(accounts[k]["serviceUntil"] or accounts[k]["expires"])
+        and (not accounts[k]["start"] or day(accounts[k]["start"]) <= now)
+    ]
+    promo = [
+        p["account"]
+        for p in s["promos"].values()
+        if p["start"] <= now.isoformat() < p["end"]
+    ]
+    first = min([day(p["start"]) for p in s["promos"].values()] + [now])
+    viewStart = max(first, month(now, -1))
+    visible = set(days(viewStart, horizon))
+    alerts = sorted(
+        (a for a in reminders if day(a["until"]) >= now),
+        key=lambda x: (x["day"], not x["key"].startswith("renew/"), x["key"]),
+    )
+    comparison = []
+    # Compare the requested first five accounts. Existing confirmed dates are fixed.
+    # More accounts add at most one eligible offer in this horizon; no repeating bonus is assumed.
+    sample = live[:12]
+    previous_days = 0
+    for n in range(1, min(13, max(limit + 1, len(sample))) + 1):
+        best_days = -1
+        best_keys = []
+        best_base = set()
+        for chosen in combinations(sample, min(len(sample), n)):
+            base = set().union(*(by_account[k] for k in chosen)) & target_days
+            used_new = 0
+            for k in booked[: max(0, n - len(chosen))]:
+                due = next_bill(
+                    day(accounts[k]["signup"]),
+                    scenario["cycle"],
+                    scenario["fixed"],
+                    None,
+                )
+                base.update(target_days.intersection(days(due, due + DAY * CHANCE)))
+                used_new += 1
+            extra = placements(
+                now, target_end, base, n - len(chosen) - used_new, scenario, focus
+            )
+            for slot in extra:
+                base.update(
+                    target_days.intersection(
+                        days(day(slot["renewal"]), day(slot["end"]))
+                    )
+                )
+            if len(base) > best_days:
+                best_days = len(base)
+                best_keys = list(chosen)
+                best_base = base
+        gaps = spans(target_days - best_base)
+        gross = n * scenario["regular"]
+        cheaper = scenario["cheaper"]
+        comparison.append(
+            {
+                "count": n,
+                "gross": gross,
+                "cheaperTotal": None if cheaper is None else n * cheaper,
+                "maxPromo": CHANCE * n,
+                "extraCost": (n - 1) * scenario["regular"],
+                "distinctScenarioDays": best_days,
+                "uncoveredScenarioDays": len(target_days) - best_days,
+                "gaps": gaps,
+                "displayGaps": [
+                    {
+                        "firstDay": a,
+                        "lastDayInclusive": (day(b) - DAY).isoformat(),
+                        "days": (day(b) - day(a)).days,
+                    }
+                    for a, b in gaps
+                ],
+                "longestGap": max(((day(b) - day(a)).days for a, b in gaps), default=0),
+                "marginalDays": best_days - previous_days,
+                "withinLimit": n <= limit,
+                "selectedExisting": best_keys,
+                "differenceVsOneRegular": None
+                if cheaper is None
+                else scenario["regular"] - n * cheaper,
+            }
+        )
+        previous_days = best_days
+    realized = sum(p["baseline"] - p["amount"] for p in comparable)
+    advice = "Adie novas contratações enquanto a cobertura paga, a elegibilidade e o custo incremental não demonstrarem vantagem. As datas simuladas servem para comparar opções."
+    if scenario["cheaper"] is not None:
+        potential = [x["count"] for x in comparison if x["differenceVsOneRegular"] > 0]
+        advice += (
+            " No cenário de uma cobrança menor por conta, quantidades que custariam menos que uma cobrança integral: "
+            + ", ".join(map(str, potential))
+            + "."
+            if potential
+            else " Nenhuma das quantidades no plano inferior reduziria o custo em relação a uma cobrança integral."
+        )
+    best_allowed = max(
+        x["distinctScenarioDays"] for x in comparison if x["withinLimit"]
+    )
+    efficient = next(
+        x
+        for x in comparison
+        if x["withinLimit"] and x["distinctScenarioDays"] == best_allowed
+    )
+    limit_case = comparison[limit - 1]
+    extra_case = comparison[limit]
+    service_confirmed.update(confirmed)
+    service_expected.update(service_confirmed)
+    service_expected.update(opportunities)
+    return {
+        "assessment": {
+            "from": focus.isoformat(),
+            "until": target_end.isoformat(),
+            "days": len(target_days),
+            "efficientCount": efficient["count"],
+            "cap": limit_case,
+            "next": extra_case,
+            "serviceUnconfirmed": spans(target_days - service_confirmed),
+            "serviceScenarioGaps": spans(target_days - service_expected),
+        },
+        "dateConvention": "Os arrays de intervalos usam fim exclusivo. Na conversa, informe os dias realmente descobertos usando firstDay e lastDayInclusive de displayGaps.",
+        "asOf": now.isoformat(),
+        "through": horizon.isoformat(),
+        "accounts": accounts,
+        "promos": s["promos"],
+        "payments": s["payments"],
+        "repurchases": repurchases,
+        "scenario": scenario,
+        "nextAccount": next(iter(promo or paid), None),
+        "nextAction": next(iter(alerts), None),
+        "reminders": alerts,
+        "warnings": [v[2] for v in warnings],
+        "future": additions,
+        "calendar": {
+            "intervals": intervals,
+            "confirmed": spans(set(confirmed) & visible),
+            "possible": spans(set(opportunities) & visible),
+            "overlap": spans({d for d in visible if confirmed[d] > 1}),
+            "possibleOverlap": spans(
+                {d for d in visible if confirmed[d] + opportunities[d] > 1}
+            ),
+            "gaps": spans(visible - set(confirmed)),
+            "scenarioGaps": spans(visible - occupied),
+        },
+        "finance": {
+            "monthly": dict(monthly),
+            "yearly": dict(yearly),
+            "average": average,
+            "realSavings": realized
+            if comparable and len(comparable) == len(s["payments"])
+            else None,
+            "documentedSavings": realized if comparable else None,
+            "comparable": len(comparable),
+            "entries": len(s["payments"]),
+            "promoDays": sum(confirmed.values()),
+            "uniqueDays": len(confirmed),
+            "forecast": forecast,
+            "comparison": comparison,
+            "estimatedPlanSavings": None
+            if scenario["cheaper"] is None
+            else scenario["regular"] - scenario["cheaper"],
+        },
+        "advice": advice,
+    }
