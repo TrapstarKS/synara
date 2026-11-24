@@ -12,6 +12,17 @@ const money = (n) =>
     : (n / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
 const date = (s) => (s ? s.split("-").toReversed().join("/") : "Não informada");
 const utc = (s) => new Date(s + "T12:00:00Z");
+const monthLabel = (s) =>
+  utc(s + "-01").toLocaleDateString("pt-BR", { month: "long", year: "numeric", timeZone: "UTC" });
+function savingsText(row) {
+  if (row.documentedSavings == null) return "A apurar";
+  const value = row.documentedSavings;
+  return (
+    money(Math.abs(value)) +
+    (value < 0 ? " a mais" : "") +
+    (row.realSavings == null ? " (parcial)" : "")
+  );
+}
 const iso = (d) => d.toISOString().slice(0, 10);
 const add = (s, n) => iso(new Date(+utc(s) + n * 86400000));
 const remaining = (start, end) => Math.round((utc(end) - utc(start)) / 86400000);
@@ -105,7 +116,7 @@ const labels = {
   eligibility: "Oferta na próxima renovação",
   signup: "Contratação planejada",
   account: "Conta",
-  end: "Fim exclusivo",
+  end: "Primeiro dia sem promoção",
   date: "Data",
   amount: "Valor pago",
   baseline: "Custo comparável sem estratégia",
@@ -121,7 +132,7 @@ const kinds = {
   scenario: "Simulação",
 };
 const keys = {
-  resubscribe: ["date", "amount", "renewal", "plan"],
+  resubscribe: ["date", "amount", "baseline", "renewal", "plan"],
   accounts: [
     "name",
     "identifier",
@@ -221,7 +232,22 @@ function openForm(kind, id, defaults = {}) {
       input.required = true;
     input.name = k;
     label.append(input);
-    $("fields").append(label);
+    if (k === "baseline") {
+      const field = node("div", null, "reference-field");
+      const help = node(
+        "small",
+        "Quanto você teria pago pelo mesmo acesso. Use zero para uma conta que você não contrataria ou deixe em branco se ainda não souber.",
+      );
+      help.id = "reference-help";
+      input.setAttribute("aria-describedby", help.id);
+      const fullPrice = btn("Usar preço integral de " + money(state.scenario.regular), () => {
+        input.value = (state.scenario.regular / 100).toFixed(2);
+      });
+      field.append(label, help, fullPrice);
+      $("fields").append(field);
+    } else {
+      $("fields").append(label);
+    }
   }
   $("edit").showModal();
 }
@@ -320,8 +346,9 @@ function renderGapPlan() {
       "Comparação com " +
         x.count +
         " contas: " +
-        x.marginalDays +
-        (x.marginalDays === 1 ? " dia adicional" : " dias adicionais") +
+        Math.abs(x.marginalDays) +
+        (Math.abs(x.marginalDays) === 1 ? " dia" : " dias") +
+        (x.marginalDays < 0 ? " a menos neste mês" : " a mais neste mês") +
         ", por " +
         money(x.gross - c.gross) +
         " a mais no cenário de cobrança integral. " +
@@ -370,9 +397,13 @@ function drawOverview() {
     " dias sem promoção com o limite de " +
     cap.count +
     " contas. " +
-    (more === 0
-      ? "Adicionar outra conta não fecha esses intervalos."
-      : "Outra conta cobriria mais " + more + (more === 1 ? " dia." : " dias."));
+    (more > 0
+      ? "Outra conta cobriria mais " + more + (more === 1 ? " dia." : " dias.")
+      : more < 0
+        ? "Com outra conta, " +
+          Math.abs(more) +
+          " dia(s) de cobertura saem deste mês para manter a sequência."
+        : "Adicionar outra conta não aumenta os dias de promoção neste mês.");
   const strip = $("coverage-strip"),
     items = [];
   for (let i = 0; i < a.days; i++) {
@@ -479,19 +510,54 @@ function render() {
   $("chat").hidden = false;
   $("chat").href = state.agentUrl;
   const f = state.finance;
+  const current = state.asOf.slice(0, 7);
+  const m = f.byMonth[current];
+  const period = monthLabel(current);
+  const perCycle =
+    state.scenario.cycle === "mensal" ? "por mês" : "a cada " + state.scenario.fixed + " dias";
   const metrics = [
-    ["Conta em uso", state.nextAccount ? acct(state.nextAccount) : "A confirmar"],
-    ["Promoção confirmada", f.uniqueDays + " dias"],
+    ["Plano integral", money(state.scenario.regular), perCycle + " · uma conta"],
     [
-      "Gasto registrado",
-      f.entries ? money(Object.values(f.yearly).reduce((a, b) => a + b, 0)) : "Sem lançamentos",
+      "Pago registrado no mês",
+      money(m.paid),
+      m.entries
+        ? "Pagamentos registrados em " + period
+        : "Nenhum pagamento registrado em " + period,
+    ],
+    [
+      "Economia no mês",
+      savingsText(m),
+      m.compared
+        ? m.compared + " de " + m.entries + " lançamentos com referência"
+        : "Compare a cobrança com o valor sem a estratégia",
+    ],
+    [
+      "Ainda previsto no mês",
+      !m.scheduledCount
+        ? "Sem previsão"
+        : m.scheduledCount === m.unknownPrices
+          ? "Valor pendente"
+          : money(m.scheduledAmount),
+      m.unknownPrices
+        ? m.unknownPrices + (m.unknownPrices === 1 ? " valor a confirmar" : " valores a confirmar")
+        : "Datas de cobrança e reassinatura até o fim do mês",
+    ],
+    [
+      "Valor dos dias promocionais",
+      money(m.promoValue),
+      m.promoDays + " dias confirmados em " + period + " ao preço integral",
+    ],
+    [
+      "Conta em uso",
+      state.nextAccount ? acct(state.nextAccount) : "A confirmar",
+      f.uniqueDays + " dias promocionais confirmados no histórico",
     ],
   ];
   drawOverview();
   $("stats").replaceChildren(
-    ...metrics.map(([l, v]) => {
+    ...metrics.map(([l, v, hint]) => {
       const a = node("div", null, "metric");
-      a.append(node("small", l), node("strong", v));
+      a.append(node("small", l), node("strong", v), node("small", hint));
       return a;
     }),
   );
@@ -571,31 +637,71 @@ function render() {
   $("advice").textContent = state.advice;
   $("warnings").replaceChildren(...state.warnings.map((w) => node("p", w, "warning")));
   const fixed = state.scenario.cycle === "fixo";
+  const sequence = [
+    ...state.calendar.intervals
+      .filter((p) => p.end > state.asOf)
+      .map((p) => ({
+        account: p.account,
+        start: p.start,
+        end: p.end,
+        status: p.status,
+        signup: state.accounts[p.account]?.signup,
+        change: p.status === "estimada" ? add(p.start, -1) : null,
+      })),
+    ...state.future.map((x) => ({ ...x, start: x.renewal, status: "simulada" })),
+  ].toSorted((a, b) => a.start.localeCompare(b.start) || a.end.localeCompare(b.end));
+  let previousEnd;
+  const sequenceRows = sequence.map((x) => {
+    const gap = previousEnd ? remaining(previousEnd, x.start) : null;
+    if (!previousEnd || previousEnd < x.end) previousEnd = x.end;
+    return [
+      acct(x.account),
+      x.signup ? date(x.signup) : "Já assinada",
+      x.change ? date(x.change) : "—",
+      date(x.start),
+      date(add(x.end, -1)),
+      gap == null
+        ? "—"
+        : gap === 0
+          ? "Em seguida"
+          : gap > 0
+            ? gap + (gap === 1 ? " dia sem promoção" : " dias sem promoção")
+            : "Sobreposição",
+      x.status === "simulada"
+        ? btn("Planejar", () =>
+            openForm("accounts", x.account || crypto.randomUUID(), {
+              signup: x.signup,
+              status: "planejada",
+              name: x.account ? acct(x.account) : "Nova conta",
+            }),
+          )
+        : x.status === "confirmada"
+          ? "Confirmada"
+          : "Estimada",
+    ];
+  });
   $("slots").replaceChildren(
-    node("h3", "Datas possíveis para novas contas"),
+    node("h3", "Sequência de promoções"),
     node(
       "p",
-      "Hipótese de primeira cobrança " +
+      "Para novas contas, a simulação considera a primeira renovação " +
         (fixed ? "após " + state.scenario.fixed + " dias" : "após um mês civil") +
-        " e uma oferta de sete dias por conta. Planejar uma data ativa o lembrete de contratação.",
+        " e uma oferta de sete dias. O último dia exibido ainda tem promoção. Planejar uma assinatura ativa o lembrete de contratação.",
     ),
-    table(
-      ["Conta", "Assinar", "1ª renovação", "Revisar troca", "Fim estimado", "Lembrete"],
-      state.future.map((x) => [
-        acct(x.account),
-        date(x.signup),
-        date(x.renewal),
-        date(x.change),
-        date(x.end),
-        btn("Planejar", () =>
-          openForm("accounts", x.account || crypto.randomUUID(), {
-            signup: x.signup,
-            status: "planejada",
-            name: x.account ? acct(x.account) : "Nova conta",
-          }),
-        ),
-      ]),
-    ),
+    sequenceRows.length
+      ? table(
+          [
+            "Conta",
+            "Assinar em",
+            "Conferir troca",
+            "Primeiro dia",
+            "Último dia",
+            "Encaixe",
+            "Situação",
+          ],
+          sequenceRows,
+        )
+      : node("p", "Nenhuma promoção confirmada ou estimada para as próximas contas."),
   );
   $("reminders").replaceChildren(
     table(
@@ -608,6 +714,24 @@ function render() {
       .toSorted()
       .map(([k, v]) => [k, money(v)]);
   $("finance").replaceChildren(
+    node("h3", "Gastos e economia por mês"),
+    table(
+      ["Mês", "Pago registrado", "Economia realizada", "Dias promocionais", "Valor desses dias"],
+      Object.entries(f.byMonth)
+        .filter(([k, r]) => k === current || r.entries || r.promoDays)
+        .toSorted(([a], [b]) => b.localeCompare(a))
+        .map(([k, r]) => [
+          monthLabel(k),
+          r.entries ? money(r.paid) : "Sem lançamentos",
+          savingsText(r),
+          r.promoDays,
+          money(r.promoValue),
+        ]),
+    ),
+    node(
+      "small",
+      "Economia realizada é a diferença entre o que você teria pago pelo mesmo acesso e o pagamento registrado. O valor dos dias promocionais usa o preço integral de referência atual dividido pelos dias do ciclo e conta cada dia uma vez, mesmo com duas contas em promoção.",
+    ),
     node(
       "p",
       "Economia realizada: " +
@@ -628,10 +752,11 @@ function render() {
           : money(f.estimatedPlanSavings)) +
         ". Dias extras por si só não comprovam economia.",
     ),
-    node("h3", "Pagamentos por período"),
+    node("h3", "Gastos por ano"),
     f.entries
-      ? table(["Período", "Total registrado"], [...pairs(f.monthly), ...pairs(f.yearly)])
+      ? table(["Ano", "Total registrado"], pairs(f.yearly))
       : node("p", "Nenhum pagamento registrado."),
+    node("h3", "Lançamentos"),
     table(
       ["Conta", "Data", "Pago", "Referência", ""],
       Object.entries(state.payments).map(([k, p]) => [
@@ -830,15 +955,19 @@ function renderCalendar() {
       return l;
     }),
   );
-  const gaps = (simulate ? state.assessment.cap.gaps : c.scenarioGaps).filter(
-    ([a, b]) => b > first && a <= dates[n - 1],
-  );
+  const gaps = [];
+  for (const d of dates) {
+    if (d < c.from || d >= c.until || marks(d).length) continue;
+    const last = gaps.at(-1);
+    if (last && last[1] === d) last[1] = add(d, 1);
+    else gaps.push([d, add(d, 1)]);
+  }
   if (gaps.length)
     $("timeline").append(
       node(
         "small",
         (simulate
-          ? "Intervalos descobertos no mês comparado: "
+          ? "Intervalos sem promoção na sequência simulada: "
           : "Intervalos sem oferta conhecida neste mês: ") +
           gaps
             .map(
@@ -859,8 +988,8 @@ function renderCalendar() {
             " · " +
             date(p.start) +
             " até " +
-            date(p.end) +
-            " (fim exclusivo) · Editar",
+            date(add(p.end, -1)) +
+            " (inclusive) · Editar",
           () => openForm("promos", id),
         ),
       );

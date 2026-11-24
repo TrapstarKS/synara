@@ -71,6 +71,77 @@ class CalendarTests(unittest.TestCase):
         self.assertEqual(v["calendar"]["overlap"], [["2028-01-28", "2028-01-30"]])
         self.assertEqual(v["finance"]["forecast"]["2028-03"][0]["date"], "2028-03-31")
 
+    def test_monthly_ledger_separates_cost_savings_and_upcoming_charges(self):
+        s = empty()
+        apply(
+            s,
+            "accounts",
+            "A",
+            {
+                "name": "A",
+                "renewal": "2028-02-27",
+                "resubscribe": "2028-02-28",
+                "resubPrice": 3999,
+            },
+        )
+        for key, when, amount, baseline in [
+            ("old", "2028-01-31", 3999, 3999),
+            ("waived", "2028-02-01", 0, 3999),
+            ("extra", "2028-02-02", 4599, 0),
+            ("unknown", "2028-02-03", 500, None),
+            ("later", "2028-02-26", 2000, 3999),
+        ]:
+            apply(
+                s,
+                "payments",
+                key,
+                {"account": "A", "date": when, "amount": amount, "baseline": baseline},
+            )
+        f = analyse(s, day("2028-02-24"))["finance"]
+        feb = f["byMonth"]["2028-02"]
+        self.assertEqual((feb["paid"], feb["entries"], feb["compared"]), (5099, 3, 2))
+        self.assertEqual(feb["documentedSavings"], -600)
+        self.assertIsNone(feb["realSavings"])
+        self.assertEqual(
+            (feb["scheduledAmount"], feb["unknownPrices"], feb["scheduledCount"]),
+            (3999, 1, 2),
+        )
+        self.assertEqual(f["byMonth"]["2028-01"]["realSavings"], 0)
+        self.assertEqual(f["yearly"]["2028"], 9098)
+        apply(s, "payments", "unknown", {"baseline": 600})
+        feb = analyse(s, day("2028-02-24"))["finance"]["byMonth"]["2028-02"]
+        self.assertEqual(feb["realSavings"], -500)
+        self.assertEqual(
+            analyse(s, day("2028-02-29"))["finance"]["byMonth"]["2028-02"]["paid"], 7099
+        )
+
+    def test_monthly_promo_value_counts_distinct_days_at_reference_price(self):
+        s = empty()
+        for account, start, end in [
+            ("A", "2028-02-24", "2028-03-02"),
+            ("B", "2028-02-28", "2028-03-03"),
+        ]:
+            apply(s, "accounts", account, {"name": account})
+            apply(
+                s, "promos", account, {"account": account, "start": start, "end": end}
+            )
+        rows = analyse(s, day("2028-04-01"))["finance"]["byMonth"]
+        self.assertEqual(
+            (rows["2028-02"]["promoDays"], rows["2028-02"]["promoValue"]), (6, 827)
+        )
+        self.assertEqual(
+            (rows["2028-03"]["promoDays"], rows["2028-03"]["promoValue"]), (2, 258)
+        )
+        self.assertEqual(rows["2028-04"]["promoValue"], 0)
+        self.assertIsNone(rows["2028-02"]["realSavings"])
+        apply(s, "scenario", "default", {"cycle": "fixo", "fixed": 28})
+        self.assertEqual(
+            analyse(s, day("2028-04-01"))["finance"]["byMonth"]["2028-02"][
+                "promoValue"
+            ],
+            857,
+        )
+
     def test_confirmed_renewals_and_no_unverified_repeat(self):
         s = empty()
         apply(
@@ -94,28 +165,89 @@ class CalendarTests(unittest.TestCase):
         v = analyse(s, day("2030-11-24"))
         self.assertEqual(v["calendar"]["possible"], [["2030-12-16", "2030-12-23"]])
         self.assertIn(["2030-11-27", "2030-12-16"], v["calendar"]["scenarioGaps"])
-        self.assertEqual(v["future"][0]["renewal"], "2030-12-24")
+        self.assertEqual(
+            [(x["signup"], x["renewal"], x["end"]) for x in v["future"]],
+            [
+                ("2030-11-25", "2030-12-25", "2031-01-01"),
+                ("2030-12-01", "2031-01-01", "2031-01-08"),
+                ("2030-12-08", "2031-01-08", "2031-01-15"),
+            ],
+        )
+        for slot in v["future"]:
+            self.assertEqual(
+                next_bill(day(slot["signup"]), "mensal", None, None),
+                day(slot["renewal"]),
+            )
+        for period in (0, 2):
+            apply(s, "scenario", "default", {"monthOffset": period})
+            self.assertEqual(analyse(s, day("2030-11-24"))["future"], v["future"])
+        # Even after the first suggestion is committed, the remaining handoffs stay adjacent.
+        apply(
+            s,
+            "accounts",
+            "C",
+            {"name": "C", "status": "planejada", "signup": "2030-11-25"},
+        )
+        self.assertEqual(analyse(s, day("2030-11-25"))["future"], v["future"][1:])
         self.assertTrue(all(x["signup"] >= v["asOf"] for x in v["future"]))
         self.assertIsNone(v["finance"]["realSavings"])
         self.assertEqual(v["finance"]["comparison"][4]["gross"], 19995)
 
-    def test_placement_matches_exhaustive_union(self):
+    def test_placements_match_exhaustive_sequential_offers(self):
         today = day("2028-03-01")
-        end = today + DAY * 21
-        blocked = {today + DAY * 8, today + DAY * 12}
-        opts = {"cycle": "fixo", "fixed": 2}
-        selected = placements(today, end, blocked, 2, opts)
-        starts = [day(x["renewal"]) for x in selected]
-        score = lambda ns: len(
-            set().union(*(days(d, d + DAY * CHANCE) for d in ns)) - blocked
+        end = today + DAY * 25
+        for occupied in [
+            set(),
+            {today + DAY * 8, today + DAY * 12},
+            set(days(today + DAY * 7, today + DAY * 14)),
+        ]:
+            options = {"cycle": "fixo", "fixed": 2}
+            slots = [
+                d
+                for d in days(today + DAY * 2, end - DAY * (CHANCE - 1))
+                if occupied.isdisjoint(days(d, d + DAY * CHANCE))
+            ]
+            feasible = [
+                cs
+                for n in range(4)
+                for cs in itertools.combinations(slots, n)
+                if all(a + DAY * CHANCE <= b for a, b in itertools.pairwise(cs))
+            ]
+
+            def rank(cs, occupied=occupied):
+                joins = sum(
+                    d - DAY in occupied or d - DAY * CHANCE in cs for d in cs
+                ) + sum(d + DAY * CHANCE in occupied for d in cs)
+                return (-len(cs), -joins, cs)
+
+            expected = min(feasible, key=rank)
+            actual = placements(today, end, occupied, 3, options)
+            self.assertEqual(tuple(day(x["renewal"]) for x in actual), expected)
+
+    def test_last_promo_day_is_covered_and_does_not_create_a_second_offer(self):
+        s = empty()
+        apply(
+            s,
+            "accounts",
+            "A",
+            {
+                "name": "A",
+                "original": "2026-11-20",
+                "renewal": "2026-11-27",
+                "expires": "2026-11-28",
+            },
         )
-        best = max(
-            score(ds)
-            for ds in itertools.combinations(
-                days(today + DAY * 2, end - DAY * (CHANCE - 1)), 2
-            )
+        apply(
+            s,
+            "promos",
+            "used",
+            {"account": "A", "start": "2026-11-21", "end": "2026-11-28"},
         )
-        self.assertEqual(score(starts), best)
+        v = analyse(s, day("2026-11-27"))
+        self.assertEqual(v["calendar"]["confirmed"], [["2026-11-21", "2026-11-28"]])
+        self.assertEqual(v["calendar"]["possible"], [])
+        self.assertEqual(v["finance"]["byMonth"]["2026-11"]["promoDays"], 7)
+        self.assertIsNone(analyse(s, day("2026-11-28"))["nextAccount"])
 
     def test_hard_cap_marginal_gaps_and_year_rollover(self):
         s = empty()
@@ -132,12 +264,12 @@ class CalendarTests(unittest.TestCase):
         self.assertEqual((a["cap"]["count"], a["next"]["count"]), (5, 6))
         self.assertEqual(
             a["cap"]["gaps"],
-            [["2030-12-01", "2030-12-16"], ["2030-12-23", "2030-12-24"]],
+            [["2030-12-01", "2030-12-16"], ["2030-12-23", "2030-12-25"]],
         )
         self.assertEqual(
-            (a["cap"]["distinctScenarioDays"], a["next"]["marginalDays"]), (15, 0)
+            (a["cap"]["distinctScenarioDays"], a["next"]["marginalDays"]), (14, 0)
         )
-        self.assertEqual(a["efficientCount"], 4)
+        self.assertEqual(a["efficientCount"], 3)
         apply(s, "scenario", "default", {"limit": 2})
         self.assertFalse(analyse(s, day("2030-11-24"))["future"])
         self.assertEqual(
@@ -182,12 +314,14 @@ class CalendarTests(unittest.TestCase):
             {
                 "amount": 3999,
                 "date": "2030-11-28",
+                "baseline": 3999,
                 "renewal": "2030-12-29",
                 "receipt": "r1",
             },
         )
         v = analyse(s, day("2030-11-28"))
         self.assertFalse(v["repurchases"])
+        self.assertEqual(v["finance"]["byMonth"]["2030-11"]["realSavings"], 0)
         self.assertNotIn("A", v["accessEnds"])
         self.assertEqual(
             (v["finance"]["monthly"], v["accounts"]["A"]["renewal"]),

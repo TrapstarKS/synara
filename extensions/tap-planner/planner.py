@@ -1,6 +1,7 @@
 """Civil-date planning for manually managed subscriptions. Monetary amounts are BRL cents."""
 
 import calendar
+from bisect import bisect_left
 from collections import Counter
 from datetime import date, datetime, timedelta
 from functools import lru_cache
@@ -122,6 +123,7 @@ def apply(state, kind, key, patch):
         if key not in state["accounts"] or set(patch) - {
             "date",
             "amount",
+            "baseline",
             "renewal",
             "receipt",
             "plan",
@@ -129,6 +131,7 @@ def apply(state, kind, key, patch):
             raise ValueError("Conta ou confirmação inválida.")
         actual = day(patch.get("date"))
         number(patch.get("amount"), 0, 10000000, False)
+        number(patch.get("baseline"), 0, 10000000)
         receipt = patch.get("receipt")
         text_value(receipt, 64, True)
         if receipt in state["payments"]:
@@ -167,6 +170,7 @@ def apply(state, kind, key, patch):
                 "account": key,
                 "date": actual.isoformat(),
                 "amount": patch["amount"],
+                "baseline": patch.get("baseline"),
                 "note": "Reassinatura manual confirmada",
             },
         )
@@ -260,44 +264,35 @@ def spans(dates):
     return [[a.isoformat(), b.isoformat()] for a, b in spans_]
 
 
-def placements(today, end, occupied, count, scenario, focus=None):
-    # Optimize the union on a finite horizon; ties prefer earlier newly covered dates.
+def placements(today, end, occupied, count, scenario):
+    """Choose full disjoint offers, then the most next-day handoffs, then the earliest dates."""
     if count <= 0:
         return []
     renewals = {}
     for signup in days(today, end):
-        renewal = next_bill(signup, scenario["cycle"], scenario["fixed"], None)
-        if (
-            renewal + CHANCE * DAY <= end
-            if focus is None
-            else renewal < end and renewal + CHANCE * DAY > focus
-        ):
-            renewals.setdefault(renewal, signup)
+        start = next_bill(signup, scenario["cycle"], scenario["fixed"], None)
+        finish = start + CHANCE * DAY
+        if finish <= end and occupied.isdisjoint(days(start, finish)):
+            renewals.setdefault(start, signup)
     slots = sorted(renewals)
-    horizon = (end - today).days
-    weights = {
-        d: (1 << horizon) + (1 << (horizon - (d - today).days - 1))
-        for d in days(focus or today, end)
-        if d not in occupied
-    }
 
     @lru_cache(None)
-    def best(pos, left, previous_end):
+    def best(pos, left, touches_previous):
         if pos == len(slots) or left == 0:
             return 0, ()
-        skip = best(
-            pos + 1,
-            left,
-            max(previous_end, slots[pos + 1]) if pos + 1 < len(slots) else previous_end,
-        )
         start = slots[pos]
         finish = start + CHANCE * DAY
-        gain = sum(weights.get(d, 0) for d in days(max(start, previous_end), finish))
-        if gain <= 0:
-            return skip
-        score, rest = best(pos + 1, left - 1, finish)
-        take = (gain + score, (start,) + rest)
-        return take if (take[0], -len(take[1])) >= (skip[0], -len(skip[1])) else skip
+        after = bisect_left(slots, finish, lo=pos + 1)
+        joins, following = best(
+            after, left - 1, after < len(slots) and slots[after] == finish
+        )
+        joins += int(touches_previous or start - DAY in occupied) + int(
+            finish in occupied
+        )
+        take = (joins, (start,) + following)
+        skip = best(pos + 1, left, False)
+        # On equal scores, taking this start is the earliest feasible sequence.
+        return take if (len(take[1]), take[0]) >= (len(skip[1]), skip[0]) else skip
 
     return [
         {
@@ -306,13 +301,63 @@ def placements(today, end, occupied, count, scenario, focus=None):
             "change": (d - DAY).isoformat(),
             "end": (d + DAY * CHANCE).isoformat(),
         }
-        for d in best(0, count, today)[1]
+        for d in best(0, count, False)[1]
     ]
+
+
+def monthly_finances(payments, confirmed_days, forecast, scenario, current):
+    promo_counts = Counter(d.isoformat()[:7] for d in confirmed_days)
+    months = sorted(
+        {current}
+        | promo_counts.keys()
+        | forecast.keys()
+        | {p["date"][:7] for p in payments}
+    )
+    reports = {}
+    for key in months:
+        upcoming = forecast.get(key, [])
+        prices = [item["price"] for item in upcoming if item["price"] is not None]
+        first = day(key + "-01")
+        cycle_days = (
+            calendar.monthrange(first.year, first.month)[1]
+            if scenario["cycle"] == "mensal"
+            else scenario["fixed"]
+        )
+        # Round once to the nearest cent after counting overlapping days only once.
+        promo_value = (2 * promo_counts[key] * scenario["regular"] + cycle_days) // (
+            2 * cycle_days
+        )
+        reports[key] = {
+            "paid": 0,
+            "entries": 0,
+            "compared": 0,
+            "documentedSavings": None,
+            "realSavings": None,
+            "promoDays": promo_counts[key],
+            "promoValue": promo_value,
+            "scheduledAmount": sum(prices),
+            "scheduledCount": len(upcoming),
+            "unknownPrices": len(upcoming) - len(prices),
+        }
+    for p in payments:
+        row = reports[p["date"][:7]]
+        row["entries"] += 1
+        row["paid"] += p["amount"]
+        if p.get("baseline") is not None:
+            row["compared"] += 1
+            row["documentedSavings"] = (
+                (row["documentedSavings"] or 0) + p["baseline"] - p["amount"]
+            )
+    for row in reports.values():
+        if row["compared"] == row["entries"]:
+            row["realSavings"] = row["documentedSavings"]
+    return reports
 
 
 def analyse(s, today=None):
     now = today or local_today()
     horizon = now + 91 * DAY
+    planning_end = max(horizon, month(now.replace(day=1), 3))
     accounts = s["accounts"]
     scenario = SCENARIO | s["scenario"]
     focus = max(now, month(now.replace(day=1), scenario["monthOffset"]))
@@ -328,7 +373,7 @@ def analyse(s, today=None):
     by_account = {key: set() for key in accounts}
     for p in s["promos"].values():
         by_account[p["account"]].update(
-            days(max(now, day(p["start"])), min(horizon, day(p["end"])))
+            days(max(now, day(p["start"])), min(planning_end, day(p["end"])))
         )
     warnings, reminders, live, planned, forecast = [], [], [], [], {}
 
@@ -404,7 +449,7 @@ def analyse(s, today=None):
                 first_due = next_bill(
                     signup, scenario["cycle"], scenario["fixed"], None
                 )
-                if signup >= now and first_due < horizon:
+                if signup >= now and first_due < planning_end:
                     opportunities.update(days(first_due, first_due + CHANCE * DAY))
                     intervals.append(
                         {
@@ -483,7 +528,7 @@ def analyse(s, today=None):
                 )
             )
         prior_extension = any(
-            p["account"] == key and p["end"] == a["renewal"]
+            p["account"] == key and p["start"] <= a["renewal"] <= p["end"]
             for p in s["promos"].values()
         )
         if (
@@ -491,7 +536,7 @@ def analyse(s, today=None):
             and a["eligibility"] != "indisponível"
             and (not prior_extension or a["eligibility"] == "confirmada")
         ):
-            offered = days(renewal, min(renewal + CHANCE * DAY, horizon))
+            offered = days(renewal, min(renewal + CHANCE * DAY, planning_end))
             opportunities.update(offered)
             intervals.append(
                 {
@@ -544,7 +589,7 @@ def analyse(s, today=None):
     ]
     limit = scenario["limit"]
     remaining = max(0, limit - len(live) - len(booked))
-    additions = placements(now, target_end, occupied, remaining, scenario, focus)
+    additions = placements(now, planning_end, occupied, remaining, scenario)
     if len(live) + len(booked) > limit:
         warnings.append(
             (
@@ -558,8 +603,9 @@ def analyse(s, today=None):
     for i, x in enumerate(additions):
         x["account"] = candidate_ids[i] if i < len(candidate_ids) else None
     monthly, yearly = Counter(), Counter()
-    comparable = [p for p in s["payments"].values() if p.get("baseline") is not None]
-    for p in s["payments"].values():
+    posted = [p for p in s["payments"].values() if p["date"] <= now.isoformat()]
+    comparable = [p for p in posted if p.get("baseline") is not None]
+    for p in posted:
         monthly[p["date"][:7]] += p["amount"]
         yearly[p["date"][:4]] += p["amount"]
     average = None
@@ -586,13 +632,13 @@ def analyse(s, today=None):
     ]
     first = min([day(p["start"]) for p in s["promos"].values()] + [now])
     viewStart = max(first, month(now, -1))
-    visible = set(days(viewStart, horizon))
+    visible = set(days(viewStart, planning_end))
     alerts = sorted(
         (a for a in reminders if day(a["until"]) >= now),
         key=lambda x: (x["day"], not x["key"].startswith("renew/"), x["key"]),
     )
     comparison = []
-    # Compare the requested first five accounts. Existing confirmed dates are fixed.
+    # Keep existing dates fixed and compare the same rolling sequence across limits.
     # More accounts add at most one eligible offer in this horizon; no repeating bonus is assumed.
     sample = live[:12]
     previous_days = 0
@@ -601,7 +647,7 @@ def analyse(s, today=None):
         best_keys = []
         best_base = set()
         for chosen in combinations(sample, min(len(sample), n)):
-            base = set().union(*(by_account[k] for k in chosen)) & target_days
+            base = set().union(*(by_account[k] for k in chosen))
             used_new = 0
             for k in booked[: max(0, n - len(chosen))]:
                 due = next_bill(
@@ -610,17 +656,16 @@ def analyse(s, today=None):
                     scenario["fixed"],
                     None,
                 )
-                base.update(target_days.intersection(days(due, due + DAY * CHANCE)))
+                base.update(days(due, due + DAY * CHANCE))
                 used_new += 1
+            if len(chosen) == len(live) and used_new == len(booked):
+                base = occupied.copy()
             extra = placements(
-                now, target_end, base, n - len(chosen) - used_new, scenario, focus
+                now, planning_end, base, n - len(chosen) - used_new, scenario
             )
             for slot in extra:
-                base.update(
-                    target_days.intersection(
-                        days(day(slot["renewal"]), day(slot["end"]))
-                    )
-                )
+                base.update(days(day(slot["renewal"]), day(slot["end"])))
+            base &= target_days
             if len(base) > best_days:
                 best_days = len(base)
                 best_keys = list(chosen)
@@ -691,7 +736,7 @@ def analyse(s, today=None):
             "serviceUnconfirmed": spans(target_days - service_confirmed),
             "serviceScenarioGaps": spans(target_days - service_expected),
         },
-        "dateConvention": "Os arrays de intervalos usam fim exclusivo. Na conversa, informe os dias realmente descobertos usando firstDay e lastDayInclusive de displayGaps.",
+        "dateConvention": "Os intervalos e future.end usam fim exclusivo. O último dia com promoção é o dia anterior a end. Na conversa, use firstDay e lastDayInclusive de displayGaps para os dias descobertos. future encadeia ofertas completas de sete dias no horizonte, inclusive na virada do mês. São estimativas condicionadas à elegibilidade.",
         "asOf": now.isoformat(),
         "through": horizon.isoformat(),
         "accounts": accounts,
@@ -713,6 +758,8 @@ def analyse(s, today=None):
         "warnings": [v[2] for v in warnings],
         "future": additions,
         "calendar": {
+            "from": viewStart.isoformat(),
+            "until": planning_end.isoformat(),
             "intervals": intervals,
             "confirmed": spans(set(confirmed) & visible),
             "possible": spans(set(opportunities) & visible),
@@ -724,15 +771,18 @@ def analyse(s, today=None):
             "scenarioGaps": spans(visible - occupied),
         },
         "finance": {
+            "byMonth": monthly_finances(
+                posted, confirmed, forecast, scenario, now.isoformat()[:7]
+            ),
             "monthly": dict(monthly),
             "yearly": dict(yearly),
             "average": average,
             "realSavings": realized
-            if comparable and len(comparable) == len(s["payments"])
+            if comparable and len(comparable) == len(posted)
             else None,
             "documentedSavings": realized if comparable else None,
             "comparable": len(comparable),
-            "entries": len(s["payments"]),
+            "entries": len(posted),
             "promoDays": sum(confirmed.values()),
             "uniqueDays": len(confirmed),
             "forecast": forecast,

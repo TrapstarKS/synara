@@ -382,6 +382,10 @@ article,
   font-variant-numeric: tabular-nums;
   margin-top: 3px;
 }
+.metric strong + small {
+  margin-top: 5px;
+  line-height: 1.4;
+}
 .heading {
   margin: 0 0 12px;
   flex-wrap: wrap;
@@ -613,6 +617,14 @@ dialog .heading h2 {
   grid-template-columns: 1fr 1fr;
   gap: 12px;
 }
+.reference-field {
+  display: grid;
+  gap: 6px;
+  align-content: start;
+}
+.reference-field button {
+  justify-self: start;
+}
 label {
   display: grid;
   gap: 4px;
@@ -679,7 +691,8 @@ footer {
     border-bottom: 1px solid var(--line);
   }
   .stats {
-    gap: 5px;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 7px;
   }
   .metric {
     padding: 9px;
