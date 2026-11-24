@@ -318,6 +318,9 @@ function makeFakeCodexAdapter(
     readonly didResumeSession?: NonNullable<
       ProviderAdapterShape<ProviderAdapterError>["didResumeSession"]
     >;
+    readonly claudeCacheKeepWarm?: NonNullable<
+      ProviderAdapterShape<ProviderAdapterError>["claudeCacheKeepWarm"]
+    >;
   },
 ) {
   const sessions = new Map<ThreadId, ProviderSession>();
@@ -505,6 +508,7 @@ function makeFakeCodexAdapter(
     },
     startSession,
     ...(provider === "claudeAgent" ? { prepareSessionReplacement } : {}),
+    ...(options?.claudeCacheKeepWarm ? { claudeCacheKeepWarm: options.claudeCacheKeepWarm } : {}),
     ...(options?.didResumeSession ? { didResumeSession: options.didResumeSession } : {}),
     ...(options?.runtimeEventDelivery
       ? { runtimeEventDelivery: options.runtimeEventDelivery }
@@ -633,6 +637,9 @@ function makeProviderServiceLayer(
     readonly codexDidResumeSession?: NonNullable<
       ProviderAdapterShape<ProviderAdapterError>["didResumeSession"]
     >;
+    readonly claudeCacheKeepWarm?: NonNullable<
+      ProviderAdapterShape<ProviderAdapterError>["claudeCacheKeepWarm"]
+    >;
     readonly providerInstances?: Parameters<
       typeof ServerSettingsService.layerTest
     >[0] extends infer Settings
@@ -650,7 +657,11 @@ function makeProviderServiceLayer(
       ? { didResumeSession: providers.codexDidResumeSession }
       : {}),
   });
-  const claude = makeFakeCodexAdapter("claudeAgent");
+  const claude = makeFakeCodexAdapter("claudeAgent", {
+    ...(providers?.claudeCacheKeepWarm
+      ? { claudeCacheKeepWarm: providers.claudeCacheKeepWarm }
+      : {}),
+  });
   const antigravity = makeFakeCodexAdapter("antigravity");
   const droid = makeFakeCodexAdapter("droid", {
     conversationRollback: "restart-session",
@@ -9230,8 +9241,87 @@ piInteractionRouting.layer("ProviderServiceLive Pi interaction generation", (it)
   );
 });
 
-const idleCleanup = makeProviderServiceLayer({ runtimeIdleStopMs: 100 });
+const idleClaudeCacheKeepWarmUntil = new Map<ThreadId, string>();
+const idleClaudeCacheKeepWarm = vi.fn((threadId: ThreadId) =>
+  Effect.sync(() => ({
+    until: idleClaudeCacheKeepWarmUntil.get(threadId) ?? null,
+    lastRefreshAt: null,
+    reason: null,
+  })),
+);
+const idleCleanup = makeProviderServiceLayer(
+  { runtimeIdleStopMs: 100 },
+  { claudeCacheKeepWarm: idleClaudeCacheKeepWarm },
+);
 idleCleanup.layer("ProviderServiceLive idle cleanup", (it) => {
+  it.effect("rechecks idle Claude retirement when a keep-warm lease expires", () =>
+    Effect.gen(function* () {
+      const provider = yield* ProviderService;
+      const threadId = asThreadId("thread-claude-idle-keep-warm");
+      idleClaudeCacheKeepWarmUntil.set(threadId, new Date(Date.now() + 60 * 60_000).toISOString());
+      idleCleanup.claude.stopSession.mockClear();
+      idleClaudeCacheKeepWarm.mockClear();
+
+      yield* provider.startSession(threadId, {
+        provider: "claudeAgent",
+        threadId,
+        runtimeMode: "full-access",
+      });
+      yield* idleCleanup.claude.waitForRuntimeSubscribers();
+      idleCleanup.claude.emit({
+        type: "turn.completed",
+        eventId: asEventId("runtime-idle-keep-warm-complete"),
+        provider: "claudeAgent",
+        createdAt: new Date().toISOString(),
+        threadId,
+        payload: { state: "completed" },
+      });
+
+      yield* waitUntil(
+        () => idleClaudeCacheKeepWarm.mock.calls.length > 0,
+        500,
+        10,
+        "keep-warm lease check before idle stop",
+      );
+      assert.equal(idleCleanup.claude.stopSession.mock.calls.length, 0);
+
+      idleClaudeCacheKeepWarmUntil.delete(threadId);
+      yield* waitUntil(
+        () => idleCleanup.claude.stopSession.mock.calls.length > 0,
+        500,
+        10,
+        "idle stop after keep-warm lease expires",
+      );
+      assert.equal(idleCleanup.claude.stopSession.mock.calls.length, 1);
+      idleClaudeCacheKeepWarmUntil.delete(threadId);
+    }).pipe(Effect.ensuring(Effect.sync(() => idleClaudeCacheKeepWarmUntil.clear()))),
+  );
+
+  it.effect("skips Claude idle sweeps while leased but honors explicit Stop", () =>
+    Effect.gen(function* () {
+      const provider = yield* ProviderService;
+      const threadId = asThreadId("thread-claude-idle-sweep-keep-warm");
+      idleClaudeCacheKeepWarmUntil.set(threadId, new Date(Date.now() + 60 * 60_000).toISOString());
+      idleCleanup.claude.stopSession.mockClear();
+      idleClaudeCacheKeepWarm.mockClear();
+
+      yield* provider.startSession(threadId, {
+        provider: "claudeAgent",
+        threadId,
+        runtimeMode: "full-access",
+      });
+      yield* provider.stopRuntimeSession!({
+        threadId,
+        onlyIfIdleSince: new Date(Date.now() + 60_000).toISOString(),
+      });
+      assert.equal(idleClaudeCacheKeepWarm.mock.calls.length, 1);
+      assert.equal(idleCleanup.claude.stopSession.mock.calls.length, 0);
+
+      yield* provider.stopSession({ threadId });
+      assert.equal(idleCleanup.claude.stopSession.mock.calls.length, 1);
+    }).pipe(Effect.ensuring(Effect.sync(() => idleClaudeCacheKeepWarmUntil.clear()))),
+  );
+
   it.effect(
     "persists completed retirement when late task ownership displaces the idle generation",
     () =>

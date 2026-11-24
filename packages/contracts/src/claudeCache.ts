@@ -10,6 +10,8 @@ export const ClaudeCacheObservation = Schema.Struct({
   lastResponseAt: Schema.optional(IsoDateTime),
   // Earliest local observation of the API request that refreshed this prefix.
   cacheReferenceAt: Schema.optional(IsoDateTime),
+  // Verified read by the optional background keeper, separate from user activity.
+  lastWarmRefreshAt: Schema.optional(IsoDateTime),
   // Longest observed native lifetime; expiry of the whole prefix requires it to elapse.
   ttlSeconds: Schema.optional(PositiveInt),
   // A shorter-lived portion makes the prefix's overall warmth unknown in between.
@@ -29,3 +31,10 @@ export const ClaudeCacheObservation = Schema.Struct({
   ),
 });
 export type ClaudeCacheObservation = typeof ClaudeCacheObservation.Type;
+
+export const ClaudeCacheKeepWarmResult = Schema.Struct({
+  until: Schema.NullOr(IsoDateTime),
+  lastRefreshAt: Schema.NullOr(IsoDateTime),
+  reason: Schema.NullOr(Schema.String),
+});
+export type ClaudeCacheKeepWarmResult = typeof ClaudeCacheKeepWarmResult.Type;

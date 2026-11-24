@@ -1,3 +1,4 @@
+import { ClaudeCacheKeepWarm, type ClaudeWarmQuery } from "../claudeCacheKeepWarm.ts";
 import { providerProcessPriorityEnabled } from "../../providerProcessPriority";
 import { claudeTurnResultUsage, type ClaudeResultUsageBaseline } from "../claudeResultUsage.ts";
 import {
@@ -530,6 +531,7 @@ interface ClaudeSessionContext {
   contextUsageControlEnabled: boolean;
   lastKnownTokenUsage: ThreadTokenUsageSnapshot | undefined;
   cacheObservation?: ClaudeCacheObservation | undefined;
+  cacheKeeper?: ClaudeCacheKeepWarm;
   cacheRequestStartedAt?: { messageId: string; at: string };
   hasObservedCacheRequest?: boolean;
   tokenUsageState: ClaudeTokenUsageState;
@@ -657,7 +659,7 @@ interface ClaudeStopSessionOptions {
   readonly interruptStream?: boolean;
 }
 
-interface ClaudeQueryRuntime extends AsyncIterable<SDKMessage> {
+interface ClaudeQueryRuntime extends AsyncIterable<SDKMessage>, ClaudeWarmQuery {
   readonly readFile?: (
     path: string,
     options?: { maxBytes?: number; encoding?: "utf-8" | "base64" },
@@ -1412,6 +1414,7 @@ function withoutProcessedTokenTotal(snapshot: ThreadTokenUsageSnapshot): ThreadT
 }
 
 function invalidateClaudeCache(context: ClaudeSessionContext): void {
+  context.cacheKeeper?.stop("session-changed");
   delete context.cacheObservation;
   delete context.cacheRequestStartedAt;
   context.hasObservedCacheRequest = false;
@@ -6020,9 +6023,12 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
         // Safeguard reroute (e.g. Fable 5 refusal -> Opus fallback). Track the
         // fallback for the in-flight turn only; turn completion restores the
         // user-selected model so one refusal cannot pin later turns to Opus.
+        // A side question can fall back locally without switching the main session.
+        if (message.subtype === "model_refusal_fallback" && message.scope === "local") return;
         const refusalFallback = readClaudeModelRefusalFallback(message);
         if (refusalFallback) {
           context.rerouteOriginalApiModelId ??= refusalFallback.originalModel;
+          context.cacheKeeper?.stop("session-changed");
           context.currentApiModelId = refusalFallback.fallbackModel;
           context.cacheObservation = claudeCacheForModel(
             context.cacheObservation,
@@ -6934,6 +6940,7 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
     ): Effect.Effect<void, ProviderAdapterProcessError> =>
       Effect.gen(function* () {
         context.stopped = true;
+        context.cacheKeeper?.stop();
         yield* Deferred.succeed(context.stoppedSignal, undefined);
         yield* cancelPendingEdgeBlockRetry(context);
         yield* cancelAgentGatewayTurn(context.gatewaySessionLease, context.turnState?.turnId);
@@ -8266,6 +8273,50 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
         return ownsSession() ? result : null;
       });
 
+    const claudeCacheKeepWarm: NonNullable<ClaudeAdapterShape["claudeCacheKeepWarm"]> = (
+      threadId,
+      hours,
+    ) =>
+      Effect.gen(function* () {
+        const context = yield* requireSession(threadId);
+        if (hours !== undefined && (!Number.isInteger(hours) || hours < 0 || hours > 12))
+          return yield* new ProviderAdapterValidationError({
+            provider: PROVIDER,
+            operation: "claudeCacheKeepWarm",
+            issue: "Choose between 1 and 12 hours, or 0 to disable.",
+          });
+        const inactive = { until: null, lastRefreshAt: null, reason: null };
+        if (!hours && !context.cacheKeeper) return inactive;
+        context.cacheKeeper ??= new ClaudeCacheKeepWarm(
+          context.query,
+          () =>
+            context.hasObservedCacheRequest && !context.subagentRefs && !context.stopped
+              ? context.cacheObservation
+              : undefined,
+          () =>
+            Boolean(
+              context.pendingDispatches ||
+              context.pendingCompactionPreparations.size ||
+              hasActiveClaudeRuntimeWork(context),
+            ),
+          async (at) => {
+            if (context.stopped || !context.cacheObservation || sessions.get(threadId) !== context)
+              return;
+            context.cacheObservation = {
+              ...context.cacheObservation,
+              observedAt: new Date().toISOString(),
+              lastWarmRefreshAt: at,
+              state: "likely-warm",
+            };
+            syncClaudeCacheResumeCursor(context);
+            await Effect.runPromise(emitClaudeCacheObservation(context));
+          },
+        );
+        return hours === undefined
+          ? context.cacheKeeper.status()
+          : context.cacheKeeper.configure(hours);
+      });
+
     const getClaudeCacheObservation: NonNullable<
       ClaudeAdapterShape["getClaudeCacheObservation"]
     > = (threadId) =>
@@ -8486,6 +8537,7 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
           context.currentApiModelId = apiModelId;
           context.rerouteOriginalApiModelId = undefined;
           if (apiModelChanged) {
+            context.cacheKeeper?.stop("session-changed");
             context.cacheObservation = claudeCacheForModel(context.cacheObservation, apiModelId);
             context.lastKnownContextWindow =
               resolveClaudeApiModelIdContextWindowMaxTokens(apiModelId);
@@ -8808,6 +8860,7 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
             issue: "Claude compaction preparation was cancelled. Try again.",
           });
         }
+        context.cacheKeeper?.foreground();
         if (cancelled) context.pendingCompactionPreparations.add(cancelled);
         context.pendingDispatches = (context.pendingDispatches ?? 0) + 1;
         return yield* dispatch(cancelled).pipe(
@@ -9818,6 +9871,7 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
       didResumeSession,
       prepareSessionReplacement,
       getClaudeCacheObservation,
+      claudeCacheKeepWarm,
       readWorkspaceFile,
       startClaudeCompaction,
       cancelClaudeCompactionDiscovery,

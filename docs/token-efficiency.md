@@ -86,6 +86,25 @@ Simulating an 8k cap removed only 3.2% of those result characters; that is not a
 or end-to-end saving, and a smaller preview can require extra reads. The existing
 measured 12k default and explicit native overrides remain unchanged.
 
+## Optional cache renewal in the Claude ring
+
+Open the context ring in a live Claude thread after a completed turn. Choose how many
+hours to keep its cache warm (1–12). The deadline is measured from activation. The
+Synara server that owns the thread runs the timer, so navigating away or closing
+a remote client does not cancel it. The host must stay running and awake. Stopping
+the provider, switching models or accounts, clearing the thread, or compaction
+ends the lease. Starting another thread leaves renewal off there.
+
+Synara uses the existing session's [side question](https://code.claude.com/docs/en/interactive-mode#side-questions-with-btw)
+when its observed one-hour prefix is about five minutes from expiry and the selected
+deadline still needs coverage. A foreground turn takes priority. Each refresh uses
+the current model and counts toward the subscription. The native side question has
+no tools and adds no messages to the main conversation. Synara checks the native
+usage counters for a substantial read of the previous prompt before scheduling
+another refresh. A missed window, unsupported SDK/CLI, exhausted quota or failed
+check ends renewal. Five-minute caches are ineligible. The ring's foreground idle
+time still measures the pause since your actual conversation.
+
 ## Changes and operating guidance
 
 - [Batched workspace reads](workspace-execution.md) let full-access provider sessions

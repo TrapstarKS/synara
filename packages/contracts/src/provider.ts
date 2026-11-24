@@ -1,5 +1,5 @@
 import { Schema } from "effect";
-import { TrimmedNonEmptyString } from "./baseSchemas";
+import { NonNegativeInt, TrimmedNonEmptyString } from "./baseSchemas";
 import {
   ApprovalRequestId,
   EventId,
@@ -238,6 +238,13 @@ export const ProviderPrewarmThreadResult = Schema.Struct({
   started: Schema.Boolean,
 });
 export type ProviderPrewarmThreadResult = typeof ProviderPrewarmThreadResult.Type;
+
+/** Configure Claude cache keep-warm for a live thread; omitting hours reads its current status. */
+export const ProviderClaudeCacheKeepWarmInput = Schema.Struct({
+  threadId: ThreadId,
+  hours: Schema.optional(NonNegativeInt.check(Schema.isLessThanOrEqualTo(12))),
+});
+export type ProviderClaudeCacheKeepWarmInput = typeof ProviderClaudeCacheKeepWarmInput.Type;
 
 export const ProviderRespondToRequestInput = Schema.Struct({
   threadId: ThreadId,

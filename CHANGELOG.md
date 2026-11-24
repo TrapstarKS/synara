@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.0.44] — 2026-11-24
+
+- Added optional prompt cache renewal in the Claude context ring. Choose up to 12 hours for the current thread or turn it off at any time. Renewals use the signed-in Claude subscription and stop on expiry or an unconfirmed cache read.
+
 ## [1.0.43] — 2026-11-21
 
 - Fixed batched workspace reads rejecting a file path passed as a string. Both `tools.read("src/app.ts")` and `tools.search("text")` now work alongside their object forms. Invalid helper arguments show a corrected example.

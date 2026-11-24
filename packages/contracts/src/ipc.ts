@@ -465,9 +465,11 @@ import type {
 import type {
   ChatGptConnectorState,
   ChatGptLoginResult,
+  ProviderClaudeCacheKeepWarmInput,
   ProviderCompactThreadInput,
   ProviderOpenChatGptLoginInput,
 } from "./provider";
+import type { ClaudeCacheKeepWarmResult } from "./claudeCache";
 import type {
   ProviderAddMcpServerInput,
   ProviderListMcpServersInput,
@@ -1670,6 +1672,9 @@ export interface NativeApi {
       input: ProviderGetComposerCapabilitiesInput,
     ) => Promise<ProviderComposerCapabilities>;
     compactThread: (input: ProviderCompactThreadInput) => Promise<void>;
+    claudeCacheKeepWarm: (
+      input: ProviderClaudeCacheKeepWarmInput,
+    ) => Promise<ClaudeCacheKeepWarmResult>;
     listCommands: (input: ProviderListCommandsInput) => Promise<ProviderListCommandsResult>;
     listSkills: (input: ProviderListSkillsInput) => Promise<ProviderListSkillsResult>;
     listSkillsCatalog: (input: ProviderSkillsCatalogInput) => Promise<ProviderSkillsCatalogResult>;

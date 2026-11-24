@@ -14,6 +14,8 @@
 import type {
   ProviderAddMcpServerInput,
   ClaudeCacheObservation,
+  ClaudeCacheKeepWarmResult,
+  ProviderClaudeCacheKeepWarmInput,
   ProviderBackgroundTaskInput,
   ProviderForkThreadInput,
   ProviderForkThreadResult,
@@ -139,6 +141,9 @@ export interface ProviderServiceShape {
   readonly getClaudeCacheObservation?: (
     threadId: ThreadId,
   ) => Effect.Effect<ClaudeCacheObservation | undefined, ProviderServiceError>;
+  readonly claudeCacheKeepWarm?: (
+    input: ProviderClaudeCacheKeepWarmInput,
+  ) => Effect.Effect<ClaudeCacheKeepWarmResult, ProviderServiceError>;
   /**
    * Start a provider session.
    */

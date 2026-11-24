@@ -15285,6 +15285,49 @@ describe("Claude cache preflight", () => {
     source: "request-usage" as const,
   };
 
+  it.effect("keeps unsupported and resumed-only queries inert when the ring is opened", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+      const at = new Date().toISOString();
+      yield* adapter.startSession({
+        threadId: THREAD_ID,
+        runtimeMode: "full-access",
+        resumeCursor: {
+          resume: nativeSessionId,
+          claudeCache: {
+            ...resumedObservation,
+            observedAt: at,
+            lastResponseAt: at,
+            cacheReferenceAt: at,
+            lastRequest: { messageId: "previous-process", cacheReadInputTokens: 20000 },
+          },
+        },
+      });
+      assert.deepEqual(yield* adapter.claudeCacheKeepWarm!(THREAD_ID), {
+        until: null,
+        lastRefreshAt: null,
+        reason: null,
+      });
+      assert.equal((yield* adapter.claudeCacheKeepWarm!(THREAD_ID, 3)).reason, "unsupported");
+      Object.assign(harness.query, {
+        askSideQuestion: () => {
+          throw new Error("Unexpected background request");
+        },
+        usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: () => {
+          throw new Error("Unexpected usage request");
+        },
+      });
+      assert.equal((yield* adapter.claudeCacheKeepWarm!(THREAD_ID, 3)).reason, "needs-warm-cache");
+      assert.deepEqual(yield* adapter.claudeCacheKeepWarm!(THREAD_ID, 0), {
+        until: null,
+        lastRefreshAt: null,
+        reason: null,
+      });
+      yield* adapter.stopSession(THREAD_ID);
+    }).pipe(Effect.provide(harness.layer));
+  });
+
   for (const timing of ["early", "late"] as const) {
     for (const response of ["newer", "same"] as const) {
       it.effect(`reconciles ${timing} native warmth with the ${response} saved response`, () => {

@@ -4,10 +4,13 @@ import {
   formatContextWindowTokens,
   formatCostUsd,
 } from "~/lib/contextWindow";
-import { useState } from "react";
+import type { ClaudeCacheKeepWarmResult, ThreadId } from "@synara/contracts";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useNowMs } from "~/hooks/useNowMs";
+import { ensureNativeApi } from "~/nativeApi";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { ClaudeCacheDetails } from "./ClaudeCacheDetails";
+import { ClaudeCacheKeepWarmControls } from "./ClaudeCacheKeepWarmControls";
 import { CodexCacheDetails } from "./CodexCacheDetails";
 import { Button } from "../ui/button";
 import { useTranslation } from "~/i18n";
@@ -20,12 +23,122 @@ const CONTEXT_WINDOW_RING_TONE = {
   95: "text-destructive",
 } as const;
 
+const CLAUDE_CACHE_KEEP_WARM_STATUS_REFRESH_MS = 30_000;
+
+type ClaudeCacheKeepWarmTarget = { threadId: ThreadId; disabled?: boolean; canEnable?: boolean };
+
+function useClaudeCacheKeepWarmControls(
+  target: ClaudeCacheKeepWarmTarget | undefined,
+  open: boolean,
+  nowMs: number,
+) {
+  const threadId = target?.threadId;
+  const [statusForThread, setStatusForThread] = useState<{
+    threadId: ThreadId;
+    status: ClaudeCacheKeepWarmResult;
+  } | null>(null);
+  const [isLoading, setIsLoading] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [requestFailed, setRequestFailed] = useState(false);
+  const readGeneration = useRef(0);
+  const mutationGeneration = useRef(0);
+  const mutationInFlight = useRef(false);
+  const statusReadInFlight = useRef(false);
+  const status =
+    statusForThread && statusForThread.threadId === threadId ? statusForThread.status : null;
+  const untilMs = status?.until ? Date.parse(status.until) : NaN;
+  const isActive = Number.isFinite(untilMs) && untilMs > nowMs;
+
+  const readStatus = useCallback(async () => {
+    if (!threadId || mutationInFlight.current || statusReadInFlight.current) return;
+    statusReadInFlight.current = true;
+    const requestId = ++readGeneration.current;
+    setIsLoading(true);
+    setRequestFailed(false);
+    try {
+      const nextStatus = await Promise.resolve().then(() =>
+        ensureNativeApi().provider.claudeCacheKeepWarm({ threadId }),
+      );
+      if (readGeneration.current === requestId && !mutationInFlight.current)
+        setStatusForThread({ threadId, status: nextStatus });
+    } catch {
+      if (readGeneration.current === requestId && !mutationInFlight.current) setRequestFailed(true);
+    } finally {
+      if (readGeneration.current === requestId) {
+        statusReadInFlight.current = false;
+        if (!mutationInFlight.current) setIsLoading(false);
+      }
+    }
+  }, [threadId]);
+
+  useEffect(() => {
+    readGeneration.current++;
+    mutationGeneration.current++;
+    mutationInFlight.current = false;
+    statusReadInFlight.current = false;
+    setIsLoading(false);
+    setIsSubmitting(false);
+    setRequestFailed(false);
+  }, [threadId]);
+
+  useEffect(() => {
+    if (open && threadId) void readStatus();
+  }, [open, readStatus, threadId]);
+
+  useEffect(() => {
+    if (!open || !threadId || target?.disabled || !isActive || isSubmitting || isLoading) return;
+    const timer = window.setInterval(
+      () => void readStatus(),
+      CLAUDE_CACHE_KEEP_WARM_STATUS_REFRESH_MS,
+    );
+    return () => window.clearInterval(timer);
+  }, [isActive, isLoading, isSubmitting, open, readStatus, target?.disabled, threadId]);
+
+  const configure = useCallback(
+    async (hours: number) => {
+      if (!threadId || mutationInFlight.current) return;
+      mutationInFlight.current = true;
+      statusReadInFlight.current = false;
+      readGeneration.current++;
+      const requestId = ++mutationGeneration.current;
+      setIsLoading(false);
+      setIsSubmitting(true);
+      setRequestFailed(false);
+      try {
+        const nextStatus = await Promise.resolve().then(() =>
+          ensureNativeApi().provider.claudeCacheKeepWarm({ threadId, hours }),
+        );
+        if (mutationGeneration.current === requestId)
+          setStatusForThread({ threadId, status: nextStatus });
+      } catch {
+        if (mutationGeneration.current === requestId) setRequestFailed(true);
+      } finally {
+        if (mutationGeneration.current === requestId) {
+          mutationInFlight.current = false;
+          setIsSubmitting(false);
+        }
+      }
+    },
+    [threadId],
+  );
+
+  return {
+    status,
+    isLoading,
+    isSubmitting,
+    requestFailed,
+    onEnable: (hours: number) => void configure(hours),
+    onOff: () => void configure(0),
+  };
+}
+
 export function ContextWindowMeter(props: {
   usage: ContextWindowSnapshot;
   cumulativeCostUsd?: number | null | undefined;
   activeWindowLabel?: string | null | undefined;
   pendingWindowLabel?: string | null | undefined;
   showClaudeCache?: boolean;
+  claudeCacheKeepWarm?: ClaudeCacheKeepWarmTarget;
   showCodexCache?: boolean;
   onOpenChange?: (open: boolean) => void;
   compactAction?: {
@@ -42,11 +155,17 @@ export function ContextWindowMeter(props: {
   const nowMs = useNowMs(
     open &&
       (usage.claudeCache != null ||
+        props.claudeCacheKeepWarm !== undefined ||
         (props.showCodexCache === true && usage.codexCacheObservation != null)),
     10_000,
   );
   const display = deriveContextWindowMeterDisplay(usage);
   const visibleNowMs = Math.max(nowMs, openedAtMs);
+  const claudeKeepWarm = useClaudeCacheKeepWarmControls(
+    props.claudeCacheKeepWarm,
+    open,
+    visibleNowMs,
+  );
   const radius = 6;
   const circumference = 2 * Math.PI * radius;
   const dashOffset = circumference - (display.normalizedPercentage / 100) * circumference;
@@ -187,6 +306,24 @@ export function ContextWindowMeter(props: {
           ) : null}
           {usage.claudeCache || props.showClaudeCache ? (
             <ClaudeCacheDetails observation={usage.claudeCache ?? undefined} nowMs={visibleNowMs} />
+          ) : null}
+          {props.claudeCacheKeepWarm ? (
+            <ClaudeCacheKeepWarmControls
+              key={props.claudeCacheKeepWarm.threadId}
+              status={claudeKeepWarm.status}
+              nowMs={visibleNowMs}
+              isLoading={claudeKeepWarm.isLoading}
+              isSubmitting={claudeKeepWarm.isSubmitting}
+              requestFailed={claudeKeepWarm.requestFailed}
+              onEnable={claudeKeepWarm.onEnable}
+              onOff={claudeKeepWarm.onOff}
+              {...(props.claudeCacheKeepWarm.disabled !== undefined
+                ? { disabled: props.claudeCacheKeepWarm.disabled }
+                : {})}
+              {...(props.claudeCacheKeepWarm.canEnable !== undefined
+                ? { canEnable: props.claudeCacheKeepWarm.canEnable }
+                : {})}
+            />
           ) : null}
           {props.showCodexCache ? <CodexCacheDetails usage={usage} nowMs={visibleNowMs} /> : null}
           {props.compactAction ? (

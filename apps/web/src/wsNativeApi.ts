@@ -918,6 +918,8 @@ export function createWsNativeApi(): NativeApi {
       // to the 10-minute turn-idle ceiling), so the server owns this bound.
       compactThread: (input) =>
         executionRequest(WS_METHODS.providerCompactThread, input, { timeoutMs: null }),
+      claudeCacheKeepWarm: (input) =>
+        executionRequest(WS_METHODS.providerClaudeCacheKeepWarm, input),
       listCommands: (input) => executionRequest(WS_METHODS.providerListCommands, input),
       listSkills: (input) => executionRequest(WS_METHODS.providerListSkills, input),
       listSkillsCatalog: (input) => executionRequest(WS_METHODS.providerListSkillsCatalog, input),

@@ -6127,6 +6127,19 @@ export default function ChatView({
       <ContextWindowMeter
         usage={runtimeUsageContextWindow}
         showClaudeCache={activeThread?.session?.provider === "claudeAgent"}
+        {...(activeThread?.session?.provider === "claudeAgent" && isServerThread
+          ? {
+              claudeCacheKeepWarm: {
+                threadId: activeThread.id,
+                disabled:
+                  activeThread.session.status !== "ready" &&
+                  activeThread.session.status !== "running",
+                canEnable:
+                  activeThread.session.status === "ready" &&
+                  activeThread.session.activeTurnId === undefined,
+              },
+            }
+          : {})}
         showCodexCache={activeThread?.session?.provider === "codex"}
         onOpenChange={setIsContextWindowMeterOpen}
         {...(selectedProvider === "claudeAgent" &&

@@ -256,6 +256,7 @@ import {
 } from "./providerDiscovery";
 import {
   ProviderCompactThreadInput,
+  ProviderClaudeCacheKeepWarmInput,
   ProviderOpenChatGptLoginInput,
   ProviderPrewarmThreadInput,
 } from "./provider";
@@ -456,6 +457,7 @@ export const WS_METHODS = {
   providerGetComposerCapabilities: "provider.getComposerCapabilities",
   providerCompactThread: "provider.compactThread",
   providerPrewarmThread: "provider.prewarmThread",
+  providerClaudeCacheKeepWarm: "provider.claudeCacheKeepWarm",
   providerListCommands: "provider.listCommands",
   providerListSkills: "provider.listSkills",
   providerListSkillsCatalog: "provider.listSkillsCatalog",
@@ -821,6 +823,7 @@ const WebSocketRequestBody = Schema.Union([
   tagRequestBody(WS_METHODS.providerGetComposerCapabilities, ProviderGetComposerCapabilitiesInput),
   tagRequestBody(WS_METHODS.providerCompactThread, ProviderCompactThreadInput),
   tagRequestBody(WS_METHODS.providerPrewarmThread, ProviderPrewarmThreadInput),
+  tagRequestBody(WS_METHODS.providerClaudeCacheKeepWarm, ProviderClaudeCacheKeepWarmInput),
   tagRequestBody(WS_METHODS.providerListCommands, ProviderListCommandsInput),
   tagRequestBody(WS_METHODS.providerListSkills, ProviderListSkillsInput),
   tagRequestBody(WS_METHODS.providerListSkillsCatalog, ProviderSkillsCatalogInput),

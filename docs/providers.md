@@ -693,6 +693,8 @@ first when supported, **Resume full session as-is** sends with the full history,
 Settings → Providers → Claude. **Cancel this send** keeps the message without sending it.
 Like Claude Code, which asks only in interactive sessions and never in headless or SDK runs, messages
 from agents (such as a coordinator) and automations are never held, and neither is `/compact`.
+When you enable [cache renewal in the Claude ring](token-efficiency.md#optional-cache-renewal-in-the-claude-ring),
+a verified renewal that is still warm lets your next message proceed directly.
 The held message and attachments survive reconnects and
 server restarts; cancelling keeps the message in the conversation. An unresolved request blocks
 automatic queue promotion for that task, while other tasks can continue.

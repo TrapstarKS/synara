@@ -1,8 +1,8 @@
 import type { ClaudeCacheObservation } from "@synara/contracts";
 
 // Claude Code (2.1.296) asks before resuming a conversation whose last response
-// is at least 70 minutes old and whose context is at least 100k tokens, whatever
-// the cache state; Synara asks at the same point so both behave alike.
+// is at least 70 minutes old and whose context is at least 100k tokens. A
+// verified, still-warm manual renewal covers that idle gap in Synara.
 export const CLAUDE_LARGE_CONTEXT_TOKENS = 100_000;
 export const CLAUDE_RESUME_REVIEW_IDLE_SECONDS = 70 * 60;
 
@@ -25,7 +25,14 @@ export function assessClaudeCache(
   const cacheReferenceAt = observation.cacheReferenceAt
     ? Date.parse(observation.cacheReferenceAt)
     : lastResponseAt;
+  const refreshedAt = observation.lastWarmRefreshAt
+    ? Date.parse(observation.lastWarmRefreshAt)
+    : undefined;
   const clockValid =
+    (refreshedAt === undefined ||
+      (Number.isFinite(refreshedAt) &&
+        refreshedAt <= observedAt &&
+        refreshedAt >= (cacheReferenceAt ?? 0))) &&
     Number.isFinite(observedAt) &&
     nowMs >= observedAt &&
     (lastResponseAt === undefined ||
@@ -35,8 +42,9 @@ export function assessClaudeCache(
   if (!clockValid) return { state: "unknown", requiresConfirmation: false };
   const idleSeconds =
     lastResponseAt === undefined ? undefined : Math.floor((nowMs - lastResponseAt) / 1_000);
+  const effectiveReference = refreshedAt ?? cacheReferenceAt;
   const cacheAgeSeconds =
-    cacheReferenceAt === undefined ? undefined : Math.floor((nowMs - cacheReferenceAt) / 1_000);
+    effectiveReference === undefined ? undefined : Math.floor((nowMs - effectiveReference) / 1_000);
   // A native expired report remains useful without a TTL. A warm report cannot
   // promise continued warmth once time has advanced and its TTL is unknown.
   const state =
@@ -56,6 +64,7 @@ export function assessClaudeCache(
     state,
     ...(idleSeconds !== undefined ? { idleSeconds } : {}),
     requiresConfirmation:
+      !(refreshedAt !== undefined && state === "likely-warm") &&
       idleSeconds !== undefined &&
       idleSeconds >= CLAUDE_RESUME_REVIEW_IDLE_SECONDS &&
       observation.contextTokens !== undefined &&

@@ -10,6 +10,7 @@
 import type {
   ApprovalRequestId,
   ClaudeCacheObservation,
+  ClaudeCacheKeepWarmResult,
   ProviderComposerCapabilities,
   ProviderApprovalDecision,
   ProviderForkThreadInput,
@@ -376,6 +377,12 @@ export interface ProviderAdapterShape<TError> {
   readonly getClaudeCacheObservation?: (
     threadId: ThreadId,
   ) => Effect.Effect<ClaudeCacheObservation | undefined, TError>;
+
+  /** Read or configure Claude's bounded keep-warm lease on an already-live session. */
+  readonly claudeCacheKeepWarm?: (
+    threadId: ThreadId,
+    hours?: number,
+  ) => Effect.Effect<ClaudeCacheKeepWarmResult, TError>;
 
   /**
    * Fork one provider thread into another persisted thread cursor when supported.

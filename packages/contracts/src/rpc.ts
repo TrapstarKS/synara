@@ -330,11 +330,13 @@ import {
 import {
   ChatGptConnectorState,
   ChatGptLoginResult,
+  ProviderClaudeCacheKeepWarmInput,
   ProviderCompactThreadInput,
   ProviderOpenChatGptLoginInput,
   ProviderPrewarmThreadInput,
   ProviderPrewarmThreadResult,
 } from "./provider";
+import { ClaudeCacheKeepWarmResult } from "./claudeCache";
 import {
   ProviderAddMcpServerInput,
   ProviderListMcpServersInput,
@@ -1822,6 +1824,12 @@ export const WsProviderPrewarmThreadRpc = Rpc.make(WS_METHODS.providerPrewarmThr
   error: WsRpcError,
 });
 
+export const WsProviderClaudeCacheKeepWarmRpc = Rpc.make(WS_METHODS.providerClaudeCacheKeepWarm, {
+  payload: ProviderClaudeCacheKeepWarmInput,
+  success: ClaudeCacheKeepWarmResult,
+  error: WsRpcError,
+});
+
 export const WsProviderListCommandsRpc = Rpc.make(WS_METHODS.providerListCommands, {
   payload: ProviderListCommandsInput,
   success: ProviderListCommandsResult,
@@ -2697,6 +2705,7 @@ const WsServerProviderFeatureRpcGroup = RpcGroup.make(
   WsProviderGetComposerCapabilitiesRpc,
   WsProviderCompactThreadRpc,
   WsProviderPrewarmThreadRpc,
+  WsProviderClaudeCacheKeepWarmRpc,
   WsProviderListCommandsRpc,
   WsProviderListSkillsRpc,
   WsProviderListSkillsCatalogRpc,

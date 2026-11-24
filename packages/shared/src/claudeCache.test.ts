@@ -80,6 +80,21 @@ describe("Claude cache assessment", () => {
     expect(assessClaudeCache(unknownContext, time(4_200)).requiresConfirmation).toBe(false);
   });
 
+  it("uses a verified renewal for expiry while preserving true foreground idle time", () => {
+    const refreshed = new Date(time(55 * 60)).toISOString();
+    const observation = { ...baseline, observedAt: refreshed, lastWarmRefreshAt: refreshed };
+    expect(assessClaudeCache(observation, time(75 * 60))).toEqual({
+      state: "likely-warm",
+      idleSeconds: 4500,
+      requiresConfirmation: false,
+    });
+    expect(assessClaudeCache(observation, time(115 * 60))).toEqual({
+      state: "likely-expired",
+      idleSeconds: 6900,
+      requiresConfirmation: true,
+    });
+  });
+
   it("rejects clock skew and malformed ordering", () => {
     expect(assessClaudeCache(baseline, time(-1)).state).toBe("unknown");
     expect(

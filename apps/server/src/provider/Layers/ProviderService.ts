@@ -11,8 +11,10 @@
  */
 import {
   defaultInstanceIdForDriver,
+  ClaudeCacheKeepWarmResult,
   EventId,
   ProviderAddMcpServerInput,
+  ProviderClaudeCacheKeepWarmInput,
   ProviderCompactThreadInput,
   ProviderForkThreadInput,
   ModelSelection,
@@ -5424,6 +5426,11 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
                   (liveRuntimeTaskIds.get(input.threadId)?.size ?? 0) > 0
                 )
                   return;
+                if (hasActiveSession && adapter.claudeCacheKeepWarm) {
+                  const keepWarm = yield* adapter.claudeCacheKeepWarm(input.threadId);
+                  const until = Date.parse(keepWarm.until ?? "");
+                  if (Number.isFinite(until) && until > Date.now()) return;
+                }
               }
               // An inactive runtime can retain an unreaped process tree. Keep
               // its generation current through both exit proof and text drain.
@@ -5559,6 +5566,15 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
         if (!hasResumeCursor(session.resumeCursor) && !hasResumeCursor(binding.resumeCursor)) {
           retireRuntimeIdleGeneration(threadId, generation);
           return;
+        }
+        if ((yield* adapter.hasSession(threadId)) && adapter.claudeCacheKeepWarm) {
+          const keepWarm = yield* adapter.claudeCacheKeepWarm(threadId);
+          const until = Date.parse(keepWarm.until ?? "");
+          if (Number.isFinite(until) && until > Date.now()) {
+            if (isRuntimeIdleGenerationCurrent(threadId, generation))
+              scheduleRuntimeIdleStop(threadId);
+            return;
+          }
         }
         if (!isRuntimeIdleGenerationCurrent(threadId, generation)) {
           return;
@@ -5802,6 +5818,62 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
         if (!routed.adapter.getClaudeCacheObservation) return undefined;
         if (routed.isActive) inheritedRuntimeGenerations.delete(threadId);
         return yield* routed.adapter.getClaudeCacheObservation(threadId);
+      });
+
+    const claudeCacheKeepWarm: NonNullable<ProviderServiceShape["claudeCacheKeepWarm"]> = (
+      rawInput,
+    ) =>
+      Effect.gen(function* () {
+        const input = yield* decodeInputOrValidationError({
+          operation: "ProviderService.claudeCacheKeepWarm",
+          schema: ProviderClaudeCacheKeepWarmInput,
+          payload: rawInput,
+        });
+        const readOrConfigure = Effect.gen(function* () {
+          const binding = Option.getOrUndefined(yield* directory.getBinding(input.threadId));
+          const empty: ClaudeCacheKeepWarmResult = {
+            until: null,
+            lastRefreshAt: null,
+            reason: null,
+          };
+          let live = binding ? null : yield* findLiveSession(input.threadId);
+          if (binding) {
+            const adapter = yield* getAdapterForBinding(binding, { allowDisabled: true });
+            const session = (yield* adapter.listSessions()).find(
+              (candidate) => candidate.threadId === input.threadId,
+            );
+            const isCurrentOwner =
+              adapter.provider === binding.provider &&
+              session !== undefined &&
+              sessionMatchesProviderInstance(
+                session,
+                providerInstanceIdFromBinding(binding),
+                providerInstanceIdFromBinding(binding),
+              ) &&
+              (binding.lifecycleGeneration === undefined ||
+                binding.lifecycleGeneration === lifecycle.currentGeneration(input.threadId));
+            live =
+              isCurrentOwner && (yield* adapter.hasSession(input.threadId))
+                ? { adapter, session }
+                : null;
+          }
+          if (!live) {
+            return input.hours === undefined || input.hours === 0
+              ? empty
+              : { ...empty, reason: "session-changed" };
+          }
+          if (live.adapter.provider !== "claudeAgent" || !live.adapter.claudeCacheKeepWarm)
+            return { ...empty, reason: "unsupported" };
+          return yield* live.adapter.claudeCacheKeepWarm(input.threadId, input.hours);
+        });
+
+        return input.hours === undefined
+          ? yield* readOrConfigure
+          : yield* runIdleSensitiveProviderWork(
+              input.threadId,
+              lifecycle.run(input.threadId, () => readOrConfigure),
+              { scheduleIdleStopOnSuccess: true },
+            );
       });
 
     const getCapabilities: ProviderServiceShape["getCapabilities"] = (provider) =>
@@ -6273,6 +6345,7 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
       listRetainedSessions,
       getCapabilities,
       getClaudeCacheObservation,
+      claudeCacheKeepWarm,
       readWorkspaceFile,
       startClaudeCompaction,
       cancelClaudeCompactionDiscovery,

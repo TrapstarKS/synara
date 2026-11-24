@@ -3322,6 +3322,12 @@ const makeWsRpcHandlersLayer = () =>
             ),
             "Failed to prewarm the thread's provider",
           ),
+        [WS_METHODS.providerClaudeCacheKeepWarm]: (input) =>
+          rpcEffect(
+            providerService.claudeCacheKeepWarm?.(input) ??
+              Effect.succeed({ until: null, lastRefreshAt: null, reason: null }),
+            "Failed to configure Claude cache keep-warm",
+          ),
         [WS_METHODS.providerListCommands]: (input) =>
           rpcEffect(providerDiscoveryService.listCommands(input), "Failed to list commands"),
         [WS_METHODS.providerListSkills]: (input) =>
