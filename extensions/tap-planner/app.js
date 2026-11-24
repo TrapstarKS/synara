@@ -354,7 +354,7 @@ function renderGapPlan() {
         " a mais no cenário de cobrança integral. " +
         a.efficientCount +
         (a.efficientCount === 1 ? " conta já atinge" : " contas já atingem") +
-        " a melhor cobertura promocional dentro do limite.",
+        " o maior número de dias neste mês entre as sequências comparadas dentro do limite. A mesma sequência continua nos meses seguintes.",
     ),
     node("h3", "Disponibilidade do serviço"),
     node("p", "Sem acesso comprovado: " + gapsText(a.serviceUnconfirmed)),
