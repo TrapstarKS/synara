@@ -83,7 +83,7 @@ async function load() {
 const labels = {
   limit: "Limite de contas (1 a 12)",
   monthOffset: "Mês de comparação",
-  expires: "Expiração informada",
+  expires: "Primeiro dia sem acesso se não reassinar",
   resubscribe: "Reassinar manualmente em",
   resubPrice: "Preço da reassinatura",
   resubCycle: "Ciclo após reassinar (estimativa)",
@@ -530,9 +530,17 @@ function render() {
         ["Dias restantes", a.renewal ? remaining(state.asOf, a.renewal) : "—"],
         ["Ciclo", a.cycle],
         ["Elegibilidade", a.eligibility],
-        ["Expiração informada", date(a.expires)],
       ])
         dl.append(node("dt", k), node("dd", v));
+      const end = state.accessEnds?.[id];
+      if (end) {
+        dl.append(
+          node("dt", "Acesso até o fim do dia"),
+          node("dd", date(end.lastDayWithAccessInclusive)),
+          node("dt", "Primeiro dia sem acesso se não reassinar"),
+          node("dd", date(end.firstDayWithoutAccessUnlessRenewed)),
+        );
+      }
       const rp = state.repurchases?.[id];
       if (rp) {
         for (const [k, v] of [
@@ -795,12 +803,20 @@ function renderCalendar() {
     b.setAttribute("aria-pressed", String(selected === d));
     calendar.append(b);
   }
-  $("day-detail").textContent =
-    date(selected) +
-    " · " +
-    (marks(selected)
+  const accessNotes = [];
+  for (const [id, end] of Object.entries(state.accessEnds ?? {})) {
+    if (selected === end.lastDayWithAccessInclusive)
+      accessNotes.push(acct(id) + " tem acesso até o fim deste dia.");
+    if (selected === end.firstDayWithoutAccessUnlessRenewed)
+      accessNotes.push(acct(id) + " fica sem acesso a partir deste dia até a reassinatura.");
+  }
+  $("day-detail").textContent = [
+    date(selected),
+    ...accessNotes,
+    marks(selected)
       .map(([id, s]) => acct(id) + " (" + s + ")")
-      .join(" + ") || "Sem promoção registrada ou prevista.");
+      .join(" + ") || "Sem promoção registrada ou prevista.",
+  ].join(" · ");
   $("timeline").replaceChildren(
     ...Object.entries(state.accounts).map(([id, a]) => {
       const l = node("div", null, "line"),

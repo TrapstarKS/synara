@@ -162,6 +162,15 @@ class CalendarTests(unittest.TestCase):
         )
         v = analyse(s, day("2030-11-24"))
         self.assertEqual(v["repurchases"]["A"]["firstRenewal"], "2030-12-28")
+        self.assertEqual(
+            v["accessEnds"]["A"],
+            {
+                "lastDayWithAccessInclusive": "2030-11-27",
+                "firstDayWithoutAccessUnlessRenewed": "2030-11-28",
+            },
+        )
+        self.assertEqual(analyse(s, day("2030-11-27"))["nextAccount"], "A")
+        self.assertIsNone(analyse(s, day("2030-11-28"))["nextAccount"])
         self.assertTrue(any(r["key"].startswith("resub/A/") for r in v["reminders"]))
         self.assertEqual(
             (v["finance"]["entries"], v["accounts"]["A"]["renewal"]), (0, "2030-11-27")
@@ -179,6 +188,7 @@ class CalendarTests(unittest.TestCase):
         )
         v = analyse(s, day("2030-11-28"))
         self.assertFalse(v["repurchases"])
+        self.assertNotIn("A", v["accessEnds"])
         self.assertEqual(
             (v["finance"]["monthly"], v["accounts"]["A"]["renewal"]),
             ({"2030-11": 3999}, "2030-12-29"),

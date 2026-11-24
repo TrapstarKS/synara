@@ -695,6 +695,14 @@ def analyse(s, today=None):
         "asOf": now.isoformat(),
         "through": horizon.isoformat(),
         "accounts": accounts,
+        "accessEnds": {
+            key: {
+                "lastDayWithAccessInclusive": (day(a["expires"]) - DAY).isoformat(),
+                "firstDayWithoutAccessUnlessRenewed": a["expires"],
+            }
+            for key, a in accounts.items()
+            if a.get("expires")
+        },
         "promos": s["promos"],
         "payments": s["payments"],
         "repurchases": repurchases,
