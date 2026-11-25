@@ -484,6 +484,10 @@ describe("external MCP gateway stdio flow", () => {
           minimum: 0,
         });
         expect(readTaskProperties?.messageId).toMatchObject({ type: "string" });
+        expect(
+          listedTools.find((tool) => tool.name === "synara_wait_for_task")?.inputSchema.properties
+            ?.messageId,
+        ).toMatchObject({ type: "string" });
         expect(readTaskProperties?.messageVersion).toMatchObject({ type: "string" });
         expect(
           listedTools.find((tool) => tool.name === "synara_create_task")?.inputSchema.properties
@@ -553,6 +557,8 @@ describe("external MCP gateway stdio flow", () => {
           projectId: PROJECT_ID,
           environment: "worktree",
           runtimeMode: "approval-required",
+          messageId: dispatched.find((command) => command.type === "thread.turn.start")!.message
+            .messageId,
         });
         expect(worktreeCreates).toHaveLength(1);
         const createCommand = dispatched.find((command) => command.type === "thread.create");
@@ -789,6 +795,46 @@ describe("external MCP gateway stdio flow", () => {
         expect(JSON.stringify(successfulDespiteAuditFailure.body)).toContain(PROJECT_ID);
         expect(JSON.stringify(successfulDespiteAuditFailure.body)).not.toContain('"isError":true');
         yield* sql`DROP TRIGGER reject_external_mcp_gateway_audit_finish`;
+        const replay = yield* gateway.handlePost({
+          authorizationHeader: "Bearer syn_mcp_v1_e2e-client-generated-secret",
+          body: {
+            jsonrpc: "2.0",
+            id: "create-replay",
+            method: "tools/call",
+            params: {
+              name: "synara_create_task",
+              arguments: {
+                requestId: "external-e2e-request",
+                projectId: PROJECT_ID,
+                provider: "codex",
+                instanceId: "codex_work",
+                model: "gpt-5.5",
+                prompt,
+              },
+            },
+          },
+        });
+        expect(toolPayload(replay.body as Record<string, unknown>)).toEqual(created);
+        expect(worktreeCreates).toHaveLength(1);
+        const waitWith = (args: Record<string, unknown>) =>
+          gateway.handlePost({
+            authorizationHeader: "Bearer syn_mcp_v1_e2e-client-generated-secret",
+            body: {
+              jsonrpc: "2.0",
+              id: "exact-wait",
+              method: "tools/call",
+              params: { name: "synara_wait_for_task", arguments: { timeoutMs: 0, ...args } },
+            },
+          });
+        const both = yield* waitWith({ threadId, messageId: "another-message", runId: TURN_ID });
+        expect(JSON.stringify(both.body)).toContain("Pass either messageId or runId");
+        const forbidden = yield* waitWith({
+          threadId: "another-integrations-task",
+          messageId: "another-message",
+        });
+        expect(JSON.stringify(forbidden.body)).toContain("task_denied");
+        const unknown = yield* waitWith({ threadId, messageId: "unknown-message" });
+        expect(JSON.stringify(unknown.body)).toContain("message_not_found");
       }).pipe(Effect.provide(testLayer)),
     );
   });

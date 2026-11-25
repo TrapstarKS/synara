@@ -165,10 +165,17 @@ export type ExternalMcpReadTaskInput = typeof ExternalMcpReadTaskInput.Type;
 export const ExternalMcpWaitTaskInput = Schema.Struct({
   threadId: ThreadId,
   runId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+  messageId: Schema.optional(MessageId),
   timeoutMs: Schema.optional(
     Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).check(
       Schema.isLessThanOrEqualTo(EXTERNAL_MCP_MAX_WAIT_MS),
     ),
   ),
-}).annotate({ parseOptions: { onExcessProperty: "error" } });
+})
+  .check(
+    Schema.makeFilter((input) => input.runId === undefined || input.messageId === undefined, {
+      message: "Pass either messageId or runId.",
+    }),
+  )
+  .annotate({ parseOptions: { onExcessProperty: "error" } });
 export type ExternalMcpWaitTaskInput = typeof ExternalMcpWaitTaskInput.Type;

@@ -186,20 +186,26 @@ describe("external Synara control", () => {
     );
   });
   it("sends into the existing thread without changing model or account and deduplicates retries", async () => {
-    const h = harness();
+    const h = harness({ capabilities: [...capabilities, "tasks:wait"] });
     const args = {
       threadId: "existing",
       requestId: "send-one",
       message: "Check the new game release",
       mode: "steer",
     };
-    expect((await h.call("synara_send_message", args)).value.replayed).toBe(false);
-    expect((await h.call("synara_send_message", args)).value.replayed).toBe(true);
+    const sent = (await h.call("synara_send_message", args)).value;
+    expect(sent).toMatchObject({ replayed: false, messageId: expect.stringMatching(/^external:/) });
+    expect(sent.waitTask).toEqual({
+      tool: "synara_wait_for_task",
+      arguments: { threadId: args.threadId, messageId: sent.messageId },
+    });
+    expect((await h.call("synara_send_message", args)).value).toEqual({ ...sent, replayed: true });
     expect(h.commands).toHaveLength(1);
     expect(h.commands[0]).toMatchObject({
       type: "thread.turn.start",
       threadId: "existing",
       dispatchMode: "steer",
+      message: { messageId: sent.messageId },
       runtimeMode: "approval-required",
     });
     expect(h.commands[0]).not.toHaveProperty("modelSelection");

@@ -16,6 +16,7 @@ import {
   type OrchestrationThreadShell,
 } from "@synara/contracts";
 import { Effect, Option, Schema } from "effect";
+import { externalMcpMessageWaitCall } from "./waitForTask";
 import { computeAutomationScheduleSpacingSeconds } from "../automation/schedule";
 import type { AutomationServiceShape } from "../automation/Services/AutomationService";
 import type { OrchestrationEngineShape } from "../orchestration/Services/OrchestrationEngine";
@@ -327,7 +328,7 @@ export function makeExternalControlTools(
     ),
     tool(
       "synara_send_message",
-      "Continue an existing Synara thread. Reuse a stable requestId and identical arguments after a lost response. Preserves the thread's model, account, context, runtime and approvals; mode queue or steer.",
+      "Continue an existing Synara thread. Reuse a stable requestId and identical arguments after a lost response. Preserves the thread's model, account, context, runtime and approvals. For a result, use queue mode and wait with the returned threadId and messageId until terminal.",
       "tasks:write",
       SendMessage,
       true,
@@ -402,7 +403,7 @@ export function makeExternalControlTools(
                 eventSequence: result.sequence,
               };
             });
-          return yield* send(receipt).pipe(
+          const delivery = yield* send(receipt).pipe(
             Effect.catch((error) =>
               Effect.gen(function* () {
                 if (!(error instanceof OrchestrationCommandIdentityCollisionError))
@@ -411,6 +412,21 @@ export function makeExternalControlTools(
               }),
             ),
           );
+          return {
+            ...delivery,
+            messageId: command.message.messageId,
+            ...(context.client.capabilities.has("tasks:wait")
+              ? {
+                  waitTask: externalMcpMessageWaitCall(target.id, command.message.messageId),
+                  ...(input.mode === "steer"
+                    ? {
+                        instruction:
+                          "A native steer can share an active run without a separate result. Only a steer dispatched as its own run can be awaited by messageId.",
+                      }
+                    : {}),
+                }
+              : {}),
+          };
         }),
       true,
     ),

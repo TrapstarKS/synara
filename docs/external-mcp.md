@@ -27,7 +27,15 @@ the target's local/full-access scopes and cannot interrupt active persistent
 goals. Project-managed automations remain read-only. Revocation stops subsequent
 requests; it does not cancel an already dispatched turn.
 
-`synara_send_message` uses a stable `requestId` for durable replay protection.
+`synara_send_message` returns the same `threadId` and `messageId` when an identical
+request is replayed with its stable `requestId`. To wait for a particular response,
+send in queue mode and pass both IDs to `synara_wait_for_task`. For a newly
+created task, take the same pair from `synara_create_task`’s `threads[0]`.
+Repeat the wait with that pair after each `timedOut: true` until `terminal: true`.
+The `runId` can be null while the message is queued. A native steer can share
+an active run without producing a separate result. A steer promoted to its own
+turn can be awaited once its run binding is available.
+
 Automation creation is not idempotent: inspect the automation list after a lost
 response before retrying. The hosted setup enables only known tools, preserves
 sensitive-tool approval classification, and does not send provider credentials.

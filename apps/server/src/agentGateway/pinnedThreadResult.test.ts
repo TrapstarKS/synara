@@ -12,11 +12,14 @@ import {
   type ProviderRuntimeEvent,
 } from "@synara/contracts";
 import { it } from "@effect/vitest";
+import { TestClock } from "effect/testing";
 import { Effect, Layer, Option, Schema } from "effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { expect } from "vitest";
 
 import { ServerConfig } from "../config.ts";
+import { makeExternalMcpMessageWaiter } from "../externalMcp/waitForMessage.ts";
+import { GatewayToolError } from "./toolRuntime.ts";
 import { OrchestrationEngineLive } from "../orchestration/Layers/OrchestrationEngine.ts";
 import { OrchestrationProjectionPipelineLive } from "../orchestration/Layers/ProjectionPipeline.ts";
 import { OrchestrationProjectionSnapshotQueryLive } from "../orchestration/Layers/ProjectionSnapshotQuery.ts";
@@ -748,6 +751,141 @@ const makeQueuedHarness = (id: string) =>
   });
 
 queuedLayer("queued target pinning with orchestration projections", (it) => {
+  it.effect(
+    "external waits keep the queued message across timeouts, promotion, completion, and retries",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* makeQueuedHarness("external-message-wait");
+        const wait = yield* makeExternalMcpMessageWaiter;
+        const messageId = MessageId.makeUnsafe("second-message");
+        const args = {
+          threadId: h.threadId,
+          messageId,
+          timeoutMs: 0,
+          assertActive: () => Effect.void,
+        };
+        const event = yield* h.send(messageId);
+        yield* h.enqueue(event);
+        const pending = yield* wait(args);
+        expect(pending).toMatchObject({
+          messageId,
+          runId: null,
+          state: "pending",
+          terminal: false,
+          timedOut: true,
+          summary: null,
+        });
+        yield* h.complete(h.firstRun, "earlier response");
+        expect(yield* wait(args)).toEqual(pending);
+        yield* h.claim();
+        yield* h.promote(event);
+        yield* h.session("second-run");
+        expect(yield* wait(args)).toMatchObject({
+          messageId,
+          runId: "second-run",
+          state: "running",
+          timedOut: true,
+          summary: null,
+        });
+        yield* h.complete("second-run", "requested response");
+        const done = yield* wait(args);
+        expect(done).toMatchObject({
+          messageId,
+          runId: "second-run",
+          state: "completed",
+          terminal: true,
+          timedOut: false,
+          summary: "requested response",
+        });
+        yield* h.send("third-message");
+        yield* h.session("third-run");
+        yield* h.complete("third-run", "later response");
+        expect(yield* wait(args)).toEqual(done);
+        const invalid = yield* wait({
+          ...args,
+          threadId: ThreadId.makeUnsafe("wrong-thread"),
+        }).pipe(Effect.flip);
+        expect(invalid).toMatchObject({ code: "message_not_found" });
+      }),
+  );
+
+  it.effect(
+    "external waits reject an unbound steer and follow its explicit binding if dispatched as a new turn",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* makeQueuedHarness("external-steer-wait");
+        const wait = yield* makeExternalMcpMessageWaiter;
+        const messageId = MessageId.makeUnsafe("steering-message");
+        const args = {
+          threadId: h.threadId,
+          messageId,
+          timeoutMs: 0,
+          assertActive: () => Effect.void,
+        };
+        yield* h.dispatch({
+          type: "thread.turn.start",
+          message: { messageId, role: "user", text: "steer", attachments: [] },
+          dispatchMode: "steer",
+          runtimeMode: "approval-required",
+        });
+        expect(yield* wait(args).pipe(Effect.flip)).toMatchObject({ code: "steer_unbound" });
+        yield* h.complete(h.firstRun, "earlier response");
+        yield* h.dispatch({
+          type: "thread.message.user.set-turn-boundary",
+          messageId,
+          startsNewTurn: true,
+        });
+        yield* h.session("steer-run");
+        yield* h.dispatch({
+          type: "thread.message.user.bind-turn",
+          messageId,
+          turnId: "steer-run",
+        });
+        yield* h.complete("steer-run", "result of the converted steer");
+        expect(yield* wait(args)).toMatchObject({
+          messageId,
+          runId: "steer-run",
+          terminal: true,
+          summary: "result of the converted steer",
+        });
+      }),
+  );
+
+  it.effect(
+    "external message waits recognize cancelled queues and recheck revocation while pending",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* makeQueuedHarness("external-cancelled-wait");
+        const wait = yield* makeExternalMcpMessageWaiter;
+        const messageId = MessageId.makeUnsafe("cancelled-message");
+        const event = yield* h.send(messageId);
+        yield* h.enqueue(event);
+        const args = {
+          threadId: h.threadId,
+          messageId,
+          timeoutMs: 0,
+          assertActive: () => Effect.void,
+        };
+        let checks = 0;
+        const revoked = yield* wait({
+          ...args,
+          timeoutMs: 1,
+          assertActive: () =>
+            ++checks === 1
+              ? Effect.void
+              : Effect.fail(new GatewayToolError("revoked", "Integration revoked.")),
+        }).pipe(TestClock.withLive, Effect.flip);
+        expect(revoked).toMatchObject({ code: "revoked" });
+        yield* h.queue.cancelMessage({ threadId: h.threadId, messageId, updatedAt: later });
+        expect(yield* wait(args)).toMatchObject({
+          messageId,
+          runId: null,
+          state: "interrupted",
+          terminal: true,
+        });
+      }),
+  );
+
   it.effect(
     "pins a newly accepted queue before consumption despite delayed createdAt and an older completed run",
     () =>

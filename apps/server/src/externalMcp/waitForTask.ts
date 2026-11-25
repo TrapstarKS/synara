@@ -1,8 +1,13 @@
-import { ThreadId, TurnId } from "@synara/contracts";
+import { type MessageId, ThreadId, TurnId } from "@synara/contracts";
 import { Effect } from "effect";
 
 import type { ProjectionTurnRepositoryShape } from "../persistence/Services/ProjectionTurns.ts";
 import { GatewayToolError } from "../agentGateway/toolRuntime.ts";
+
+export const externalMcpMessageWaitCall = (threadId: ThreadId, messageId: MessageId) => ({
+  tool: "synara_wait_for_task",
+  arguments: { threadId, messageId },
+});
 
 export type ExternalMcpWaitState =
   | "idle"
@@ -70,6 +75,27 @@ export const terminalExternalMcpSessionStateForRun = (
  * before another read) and once more at the response boundary. The caller
  * performs one final check after any terminal-detail read as well.
  */
+export const pollExternalMcpTask = <T, E>(
+  initial: T,
+  timeoutMs: number,
+  assertActive: () => Effect.Effect<void, GatewayToolError>,
+  isTerminal: (value: T) => boolean,
+  read: (previous: T) => Effect.Effect<T, E>,
+) =>
+  Effect.gen(function* () {
+    const deadline = Date.now() + timeoutMs;
+    let value = initial;
+    let delayMs = 200;
+    while (!isTerminal(value) && Date.now() < deadline) {
+      yield* Effect.sleep(Math.min(delayMs, Math.max(1, deadline - Date.now())));
+      yield* assertActive();
+      value = yield* read(value);
+      delayMs = Math.min(1_000, Math.ceil(delayMs * 1.5));
+    }
+    yield* assertActive();
+    return value;
+  });
+
 export const waitForExternalMcpTaskState = Effect.fn(function* (input: {
   readonly threadId: string;
   readonly runId: string | null;
@@ -82,39 +108,45 @@ export const waitForExternalMcpTaskState = Effect.fn(function* (input: {
     unknown
   >;
 }) {
-  const deadline = Date.now() + input.timeoutMs;
   const threadId = ThreadId.makeUnsafe(input.threadId);
-  let runId = input.runId === null ? null : TurnId.makeUnsafe(input.runId);
-  let state = runId === null && input.initialState === "idle" ? "pending" : input.initialState;
-  let pollDelayMs = 200;
-  while (!isTerminalWaitState(state) && Date.now() < deadline) {
-    yield* Effect.sleep(Math.min(pollDelayMs, Math.max(1, deadline - Date.now())));
-    yield* input.assertActive();
-    if (runId === null && input.resolveLatestTurn) {
-      const latest = yield* input.resolveLatestTurn();
-      if (latest !== null) {
-        runId = latest.runId === null ? null : TurnId.makeUnsafe(latest.runId);
-        state = latest.state;
-      } else {
-        state = "pending";
-      }
-    } else {
-      const snapshot = yield* input.projectionTurns.getManyWaitSnapshot({
-        threadIds: [threadId],
-        turns: runId ? [{ threadId, turnId: runId }] : [],
-      });
-      if (!snapshot.existingThreadIds.includes(threadId)) {
-        return yield* Effect.fail(
-          new GatewayToolError("thread_not_found", `Thread "${input.threadId}" was not found.`),
-        );
-      }
-      state = runId
-        ? (snapshot.turns.find((turn) => turn.turnId === runId)?.state ?? state)
-        : "pending";
-    }
-    pollDelayMs = Math.min(1_000, Math.ceil(pollDelayMs * 1.5));
-  }
-  yield* input.assertActive();
+  const initial = {
+    runId: input.runId === null ? null : TurnId.makeUnsafe(input.runId),
+    state:
+      input.runId === null && input.initialState === "idle"
+        ? ("pending" as const)
+        : input.initialState,
+  };
+  const { runId, state } = yield* pollExternalMcpTask(
+    initial,
+    input.timeoutMs,
+    input.assertActive,
+    (value) => isTerminalWaitState(value.state),
+    ({ runId, state }) =>
+      Effect.gen(function* () {
+        if (runId === null && input.resolveLatestTurn) {
+          const latest = yield* input.resolveLatestTurn();
+          return {
+            runId: latest?.runId == null ? null : TurnId.makeUnsafe(latest.runId),
+            state: latest?.state ?? "pending",
+          };
+        }
+        const snapshot = yield* input.projectionTurns.getManyWaitSnapshot({
+          threadIds: [threadId],
+          turns: runId ? [{ threadId, turnId: runId }] : [],
+        });
+        if (!snapshot.existingThreadIds.includes(threadId)) {
+          return yield* Effect.fail(
+            new GatewayToolError("thread_not_found", `Thread "${input.threadId}" was not found.`),
+          );
+        }
+        return {
+          runId,
+          state: runId
+            ? (snapshot.turns.find((turn) => turn.turnId === runId)?.state ?? state)
+            : "pending",
+        };
+      }),
+  );
   return {
     runId,
     state,

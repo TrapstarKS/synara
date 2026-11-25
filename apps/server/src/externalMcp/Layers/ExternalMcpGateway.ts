@@ -11,6 +11,7 @@ import {
   type ExternalMcpCapability,
   type ProviderKind,
   type ServerProviderStatus,
+  type SynaraCreateThreadsResult,
 } from "@synara/contracts";
 import { Effect, Layer, Option, Schema } from "effect";
 import { deriveProviderInstances, isProviderKind } from "@synara/shared/providerInstances";
@@ -28,6 +29,7 @@ import { ProviderDiscoveryService } from "../../provider/Services/ProviderDiscov
 import { ProviderHealth } from "../../provider/Services/ProviderHealth.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
 import { AgentGatewayOperationRepository } from "../../agentGateway/Services/AgentGatewayOperationRepository.ts";
+import { makeAgentCreationIds } from "../../agentGateway/creationUtils.ts";
 import { makeCreateThreadsHandler } from "../../agentGateway/creationCoordinator.ts";
 import { recoverInterruptedAgentGatewayOperations } from "../../agentGateway/startupRecovery.ts";
 import { extractBearerToken } from "../../agentGateway/bearerToken.ts";
@@ -74,11 +76,13 @@ import {
   summarizeWaitThreadText,
 } from "../../agentGateway/threadSummary.ts";
 import {
+  externalMcpMessageWaitCall,
   latestExternalMcpWaitState,
   requestedExternalMcpRunId,
   terminalExternalMcpSessionStateForRun,
   waitForExternalMcpTaskState,
 } from "../waitForTask.ts";
+import { makeExternalMcpMessageWaiter } from "../waitForMessage.ts";
 import { ExternalMcpRepository } from "../Services/ExternalMcpRepository.ts";
 import {
   ExternalMcpError,
@@ -182,6 +186,7 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
   const externalRepository = yield* ExternalMcpRepository;
   const snapshotQuery = yield* ProjectionSnapshotQuery;
   const projectionTurns = yield* ProjectionTurnRepository;
+  const waitForMessage = yield* makeExternalMcpMessageWaiter;
   const providerDiscovery = yield* ProviderDiscoveryService;
   const providerHealth = yield* ProviderHealth;
   const settings = yield* ServerSettingsService;
@@ -446,7 +451,7 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
     definition: {
       name: "synara_create_task",
       description:
-        "Create exactly one Synara task in an explicitly allowed project. requestId is a stable idempotency key and cannot be reused with a different plan. Defaults to a managed worktree and approval-required runtime.",
+        "Create exactly one Synara task in an explicitly allowed project. requestId is a stable idempotency key and cannot be reused with a different plan. Defaults to a managed worktree and approval-required runtime. Call synara_wait_for_task with the returned threads[0].threadId and threads[0].messageId until terminal.",
       inputSchema: {
         type: "object",
         properties: {
@@ -524,7 +529,7 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
             ),
           );
         }
-        return yield* runCreateThreads(
+        const response = yield* runCreateThreads(
           decodeCreateThreadsInput({
             requestId: input.requestId,
             threads: [
@@ -553,6 +558,21 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
             assertAuthority: context.assertActive,
           },
         );
+        const content = response.content[0];
+        if (response.isError || content?.type !== "text") return response;
+        const receipt = JSON.parse(content.text) as SynaraCreateThreadsResult;
+        const task = receipt.threads?.[0];
+        if (typeof receipt.operationId !== "string" || !task) return response;
+        // Replays of pre-messageId receipts use the same IDs as the original dispatch.
+        const { threadId, messageId } = makeAgentCreationIds(receipt.operationId, 0);
+        if (task.threadId !== threadId) return response;
+        return mcpToolResultJson({
+          ...receipt,
+          threads: [{ ...task, messageId }],
+          ...(context.client.capabilities.has("tasks:wait")
+            ? { waitTask: externalMcpMessageWaitCall(threadId, messageId) }
+            : {}),
+        });
       }).pipe(Effect.catch((error) => Effect.succeed(externalErrorResult(error)))),
   };
 
@@ -640,12 +660,17 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
     definition: {
       name: "synara_wait_for_task",
       description:
-        "Long-poll one permitted task. The wait never retries, replaces, cancels, or creates work.",
+        "Long-poll a permitted task. For a dispatched message, pass its messageId on every call until terminal is true. A timedOut response means the work is still pending. An explicit runId selects one known run.",
       inputSchema: {
         type: "object",
         properties: {
           threadId: { type: "string" },
           runId: { type: ["string", "null"] },
+          messageId: {
+            type: "string",
+            description:
+              "Exact dispatched message from create or send. Omit runId when using messageId.",
+          },
           timeoutMs: {
             type: "integer",
             minimum: 0,
@@ -653,6 +678,7 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
           },
         },
         required: ["threadId"],
+        not: { required: ["runId", "messageId"] },
         additionalProperties: false,
       },
       annotations: {
@@ -666,6 +692,15 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
           Effect.mapError((cause) => new ToolInputError(errorText(cause))),
         );
         yield* externalMcp.assertTaskRead(context.client, input.threadId);
+        if (input.messageId !== undefined) {
+          const result = yield* waitForMessage({
+            threadId: input.threadId,
+            messageId: input.messageId,
+            timeoutMs: input.timeoutMs ?? EXTERNAL_MCP_DEFAULT_WAIT_MS,
+            assertActive: context.assertActive,
+          });
+          return mcpToolResultJson(result);
+        }
         const initial = yield* requireThreadShell(input.threadId);
         const runId = requestedExternalMcpRunId(input, initial.latestTurn?.turnId ?? null);
         const terminalSessionState = terminalExternalMcpSessionStateForRun(initial, runId);
