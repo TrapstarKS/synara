@@ -36,7 +36,7 @@ Selecting a starter creates nothing until **Create** is pressed, adds no routine
 and suggests no additional app grants. Existing workspace permissions still apply.
 Synara tools are available only when that connection has been authorized.
 
-The pin follows the November 19 upstream revision with a published Linux image.
+The pin matches the November 24 deployment and its published Linux image.
 Its migration journal starts with the exact history of this fork, including
 `0281_agent_work_machine`. The next three upstream SQL files use numbers
 0282 through 0284 here. A new install and an existing fork install reach the
@@ -83,6 +83,27 @@ call the native routine directly; they do not need this polling worker. Use
 `Idempotency-Key` and the signature setting supported by the source. A custom
 sender signs the exact POST body using HMAC-SHA256 and sends
 `X-Agentes-Signature: sha256=<hex>`. Treat the hook URL as a credential, too.
+
+## Following a Synara task
+
+On a paired desktop connection, call `synara_wait_for_task` with the thread and
+message IDs from a queued send, or with a known run ID. Older desktops support
+run IDs. A positive wait returns a `followUpId` when the server takes over. The
+workspace checks that exact task with the original connector and permissions and
+wakes the agent when it finishes, fails, or is interrupted. A status-only check
+uses `timeoutMs: 0`. If the desktop remains unreachable, the follow-up reports
+that it could not confirm the outcome after 24 hours. A follow-up can be canceled
+through the existing follow-up controls.
+
+## Recalling received webhooks
+
+Ask the agent about an earlier event in its private conversation. Agents with
+context-read access can use `read_webhook_history` for previews, follow the
+cursor for older events, and open a call by ID. The tool reads bodies already
+retained in the routine run, including deliveries from before the tool existed.
+Results are scoped to the agent and caller. A routine can read its own group.
+Text is marked as external data and remains subject to the webhook's original
+retention limit. No model request is made to index incoming events.
 
 ## Private setup
 
