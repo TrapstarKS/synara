@@ -21,11 +21,13 @@ Para fazer um backup consistente com o serviço em uso, use a API de backup do S
 
 ```sh
 python3 -m unittest discover -s extensions/tap-planner -v
-node --check extensions/tap-planner/app.js
+node --test extensions/tap-planner/test_ui.mjs
 ```
+
+O teste de interface usa o Chromium do Playwright instalado no workspace e dados fictícios locais.
 
 ## Aba da conversa
 
-O shell web carrega `agent-tab.js` e usa a sessão nativa para identificar as rotas da conversa do gestor. A aba **Assinaturas** abre o painel no espaço da conversa, preservando a barra lateral, o cabeçalho e o histórico. O endereço da DM com `#assinaturas` abre diretamente a visão geral. Os lembretes abrem `#assinaturas/planejamento`. O endereço privado independente continua atendendo clientes que não carregam o shell web.
+O shell web carrega `agent-tab.js` e usa a sessão nativa para identificar as rotas da conversa do gestor. A aba **Assinaturas** abre o painel no espaço da conversa, preservando a barra lateral, o cabeçalho e o histórico. O endereço da DM com `#assinaturas` abre o Resumo, com acesso de hoje, próxima ação, gastos do mês e rotação. A seção Contas inclui o histórico. Em Planejamento ficam a sequência, o calendário e os lembretes. Em Finanças ficam pagamentos, projeções e comparações. Os lembretes abrem `#assinaturas/planejamento`. O endereço privado independente continua atendendo clientes que não carregam o shell web.
 
-`nginx.py` habilita o carregamento do módulo no virtual host existente e verifica a configuração antes de recarregar. Os demais virtual hosts e os bundles de upstream mantêm seu fluxo próprio. O painel reutiliza as fontes públicas do agentes.chat e, embutido, o tema e o avatar nativos do agente.
+`nginx.py` habilita o carregamento do módulo no virtual host existente e verifica a configuração antes de recarregar. Os demais virtual hosts e os bundles de upstream mantêm seu fluxo próprio. O painel reutiliza as fontes públicas do agentes.chat e, embutido, o tema da conversa.
