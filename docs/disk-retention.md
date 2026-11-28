@@ -36,6 +36,13 @@ removed items and their logical size, not a guaranteed change in physical free s
 Concurrent changes from external programs can still race the final filesystem check;
 the feature does not claim a system-wide filesystem lock.
 
+**Settings → Chats** controls chat retention. **Auto-archive inactive chats** (default
+7 days, or Never) archives chats with no activity for that long; pinned, snoozed,
+running and automation-owned chats are kept. **Delete archived chats** (default Never;
+7–90 days) permanently deletes chats that stayed archived that long, including manually
+archived ones. Deletion purges the chat's database rows and attachments; provider
+artifacts follow the deleted-Codex policy below. The daily retention sweep applies both.
+
 | Data                              | Automatic policy                                                                                                                                                                                     | Protected data                                                                                                                                                                                                              |
 | --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Database backups                  | At startup, after successful migrations, and during daily SQLite maintenance: newest migration snapshot; at most two recognized manual snapshots, with older manual snapshots expiring after 30 days | Active/failed migration marker, completed migration provenance, newly created snapshot, and newest manual snapshot regardless of age. Invalid recovery records stop finished-backup cleanup.                                |

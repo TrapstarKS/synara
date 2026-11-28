@@ -162,6 +162,13 @@ export type SkillsServerSettings = typeof SkillsServerSettings.Type;
 
 // Keep-awake behaviour for macOS `caffeinate`. "agent" keeps the machine awake
 // only while at least one agent turn is running.
+// Days without activity before a chat is archived automatically, and days a chat
+// stays archived before it is deleted for good. 0 turns either step off.
+export const ThreadAutoArchiveDays = Schema.Literals([0, 3, 7, 14, 30, 60, 90]);
+export type ThreadAutoArchiveDays = typeof ThreadAutoArchiveDays.Type;
+export const ArchivedThreadDeleteDays = Schema.Literals([0, 7, 14, 30, 60, 90]);
+export type ArchivedThreadDeleteDays = typeof ArchivedThreadDeleteDays.Type;
+
 export const KeepAwakeMode = Schema.Literals(["always", "agent", "off"]);
 export type KeepAwakeMode = typeof KeepAwakeMode.Type;
 export const DEFAULT_KEEP_AWAKE_MODE: KeepAwakeMode = "off";
@@ -197,6 +204,8 @@ export const ServerSettings = Schema.Struct({
   // reads the project's other GitHub remotes, such as the upstream of a fork.
   githubInboxIncludeUpstreams: Schema.Boolean.pipe(Schema.withDecodingDefault(() => false)),
   sidechatExpiry: SidechatExpiry.pipe(Schema.withDecodingDefault(() => "1h")),
+  threadAutoArchiveDays: ThreadAutoArchiveDays.pipe(Schema.withDecodingDefault(() => 7)),
+  archivedThreadDeleteDays: ArchivedThreadDeleteDays.pipe(Schema.withDecodingDefault(() => 0)),
   sourceControlWritingStyle: SourceControlWritingStyle.pipe(
     Schema.withDecodingDefault(() => "repository"),
   ),
@@ -268,6 +277,8 @@ export const ServerSettingsPatch = Schema.Struct({
   hostedWorkspaceUrl: Schema.optionalKey(StringSetting),
   githubInboxIncludeUpstreams: Schema.optionalKey(Schema.Boolean),
   sidechatExpiry: Schema.optionalKey(SidechatExpiry),
+  threadAutoArchiveDays: Schema.optionalKey(ThreadAutoArchiveDays),
+  archivedThreadDeleteDays: Schema.optionalKey(ArchivedThreadDeleteDays),
   sourceControlWritingStyle: Schema.optionalKey(SourceControlWritingStyle),
   sourceControlCustomInstructions: Schema.optionalKey(SourceControlCustomInstructions),
   gitAttributionEnabled: Schema.optionalKey(Schema.Boolean),

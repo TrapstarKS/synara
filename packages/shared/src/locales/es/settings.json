@@ -1360,5 +1360,12 @@
   "general_newChatAccount": "Agente y cuenta",
   "general_newChatAccountDescription": "Los chats nuevos empiezan en esta cuenta hasta que elijas otra en el selector de modelos. Después reutilizan tu elección más reciente.",
   "general_newChatAccountResetLabel": "agente y cuenta",
-  "general_newChatAccountChoose": "Elige una cuenta habilitada"
+  "general_newChatAccountChoose": "Elige una cuenta habilitada",
+  "autoArchiveInactiveChats": "Archivar chats inactivos",
+  "autoArchiveInactiveChats2": "archivar chats inactivos",
+  "autoArchiveInactiveChatsDescription": "Archiva los chats sin actividad durante este tiempo. Se conservan los chats fijados, pospuestos, en ejecución y de automatizaciones.",
+  "deleteArchivedChats": "Eliminar chats archivados",
+  "deleteArchivedChats2": "eliminar chats archivados",
+  "deleteArchivedChatsDescription": "Elimina de forma permanente los chats que llevan archivados este tiempo, junto con sus adjuntos e imágenes generadas. No se puede deshacer.",
+  "retentionDays": "{{count}} días"
 }

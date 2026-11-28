@@ -3,7 +3,12 @@
 // Layer: Settings view
 // Exports: ChatsSettingsView
 
-import { type SidechatExpiry } from "@synara/contracts";
+import {
+  ArchivedThreadDeleteDays,
+  type SidechatExpiry,
+  ThreadAutoArchiveDays,
+} from "@synara/contracts";
+import { Schema } from "effect";
 import {
   type AppSettingsBinding,
   type FollowUpBehavior,
@@ -38,6 +43,9 @@ const SIDECHAT_EXPIRY_OPTIONS = [
   { value: "never", label: "settings:detail_never" },
 ] as const satisfies ReadonlyArray<{ value: SidechatExpiry; label: string }>;
 
+const THREAD_AUTO_ARCHIVE_DAY_OPTIONS = ThreadAutoArchiveDays.literals;
+const ARCHIVED_THREAD_DELETE_DAY_OPTIONS = ArchivedThreadDeleteDays.literals;
+
 const GITHUB_LINK_OPEN_TARGET_LABELS = {
   app: "settings:inSynara",
   browser: "settings:inAppBrowser",
@@ -56,6 +64,8 @@ const VOICE_ENTER_BEHAVIOR_OPTIONS = [
 export function ChatsSettingsView(binding: AppSettingsBinding) {
   const { settings, defaults, updateSettings } = binding;
   const { t } = useTranslation();
+  const retentionDaysLabel = (days: number) =>
+    days === 0 ? t("settings:detail_never") : t("settings:retentionDays", { count: days });
   const [defaultDiffRenderMode, setDefaultDiffRenderMode] = useLocalStorage(
     DIFF_RENDER_MODE_STORAGE_KEY,
     DEFAULT_DIFF_RENDER_MODE,
@@ -113,6 +123,78 @@ export function ChatsSettingsView(binding: AppSettingsBinding) {
               ariaLabel={t("settings:sideChatExpiry")}
               options={SIDECHAT_EXPIRY_OPTIONS}
             />
+          }
+        />
+
+        <SettingsRow
+          id="setting-auto-archive-inactive-chats"
+          title="settings:autoArchiveInactiveChats"
+          description="settings:autoArchiveInactiveChatsDescription"
+          resetAction={
+            settings.threadAutoArchiveDays !== defaults.threadAutoArchiveDays ? (
+              <SettingResetButton
+                label={t("settings:autoArchiveInactiveChats2")}
+                onClick={() =>
+                  updateSettings({ threadAutoArchiveDays: defaults.threadAutoArchiveDays })
+                }
+              />
+            ) : null
+          }
+          control={
+            <SettingsSelectControl
+              value={String(settings.threadAutoArchiveDays)}
+              onValueChange={(value) => {
+                const days = Number(value);
+                if (Schema.is(ThreadAutoArchiveDays)(days)) {
+                  updateSettings({ threadAutoArchiveDays: days });
+                }
+              }}
+              ariaLabel={t("settings:autoArchiveInactiveChats")}
+              triggerClassName="w-full sm:w-40"
+              valueContent={retentionDaysLabel(settings.threadAutoArchiveDays)}
+            >
+              {THREAD_AUTO_ARCHIVE_DAY_OPTIONS.map((days) => (
+                <SelectItem hideIndicator key={days} value={String(days)}>
+                  {retentionDaysLabel(days)}
+                </SelectItem>
+              ))}
+            </SettingsSelectControl>
+          }
+        />
+
+        <SettingsRow
+          id="setting-delete-archived-chats"
+          title="settings:deleteArchivedChats"
+          description="settings:deleteArchivedChatsDescription"
+          resetAction={
+            settings.archivedThreadDeleteDays !== defaults.archivedThreadDeleteDays ? (
+              <SettingResetButton
+                label={t("settings:deleteArchivedChats2")}
+                onClick={() =>
+                  updateSettings({ archivedThreadDeleteDays: defaults.archivedThreadDeleteDays })
+                }
+              />
+            ) : null
+          }
+          control={
+            <SettingsSelectControl
+              value={String(settings.archivedThreadDeleteDays)}
+              onValueChange={(value) => {
+                const days = Number(value);
+                if (Schema.is(ArchivedThreadDeleteDays)(days)) {
+                  updateSettings({ archivedThreadDeleteDays: days });
+                }
+              }}
+              ariaLabel={t("settings:deleteArchivedChats")}
+              triggerClassName="w-full sm:w-40"
+              valueContent={retentionDaysLabel(settings.archivedThreadDeleteDays)}
+            >
+              {ARCHIVED_THREAD_DELETE_DAY_OPTIONS.map((days) => (
+                <SelectItem hideIndicator key={days} value={String(days)}>
+                  {retentionDaysLabel(days)}
+                </SelectItem>
+              ))}
+            </SettingsSelectControl>
           }
         />
 

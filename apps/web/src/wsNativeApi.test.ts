@@ -476,6 +476,8 @@ describe("wsNativeApi", () => {
         addProjectBaseDirectory: "",
         githubInboxIncludeUpstreams: false,
         sidechatExpiry: "1h",
+        threadAutoArchiveDays: 7,
+        archivedThreadDeleteDays: 0,
         sourceControlWritingStyle: "repository",
         sourceControlCustomInstructions: "",
         gitAttributionEnabled: true,

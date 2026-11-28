@@ -1416,5 +1416,12 @@
   "signInFlow_tryAgain": "Try again",
   "signInFlow_closesItself": "This window closes by itself in a moment.",
   "signInFlow_unableToClose": "Unable to stop sign-in. Retry closing this window.",
-  "signInFlow_unableToSend": "Unable to send that to the sign-in. Try again."
+  "signInFlow_unableToSend": "Unable to send that to the sign-in. Try again.",
+  "autoArchiveInactiveChats": "Auto-archive inactive chats",
+  "autoArchiveInactiveChats2": "auto-archive inactive chats",
+  "autoArchiveInactiveChatsDescription": "Archive chats with no activity for this long. Pinned, snoozed, running and automation chats are kept.",
+  "deleteArchivedChats": "Delete archived chats",
+  "deleteArchivedChats2": "delete archived chats",
+  "deleteArchivedChatsDescription": "Permanently delete chats that stayed archived this long, including their attachments and generated images. This can't be undone.",
+  "retentionDays": "{{count}} days"
 }

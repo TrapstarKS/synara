@@ -159,6 +159,12 @@ export function useSettingsRestoreDefaults({
       ? ["settings:followUpBehavior"]
       : []),
     ...(settings.sidechatExpiry !== defaults.sidechatExpiry ? ["settings:sideChatExpiry"] : []),
+    ...(settings.threadAutoArchiveDays !== defaults.threadAutoArchiveDays
+      ? ["settings:autoArchiveInactiveChats"]
+      : []),
+    ...(settings.archivedThreadDeleteDays !== defaults.archivedThreadDeleteDays
+      ? ["settings:deleteArchivedChats"]
+      : []),
     ...(settings.voiceEnterBehavior !== defaults.voiceEnterBehavior
       ? ["settings:enterWhileDictating"]
       : []),

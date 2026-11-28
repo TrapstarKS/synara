@@ -1360,5 +1360,12 @@
   "general_newChatAccount": "智能体和账户",
   "general_newChatAccountDescription": "新聊天会使用此账户，直到你在模型选择器中选择其他账户。之后会沿用你最近的选择。",
   "general_newChatAccountResetLabel": "智能体和账户",
-  "general_newChatAccountChoose": "选择一个已启用的账户"
+  "general_newChatAccountChoose": "选择一个已启用的账户",
+  "autoArchiveInactiveChats": "自动归档不活跃的对话",
+  "autoArchiveInactiveChats2": "自动归档不活跃的对话",
+  "autoArchiveInactiveChatsDescription": "归档在此期间没有活动的对话。置顶、已延后、正在运行和自动化的对话会保留。",
+  "deleteArchivedChats": "删除已归档的对话",
+  "deleteArchivedChats2": "删除已归档的对话",
+  "deleteArchivedChatsDescription": "永久删除归档超过此时长的对话，包括其附件和生成的图片。此操作无法撤销。",
+  "retentionDays": "{{count}} 天"
 }

@@ -26,6 +26,8 @@ import {
   TrimmedNonEmptyString,
   ProviderKind,
   SidechatExpiry,
+  ThreadAutoArchiveDays,
+  ArchivedThreadDeleteDays,
   SourceControlWritingStyle,
   SourceControlCustomInstructions,
   type ProviderStartOptions,
@@ -491,6 +493,14 @@ export const AppSettingsSchema = Schema.Struct({
   githubInboxIncludeUpstreams: Schema.Boolean.pipe(withDefaults(() => false)),
   // Server-backed: how long an idle side chat stays usable before it expires.
   sidechatExpiry: SidechatExpiry.pipe(withDefaults(() => "1h" as const satisfies SidechatExpiry)),
+  // Server-backed: inactive days before a chat is archived, and archived days
+  // before it is deleted for good. 0 turns the step off.
+  threadAutoArchiveDays: ThreadAutoArchiveDays.pipe(
+    withDefaults(() => 7 as const satisfies ThreadAutoArchiveDays),
+  ),
+  archivedThreadDeleteDays: ArchivedThreadDeleteDays.pipe(
+    withDefaults(() => 0 as const satisfies ArchivedThreadDeleteDays),
+  ),
   // Local-only UI preferences for hiding sidebar surfaces a user doesn't want.
   // `showChatsSection` controls the standalone "Chats" list in the sidebar footer
   // (rootless chats not tied to a project). `showGroupsSection` controls the
@@ -1737,6 +1747,8 @@ export function serverSettingsToAppSettings(settings: ServerSettingsView): Parti
     defaultThreadEnvMode: settings.defaultThreadEnvMode,
     githubInboxIncludeUpstreams: settings.githubInboxIncludeUpstreams,
     sidechatExpiry: settings.sidechatExpiry,
+    threadAutoArchiveDays: settings.threadAutoArchiveDays,
+    archivedThreadDeleteDays: settings.archivedThreadDeleteDays,
     enableAssistantStreaming: settings.enableAssistantStreaming,
     enableProviderUpdateChecks: settings.enableProviderUpdateChecks,
     keepAwakeMode: settings.keepAwakeMode,
@@ -1914,6 +1926,12 @@ export function appSettingsPatchToServerSettingsPatch(
     patch.sidechatExpiry === "never"
   ) {
     serverPatch.sidechatExpiry = patch.sidechatExpiry;
+  }
+  if (Schema.is(ThreadAutoArchiveDays)(patch.threadAutoArchiveDays)) {
+    serverPatch.threadAutoArchiveDays = patch.threadAutoArchiveDays;
+  }
+  if (Schema.is(ArchivedThreadDeleteDays)(patch.archivedThreadDeleteDays)) {
+    serverPatch.archivedThreadDeleteDays = patch.archivedThreadDeleteDays;
   }
   if (hasOwn(patch, "onboardingCompletedAt")) {
     serverPatch.onboardingCompletedAt = patch.onboardingCompletedAt ?? null;

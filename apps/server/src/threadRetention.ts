@@ -1,10 +1,13 @@
 // FILE: threadRetention.ts
-// Purpose: Runs the server-side retention loop that archives inactive orchestration threads.
+// Purpose: Runs the server-side retention loop that archives inactive orchestration threads
+// and permanently deletes threads that stayed archived past the configured window.
 // Layer: Server maintenance
 // Exports: retention constants, archive-root selection, and scoped job startup.
 
 import {
   CommandId,
+  DEFAULT_SERVER_SETTINGS,
+  type OrchestrationCommand,
   type OrchestrationReadModel,
   type OrchestrationShellSnapshot,
   type ThreadId,
@@ -25,13 +28,19 @@ import {
   type AutomationRepositoryShape,
 } from "./persistence/Services/AutomationRepository";
 import { ServerLifecycleEvents } from "./serverLifecycleEvents";
+import { ServerSettingsService } from "./serverSettings";
 import { ProviderService } from "./provider/Services/ProviderService";
 
 // Stable prefix for retention commands. Older versions used it for reversible
 // soft-deletes; current versions archive threads so users can restore them.
 export const THREAD_RETENTION_COMMAND_ID_PREFIX = "thread-retention:";
 
-export const THREAD_RETENTION_UNUSED_MS = 7 * 24 * 60 * 60 * 1000;
+// Deletes must not reuse the retention prefix: deletion cleanup skips purging
+// rows for that prefix, which would leave the thread's data on disk.
+export const ARCHIVED_THREAD_DELETE_COMMAND_ID_PREFIX = "archived-thread-expiry:";
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+export const THREAD_RETENTION_UNUSED_MS = 7 * DAY_MS;
 export const THREAD_RETENTION_INITIAL_SWEEP_DELAY_MS = 5 * 60 * 1000;
 export const THREAD_RETENTION_SWEEP_INTERVAL_MS = 24 * 60 * 60 * 1000;
 const THREAD_RETENTION_BATCH_SIZE = 25;
@@ -65,8 +74,8 @@ function getThreadLastActivityMs(thread: RetentionThread): number | null {
   return lastActivityMs;
 }
 
-// Archiving is an explicit "keep this, out of my way" signal, so archived
-// threads are never swept.
+// Archived threads are never re-archived; only the opt-in archived-thread
+// expiry (archivedThreadDeleteDays) may delete them.
 function isThreadArchived(thread: RetentionThread): boolean {
   return "archivedAt" in thread && (thread.archivedAt ?? null) !== null;
 }
@@ -110,14 +119,11 @@ function listRetentionProtectedThreadIds(
   );
 }
 
-function chunkThreadIds(
-  threadIds: Iterable<ThreadId>,
-  size = THREAD_RETENTION_BATCH_SIZE,
-): ThreadId[][] {
-  const chunks: ThreadId[][] = [];
-  let chunk: ThreadId[] = [];
-  for (const threadId of threadIds) {
-    chunk.push(threadId);
+function chunkThreadIds<T>(items: Iterable<T>, size = THREAD_RETENTION_BATCH_SIZE): T[][] {
+  const chunks: T[][] = [];
+  let chunk: T[] = [];
+  for (const item of items) {
+    chunk.push(item);
     if (chunk.length < size) continue;
     chunks.push(chunk);
     chunk = [];
@@ -180,8 +186,9 @@ export function getRetentionArchiveRootIds(
   readModel: Pick<OrchestrationReadModel, "threads"> | Pick<OrchestrationShellSnapshot, "threads">,
   nowMs = Date.now(),
   protectedThreadIds: ReadonlySet<ThreadId> = new Set(),
+  unusedMs = THREAD_RETENTION_UNUSED_MS,
 ): ThreadId[] {
-  const cutoffMs = nowMs - THREAD_RETENTION_UNUSED_MS;
+  const cutoffMs = nowMs - unusedMs;
   const activeThreads = new Map<ThreadId, RetentionThread>();
 
   for (const thread of readModel.threads) {
@@ -226,57 +233,130 @@ export function getRetentionArchiveRootIds(
     .map((thread) => thread.id);
 }
 
+// Archived threads whose archive date is past the cutoff. Deleting does not
+// cascade, but a subtree archived together shares one archive date, so its
+// subagents expire in the same sweep.
+export function getExpiredArchivedThreadIds(
+  readModel: Pick<OrchestrationReadModel, "threads"> | Pick<OrchestrationShellSnapshot, "threads">,
+  nowMs: number,
+  protectedThreadIds: ReadonlySet<ThreadId>,
+  deleteAfterMs: number,
+): ThreadId[] {
+  const cutoffMs = nowMs - deleteAfterMs;
+  return readModel.threads
+    .filter((thread) => {
+      if (isThreadDeleted(thread) || !isThreadArchived(thread)) return false;
+      if (protectedThreadIds.has(thread.id) || thread.isPinned === true) return false;
+      if (isThreadBusy(thread)) return false;
+      const archivedAtMs = parseIsoMs("archivedAt" in thread ? thread.archivedAt : null);
+      return archivedAtMs !== null && archivedAtMs <= cutoffMs;
+    })
+    .map((thread) => thread.id);
+}
+
+type RetentionCommand = Extract<
+  OrchestrationCommand,
+  { readonly type: "thread.archive" | "thread.delete" }
+>;
+
+export interface ThreadRetentionPolicy {
+  /** Inactive days before archiving; 0 disables archiving. */
+  readonly archiveAfterDays: number;
+  /** Archived days before permanent deletion; 0 disables deletion. */
+  readonly deleteAfterDays: number;
+}
+
+const DEFAULT_THREAD_RETENTION_POLICY: ThreadRetentionPolicy = {
+  archiveAfterDays: DEFAULT_SERVER_SETTINGS.threadAutoArchiveDays,
+  deleteAfterDays: DEFAULT_SERVER_SETTINGS.archivedThreadDeleteDays,
+};
+
 export const runThreadRetentionSweep = Effect.fn("runThreadRetentionSweep")(function* (
   orchestrationEngine: OrchestrationEngineShape,
   projectionSnapshotQuery: ProjectionSnapshotQueryShape,
   automationRepository: AutomationRepositoryShape,
   pruneArchivedManagedWorktrees: Effect.Effect<void, unknown>,
+  policy: ThreadRetentionPolicy = DEFAULT_THREAD_RETENTION_POLICY,
 ) {
   const shellSnapshot = yield* projectionSnapshotQuery.getShellSnapshot();
   const protectedThreadIds = yield* listRetentionProtectedThreadIds(automationRepository);
-  const archiveRootIds = getRetentionArchiveRootIds(shellSnapshot, Date.now(), protectedThreadIds);
-  const totalCandidateCount = archiveRootIds.length;
+  const nowMs = Date.now();
+  // Expiry is computed before this sweep archives anything, so a thread is never
+  // archived and deleted in the same pass.
+  const expiredArchivedIds =
+    policy.deleteAfterDays > 0
+      ? getExpiredArchivedThreadIds(
+          shellSnapshot,
+          nowMs,
+          protectedThreadIds,
+          policy.deleteAfterDays * DAY_MS,
+        )
+      : [];
+  const archiveRootIds =
+    policy.archiveAfterDays > 0
+      ? getRetentionArchiveRootIds(
+          shellSnapshot,
+          nowMs,
+          protectedThreadIds,
+          policy.archiveAfterDays * DAY_MS,
+        )
+      : [];
+  const commands: RetentionCommand[] = [
+    ...expiredArchivedIds.map(
+      (threadId): RetentionCommand => ({
+        type: "thread.delete",
+        commandId: CommandId.makeUnsafe(
+          `${ARCHIVED_THREAD_DELETE_COMMAND_ID_PREFIX}${randomUUID()}`,
+        ),
+        threadId,
+      }),
+    ),
+    ...archiveRootIds.map(
+      (threadId): RetentionCommand => ({
+        type: "thread.archive",
+        commandId: CommandId.makeUnsafe(`${THREAD_RETENTION_COMMAND_ID_PREFIX}${randomUUID()}`),
+        threadId,
+      }),
+    ),
+  ];
+  const totalCandidateCount = commands.length;
   let archivedCount = 0;
 
-  if (archiveRootIds.length > 0) {
+  if (commands.length > 0) {
     yield* publishRetentionMaintenance("started", {
       deletedCount: archivedCount,
       totalCount: totalCandidateCount,
     });
-    yield* Effect.logInfo("archiving inactive orchestration threads").pipe(
-      Effect.annotateLogs({ count: archiveRootIds.length }),
+    yield* Effect.logInfo("applying thread retention").pipe(
+      Effect.annotateLogs({
+        archiveCount: archiveRootIds.length,
+        deleteCount: expiredArchivedIds.length,
+      }),
     );
   }
 
   yield* Effect.forEach(
-    chunkThreadIds(archiveRootIds),
-    (threadBatch) =>
+    chunkThreadIds(commands),
+    (commandBatch) =>
       Effect.forEach(
-        threadBatch,
-        (threadId) =>
-          orchestrationEngine
-            .dispatch({
-              type: "thread.archive",
-              commandId: CommandId.makeUnsafe(
-                `${THREAD_RETENTION_COMMAND_ID_PREFIX}${randomUUID()}`,
-              ),
-              threadId,
-            })
-            .pipe(
-              Effect.tap(() =>
-                Effect.sync(() => {
-                  archivedCount += 1;
+        commandBatch,
+        (command) =>
+          orchestrationEngine.dispatch(command).pipe(
+            Effect.tap(() =>
+              Effect.sync(() => {
+                archivedCount += 1;
+              }),
+            ),
+            Effect.catch((error) =>
+              Effect.logWarning("thread retention command failed").pipe(
+                Effect.annotateLogs({
+                  threadId: command.threadId,
+                  commandType: command.type,
+                  error: String(error),
                 }),
               ),
-              Effect.catch((error) =>
-                Effect.logWarning("failed to archive inactive thread during retention sweep").pipe(
-                  Effect.annotateLogs({
-                    threadId,
-                    error: String(error),
-                  }),
-                ),
-              ),
             ),
+          ),
         { concurrency: 1 },
       ).pipe(
         Effect.tap(() =>
@@ -316,6 +396,17 @@ export const startThreadRetentionJob = Effect.fn("startThreadRetentionJob")(func
   const git = yield* GitCore;
   const sql = yield* SqlClient.SqlClient;
   const provider = yield* ProviderService;
+  const serverSettings = yield* ServerSettingsService;
+  const readPolicy = serverSettings.getSettings.pipe(
+    Effect.map(
+      (settings): ThreadRetentionPolicy => ({
+        archiveAfterDays: settings.threadAutoArchiveDays,
+        deleteAfterDays: settings.archivedThreadDeleteDays,
+      }),
+    ),
+    // Unreadable settings must never widen deletion; keep the safe defaults.
+    Effect.catch(() => Effect.succeed(DEFAULT_THREAD_RETENTION_POLICY)),
+  );
   const pruneArchivedManagedWorktrees = pruneProjectedArchivedManagedWorktrees({
     homeDir: config.homeDir,
     worktreesDir: config.worktreesDir,
@@ -353,15 +444,18 @@ export const startThreadRetentionJob = Effect.fn("startThreadRetentionJob")(func
       projectionSnapshotQuery,
       automationRepository,
       pruneArchivedManagedWorktrees,
+      yield* readPolicy,
     );
     yield* Effect.forever(
       Effect.sleep(THREAD_RETENTION_SWEEP_INTERVAL_MS).pipe(
-        Effect.flatMap(() =>
+        Effect.flatMap(() => readPolicy),
+        Effect.flatMap((policy) =>
           runThreadRetentionSweep(
             orchestrationEngine,
             projectionSnapshotQuery,
             automationRepository,
             pruneArchivedManagedWorktrees,
+            policy,
           ),
         ),
       ),

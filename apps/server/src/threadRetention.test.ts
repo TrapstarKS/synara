@@ -19,6 +19,7 @@ import type { ProjectionSnapshotQueryShape } from "./orchestration/Services/Proj
 import type { AutomationRepositoryShape } from "./persistence/Services/AutomationRepository";
 import { ServerLifecycleEvents, ServerLifecycleEventsLive } from "./serverLifecycleEvents";
 import {
+  ARCHIVED_THREAD_DELETE_COMMAND_ID_PREFIX,
   getRetentionArchiveRootIds,
   runThreadRetentionSweep,
   THREAD_RETENTION_COMMAND_ID_PREFIX,
@@ -341,5 +342,60 @@ describe("thread retention", () => {
         totalCount: 1,
       },
     });
+  });
+
+  it("deletes threads archived past the configured window and honors a disabled archive step", async () => {
+    const dayMs = 24 * 60 * 60 * 1000;
+    const nowMs = Date.now();
+    const expiredId = ThreadId.makeUnsafe("thread-archived-expired");
+    const pinnedId = ThreadId.makeUnsafe("thread-archived-pinned");
+    const dispatchedCommands: OrchestrationCommand[] = [];
+    const shellSnapshot = makeReadModel([
+      makeReadModelThread({
+        id: expiredId,
+        archivedAt: new Date(nowMs - 30 * dayMs - 1).toISOString(),
+      }),
+      makeReadModelThread({
+        id: ThreadId.makeUnsafe("thread-archived-recent"),
+        archivedAt: new Date(nowMs - 29 * dayMs).toISOString(),
+      }),
+      makeReadModelThread({
+        id: pinnedId,
+        isPinned: true,
+        archivedAt: new Date(nowMs - 60 * dayMs).toISOString(),
+      }),
+      // Inactive but not archived: archiving is off, so it stays put.
+      makeReadModelThread({
+        id: ThreadId.makeUnsafe("thread-inactive"),
+        latestUserMessageAt: new Date(nowMs - 90 * dayMs).toISOString(),
+      }),
+    ]) as unknown as OrchestrationShellSnapshot;
+    const engine = {
+      dispatch: (command: OrchestrationCommand) =>
+        Effect.sync(() => {
+          dispatchedCommands.push(command);
+          return { sequence: 1 };
+        }),
+    } as unknown as OrchestrationEngineShape;
+    const snapshotQuery = {
+      getShellSnapshot: () => Effect.succeed(shellSnapshot),
+    } as unknown as ProjectionSnapshotQueryShape;
+    const automationRepository = {
+      list: () => Effect.succeed({ definitions: [], runs: [], memories: [] }),
+    } as unknown as AutomationRepositoryShape;
+
+    await Effect.runPromise(
+      runThreadRetentionSweep(engine, snapshotQuery, automationRepository, Effect.void, {
+        archiveAfterDays: 0,
+        deleteAfterDays: 30,
+      }).pipe(Effect.provide(ServerLifecycleEventsLive)),
+    );
+
+    expect(dispatchedCommands).toHaveLength(1);
+    expect(dispatchedCommands[0]).toMatchObject({ type: "thread.delete", threadId: expiredId });
+    // The retention prefix would skip the purge and leave the thread on disk.
+    expect(dispatchedCommands[0]?.commandId).toMatch(
+      new RegExp(`^${ARCHIVED_THREAD_DELETE_COMMAND_ID_PREFIX}`),
+    );
   });
 });
