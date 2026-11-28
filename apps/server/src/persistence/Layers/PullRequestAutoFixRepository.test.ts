@@ -1,8 +1,11 @@
-import { ThreadId, type PullRequestAutoFixState } from "@synara/contracts";
+import { ThreadId } from "@synara/contracts";
 import { assert, it } from "@effect/vitest";
 import { Effect, Exit, Layer } from "effect";
 
-import { PullRequestAutoFixRepository } from "../Services/PullRequestAutoFixRepository";
+import {
+  type PullRequestAutoFixRecord,
+  PullRequestAutoFixRepository,
+} from "../Services/PullRequestAutoFixRepository";
 import { PullRequestAutoFixRepositoryLive } from "./PullRequestAutoFixRepository";
 import { SqlitePersistenceMemory } from "./Sqlite";
 
@@ -16,8 +19,8 @@ const PR_2 = "https://github.com/o/r/pull/2";
 function state(
   threadId: string,
   pullRequestUrl: string,
-  overrides: Partial<PullRequestAutoFixState> = {},
-): PullRequestAutoFixState {
+  overrides: Partial<PullRequestAutoFixRecord> = {},
+): PullRequestAutoFixRecord {
   return {
     threadId: ThreadId.makeUnsafe(threadId),
     pullRequestUrl,
@@ -26,6 +29,7 @@ function state(
     attempts: 0,
     lastHandledHeadSha: null,
     updatedAt: "2026-10-03T10:00:00.000Z",
+    watch: null,
     ...overrides,
   };
 }
@@ -91,5 +95,28 @@ layer("PullRequestAutoFixRepository", (it) => {
         );
         yield* repository.delete({ threadId: ThreadId.makeUnsafe("owner-a"), pullRequestUrl: pr });
       }),
+  );
+  it.effect("round-trips the watch cursor and clears it on a write without one", () =>
+    Effect.gen(function* () {
+      const repository = yield* PullRequestAutoFixRepository;
+      const threadId = ThreadId.makeUnsafe("thread-watch");
+      const watch = {
+        remarksThrough: "2026-10-03T10:05:00.000Z",
+        remarkIds: ["c1", "r2"],
+        conflicting: true,
+        headSha: "abc123",
+        commentWakes: 2,
+      };
+      yield* repository.upsert(state("thread-watch", PR_1, { watch }));
+      assert.deepStrictEqual(yield* repository.listByThread({ threadId }), [
+        state("thread-watch", PR_1, { watch }),
+      ]);
+      const { watch: _watch, ...withoutWatch } = state("thread-watch", PR_1);
+      yield* repository.upsert(withoutWatch);
+      assert.deepStrictEqual(yield* repository.listByThread({ threadId }), [
+        state("thread-watch", PR_1),
+      ]);
+      yield* repository.delete({ threadId, pullRequestUrl: PR_1 });
+    }),
   );
 });

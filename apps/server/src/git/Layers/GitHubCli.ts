@@ -325,6 +325,10 @@ const RawGitHubPullRequestWithChecksSchema = Schema.Struct({
   ...RawGitHubPullRequestSchema.fields,
   ...RawPullRequestChecksSchema.fields,
   headRefOid: Schema.optional(Schema.NullOr(Schema.String)),
+  // Only requested with `includeRemarks`.
+  author: Schema.optional(Schema.NullOr(RawActorSchema)),
+  comments: Schema.optional(Schema.NullOr(Schema.Array(RawIssueCommentSchema))),
+  reviews: Schema.optional(Schema.NullOr(Schema.Array(RawReviewSchema))),
 });
 
 const PULL_REQUEST_REVIEW_THREAD_PAGE_SIZE = 50;
@@ -2571,7 +2575,7 @@ const makeGitHubCli = Effect.gen(function* () {
           "view",
           input.reference,
           "--json",
-          `${PULL_REQUEST_SUMMARY_JSON_FIELDS},headRefOid,statusCheckRollup`,
+          `${PULL_REQUEST_SUMMARY_JSON_FIELDS},headRefOid,statusCheckRollup${input.includeRemarks ? ",author,comments,reviews" : ""}`,
         ],
       }).pipe(
         Effect.map((result) => result.stdout.trim()),
@@ -2587,6 +2591,12 @@ const makeGitHubCli = Effect.gen(function* () {
           summary: normalizePullRequestSummary(decoded),
           checks: normalizePullRequestChecks(decoded),
           headSha: decoded.headRefOid?.trim() || null,
+          ...(input.includeRemarks
+            ? {
+                remarks: normalizeDetailComments(decoded),
+                authorLogin: normalizeActor(decoded.author)?.login ?? null,
+              }
+            : {}),
         })),
       ),
     getPullRequestReviewComments: (input) =>

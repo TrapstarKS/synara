@@ -158,7 +158,7 @@ export function decidePullRequestAutoFix(input: {
 }
 
 // Branch names land inside code spans; keep them on one line and free of backticks.
-const inlineCode = (value: string) => `\`${value.replace(/[`\s]+/g, "")}\``;
+export const inlineCode = (value: string) => `\`${value.replace(/[`\s]+/g, "")}\``;
 
 // A one-line notice, like Claude Code's CI event: the agent reads the failures itself with
 // `gh`, so the message only names the PR and commit, any branch switch, and when to push.

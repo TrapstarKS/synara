@@ -2,8 +2,9 @@
 // Purpose: Auto-fix CI. Stores which pull requests each chat watches and, every minute,
 //          polls their checks; when one settles red on a new commit it starts a fix turn in
 //          that chat, one fix per chat at a time (like Claude Code's CI monitor, which wakes
-//          the one session for every bound PR). All decisions live in
-//          `pullRequestAutoFixDecision.ts`.
+//          the one session for every bound PR). The same read also wakes the chat for new
+//          reviews, comments from others and merge conflicts, and tells it when the PR ends.
+//          Decisions live in `pullRequestAutoFixDecision.ts` and `pullRequestWatchNews.ts`.
 // Layer: Server background service (Stable and Beta; each PR watch is opt-in)
 
 import {
@@ -29,13 +30,23 @@ import { GitCore } from "../../git/Services/GitCore.ts";
 import { GitHubCli } from "../../git/Services/GitHubCli.ts";
 import { OrchestrationEngineService } from "../../orchestration/Services/OrchestrationEngine.ts";
 import { ProjectionSnapshotQuery } from "../../orchestration/Services/ProjectionSnapshotQuery.ts";
-import { PullRequestAutoFixRepository } from "../../persistence/Services/PullRequestAutoFixRepository.ts";
+import {
+  PullRequestAutoFixRepository,
+  type PullRequestAutoFixRecord,
+} from "../../persistence/Services/PullRequestAutoFixRepository.ts";
 import {
   buildPullRequestAutoFixPrompt,
   decidePullRequestAutoFix,
   isThreadBusyForAutoFix,
   type PullRequestAutoFixDecision,
 } from "../pullRequestAutoFixDecision.ts";
+import {
+  buildPullRequestWatchEndedPrompt,
+  buildPullRequestWatchNewsText,
+  buildPullRequestWatchWakePrompt,
+  evaluatePullRequestWatch,
+  pullRequestWatchCursorsEqual,
+} from "../pullRequestWatchNews.ts";
 import {
   PullRequestAutoFixError,
   PullRequestAutoFixService,
@@ -65,6 +76,13 @@ const fixCommandId = (state: PullRequestAutoFixState) =>
   CommandId.makeUnsafe(
     `pull-request-auto-fix:${state.threadId}:${state.pullRequestUrl}:${state.lastHandledHeadSha}:${state.attempts}:${state.updatedAt}`,
   );
+
+// Without the timestamp of the read that produced it: a retried dispatch of the same news
+// lands on the same receipt instead of waking the chat twice.
+const watchCommandId = (state: PullRequestAutoFixState, label: string) =>
+  CommandId.makeUnsafe(`pull-request-watch:${state.threadId}:${state.pullRequestUrl}:${label}`);
+
+const withoutWatch = ({ watch: _watch, ...state }: PullRequestAutoFixRecord) => state;
 
 const make = Effect.gen(function* () {
   const repository = yield* PullRequestAutoFixRepository;
@@ -103,7 +121,7 @@ const make = Effect.gen(function* () {
   const get: PullRequestAutoFixServiceShape["get"] = (input) =>
     requireEnabled.pipe(
       Effect.andThen(repository.listByThread({ threadId: input.threadId })),
-      Effect.map((states) => ({ states })),
+      Effect.map((states) => ({ states: states.map(withoutWatch) })),
       Effect.mapError(toError("Failed to read Auto-fix CI.")),
     );
 
@@ -233,68 +251,92 @@ const make = Effect.gen(function* () {
     });
   };
 
+  const startTurn = (input: {
+    readonly threadId: ThreadId;
+    readonly thread: OrchestrationThreadShell;
+    readonly commandId: CommandId;
+    readonly text: string;
+  }) =>
+    orchestrationEngine.dispatch({
+      type: "thread.turn.start",
+      commandId: input.commandId,
+      threadId: input.threadId,
+      message: {
+        messageId: MessageId.makeUnsafe(autoFixId(input.threadId, "message")),
+        role: "user",
+        text: input.text,
+        attachments: [],
+      },
+      dispatchMode: "queue",
+      dispatchOrigin: "automation",
+      // The thread's own modes: an unattended turn never gets more access than the user
+      // already gave this thread.
+      runtimeMode: input.thread.runtimeMode,
+      interactionMode: input.thread.interactionMode,
+      createdAt: new Date().toISOString(),
+    });
+
+  // News and end-of-PR notices are at most once: the cursor is stored before the dispatch, so
+  // a failed dispatch is logged and never repeated.
+  const startWatchTurn = (input: Parameters<typeof startTurn>[0]) =>
+    startTurn(input).pipe(
+      Effect.catchCause((cause) =>
+        Effect.logWarning("PR watch notice failed", {
+          threadId: input.threadId,
+          cause: Cause.pretty(cause),
+        }),
+      ),
+    );
+
   const startFixTurn = Effect.fnUntraced(function* (input: {
-    readonly state: PullRequestAutoFixState;
+    readonly state: PullRequestAutoFixRecord;
     readonly thread: OrchestrationThreadShell;
     readonly decision: Extract<PullRequestAutoFixDecision, { type: "fix" }>;
     readonly prNumber: number;
     readonly returnHeadSha: string;
+    readonly newsText: string | null;
   }) {
     const { state, decision } = input;
-    const now = nextUpdatedAt();
-    const fixing: PullRequestAutoFixState = {
+    const fixing: PullRequestAutoFixRecord = {
       ...state,
       status: "fixing",
       pauseReason: null,
       attempts: decision.attempt,
       lastHandledHeadSha: decision.headSha,
-      updatedAt: now,
+      updatedAt: nextUpdatedAt(),
     };
+    const prompt = buildPullRequestAutoFixPrompt({
+      prNumber: input.prNumber,
+      pullRequestUrl: state.pullRequestUrl,
+      returnHeadSha: input.returnHeadSha,
+      headSha: decision.headSha,
+      switchBranch: decision.switchBranch,
+    });
     // The deterministic receipt ties this durable attempt to exactly one dispatch.
     // An interrupted pre-dispatch attempt pauses at restart instead of silently waiting forever.
     yield* repository.upsert(fixing);
-    yield* orchestrationEngine
-      .dispatch({
-        type: "thread.turn.start",
-        commandId: fixCommandId(fixing),
-        threadId: state.threadId,
-        message: {
-          messageId: MessageId.makeUnsafe(autoFixId(state.threadId, "message")),
-          role: "user",
-          text: buildPullRequestAutoFixPrompt({
-            prNumber: input.prNumber,
-            pullRequestUrl: state.pullRequestUrl,
-            returnHeadSha: input.returnHeadSha,
-            headSha: decision.headSha,
-            switchBranch: decision.switchBranch,
-          }),
-          attachments: [],
-        },
-        dispatchMode: "queue",
-        dispatchOrigin: "automation",
-        // The thread's own modes: an unattended fix turn never gets more access than the
-        // user already gave this thread.
-        runtimeMode: input.thread.runtimeMode,
-        interactionMode: input.thread.interactionMode,
-        createdAt: now,
-      })
-      .pipe(
-        Effect.tapError(() =>
-          Effect.gen(function* () {
-            yield* repository.upsert({
-              ...fixing,
-              status: "paused",
-              pauseReason: "dispatch-interrupted",
-              updatedAt: nextUpdatedAt(),
-            });
-            yield* appendActivity(
-              state.threadId,
-              "paused",
-              `Auto-fix CI paused: ${PAUSE_SUMMARIES["dispatch-interrupted"]}`,
-            );
-          }),
-        ),
-      );
+    yield* startTurn({
+      threadId: state.threadId,
+      thread: input.thread,
+      commandId: fixCommandId(fixing),
+      text: input.newsText ? `${prompt} Also: ${input.newsText}` : prompt,
+    }).pipe(
+      Effect.tapError(() =>
+        Effect.gen(function* () {
+          yield* repository.upsert({
+            ...fixing,
+            status: "paused",
+            pauseReason: "dispatch-interrupted",
+            updatedAt: nextUpdatedAt(),
+          });
+          yield* appendActivity(
+            state.threadId,
+            "paused",
+            `Auto-fix CI paused: ${PAUSE_SUMMARIES["dispatch-interrupted"]}`,
+          );
+        }),
+      ),
+    );
   });
 
   const readCheckout = (cwd: string) =>
@@ -310,17 +352,36 @@ const make = Effect.gen(function* () {
       return { branch: details.branch, clean: !details.hasWorkingTreeChanges, headSha };
     }).pipe(Effect.orElseSucceed(() => null));
 
-  /** Applies one PR's decision; returns true when it started a fix turn. */
+  // ponytail: one gh account per server (GITHUB_HOST is fixed), so the login is cached for the
+  // process; key it by host once other hosts are watched.
+  let viewerLogin: string | null = null;
+  const resolveOwnLogin = (cwd: string, authorLogin: string | null | undefined) =>
+    viewerLogin !== null
+      ? Effect.succeed(viewerLogin)
+      : gitHubCli.withRead(gitHubCli.getViewerLogin({ cwd })).pipe(
+          Effect.tap((login) => Effect.sync(() => (viewerLogin = login))),
+          Effect.orElseSucceed(() => authorLogin ?? null),
+        );
+
+  /** Applies one PR's decision; returns true when it started a turn. */
   const pollPullRequest = Effect.fnUntraced(function* (input: {
-    readonly state: PullRequestAutoFixState;
+    readonly state: PullRequestAutoFixRecord;
     readonly cwd: string | null;
   }) {
     const { state, cwd } = input;
     const observed = cwd
       ? yield* gitHubCli.withRead(
-          gitHubCli.getPullRequestWithChecks({ cwd, reference: state.pullRequestUrl }),
+          gitHubCli.getPullRequestWithChecks({
+            cwd,
+            reference: state.pullRequestUrl,
+            includeRemarks: true,
+          }),
         )
       : null;
+    const ownLogin =
+      cwd && observed?.remarks && observed.remarks.length > 0
+        ? yield* resolveOwnLogin(cwd, observed.authorLogin)
+        : null;
 
     return yield* mutations.withPermits(1)(
       Effect.gen(function* () {
@@ -368,23 +429,84 @@ const make = Effect.gen(function* () {
               },
         });
 
+        // Reviews, comments and conflicts, read with the checks. A cursor-only write keeps
+        // `updatedAt`: it keys the fix receipt and the fix turn's completion.
+        const watch =
+          observed?.remarks && decision.type !== "disable"
+            ? evaluatePullRequestWatch({
+                cursor: current.watch,
+                remarks: observed.remarks,
+                ownLogin,
+                mergeability: observed.summary.mergeability,
+                headSha: observed.headSha,
+                now: new Date(yield* Clock.currentTimeMillis).toISOString(),
+              })
+            : null;
+        const newsText =
+          watch?.news && observed
+            ? buildPullRequestWatchNewsText({
+                news: watch.news,
+                prNumber: observed.summary.number,
+                pullRequestUrl: state.pullRequestUrl,
+                baseBranch: observed.summary.baseRefName,
+                headBranch: observed.summary.headRefName,
+                lastCommentWake: watch.lastCommentWake,
+              })
+            : null;
         const key = { threadId: state.threadId, pullRequestUrl: state.pullRequestUrl };
         switch (decision.type) {
           case "wait":
-            return false;
-          case "disable":
+          case "update": {
+            const record: PullRequestAutoFixRecord =
+              decision.type === "update"
+                ? {
+                    ...current,
+                    status: decision.status,
+                    attempts: decision.attempts,
+                    updatedAt: nextUpdatedAt(),
+                  }
+                : current;
+            // News wakes only a chat that is just watching. During a fix the cursor stays put,
+            // so the news is told on the first idle poll after it.
+            const wake = record.status === "watching" && newsText !== null ? freshThread : null;
+            const nextWatch =
+              watch && (wake || newsText === null) ? watch.next : (current.watch ?? null);
+            if (record !== current || !pullRequestWatchCursorsEqual(nextWatch, current.watch))
+              yield* repository.upsert({ ...record, watch: nextWatch });
+            if (!wake || !newsText || !watch) return false;
+            const { remarksThrough, remarkIds, conflicting, headSha } = watch.next;
+            yield* startWatchTurn({
+              threadId: state.threadId,
+              thread: wake,
+              commandId: watchCommandId(
+                state,
+                `${remarksThrough}:${remarkIds.join(",")}:${conflicting}:${headSha}`,
+              ),
+              text: buildPullRequestWatchWakePrompt(newsText),
+            });
+            return true;
+          }
+          case "disable": {
             yield* repository.delete(key);
-            if (decision.reason === "pull-request-closed") {
-              yield* appendActivity(
-                state.threadId,
-                "stopped",
-                `Auto-fix CI turned off: ${pullRequestLabel(state.pullRequestUrl)} was closed`,
-              );
-            }
-            return false;
+            if (decision.reason !== "pull-request-closed" || !observed || !freshThread)
+              return false;
+            // The chat only hears that its PR ended; the notice asks it not to start work.
+            const ended = observed.summary.state === "merged" ? "merged" : "closed";
+            yield* startWatchTurn({
+              threadId: state.threadId,
+              thread: freshThread,
+              commandId: watchCommandId(state, `${ended}:${state.updatedAt}`),
+              text: buildPullRequestWatchEndedPrompt({
+                prNumber: observed.summary.number,
+                state: ended,
+                baseBranch: observed.summary.baseRefName,
+              }),
+            });
+            return true;
+          }
           case "pause":
             yield* repository.upsert({
-              ...state,
+              ...current,
               status: "paused",
               pauseReason: decision.reason,
               updatedAt: nextUpdatedAt(),
@@ -395,22 +517,16 @@ const make = Effect.gen(function* () {
               `Auto-fix CI paused on ${pullRequestLabel(state.pullRequestUrl)}: ${PAUSE_SUMMARIES[decision.reason]}`,
             );
             return false;
-          case "update":
-            yield* repository.upsert({
-              ...state,
-              status: decision.status,
-              attempts: decision.attempts,
-              updatedAt: nextUpdatedAt(),
-            });
-            return false;
           case "fix":
             if (!observed || !freshThread || !freshCheckout) return false;
             yield* startFixTurn({
-              state,
+              // The fix turn carries the news, so it counts as progress for comment wakes.
+              state: watch ? { ...current, watch: { ...watch.next, commentWakes: 0 } } : current,
               thread: freshThread,
               decision,
               prNumber: observed.summary.number,
               returnHeadSha: freshCheckout.headSha,
+              newsText,
             });
             return true;
         }
@@ -422,7 +538,7 @@ const make = Effect.gen(function* () {
   // once a fix starts, the rest wait for the next poll (the chat is busy until it ends).
   const pollThread = Effect.fnUntraced(function* (
     threadId: ThreadId,
-    states: ReadonlyArray<PullRequestAutoFixState>,
+    states: ReadonlyArray<PullRequestAutoFixRecord>,
   ) {
     const thread = Option.getOrNull(yield* snapshotQuery.getThreadShellById(threadId));
     // A busy chat is skipped before touching git or GitHub: nothing can start until it idles.
@@ -451,7 +567,7 @@ const make = Effect.gen(function* () {
 
   const pollAll = repository.listActive().pipe(
     Effect.flatMap((states) => {
-      const byThread = new Map<ThreadId, PullRequestAutoFixState[]>();
+      const byThread = new Map<ThreadId, PullRequestAutoFixRecord[]>();
       for (const state of states) {
         const group = byThread.get(state.threadId);
         if (group) group.push(state);

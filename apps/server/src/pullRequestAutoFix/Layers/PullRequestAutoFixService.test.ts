@@ -88,6 +88,7 @@ async function harness(
     background?: boolean;
     archived?: boolean;
     read?: GitHubCliShape["getPullRequestWithChecks"];
+    viewer?: string;
   } = {},
 ) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "synara-auto-fix-test-"));
@@ -98,6 +99,8 @@ async function harness(
       reads++;
       return options.read ? options.read(input) : Effect.succeed(observed() as Observation);
     },
+    getViewerLogin: () =>
+      options.viewer ? Effect.succeed(options.viewer) : Effect.fail(new Error("no viewer")),
   } as unknown as GitHubCliShape;
   const git = {
     statusDetails: () => Effect.succeed({ branch: "feature/a", hasWorkingTreeChanges: false }),
@@ -214,10 +217,17 @@ async function harness(
     );
     return ServiceMap.get(map, PullRequestAutoFixService);
   };
-  const states = () => runtime.runPromise(repository.listByThread({ threadId }));
+  const rows = () => runtime.runPromise(repository.listByThread({ threadId }));
+  const states = async () => (await rows()).map(({ watch: _watch, ...state }) => state);
   const turns = async () =>
     (await runtime.runPromise(Stream.runCollect(engine.readEvents(0)))).filter(
       (event) => event.type === "thread.turn-start-requested",
+    );
+  const prompts = async () =>
+    (await runtime.runPromise(Stream.runCollect(engine.readEvents(0)))).flatMap((event) =>
+      event.type === "thread.message-sent" && event.payload.role === "user"
+        ? [event.payload.text]
+        : [],
     );
   const settled = (count = 1) => expect.poll(() => completedPolls).toBeGreaterThanOrEqual(count);
   const tick = async (duration: Duration.Input = "60 seconds") => {
@@ -234,7 +244,9 @@ async function harness(
     snapshot,
     start,
     states,
+    rows,
     turns,
+    prompts,
     tick,
     settled,
     reads: () => reads,
@@ -462,6 +474,111 @@ describe("Auto-fix service durable decisions", () => {
     await expect.poll(h.turns).toHaveLength(1);
     expect((await h.states())[0]?.status).toBe("fixing");
     await h.start();
+    await h.tick();
+    expect(await h.turns()).toHaveLength(1);
+  });
+});
+
+const green = [{ name: "Lint", status: "success" as const, url: null }];
+const remark = (
+  id: string,
+  login: string,
+  createdAt: string,
+  reviewState: string | null = null,
+) => ({
+  id,
+  kind: reviewState ? ("review" as const) : ("issue-comment" as const),
+  author: { login },
+  body: "Please rename this",
+  createdAt,
+  updatedAt: null,
+  url: null,
+  path: null,
+  reviewState,
+});
+const watched = (remarks: ReadonlyArray<ReturnType<typeof remark>>, overrides = {}) => {
+  const base = observed();
+  return {
+    ...base,
+    checks: green,
+    summary: { ...base.summary, mergeability: "mergeable" as const, ...overrides },
+    remarks,
+    authorLogin: "author",
+  } as unknown as Observation;
+};
+const mutableRead = (initial: Observation) => {
+  let current = initial;
+  return {
+    read: (() => Effect.succeed(current)) as GitHubCliShape["getPullRequestWithChecks"],
+    set: (next: Observation) => (current = next),
+  };
+};
+
+describe("PR watch beyond CI", () => {
+  it("baselines silently, wakes once per new review, and ignores the chat's own comments", async () => {
+    const source = mutableRead(watched([remark("old", "reviewer", "2026-10-03T09:00:00Z")]));
+    const h = await harness({
+      state: row({ lastHandledHeadSha: sha }),
+      read: source.read,
+      viewer: "me",
+    });
+    await h.start();
+    await h.tick("0 seconds");
+    expect(await h.turns()).toEqual([]);
+    expect(await h.rows()).toEqual([
+      expect.objectContaining({ watch: expect.objectContaining({ remarkIds: ["old"] }) }),
+    ]);
+
+    source.set(
+      watched([
+        remark("old", "reviewer", "2026-10-03T09:00:00Z"),
+        remark("mine", "me", "2026-10-03T10:00:00Z"),
+      ]),
+    );
+    await h.tick();
+    expect(await h.turns()).toEqual([]);
+
+    source.set(
+      watched([
+        remark("old", "reviewer", "2026-10-03T09:00:00Z"),
+        remark("mine", "me", "2026-10-03T10:00:00Z"),
+        remark("ask", "reviewer", "2026-10-03T10:05:00Z", "CHANGES_REQUESTED"),
+      ]),
+    );
+    await h.tick();
+    expect(await h.prompts()).toEqual([
+      expect.stringMatching(
+        /^PR watch: New on PR #7: 1 review requesting changes from @reviewer\./,
+      ),
+    ]);
+    await h.tick();
+    expect(await h.turns()).toHaveLength(1);
+    // `get` never exposes the cursor.
+    const service = await h.start();
+    const { states } = await Effect.runPromise(service.get({ threadId }));
+    expect(states[0]).not.toHaveProperty("watch");
+  });
+
+  it("wakes when a merge conflict appears", async () => {
+    const source = mutableRead(watched([]));
+    const h = await harness({ state: row({ lastHandledHeadSha: sha }), read: source.read });
+    await h.start();
+    await h.tick("0 seconds");
+    source.set(watched([], { mergeability: "conflicting" }));
+    await h.tick();
+    expect(await h.prompts()).toEqual([
+      expect.stringContaining("PR #7 now has merge conflicts with `main`"),
+    ]);
+  });
+
+  it("tells the chat once that its PR was merged and stops watching", async () => {
+    const h = await harness({
+      state: row({ lastHandledHeadSha: sha }),
+      read: () => Effect.succeed(watched([], { state: "merged" })),
+    });
+    await h.start();
+    await expect.poll(h.prompts).toEqual([expect.stringContaining("PR #7 was merged into `main`")]);
+    expect(await h.states()).toEqual([]);
     await h.tick();
     expect(await h.turns()).toHaveLength(1);
   });

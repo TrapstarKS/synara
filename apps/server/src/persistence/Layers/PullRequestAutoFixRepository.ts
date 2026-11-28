@@ -1,15 +1,22 @@
 import { PullRequestAutoFixState } from "@synara/contracts";
-import { Effect, Layer, Schema } from "effect";
+import { Effect, Layer, Option, Schema } from "effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import * as SqlSchema from "effect/unstable/sql/SqlSchema";
 
 import { toPersistenceSqlOrDecodeError } from "../Errors.ts";
 import {
   PullRequestAutoFixKey,
+  type PullRequestAutoFixRecord,
   PullRequestAutoFixRepository,
   type PullRequestAutoFixRepositoryShape,
   PullRequestAutoFixThreadInput,
+  PullRequestWatchCursor,
 } from "../Services/PullRequestAutoFixRepository.ts";
+
+const WatchJson = Schema.NullOr(Schema.fromJsonString(PullRequestWatchCursor));
+// An unreadable cursor only re-baselines the watch; it must never hide the row.
+const decodeWatch = Schema.decodeUnknownOption(WatchJson);
+const encodeWatch = Schema.encodeSync(WatchJson);
 
 const makePullRequestAutoFixRepository = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
@@ -17,11 +24,13 @@ const makePullRequestAutoFixRepository = Effect.gen(function* () {
   const Row = PullRequestAutoFixState.mapFields((fields) => ({
     ...fields,
     requestedPullRequestUrl: Schema.NullOr(Schema.String),
+    watchJson: Schema.NullOr(Schema.String),
   }));
-  const decodeRows = (rows: ReadonlyArray<typeof Row.Type>) =>
-    rows.map(({ requestedPullRequestUrl, ...state }) => ({
+  const decodeRows = (rows: ReadonlyArray<typeof Row.Type>): PullRequestAutoFixRecord[] =>
+    rows.map(({ requestedPullRequestUrl, watchJson, ...state }) => ({
       ...state,
       ...(requestedPullRequestUrl !== null ? { requestedPullRequestUrl } : {}),
+      watch: Option.getOrNull(decodeWatch(watchJson)),
     }));
 
   const listThreadRows = SqlSchema.findAll({
@@ -36,7 +45,8 @@ const makePullRequestAutoFixRepository = Effect.gen(function* () {
         pause_reason AS "pauseReason",
         attempts AS "attempts",
         last_handled_head_sha AS "lastHandledHeadSha",
-        updated_at AS "updatedAt"
+        updated_at AS "updatedAt",
+        watch_json AS "watchJson"
       FROM pull_request_auto_fix
       WHERE thread_id = ${threadId}
       ORDER BY pull_request_url ASC
@@ -55,7 +65,8 @@ const makePullRequestAutoFixRepository = Effect.gen(function* () {
         pause_reason AS "pauseReason",
         attempts AS "attempts",
         last_handled_head_sha AS "lastHandledHeadSha",
-        updated_at AS "updatedAt"
+        updated_at AS "updatedAt",
+        watch_json AS "watchJson"
       FROM pull_request_auto_fix
       WHERE status <> 'paused'
       ORDER BY thread_id ASC, pull_request_url ASC
@@ -63,7 +74,10 @@ const makePullRequestAutoFixRepository = Effect.gen(function* () {
   });
 
   const upsertRow = SqlSchema.void({
-    Request: PullRequestAutoFixState,
+    Request: Schema.Struct({
+      ...PullRequestAutoFixState.fields,
+      watchJson: Schema.NullOr(Schema.String),
+    }),
     execute: (state) => sql`
       INSERT INTO pull_request_auto_fix (
         thread_id,
@@ -73,7 +87,8 @@ const makePullRequestAutoFixRepository = Effect.gen(function* () {
         pause_reason,
         attempts,
         last_handled_head_sha,
-        updated_at
+        updated_at,
+        watch_json
       )
       VALUES (
         ${state.threadId},
@@ -83,7 +98,8 @@ const makePullRequestAutoFixRepository = Effect.gen(function* () {
         ${state.pauseReason},
         ${state.attempts},
         ${state.lastHandledHeadSha},
-        ${state.updatedAt}
+        ${state.updatedAt},
+        ${state.watchJson}
       )
       ON CONFLICT (thread_id, pull_request_url) DO UPDATE SET
         requested_pull_request_url = excluded.requested_pull_request_url,
@@ -91,7 +107,8 @@ const makePullRequestAutoFixRepository = Effect.gen(function* () {
         pause_reason = excluded.pause_reason,
         attempts = excluded.attempts,
         last_handled_head_sha = excluded.last_handled_head_sha,
-        updated_at = excluded.updated_at
+        updated_at = excluded.updated_at,
+        watch_json = excluded.watch_json
     `,
   });
 
@@ -126,8 +143,8 @@ const makePullRequestAutoFixRepository = Effect.gen(function* () {
       ),
     );
 
-  const upsert: PullRequestAutoFixRepositoryShape["upsert"] = (state) =>
-    upsertRow(state).pipe(
+  const upsert: PullRequestAutoFixRepositoryShape["upsert"] = ({ watch, ...state }) =>
+    upsertRow({ ...state, watchJson: encodeWatch(watch ?? null) }).pipe(
       Effect.mapError(
         toPersistenceSqlOrDecodeError(
           "PullRequestAutoFixRepository.upsert:query",

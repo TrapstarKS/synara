@@ -374,12 +374,17 @@ export interface GitHubCliShape {
   readonly getPullRequestWithChecks: (input: {
     readonly cwd: string;
     readonly reference: string;
+    /** Also read the PR author, conversation comments and reviews in the same call. */
+    readonly includeRemarks?: boolean;
   }) => Effect.Effect<
     {
       readonly summary: GitHubPullRequestSummary;
       readonly checks: ReadonlyArray<GitPullRequestCheck>;
       /** Commit the checks ran against; null when `gh` did not report it. */
       readonly headSha: string | null;
+      /** Only with `includeRemarks`: conversation comments and submitted reviews. */
+      readonly remarks?: ReadonlyArray<PullRequestComment>;
+      readonly authorLogin?: string | null;
     },
     GitHubCliError
   >;
