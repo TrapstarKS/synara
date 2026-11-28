@@ -319,5 +319,13 @@
   "checkpointDiffUnavailable": "Checkpoint diff is unavailable.",
   "diffRefreshDelayed": "Diff refresh delayed.",
   "diffRefreshing": "Refreshing diff...",
-  "closeSourceControl": "Close source control"
+  "closeSourceControl": "Close source control",
+  "openInGitLab": "Open in GitLab",
+  "onGitLab": "{{value0}} on GitLab",
+  "couldNotOpenGitLab": "Could not open GitLab",
+  "gitLabCLIIsRequired": "GitLab CLI is required",
+  "signInToGitLabCLI": "Sign in to GitLab CLI",
+  "synaraReadsGitLabDataOnlyThroughTheGlabCLI": "Synara reads GitLab merge requests only through the glab CLI. Install it, then reopen this view.",
+  "authenticateTheGitLabCLIInATerminalThenRetry": "Authenticate the GitLab CLI in a terminal, then retry.",
+  "gitLabAgentHandoffUnavailable": "Agent hand-off isn't available for GitLab yet"
 }

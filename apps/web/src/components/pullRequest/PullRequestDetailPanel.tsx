@@ -204,12 +204,15 @@ export function PullRequestDetailPanel({
   const { start: startItemThread, pendingAction: preparingThread } = useStartGitHubItemThread({
     workspaceRoot: detail?.workspaceRoot ?? null,
   });
+  // Send to agent checks the branch out through the GitHub CLI, so GitLab offers no targets.
   const sendTargets: ReadonlyArray<GitHubItemSendTarget> =
-    sendTargetsProp && sendTargetsProp.length > 0
-      ? sendTargetsProp
-      : detail
-        ? [{ projectId: detail.projectId, projectTitle: detail.projectTitle }]
-        : [];
+    detail?.provider === "gitlab"
+      ? []
+      : sendTargetsProp && sendTargetsProp.length > 0
+        ? sendTargetsProp
+        : detail
+          ? [{ projectId: detail.projectId, projectTitle: detail.projectTitle }]
+          : [];
 
   // Promise chain instead of async/try-finally in the runner below:
   // React Compiler does not yet support try/finally and would skip this
