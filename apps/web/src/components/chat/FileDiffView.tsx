@@ -38,7 +38,7 @@ export function FileDiffSurface(props: { className?: string; children: ReactNode
   );
 }
 
-type FileDiffCardOptions = NonNullable<FileDiffProps<unknown>["options"]>;
+type FileDiffCardOptions = NonNullable<FileDiffProps<unknown, undefined>["options"]>;
 
 export type DiffLineClickProps = Parameters<NonNullable<FileDiffCardOptions["onLineClick"]>>[0];
 

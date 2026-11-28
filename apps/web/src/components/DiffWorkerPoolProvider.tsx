@@ -4,6 +4,7 @@ import DiffsWorker from "@pierre/diffs/worker/worker.js?worker";
 import { useEffect, useState, type ReactNode } from "react";
 import { useTheme } from "../hooks/useTheme";
 import { resolveDiffThemeName, type DiffThemeName } from "../lib/diffRendering";
+import { PREFERRED_HIGHLIGHTER } from "../lib/syntaxHighlighting";
 
 // Closing the last diff or file view keeps the workers this long, so reopening
 // one does not pay the worker and highlighter startup again.
@@ -30,6 +31,7 @@ function createSharedWorkerPool(themeName: DiffThemeName): SharedDiffWorkerPool 
     {
       theme: themeName,
       tokenizeMaxLineLength: 1_000,
+      preferredHighlighter: PREFERRED_HIGHLIGHTER,
     },
   );
   return { pool, consumers: 0, idleTimer: undefined };

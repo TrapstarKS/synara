@@ -6,7 +6,7 @@
 // Exports: PierreCodeEditorPane, PierreCodeDiffEditorPane, usePierreEditorSessionOptions
 
 import { parseDiffFromFile } from "@pierre/diffs";
-import type { EditorOptions } from "@pierre/diffs/edit";
+import type { EditorOptions, EditorType } from "@pierre/diffs/edit";
 import { File, FileDiff } from "@pierre/diffs/react";
 import { normalizeLineEndings } from "@synara/shared/text";
 import { useMemo, useRef, useState, type RefObject } from "react";
@@ -28,7 +28,7 @@ export function usePierreEditorSessionOptions(input: {
   onChange: (value: string) => void;
   onHistoryChange?: ((history: CodeEditHistoryState) => void) | undefined;
   historyControlsRef?: RefObject<CodeEditHistoryControls | null> | undefined;
-}): EditorOptions<undefined> {
+}): EditorOptions<EditorType, undefined, undefined> {
   const onChangeRef = useRef(input.onChange);
   onChangeRef.current = input.onChange;
   const onHistoryChangeRef = useRef(input.onHistoryChange);
@@ -58,7 +58,7 @@ export function usePierreEditorSessionOptions(input: {
         }
         publishHistory(editor);
       },
-      onChange: (file: { contents: string }) => {
+      onChange: ({ file }: { file: { contents: string } }) => {
         onChangeRef.current(file.contents);
         const editor = editorRef.current;
         if (editor) {
