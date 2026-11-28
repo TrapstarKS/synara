@@ -1,6 +1,7 @@
 import type { PendingUserInput } from "../../session-logic";
 import type { PendingUserInputDraftAnswer } from "../../pendingUserInput";
 import { UserInputQuestionForm } from "./UserInputQuestionForm";
+import { useTranslation } from "~/i18n";
 
 interface PendingUserInputPanelProps {
   pendingUserInputs: PendingUserInput[];
@@ -26,6 +27,7 @@ export function ComposerPendingUserInputPanel({
   onPrevious,
   onCancel,
 }: PendingUserInputPanelProps) {
+  const { t } = useTranslation();
   if (pendingUserInputs.length === 0) return null;
   const activePrompt = pendingUserInputs[0];
   if (!activePrompt) return null;
@@ -42,6 +44,12 @@ export function ComposerPendingUserInputPanel({
       onAdvance={onAdvance}
       onPrevious={onPrevious}
       onCancel={onCancel}
-    />
+    >
+      {activePrompt.answerByMessage ? (
+        <p className="text-ui-xs text-muted-foreground">
+          {t("chat:composerPendingUserInputPanel_answerByMessage")}
+        </p>
+      ) : null}
+    </UserInputQuestionForm>
   );
 }

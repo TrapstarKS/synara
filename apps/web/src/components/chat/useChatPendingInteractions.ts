@@ -136,6 +136,7 @@ export function useChatPendingInteractions({
             authoritativeHasPending: activeThread?.hasPendingUserInput,
             latestTurnId: activeThread?.latestTurn?.turnId,
             responseClaimReferenceAt: userInputResponseClaimReferenceAt,
+            includeAnswerByMessage: true,
           })
         : EMPTY_PENDING_USER_INPUTS,
     [

@@ -3,7 +3,10 @@ import {
   UserInputQuestion,
   type OrchestrationThreadActivity,
 } from "@synara/contracts";
-import { createStalePendingInteractionMatcher } from "@synara/shared/pendingInteractions";
+import {
+  answerByMessageUserInputRequestIds,
+  createStalePendingInteractionMatcher,
+} from "@synara/shared/pendingInteractions";
 import { pendingRequestInstanceKey } from "@synara/shared/threadSummary";
 import { Schema } from "effect";
 import type { PendingUserInput } from "./pendingInteractionDerivation";
@@ -68,8 +71,12 @@ export function expiredUserInputDrafts(
   activities: ReadonlyArray<OrchestrationThreadActivity>,
 ): Array<[string, PendingUserInputRecoveryDraft]> {
   const isStale = createStalePendingInteractionMatcher(activities);
-  return Object.entries(drafts).filter(([, draft]) =>
-    isStale({ ...draft.request, interactionKind: "userInput" }),
+  // Restart-settled questions stay answerable by message, so their drafts are live.
+  const answerable = answerByMessageUserInputRequestIds(activities);
+  return Object.entries(drafts).filter(
+    ([, draft]) =>
+      !answerable.has(draft.request.requestId) &&
+      isStale({ ...draft.request, interactionKind: "userInput" }),
   );
 }
 

@@ -6,6 +6,7 @@ import {
   type UserInputQuestion,
 } from "@synara/contracts";
 import {
+  answerByMessageUserInputRequestIds,
   createStalePendingInteractionMatcher,
   isPendingInteractionResponseClaimable,
 } from "@synara/shared/pendingInteractions";
@@ -42,6 +43,8 @@ export interface PendingUserInput {
   lifecycleGeneration?: string;
   createdAt: string;
   questions: ReadonlyArray<UserInputQuestion>;
+  /** A restart lost the callback; the answer is sent as a new message. */
+  answerByMessage?: true;
 }
 
 type PendingInteractionKind = OrchestrationPendingInteraction["interactionKind"];
@@ -58,6 +61,8 @@ export interface PendingInteractionDerivationOptions {
   // reclaim policy enforced by persistence. Historical/sidebar derivations
   // can omit it to remain time-independent.
   readonly responseClaimReferenceAt?: string;
+  // The active composer keeps restart-settled questions answerable by message.
+  readonly includeAnswerByMessage?: boolean;
 }
 
 interface PendingInteractionReplay<T extends { requestId: ApprovalRequestId }> {
@@ -70,6 +75,8 @@ interface PendingInteractionReplay<T extends { requestId: ApprovalRequestId }> {
     requestId: ApprovalRequestId;
     lifecycleGeneration: string | undefined;
   }) => T | null;
+  // Settled as stale yet still answerable: exempt from stale and settlement filtering.
+  answerableRequestIds?: ReadonlySet<string>;
 }
 
 function activityPayload(activity: OrchestrationThreadActivity): Record<string, unknown> | null {
@@ -111,6 +118,7 @@ function retainActionableSettlements<T extends { requestId: ApprovalRequestId }>
   settlements: ReadonlyArray<OrchestrationPendingInteraction> | undefined,
   interactionKind: PendingInteractionKind,
   responseClaimReferenceAt: string | undefined,
+  answerableRequestIds: ReadonlySet<string> | undefined,
 ): void {
   if (settlements === undefined) {
     return;
@@ -136,8 +144,8 @@ function retainActionableSettlements<T extends { requestId: ApprovalRequestId }>
         ),
       ),
   );
-  for (const key of openByInstance.keys()) {
-    if (!actionableKeys.has(key)) {
+  for (const [key, pending] of openByInstance) {
+    if (!actionableKeys.has(key) && !answerableRequestIds?.has(pending.requestId)) {
       openByInstance.delete(key);
     }
   }
@@ -207,6 +215,7 @@ function replayPendingInteractions<
   if (openByInstance.size > 0) {
     const isStale = createStalePendingInteractionMatcher(replayActivities);
     for (const [key, pending] of openByInstance) {
+      if (replay.answerableRequestIds?.has(pending.requestId)) continue;
       if (isStale({ ...pending, interactionKind: replay.interactionKind })) {
         openByInstance.delete(key);
       }
@@ -217,6 +226,7 @@ function replayPendingInteractions<
     settlements,
     replay.interactionKind,
     options?.responseClaimReferenceAt,
+    replay.answerableRequestIds,
   );
   if (isAggregateFallback && options.authoritativeHasPending === true) {
     const actionableLatestTurnKeys = [...openByInstance.keys()].filter((key) =>
@@ -367,11 +377,15 @@ export function derivePendingUserInputs(
   settlements?: ReadonlyArray<OrchestrationPendingInteraction>,
   options?: PendingInteractionDerivationOptions,
 ): PendingUserInput[] {
+  const answerableRequestIds = options?.includeAnswerByMessage
+    ? answerByMessageUserInputRequestIds(activities)
+    : undefined;
   return replayPendingInteractions(
     activities,
     settlements,
     {
       interactionKind: "userInput",
+      ...(answerableRequestIds ? { answerableRequestIds } : {}),
       requestedActivityKind: "user-input.requested",
       resolvedActivityKind: "user-input.resolved",
       parseRequested: ({ activity, payload, requestId, lifecycleGeneration }) => {
@@ -384,6 +398,7 @@ export function derivePendingUserInputs(
           ...(lifecycleGeneration !== undefined ? { lifecycleGeneration } : {}),
           createdAt: activity.createdAt,
           questions,
+          ...(answerableRequestIds?.has(requestId) ? { answerByMessage: true as const } : {}),
         };
       },
     },
