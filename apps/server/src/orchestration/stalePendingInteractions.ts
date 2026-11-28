@@ -19,8 +19,14 @@
  *
  * @module stalePendingInteractions
  */
-import type { CommandId, OrchestrationCommand, ThreadId } from "@synara/contracts";
+import type {
+  CommandId,
+  OrchestrationCommand,
+  OrchestrationThreadActivity,
+  ThreadId,
+} from "@synara/contracts";
 import { EventId } from "@synara/contracts";
+import { answerByMessageUserInputRequestIds } from "@synara/shared/pendingInteractions";
 import {
   buildStalePendingRequestFailureDetail,
   type PendingThreadRequestKind,
@@ -67,6 +73,8 @@ export function buildStalePendingRequestSettlementCommand(input: {
   readonly requestKind: PendingThreadRequestKind;
   readonly requestId: string;
   readonly lifecycleGeneration?: string | null;
+  /** The next answer to this question travels as a new user message. */
+  readonly answerByMessage?: boolean;
   readonly now: string;
 }): ThreadActivityAppendCommand {
   const isApproval = input.requestKind === "approval";
@@ -85,10 +93,46 @@ export function buildStalePendingRequestSettlementCommand(input: {
         detail: buildStalePendingRequestFailureDetail(input.requestKind, input.requestId),
         requestId: input.requestId,
         ...(input.lifecycleGeneration ? { lifecycleGeneration: input.lifecycleGeneration } : {}),
+        ...(input.answerByMessage ? { answerByMessage: true } : {}),
       },
       turnId: null,
       createdAt: input.now,
     },
     createdAt: input.now,
   };
+}
+
+/**
+ * The user message that answers a question a restart left answerable by
+ * message: each answered question followed by its answer. `null` when the
+ * request is not answerable by message; an empty string when the user
+ * dismissed it without answering.
+ */
+export function answerByMessageText(
+  activities: ReadonlyArray<Pick<OrchestrationThreadActivity, "kind" | "payload" | "createdAt">>,
+  requestId: string,
+  answers: Readonly<Record<string, unknown>>,
+): string | null {
+  if (!answerByMessageUserInputRequestIds(activities).has(requestId)) return null;
+  const payloadOf = (activity: (typeof activities)[number]) =>
+    activity.payload !== null && typeof activity.payload === "object"
+      ? (activity.payload as Record<string, unknown>)
+      : null;
+  const request = activities.findLast(
+    (activity) =>
+      activity.kind === "user-input.requested" && payloadOf(activity)?.requestId === requestId,
+  );
+  const questions = request ? payloadOf(request)?.questions : undefined;
+  if (!Array.isArray(questions) || questions.length === 0) return null;
+  return questions
+    .flatMap((entry: unknown) => {
+      const question =
+        entry !== null && typeof entry === "object" ? (entry as Record<string, unknown>) : {};
+      if (typeof question.question !== "string") return [];
+      const values = [question.id, question.customAnswerId]
+        .flatMap((key) => (typeof key === "string" ? [answers[key]].flat() : []))
+        .flatMap((value) => (typeof value === "string" && value.trim() ? [value.trim()] : []));
+      return values.length > 0 ? [`${question.question}\n${values.join(", ")}`] : [];
+    })
+    .join("\n\n");
 }

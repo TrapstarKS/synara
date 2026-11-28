@@ -3,7 +3,7 @@
 // Layer: Web editor UI (Pierre engine)
 // Exports: CodeEditBoundary
 
-import { EditProvider, Virtualizer, type CreateEditor } from "@pierre/diffs/react";
+import { EditProvider, Virtualizer, type EditorFactory } from "@pierre/diffs/react";
 import { useEffect, useState, type ReactNode } from "react";
 
 import { PanelStateMessage } from "../chat/PanelStateMessage";
@@ -13,7 +13,9 @@ import { useTranslation } from "~/i18n";
 export function CodeEditBoundary(props: { children: ReactNode }) {
   const { t } = useTranslation();
 
-  const [createEditor, setCreateEditor] = useState<CreateEditor<undefined> | null>(null);
+  const [createEditor, setCreateEditor] = useState<EditorFactory<undefined, undefined> | null>(
+    null,
+  );
   const [loadFailed, setLoadFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
 
@@ -23,9 +25,9 @@ export function CodeEditBoundary(props: { children: ReactNode }) {
     void loadPierreEdit().then(
       (module) => {
         if (active) {
-          setCreateEditor(() => (options: Parameters<CreateEditor<undefined>>[0]) => {
-            return new module.Editor(options);
-          });
+          const createEditor: EditorFactory<undefined, undefined> = (type, options, key) =>
+            new module.Editor(type, options, key);
+          setCreateEditor(() => createEditor);
         }
       },
       () => {

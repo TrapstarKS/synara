@@ -146,6 +146,7 @@
   "composerPendingUserInputPanel_pickHint": "选择",
   "composerPendingUserInputPanel_nextHint": "下一个",
   "composerPendingUserInputPanel_submitHint": "提交",
+  "composerPendingUserInputPanel_answerByMessage": "会话已重启，你的回答将作为新消息发送。",
   "timeline_sentViaAutomation": "通过自动化发送",
   "proposedPlan_exportFile": "导出 Markdown 文件",
   "header_newEditorRailItem": "新建编辑器轨道项",

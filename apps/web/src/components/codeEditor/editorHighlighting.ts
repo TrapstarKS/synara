@@ -1,18 +1,39 @@
 // FILE: editorHighlighting.ts
-// Purpose: Tokenize editor models with the Shiki highlighter the read-only
-//          previews and diffs already use, so edited code keeps Synara's
-//          GitHub themes instead of the engine's built-in palette.
+// Purpose: Tokenize editor models with Shiki TextMate grammars and the GitHub
+//          themes the read-only previews and diffs use, so edited code keeps
+//          Synara's palette instead of the engine's built-in one.
 // Layer: Web editor runtime
 // Exports: ensureEditorLanguage, editorTokenRules, editorThemeColor,
 //          editorLanguageForPath
-// Depends on: the shared Pierre/Shiki highlighter (lib/syntaxHighlighting) and
-//             Monaco's language registry.
+// Depends on: Shiki (its own instance: the shared Pierre highlighter runs the
+//             Highlights backend, which has no TextMate grammars) and Monaco's
+//             language registry.
 
 import * as monaco from "monaco-editor/editor/editor.api";
-import type { DiffsHighlighter } from "@pierre/diffs";
+import type { BundledLanguage, BundledTheme, HighlighterGeneric } from "shiki";
 
 import { resolveDiffThemeName, type DiffThemeName } from "~/lib/diffRendering";
-import { getSyntaxHighlighterPromise, getSyntaxLanguageForPath } from "~/lib/syntaxHighlighting";
+import { getSyntaxLanguageForPath } from "~/lib/syntaxHighlighting";
+
+export type EditorHighlighter = HighlighterGeneric<BundledLanguage, BundledTheme>;
+
+let editorHighlighter: Promise<EditorHighlighter> | undefined;
+
+function getEditorHighlighter(): Promise<EditorHighlighter> {
+  if (editorHighlighter) return editorHighlighter;
+  const pending = import("shiki").then(({ createHighlighter, createJavaScriptRegexEngine }) =>
+    createHighlighter({
+      themes: [resolveDiffThemeName("dark"), resolveDiffThemeName("light")],
+      langs: [],
+      engine: createJavaScriptRegexEngine(),
+    }),
+  );
+  pending.catch(() => {
+    if (editorHighlighter === pending) editorHighlighter = undefined;
+  });
+  editorHighlighter = pending;
+  return pending;
+}
 
 // vscode-textmate packs the theme colour index and font style into each token's
 // metadata word; these masks are the published encoding (EncodedTokenMetadata).
@@ -128,16 +149,16 @@ export function setEditorHighlightingTheme(theme: "light" | "dark") {
 }
 
 function tokensProvider(
-  highlighter: DiffsHighlighter,
+  highlighter: EditorHighlighter,
   language: string,
 ): monaco.languages.TokensProvider {
-  const grammar = highlighter.getLanguage(language);
+  const grammar = highlighter.getLanguage(language as BundledLanguage);
   return {
     getInitialState: () => new ShikiTokenizerState(null),
     tokenize(line, state) {
       if (line.length > 20_000) return { endState: state, tokens: [{ startIndex: 0, scopes: "" }] };
-      // Previews can switch the shared registry's theme between calls, so pin
-      // the editor's theme before every line; the registry caches the switch.
+      // Building token rules switches the registry's theme to read each
+      // palette, so pin the editor's theme before every line; the switch is cached.
       highlighter.setTheme(activeTheme);
       const result = grammar.tokenizeLine2(
         line,
@@ -189,7 +210,7 @@ function monacoHex(color: string | undefined): string | null {
  * such as the bracket pair palette, as `#rrggbb`; null when the theme lacks it.
  */
 export function editorThemeColor(
-  highlighter: DiffsHighlighter | null,
+  highlighter: EditorHighlighter | null,
   theme: "light" | "dark",
   name: string,
 ): string | null {
@@ -200,7 +221,7 @@ export function editorThemeColor(
 
 /** Monaco theme rules naming every colour of the Shiki theme, incl. font-style variants. */
 export function editorTokenRules(
-  highlighter: DiffsHighlighter | null,
+  highlighter: EditorHighlighter | null,
   theme: "light" | "dark",
 ): monaco.editor.ITokenThemeRule[] {
   if (!highlighter) return [];
@@ -221,21 +242,21 @@ export function editorTokenRules(
   return rules;
 }
 
-const registered = new Map<string, Promise<DiffsHighlighter>>();
+const registered = new Map<string, Promise<EditorHighlighter>>();
 
 /**
  * Registers `language` with Monaco (once) with Shiki tokenization and the
- * engine's bundled language configuration, and resolves the shared highlighter
+ * engine's bundled language configuration, and resolves the editor highlighter
  * with that grammar loaded. Plain text needs no registration.
  */
-export function ensureEditorLanguage(language: string): Promise<DiffsHighlighter> {
+export function ensureEditorLanguage(language: string): Promise<EditorHighlighter> {
   let pending = registered.get(language);
   if (pending) return pending;
   pending = (async () => {
-    const highlighter = await getSyntaxHighlighterPromise(
-      language === "plaintext" ? "text" : language,
-    );
+    const highlighter = await getEditorHighlighter();
     if (language === "plaintext") return highlighter;
+    // Unknown grammars keep the editor on plain text.
+    await highlighter.loadLanguage(language as BundledLanguage).catch(() => undefined);
     if (!monaco.languages.getLanguages().some((item) => item.id === language))
       monaco.languages.register({ id: language });
     const definition = await definitions[language]?.().catch(() => undefined);

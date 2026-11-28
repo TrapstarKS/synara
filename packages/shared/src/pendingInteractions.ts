@@ -86,6 +86,41 @@ export function createStalePendingInteractionMatcher(
   };
 }
 
+/**
+ * Questions a restart settled as stale but left answerable by message: the
+ * settlement carries `answerByMessage`, and no `user-input.resolved` followed
+ * it. The answer then reaches the agent as a new user message instead of the
+ * lost provider callback.
+ */
+export function answerByMessageUserInputRequestIds(
+  activities: ReadonlyArray<Pick<OrchestrationThreadActivity, "kind" | "payload" | "createdAt">>,
+): ReadonlySet<string> {
+  const flaggedAt = new Map<string, string>();
+  const resolvedAt = new Map<string, string>();
+  for (const activity of activities) {
+    const payload =
+      activity.payload !== null && typeof activity.payload === "object"
+        ? (activity.payload as Record<string, unknown>)
+        : null;
+    if (typeof payload?.requestId !== "string") continue;
+    const target =
+      activity.kind === "provider.user-input.respond.failed" && payload.answerByMessage === true
+        ? flaggedAt
+        : activity.kind === "user-input.resolved"
+          ? resolvedAt
+          : null;
+    const previous = target?.get(payload.requestId);
+    if (target && (previous === undefined || activity.createdAt > previous)) {
+      target.set(payload.requestId, activity.createdAt);
+    }
+  }
+  return new Set(
+    [...flaggedAt].flatMap(([requestId, at]) =>
+      (resolvedAt.get(requestId) ?? "") >= at ? [] : [requestId],
+    ),
+  );
+}
+
 export const RESPONDING_INTERACTION_RECLAIM_GRACE_MS = 30_000;
 
 export function respondingInteractionReclaimCutoff(requestedAt: string): string {

@@ -2,6 +2,7 @@ import { Effect, Layer } from "effect";
 
 import { GitCoreLive } from "./Layers/GitCore";
 import { GitHubCliLive } from "./Layers/GitHubCli";
+import { GitLabCliLive } from "./Layers/GitLabCli";
 import { GitManagerLive } from "./Layers/GitManager";
 import { GitStatusBroadcasterLive } from "./Layers/GitStatusBroadcaster";
 import { ClaudeTextGenerationServiceLive } from "./Layers/ClaudeTextGeneration";
@@ -40,6 +41,7 @@ export const TextGenerationLayerLive = ProviderTextGenerationLive.pipe(
 export const GitManagerLayerLive = GitManagerLive.pipe(
   Layer.provideMerge(GitCoreLive),
   Layer.provideMerge(GitHubCliLive),
+  Layer.provideMerge(GitLabCliLive),
   Layer.provideMerge(TextGenerationLayerLive),
   Layer.provide(ServerSettingsLive),
 );

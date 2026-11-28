@@ -31,7 +31,7 @@
     "@formkit/auto-animate": "^0.9.0",
     "@legendapp/list": "3.3.3",
     "@lexical/react": "^0.41.0",
-    "@pierre/diffs": "1.3.5",
+    "@pierre/diffs": "1.7.2",
     "@synara/contracts": "workspace:*",
     "@synara/profile-ui": "workspace:*",
     "@synara/shared": "workspace:*",
@@ -70,6 +70,7 @@
     "remark-gfm": "^4.0.1",
     "remark-math": "^6.0.0",
     "shadcn": "^4.8.3",
+    "shiki": "^4.4.3",
     "tailwind-merge": "^3.6.0",
     "uqr": "0.1.3",
     "zustand": "^5.0.11"

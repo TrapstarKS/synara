@@ -183,7 +183,7 @@ import { ComputerEventInterests } from "./computer/computerEventInterests";
 import { GitCore } from "./git/Services/GitCore";
 import { GitHubCli } from "./git/Services/GitHubCli";
 import { GitManager } from "./git/Services/GitManager";
-import { GitHubCliError } from "./git/Errors";
+import { GitHubCliError, GitLabCliError } from "./git/Errors";
 import { GitStatusBroadcaster } from "./git/Services/GitStatusBroadcaster";
 import { TextGeneration } from "./git/Services/TextGeneration";
 import {
@@ -913,6 +913,16 @@ const makeWsRpcHandlersLayer = () =>
         if (isGlobalGitHubCliError(cause)) {
           return new PullRequestsUnavailableError({
             reason: cause.reason === "not-installed" ? "gh-not-installed" : "gh-not-authenticated",
+            message: cause.detail,
+          });
+        }
+        if (
+          cause instanceof GitLabCliError &&
+          (cause.reason === "not-installed" || cause.reason === "not-authenticated")
+        ) {
+          return new PullRequestsUnavailableError({
+            reason:
+              cause.reason === "not-installed" ? "glab-not-installed" : "glab-not-authenticated",
             message: cause.detail,
           });
         }

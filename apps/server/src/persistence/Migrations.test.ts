@@ -849,7 +849,8 @@ managedAttachmentsLegacyLayer("managed attachment migration after private migrat
         [163, "ProjectionThreadsPullRequestLinks"],
         [164, "ProjectionThreadSessionSteering"],
         [165, "AgentGatewayOperationWaves"],
-        [166, "PullRequestWatchAutoArchive"],
+        [166, "DropRedundantThreadMessageCreatedIndex"],
+        [167, "PullRequestWatchAutoArchive"],
       ]);
 
       const tracker = yield* trackerRows(sql);
@@ -967,7 +968,8 @@ managedAttachmentsLegacyLayer("managed attachment migration after private migrat
           { migration_id: 163, name: "ProjectionThreadsPullRequestLinks" },
           { migration_id: 164, name: "ProjectionThreadSessionSteering" },
           { migration_id: 165, name: "AgentGatewayOperationWaves" },
-          { migration_id: 166, name: "PullRequestWatchAutoArchive" },
+          { migration_id: 166, name: "DropRedundantThreadMessageCreatedIndex" },
+          { migration_id: 167, name: "PullRequestWatchAutoArchive" },
         ],
       );
       const groupConfigColumns = yield* sql<{ readonly name: string }>`
@@ -1169,7 +1171,8 @@ agentGatewayRetentionLegacyLayer(
           [163, "ProjectionThreadsPullRequestLinks"],
           [164, "ProjectionThreadSessionSteering"],
           [165, "AgentGatewayOperationWaves"],
-          [166, "PullRequestWatchAutoArchive"],
+          [166, "DropRedundantThreadMessageCreatedIndex"],
+          [167, "PullRequestWatchAutoArchive"],
         ]);
 
         const columns = yield* sql<{ readonly name: string }>`
@@ -1330,7 +1333,8 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
         [163, "ProjectionThreadsPullRequestLinks"],
         [164, "ProjectionThreadSessionSteering"],
         [165, "AgentGatewayOperationWaves"],
-        [166, "PullRequestWatchAutoArchive"],
+        [166, "DropRedundantThreadMessageCreatedIndex"],
+        [167, "PullRequestWatchAutoArchive"],
       ]);
 
       const tracker = yield* trackerRows(sql);
@@ -1432,7 +1436,8 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
           [163, "ProjectionThreadsPullRequestLinks"],
           [164, "ProjectionThreadSessionSteering"],
           [165, "AgentGatewayOperationWaves"],
-          [166, "PullRequestWatchAutoArchive"],
+          [166, "DropRedundantThreadMessageCreatedIndex"],
+          [167, "PullRequestWatchAutoArchive"],
         ],
       );
 
@@ -1588,7 +1593,8 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
         [163, "ProjectionThreadsPullRequestLinks"],
         [164, "ProjectionThreadSessionSteering"],
         [165, "AgentGatewayOperationWaves"],
-        [166, "PullRequestWatchAutoArchive"],
+        [166, "DropRedundantThreadMessageCreatedIndex"],
+        [167, "PullRequestWatchAutoArchive"],
       ]);
 
       const tracker = yield* trackerRows(sql);
@@ -1686,7 +1692,8 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
           [163, "ProjectionThreadsPullRequestLinks"],
           [164, "ProjectionThreadSessionSteering"],
           [165, "AgentGatewayOperationWaves"],
-          [166, "PullRequestWatchAutoArchive"],
+          [166, "DropRedundantThreadMessageCreatedIndex"],
+          [167, "PullRequestWatchAutoArchive"],
         ],
       );
       const preservedSpaces = yield* sql<{ readonly spaceId: string }>`

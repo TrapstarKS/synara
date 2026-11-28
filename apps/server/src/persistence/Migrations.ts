@@ -187,7 +187,8 @@ import UsageAnalyticsDeletedTokensMigration from "./Migrations/143_UsageAnalytic
 import ProjectionThreadsPullRequestLinksMigration from "./Migrations/144_ProjectionThreadsPullRequestLinks.ts";
 import Migration0145 from "./Migrations/145_ProjectionThreadSessionSteering.ts";
 import Migration0146 from "./Migrations/146_AgentGatewayOperationWaves.ts";
-import Migration0147 from "./Migrations/147_PullRequestWatchAutoArchive.ts";
+import Migration0147 from "./Migrations/147_DropRedundantThreadMessageCreatedIndex.ts";
+import Migration0148 from "./Migrations/148_PullRequestWatchAutoArchive.ts";
 
 /**
  * Migration loader with all migrations defined inline.
@@ -381,7 +382,8 @@ export const migrationEntries = [
   [163, "ProjectionThreadsPullRequestLinks", ProjectionThreadsPullRequestLinksMigration],
   [164, "ProjectionThreadSessionSteering", Migration0145],
   [165, "AgentGatewayOperationWaves", Migration0146],
-  [166, "PullRequestWatchAutoArchive", Migration0147],
+  [166, "DropRedundantThreadMessageCreatedIndex", Migration0147],
+  [167, "PullRequestWatchAutoArchive", Migration0148],
 ] as const;
 
 export const makeMigrationLoader = (throughId?: number) =>

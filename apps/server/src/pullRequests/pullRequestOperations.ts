@@ -1,8 +1,14 @@
 import type { OrchestrationProject, PullRequestDetail } from "@synara/contracts";
 import { githubAvatarUrlForLogin } from "@synara/shared/githubAvatar";
+import {
+  gitLabRepositoryKey,
+  parseGitLabRepositoryKey,
+  type GitLabRepository,
+} from "@synara/shared/gitlabRepository";
 import { Effect } from "effect";
 
 import type { GitHubCliShape } from "../git/Services/GitHubCli";
+import type { GitLabCliShape } from "../git/Services/GitLabCli";
 import type { ProjectPullRequestPinsShape } from "../persistence/Services/ProjectPullRequestPins";
 import { isPullRequestMergeMethodAllowed } from "../pullRequests.logic";
 import type { PullRequestServiceShape } from "./Services/PullRequestService";
@@ -12,8 +18,18 @@ type PullRequestOperations = Pick<
   "detail" | "diff" | "action" | "comment" | "setPinned"
 >;
 
+export interface PullRequestGitLabDependencies {
+  readonly cli: GitLabCliShape;
+  /** GitLab projects configured by the workspace's remotes; the only ones a request may target. */
+  readonly resolveProjectRepositories: (
+    project: OrchestrationProject,
+  ) => Effect.Effect<ReadonlyArray<GitLabRepository>, unknown>;
+}
+
 export function makePullRequestOperations(dependencies: {
   github: GitHubCliShape;
+  /** Absent means GitLab repository keys are rejected like any other unknown repository. */
+  gitlab?: PullRequestGitLabDependencies;
   pins: ProjectPullRequestPinsShape;
   findProject: (
     projectId: Parameters<PullRequestServiceShape["detail"]>[0]["projectId"],
@@ -40,6 +56,31 @@ export function makePullRequestOperations(dependencies: {
     options: { readonly wholeRepository: boolean },
   ) => Effect.Effect<void, never>;
 }): PullRequestOperations {
+  /**
+   * GitLab keys (`host/group/project`) never parse as GitHub `owner/repo`, so every operation can
+   * branch on the key alone. The key must match one of the project's own GitLab remotes, which
+   * keeps a crafted request from pointing `glab` at an arbitrary host.
+   */
+  const resolveGitLabTarget = (project: OrchestrationProject, repositoryInput: string) => {
+    const requested = parseGitLabRepositoryKey(repositoryInput);
+    if (!requested) return Effect.succeed(null);
+    const gitlab = dependencies.gitlab;
+    if (!gitlab) {
+      return Effect.fail(new Error("GitLab merge requests are not available in this server."));
+    }
+    const requestedKey = gitLabRepositoryKey(requested).toLowerCase();
+    return gitlab.resolveProjectRepositories(project).pipe(
+      Effect.flatMap((repositories) => {
+        const repository = repositories.find(
+          (candidate) => gitLabRepositoryKey(candidate).toLowerCase() === requestedKey,
+        );
+        return repository
+          ? Effect.succeed({ cli: gitlab.cli, repository, key: gitLabRepositoryKey(repository) })
+          : Effect.fail(new Error("The GitLab project is not a remote of this project."));
+      }),
+    );
+  };
+
   const loadDetail = (project: OrchestrationProject, repositoryInput: string, number: number) =>
     Effect.gen(function* () {
       const repository = yield* dependencies.validateProjectRepository(project, repositoryInput);
@@ -124,6 +165,34 @@ export function makePullRequestOperations(dependencies: {
   const detail: PullRequestServiceShape["detail"] = (input) =>
     Effect.gen(function* () {
       const project = yield* dependencies.findProject(input.projectId);
+      const gitlab = yield* resolveGitLabTarget(project, input.repository);
+      if (gitlab) {
+        return yield* dependencies.cacheDetail(
+          {
+            projectId: project.id,
+            repository: gitlab.key,
+            number: input.number,
+            forceRefresh: input.forceRefresh === true,
+          },
+          gitlab.cli
+            .getMergeRequestDetail({
+              cwd: project.workspaceRoot,
+              repository: gitlab.repository,
+              number: input.number,
+            })
+            .pipe(
+              Effect.map(
+                (detail): PullRequestDetail => ({
+                  projectId: project.id,
+                  projectTitle: project.title,
+                  workspaceRoot: project.workspaceRoot,
+                  repository: gitlab.key,
+                  ...detail,
+                }),
+              ),
+            ),
+        );
+      }
       // Validate before touching the cache so a crafted repository never reads a cached entry.
       const repository = yield* dependencies.validateProjectRepository(project, input.repository);
       return yield* dependencies.cacheDetail(
@@ -140,6 +209,14 @@ export function makePullRequestOperations(dependencies: {
   const diff: PullRequestServiceShape["diff"] = (input) =>
     Effect.gen(function* () {
       const project = yield* dependencies.findProject(input.projectId);
+      const gitlab = yield* resolveGitLabTarget(project, input.repository);
+      if (gitlab) {
+        return yield* gitlab.cli.getMergeRequestDiff({
+          cwd: project.workspaceRoot,
+          repository: gitlab.repository,
+          number: input.number,
+        });
+      }
       const repository = yield* dependencies.validateProjectRepository(project, input.repository);
       return yield* dependencies.withGitHubRead(
         dependencies.github.getPullRequestDiff({
@@ -153,6 +230,35 @@ export function makePullRequestOperations(dependencies: {
   const action: PullRequestServiceShape["action"] = (input) =>
     Effect.gen(function* () {
       const project = yield* dependencies.findProject(input.projectId);
+      const gitlab = yield* resolveGitLabTarget(project, input.repository);
+      if (gitlab) {
+        // GitLab has no rebase merge method; squash is checked by GitLab itself.
+        if (input.action === "merge" && input.mergeMethod === "rebase") {
+          return yield* Effect.fail(new Error("GitLab does not support the rebase merge method."));
+        }
+        const result = yield* gitlab.cli
+          .runMergeRequestAction({
+            cwd: project.workspaceRoot,
+            repository: gitlab.repository,
+            number: input.number,
+            action: input.action,
+            ...(input.mergeMethod ? { mergeMethod: input.mergeMethod } : {}),
+          })
+          .pipe(
+            Effect.ensuring(
+              dependencies.finalizeMutationCaches(gitlab.key, input.number, {
+                wholeRepository: false,
+              }),
+            ),
+          );
+        return {
+          projectId: project.id,
+          repository: gitlab.key,
+          number: input.number,
+          workspaceRoot: project.workspaceRoot,
+          mergeOutcome: result.mergeOutcome,
+        };
+      }
       const repository = yield* dependencies.validateProjectRepository(project, input.repository);
       if (input.action === "merge") {
         const mergeMethod = input.mergeMethod ?? "merge";
@@ -199,6 +305,30 @@ export function makePullRequestOperations(dependencies: {
   const comment: PullRequestServiceShape["comment"] = (input) =>
     Effect.gen(function* () {
       const project = yield* dependencies.findProject(input.projectId);
+      const gitlab = yield* resolveGitLabTarget(project, input.repository);
+      if (gitlab) {
+        yield* gitlab.cli
+          .commentOnMergeRequest({
+            cwd: project.workspaceRoot,
+            repository: gitlab.repository,
+            number: input.number,
+            body: input.body,
+          })
+          .pipe(
+            Effect.ensuring(
+              dependencies.finalizeMutationCaches(gitlab.key, input.number, {
+                wholeRepository: false,
+              }),
+            ),
+          );
+        return {
+          projectId: project.id,
+          repository: gitlab.key,
+          number: input.number,
+          workspaceRoot: project.workspaceRoot,
+          mergeOutcome: null,
+        };
+      }
       const repository = yield* dependencies.validateProjectRepository(project, input.repository);
       yield* dependencies.github
         .commentOnPullRequest({

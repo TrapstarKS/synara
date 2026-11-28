@@ -466,6 +466,7 @@
   "composerPendingUserInputPanel_pickHint": "elegir",
   "composerPendingUserInputPanel_nextHint": "siguiente",
   "composerPendingUserInputPanel_submitHint": "enviar",
+  "composerPendingUserInputPanel_answerByMessage": "La sesión se reinició, así que tu respuesta se enviará como un mensaje nuevo.",
   "timeline_sentViaAutomation": "Enviado mediante una automatización",
   "startingMicrophone": "Iniciando micrófono",
   "subagent3": "Subagente {{number}}",

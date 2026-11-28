@@ -1,5 +1,5 @@
 // FILE: PullRequestsUnavailableState.tsx
-// Purpose: Actionable empty state for the pull requests surface when the GitHub CLI is missing,
+// Purpose: Actionable empty state for the pull requests surface when the GitHub (or GitLab) CLI is missing,
 //          unauthenticated, rate-limited, or a request otherwise failed — each case gets a short
 //          explanation and a copyable terminal command or reset time instead of a dead end.
 // Layer: Pull request presentation
@@ -43,6 +43,12 @@ export function isPullRequestsUnavailableError(error: unknown): error is {
 function githubCliInstallCommand(platform: string): string | null {
   if (/mac/i.test(platform)) return "brew install gh";
   if (/win/i.test(platform)) return "winget install --id GitHub.cli";
+  return null;
+}
+
+function gitLabCliInstallCommand(platform: string): string | null {
+  if (/mac/i.test(platform)) return "brew install glab";
+  if (/win/i.test(platform)) return "winget install --id GLab.GLab";
   return null;
 }
 
@@ -131,8 +137,14 @@ export function PullRequestsUnavailableState({
   const subject = subjectProp ?? "Pull requests";
   const { settings } = useAppSettings();
   const unavailable = isPullRequestsUnavailableError(error) ? error : null;
-  const notInstalled = unavailable?.reason === "gh-not-installed";
-  const notAuthenticated = unavailable?.reason === "gh-not-authenticated";
+  const gitLab =
+    unavailable?.reason === "glab-not-installed" ||
+    unavailable?.reason === "glab-not-authenticated";
+  const notInstalled =
+    unavailable?.reason === "gh-not-installed" || unavailable?.reason === "glab-not-installed";
+  const notAuthenticated =
+    unavailable?.reason === "gh-not-authenticated" ||
+    unavailable?.reason === "glab-not-authenticated";
   const rateLimited = unavailable?.reason === "rate-limited";
   const resetTime =
     rateLimited && unavailable?.retryAt
@@ -140,7 +152,7 @@ export function PullRequestsUnavailableState({
       : null;
   const installCommand =
     notInstalled && typeof navigator !== "undefined"
-      ? githubCliInstallCommand(navigator.platform)
+      ? (gitLab ? gitLabCliInstallCommand : githubCliInstallCommand)(navigator.platform)
       : null;
 
   return (
@@ -151,18 +163,26 @@ export function PullRequestsUnavailableState({
         </EmptyMedia>
         <EmptyTitle>
           {notInstalled
-            ? t("git:gitHubCLIIsRequired")
+            ? gitLab
+              ? t("git:gitLabCLIIsRequired")
+              : t("git:gitHubCLIIsRequired")
             : notAuthenticated
-              ? t("git:signInToGitHubCLI")
+              ? gitLab
+                ? t("git:signInToGitLabCLI")
+                : t("git:signInToGitHubCLI")
               : rateLimited
                 ? t("git:gitHubRateLimitReached")
                 : t("git:areUnavailable", { value0: subject })}
         </EmptyTitle>
         <EmptyDescription>
           {notInstalled
-            ? t("git:synaraReadsGitHubDataOnlyThroughTheGhCLI")
+            ? gitLab
+              ? t("git:synaraReadsGitLabDataOnlyThroughTheGlabCLI")
+              : t("git:synaraReadsGitHubDataOnlyThroughTheGhCLI")
             : notAuthenticated
-              ? t("git:authenticateTheGitHubCLIInATerminalThenRetry")
+              ? gitLab
+                ? t("git:authenticateTheGitLabCLIInATerminalThenRetry")
+                : t("git:authenticateTheGitHubCLIInATerminalThenRetry")
               : rateLimited
                 ? resetTime
                   ? t("git:synaraPausesGitHubRequestsUntilTheLimitResetsAt", {
@@ -176,7 +196,9 @@ export function PullRequestsUnavailableState({
       </EmptyHeader>
       {notInstalled || notAuthenticated ? (
         <EmptyContent>
-          {notAuthenticated ? <CommandLine command="gh auth login" /> : null}
+          {notAuthenticated ? (
+            <CommandLine command={gitLab ? "glab auth login" : "gh auth login"} />
+          ) : null}
           {installCommand ? <CommandLine command={installCommand} /> : null}
           <div className="flex w-full items-center gap-2">
             {notInstalled ? (
@@ -184,7 +206,11 @@ export function PullRequestsUnavailableState({
                 variant="outline"
                 size="sm"
                 className="flex-1"
-                onClick={() => void ensureNativeApi().shell.openExternal("https://cli.github.com/")}
+                onClick={() =>
+                  void ensureNativeApi().shell.openExternal(
+                    gitLab ? "https://gitlab.com/gitlab-org/cli" : "https://cli.github.com/",
+                  )
+                }
               >
                 {t("git:installInstructions")}
               </Button>

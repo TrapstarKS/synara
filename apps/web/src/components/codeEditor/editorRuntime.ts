@@ -75,12 +75,12 @@ import EditorWorker from "monaco-editor/editor/editor.worker?worker";
 import JsonWorker from "monaco-editor/languages/features/json/json.worker?worker";
 import CssWorker from "monaco-editor/languages/features/css/css.worker?worker";
 import HtmlWorker from "monaco-editor/languages/features/html/html.worker?worker";
-import type { DiffsHighlighter } from "@pierre/diffs";
 
 import {
   editorThemeColor,
   editorTokenRules,
   setEditorHighlightingTheme,
+  type EditorHighlighter,
 } from "./editorHighlighting";
 import { registerEditorProviders } from "./editorProviders";
 
@@ -158,7 +158,7 @@ const alpha = (color: string, opacity: number) =>
 export function editorAppearance(
   container: HTMLElement,
   theme: "light" | "dark",
-  highlighter: DiffsHighlighter | null,
+  highlighter: EditorHighlighter | null,
 ): monaco.editor.IStandaloneEditorConstructionOptions {
   const style = getComputedStyle(container);
   const dark = theme === "dark";

@@ -5,11 +5,11 @@
 // Exports: PierreEditor, loadPierreEdit, resetPierreEditLoad,
 //          createCodeEditHistoryControls, readCodeEditHistoryState
 
-import type { Editor } from "@pierre/diffs/edit";
+import type { Editor, EditorType } from "@pierre/diffs/edit";
 
 import type { CodeEditHistoryControls, CodeEditHistoryState } from "./codeEditHistory";
 
-export type PierreEditor = Editor<undefined>;
+export type PierreEditor = Editor<EditorType, undefined, undefined>;
 
 let editModule: Promise<typeof import("@pierre/diffs/edit")> | null = null;
 

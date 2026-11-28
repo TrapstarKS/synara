@@ -1636,17 +1636,17 @@ label:has(> select#reasoning-effort) select {
   word-break: break-word;
 }
 
-.chat-markdown .chat-markdown-shiki .shiki {
+.chat-markdown .chat-markdown-shiki .diffs {
   background: transparent !important;
   font-family: var(--font-chat-code-family) !important;
 }
 
-.chat-markdown .chat-markdown-shiki .shiki * {
+.chat-markdown .chat-markdown-shiki .diffs * {
   font-family: inherit !important;
 }
 
 .editor-file-viewer__plain,
-.editor-file-viewer__highlight .shiki {
+.editor-file-viewer__highlight .diffs {
   min-height: 100%;
   width: max-content;
   min-width: 100%;
@@ -1675,8 +1675,8 @@ label:has(> select#reasoning-effort) select {
   min-width: 100%;
 }
 
-.editor-file-viewer__highlight .shiki code,
-.editor-file-viewer__highlight .shiki * {
+.editor-file-viewer__highlight .diffs code,
+.editor-file-viewer__highlight .diffs * {
   font-family: inherit !important;
 }
 
@@ -1745,7 +1745,7 @@ label:has(> select#reasoning-effort) select {
    numbers stay out of text selection, clipboard copies, and the selection
    line-range math used by "Reference lines in chat". */
 .editor-file-viewer__plain code,
-.editor-file-viewer__highlight .shiki code {
+.editor-file-viewer__highlight .diffs code {
   counter-reset: editor-file-line;
 }
 
@@ -1755,13 +1755,13 @@ label:has(> select#reasoning-effort) select {
    line's inline box, which made the browser snap a single-character drag to the
    whole line. */
 .editor-file-viewer__plain .line,
-.editor-file-viewer__highlight .shiki .line {
+.editor-file-viewer__highlight .diffs .line {
   position: relative;
   padding-left: 6.25ch;
 }
 
 .editor-file-viewer__plain .line::before,
-.editor-file-viewer__highlight .shiki .line::before {
+.editor-file-viewer__highlight .diffs .line::before {
   counter-increment: editor-file-line;
   content: counter(editor-file-line);
   position: absolute;

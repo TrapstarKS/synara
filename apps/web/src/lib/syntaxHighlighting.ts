@@ -3,7 +3,7 @@
 // Layer: Web UI utility
 // Depends on: @pierre/diffs shared highlighter and diff theme utilities.
 
-import type { DiffsHighlighter, SupportedLanguages } from "@pierre/diffs";
+import type { DiffsHighlighter, HighlighterTypes, SupportedLanguages } from "@pierre/diffs";
 
 import { basenameOfPath } from "../file-icons";
 import { resolveLanguageFromFileName } from "./fileLanguageMap";
@@ -20,6 +20,14 @@ const highlightedCodeCache = new LRUCache<string>(
   MAX_HIGHLIGHT_CACHE_MEMORY_BYTES,
 );
 const highlighterPromiseCache = new Map<string, Promise<DiffsHighlighter>>();
+
+/**
+ * Highlights' WASM lexers tokenize large files far faster than Shiki and never
+ * backtrack. A thread runs one highlighter type at a time, so the main thread
+ * and the diff workers must all ask for this one; languages it has no lexer
+ * for render as plain text.
+ */
+export const PREFERRED_HIGHLIGHTER: HighlighterTypes = "highlights";
 
 export function getSyntaxLanguageForPath(pathValue: string): string {
   return resolveLanguageFromFileName(basenameOfPath(pathValue));
@@ -62,7 +70,7 @@ export function getSyntaxHighlighterPromise(language: string): Promise<DiffsHigh
       getSharedHighlighter({
         themes: [resolveDiffThemeName("dark"), resolveDiffThemeName("light")],
         langs: [language as SupportedLanguages],
-        preferredHighlighter: "shiki-js",
+        preferredHighlighter: PREFERRED_HIGHLIGHTER,
       }),
     )
     .catch((err) => {

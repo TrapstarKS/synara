@@ -4,7 +4,10 @@ import {
   APPROVAL_ALREADY_ANSWERED_INVARIANT_MARKER,
   collectErrorMessages,
   describeErrorMessage,
+  PERMISSION_DENIED_ERROR_GUIDANCE,
+  REQUEST_TOO_LARGE_ERROR_MESSAGE,
   sanitizeUserFacingErrorMessage,
+  withProviderFailureGuidance,
 } from "./errorMessages";
 
 describe("errorMessages", () => {
@@ -32,6 +35,31 @@ describe("errorMessages", () => {
     );
     expect(sanitizeUserFacingErrorMessage(" \n ", "fallback")).toBe("fallback");
   });
+  it("names a 413 and a folder permission denial instead of the raw failure", () => {
+    for (const message of [
+      'API Error: 413 {"error":{"type":"request_too_large"}}',
+      "HTTP 413",
+      "unexpected status 413 Payload Too Large: <html>...</html>",
+      "<html><head><title>413 Request Entity Too Large</title></head>",
+    ]) {
+      expect(sanitizeUserFacingErrorMessage(message, "fallback")).toBe(
+        REQUEST_TOO_LARGE_ERROR_MESSAGE,
+      );
+    }
+    // A 413 elsewhere in the text is not the request's status.
+    expect(withProviderFailureGuidance("Processed 413 files")).toBe("Processed 413 files");
+
+    const denied = "EPERM: operation not permitted, scandir '/Users/me/Documents/app'";
+    expect(sanitizeUserFacingErrorMessage(`${denied}\n    at x (/a.js:1:1)`, "fallback")).toBe(
+      `${denied} ${PERMISSION_DENIED_ERROR_GUIDANCE}`,
+    );
+    // Guidance is added once, however many layers sanitize the same text.
+    expect(withProviderFailureGuidance(withProviderFailureGuidance(denied))).toBe(
+      `${denied} ${PERMISSION_DENIED_ERROR_GUIDANCE}`,
+    );
+    expect(withProviderFailureGuidance("kill EPERM")).toBe("kill EPERM");
+  });
+
   it("uses Error messages", () => {
     expect(describeErrorMessage(new Error("native binding missing"), "fallback")).toBe(
       "native binding missing",

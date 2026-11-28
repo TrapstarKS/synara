@@ -8,7 +8,7 @@ import {
   ThreadId,
   TrimmedNonEmptyString,
 } from "./baseSchemas";
-import { GitPullRequestMergeability } from "./git";
+import { GitHostingProvider, GitPullRequestMergeability } from "./git";
 
 export const PullRequestState = Schema.Literals(["open", "closed", "merged"]);
 export type PullRequestState = typeof PullRequestState.Type;
@@ -255,6 +255,8 @@ export const PullRequestDetail = Schema.Struct({
   stackMetadataIncomplete: Schema.optional(Schema.Boolean).pipe(
     Schema.withDecodingDefault(() => false),
   ),
+  // Omitted for GitHub; GitLab merge requests set "gitlab".
+  provider: Schema.optional(GitHostingProvider),
 });
 export type PullRequestDetail = typeof PullRequestDetail.Type;
 
@@ -319,7 +321,13 @@ export type PullRequestActionResult = typeof PullRequestActionResult.Type;
 export class PullRequestsUnavailableError extends Schema.TaggedErrorClass<PullRequestsUnavailableError>()(
   "PullRequestsUnavailableError",
   {
-    reason: Schema.Literals(["gh-not-installed", "gh-not-authenticated", "rate-limited"]),
+    reason: Schema.Literals([
+      "gh-not-installed",
+      "gh-not-authenticated",
+      "rate-limited",
+      "glab-not-installed",
+      "glab-not-authenticated",
+    ]),
     message: TrimmedNonEmptyString,
     /** When a rate-limited request may be retried. Absent for the gh setup reasons. */
     retryAt: Schema.optional(IsoDateTime),

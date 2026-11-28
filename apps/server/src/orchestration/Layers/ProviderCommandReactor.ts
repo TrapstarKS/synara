@@ -91,6 +91,7 @@ import {
   PROVIDER_DELIVERY_BLOCK_SUMMARY,
 } from "@synara/shared/providerDeliveryBlock";
 import { buildStalePendingRequestFailureDetail } from "@synara/shared/threadSummary";
+import { answerByMessageText } from "../stalePendingInteractions.ts";
 import { resolveTurnResumeTarget, TURN_RESUME_MESSAGE_ID_PREFIX } from "@synara/shared/turnResume";
 import { resolveThreadWorkspaceState } from "@synara/shared/threadEnvironment";
 import {
@@ -8752,9 +8753,68 @@ const make = Effect.gen(function* () {
       );
   });
 
+  // A restart settled this question as stale but left it answerable by message:
+  // the answer starts a new turn quoting the question, then closes the card.
+  // Command ids derive from the request so a repeated answer is a no-op.
+  const answerUserInputByMessage = Effect.fnUntraced(function* (
+    event: Extract<ProviderIntentEvent, { type: "thread.user-input-response-requested" }>,
+  ) {
+    const { threadId, requestId, lifecycleGeneration, answers, createdAt } = event.payload;
+    const row = yield* pendingInteractions.getByIdentity({
+      threadId,
+      interactionKind: "userInput",
+      requestId,
+    });
+    if (Option.isNone(row) || row.value.status !== "confirmed") return false;
+    const thread = Option.getOrUndefined(
+      yield* projectionSnapshotQuery.getThreadDetailById(threadId),
+    );
+    const text = thread ? answerByMessageText(thread.activities, requestId, answers) : null;
+    if (!thread || text === null) return false;
+    const key = `${threadId}:${requestId}`;
+    if (text.length > 0) {
+      yield* orchestrationEngine.dispatch({
+        type: "thread.turn.start",
+        commandId: CommandId.makeUnsafe(`user-input-message:${key}`),
+        threadId,
+        message: {
+          messageId: MessageId.makeUnsafe(`user-input-message:${key}`),
+          role: "user",
+          text,
+          attachments: [],
+        },
+        dispatchMode: "queue",
+        runtimeMode: thread.runtimeMode,
+        interactionMode: thread.interactionMode,
+        createdAt,
+      });
+    }
+    yield* orchestrationEngine.dispatch({
+      type: "thread.activity.append",
+      commandId: CommandId.makeUnsafe(`user-input-message-resolved:${key}`),
+      threadId,
+      activity: {
+        id: EventId.makeUnsafe(`user-input-message-resolved:${key}`),
+        tone: "info",
+        kind: "user-input.resolved",
+        summary: "User input submitted",
+        payload: {
+          requestId,
+          ...(lifecycleGeneration !== undefined ? { lifecycleGeneration } : {}),
+          answers,
+        },
+        turnId: null,
+        createdAt,
+      },
+      createdAt,
+    });
+    return true;
+  });
+
   const processUserInputResponseRequested = Effect.fnUntraced(function* (
     event: Extract<ProviderIntentEvent, { type: "thread.user-input-response-requested" }>,
   ) {
+    if (yield* answerUserInputByMessage(event)) return;
     const providerThreadId = yield* claimInteractionResponse({
       event,
       interactionKind: "userInput",

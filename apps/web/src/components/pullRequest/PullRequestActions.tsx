@@ -217,7 +217,7 @@ export function PullRequestActionMenuItems({
   onClose,
   onReopen,
 }: {
-  detail: Pick<PullRequestDetail, "state" | "isDraft" | "mergeability" | "url">;
+  detail: Pick<PullRequestDetail, "state" | "isDraft" | "mergeability" | "url" | "provider">;
   host: "dock" | "page";
   actionPending: boolean;
   mergeMethods: ReadonlyArray<PullRequestMergeMethod>;
@@ -289,15 +289,24 @@ export function PullRequestActionMenuItems({
           ) : null}
         </>
       ) : null}
-      <MenuItem onClick={onFixFindings} disabled={preparingThread !== null}>
-        <HammerIcon className={MENU_ICON_CLASS_NAME} />
-        <span>
-          {preparingThread === "findings" ? t("git:preparingFindings") : t("git:fixFindings")}
-        </span>
-      </MenuItem>
+      {/* GitLab merge requests cannot be checked out into a new thread yet, so the hand-offs
+          collapse into one disabled row that says why. */}
+      {detail.provider === "gitlab" ? (
+        <MenuItem disabled>
+          <HammerIcon className={MENU_ICON_CLASS_NAME} />
+          <span>{t("git:gitLabAgentHandoffUnavailable")}</span>
+        </MenuItem>
+      ) : (
+        <MenuItem onClick={onFixFindings} disabled={preparingThread !== null}>
+          <HammerIcon className={MENU_ICON_CLASS_NAME} />
+          <span>
+            {preparingThread === "findings" ? t("git:preparingFindings") : t("git:fixFindings")}
+          </span>
+        </MenuItem>
+      )}
       {/* Beside Fix findings: the same kind of hand-off, offered only while there is a conflict
           to resolve, which is also when Merge is blocked. */}
-      {open && detail.mergeability === "conflicting" ? (
+      {open && detail.mergeability === "conflicting" && detail.provider !== "gitlab" ? (
         <MenuItem onClick={onResolveConflicts} disabled={preparingThread !== null}>
           <ConflictIcon className={MENU_ICON_CLASS_NAME} />
           <span>

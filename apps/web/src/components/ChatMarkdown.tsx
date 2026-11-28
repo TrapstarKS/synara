@@ -1471,17 +1471,21 @@ interface SuspenseShikiCodeBlockProps {
   sourceOffset: number;
 }
 
-type SyntaxHighlightingModule = typeof import("../lib/syntaxHighlighting");
+type SyntaxHighlightingModule = typeof import("../lib/syntaxHighlighting") &
+  typeof import("../lib/incrementalHighlighting");
 let syntaxHighlightingModulePromise: Promise<SyntaxHighlightingModule> | null = null;
 
 function getSyntaxHighlightingModulePromise(): Promise<SyntaxHighlightingModule> {
-  syntaxHighlightingModulePromise ??= import("../lib/syntaxHighlighting");
+  syntaxHighlightingModulePromise ??= Promise.all([
+    import("../lib/syntaxHighlighting"),
+    import("../lib/incrementalHighlighting"),
+  ]).then(([syntax, incremental]) => ({ ...syntax, ...incremental }));
   return syntaxHighlightingModulePromise;
 }
 
-// While a message streams, its open code block grows on every reveal commit (~25/s) and
-// each commit re-tokenizes the whole block — quadratic in block length and the single
-// largest renderer cost of a code-heavy turn. Highlight at most this often while
+// While a message streams, its open code block grows on every reveal commit (~25/s).
+// The stream tokenizer only reads the appended text, but each pass still rebuilds the
+// block's markup and the DOM behind it. Highlight at most this often while
 // streaming; the prefix already on screen stays put and the trailing value always lands,
 // so the block converges to exactly the settled highlight.
 // Each highlight costs roughly linearly in block length, so the cadence also stretches
@@ -1578,12 +1582,18 @@ function UncachedShikiCodeBlock({
   cacheKey: string;
 }) {
   const highlighter = use(syntaxHighlighting.getSyntaxHighlighterPromise(language));
-  const highlightedHtml = syntaxHighlighting.highlightCodeToHtmlWithFallback(
-    highlighter,
-    code,
-    language,
-    themeName,
+  // A streaming block only grows, so it keeps one tokenizer and feeds it the new text.
+  const stream = useMemo(
+    () =>
+      isStreaming
+        ? syntaxHighlighting.createIncrementalHighlighter(highlighter, language, themeName)
+        : null,
+    [highlighter, isStreaming, language, syntaxHighlighting, themeName],
   );
+  useEffect(() => () => stream?.dispose(), [stream]);
+  const highlightedHtml = stream
+    ? stream(code)
+    : syntaxHighlighting.highlightCodeToHtmlWithFallback(highlighter, code, language, themeName);
 
   useEffect(() => {
     if (!isStreaming) {

@@ -43,6 +43,7 @@ import type {
   OrchestrationThreadActivity,
   OrchestrationSession,
   RuntimeMode,
+  ThreadCreationSource,
   ThreadId,
   TurnId,
 } from "@synara/contracts";
@@ -96,6 +97,7 @@ export interface ReconcilableThread {
   readonly id: ThreadId;
   readonly runtimeMode: RuntimeMode;
   readonly modelSelection?: ModelSelection;
+  readonly creationSource?: ThreadCreationSource | null | undefined;
   readonly session: OrchestrationSession | null;
   readonly latestTurn: { readonly state: "running" | "interrupted" | "completed" | "error" } | null;
   readonly activities?: ReadonlyArray<
@@ -161,6 +163,10 @@ function planStalePendingRequestCommands(input: {
   readonly now: string;
 }): ReadonlyArray<ThreadActivityAppendCommand> {
   const commands: ThreadActivityAppendCommand[] = [];
+  // A question outlives its callback as a new user message. Native subagent
+  // threads take no direct messages, so their questions expire like approvals.
+  const answerByMessage =
+    input.thread.creationSource !== "provider_native" && !input.thread.id.startsWith("subagent:");
   if (input.thread.pendingInteractions !== undefined) {
     for (const interaction of input.thread.pendingInteractions) {
       // A process restart loses every live provider callback. Pending,
@@ -175,6 +181,7 @@ function planStalePendingRequestCommands(input: {
           threadId: input.thread.id,
           now: input.now,
           requestKind: interaction.interactionKind === "approval" ? "approval" : "user-input",
+          answerByMessage,
           requestId: interaction.requestId,
           ...(interaction.lifecycleGeneration !== null
             ? { lifecycleGeneration: interaction.lifecycleGeneration }
@@ -200,6 +207,7 @@ function planStalePendingRequestCommands(input: {
         threadId: input.thread.id,
         now: input.now,
         requestKind,
+        answerByMessage,
         requestId,
       }),
     );
@@ -427,6 +435,7 @@ function buildStalePendingRequestCommand(input: {
   readonly threadId: ThreadId;
   readonly now: string;
   readonly requestKind: PendingThreadRequestKind;
+  readonly answerByMessage: boolean;
   readonly requestId: string;
   readonly lifecycleGeneration?: string;
 }): ThreadActivityAppendCommand {
@@ -441,6 +450,7 @@ function buildStalePendingRequestCommand(input: {
     threadId: input.threadId,
     commandId: CommandId.makeUnsafe(commandKey),
     requestKind: input.requestKind,
+    answerByMessage: input.answerByMessage && input.requestKind === "user-input",
     requestId: input.requestId,
     ...(input.lifecycleGeneration !== undefined
       ? { lifecycleGeneration: input.lifecycleGeneration }

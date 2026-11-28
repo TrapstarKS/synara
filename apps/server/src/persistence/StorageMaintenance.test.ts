@@ -5,6 +5,7 @@ import * as SqlClient from "effect/unstable/sql/SqlClient";
 
 import { SqlitePersistenceMemory } from "./Layers/Sqlite.ts";
 import {
+  maintenanceDelayMs,
   pruneStorageHistory,
   reclaimFreePages,
   STORAGE_RETENTION_MS,
@@ -179,4 +180,18 @@ layer("pruneStorageHistory", (it) => {
       yield* sql`DROP TABLE retention_vacuum_test`;
     }),
   );
+});
+
+it("waits out the rest of the maintenance interval after a restart", () => {
+  const hour = 60 * 60 * 1_000;
+  const nowMs = Date.parse("2026-09-24T00:00:00.000Z");
+  // Never ran, or an unreadable stamp: run soon after startup.
+  assert.strictEqual(maintenanceDelayMs(null, nowMs), 2 * 60 * 1_000);
+  assert.strictEqual(maintenanceDelayMs(Number.NaN, nowMs), 2 * 60 * 1_000);
+  // Ran 20 hours ago: wait the remaining 4.
+  assert.strictEqual(maintenanceDelayMs(nowMs - 20 * hour, nowMs), 4 * hour);
+  // Overdue: run soon, not immediately.
+  assert.strictEqual(maintenanceDelayMs(nowMs - 30 * hour, nowMs), 2 * 60 * 1_000);
+  // A stamp from the future (clock moved back) never waits past one interval.
+  assert.strictEqual(maintenanceDelayMs(nowMs + 100 * hour, nowMs), 24 * hour);
 });

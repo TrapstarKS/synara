@@ -73,6 +73,27 @@ const checkNodeSqliteCompat = () => {
   return Effect.void;
 };
 
+// SQLite keeps text/blob bindings alive until a statement is rebound or
+// finalized, and node:sqlite cannot clear them, so a cached statement would pin
+// its last large value. Each `IN (...)` list length is also its own SQL text;
+// caching those fills the LRU with one-off statements and evicts the hot ones.
+const LARGE_BINDING_CHARS = 64 * 1024;
+const VARIABLE_IN_LIST = /\bIN\s*\(\s*\?(?:\s*,\s*\?){3,}\s*\)/i;
+
+const hasLargeBinding = (params: ReadonlyArray<unknown>): boolean => {
+  let size = 0;
+  for (const param of params) {
+    if (typeof param === "string") size += param.length;
+    else if (ArrayBuffer.isView(param)) size += param.byteLength;
+    if (size > LARGE_BINDING_CHARS) return true;
+  }
+  return false;
+};
+
+/** Whether a statement may live in the prepared-statement cache. */
+export const isCacheableStatement = (sql: string, params: ReadonlyArray<unknown>): boolean =>
+  !hasLargeBinding(params) && !VARIABLE_IN_LIST.test(sql);
+
 const makeWithDatabase = (
   options: SqliteClientConfig,
   openDatabase: () => DatabaseSync,
@@ -106,9 +127,12 @@ const makeWithDatabase = (
 
       const prepareCacheCapacity = options.prepareCacheSize ?? 512;
       const prepareCache = new Map<string, StatementSync>();
-      const getPreparedStatement = (sql: string): Effect.Effect<StatementSync, SqlError> => {
+      const getPreparedStatement = (
+        sql: string,
+        params: ReadonlyArray<unknown>,
+      ): Effect.Effect<StatementSync, SqlError> => {
         const cached = prepareCache.get(sql);
-        if (cached !== undefined) {
+        if (cached !== undefined && !hasLargeBinding(params)) {
           // Maintain LRU order when cache is near capacity.
           if (prepareCache.size >= prepareCacheCapacity) {
             prepareCache.delete(sql);
@@ -118,6 +142,11 @@ const makeWithDatabase = (
         }
         try {
           const statement = db.prepare(sql);
+          // A cached statement with a large binding is prepared again here and
+          // dropped after use, so the cached one never holds the value.
+          if (cached !== undefined || !isCacheableStatement(sql, params)) {
+            return Effect.succeed(statement);
+          }
           if (prepareCache.size >= prepareCacheCapacity) {
             const oldestKey = prepareCache.keys().next().value;
             if (oldestKey !== undefined) {
@@ -162,14 +191,14 @@ const makeWithDatabase = (
         });
 
       const run = (sql: string, params: ReadonlyArray<unknown>, raw = false) =>
-        Effect.flatMap(getPreparedStatement(sql), (s) => runStatement(s, params, raw));
+        Effect.flatMap(getPreparedStatement(sql, params), (s) => runStatement(s, params, raw));
 
       const runUnprepared = (sql: string, params: ReadonlyArray<unknown>) =>
         Effect.flatMap(prepareDirect(sql), (s) => runStatement(s, params, false));
 
       const runValues = (sql: string, params: ReadonlyArray<unknown>) =>
         Effect.acquireUseRelease(
-          getPreparedStatement(sql),
+          getPreparedStatement(sql, params),
           (statement) =>
             Effect.try({
               try: () => {

@@ -122,14 +122,6 @@ For focused web tests, pass paths relative to `apps/web` through the dedicated r
 bun run test:web:focused src/path/to/example.test.ts
 ```
 
-The pinned `@pierre/diffs` patch refreshes file-editor rows after line insertions
-and deletions. When upgrading the dependency, verify repeated Enter, subsequent
-typing, undo, and redo with the real editor browser tests before removing it:
-
-```bash
-bun run --cwd apps/web test:browser src/components/codeEditor/CodeEditorPane.browser.tsx
-```
-
 The pinned `@effect/platform-node-shared` patch preserves Windows spawn options
 and rejects invalid PIDs before converting child handles into process-group
 signals. Windows group cleanup must launch `taskkill` directly with
