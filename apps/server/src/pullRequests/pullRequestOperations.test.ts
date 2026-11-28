@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { GitHubCliError } from "../git/Errors";
 import type { GitHubCliShape, GitHubPullRequestDetailData } from "../git/Services/GitHubCli";
+import type { GitLabCliShape } from "../git/Services/GitLabCli";
 import { createGitHubCliWithFakeGh } from "../git/testing/fakeGitHubCli";
 import type { ProjectPullRequestPinsShape } from "../persistence/Services/ProjectPullRequestPins";
 import { makePullRequestOperations } from "./pullRequestOperations";
@@ -52,13 +53,28 @@ const detail: GitHubPullRequestDetailData = {
   commits: [],
 };
 
-function makeTestOperations(github: GitHubCliShape) {
+function makeTestOperations(github: GitHubCliShape, gitlab?: Partial<GitLabCliShape>) {
   const pins: ProjectPullRequestPinsShape = {
     listByProjectIds: () => Effect.succeed([]),
     setPinned: () => Effect.void,
   };
+  const unexpected = () => Effect.die("unexpected glab call");
   return makePullRequestOperations({
     github,
+    gitlab: {
+      cli: {
+        listMergeRequests: unexpected,
+        getMergeRequest: unexpected,
+        getMergeRequestSnapshot: unexpected,
+        getMergeRequestDetail: unexpected,
+        getMergeRequestDiff: unexpected,
+        runMergeRequestAction: unexpected,
+        commentOnMergeRequest: unexpected,
+        ...gitlab,
+      },
+      resolveProjectRepositories: () =>
+        Effect.succeed([{ host: "gitlab.example.org", path: "team/widgets" }]),
+    },
     pins,
     findProject: () => Effect.succeed(project),
     validateRepository: (repository) => Effect.succeed(repository),
@@ -77,6 +93,74 @@ function makeTestOperations(github: GitHubCliShape) {
 }
 
 describe("makePullRequestOperations", () => {
+  it("routes GitLab repository keys to glab and never to gh", async () => {
+    const base = createGitHubCliWithFakeGh().service;
+    const ghCalled = vi.fn(() => Effect.die("unexpected gh call"));
+    const actions: unknown[] = [];
+    const operations = makeTestOperations(
+      {
+        ...base,
+        getPullRequestDetail: ghCalled,
+        getPullRequestDiff: ghCalled,
+        runPullRequestAction: ghCalled,
+        getRepositoryMergeCapabilities: ghCalled,
+      },
+      {
+        getMergeRequestDiff: () => Effect.succeed({ patch: "diff --git a b", truncated: false }),
+        runMergeRequestAction: (input) => {
+          actions.push(input);
+          return Effect.succeed({ mergeOutcome: "merged" as const });
+        },
+      },
+    );
+
+    const diff = await Effect.runPromise(
+      operations.diff({
+        projectId: project.id,
+        repository: "GitLab.example.org/team/widgets",
+        number: 7,
+      }),
+    );
+    expect(diff.patch).toBe("diff --git a b");
+
+    const result = await Effect.runPromise(
+      operations.action({
+        projectId: project.id,
+        repository: "gitlab.example.org/team/widgets",
+        number: 7,
+        action: "merge",
+        mergeMethod: "squash",
+      }),
+    );
+    expect(result).toMatchObject({
+      repository: "gitlab.example.org/team/widgets",
+      mergeOutcome: "merged",
+    });
+    expect(actions).toEqual([
+      {
+        cwd: project.workspaceRoot,
+        repository: { host: "gitlab.example.org", path: "team/widgets" },
+        number: 7,
+        action: "merge",
+        mergeMethod: "squash",
+      },
+    ]);
+    expect(ghCalled).not.toHaveBeenCalled();
+  });
+
+  it("rejects GitLab keys that are not one of the project's remotes", async () => {
+    const operations = makeTestOperations(createGitHubCliWithFakeGh().service);
+    await expect(
+      Effect.runPromise(
+        operations.diff({
+          projectId: project.id,
+          repository: "gitlab.evil.example/x/y",
+          number: 1,
+        }),
+      ),
+    ).rejects.toThrow("not a remote of this project");
+  });
+
   it("starts detail, merge-capability, and review-comment reads together", async () => {
     await Effect.runPromise(
       Effect.scoped(

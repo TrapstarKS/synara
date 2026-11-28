@@ -25,6 +25,7 @@ import {
   type GitHubCliShape,
   PULL_REQUEST_SUMMARY_JSON_FIELDS,
 } from "../Services/GitHubCli.ts";
+import { GitLabCli, type GitLabCliShape } from "../Services/GitLabCli.ts";
 import {
   type AutomationIntentGenerationInput,
   type AutomationIntentGenerationResult,
@@ -356,6 +357,7 @@ function handoffThread(
 function makeManager(input?: {
   ghScenario?: FakeGhScenario;
   github?: GitHubCliShape;
+  gitlab?: Partial<GitLabCliShape>;
   textGeneration?: Partial<FakeGitTextGeneration>;
   settings?: Parameters<typeof ServerSettingsService.layerTest>[0];
   settingsLayer?: Layer.Layer<ServerSettingsService, ServerSettingsError>;
@@ -377,6 +379,17 @@ function makeManager(input?: {
 
   const managerLayer = Layer.mergeAll(
     Layer.succeed(GitHubCli, input?.github ?? gitHubCli),
+    // GitHub repositories must never reach `glab`; any unexpected call fails the test loudly.
+    Layer.succeed(GitLabCli, {
+      listMergeRequests: () => Effect.die("unexpected glab call"),
+      getMergeRequest: () => Effect.die("unexpected glab call"),
+      getMergeRequestSnapshot: () => Effect.die("unexpected glab call"),
+      getMergeRequestDetail: () => Effect.die("unexpected glab call"),
+      getMergeRequestDiff: () => Effect.die("unexpected glab call"),
+      runMergeRequestAction: () => Effect.die("unexpected glab call"),
+      commentOnMergeRequest: () => Effect.die("unexpected glab call"),
+      ...input?.gitlab,
+    } satisfies GitLabCliShape),
     Layer.succeed(TextGeneration, textGeneration),
     input?.settingsLayer ?? ServerSettingsService.layerTest(input?.settings),
     gitCoreLayer,
@@ -711,6 +724,83 @@ it.layer(GitManagerTestLayer)("GitManager", (it) => {
       expect(status.pr).toEqual(
         expectedPrSummary(46, "Open PR", "feature/status-open-over-merged", "open"),
       );
+    }),
+  );
+
+  it.effect("status reads the GitLab merge request when origin is a GitLab remote", () =>
+    Effect.gen(function* () {
+      const repoDir = yield* makeTempDir("synara-git-manager-");
+      yield* initRepo(repoDir);
+      yield* runGit(repoDir, ["checkout", "-b", "feature/gitlab-mr"]);
+      const remoteDir = yield* createBareRemote();
+      yield* runGit(repoDir, ["remote", "add", "origin", remoteDir]);
+      yield* runGit(repoDir, ["push", "-u", "origin", "feature/gitlab-mr"]);
+      yield* runGit(repoDir, [
+        "remote",
+        "set-url",
+        "origin",
+        "git@gitlab.example.org:team/sub/widgets.git",
+      ]);
+
+      const listCalls: unknown[] = [];
+      const { manager, ghCalls } = yield* makeManager({
+        gitlab: {
+          listMergeRequests: (input) => {
+            listCalls.push({
+              repository: input.repository,
+              sourceBranch: input.sourceBranch,
+            });
+            return Effect.succeed([
+              {
+                number: 4,
+                title: "Older closed MR",
+                url: "https://gitlab.example.org/team/sub/widgets/-/merge_requests/4",
+                baseRefName: "main",
+                headRefName: "feature/gitlab-mr",
+                state: "closed",
+                updatedAt: "2026-01-03T00:00:00.000Z",
+              },
+              {
+                number: 7,
+                title: "Add widgets",
+                url: "https://gitlab.example.org/team/sub/widgets/-/merge_requests/7",
+                baseRefName: "main",
+                headRefName: "feature/gitlab-mr",
+                state: "open",
+                isDraft: false,
+                mergeability: "mergeable",
+                additions: null,
+                deletions: null,
+                changedFiles: 2,
+                updatedAt: "2026-01-02T00:00:00.000Z",
+              },
+            ]);
+          },
+        },
+      });
+
+      const status = yield* manager.status({ cwd: repoDir });
+      expect(listCalls).toEqual([
+        {
+          repository: { host: "gitlab.example.org", path: "team/sub/widgets" },
+          sourceBranch: "feature/gitlab-mr",
+        },
+      ]);
+      expect(ghCalls).toEqual([]);
+      expect(status.pr).toEqual({
+        number: 7,
+        title: "Add widgets",
+        url: "https://gitlab.example.org/team/sub/widgets/-/merge_requests/7",
+        baseBranch: "main",
+        headBranch: "feature/gitlab-mr",
+        state: "open",
+        isDraft: false,
+        mergeability: "mergeable",
+        additions: null,
+        deletions: null,
+        changedFiles: 2,
+        provider: "gitlab",
+      });
     }),
   );
 

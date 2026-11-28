@@ -49,6 +49,20 @@ export class GitHubCliError extends Schema.TaggedErrorClass<GitHubCliError>()("G
 }
 
 /**
+ * GitLabCliError - GitLab CLI (`glab`) execution or authentication failed.
+ */
+export class GitLabCliError extends Schema.TaggedErrorClass<GitLabCliError>()("GitLabCliError", {
+  operation: Schema.String,
+  detail: Schema.String,
+  reason: Schema.optional(Schema.Literals(["not-installed", "not-authenticated", "other"])),
+  cause: Schema.optional(Schema.Defect),
+}) {
+  override get message(): string {
+    return `GitLab CLI failed in ${this.operation}: ${this.detail}`;
+  }
+}
+
+/**
  * TextGenerationError - Commit or PR text generation failed.
  */
 export class TextGenerationError extends Schema.TaggedErrorClass<TextGenerationError>()(
@@ -85,4 +99,5 @@ export type GitManagerServiceError =
   | GitCommandError
   | GitCheckoutDirtyWorktreeError
   | GitHubCliError
+  | GitLabCliError
   | TextGenerationError;

@@ -15,6 +15,11 @@ import {
   sanitizeFeatureBranchName,
 } from "@synara/shared/git";
 import { parseGitHubRepositoryNameWithOwnerFromRemoteUrl } from "@synara/shared/githubRepository";
+import {
+  parseGitLabMergeRequestUrl,
+  parseGitLabRemoteUrl,
+  type GitLabRepository,
+} from "@synara/shared/gitlabRepository";
 import { resolveWorktreeHandoffIntent } from "@synara/shared/worktreeHandoff";
 
 import { GitManagerError } from "../Errors.ts";
@@ -26,6 +31,7 @@ import {
 } from "../Services/GitManager.ts";
 import { GitCore } from "../Services/GitCore.ts";
 import { GitHubCli, type GitHubPullRequestSummary } from "../Services/GitHubCli.ts";
+import { GitLabCli } from "../Services/GitLabCli.ts";
 import { TextGeneration } from "../Services/TextGeneration.ts";
 import { detectPrTemplate } from "../PrTemplateDetection.ts";
 import { buildGitTextGenerationCallInput } from "../textGenerationSelection.ts";
@@ -47,6 +53,8 @@ type GitActionProgressPayload = StripProgressContext<GitActionProgressEvent>;
 interface PullRequestInfo extends Omit<GitHubPullRequestSummary, "state" | "updatedAt"> {
   readonly state: NonNullable<GitHubPullRequestSummary["state"]>;
   readonly updatedAt: string | null;
+  /** Set only for GitLab merge requests; GitHub results keep their existing shape. */
+  readonly provider?: "gitlab";
 }
 
 interface ResolvedPullRequest {
@@ -61,6 +69,7 @@ interface ResolvedPullRequest {
   additions: number | null;
   deletions: number | null;
   changedFiles: number | null;
+  provider?: "gitlab";
 }
 
 interface PullRequestHeadRemoteInfo {
@@ -78,6 +87,8 @@ interface BranchHeadContext {
   headRepositoryNameWithOwner: string | null;
   headRepositoryOwnerLogin: string | null;
   isCrossRepository: boolean;
+  /** The preferred remote (branch remote, else origin) when it is a GitLab repository. */
+  gitLabRepository: GitLabRepository | null;
 }
 
 interface GitTextGenerationParams {
@@ -592,6 +603,7 @@ function toResolvedPullRequest(pr: {
   additions?: number | null;
   deletions?: number | null;
   changedFiles?: number | null;
+  provider?: "gitlab";
 }): ResolvedPullRequest {
   return {
     number: pr.number,
@@ -605,6 +617,7 @@ function toResolvedPullRequest(pr: {
     additions: pr.additions ?? null,
     deletions: pr.deletions ?? null,
     changedFiles: pr.changedFiles ?? null,
+    ...(pr.provider ? { provider: pr.provider } : {}),
   };
 }
 
@@ -694,6 +707,7 @@ function inferPullRequestHeadRemoteInfoFromSelector(
 export const makeGitManager = Effect.gen(function* () {
   const gitCore = yield* GitCore;
   const gitHubCli = yield* GitHubCli;
+  const gitLabCli = yield* GitLabCli;
   const textGeneration = yield* TextGeneration;
   const serverSettings = yield* ServerSettingsService;
 
@@ -844,6 +858,7 @@ export const makeGitManager = Effect.gen(function* () {
         return {
           repositoryNameWithOwner: null,
           ownerLogin: null,
+          remoteUrl: null,
         };
       }
 
@@ -852,6 +867,7 @@ export const makeGitManager = Effect.gen(function* () {
       return {
         repositoryNameWithOwner,
         ownerLogin: parseRepositoryOwnerLogin(repositoryNameWithOwner),
+        remoteUrl,
       };
     });
 
@@ -924,6 +940,9 @@ export const makeGitManager = Effect.gen(function* () {
         headRepositoryNameWithOwner: remoteRepository.repositoryNameWithOwner,
         headRepositoryOwnerLogin: remoteRepository.ownerLogin,
         isCrossRepository,
+        gitLabRepository: parseGitLabRemoteUrl(
+          remoteName ? remoteRepository.remoteUrl : originRepository.remoteUrl,
+        ),
       } satisfies BranchHeadContext;
     });
 
@@ -972,7 +991,22 @@ export const makeGitManager = Effect.gen(function* () {
       const headContext = yield* resolveBranchHeadContext(cwd, details);
       const parsedByNumber = new Map<number, PullRequestInfo>();
 
-      for (const headSelector of headContext.headSelectors) {
+      if (headContext.gitLabRepository) {
+        const mergeRequests = yield* gitLabCli.listMergeRequests({
+          cwd,
+          repository: headContext.gitLabRepository,
+          sourceBranch: headContext.headBranch,
+          limit: PR_LOOKUP_ALL_STATES_LIMIT,
+        });
+        for (const mergeRequest of mergeRequests) {
+          parsedByNumber.set(mergeRequest.number, {
+            ...toPullRequestInfo(mergeRequest),
+            provider: "gitlab",
+          });
+        }
+      }
+
+      for (const headSelector of headContext.gitLabRepository ? [] : headContext.headSelectors) {
         const inferredHeadInfo = inferPullRequestHeadRemoteInfoFromSelector(
           headSelector,
           headContext,
@@ -1267,6 +1301,12 @@ export const makeGitManager = Effect.gen(function* () {
         branch,
         upstreamRef: details.upstreamRef,
       });
+      if (headContext.gitLabRepository) {
+        return yield* gitManagerError(
+          "runPrStep",
+          "Creating GitLab merge requests is not supported yet. Create it with `glab mr create`; Synara then shows it for this branch.",
+        );
+      }
 
       const existing = yield* findOpenPr(cwd, headContext);
       if (existing) {
@@ -1520,6 +1560,15 @@ export const makeGitManager = Effect.gen(function* () {
 
   const resolvePullRequest: GitManagerShape["resolvePullRequest"] = Effect.fnUntraced(
     function* (input, options) {
+      const gitLabMergeRequest = parseGitLabMergeRequestUrl(input.reference);
+      if (gitLabMergeRequest) {
+        const summary = yield* gitLabCli.getMergeRequest({
+          cwd: input.cwd,
+          repository: gitLabMergeRequest,
+          number: gitLabMergeRequest.number,
+        });
+        return { pullRequest: toResolvedPullRequest({ ...summary, provider: "gitlab" }) };
+      }
       const pullRequest = yield* gitHubCli
         .getPullRequest({
           cwd: input.cwd,
@@ -1534,6 +1583,21 @@ export const makeGitManager = Effect.gen(function* () {
 
   const pullRequestSnapshot: GitManagerShape["pullRequestSnapshot"] = Effect.fnUntraced(
     function* (input) {
+      const gitLabMergeRequest = parseGitLabMergeRequestUrl(input.reference);
+      if (gitLabMergeRequest) {
+        const snapshot = yield* gitLabCli.getMergeRequestSnapshot({
+          cwd: input.cwd,
+          repository: gitLabMergeRequest,
+          number: gitLabMergeRequest.number,
+        });
+        return {
+          pullRequest: toResolvedPullRequest({ ...snapshot.summary, provider: "gitlab" }),
+          checks: snapshot.checks,
+          comments: snapshot.comments,
+          commentsTruncated: false,
+          commentsError: snapshot.commentsError,
+        };
+      }
       const reference = normalizePullRequestReference(input.reference);
       // Summary + checks ride one `gh pr view` call: one process/API round trip per poll,
       // and no separate checks failure mode that could discard an otherwise-usable snapshot.
@@ -1586,6 +1650,12 @@ export const makeGitManager = Effect.gen(function* () {
 
   const preparePullRequestThread: GitManagerShape["preparePullRequestThread"] = Effect.fnUntraced(
     function* (input) {
+      if (parseGitLabMergeRequestUrl(input.reference)) {
+        return yield* gitManagerError(
+          "preparePullRequestThread",
+          "Checking out GitLab merge requests is not supported yet. Check out the branch with `glab mr checkout`, then start the thread from it.",
+        );
+      }
       const normalizedReference = normalizePullRequestReference(input.reference);
       const rootWorktreePath = canonicalizeExistingPath(input.cwd);
       const pullRequestSummary = yield* gitHubCli.getPullRequest({

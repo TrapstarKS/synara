@@ -1,4 +1,9 @@
 import { parseGitHubRepositoryNameWithOwnerFromRemoteUrl } from "@synara/shared/githubRepository";
+import {
+  gitLabRepositoryKey,
+  parseGitLabRemoteUrl,
+  type GitLabRepository,
+} from "@synara/shared/gitlabRepository";
 import { Effect } from "effect";
 
 import type { GitCoreShape } from "../git/Services/GitCore";
@@ -222,5 +227,26 @@ export function resolveGitHubRepositories(git: GitCoreShape, cwd: string) {
 export function resolveGitHubRepository(git: GitCoreShape, cwd: string) {
   return resolveGitHubRepositories(git, cwd).pipe(
     Effect.map(({ repositories }) => ({ repository: repositories[0] ?? null, repositories })),
+  );
+}
+
+/** GitLab projects configured by a workspace's remotes, in remote-name order. */
+export function resolveGitLabRepositories(git: GitCoreShape, cwd: string) {
+  return readRepositoryConfig(git, cwd, null).pipe(
+    Effect.map(({ remoteUrls }) => {
+      const repositories: GitLabRepository[] = [];
+      const seen = new Set<string>();
+      for (const [, url] of [...remoteUrls].toSorted(([left], [right]) =>
+        left.localeCompare(right),
+      )) {
+        const repository = parseGitLabRemoteUrl(url);
+        const key = repository ? gitLabRepositoryKey(repository).toLowerCase() : null;
+        if (repository && key && !seen.has(key)) {
+          seen.add(key);
+          repositories.push(repository);
+        }
+      }
+      return repositories;
+    }),
   );
 }
