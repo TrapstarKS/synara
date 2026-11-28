@@ -1,5 +1,9 @@
 import type { ModelUsage, SDKControlGetContextUsageResponse } from "@anthropic-ai/claude-agent-sdk";
-import { describe, expect, it } from "vitest";
+import {
+  normalizeClaudeModelOptions,
+  setAutoCompactWindowDefaultOverride,
+} from "@synara/shared/model";
+import { afterEach, describe, expect, it } from "vitest";
 
 import {
   claudePromptTokensFromRawUsage,
@@ -160,6 +164,35 @@ describe("Claude context selection", () => {
     ["claude-opus-4-5", "1m", undefined],
   ] as const)("resolves model=%s selection=%s to %s", (model, selected, expected) => {
     expect(resolveSelectedClaudeAutoCompactWindow(model, selected)).toBe(expected);
+  });
+
+  describe("with a user default", () => {
+    afterEach(() => setAutoCompactWindowDefaultOverride(null));
+
+    it("uses the setting for unset chats and keeps an explicit 200k pick", () => {
+      setAutoCompactWindowDefaultOverride("400k");
+      expect(resolveSelectedClaudeAutoCompactWindow("claude-fable-5-1", undefined)).toBe(400_000);
+      // The picker stores 200k explicitly once it is no longer the default.
+      const explicit = normalizeClaudeModelOptions("claude-fable-5-1", {
+        autoCompactWindow: "200k",
+      });
+      expect(explicit?.autoCompactWindow).toBe("200k");
+      expect(
+        resolveSelectedClaudeAutoCompactWindow("claude-fable-5-1", explicit?.autoCompactWindow),
+      ).toBe(200_000);
+      expect(
+        normalizeClaudeModelOptions("claude-fable-5-1", { autoCompactWindow: "400k" }),
+      ).toBeUndefined();
+    });
+
+    it("falls back to the model default when the setting is not offered", () => {
+      setAutoCompactWindowDefaultOverride("400k");
+      expect(resolveSelectedClaudeAutoCompactWindow("claude-opus-4-5", undefined)).toBe(
+        resolveSelectedClaudeAutoCompactWindow("claude-opus-4-5", null),
+      );
+      setAutoCompactWindowDefaultOverride("auto");
+      expect(resolveSelectedClaudeAutoCompactWindow("claude-fable-5-1", undefined)).toBeUndefined();
+    });
   });
 
   it("preserves known 1m model capacity when result metadata reports a stale 200k window", () => {

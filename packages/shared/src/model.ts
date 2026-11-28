@@ -278,7 +278,18 @@ export function stripClaudeContextWindowSuffix(model: string): string {
   return model.replace(CLAUDE_CONTEXT_WINDOW_SUFFIX_PATTERN, "");
 }
 
+// User-chosen default auto-compact window (Settings > Providers > Claude). Each
+// process (server, web) applies the server setting here so normalization, the
+// picker's "(default)" marker and the adapter agree on what "unset" means.
+let autoCompactWindowDefaultOverride: string | null = null;
+
+export function setAutoCompactWindowDefaultOverride(value: string | null | undefined): void {
+  autoCompactWindowDefaultOverride = trimOrNull(value);
+}
+
 export function getDefaultAutoCompactWindow(caps: ModelCapabilities): string | null {
+  const override = autoCompactWindowDefaultOverride;
+  if (override && hasAutoCompactWindowOption(caps, override)) return override;
   return caps.autoCompactWindowOptions?.find((option) => option.isDefault)?.value ?? null;
 }
 
@@ -446,7 +457,7 @@ function legacyCapabilityDescriptors(
     });
   }
   if (caps.autoCompactWindowOptions && caps.autoCompactWindowOptions.length > 0) {
-    const defaultOption = caps.autoCompactWindowOptions.find((option) => option.isDefault);
+    const defaultValue = getDefaultAutoCompactWindow(caps);
     descriptors.push({
       id: "autoCompactWindow",
       label: "Auto-compact",
@@ -454,9 +465,9 @@ function legacyCapabilityDescriptors(
       options: caps.autoCompactWindowOptions.map((option) => ({
         id: option.value,
         label: option.label,
-        ...(option.isDefault ? { isDefault: true as const } : {}),
+        ...(option.value === defaultValue ? { isDefault: true as const } : {}),
       })),
-      ...(defaultOption ? { currentValue: defaultOption.value } : {}),
+      ...(defaultValue ? { currentValue: defaultValue } : {}),
     });
   }
   if (caps.supportsFastMode) {

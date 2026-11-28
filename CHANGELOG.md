@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.0.47] — 2026-11-28
+
+- Settings → Chats: choose the default Claude auto-compact window (Auto, 200k, 400k or 1M). Chats that haven't picked their own use it, and the composer marks it as the default.
+- Added a 400k auto-compact option to Claude models.
+
 ## [1.0.46] — 2026-11-28
 
 - Synced with upstream Synara, including steering that no longer waits for a running command or subagent to finish.

@@ -169,6 +169,11 @@ export type ThreadAutoArchiveDays = typeof ThreadAutoArchiveDays.Type;
 export const ArchivedThreadDeleteDays = Schema.Literals([0, 7, 14, 30, 60, 90]);
 export type ArchivedThreadDeleteDays = typeof ArchivedThreadDeleteDays.Type;
 
+// Auto-compact window new Claude turns use when the chat hasn't picked one.
+// Values mirror the Claude model capabilities' auto-compact options.
+export const ClaudeDefaultAutoCompactWindow = Schema.Literals(["auto", "200k", "400k", "1m"]);
+export type ClaudeDefaultAutoCompactWindow = typeof ClaudeDefaultAutoCompactWindow.Type;
+
 export const KeepAwakeMode = Schema.Literals(["always", "agent", "off"]);
 export type KeepAwakeMode = typeof KeepAwakeMode.Type;
 export const DEFAULT_KEEP_AWAKE_MODE: KeepAwakeMode = "off";
@@ -206,6 +211,9 @@ export const ServerSettings = Schema.Struct({
   sidechatExpiry: SidechatExpiry.pipe(Schema.withDecodingDefault(() => "1h")),
   threadAutoArchiveDays: ThreadAutoArchiveDays.pipe(Schema.withDecodingDefault(() => 7)),
   archivedThreadDeleteDays: ArchivedThreadDeleteDays.pipe(Schema.withDecodingDefault(() => 0)),
+  claudeDefaultAutoCompactWindow: ClaudeDefaultAutoCompactWindow.pipe(
+    Schema.withDecodingDefault(() => "200k"),
+  ),
   // Archive a chat once every PR linked to it is merged or closed.
   threadAutoArchiveOnPullRequestClose: Schema.Boolean.pipe(Schema.withDecodingDefault(() => false)),
   sourceControlWritingStyle: SourceControlWritingStyle.pipe(
@@ -281,6 +289,7 @@ export const ServerSettingsPatch = Schema.Struct({
   sidechatExpiry: Schema.optionalKey(SidechatExpiry),
   threadAutoArchiveDays: Schema.optionalKey(ThreadAutoArchiveDays),
   archivedThreadDeleteDays: Schema.optionalKey(ArchivedThreadDeleteDays),
+  claudeDefaultAutoCompactWindow: Schema.optionalKey(ClaudeDefaultAutoCompactWindow),
   threadAutoArchiveOnPullRequestClose: Schema.optionalKey(Schema.Boolean),
   sourceControlWritingStyle: Schema.optionalKey(SourceControlWritingStyle),
   sourceControlCustomInstructions: Schema.optionalKey(SourceControlCustomInstructions),

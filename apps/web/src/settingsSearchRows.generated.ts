@@ -253,6 +253,12 @@ export const GENERATED_SETTINGS_SEARCH_ROWS: readonly GeneratedSettingsSearchRow
     description: "settings:expireASideChatAfterItSitsIdleUnviewed",
   },
   {
+    target: "setting-claude-default-auto-compact",
+    section: "behavior",
+    title: "settings:claudeDefaultAutoCompact",
+    description: "settings:claudeDefaultAutoCompactDescription",
+  },
+  {
     target: "setting-auto-archive-inactive-chats",
     section: "behavior",
     title: "settings:autoArchiveInactiveChats",

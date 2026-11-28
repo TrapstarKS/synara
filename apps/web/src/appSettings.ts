@@ -28,6 +28,7 @@ import {
   SidechatExpiry,
   ThreadAutoArchiveDays,
   ArchivedThreadDeleteDays,
+  ClaudeDefaultAutoCompactWindow,
   SourceControlWritingStyle,
   SourceControlCustomInstructions,
   type ProviderStartOptions,
@@ -40,6 +41,7 @@ import {
   getModelOptions,
   normalizeModelSlug,
   resolveSelectableModel,
+  setAutoCompactWindowDefaultOverride,
 } from "@synara/shared/model";
 import {
   APP_SNAP_SHORTCUT_KEYS,
@@ -500,6 +502,10 @@ export const AppSettingsSchema = Schema.Struct({
   ),
   archivedThreadDeleteDays: ArchivedThreadDeleteDays.pipe(
     withDefaults(() => 0 as const satisfies ArchivedThreadDeleteDays),
+  ),
+  // Server-backed: auto-compact window for Claude chats that haven't picked one.
+  claudeDefaultAutoCompactWindow: ClaudeDefaultAutoCompactWindow.pipe(
+    withDefaults(() => "200k" as const satisfies ClaudeDefaultAutoCompactWindow),
   ),
   // Server-backed: archive a chat once all of its linked PRs are merged or closed.
   threadAutoArchiveOnPullRequestClose: Schema.Boolean.pipe(withDefaults(() => false)),
@@ -1751,6 +1757,7 @@ export function serverSettingsToAppSettings(settings: ServerSettingsView): Parti
     sidechatExpiry: settings.sidechatExpiry,
     threadAutoArchiveDays: settings.threadAutoArchiveDays,
     archivedThreadDeleteDays: settings.archivedThreadDeleteDays,
+    claudeDefaultAutoCompactWindow: settings.claudeDefaultAutoCompactWindow,
     threadAutoArchiveOnPullRequestClose: settings.threadAutoArchiveOnPullRequestClose,
     enableAssistantStreaming: settings.enableAssistantStreaming,
     enableProviderUpdateChecks: settings.enableProviderUpdateChecks,
@@ -1935,6 +1942,9 @@ export function appSettingsPatchToServerSettingsPatch(
   }
   if (Schema.is(ArchivedThreadDeleteDays)(patch.archivedThreadDeleteDays)) {
     serverPatch.archivedThreadDeleteDays = patch.archivedThreadDeleteDays;
+  }
+  if (Schema.is(ClaudeDefaultAutoCompactWindow)(patch.claudeDefaultAutoCompactWindow)) {
+    serverPatch.claudeDefaultAutoCompactWindow = patch.claudeDefaultAutoCompactWindow;
   }
   if (typeof patch.threadAutoArchiveOnPullRequestClose === "boolean") {
     serverPatch.threadAutoArchiveOnPullRequestClose = patch.threadAutoArchiveOnPullRequestClose;
@@ -2973,6 +2983,7 @@ function resolveAppSettings(
     ...(server ? serverSettingsToAppSettings(server) : {}),
   });
   resolvedAppSettings = { local, server, settings };
+  setAutoCompactWindowDefaultOverride(settings.claudeDefaultAutoCompactWindow);
   return settings;
 }
 

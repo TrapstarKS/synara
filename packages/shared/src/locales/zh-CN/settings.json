@@ -1370,5 +1370,12 @@
   "retentionDays": "{{count}} 天",
   "archiveChatsWhenPrCloses": "PR 关闭后归档对话",
   "archiveChatsWhenPrCloses2": "PR 关闭后归档对话",
-  "archiveChatsWhenPrClosesDescription": "当对话关联的所有拉取请求都已合并或关闭后归档该对话，除非你之后又在其中发过消息。置顶、已延后、正在运行和自动化的对话会保留。"
+  "archiveChatsWhenPrClosesDescription": "当对话关联的所有拉取请求都已合并或关闭后归档该对话，除非你之后又在其中发过消息。置顶、已延后、正在运行和自动化的对话会保留。",
+  "claudeDefaultAutoCompact": "Claude 默认自动压缩",
+  "claudeDefaultAutoCompact2": "Claude 默认自动压缩",
+  "claudeDefaultAutoCompactDescription": "Claude 聊天在此上下文大小时压缩，除非该聊天在输入框中另行选择。自动表示由 Claude Code 决定。",
+  "claudeAutoCompact_auto": "自动",
+  "claudeAutoCompact_200k": "200k",
+  "claudeAutoCompact_400k": "400k",
+  "claudeAutoCompact_1m": "1M"
 }

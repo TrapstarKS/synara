@@ -165,6 +165,9 @@ export function useSettingsRestoreDefaults({
     ...(settings.archivedThreadDeleteDays !== defaults.archivedThreadDeleteDays
       ? ["settings:deleteArchivedChats"]
       : []),
+    ...(settings.claudeDefaultAutoCompactWindow !== defaults.claudeDefaultAutoCompactWindow
+      ? ["settings:claudeDefaultAutoCompact"]
+      : []),
     ...(settings.threadAutoArchiveOnPullRequestClose !==
     defaults.threadAutoArchiveOnPullRequestClose
       ? ["settings:archiveChatsWhenPrCloses"]

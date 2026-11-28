@@ -629,6 +629,7 @@ describe("provider option descriptor helpers", () => {
       options: [
         { id: "auto", label: "Auto (Claude Code)" },
         { id: "200k", label: "200k", isDefault: true },
+        { id: "400k", label: "400k" },
         { id: "1m", label: "1M" },
       ],
     });

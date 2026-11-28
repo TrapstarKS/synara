@@ -5,6 +5,7 @@
 
 import {
   ArchivedThreadDeleteDays,
+  type ClaudeDefaultAutoCompactWindow,
   type SidechatExpiry,
   ThreadAutoArchiveDays,
 } from "@synara/contracts";
@@ -42,6 +43,13 @@ const SIDECHAT_EXPIRY_OPTIONS = [
   { value: "24h", label: "settings:24Hours" },
   { value: "never", label: "settings:detail_never" },
 ] as const satisfies ReadonlyArray<{ value: SidechatExpiry; label: string }>;
+
+const CLAUDE_AUTO_COMPACT_WINDOW_OPTIONS = [
+  { value: "auto", label: "settings:claudeAutoCompact_auto" },
+  { value: "200k", label: "settings:claudeAutoCompact_200k" },
+  { value: "400k", label: "settings:claudeAutoCompact_400k" },
+  { value: "1m", label: "settings:claudeAutoCompact_1m" },
+] as const satisfies ReadonlyArray<{ value: ClaudeDefaultAutoCompactWindow; label: string }>;
 
 const THREAD_AUTO_ARCHIVE_DAY_OPTIONS = ThreadAutoArchiveDays.literals;
 const ARCHIVED_THREAD_DELETE_DAY_OPTIONS = ArchivedThreadDeleteDays.literals;
@@ -122,6 +130,32 @@ export function ChatsSettingsView(binding: AppSettingsBinding) {
               onValueChange={(value) => updateSettings({ sidechatExpiry: value })}
               ariaLabel={t("settings:sideChatExpiry")}
               options={SIDECHAT_EXPIRY_OPTIONS}
+            />
+          }
+        />
+
+        <SettingsRow
+          id="setting-claude-default-auto-compact"
+          title="settings:claudeDefaultAutoCompact"
+          description="settings:claudeDefaultAutoCompactDescription"
+          resetAction={
+            settings.claudeDefaultAutoCompactWindow !== defaults.claudeDefaultAutoCompactWindow ? (
+              <SettingResetButton
+                label={t("settings:claudeDefaultAutoCompact2")}
+                onClick={() =>
+                  updateSettings({
+                    claudeDefaultAutoCompactWindow: defaults.claudeDefaultAutoCompactWindow,
+                  })
+                }
+              />
+            ) : null
+          }
+          control={
+            <SettingsSegmentedControl
+              value={settings.claudeDefaultAutoCompactWindow}
+              onValueChange={(value) => updateSettings({ claudeDefaultAutoCompactWindow: value })}
+              ariaLabel={t("settings:claudeDefaultAutoCompact")}
+              options={CLAUDE_AUTO_COMPACT_WINDOW_OPTIONS}
             />
           }
         />

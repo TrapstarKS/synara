@@ -17,6 +17,7 @@ import { positiveFiniteNumber } from "./tokenUsage.ts";
 
 export const CLAUDE_CONTEXT_WINDOW_MAX_TOKENS = {
   "200k": 200_000,
+  "400k": 400_000,
   "1m": 1_000_000,
 } as const;
 
@@ -180,7 +181,7 @@ export function resolveSelectedClaudeAutoCompactWindow(
 ): number | undefined {
   const caps = getModelCapabilities("claudeAgent", model);
   // Normalized options omit the default, so a missing value means the default
-  // (200k). Only "auto" leaves the window to Claude Code's own resolution
+  // (the user's setting, 200k out of the box). Only "auto" leaves the window to Claude Code's own resolution
   // (server tuning, settings.json, env override).
   const selected = trimOrNull(selectedAutoCompactWindow) ?? getDefaultAutoCompactWindow(caps);
   if (!selected || selected === "auto" || !hasAutoCompactWindowOption(caps, selected)) {

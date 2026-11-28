@@ -1426,5 +1426,12 @@
   "retentionDays": "{{count}} days",
   "archiveChatsWhenPrCloses": "Archive chats when their PR closes",
   "archiveChatsWhenPrCloses2": "archive chats when their PR closes",
-  "archiveChatsWhenPrClosesDescription": "Archive a chat once every pull request linked to it is merged or closed, unless you wrote in it after that. Pinned, snoozed, running and automation chats are kept."
+  "archiveChatsWhenPrClosesDescription": "Archive a chat once every pull request linked to it is merged or closed, unless you wrote in it after that. Pinned, snoozed, running and automation chats are kept.",
+  "claudeDefaultAutoCompact": "Claude auto-compact default",
+  "claudeDefaultAutoCompact2": "Claude auto-compact default",
+  "claudeDefaultAutoCompactDescription": "Context size at which Claude chats compact, unless a chat picks its own in the composer. Auto lets Claude Code decide.",
+  "claudeAutoCompact_auto": "Auto",
+  "claudeAutoCompact_200k": "200k",
+  "claudeAutoCompact_400k": "400k",
+  "claudeAutoCompact_1m": "1M"
 }

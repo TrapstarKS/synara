@@ -1370,5 +1370,12 @@
   "retentionDays": "{{count}} días",
   "archiveChatsWhenPrCloses": "Archivar chats cuando su PR se cierra",
   "archiveChatsWhenPrCloses2": "archivar chats cuando su PR se cierra",
-  "archiveChatsWhenPrClosesDescription": "Archiva un chat cuando todas las pull requests vinculadas se fusionan o se cierran, salvo que hayas escrito en él después. Se conservan los chats fijados, pospuestos, en ejecución y de automatizaciones."
+  "archiveChatsWhenPrClosesDescription": "Archiva un chat cuando todas las pull requests vinculadas se fusionan o se cierran, salvo que hayas escrito en él después. Se conservan los chats fijados, pospuestos, en ejecución y de automatizaciones.",
+  "claudeDefaultAutoCompact": "Auto-compactación de Claude por defecto",
+  "claudeDefaultAutoCompact2": "auto-compactación de Claude por defecto",
+  "claudeDefaultAutoCompactDescription": "Tamaño de contexto en el que se compactan los chats de Claude, salvo que un chat elija otro en el compositor. Automático deja que Claude Code decida.",
+  "claudeAutoCompact_auto": "Automático",
+  "claudeAutoCompact_200k": "200k",
+  "claudeAutoCompact_400k": "400k",
+  "claudeAutoCompact_1m": "1M"
 }

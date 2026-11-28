@@ -1,4 +1,5 @@
 import { requestLocalRemoteAccess, saveRemoteInvitation } from "./remotePairing/cli";
+import { setAutoCompactWindowDefaultOverride } from "@synara/shared/model";
 import { accountApiIssuer, accountStateDirectory, readAccountFile } from "./accountAuth";
 import { startRemoteBillingPolicy } from "./remoteBillingPolicy";
 import { DEFAULT_ACCOUNT_URL, resolveConfiguredAccountUrl } from "@synara/shared/account";
@@ -705,6 +706,23 @@ const makeServerProgram = (input: CliInput) =>
     yield* Stream.fromQueue(claudeKeepaliveSettingsChanges).pipe(
       Stream.runForEach(reconcileClaudeKeepalive),
       Effect.ensuring(Effect.promise(() => claudeKeepalive.stop())),
+      Effect.forkChild,
+    );
+
+    // Claude's default auto-compact window follows the user setting. Subscribe
+    // before reading the snapshot for the same no-replay reason as above.
+    const autoCompactDefaultChanges = yield* serverSettings.streamChanges.pipe(
+      Stream.toQueue({ capacity: "unbounded" }),
+    );
+    setAutoCompactWindowDefaultOverride(
+      (yield* serverSettings.getSettings).claudeDefaultAutoCompactWindow,
+    );
+    yield* Stream.fromQueue(autoCompactDefaultChanges).pipe(
+      Stream.runForEach((settings) =>
+        Effect.sync(() =>
+          setAutoCompactWindowDefaultOverride(settings.claudeDefaultAutoCompactWindow),
+        ),
+      ),
       Effect.forkChild,
     );
 
