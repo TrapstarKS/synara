@@ -12,6 +12,7 @@ import {
   refreshPullRequestSnapshots,
   resolveBranchManagedPullRequest,
   resolveCurrentPullRequest,
+  stampPullRequestClosures,
   syncDiscoveredPullRequest,
   unlinkPullRequest,
   visiblePullRequestLinks,
@@ -184,5 +185,33 @@ describe("pullRequestLinksFromEventPayload", () => {
     ).toEqual(links);
     expect(pullRequestLinksFromEventPayload({ lastKnownPr: null }, at(1))).toEqual([]);
     expect(pullRequestLinksFromEventPayload({}, at(1))).toBeUndefined();
+  });
+});
+
+describe("stampPullRequestClosures", () => {
+  const link = (pullRequest: OrchestrationThreadPullRequest, closedObservedAt?: string) => ({
+    pullRequest,
+    source: "agent" as const,
+    linkedAt: at(0),
+    ...(closedObservedAt ? { closedObservedAt } : {}),
+  });
+
+  it("stamps an open to ended change once, keeps it, and drops it on reopen", () => {
+    const merged = stampPullRequestClosures(
+      [link(pr(1))],
+      [link(pr(1, { state: "merged" }))],
+      at(5),
+    );
+    expect(merged[0]?.closedObservedAt).toBe(at(5));
+    const refreshed = stampPullRequestClosures(merged, [link(pr(1, { state: "merged" }))], at(9));
+    expect(refreshed[0]?.closedObservedAt).toBe(at(5));
+    const reopened = stampPullRequestClosures(merged, [link(pr(1), at(5))], at(9));
+    expect(reopened[0]).not.toHaveProperty("closedObservedAt");
+  });
+
+  it("leaves a link that was first seen already ended unstamped", () => {
+    expect(
+      stampPullRequestClosures([], [link(pr(2, { state: "closed" }))], at(5))[0],
+    ).not.toHaveProperty("closedObservedAt");
   });
 });

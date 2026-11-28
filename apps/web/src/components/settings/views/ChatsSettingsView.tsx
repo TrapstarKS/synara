@@ -198,6 +198,16 @@ export function ChatsSettingsView(binding: AppSettingsBinding) {
           }
         />
 
+        <BooleanSettingRow
+          {...binding}
+          id="setting-archive-chats-when-pr-closes"
+          settingKey="threadAutoArchiveOnPullRequestClose"
+          title="settings:archiveChatsWhenPrCloses"
+          description="settings:archiveChatsWhenPrClosesDescription"
+          resetLabel="settings:archiveChatsWhenPrCloses2"
+          ariaLabel="settings:archiveChatsWhenPrCloses"
+        />
+
         <SettingsRow
           id="setting-enter-while-dictating"
           title="settings:enterWhileDictating"

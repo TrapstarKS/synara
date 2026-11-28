@@ -1367,5 +1367,8 @@
   "deleteArchivedChats": "删除已归档的对话",
   "deleteArchivedChats2": "删除已归档的对话",
   "deleteArchivedChatsDescription": "永久删除归档超过此时长的对话，包括其附件和生成的图片。此操作无法撤销。",
-  "retentionDays": "{{count}} 天"
+  "retentionDays": "{{count}} 天",
+  "archiveChatsWhenPrCloses": "PR 关闭后归档对话",
+  "archiveChatsWhenPrCloses2": "PR 关闭后归档对话",
+  "archiveChatsWhenPrClosesDescription": "当对话关联的所有拉取请求都已合并或关闭后归档该对话，除非你之后又在其中发过消息。置顶、已延后、正在运行和自动化的对话会保留。"
 }

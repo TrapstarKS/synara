@@ -1423,5 +1423,8 @@
   "deleteArchivedChats": "Delete archived chats",
   "deleteArchivedChats2": "delete archived chats",
   "deleteArchivedChatsDescription": "Permanently delete chats that stayed archived this long, including their attachments and generated images. This can't be undone.",
-  "retentionDays": "{{count}} days"
+  "retentionDays": "{{count}} days",
+  "archiveChatsWhenPrCloses": "Archive chats when their PR closes",
+  "archiveChatsWhenPrCloses2": "archive chats when their PR closes",
+  "archiveChatsWhenPrClosesDescription": "Archive a chat once every pull request linked to it is merged or closed, unless you wrote in it after that. Pinned, snoozed, running and automation chats are kept."
 }

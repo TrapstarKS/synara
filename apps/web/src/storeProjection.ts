@@ -88,6 +88,7 @@ function toThreadShell(thread: Thread): ThreadShell {
     createdAt: thread.createdAt,
     archivedAt: thread.archivedAt ?? null,
     settledAt: thread.settledAt ?? null,
+    autoArchiveDisabledAt: thread.autoArchiveDisabledAt ?? null,
     snoozedUntil: thread.snoozedUntil ?? null,
     snoozeReminderAt: thread.snoozeReminderAt ?? null,
     updatedAt: thread.updatedAt,
@@ -370,6 +371,7 @@ function sidebarThreadSummariesEqual(
     left.createdAt === right.createdAt &&
     (left.archivedAt ?? null) === (right.archivedAt ?? null) &&
     (left.settledAt ?? null) === (right.settledAt ?? null) &&
+    (left.autoArchiveDisabledAt ?? null) === (right.autoArchiveDisabledAt ?? null) &&
     (left.snoozedUntil ?? null) === (right.snoozedUntil ?? null) &&
     (left.snoozeReminderAt ?? null) === (right.snoozeReminderAt ?? null) &&
     left.updatedAt === right.updatedAt &&
@@ -425,6 +427,7 @@ function buildSidebarThreadSummary(
     createdAt: thread.createdAt,
     archivedAt: thread.archivedAt ?? null,
     settledAt: thread.settledAt ?? null,
+    autoArchiveDisabledAt: thread.autoArchiveDisabledAt ?? null,
     snoozedUntil: thread.snoozedUntil ?? null,
     snoozeReminderAt: thread.snoozeReminderAt ?? null,
     updatedAt: thread.updatedAt,

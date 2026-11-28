@@ -3737,6 +3737,7 @@ export default function Sidebar() {
       );
       const threadSummary = sidebarThreadSummaryById[threadId];
       const isPinned = pinnedThreadIdSet.has(threadId);
+      const isAutoArchiveDisabled = (thread.autoArchiveDisabledAt ?? null) !== null;
       const hasPendingApprovals =
         threadSummary?.hasPendingApprovals ??
         derivePendingApprovals(thread.activities, thread.pendingInteractions, {
@@ -3888,6 +3889,18 @@ export default function Sidebar() {
             label: pinActionLabel("thread", isPinned),
             icon: THREAD_CONTEXT_MENU_ICONS.pin,
           },
+          // Subagents archive with their parent, so only top-level chats carry the override.
+          ...(thread.parentThreadId
+            ? []
+            : [
+                {
+                  id: "toggle-auto-archive",
+                  label: isAutoArchiveDisabled
+                    ? t("workspace:contextMenu_allowAutoArchive")
+                    : t("workspace:contextMenu_neverAutoArchive"),
+                  icon: THREAD_CONTEXT_MENU_ICONS.archive,
+                },
+              ]),
           ...(threadStatus?.dismissible
             ? [
                 {
@@ -4008,6 +4021,23 @@ export default function Sidebar() {
       }
       if (clicked === "toggle-pin") {
         toggleThreadPinned(threadId);
+        return;
+      }
+      if (clicked === "toggle-auto-archive") {
+        await api.orchestration
+          .dispatchCommand({
+            type: "thread.meta.update",
+            commandId: newCommandId(),
+            threadId,
+            isAutoArchiveDisabled: !isAutoArchiveDisabled,
+          })
+          .catch((error: unknown) => {
+            toastManager.add({
+              type: "error",
+              title: t("workspace:toast_couldNotChangeAutoArchive"),
+              description: error instanceof Error ? error.message : undefined,
+            });
+          });
         return;
       }
 

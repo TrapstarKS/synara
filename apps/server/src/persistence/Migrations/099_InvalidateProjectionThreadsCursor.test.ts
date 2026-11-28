@@ -95,6 +95,8 @@ it.layer(Layer.fresh(testLayer))("099_InvalidateProjectionThreadsCursor", (it) =
         yield* usageLimitRecoverySchema;
         yield* pullRequestLinksSchema;
         yield* sessionSteeringSchema;
+        // 166 also alters pull_request_auto_fix, which this partial schema lacks.
+        yield* sql`ALTER TABLE projection_threads ADD COLUMN auto_archive_disabled_at TEXT`;
 
         const threadId = ThreadId.makeUnsafe("thread-099");
         const projectId = ProjectId.makeUnsafe("project-099");

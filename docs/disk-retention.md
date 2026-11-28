@@ -43,6 +43,13 @@ running and automation-owned chats are kept. **Delete archived chats** (default 
 archived ones. Deletion purges the chat's database rows and attachments; provider
 artifacts follow the deleted-Codex policy below. The daily retention sweep applies both.
 
+**Archive chats when their PR closes** (default off) archives a chat once every pull
+request linked to it was seen merged or closed, unless you wrote in it after that. It
+checks every five minutes while on and keeps the same chats as inactivity archiving.
+A PR linked when it had already ended never triggers it. **Never auto-archive** in a
+chat's context menu exempts that chat from both automatic archives. It does not change
+**Delete archived chats**.
+
 | Data                              | Automatic policy                                                                                                                                                                                     | Protected data                                                                                                                                                                                                              |
 | --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Database backups                  | At startup, after successful migrations, and during daily SQLite maintenance: newest migration snapshot; at most two recognized manual snapshots, with older manual snapshots expiring after 30 days | Active/failed migration marker, completed migration provenance, newly created snapshot, and newest manual snapshot regardless of age. Invalid recovery records stop finished-backup cleanup.                                |

@@ -260,6 +260,7 @@ describe("orchestration projector", () => {
         updatedAt: now,
         archivedAt: null,
         settledAt: null,
+        autoArchiveDisabledAt: null,
         snoozedUntil: null,
         snoozeReminderAt: null,
         deletedAt: null,

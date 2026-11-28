@@ -38,6 +38,7 @@ import {
   pullRequestLinksEqual,
   refreshPullRequestSnapshots,
   resolveCurrentPullRequest,
+  stampPullRequestClosures,
   syncDiscoveredPullRequest,
   unlinkPullRequest,
 } from "@synara/shared/threadPullRequestLinks";
@@ -337,7 +338,12 @@ function pullRequestLinksEvent(input: {
   readonly nextLinks: ReadonlyArray<OrchestrationThreadPullRequestLink>;
   readonly occurredAt: string;
 }): ReadonlyArray<Omit<OrchestrationEvent, "sequence">> {
-  if (pullRequestLinksEqual(input.thread.pullRequests, input.nextLinks)) return [];
+  const nextLinks = stampPullRequestClosures(
+    input.thread.pullRequests,
+    input.nextLinks,
+    input.occurredAt,
+  );
+  if (pullRequestLinksEqual(input.thread.pullRequests, nextLinks)) return [];
   return [
     {
       ...withEventBase({
@@ -349,8 +355,8 @@ function pullRequestLinksEvent(input: {
       type: "thread.meta-updated",
       payload: {
         threadId: input.thread.id,
-        pullRequests: [...input.nextLinks],
-        lastKnownPr: resolveCurrentPullRequest(input.nextLinks),
+        pullRequests: nextLinks,
+        lastKnownPr: resolveCurrentPullRequest(nextLinks),
         updatedAt: input.occurredAt,
       },
     },
@@ -2224,6 +2230,13 @@ const decideCommand = Effect.fn("decideOrchestrationCommand")(function* ({
           ...(command.isPinned !== undefined ? { isPinned: command.isPinned } : {}),
           ...(command.isSettled !== undefined
             ? { settledAt: command.isSettled ? occurredAt : null }
+            : {}),
+          ...(command.isAutoArchiveDisabled !== undefined
+            ? {
+                autoArchiveDisabledAt: command.isAutoArchiveDisabled
+                  ? (thread.autoArchiveDisabledAt ?? occurredAt)
+                  : null,
+              }
             : {}),
           ...(command.snoozedUntil !== undefined
             ? { snoozedUntil: command.snoozedUntil, snoozeReminderAt: null }

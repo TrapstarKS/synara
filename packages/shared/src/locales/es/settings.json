@@ -1367,5 +1367,8 @@
   "deleteArchivedChats": "Eliminar chats archivados",
   "deleteArchivedChats2": "eliminar chats archivados",
   "deleteArchivedChatsDescription": "Elimina de forma permanente los chats que llevan archivados este tiempo, junto con sus adjuntos e imágenes generadas. No se puede deshacer.",
-  "retentionDays": "{{count}} días"
+  "retentionDays": "{{count}} días",
+  "archiveChatsWhenPrCloses": "Archivar chats cuando su PR se cierra",
+  "archiveChatsWhenPrCloses2": "archivar chats cuando su PR se cierra",
+  "archiveChatsWhenPrClosesDescription": "Archiva un chat cuando todas las pull requests vinculadas se fusionan o se cierran, salvo que hayas escrito en él después. Se conservan los chats fijados, pospuestos, en ejecución y de automatizaciones."
 }

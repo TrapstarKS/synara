@@ -1113,6 +1113,9 @@ function applyOrchestrationEvent(
               event.payload.isPinned === (thread.isPinned ?? false)) &&
             (event.payload.settledAt === undefined ||
               (event.payload.settledAt ?? null) === (thread.settledAt ?? null)) &&
+            (event.payload.autoArchiveDisabledAt === undefined ||
+              (event.payload.autoArchiveDisabledAt ?? null) ===
+                (thread.autoArchiveDisabledAt ?? null)) &&
             (event.payload.usageLimitRecovery === undefined ||
               event.sequence < (thread.usageLimitRecoverySequence ?? 0) ||
               (deepEqualJson(event.payload.usageLimitRecovery, thread.usageLimitRecovery ?? null) &&
@@ -1168,6 +1171,9 @@ function applyOrchestrationEvent(
             ...(event.payload.isPinned !== undefined ? { isPinned: event.payload.isPinned } : {}),
             ...(event.payload.settledAt !== undefined
               ? { settledAt: event.payload.settledAt }
+              : {}),
+            ...(event.payload.autoArchiveDisabledAt !== undefined
+              ? { autoArchiveDisabledAt: event.payload.autoArchiveDisabledAt }
               : {}),
             ...(event.payload.usageLimitRecovery !== undefined &&
             event.sequence >= (thread.usageLimitRecoverySequence ?? 0)

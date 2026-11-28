@@ -379,8 +379,17 @@ attempts. Green checks reset the attempt budget even after a rerun on the same c
 After a turn finishes, the watcher allows a minute for GitHub to report a pushed head.
 If the head still has not changed and CI is not green, or a request has no accepted durable
 command receipt after restart, it pauses with a transcript notice. Turn it
-on again to resume. Turning it off cancels pending watch decisions, and closed PRs stop
-being watched. Stable does not start this watcher or accept its RPC operations.
+on again to resume. Turning it off cancels pending watch decisions. Stable does not start
+this watcher or accept its RPC operations.
+
+The same read also wakes the chat, with one queued turn, when someone else submits a review
+or changes request, comments on the PR conversation, or a merge conflict appears. The first
+read only records what is already there, and each review, comment and conflict wakes the
+chat once. Your own comments, CI and deploy bot comments, drafts, dismissed reviews and
+bare approvals are ignored. After ten comment-only wakes, comments stop waking the chat
+until the next push. The wake names counts and authors and tells the agent to read the
+remarks with `gh`, never quoting them. When the PR is merged or closed, the watch stops and
+the chat gets one notice asking for a brief reply without new work.
 
 Sidechats keep the source chat's project, folder, branch, and Local/Worktree environment. Their
 empty view shows the composer without the new-chat welcome screen or independent project, folder,

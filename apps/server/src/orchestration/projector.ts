@@ -647,6 +647,7 @@ export function projectEvent(
             updatedAt: payload.updatedAt,
             archivedAt: null,
             settledAt: null,
+            autoArchiveDisabledAt: null,
             snoozedUntil: null,
             snoozeReminderAt: null,
             deletedAt: null,
@@ -816,6 +817,9 @@ export function projectEvent(
                 : {}),
               ...(payload.isPinned !== undefined ? { isPinned: payload.isPinned } : {}),
               ...(payload.settledAt !== undefined ? { settledAt: payload.settledAt } : {}),
+              ...(payload.autoArchiveDisabledAt !== undefined
+                ? { autoArchiveDisabledAt: payload.autoArchiveDisabledAt }
+                : {}),
               ...(payload.usageLimitRecoverySource !== undefined
                 ? { usageLimitRecoverySource: payload.usageLimitRecoverySource }
                 : {}),

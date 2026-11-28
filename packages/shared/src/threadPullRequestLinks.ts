@@ -268,6 +268,33 @@ export function refreshPullRequestSnapshots(
   });
 }
 
+/**
+ * Stamps `closedObservedAt` on links whose PR went from open to merged or closed between
+ * `previous` and `next`, keeps it while the PR stays ended and drops it on reopen. A link first
+ * seen already ended gets none: it records finished work, not an outcome the thread awaited.
+ */
+export function stampPullRequestClosures(
+  previous: PullRequestLinks | null | undefined,
+  next: PullRequestLinks,
+  observedAt: string,
+): OrchestrationThreadPullRequestLink[] {
+  const before = new Map(
+    (previous ?? []).map((link) => [pullRequestLinkKey(link.pullRequest.url), link] as const),
+  );
+  return next.map((link) => {
+    if (link.pullRequest.state === "open") {
+      if (link.closedObservedAt == null) return link;
+      const { closedObservedAt: _reopened, ...open } = link;
+      return open;
+    }
+    if (link.closedObservedAt != null) return link;
+    const prior = before.get(pullRequestLinkKey(link.pullRequest.url));
+    const stamp =
+      prior?.closedObservedAt ?? (prior?.pullRequest.state === "open" ? observedAt : null);
+    return stamp ? { ...link, closedObservedAt: stamp } : link;
+  });
+}
+
 export function threadPullRequestsEqual(
   left: OrchestrationThreadPullRequest | null | undefined,
   right: OrchestrationThreadPullRequest | null | undefined,
@@ -302,6 +329,7 @@ export function pullRequestLinksEqual(
       link.source === other.source &&
       link.linkedAt === other.linkedAt &&
       (link.dismissedAt ?? null) === (other.dismissedAt ?? null) &&
+      (link.closedObservedAt ?? null) === (other.closedObservedAt ?? null) &&
       threadPullRequestsEqual(link.pullRequest, other.pullRequest)
     );
   });

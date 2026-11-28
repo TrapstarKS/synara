@@ -478,6 +478,7 @@ describe("wsNativeApi", () => {
         sidechatExpiry: "1h",
         threadAutoArchiveDays: 7,
         archivedThreadDeleteDays: 0,
+        threadAutoArchiveOnPullRequestClose: false,
         sourceControlWritingStyle: "repository",
         sourceControlCustomInstructions: "",
         gitAttributionEnabled: true,

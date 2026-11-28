@@ -20,7 +20,10 @@ import type { AutomationRepositoryShape } from "./persistence/Services/Automatio
 import { ServerLifecycleEvents, ServerLifecycleEventsLive } from "./serverLifecycleEvents";
 import {
   ARCHIVED_THREAD_DELETE_COMMAND_ID_PREFIX,
+  getPullRequestClosedArchiveRootIds,
   getRetentionArchiveRootIds,
+  PULL_REQUEST_CLOSED_ARCHIVE_COMMAND_ID_PREFIX,
+  runPullRequestClosedArchivePass,
   runThreadRetentionSweep,
   THREAD_RETENTION_COMMAND_ID_PREFIX,
   THREAD_RETENTION_UNUSED_MS,
@@ -396,6 +399,136 @@ describe("thread retention", () => {
     // The retention prefix would skip the purge and leave the thread on disk.
     expect(dispatchedCommands[0]?.commandId).toMatch(
       new RegExp(`^${ARCHIVED_THREAD_DELETE_COMMAND_ID_PREFIX}`),
+    );
+  });
+});
+
+const closedAt = "2026-04-10T00:00:00.000Z";
+function prLink(
+  state: "open" | "closed" | "merged",
+  closedObservedAt: string | null = state === "open" ? null : closedAt,
+  number = 1,
+) {
+  return {
+    pullRequest: {
+      number,
+      title: "Change",
+      url: `https://github.com/o/r/pull/${number}`,
+      baseBranch: "main",
+      headBranch: `feature-${number}`,
+      state,
+    },
+    source: "created" as const,
+    linkedAt: "2026-04-02T00:00:00.000Z",
+    closedObservedAt,
+  };
+}
+function prThread(
+  id: string,
+  overrides: Partial<OrchestrationReadModel["threads"][number]> = {},
+): OrchestrationReadModel["threads"][number] {
+  return makeReadModelThread({
+    id: ThreadId.makeUnsafe(id),
+    pullRequests: [prLink("merged")],
+    latestHumanMessageAt: "2026-04-09T00:00:00.000Z",
+    updatedAt: "2026-04-11T00:00:00.000Z",
+    ...overrides,
+  });
+}
+
+describe("pull request closed archive", () => {
+  it("selects chats whose every linked PR ended after the user last wrote", () => {
+    const selected = getPullRequestClosedArchiveRootIds(
+      makeReadModel([
+        prThread("merged"),
+        prThread("closed-and-merged", {
+          pullRequests: [prLink("closed", "2026-04-08T00:00:00.000Z", 2), prLink("merged")],
+        }),
+        prThread("one-still-open", { pullRequests: [prLink("merged"), prLink("open", null, 2)] }),
+        prThread("linked-already-ended", { pullRequests: [prLink("merged", null)] }),
+        prThread("no-pr", { pullRequests: [] }),
+        prThread("wrote-after-close", { latestHumanMessageAt: "2026-04-10T00:00:01.000Z" }),
+        prThread("created-after-close", { createdAt: "2026-04-11T00:00:00.000Z" }),
+      ]),
+    );
+    expect(selected).toEqual(["merged", "closed-and-merged"]);
+  });
+
+  it("keeps protected, pinned, snoozed, busy and never-auto-archive chats", () => {
+    const automationThreadId = ThreadId.makeUnsafe("automation");
+    const selected = getPullRequestClosedArchiveRootIds(
+      makeReadModel([
+        prThread("automation"),
+        prThread("pinned", { isPinned: true }),
+        prThread("snoozed", { snoozedUntil: "2026-05-01T00:00:00.000Z" }),
+        prThread("running", {
+          latestTurn: {
+            state: "running",
+          } as OrchestrationReadModel["threads"][number]["latestTurn"],
+        }),
+        prThread("never", { autoArchiveDisabledAt: "2026-04-03T00:00:00.000Z" }),
+        prThread("parent"),
+        prThread("busy-child", {
+          parentThreadId: ThreadId.makeUnsafe("parent"),
+          pullRequests: [],
+          hasPendingApprovals: true,
+        }),
+        prThread("parent-ok"),
+        prThread("idle-child", {
+          parentThreadId: ThreadId.makeUnsafe("parent-ok"),
+          pullRequests: [],
+        }),
+      ]),
+      new Set([automationThreadId]),
+    );
+    expect(selected).toEqual(["parent-ok"]);
+  });
+
+  it("never auto-archive also exempts the chat from inactivity retention", () => {
+    const nowMs = Date.parse("2026-04-20T00:00:00.000Z");
+    const stale = new Date(nowMs - THREAD_RETENTION_UNUSED_MS - 1).toISOString();
+    expect(
+      getRetentionArchiveRootIds(
+        makeReadModel([
+          makeReadModelThread({
+            latestUserMessageAt: stale,
+            autoArchiveDisabledAt: "2026-04-01T00:00:00.000Z",
+          }),
+        ]),
+        nowMs,
+      ),
+    ).toEqual([]);
+  });
+
+  it("archives with its own command prefix", async () => {
+    const dispatchedCommands: OrchestrationCommand[] = [];
+    const engine = {
+      dispatch: (command: OrchestrationCommand) =>
+        Effect.sync(() => {
+          dispatchedCommands.push(command);
+          return { sequence: 1 };
+        }),
+    } as unknown as OrchestrationEngineShape;
+    const snapshotQuery = {
+      getShellSnapshot: () =>
+        Effect.succeed(
+          makeReadModel([prThread("merged")]) as unknown as OrchestrationShellSnapshot,
+        ),
+    } as unknown as ProjectionSnapshotQueryShape;
+    const automationRepository = {
+      list: () => Effect.succeed({ definitions: [], runs: [], memories: [] }),
+    } as unknown as AutomationRepositoryShape;
+
+    await Effect.runPromise(
+      runPullRequestClosedArchivePass(engine, snapshotQuery, automationRepository),
+    );
+
+    expect(dispatchedCommands).toMatchObject([{ type: "thread.archive", threadId: "merged" }]);
+    expect(
+      dispatchedCommands[0]?.commandId.startsWith(PULL_REQUEST_CLOSED_ARCHIVE_COMMAND_ID_PREFIX),
+    ).toBe(true);
+    expect(PULL_REQUEST_CLOSED_ARCHIVE_COMMAND_ID_PREFIX).not.toBe(
+      THREAD_RETENTION_COMMAND_ID_PREFIX,
     );
   });
 });

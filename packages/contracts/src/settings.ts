@@ -206,6 +206,8 @@ export const ServerSettings = Schema.Struct({
   sidechatExpiry: SidechatExpiry.pipe(Schema.withDecodingDefault(() => "1h")),
   threadAutoArchiveDays: ThreadAutoArchiveDays.pipe(Schema.withDecodingDefault(() => 7)),
   archivedThreadDeleteDays: ArchivedThreadDeleteDays.pipe(Schema.withDecodingDefault(() => 0)),
+  // Archive a chat once every PR linked to it is merged or closed.
+  threadAutoArchiveOnPullRequestClose: Schema.Boolean.pipe(Schema.withDecodingDefault(() => false)),
   sourceControlWritingStyle: SourceControlWritingStyle.pipe(
     Schema.withDecodingDefault(() => "repository"),
   ),
@@ -279,6 +281,7 @@ export const ServerSettingsPatch = Schema.Struct({
   sidechatExpiry: Schema.optionalKey(SidechatExpiry),
   threadAutoArchiveDays: Schema.optionalKey(ThreadAutoArchiveDays),
   archivedThreadDeleteDays: Schema.optionalKey(ArchivedThreadDeleteDays),
+  threadAutoArchiveOnPullRequestClose: Schema.optionalKey(Schema.Boolean),
   sourceControlWritingStyle: Schema.optionalKey(SourceControlWritingStyle),
   sourceControlCustomInstructions: Schema.optionalKey(SourceControlCustomInstructions),
   gitAttributionEnabled: Schema.optionalKey(Schema.Boolean),

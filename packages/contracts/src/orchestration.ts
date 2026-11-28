@@ -1024,12 +1024,14 @@ export type OrchestrationThreadPullRequestExplicitLinkSource =
  * One pull request associated with a thread. The link (identity + provenance) is the thread's
  * decision; `pullRequest` is only the last state observed on GitHub and is refreshed in place.
  * `dismissedAt` keeps an unlinked entry as a tombstone so automatic sources do not re-add it.
+ * `closedObservedAt` is when the server first saw the PR go from open to merged or closed.
  */
 export const OrchestrationThreadPullRequestLink = Schema.Struct({
   pullRequest: OrchestrationThreadPullRequest,
   source: OrchestrationThreadPullRequestLinkSource,
   linkedAt: IsoDateTime,
   dismissedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
+  closedObservedAt: Schema.optional(Schema.NullOr(IsoDateTime)),
 });
 export type OrchestrationThreadPullRequestLink = typeof OrchestrationThreadPullRequestLink.Type;
 
@@ -1251,6 +1253,10 @@ export const OrchestrationThread = Schema.Struct({
   settledAt: Schema.optional(Schema.NullOr(IsoDateTime)).pipe(
     Schema.withDecodingDefault(() => null),
   ),
+  /** Set when the user exempted the chat from every automatic archive. */
+  autoArchiveDisabledAt: Schema.optional(Schema.NullOr(IsoDateTime)).pipe(
+    Schema.withDecodingDefault(() => null),
+  ),
   snoozedUntil: Schema.optional(Schema.NullOr(IsoDateTime)).pipe(
     Schema.withDecodingDefault(() => null),
   ),
@@ -1362,6 +1368,10 @@ export const OrchestrationThreadShell = Schema.Struct({
     Schema.withDecodingDefault(() => null),
   ),
   settledAt: Schema.optional(Schema.NullOr(IsoDateTime)).pipe(
+    Schema.withDecodingDefault(() => null),
+  ),
+  /** Set when the user exempted the chat from every automatic archive. */
+  autoArchiveDisabledAt: Schema.optional(Schema.NullOr(IsoDateTime)).pipe(
     Schema.withDecodingDefault(() => null),
   ),
   snoozedUntil: Schema.optional(Schema.NullOr(IsoDateTime)).pipe(
@@ -1730,6 +1740,8 @@ const ThreadMetaUpdateClientFields = {
   isPinned: Schema.optional(Schema.Boolean),
   // Desired settled state; the decider stamps the authoritative settledAt timestamp.
   isSettled: Schema.optional(Schema.Boolean),
+  // Desired "Never auto-archive" state; the decider stamps autoArchiveDisabledAt.
+  isAutoArchiveDisabled: Schema.optional(Schema.Boolean),
   snoozedUntil: Schema.optional(Schema.NullOr(IsoDateTime)),
   /** A matching due deadline authorizes the server to deliver the reminder. */
   expectedSnoozedUntil: Schema.optional(Schema.NullOr(IsoDateTime)),
@@ -2702,6 +2714,7 @@ export const ThreadMetaUpdatedPayload = Schema.Struct({
   createBranchFlowCompleted: Schema.optional(Schema.Boolean),
   isPinned: Schema.optional(Schema.Boolean),
   settledAt: Schema.optional(Schema.NullOr(IsoDateTime)),
+  autoArchiveDisabledAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   snoozedUntil: Schema.optional(Schema.NullOr(IsoDateTime)),
   snoozeReminderAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   parentThreadId: Schema.optional(Schema.NullOr(ThreadId)),

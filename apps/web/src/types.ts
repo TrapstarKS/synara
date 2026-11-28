@@ -235,6 +235,7 @@ export interface Thread extends ThreadWorkspaceState {
   createdAt: string;
   archivedAt?: string | null;
   settledAt?: string | null;
+  autoArchiveDisabledAt?: string | null;
   snoozedUntil?: string | null;
   snoozeReminderAt?: string | null;
   updatedAt?: string | undefined;
@@ -301,6 +302,7 @@ export interface ThreadShell extends ThreadWorkspaceState {
   createdAt: string;
   archivedAt?: string | null;
   settledAt?: string | null;
+  autoArchiveDisabledAt?: string | null;
   snoozedUntil?: string | null;
   snoozeReminderAt?: string | null;
   updatedAt?: string | undefined;
@@ -374,6 +376,7 @@ export interface SidebarThreadSummary {
   createdAt: string;
   archivedAt?: string | null;
   settledAt?: string | null;
+  autoArchiveDisabledAt?: string | null;
   snoozedUntil?: string | null;
   snoozeReminderAt?: string | null;
   updatedAt?: string | undefined;

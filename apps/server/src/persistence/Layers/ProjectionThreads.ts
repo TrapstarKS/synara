@@ -116,6 +116,7 @@ const makeProjectionThreadRepository = Effect.gen(function* () {
           updated_at,
           archived_at,
           settled_at,
+          auto_archive_disabled_at,
           usage_limit_recovery_source_json,
           usage_limit_recovery_json,
           usage_limit_recovery_cancelled_at,
@@ -178,6 +179,7 @@ const makeProjectionThreadRepository = Effect.gen(function* () {
           ${row.updatedAt},
           ${row.archivedAt ?? null},
           ${row.settledAt ?? null},
+          ${row.autoArchiveDisabledAt ?? null},
           ${row.usageLimitRecoverySource == null ? null : JSON.stringify(row.usageLimitRecoverySource)},
           ${row.usageLimitRecovery == null ? null : JSON.stringify(row.usageLimitRecovery)},
           ${row.usageLimitRecoveryCancelledAt ?? null},
@@ -259,6 +261,7 @@ const makeProjectionThreadRepository = Effect.gen(function* () {
           updated_at = excluded.updated_at,
           archived_at = excluded.archived_at,
           settled_at = excluded.settled_at,
+          auto_archive_disabled_at = excluded.auto_archive_disabled_at,
           usage_limit_recovery_source_json = CASE
             WHEN ${row.usageLimitRecoverySource === undefined ? 1 : 0} = 1
               THEN projection_threads.usage_limit_recovery_source_json
@@ -348,6 +351,7 @@ const makeProjectionThreadRepository = Effect.gen(function* () {
           updated_at AS "updatedAt",
           archived_at AS "archivedAt",
           settled_at AS "settledAt",
+          auto_archive_disabled_at AS "autoArchiveDisabledAt",
           usage_limit_recovery_source_json AS "usageLimitRecoverySource",
           usage_limit_recovery_json AS "usageLimitRecovery",
           usage_limit_recovery_cancelled_at AS "usageLimitRecoveryCancelledAt",
@@ -419,6 +423,7 @@ const makeProjectionThreadRepository = Effect.gen(function* () {
           updated_at AS "updatedAt",
           archived_at AS "archivedAt",
           settled_at AS "settledAt",
+          auto_archive_disabled_at AS "autoArchiveDisabledAt",
           usage_limit_recovery_source_json AS "usageLimitRecoverySource",
           usage_limit_recovery_json AS "usageLimitRecovery",
           usage_limit_recovery_cancelled_at AS "usageLimitRecoveryCancelledAt",

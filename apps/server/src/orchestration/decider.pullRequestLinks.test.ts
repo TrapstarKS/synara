@@ -216,6 +216,48 @@ describe("thread pull request links", () => {
     expect(thread.lastKnownPr).toEqual(pr(1, { state: "merged" }));
   });
 
+  it("stamps when a linked PR is seen ending and clears the stamp on reopen", async () => {
+    let readModel = await readModelWithThread();
+    ({ readModel } = await dispatch(readModel, {
+      type: "thread.pull-request.link",
+      commandId: commandId(),
+      threadId: THREAD_ID,
+      pullRequest: pr(1),
+      source: "agent",
+    }));
+    const sync = (state: OrchestrationThreadPullRequest["state"]) =>
+      dispatch(readModel, {
+        type: "thread.pull-request.sync",
+        commandId: commandId(),
+        threadId: THREAD_ID,
+        discovered: null,
+        snapshots: [pr(1, { state })],
+      });
+    ({ readModel } = await sync("merged"));
+    const stamp = threadOf(readModel).pullRequests?.[0]?.closedObservedAt;
+    expect(stamp).toEqual(expect.any(String));
+    // A later refresh of the ended PR keeps the first observation.
+    ({ readModel } = await sync("merged"));
+    expect(threadOf(readModel).pullRequests?.[0]?.closedObservedAt).toBe(stamp);
+    ({ readModel } = await sync("open"));
+    expect(threadOf(readModel).pullRequests?.[0]?.closedObservedAt ?? null).toBeNull();
+  });
+
+  it("toggles the never auto-archive override", async () => {
+    let readModel = await readModelWithThread();
+    const toggle = (isAutoArchiveDisabled: boolean) =>
+      dispatch(readModel, {
+        type: "thread.meta.update",
+        commandId: commandId(),
+        threadId: THREAD_ID,
+        isAutoArchiveDisabled,
+      });
+    ({ readModel } = await toggle(true));
+    expect(threadOf(readModel).autoArchiveDisabledAt).toEqual(expect.any(String));
+    ({ readModel } = await toggle(false));
+    expect(threadOf(readModel).autoArchiveDisabledAt).toBeNull();
+  });
+
   it("unlinks with a tombstone that hides the PR", async () => {
     let readModel = await readModelWithThread();
     ({ readModel } = await dispatch(readModel, {

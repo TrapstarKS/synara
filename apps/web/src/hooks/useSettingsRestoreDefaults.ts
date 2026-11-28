@@ -165,6 +165,10 @@ export function useSettingsRestoreDefaults({
     ...(settings.archivedThreadDeleteDays !== defaults.archivedThreadDeleteDays
       ? ["settings:deleteArchivedChats"]
       : []),
+    ...(settings.threadAutoArchiveOnPullRequestClose !==
+    defaults.threadAutoArchiveOnPullRequestClose
+      ? ["settings:archiveChatsWhenPrCloses"]
+      : []),
     ...(settings.voiceEnterBehavior !== defaults.voiceEnterBehavior
       ? ["settings:enterWhileDictating"]
       : []),

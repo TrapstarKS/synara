@@ -13,6 +13,7 @@ import {
   type ThreadId,
 } from "@synara/contracts";
 import { automationContinuationThreadId } from "@synara/shared/automationMode";
+import { visiblePullRequestLinks } from "@synara/shared/threadPullRequestLinks";
 import { Effect } from "effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { randomUUID } from "node:crypto";
@@ -38,6 +39,11 @@ export const THREAD_RETENTION_COMMAND_ID_PREFIX = "thread-retention:";
 // Deletes must not reuse the retention prefix: deletion cleanup skips purging
 // rows for that prefix, which would leave the thread's data on disk.
 export const ARCHIVED_THREAD_DELETE_COMMAND_ID_PREFIX = "archived-thread-expiry:";
+
+// Archives of chats whose linked PRs merged or closed. Distinct from the retention prefix so
+// deletion cleanup treats them like any other archive.
+export const PULL_REQUEST_CLOSED_ARCHIVE_COMMAND_ID_PREFIX = "pull-request-closed-archive:";
+export const PULL_REQUEST_CLOSED_ARCHIVE_INTERVAL_MS = 5 * 60 * 1000;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 export const THREAD_RETENTION_UNUSED_MS = 7 * DAY_MS;
@@ -171,6 +177,8 @@ function isThreadEligibleForRetention(
 ): boolean {
   if (protectedThreadIds.has(thread.id)) return false;
   if (thread.isPinned === true) return false;
+  // "Never auto-archive" covers every automatic archive.
+  if ((thread.autoArchiveDisabledAt ?? null) !== null) return false;
   // Archiving clears a pending snooze, so its reminder would never fire.
   if ((thread.snoozedUntil ?? null) !== null || thread.usageLimitRecovery != null) return false;
   if (isThreadBusy(thread)) return false;
@@ -182,13 +190,11 @@ function isThreadEligibleForRetention(
 // whose entire subtree is eligible, then omit eligible descendants that the root
 // command will archive. This prevents retention from cascading over a protected,
 // pinned, snoozed, busy, or recent child and avoids duplicate archive commands.
-export function getRetentionArchiveRootIds(
+function selectArchiveRootIds(
   readModel: Pick<OrchestrationReadModel, "threads"> | Pick<OrchestrationShellSnapshot, "threads">,
-  nowMs = Date.now(),
-  protectedThreadIds: ReadonlySet<ThreadId> = new Set(),
-  unusedMs = THREAD_RETENTION_UNUSED_MS,
+  isRootEligible: (thread: RetentionThread) => boolean,
+  isDescendantEligible: (thread: RetentionThread) => boolean,
 ): ThreadId[] {
-  const cutoffMs = nowMs - unusedMs;
   const activeThreads = new Map<ThreadId, RetentionThread>();
 
   for (const thread of readModel.threads) {
@@ -196,14 +202,19 @@ export function getRetentionArchiveRootIds(
     activeThreads.set(thread.id, thread);
   }
 
+  const isActiveSubtreeRoot = (thread: RetentionThread) => {
+    const parentThreadId = thread.parentThreadId ?? null;
+    return parentThreadId === null || !activeThreads.has(parentThreadId);
+  };
   const eligibleThreadIds = new Set<ThreadId>();
   const childIdsByParentId = new Map<ThreadId, ThreadId[]>();
   for (const thread of activeThreads.values()) {
-    if (isThreadEligibleForRetention(thread, cutoffMs, protectedThreadIds)) {
+    const isRoot = isActiveSubtreeRoot(thread);
+    if (isRoot ? isRootEligible(thread) : isDescendantEligible(thread)) {
       eligibleThreadIds.add(thread.id);
     }
     const parentThreadId = thread.parentThreadId ?? null;
-    if (parentThreadId === null || !activeThreads.has(parentThreadId)) continue;
+    if (isRoot || parentThreadId === null) continue;
     const childIds = childIdsByParentId.get(parentThreadId) ?? [];
     childIds.push(thread.id);
     childIdsByParentId.set(parentThreadId, childIds);
@@ -225,12 +236,62 @@ export function getRetentionArchiveRootIds(
   };
 
   return [...activeThreads.values()]
-    .filter((thread) => {
-      const parentThreadId = thread.parentThreadId ?? null;
-      const isActiveSubtreeRoot = parentThreadId === null || !activeThreads.has(parentThreadId);
-      return isActiveSubtreeRoot && canArchiveSubtree(thread.id);
-    })
+    .filter((thread) => isActiveSubtreeRoot(thread) && canArchiveSubtree(thread.id))
     .map((thread) => thread.id);
+}
+
+export function getRetentionArchiveRootIds(
+  readModel: Pick<OrchestrationReadModel, "threads"> | Pick<OrchestrationShellSnapshot, "threads">,
+  nowMs = Date.now(),
+  protectedThreadIds: ReadonlySet<ThreadId> = new Set(),
+  unusedMs = THREAD_RETENTION_UNUSED_MS,
+): ThreadId[] {
+  const cutoffMs = nowMs - unusedMs;
+  const isEligible = (thread: RetentionThread) =>
+    isThreadEligibleForRetention(thread, cutoffMs, protectedThreadIds);
+  return selectArchiveRootIds(readModel, isEligible, isEligible);
+}
+
+// When every visible PR linked to the chat ended, the newest close the server observed. Null
+// while a PR is open, when the chat has no PR, or when a PR was linked already ended (the user
+// linked a finished PR on purpose).
+function getPullRequestsEndedAtMs(thread: RetentionThread): number | null {
+  const links = visiblePullRequestLinks(thread.pullRequests ?? []);
+  if (links.length === 0) return null;
+  let endedAtMs: number | null = null;
+  for (const link of links) {
+    if (link.pullRequest.state === "open") return null;
+    const closedMs = parseIsoMs(link.closedObservedAt);
+    if (closedMs !== null && (endedAtMs === null || closedMs > endedAtMs)) endedAtMs = closedMs;
+  }
+  return endedAtMs;
+}
+
+// A chat whose PRs all merged or closed, unless the user wrote in it afterwards. Same
+// protections as inactivity retention, without the inactivity window; its subagents only
+// need the base protections.
+export function getPullRequestClosedArchiveRootIds(
+  readModel: Pick<OrchestrationReadModel, "threads"> | Pick<OrchestrationShellSnapshot, "threads">,
+  protectedThreadIds: ReadonlySet<ThreadId> = new Set(),
+): ThreadId[] {
+  const isProtected = (thread: RetentionThread) =>
+    !isThreadEligibleForRetention(thread, Number.POSITIVE_INFINITY, protectedThreadIds);
+  return selectArchiveRootIds(
+    readModel,
+    (thread) => {
+      if (isProtected(thread)) return false;
+      const endedAtMs = getPullRequestsEndedAtMs(thread);
+      if (endedAtMs === null) return false;
+      // A message written after the PR ended means the user still uses the chat.
+      const latestHumanMs = parseIsoMs(thread.latestHumanMessageAt);
+      const createdMs = parseIsoMs(thread.createdAt);
+      return (
+        (latestHumanMs === null || latestHumanMs <= endedAtMs) &&
+        (createdMs === null || createdMs <= endedAtMs)
+      );
+    },
+    (thread) => !isProtected(thread),
+  );
 }
 
 // Archived threads whose archive date is past the cutoff. Deleting does not
@@ -387,6 +448,43 @@ export const runThreadRetentionSweep = Effect.fn("runThreadRetentionSweep")(func
   }
 });
 
+export const runPullRequestClosedArchivePass = Effect.fn("runPullRequestClosedArchivePass")(
+  function* (
+    orchestrationEngine: OrchestrationEngineShape,
+    projectionSnapshotQuery: ProjectionSnapshotQueryShape,
+    automationRepository: AutomationRepositoryShape,
+  ) {
+    const shellSnapshot = yield* projectionSnapshotQuery.getShellSnapshot();
+    const protectedThreadIds = yield* listRetentionProtectedThreadIds(automationRepository);
+    const rootIds = getPullRequestClosedArchiveRootIds(shellSnapshot, protectedThreadIds);
+    if (rootIds.length > 0) {
+      yield* Effect.logInfo("archiving chats whose pull requests ended").pipe(
+        Effect.annotateLogs({ archiveCount: rootIds.length }),
+      );
+    }
+    yield* Effect.forEach(
+      rootIds,
+      (threadId) =>
+        orchestrationEngine
+          .dispatch({
+            type: "thread.archive",
+            commandId: CommandId.makeUnsafe(
+              `${PULL_REQUEST_CLOSED_ARCHIVE_COMMAND_ID_PREFIX}${randomUUID()}`,
+            ),
+            threadId,
+          })
+          .pipe(
+            Effect.catch((error) =>
+              Effect.logWarning("pull request closed archive failed").pipe(
+                Effect.annotateLogs({ threadId, error: String(error) }),
+              ),
+            ),
+          ),
+      { concurrency: 1, discard: true },
+    );
+  },
+);
+
 export const startThreadRetentionJob = Effect.fn("startThreadRetentionJob")(function* (
   orchestrationEngine: OrchestrationEngineShape,
   projectionSnapshotQuery: ProjectionSnapshotQueryShape,
@@ -435,6 +533,25 @@ export const startThreadRetentionJob = Effect.fn("startThreadRetentionJob")(func
       ),
     ),
   );
+  // Opt-in; while off, the loop only reads the cached settings.
+  yield* Effect.forever(
+    Effect.sleep(PULL_REQUEST_CLOSED_ARCHIVE_INTERVAL_MS).pipe(
+      Effect.andThen(serverSettings.getSettings),
+      Effect.flatMap((settings) =>
+        settings.threadAutoArchiveOnPullRequestClose
+          ? runPullRequestClosedArchivePass(
+              orchestrationEngine,
+              projectionSnapshotQuery,
+              automationRepository,
+            )
+          : Effect.void,
+      ),
+      Effect.catch((error) =>
+        Effect.logWarning("pull request closed archive pass failed", { error }),
+      ),
+    ),
+    { disableYield: true },
+  ).pipe(Effect.forkScoped);
   // Give startup/projection bootstrap a short settling window, then run one
   // archive pass promptly so desktop installs do not need to stay open for 24 hours.
   yield* Effect.gen(function* () {
