@@ -253,6 +253,24 @@ export const GENERATED_SETTINGS_SEARCH_ROWS: readonly GeneratedSettingsSearchRow
     description: "settings:expireASideChatAfterItSitsIdleUnviewed",
   },
   {
+    target: "setting-auto-archive-inactive-chats",
+    section: "behavior",
+    title: "settings:autoArchiveInactiveChats",
+    description: "settings:autoArchiveInactiveChatsDescription",
+  },
+  {
+    target: "setting-delete-archived-chats",
+    section: "behavior",
+    title: "settings:deleteArchivedChats",
+    description: "settings:deleteArchivedChatsDescription",
+  },
+  {
+    target: "setting-archive-chats-when-pr-closes",
+    section: "behavior",
+    title: "settings:archiveChatsWhenPrCloses",
+    description: "settings:archiveChatsWhenPrClosesDescription",
+  },
+  {
     target: "setting-enter-while-dictating",
     section: "behavior",
     title: "settings:enterWhileDictating",
