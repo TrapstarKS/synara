@@ -3,7 +3,7 @@
 // which grew one install from 279 MB to 4 GB in two weeks.
 import * as fs from "node:fs/promises";
 
-import { Duration, Effect } from "effect";
+import { Duration, Effect, Schedule } from "effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
 import { pruneDatabaseBackups } from "./MigrationBackup";
@@ -193,6 +193,25 @@ export const usesIncrementalVacuum = Effect.gen(function* () {
   return mode[0]?.auto_vacuum === 2;
 });
 
+const MAINTENANCE_INTERVAL_MS = 24 * 60 * 60 * 1_000;
+/** Keeps the first pass clear of startup and projection bootstrap. */
+const MAINTENANCE_MIN_DELAY_MS = 2 * 60 * 1_000;
+
+/**
+ * Even a pass that deletes nothing scans the event store, so the completion
+ * time is persisted next to the database and a restart only waits out the
+ * rest of the interval instead of scanning again.
+ */
+export const maintenanceStampPath = (dbPath: string) => `${dbPath}.maintained-at`;
+
+export const maintenanceDelayMs = (lastRunMs: number | null, nowMs: number): number =>
+  lastRunMs === null || !Number.isFinite(lastRunMs)
+    ? MAINTENANCE_MIN_DELAY_MS
+    : Math.min(
+        MAINTENANCE_INTERVAL_MS,
+        Math.max(MAINTENANCE_MIN_DELAY_MS, lastRunMs + MAINTENANCE_INTERVAL_MS - nowMs),
+      );
+
 export const runStorageMaintenance = (
   dbPath: string,
   options: { readonly allowFullVacuum: boolean },
@@ -201,5 +220,25 @@ export const runStorageMaintenance = (
     Effect.catch((error) => Effect.logWarning("database backup retention failed", { error })),
     Effect.andThen(pruneStorageHistory(new Date())),
     Effect.andThen(reclaimFreePages(dbPath, options)),
+    // Stamped only on success, so a failed pass runs again on the next start.
+    Effect.andThen(
+      Effect.promise(() =>
+        fs
+          .writeFile(maintenanceStampPath(dbPath), String(Date.now()), { mode: 0o600 })
+          .catch(() => undefined),
+      ),
+    ),
     Effect.catchCause((cause) => Effect.logWarning("sqlite storage maintenance failed", { cause })),
   );
+
+/** Runs maintenance when it is next due, then once per interval. */
+export const scheduleStorageMaintenance = (dbPath: string) =>
+  Effect.gen(function* () {
+    const lastRunMs = yield* Effect.promise(() =>
+      fs.readFile(maintenanceStampPath(dbPath), "utf8").then(Number, () => null),
+    );
+    yield* Effect.sleep(Duration.millis(maintenanceDelayMs(lastRunMs, Date.now())));
+    yield* runStorageMaintenance(dbPath, { allowFullVacuum: false }).pipe(
+      Effect.repeat(Schedule.spaced(Duration.millis(MAINTENANCE_INTERVAL_MS))),
+    );
+  });

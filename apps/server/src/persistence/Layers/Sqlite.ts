@@ -1,6 +1,6 @@
 import { totalmem } from "node:os";
 
-import { Duration, Effect, Layer, FileSystem, Path, Schedule } from "effect";
+import { Effect, Layer, FileSystem, Path } from "effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
 import { runMigrations } from "../Migrations.ts";
@@ -15,7 +15,11 @@ import {
 import { createMigrationSchemaTooNewStartupBlockError } from "../MigrationSchemaTooNewStartupBlock.ts";
 import { ensurePrivateFileSync, repairPrivateFile } from "../../privatePathPermissions.ts";
 import { resolveSqliteMemoryBudget } from "../sqliteMemoryBudget.ts";
-import { runStorageMaintenance, usesIncrementalVacuum } from "../StorageMaintenance.ts";
+import {
+  runStorageMaintenance,
+  scheduleStorageMaintenance,
+  usesIncrementalVacuum,
+} from "../StorageMaintenance.ts";
 import { ServerConfig } from "../../config.ts";
 import {
   acquireDatabaseLifecycleLock,
@@ -262,11 +266,7 @@ const makeSetup = ({
         if (!(yield* usesIncrementalVacuum)) {
           yield* runStorageMaintenance(dbPath, { allowFullVacuum: true });
         }
-        yield* runStorageMaintenance(dbPath, { allowFullVacuum: false }).pipe(
-          Effect.delay(Duration.minutes(2)),
-          Effect.repeat(Schedule.spaced(Duration.hours(24))),
-          Effect.forkScoped,
-        );
+        yield* scheduleStorageMaintenance(dbPath).pipe(Effect.forkScoped);
       }
     }),
   );
