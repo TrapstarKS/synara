@@ -86,8 +86,11 @@ import {
 export type { TerminalSubprocessActivity } from "../subprocessActivity";
 
 const DEFAULT_HISTORY_LINE_LIMIT = 5_000;
-const DEFAULT_PERSIST_DEBOUNCE_MS = 250;
-const DEFAULT_SUBPROCESS_POLL_INTERVAL_MS = 1_000;
+// Each flush rewrites the whole (up to 1 MB) history file; a chatty TUI would
+// otherwise rewrite it 4x/s. Exit, close and restart persist immediately.
+const DEFAULT_PERSIST_DEBOUNCE_MS = 2_000;
+// Windows polls run a PowerShell/WMI scan of every process, so they start slower.
+const DEFAULT_SUBPROCESS_POLL_INTERVAL_MS = process.platform === "win32" ? 2_000 : 1_000;
 /**
  * When every running terminal is idle (no live subprocess and no recent
  * input/output) the subprocess poll backs off to this multiple of the base
@@ -95,6 +98,12 @@ const DEFAULT_SUBPROCESS_POLL_INTERVAL_MS = 1_000;
  * to the base interval via {@link TerminalManagerRuntime#bumpSubprocessPolling}.
  */
 const SUBPROCESS_IDLE_POLL_MULTIPLIER = 8;
+/**
+ * A Windows poll is a full WMI process-table scan through PowerShell. A long-lived
+ * quiet child (dev server, idle TUI) only needs its exit noticed, and that exit
+ * prints a prompt, which counts as recent output and restores the base cadence.
+ */
+const WINDOWS_QUIET_SUBPROCESS_POLL_MULTIPLIER = 4;
 const DEFAULT_PROCESS_KILL_GRACE_MS = 1_000;
 const DEFAULT_MAX_RETAINED_INACTIVE_SESSIONS = 128;
 /** Flush batched PTY output at ~60 fps to reduce WebSocket message volume. */
@@ -760,6 +769,7 @@ interface TerminalManagerOptions {
   processSnapshotObserver?: ProcessChildrenSnapshotObserver;
   processTreeKiller?: ProcessTreeKiller;
   subprocessPollIntervalMs?: number;
+  persistDebounceMs?: number;
   processKillGraceMs?: number;
   maxRetainedInactiveSessions?: number;
   managedProfileResolver?: () => Promise<ReadonlyArray<ManagedTerminalProfile>>;
@@ -830,7 +840,7 @@ export class TerminalManagerRuntime extends EventEmitter<TerminalManagerEvents> 
     this.historyByteLimit = options.historyByteLimit ?? DEFAULT_HISTORY_BYTE_LIMIT;
     this.ptyAdapter = options.ptyAdapter;
     this.shellResolver = options.shellResolver ?? defaultShellResolver;
-    this.persistDebounceMs = DEFAULT_PERSIST_DEBOUNCE_MS;
+    this.persistDebounceMs = options.persistDebounceMs ?? DEFAULT_PERSIST_DEBOUNCE_MS;
     this.subprocessChecker = options.subprocessChecker ?? defaultSubprocessChecker;
     this.processTreeKiller = options.processTreeKiller ?? defaultProcessTreeKiller;
     // Only the built-in checker can share a single process snapshot across the
@@ -2204,14 +2214,19 @@ export class TerminalManagerRuntime extends EventEmitter<TerminalManagerEvents> 
    */
   private desiredSubprocessPollIntervalMs(now: number): number {
     const base = this.subprocessPollIntervalMs;
+    const runningMultiplier = this.processSnapshotObserver
+      ? WINDOWS_QUIET_SUBPROCESS_POLL_MULTIPLIER
+      : 1;
+    let quietMultiplier = SUBPROCESS_IDLE_POLL_MULTIPLIER;
     for (const session of this.sessions.values()) {
       if (session.status !== "running" || session.pid === null) continue;
-      if (session.hasRunningSubprocess || isProviderSessionBusy(session, now)) {
+      if (isProviderSessionBusy(session, now)) {
         return Math.max(base, this.processSnapshotObserver?.retryDelayMs() ?? 0);
       }
+      if (session.hasRunningSubprocess) quietMultiplier = Math.min(quietMultiplier, runningMultiplier);
     }
     return Math.max(
-      base * SUBPROCESS_IDLE_POLL_MULTIPLIER,
+      base * quietMultiplier,
       this.processSnapshotObserver?.retryDelayMs() ?? 0,
     );
   }

@@ -256,6 +256,7 @@ describe("TerminalManager", () => {
       logsDir,
       ptyAdapter,
       historyLineLimit,
+      persistDebounceMs: 250,
       shellResolver: options.shellResolver ?? (() => "/bin/bash"),
       ...(options.subprocessChecker ? { subprocessChecker: options.subprocessChecker } : {}),
       ...(options.processSnapshotObserver
@@ -891,6 +892,26 @@ describe("TerminalManager", () => {
     expect(observer.capture).toHaveBeenCalledTimes(1);
 
     await waitFor(() => vi.mocked(observer.capture).mock.calls.length === 2, 300);
+    manager.dispose();
+  });
+
+  it("polls a quiet running child less often when snapshots are whole-process scans", async () => {
+    const observer: ProcessChildrenSnapshotObserver = {
+      capture: vi.fn(async () => new Map([[9000, [{ pid: 9100, command: "node.exe serve.js" }]]])),
+      retryDelayMs: () => 0,
+      dispose: vi.fn(),
+    };
+    const { manager } = makeManager(5, {
+      processSnapshotObserver: observer,
+      subprocessPollIntervalMs: 20,
+    });
+
+    await manager.open(openInput());
+    await waitFor(() => vi.mocked(observer.capture).mock.calls.length === 1);
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    // Base cadence would scan ~20 times; the quiet multiplier keeps it near 5.
+    expect(vi.mocked(observer.capture).mock.calls.length).toBeLessThanOrEqual(9);
+    expect(vi.mocked(observer.capture).mock.calls.length).toBeGreaterThanOrEqual(3);
     manager.dispose();
   });
 
