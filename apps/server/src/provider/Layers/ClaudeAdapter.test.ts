@@ -26,6 +26,7 @@ import {
 } from "@synara/contracts";
 import { assert, describe, it } from "@effect/vitest";
 import { assessClaudeCache } from "@synara/shared/claudeCache";
+import { REQUEST_TOO_LARGE_ERROR_MESSAGE } from "@synara/shared/errorMessages";
 import {
   Cause,
   Deferred,
@@ -6579,6 +6580,37 @@ await agent("Draft the spec", { label: "delta-agent", phase: "Two" });
       );
     },
   );
+
+  it.effect("names the fix when Claude rejects a request as too large (HTTP 413)", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const { observed } = yield* startEdgeBlockTurn(harness);
+      harness.query.emit({
+        type: "assistant",
+        error: "invalid_request",
+        session_id: "sdk-edge-block",
+        uuid: "assistant-too-large",
+        parent_tool_use_id: null,
+        message: {
+          id: "message-too-large",
+          model: "<synthetic>",
+          content: [{ type: "text", text: "API Error: 413 Request Entity Too Large" }],
+        },
+      } as unknown as SDKMessage);
+      emitSuccessResult(harness.query, "sdk-edge-block", "result-too-large", {});
+      const completed = yield* observed.next("turn.completed");
+
+      assert.equal(completed.type, "turn.completed");
+      if (completed.type === "turn.completed") {
+        assert.equal(completed.payload.state, "failed");
+        assert.equal(completed.payload.httpStatus, 413);
+        assert.equal(completed.payload.errorMessage, REQUEST_TOO_LARGE_ERROR_MESSAGE);
+      }
+    }).pipe(
+      Effect.provideService(Random.Random, makeDeterministicRandomService()),
+      Effect.provide(harness.layer),
+    );
+  });
 
   it.effect("settles a Cloudflare-blocked turn stopped while its retry waits", () => {
     const harness = makeHarness({ edgeBlockRetryDelaysMs: [1_000] });

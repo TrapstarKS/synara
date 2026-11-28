@@ -1,7 +1,8 @@
 // FILE: errorMessages.ts
 // Purpose: Normalizes nested Error-like values into readable messages.
 // Layer: Shared utility
-// Exports: collectErrorMessages, describeErrorMessage, sanitizeUserFacingErrorMessage, invariant markers
+// Exports: collectErrorMessages, describeErrorMessage, sanitizeUserFacingErrorMessage,
+//   withProviderFailureGuidance, isRequestTooLargeText, invariant markers
 
 // Stable phrase embedded in the server's "thread is not archived" orchestration
 // invariant message. Shared so the server (which builds the message) and the
@@ -14,6 +15,38 @@ export const THREAD_NOT_ARCHIVED_INVARIANT_MARKER = "is not archived for command
 // this marker as an instruction to refresh the already-settled request.
 export const APPROVAL_ALREADY_ANSWERED_INVARIANT_MARKER = "was already answered.";
 
+// Gateways answer an oversized body with a 413 page; resending the same history
+// fails identically, so the raw page is replaced by what the user can do about it.
+const REQUEST_TOO_LARGE_STATUS = /^\s*(?:(?:API Error|Error|HTTP|status)(?:\s*:)?\s*)?413\b/iu;
+const REQUEST_TOO_LARGE_REASON = /\b(?:Request Entity|Payload|Content) Too Large\b/u;
+export const REQUEST_TOO_LARGE_ERROR_MESSAGE =
+  "This thread's request is too large for the provider (HTTP 413), so retrying fails the same way. Start a fresh session with /clear, or continue in a new thread.";
+
+export function isRequestTooLargeText(text: string): boolean {
+  return REQUEST_TOO_LARGE_STATUS.test(text) || REQUEST_TOO_LARGE_REASON.test(text);
+}
+
+// macOS privacy protection (TCC) refuses a provider CLI the project folder with EPERM.
+// Signalling another user's process ("kill EPERM") is not a folder denial.
+const PERMISSION_DENIED = /(?<!\bkill )\bEPERM\b|Operation not permitted/u;
+export const PERMISSION_DENIED_ERROR_GUIDANCE =
+  "On macOS, allow Synara under System Settings > Privacy & Security > Files and Folders, or move the project out of Desktop, Documents, or Downloads, then retry.";
+
+/**
+ * Names provider failures that a retry cannot fix. `message` is the raw text used
+ * for recognition; `display` is what the user would otherwise see. A 413 replaces
+ * the display text; a permission denial keeps it and adds what to change.
+ */
+export function withProviderFailureGuidance(message: string, display = message): string {
+  if (isRequestTooLargeText(message)) {
+    return REQUEST_TOO_LARGE_ERROR_MESSAGE;
+  }
+  if (PERMISSION_DENIED.test(message) && !display.includes(PERMISSION_DENIED_ERROR_GUIDANCE)) {
+    return `${display.trimEnd()} ${PERMISSION_DENIED_ERROR_GUIDANCE}`;
+  }
+  return display;
+}
+
 // Keep readable provider failures in the transcript; full causes belong in logs.
 export function sanitizeUserFacingErrorMessage(message: string, fallback: string): string {
   const firstLine = message.trim().split("\n")[0]?.trim() ?? "";
@@ -21,7 +54,10 @@ export function sanitizeUserFacingErrorMessage(message: string, fallback: string
     .replace(/\s+at file:\/\/.*$/s, "")
     .replace(/\s+at (?:async )?\S+ \((?:file:\/\/|\/|[A-Za-z]:\\).*:\d+(?::\d+)?\)$/s, "")
     .trim();
-  return withoutInlineStack.length > 0 ? withoutInlineStack : fallback;
+  return withProviderFailureGuidance(
+    message,
+    withoutInlineStack.length > 0 ? withoutInlineStack : fallback,
+  );
 }
 
 export function collectErrorMessages(
