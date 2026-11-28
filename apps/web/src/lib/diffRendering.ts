@@ -303,9 +303,11 @@ export function getRenderablePatch(
 
   try {
     const files = splitPatchIntoFileSegments(normalizedPatch).flatMap((segment) =>
-      parsePatchFiles(segment, buildPatchCacheKey(segment, cacheScope)).flatMap(
-        (parsedPatch) => parsedPatch.files,
-      ),
+      parsePatchFiles(segment, {
+        cacheKeyPrefix: buildPatchCacheKey(segment, cacheScope),
+        // Keep git's line pairing; similarity realignment would change the layout.
+        disableLineMatching: true,
+      }).flatMap((parsedPatch) => parsedPatch.files),
     );
     if (files.length > 0) {
       return { kind: "files", files };

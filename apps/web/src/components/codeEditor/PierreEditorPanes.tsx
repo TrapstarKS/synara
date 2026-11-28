@@ -6,12 +6,13 @@
 // Exports: PierreCodeEditorPane, PierreCodeDiffEditorPane, usePierreEditorSessionOptions
 
 import { parseDiffFromFile } from "@pierre/diffs";
-import type { EditorOptions } from "@pierre/diffs/edit";
+import type { EditorOptions, EditorType } from "@pierre/diffs/edit";
 import { File, FileDiff } from "@pierre/diffs/react";
 import { normalizeLineEndings } from "@synara/shared/text";
 import { useMemo, useRef, useState, type RefObject } from "react";
 
 import { buildDiffPanelUnsafeCSS, resolveDiffThemeName } from "~/lib/diffRendering";
+import { DiffWorkerPoolProvider } from "../DiffWorkerPoolProvider";
 import { CodeEditBoundary } from "./CodeEditBoundary";
 import type { CodeDiffEditorPaneProps } from "./CodeDiffEditorPane";
 import type { CodeEditorPaneProps } from "./CodeEditorPane";
@@ -27,7 +28,7 @@ export function usePierreEditorSessionOptions(input: {
   onChange: (value: string) => void;
   onHistoryChange?: ((history: CodeEditHistoryState) => void) | undefined;
   historyControlsRef?: RefObject<CodeEditHistoryControls | null> | undefined;
-}): EditorOptions<undefined> {
+}): EditorOptions<EditorType, undefined, undefined> {
   const onChangeRef = useRef(input.onChange);
   onChangeRef.current = input.onChange;
   const onHistoryChangeRef = useRef(input.onHistoryChange);
@@ -57,7 +58,7 @@ export function usePierreEditorSessionOptions(input: {
         }
         publishHistory(editor);
       },
-      onChange: (file: { contents: string }) => {
+      onChange: ({ file }: { file: { contents: string } }) => {
         onChangeRef.current(file.contents);
         const editor = editorRef.current;
         if (editor) {
@@ -107,7 +108,10 @@ export function PierreCodeEditorPane(props: CodeEditorPaneProps) {
       className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
       onKeyDownCapture={saveKeyDownHandler}
     >
-      <CodeEditBoundary>{content}</CodeEditBoundary>
+      {/* Whole-file highlighting runs in the shared worker pool, off the main thread. */}
+      <DiffWorkerPoolProvider>
+        <CodeEditBoundary>{content}</CodeEditBoundary>
+      </DiffWorkerPoolProvider>
     </div>
   );
 }
@@ -189,11 +193,13 @@ export function PierreCodeDiffEditorPane(props: CodeDiffEditorPaneProps) {
       className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
       onKeyDownCapture={saveKeyDownHandler}
     >
-      <CodeEditBoundary>
-        {/* diffStyle is effectively mount-time config on FileDiff, so a layout
+      <DiffWorkerPoolProvider>
+        <CodeEditBoundary>
+          {/* diffStyle is effectively mount-time config on FileDiff, so a layout
             switch must remount the instance (same treatment as the diff panel). */}
-        {content}
-      </CodeEditBoundary>
+          {content}
+        </CodeEditBoundary>
+      </DiffWorkerPoolProvider>
     </div>
   );
 }
