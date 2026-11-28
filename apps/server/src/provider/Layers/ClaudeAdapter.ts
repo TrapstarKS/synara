@@ -184,6 +184,7 @@ import {
   resolveSelectedClaudeAutoCompactWindow,
   snapshotFromClaudeContextUsage,
 } from "../claudeTokenUsage.ts";
+import { blockingWaitDenial } from "../blockingWaitGuard.ts";
 import {
   applyClaudeTaskToolResult,
   claudeTrackedTasksPayload,
@@ -7634,6 +7635,28 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
           ).catch(() => ({}));
         };
 
+        // Long foreground sleeps and sleep-polling loops keep the turn busy and
+        // block steering. Hooks also run under bypassPermissions and in subagents.
+        const blockingWaitHook = async (hookInput: HookInput): Promise<HookJSONOutput> => {
+          if (hookInput.hook_event_name !== "PreToolUse" || hookInput.tool_name !== "Bash") {
+            return {};
+          }
+          const input = hookInput.tool_input as
+            | { command?: unknown; run_in_background?: unknown }
+            | undefined;
+          if (typeof input?.command !== "string") return {};
+          const reason = blockingWaitDenial(input.command, input.run_in_background === true);
+          return reason === null
+            ? {}
+            : {
+                hookSpecificOutput: {
+                  hookEventName: "PreToolUse",
+                  permissionDecision: "deny",
+                  permissionDecisionReason: reason,
+                },
+              };
+        };
+
         const canUseTool: CanUseTool = (toolName, toolInput, callbackOptions) =>
           Effect.runPromise(
             Effect.gen(function* () {
@@ -8019,7 +8042,10 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
           forwardSubagentText: true,
           hooks: {
             SessionStart: [{ hooks: [sessionStartHook] }],
-            PreToolUse: [{ hooks: [subagentSteerHook] }],
+            PreToolUse: [
+              { hooks: [subagentSteerHook] },
+              { matcher: "Bash", hooks: [blockingWaitHook] },
+            ],
           },
           canUseTool,
           env: withClaudeArtifactOptIn(claudeSdkEnv, providerOptions?.enableArtifacts),

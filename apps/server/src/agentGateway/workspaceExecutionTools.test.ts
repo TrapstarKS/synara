@@ -92,9 +92,13 @@ describe("workspace execution tools", () => {
     expect(retrieve!.definition._meta?.["anthropic/alwaysLoad"]).toBeUndefined();
     const schema = execute!.definition.inputSchema.properties as { code: { description: string } };
     const example = schema.code.description.split("Example: ")[1]!;
-    await writeFile(join(f.root, "a.ts"), "first");
-    await writeFile(join(f.root, "b.ts"), "second");
-    expect(json(await f.execute(example)).result).toEqual(["first", "second"]);
+    await writeFile(join(f.root, "b.ts"), "TODO second");
+    await writeFile(join(f.root, "a.ts"), "TODO first");
+    await writeFile(join(f.root, "a.test.ts"), "TODO skipped");
+    expect(json(await f.execute(example)).result).toEqual([
+      { path: "a.ts", head: "TODO first" },
+      { path: "b.ts", head: "TODO second" },
+    ]);
   });
 
   it("accepts string paths and queries through the same bounded operations", async () => {

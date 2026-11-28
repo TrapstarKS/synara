@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.0.48] — 2026-11-28
+
+- Claude can no longer stall a turn with long foreground sleeps: sleeps over 30s, sleep loops and chained sleeps are refused with a hint to run in the background or bound the wait with `timeout 60`. All agents get the same waiting guidance.
+- Clearer synara_execute guidance and example, so Claude batches related searches and reads into one call instead of many sequential reads.
+
 ## [1.0.47] — 2026-11-28
 
 - Settings → Chats: choose the default Claude auto-compact window (Auto, 200k, 400k or 1M). Chats that haven't picked their own use it, and the composer marks it as the default.

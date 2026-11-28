@@ -12,15 +12,20 @@ import {
 describe("Synara harness policy", () => {
   it("points to batched reads without exceeding the shared prompt budget", () => {
     const policy = renderSynaraHarnessPolicy({ gatewayControlAvailable: true });
-    assert.include(
-      policy,
-      "local full-access threads, use synara_execute first for related file reads or searches",
-    );
+    assert.include(policy, "in one synara_execute call, not sequential Read/Grep");
     assert.notInclude(
       renderSynaraHarnessPolicy({ gatewayControlAvailable: false }),
       "synara_execute",
     );
   });
+  it("tells every provider not to block on long sleeps or sleep loops", () => {
+    for (const gatewayControlAvailable of [true, false]) {
+      const policy = renderSynaraHarnessPolicy({ gatewayControlAvailable });
+      assert.include(policy, "sleep over 30s");
+      assert.include(policy, "no sleep loops or chained sleeps");
+    }
+  });
+
   it("keeps independent recurring checks out of growing conversations", () => {
     const policy = renderSynaraHarnessPolicy({ gatewayControlAvailable: true });
     assert.include(policy, "Independent checks: standalone + brief memory");
@@ -184,11 +189,11 @@ describe("Synara harness policy", () => {
   });
 
   it("keeps the gateway policy below its prompt budget", () => {
-    // Role guidance adds one line; keep the optional visual guidance in its own budget.
-    assert.isAtMost(renderSynaraHarnessPolicy({ gatewayControlAvailable: true }).length, 6_250);
+    // Role, waiting and batched-read guidance add one line each; keep the optional visual guidance in its own budget.
+    assert.isAtMost(renderSynaraHarnessPolicy({ gatewayControlAvailable: true }).length, 6_500);
     assert.isAtMost(
       renderSynaraHarnessPolicy({ gatewayControlAvailable: true, inlineVisuals: true }).length,
-      6_380,
+      6_630,
     );
   });
 

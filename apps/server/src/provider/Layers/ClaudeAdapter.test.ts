@@ -1133,7 +1133,7 @@ describe("ClaudeAdapterLive", () => {
       }
       assert.include(systemPrompt.append ?? "", "use browser_* autonomously");
       assert.include(systemPrompt.append ?? "", "canonical, complete control surface");
-      assert.include(systemPrompt.append ?? "", "use synara_execute first");
+      assert.include(systemPrompt.append ?? "", "in one synara_execute call");
     }).pipe(
       Effect.provideService(Random.Random, makeDeterministicRandomService()),
       Effect.provide(harness.layer),
@@ -4812,6 +4812,46 @@ describe("ClaudeAdapterLive", () => {
       Effect.provideService(Random.Random, makeDeterministicRandomService()),
       Effect.provide(harness.layer),
     );
+  });
+
+  it.effect("denies blocking foreground sleep loops through a Bash PreToolUse hook", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+      yield* adapter.startSession({
+        threadId: THREAD_ID,
+        provider: "claudeAgent",
+        runtimeMode: "full-access",
+      });
+      const matcher = harness
+        .getLastCreateQueryInput()
+        ?.options.hooks?.PreToolUse?.find((entry) => entry.matcher === "Bash");
+      const hook = matcher?.hooks[0];
+      assert.isDefined(hook);
+      const invoke = (tool_input: Record<string, unknown>) =>
+        Effect.promise(() =>
+          hook!(
+            {
+              hook_event_name: "PreToolUse",
+              tool_name: "Bash",
+              tool_input,
+              tool_use_id: "tool-bash-1",
+              session_id: "sdk-session-wait",
+              transcript_path: "/tmp/transcript",
+              cwd: "/tmp",
+            } as HookInput,
+            "tool-bash-1",
+            { signal: new AbortController().signal },
+          ),
+        );
+      const denied = yield* invoke({ command: "for i in $(seq 20); do sleep 10; done" });
+      assert.include(JSON.stringify(denied), '"permissionDecision":"deny"');
+      assert.deepEqual(
+        yield* invoke({ command: "until test -f x; do sleep 10; done", run_in_background: true }),
+        {},
+      );
+      assert.deepEqual(yield* invoke({ command: "bun run test" }), {});
+    }).pipe(Effect.provide(harness.layer));
   });
 
   it.effect("delivers queued subagent steers through the PreToolUse hook", () => {
@@ -10008,7 +10048,10 @@ await agent("Draft the spec", { label: "delta-agent", phase: "Two" });
       assert.equal(createInput?.options.sessionId, undefined);
       assert.equal(createInput?.options.resumeSessionAt, undefined);
       assert.isDefined(createInput?.options.mcpServers?.synara);
-      assert.include(JSON.stringify(createInput?.options.systemPrompt), "use synara_execute first");
+      assert.include(
+        JSON.stringify(createInput?.options.systemPrompt),
+        "in one synara_execute call",
+      );
     }).pipe(
       Effect.provideService(Random.Random, makeDeterministicRandomService()),
       Effect.provide(harness.layer),

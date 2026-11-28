@@ -161,7 +161,8 @@ export function makeWorkspaceExecutionTools(input: WorkspaceExecutionToolsInput)
     definition: {
       name: "synara_execute",
       description: [
-        "Use first for related project searches and reads in local full-access threads. Return only the findings you need.",
+        "Code mode for workspace reads: one call runs a JS body that does many searches and reads, and only its return value reaches your context. Prefer it over sequential Read/Grep when you need 3+ related reads or searches, a search whose matches you would filter before reading, or several independent reads (Promise.all).",
+        "Return just the findings (matching lines, counts, short excerpts), never whole files you will not use.",
         "tools.search(query or {query,limit?}) finds literal text (2–256 chars, up to 100 matches): {matches:[{path,lineNumber,lineText}],truncated}.",
         "tools.read(path or {path,startLine?,endLine?,maxBytes?}) reads workspace-relative text: {path,contents,startLine,endLine,truncated}. Lines start at 1; default 64 KiB, max 256 KiB.",
         "Each helper takes one argument. Isolated JS, 32 operations, 15s. Check truncated; retrieve bounded originals with synara_read_execution.",
@@ -174,7 +175,7 @@ export function makeWorkspaceExecutionTools(input: WorkspaceExecutionToolsInput)
             minLength: 1,
             maxLength: 16_384,
             description:
-              "Async JS body. Example: return await Promise.all(['a.ts','b.ts'].map(async path => (await tools.read({path,startLine:1,endLine:5})).contents))",
+              "Async JS body; its return value is the tool result. Example: const {matches} = await tools.search('TODO'); const files = [...new Set(matches.map(m => m.path))].filter(p => !p.endsWith('.test.ts')).sort(); return await Promise.all(files.map(async path => ({path, head: (await tools.read({path,startLine:1,endLine:20})).contents})))",
           },
         },
         required: ["code"],
