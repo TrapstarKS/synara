@@ -4070,6 +4070,62 @@ describe("ClaudeAdapterLive", () => {
     );
   });
 
+  it.effect("settles a background task that leaves the live set without its notification", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+      const completedFiber = yield* adapter.streamEvents.pipe(
+        Stream.filter((event) => event.type === "task.completed"),
+        Stream.take(2),
+        Stream.runCollect,
+        Effect.forkChild,
+      );
+      yield* adapter.startSession({
+        threadId: THREAD_ID,
+        provider: "claudeAgent",
+        runtimeMode: "full-access",
+      });
+      const level = (uuid: string, ids: ReadonlyArray<string>) =>
+        harness.query.emit({
+          type: "system",
+          subtype: "background_tasks_changed",
+          tasks: ids.map((id) => ({ task_id: id, task_type: "local_agent", description: id })),
+          session_id: "sdk-session-bg",
+          uuid,
+        } as unknown as SDKMessage);
+
+      level("lvl-1", ["bg-lost", "bg-notified"]);
+      // bg-notified ends normally: its bookend arrives before it leaves the level.
+      harness.query.emit({
+        type: "system",
+        subtype: "task_notification",
+        task_id: "bg-notified",
+        status: "completed",
+        output_file: "",
+        summary: "done",
+        session_id: "sdk-session-bg",
+        uuid: "bg-notified-done",
+      } as unknown as SDKMessage);
+      // bg-lost's bookend never arrives; leaving the level must settle it once.
+      level("lvl-2", []);
+      level("lvl-3", []);
+
+      const completed = Array.from(yield* Fiber.join(completedFiber));
+      assert.deepEqual(
+        completed.map((event) =>
+          event.type === "task.completed" ? [event.payload.taskId, event.payload.status] : [],
+        ),
+        [
+          ["bg-notified", "completed"],
+          ["bg-lost", "completed"],
+        ],
+      );
+    }).pipe(
+      Effect.provideService(Random.Random, makeDeterministicRandomService()),
+      Effect.provide(harness.layer),
+    );
+  });
+
   for (const { subtype, message, expectedPayload } of [
     {
       subtype: "vcs_state_changed",

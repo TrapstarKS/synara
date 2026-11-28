@@ -6603,16 +6603,36 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
             return;
           case "background_tasks_changed": {
             // REPLACE semantics: the payload is the full live background set.
-            // Announce only newly backgrounded work with a one-line notice;
-            // removals settle through their own task lifecycle events.
+            // Announce only newly backgrounded work with a one-line notice.
             const tasks = Array.isArray(message.tasks)
               ? message.tasks.filter((task) => !context.terminalTaskIds.has(task.task_id))
               : [];
             const added = tasks.filter((task) => !context.knownBackgroundTaskIds.has(task.task_id));
+            const liveIds = new Set(tasks.map((task) => task.task_id));
+            const removed = [...context.knownBackgroundTaskIds].filter(
+              (taskId) => !liveIds.has(taskId) && !context.terminalTaskIds.has(taskId),
+            );
             context.knownBackgroundTaskIds.clear();
             for (const task of tasks) {
               context.knownBackgroundTaskIds.add(task.task_id);
               context.foregroundTasks.delete(task.task_id);
+            }
+            // A task leaves the level only on completion or kill, normally after
+            // its own task_notification. When that bookend never arrived, settle
+            // it here so the child thread and the parent's wake are not left
+            // reading "running" forever (the SDK documents this level as the
+            // guard against a missed bookend).
+            for (const taskId of removed) {
+              yield* handleSystemMessage(context, {
+                type: "system",
+                subtype: "task_notification",
+                task_id: taskId,
+                status: "completed",
+                output_file: "",
+                summary: "",
+                uuid: message.uuid,
+                session_id: message.session_id,
+              } as SDKMessage);
             }
             // Ambient tasks are Claude's own housekeeping, which Claude Code keeps
             // out of the transcript. They stay tracked above (turn-end settling
