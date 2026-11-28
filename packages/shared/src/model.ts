@@ -502,6 +502,21 @@ export function getProviderOptionDescriptors(input: {
         ...(currentValue && currentValue !== "default" ? { currentValue } : {}),
       };
     }
+    // Catalogs built before the user's default was applied carry the stock marker.
+    const override = autoCompactWindowDefaultOverride;
+    if (
+      descriptor.type === "select" &&
+      descriptor.id === "autoCompactWindow" &&
+      override &&
+      descriptor.options.some((option) => option.id === override)
+    ) {
+      resolvedDescriptor = {
+        ...descriptor,
+        options: descriptor.options.map(({ isDefault: _isDefault, ...option }) =>
+          option.id === override ? { ...option, isDefault: true as const } : option,
+        ),
+      };
+    }
     return withProviderOptionCurrentValue(
       resolvedDescriptor,
       providerOptionSelectionValue(input.selections, descriptor.id),

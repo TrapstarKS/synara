@@ -42,6 +42,7 @@ import {
   resolveModelSlugForProvider,
   getDefaultEffort,
   getProviderOptionDescriptors,
+  setAutoCompactWindowDefaultOverride,
   hasEffortLevel,
   resolveGrokEffortFamily,
 } from "./model";
@@ -653,6 +654,28 @@ describe("context window helpers", () => {
     expect(sonnet5Caps.contextWindowTokens).toBe(1_000_000);
     expect(getDefaultAutoCompactWindow(sonnet5Caps)).toBe("200k");
     expect(getDefaultContextWindow(getModelCapabilities("codex", "gpt-5.4"))).toBeNull();
+  });
+
+  it("marks the user's default on catalogs built before it was set", () => {
+    const caps = getModelCapabilities("claudeAgent", "claude-opus-4-6");
+    const stale = {
+      ...caps,
+      optionDescriptors: getProviderOptionDescriptors({ provider: "claudeAgent", caps }),
+    };
+    try {
+      setAutoCompactWindowDefaultOverride("400k");
+      const autoCompact = getProviderOptionDescriptors({
+        provider: "claudeAgent",
+        caps: stale,
+      }).find((descriptor) => descriptor.id === "autoCompactWindow");
+      expect(
+        autoCompact?.type === "select"
+          ? autoCompact.options.filter((option) => option.isDefault).map((option) => option.id)
+          : null,
+      ).toEqual(["400k"]);
+    } finally {
+      setAutoCompactWindowDefaultOverride(null);
+    }
   });
 
   it("reads Claude context-window suffixes case-insensitively", () => {

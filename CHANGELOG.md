@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.0.49] — 2026-11-28
+
+- The composer's auto-compact menu now marks the default chosen in Settings (for example "400k (default)") instead of always marking 200k.
+
 ## [1.0.48] — 2026-11-28
 
 - Claude can no longer stall a turn with long foreground sleeps: sleeps over 30s, sleep loops and chained sleeps are refused with a hint to run in the background or bound the wait with `timeout 60`. All agents get the same waiting guidance.
