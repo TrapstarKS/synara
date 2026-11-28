@@ -15,16 +15,22 @@ const MAX_LOG_FILES = 3;
 export const ServerLoggerLive = Effect.gen(function* () {
   const { logsDir, serverLogPath } = yield* ServerConfig;
 
-  const sink = yield* Effect.sync(() => {
-    ensurePrivateDirectorySync(logsDir);
-    ensurePrivateFileSync(serverLogPath);
-    return new RotatingFileSink({
-      filePath: serverLogPath,
-      maxBytes: MAX_LOG_BYTES,
-      maxFiles: MAX_LOG_FILES,
-      mode: PRIVATE_FILE_MODE,
-    });
-  });
+  // One open descriptor instead of open/append/close per record: on Windows
+  // every reopen is rescanned by Defender.
+  const sink = yield* Effect.acquireRelease(
+    Effect.sync(() => {
+      ensurePrivateDirectorySync(logsDir);
+      ensurePrivateFileSync(serverLogPath);
+      return new RotatingFileSink({
+        filePath: serverLogPath,
+        maxBytes: MAX_LOG_BYTES,
+        maxFiles: MAX_LOG_FILES,
+        mode: PRIVATE_FILE_MODE,
+        keepFileOpen: true,
+      });
+    }),
+    (sink) => Effect.sync(() => sink.close()),
+  );
 
   const fileLogger = yield* Logger.batched(Logger.formatSimple, {
     window: 1000,

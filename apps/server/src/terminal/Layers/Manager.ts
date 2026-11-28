@@ -105,7 +105,8 @@ const SUBPROCESS_IDLE_POLL_MULTIPLIER = 8;
  */
 const WINDOWS_QUIET_SUBPROCESS_POLL_MULTIPLIER = 4;
 const DEFAULT_PROCESS_KILL_GRACE_MS = 1_000;
-const DEFAULT_MAX_RETAINED_INACTIVE_SESSIONS = 128;
+/** Exited sessions kept in memory; evicted ones keep their persisted history. */
+const DEFAULT_MAX_RETAINED_INACTIVE_SESSIONS = 32;
 /** Flush batched PTY output at ~60 fps to reduce WebSocket message volume. */
 const OUTPUT_BATCH_INTERVAL_MS = 16;
 /** Flush immediately when the batched output exceeds this byte count. */
