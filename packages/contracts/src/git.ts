@@ -54,6 +54,10 @@ const GitPullRequestState = Schema.Literals(["open", "closed", "merged"]);
 // while GitHub recomputes after a push, not a decode fallback to branch on.
 export const GitPullRequestMergeability = Schema.Literals(["mergeable", "conflicting", "unknown"]);
 export type GitPullRequestMergeability = typeof GitPullRequestMergeability.Type;
+// Which hosting service a pull/merge request lives on. Omitted means GitHub, so GitHub payloads
+// stay identical to servers that predate GitLab support.
+export const GitHostingProvider = Schema.Literals(["github", "gitlab"]);
+export type GitHostingProvider = typeof GitHostingProvider.Type;
 const GitPreparePullRequestThreadMode = Schema.Literals(["local", "worktree"]);
 const GitHandoffThreadMode = Schema.Literals(["local", "worktree"]);
 
@@ -98,6 +102,7 @@ const GitResolvedPullRequest = Schema.Struct({
   additions: Schema.NullOr(NonNegativeInt),
   deletions: Schema.NullOr(NonNegativeInt),
   changedFiles: Schema.NullOr(NonNegativeInt),
+  provider: Schema.optional(GitHostingProvider),
 });
 export type GitResolvedPullRequest = typeof GitResolvedPullRequest.Type;
 
@@ -413,6 +418,7 @@ const GitStatusPr = Schema.Struct({
   additions: Schema.NullOr(NonNegativeInt),
   deletions: Schema.NullOr(NonNegativeInt),
   changedFiles: Schema.NullOr(NonNegativeInt),
+  provider: Schema.optional(GitHostingProvider),
 });
 
 export const GitStatusResult = Schema.Struct({
