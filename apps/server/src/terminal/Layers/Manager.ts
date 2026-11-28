@@ -2223,12 +2223,10 @@ export class TerminalManagerRuntime extends EventEmitter<TerminalManagerEvents> 
       if (isProviderSessionBusy(session, now)) {
         return Math.max(base, this.processSnapshotObserver?.retryDelayMs() ?? 0);
       }
-      if (session.hasRunningSubprocess) quietMultiplier = Math.min(quietMultiplier, runningMultiplier);
+      if (session.hasRunningSubprocess)
+        quietMultiplier = Math.min(quietMultiplier, runningMultiplier);
     }
-    return Math.max(
-      base * quietMultiplier,
-      this.processSnapshotObserver?.retryDelayMs() ?? 0,
-    );
+    return Math.max(base * quietMultiplier, this.processSnapshotObserver?.retryDelayMs() ?? 0);
   }
 
   private async runSubprocessPollCycle(): Promise<void> {

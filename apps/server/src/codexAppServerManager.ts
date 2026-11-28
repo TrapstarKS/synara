@@ -5857,6 +5857,15 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
         activeTurnId: undefined,
         lastError: undefined,
       });
+      // The native turn/completed never came, so the root still reads running
+      // in the subagent wake state and every later child completion would skip
+      // waking it.
+      const rootThreadId = readResumeThreadId({ resumeCursor: context.session.resumeCursor });
+      const background = rootThreadId ? this.backgroundTurns.get(context) : undefined;
+      if (rootThreadId && background?.states.get(rootThreadId) === "running") {
+        background.states.set(rootThreadId, "ready");
+        background.turnIds.delete(rootThreadId);
+      }
       this.emitEvent({
         id: EventId.makeUnsafe(randomUUID()),
         kind: "notification",

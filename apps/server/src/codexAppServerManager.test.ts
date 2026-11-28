@@ -7269,6 +7269,53 @@ describe("handleServerNotification error normalization", () => {
     },
   );
 
+  it("wakes the parent for a child result after a recovered task_complete", async () => {
+    vi.useFakeTimers();
+    try {
+      const manager = new CodexAppServerManager(undefined, { taskCompleteFallbackGraceMs: 25 });
+      const { context } = createCollabNotificationHarness();
+      (manager as unknown as { sessions: Map<string, unknown> }).sessions.set(
+        String(context.session.threadId),
+        context,
+      );
+      vi.spyOn(
+        manager as unknown as { emitEvent: (...args: unknown[]) => void },
+        "emitEvent",
+      ).mockImplementation(() => {});
+      const sendRequest = vi
+        .spyOn(
+          manager as unknown as { sendRequest: (...args: unknown[]) => Promise<unknown> },
+          "sendRequest",
+        )
+        .mockResolvedValue({});
+      handleServerNotificationForTest(manager, context, {
+        method: "turn/started",
+        params: { threadId: "provider_parent", turn: { id: "turn_parent" } },
+      });
+      // The parent's native turn/completed never arrives; task_complete recovers it.
+      handleServerNotificationForTest(manager, context, {
+        method: "codex/event/task_complete",
+        params: { id: "turn_parent", msg: { type: "task_complete", turn_id: "turn_parent" } },
+      });
+      await vi.advanceTimersByTimeAsync(25);
+      handleServerNotificationForTest(manager, context, {
+        method: "turn/completed",
+        params: { threadId: "child", turn: { id: "child-turn", status: "completed" } },
+      });
+      await vi.advanceTimersByTimeAsync(500);
+      expect(sendRequest).toHaveBeenCalledWith(
+        context,
+        "turn/start",
+        expect.objectContaining({
+          threadId: "provider_parent",
+          turnTrigger: "subagent_completion",
+        }),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each(["new-turn", "user-stop", "session-stop"] as const)(
     "does not auto-resume after %s supersedes the pending child continuation",
     async (action) => {
