@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.0.46] — 2026-11-28
+
+- Synced with upstream Synara, including steering that no longer waits for a running command or subagent to finish.
+- Lower CPU use on Windows terminals, and finished Claude and Codex subagents no longer look stuck as running.
+- Idle Claude sessions stay alive while their 1-hour prompt cache is warm, fixing "The Claude session changed".
+- Settings → Chats: choose how many inactive days before chats auto-archive and how many days after archiving they are permanently deleted, including their generated images. Optionally archive chats when their PR merges or closes, with a per-chat "Never auto-archive" override.
+- Auto-fix chats now also wake for PR reviews, comments from others, merge conflicts and merges.
+- GitLab merge requests appear in the pull request panel and review tab through the glab CLI.
+- Questions left open by a restart can still be answered; the answer is sent as a new message.
+- Clear guidance for oversized requests (HTTP 413) and folder permission errors (EPERM).
+- Code highlighting moved off the main thread for the editor, streaming code blocks highlight only new text, and the diff renderer was upgraded.
+- Less database work: SQLite maintenance runs at most daily, one-off statements stay out of the statement cache, and a redundant index was dropped.
+
 ## [1.0.45] — 2026-11-24
 
 - Fixed the Claude cache ring repeatedly asking for another turn when enabling keep-warm on an active session.
