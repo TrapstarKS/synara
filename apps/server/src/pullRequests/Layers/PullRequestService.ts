@@ -1,7 +1,9 @@
 import type { OrchestrationProject, PullRequestDetail } from "@synara/contracts";
 import { Effect, Layer, Scope } from "effect";
 
+import { GitCore } from "../../git/Services/GitCore";
 import { GitHubCli, type GitHubCliShape } from "../../git/Services/GitHubCli";
+import { GitLabCli } from "../../git/Services/GitLabCli";
 import {
   GITHUB_ITEM_DETAIL_CACHE_TTL_MS,
   githubItemCacheKey,
@@ -17,7 +19,11 @@ import {
 } from "../../persistence/Services/ProjectPullRequestPins";
 import { makeKeyedSingleFlightCache } from "../KeyedSingleFlightCache";
 import { liveProjectFromShell, makeProjectRepositoryAccess } from "../projectRepositoryAccess";
-import { makePullRequestOperations } from "../pullRequestOperations";
+import {
+  makePullRequestOperations,
+  type PullRequestGitLabDependencies,
+} from "../pullRequestOperations";
+import { resolveGitLabRepositories } from "../repositoryResolution";
 import { PullRequestService, type PullRequestServiceShape } from "../Services/PullRequestService";
 
 const PULL_REQUEST_MERGE_CAPABILITIES_CACHE_MAX_ENTRIES = 64;
@@ -30,6 +36,8 @@ export interface PullRequestServiceDependencies {
   readonly listProjects: () => Effect.Effect<ReadonlyArray<OrchestrationProject>, unknown>;
   /** Repository inventory, read queue, and snapshot invalidation shared with the inbox. */
   readonly inbox: GitHubInboxSharedReads;
+  /** Optional GitLab merge request reads and actions, keyed by `host/group/project`. */
+  readonly gitlab?: PullRequestGitLabDependencies;
 }
 
 export const makePullRequestService = (
@@ -80,6 +88,7 @@ export const makePullRequestService = (
 
     const operations = makePullRequestOperations({
       github: dependencies.github,
+      ...(dependencies.gitlab ? { gitlab: dependencies.gitlab } : {}),
       pins: dependencies.pins,
       findProject: access.findProject,
       validateRepository: access.validateRepository,
@@ -105,8 +114,15 @@ export const PullRequestServiceLive = Layer.effect(
     const pins = yield* ProjectPullRequestPins;
     const projection = yield* ProjectionSnapshotQuery;
     const inbox = yield* GitHubInboxService;
+    const git = yield* GitCore;
+    const gitlab = yield* GitLabCli;
     return yield* makePullRequestService({
       github,
+      gitlab: {
+        cli: gitlab,
+        resolveProjectRepositories: (project) =>
+          resolveGitLabRepositories(git, project.workspaceRoot),
+      },
       pins,
       listProjects: () =>
         projection

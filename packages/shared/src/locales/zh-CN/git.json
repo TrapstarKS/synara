@@ -316,5 +316,13 @@
   "checkpointDiffUnavailable": "检查点差异不可用。",
   "diffRefreshDelayed": "差异刷新已延迟。",
   "diffRefreshing": "正在刷新差异…",
-  "closeSourceControl": "关闭源代码管理"
+  "closeSourceControl": "关闭源代码管理",
+  "openInGitLab": "在 GitLab 中打开",
+  "onGitLab": "GitLab 上的 {{value0}}",
+  "couldNotOpenGitLab": "无法打开 GitLab",
+  "gitLabCLIIsRequired": "需要 GitLab CLI",
+  "signInToGitLabCLI": "登录 GitLab CLI",
+  "synaraReadsGitLabDataOnlyThroughTheGlabCLI": "Synara 仅通过 glab CLI 读取 GitLab 合并请求。请安装 glab CLI，然后重新打开此视图。",
+  "authenticateTheGitLabCLIInATerminalThenRetry": "请在终端中登录 GitLab CLI，然后重试。",
+  "gitLabAgentHandoffUnavailable": "GitLab 暂不支持交给智能体处理"
 }

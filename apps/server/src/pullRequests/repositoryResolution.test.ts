@@ -2,7 +2,7 @@ import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 
 import type { ExecuteGitInput, GitCoreShape } from "../git/Services/GitCore";
-import { resolveGitHubRepositories } from "./repositoryResolution";
+import { resolveGitHubRepositories, resolveGitLabRepositories } from "./repositoryResolution";
 
 function makeGit(input: {
   branchExitCode?: number;
@@ -146,5 +146,21 @@ describe("resolveGitHubRepositories", () => {
     await expect(Effect.runPromise(resolveGitHubRepositories(git, "/tmp/project"))).rejects.toThrow(
       "No such remote",
     );
+  });
+});
+
+describe("resolveGitLabRepositories", () => {
+  it("returns only GitLab remotes, deduplicated case-insensitively", async () => {
+    const git = makeGit({
+      urls: {
+        origin: "git@gitlab.example.org:team/sub/widgets.git",
+        mirror: "https://GITLAB.example.org/team/sub/widgets",
+        upstream: "https://github.com/acme/widgets.git",
+      },
+    });
+
+    await expect(
+      Effect.runPromise(resolveGitLabRepositories(git, "/tmp/project")),
+    ).resolves.toEqual([{ host: "gitlab.example.org", path: "team/sub/widgets" }]);
   });
 });

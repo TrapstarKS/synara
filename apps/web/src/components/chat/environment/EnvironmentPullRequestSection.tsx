@@ -25,6 +25,7 @@ import type {
 } from "@synara/contracts";
 import { githubAvatarUrlForLogin } from "@synara/shared/githubAvatar";
 import { parseGitHubRepositoryNameWithOwnerFromPullRequestUrl } from "@synara/shared/githubRepository";
+import { gitLabRepositoryKey, parseGitLabMergeRequestUrl } from "@synara/shared/gitlabRepository";
 import {
   compareLinkedPullRequests,
   isPullRequestDismissed,
@@ -78,6 +79,7 @@ import {
   CircleCheckIcon,
   DiffIcon,
   GitHubMarkIcon,
+  GitLabIcon,
   GitMergeConflictIcon,
   GitMergeIcon,
   GitPullRequestClosedIcon,
@@ -451,12 +453,20 @@ export function EnvironmentPullRequestSection({
   const livePr = snapshotQuery.data?.pullRequest ?? null;
   const displayPr = pr?.state === "open" ? (livePr ?? pr) : pr;
 
-  const pullRequestRepository = displayPr
-    ? parseGitHubRepositoryNameWithOwnerFromPullRequestUrl(displayPr.url)
-    : null;
-  const repositoryBelongsToProject = configuredRepositories.some(
-    (repository) => repository.nameWithOwner.toLowerCase() === pullRequestRepository?.toLowerCase(),
-  );
+  // A GitLab merge request comes from this branch's own remote; the server re-checks that the
+  // `host/group/project` key is one of the project's remotes before running glab.
+  const gitLabMergeRequest = displayPr ? parseGitLabMergeRequestUrl(displayPr.url) : null;
+  const pullRequestRepository = gitLabMergeRequest
+    ? gitLabRepositoryKey(gitLabMergeRequest)
+    : displayPr
+      ? parseGitHubRepositoryNameWithOwnerFromPullRequestUrl(displayPr.url)
+      : null;
+  const repositoryBelongsToProject =
+    gitLabMergeRequest !== null ||
+    configuredRepositories.some(
+      (repository) =>
+        repository.nameWithOwner.toLowerCase() === pullRequestRepository?.toLowerCase(),
+    );
   // Merge / Status go through the GitHub-backed PR actions, which are keyed by project +
   // repository. A PR from a repository the project does not own only gets link actions.
   const actionInput: PullRequestDetailInput | null =
@@ -602,7 +612,8 @@ export function EnvironmentPullRequestSection({
         pullRequestInitialTab: initialTab,
       });
     } else {
-      onOpenUrl(initialTab === "code" ? `${displayPr.url}/files` : displayPr.url);
+      const codePath = gitLabMergeRequest ? "/diffs" : "/files";
+      onOpenUrl(initialTab === "code" ? `${displayPr.url}${codePath}` : displayPr.url);
     }
     onClose();
   };
@@ -633,7 +644,7 @@ export function EnvironmentPullRequestSection({
       .catch((error: unknown) => {
         toastManager.add({
           type: "error",
-          title: t("git:couldNotOpenGitHub"),
+          title: gitLabMergeRequest ? t("git:couldNotOpenGitLab") : t("git:couldNotOpenGitHub"),
           description: error instanceof Error ? error.message : t("git:theLinkCouldNotBeOpened"),
         });
       });
@@ -762,7 +773,9 @@ export function EnvironmentPullRequestSection({
     checksToneIcon(checksSummary.tone)
   );
   const rowTitle = settledState
-    ? t("git:onGitHub", { value0: stateLabel })
+    ? gitLabMergeRequest
+      ? t("git:onGitLab", { value0: stateLabel })
+      : t("git:onGitHub", { value0: stateLabel })
     : loading
       ? t("git:loadingChecksAndComments")
       : failed
@@ -835,12 +848,16 @@ export function EnvironmentPullRequestSection({
               <LinkIcon className={MENU_ICON_CLASS_NAME} aria-hidden />
             </MenuItem>
             <MenuItem
-              aria-label={t("git:openInGitHub")}
-              title={t("git:openInGitHub")}
+              aria-label={gitLabMergeRequest ? t("git:openInGitLab") : t("git:openInGitHub")}
+              title={gitLabMergeRequest ? t("git:openInGitLab") : t("git:openInGitHub")}
               className={MENU_INLINE_ACTION_CLASS_NAME}
               onClick={openInGitHub}
             >
-              <GitHubMarkIcon className={MENU_ICON_CLASS_NAME} aria-hidden />
+              {gitLabMergeRequest ? (
+                <GitLabIcon className={MENU_ICON_CLASS_NAME} aria-hidden />
+              ) : (
+                <GitHubMarkIcon className={MENU_ICON_CLASS_NAME} aria-hidden />
+              )}
             </MenuItem>
           </div>
           <MenuItem onClick={() => openPullRequest("code")}>

@@ -316,5 +316,13 @@
   "checkpointDiffUnavailable": "La diferencia del punto de control no está disponible.",
   "diffRefreshDelayed": "La actualización de diferencias se ha retrasado.",
   "diffRefreshing": "Actualizando diferencias...",
-  "closeSourceControl": "Cerrar control de código fuente"
+  "closeSourceControl": "Cerrar control de código fuente",
+  "openInGitLab": "Abrir en GitLab",
+  "onGitLab": "{{value0}} en GitLab",
+  "couldNotOpenGitLab": "No se pudo abrir GitLab",
+  "gitLabCLIIsRequired": "Se necesita la CLI de GitLab",
+  "signInToGitLabCLI": "Iniciar sesión en la CLI de GitLab",
+  "synaraReadsGitLabDataOnlyThroughTheGlabCLI": "Synara solo lee merge requests de GitLab mediante la CLI glab. Instálala y vuelve a abrir esta vista.",
+  "authenticateTheGitLabCLIInATerminalThenRetry": "Autentica la CLI de GitLab en una terminal y vuelve a intentarlo.",
+  "gitLabAgentHandoffUnavailable": "Enviar a un agente aún no está disponible para GitLab"
 }
