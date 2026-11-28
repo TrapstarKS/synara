@@ -12,6 +12,7 @@ import { normalizeLineEndings } from "@synara/shared/text";
 import { useMemo, useRef, useState, type RefObject } from "react";
 
 import { buildDiffPanelUnsafeCSS, resolveDiffThemeName } from "~/lib/diffRendering";
+import { DiffWorkerPoolProvider } from "../DiffWorkerPoolProvider";
 import { CodeEditBoundary } from "./CodeEditBoundary";
 import type { CodeDiffEditorPaneProps } from "./CodeDiffEditorPane";
 import type { CodeEditorPaneProps } from "./CodeEditorPane";
@@ -107,7 +108,10 @@ export function PierreCodeEditorPane(props: CodeEditorPaneProps) {
       className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
       onKeyDownCapture={saveKeyDownHandler}
     >
-      <CodeEditBoundary>{content}</CodeEditBoundary>
+      {/* Whole-file highlighting runs in the shared worker pool, off the main thread. */}
+      <DiffWorkerPoolProvider>
+        <CodeEditBoundary>{content}</CodeEditBoundary>
+      </DiffWorkerPoolProvider>
     </div>
   );
 }
@@ -189,11 +193,13 @@ export function PierreCodeDiffEditorPane(props: CodeDiffEditorPaneProps) {
       className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
       onKeyDownCapture={saveKeyDownHandler}
     >
-      <CodeEditBoundary>
-        {/* diffStyle is effectively mount-time config on FileDiff, so a layout
+      <DiffWorkerPoolProvider>
+        <CodeEditBoundary>
+          {/* diffStyle is effectively mount-time config on FileDiff, so a layout
             switch must remount the instance (same treatment as the diff panel). */}
-        {content}
-      </CodeEditBoundary>
+          {content}
+        </CodeEditBoundary>
+      </DiffWorkerPoolProvider>
     </div>
   );
 }
