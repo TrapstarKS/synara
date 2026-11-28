@@ -4077,7 +4077,7 @@ describe("ClaudeAdapterLive", () => {
       const adapter = yield* ClaudeAdapter;
       const completedFiber = yield* adapter.streamEvents.pipe(
         Stream.filter((event) => event.type === "task.completed"),
-        Stream.take(2),
+        Stream.take(3),
         Stream.runCollect,
         Effect.forkChild,
       );
@@ -4110,6 +4110,18 @@ describe("ClaudeAdapterLive", () => {
       // bg-lost's bookend never arrives; leaving the level must settle it once.
       level("lvl-2", []);
       level("lvl-3", []);
+      // The SDK can publish an empty level before the bookend. A bookend that does
+      // arrive late still reports the real outcome over the settled one.
+      harness.query.emit({
+        type: "system",
+        subtype: "task_notification",
+        task_id: "bg-lost",
+        status: "failed",
+        output_file: "",
+        summary: "late",
+        session_id: "sdk-session-bg",
+        uuid: "bg-lost-late",
+      } as unknown as SDKMessage);
 
       const completed = Array.from(yield* Fiber.join(completedFiber));
       assert.deepEqual(
@@ -4119,6 +4131,7 @@ describe("ClaudeAdapterLive", () => {
         [
           ["bg-notified", "completed"],
           ["bg-lost", "completed"],
+          ["bg-lost", "failed"],
         ],
       );
     }).pipe(
