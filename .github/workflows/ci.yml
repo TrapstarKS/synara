@@ -80,7 +80,7 @@ jobs:
           scope: "static"
 
       - name: Verify CI contracts
-        run: node --test .github/scripts/ci-contracts.test.mjs .github/scripts/fork-workflows.test.mjs
+        run: node --test .github/scripts/ci-contracts.test.mjs .github/scripts/fork-workflows.test.mjs .github/scripts/ci-audit.test.mjs .github/scripts/pr-labels.test.mjs
 
       # Independent checks share the installed workspace; parallel waits for all
       # of them and fails the lane if any check fails, with separate step logs.
@@ -267,6 +267,15 @@ jobs:
         run: |
           test -f apps/desktop/dist-electron/preload.js
           grep -nE "desktopBridge|getWsUrl|PICK_FOLDER_CHANNEL|wsUrl" apps/desktop/dist-electron/preload.js
+
+      - name: Verify server performance budgets
+        if: steps.changes.outputs.code == 'true'
+        run: node scripts/check-server-perf-budgets.ts
+
+      - name: Enforce job budget
+        env:
+          CI_JOB_BUDGET_SECONDS: "285"
+        run: node .github/scripts/job-budget.mjs
 
   # Aggregate only: no checkout, install, build or test execution.
   # Preserve the branch-protection display name and always() failure handling.
