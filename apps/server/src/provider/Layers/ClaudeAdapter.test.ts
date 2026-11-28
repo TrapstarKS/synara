@@ -26,6 +26,7 @@ import {
 } from "@synara/contracts";
 import { assert, describe, it } from "@effect/vitest";
 import { assessClaudeCache } from "@synara/shared/claudeCache";
+import { REQUEST_TOO_LARGE_ERROR_MESSAGE } from "@synara/shared/errorMessages";
 import {
   Cause,
   Deferred,
@@ -4076,7 +4077,7 @@ describe("ClaudeAdapterLive", () => {
       const adapter = yield* ClaudeAdapter;
       const completedFiber = yield* adapter.streamEvents.pipe(
         Stream.filter((event) => event.type === "task.completed"),
-        Stream.take(2),
+        Stream.take(3),
         Stream.runCollect,
         Effect.forkChild,
       );
@@ -4109,6 +4110,18 @@ describe("ClaudeAdapterLive", () => {
       // bg-lost's bookend never arrives; leaving the level must settle it once.
       level("lvl-2", []);
       level("lvl-3", []);
+      // The SDK can publish an empty level before the bookend. A bookend that does
+      // arrive late still reports the real outcome over the settled one.
+      harness.query.emit({
+        type: "system",
+        subtype: "task_notification",
+        task_id: "bg-lost",
+        status: "failed",
+        output_file: "",
+        summary: "late",
+        session_id: "sdk-session-bg",
+        uuid: "bg-lost-late",
+      } as unknown as SDKMessage);
 
       const completed = Array.from(yield* Fiber.join(completedFiber));
       assert.deepEqual(
@@ -4118,6 +4131,7 @@ describe("ClaudeAdapterLive", () => {
         [
           ["bg-notified", "completed"],
           ["bg-lost", "completed"],
+          ["bg-lost", "failed"],
         ],
       );
     }).pipe(
@@ -6579,6 +6593,37 @@ await agent("Draft the spec", { label: "delta-agent", phase: "Two" });
       );
     },
   );
+
+  it.effect("names the fix when Claude rejects a request as too large (HTTP 413)", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const { observed } = yield* startEdgeBlockTurn(harness);
+      harness.query.emit({
+        type: "assistant",
+        error: "invalid_request",
+        session_id: "sdk-edge-block",
+        uuid: "assistant-too-large",
+        parent_tool_use_id: null,
+        message: {
+          id: "message-too-large",
+          model: "<synthetic>",
+          content: [{ type: "text", text: "API Error: 413 Request Entity Too Large" }],
+        },
+      } as unknown as SDKMessage);
+      emitSuccessResult(harness.query, "sdk-edge-block", "result-too-large", {});
+      const completed = yield* observed.next("turn.completed");
+
+      assert.equal(completed.type, "turn.completed");
+      if (completed.type === "turn.completed") {
+        assert.equal(completed.payload.state, "failed");
+        assert.equal(completed.payload.httpStatus, 413);
+        assert.equal(completed.payload.errorMessage, REQUEST_TOO_LARGE_ERROR_MESSAGE);
+      }
+    }).pipe(
+      Effect.provideService(Random.Random, makeDeterministicRandomService()),
+      Effect.provide(harness.layer),
+    );
+  });
 
   it.effect("settles a Cloudflare-blocked turn stopped while its retry waits", () => {
     const harness = makeHarness({ edgeBlockRetryDelaysMs: [1_000] });

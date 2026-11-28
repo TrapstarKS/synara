@@ -466,6 +466,7 @@
   "composerPendingUserInputPanel_pickHint": "pick",
   "composerPendingUserInputPanel_nextHint": "next",
   "composerPendingUserInputPanel_submitHint": "submit",
+  "composerPendingUserInputPanel_answerByMessage": "The session restarted, so your answer will be sent as a new message.",
   "timeline_sentViaAutomation": "Sent via Automation",
   "startingMicrophone": "Starting microphone",
   "subagent3": "Subagent {{number}}",

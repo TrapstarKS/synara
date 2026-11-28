@@ -32167,6 +32167,85 @@ describe("ProviderCommandReactor", () => {
     expect(harness.respondToUserInput).toHaveBeenCalledTimes(1);
   });
 
+  it("answers a question that survived a restart as a new message quoting it", async () => {
+    const harness = await createHarness();
+    const now = new Date().toISOString();
+    const threadId = ThreadId.makeUnsafe("thread-1");
+    const requestId = asApprovalRequestId("user-input-restart-1");
+
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.activity.append",
+        commandId: CommandId.makeUnsafe("cmd-user-input-request-restart"),
+        threadId,
+        activity: {
+          id: EventId.makeUnsafe("activity-user-input-request-restart"),
+          tone: "info",
+          kind: "user-input.requested",
+          summary: "User input requested",
+          payload: {
+            requestId,
+            questions: [
+              {
+                id: "scope",
+                header: "Scope",
+                question: "Which files should change?",
+                options: [{ label: "Only src", description: "Keep tests as they are" }],
+              },
+              { id: "extra", header: "Extra", question: "Anything else?", options: [] },
+            ],
+          },
+          turnId: null,
+          createdAt: now,
+        },
+        createdAt: now,
+      }),
+    );
+    const rows = await Effect.runPromise(
+      harness.pendingInteractionRepository.listUnsettled({ threadId }),
+    );
+    for (const command of planRestartTurnReconciliation({
+      threads: [{ id: threadId, runtimeMode: "full-access", session: null, latestTurn: null }],
+      pendingInteractions: rows,
+      now,
+    })) {
+      await Effect.runPromise(harness.engine.dispatch(command));
+    }
+
+    const respond = (commandId: string) =>
+      Effect.runPromise(
+        harness.engine.dispatch({
+          type: "thread.user-input.respond",
+          commandId: CommandId.makeUnsafe(commandId),
+          threadId,
+          requestId,
+          answers: { scope: "Only src" },
+          createdAt: now,
+        }),
+      );
+    await respond("cmd-user-input-respond-after-restart");
+    await waitFor(() => harness.sendTurn.mock.calls.length === 1);
+    expect(harness.sendTurn.mock.calls[0]?.[0].input).toContain(
+      "Which files should change?\nOnly src",
+    );
+    expect(harness.sendTurn.mock.calls[0]?.[0].input).not.toContain("Anything else?");
+    expect(harness.respondToUserInput).not.toHaveBeenCalled();
+    const thread = (await Effect.runPromise(harness.engine.getReadModel())).threads.find(
+      (entry) => entry.id === threadId,
+    );
+    expect(
+      thread?.activities.some(
+        (activity) =>
+          activity.kind === "user-input.resolved" &&
+          (activity.payload as { requestId?: string }).requestId === requestId,
+      ),
+    ).toBe(true);
+
+    await respond("cmd-user-input-respond-after-restart-again");
+    await harness.drain();
+    expect(harness.sendTurn).toHaveBeenCalledTimes(1);
+  });
+
   it("does not forward approval responses without a durable pending claim", async () => {
     const harness = await createHarness();
     const now = new Date().toISOString();

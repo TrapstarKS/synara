@@ -109,6 +109,10 @@ import {
 } from "@synara/shared/model";
 import { buildClaudeSubagentPrompt } from "@synara/shared/agentMentions";
 import { assessClaudeCache } from "@synara/shared/claudeCache";
+import {
+  isRequestTooLargeText,
+  REQUEST_TOO_LARGE_ERROR_MESSAGE,
+} from "@synara/shared/errorMessages";
 import { approvalSessionGrantWidensSessionPolicy } from "@synara/shared/approvalSessionGrant";
 import { approvalRequestKindFromRequestType } from "@synara/shared/threadSummary";
 import { nonEmptyTrimmed } from "@synara/shared/text";
@@ -5266,7 +5270,12 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
         const edgeBlocked =
           message.error !== undefined && isClaudeEdgeBlockedError(message.error, errorText);
         if (message.error && context.turnState) {
+          const httpStatus = edgeBlocked ? 403 : claudeApiErrorStatus(errorText);
+          // A 413 is synthetic "API Error:" text too, but resending the same history
+          // fails identically, so it must surface instead of passing as a refusal.
+          const requestTooLarge = httpStatus === 413 || isRequestTooLargeText(errorText);
           const refusal =
+            !requestTooLarge &&
             syntheticApiError &&
             message.error === "invalid_request" &&
             (message.message?.stop_reason === "refusal" ||
@@ -5277,7 +5286,6 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
                     typeof block.text === "string" &&
                     isProviderApiErrorText(block.text),
                 )));
-          const httpStatus = edgeBlocked ? 403 : claudeApiErrorStatus(errorText);
           context.turnState = {
             ...context.turnState,
             assistantError: {
@@ -5288,7 +5296,13 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
                       context.turnState.edgeBlockRetry?.attempts ?? 0,
                     ),
                   }
-                : { code: message.error, message: claudeAssistantErrorMessage(message.error) }),
+                : {
+                    code: message.error,
+                    // The curated message hides the API text; a 413 names its own fix.
+                    message: requestTooLarge
+                      ? REQUEST_TOO_LARGE_ERROR_MESSAGE
+                      : claudeAssistantErrorMessage(message.error),
+                  }),
               ...(httpStatus !== undefined ? { httpStatus } : {}),
               ...(refusal ? { refusal: true } : {}),
             },

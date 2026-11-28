@@ -817,6 +817,61 @@ describe("derivePendingUserInputs", () => {
     ).toEqual([]);
   });
 
+  it("keeps a restart-settled question answerable by message until it is resolved", () => {
+    const requested = makeActivity({
+      id: "user-input-restart",
+      createdAt: "2026-02-23T00:00:01.000Z",
+      kind: "user-input.requested",
+      summary: "User input requested",
+      tone: "info",
+      payload: {
+        requestId: "req-settlement",
+        lifecycleGeneration: "generation-settlement",
+        questions: [
+          {
+            id: "mode",
+            header: "Mode",
+            question: "Which mode?",
+            options: [{ label: "safe", description: "Use safe mode" }],
+          },
+        ],
+      },
+    });
+    const settled = makeActivity({
+      id: "user-input-restart-settled",
+      createdAt: "2026-02-23T00:00:02.000Z",
+      kind: "provider.user-input.respond.failed",
+      summary: "Provider user input response failed",
+      tone: "error",
+      payload: {
+        requestId: "req-settlement",
+        lifecycleGeneration: "generation-settlement",
+        detail: "Unknown pending user-input request: req-settlement",
+        answerByMessage: true,
+      },
+    });
+    const resolved = makeActivity({
+      id: "user-input-restart-resolved",
+      createdAt: "2026-02-23T00:00:03.000Z",
+      kind: "user-input.resolved",
+      summary: "User input submitted",
+      tone: "info",
+      payload: { requestId: "req-settlement", answers: { mode: "safe" } },
+    });
+    const rows = [makePendingInteraction("userInput", "confirmed")];
+    const options = {
+      authoritativeHasPending: false,
+      latestTurnId: undefined,
+      includeAnswerByMessage: true,
+    };
+
+    expect(derivePendingUserInputs([requested, settled], rows, options)).toMatchObject([
+      { requestId: "req-settlement", answerByMessage: true },
+    ]);
+    expect(derivePendingUserInputs([requested, settled], rows)).toEqual([]);
+    expect(derivePendingUserInputs([requested, settled, resolved], rows, options)).toEqual([]);
+  });
+
   it("tracks open structured prompts and removes resolved ones", () => {
     const activities: OrchestrationThreadActivity[] = [
       makeActivity({

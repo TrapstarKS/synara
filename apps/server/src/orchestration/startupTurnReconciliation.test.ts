@@ -186,6 +186,33 @@ describe("planRestartTurnReconciliation", () => {
     },
   );
 
+  it.each([
+    ["a regular thread", "regular", null, { answerByMessage: true }],
+    ["a native subagent thread", "subagent:child", "provider_native", {}],
+  ] as const)(
+    "keeps questions in %s answerable by message after a restart",
+    (_, id, source, flag) => {
+      const interaction = (interactionKind: "approval" | "userInput") => ({
+        interactionKind,
+        requestId: ApprovalRequestId.makeUnsafe(`${interactionKind}-1`),
+        lifecycleGeneration: null,
+        status: "pending" as const,
+        createdAt: "2026-06-13T09:00:01.000Z",
+      });
+      const thread = makeThread(id, {
+        creationSource: source,
+        pendingInteractions: [interaction("approval"), interaction("userInput")],
+      });
+      const payloads = planRestartTurnReconciliation({ threads: [thread], now: NOW }).map(
+        (command) => (command.type === "thread.activity.append" ? command.activity.payload : null),
+      );
+      expect(payloads).toEqual([
+        expect.not.objectContaining({ answerByMessage: true }),
+        { detail: expect.any(String), requestId: "userInput-1", ...flag },
+      ]);
+    },
+  );
+
   it("does not replay stale activities when a present projection is empty", () => {
     const thread = makeThread("projected-empty", {
       session: makeSession("projected-empty", { status: "ready", activeTurnId: null }),

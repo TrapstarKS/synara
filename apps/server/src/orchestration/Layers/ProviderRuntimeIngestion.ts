@@ -39,6 +39,7 @@ import {
 } from "effect";
 import * as Semaphore from "effect/Semaphore";
 import { makeDrainableWorker, startDrainableWorkerProducers } from "@synara/shared/DrainableWorker";
+import { withProviderFailureGuidance } from "@synara/shared/errorMessages";
 import { isGroupContainerKind } from "@synara/shared/projectContainers";
 import { providerSupportsNativeTurnSteering } from "@synara/shared/providerMetadata";
 import { isProviderKind } from "@synara/shared/providerInstances";
@@ -3241,8 +3242,11 @@ const make = Effect.gen(function* () {
         if (event.type === "session.state.changed" && event.payload.state === "error") {
           lastError = event.payload.reason ?? lastError ?? "Provider session error";
         } else if (status === "error") {
+          const errorMessage = asString(runtimePayloadRecord(event)?.errorMessage);
           lastError =
-            asString(runtimePayloadRecord(event)?.errorMessage) ?? lastError ?? "Turn failed";
+            (errorMessage && withProviderFailureGuidance(errorMessage)) ??
+            lastError ??
+            "Turn failed";
         } else if (status === "ready" || status === "interrupted") {
           lastError = null;
         }
@@ -4093,8 +4097,9 @@ const make = Effect.gen(function* () {
       }
 
       if (event.type === "runtime.error") {
-        const runtimeErrorMessage =
-          asString(runtimePayloadRecord(event)?.message) ?? "Provider runtime error";
+        const runtimeErrorMessage = withProviderFailureGuidance(
+          asString(runtimePayloadRecord(event)?.message) ?? "Provider runtime error",
+        );
         const erroredTurnId = eventTurnId ?? activeTurnId ?? undefined;
 
         if (erroredTurnId) {
