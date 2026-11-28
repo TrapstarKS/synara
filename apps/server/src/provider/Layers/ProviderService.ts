@@ -5576,6 +5576,16 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
             return;
           }
         }
+        // Claude's 1-hour cache outlives the idle window. Retiring the runtime
+        // first leaves keep-warm offered but unusable ("session changed").
+        const cacheWarmUntil = adapter.claudeCacheWarmUntil
+          ? yield* adapter.claudeCacheWarmUntil(threadId)
+          : undefined;
+        if (cacheWarmUntil !== undefined && cacheWarmUntil > Date.now() + 60_000) {
+          if (isRuntimeIdleGenerationCurrent(threadId, generation))
+            scheduleRuntimeIdleStop(threadId);
+          return;
+        }
         if (!isRuntimeIdleGenerationCurrent(threadId, generation)) {
           return;
         }

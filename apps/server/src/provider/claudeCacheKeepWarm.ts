@@ -22,6 +22,11 @@ function anchor(observation: ClaudeCacheObservation | undefined): number {
   return Date.parse(observation.lastWarmRefreshAt ?? observation.cacheReferenceAt ?? "");
 }
 
+/** When a verified 1-hour Claude prompt cache expires, or NaN when unknown. */
+export function claudeCacheWarmUntil(observation: ClaudeCacheObservation | undefined): number {
+  return anchor(observation) + hour;
+}
+
 export class ClaudeCacheKeepWarm {
   private until = 0;
   private lastRefreshAt: string | null = null;

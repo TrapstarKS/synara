@@ -1,4 +1,8 @@
-import { ClaudeCacheKeepWarm, type ClaudeWarmQuery } from "../claudeCacheKeepWarm.ts";
+import {
+  ClaudeCacheKeepWarm,
+  claudeCacheWarmUntil as warmUntilOf,
+  type ClaudeWarmQuery,
+} from "../claudeCacheKeepWarm.ts";
 import { providerProcessPriorityEnabled } from "../../providerProcessPriority";
 import { claudeTurnResultUsage, type ClaudeResultUsageBaseline } from "../claudeResultUsage.ts";
 import {
@@ -8359,6 +8363,17 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
         return ownsSession() ? result : null;
       });
 
+    const claudeCacheWarmUntil: NonNullable<ClaudeAdapterShape["claudeCacheWarmUntil"]> = (
+      threadId,
+    ) =>
+      Effect.sync(() => {
+        const context = sessions.get(threadId);
+        if (!context || context.stopped || !context.hasObservedCacheRequest || context.subagentRefs)
+          return undefined;
+        const until = warmUntilOf(context.cacheObservation);
+        return Number.isFinite(until) ? until : undefined;
+      });
+
     const claudeCacheKeepWarm: NonNullable<ClaudeAdapterShape["claudeCacheKeepWarm"]> = (
       threadId,
       hours,
@@ -9969,6 +9984,7 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
       prepareSessionReplacement,
       getClaudeCacheObservation,
       claudeCacheKeepWarm,
+      claudeCacheWarmUntil,
       readWorkspaceFile,
       startClaudeCompaction,
       cancelClaudeCompactionDiscovery,

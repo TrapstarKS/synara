@@ -380,6 +380,12 @@ export interface ProviderAdapterShape<TError> {
     threadId: ThreadId,
   ) => Effect.Effect<ClaudeCacheObservation | undefined, TError>;
 
+  /**
+   * Expiry (epoch ms) of the live session's verified 1-hour prompt cache. Idle
+   * retirement waits for it so keep-warm stays available while the cache is warm.
+   */
+  readonly claudeCacheWarmUntil?: (threadId: ThreadId) => Effect.Effect<number | undefined>;
+
   /** Read or configure Claude's bounded keep-warm lease on an already-live session. */
   readonly claudeCacheKeepWarm?: (
     threadId: ThreadId,
