@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.0.51] — 2026-11-29
+
+- Picking the auto-compact window that matches your Settings default (for example 400k) no longer snaps back to 200k in the composer, and new messages use it.
+
 ## [1.0.50] — 2026-11-28
 
 - Changing the Claude auto-compact window while Claude is busy now takes effect: the session restarts with the new window on the next message after the busy turn, instead of keeping the old one for good.

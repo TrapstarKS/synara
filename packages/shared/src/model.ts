@@ -510,11 +510,14 @@ export function getProviderOptionDescriptors(input: {
       override &&
       descriptor.options.some((option) => option.id === override)
     ) {
+      // The baked current value is the stock default too; the selection, when
+      // present, replaces it below.
       resolvedDescriptor = {
         ...descriptor,
         options: descriptor.options.map(({ isDefault: _isDefault, ...option }) =>
           option.id === override ? { ...option, isDefault: true as const } : option,
         ),
+        currentValue: override,
       };
     }
     return withProviderOptionCurrentValue(

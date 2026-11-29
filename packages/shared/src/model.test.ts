@@ -674,6 +674,7 @@ describe("context window helpers", () => {
           ? autoCompact.options.filter((option) => option.isDefault).map((option) => option.id)
           : null,
       ).toEqual(["400k"]);
+      expect(autoCompact?.currentValue).toBe("400k");
     } finally {
       setAutoCompactWindowDefaultOverride(null);
     }
