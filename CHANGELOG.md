@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.0.50] — 2026-11-28
+
+- Changing the Claude auto-compact window while Claude is busy now takes effect: the session restarts with the new window on the next message after the busy turn, instead of keeping the old one for good.
+- Changing the default auto-compact window in Settings now also restarts chats started under the old default on their next message.
+
 ## [1.0.49] — 2026-11-28
 
 - The composer's auto-compact menu now marks the default chosen in Settings (for example "400k (default)") instead of always marking 200k.

@@ -883,6 +883,32 @@ function claudeSpawnProfile(selection: Extract<ModelSelection, { provider: "clau
   } satisfies ClaudeSpawnProfile;
 }
 
+// An unset window means the current default, which the user can change while a
+// session runs.
+function effectiveClaudeAutoCompactWindow(
+  selection: Extract<ModelSelection, { provider: "claudeAgent" }>,
+): string | undefined {
+  return (
+    normalizeClaudeModelOptions(selection.model, selection.options)?.autoCompactWindow ??
+    getDefaultAutoCompactWindow(getModelCapabilities("claudeAgent", selection.model)) ??
+    undefined
+  );
+}
+
+/**
+ * Pins `selection` to the auto-compact window `source` runs with, so a cached
+ * session selection keeps meaning the window that session was spawned with.
+ */
+export function pinClaudeAutoCompactWindow(
+  selection: ModelSelection,
+  source: ModelSelection = selection,
+): ModelSelection {
+  if (selection.provider !== "claudeAgent" || source.provider !== "claudeAgent") return selection;
+  const autoCompactWindow = effectiveClaudeAutoCompactWindow(source);
+  if (!autoCompactWindow) return selection;
+  return { ...selection, options: { ...selection.options, autoCompactWindow } };
+}
+
 /** Restart only for spawn-fixed settings; resume preserves identity, not guaranteed cache hits. */
 export function claudeSelectionRequiresRestart(
   previous: ModelSelection | undefined,

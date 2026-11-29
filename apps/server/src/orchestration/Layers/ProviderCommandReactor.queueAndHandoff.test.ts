@@ -2540,6 +2540,53 @@ describe("ProviderCommandReactor", () => {
     });
   }
 
+  it("retries a deferred Claude auto-compact change on the next turn", async () => {
+    const harness = await createHarness({
+      threadModelSelection: { provider: "claudeAgent", model: "claude-fable-5-1" },
+    });
+    const threadId = ThreadId.makeUnsafe("thread-1");
+    const createdAt = new Date().toISOString();
+    const send = (id: string) =>
+      harness.engine.dispatch({
+        type: "thread.turn.start",
+        commandId: CommandId.makeUnsafe(id),
+        threadId,
+        message: { messageId: asMessageId(id), role: "user", text: "continue", attachments: [] },
+        interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+        runtimeMode: "approval-required",
+        createdAt,
+        modelSelection: {
+          provider: "claudeAgent" as const,
+          model: "claude-fable-5-1",
+          ...(id === "bootstrap-window" ? {} : { options: { autoCompactWindow: "1m" } }),
+        },
+      });
+    await Effect.runPromise(send("bootstrap-window"));
+    await waitFor(() => harness.sendTurn.mock.calls.length === 1);
+    await harness.drain();
+    harness.startSession.mockClear();
+    harness.startSession.mockImplementationOnce(() =>
+      Effect.fail(
+        new ProviderAdapterValidationError({
+          provider: "claudeAgent",
+          operation: "session/reconfigure",
+          issue: "Wait for Claude's active turn, shared tasks, approvals and questions to finish.",
+        }),
+      ),
+    );
+    await Effect.runPromise(send("window-busy"));
+    await waitFor(() => harness.sendTurn.mock.calls.length === 2);
+    await harness.drain();
+    // The busy session keeps its spawned window for this turn.
+    expect(JSON.stringify(harness.sendTurn.mock.calls[1]?.[0]?.modelSelection)).not.toContain(
+      '"1m"',
+    );
+    await Effect.runPromise(send("window-idle"));
+    await waitFor(() => harness.sendTurn.mock.calls.length === 3);
+    await harness.drain();
+    expect(harness.startSession).toHaveBeenCalledTimes(2);
+  });
+
   it("defers switching Computer off while Claude still has background work", async () => {
     const registry = makeAgentGatewaySessionRegistry();
     const harness = await createHarness({

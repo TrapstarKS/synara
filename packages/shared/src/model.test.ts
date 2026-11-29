@@ -43,6 +43,7 @@ import {
   getDefaultEffort,
   getProviderOptionDescriptors,
   setAutoCompactWindowDefaultOverride,
+  pinClaudeAutoCompactWindow,
   hasEffortLevel,
   resolveGrokEffortFamily,
 } from "./model";
@@ -963,6 +964,20 @@ describe("claudeSelectionRequiresRestart", () => {
         selection("claude-fable-5", { effort: "max" }),
       ),
     ).toBe(false);
+  });
+
+  it("restarts a session spawned under an older default window", () => {
+    try {
+      const spawned = pinClaudeAutoCompactWindow(selection("claude-opus-4-6", {}));
+      setAutoCompactWindowDefaultOverride("400k");
+      expect(claudeSelectionRequiresRestart(spawned, selection("claude-opus-4-6", {}))).toBe(true);
+      const respawned = pinClaudeAutoCompactWindow(selection("claude-opus-4-6", {}));
+      expect(claudeSelectionRequiresRestart(respawned, selection("claude-opus-4-6", {}))).toBe(
+        false,
+      );
+    } finally {
+      setAutoCompactWindowDefaultOverride(null);
+    }
   });
 
   it("keeps CLI-owned max spawn-fixed when switching from a legacy catalog model", () => {

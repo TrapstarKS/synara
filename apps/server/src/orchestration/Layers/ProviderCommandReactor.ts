@@ -81,7 +81,11 @@ import {
   resolveTailUserMessageEditTarget,
 } from "@synara/shared/conversationEdit";
 import { isTemporaryWorktreeBranch, WORKTREE_BRANCH_PREFIX } from "@synara/shared/git";
-import { claudeSelectionRequiresRestart, resolveApiModelId } from "@synara/shared/model";
+import {
+  claudeSelectionRequiresRestart,
+  pinClaudeAutoCompactWindow,
+  resolveApiModelId,
+} from "@synara/shared/model";
 import { assessClaudeCache } from "@synara/shared/claudeCache";
 import { claudeCacheForModel } from "../../provider/claudeCacheObservation.ts";
 import { providerSupportsNativeTurnSteering } from "@synara/shared/providerMetadata";
@@ -1278,6 +1282,8 @@ const make = Effect.gen(function* () {
   // projected thread metadata so an option changed mid-turn is still compared
   // against the old subprocess configuration before the next turn starts.
   const threadSessionModelSelections = new Map<string, ModelSelection>();
+  const rememberSessionModelSelection = (threadId: string, selection: ModelSelection) =>
+    threadSessionModelSelections.set(threadId, pinClaudeAutoCompactWindow(selection));
   const threadSessionComputerControl = new Map<string, boolean>();
   // `--chrome` is spawn-fixed, so a Claude in Chrome toggle restarts (and
   // resumes) the thread's Claude session on its next turn.
@@ -1297,7 +1303,7 @@ const make = Effect.gen(function* () {
   const seedThreadModelSelections = orchestrationEngine.getReadModel().pipe(
     Effect.map((snapshot) => {
       for (const thread of snapshot.threads) {
-        threadSessionModelSelections.set(thread.id, thread.modelSelection);
+        rememberSessionModelSelection(thread.id, thread.modelSelection);
       }
     }),
   );
@@ -3419,10 +3425,15 @@ const make = Effect.gen(function* () {
         yield* Effect.logInfo("provider command reactor deferred busy Claude profile restart", {
           threadId,
         });
+        // The live session keeps its window until the restart: send and cache
+        // that window so the next turn still sees the change and restarts.
         return {
           activeSessionBeforeEnsure,
           activeSession: reusableSession,
-          modelSelection: desiredModelSelection,
+          modelSelection: pinClaudeAutoCompactWindow(
+            desiredModelSelection,
+            previousModelSelection ?? thread.modelSelection,
+          ),
           nativeResumeSucceeded: false,
           nativeResumeFailed: false,
           nativeSessionRestarted: false,
@@ -3445,7 +3456,7 @@ const make = Effect.gen(function* () {
       ) {
         freshSessionContextBootstrapThreadIds.add(threadId);
       }
-      threadSessionModelSelections.set(threadId, desiredModelSelection);
+      rememberSessionModelSelection(threadId, desiredModelSelection);
       threadSessionAdditionalDirectories.set(threadId, additionalDirectories);
       if (options?.enableComputerControl !== undefined) {
         threadSessionComputerControl.set(threadId, options.enableComputerControl);
@@ -3534,7 +3545,7 @@ const make = Effect.gen(function* () {
           // that the imported sidechat transcript is model-visible on its first prompt.
           sidechatContextBootstrapThreadIds.add(threadId);
         }
-        threadSessionModelSelections.set(threadId, desiredModelSelection);
+        rememberSessionModelSelection(threadId, desiredModelSelection);
         threadSessionAdditionalDirectories.set(threadId, additionalDirectories);
         threadSessionComputerControl.set(threadId, forkComputerControl);
         threadSessionAutoApproveSynaraTools.set(threadId, autoApproveSynaraTools);
@@ -3637,7 +3648,7 @@ const make = Effect.gen(function* () {
     // Record the exact selection the session was spawned with so later
     // restart-necessity checks compare against the live spawn state even when
     // the spawning dispatch carried no explicit model selection.
-    threadSessionModelSelections.set(threadId, desiredModelSelection);
+    rememberSessionModelSelection(threadId, desiredModelSelection);
     threadSessionAdditionalDirectories.set(threadId, additionalDirectories);
     threadSessionAutoApproveSynaraTools.set(threadId, autoApproveSynaraTools);
     if (options?.enableComputerControl !== undefined) {
@@ -4343,7 +4354,7 @@ const make = Effect.gen(function* () {
         return;
       }
     }
-    threadSessionModelSelections.set(input.threadId, effectiveModelSelection);
+    rememberSessionModelSelection(input.threadId, effectiveModelSelection);
     if (input.dispatchMode !== "steer" && computerControlRestartDeferred !== true) {
       // A fork provisions the parent-derived flag, not this turn's resolved
       // value; a deferred control-only restart provisions nothing yet. In both
@@ -9673,7 +9684,7 @@ const make = Effect.gen(function* () {
             );
     const createdAt = new Date().toISOString();
     if (startFailure === null) {
-      threadSessionModelSelections.set(input.threadId, input.targetModelSelection);
+      rememberSessionModelSelection(input.threadId, input.targetModelSelection);
       if (!preserveAccountContinuation) providerHandoffContextThreadIds.add(input.threadId);
       const endpoints = yield* describeHandoffEndpoints(input);
       // Same metadata a new-thread handoff carries, so surfaces that already
@@ -9846,7 +9857,7 @@ const make = Effect.gen(function* () {
           const thread = yield* resolveThreadShell(event.payload.threadId);
           if (thread && event.payload.session.status !== "stopped") {
             if (!threadSessionModelSelections.has(event.payload.threadId)) {
-              threadSessionModelSelections.set(event.payload.threadId, thread.modelSelection);
+              rememberSessionModelSelection(event.payload.threadId, thread.modelSelection);
             }
             if (!threadProviderOptions.has(event.payload.threadId)) {
               const settings = yield* serverSettings.getSettings;
@@ -9886,7 +9897,7 @@ const make = Effect.gen(function* () {
           return;
         }
         case "thread.created":
-          threadSessionModelSelections.set(event.payload.threadId, event.payload.modelSelection);
+          rememberSessionModelSelection(event.payload.threadId, event.payload.modelSelection);
           return;
         case "thread.deleted":
           // Cancel any queued/promoting turns for the deleted thread BEFORE
