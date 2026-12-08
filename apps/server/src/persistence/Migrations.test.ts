@@ -19,6 +19,7 @@ import SessionSteeringMigration from "./Migrations/145_ProjectionThreadSessionSt
 import ForkSourceMessageMigration from "./Migrations/134_ProjectionThreadsForkSourceMessage.ts";
 import WorkspaceInitializationMigration from "./Migrations/133_ProjectionTurnsWorkspaceInitialization.ts";
 import SpacesMigration from "./Migrations/079_Spaces.ts";
+import AgentGatewayNoticesMigration from "./Migrations/149_AgentGatewayNotices.ts";
 import { SqlitePersistenceMemory } from "./Layers/Sqlite.ts";
 
 const layer = it.layer(Layer.mergeAll(NodeSqliteClient.layerMemory()));
@@ -851,6 +852,7 @@ managedAttachmentsLegacyLayer("managed attachment migration after private migrat
         [165, "AgentGatewayOperationWaves"],
         [166, "DropRedundantThreadMessageCreatedIndex"],
         [167, "PullRequestWatchAutoArchive"],
+        [168, "AgentGatewayNotices"],
       ]);
 
       const tracker = yield* trackerRows(sql);
@@ -970,6 +972,7 @@ managedAttachmentsLegacyLayer("managed attachment migration after private migrat
           { migration_id: 165, name: "AgentGatewayOperationWaves" },
           { migration_id: 166, name: "DropRedundantThreadMessageCreatedIndex" },
           { migration_id: 167, name: "PullRequestWatchAutoArchive" },
+          { migration_id: 168, name: "AgentGatewayNotices" },
         ],
       );
       const groupConfigColumns = yield* sql<{ readonly name: string }>`
@@ -1173,6 +1176,7 @@ agentGatewayRetentionLegacyLayer(
           [165, "AgentGatewayOperationWaves"],
           [166, "DropRedundantThreadMessageCreatedIndex"],
           [167, "PullRequestWatchAutoArchive"],
+          [168, "AgentGatewayNotices"],
         ]);
 
         const columns = yield* sql<{ readonly name: string }>`
@@ -1335,6 +1339,7 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
         [165, "AgentGatewayOperationWaves"],
         [166, "DropRedundantThreadMessageCreatedIndex"],
         [167, "PullRequestWatchAutoArchive"],
+        [168, "AgentGatewayNotices"],
       ]);
 
       const tracker = yield* trackerRows(sql);
@@ -1438,6 +1443,7 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
           [165, "AgentGatewayOperationWaves"],
           [166, "DropRedundantThreadMessageCreatedIndex"],
           [167, "PullRequestWatchAutoArchive"],
+          [168, "AgentGatewayNotices"],
         ],
       );
 
@@ -1595,6 +1601,7 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
         [165, "AgentGatewayOperationWaves"],
         [166, "DropRedundantThreadMessageCreatedIndex"],
         [167, "PullRequestWatchAutoArchive"],
+        [168, "AgentGatewayNotices"],
       ]);
 
       const tracker = yield* trackerRows(sql);
@@ -1694,6 +1701,7 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
           [165, "AgentGatewayOperationWaves"],
           [166, "DropRedundantThreadMessageCreatedIndex"],
           [167, "PullRequestWatchAutoArchive"],
+          [168, "AgentGatewayNotices"],
         ],
       );
       const preservedSpaces = yield* sql<{ readonly spaceId: string }>`
@@ -2392,3 +2400,89 @@ layer("Auto-fix migration replay", (it) => {
       }),
   );
 });
+
+layer("Agent gateway notices migration (M0)", (it) => {
+  it.effect("migration adds notices table idempotently", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ toMigrationInclusive: 168 });
+      yield* AgentGatewayNoticesMigration;
+      yield* AgentGatewayNoticesMigration;
+      assert.deepStrictEqual(yield* tableColumnNames(sql, "agent_gateway_notices"), [
+        "notice_id",
+        "scope",
+        "scope_id",
+        "thread_id",
+        "kind",
+        "dedupe_key",
+        "payload_json",
+        "created_at",
+        "consumed_turn_id",
+      ]);
+      assert.include(
+        yield* tableIndexNames(sql, "agent_gateway_notices"),
+        "idx_agent_gateway_notices_pending",
+      );
+      const waitColumns = yield* tableColumnNames(sql, "agent_gateway_waits");
+      for (const column of ["delivery_attempts", "deadline_at", "anchor_turn_id"]) {
+        assert.strictEqual(waitColumns.filter((name) => name === column).length, 1);
+      }
+      yield* sql`INSERT INTO agent_gateway_notices
+        (notice_id, scope, scope_id, thread_id, kind, dedupe_key, payload_json, created_at)
+        VALUES ('n1', 'wait', 'w1', 't1', 'wait_closed', 'wait:w1:closed', '{}', '2026-12-08T00:00:00.000Z')`;
+      const duplicate = yield* sql`INSERT INTO agent_gateway_notices
+        (notice_id, scope, scope_id, thread_id, kind, dedupe_key, payload_json, created_at)
+        VALUES ('n2', 'wait', 'w1', 't1', 'wait_closed', 'wait:w1:closed', '{}', '2026-12-08T00:00:00.000Z')`.pipe(
+        Effect.as("inserted"),
+        Effect.catch(() => Effect.succeed("rejected")),
+      );
+      assert.strictEqual(duplicate, "rejected");
+    }),
+  );
+});
+
+it.effect("preserves existing gateway waits and waves rows", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* runMigrations({ toMigrationInclusive: 167 });
+    assert.notInclude(yield* tableColumnNames(sql, "agent_gateway_waits"), "delivery_attempts");
+    yield* sql`INSERT INTO agent_gateway_waits
+        (wait_id, caller_thread_id, caller_turn_id, request_json, targets_json, registered_sequence, created_at, state)
+        VALUES ('w1', 'caller', 'turn-1', '{"r":1}', '["child"]', 7, '2026-12-01T00:00:00.000Z', 'waiting')`;
+    yield* sql`INSERT INTO agent_gateway_awaited_dispatches
+        (dispatch_id, kind, caller_thread_id, caller_turn_id, request_id, wait_id, fingerprint, pins_json, created_at)
+        VALUES ('d1', 'send', 'caller', 'turn-1', 'req-1', 'w1', 'fp', '[]', '2026-12-01T00:00:00.000Z')`;
+    yield* sql`INSERT INTO agent_gateway_operations
+        (operation_id, caller_thread_id, caller_turn_id, operation_kind, request_id, fingerprint,
+         requested_count, plan_json, status, resume_context_json, created_at, updated_at)
+        VALUES ('op1', 'caller', 'turn-1', 'create_threads', 'req-2', 'fp', 2, '{}', 'completed',
+          '{"wave":1}', '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z')`;
+    const readOld = Effect.all({
+      dispatches: sql`SELECT * FROM agent_gateway_awaited_dispatches`,
+      operations: sql`SELECT * FROM agent_gateway_operations`,
+    });
+    const before = yield* readOld;
+
+    yield* runMigrations();
+    yield* AgentGatewayNoticesMigration;
+
+    assert.deepStrictEqual(yield* readOld, before);
+    assert.deepStrictEqual(
+      yield* sql`SELECT wait_id, caller_turn_id, request_json, targets_json, registered_sequence,
+          state, delivery_attempts, deadline_at, anchor_turn_id FROM agent_gateway_waits`,
+      [
+        {
+          wait_id: "w1",
+          caller_turn_id: "turn-1",
+          request_json: '{"r":1}',
+          targets_json: '["child"]',
+          registered_sequence: 7,
+          state: "waiting",
+          delivery_attempts: 0,
+          deadline_at: null,
+          anchor_turn_id: null,
+        },
+      ],
+    );
+  }).pipe(Effect.provide(NodeSqliteClient.layerMemory())),
+);
