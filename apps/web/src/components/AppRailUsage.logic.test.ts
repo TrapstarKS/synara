@@ -10,6 +10,7 @@ import {
   MAX_RAIL_USAGE_SELECTIONS,
   getRailUsageAccounts,
   getRailUsageChoices,
+  nextRailUsageResetMs,
   railUsageRingTone,
   selectRailUsageRows,
   resolveRailUsageAccounts,
@@ -190,5 +191,33 @@ describe("railUsageRingTone", () => {
     [0, "critical"],
   ] as const)("%i%% left is %s", (remaining, tone) => {
     expect(railUsageRingTone(remaining)).toBe(tone);
+  });
+});
+
+describe("nextRailUsageResetMs", () => {
+  const nowMs = Date.parse("2026-12-08T12:00:00.000Z");
+
+  it("returns null without resets", () => {
+    expect(nextRailUsageResetMs([], nowMs)).toBeNull();
+    expect(nextRailUsageResetMs([{}, { resetsAt: "not a date" }], nowMs)).toBeNull();
+  });
+
+  it("returns the earliest future reset", () => {
+    expect(
+      nextRailUsageResetMs(
+        [{ resetsAt: "2026-12-15T12:00:00.000Z" }, { resetsAt: "2026-12-08T14:00:00.000Z" }],
+        nowMs,
+      ),
+    ).toBe(Date.parse("2026-12-08T14:00:00.000Z"));
+  });
+
+  it("does not reschedule a reset that already passed", () => {
+    expect(nextRailUsageResetMs([{ resetsAt: "2026-12-08T11:00:00.000Z" }], nowMs)).toBeNull();
+    expect(
+      nextRailUsageResetMs(
+        [{ resetsAt: "2026-12-08T11:00:00.000Z" }, { resetsAt: "2026-12-08T17:00:00.000Z" }],
+        nowMs,
+      ),
+    ).toBe(Date.parse("2026-12-08T17:00:00.000Z"));
   });
 });
