@@ -54,7 +54,7 @@ import { PROVIDER_USAGE_PROVIDERS } from "@synara/shared/providerUsage";
 import { runtimeModeEscalatesPrivilege } from "@synara/shared/runtimeMode";
 import { INLINE_VISUALS_BETA_FEATURE } from "@synara/shared/betaFeatures";
 import { pullRequestLinkKey, visiblePullRequestLinks } from "@synara/shared/threadPullRequestLinks";
-import { Effect, Layer, Option, Schema } from "effect";
+import { Cause, Clock, Effect, Layer, Option, Ref, Schedule, Schema } from "effect";
 
 import { GitCore } from "../../git/Services/GitCore.ts";
 import { GitManager } from "../../git/Services/GitManager.ts";
@@ -223,6 +223,43 @@ function agentCommandGuard(context: ToolContext) {
   } as const;
 }
 
+/** Run one scan step, logging any failure or defect so the remaining steps still run. */
+export const superviseScanStep = <A, E, R>(label: string, step: Effect.Effect<A, E, R>) =>
+  step.pipe(
+    Effect.asVoid,
+    Effect.catchCause((cause) =>
+      Cause.hasInterruptsOnly(cause)
+        ? Effect.interrupt
+        : Effect.logWarning(label, { cause: Cause.pretty(cause) }),
+    ),
+  );
+
+/**
+ * Repeat a scan pass every second and record when each pass finished in `lastPassAt`.
+ * Anything that escapes the pass restarts the loop with capped exponential backoff.
+ */
+export const superviseScanLoop = <R>(
+  label: string,
+  pass: Effect.Effect<void, never, R>,
+  lastPassAt: Ref.Ref<number | null>,
+) =>
+  pass.pipe(
+    Effect.andThen(Clock.currentTimeMillis),
+    Effect.flatMap((now) => Ref.set(lastPassAt, now)),
+    Effect.andThen(Effect.sleep(1000)),
+    Effect.forever,
+    Effect.sandbox,
+    Effect.tapError((cause) =>
+      Effect.logError(`${label} loop restarting`, { cause: Cause.pretty(cause) }),
+    ),
+    Effect.retry({
+      schedule: Schedule.exponential("1 second").pipe(
+        Schedule.either(Schedule.spaced("30 seconds")),
+      ),
+      while: (cause) => !Cause.hasInterruptsOnly(cause),
+    }),
+  );
+
 export const makeAgentGateway = Effect.gen(function* () {
   const credentials = yield* AgentGatewayCredentials;
   const environment = Option.getOrUndefined(yield* Effect.serviceOption(ServerEnvironment));
@@ -361,46 +398,36 @@ export const makeAgentGateway = Effect.gen(function* () {
     questions: coordinatorQuestions,
   });
 
+  // ponytail: last pass time is kept here only; expose it on the service when a diagnostic reads it.
+  const lastGatewayScanAt = yield* Ref.make<number | null>(null);
   yield* Effect.forkScoped(
-    Effect.forever(
-      deliverGatewayCompletions({
-        repository: operationRepository.completions,
-        snapshotQuery,
-        projectionTurns,
-        orchestrationEngine,
-      }).pipe(
-        Effect.catch((error) => Effect.logWarning("gateway completion scan failed", { error })),
-        Effect.andThen(
-          awaitedDispatch
-            .repairPending()
-            .pipe(
-              Effect.catch((error) => Effect.logWarning("awaited dispatch scan failed", { error })),
-            ),
-        ),
-        Effect.andThen(
-          coordinatorQuestions
-            .deliverPending()
-            .pipe(
-              Effect.catch((error) =>
-                Effect.logWarning("coordinator question scan failed", { error }),
-              ),
-            ),
-        ),
-        Effect.andThen(
-          awaitThreads
-            .armOrchestratorWaits()
-            .pipe(
-              Effect.catch((error) =>
-                Effect.logWarning("orchestrator auto-wait scan failed", { error }),
-              ),
-              Effect.andThen(awaitThreads.deliverPending()),
-            )
-            .pipe(
-              Effect.catch((error) => Effect.logWarning("gateway wait scan failed", { error })),
-            ),
-        ),
-        Effect.andThen(Effect.sleep(1000)),
+    superviseScanLoop(
+      "gateway scan",
+      Effect.all(
+        [
+          superviseScanStep(
+            "gateway completion scan failed",
+            deliverGatewayCompletions({
+              repository: operationRepository.completions,
+              snapshotQuery,
+              projectionTurns,
+              orchestrationEngine,
+            }),
+          ),
+          superviseScanStep("awaited dispatch scan failed", awaitedDispatch.repairPending()),
+          superviseScanStep(
+            "coordinator question scan failed",
+            coordinatorQuestions.deliverPending(),
+          ),
+          superviseScanStep(
+            "orchestrator auto-wait scan failed",
+            awaitThreads.armOrchestratorWaits(),
+          ),
+          superviseScanStep("gateway wait scan failed", awaitThreads.deliverPending()),
+        ],
+        { discard: true },
       ),
+      lastGatewayScanAt,
     ),
   );
 
@@ -571,11 +598,10 @@ export const makeAgentGateway = Effect.gen(function* () {
   if (hubGateway && isServerGroupsEnabled()) {
     yield* hubGateway.recover;
     yield* Effect.forkScoped(
-      Effect.forever(
-        hubGateway.tick.pipe(
-          Effect.catch((error) => Effect.logWarning("hub work scan failed", { error })),
-          Effect.andThen(Effect.sleep(1000)),
-        ),
+      superviseScanLoop(
+        "hub work scan",
+        superviseScanStep("hub work scan failed", hubGateway.tick),
+        yield* Ref.make<number | null>(null),
       ),
     );
   }

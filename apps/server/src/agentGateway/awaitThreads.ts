@@ -591,9 +591,24 @@ export const makeAwaitThreads = (input: {
         ),
       );
     const deliverPending = () =>
-      repository
-        .pending()
-        .pipe(Effect.flatMap((rows) => Effect.forEach(rows, deliver, { discard: true })));
+      repository.pending().pipe(
+        Effect.flatMap((rows) =>
+          Effect.forEach(
+            rows,
+            (row) =>
+              // A defect in one row must not stop delivery of the rows after it.
+              deliver(row).pipe(
+                Effect.catchDefect((defect) =>
+                  Effect.logError("gateway thread wait row defect", {
+                    waitId: row.waitId,
+                    defect: String(defect),
+                  }),
+                ),
+              ),
+            { discard: true },
+          ),
+        ),
+      );
     /** Arm one implicit until=any wait per orchestrator turn for its unfinished children. */
     const armOrchestratorWaits = () =>
       Effect.gen(function* () {
