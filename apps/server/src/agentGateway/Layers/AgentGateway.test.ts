@@ -2731,6 +2731,14 @@ describe("AgentGateway", () => {
         type: "string",
       });
 
+      const waitForThreads = tools.find((tool) => tool.name === "synara_wait_for_threads");
+      assert.notInclude(waitForThreads?.description ?? "", "keep calling until");
+      assert.include(waitForThreads?.description ?? "", "synara_await_threads");
+      assert.include(
+        waitForThreads?.description ?? "",
+        "Timeouts never retry, replace, cancel, or create work",
+      );
+
       const setThreadGoal = tools.find((tool) => tool.name === "synara_set_thread_goal");
       assert.include(
         setThreadGoal?.description ?? "",
