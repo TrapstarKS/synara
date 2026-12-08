@@ -314,6 +314,18 @@ export const HostsEnrollmentResult = Schema.Struct({
 });
 export type HostsEnrollmentResult = typeof HostsEnrollmentResult.Type;
 
+// ── Peer Session Scope ───────────────────────────────────────────────
+
+/**
+ * Header a paired computer's bridge sends to request the restricted `peer`
+ * session scope. Mirrored in extensions/mobile-remote/lib/peer-scope.mjs
+ * (the companion cannot import contracts); peer-scope.test.mjs checks parity.
+ */
+export const WS_SESSION_SCOPE_HEADER = "x-synara-session-scope";
+export const WS_SESSION_SCOPE_PEER = "peer";
+/** Header naming the peer route the bridge forwarded the request through. */
+export const WS_PEER_ROUTE_HEADER = "x-synara-peer-route";
+
 // ── WebSocket RPC Method Names ───────────────────────────────────────
 
 export const WS_METHODS = {
