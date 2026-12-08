@@ -17,6 +17,8 @@ const DAY = 86400000;
 const STATES = new Set(["running", "interrupted", "completed", "error"]);
 const LIVE_SESSION_STATES = new Set(["starting", "connecting", "running", "waiting"]);
 export const COMPLETION_SETTLE_DELAY_MS = 30000;
+// ponytail: deferred retries run ~1s apart, so this covers about an hour of live background tasks.
+export const COMPLETION_MAX_ATTEMPTS = 3600;
 const record = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const text = (v) => typeof v === "string" && v.length > 0 && v.length <= 512;
 const date = (v) => typeof v === "string" && Number.isFinite(Date.parse(v));
@@ -108,6 +110,8 @@ export function createShellMonitor({
   saveCheckpoint = async () => {},
   now = Date.now,
   completionDelayMs = COMPLETION_SETTLE_DELAY_MS,
+  maxCompletionAttempts = COMPLETION_MAX_ATTEMPTS,
+  log = console.warn,
 }) {
   let state = {
     version: 1,
@@ -175,11 +179,26 @@ export function createShellMonitor({
     clearTimeout(pending.timer);
     pendingCompletions.delete(threadId);
   };
-  const scheduleCompletion = (current, id, delivered = false, delayMs = completionDelayMs) => {
+  // Retries keep the attempt count of the same thread and event; the limit drops the notification.
+  const retryCompletion = (latest, candidate, delayMs) => {
+    pendingCompletions.delete(latest.id);
+    if (candidate.attempt >= maxCompletionAttempts) {
+      log(`Completion notification dropped after ${candidate.attempt} attempts.`);
+      return;
+    }
+    scheduleCompletion(latest, candidate.id, candidate.delivered, delayMs, candidate.attempt + 1);
+  };
+  const scheduleCompletion = (
+    current,
+    id,
+    delivered = false,
+    delayMs = completionDelayMs,
+    attempt = 1,
+  ) => {
     const existing = pendingCompletions.get(current.id);
     if (existing?.id === id) return;
     cancelCompletion(current.id);
-    const candidate = { id, turn: current.turn, delivered, timer: undefined };
+    const candidate = { id, turn: current.turn, delivered, attempt, timer: undefined };
     candidate.timer = setTimeout(() => {
       void serialize(async () => {
         if (stopped || pendingCompletions.get(current.id) !== candidate) return;
@@ -193,13 +212,7 @@ export function createShellMonitor({
             const accepted = await onEvent(eventFor(latest, id, "completed"));
             if (accepted === false) {
               if (!stopped && pendingCompletions.get(current.id) === candidate) {
-                pendingCompletions.delete(current.id);
-                scheduleCompletion(
-                  latest,
-                  id,
-                  candidate.delivered,
-                  Math.max(50, Math.min(completionDelayMs, 1000)),
-                );
+                retryCompletion(latest, candidate, Math.max(50, Math.min(completionDelayMs, 1000)));
               }
               return;
             }
@@ -215,8 +228,7 @@ export function createShellMonitor({
           pendingCompletions.delete(current.id);
         } catch {
           if (!stopped && pendingCompletions.get(current.id) === candidate) {
-            pendingCompletions.delete(current.id);
-            scheduleCompletion(latest, id, candidate.delivered);
+            retryCompletion(latest, candidate, completionDelayMs);
           }
         }
       });
@@ -343,6 +355,7 @@ export function watchSynara({
   checkpoint,
   saveCheckpoint,
   completionDelayMs,
+  maxCompletionAttempts,
 }) {
   if (!upstream && typeof resolveUpstream !== "function")
     throw new Error("upstream or resolveUpstream is required.");
@@ -395,6 +408,7 @@ export function watchSynara({
     },
     saveCheckpoint,
     ...(completionDelayMs === undefined ? {} : { completionDelayMs }),
+    ...(maxCompletionAttempts === undefined ? {} : { maxCompletionAttempts }),
   });
   let work = Promise.resolve();
   const clearHeartbeat = () => {

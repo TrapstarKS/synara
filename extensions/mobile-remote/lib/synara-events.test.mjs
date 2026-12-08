@@ -235,6 +235,28 @@ test("a deferred completion is retried instead of being marked seen", async (t) 
   assert.equal(events[0].kind, "completed");
 });
 
+test("completion retries stop at limit", async (t) => {
+  let attempts = 0;
+  const logs = [];
+  const monitor = createShellMonitor({
+    completionDelayMs: 0,
+    maxCompletionAttempts: 3,
+    log: (message) => logs.push(message),
+    onEvent: async () => {
+      attempts++;
+      return false;
+    },
+  });
+  t.after(() => monitor.stop());
+  await monitor.accept(snapshot(thread()));
+  await monitor.accept(upsert(thread("completed")));
+  await wait(() => logs.length === 1);
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  assert.equal(attempts, 3);
+  assert.deepEqual(logs, ["Completion notification dropped after 3 attempts."]);
+  assert.equal(monitor.checkpoint().seen.length, 0);
+});
+
 test("negotiated Effect socket acknowledges chunks, reconnects, recovers latest change, and stops", async (t) => {
   const server = createServer((_req, res) => {
     res.setHeader("Content-Type", "application/json");
