@@ -5118,74 +5118,143 @@ describe("ClaudeAdapterLive", () => {
     );
   });
 
-  it.effect("stamps worker-tier effort and background hints on subagent spawn items", () => {
-    const harness = makeHarness();
-    return Effect.gen(function* () {
-      const adapter = yield* ClaudeAdapter;
+  // input.effort is model output: only allowlisted levels the child model supports
+  // reach the receipt, a valid one beats the worker tier, and anything else is dropped.
+  for (const spawn of [
+    {
+      name: "worker-tier",
+      agent: "worker-high",
+      model: "sonnet",
+      requested: undefined,
+      expected: "high",
+    },
+    {
+      name: "requested max",
+      agent: "worker-low",
+      model: "sonnet",
+      requested: "max",
+      expected: "max",
+    },
+    {
+      name: "requested high",
+      agent: "general-purpose",
+      model: "opus",
+      requested: "high",
+      expected: "high",
+    },
+    {
+      name: "trimmed effort for an inherited model",
+      agent: "general-purpose",
+      model: undefined,
+      requested: " xhigh ",
+      expected: "xhigh",
+    },
+    {
+      name: "worker-tier over ultracode",
+      agent: "worker-medium",
+      model: "sonnet",
+      requested: "ultracode",
+      expected: "medium",
+    },
+    {
+      name: "worker-tier over ultrathink",
+      agent: "worker-medium",
+      model: "sonnet",
+      requested: "ultrathink",
+      expected: "medium",
+    },
+    {
+      name: "no effort for bogus",
+      agent: "general-purpose",
+      model: "sonnet",
+      requested: "bogus",
+      expected: undefined,
+    },
+    {
+      name: "worker-tier over a non-string",
+      agent: "worker-low",
+      model: "sonnet",
+      requested: 5,
+      expected: "low",
+    },
+    {
+      name: "no effort the child model lacks",
+      agent: "general-purpose",
+      model: "haiku",
+      requested: "high",
+      expected: undefined,
+    },
+  ] as const) {
+    it.effect(`stamps ${spawn.name} effort and background hints on subagent spawn items`, () => {
+      const harness = makeHarness();
+      return Effect.gen(function* () {
+        const adapter = yield* ClaudeAdapter;
 
-      const runtimeEventsFiber = yield* adapter.streamEvents.pipe(
-        Stream.takeUntil(
-          (event) =>
-            event.type === "item.started" && event.payload.itemType === "collab_agent_tool_call",
-        ),
-        Stream.runCollect,
-        Effect.forkChild,
-      );
+        const runtimeEventsFiber = yield* adapter.streamEvents.pipe(
+          Stream.takeUntil(
+            (event) =>
+              event.type === "item.started" && event.payload.itemType === "collab_agent_tool_call",
+          ),
+          Stream.runCollect,
+          Effect.forkChild,
+        );
 
-      const session = yield* adapter.startSession({
-        threadId: THREAD_ID,
-        provider: "claudeAgent",
-        runtimeMode: "full-access",
-      });
+        const session = yield* adapter.startSession({
+          threadId: THREAD_ID,
+          provider: "claudeAgent",
+          runtimeMode: "full-access",
+        });
 
-      yield* adapter.sendTurn({
-        threadId: session.threadId,
-        input: "delegate this",
-        attachments: [],
-      });
+        yield* adapter.sendTurn({
+          threadId: session.threadId,
+          input: "delegate this",
+          attachments: [],
+        });
 
-      harness.query.emit({
-        type: "stream_event",
-        session_id: "sdk-session-effort",
-        uuid: "stream-effort-1",
-        parent_tool_use_id: null,
-        event: {
-          type: "content_block_start",
-          index: 0,
-          content_block: {
-            type: "tool_use",
-            id: "tool-task-effort-1",
-            name: "Agent",
-            input: {
-              description: "Deep audit",
-              prompt: "Audit the changes",
-              subagent_type: "worker-high",
-              model: "sonnet",
-              run_in_background: true,
+        harness.query.emit({
+          type: "stream_event",
+          session_id: "sdk-session-effort",
+          uuid: "stream-effort-1",
+          parent_tool_use_id: null,
+          event: {
+            type: "content_block_start",
+            index: 0,
+            content_block: {
+              type: "tool_use",
+              id: "tool-task-effort-1",
+              name: "Agent",
+              input: {
+                description: "Deep audit",
+                prompt: "Audit the changes",
+                subagent_type: spawn.agent,
+                ...(spawn.model ? { model: spawn.model } : {}),
+                ...(spawn.requested !== undefined ? { effort: spawn.requested } : {}),
+                run_in_background: true,
+              },
             },
           },
-        },
-      } as unknown as SDKMessage);
+        } as unknown as SDKMessage);
 
-      const runtimeEvents = Array.from(yield* Fiber.join(runtimeEventsFiber));
-      const collabStarted = runtimeEvents.find(
-        (event) =>
-          event.type === "item.started" && event.payload.itemType === "collab_agent_tool_call",
+        const runtimeEvents = Array.from(yield* Fiber.join(runtimeEventsFiber));
+        const collabStarted = runtimeEvents.find(
+          (event) =>
+            event.type === "item.started" && event.payload.itemType === "collab_agent_tool_call",
+        );
+        assert.equal(collabStarted?.type, "item.started");
+        if (collabStarted?.type === "item.started") {
+          const data = collabStarted.payload.data as Record<string, unknown>;
+          assert.equal(data.receiverThreadId, "tool-task-effort-1");
+          assert.equal(data.agentType, spawn.agent);
+          assert.equal(data.model, spawn.model);
+          assert.equal(data.effort, spawn.expected);
+          assert.equal(data.background, true);
+        }
+      }).pipe(
+        Effect.provideService(Random.Random, makeDeterministicRandomService()),
+        Effect.provide(harness.layer),
       );
-      assert.equal(collabStarted?.type, "item.started");
-      if (collabStarted?.type === "item.started") {
-        const data = collabStarted.payload.data as Record<string, unknown>;
-        assert.equal(data.receiverThreadId, "tool-task-effort-1");
-        assert.equal(data.agentType, "worker-high");
-        assert.equal(data.model, "sonnet");
-        assert.equal(data.effort, "high");
-        assert.equal(data.background, true);
-      }
-    }).pipe(
-      Effect.provideService(Random.Random, makeDeterministicRandomService()),
-      Effect.provide(harness.layer),
-    );
-  });
+    });
+  }
 
   it.effect("tags workflow member tasks with the live workflow run and stops it by task id", () => {
     const harness = makeHarness();

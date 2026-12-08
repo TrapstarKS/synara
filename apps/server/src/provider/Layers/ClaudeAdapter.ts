@@ -57,6 +57,7 @@ import type {
 } from "@anthropic-ai/claude-agent-sdk";
 import {
   ApprovalRequestId,
+  CLAUDE_API_EFFORT_OPTIONS,
   type CanonicalItemType,
   type ClaudeApiEffort,
   type ModelCapabilities,
@@ -95,6 +96,7 @@ import {
 } from "@synara/contracts";
 import {
   applyClaudePromptEffortPrefix,
+  EMPTY_MODEL_CAPABILITIES,
   getClaudeContextWindowSuffix,
   getDefaultEffort,
   getDefaultModel,
@@ -1668,10 +1670,14 @@ function subagentReceiverData(
     description,
     prompt,
     model,
+    effort: requestedEffort,
     run_in_background: runInBackground,
   } = tool.input;
   const effort =
-    typeof subagentType === "string" ? claudeWorkerEffortFromSubagentType(subagentType) : undefined;
+    claudeSubagentInputEffort(requestedEffort, model) ??
+    (typeof subagentType === "string"
+      ? claudeWorkerEffortFromSubagentType(subagentType)
+      : undefined);
   return {
     receiverThreadId: tool.itemId,
     ...(typeof subagentType === "string" ? { agentType: subagentType } : {}),
@@ -1681,6 +1687,19 @@ function subagentReceiverData(
     ...(effort ? { effort } : {}),
     ...(runInBackground === true ? { background: true } : {}),
   };
+}
+
+// The Agent tool's `effort` is model output, so it is untrusted: keep it only when
+// it is an API effort level (never ultracode/ultrathink) that the child model
+// supports. It only labels the child thread and never authorizes anything.
+function claudeSubagentInputEffort(effort: unknown, model: unknown): string | undefined {
+  const value = typeof effort === "string" ? trimOrNull(effort) : null;
+  if (!value || !(CLAUDE_API_EFFORT_OPTIONS as readonly string[]).includes(value)) {
+    return undefined;
+  }
+  const caps = getModelCapabilities("claudeAgent", typeof model === "string" ? model : null);
+  // Unknown or inherited child model: the allowlist alone applies.
+  return caps === EMPTY_MODEL_CAPABILITIES || hasEffortLevel(caps, value) ? value : undefined;
 }
 
 function titleForTool(itemType: CanonicalItemType): string {
