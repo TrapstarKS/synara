@@ -239,7 +239,7 @@ export const makeAwaitThreads = (input: {
     readonly prepareFinalDispatch?: (
       row: GatewayWaitRow,
       dispatchJson: string,
-    ) => Effect.Effect<GatewayWaitRow | null, unknown>;
+    ) => Effect.Effect<{ readonly row: GatewayWaitRow | null; readonly won: boolean }, unknown>;
   };
 }) =>
   Effect.gen(function* () {
@@ -564,8 +564,8 @@ export const makeAwaitThreads = (input: {
           const prepared = yield* input.coordination?.prepareFinalDispatch
             ? input.coordination.prepareFinalDispatch(row, JSON.stringify(command))
             : repository.prepareDispatch(row.waitId, row.targetsJson, JSON.stringify(command));
-          if (!prepared || prepared.state !== "dispatching") return;
-          row = prepared;
+          if (!prepared.won || !prepared.row) return;
+          row = prepared.row;
         }
         if (row.dispatchJson === null || check.status !== "ready") return;
         const command = yield* Schema.decodeUnknownEffect(

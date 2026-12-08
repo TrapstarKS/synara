@@ -210,12 +210,15 @@ export const makeAwaitRepository = Effect.gen(function* () {
   const prepareDispatch = (waitId: string, targetsJson: string, dispatchJson: string) =>
     sql.withTransaction(
       Effect.gen(function* () {
-        yield* sql`UPDATE agent_gateway_waits SET state = 'dispatching', dispatch_json = ${dispatchJson}
+        const updated = yield* sql<{ waitId: string }>`UPDATE agent_gateway_waits
+          SET state = 'dispatching', dispatch_json = ${dispatchJson}
           WHERE wait_id = ${waitId} AND state = 'waiting' AND dispatch_json IS NULL
             AND targets_json = ${targetsJson}
             AND NOT EXISTS (SELECT 1 FROM agent_gateway_awaited_dispatches AS dispatch
-              WHERE dispatch.wait_id = agent_gateway_waits.wait_id AND dispatch.state = 'reserved')`;
-        return yield* getById(waitId);
+              WHERE dispatch.wait_id = agent_gateway_waits.wait_id AND dispatch.state = 'reserved')
+          RETURNING wait_id AS "waitId"`;
+        // Only the caller whose CAS froze the row may dispatch it; losers see the winner's row.
+        return { row: yield* getById(waitId), won: updated.length > 0 };
       }),
     );
   const settle = (waitId: string, state: "dispatched" | "cancelled", now: string) =>
