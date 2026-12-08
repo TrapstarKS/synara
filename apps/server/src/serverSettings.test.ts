@@ -215,6 +215,93 @@ describe("ServerSettingsService", () => {
     ).toThrow();
   });
 
+  it("claude per-model auto-compact windows round-trip", async () => {
+    expect(Schema.decodeSync(ServerSettingsSchema)({}).providers.claudeAgent.modelSettings).toEqual(
+      {},
+    );
+    expect(
+      Schema.decodeUnknownSync(ServerSettingsSchema)({ providers: { claudeAgent: {} } }).providers
+        .claudeAgent.modelSettings,
+    ).toEqual({});
+    const settings = await runWithSettings(
+      Effect.gen(function* () {
+        const service = yield* ServerSettingsService;
+        yield* service.start;
+        yield* service.updateSettings({
+          providers: {
+            claudeAgent: {
+              modelSettings: {
+                opus: { autoCompactWindow: "400k" },
+                "claude-fable-5-1[1m]": { autoCompactWindow: "1m" },
+                "claude-haiku-4-5": { autoCompactWindow: "auto" },
+              },
+            },
+          },
+        });
+        return yield* service.getSettings;
+      }),
+    );
+    expect(settings.providers.claudeAgent.modelSettings).toEqual({
+      "claude-opus-5-5": { autoCompactWindow: "400k" },
+      "claude-fable-5-1": { autoCompactWindow: "1m" },
+      "claude-haiku-4-5": { autoCompactWindow: "auto" },
+    });
+  });
+
+  it("per-model patch removes one key", async () => {
+    const settings = await runWithSettings(
+      Effect.gen(function* () {
+        const service = yield* ServerSettingsService;
+        yield* service.start;
+        yield* service.updateSettings({
+          providers: {
+            claudeAgent: {
+              modelSettings: {
+                "claude-opus-5-5": { autoCompactWindow: "400k" },
+                "claude-fable-5-1": { autoCompactWindow: "250k" },
+              },
+            },
+          },
+        });
+        yield* service.updateSettings({
+          providers: {
+            claudeAgent: {
+              modelSettings: { "claude-opus-5-5[1m]": null, "claude-haiku-4-5": {} },
+            },
+          },
+        });
+        return yield* service.getSettings;
+      }),
+    );
+    expect(settings.providers.claudeAgent.modelSettings).toEqual({
+      "claude-fable-5-1": { autoCompactWindow: "250k" },
+      "claude-haiku-4-5": {},
+    });
+  });
+
+  it("rejects windows outside 100k..1M", () => {
+    const patch = (autoCompactWindow: string) => ({
+      providers: { claudeAgent: { modelSettings: { "claude-opus-5-5": { autoCompactWindow } } } },
+    });
+    for (const accepted of ["auto", "1m", "100k", "200k", "999k", "1000k"]) {
+      expect(() =>
+        Schema.decodeUnknownSync(ServerSettingsPatchSchema)(patch(accepted)),
+      ).not.toThrow();
+    }
+    for (const rejected of ["50k", "99k", "1001k", "2m", "abc", "200K", "0100k", ""]) {
+      expect(() => Schema.decodeUnknownSync(ServerSettingsPatchSchema)(patch(rejected))).toThrow();
+      expect(() => Schema.decodeUnknownSync(ServerSettingsSchema)(patch(rejected))).toThrow();
+    }
+    const tooMany = Object.fromEntries(
+      Array.from({ length: 65 }, (_, index) => [`claude-model-${index}`, {}]),
+    );
+    expect(() =>
+      Schema.decodeUnknownSync(ServerSettingsPatchSchema)({
+        providers: { claudeAgent: { modelSettings: tooMany } },
+      }),
+    ).toThrow();
+  });
+
   it("enables git attribution by default and validates its patch", () => {
     expect(Schema.decodeSync(ServerSettingsSchema)({}).gitAttributionEnabled).toBe(true);
     expect(

@@ -8,6 +8,7 @@ import {
   type ServerSettingsPatch,
 } from "@synara/contracts";
 import * as Equal from "effect/Equal";
+import { normalizeModelSlug, stripClaudeContextWindowSuffix } from "./model";
 import { deepMerge, type DeepPartial } from "./Struct";
 import { defaultInstanceIdForProvider, deriveProviderInstances } from "./providerInstances";
 
@@ -16,6 +17,26 @@ function defaultModelForProvider(provider: ProviderKind): string | undefined {
   // current model rather than inventing a default.
   if (provider === "omp") return undefined;
   return provider === "pi" ? "openai/gpt-5.5" : DEFAULT_MODEL_BY_PROVIDER[provider];
+}
+
+type ClaudeModelSettingsPatch = NonNullable<
+  NonNullable<NonNullable<ServerSettingsPatch["providers"]>["claudeAgent"]>["modelSettings"]
+>;
+
+// Merges per model under the canonical slug: `null` drops that model's entry, a
+// value replaces it, and models absent from the patch stay as they were.
+function mergeClaudeModelSettings(
+  current: ServerSettings["providers"]["claudeAgent"]["modelSettings"],
+  patch: ClaudeModelSettingsPatch,
+): ServerSettings["providers"]["claudeAgent"]["modelSettings"] {
+  const next = { ...current };
+  for (const [key, value] of Object.entries(patch)) {
+    const slug = normalizeModelSlug(stripClaudeContextWindowSuffix(key), "claudeAgent");
+    if (!slug) continue;
+    if (value === null) delete next[slug];
+    else next[slug] = value;
+  }
+  return next;
 }
 
 function shouldReplaceTextGenerationModelSelection(
@@ -37,22 +58,39 @@ export function applyServerSettingsPatch(
     patch.providerInstances !== undefined
       ? { ...merged, providerInstances: patch.providerInstances }
       : merged;
+  const claudeModelSettings = patch.providers?.claudeAgent?.modelSettings;
+  const withModelSettings: ServerSettings =
+    claudeModelSettings !== undefined
+      ? {
+          ...withInstances,
+          providers: {
+            ...withInstances.providers,
+            claudeAgent: {
+              ...withInstances.providers.claudeAgent,
+              modelSettings: mergeClaudeModelSettings(
+                current.providers.claudeAgent.modelSettings,
+                claudeModelSettings,
+              ),
+            },
+          },
+        }
+      : withInstances;
   const newThreadSelections = patch.newThreadDefaults?.modelSelectionByProvider;
   // A deep merge would keep options the client just cleared (fast mode off, an
   // effort reset), so each patched provider's selection replaces the stored one.
   const next: ServerSettings =
     newThreadSelections !== undefined
       ? {
-          ...withInstances,
+          ...withModelSettings,
           newThreadDefaults: {
-            ...withInstances.newThreadDefaults,
+            ...withModelSettings.newThreadDefaults,
             modelSelectionByProvider: {
               ...current.newThreadDefaults.modelSelectionByProvider,
               ...newThreadSelections,
             },
           },
         }
-      : withInstances;
+      : withModelSettings;
   if (!selectionPatch) {
     return next;
   }
