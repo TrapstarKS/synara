@@ -164,6 +164,10 @@
       "types": "./src/processRuntime.ts",
       "import": "./src/processRuntime.ts"
     },
+    "./windowsRuntimeAcl": {
+      "types": "./src/windowsRuntimeAcl.ts",
+      "import": "./src/windowsRuntimeAcl.ts"
+    },
     "./mobileCompanionHealth": {
       "types": "./src/mobileCompanionHealth.ts",
       "import": "./src/mobileCompanionHealth.ts"
