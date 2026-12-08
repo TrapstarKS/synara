@@ -59,6 +59,7 @@ describe("RateLimitsPanel helpers", () => {
         id: "codex-5h",
         label: "5h",
         remainingPercent: 88,
+        exactUsedPercent: 12,
         resetsAt: "2099-04-08T20:43:00.000Z",
         windowDurationMins: 300,
       },
@@ -66,6 +67,7 @@ describe("RateLimitsPanel helpers", () => {
         id: "codex-Weekly",
         label: "Weekly",
         remainingPercent: 92,
+        exactUsedPercent: 8,
         resetsAt: "2099-04-15T00:00:00.000Z",
         windowDurationMins: 10080,
       },
@@ -106,6 +108,7 @@ describe("RateLimitsPanel helpers", () => {
         id: "claudeAgent-Weekly",
         label: "Weekly",
         remainingPercent: 80,
+        exactUsedPercent: 20,
         resetsAt: "2099-04-14T20:00:00.000Z",
         windowDurationMins: 10080,
       },
@@ -143,6 +146,7 @@ describe("RateLimitsPanel helpers", () => {
         id: "codex-5h",
         label: "5h",
         remainingPercent: 88,
+        exactUsedPercent: 12,
         resetsAt: "2099-04-08T20:43:00.000Z",
         windowDurationMins: 300,
       },
@@ -150,6 +154,7 @@ describe("RateLimitsPanel helpers", () => {
         id: "codex-Weekly",
         label: "Weekly",
         remainingPercent: 92,
+        exactUsedPercent: 8,
         resetsAt: "2099-04-15T00:00:00.000Z",
         windowDurationMins: 10080,
       },
@@ -186,6 +191,7 @@ describe("RateLimitsPanel helpers", () => {
         id: "codex-5h",
         label: "5h",
         remainingPercent: 80,
+        exactUsedPercent: 20,
         resetsAt: "2099-04-09T03:33:00.000Z",
         windowDurationMins: 300,
       },
@@ -193,6 +199,7 @@ describe("RateLimitsPanel helpers", () => {
         id: "codex-Weekly",
         label: "Weekly",
         remainingPercent: 90,
+        exactUsedPercent: 10,
         resetsAt: "2099-04-14T20:00:00.000Z",
         windowDurationMins: 10080,
       },
@@ -223,6 +230,7 @@ describe("RateLimitsPanel helpers", () => {
         id: "claudeAgent-5h",
         label: "5h",
         remainingPercent: 10,
+        exactUsedPercent: 90,
         resetsAt: "2099-04-04T08:03:00.000Z",
         windowDurationMins: 300,
       },
@@ -253,6 +261,7 @@ describe("RateLimitsPanel helpers", () => {
         id: "claudeAgent-Fable",
         label: "Fable",
         remainingPercent: 22,
+        exactUsedPercent: 78,
         resetsAt: "2099-04-04T08:03:00.000Z",
         windowDurationMins: 10080,
       },
@@ -276,7 +285,12 @@ describe("RateLimitsPanel helpers", () => {
     ]);
 
     expect(deriveVisibleRateLimitRows(rateLimits)).toEqual([
-      { id: "claudeAgent-Usage credits", label: "Usage credits", remainingPercent: 20 },
+      {
+        id: "claudeAgent-Usage credits",
+        label: "Usage credits",
+        remainingPercent: 20,
+        exactUsedPercent: 80,
+      },
     ]);
   });
 

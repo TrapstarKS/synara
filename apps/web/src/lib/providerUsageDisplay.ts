@@ -117,7 +117,8 @@ export function deriveProviderUsageDisplayRow(
   const remainingPercent = clampPercent(row.remainingPercent);
   const pace = deriveUsagePace(
     {
-      remainingPercent,
+      remainingPercent:
+        row.exactUsedPercent === undefined ? remainingPercent : 100 - row.exactUsedPercent,
       resetsAt: row.resetsAt,
       windowDurationMins: windowDurationMinsForRow(row),
     },
