@@ -202,7 +202,8 @@ test(
         body: JSON.stringify(data),
       });
     assert.equal((await post("/mobile/api/pair", { code }, null, "https://evil.test")).status, 403);
-    const paired = await post("/mobile/api/pair", { code, name: "Test phone" });
+    // pair ignores kind from body: the role comes from the issued code.
+    const paired = await post("/mobile/api/pair", { code, name: "Test phone", kind: "owner" });
     assert.equal(paired.status, 200);
     const rawCookie = paired.headers.get("set-cookie");
     assert.match(rawCookie, /HttpOnly; Secure; SameSite=Strict/);
@@ -228,6 +229,7 @@ test(
     assert.equal(relayed.status, 403);
     const saved = JSON.parse(await readFile(join(directory, "state.json"), "utf8"));
     assert.deepEqual(saved.devices[0].preferences, preferences);
+    assert.equal(saved.devices[0].kind, "phone");
     if (process.platform !== "win32") {
       assert.equal((await stat(join(directory, "state.json"))).mode & 0o777, 0o600);
       assert.equal((await stat(join(directory, "admin.sock"))).mode & 0o777, 0o600);
