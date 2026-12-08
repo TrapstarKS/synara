@@ -91,6 +91,11 @@ import {
   TodoUpdateInput,
 } from "./todo";
 import {
+  ExternalCliSessionListInput,
+  ExternalCliSessionListResult,
+  ExternalCliSessionStreamEvent,
+} from "./externalCliSession";
+import {
   ProjectAgentConfigureInput,
   ProjectAgentLinkProjectInput,
   ProjectAgentUnlinkProjectInput,
@@ -2326,6 +2331,25 @@ export const WsSubscribeTodoEventsRpc = Rpc.make(WS_METHODS.subscribeTodoEvents,
   error: WsRpcError,
   stream: true,
 });
+
+export const WsExternalCliSessionsListRpc = Rpc.make(WS_METHODS.externalCliSessionsList, {
+  payload: ExternalCliSessionListInput,
+  success: ExternalCliSessionListResult,
+  error: WsRpcError,
+});
+
+export const WsSubscribeExternalCliSessionsRpc = Rpc.make(WS_METHODS.subscribeExternalCliSessions, {
+  payload: ExternalCliSessionListInput,
+  success: ExternalCliSessionStreamEvent,
+  error: WsRpcError,
+  stream: true,
+});
+
+// Kept out of WsFeatureRpcGroup until the server implements the handlers (FEAT-28).
+export const WsExternalCliSessionRpcGroup = RpcGroup.make(
+  WsExternalCliSessionsListRpc,
+  WsSubscribeExternalCliSessionsRpc,
+);
 
 export const WsProjectAgentGetOverviewRpc = Rpc.make(WS_METHODS.projectAgentGetOverview, {
   payload: ProjectAgentGetOverviewInput,
