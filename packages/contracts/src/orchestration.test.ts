@@ -868,6 +868,51 @@ it.effect(
     }),
 );
 
+it.effect("decodes thread.turn.start with and without trapFastMode", () =>
+  Effect.gen(function* () {
+    const base = {
+      type: "thread.turn.start",
+      commandId: "cmd-fast-1",
+      threadId: "thread-1",
+      message: { messageId: "msg-fast-1", role: "user", text: "hi", attachments: [] },
+      runtimeMode: DEFAULT_RUNTIME_MODE,
+      interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+      createdAt: "2026-01-01T00:00:00.000Z",
+    };
+    assert.strictEqual((yield* decodeThreadTurnStartCommand(base)).trapFastMode, undefined);
+    assert.strictEqual(
+      (yield* decodeThreadTurnStartCommand({ ...base, trapFastMode: true })).trapFastMode,
+      true,
+    );
+    const client = yield* decodeClientOrchestrationCommand({ ...base, trapFastMode: false });
+    assert.strictEqual(client.type === "thread.turn.start" && client.trapFastMode, false);
+    const legacyClient = yield* decodeClientOrchestrationCommand(base);
+    assert.strictEqual(
+      legacyClient.type === "thread.turn.start" ? legacyClient.trapFastMode : null,
+      undefined,
+    );
+  }),
+);
+
+it.effect("old event reads absent trapFastMode", () =>
+  Effect.gen(function* () {
+    const payload = {
+      threadId: "thread-1",
+      messageId: "msg-1",
+      createdAt: "2026-01-01T00:00:00.000Z",
+    };
+    assert.strictEqual(
+      (yield* decodeThreadTurnStartRequestedPayload(payload)).trapFastMode,
+      undefined,
+    );
+    assert.strictEqual(
+      (yield* decodeThreadTurnStartRequestedPayload({ ...payload, trapFastMode: true }))
+        .trapFastMode,
+      true,
+    );
+  }),
+);
+
 it.effect("decodes orchestration session runtime mode defaults", () =>
   Effect.gen(function* () {
     const parsed = yield* decodeOrchestrationSession({
