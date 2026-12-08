@@ -1271,6 +1271,20 @@ const admin = http.createServer(async (req, res) => {
       for (const ws of sockets.get(id) ?? []) ws.close(1008, "Device revoked");
       return json(res, 200, { ok: true });
     }
+    const rename = { "/peers/rename": ["peers", 40], "/devices/rename": ["devices", 80] }[req.url];
+    if (req.method === "POST" && rename) {
+      // Names are labels only: identity stays on id (and environmentId).
+      const [list, max] = rename;
+      const { id, name } = await body(req);
+      const label = typeof name === "string" ? name.trim() : "";
+      if (!label || label.length > max)
+        return json(res, 400, { error: `Name must be 1-${max} characters` });
+      const entry = state[list].find((item) => item.id === id);
+      if (!entry) return json(res, 404, { error: "Unknown id" });
+      entry.name = label;
+      save();
+      return json(res, 200, { id, name: label });
+    }
     if (req.method === "GET" && req.url === "/peers")
       return json(res, 200, {
         peers: state.peers.map(({ id, name, origin }) => ({
