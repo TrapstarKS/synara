@@ -656,7 +656,9 @@ describe("ServerSettingsService", () => {
   });
 
   it("text generation rejects auto", async () => {
-    const run = (patch: (typeof ServerUpdateSettingsInput.Type)["textGenerationModelSelection"]) =>
+    const run = (
+      patch: NonNullable<(typeof ServerUpdateSettingsInput.Type)["textGenerationModelSelection"]>,
+    ) =>
       Effect.runPromise(
         Effect.gen(function* () {
           const service = yield* ServerSettingsService;
