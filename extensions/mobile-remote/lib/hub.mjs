@@ -52,7 +52,51 @@ export function readHubOptions(env = process.env) {
   return { enabled, targets, trustedProxyHops: Number(hops) };
 }
 
-export function hubPeerUrl(targets, origin, path) {
+// What the hub may forward to a computer: the phone's Synara app (HTTP and WS) and the
+// companion calls the hub makes itself. Credential, MCP, OAuth and provider routes stay closed.
+const peerRoutes = [
+  { name: "ws", methods: ["GET"], path: /^\/ws(?:\/|$)/, perMinute: 120 },
+  {
+    name: "session",
+    path: /^\/api\/auth\/(?:bootstrap(?:\/bearer)?|session|ws-token)$/,
+    perMinute: 60,
+  },
+  {
+    name: "upload",
+    path: /^\/api\/(?:attachments\/(?:upload|cancel)|voice\/transcribe|library\/upload)$/,
+    perMinute: 300,
+  },
+  {
+    name: "media",
+    methods: ["GET", "HEAD"],
+    path: /^\/(?:attachments\/|api\/(?:local-image|site-favicon|project-favicon|editor-icon|thread-export)$)/,
+    perMinute: 1200,
+  },
+  {
+    name: "companion",
+    methods: ["GET", "POST"],
+    path: /^\/mobile\/(?:events|api\/pair|api\/desktop-pair\/verify)$/,
+  },
+  // App pages (any top-level thread id) and public static files.
+  {
+    name: "page",
+    methods: ["GET", "HEAD"],
+    path: /^\/(?!(?:api|mcp|oauth|provider|mobile|ws|attachments|health)(?:[/.]|$))/,
+    perMinute: 1200,
+  },
+];
+
+export function hubPeerRoute(path, method = "GET") {
+  const { pathname } = new URL(path, "http://peer.invalid");
+  if (/%(?:2f|5c|00)/i.test(pathname)) return null;
+  return (
+    peerRoutes.find(
+      (route) => (!route.methods || route.methods.includes(method)) && route.path.test(pathname),
+    ) ?? null
+  );
+}
+
+function mappedPeerUrl(targets, origin, path) {
   const target = targets.get(origin);
   if (!target) throw new Error("This computer is not configured on the hub");
   const requested = new URL(path, origin);
@@ -61,6 +105,37 @@ export function hubPeerUrl(targets, origin, path) {
   url.pathname = requested.pathname;
   url.search = requested.search;
   return url;
+}
+
+export function hubPeerUrl(targets, origin, path, method = "GET") {
+  const url = mappedPeerUrl(targets, origin, path);
+  if (!hubPeerRoute(url.pathname, method))
+    throw Object.assign(new Error("Not found"), { status: 404 });
+  return url;
+}
+
+/** The hosted MCP relay is its own bearer route, never the generic peer path. */
+export function hubPeerMcpUrl(targets, origin) {
+  return mappedPeerUrl(targets, origin, "/mcp/external");
+}
+
+/** Per-client, per-route request budget for traffic the hub forwards to computers. */
+export function createHubRouteLimiter(now = Date.now) {
+  const windows = new Map();
+  return (client, route) => {
+    if (!route.perMinute) return false;
+    const key = `${route.name}\0${client}`;
+    let current = windows.get(key);
+    if (!current || current.until < now()) {
+      if (!current && windows.size >= 10_000) {
+        for (const [entry, value] of windows) if (value.until < now()) windows.delete(entry);
+        if (windows.size >= 10_000) return true;
+      }
+      current = { count: 0, until: now() + 60_000 };
+      windows.set(key, current);
+    }
+    return ++current.count > route.perMinute;
+  };
 }
 
 /** A pairing request can dial only an operator-owned tunnel, retaining the peer's identity. */
@@ -88,7 +163,7 @@ export async function confirmHubDesktopPeer(targets, peer, nonce, hubOrigin) {
 }
 
 function requestMappedPeer(targets, identity, options, token) {
-  const target = hubPeerUrl(targets, identity.origin, identity.pathname);
+  const target = hubPeerUrl(targets, identity.origin, identity.pathname, "POST");
   return new Promise((resolve, reject) => {
     const request = http.request(
       target,

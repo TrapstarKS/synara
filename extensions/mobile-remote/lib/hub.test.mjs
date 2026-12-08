@@ -7,7 +7,14 @@ import { readFile, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { WebSocket, WebSocketServer } from "ws";
-import { readHubOptions, hubPeerUrl, hubClientAddress } from "./hub.mjs";
+import {
+  readHubOptions,
+  hubPeerUrl,
+  hubPeerMcpUrl,
+  hubClientAddress,
+  hubPeerRoute,
+  createHubRouteLimiter,
+} from "./hub.mjs";
 import { adminAddress } from "./admin.mjs";
 import { createPrivateFixtureDirectory } from "./test-private-directory.mjs";
 import { writeVpsConnection } from "./vps-connection.mjs";
@@ -49,6 +56,66 @@ test("hub configuration permits only exact HTTPS identities mapped to fixed loop
   assert.throws(() => readHubOptions({ SYNARA_MOBILE_HUB: "1" }));
   assert.throws(() => readHubOptions({ SYNARA_MOBILE_TRUSTED_PROXY_HOPS: "-1" }));
   assert.throws(() => readHubOptions({ SYNARA_MOBILE_HUB_PEERS: "{}" }));
+});
+
+test("hubPeerUrl rejects unlisted path", () => {
+  const { targets } = readHubOptions(configured("http://127.0.0.1:62001"));
+  const peer = "https://mac.example.test";
+  for (const [path, method] of [
+    ["/", "GET"],
+    ["/thread-1?view=diff", "GET"],
+    ["/assets/index-abc123.js", "GET"],
+    ["/favicon.ico", "HEAD"],
+    ["/ws", "GET"],
+    ["/ws/remote/host-1", "GET"],
+    ["/api/auth/session", "GET"],
+    ["/api/auth/ws-token", "POST"],
+    ["/api/attachments/upload", "POST"],
+    ["/api/voice/transcribe", "POST"],
+    ["/attachments/abc.png", "GET"],
+    ["/api/local-image?path=x", "GET"],
+    ["/mobile/events", "GET"],
+    ["/mobile/api/pair", "POST"],
+  ])
+    assert.equal(hubPeerUrl(targets, peer, path, method).origin, "http://127.0.0.1:62001", path);
+  for (const [path, method] of [
+    ["/mcp/external", "POST"],
+    ["/mcp", "GET"],
+    ["/mcp/chatgpt/x", "POST"],
+    ["/oauth/mcp/callback", "GET"],
+    ["/provider/chatgpt/browser/pair", "GET"],
+    ["/api/auth/pairing-token", "POST"],
+    ["/api/auth/clients/revoke", "POST"],
+    ["/api/auth/logout", "POST"],
+    ["/api/mcp/external/pair", "POST"],
+    ["/api/desktop/shutdown", "POST"],
+    ["/health", "GET"],
+    ["/thread-1", "POST"],
+    ["/attachments/abc.png", "DELETE"],
+    ["/mobile/api/peer-pair", "POST"],
+    ["/ws/../mcp/external", "GET"],
+    ["/attachments/..%2Fapi%2Fauth%2Fpairing-token", "GET"],
+  ]) {
+    assert.equal(hubPeerRoute(path, method), null, path);
+    assert.throws(() => hubPeerUrl(targets, peer, path, method), { status: 404 }, path);
+  }
+  assert.equal(hubPeerMcpUrl(targets, peer).href, "http://127.0.0.1:62001/mcp/external");
+  assert.throws(() => hubPeerMcpUrl(targets, "https://unknown.example.test"));
+});
+
+test("hub route limiter budgets each client per route and resets each minute", () => {
+  let now = 0;
+  const limited = createHubRouteLimiter(() => now);
+  const session = hubPeerRoute("/api/auth/session");
+  const page = hubPeerRoute("/");
+  for (let index = 0; index < session.perMinute; index++)
+    assert.equal(limited("203.0.113.8", session), false);
+  assert.equal(limited("203.0.113.8", session), true);
+  assert.equal(limited("203.0.113.8", page), false, "other routes keep their own budget");
+  assert.equal(limited("203.0.113.9", session), false, "other clients keep their own budget");
+  now = 60_001;
+  assert.equal(limited("203.0.113.8", session), false);
+  assert.equal(limited("hub", hubPeerRoute("/mobile/events")), false);
 });
 
 test("hub rate limits use only the explicitly trusted proxy position", () => {
@@ -229,6 +296,25 @@ test(
     });
     assert.deepEqual(await response.json(), { ok: true, path: "/resource?file=1" });
     const sent = requests.at(-1).headers;
+    const forwarded = requests.length;
+    for (const [path, method] of [
+      ["/mcp/external", "POST"],
+      ["/api/auth/pairing-token", "POST"],
+      ["/oauth/mcp/callback", "GET"],
+    ]) {
+      const refused = await fetch(base + path, {
+        method,
+        headers: { Cookie: selected, Origin: origin, "Content-Type": "application/json" },
+        ...(method === "POST" ? { body: "{}" } : {}),
+      });
+      assert.equal(refused.status, 404, path);
+    }
+    assert.equal(requests.length, forwarded, "unlisted paths never reach the computer");
+    const refusedSocket = new WebSocket(base.replace("http:", "ws:") + "/wsx", {
+      headers: { Host: "hub.example.test", Origin: origin, Cookie: selected },
+    });
+    const [, refusedUpgrade] = await once(refusedSocket, "unexpected-response");
+    assert.equal(refusedUpgrade.statusCode, 404);
     assert.equal(sent["tailscale-user-login"], undefined);
     assert.equal(sent["x-forwarded-for"], undefined);
     assert.equal(sent.forwarded, undefined);
