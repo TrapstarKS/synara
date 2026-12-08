@@ -237,6 +237,15 @@ test(
     const proxiedHtml = await proxied.text();
     assert.match(proxiedHtml, /mobile\/manifest.webmanifest/);
     assert.match(proxiedHtml, /name="synara-mobile-remote" content="true"/);
+    await t.test("HTML responses carry CSP", async () => {
+      const pages = [proxied, await fetch(base + "/mobile", { headers: { Cookie: cookie } })];
+      for (const page of pages) {
+        assert.match(page.headers.get("content-security-policy"), /frame-ancestors 'self'/);
+        assert.equal(page.headers.get("x-content-type-options"), "nosniff");
+      }
+      // The installed PWA's injected shell scripts stay same-origin, which the policy allows.
+      assert.match(proxiedHtml, /<script defer src="\/mobile\/install.js">/);
+    });
     const proxiedRequest = await (
       await fetch(base + "/headers?token=untrusted&client=mobile", {
         headers: { Cookie: cookie + "; synara-session=target", Origin: origin },
@@ -264,6 +273,23 @@ test(
       link: `http://127.0.0.1:${upstream.address().port}/mobile#pair=fixture`,
     });
     const peerCookie = `${cookie}; synara-host=${peer.id}`;
+    await t.test("host switch rejects cross-site", async () => {
+      const hostSwitch = (site) =>
+        fetch(`${base}/mobile/host/${peer.id}?to=/`, {
+          redirect: "manual",
+          headers: { Cookie: cookie, ...(site ? { "Sec-Fetch-Site": site } : {}) },
+        });
+      for (const site of ["cross-site", "same-site"]) {
+        const rejected = await hostSwitch(site);
+        assert.equal(rejected.status, 403, site);
+        assert.equal(rejected.headers.get("set-cookie"), null, site);
+      }
+      for (const site of ["same-origin", "none", undefined]) {
+        const switched = await hostSwitch(site);
+        assert.equal(switched.status, 302, String(site));
+        assert.match(switched.headers.get("set-cookie"), /^synara-host=/);
+      }
+    });
     const unavailablePeer = await fetch(base + "/peer-recovery", {
       headers: { Cookie: peerCookie, Accept: "text/html" },
     });
