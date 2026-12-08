@@ -126,10 +126,25 @@ Two direct paths are available:
 
 For the second path, enable only the Google APIs you need, configure a **Web
 application** OAuth client with the service's exact public callback URL, and keep
-its JSON credentials on the server outside source control. Use OAuth 2.1 with
-persistent encrypted proxy storage and a stable signing key. Limit MCP client
-redirects to the consuming workspace's callback when possible. A test-mode
-Google app must include the intended account in its test users.
+its JSON credentials on the server outside source control. Use OAuth 2.1 and
+limit MCP client redirects to the consuming workspace's callback when possible.
+
+Keep the connection from expiring:
+
+- **Publish the OAuth app.** An external app left in **Testing** issues refresh
+  tokens that Google revokes after 7 days, so the connector falls back to
+  "reconnect" every week. Set Google Auth Platform › Audience to **In
+  production** (an unverified app is fine for personal use) or, for a Workspace
+  domain account, **Internal**.
+- **Persist the proxy state.** Put the OAuth proxy disk store
+  (`WORKSPACE_MCP_OAUTH_PROXY_DISK_DIRECTORY`, default `~/.fastmcp/oauth-proxy`)
+  on a persistent volume, and set a fixed, private
+  `FASTMCP_SERVER_AUTH_GOOGLE_JWT_SIGNING_KEY`. Without them, a container
+  restart or a client secret change invalidates every issued token.
+- **Reconnect once** after publishing and persisting, so the connector holds a
+  production refresh token.
+- **Use one OAuth client per consumer.** Give this server its own client
+  instead of sharing one with Synara's native connectors or other tools.
 
 Each agentes.chat connector represents the authorized Google account at the
 organization level. Grant its tools only to intended agents and retain approval

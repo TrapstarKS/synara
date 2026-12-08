@@ -161,6 +161,14 @@ different filter fields combine. The helper uses the container's existing
 encrypted OAuth disk store and keeps refreshed access tokens in a separate
 encrypted cache there. It exports no credentials, changes no mailbox data and
 does not rewrite the connector's token records.
+The helper reads that store with the container's
+`FASTMCP_SERVER_AUTH_GOOGLE_JWT_SIGNING_KEY` and
+`WORKSPACE_MCP_OAUTH_PROXY_DISK_DIRECTORY`, so the container needs the setup in
+[Google without Composio](../../docs/hosted-agentes.md#google-without-composio):
+an OAuth app **In production** (or Internal), the disk store on a persistent
+volume, a fixed signing key, and its own OAuth client. A Testing app's refresh
+token expires after 7 days, and `check` then fails until the connector is
+reconnected.
 This adapter targets the installed Workspace MCP/FastMCP storage format; upgrades
 of that service need a read-only smoke test. Multiple accounts are matched by
 Gmail's authenticated profile, never by file order.
