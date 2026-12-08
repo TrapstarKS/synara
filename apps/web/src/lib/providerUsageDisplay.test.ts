@@ -59,6 +59,9 @@ describe("providerUsageDisplay", () => {
 
     expect(row?.markerPercent).toBe(60);
     expect(row ? providerUsagePaceDetails(row) : null).toEqual({
+      deltaPercent: expect.closeTo(-31),
+      reserveText: "31% in reserve",
+      deficitText: null,
       amountText: "31% in reserve",
       etaText: "Lasts until reset",
     });
