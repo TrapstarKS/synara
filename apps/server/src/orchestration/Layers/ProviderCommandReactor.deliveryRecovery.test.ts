@@ -4035,4 +4035,99 @@ describe("ProviderCommandReactor", () => {
       PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
     );
   });
+
+  // HUB-80 (#127 audit): the durable delivery ledger already recovers and orders work.
+  it("an inflight delivery with an expired claim is reclaimed once after restart", async () => {
+    const harness = await createHarness({ startReactor: false });
+    const events = Array.from(
+      await Effect.runPromise(Stream.runCollect(harness.engine.readEvents(0))),
+    );
+    // thread.created is a replay-safe claimed intent, so an expired claim is requeued.
+    const event = events.find((candidate) => candidate.type === "thread.created")!;
+    const key = { consumerName: PROVIDER_COMMAND_REACTOR_CONSUMER, eventSequence: event.sequence };
+    await Effect.runPromise(
+      harness.deliveryRepository.claim({
+        ...key,
+        threadId: "thread-1",
+        claimOwner: "old-process",
+        claimedAt: "2020-01-01T00:00:00.000Z",
+        claimExpiresAt: "2020-01-01T00:01:00.000Z",
+      }),
+    );
+    const requeue = vi.spyOn(harness.deliveryRepository, "requeueExpired");
+    const claim = vi.spyOn(harness.deliveryRepository, "claim");
+
+    await harness.startReactor();
+    await waitFor(async () =>
+      Option.match(await Effect.runPromise(harness.deliveryRepository.getDelivery(key)), {
+        onNone: () => false,
+        onSome: (delivery) => delivery.state === "succeeded",
+      }),
+    );
+
+    expect(
+      Option.getOrThrow(await Effect.runPromise(harness.deliveryRepository.getDelivery(key))),
+    ).toMatchObject({ state: "succeeded", attemptCount: 2, claimOwner: null });
+    expect(requeue).toHaveBeenCalledTimes(1);
+    expect(
+      claim.mock.calls.filter(([input]) => input.eventSequence === event.sequence),
+    ).toHaveLength(1);
+  });
+
+  it("a retrying event blocks later events of the same thread", async () => {
+    const harness = await createHarness({ startReactor: false });
+    const createdAt = new Date().toISOString();
+    await dispatchHarnessUserTurn(harness, { messageId: "retry-first", text: "first", createdAt });
+    await dispatchHarnessUserTurn(harness, {
+      messageId: "retry-second",
+      text: "second",
+      createdAt,
+    });
+    const turnStarts = Array.from(
+      await Effect.runPromise(Stream.runCollect(harness.engine.readEvents(0))),
+    ).filter((candidate) => candidate.type === "thread.turn-start-requested");
+    expect(turnStarts).toHaveLength(2);
+    const [first, second] = turnStarts as [(typeof turnStarts)[0], (typeof turnStarts)[0]];
+    const firstKey = {
+      consumerName: PROVIDER_COMMAND_REACTOR_CONSUMER,
+      eventSequence: first.sequence,
+    };
+    await Effect.runPromise(
+      harness.deliveryRepository.claim({
+        ...firstKey,
+        threadId: "thread-1",
+        claimOwner: "old-process",
+        claimedAt: "2020-01-01T00:00:00.000Z",
+        claimExpiresAt: "2020-01-01T00:01:00.000Z",
+      }),
+    );
+    expect(
+      await Effect.runPromise(
+        harness.deliveryRepository.markRetryable({
+          ...firstKey,
+          expectedClaimOwner: "old-process",
+          error: "transient failure before dispatch",
+          updatedAt: createdAt,
+        }),
+      ),
+    ).toBe(true);
+    const claimOrder: number[] = [];
+    const claim = harness.deliveryRepository.claim;
+    vi.spyOn(harness.deliveryRepository, "claim").mockImplementation((input) => {
+      claimOrder.push(input.eventSequence);
+      return claim(input);
+    });
+
+    await harness.startReactor();
+    await waitFor(() => harness.sendTurn.mock.calls.length >= 1);
+    await Effect.runPromise(harness.reactor.drain);
+
+    // The retry row is reclaimed before the later event of the same thread is claimed.
+    expect(claimOrder.indexOf(first.sequence)).toBeGreaterThanOrEqual(0);
+    expect(claimOrder.indexOf(first.sequence)).toBeLessThan(claimOrder.indexOf(second.sequence));
+    expect(harness.sendTurn.mock.calls[0]?.[0].input).toContain("first");
+    expect(
+      Option.getOrThrow(await Effect.runPromise(harness.deliveryRepository.getDelivery(firstKey))),
+    ).toMatchObject({ state: "succeeded", attemptCount: 2 });
+  });
 });
