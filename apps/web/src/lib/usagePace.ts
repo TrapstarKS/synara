@@ -8,6 +8,11 @@ export type UsagePaceStatus = "ahead" | "on-track" | "behind";
 export interface UsagePaceSummary {
   status: UsagePaceStatus;
   expectedRemainingPercent: number;
+  /** Used minus expected percent: positive is a deficit, negative a reserve. */
+  deltaPercent: number;
+  reserveText: string | null;
+  deficitText: string | null;
+  /** The deficit or reserve text, whichever applies; kept for existing callers. */
   amountText: string | null;
   etaText: string | null;
 }
@@ -51,14 +56,8 @@ function paceStatus(usedPercent: number, projectedUsedPercent: number): UsagePac
   return "behind";
 }
 
-function reserveOrDeficitText(deltaPercent: number, translate: typeof t): string | null {
-  const rounded = Math.round(Math.abs(deltaPercent) * 10) / 10;
-  if (rounded <= 0) {
-    return null;
-  }
-  return deltaPercent > 0
-    ? translate("settings:usageDeficit", { percent: rounded })
-    : translate("settings:usageReserve", { percent: rounded });
+function roundedPaceAmount(deltaPercent: number): number {
+  return Math.round(Math.abs(deltaPercent) * 10) / 10;
 }
 
 export function deriveUsagePace(
@@ -97,11 +96,15 @@ export function deriveUsagePace(
   const projectedUsedPercent = usedPercent === 0 ? 0 : usedPercent / elapsedFraction;
   const status = paceStatus(usedPercent, projectedUsedPercent);
   const deltaPercent = usedPercent - expectedUsedPercent;
-  // Too early in the window for a reserve to mean anything; a deficit still does.
-  const amountText =
-    rawElapsedFraction < MIN_PROJECTION_ELAPSED_FRACTION && deltaPercent <= 0
-      ? null
-      : reserveOrDeficitText(deltaPercent, translate);
+  const amountPercent = roundedPaceAmount(deltaPercent);
+  const deficitText =
+    deltaPercent > 0 && amountPercent > 0
+      ? translate("settings:usageDeficit", { percent: amountPercent })
+      : null;
+  const reserveText =
+    deltaPercent < 0 && amountPercent > 0
+      ? translate("settings:usageReserve", { percent: amountPercent })
+      : null;
 
   let etaText = status === "behind" ? null : translate("settings:usageLastsUntilReset");
   if (status === "behind") {
@@ -121,7 +124,10 @@ export function deriveUsagePace(
   return {
     status,
     expectedRemainingPercent,
-    amountText,
+    deltaPercent,
+    reserveText,
+    deficitText,
+    amountText: deficitText ?? reserveText,
     etaText,
   };
 }

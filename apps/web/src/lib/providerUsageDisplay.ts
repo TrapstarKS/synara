@@ -35,6 +35,9 @@ export interface ProviderUsageProgressTrackProps {
 }
 
 export interface ProviderUsagePaceDetails {
+  deltaPercent: number;
+  reserveText: string | null;
+  deficitText: string | null;
   amountText: string | null;
   etaText: string | null;
 }
@@ -105,6 +108,9 @@ export function providerUsagePaceDetails(
     return null;
   }
   return {
+    deltaPercent: row.pace.deltaPercent,
+    reserveText: row.pace.reserveText,
+    deficitText: row.pace.deficitText,
     amountText: row.pace.amountText,
     etaText: row.pace.etaText,
   };
