@@ -29,6 +29,8 @@ export interface VisibleRateLimitRow {
   id: string;
   label: string;
   remainingPercent: number;
+  /** Unrounded used percent; pace math uses it so rounding cannot flip reserve/deficit. */
+  exactUsedPercent?: number;
   resetsAt?: string;
   windowDurationMins?: number;
 }
@@ -351,7 +353,7 @@ export function deriveAccountRateLimits(
 export function deriveVisibleRateLimitRows(
   rateLimits: ReadonlyArray<ProviderRateLimit>,
 ): VisibleRateLimitRow[] {
-  const rowsByLabel = new Map<string, VisibleRateLimitRow & { usedPercent: number }>();
+  const rowsByLabel = new Map<string, VisibleRateLimitRow & { exactUsedPercent: number }>();
 
   for (const rateLimit of rateLimits) {
     const limits =
@@ -384,19 +386,17 @@ export function deriveVisibleRateLimitRows(
         ...(typeof limit.windowDurationMins === "number"
           ? { windowDurationMins: limit.windowDurationMins }
           : {}),
-        usedPercent,
+        exactUsedPercent: usedPercent,
       };
 
       const existing = rowsByLabel.get(label);
-      if (!existing || usedPercent > existing.usedPercent) {
+      if (!existing || usedPercent > existing.exactUsedPercent) {
         rowsByLabel.set(label, row);
       }
     }
   }
 
-  return Array.from(rowsByLabel.values())
-    .toSorted((a, b) => compareWindowLabels(a.label, b.label))
-    .map(({ usedPercent: _usedPercent, ...row }) => row);
+  return Array.from(rowsByLabel.values()).toSorted((a, b) => compareWindowLabels(a.label, b.label));
 }
 
 export function formatRateLimitRemainingPercent(remainingPercent: number | undefined): string {

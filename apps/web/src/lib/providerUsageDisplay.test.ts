@@ -67,6 +67,28 @@ describe("providerUsageDisplay", () => {
     });
   });
 
+  it("computes pace from the unrounded used percent", () => {
+    vi.setSystemTime("2026-06-09T12:30:00.000Z");
+
+    const [row] = deriveProviderUsageDisplayRows([
+      {
+        provider: "claudeAgent",
+        updatedAt: "2026-06-09T12:30:00.000Z",
+        limits: [
+          {
+            window: "5h",
+            usedPercent: 49.6,
+            resetsAt: "2026-06-09T15:00:00.000Z",
+            windowDurationMins: 300,
+          },
+        ],
+      },
+    ]);
+
+    expect(row?.remainingLabel).toBe("50%");
+    expect(row?.pace?.amountText).toBe("0.4% in reserve");
+  });
+
   it("keeps standard and Core windows as separate usage rows", () => {
     vi.setSystemTime("2026-09-03T20:00:00.000Z");
 
