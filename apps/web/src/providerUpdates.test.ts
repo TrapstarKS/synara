@@ -90,6 +90,7 @@ function serverSettings(overrides: Partial<ServerSettings["providers"]> = {}): S
         enableArtifacts: false,
         enableChrome: false,
         confirmColdCacheResume: false,
+        modelSettings: {},
       },
       cursor: { ...provider, binaryPath: "cursor-agent", apiEndpoint: "" },
       devin: { ...provider, binaryPath: "devin" },
@@ -158,6 +159,7 @@ describe("getVisibleProviderUpdateStatuses", () => {
           enableArtifacts: false,
           enableChrome: false,
           confirmColdCacheResume: false,
+          modelSettings: {},
           customModels: [],
         },
       });

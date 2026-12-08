@@ -501,6 +501,7 @@ describe("wsNativeApi", () => {
             enableArtifacts: false,
             enableChrome: false,
             confirmColdCacheResume: false,
+            modelSettings: {},
             customModels: [],
           },
           cursor: { enabled: false, binaryPath: "agent", apiEndpoint: "", customModels: [] },
