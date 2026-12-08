@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { isAbsolute, win32 } from "node:path";
+import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { validateVpsConnection, writeVpsSshFiles } from "./vps-connection.mjs";
 
@@ -60,6 +61,20 @@ export function vpsTunnelArguments(configuration, port = 58091) {
   ];
 }
 
+const CREDENTIAL_LINE = /auth|passw|token|secret|credential|private key|cookie|bearer/i;
+
+// Tunnel stderr is untrusted: keep only short, credential-free diagnostics without local paths.
+export function tunnelLogLine(line, { secrets = [], directory } = {}) {
+  if (secrets.some((secret) => secret && line.includes(secret)) || CREDENTIAL_LINE.test(line))
+    return undefined;
+  let text = line
+    .replace(/\u001b\[[0-9;]*[A-Za-z]/g, "")
+    .replace(/[\u0000-\u001f\u007f]/g, " ")
+    .trim();
+  if (directory) text = text.replaceAll(directory, "<private>");
+  return text ? `VPS tunnel: ${text.slice(0, 300)}` : undefined;
+}
+
 export function startVpsTunnel({
   configuration,
   binaryPath,
@@ -77,6 +92,7 @@ export function startVpsTunnel({
     : vpsTunnelArguments(validated, port);
   if (typeof executable !== "string" || !isAbsolute(executable))
     throw new Error("A provisioned Chisel binary is required for the VPS connection");
+  const secrets = [validated.auth, validated.auth.split(":")[1]];
   let current;
   let retry;
   let stopped = false;
@@ -95,14 +111,14 @@ export function startVpsTunnel({
           ...args,
         ],
         {
+          // AUTH reaches the runner only through its stdin pipe, never its environment or argv.
           env: (() => {
             const env = { ...process.env, ELECTRON_RUN_AS_NODE: "1" };
-            if (validated.ssh) delete env.AUTH;
-            else env.AUTH = validated.auth;
+            delete env.AUTH;
             return env;
           })(),
           windowsHide: true,
-          stdio: ["pipe", "ignore", "ignore"],
+          stdio: ["pipe", "ignore", "pipe"],
         },
       );
     } catch {
@@ -112,6 +128,14 @@ export function startVpsTunnel({
     current = child;
     // The runner observes EOF even if the companion crashes or is killed.
     child.stdin?.on("error", () => {});
+    if (!validated.ssh) child.stdin?.write(`${validated.auth}\n`);
+    if (child.stderr) {
+      child.stderr.on("error", () => {});
+      createInterface({ input: child.stderr, crlfDelay: Infinity }).on("line", (line) => {
+        const entry = tunnelLogLine(line, { secrets, directory });
+        if (entry) log(entry);
+      });
+    }
     child.on("error", () => {});
     child.once("close", () => {
       if (current !== child) return;
