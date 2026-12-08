@@ -153,7 +153,8 @@ const harness = (prefix: string, childCount = 1) =>
       assertCallerTurnActive: () => Effect.void,
       jsonRpcRequestId: 1,
     };
-    const register = () => service.tool.handler({ threadIds: children }, context);
+    const register = (extra: { until?: "any" | "all" } = {}) =>
+      service.tool.handler({ threadIds: children, ...extra }, context);
     const finish = (
       id: ThreadId,
       text: string,
@@ -306,7 +307,7 @@ layer("await and continue", (it) => {
       }
       yield* h.service.armOrchestratorWaits();
       // An explicit wait in the same turn joins the implicit one instead of conflicting.
-      expect((yield* h.register()).isError).not.toBe(true);
+      expect((yield* h.register({ until: "any" })).isError).not.toBe(true);
       yield* h.service.armOrchestratorWaits();
       yield* h.finish(h.children[0]!, "child zero done");
       yield* h.service.deliverPending();
@@ -321,6 +322,29 @@ layer("await and continue", (it) => {
       expect(text).toContain('"state":"pending"');
       yield* h.service.deliverPending();
       expect(h.starts()).toHaveLength(1);
+    }),
+  );
+
+  it.effect("an explicit until=all join promotes the auto wait and rejects a later until=any", () =>
+    Effect.gen(function* () {
+      const h = yield* harness("orchestrator-until", 2);
+      for (const id of h.children) {
+        h.threads.set(id, {
+          ...h.threads.get(id)!,
+          createdAt: now,
+          deletedAt: null,
+          creationSource: "synara_mcp",
+          sourceThreadId: h.caller,
+        } as OrchestrationThread);
+      }
+      yield* h.service.armOrchestratorWaits();
+      expect((yield* h.register()).isError).not.toBe(true);
+      // The promoted wait no longer resumes on the first finished child.
+      yield* h.finish(h.children[0]!, "child zero done");
+      yield* h.finish(h.caller, "orchestrating");
+      yield* h.service.deliverPending();
+      expect(h.starts()).toHaveLength(0);
+      expect((yield* h.register({ until: "any" })).isError).toBe(true);
     }),
   );
 

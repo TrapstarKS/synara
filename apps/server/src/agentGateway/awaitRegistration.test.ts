@@ -10,6 +10,7 @@ import {
   type GatewayWaitTarget,
   type RegisterPinnedWaitInput,
 } from "./awaitRepository.ts";
+import { awaitIsAuto, awaitUntilAny } from "./awaitThreads.ts";
 
 const now = "2026-10-01T00:00:00.000Z";
 const pin = (threadId: string, messageId = `${threadId}:message`) => ({
@@ -80,6 +81,30 @@ it.layer(SqlitePersistenceMemory)("automatic pinned wait registration", (it) => 
         .reserve({ ...original, requestJson: "different" })
         .pipe(Effect.flip);
       expect(error.message).toContain("different wait");
+    }),
+  );
+  it.effect("an explicit until=all call joined to an auto until=any wait keeps all", () =>
+    Effect.gen(function* () {
+      const repository = yield* makeAwaitRepository;
+      const input = request("join-until", ["auto-child"]);
+      const auto = yield* repository.registerPinned({
+        ...input,
+        requestJson: JSON.stringify({ auto: true, threadIds: ["auto-child"], until: "any" }),
+      });
+      expect(awaitUntilAny(auto.requestJson)).toBe(true);
+      // Promotion alone (no new targets) must still rewrite the saved row.
+      const joined = yield* repository.registerPinned({ ...input, promoteUntilAll: true });
+      expect(joined.waitId).toBe(auto.waitId);
+      expect(awaitIsAuto(joined.requestJson)).toBe(true);
+      expect(awaitUntilAny(joined.requestJson)).toBe(false);
+      expect(targets(joined)).toHaveLength(1);
+      const widened = yield* repository.registerPinned({
+        ...input,
+        pins: [pin("explicit-child")],
+        promoteUntilAll: true,
+      });
+      expect(awaitUntilAny(widened.requestJson)).toBe(false);
+      expect(targets(widened)).toHaveLength(2);
     }),
   );
   it.effect("preserves frozen results and coordination metadata during rearm merges", () =>
