@@ -154,3 +154,19 @@ export function railUsageRingTone(remainingPercent: number): RailUsageRingTone {
   if (remainingPercent <= 50) return "fair";
   return "healthy";
 }
+
+/**
+ * Earliest reset still ahead of `nowMs` among the ring rows, or null. A reset already past
+ * yields nothing, so a stale snapshot that keeps an expired `resetsAt` never reschedules.
+ */
+export function nextRailUsageResetMs(
+  rows: ReadonlyArray<Pick<ProviderUsageDisplayRow, "resetsAt">>,
+  nowMs: number,
+): number | null {
+  let next: number | null = null;
+  for (const { resetsAt } of rows) {
+    const resetMs = resetsAt ? Date.parse(resetsAt) : Number.NaN;
+    if (resetMs > nowMs && (next === null || resetMs < next)) next = resetMs;
+  }
+  return next;
+}

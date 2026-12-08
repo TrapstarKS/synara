@@ -9,10 +9,12 @@ import { rateLimitWindowDisplayLabel } from "~/lib/rateLimits";
 import { DEFAULT_SERVER_SETTINGS_VIEW, type ServerProviderUsageSnapshot } from "@synara/contracts";
 import { deriveProviderInstances } from "@synara/shared/providerInstances";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect } from "react";
 
 import { useAppSettings, type RailUsageWindow } from "~/appSettings";
 import {
   serverAllProviderUsageQueryOptions,
+  serverQueryKeys,
   serverRefreshAllProviderUsageMutationOptions,
   serverSettingsQueryOptions,
 } from "~/lib/serverReactQuery";
@@ -22,6 +24,7 @@ import { appRailButtonClassName } from "./AppRail";
 import {
   railUsageRingTone,
   getRailUsageAccounts,
+  nextRailUsageResetMs,
   resolveRailUsageAccounts,
   selectRailUsageRows,
   type RailUsageAccount,
@@ -55,6 +58,10 @@ const RING_TONE_CLASS_NAME: Record<RailUsageRingTone, { stroke: string; dot: str
 const SINGLE_RING = { size: 28, stroke: 2.5, svgClassName: "size-7", iconClassName: "size-3.5" };
 const DOUBLE_RING = { size: 34, stroke: 2.25, svgClassName: "size-8.5", iconClassName: "size-3" };
 const RING_SPACING = 4.5;
+// Refetch a little after a window resets so the server has the new window.
+const RESET_REFETCH_DELAY_MS = 5_000;
+// setTimeout overflows past ~24.8 days; longer windows wait for the regular refetch.
+const MAX_TIMER_DELAY_MS = 2 ** 31 - 1;
 
 function AppRailUsageRing({
   account,
@@ -77,6 +84,27 @@ function AppRailUsageRing({
     instanceId: instance.instanceId,
     providerSnapshot: snapshot ?? null,
   });
+  const queryClient = useQueryClient();
+  const ringRows = selectRailUsageRows(model.rows, model.primaryRow, window);
+  const resetsKey = ringRows.map((row) => row.resetsAt ?? "").join("|");
+  const scope = provider === "antigravity" ? "antigravity" : "other";
+
+  // When a ring window resets, ask for a fresh snapshot instead of showing expired numbers until
+  // the next poll. Only future resets schedule, so a snapshot that still carries the expired
+  // resetsAt (server last-good after a 429) gets one attempt and no loop.
+  useEffect(() => {
+    const resetMs = nextRailUsageResetMs(
+      resetsKey.split("|").map((resetsAt) => ({ resetsAt })),
+      Date.now(),
+    );
+    if (resetMs === null) return;
+    const delay = resetMs - Date.now() + RESET_REFETCH_DELAY_MS;
+    if (delay > MAX_TIMER_DELAY_MS) return;
+    const timer = setTimeout(() => {
+      void queryClient.invalidateQueries({ queryKey: serverQueryKeys.scopedProviderUsage(scope) });
+    }, delay);
+    return () => clearTimeout(timer);
+  }, [queryClient, resetsKey, scope]);
 
   // Every selected Claude account stays visible while its usage is missing or unavailable.
   // Empty tracks carry the existing status details without inventing remaining quota.
@@ -99,7 +127,7 @@ function AppRailUsageRing({
     },
     t,
   );
-  const rings = selectRailUsageRows(model.rows, model.primaryRow, window).map((row) => ({
+  const rings = ringRows.map((row) => ({
     row,
     tone: RING_TONE_CLASS_NAME[railUsageRingTone(row.remainingPercent)],
   }));
