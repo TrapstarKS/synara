@@ -1120,6 +1120,63 @@ describe("CheckpointReactor", () => {
     expect(cursor[0]?.cursor).toBe(highWater);
   });
 
+  // HUB-80 (#127 audit): checkpoint deliveries are never replayed after an expired claim.
+  // A revert can mutate files before its outcome commits, so the expired claim is settled
+  // once as uncertain instead of being reclaimed. This consumer has no retry state.
+  it("settles an expired inflight revert claim once as uncertain after restart without replaying it", async () => {
+    const harness = await createHarness({ startReactor: false });
+    const threadId = ThreadId.makeUnsafe("thread-1");
+    const now = new Date().toISOString();
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.checkpoint.revert",
+        commandId: CommandId.makeUnsafe("expired-revert-request"),
+        threadId,
+        turnCount: 0,
+        scope: "thread",
+        createdAt: now,
+      }),
+    );
+    const events = await Effect.runPromise(Stream.runCollect(harness.engine.readEvents(0)));
+    const request = events.find((event) => event.type === "thread.checkpoint-revert-requested")!;
+    await runtime!.runPromise(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`INSERT INTO orchestration_consumer_state (consumer_name, last_acked_sequence, created_at, updated_at) VALUES ('checkpoint-reactor.domain.v1', 0, ${now}, ${now})`;
+        yield* sql`INSERT INTO orchestration_consumer_state (consumer_name, last_acked_sequence, created_at, updated_at) VALUES ('checkpoint-reactor.domain-adoption.v1', 0, ${now}, ${now})`;
+        yield* sql`INSERT INTO orchestration_event_deliveries (consumer_name, event_sequence, thread_id, state, claim_owner, claimed_at, claim_expires_at, attempt_count, last_error, completed_at, updated_at)
+        VALUES ('checkpoint-reactor.domain.v1', ${request.sequence}, ${threadId}, 'inflight', 'expired-revert-owner', '2020-01-01T00:00:00.000Z', '2020-01-01T00:01:00.000Z', 1, NULL, NULL, ${now})`;
+      }),
+    );
+    const restore = vi.spyOn(harness.checkpointStore, "restoreCheckpoint");
+    const reverse = vi.spyOn(harness.checkpointStore, "reverseCheckpointDiff");
+    await harness.start();
+    expect(
+      Option.isSome(
+        await Effect.runPromise(harness.reactor.drain.pipe(Effect.timeoutOption("500 millis"))),
+      ),
+    ).toBe(true);
+    expect(restore).not.toHaveBeenCalled();
+    expect(reverse).not.toHaveBeenCalled();
+    const rows = await runtime!.runPromise(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        return yield* sql<{
+          state: string;
+          attemptCount: number;
+        }>`SELECT state, attempt_count AS "attemptCount" FROM orchestration_event_deliveries
+        WHERE consumer_name = 'checkpoint-reactor.domain.v1' AND event_sequence = ${request.sequence}`;
+      }),
+    );
+    expect(rows[0]).toEqual({ state: "uncertain", attemptCount: 1 });
+    const thread = (await Effect.runPromise(harness.engine.getReadModel())).threads.find(
+      (entry) => entry.id === threadId,
+    )!;
+    expect(
+      thread.activities.filter((activity) => activity.kind === "checkpoint.revert.failed"),
+    ).toHaveLength(1);
+  });
+
   it("does not let historical claims below its adoption cursor pin new domain ACKs", async () => {
     const harness = await createHarness({ startReactor: false, seedFilesystemCheckpoints: false });
     const threadId = ThreadId.makeUnsafe("thread-1");
