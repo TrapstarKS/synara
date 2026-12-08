@@ -31,6 +31,12 @@ import {
   ThreadTurnStartRequestedPayload,
   ThreadTurnInterruptRequestedPayload,
 } from "./orchestration";
+import {
+  CLAUDE_AUTO_MODEL_SLUG,
+  MODEL_OPTIONS_BY_PROVIDER,
+  MODEL_SLUG_ALIASES_BY_PROVIDER,
+} from "./model";
+import { ModelAutoRoutedPayload } from "./modelRouting";
 
 const decodeTurnDiffInput = Schema.decodeUnknownEffect(OrchestrationGetTurnDiffInput);
 const decodeThreadTurnDiff = Schema.decodeUnknownEffect(ThreadTurnDiff);
@@ -246,6 +252,56 @@ it.effect("preserves provider instance ids when decoding model selections", () =
     });
   }),
 );
+
+it.effect("claude auto selection decodes", () =>
+  Effect.gen(function* () {
+    const parsed = yield* decodeModelSelection({
+      provider: "claudeAgent",
+      model: CLAUDE_AUTO_MODEL_SLUG,
+    });
+
+    assert.deepStrictEqual(parsed, {
+      provider: "claudeAgent",
+      instanceId: "claudeAgent",
+      model: "auto",
+    });
+    const auto = MODEL_OPTIONS_BY_PROVIDER.claudeAgent.find(
+      (option) => option.slug === CLAUDE_AUTO_MODEL_SLUG,
+    );
+    assert.equal(auto?.name, "Auto");
+    assert.deepStrictEqual(auto?.capabilities.reasoningEffortLevels, []);
+    assert.equal("auto" in MODEL_SLUG_ALIASES_BY_PROVIDER.claudeAgent, false);
+  }),
+);
+
+it.effect("other providers unchanged", () =>
+  Effect.gen(function* () {
+    for (const provider of ["droid", "cursor"] as const) {
+      const parsed = yield* decodeModelSelection({ provider, model: "auto" });
+      assert.deepStrictEqual(parsed, { provider, instanceId: provider, model: "auto" });
+      assert.equal(MODEL_OPTIONS_BY_PROVIDER[provider][0]?.slug, "auto");
+    }
+  }),
+);
+
+it("model auto-routed payload rejects extra fields", () => {
+  const payload = {
+    slot: "heavy",
+    model: "claude-opus-5-5",
+    effort: "high",
+    autoCompactWindow: "auto",
+    reasons: ["R4"],
+    source: "rules",
+    confidence: 0.8,
+    role: "main",
+    usage: { remainingPercent: 42, fresh: true },
+  };
+  const decode = Schema.decodeUnknownSync(ModelAutoRoutedPayload);
+  assert.deepStrictEqual(decode(payload), payload);
+  assert.throws(() => decode({ ...payload, prompt: "secret" }));
+  assert.throws(() => decode({ ...payload, usage: { fresh: true, prompt: "secret" } }));
+  assert.throws(() => decode({ ...payload, effort: "max" }));
+});
 
 it.effect("drops removed fork Codex profiles onto the default Codex instance", () =>
   Effect.gen(function* () {
