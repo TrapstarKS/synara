@@ -53,6 +53,20 @@ export const CodexServerProviderSettings = Schema.Struct({
 });
 export type CodexServerProviderSettings = typeof CodexServerProviderSettings.Type;
 
+// Auto-compact window a user may pin per Claude model: "auto", "1m" or a whole
+// number of thousands from 100k to 1000k, the range the Agent SDK accepts.
+export const ClaudeAutoCompactWindowSetting = Schema.String.check(
+  Schema.isPattern(/^(?:auto|1m|(?:[1-9]\d{2}|1000)k)$/u),
+);
+export type ClaudeAutoCompactWindowSetting = typeof ClaudeAutoCompactWindowSetting.Type;
+
+export const MAX_CLAUDE_MODEL_SETTINGS = 64;
+const ClaudeModelSlugKey = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(256));
+export const ClaudeModelSettings = Schema.Struct({
+  autoCompactWindow: Schema.optionalKey(ClaudeAutoCompactWindowSetting),
+});
+export type ClaudeModelSettings = typeof ClaudeModelSettings.Type;
+
 export const ClaudeServerProviderSettings = Schema.Struct({
   ...ProviderSettingsBase,
   binaryPath: StringSetting.pipe(Schema.withDecodingDefault(() => "claude")),
@@ -71,6 +85,11 @@ export const ClaudeServerProviderSettings = Schema.Struct({
   // window. Synara asks the way Claude Code's interactive resume prompt does;
   // embedded (SDK) Claude Code alone never asks.
   confirmColdCacheResume: Schema.Boolean.pipe(Schema.withDecodingDefault(() => true)),
+  // Per-model settings keyed by the canonical Claude model slug (no `[1m]`).
+  modelSettings: Schema.Record(ClaudeModelSlugKey, ClaudeModelSettings).pipe(
+    Schema.check(Schema.isMaxProperties(MAX_CLAUDE_MODEL_SETTINGS)),
+    Schema.withDecodingDefault(() => ({})),
+  ),
 });
 export type ClaudeServerProviderSettings = typeof ClaudeServerProviderSettings.Type;
 
@@ -313,6 +332,12 @@ export const ServerSettingsPatch = Schema.Struct({
           enableArtifacts: Schema.optionalKey(Schema.Boolean),
           enableChrome: Schema.optionalKey(Schema.Boolean),
           confirmColdCacheResume: Schema.optionalKey(Schema.Boolean),
+          // Merged per model: `null` removes that model's entry.
+          modelSettings: Schema.optionalKey(
+            Schema.Record(ClaudeModelSlugKey, Schema.NullOr(ClaudeModelSettings)).pipe(
+              Schema.check(Schema.isMaxProperties(MAX_CLAUDE_MODEL_SETTINGS)),
+            ),
+          ),
         }),
       ),
       cursor: Schema.optionalKey(
