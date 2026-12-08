@@ -1,6 +1,6 @@
 import { Schema } from "effect";
-import { IsoDateTime, NonNegativeInt, TrimmedString } from "./baseSchemas";
-import { DEFAULT_GIT_TEXT_GENERATION_MODEL } from "./model";
+import { IsoDateTime, NonNegativeInt, TrimmedNonEmptyString, TrimmedString } from "./baseSchemas";
+import { CLAUDE_AUTO_EFFORT_OPTIONS, DEFAULT_GIT_TEXT_GENERATION_MODEL } from "./model";
 import { ModelSelection, ProviderKind, RuntimeMode, ThreadEnvironmentMode } from "./orchestration";
 import { ProviderInstanceConfigMap, ProviderInstanceId } from "./providerInstance";
 
@@ -53,6 +53,58 @@ export const CodexServerProviderSettings = Schema.Struct({
 });
 export type CodexServerProviderSettings = typeof CodexServerProviderSettings.Type;
 
+export const ClaudeAutoEffortSetting = Schema.Literals(CLAUDE_AUTO_EFFORT_OPTIONS);
+
+const claudeAutoRoutingSlot = (defaults: {
+  readonly model: string;
+  readonly effort: typeof ClaudeAutoEffortSetting.Type;
+  readonly maxEffort: typeof ClaudeAutoEffortSetting.Type;
+}) =>
+  Schema.Struct({
+    model: TrimmedNonEmptyString.check(Schema.isMaxLength(256)).pipe(
+      Schema.withDecodingDefault(() => defaults.model),
+    ),
+    effort: ClaudeAutoEffortSetting.pipe(Schema.withDecodingDefault(() => defaults.effort)),
+    maxEffort: ClaudeAutoEffortSetting.pipe(Schema.withDecodingDefault(() => defaults.maxEffort)),
+  }).pipe(Schema.withDecodingDefault(() => ({})));
+
+export const CLAUDE_AUTO_RESERVE_PERCENT_MAX = 50;
+const ClaudeAutoReservePercent = Schema.Int.check(
+  Schema.isBetween({ minimum: 0, maximum: CLAUDE_AUTO_RESERVE_PERCENT_MAX }),
+);
+
+// Slots the Claude "Auto" model routes between (D-163). Light falls back to
+// Sonnet 5 low at routing time when the account does not list Haiku.
+export const ClaudeAutoRoutingSettings = Schema.Struct({
+  slots: Schema.Struct({
+    light: claudeAutoRoutingSlot({
+      model: "claude-haiku-4-5",
+      effort: "low",
+      maxEffort: "medium",
+    }),
+    standard: claudeAutoRoutingSlot({
+      model: "claude-sonnet-5",
+      effort: "medium",
+      maxEffort: "high",
+    }),
+    heavy: claudeAutoRoutingSlot({
+      model: "claude-opus-5-5",
+      effort: "high",
+      maxEffort: "xhigh",
+    }),
+  }).pipe(Schema.withDecodingDefault(() => ({}))),
+  // Share of a usage window Auto keeps free before stepping down a slot.
+  reservePercent: ClaudeAutoReservePercent.pipe(Schema.withDecodingDefault(() => 20)),
+  classifier: Schema.Boolean.pipe(Schema.withDecodingDefault(() => false)),
+});
+export type ClaudeAutoRoutingSettings = typeof ClaudeAutoRoutingSettings.Type;
+
+const ClaudeAutoRoutingSlotPatch = Schema.Struct({
+  model: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(256))),
+  effort: Schema.optionalKey(ClaudeAutoEffortSetting),
+  maxEffort: Schema.optionalKey(ClaudeAutoEffortSetting),
+});
+
 export const ClaudeServerProviderSettings = Schema.Struct({
   ...ProviderSettingsBase,
   binaryPath: StringSetting.pipe(Schema.withDecodingDefault(() => "claude")),
@@ -71,6 +123,7 @@ export const ClaudeServerProviderSettings = Schema.Struct({
   // window. Synara asks the way Claude Code's interactive resume prompt does;
   // embedded (SDK) Claude Code alone never asks.
   confirmColdCacheResume: Schema.Boolean.pipe(Schema.withDecodingDefault(() => true)),
+  autoRouting: ClaudeAutoRoutingSettings.pipe(Schema.withDecodingDefault(() => ({}))),
 });
 export type ClaudeServerProviderSettings = typeof ClaudeServerProviderSettings.Type;
 
@@ -313,6 +366,19 @@ export const ServerSettingsPatch = Schema.Struct({
           enableArtifacts: Schema.optionalKey(Schema.Boolean),
           enableChrome: Schema.optionalKey(Schema.Boolean),
           confirmColdCacheResume: Schema.optionalKey(Schema.Boolean),
+          autoRouting: Schema.optionalKey(
+            Schema.Struct({
+              slots: Schema.optionalKey(
+                Schema.Struct({
+                  light: Schema.optionalKey(ClaudeAutoRoutingSlotPatch),
+                  standard: Schema.optionalKey(ClaudeAutoRoutingSlotPatch),
+                  heavy: Schema.optionalKey(ClaudeAutoRoutingSlotPatch),
+                }),
+              ),
+              reservePercent: Schema.optionalKey(ClaudeAutoReservePercent),
+              classifier: Schema.optionalKey(Schema.Boolean),
+            }),
+          ),
         }),
       ),
       cursor: Schema.optionalKey(
