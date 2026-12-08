@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   buildCodexCollaborationMode,
-  CODEX_DEFAULT_MODE_DEVELOPER_INSTRUCTIONS,
-  CODEX_PLAN_MODE_DEVELOPER_INSTRUCTIONS,
+  codexDefaultModeDeveloperInstructions,
+  codexPlanModeDeveloperInstructions,
 } from "../../codexAppServerManager.ts";
 import { computerToolInstructions } from "../../agentGateway/computerGuidance.ts";
 import { buildEmbeddedClaudeSystemPromptAppend } from "./ClaudeAdapter.ts";
@@ -17,14 +17,22 @@ describe("conditional Computer host context", () => {
   it.each(["default", "plan"] as const)(
     "keeps Codex %s off payload unchanged and adds one enabled block",
     (interactionMode) => {
-      const off = buildCodexCollaborationMode({ interactionMode, enableComputerControl: false });
+      const off = buildCodexCollaborationMode({
+        interactionMode,
+        enableComputerControl: false,
+        gatewayControlAvailable: true,
+      });
       expect(off?.settings.developer_instructions).toBe(
         interactionMode === "plan"
-          ? CODEX_PLAN_MODE_DEVELOPER_INSTRUCTIONS
-          : CODEX_DEFAULT_MODE_DEVELOPER_INSTRUCTIONS,
+          ? codexPlanModeDeveloperInstructions(true)
+          : codexDefaultModeDeveloperInstructions(true),
       );
       expect(off?.settings.developer_instructions).not.toContain(marker);
-      const on = buildCodexCollaborationMode({ interactionMode, enableComputerControl: true });
+      const on = buildCodexCollaborationMode({
+        interactionMode,
+        enableComputerControl: true,
+        gatewayControlAvailable: true,
+      });
       expect(on?.settings.developer_instructions).toContain(computerContext);
       expect(on?.settings.developer_instructions.split(marker)).toHaveLength(2);
     },
@@ -32,7 +40,8 @@ describe("conditional Computer host context", () => {
   it("does not drop enabled Codex guidance when the caller omits collaboration mode", () => {
     expect(buildCodexCollaborationMode({})).toBeUndefined();
     expect(
-      buildCodexCollaborationMode({ enableComputerControl: true })?.settings.developer_instructions,
+      buildCodexCollaborationMode({ enableComputerControl: true, gatewayControlAvailable: true })
+        ?.settings.developer_instructions,
     ).toContain(computerContext);
   });
   it("adds Claude Computer context only when both activation and gateway are present", () => {

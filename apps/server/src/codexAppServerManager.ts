@@ -581,7 +581,7 @@ ${BROWSER_SCRIPT_BATCH_GUIDANCE} Return promptly. Use dedicated tools for tab li
 
 Saved accounts: \`credentials.list()\` and \`credentials.listPending()\` provide origin-scoped metadata only. Password filling, generation and vault changes are unavailable to browser scripts. Ask the human to sign in manually or import a browser session through Saved logins; never ask for passwords in chat or retry credential mutations. Never read password inputs, return credentials, or reveal/transform secrets. Password retrieval/cookie import are human-only Saved logins UI. Manual input interrupts automation; wait for handoff, never fight it.`;
 
-export const CODEX_PLAN_MODE_DEVELOPER_INSTRUCTIONS = `<collaboration_mode># Plan Mode (Conversational)
+const CODEX_PLAN_MODE_COLLABORATION = `<collaboration_mode># Plan Mode (Conversational)
 
 You work in 3 phases, and you should *chat your way* to a great plan before finalizing it. A great plan is very detailed-intent- and implementation-wise-so that it can be handed to another engineer or agent to be implemented right away. It must be **decision complete**, where the implementer does not need to make any decisions.
 
@@ -701,9 +701,9 @@ plan content should be human and agent digestible. The final plan must be plan-o
 Do not ask "should I proceed?" in the final output. The user can easily switch out of Plan mode and request implementation if you have included a \`<proposed_plan>\` block in your response. Alternatively, they can decide to stay in Plan mode and continue refining the plan.
 
 Only produce at most one \`<proposed_plan>\` block per turn, and only when you are presenting a complete spec.
-</collaboration_mode>${CODEX_BROWSER_TOOL_ROUTING_INSTRUCTIONS}\n\n${SYNARA_GATEWAY_HARNESS_POLICY}`;
+</collaboration_mode>`;
 
-export const CODEX_DEFAULT_MODE_DEVELOPER_INSTRUCTIONS = `<collaboration_mode># Collaboration Mode: Default
+const CODEX_DEFAULT_MODE_COLLABORATION = `<collaboration_mode># Collaboration Mode: Default
 
 You are now in Default mode. Any previous instructions for other modes (e.g. Plan mode) are no longer active.
 
@@ -714,7 +714,24 @@ Your active mode changes only when new developer instructions with a different \
 The \`request_user_input\` tool is unavailable in Default mode. If you call it while in Default mode, it will return an error.
 
 In Default mode, strongly prefer making reasonable assumptions and executing the user's request rather than stopping to ask questions. If you absolutely must ask a question because the answer cannot be discovered from local context and a reasonable assumption would be risky, ask the user directly with a concise plain-text question. Never write a multiple choice question as a textual assistant message.
-</collaboration_mode>${CODEX_BROWSER_TOOL_ROUTING_INSTRUCTIONS}\n\n${SYNARA_GATEWAY_HARNESS_POLICY}`;
+</collaboration_mode>`;
+
+const CODEX_NO_GATEWAY_HARNESS_POLICY = renderSynaraHarnessPolicy({
+  gatewayControlAvailable: false,
+});
+
+/** Synara tool routing only when this session really has the gateway MCP. */
+function withCodexHarnessPolicy(collaboration: string, gatewayControlAvailable: boolean): string {
+  return gatewayControlAvailable
+    ? `${collaboration}${CODEX_BROWSER_TOOL_ROUTING_INSTRUCTIONS}\n\n${SYNARA_GATEWAY_HARNESS_POLICY}`
+    : `${collaboration}\n\n${CODEX_NO_GATEWAY_HARNESS_POLICY}`;
+}
+
+export const codexPlanModeDeveloperInstructions = (gatewayControlAvailable: boolean): string =>
+  withCodexHarnessPolicy(CODEX_PLAN_MODE_COLLABORATION, gatewayControlAvailable);
+
+export const codexDefaultModeDeveloperInstructions = (gatewayControlAvailable: boolean): string =>
+  withCodexHarnessPolicy(CODEX_DEFAULT_MODE_COLLABORATION, gatewayControlAvailable);
 
 // Maps Synara's simple runtime toggle to Codex thread-level permission overrides.
 function mapCodexRuntimeMode(runtimeMode: RuntimeMode): {
@@ -981,6 +998,8 @@ export function buildCodexCollaborationMode(input: {
   readonly model?: string;
   readonly effort?: string;
   readonly gatewayMcpServerName?: string;
+  /** Gateway credential and MCP server are both live for this session. */
+  readonly gatewayControlAvailable?: boolean;
 }):
   | {
       mode: "default" | "plan";
@@ -996,12 +1015,13 @@ export function buildCodexCollaborationMode(input: {
   }
   const model = normalizeCodexModelSlug(input.model) ?? "gpt-5.3-codex";
   const nativeMode = input.interactionMode === "plan" ? "plan" : "default";
+  const gatewayControlAvailable = input.gatewayControlAvailable === true;
   const baseInstructions =
     nativeMode === "plan"
-      ? CODEX_PLAN_MODE_DEVELOPER_INSTRUCTIONS
-      : CODEX_DEFAULT_MODE_DEVELOPER_INSTRUCTIONS;
+      ? codexPlanModeDeveloperInstructions(gatewayControlAvailable)
+      : codexDefaultModeDeveloperInstructions(gatewayControlAvailable);
   const instructions =
-    input.enableComputerControl === true
+    gatewayControlAvailable && input.enableComputerControl === true
       ? baseInstructions.replace(
           SYNARA_GATEWAY_HARNESS_POLICY,
           renderSynaraHarnessPolicy({
@@ -1979,6 +1999,8 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
     }
     const collaborationMode = buildCodexCollaborationMode({
       enableComputerControl: context.enableComputerControl === true,
+      gatewayControlAvailable:
+        context.gatewaySessionLease !== undefined && context.gatewayMcpServerName !== undefined,
       ...(context.gatewayMcpServerName
         ? { gatewayMcpServerName: context.gatewayMcpServerName }
         : {}),
