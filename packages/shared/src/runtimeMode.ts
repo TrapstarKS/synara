@@ -72,3 +72,24 @@ export function normalizeRuntimeModeForProvider(
     ? "approval-required"
     : runtimeMode;
 }
+
+/** An Orchestra worker always runs in its parent's exact mode, never wider. */
+export function orchestraWorkerRuntimeMode(parentRuntimeMode: RuntimeMode): RuntimeMode {
+  return parentRuntimeMode;
+}
+
+/**
+ * Human-readable reason an Orchestra worker on `workerProvider` is refused, or
+ * null when it may run in the parent's mode. Never suggests a wider mode.
+ */
+export function orchestraWorkerRuntimeIssue(input: {
+  readonly parentRuntimeMode: RuntimeMode;
+  readonly workerProvider: ProviderKind;
+}): string | null {
+  const mode = orchestraWorkerRuntimeMode(input.parentRuntimeMode);
+  if (providerSupportsDelegatedRuntimeMode(input.workerProvider, mode)) return null;
+  if (input.workerProvider === "antigravity") {
+    return `Antigravity workers need a Full access orchestrator; this orchestrator runs in "${mode}" mode.`;
+  }
+  return `Provider "${input.workerProvider}" cannot run a worker in the orchestrator's "${mode}" mode.`;
+}
