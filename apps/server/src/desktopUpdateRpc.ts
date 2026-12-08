@@ -81,6 +81,30 @@ export function hasDesktopUpdateProviderWork(
   }).pipe(Effect.catchCause(() => Effect.succeed(true)));
 }
 
+export interface DesktopUpdateActiveWork {
+  readonly busy: boolean;
+  // Absent when the read failed; busy is then true without a trustworthy count.
+  readonly activeThreadCount?: number;
+}
+
+// Counts chats with projected work or a queued turn; non-thread work only affects busy.
+export function readDesktopUpdateActiveWork(input: {
+  readonly threads: ReadonlyArray<DesktopUpdateThreadWork & Pick<OrchestrationThread, "id">>;
+  readonly queuedThreadIds: ReadonlyArray<string>;
+  readonly hasOtherWork: boolean;
+  readonly providerWork: Effect.Effect<boolean>;
+}): Effect.Effect<DesktopUpdateActiveWork> {
+  return Effect.gen(function* () {
+    const active = new Set<string>(input.queuedThreadIds);
+    for (const thread of input.threads) {
+      if (hasDesktopUpdateThreadWork(thread)) active.add(thread.id);
+    }
+    const activeThreadCount = active.size;
+    const busy = activeThreadCount > 0 || input.hasOtherWork || (yield* input.providerWork);
+    return { busy, activeThreadCount };
+  });
+}
+
 const approvedRemoteSessions = new Map<string, string>();
 export const CurrentDesktopUpdateAuthority = ServiceMap.Reference<string | undefined>(
   "synara/ws/DesktopUpdateAuthority",
@@ -105,8 +129,13 @@ export function desktopUpdateAuthorityForSession(
 }
 
 // Busy reads fail closed, including a provider/session read that cannot establish idleness.
-export function makeDesktopUpdateRpcHandlers<E, R>(readBusy: Effect.Effect<boolean, E, R>) {
-  const busy = readBusy.pipe(Effect.catch(() => Effect.succeed(true)));
+export function makeDesktopUpdateRpcHandlers<E, R>(
+  readActiveWork: Effect.Effect<DesktopUpdateActiveWork, E, R>,
+) {
+  const activeWork = readActiveWork.pipe(
+    Effect.catch(() => Effect.succeed<DesktopUpdateActiveWork>({ busy: true })),
+  );
+  const busy = activeWork.pipe(Effect.map((work) => work.busy));
   const authority = Effect.gen(function* () {
     const value = yield* CurrentDesktopUpdateAuthority;
     if (
@@ -131,12 +160,16 @@ export function makeDesktopUpdateRpcHandlers<E, R>(readBusy: Effect.Effect<boole
     });
   const status = Effect.gen(function* () {
     const caller = yield* authority;
-    const isBusy = yield* busy;
+    const work = yield* activeWork;
+    const isBusy = work.busy;
+    const count =
+      work.activeThreadCount === undefined ? {} : { activeThreadCount: work.activeThreadCount };
     if (!desktopUpdateBridgeAvailable())
       return {
         supported: false,
         state: null,
         busy: isBusy,
+        ...count,
         message:
           "Updates from iOS require the packaged Synara Desktop app on macOS with its updater enabled.",
       } satisfies ServerDesktopUpdateStatus;
@@ -144,6 +177,7 @@ export function makeDesktopUpdateRpcHandlers<E, R>(readBusy: Effect.Effect<boole
     return {
       ...result.status,
       busy: isBusy || result.status.busy,
+      ...count,
       message:
         result.status.message ??
         (isBusy ? "Finish running chats and tasks before restarting Synara." : null),

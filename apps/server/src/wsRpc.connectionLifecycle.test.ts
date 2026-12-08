@@ -367,7 +367,7 @@ async function startTestServer(
       );
       return {
         [WS_METHODS.serverDesktopUpdateStatus]: () =>
-          makeDesktopUpdateRpcHandlers(Effect.succeed(false)).status,
+          makeDesktopUpdateRpcHandlers(Effect.succeed({ busy: false })).status,
         "test.connection-identity": (_, context) =>
           Effect.gen(function* () {
             const principal = yield* CurrentManagedAttachmentPrincipal;

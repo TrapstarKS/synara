@@ -11,6 +11,7 @@ import {
   hasDesktopUpdateThreadWork,
   hasDesktopUpdateProviderWork,
   makeDesktopUpdateRpcHandlers,
+  readDesktopUpdateActiveWork,
 } from "./desktopUpdateRpc";
 import { provideWsConnectionSession } from "./wsConnectionSessions";
 
@@ -21,6 +22,24 @@ vi.mock("./desktopUpdateBridge", () => ({
     status: { supported: true, state: null, busy: false, message: null },
   })),
 }));
+
+const asWork = <E>(readBusy: Effect.Effect<boolean, E>) =>
+  readBusy.pipe(Effect.map((busy) => ({ busy })));
+
+const ownerSession = {
+  role: "owner" as const,
+  attachmentPrincipal: { ownerKind: "session" as const, ownerId: "owner" },
+  desktopUpdateAuthority: desktopUpdateAuthorityForSession("owner", "owner"),
+};
+
+const idleThread = {
+  id: ThreadId.makeUnsafe("idle"),
+  deletedAt: null,
+  hasPendingApprovals: false,
+  hasPendingUserInput: false,
+  session: null,
+  latestTurn: null,
+};
 
 beforeEach(() => {
   vi.mocked(requestDesktopUpdate).mockClear();
@@ -44,11 +63,13 @@ describe("desktop updater RPC authorization", () => {
       },
     ];
     const handlers = makeDesktopUpdateRpcHandlers(
-      hasDesktopUpdateProviderWork(
-        [],
-        [],
-        () => Effect.succeed(false),
-        () => Effect.sync(() => retained),
+      asWork(
+        hasDesktopUpdateProviderWork(
+          [],
+          [],
+          () => Effect.succeed(false),
+          () => Effect.sync(() => retained),
+        ),
       ),
     );
     const install = () =>
@@ -86,7 +107,7 @@ describe("desktop updater RPC authorization", () => {
       () => Effect.succeed(false),
       () => Effect.die(new Error("retained ownership unavailable")),
     );
-    const handlers = makeDesktopUpdateRpcHandlers(readBusy);
+    const handlers = makeDesktopUpdateRpcHandlers(asWork(readBusy));
     const result = await Effect.runPromise(
       provideWsConnectionSession(
         handlers.action({
@@ -113,7 +134,7 @@ describe("desktop updater RPC authorization", () => {
     const readBusy = hasDesktopUpdateProviderWork([{ threadId, status: "ready" }], [threadId], () =>
       Effect.succeed(true),
     );
-    const handlers = makeDesktopUpdateRpcHandlers(readBusy);
+    const handlers = makeDesktopUpdateRpcHandlers(asWork(readBusy));
     const result = await Effect.runPromise(
       provideWsConnectionSession(
         handlers.action({
@@ -190,7 +211,7 @@ describe("desktop updater RPC authorization", () => {
     ).toBe(true);
   });
   it("rejects anonymous, ordinary client, and attachment-only sessions before parent IPC", async () => {
-    const handlers = makeDesktopUpdateRpcHandlers(Effect.succeed(false));
+    const handlers = makeDesktopUpdateRpcHandlers(asWork(Effect.succeed(false)));
     for (const session of [
       undefined,
       {
@@ -217,7 +238,7 @@ describe("desktop updater RPC authorization", () => {
   });
 
   it("admits authenticated owners and approved remote RPC sessions, then revokes remote authority", async () => {
-    const handlers = makeDesktopUpdateRpcHandlers(Effect.succeed(false));
+    const handlers = makeDesktopUpdateRpcHandlers(asWork(Effect.succeed(false)));
     const revoke = authorizeRemoteDesktopUpdateSession("paired");
     const remoteAuthority = desktopUpdateAuthorityForSession("paired", "client");
     const session = {
@@ -252,7 +273,7 @@ describe("desktop updater RPC authorization", () => {
   it.each([Effect.succeed(true), Effect.fail(new Error("idleness unavailable"))])(
     "refuses install when work is active or idleness cannot be verified",
     async (readBusy) => {
-      const handlers = makeDesktopUpdateRpcHandlers(readBusy);
+      const handlers = makeDesktopUpdateRpcHandlers(asWork(readBusy));
       const result = await Effect.runPromise(
         provideWsConnectionSession(
           handlers.action({
@@ -287,7 +308,7 @@ describe("desktop updater RPC authorization", () => {
         status: { supported: true, state: null, busy: false, message: null },
       };
     });
-    const handlers = makeDesktopUpdateRpcHandlers(Effect.sync(() => busy));
+    const handlers = makeDesktopUpdateRpcHandlers(asWork(Effect.sync(() => busy)));
     const result = await Effect.runPromise(
       provideWsConnectionSession(
         handlers.action({
@@ -308,5 +329,47 @@ describe("desktop updater RPC authorization", () => {
     expect(
       vi.mocked(requestDesktopUpdate).mock.calls.some(([request]) => request.action === "install"),
     ).toBe(false);
+  });
+
+  it("counts active threads and reports the count in status", async () => {
+    const running = {
+      ...idleThread,
+      id: ThreadId.makeUnsafe("running"),
+      latestTurn: { state: "running" as const },
+    };
+    const approval = {
+      ...idleThread,
+      id: ThreadId.makeUnsafe("approval"),
+      hasPendingApprovals: true,
+    };
+    const work = readDesktopUpdateActiveWork({
+      threads: [idleThread, running, approval],
+      // A queued turn on an already-active thread is counted once.
+      queuedThreadIds: ["running", "queued"],
+      hasOtherWork: false,
+      providerWork: Effect.succeed(false),
+    });
+    expect(await Effect.runPromise(work)).toEqual({ busy: true, activeThreadCount: 3 });
+    const status = await Effect.runPromise(
+      provideWsConnectionSession(makeDesktopUpdateRpcHandlers(work).status, ownerSession),
+    );
+    expect(status).toMatchObject({ busy: true, activeThreadCount: 3 });
+
+    const idle = readDesktopUpdateActiveWork({
+      threads: [idleThread],
+      queuedThreadIds: [],
+      hasOtherWork: false,
+      providerWork: Effect.succeed(false),
+    });
+    expect(await Effect.runPromise(idle)).toEqual({ busy: false, activeThreadCount: 0 });
+  });
+
+  it("read failure reports busy without a count", async () => {
+    const handlers = makeDesktopUpdateRpcHandlers(Effect.fail(new Error("read model unavailable")));
+    const status = await Effect.runPromise(
+      provideWsConnectionSession(handlers.status, ownerSession),
+    );
+    expect(status.busy).toBe(true);
+    expect(status).not.toHaveProperty("activeThreadCount");
   });
 });
