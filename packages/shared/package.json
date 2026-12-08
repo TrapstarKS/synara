@@ -8,6 +8,10 @@
       "types": "./src/hostedWorkspace.ts",
       "import": "./src/hostedWorkspace.ts"
     },
+    "./externalMcpToolAccess": {
+      "types": "./src/externalMcpToolAccess.ts",
+      "import": "./src/externalMcpToolAccess.ts"
+    },
     "./providerApiErrorText": {
       "types": "./src/providerApiErrorText.ts",
       "import": "./src/providerApiErrorText.ts"
