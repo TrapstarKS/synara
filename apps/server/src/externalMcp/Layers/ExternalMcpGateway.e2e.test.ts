@@ -11,6 +11,7 @@ import type {
   ServerProviderStatus,
 } from "@synara/contracts";
 import { MessageId, ProjectId, TurnId } from "@synara/contracts";
+import { allowedExternalMcpTools } from "@synara/shared/externalMcpToolAccess";
 import { Effect, Fiber, Layer, Option, Stream } from "effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { afterEach, describe, expect, it } from "vitest";
@@ -468,6 +469,14 @@ describe("external MCP gateway stdio flow", () => {
           "synara_wait_for_task",
           "synara_read_task",
         ]);
+        expect(listedTools.map((tool) => tool.name).toSorted()).toEqual(
+          allowedExternalMcpTools([
+            "projects:read",
+            "tasks:create",
+            "tasks:wait",
+            "tasks:read",
+          ]).toSorted(),
+        );
         const readTaskProperties = listedTools.find((tool) => tool.name === "synara_read_task")
           ?.inputSchema.properties;
         expect(readTaskProperties?.maxMessageChars).toMatchObject({
