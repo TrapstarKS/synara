@@ -87,6 +87,10 @@ import {
   TodoCreateInput,
   TodoDeleteInput,
   TodoListResult,
+  TodoMission,
+  TodoMissionCreateInput,
+  TodoMissionDeleteInput,
+  TodoMissionUpdateInput,
   TodoStreamEvent,
   TodoUpdateInput,
 } from "./todo";
@@ -2281,6 +2285,24 @@ export const WsTodoUpdateRpc = Rpc.make(WS_METHODS.todoUpdate, {
 
 export const WsTodoDeleteRpc = Rpc.make(WS_METHODS.todoDelete, {
   payload: TodoDeleteInput,
+  success: Schema.Void,
+  error: WsRpcError,
+});
+
+export const WsTodoMissionCreateRpc = Rpc.make(WS_METHODS.todoMissionCreate, {
+  payload: TodoMissionCreateInput,
+  success: TodoMission,
+  error: WsRpcError,
+});
+
+export const WsTodoMissionUpdateRpc = Rpc.make(WS_METHODS.todoMissionUpdate, {
+  payload: TodoMissionUpdateInput,
+  success: TodoMission,
+  error: WsRpcError,
+});
+
+export const WsTodoMissionDeleteRpc = Rpc.make(WS_METHODS.todoMissionDelete, {
+  payload: TodoMissionDeleteInput,
   success: Schema.Void,
   error: WsRpcError,
 });
