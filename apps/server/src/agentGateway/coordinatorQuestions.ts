@@ -693,8 +693,8 @@ export const makeCoordinatorQuestions = (input: CoordinatorQuestionsDependencies
               wait.targetsJson,
               JSON.stringify(command),
             );
-            if (!prepared || prepared.state === "cancelled") return;
-            wait = prepared;
+            if (!prepared.won || !prepared.row) return;
+            wait = prepared.row;
           }
           if (!(yield* dispatchFrozen(wait))) return;
         } else yield* waits.settle(wait.waitId, "dispatched", gatewayIsoNow());
@@ -718,7 +718,7 @@ export const makeCoordinatorQuestions = (input: CoordinatorQuestionsDependencies
           const questions = yield* sql<{ count: number }>`SELECT count(*) AS count
           FROM agent_gateway_coordinator_questions WHERE wait_id = ${row.waitId}
             AND state IN ('asked', 'notified', 'human')`;
-          if ((questions[0]?.count ?? 0) > 0) return null;
+          if ((questions[0]?.count ?? 0) > 0) return { row: null, won: false };
           return yield* waits.prepareDispatch(row.waitId, row.targetsJson, dispatchJson);
         }),
       );
@@ -839,12 +839,11 @@ export const makeCoordinatorQuestions = (input: CoordinatorQuestionsDependencies
               current.targetsJson,
               JSON.stringify(command),
             );
-            if (result?.dispatchJson === JSON.stringify(command)) {
-              yield* sql`UPDATE agent_gateway_coordinator_questions SET state = 'notified',
+            if (!result.won) return null;
+            yield* sql`UPDATE agent_gateway_coordinator_questions SET state = 'notified',
           notification_wait_id = ${wait.waitId}, updated_at = ${command.createdAt}
           WHERE question_id IN ${sql.in(batch.map((question) => question.questionId))} AND state = 'asked'`;
-            }
-            return result;
+            return result.row;
           }),
         );
         if (prepared?.dispatchJson) yield* dispatchFrozen(prepared);

@@ -230,7 +230,8 @@ it.layer(persistence)("awaited dispatch reservation and repair", (it) => {
         const before = (yield* h.waits.getByScope(h.scope.callerThreadId, h.scope.callerTurnId))!;
         expect((yield* h.waits.pending()).some((row) => row.waitId === before.waitId)).toBe(false);
         expect(
-          (yield* h.waits.prepareDispatch(before.waitId, before.targetsJson, "premature"))?.state,
+          (yield* h.waits.prepareDispatch(before.waitId, before.targetsJson, "premature")).row
+            ?.state,
         ).toBe("waiting");
         const firstCommand = h.calls[0];
         h.setBehavior("normal");

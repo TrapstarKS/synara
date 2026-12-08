@@ -63,6 +63,28 @@ it.layer(SqlitePersistenceMemory)("durable thread waits", (it) => {
     }),
   );
 
+  it.effect("two concurrent deliveries dispatch once", () =>
+    Effect.gen(function* () {
+      const repository = yield* makeAwaitRepository;
+      const request = wait("race", ["race-child"]);
+      yield* repository.reserve(request);
+      const restarted = yield* makeAwaitRepository;
+      const results = yield* Effect.all(
+        [
+          repository.prepareDispatch(request.waitId, request.targetsJson, "first"),
+          restarted.prepareDispatch(request.waitId, request.targetsJson, "second"),
+        ],
+        { concurrency: "unbounded" },
+      );
+      expect(results.filter((result) => result.won)).toHaveLength(1);
+      const winner = results.find((result) => result.won)!;
+      for (const result of results) {
+        expect(result.row?.state).toBe("dispatching");
+        expect(result.row?.dispatchJson).toBe(winner.row?.dispatchJson);
+      }
+    }),
+  );
+
   it.effect(
     "freezes results and the dispatch across competing scans and lost acknowledgements",
     () =>
@@ -80,7 +102,8 @@ it.layer(SqlitePersistenceMemory)("durable thread waits", (it) => {
         yield* repository.saveTargets(request.waitId, request.targetsJson, late);
         expect((yield* repository.getById(request.waitId))?.targetsJson).toBe(first);
         expect(
-          (yield* repository.prepareDispatch(request.waitId, request.targetsJson, "stale"))?.state,
+          (yield* repository.prepareDispatch(request.waitId, request.targetsJson, "stale")).row
+            ?.state,
         ).toBe("waiting");
         const command = JSON.stringify({
           commandId: "fixed",
@@ -90,11 +113,11 @@ it.layer(SqlitePersistenceMemory)("durable thread waits", (it) => {
         const prepared = yield* repository.prepareDispatch(request.waitId, first, command);
         const restarted = yield* makeAwaitRepository;
         expect(
-          (yield* restarted.prepareDispatch(request.waitId, first, "changed"))?.dispatchJson,
+          (yield* restarted.prepareDispatch(request.waitId, first, "changed")).row?.dispatchJson,
         ).toBe(command);
         yield* restarted.saveTargets(request.waitId, first, late);
         expect((yield* restarted.getById(request.waitId))?.targetsJson).toBe(first);
-        expect(prepared?.state).toBe("dispatching");
+        expect(prepared.row?.state).toBe("dispatching");
         yield* restarted.settle(request.waitId, "dispatched", now);
         yield* restarted.settle(request.waitId, "cancelled", now);
         expect((yield* restarted.getById(request.waitId))?.state).toBe("dispatched");

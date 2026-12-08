@@ -172,7 +172,7 @@ it.layer(SqlitePersistenceMemory)("automatic pinned wait registration", (it) => 
         const first = yield* repository.registerPinned(input);
         const updated = yield* repository.registerPinned({ ...input, pins: [pin("second-child")] });
         expect(
-          (yield* repository.prepareDispatch(first.waitId, first.targetsJson, "stale"))?.state,
+          (yield* repository.prepareDispatch(first.waitId, first.targetsJson, "stale")).row?.state,
         ).toBe("waiting");
         yield* repository.saveTargets(first.waitId, first.targetsJson, "[]");
         expect((yield* repository.getById(first.waitId))?.targetsJson).toBe(updated.targetsJson);
@@ -185,7 +185,8 @@ it.layer(SqlitePersistenceMemory)("automatic pinned wait registration", (it) => 
           .registerPinned({ ...input, pins: [pin("third-child")] })
           .pipe(Effect.flip);
         expect(error).toMatchObject({ code: "operation_failed" });
-        expect(yield* repository.registerPinned(input)).toEqual(prepared);
+        expect(prepared.won).toBe(true);
+        expect(yield* repository.registerPinned(input)).toEqual(prepared.row);
         yield* repository.settle(first.waitId, "dispatched", now);
         expect((yield* repository.registerPinned(input)).state).toBe("dispatched");
       }),
