@@ -80,15 +80,19 @@ test("runtime discovery proves the live endpoint and follows credentials after a
   await assert.rejects(discover(), /Multiple Synara/);
 });
 
-test("failed asynchronous discovery is retried instead of caching rejection", async () => {
+test("failed asynchronous discovery is retried once its short negative cache expires", async () => {
   let calls = 0;
+  let clock = 0;
   const resolver = createUpstreamResolver({
     discover: async () => {
       if (++calls === 1) throw new Error("offline");
       return { origin: "http://127.0.0.1:4567" };
     },
+    failureCacheMs: 10,
+    now: () => clock,
   });
   await assert.rejects(resolver.resolve(), /offline/);
+  clock = 11;
   assert.equal((await resolver.resolve()).origin, "http://127.0.0.1:4567");
 });
 

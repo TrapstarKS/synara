@@ -33,7 +33,7 @@ test("desktop discovery accepts only the server child owned by the installed app
     assert.equal(parseDesktopEnvironment(changed, home), null);
 });
 
-test("desktop discovery verifies that the candidate owns its advertised listener", () => {
+test("desktop discovery verifies that the candidate owns its advertised listener", async () => {
   const calls = [];
   const exec = (command, args) => {
     calls.push([command, args]);
@@ -44,7 +44,7 @@ test("desktop discovery verifies that the candidate owns its advertised listener
     throw new Error("unexpected command");
   };
   assert.deepEqual(
-    discoverDesktopUpstream({
+    await discoverDesktopUpstream({
       desktopExecutable: executable,
       desktopHome: home,
       exec,
@@ -60,7 +60,7 @@ test("desktop discovery verifies that the candidate owns its advertised listener
     calls.some(([command]) => command === "/usr/sbin/lsof"),
     true,
   );
-  assert.throws(
+  await assert.rejects(
     () =>
       discoverDesktopUpstream({
         desktopExecutable: executable,
@@ -71,7 +71,7 @@ test("desktop discovery verifies that the candidate owns its advertised listener
             ? table
             : command === "/bin/ps"
               ? `${executable} SYNARA_MODE=desktop SYNARA_PORT=56673 SYNARA_HOME=${home} SYNARA_AUTH_TOKEN=${token}`
-              : "99\n",
+              : Promise.resolve("99\n"),
       }),
     /not running/,
   );
@@ -146,6 +146,34 @@ test("an older failed discovery cannot invalidate a newer successful result", as
   assert.equal(calls, 2, "a stale rejection must not expire the current cache");
 });
 
+test("resolver keeps a failed discovery briefly so request bursts do not rerun it", async () => {
+  const target = { origin: "http://127.0.0.1:5001", token };
+  let calls = 0;
+  let clock = 0;
+  const resolver = createUpstreamResolver({
+    discover: async () => {
+      if (++calls === 1) throw new Error("Synara.app is not running");
+      return target;
+    },
+    failureCacheMs: 10,
+    now: () => clock,
+  });
+  await assert.rejects(resolver.resolve(), /not running/);
+  resolver.invalidate();
+  await assert.rejects(resolver.resolve(), /not running/);
+  assert.equal(calls, 1, "invalidate() keeps the negative entry");
+  clock = 11;
+  assert.equal(await resolver.resolve(), target);
+  assert.equal(calls, 2);
+
+  calls = 0;
+  clock = 20;
+  resolver.invalidate();
+  await assert.rejects(resolver.resolve(), /not running/);
+  assert.equal(await resolver.resolve({ fresh: true }), target);
+  assert.equal(calls, 2, "fresh discovery bypasses the negative entry");
+});
+
 test("invalidation detaches older work without replacing a new pending discovery", async () => {
   const old = Promise.withResolvers();
   const next = Promise.withResolvers();
@@ -171,7 +199,7 @@ test("invalidation detaches older work without replacing a new pending discovery
   assert.equal(calls, 2);
 });
 
-test("discovery uses the explicit app executable without crossing into Stable", (t) => {
+test("discovery uses the explicit app executable without crossing into Stable", async (t) => {
   const previous = process.env.SYNARA_MOBILE_DESKTOP_EXECUTABLE;
   t.after(() => {
     if (previous === undefined) delete process.env.SYNARA_MOBILE_DESKTOP_EXECUTABLE;
@@ -180,7 +208,7 @@ test("discovery uses the explicit app executable without crossing into Stable", 
   const beta = "/Applications/Synara Beta.app/Contents/MacOS/Synara Beta";
   const betaHome = "/Users/test/.synara-beta";
   process.env.SYNARA_MOBILE_DESKTOP_EXECUTABLE = beta;
-  const result = discoverDesktopUpstream({
+  const result = await discoverDesktopUpstream({
     desktopHome: betaHome,
     platform: "darwin",
     exec: (command, args) => {

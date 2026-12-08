@@ -1,4 +1,5 @@
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { existsSync, lstatSync, readFileSync } from "node:fs";
@@ -8,12 +9,11 @@ import { assertPrivateWindowsPaths } from "./windows.mjs";
 const DEFAULT_DESKTOP_EXECUTABLE = "/Applications/Synara.app/Contents/MacOS/Synara";
 const SERVER_ENTRY_SUFFIX = "/apps/server/dist/index.mjs";
 
-function run(command, args) {
-  return execFileSync(command, args, {
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"],
-    timeout: 2_000,
-  });
+const execFileAsync = promisify(execFile);
+
+async function run(command, args) {
+  const { stdout } = await execFileAsync(command, args, { encoding: "utf8", timeout: 2_000 });
+  return stdout;
 }
 
 export function parseProcessTable(output, desktopExecutable) {
@@ -56,7 +56,7 @@ export function parseDesktopEnvironment(output, expectedHome) {
   return { port, token };
 }
 
-export function discoverDesktopUpstream({
+export async function discoverDesktopUpstream({
   desktopExecutable = process.env.SYNARA_MOBILE_DESKTOP_EXECUTABLE || DEFAULT_DESKTOP_EXECUTABLE,
   desktopHome = resolve(process.env.SYNARA_MOBILE_DESKTOP_HOME || join(homedir(), ".synara")),
   exec = run,
@@ -65,26 +65,31 @@ export function discoverDesktopUpstream({
   if (platform !== "darwin") return discoverRuntimeUpstream({ desktopHome, platform });
   let rows;
   try {
-    rows = parseProcessTable(exec("/bin/ps", ["-axo", "pid=,ppid=,command="]), desktopExecutable);
+    rows = parseProcessTable(
+      await exec("/bin/ps", ["-axo", "pid=,ppid=,command="]),
+      desktopExecutable,
+    );
   } catch {
     throw new Error("Cannot inspect the local Synara desktop process");
   }
   for (const row of rows) {
     try {
       const environment = parseDesktopEnvironment(
-        exec("/bin/ps", ["eww", "-p", String(row.pid), "-o", "command="]),
+        await exec("/bin/ps", ["eww", "-p", String(row.pid), "-o", "command="]),
         desktopHome,
       );
       if (!environment) continue;
-      const listener = exec("/usr/sbin/lsof", [
-        "-nP",
-        "-a",
-        "-p",
-        String(row.pid),
-        `-iTCP:${environment.port}`,
-        "-sTCP:LISTEN",
-        "-t",
-      ]).trim();
+      const listener = (
+        await exec("/usr/sbin/lsof", [
+          "-nP",
+          "-a",
+          "-p",
+          String(row.pid),
+          `-iTCP:${environment.port}`,
+          "-sTCP:LISTEN",
+          "-t",
+        ])
+      ).trim();
       if (listener !== String(row.pid)) continue;
       return {
         origin: `http://127.0.0.1:${environment.port}`,
@@ -195,12 +200,15 @@ export function createUpstreamResolver({
   token,
   discover = discoverDesktopUpstream,
   cacheMs = 2_000,
+  failureCacheMs = 3_000,
   now = Date.now,
 } = {}) {
   const fixed = upstream ? fixedTarget(upstream, token) : null;
   let cached,
     pending,
-    expiresAt = 0;
+    failure,
+    expiresAt = 0,
+    failureExpiresAt = 0;
   const invalidate = () => {
     cached = undefined;
     pending = undefined;
@@ -209,29 +217,44 @@ export function createUpstreamResolver({
   return {
     resolve({ fresh = false } = {}) {
       if (fixed) return fixed;
-      if (fresh) invalidate();
+      if (fresh) {
+        invalidate();
+        failure = undefined;
+      }
       if (pending) return pending;
       if (cached && now() < expiresAt) return cached;
+      // A short negative cache keeps request bursts from re-running ps/lsof while
+      // the desktop is down; invalidate() keeps it, fresh discovery clears it.
+      if (failure && now() < failureExpiresAt) return Promise.reject(failure);
+      failure = undefined;
+      const remember = (error) => {
+        failure = error;
+        failureExpiresAt = now() + failureCacheMs;
+      };
       const discovered = discover();
       if (typeof discovered?.then === "function") {
         const current = Promise.resolve(discovered).then(
           (target) => {
             if (pending === current) {
               pending = undefined;
+              failure = undefined;
               cached = target;
               expiresAt = now() + cacheMs;
             }
             return target;
           },
           (error) => {
-            if (pending === current) invalidate();
+            if (pending === current) {
+              invalidate();
+              remember(error);
+            }
             throw error;
           },
         );
         pending = current;
         return current;
       }
-      // Keep the synchronous macOS discovery contract.
+      // Injected synchronous discovery stays supported.
       cached = discovered;
       expiresAt = now() + cacheMs;
       return cached;
