@@ -187,8 +187,8 @@ class FakeClaudeQuery implements AsyncIterable<SDKMessage> {
     this.contextUsageResponse = response;
   }
 
-  setContextUsageNeverResolves(): void {
-    this.contextUsageNeverResolves = true;
+  setContextUsageNeverResolves(neverResolves = true): void {
+    this.contextUsageNeverResolves = neverResolves;
   }
 
   readonly getContextUsage = async (options?: {
@@ -12553,6 +12553,85 @@ await agent("Draft the spec", { label: "delta-agent", phase: "Two" });
       assert.equal(harness.query.getContextUsageCalls, 1);
       assert.deepEqual(harness.query.getContextUsageDetails, ["summary"]);
     }).pipe(
+      Effect.provideService(Random.Random, makeDeterministicRandomService()),
+      Effect.provide(harness.layer),
+    );
+  });
+
+  it.effect("disables Claude context usage only after consecutive control-request timeouts", () => {
+    const harness = makeHarness();
+    harness.query.setContextUsageNeverResolves();
+    const contextUsageResponse: SDKControlGetContextUsageResponse = {
+      categories: [],
+      totalTokens: 120_000,
+      maxTokens: 1_000_000,
+      rawMaxTokens: 1_000_000,
+      percentage: 12,
+      gridRows: [],
+      model: "claude-sonnet-5",
+      memoryFiles: [],
+      mcpTools: [],
+      agents: [],
+      autoCompactThreshold: 200_000,
+      isAutoCompactEnabled: true,
+      apiUsage: null,
+    };
+    // The SDK stream runs on the default runtime, so its warnings reach the console logger.
+    const consoleLog = vi.spyOn(console, "log");
+    const timeoutLogs = () =>
+      consoleLog.mock.calls
+        .filter((args) => args[1] === "claude.context_usage.timeout")
+        .map((args) => args[2]);
+
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+      const session = yield* adapter.startSession({
+        threadId: THREAD_ID,
+        provider: "claudeAgent",
+        runtimeMode: "full-access",
+      });
+      let turn = 0;
+      const completeTurn = Effect.gen(function* () {
+        turn += 1;
+        const completedFiber = yield* Stream.filter(
+          adapter.streamEvents,
+          (event) => event.type === "turn.completed",
+        ).pipe(Stream.runHead, Effect.forkChild);
+        yield* adapter.sendTurn({ threadId: session.threadId, input: "hello", attachments: [] });
+        harness.query.emit({
+          type: "result",
+          subtype: "success",
+          is_error: false,
+          errors: [],
+          session_id: "sdk-session-context-timeouts",
+          uuid: `result-context-timeouts-${turn}`,
+        } as unknown as SDKMessage);
+        assert.equal((yield* Fiber.join(completedFiber))._tag, "Some");
+      });
+
+      // Two hangs keep the control enabled; a success resets the streak.
+      yield* completeTurn;
+      yield* completeTurn;
+      harness.query.setContextUsageNeverResolves(false);
+      harness.query.setContextUsageResponse(contextUsageResponse);
+      yield* completeTurn;
+      harness.query.setContextUsageNeverResolves();
+      yield* completeTurn;
+      yield* completeTurn;
+      assert.equal(harness.query.getContextUsageCalls, 5);
+      // The third consecutive hang disables the control for later turns.
+      yield* completeTurn;
+      yield* completeTurn;
+      assert.equal(harness.query.getContextUsageCalls, 6);
+      assert.deepEqual(timeoutLogs(), [
+        { threadId: THREAD_ID, count: 1 },
+        { threadId: THREAD_ID, count: 2 },
+        { threadId: THREAD_ID, count: 1 },
+        { threadId: THREAD_ID, count: 2 },
+        { threadId: THREAD_ID, count: 3 },
+      ]);
+    }).pipe(
+      Effect.ensuring(Effect.sync(() => consoleLog.mockRestore())),
       Effect.provideService(Random.Random, makeDeterministicRandomService()),
       Effect.provide(harness.layer),
     );

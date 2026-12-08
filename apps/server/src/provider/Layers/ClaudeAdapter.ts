@@ -538,6 +538,7 @@ interface ClaudeSessionContext {
   currentFastMode: boolean;
   lastKnownAutoCompactThreshold: number | undefined;
   contextUsageControlEnabled: boolean;
+  contextUsageTimeoutCount: number;
   lastKnownTokenUsage: ThreadTokenUsageSnapshot | undefined;
   cacheObservation?: ClaudeCacheObservation | undefined;
   cacheKeeper?: ClaudeCacheKeepWarm;
@@ -1720,6 +1721,8 @@ const CLAUDE_SETTING_SOURCES = [
   "local",
 ] as const satisfies ReadonlyArray<SettingSource>;
 const CLAUDE_CONTEXT_USAGE_TIMEOUT_MS = 1_000;
+// Consecutive control-request timeouts before live context usage is disabled for the session.
+const CLAUDE_CONTEXT_USAGE_MAX_CONSECUTIVE_TIMEOUTS = 3;
 // The SDK's interrupt resolves only once the CLI acknowledges it; a wedged CLI
 // would otherwise stall the caller (and the provider command reactor) forever.
 const CLAUDE_INTERRUPT_TIMEOUT = Duration.seconds(10);
@@ -3385,15 +3388,25 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
         try: () => context.query.getContextUsage({ detail: "summary" }),
         catch: (cause) => toError(cause, "Failed to read Claude context usage."),
       }).pipe(
+        // The timeout stops awaiting the control response, so a hung request
+        // never blocks the turn; only repeated hangs disable the control.
         Effect.timeoutOption(CLAUDE_CONTEXT_USAGE_TIMEOUT_MS),
-        Effect.map(
+        Effect.flatMap(
           Option.match({
             onNone: () => {
-              // A missing control response otherwise blocks every future turn.
-              context.contextUsageControlEnabled = false;
-              return undefined;
+              const count = (context.contextUsageTimeoutCount += 1);
+              if (count >= CLAUDE_CONTEXT_USAGE_MAX_CONSECUTIVE_TIMEOUTS) {
+                context.contextUsageControlEnabled = false;
+              }
+              return Effect.logWarning("claude.context_usage.timeout", {
+                threadId: context.session.threadId,
+                count,
+              }).pipe(Effect.as(undefined));
             },
-            onSome: (usage) => usage,
+            onSome: (usage) => {
+              context.contextUsageTimeoutCount = 0;
+              return Effect.succeed(usage);
+            },
           }),
         ),
         Effect.catch(() => Effect.succeed(undefined)),
@@ -4293,6 +4306,7 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
           // Session-level context usage controls answer for the main conversation
           // only; subagent completion must not poll them.
           contextUsageControlEnabled: false,
+          contextUsageTimeoutCount: 0,
           lastKnownTokenUsage: undefined,
           tokenUsageState: "current",
           compactionMessageId: undefined,
@@ -8236,6 +8250,7 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
             currentFastMode: fastMode,
             lastKnownAutoCompactThreshold: requestedAutoCompactWindowTokens,
             contextUsageControlEnabled: true,
+            contextUsageTimeoutCount: 0,
             lastKnownTokenUsage: undefined,
             tokenUsageState: "current",
             compactionMessageId: undefined,
