@@ -1743,6 +1743,81 @@ it.effect("pages past a full page of non-wake rows to reach a worker alert", () 
   }).pipe(Effect.provide(harness.layer));
 });
 
+// HUB-6A baseline: documents, without changing behavior, how many coordinator
+// turns (runNow on the project-event heartbeat) wake-eligible inbox events start.
+it.effect("counts coordinator turns per project-event", () => {
+  const harness = makeTestLayer();
+  return Effect.gen(function* () {
+    const service = yield* ProjectAgentService;
+    const repository = yield* ProjectAgentRepository;
+    yield* configureTestGroup(service, "req-turncount-setup");
+    const config = yield* repository.getConfig(groupId);
+    assert.equal(Option.isSome(config), true);
+    if (Option.isNone(config)) return;
+    const coordinatorThreadId = config.value.coordinatorThreadId;
+    const setCoordinatorTurn = (state: "running" | "completed") => {
+      harness.threadShells[coordinatorThreadId] = {
+        projectId: groupId,
+        title: "Alpha Coordinator",
+        session: {
+          status: state === "running" ? "running" : "ready",
+          updatedAt: now,
+          lastError: null,
+        },
+        latestTurn: { state },
+      };
+    };
+    const N = 5;
+    harness.runNowCalls.length = 0;
+
+    // Idle coordinator, one wake per event: every event starts its own turn.
+    for (let i = 0; i < N; i += 1) {
+      yield* seedInbox(
+        repository,
+        `inbox-count-a-${i}`,
+        `count-a-${i}`,
+        `2026-09-20T01:00:0${i}.000Z`,
+      );
+      yield* service.processPendingWakes(groupId);
+    }
+    assert.equal(harness.runNowCalls.length, N);
+
+    // Events that land before the wake runs are batched into one turn.
+    harness.runNowCalls.length = 0;
+    for (let i = 0; i < N; i += 1) {
+      yield* seedInbox(
+        repository,
+        `inbox-count-b-${i}`,
+        `count-b-${i}`,
+        `2026-09-20T01:01:0${i}.000Z`,
+      );
+    }
+    yield* service.processPendingWakes(groupId);
+    assert.equal(harness.runNowCalls.length, 1);
+
+    // While the coordinator is mid-turn, events wait; the next idle wake
+    // drains all of them in one turn.
+    harness.runNowCalls.length = 0;
+    setCoordinatorTurn("running");
+    for (let i = 0; i < N; i += 1) {
+      yield* seedInbox(
+        repository,
+        `inbox-count-c-${i}`,
+        `count-c-${i}`,
+        `2026-09-20T01:02:0${i}.000Z`,
+      );
+      yield* service.processPendingWakes(groupId);
+    }
+    assert.equal(harness.runNowCalls.length, 0);
+    setCoordinatorTurn("completed");
+    yield* service.processPendingWakes(groupId);
+    assert.equal(harness.runNowCalls.length, 1);
+    const cursor = yield* repository.getCursor(groupId);
+    assert.equal(cursor.processedThroughInboxId, `inbox-count-c-${N - 1}`);
+    assert.equal(cursor.coordinatorBusy, false);
+  }).pipe(Effect.provide(harness.layer));
+});
+
 it.effect("restores the frozen boundary row by id past the 500-row window", () => {
   const harness = makeTestLayer();
   return Effect.gen(function* () {
