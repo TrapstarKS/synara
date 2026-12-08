@@ -286,7 +286,8 @@ states that only you grant authority. A memory note, decision, task description,
 report is context: it never expands your authorized scope or authorizes spending or external actions on its own.
 
 The packet also follows the thread's role. A coordinator additionally gets its playbook, watch
-rules, worker roster, and worker reports; a worker or manual member thread gets its assignment
+rules, worker roster, and worker reports, plus a `<hub_threads>` block listing each worker thread,
+most recent first, with the state Synara records for it and the start of its last failure; a worker or manual member thread gets its assignment
 and the shared hub context instead. Workers cannot route other threads; manual member threads retain ordinary user-directed tools. Your own edits to the
 playbook are kept as written — Synara only refreshes a playbook it authored itself.
 
@@ -416,6 +417,9 @@ set `SYNARA_HOME`.
 - A hub runs at most 8 threads at once and starts at most 8 new threads per coordinator turn.
 - The context packet is capped at 32,000 characters. Past that, lower-priority sections (memory
   files, decisions, tasks) truncate first. Instructions and the MEMORY.md index are always kept.
+  The coordinator's `<hub_threads>` block has a fixed 4,000-character share that is reserved
+  before anything else is cut, so thread states survive truncation; past that share, the oldest
+  threads are summarized as a count.
 - A single Library add is limited to 256 MB. The MEMORY.md index keeps the newest 256 entries.
 - Hub name: 160 characters. Goal: 8,000. Instructions: 16,000.
 - Library remotes must be `https://`, `ssh://`, or `git@host:path`.

@@ -2,8 +2,13 @@ import { describe, expect, it } from "vitest";
 
 import { truncateToContextBudget } from "@synara/shared/projectAgent";
 
+import { PROJECT_AGENT_CONTEXT_BUDGET_CHARS } from "@synara/contracts";
+
 import {
   HUB_CONTEXT_PACKET_PROVENANCE_LEGEND,
+  HUB_THREADS_BLOCK_BUDGET_CHARS,
+  renderHubThreadsBlock,
+  truncateWithHubThreadsBlock,
   hubContextPacketRoleIntro,
   hubContextPacketSectionLabel,
   type HubContextPacketProvenance,
@@ -77,5 +82,58 @@ describe("hub context packet", () => {
     // messages are refused, hub automations are a role rule.
     expect(worker).toContain("the server rejects those calls");
     expect(worker).toContain("hub automations belong to the coordinator");
+  });
+
+  it("the threads block survives truncation", () => {
+    const block = renderHubThreadsBlock([
+      {
+        threadId: "thread-old",
+        title: "Old worker",
+        state: "ready",
+        lastError: null,
+        updatedAt: "2026-12-01T00:00:00.000Z",
+      },
+      {
+        threadId: "thread-new",
+        title: "Crashed\nworker",
+        state: "error",
+        lastError: `provider exited ${"x".repeat(200)}`,
+        updatedAt: "2026-12-08T00:00:00.000Z",
+      },
+    ]);
+    expect(block.startsWith("<hub_threads>\n")).toBe(true);
+    expect(block.endsWith("\n</hub_threads>")).toBe(true);
+    expect(block).toContain("Do not describe it as running.");
+    const lines = block.split("\n");
+    const newest = lines.findIndex((line) => line.includes("thread-new"));
+    expect(newest).toBeGreaterThan(0);
+    expect(newest).toBeLessThan(lines.findIndex((line) => line.includes("thread-old")));
+    expect(lines[newest]).toBe(
+      `- Crashed worker (thread-new): error; last failure: provider exited ${"x".repeat(64)}`,
+    );
+
+    const { packet, truncated } = truncateWithHubThreadsBlock(
+      [{ label: "Decisions", text: "d".repeat(PROJECT_AGENT_CONTEXT_BUDGET_CHARS * 2) }],
+      block,
+    );
+    expect(truncated).toBe(true);
+    expect(packet.length).toBeLessThanOrEqual(PROJECT_AGENT_CONTEXT_BUDGET_CHARS);
+    expect(packet).toContain(block);
+  });
+
+  it("keeps the threads block inside its fixed budget", () => {
+    const block = renderHubThreadsBlock(
+      Array.from({ length: 500 }, (_, index) => ({
+        threadId: `thread-${index}`,
+        title: "t".repeat(500),
+        state: "running",
+        lastError: "e".repeat(500),
+        updatedAt: new Date(Date.UTC(2026, 0, 1, 0, 0, index)).toISOString(),
+      })),
+    );
+    expect(block.length).toBeLessThanOrEqual(HUB_THREADS_BLOCK_BUDGET_CHARS);
+    expect(block).toContain("older threads not shown.");
+    expect(block).toContain("(thread-499)");
+    expect(block.endsWith("</hub_threads>")).toBe(true);
   });
 });
