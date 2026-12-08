@@ -39,8 +39,8 @@ import {
   buildCodexThreadOpenRequest,
   resolveCodexThreadOpenMinimumVersion,
   shouldWarnCodexFreshStartWithoutResume,
-  CODEX_DEFAULT_MODE_DEVELOPER_INSTRUCTIONS,
-  CODEX_PLAN_MODE_DEVELOPER_INSTRUCTIONS,
+  codexDefaultModeDeveloperInstructions,
+  codexPlanModeDeveloperInstructions,
   __codexCliVersionGateTesting,
   CodexAppServerManager,
   classifyCodexStderrLine,
@@ -884,17 +884,19 @@ describe("Codex Synara harness policy", () => {
     for (const interactionMode of ["default", "plan"] as const) {
       const baseline =
         interactionMode === "default"
-          ? CODEX_DEFAULT_MODE_DEVELOPER_INSTRUCTIONS
-          : CODEX_PLAN_MODE_DEVELOPER_INSTRUCTIONS;
+          ? codexDefaultModeDeveloperInstructions(true)
+          : codexPlanModeDeveloperInstructions(true);
       const disabled = buildCodexCollaborationMode({
         interactionMode,
         enableComputerControl: false,
+        gatewayControlAvailable: true,
       })?.settings.developer_instructions;
       expect(disabled).toBe(baseline);
       disabledInstructions.push(baseline, disabled!);
       const enabled = buildCodexCollaborationMode({
         interactionMode,
         enableComputerControl: true,
+        gatewayControlAvailable: true,
       })?.settings.developer_instructions;
       expect(enabled).toContain("## Synara computer use");
       expect(enabled).toContain("The computer_* tools are live on this session");
@@ -907,10 +909,46 @@ describe("Codex Synara harness policy", () => {
     }
   });
 
+  it("omits gateway routing when gateway is unavailable", () => {
+    for (const interactionMode of ["default", "plan"] as const) {
+      for (const enableComputerControl of [false, true]) {
+        const instructions = buildCodexCollaborationMode({
+          interactionMode,
+          enableComputerControl,
+          gatewayControlAvailable: false,
+        })?.settings.developer_instructions;
+        expect(instructions).toContain(SYNARA_HARNESS_POLICY_MARKER);
+        expect(instructions).toContain("Synara MCP control is unavailable");
+        expect(instructions).not.toContain("synara_");
+        expect(instructions).not.toContain("browser_");
+        expect(instructions).not.toContain("computer_");
+      }
+    }
+  });
+
+  it("keeps current text when gateway is available", () => {
+    for (const [interactionMode, collaborationEnd] of [
+      [
+        "default",
+        "Never write a multiple choice question as a textual assistant message.\n</collaboration_mode>",
+      ],
+      ["plan", "only when you are presenting a complete spec.\n</collaboration_mode>"],
+    ] as const) {
+      const instructions = buildCodexCollaborationMode({
+        interactionMode,
+        gatewayControlAvailable: true,
+      })?.settings.developer_instructions;
+      const routingStart = `${collaborationEnd}\n\n## Browser tool routing\n\n`;
+      expect(instructions).toContain(routingStart);
+      expect(instructions!.endsWith(`.\n\n${SYNARA_GATEWAY_HARNESS_POLICY}`)).toBe(true);
+      expect(instructions).toContain("tools.mcp__synara__browser_open");
+    }
+  });
+
   it("keeps the same host policy exactly once in default and plan instructions", () => {
     for (const instructions of [
-      CODEX_DEFAULT_MODE_DEVELOPER_INSTRUCTIONS,
-      CODEX_PLAN_MODE_DEVELOPER_INSTRUCTIONS,
+      codexDefaultModeDeveloperInstructions(true),
+      codexPlanModeDeveloperInstructions(true),
     ]) {
       expect(instructions).toContain(SYNARA_HARNESS_POLICY_MARKER);
       expect(instructions.split(SYNARA_HARNESS_POLICY_MARKER)).toHaveLength(2);
@@ -3225,6 +3263,35 @@ describe("sendTurn", () => {
     );
   });
 
+  it("sends gateway routing only when the session holds a gateway lease and MCP server", async () => {
+    const { manager, context, sendRequest } = createSendTurnHarness();
+    Object.assign(context, {
+      gatewaySessionLease: { connection: { url: "http://127.0.0.1:0/mcp", bearerToken: "x" } },
+      gatewayMcpServerName: "synara_test1",
+    });
+
+    await manager.sendTurn({
+      threadId: asThreadId("thread_1"),
+      input: "Investigate the crash",
+      interactionMode: "default",
+    });
+
+    expect(sendRequest).toHaveBeenCalledWith(
+      context,
+      "turn/start",
+      expect.objectContaining({
+        collaborationMode: expect.objectContaining({
+          settings: expect.objectContaining({
+            developer_instructions: codexDefaultModeDeveloperInstructions(true).replaceAll(
+              "mcp__synara__",
+              "mcp__synara_test1__",
+            ),
+          }),
+        }),
+      }),
+    );
+  });
+
   it("maps Debug to native default collaboration while preserving full-access overrides", async () => {
     const { manager, context, sendRequest } = createSendTurnHarness();
 
@@ -3251,7 +3318,7 @@ describe("sendTurn", () => {
         settings: {
           model: "gpt-5.3-codex",
           reasoning_effort: "medium",
-          developer_instructions: CODEX_DEFAULT_MODE_DEVELOPER_INSTRUCTIONS,
+          developer_instructions: codexDefaultModeDeveloperInstructions(false),
         },
       },
     });
@@ -3284,7 +3351,7 @@ describe("sendTurn", () => {
         settings: {
           model: "gpt-5.2-codex",
           reasoning_effort: "medium",
-          developer_instructions: CODEX_PLAN_MODE_DEVELOPER_INSTRUCTIONS,
+          developer_instructions: codexPlanModeDeveloperInstructions(false),
         },
       },
     });
@@ -3341,7 +3408,7 @@ describe("sendTurn", () => {
         settings: {
           model: "gpt-5.4",
           reasoning_effort: "high",
-          developer_instructions: CODEX_PLAN_MODE_DEVELOPER_INSTRUCTIONS,
+          developer_instructions: codexPlanModeDeveloperInstructions(false),
         },
       },
     });
