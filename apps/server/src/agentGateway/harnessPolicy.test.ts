@@ -198,7 +198,7 @@ describe("Synara harness policy", () => {
       policy,
       "In Orchestra mode, follow the <synara_orchestra> block for delegation.",
     );
-    assert.include(SYNARA_HARNESS_POLICY_MARKER, "2026-12-09.2");
+    assert.include(SYNARA_HARNESS_POLICY_MARKER, "2026-12-09.3");
     assert.include(SYNARA_E2E_REVIEW_GUIDANCE, "in Orchestra mode, use synara_delegate instead");
   });
 
