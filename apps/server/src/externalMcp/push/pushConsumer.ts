@@ -14,6 +14,10 @@
  *   skipped with stale state.
  * - Origin filter (D8, the only value BOT-36 accepts): only threads the destination's
  *   integration created (`external_mcp_tasks`). Other threads advance the cursor silently.
+ * - Route (BOT-107): a thread whose creator agent (`external_mcp_tasks.caller_agent_id`) has
+ *   a binding for the task's project, and that binding has a destination, goes only to the
+ *   binding's destinations. Every other owned thread, legacy ones without a caller agent
+ *   included, goes to the integration destinations (no `binding_id`).
  * - A destination in `needs-reconfigure` is consumed too, so its cursor never holds back
  *   event pruning; pausing the send is the sender's job (BOT-43).
  *
@@ -87,6 +91,7 @@ interface ThreadProjectionRow {
   readonly turnId: string | null;
   readonly turnState: string | null;
   readonly completedAt: string | null;
+  readonly routedBindingId: string | null;
 }
 
 // Same mapping as `toProjectedLatestTurn` in ProjectionSnapshotQuery.
@@ -109,12 +114,26 @@ export const makePushConsumer = (options: PushConsumerOptions = {}) =>
         cause,
       });
 
-    /** Current durable state of an integration-owned thread, or null when out of scope. */
-    const loadProjection = (threadId: string, integrationId: string) =>
+    /**
+     * Current durable state of an integration-owned thread, or null when out of scope or
+     * routed to another destination of the integration.
+     */
+    const loadProjection = (
+      threadId: string,
+      destination: { readonly integrationId: string; readonly bindingId: string | null },
+    ) =>
       Effect.gen(function* () {
+        const integrationId = destination.integrationId;
         const rows = yield* sql<ThreadProjectionRow>`
           SELECT threads.project_id AS "projectId", turns.turn_id AS "turnId",
-            turns.state AS "turnState", turns.completed_at AS "completedAt"
+            turns.state AS "turnState", turns.completed_at AS "completedAt",
+            (SELECT bindings.binding_id FROM external_mcp_bot_bindings AS bindings
+              WHERE bindings.integration_id = tasks.integration_id
+                AND bindings.caller_agent_id = tasks.caller_agent_id
+                AND bindings.project_id = tasks.project_id
+                AND EXISTS (SELECT 1 FROM external_mcp_push_destinations AS routed
+                  WHERE routed.integration_id = tasks.integration_id
+                    AND routed.binding_id = bindings.binding_id)) AS "routedBindingId"
           FROM projection_threads AS threads
           INNER JOIN external_mcp_tasks AS tasks
             ON tasks.thread_id = threads.thread_id AND tasks.integration_id = ${integrationId}
@@ -122,7 +141,7 @@ export const makePushConsumer = (options: PushConsumerOptions = {}) =>
             ON turns.thread_id = threads.thread_id AND turns.turn_id = threads.latest_turn_id
           WHERE threads.thread_id = ${threadId} AND threads.deleted_at IS NULL`;
         const row = rows[0];
-        if (!row) return null;
+        if (!row || row.routedBindingId !== destination.bindingId) return null;
         const interactions = yield* sql<{ readonly requestId: string; readonly status: string }>`
           SELECT request_id AS "requestId", status
           FROM projection_pending_interactions
@@ -157,10 +176,12 @@ export const makePushConsumer = (options: PushConsumerOptions = {}) =>
             const cursors = yield* sql<{
               readonly fromSequence: number;
               readonly integrationId: string | null;
+              readonly bindingId: string | null;
               readonly fence: number;
             }>`
               SELECT cursor.last_acked_sequence AS "fromSequence",
                 destinations.integration_id AS "integrationId",
+                destinations.binding_id AS "bindingId",
                 MIN(
                   COALESCE((SELECT last_applied_sequence FROM projection_state
                     WHERE projector = ${ORCHESTRATION_PROJECTOR_NAMES.hot}), 0),
@@ -172,6 +193,10 @@ export const makePushConsumer = (options: PushConsumerOptions = {}) =>
               WHERE cursor.consumer_name = ${consumerName}`;
             const cursor = cursors[0];
             if (!cursor || cursor.integrationId === null) return { outcome: "no-cursor" } as const;
+            const destination = {
+              integrationId: cursor.integrationId,
+              bindingId: cursor.bindingId,
+            };
 
             const fromSequence = cursor.fromSequence;
             const throughSequence = Math.min(cursor.fence, fromSequence + batchSize);
@@ -199,7 +224,7 @@ export const makePushConsumer = (options: PushConsumerOptions = {}) =>
               const threadId = event.payload.threadId;
               let projection = projections.get(threadId);
               if (projection === undefined) {
-                projection = yield* loadProjection(threadId, cursor.integrationId);
+                projection = yield* loadProjection(threadId, destination);
                 projections.set(threadId, projection);
               }
               if (projection === null) continue;
