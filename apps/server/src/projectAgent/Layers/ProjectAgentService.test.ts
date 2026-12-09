@@ -1598,6 +1598,42 @@ it.effect("applies a saved coordinator model to the live thread and heartbeat", 
   }).pipe(Effect.provide(harness.layer));
 });
 
+it.effect("changing only the coordinator window rebinds the session", () => {
+  const harness = makeTestLayer();
+  return Effect.gen(function* () {
+    const service = yield* ProjectAgentService;
+    yield* configureTestGroup(service, "req-window-1");
+    const claudeModel = { provider: "claudeAgent" as const, model: "claude-opus-4-7" };
+    yield* service.configure(
+      { requestId: "req-window-2", projectId: groupId, coordinatorModelSelection: claudeModel },
+      { kind: "user" },
+    );
+    harness.dispatched.length = 0;
+    harness.runNowCalls.length = 0;
+    harness.automationUpdates.length = 0;
+
+    const windowed = { ...claudeModel, options: { autoCompactWindow: "1m" as const } };
+    yield* service.configure(
+      { requestId: "req-window-3", projectId: groupId, coordinatorModelSelection: windowed },
+      { kind: "user" },
+    );
+
+    const metaUpdate = harness.dispatched.find(
+      (command) => command.type === "thread.meta.update" && command.modelSelection !== undefined,
+    );
+    if (metaUpdate?.type !== "thread.meta.update") {
+      assert.fail("expected a thread.meta.update dispatch");
+    }
+    assert.deepEqual(metaUpdate.modelSelection, windowed);
+    assert.equal(
+      harness.dispatched.some((command) => command.type === "thread.session.stop"),
+      false,
+    );
+    assert.deepEqual(harness.automationUpdates, [{ id: "automation-1", modelSelection: windowed }]);
+    assert.deepEqual(harness.runNowCalls, ["automation-1"]);
+  }).pipe(Effect.provide(harness.layer));
+});
+
 it.effect("skips the model apply block when the coordinator model is unchanged", () => {
   const harness = makeTestLayer();
   return Effect.gen(function* () {

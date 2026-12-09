@@ -23780,6 +23780,56 @@ describe("ProviderCommandReactor", () => {
     });
   });
 
+  it("window-only change restarts with transcript carry", async () => {
+    const harness = await createHarness({
+      threadModelSelection: { provider: "claudeAgent", model: "claude-opus-4-7" },
+    });
+    const threadId = ThreadId.makeUnsafe("thread-1");
+    await dispatchHarnessUserTurn(harness, {
+      messageId: "window-only-first",
+      text: "first",
+      createdAt: new Date().toISOString(),
+    });
+    await waitFor(() => harness.sendTurn.mock.calls.length === 1);
+    expect(harness.startSession).toHaveBeenCalledTimes(1);
+
+    // Coordinator settings change only the auto-compact window.
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.meta.update",
+        commandId: CommandId.makeUnsafe("cmd-window-only-meta"),
+        threadId,
+        modelSelection: {
+          provider: "claudeAgent",
+          model: "claude-opus-4-7",
+          options: { autoCompactWindow: "1m" },
+        },
+      }),
+    );
+    await harness.drain();
+
+    await dispatchHarnessUserTurn(harness, {
+      messageId: "window-only-next",
+      text: "next",
+      createdAt: new Date().toISOString(),
+    });
+    await waitFor(() => harness.sendTurn.mock.calls.length === 2);
+
+    expect(harness.startSession).toHaveBeenCalledTimes(2);
+    // Same conversation resumed natively (cursor kept) on the new window.
+    expect(harness.startSession.mock.calls[1]?.[1]).toMatchObject({
+      modelSelection: {
+        provider: "claudeAgent",
+        model: "claude-opus-4-7",
+        options: { autoCompactWindow: "1m" },
+      },
+      resumeCursor: { opaque: "resume-1" },
+    });
+    expect(harness.stopSession).not.toHaveBeenCalled();
+    expect(harness.clearSessionResumeCursor).not.toHaveBeenCalled();
+    expect(harness.sendTurn.mock.calls[1]?.[0].input).toBe("next");
+  });
+
   it.each([
     "retained cleanup",
     "new epoch",
