@@ -330,6 +330,10 @@ export function resolveUpdateSignatureUrl(
   return signatureUrl;
 }
 
+export function hasEmbeddedUpdateSigningPublicKey(publicKey: string): boolean {
+  return Buffer.from(publicKey.trim(), "base64").length === 32;
+}
+
 /**
  * Fail-closed: any missing key, URL, signature file, or mismatch returns a
  * blocking reason; only a valid signature for this flavor returns null.
@@ -340,10 +344,10 @@ export async function verifyWindowsUpdateEd25519Signature(
   options: WindowsUpdateEd25519Options,
   headers?: Record<string, string>,
 ): Promise<string | null> {
-  const rawKey = Buffer.from(options.publicKey.trim(), "base64");
-  if (rawKey.length !== 32) {
+  if (!hasEmbeddedUpdateSigningPublicKey(options.publicKey)) {
     return blocked("no valid embedded update signing public key");
   }
+  const rawKey = Buffer.from(options.publicKey.trim(), "base64");
   if (!signatureUrl) {
     return blocked("could not resolve the installer signature URL from the update feed");
   }

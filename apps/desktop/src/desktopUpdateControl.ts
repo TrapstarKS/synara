@@ -10,13 +10,19 @@ import {
 } from "@synara/contracts";
 import { Schema } from "effect";
 
+import { hasEmbeddedUpdateSigningPublicKey } from "./electronUpdaterSecurity";
+
 export const DESKTOP_UPDATE_IPC_ENV = "SYNARA_DESKTOP_UPDATE_IPC";
 
 export function supportsDesktopUpdateControl(
   isPackaged: boolean,
   platform: NodeJS.Platform,
+  updateSigningPublicKey = "",
 ): boolean {
-  return isPackaged && platform === "darwin";
+  if (!isPackaged) return false;
+  if (platform === "darwin") return true;
+  // Unsigned NSIS installers are only trusted through the embedded ed25519 key (D-108).
+  return platform === "win32" && hasEmbeddedUpdateSigningPublicKey(updateSigningPublicKey);
 }
 
 // The token acknowledges a delivered prepare response; it is never an installer URL or version selector.
@@ -25,6 +31,7 @@ export function attachDesktopUpdateControl(
   input: {
     readonly isPackaged: boolean;
     readonly platform: NodeJS.Platform;
+    readonly updateSigningPublicKey?: string;
     readonly isCurrentChild: () => boolean;
     readonly supported: () => boolean;
     readonly getState: () => DesktopUpdateState;
@@ -42,7 +49,8 @@ export function attachDesktopUpdateControl(
   } | null = null;
   let committed = false;
   const supported = () =>
-    supportsDesktopUpdateControl(input.isPackaged, input.platform) && input.supported();
+    supportsDesktopUpdateControl(input.isPackaged, input.platform, input.updateSigningPublicKey) &&
+    input.supported();
 
   const status = (message: string | null = null): ServerDesktopUpdateResult["status"] => ({
     supported: supported(),

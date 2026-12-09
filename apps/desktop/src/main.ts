@@ -337,7 +337,7 @@ import {
 } from "./updateArtifactIdentity";
 import { resolveUpdateReleasesPageUrl } from "./githubUpdateFeed";
 import { isArm64HostRunningIntelBuild, resolveDesktopRuntimeInfo } from "./runtimeArch";
-import { MacUpdateInstallHandoff } from "./macUpdateInstallHandoff";
+import { MacUpdateInstallHandoff, RELAUNCH_REQUIRED_MESSAGE } from "./macUpdateInstallHandoff";
 import { BROWSER_SESSION_PARTITION, DesktopBrowserManager } from "./browserManager";
 import { BrowserSessionRestore } from "./browserAutomation/browserSessionRestore";
 import { createCookieSessionBackend } from "./browserAutomation/electronCookieSession";
@@ -1231,7 +1231,13 @@ function isMacUpdateShuttingDown(): boolean {
   return macUpdateInstallHandoff !== null && isQuitting && isUpdaterInstallPreparing;
 }
 
+// A failed NSIS handoff may have left a detached installer running; only a relaunch may retry.
+let windowsInstallerHandoffFailed = false;
+
 function getUpdaterInstallBlockedReason(): string | null {
+  if (windowsInstallerHandoffFailed) {
+    return RELAUNCH_REQUIRED_MESSAGE;
+  }
   return macUpdateInstallHandoff?.blockedReason ?? null;
 }
 
@@ -1247,6 +1253,9 @@ function clearUpdaterInstallInFlightAfterError(input?: {
   readonly error?: Error;
 }): boolean {
   macUpdateInstallHandoff?.cancel(input?.error);
+  if (process.platform === "win32" && isUpdaterQuitAndInstallInFlight) {
+    windowsInstallerHandoffFailed = true;
+  }
   const preparationCancelled = updateInstallPreparation.cancel();
   if (preparationCancelled && input?.preservePendingPreparation) {
     return true;
@@ -1521,6 +1530,10 @@ function resolveEmbeddedCommitHash(): string | null {
 
 declare const __SYNARA_WINDOWS_UPDATER_PUBLISHER__: string;
 declare const __SYNARA_UPDATE_SIGNING_PUBLIC_KEY__: string;
+const UPDATE_SIGNING_PUBLIC_KEY =
+  typeof __SYNARA_UPDATE_SIGNING_PUBLIC_KEY__ === "string"
+    ? __SYNARA_UPDATE_SIGNING_PUBLIC_KEY__
+    : "";
 
 function resolveEmbeddedWindowsPublisherSubjects(): string[] {
   if (!app.isPackaged || process.platform !== "win32") {
@@ -4404,10 +4417,7 @@ function configureAutoUpdater(): void {
     process.platform,
     app.isPackaged ? resolveEmbeddedWindowsPublisherSubjects() : null,
     {
-      publicKey:
-        typeof __SYNARA_UPDATE_SIGNING_PUBLIC_KEY__ === "string"
-          ? __SYNARA_UPDATE_SIGNING_PUBLIC_KEY__
-          : "",
+      publicKey: UPDATE_SIGNING_PUBLIC_KEY,
       flavor: desktopFlavor,
     },
   );
@@ -5394,7 +5404,11 @@ function startBackend(trigger: BackendStartTrigger = "lifecycle"): void {
       ELECTRON_RUN_AS_NODE: "1",
       SYNARA_SERVER_ENTRY: backendEntry,
       SYNARA_DESKTOP_PARENT_STDIN: "1",
-      [DESKTOP_UPDATE_IPC_ENV]: supportsDesktopUpdateControl(app.isPackaged, process.platform)
+      [DESKTOP_UPDATE_IPC_ENV]: supportsDesktopUpdateControl(
+        app.isPackaged,
+        process.platform,
+        UPDATE_SIGNING_PUBLIC_KEY,
+      )
         ? "1"
         : "0",
     },
@@ -5429,6 +5443,7 @@ function startBackend(trigger: BackendStartTrigger = "lifecycle"): void {
   attachDesktopUpdateControl(child, {
     isPackaged: app.isPackaged,
     platform: process.platform,
+    updateSigningPublicKey: UPDATE_SIGNING_PUBLIC_KEY,
     isCurrentChild: () => backendProcess === child && !isQuitting,
     supported: () => updaterConfigured,
     getState: () => updateState,
