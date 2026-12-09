@@ -92,6 +92,29 @@ describe("ThreadCoordinationPanel", () => {
       .toBeEnabled();
   });
 
+  it("shows a waited-on child blocked on approval in the wait header and its row", async () => {
+    const [blockedTarget, doneTarget] = data.waits[0]!.targets;
+    const screen = await render(
+      <ThreadCoordinationPanelContent
+        data={{
+          ...data,
+          questions: [],
+          waits: [
+            { ...data.waits[0]!, targets: [{ ...blockedTarget!, state: "approval" }, doneTarget!] },
+          ],
+        }}
+        threadId={threadId}
+        onOpenThread={vi.fn()}
+        onCancel={vi.fn()}
+        onAnswer={vi.fn()}
+      />,
+    );
+    await expect
+      .element(screen.getByRole("status"))
+      .toHaveTextContent("Child blocked: Review the queue and cancellation paths needs approval");
+    await expect.element(screen.getByText("Needs approval", { exact: true })).toBeVisible();
+  });
+
   it("keeps the user's answer after a rejected send and never presents it as accepted", async () => {
     const onAnswer = vi.fn().mockRejectedValue(new Error("This question was cancelled."));
     const screen = await render(

@@ -9,9 +9,12 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useRef, useState } from "react";
 
 import { ensureNativeApi } from "../../nativeApi";
+import { cn } from "../../lib/utils";
 import { ChevronDownIcon, CircleQuestionIcon, ClockIcon } from "../../lib/icons";
 import {
+  coordinationBlockedTarget,
   coordinationFinishedCount,
+  coordinationTargetBlocked,
   coordinationTargetLabels,
   coordinationWaitLabel,
 } from "../../lib/threadCoordination";
@@ -52,11 +55,25 @@ function WaitCard({
       setCancelling(false);
     }
   };
+  const blocked = coordinationBlockedTarget(wait) !== null;
   return (
-    <Collapsible defaultOpen className="rounded-xl border border-border bg-muted/20">
+    <Collapsible
+      defaultOpen
+      className={cn(
+        "rounded-xl border",
+        blocked ? "border-amber-500/30 bg-amber-500/5" : "border-border bg-muted/20",
+      )}
+    >
       <div className="flex flex-wrap items-center gap-2 px-3 py-2">
         <CollapsibleTrigger className="group flex min-w-0 flex-1 items-center gap-2 text-left text-ui">
-          <ClockIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+          {blocked ? (
+            <CircleQuestionIcon
+              className="size-4 shrink-0 text-amber-600 dark:text-amber-300"
+              aria-hidden="true"
+            />
+          ) : (
+            <ClockIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+          )}
           <span className="min-w-0 flex-1 truncate" role="status">
             {coordinationWaitLabel(wait)}
           </span>
@@ -92,7 +109,14 @@ function WaitCard({
                 <p className="truncate" title={target.title}>
                   {target.title}
                 </p>
-                <p className="text-ui-xs text-muted-foreground">
+                <p
+                  className={cn(
+                    "text-ui-xs",
+                    coordinationTargetBlocked(target)
+                      ? "text-amber-600 dark:text-amber-300"
+                      : "text-muted-foreground",
+                  )}
+                >
                   {coordinationTargetLabels[target.state]}
                 </p>
               </div>

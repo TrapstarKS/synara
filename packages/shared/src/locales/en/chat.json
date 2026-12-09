@@ -1168,5 +1168,8 @@
   "autoRoutedReason_R9": "Effort raised for this turn",
   "autoRoutedReason_sticky": "Kept the previous model",
   "autoRoutedReason_fallback": "Router failed, so the default slot was used",
-  "autoRoutedReason_classifier": "Picked by the classifier"
+  "autoRoutedReason_classifier": "Picked by the classifier",
+  "coordinationChildBlockedBadge": "Child blocked",
+  "coordinationChildNeedsApproval": "Child blocked: {{title}} needs approval",
+  "coordinationChildNeedsAnswer": "Child blocked: {{title}} needs an answer"
 }
