@@ -1085,5 +1085,12 @@
   "desktopUpdate_waitingForAgents_one": "La actualización espera a que termine {{count}} agente",
   "desktopUpdate_waitingForAgents_other": "La actualización espera a que terminen {{count}} agentes",
   "desktopUpdate_waitingForAgentsUnknown": "La actualización espera a que terminen los agentes en curso",
-  "desktopUpdate_restartNow": "Reiniciar ahora"
+  "desktopUpdate_restartNow": "Reiniciar ahora",
+  "mindNewMemory": "Nueva memoria",
+  "mindNewMemoryText": "Texto de la nueva memoria",
+  "mindNewMemoryType": "Tipo de la nueva memoria",
+  "mindNewMemoryPlaceholder": "P. ej., las versiones se publican desde la rama principal.",
+  "mindSaveMemory": "Guardar memoria",
+  "mindMemorySaved": "Memoria guardada",
+  "mindMemoryReinforced": "Ya estaba guardada; memoria reforzada"
 }

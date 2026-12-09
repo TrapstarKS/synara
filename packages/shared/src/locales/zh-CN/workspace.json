@@ -1085,5 +1085,12 @@
   "desktopUpdate_waitingForAgents_one": "更新正在等待 {{count}} 个代理完成",
   "desktopUpdate_waitingForAgents_other": "更新正在等待 {{count}} 个代理完成",
   "desktopUpdate_waitingForAgentsUnknown": "更新正在等待运行中的代理完成",
-  "desktopUpdate_restartNow": "立即重启"
+  "desktopUpdate_restartNow": "立即重启",
+  "mindNewMemory": "新建记忆",
+  "mindNewMemoryText": "新记忆文本",
+  "mindNewMemoryType": "新记忆类型",
+  "mindNewMemoryPlaceholder": "例如：版本从主分支发布。",
+  "mindSaveMemory": "保存记忆",
+  "mindMemorySaved": "记忆已保存",
+  "mindMemoryReinforced": "已保存过；记忆已加强"
 }
