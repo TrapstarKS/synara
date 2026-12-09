@@ -1220,6 +1220,25 @@ describe("store event reducer", () => {
     ]);
   });
 
+  it("applies thread.meta-updated trapFastMode and keeps it when the payload omits it", () => {
+    const on = applyOrchestrationEvents(makeState(makeThread()), [
+      makeDomainEvent("thread.meta-updated", {
+        threadId: ThreadId.makeUnsafe("thread-1"),
+        trapFastMode: true,
+        updatedAt: "2026-02-27T00:01:00.000Z",
+      }),
+    ]);
+    expect(threadsOf(on)[0]?.trapFastMode).toBe(true);
+    const renamed = applyOrchestrationEvents(on, [
+      makeDomainEvent("thread.meta-updated", {
+        threadId: ThreadId.makeUnsafe("thread-1"),
+        title: "Renamed",
+        updatedAt: "2026-02-27T00:02:00.000Z",
+      }),
+    ]);
+    expect(threadsOf(renamed)[0]?.trapFastMode).toBe(true);
+  });
+
   it("applies thread.meta-updated branch metadata immediately during live updates", () => {
     const initialState = makeState(
       makeThread({

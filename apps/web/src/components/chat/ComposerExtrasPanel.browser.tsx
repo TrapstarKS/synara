@@ -123,9 +123,11 @@ async function mountMenu(props?: {
   interactionMode?: ProviderInteractionMode;
   supportsFastMode?: boolean;
   threadId?: ThreadId;
+  trapFastModeEnabled?: boolean;
 }) {
   const onAddAttachments = vi.fn();
   const onToggleFastMode = vi.fn();
+  const onToggleTrapFastMode = vi.fn();
   const onInteractionModeChange = vi.fn();
   const onInsertGoal = vi.fn();
   const onClose = vi.fn();
@@ -140,6 +142,11 @@ async function mountMenu(props?: {
       {...(props?.threadId !== undefined ? { threadId: props.threadId } : {})}
       onAddAttachments={onAddAttachments}
       onToggleFastMode={onToggleFastMode}
+      {...(props?.trapFastModeEnabled !== undefined
+        ? {
+            trapFastMode: { enabled: props.trapFastModeEnabled, onToggle: onToggleTrapFastMode },
+          }
+        : {})}
       onInteractionModeChange={onInteractionModeChange}
       onInsertGoal={onInsertGoal}
       onClose={onClose}
@@ -157,6 +164,7 @@ async function mountMenu(props?: {
     cleanup,
     onAddAttachments,
     onToggleFastMode,
+    onToggleTrapFastMode,
     onInteractionModeChange,
     onInsertGoal,
     onClose,
@@ -217,6 +225,30 @@ describe("ComposerExtrasPanel", () => {
 
     expect(menu.onToggleFastMode).toHaveBeenCalledTimes(1);
     expect(menu.onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("hides the TrapFast row without the server capability", async () => {
+    await using _ = await mountMenu();
+
+    await expect.element(page.getByText("Fast mode", { exact: true })).toBeVisible();
+    expect(document.body.textContent ?? "").not.toContain("TrapFast");
+  });
+
+  it("toggles TrapFast separately from the paid fast mode", async () => {
+    await using menu = await mountMenu({ trapFastModeEnabled: false });
+
+    await expect.element(page.getByText("Turn TrapFast on", { exact: true })).toBeVisible();
+    await page.getByText("TrapFast", { exact: true }).click();
+
+    expect(menu.onToggleTrapFastMode).toHaveBeenCalledTimes(1);
+    expect(menu.onToggleFastMode).not.toHaveBeenCalled();
+    expect(menu.onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows TrapFast as on when the thread has it enabled", async () => {
+    await using _ = await mountMenu({ trapFastModeEnabled: true });
+
+    await expect.element(page.getByText("Turn TrapFast off", { exact: true })).toBeVisible();
   });
 
   it("hides the AppSnap window picker without a desktop bridge", async () => {
