@@ -230,6 +230,24 @@ test(
     const saved = JSON.parse(await readFile(join(directory, "state.json"), "utf8"));
     assert.deepEqual(saved.devices[0].preferences, preferences);
     assert.equal(saved.devices[0].kind, "phone");
+    // peer pairing issues a bridge credential: a second, `kind: peer` session.
+    const bridgeLink = await admin("/pair");
+    const bridgeCode = new URLSearchParams(new URL(bridgeLink.url).hash.slice(1)).get("pair");
+    const computer = await post("/mobile/api/pair", { code: bridgeCode, bridge: true });
+    assert.equal(computer.status, 200);
+    const issued = computer.headers.getSetCookie();
+    assert.match(issued[0], /^synara-mobile=/);
+    assert.match(issued[1], /^synara-bridge=[^;]+; Path=\/mobile\/peer; HttpOnly; Secure/);
+    const withBridge = JSON.parse(await readFile(join(directory, "state.json"), "utf8"));
+    assert.deepEqual(
+      withBridge.devices.slice(-2).map((device) => device.kind),
+      ["phone", "peer"],
+    );
+    const bridgeCookieValue = issued[1].split(";")[0];
+    const bridgeStatus = await (
+      await fetch(base + "/mobile/api/status", { headers: { Cookie: bridgeCookieValue } })
+    ).json();
+    assert.notEqual(bridgeStatus.paired, true);
     if (process.platform !== "win32") {
       assert.equal((await stat(join(directory, "state.json"))).mode & 0o777, 0o600);
       assert.equal((await stat(join(directory, "admin.sock"))).mode & 0o777, 0o600);
@@ -402,7 +420,8 @@ test(
         .paired,
       false,
     );
-    assert.equal((await admin("/devices", "GET")).devices.length, 0);
+    // Only the computer's phone and bridge sessions remain.
+    assert.equal((await admin("/devices", "GET")).devices.length, 2);
     const nextPair = await admin("/pair");
     const nextCode = new URLSearchParams(new URL(nextPair.url).hash.slice(1)).get("pair");
     const nextResponse = await post("/mobile/api/pair", {
@@ -425,7 +444,9 @@ test(
       }),
     );
     await enteredHandshake;
-    const [{ id: nextId }] = (await admin("/devices", "GET")).devices;
+    const { id: nextId } = (await admin("/devices", "GET")).devices.find(
+      (device) => device.name === "Pending handshake",
+    );
     await admin("/revoke", "POST", { id: nextId });
     releaseUpgrade();
     assert.equal(await rejected, 403, "revocation wins over an in-flight upstream handshake");

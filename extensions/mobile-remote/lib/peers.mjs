@@ -4,6 +4,8 @@ import { hostname } from "node:os";
 // A peer is another computer's companion. This hub pairs with it like a phone
 // would, then proxies the selected host's UI and relays its lifecycle alerts.
 export const hostCookieName = "synara-host";
+// Bridge-only session a peer issues next to the phone session (`token`).
+export const bridgeCookieName = "synara-bridge";
 const kinds = new Set(["completed", "failed", "approval", "input"]);
 
 /** Parses a peer's `/mobile#pair=CODE` link from its `cli.mjs pair`. */
@@ -26,18 +28,25 @@ async function requestSession(origin, path, input, name, fetch) {
   const response = await fetch(new URL(path, origin), {
     method: "POST",
     headers: { "Content-Type": "application/json", Origin: origin },
-    body: JSON.stringify({ ...input, name: `Hub ${hostname()}`.slice(0, 80) }),
+    body: JSON.stringify({ ...input, bridge: true, name: `Hub ${hostname()}`.slice(0, 80) }),
     redirect: "error",
     signal: AbortSignal.timeout(10_000),
   });
   if (!response.ok) throw new Error(`Peer refused pairing (${response.status}).`);
-  const token = response.headers
-    .getSetCookie()
-    .map((entry) => entry.split(";")[0])
-    .find((entry) => entry.startsWith("synara-mobile="))
-    ?.slice("synara-mobile=".length);
+  const cookies = response.headers.getSetCookie().map((entry) => entry.split(";")[0]);
+  const read = (cookie) =>
+    cookies.find((entry) => entry.startsWith(cookie + "="))?.slice(cookie.length + 1);
+  const token = read("synara-mobile");
   if (!token) throw new Error("Peer did not return a session.");
-  return { id: randomUUID(), name: String(name).trim().slice(0, 40) || origin, origin, token };
+  // An older peer issues no bridge session; it keeps only the phone path.
+  const bridgeToken = read(bridgeCookieName);
+  return {
+    id: randomUUID(),
+    name: String(name).trim().slice(0, 40) || origin,
+    origin,
+    token,
+    ...(bridgeToken ? { bridgeToken } : {}),
+  };
 }
 
 export function pairWithPeer(link, name, { fetch = globalThis.fetch } = {}) {

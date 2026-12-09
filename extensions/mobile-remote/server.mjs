@@ -21,6 +21,7 @@ import { adminAddress } from "./lib/admin.mjs";
 import { acquireProcessLock } from "./lib/process-lock.mjs";
 import {
   hostCookieName,
+  bridgeCookieName,
   hostUrl,
   pairWithPeer,
   pairWithTailnetPeer,
@@ -180,6 +181,22 @@ function secureHeaders(headers) {
     "x-content-type-options": "nosniff",
   };
 }
+
+// A computer pairing gets a second, bridge-only session (`kind: peer`) next to
+// the phone session it proxies with, so the bridge never holds the phone's power.
+function bridgeCookie(fields = {}) {
+  const token = secret();
+  state.devices.push({
+    id: randomUUID(),
+    tokenHash: hash(token),
+    kind: "peer",
+    name: "Bridge",
+    expiresAt: Date.now() + 90 * 86400_000,
+    preferences: { ...defaults },
+    ...fields,
+  });
+  return `${bridgeCookieName}=${token}; Path=/mobile/peer; HttpOnly; Secure; SameSite=Strict; Max-Age=${90 * 86400}`;
+}
 function json(res, status, value, headers = {}) {
   res.writeHead(status, {
     "Content-Type": "application/json",
@@ -303,7 +320,12 @@ function proxyHeaders(req, target) {
   if (headers.cookie)
     headers.cookie = headers.cookie
       .split(";")
-      .filter((s) => ![cookieName, hostCookieName].some((name) => s.trim().startsWith(name + "=")))
+      .filter(
+        (s) =>
+          ![cookieName, hostCookieName, bridgeCookieName].some((name) =>
+            s.trim().startsWith(name + "="),
+          ),
+      )
       .join(";");
   delete headers.forwarded;
   for (const key of Object.keys(headers))
@@ -735,7 +757,9 @@ const server = http.createServer(async (req, res) => {
       ) {
         return json(res, 401, { error: "Link expirado ou já usado. Gere outro link no Mac." });
       }
-      if (state.devices.length >= 32)
+      // A computer asks for a bridge session too; it takes a second slot.
+      const bridge = input.bridge === true;
+      if (state.devices.length + (bridge ? 2 : 1) > 32)
         return json(res, 409, { error: "Limite de aparelhos atingido." });
       const token = secret();
       const device = {
@@ -747,9 +771,10 @@ const server = http.createServer(async (req, res) => {
         preferences: { ...defaults },
       };
       state.devices.push(device);
+      const cookies = [cookie(token), ...(bridge ? [bridgeCookie()] : [])];
       if (!desktopTicket) delete state.pairing;
       save();
-      return json(res, 200, { ok: true }, { "Set-Cookie": cookie(token) });
+      return json(res, 200, { ok: true }, { "Set-Cookie": cookies });
     }
     if (url.pathname === "/mobile/api/peer-verify" && req.method === "POST") {
       const { nonce } = await body(req);
@@ -781,19 +806,22 @@ const server = http.createServer(async (req, res) => {
         signal: AbortSignal.timeout(10_000),
       });
       if (!verified.ok) return json(res, 403, { error: "Hub did not confirm the request." });
-      const token = secret();
       state.devices = state.devices.filter((entry) => entry.hubOrigin !== requestingHub.origin);
+      if (state.devices.length + 2 > 32) return json(res, 409, { error: "Device limit reached." });
+      const token = secret();
+      // The phone session the hub proxies with; the bridge session is `kind: peer`.
+      const bridge = bridgeCookie({ hubOrigin: requestingHub.origin });
       state.devices.push({
         id: randomUUID(),
         tokenHash: hash(token),
-        kind: "peer",
+        kind: "phone",
         name: String(input.name || "Hub").slice(0, 80),
         hubOrigin: requestingHub.origin,
         expiresAt: Date.now() + 90 * 86400_000,
         preferences: { ...defaults },
       });
       save();
-      return json(res, 200, { ok: true }, { "Set-Cookie": cookie(token) });
+      return json(res, 200, { ok: true }, { "Set-Cookie": [cookie(token), bridge] });
     }
     const device = deviceFor(req);
     if (url.pathname === "/mobile/api/status" && req.method === "GET") {
@@ -1155,6 +1183,7 @@ function upsertPeer(paired) {
     ? Object.assign(existing, {
         name: paired.name,
         token: paired.token,
+        bridgeToken: paired.bridgeToken,
         os: paired.os ?? existing.os,
       })
     : paired;
