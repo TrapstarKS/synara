@@ -215,6 +215,10 @@ import { ServerSettingsService } from "../../serverSettings.ts";
 import { listProviderUsage, providerUsageRecoveryBindingKey } from "../../providerUsage/index.ts";
 import { resolveClaudeAutoPool } from "../../provider/claudeAutoPool.ts";
 import {
+  classifyClaudeAutoDecision,
+  type ClaudeAutoClassifiedDecision,
+} from "../../provider/claudeAutoClassifier.ts";
+import {
   routeClaudeAutoTurn,
   type ClaudeAutoPool as ClaudeAutoRouterPool,
   type ClaudeAutoPreviousDecision,
@@ -1392,11 +1396,9 @@ const make = Effect.gen(function* () {
       pool.slots.map(({ slot, ...config }) => [slot, config]),
     );
     const previous = yield* previousClaudeAutoDecision(input.thread.id);
-    let decision: Omit<ClaudeAutoRouteDecision, "source"> & {
-      readonly source: ModelAutoRoutedPayload["source"];
-    };
+    let ruled: ClaudeAutoRouteDecision | undefined;
     try {
-      decision = routeClaudeAutoTurn({
+      ruled = routeClaudeAutoTurn({
         text: input.messageText,
         attachmentCount: input.attachmentCount,
         planMode: input.planMode,
@@ -1407,17 +1409,55 @@ const make = Effect.gen(function* () {
         reservePercent: settings.providers.claudeAgent.autoRouting.reservePercent,
       });
     } catch {
-      // Never a model outside the pool: the standard slot, else the first one.
-      const fallback = pool.slots.find((slot) => slot.slot === "standard") ?? pool.slots[0]!;
-      decision = {
-        slot: fallback.slot,
-        model: fallback.model,
-        effort: fallback.effort,
-        reasons: [],
-        confidence: 0,
-        source: "fallback",
-      };
+      ruled = undefined;
     }
+    // Never a model outside the pool: the standard slot, else the first one.
+    const fallback = pool.slots.find((slot) => slot.slot === "standard") ?? pool.slots[0]!;
+    const decision: Omit<ClaudeAutoClassifiedDecision, "source"> & {
+      readonly source: ModelAutoRoutedPayload["source"];
+    } = ruled
+      ? yield* classifyClaudeAutoDecision({
+          enabled: settings.providers.claudeAgent.autoRouting.classifier,
+          decision: ruled,
+          pool: routerPool,
+          text: input.messageText,
+          // Same instance and account as the thread, on the light slot at low effort.
+          classify: (request) =>
+            Effect.gen(function* () {
+              const classifierInput = yield* resolveThreadTextGenerationInput({
+                threadId: input.thread.id,
+                modelSelection: {
+                  provider: "claudeAgent",
+                  instanceId,
+                  model: request.model,
+                  options: { effort: "low" },
+                } as ModelSelection,
+              });
+              if (!classifierInput || !textGeneration.classifyClaudeAutoTurn) {
+                return yield* new TextGenerationError({
+                  operation: "classifyClaudeAutoTurn",
+                  detail: "Claude Auto classifier is unavailable.",
+                });
+              }
+              return yield* textGeneration.classifyClaudeAutoTurn({
+                cwd: serverConfig.cwd,
+                text: request.text,
+                slots: request.slots,
+                modelSelection: classifierInput.modelSelection,
+                ...(classifierInput.providerOptions
+                  ? { providerOptions: classifierInput.providerOptions }
+                  : {}),
+              });
+            }),
+        })
+      : {
+          slot: fallback.slot,
+          model: fallback.model,
+          effort: fallback.effort,
+          reasons: [],
+          confidence: 0,
+          source: "fallback",
+        };
     claudeAutoDecisions.set(input.thread.id, {
       slot: decision.slot,
       model: decision.model,
@@ -1443,6 +1483,9 @@ const make = Effect.gen(function* () {
       // ponytail: reactor turns are "main"; MOD-20/21 tag subagent and hub roles.
       role: "main",
       ...(previous && previous.model !== decision.model ? { fromModel: previous.model } : {}),
+      ...(decision.classifierLatencyMs !== undefined
+        ? { classifierLatencyMs: Math.round(decision.classifierLatencyMs) }
+        : {}),
       usage: pool.usage,
     };
     yield* orchestrationEngine.dispatch({

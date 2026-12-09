@@ -1,5 +1,5 @@
 import { Schema } from "effect";
-import { TrimmedNonEmptyString } from "./baseSchemas";
+import { NonNegativeInt, TrimmedNonEmptyString } from "./baseSchemas";
 import { ClaudeAutoEffortSetting, ClaudeDefaultAutoCompactWindow } from "./settings";
 
 export const ModelAutoRoutingSlot = Schema.Literals(["light", "standard", "heavy"]);
@@ -52,6 +52,8 @@ export const ModelAutoRoutedPayload = Schema.Struct({
   confidence: Schema.Number.check(Schema.isBetween({ minimum: 0, maximum: 1 })),
   role: ModelAutoRoutingRole,
   fromModel: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(256))),
+  /** Wall time of the optional classifier call (MOD-14), set whenever it ran. */
+  classifierLatencyMs: Schema.optionalKey(NonNegativeInt),
   usage: Schema.Struct({
     remainingPercent: Schema.optionalKey(Percent),
     fresh: Schema.Boolean,
