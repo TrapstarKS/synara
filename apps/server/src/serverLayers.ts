@@ -387,34 +387,36 @@ export function makeServerRuntimeServicesLayer(
       ),
     ),
     Layer.provideMerge(agentGatewayCredentialsLayer),
-  ).pipe(
-    // ORQ-34: same layer value as the Claude adapter's, so one shared registry.
-    Layer.provideMerge(TrapFastWorkerSlotsLive),
-    Layer.provideMerge(automationServiceLayer),
-    Layer.provideMerge(projectAgentServiceLayer),
-    // The gateway serves the synara_* memory tools over the shared Mind service.
-    Layer.provideMerge(mindServiceLayer),
-    Layer.provideMerge(runtimeServicesLayer),
-    Layer.provideMerge(GitLayerLive),
-    Layer.provideMerge(ProjectionTurnRepositoryLive),
-    Layer.provideMerge(AgentGatewayOperationRepositoryLive),
-    Layer.provideMerge(AgentGatewayScanSignalLive),
-    Layer.provideMerge(OrchestrationEventDeliveryRepositoryLive),
-    Layer.provideMerge(ProviderRuntimeEventRepositoryLive),
-    Layer.provideMerge(ThreadDiagnosticsQueryLive),
-    // A sibling layer cannot satisfy the gateway's optional services. Same layer
-    // values as runtimeIngestionLayer, so Effect shares one instance of each.
-    Layer.provideMerge(SecretRequestServiceLive),
-    Layer.provideMerge(SecretValueRegistryLive),
-  ).pipe(
-    Layer.provideMerge(serverSettingsLayer),
-    Layer.provideMerge(providerHealthLayer),
-    Layer.provideMerge(BrowserAutomationHostLive),
-    // The gateway exposes device_* tools only where a backend can exist, but it
-    // resolves the service on every platform to make that decision.
-    Layer.provideMerge(DeviceServiceLive),
-    Layer.provideMerge(ComputerServiceLive),
-  );
+  )
+    .pipe(
+      // ORQ-34: same layer value as the Claude adapter's, so one shared registry.
+      Layer.provideMerge(TrapFastWorkerSlotsLive),
+      Layer.provideMerge(automationServiceLayer),
+      Layer.provideMerge(projectAgentServiceLayer),
+      // The gateway serves the synara_* memory tools over the shared Mind service.
+      Layer.provideMerge(mindServiceLayer),
+      Layer.provideMerge(runtimeServicesLayer),
+      Layer.provideMerge(GitLayerLive),
+      Layer.provideMerge(ProjectionTurnRepositoryLive),
+      Layer.provideMerge(AgentGatewayOperationRepositoryLive),
+      Layer.provideMerge(AgentGatewayScanSignalLive),
+      Layer.provideMerge(OrchestrationEventDeliveryRepositoryLive),
+      Layer.provideMerge(ProviderRuntimeEventRepositoryLive),
+      Layer.provideMerge(ThreadDiagnosticsQueryLive),
+      // A sibling layer cannot satisfy the gateway's optional services. Same layer
+      // values as runtimeIngestionLayer, so Effect shares one instance of each.
+      Layer.provideMerge(SecretRequestServiceLive),
+      Layer.provideMerge(SecretValueRegistryLive),
+    )
+    .pipe(
+      Layer.provideMerge(serverSettingsLayer),
+      Layer.provideMerge(providerHealthLayer),
+      Layer.provideMerge(BrowserAutomationHostLive),
+      // The gateway exposes device_* tools only where a backend can exist, but it
+      // resolves the service on every platform to make that decision.
+      Layer.provideMerge(DeviceServiceLive),
+      Layer.provideMerge(ComputerServiceLive),
+    );
   // The optional provider layer is loosely typed; keep the gateway graph's own
   // types so callers without it still see their exact requirements.
   const agentGatewayLayer = options.providerLayer
