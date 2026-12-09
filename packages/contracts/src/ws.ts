@@ -61,7 +61,15 @@ import {
   AutomationStreamEvent,
   AutomationUpdateInput,
 } from "./automation";
-import { TodoCreateInput, TodoDeleteInput, TodoStreamEvent, TodoUpdateInput } from "./todo";
+import {
+  TodoCreateInput,
+  TodoDeleteInput,
+  TodoMissionCreateInput,
+  TodoMissionDeleteInput,
+  TodoMissionUpdateInput,
+  TodoStreamEvent,
+  TodoUpdateInput,
+} from "./todo";
 import { ExternalCliSessionListInput } from "./externalCliSession";
 import {
   ProjectAgentConfigureInput,
@@ -559,6 +567,9 @@ export const WS_METHODS = {
   todoCreate: "todo.create",
   todoUpdate: "todo.update",
   todoDelete: "todo.delete",
+  todoMissionCreate: "todo.missionCreate",
+  todoMissionUpdate: "todo.missionUpdate",
+  todoMissionDelete: "todo.missionDelete",
   subscribeTodoEvents: "todo.subscribe",
   // External CLI sessions (metadata only, #101)
   externalCliSessionsList: "externalCliSessions.list",
@@ -930,6 +941,9 @@ const WebSocketRequestBody = Schema.Union([
   tagRequestBody(WS_METHODS.todoCreate, TodoCreateInput),
   tagRequestBody(WS_METHODS.todoUpdate, TodoUpdateInput),
   tagRequestBody(WS_METHODS.todoDelete, TodoDeleteInput),
+  tagRequestBody(WS_METHODS.todoMissionCreate, TodoMissionCreateInput),
+  tagRequestBody(WS_METHODS.todoMissionUpdate, TodoMissionUpdateInput),
+  tagRequestBody(WS_METHODS.todoMissionDelete, TodoMissionDeleteInput),
   tagRequestBody(WS_METHODS.subscribeTodoEvents, Schema.Struct({})),
   tagRequestBody(WS_METHODS.externalCliSessionsList, ExternalCliSessionListInput),
   tagRequestBody(WS_METHODS.subscribeExternalCliSessions, ExternalCliSessionListInput),
