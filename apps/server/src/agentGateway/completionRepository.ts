@@ -23,6 +23,8 @@ export interface GatewayCompletionWake {
   readonly runtimeMode: RuntimeMode;
   readonly latestUserMessageAt: string | null;
   readonly childThreadIdsJson: string;
+  /** JSON array of each child's frozen result_json string (HUB-53). */
+  readonly resultsJson: string;
   readonly createdAt: string;
 }
 
@@ -98,6 +100,7 @@ export const makeCompletionRepository = Effect.gen(function* () {
       json_extract(op.resume_context_json, '$.runtimeMode') AS "runtimeMode",
       json_extract(op.resume_context_json, '$.latestUserMessageAt') AS "latestUserMessageAt",
       json_group_array(completion.child_thread_id) AS "childThreadIdsJson",
+      json_group_array(completion.result_json) AS "resultsJson",
       COALESCE(MAX(json_extract(completion.result_json, '$.completedAt')), op.updated_at) AS "createdAt"
     FROM agent_gateway_operations AS op
     JOIN json_each(op.plan_json) AS entry

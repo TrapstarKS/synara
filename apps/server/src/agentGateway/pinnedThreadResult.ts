@@ -10,7 +10,8 @@ import {
 import type { ProjectionTurnRepositoryShape } from "../persistence/Services/ProjectionTurns.ts";
 import { PROVIDER_RUNTIME_INGESTION_CONSUMER } from "../persistence/Services/ProviderRuntimeEvents.ts";
 import type { CompletionRepository } from "./completionRepository.ts";
-import { summarizeWaitThreadText } from "./threadSummary.ts";
+import { ORCHESTRA_RESULT_BUDGET_BYTES } from "./orchestraResult.ts";
+import { summarizeOrchestraWorkerText, summarizeWaitThreadText } from "./threadSummary.ts";
 import { ToolInputError } from "./toolInput.ts";
 import { GatewayToolError } from "./toolRuntime.ts";
 
@@ -192,13 +193,20 @@ export const makePinnedThreadResultReader = (
     return (pin: PinnedThreadTarget): Effect.Effect<SynaraWaitedThreadResult | null, unknown> =>
       Effect.gen(function* () {
         const threadId = ThreadId.makeUnsafe(pin.threadId);
+        const child = Option.getOrUndefined(
+          yield* dependencies.snapshotQuery.getThreadShellById(threadId),
+        );
+        // ORQ-25: an Orchestra worker's report keeps up to the 16 KB delivery budget.
+        const orchestraWorker = child?.orchestraRole === "worker";
         const result = (
           state: "completed" | "error" | "interrupted",
           runId: string | null,
           error: string | null,
           text?: string,
         ): SynaraWaitedThreadResult => {
-          const summary = summarizeWaitThreadText(text);
+          const summary = orchestraWorker
+            ? summarizeOrchestraWorkerText(text, ORCHESTRA_RESULT_BUDGET_BYTES)
+            : summarizeWaitThreadText(text);
           return {
             threadId,
             runId: runId === null ? null : TurnId.makeUnsafe(runId),
@@ -211,9 +219,6 @@ export const makePinnedThreadResultReader = (
             readThread: { tool: "synara_read_thread", arguments: { threadId } },
           };
         };
-        const child = Option.getOrUndefined(
-          yield* dependencies.snapshotQuery.getThreadShellById(threadId),
-        );
         if (!child) return result("interrupted", pin.runId, "Awaited task was deleted.");
         if (pin.runId === null && pin.messageId === null) {
           return yield* Effect.fail(
