@@ -174,6 +174,9 @@ import {
   hubContextPacketRoleIntro,
   hubContextPacketSectionLabel as sectionLabel,
   type HubContextPacketRole,
+  renderHubThreadsBlock,
+  truncateWithHubThreadsBlock,
+  type HubThreadsBlockEntry,
 } from "../hubContextPacket.ts";
 import {
   PROJECT_BOT_HEARTBEAT_PROMPT,
@@ -5125,8 +5128,16 @@ export const makeProjectAgentService = Effect.gen(function* () {
             : [];
         const workerShellById = new Map(workerShells.map((shell) => [shell.id, shell] as const));
         const workerLines: string[] = [];
+        const hubThreads: HubThreadsBlockEntry[] = [];
         for (const workerThreadId of workerThreadIds) {
           const shell = workerShellById.get(workerThreadId);
+          hubThreads.push({
+            threadId: workerThreadId,
+            title: shell?.title ?? "Worker thread",
+            state: shell?.session?.status ?? "missing",
+            lastError: shell ? shell.session?.lastError : "thread is gone",
+            updatedAt: shell?.updatedAt ?? "",
+          });
           workerLines.push(
             formatWorkerWatchLine({
               title: shell?.title ?? "Worker thread",
@@ -5200,7 +5211,8 @@ export const makeProjectAgentService = Effect.gen(function* () {
         // The budget cuts the tail, so ordering is priority: the user's
         // instructions and the memory index lead; rebuildable state (worker
         // reports, memory files, decisions, tasks) trails and truncates first.
-        const budget = truncateToContextBudget([
+        // The coordinator's <hub_threads> block has its own reserved budget.
+        const sections = [
           {
             label: sectionLabel("Instructions (user-owned)", "user-instructions"),
             text: packet.instructions,
@@ -5310,7 +5322,10 @@ export const makeProjectAgentService = Effect.gen(function* () {
             label: sectionLabel("Tasks", "server-state"),
             text: packet.tasks.map((task) => `- ${task.status} ${task.title}`).join("\n"),
           },
-        ]);
+        ];
+        const budget = isCoordinator
+          ? truncateWithHubThreadsBlock(sections, renderHubThreadsBlock(hubThreads))
+          : truncateToContextBudget(sections);
         return [
           "Hub context packet (server state, user-owned instructions and contextual documents; additional documents via synara_project_read_document):",
           hubContextPacketRoleIntro(role),

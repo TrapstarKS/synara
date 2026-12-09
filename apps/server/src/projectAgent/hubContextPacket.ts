@@ -21,6 +21,9 @@
  * @module projectAgent/hubContextPacket
  */
 
+import { PROJECT_AGENT_CONTEXT_BUDGET_CHARS } from "@synara/contracts";
+import { truncateToContextBudget } from "@synara/shared/projectAgent";
+
 /**
  * Who produced a packet section. Provenance is text only — it never grants a
  * capability and never upgrades a report into an instruction.
@@ -79,4 +82,73 @@ const ROLE_INTRO: Readonly<Record<HubContextPacketRole, string>> = {
 
 export function hubContextPacketRoleIntro(role: HubContextPacketRole): string {
   return ROLE_INTRO[role];
+}
+
+/**
+ * Fixed share of the 32,000-character packet reserved for `<hub_threads>`.
+ * The block is rendered first and the other sections share what is left, so
+ * truncation never drops the thread states the coordinator relies on.
+ */
+export const HUB_THREADS_BLOCK_BUDGET_CHARS = 4_000;
+const HUB_THREAD_TITLE_MAX_CHARS = 80;
+const HUB_THREAD_ERROR_MAX_CHARS = 80;
+
+export interface HubThreadsBlockEntry {
+  readonly threadId: string;
+  readonly title: string;
+  readonly state: string;
+  readonly lastError: string | null | undefined;
+  readonly updatedAt: string;
+}
+
+// Titles and errors are untrusted text: one line each, bounded length.
+const oneLine = (text: string, max: number): string =>
+  text.replace(/\s+/g, " ").trim().slice(0, max);
+
+/** Render the `<hub_threads>` block (plan A.5) within its fixed budget. */
+export function renderHubThreadsBlock(threads: ReadonlyArray<HubThreadsBlockEntry>): string {
+  const open = [
+    "<hub_threads>",
+    "Threads in this hub, most recent first. States come from Synara on every turn.",
+  ];
+  const close = [
+    "A thread in a failed or stopped state is not running. Do not describe it as running.",
+    "</hub_threads>",
+  ];
+  const sorted = threads.toSorted((left, right) => right.updatedAt.localeCompare(left.updatedAt));
+  const lines = sorted.map((thread) => {
+    const error = thread.lastError ? oneLine(thread.lastError, HUB_THREAD_ERROR_MAX_CHARS) : "";
+    const title = oneLine(thread.title, HUB_THREAD_TITLE_MAX_CHARS) || "Untitled thread";
+    return `- ${title} (${thread.threadId}): ${thread.state}${error ? `; last failure: ${error}` : ""}`;
+  });
+  if (lines.length === 0) lines.push("- None yet.");
+  // 64 leaves room for the "N older threads not shown" line.
+  let used = [...open, ...close].join("\n").length + 64;
+  let shown = 0;
+  for (const line of lines) {
+    if (used + line.length + 1 > HUB_THREADS_BLOCK_BUDGET_CHARS) break;
+    used += line.length + 1;
+    shown += 1;
+  }
+  const kept = lines.slice(0, shown);
+  if (shown < lines.length) kept.push(`- ${lines.length - shown} older threads not shown.`);
+  return [...open, ...kept, ...close].join("\n");
+}
+
+/**
+ * Render packet sections with the `<hub_threads>` block reserved up front:
+ * the sections are truncated against the budget minus the block, then the
+ * block is prepended, so it is present even when the packet is cut.
+ */
+export function truncateWithHubThreadsBlock(
+  sections: ReadonlyArray<{ readonly label: string; readonly text: string }>,
+  threadsBlock: string,
+  budget: number = PROJECT_AGENT_CONTEXT_BUDGET_CHARS,
+): { readonly packet: string; readonly truncated: boolean } {
+  const separator = "\n\n";
+  const rest = truncateToContextBudget(
+    sections,
+    Math.max(0, budget - threadsBlock.length - separator.length),
+  );
+  return { packet: `${threadsBlock}${separator}${rest.packet}`, truncated: rest.truncated };
 }
