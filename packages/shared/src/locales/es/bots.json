@@ -147,5 +147,14 @@
   "hostedTaskStatus_failed": "Falló",
   "hostedTaskStatus_canceled": "Cancelado",
   "hostedTaskOpenExternal": "Abrir en agentes.chat",
-  "hostedTaskOpenExternalNamed": "Abrir {{value0}} en agentes.chat"
+  "hostedRowActionsNamed": "Acciones de {{value0}}",
+  "hostedRowCopy": "Copiar",
+  "hostedRowCopyLink": "Enlace",
+  "hostedRowCopyLinkStandalone": "Copiar enlace",
+  "hostedRowCopyTaskId": "ID de la tarea",
+  "hostedRowCopyTaskIdStandalone": "Copiar ID de la tarea",
+  "hostedRowCopyTaskIdNamed": "Copiar el ID de la tarea {{value0}}",
+  "hostedRowLinkCopied": "Enlace copiado",
+  "hostedRowTaskIdCopied": "ID de la tarea copiado",
+  "hostedRowCopyFailed": "No se pudo copiar"
 }

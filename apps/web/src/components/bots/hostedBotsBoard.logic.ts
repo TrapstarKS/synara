@@ -3,10 +3,11 @@
 //          label and tone.
 // Layer: web UI logic (pure, no React)
 // Exports: HostedBotsSectionKey, HOSTED_BOTS_SECTION_BY_STATUS, buildHostedBotsBoardSections,
-//          hostedBotsTaskStatusPresentation
+//          hostedBotsTaskStatusPresentation, HostedBotsTaskActionId, hostedBotsTaskRowActions
 
-import type { HostedBotsTask, HostedBotsTaskStatus } from "@synara/contracts";
+import type { ContextMenuItem, HostedBotsTask, HostedBotsTaskStatus } from "@synara/contracts";
 
+import { contextMenuGroup } from "~/lib/contextMenuGroup";
 import { buildSections, type Section } from "~/lib/sections";
 import type { TaskMetaTone } from "../tasks/tasks.logic";
 
@@ -83,4 +84,37 @@ export function buildHostedBotsBoardSections(
     labelOf: (key) => translate(SECTION_LABEL_KEYS[key]),
     compare: compareTasks,
   }).sections;
+}
+
+export type HostedBotsTaskActionId = "open" | "copy" | "copy-link" | "copy-id";
+
+/**
+ * The actions a board row offers. Opening and copying the link need the workspace link; the
+ * task id is always copyable. Copy variants share one "Copy" row (a lone variant stays a plain
+ * row), so a task without a link has exactly one action.
+ */
+export function hostedBotsTaskRowActions(
+  task: HostedBotsTask,
+  translate: (key: string) => string,
+): ContextMenuItem<HostedBotsTaskActionId>[] {
+  const copyLabel = translate("bots:hostedRowCopy");
+  return [
+    ...(task.url ? [{ id: "open" as const, label: translate("bots:hostedTaskOpenExternal") }] : []),
+    ...contextMenuGroup<HostedBotsTaskActionId>({ id: "copy", label: copyLabel }, [
+      ...(task.url
+        ? [
+            {
+              id: "copy-link" as const,
+              label: translate("bots:hostedRowCopyLink"),
+              standaloneLabel: translate("bots:hostedRowCopyLinkStandalone"),
+            },
+          ]
+        : []),
+      {
+        id: "copy-id",
+        label: translate("bots:hostedRowCopyTaskId"),
+        standaloneLabel: translate("bots:hostedRowCopyTaskIdStandalone"),
+      },
+    ]),
+  ];
 }

@@ -1,14 +1,15 @@
 // FILE: HostedBotsBoard.tsx
 // Purpose: The Bots board: hosted workspace tasks grouped into Needs you / Running / Waiting /
-//          Done, each row with its status and, when the workspace gave one, a link that opens
-//          the task in agentes.chat outside Synara. Approving and answering happen only there.
+//          Done, each row with its status and its actions: open the task in agentes.chat
+//          outside Synara (when the workspace gave a link) and copy its link or ID. One action
+//          is a plain button; more go in a menu. Approving and answering happen only there.
 // Layer: Bots UI component
 // Exports: HostedBotsBoard
 
 import type { HostedBotsTask } from "@synara/contracts";
 
-import { Button } from "~/components/ui/button";
 import { StatusChip } from "~/components/ui/status-chip";
+import { useCopyWithToasts } from "~/hooks/useCopyToClipboard";
 import { useTranslation } from "~/i18n";
 import { cn } from "~/lib/utils";
 import { ensureNativeApi } from "~/nativeApi";
@@ -16,8 +17,11 @@ import { ELEVATED_HOVER_SURFACE_CLASS_NAME } from "../../surfaceStyles";
 import { TASK_META_TONE_CLASS } from "../tasks/TaskCardPrimitives";
 import {
   buildHostedBotsBoardSections,
+  type HostedBotsTaskActionId,
+  hostedBotsTaskRowActions,
   hostedBotsTaskStatusPresentation,
 } from "./hostedBotsBoard.logic";
+import { HostedBotsRowActions } from "./HostedBotsRowActions";
 
 export function HostedBotsBoard({
   tasks,
@@ -68,7 +72,35 @@ export function HostedBotsBoard({
 function HostedBotsTaskRow({ task }: { task: HostedBotsTask }) {
   const { t } = useTranslation();
   const status = hostedBotsTaskStatusPresentation(task.status, t);
-  const url = task.url;
+  const copy = useCopyWithToasts();
+  const actions = hostedBotsTaskRowActions(task, t);
+
+  const onSelect = (id: HostedBotsTaskActionId) => {
+    const url = task.url;
+    switch (id) {
+      case "open":
+        if (url) void ensureNativeApi().shell.openExternal(url);
+        return;
+      case "copy-link":
+        if (url) {
+          copy(url, {
+            successTitle: t("bots:hostedRowLinkCopied"),
+            successDescription: url,
+            errorTitle: t("bots:hostedRowCopyFailed"),
+          });
+        }
+        return;
+      case "copy-id":
+        copy(task.id, {
+          successTitle: t("bots:hostedRowTaskIdCopied"),
+          successDescription: task.id,
+          errorTitle: t("bots:hostedRowCopyFailed"),
+        });
+        return;
+      case "copy":
+        return;
+    }
+  };
 
   // Workspace text is untrusted: rendered as plain text nodes only, never as HTML.
   return (
@@ -93,17 +125,16 @@ function HostedBotsTaskRow({ task }: { task: HostedBotsTask }) {
       >
         <span className="truncate">{status.label}</span>
       </StatusChip>
-      {url ? (
-        <Button
-          size="xs"
-          variant="ghost"
-          className="shrink-0"
-          aria-label={t("bots:hostedTaskOpenExternalNamed", { value0: task.title })}
-          onClick={() => void ensureNativeApi().shell.openExternal(url)}
-        >
-          {t("bots:hostedTaskOpenExternal")}
-        </Button>
-      ) : null}
+      <HostedBotsRowActions
+        items={actions}
+        menuLabel={t("bots:hostedRowActionsNamed", { value0: task.title })}
+        singleActionLabel={(item) =>
+          item.id === "copy-id"
+            ? t("bots:hostedRowCopyTaskIdNamed", { value0: task.title })
+            : item.label
+        }
+        onSelect={onSelect}
+      />
     </div>
   );
 }

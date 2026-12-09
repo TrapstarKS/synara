@@ -4,8 +4,10 @@ import { describe, expect, it } from "vitest";
 import {
   HOSTED_BOTS_SECTION_BY_STATUS,
   buildHostedBotsBoardSections,
+  hostedBotsTaskRowActions,
   hostedBotsTaskStatusPresentation,
 } from "./hostedBotsBoard.logic";
+import { countRowActions } from "./HostedBotsRowActions";
 
 const identity = (key: string) => key;
 
@@ -68,5 +70,26 @@ describe("hosted bots board logic", () => {
     });
     expect(hostedBotsTaskStatusPresentation("still_running", identity).live).toBe(true);
     expect(hostedBotsTaskStatusPresentation("failed", identity).tone).toBe("failure");
+  });
+
+  it("offers open plus a copy submenu with a link, and only the copy ID without one", () => {
+    const linked = { ...task("a", "done"), url: "https://workspace.example/t/a" };
+    const withLink = hostedBotsTaskRowActions(linked, identity);
+    expect(withLink).toEqual([
+      { id: "open", label: "bots:hostedTaskOpenExternal" },
+      {
+        id: "copy",
+        label: "bots:hostedRowCopy",
+        children: [
+          { id: "copy-link", label: "bots:hostedRowCopyLink" },
+          { id: "copy-id", label: "bots:hostedRowCopyTaskId" },
+        ],
+      },
+    ]);
+    expect(countRowActions(withLink)).toBe(3);
+
+    const withoutLink = hostedBotsTaskRowActions(task("b", "done"), identity);
+    expect(withoutLink).toEqual([{ id: "copy-id", label: "bots:hostedRowCopyTaskIdStandalone" }]);
+    expect(countRowActions(withoutLink)).toBe(1);
   });
 });

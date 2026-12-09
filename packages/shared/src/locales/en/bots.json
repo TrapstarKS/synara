@@ -147,5 +147,14 @@
   "hostedTaskStatus_failed": "Failed",
   "hostedTaskStatus_canceled": "Canceled",
   "hostedTaskOpenExternal": "Open in agentes.chat",
-  "hostedTaskOpenExternalNamed": "Open {{value0}} in agentes.chat"
+  "hostedRowActionsNamed": "Actions for {{value0}}",
+  "hostedRowCopy": "Copy",
+  "hostedRowCopyLink": "Link",
+  "hostedRowCopyLinkStandalone": "Copy link",
+  "hostedRowCopyTaskId": "Task ID",
+  "hostedRowCopyTaskIdStandalone": "Copy task ID",
+  "hostedRowCopyTaskIdNamed": "Copy the task ID of {{value0}}",
+  "hostedRowLinkCopied": "Link copied",
+  "hostedRowTaskIdCopied": "Task ID copied",
+  "hostedRowCopyFailed": "Could not copy"
 }
