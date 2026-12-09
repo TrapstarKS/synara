@@ -81,6 +81,8 @@ const RequestColumns = Schema.Struct({
 
 const DEFAULT_PAGE_SIZE = 50;
 const DEFAULT_SWEEP_SIZE = 100;
+// D-148 retention deletes in bounded batches so one sweep never holds the writer long.
+const PRUNE_BATCH_SIZE = 500;
 const MAX_PAGE_SIZE = 200;
 const USD_MICROS = 1_000_000;
 
@@ -401,6 +403,23 @@ export const makeDecisionRepository = Effect.gen(function* () {
       Effect.mapError(repositoryError("markDelivered")),
     );
 
+  const pruneSettledBefore: DecisionRepositoryShape["pruneSettledBefore"] = (
+    cutoff,
+    limit = PRUNE_BATCH_SIZE,
+  ) =>
+    sql<{ readonly decisionId: string }>`
+      DELETE FROM decision_requests
+      WHERE decision_id IN (
+        SELECT decision_id FROM decision_requests
+        WHERE created_at < ${cutoff} AND status <> 'pending' AND delivered_at IS NOT NULL
+        LIMIT ${limit}
+      )
+      RETURNING decision_id AS "decisionId"
+    `.pipe(
+      Effect.map((rows) => rows.length),
+      Effect.mapError(repositoryError("pruneSettledBefore")),
+    );
+
   const monthCost: DecisionRepositoryShape["monthCost"] = (resolverId, monthStart) =>
     sql<{ readonly total: number }>`
       SELECT COALESCE(SUM(cost_nano_usd), 0) AS total
@@ -478,6 +497,7 @@ export const makeDecisionRepository = Effect.gen(function* () {
     listOverduePending,
     listOwedDeliveries,
     markDelivered,
+    pruneSettledBefore,
     getRequest,
     findByIdempotency,
     monthCost,

@@ -11,7 +11,12 @@ import { beforeEach, describe } from "vitest";
 
 import { ServerSecretStore } from "../auth/Services/ServerSecretStore.ts";
 import { SqlitePersistenceMemory } from "../persistence/Layers/Sqlite.ts";
-import { DECISION_SWEEP_GRACE_MS, makeDecisionDeliveryWith } from "./delivery.ts";
+import {
+  DECISION_PRUNE_INTERVAL_MS,
+  DECISION_RETENTION_MS,
+  DECISION_SWEEP_GRACE_MS,
+  makeDecisionDeliveryWith,
+} from "./delivery.ts";
 import { DecisionRepositoryLive } from "./Layers/DecisionRepository.ts";
 import { makeDecisionService } from "./Layers/DecisionService.ts";
 import { DECISION_HUMAN_DEADLINE_MS, makeDecisionResolutionLive } from "./resolution.ts";
@@ -157,14 +162,14 @@ describe("decision delivery", () => {
       // A fresh delivery (as after a restart) past the deadline and its grace.
       const later = Date.now() + DECISION_HUMAN_DEADLINE_MS + DECISION_SWEEP_GRACE_MS + 1_000;
       const delivery = yield* makeDelivery(() => later);
-      assert.deepStrictEqual(yield* delivery.sweep(), { expired: 1, delivered: 1 });
+      assert.deepStrictEqual(yield* delivery.sweep(), { expired: 1, delivered: 1, pruned: 0 });
       const repository = yield* DecisionRepository;
       const stored = yield* repository.getRequest(record.decisionId);
       assert.strictEqual(stored?.status, "expired");
       assert.strictEqual(stored?.errorCode, "timeout");
       assert.isNotNull(stored?.deliveredAt);
       assert.include(dispatched[0]!.message.text, "expired without an answer");
-      assert.deepStrictEqual(yield* delivery.sweep(), { expired: 0, delivered: 0 });
+      assert.deepStrictEqual(yield* delivery.sweep(), { expired: 0, delivered: 0, pruned: 0 });
     }).pipe(Effect.provide(freshLayer())),
   );
 
@@ -244,10 +249,41 @@ describe("decision delivery", () => {
       yield* answer(record.decisionId, "a");
       const delivery = yield* makeDelivery();
       failDispatch = true;
-      assert.deepStrictEqual(yield* delivery.sweep(), { expired: 0, delivered: 0 });
+      assert.deepStrictEqual(yield* delivery.sweep(), { expired: 0, delivered: 0, pruned: 0 });
       failDispatch = false;
-      assert.deepStrictEqual(yield* delivery.sweep(), { expired: 0, delivered: 1 });
+      assert.deepStrictEqual(yield* delivery.sweep(), { expired: 0, delivered: 1, pruned: 0 });
       assert.lengthOf(dispatched, 1);
+    }).pipe(Effect.provide(freshLayer())),
+  );
+
+  it.effect("deletes delivered requests past the 90-day retention, at most every 6 hours", () =>
+    Effect.gen(function* () {
+      const repository = yield* DecisionRepository;
+      const old = yield* askHuman("p-old");
+      yield* answer(old.decisionId, "a");
+      assert.strictEqual(yield* (yield* makeDelivery()).deliver(old.decisionId), "delivered");
+      // Settled but still owed: kept until it is delivered.
+      const owed = yield* askHuman("p-owed");
+      yield* answer(owed.decisionId, "b");
+      const pending = yield* askHuman("p-pending");
+
+      let at = Date.parse(old.createdAt) + DECISION_RETENTION_MS + 60_000;
+      const delivery = yield* makeDelivery(() => at);
+      failDispatch = true;
+      const first = yield* delivery.sweep();
+      // The overdue pending request expires, but its delivery is refused too.
+      assert.deepStrictEqual(first, { expired: 1, delivered: 0, pruned: 1 });
+      assert.isNull(yield* repository.getRequest(old.decisionId));
+      assert.isNotNull(yield* repository.getRequest(owed.decisionId));
+      assert.isNotNull(yield* repository.getRequest(pending.decisionId));
+
+      failDispatch = false;
+      at += 60_000;
+      // Delivered now, but the next retention pass waits for its interval.
+      assert.deepStrictEqual(yield* delivery.sweep(), { expired: 0, delivered: 2, pruned: 0 });
+      at += DECISION_PRUNE_INTERVAL_MS;
+      assert.deepStrictEqual(yield* delivery.sweep(), { expired: 0, delivered: 0, pruned: 2 });
+      assert.isNull(yield* repository.getRequest(owed.decisionId));
     }).pipe(Effect.provide(freshLayer())),
   );
 });

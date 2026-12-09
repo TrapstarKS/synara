@@ -36,6 +36,10 @@ import { DecisionResolution } from "./Services/DecisionResolution.ts";
 export const DECISION_SWEEP_INTERVAL = Duration.seconds(60);
 // An API call in flight owns its row until its own deadline; give it slack.
 export const DECISION_SWEEP_GRACE_MS = 30_000;
+/** D-148: the decision audit keeps settled requests for 90 days. */
+export const DECISION_RETENTION_MS = 90 * 24 * 60 * 60 * 1_000;
+/** Retention runs with the first sweep after boot, then at most this often. */
+export const DECISION_PRUNE_INTERVAL_MS = 6 * 60 * 60 * 1_000;
 
 export const decisionDeliveryCommandId = (decisionId: string, status: string) =>
   CommandId.makeUnsafe(`decision:${decisionId}:delivered:${status}`);
@@ -157,6 +161,21 @@ export const makeDecisionDeliveryWith = (deps: DecisionDeliveryDeps): DecisionDe
       });
     });
 
+  let lastPruneAt: number | null = null;
+  /** D-148: settled, delivered requests older than the retention go; batches until done. */
+  const prune = Effect.gen(function* () {
+    const at = now();
+    if (lastPruneAt !== null && at - lastPruneAt < DECISION_PRUNE_INTERVAL_MS) return 0;
+    lastPruneAt = at;
+    const cutoff = new Date(at - DECISION_RETENTION_MS).toISOString();
+    let pruned = 0;
+    for (;;) {
+      const batch = yield* deps.repository.pruneSettledBefore(cutoff);
+      pruned += batch;
+      if (batch === 0) return pruned;
+    }
+  });
+
   const sweep: DecisionDeliveryShape["sweep"] = () =>
     Effect.gen(function* () {
       const overdue = yield* deps.repository.listOverduePending(
@@ -178,7 +197,9 @@ export const makeDecisionDeliveryWith = (deps: DecisionDeliveryDeps): DecisionDe
         );
         if (outcome === "delivered" || outcome === "audit_only") delivered += 1;
       }
-      return { expired: overdue.length, delivered };
+      // After delivery, so a row delivered in this sweep can never be pruned undelivered.
+      const pruned = yield* prune;
+      return { expired: overdue.length, delivered, pruned };
     });
 
   const start: DecisionDeliveryShape["start"] = () =>

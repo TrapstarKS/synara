@@ -118,6 +118,10 @@ overdue requests and retries owed deliveries, including after a restart.
 - The audit stays in local SQLite: question, spec, value, who answered, error code and
   cost. The context is stored only as a hash. Decisions are not sent to diagnostics or
   analytics.
+- The audit keeps a decision for 90 days. After that, a settled and delivered decision is
+  deleted (checked at startup and every 6 hours); a pending one, or one still owed to its
+  thread, stays until it settles and is delivered. Monthly spend only looks at the
+  current month, so it is not affected.
 - Resolver responses are bounded, strictly decoded and never logged.
 
 ## Custom HTTP contract

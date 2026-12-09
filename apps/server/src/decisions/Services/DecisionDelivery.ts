@@ -14,9 +14,12 @@ export interface DecisionDeliveryShape {
    * already delivered one, or a missing one is left alone.
    */
   readonly deliver: (decisionId: string) => Effect.Effect<DecisionDeliveryOutcome, unknown>;
-  /** Applies onTimeout to overdue pending requests and delivers every owed outcome. */
+  /**
+   * Applies onTimeout to overdue pending requests, delivers every owed outcome and, at most
+   * every DECISION_PRUNE_INTERVAL_MS, deletes requests past the 90-day retention (D-148).
+   */
   readonly sweep: () => Effect.Effect<
-    { readonly expired: number; readonly delivered: number },
+    { readonly expired: number; readonly delivered: number; readonly pruned: number },
     unknown
   >;
   /** Boot scan, then a periodic sweep, for the server's lifetime. */

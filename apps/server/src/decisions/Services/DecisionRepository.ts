@@ -181,6 +181,14 @@ export interface DecisionRepositoryShape {
   readonly listOwedDeliveries: (
     limit?: number,
   ) => Effect.Effect<ReadonlyArray<DecisionRequestRecord>, DecisionRepositoryError>;
+  /**
+   * D-148 retention: deletes settled, delivered requests created before `cutoff` (ISO),
+   * at most `limit` per call, and returns how many went. Pending or still-owed rows stay.
+   */
+  readonly pruneSettledBefore: (
+    cutoff: string,
+    limit?: number,
+  ) => Effect.Effect<number, DecisionRepositoryError>;
   /** First delivery wins: false when the row is pending or was already delivered. */
   readonly markDelivered: (
     decisionId: string,
