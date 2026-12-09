@@ -802,6 +802,7 @@ export function createWsNativeApi(): NativeApi {
       getConfig: () => executionRequest(WS_METHODS.serverGetConfig),
       getEnvironment: () => executionRequest(WS_METHODS.serverGetEnvironment),
       getSettings: () => executionRequest(WS_METHODS.serverGetSettings),
+      getDesktopUpdateStatus: () => executionRequest(WS_METHODS.serverDesktopUpdateStatus),
       updateSettings: (input) => executionRequest(WS_METHODS.serverUpdateSettings, input),
       getAuthSession: () => requestAuthJson<AuthSessionState>("/api/auth/session"),
       bootstrapAuth: (input: AuthBootstrapInput) =>

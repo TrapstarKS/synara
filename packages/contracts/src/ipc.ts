@@ -352,6 +352,7 @@ import type {
 } from "./computer";
 import type { ComputerGetAuditHistoryInput, ComputerGetAuditHistoryResult } from "./computerAudit";
 import type { StudioListThreadOutputsInput, StudioListThreadOutputsResult } from "./studio";
+import type { ServerDesktopUpdateStatus } from "./desktopUpdate";
 import type {
   OrchestrationGetInlineVisualInput,
   OrchestrationGetInlineVisualResult,
@@ -1583,6 +1584,7 @@ export interface NativeApi {
     getConfig: () => Promise<ServerConfig>;
     getEnvironment: () => Promise<ServerGetEnvironmentResult>;
     getSettings: () => Promise<ServerGetSettingsResult>;
+    getDesktopUpdateStatus: () => Promise<ServerDesktopUpdateStatus>;
     updateSettings: (input: ServerUpdateSettingsInput) => Promise<ServerUpdateSettingsResult>;
     getAuthSession: () => Promise<AuthSessionState>;
     bootstrapAuth: (input: AuthBootstrapInput) => Promise<AuthBootstrapResult>;

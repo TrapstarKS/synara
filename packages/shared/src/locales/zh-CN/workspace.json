@@ -1075,5 +1075,9 @@
   "childThreadsWorking_one": "{{count}} 个运行中",
   "childThreadsWorking_other": "{{count}} 个运行中",
   "childThreadsDoneCount_one": "+{{count}} 个已完成",
-  "childThreadsDoneCount_other": "+{{count}} 个已完成"
+  "childThreadsDoneCount_other": "+{{count}} 个已完成",
+  "desktopUpdate_waitingForAgents_one": "更新正在等待 {{count}} 个代理完成",
+  "desktopUpdate_waitingForAgents_other": "更新正在等待 {{count}} 个代理完成",
+  "desktopUpdate_waitingForAgentsUnknown": "更新正在等待运行中的代理完成",
+  "desktopUpdate_restartNow": "立即重启"
 }
