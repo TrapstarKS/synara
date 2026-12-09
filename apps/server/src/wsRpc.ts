@@ -1284,6 +1284,7 @@ const makeWsRpcHandlersLayer = () =>
           providers: providerStatuses,
           availableEditors: resolveAvailableEditors(),
           orchestraMode: true,
+          trapFastMode: true,
         };
       });
 

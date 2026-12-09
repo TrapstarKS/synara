@@ -249,6 +249,9 @@ export const ServerConfig = Schema.Struct({
   availableEditors: Schema.Array(EditorId),
   // Absent on servers without orchestra mode; clients treat that as unsupported.
   orchestraMode: Schema.optional(Schema.Boolean),
+  // Capability: the server accepts `trapFastMode` on threads. Older servers omit it, so a
+  // newer client decodes false and hides the control.
+  trapFastMode: Schema.optional(Schema.Boolean).pipe(Schema.withDecodingDefault(() => false)),
 });
 export type ServerConfig = typeof ServerConfig.Type;
 
