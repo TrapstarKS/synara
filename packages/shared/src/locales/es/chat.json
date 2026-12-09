@@ -411,6 +411,7 @@
   "loadingSkills": "Cargando skills...",
   "composerPendingUserInputPanel_previousQuestion": "Pregunta anterior",
   "providerRetrying": "El proveedor está reintentando",
+  "possibleLoop": "Posible bucle: la misma acción falló {{count}} veces de la misma forma",
   "recordVoiceNote": "Grabar nota de voz",
   "removeAttachment": "Eliminar adjunto",
   "resetToDefaults": "Restablecer valores predeterminados",

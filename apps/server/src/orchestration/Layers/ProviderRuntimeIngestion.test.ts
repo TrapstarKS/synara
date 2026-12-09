@@ -12662,6 +12662,24 @@ describe("ProviderRuntimeIngestion", () => {
       expect(await harness.repeatedFailureSuspicion(threadId)).toMatchObject({ turnId, count: 3 });
     });
 
+    it("appends one visible possible-loop notice per signature", async () => {
+      const harness = await createHarness();
+      await emitFailures(harness, "codex", asTurnId("repeat-notice-turn"), 4);
+      const thread = await harness.readProjectedThread();
+      const notices = thread!.activities.filter(
+        (activity) =>
+          (activity.payload as { nativeEventType?: unknown } | null)?.nativeEventType ===
+          "repeated_failure",
+      );
+      expect(notices).toHaveLength(1);
+      expect(notices[0]).toMatchObject({
+        kind: "runtime.warning",
+        summary: "Possible loop",
+        turnId: "repeat-notice-turn",
+        payload: { data: { count: 3 } },
+      });
+    });
+
     it("clears at turn end", async () => {
       const harness = await createHarness();
       const turnId = asTurnId("repeat-end-turn");

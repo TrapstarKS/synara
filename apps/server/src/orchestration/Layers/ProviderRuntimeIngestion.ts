@@ -133,6 +133,7 @@ import {
 } from "../../provider/repeatedFailureGuard.ts";
 import {
   projectProviderRuntimeActivities,
+  projectRepeatedFailureActivity,
   providerActivityUpdateDedupeKey,
   providerActivityUpdateFingerprint,
   readableReasoningDetail,
@@ -3070,11 +3071,28 @@ const make = Effect.gen(function* () {
         }
         const result = tracked.guard.record(repeatedFailureEvent);
         if (result.suspicious && result.signature) {
+          const isNewSignature = tracked.suspicion?.signature !== result.signature;
           tracked.suspicion = {
             turnId: rawEventTurnId,
             signature: result.signature,
             count: result.count,
           };
+          // One visible notice per signature per turn (FAST-14). Replay of
+          // already-accepted events rebuilds the guard but must not re-append it.
+          if (isNewSignature && !rebuildAcceptedProgress) {
+            const activity = projectRepeatedFailureActivity(
+              event,
+              tracked.suspicion,
+              runtimeSequence,
+            );
+            yield* orchestrationEngine.dispatch({
+              type: "thread.activity.append",
+              commandId: providerCommandId(event, "repeated-failure-notice"),
+              threadId: thread.id,
+              activity,
+              createdAt: activity.createdAt,
+            });
+          }
         }
       }
       if (

@@ -2205,6 +2205,16 @@ function toDerivedWorkLogEntry(activity: OrchestrationThreadActivity): DerivedWo
     entry.labelTranslation = { message, values: { value0: name ? ` · ${name}` : "" } };
     if (outcome === "failed") entry.tone = "error";
   }
+  // Repeated-failure guard notice (FAST-14): localized label, truncated signature as detail.
+  if (activity.kind === "runtime.warning" && nativeEventType === "repeated_failure") {
+    const data = asRecord(payload?.data);
+    entry.labelTranslation = {
+      message: "chat:possibleLoop",
+      values: { count: typeof data?.count === "number" ? data.count : 3 },
+    };
+    const signature = asTrimmedString(data?.signature);
+    if (signature) entry.detail = signature;
+  }
   if (activity.kind === "auth.status") {
     entry.collapseKey = `auth:${asTrimmedString(payload?.provider) ?? "provider"}`;
   }
