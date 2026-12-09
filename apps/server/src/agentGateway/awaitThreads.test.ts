@@ -19,7 +19,10 @@ import {
   holdRestartContinuations,
   releaseRestartContinuations,
 } from "../orchestration/restartContinuationHolds.ts";
-import { THREAD_AWAIT_DEFERRED } from "../orchestration/threadAwaitGuard.ts";
+import {
+  CREATOR_DELIVERY_STUCK_SWEEPS,
+  THREAD_AWAIT_DEFERRED,
+} from "../orchestration/threadAwaitGuard.ts";
 import { ProjectionTurnRepositoryLive } from "../persistence/Layers/ProjectionTurns.ts";
 import { ProviderRuntimeEventRepositoryLive } from "../persistence/Layers/ProviderRuntimeEvents.ts";
 import { SqlitePersistenceMemory } from "../persistence/Layers/Sqlite.ts";
@@ -1133,6 +1136,33 @@ layer("await and continue", (it) => {
       yield* h.sql`UPDATE projection_thread_sessions SET status = 'ready' WHERE thread_id = ${h.caller}`;
       yield* h.service.deliverPending();
       expect(h.starts()).toHaveLength(1);
+    }),
+  );
+
+  it.effect("a dead provider delivery of the creator produces one notice", () =>
+    Effect.gen(function* () {
+      const h = yield* harness("creator-delivery-dead");
+      const notices = yield* makeNoticeRepository;
+      yield* h.register();
+      yield* h.finish(h.caller, "waiting");
+      yield* h.sql`INSERT INTO orchestration_event_deliveries
+        (consumer_name, event_sequence, thread_id, state, attempt_count, updated_at)
+        VALUES (${PROVIDER_COMMAND_REACTOR_CONSUMER}, 999999, ${h.caller}, 'dead', 3, ${now})`;
+      yield* h.finish(h.children[0]!, "late result");
+      for (let sweep = 0; sweep < CREATOR_DELIVERY_STUCK_SWEEPS + 3; sweep += 1) {
+        yield* h.service.deliverPending();
+      }
+      expect(h.starts()).toHaveLength(0);
+      const wait = (yield* h.repository.getByScope(h.caller, `${h.caller}:run`))!;
+      expect(wait.state).toBe("waiting");
+      const pending = yield* notices.listPending(h.caller);
+      expect(pending.map((notice) => notice.dedupeKey)).toEqual([
+        `wait:${wait.waitId}:creator-delivery-dead`,
+      ]);
+      // A sequence no other test in this shared layer claims with.
+      const text = yield* notices.claim(h.caller, 551_001, 10_000);
+      expect(text).toContain("has not been sent for");
+      expect(text).toContain("The wait stays active");
     }),
   );
 
