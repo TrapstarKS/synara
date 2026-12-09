@@ -2486,3 +2486,41 @@ it.effect("preserves existing gateway waits and waves rows", () =>
     );
   }).pipe(Effect.provide(NodeSqliteClient.layerMemory())),
 );
+
+it.effect("restores a backup with pre-M0 rows", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    // A pre-M0 backup: the schema and tracker stop at 167 and hold live gateway rows.
+    yield* runMigrations({ toMigrationInclusive: 167 });
+    yield* sql`INSERT INTO agent_gateway_waits
+        (wait_id, caller_thread_id, caller_turn_id, request_json, targets_json, registered_sequence, created_at, state, settled_at)
+        VALUES ('w1', 'caller', 'turn-1', '{"r":1}', '["child"]', 7, '2026-12-01T00:00:00.000Z', 'waiting', NULL),
+               ('w2', 'caller', 'turn-0', '{"r":0}', '["other"]', 3, '2026-11-30T00:00:00.000Z', 'dispatched', '2026-11-30T01:00:00.000Z')`;
+    const oldWaitColumns = sql`SELECT wait_id, caller_thread_id, caller_turn_id, request_json, targets_json,
+        registered_sequence, created_at, state, settled_at FROM agent_gateway_waits ORDER BY wait_id`;
+    const before = yield* oldWaitColumns;
+
+    // Restored backup starts on the new build: M0 runs once and leaves old values alone.
+    yield* runMigrations();
+    assert.deepStrictEqual(yield* oldWaitColumns, before);
+
+    // Replay after M0 data exists (tracker behind the schema) keeps new and old values.
+    yield* sql`UPDATE agent_gateway_waits SET delivery_attempts = 2,
+        deadline_at = '2026-12-09T00:00:00.000Z', anchor_turn_id = 'turn-2' WHERE wait_id = 'w1'`;
+    yield* sql`INSERT INTO agent_gateway_notices
+        (notice_id, scope, scope_id, thread_id, kind, dedupe_key, payload_json, created_at)
+        VALUES ('n1', 'wait', 'w2', 'caller', 'wait_closed', 'wait:w2:closed', '{}', '2026-12-08T00:00:00.000Z')`;
+    const full = Effect.all({
+      waits: sql`SELECT * FROM agent_gateway_waits ORDER BY wait_id`,
+      notices: sql`SELECT * FROM agent_gateway_notices`,
+    });
+    const migrated = yield* full;
+    yield* sql`DELETE FROM effect_sql_migrations WHERE migration_id = 168`;
+    yield* runMigrations();
+    assert.deepStrictEqual(yield* full, migrated);
+    assert.deepStrictEqual((yield* trackerRows(sql)).at(-1), {
+      migration_id: 168,
+      name: "AgentGatewayNotices",
+    });
+  }).pipe(Effect.provide(NodeSqliteClient.layerMemory())),
+);
