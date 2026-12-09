@@ -5,6 +5,7 @@ import path from "node:path";
 import { PassThrough, Writable } from "node:stream";
 
 import type {
+  AutomationDefinition,
   OrchestrationCommand,
   OrchestrationProjectShell,
   OrchestrationThread,
@@ -12,6 +13,7 @@ import type {
   ServerProviderStatus,
 } from "@synara/contracts";
 import {
+  AutomationId,
   ExternalMcpCapability,
   MessageId,
   ProjectId,
@@ -28,6 +30,7 @@ import { Effect, Fiber, Layer, Option, Stream } from "effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { AutomationService } from "../../automation/Services/AutomationService.ts";
 import { AgentGatewayOperationRepositoryLive } from "../../agentGateway/Layers/AgentGatewayOperationRepository.ts";
 import type { McpToolDefinition } from "../../agentGateway/protocol.ts";
 import { READ_ONLY_TOOL_ANNOTATIONS } from "../../agentGateway/toolRuntime.ts";
@@ -962,13 +965,34 @@ describe("external MCP gateway caller identity (BOT-95)", () => {
     title,
   });
   const projects = [shell(AWS, "AWS"), shell(ABC, "AnimeBrainrotCard")];
+  const threadIn = (projectId: ProjectId) =>
+    ({
+      id: ThreadId.makeUnsafe(`thread-${projectId}`),
+      projectId,
+      title: "Bot task",
+      archivedAt: null,
+      runtimeMode: "approval-required",
+      worktreePath: `/tmp/${projectId}/worktree`,
+      goal: null,
+      goalPausedAt: null,
+    }) as unknown as OrchestrationThreadShell;
+  const threadShells = [threadIn(AWS), threadIn(ABC)];
+  const automationIn = (projectId: ProjectId) =>
+    ({
+      id: AutomationId.makeUnsafe(`automation-${projectId}`),
+      projectId,
+      managedByProject: false,
+      archivedAt: null,
+    }) as unknown as AutomationDefinition;
+  const automations = [automationIn(AWS), automationIn(ABC)];
 
   const snapshotLayer = Layer.succeed(ProjectionSnapshotQuery, {
     getShellSnapshot: () =>
       Effect.succeed({ snapshotSequence: 1, projects, threads: [], updatedAt: NOW }),
     getProjectShellById: (projectId: string) =>
       Effect.succeed(Option.fromNullishOr(projects.find((project) => project.id === projectId))),
-    getThreadShellById: () => Effect.succeed(Option.none()),
+    getThreadShellById: (threadId: string) =>
+      Effect.succeed(Option.fromNullishOr(threadShells.find((thread) => thread.id === threadId))),
     getThreadDetailById: () => Effect.succeed(Option.none()),
   } as never);
   const discoveryLayer = Layer.succeed(ProviderDiscoveryService, {
@@ -1036,6 +1060,12 @@ describe("external MCP gateway caller identity (BOT-95)", () => {
       Layer.provide(Layer.succeed(ProjectionTurnRepository, {} as never)),
       Layer.provide(Layer.succeed(ThreadDiagnosticsQuery, {} as never)),
       Layer.provide(Layer.succeed(OrchestrationEventStore, {} as never)),
+      // Mutations past the grant check reach no real service; only the grant outcome matters.
+      Layer.provide(
+        Layer.succeed(AutomationService, {
+          list: () => Effect.succeed({ definitions: automations, runs: [] }),
+        } as never),
+      ),
       Layer.provide(AgentGatewayOperationRepositoryLive.pipe(Layer.provideMerge(persistence))),
       Layer.provide(configLayer),
     );
@@ -1252,6 +1282,124 @@ describe("external MCP gateway caller identity (BOT-95)", () => {
       }).pipe(Effect.provide(makeLayer())),
     );
   });
+
+  it("checks the caller binding's write grant per group in the target project (BOT-106)", async () => {
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const service = yield* ExternalMcpService;
+        const gateway = yield* ExternalMcpGateway;
+        const sql = yield* SqlClient.SqlClient;
+        for (const project of projects) {
+          yield* sql`
+            INSERT INTO projection_projects (
+              project_id, title, workspace_root, scripts_json, created_at, updated_at, deleted_at
+            ) VALUES (
+              ${project.id}, ${project.title}, ${project.workspaceRoot}, '[]', ${NOW}, ${NOW}, NULL
+            )
+          `;
+        }
+        const grant: ExternalMcpCapability[] = [
+          "projects:read",
+          "tasks:create",
+          "tasks:read",
+          "tasks:write",
+          "automations:read",
+          "automations:write",
+        ];
+        const issued = yield* service.createIntegration({
+          name: "agentes.chat",
+          projectIds: [AWS, ABC],
+          capabilities: grant,
+          expiresInDays: 30,
+        });
+        const integrationId = issued.integration.integrationId;
+        const credential = "syn_mcp_v1_grant-e2e-secret";
+        yield* service.pair(issued.pairingCode, credential);
+        const on = { state: "on", expiresAt: null } as const;
+        const expired = { state: "on", expiresAt: "2020-01-01T00:00:00.000Z" } as const;
+        const bcbAbc = binding(integrationId, "agent-bcb", ABC, grant);
+        yield* service.upsertBotBinding({
+          ...bcbAbc,
+          writeGrants: { ...bcbAbc.writeGrants, tasks: on, interrupt: on, automations: on },
+        });
+        // AWS: the same bot, every grant off or expired.
+        const bcbAws = binding(integrationId, "agent-bcb", AWS, grant);
+        yield* service.upsertBotBinding({
+          ...bcbAws,
+          writeGrants: { ...bcbAws.writeGrants, automations: expired },
+        });
+        yield* service.upsertBotBinding(binding(integrationId, "agent-radar", AWS, grant));
+        const { generatedSecret } = yield* service.setCallerIdentity(integrationId, {
+          required: true,
+          issuer: ISSUER,
+          audience: AUDIENCE,
+          org: ORG,
+        });
+        const secret = generatedSecret!;
+        let callId = 0;
+        const call = (agent: string, name: string, args: Record<string, unknown>) =>
+          gateway
+            .handlePost({
+              authorizationHeader: `Bearer ${credential}`,
+              body: {
+                jsonrpc: "2.0",
+                id: `grant-${(callId += 1)}`,
+                method: "tools/call",
+                params: { _meta: callerMeta(secret, agent), name, arguments: args },
+              },
+            })
+            .pipe(Effect.map((response) => JSON.stringify(response.body)));
+        const cases = (projectId: ProjectId) => ({
+          tasks: [
+            "synara_create_task",
+            {
+              requestId: `grant-${projectId}`,
+              projectId,
+              provider: "codex",
+              model: "gpt-5.5",
+              prompt: "x",
+            },
+          ],
+          send: [
+            "synara_send_message",
+            {
+              requestId: `send-${projectId}`,
+              threadId: `thread-${projectId}`,
+              message: "x",
+              mode: "queue",
+            },
+          ],
+          interrupt: ["synara_interrupt_thread", { threadId: `thread-${projectId}` }],
+          automations: ["synara_run_automation", { automationId: `automation-${projectId}` }],
+        });
+
+        // BCB with grants on in ABC passes the grant check for every group.
+        for (const [name, args] of Object.values(cases(ABC)) as Array<
+          [string, Record<string, unknown>]
+        >) {
+          expect(yield* call("agent-bcb", name, args)).not.toContain("write_denied");
+        }
+        // BCB in AWS (off, or on but expired) and Radar everywhere are denied.
+        for (const agent of ["agent-bcb", "agent-radar"]) {
+          for (const [name, args] of Object.values(cases(AWS)) as Array<
+            [string, Record<string, unknown>]
+          >) {
+            expect(yield* call(agent, name, args)).toContain("write_denied");
+          }
+        }
+
+        const denials = yield* sql<{ readonly callerAgentId: string | null }>`
+          SELECT caller_agent_id AS "callerAgentId"
+          FROM external_mcp_audit_log
+          WHERE detail LIKE 'Write denied:%'
+        `;
+        expect(denials.map((row) => row.callerAgentId).toSorted()).toEqual([
+          ...Array.from({ length: 4 }, () => "agent-bcb"),
+          ...Array.from({ length: 4 }, () => "agent-radar"),
+        ]);
+      }).pipe(Effect.provide(makeLayer())),
+    );
+  });
 });
 
 describe("external MCP tool annotations", () => {
@@ -1276,6 +1424,10 @@ describe("external MCP tool annotations", () => {
       Layer.provideMerge(repositoryLayer),
       Layer.provide(snapshotLayer),
       Layer.provide(configLayer),
+      Layer.provide(Layer.succeed(ProviderDiscoveryService, {} as never)),
+      Layer.provide(Layer.succeed(ProviderHealth, {} as never)),
+      Layer.provide(ServerSettingsService.layerTest({})),
+      Layer.provide(Layer.succeed(ServerSecretStore, {} as never)),
     );
     const gatewayLayer = ExternalMcpGatewayLive.pipe(
       Layer.provideMerge(serviceLayer),

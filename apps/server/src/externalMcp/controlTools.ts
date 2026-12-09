@@ -53,8 +53,9 @@ import type {
   ExternalMcpServiceShape,
   ExternalMcpVerifiedClient,
 } from "./Services/ExternalMcpService";
+import { assertBotWriteGrant, type BotWriteGrantContext } from "./botGrants";
 
-interface ControlContext {
+interface ControlContext extends BotWriteGrantContext {
   readonly client: ExternalMcpVerifiedClient;
   readonly assertActive: () => Effect.Effect<void, GatewayToolError>;
 }
@@ -416,6 +417,7 @@ export function makeExternalControlTools(
       (input, context) =>
         Effect.gen(function* () {
           const target = yield* thread(input.threadId, context);
+          yield* assertBotWriteGrant(context, "tasks", target.projectId);
           yield* writableThread(target, context);
           if (input.mode === "steer" && (target.goal ?? "").trim() && target.goalPausedAt == null)
             return yield* Effect.fail(
@@ -520,6 +522,7 @@ export function makeExternalControlTools(
       (input, context) =>
         Effect.gen(function* () {
           const target = yield* thread(input.threadId, context);
+          yield* assertBotWriteGrant(context, "interrupt", target.projectId);
           yield* writableThread(target, context);
           if ((target.goal ?? "").trim() && target.goalPausedAt == null)
             return yield* Effect.fail(
@@ -592,6 +595,7 @@ export function makeExternalControlTools(
             ...input,
             acknowledgedRisks: riskAcknowledgements(context),
           });
+          yield* assertBotWriteGrant(context, "automations", normalized.projectId);
           const modelSelection = yield* checkDefinition(normalized, context);
           yield* context.assertActive();
           return automationSummary(yield* service.create({ ...normalized, modelSelection }));
@@ -606,6 +610,7 @@ export function makeExternalControlTools(
       (input, context) =>
         Effect.gen(function* () {
           const { value, service } = yield* definition(input.id, context);
+          yield* assertBotWriteGrant(context, "automations", value.projectId);
           yield* mutableDefinition(value);
           const merged = {
             ...value,
@@ -614,6 +619,7 @@ export function makeExternalControlTools(
             schedule: input.schedule ?? value.schedule,
             modelSelection: input.modelSelection ?? value.modelSelection,
           };
+          yield* assertBotWriteGrant(context, "automations", merged.projectId);
           const modelSelection = yield* checkDefinition(merged, context);
           yield* context.assertActive();
           return automationSummary(
@@ -634,6 +640,7 @@ export function makeExternalControlTools(
       (input, context) =>
         Effect.gen(function* () {
           const { value, service } = yield* definition(input.automationId, context);
+          yield* assertBotWriteGrant(context, "automations", value.projectId);
           yield* mutableDefinition(value);
           yield* checkDefinition(value, context);
           yield* context.assertActive();
@@ -649,6 +656,7 @@ export function makeExternalControlTools(
       (input, context) =>
         Effect.gen(function* () {
           const { value, service } = yield* definition(input.automationId, context);
+          yield* assertBotWriteGrant(context, "automations", value.projectId);
           yield* mutableDefinition(value);
           yield* context.assertActive();
           return automationSummary(yield* service.update({ id: value.id, enabled: false }));
@@ -664,6 +672,7 @@ export function makeExternalControlTools(
       (input, context) =>
         Effect.gen(function* () {
           const { value, service } = yield* definition(input.automationId, context);
+          yield* assertBotWriteGrant(context, "automations", value.projectId);
           yield* mutableDefinition(value);
           if (!deps.activeAutomationRuns)
             return yield* Effect.fail(
@@ -688,6 +697,7 @@ export function makeExternalControlTools(
       (input, context) =>
         Effect.gen(function* () {
           const { value, service } = yield* definition(input.automationId, context);
+          yield* assertBotWriteGrant(context, "automations", value.projectId);
           yield* mutableDefinition(value);
           const runs = yield* service.listRunsForDefinition({ automationId: value.id, limit: 100 });
           const run = runs.find((entry) => entry.id === input.runId);

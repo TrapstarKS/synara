@@ -108,6 +108,7 @@ function harness(
       capabilities: new Set(options.capabilities ?? capabilities),
       allowedProjectIds: new Set([projectId]),
     } as unknown as ExternalMcpVerifiedClient,
+    caller: null,
     assertActive: () =>
       options.revoked ? Effect.fail(new GatewayToolError("revoked", "Revoked")) : Effect.void,
   };

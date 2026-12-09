@@ -17,6 +17,7 @@ import { Effect, Layer, Option, Schema } from "effect";
 import { AutomationService } from "../../automation/Services/AutomationService";
 import { OrchestrationCommandReceiptRepository } from "../../persistence/Services/OrchestrationCommandReceipts";
 import { AutomationRepository } from "../../persistence/Services/AutomationRepository";
+import { assertBotWriteGrant, botWriteDeniedAuditDetail } from "../botGrants";
 import { makeExternalControlTools } from "../controlTools";
 import { makeReadTaskArtifactTool, makeTaskArtifactsTool } from "../taskArtifacts";
 import { ManagedAttachmentRepository } from "../../persistence/Services/ManagedAttachments";
@@ -521,6 +522,7 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
           Effect.mapError((cause) => new ToolInputError(errorText(cause))),
         );
         yield* externalMcp.assertProject(context.client, input.projectId);
+        yield* assertBotWriteGrant(context, "tasks", input.projectId);
         if (input.environment === "local" && !context.client.capabilities.has("runtime:local")) {
           return yield* Effect.fail(
             new GatewayToolError(
@@ -1020,7 +1022,9 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
         auditId,
         outcome: result.isError ? "error" : "success",
         createdTaskIds: toolName === "synara_create_task" ? createdThreadIds(result) : [],
-        ...(result.isError ? { detail: "Tool call returned an MCP error." } : {}),
+        ...(result.isError
+          ? { detail: botWriteDeniedAuditDetail(result) ?? "Tool call returned an MCP error." }
+          : {}),
       });
       return jsonRpcResult(request.id, result);
     }).pipe(
