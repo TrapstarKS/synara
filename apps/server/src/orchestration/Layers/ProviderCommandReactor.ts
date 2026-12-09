@@ -950,8 +950,21 @@ function withProviderThreadStatePrompts(input: {
   });
 }
 
-function providerPromptOverflowIssue(goalPromptOverheadChars: number): string {
-  return goalPromptOverheadChars > 0
+// Names the block that pushed the message over the limit. TrapFast is added by the
+// adapter after this reactor, so `composedChars` (text with goal/debug) fitting
+// means TrapFast alone caused the overflow.
+function providerPromptOverflowIssue(input: {
+  readonly goalPromptOverheadChars: number;
+  readonly debugPromptOverheadChars: number;
+  readonly composedChars: number;
+}): string {
+  if (
+    input.composedChars <= PROVIDER_SEND_TURN_MAX_INPUT_CHARS ||
+    (input.goalPromptOverheadChars === 0 && input.debugPromptOverheadChars === 0)
+  ) {
+    return "The latest message is too long to include TrapFast instructions. Shorten the message or turn TrapFast off and retry.";
+  }
+  return input.goalPromptOverheadChars > 0
     ? "The latest message is too long to include the persistent thread goal. Shorten the message and retry."
     : "The latest message is too long to include Synara Debug mode instructions. Shorten the message and retry.";
 }
@@ -4392,7 +4405,11 @@ const make = Effect.gen(function* () {
         return yield* new ProviderAdapterValidationError({
           provider: steerProvider,
           operation: "thread.turn.start",
-          issue: providerPromptOverflowIssue(goalPromptOverheadChars),
+          issue: providerPromptOverflowIssue({
+            goalPromptOverheadChars,
+            debugPromptOverheadChars,
+            composedChars: composedSteerInput.length,
+          }),
         });
       }
       const normalizedSteerInput = toNonEmptyProviderInput(composedSteerInput);
@@ -4770,20 +4787,27 @@ const make = Effect.gen(function* () {
       shouldBootstrapHandoff && handoffBootstrapAvailableChars > 0
         ? buildHandoffBootstrapText(thread, handoffBootstrapAvailableChars)
         : null;
+    const bootstrapBudgetComposedChars =
+      providerPromptOverheadChars > 0
+        ? withProviderThreadStatePrompts({
+            interactionMode: input.interactionMode,
+            goal: activeThreadGoal(thread),
+            text: bootstrapBudgetMessageText,
+          }).length
+        : 0;
     if (
       providerPromptOverheadChars > 0 &&
-      withProviderThreadStatePrompts({
-        interactionMode: input.interactionMode,
-        goal: activeThreadGoal(thread),
-        text: bootstrapBudgetMessageText,
-      }).length +
-        trapFastPromptOverheadChars >
+      bootstrapBudgetComposedChars + trapFastPromptOverheadChars >
         PROVIDER_SEND_TURN_MAX_INPUT_CHARS
     ) {
       return yield* new ProviderAdapterValidationError({
         provider: selectedProvider as ProviderKind,
         operation: "thread.turn.start",
-        issue: providerPromptOverflowIssue(goalPromptOverheadChars),
+        issue: providerPromptOverflowIssue({
+          goalPromptOverheadChars,
+          debugPromptOverheadChars,
+          composedChars: bootstrapBudgetComposedChars,
+        }),
       });
     }
     const interruptEscalation = pendingInterruptEscalations.get(input.threadId);

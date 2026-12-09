@@ -5416,7 +5416,7 @@ export default function ChatView({
       .catch((error: unknown) => {
         toastManager.add({
           type: "error",
-          title: t("settings:couldNotUpdate", { value0: "TrapFast" }),
+          title: t("settings:couldNotUpdate", { value0: t("chat:composerExtras_trapFast") }),
           description: error instanceof Error ? error.message : t("common:somethingWentWrong"),
         });
       });
