@@ -556,6 +556,9 @@ export const makeAgentGateway = Effect.gen(function* () {
 
   // --- write tools ----------------------------------------------------------
 
+  const projectRepository = Option.getOrUndefined(
+    yield* Effect.serviceOption(ProjectAgentRepository),
+  );
   const runCreateThreads = yield* makeCreateThreadsHandler({
     snapshotQuery,
     orchestrationEngine,
@@ -583,12 +586,22 @@ export const makeAgentGateway = Effect.gen(function* () {
           targetProjectId: input.targetProjectId,
         })
         .pipe(Effect.mapError((error) => new ToolInputError(error.message))),
+    ...(projectRepository
+      ? {
+          resolveHubWorkerAutoCompactWindow: (callerThreadId: string) =>
+            Effect.gen(function* () {
+              const principal = yield* projectAgentService.resolvePrincipalForThread(
+                ThreadId.makeUnsafe(callerThreadId),
+              );
+              if (principal.kind !== "coordinator") return undefined;
+              const config = yield* projectRepository.getConfig(principal.projectId);
+              return Option.getOrUndefined(config)?.workerRouting?.autoCompactWindow;
+            }).pipe(Effect.catch(() => Effect.succeed(undefined))),
+        }
+      : {}),
   });
 
   const hubRepository = Option.getOrUndefined(yield* Effect.serviceOption(HubWorkRepository));
-  const projectRepository = Option.getOrUndefined(
-    yield* Effect.serviceOption(ProjectAgentRepository),
-  );
   const attachmentRepository = Option.getOrUndefined(
     yield* Effect.serviceOption(ManagedAttachmentRepository),
   );

@@ -98,9 +98,12 @@ function work(workId: string): HubWorkRecord {
   };
 }
 
+const CLAUDE_TARGET = { provider: "claudeAgent", model: "claude-opus-5-5" } as const;
+
 const makeFixture = Effect.fn(function* (
   scenario: string,
   runtimeMode: RuntimeMode = "approval-required",
+  hubWindow?: string,
 ) {
   const workId = `${WORK_ID}:${scenario}`;
   const operationRepository = yield* AgentGatewayOperationRepository;
@@ -160,12 +163,27 @@ const makeFixture = Effect.fn(function* (
         ),
     } as unknown as ProjectionSnapshotQueryShape,
     providerDiscovery: {
-      listModels: () => Effect.succeed({ models: [{ slug: TARGET.model, name: TARGET.model }] }),
+      listModels: () =>
+        Effect.succeed({
+          models: [
+            { slug: TARGET.model, name: TARGET.model },
+            {
+              slug: CLAUDE_TARGET.model,
+              name: CLAUDE_TARGET.model,
+              contextWindowOptions: [
+                { value: "200k", label: "200k" },
+                { value: "400k", label: "400k" },
+              ],
+            },
+          ],
+        }),
     } as unknown as ProviderDiscoveryServiceShape,
     git: {} as GitCoreShape,
     serverConfig: { worktreesDir: "/tmp/hub-saga-worktrees" } as ServerConfigShape,
     loadProviderAvailabilities: Effect.succeed(new Map()),
     requireThreadShell: () => Effect.succeed({ ...caller, runtimeMode }),
+    resolveHubWorkerAutoCompactWindow: (callerThreadId) =>
+      Effect.succeed(callerThreadId === CALLER_ID ? hubWindow : undefined),
   });
   const context: GatewayCreationContext = {
     kind: "hub-work",
@@ -269,6 +287,52 @@ layer("Hub work creation saga", (it) => {
           assert.equal(create?.runtimeMode, expected);
           assert.equal(start?.runtimeMode, expected);
         }),
+    );
+  }
+
+  for (const { name, target, hubWindow, expected } of [
+    {
+      name: "hub worker inherits the hub auto-compact window",
+      target: CLAUDE_TARGET,
+      hubWindow: "400k",
+      expected: "400k",
+    },
+    {
+      name: "explicit window wins",
+      target: { ...CLAUDE_TARGET, options: { autoCompactWindow: "200k" } },
+      hubWindow: "400k",
+      expected: "200k",
+    },
+    {
+      name: "unsupported hub window is ignored without error",
+      target: CLAUDE_TARGET,
+      hubWindow: "1m",
+      expected: undefined,
+    },
+    {
+      name: "non-Claude target ignores the window",
+      target: TARGET,
+      hubWindow: "400k",
+      expected: undefined,
+    },
+  ] as const) {
+    it.effect(name, () =>
+      Effect.gen(function* () {
+        const fixture = yield* makeFixture(`window-${name}`, "approval-required", hubWindow);
+        const result = yield* fixture.handler(
+          { ...INPUT, threads: [{ ...INPUT.threads[0]!, target }] },
+          fixture.context,
+        );
+        assert.notEqual(result.isError, true);
+        const create = fixture.commands.find((command) => command.type === "thread.create");
+        if (create?.type !== "thread.create") throw new Error("missing worker create");
+        assert.equal(create.modelSelection.provider, target.provider);
+        assert.equal(
+          (create.modelSelection.options as { autoCompactWindow?: string } | undefined)
+            ?.autoCompactWindow,
+          expected,
+        );
+      }),
     );
   }
 

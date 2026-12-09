@@ -196,6 +196,10 @@ interface CreationCoordinatorDependencies {
     readonly callerThreadId: string;
     readonly targetProjectId: ProjectId;
   }) => Effect.Effect<void, ToolInputError>;
+  /** The hub's worker auto-compact window when the caller coordinates a hub. */
+  readonly resolveHubWorkerAutoCompactWindow?: (
+    callerThreadId: string,
+  ) => Effect.Effect<string | undefined>;
 }
 
 export type GatewayCreationContext =
@@ -304,6 +308,7 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
     authorizeManagedGoalCreation,
     recordManagedWorkerThreads,
     assertCreateTargetProject,
+    resolveHubWorkerAutoCompactWindow,
   } = dependencies;
   const lockIndex = yield* Semaphore.make(1);
   const locks = new Map<string, { readonly lock: Semaphore.Semaphore; users: number }>();
@@ -641,18 +646,36 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
             ),
           );
           const providerAvailability = providerAvailabilities.get(spec.target.provider);
-          const target = yield* resolveAgentGatewayTarget({
-            target: inheritCodexInstance({
-              target: spec.target,
-              ...(caller && "modelSelection" in caller
-                ? { parentModelSelection: caller.modelSelection }
-                : {}),
-            }),
-            discovery: providerDiscovery,
-            ...(providerAvailability !== undefined ? { availability: providerAvailability } : {}),
-            cwd: project.workspaceRoot,
-            ...(claudeAutoPool ? { claudeAutoPool } : {}),
-          });
+          const resolveTarget = (requested: ModelSelection) =>
+            resolveAgentGatewayTarget({
+              target: inheritCodexInstance({
+                target: requested,
+                ...(caller && "modelSelection" in caller
+                  ? { parentModelSelection: caller.modelSelection }
+                  : {}),
+              }),
+              discovery: providerDiscovery,
+              ...(providerAvailability !== undefined ? { availability: providerAvailability } : {}),
+              cwd: project.workspaceRoot,
+              ...(claudeAutoPool ? { claudeAutoPool } : {}),
+            });
+          // Precedence: explicit window > hub worker window > global default (pinned
+          // at spawn). A hub window the model does not support is dropped silently.
+          const hubWindow =
+            spec.target.provider === "claudeAgent" &&
+            spec.target.options?.autoCompactWindow === undefined &&
+            context.kind !== "external-client" &&
+            !(context.kind === "provider-session" && context.remoteCaller) &&
+            resolveHubWorkerAutoCompactWindow
+              ? yield* resolveHubWorkerAutoCompactWindow(context.callerThreadId)
+              : undefined;
+          const target =
+            hubWindow !== undefined && spec.target.provider === "claudeAgent"
+              ? yield* resolveTarget({
+                  ...spec.target,
+                  options: { ...spec.target.options, autoCompactWindow: hubWindow },
+                }).pipe(Effect.catch(() => resolveTarget(spec.target)))
+              : yield* resolveTarget(spec.target);
           const externalPolicy =
             context.kind === "external-client"
               ? resolveExternalMcpRuntimePolicy({
