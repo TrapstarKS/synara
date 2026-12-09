@@ -37,7 +37,9 @@ and suggests no additional app grants. Existing workspace permissions still appl
 Synara tools are available only when that connection has been authorized.
 
 The pin matches the November 24 deployment and its published Linux image.
-Its migration journal starts with the exact history of this fork, including
+That deployment still contains the Synara task follow-up removed from this patch
+(see [Following a Synara task](#following-a-synara-task)); redeploying the patch
+removes it. The removal touches no migration. Its migration journal starts with the exact history of this fork, including
 `0281_agent_work_machine`. The next three upstream SQL files use numbers
 0282 through 0284 here. A new install and an existing fork install reach the
 same schema while retaining each agent's selected work computer. Databases
@@ -86,14 +88,20 @@ sender signs the exact POST body using HMAC-SHA256 and sends
 
 ## Following a Synara task
 
-On a paired desktop connection, call `synara_wait_for_task` with the thread and
-message IDs from a queued send, or with a known run ID. Older desktops support
-run IDs. A positive wait returns a `followUpId` when the server takes over. The
-workspace checks that exact task with the original connector and permissions and
-wakes the agent when it finishes, fails, or is interrupted. A status-only check
-uses `timeoutMs: 0`. If the desktop remains unreachable, the follow-up reports
-that it could not confirm the outcome after 24 hours. A follow-up can be canceled
-through the existing follow-up controls.
+The patch no longer adds a server-side wait for Synara tasks. `synara_wait_for_task`
+is an ordinary read-only connector call: it waits up to its `timeoutMs` and returns
+the task state, and the workspace does not keep watching after it returns.
+
+To learn when a task finishes, fails, stops or is blocked, have Synara push events
+to a webhook routine instead ([Receive events from Synara](../../docs/bots.md#receive-events-from-synara)).
+Deliveries are signed, retried and acknowledged, and the
+[reconciliation routine](../../docs/hosted-agentes.md#reconciliation-routine) recovers
+those missed while Synara was off.
+
+A deployment still running an older patch can wake the agent with one last
+"Synara task status" follow-up for a wait that started before the upgrade. The
+event recipe treats it as a duplicate when push already covered that thread
+([overlap rule](../../docs/bots.md#overlap-with-older-follow-ups)).
 
 ## Recalling received webhooks
 
@@ -152,6 +160,9 @@ The worker calls only `read <id> --after <cursor>`; sign in/check `whoami` throu
 that CLI first. It never sends Discord messages or reads other channels. Run it
 on the Mac where the CLI is already authenticated; the Mac must remain online.
 Do not copy Discord credentials to the VPS.
+The Discord source is original MIT code; it shells out to that separately
+installed CLI and ships no Discord client, so no third-party attribution is added
+beyond [NOTICE](NOTICE).
 
 **Gmail:** run on the VPS beside the existing Google Workspace MCP container.
 Set `container`, the exact connected `account`, and at least one filter:
