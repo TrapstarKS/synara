@@ -14,9 +14,14 @@ import type {
 } from "./creationCoordinator.ts";
 import { assertNotOrchestraWorker } from "./creationCoordinator.ts";
 import { orchestraModeActive, providerHasSynaraGatewayControl } from "./harnessPolicy.ts";
+import {
+  ORCHESTRA_INLINE_WAIT_DEFAULT_MS,
+  ORCHESTRA_INLINE_WAIT_MAX_MS,
+  type OrchestraInlineWait,
+} from "./orchestraInlineWait.ts";
 import type { PinnedWaitScope } from "./awaitRepository.ts";
 import { type McpToolCallResult, mcpToolResultJson } from "./protocol.ts";
-import { readStringArg, ToolInputError } from "./toolInput.ts";
+import { readBooleanArg, readNumberArg, readStringArg, ToolInputError } from "./toolInput.ts";
 import {
   GatewayToolError,
   gatewayToolErrorResult,
@@ -31,6 +36,12 @@ const ORCHESTRA_DELEGATE_DESCRIPTION =
 
 const ORCHESTRA_DELEGATE_RUNNING_INSTRUCTION =
   "The worker is running. Its result returns to you in this thread when it finishes; do not poll. Finish this response when independent work is done.";
+
+const ORCHESTRA_DELEGATE_BLOCKED_INSTRUCTION =
+  "The worker is blocked on the user (see state). Its result returns to you in this thread when it finishes; do not poll. Tell the user the worker needs them at link.";
+
+const ORCHESTRA_DELEGATE_DELIVERED_INSTRUCTION =
+  "The worker finished; its result is in result and will not be delivered again.";
 
 /**
  * Orchestra mode is live for this caller: the thread chose a worker, its
@@ -67,33 +78,47 @@ function readTask(args: Record<string, unknown>): string {
   return task;
 }
 
+function readWaitTimeoutMs(args: Record<string, unknown>): number | undefined {
+  const value = readNumberArg(args, "timeoutMs");
+  if (value === undefined) return undefined;
+  if (!Number.isFinite(value) || value < 0) {
+    throw new ToolInputError('Argument "timeoutMs" must be a non-negative number.');
+  }
+  return value;
+}
+
 /** Reduce the creation result to the one worker the orchestrator delegated to. */
-function toDelegateResult(result: McpToolCallResult): McpToolCallResult {
-  if (result.isError === true) return result;
+function toDelegateResult(
+  result: McpToolCallResult,
+): { readonly threadId: string; readonly fields: Record<string, unknown> } | null {
+  if (result.isError === true) return null;
   const first = result.content[0];
-  if (first?.type !== "text") return result;
+  if (first?.type !== "text") return null;
   let created: SynaraCreateThreadsResult;
   try {
     created = JSON.parse(first.text) as SynaraCreateThreadsResult;
   } catch {
-    return result;
+    return null;
   }
   const worker = created.threads?.[0];
-  if (!worker) return result;
-  return mcpToolResultJson({
-    requestId: created.requestId,
+  if (!worker) return null;
+  return {
     threadId: worker.threadId,
-    link: worker.link ?? `thread://${worker.threadId}`,
-    state: "running",
-    title: worker.title,
-    provider: worker.provider,
-    model: worker.model,
-    isolation: worker.environment === "worktree" ? "worktree" : "shared",
-    ...(worker.worktreePath ? { worktreePath: worker.worktreePath } : {}),
-    ...(worker.branch ? { branch: worker.branch } : {}),
-    ...(created.waitId ? { waitId: created.waitId } : {}),
-    instruction: ORCHESTRA_DELEGATE_RUNNING_INSTRUCTION,
-  });
+    fields: {
+      requestId: created.requestId,
+      threadId: worker.threadId,
+      link: worker.link ?? `thread://${worker.threadId}`,
+      state: "running",
+      title: worker.title,
+      provider: worker.provider,
+      model: worker.model,
+      isolation: worker.environment === "worktree" ? "worktree" : "shared",
+      ...(worker.worktreePath ? { worktreePath: worker.worktreePath } : {}),
+      ...(worker.branch ? { branch: worker.branch } : {}),
+      ...(created.waitId ? { waitId: created.waitId } : {}),
+      instruction: ORCHESTRA_DELEGATE_RUNNING_INSTRUCTION,
+    },
+  };
 }
 
 export function makeOrchestraDelegateTool(input: {
@@ -108,6 +133,8 @@ export function makeOrchestraDelegateTool(input: {
     context: GatewayCreationContext,
   ) => Effect.Effect<McpToolCallResult>;
   readonly prepareWait: (context: ToolContext) => Effect.Effect<PinnedWaitScope, unknown>;
+  /** ORQ-24 inline wait; without it, wait: true behaves like wait: false. */
+  readonly waitInline?: OrchestraInlineWait;
 }): ToolEntry {
   return {
     requiredCapability: "thread:write",
@@ -137,6 +164,17 @@ export function makeOrchestraDelegateTool(input: {
             description:
               "shared (default) runs in this thread's workspace; worktree gives the worker its own Git worktree.",
           },
+          wait: {
+            type: "boolean",
+            description:
+              "Wait briefly for the worker. Its result returns in this call if it finishes in time; otherwise it returns to you later. It is never delivered twice.",
+          },
+          timeoutMs: {
+            type: "number",
+            minimum: 0,
+            maximum: ORCHESTRA_INLINE_WAIT_MAX_MS,
+            description: `With wait: how long to wait in milliseconds (default ${ORCHESTRA_INLINE_WAIT_DEFAULT_MS}, maximum ${ORCHESTRA_INLINE_WAIT_MAX_MS}).`,
+          },
         },
         required: ["requestId", "task"],
         additionalProperties: false,
@@ -155,6 +193,8 @@ export function makeOrchestraDelegateTool(input: {
         const task = readTask(args);
         const title = readStringArg(args, "title");
         const isolation = readIsolation(args);
+        const wait = readBooleanArg(args, "wait") ?? false;
+        const timeoutMs = readWaitTimeoutMs(args);
         if (context.remoteCaller) {
           return yield* Effect.fail(
             new GatewayToolError(
@@ -218,7 +258,38 @@ export function makeOrchestraDelegateTool(input: {
             prepareWait: () => input.prepareWait(context),
           },
         );
-        return toDelegateResult(result);
+        const delegated = toDelegateResult(result);
+        if (!delegated) return result;
+        const callerTurnId = context.callerTurnId;
+        if (!wait || !input.waitInline) return mcpToolResultJson(delegated.fields);
+        const outcome = yield* input
+          .waitInline({
+            callerThreadId: context.callerThreadId,
+            callerTurnId,
+            threadId: delegated.threadId,
+            ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+            assertCallerActive: context.assertCallerTurnActive,
+          })
+          .pipe(
+            // A failed wait claims nothing, so the durable continuation still delivers.
+            Effect.orElseSucceed(() => ({ kind: "running" as const })),
+          );
+        if (outcome.kind === "delivered") {
+          return mcpToolResultJson({
+            ...delegated.fields,
+            state: outcome.state,
+            result: outcome.text,
+            instruction: ORCHESTRA_DELEGATE_DELIVERED_INSTRUCTION,
+          });
+        }
+        if (outcome.kind === "blocked") {
+          return mcpToolResultJson({
+            ...delegated.fields,
+            state: outcome.state,
+            instruction: ORCHESTRA_DELEGATE_BLOCKED_INSTRUCTION,
+          });
+        }
+        return mcpToolResultJson(delegated.fields);
       }).pipe(Effect.catch((error) => Effect.succeed(gatewayToolErrorResult(error)))),
   };
 }

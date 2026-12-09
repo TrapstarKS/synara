@@ -27,6 +27,7 @@ export const QuestionWaitTargets = Schema.fromJsonString(
         messageId: Schema.NullOr(Schema.String),
       }),
       result: Schema.NullOr(SynaraWaitedThreadResult),
+      deliveredInline: Schema.optionalKey(Schema.Literal(true)),
     }),
   ),
 );
