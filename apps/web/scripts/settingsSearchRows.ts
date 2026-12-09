@@ -92,7 +92,7 @@ export const SETTINGS_ROW_SOURCES: ReadonlyArray<{
   },
   {
     file: "src/components/settings/UsageLimitRecoverySetting.tsx",
-    owners: { UsageLimitRecoverySetting: "usage" },
+    owners: { UsageLimitRecoverySetting: "usage", ContinueThreadsAfterRestartSetting: "usage" },
   },
   {
     file: "src/components/settings/ModelsSettingsPanel.tsx",
@@ -128,6 +128,7 @@ const ROW_COMPONENTS = new Set([
   "SettingsToggleItem",
   "BooleanSettingRow",
   "BooleanSettingToggle",
+  "ServerBooleanSettingRow",
 ]);
 
 /**
