@@ -858,6 +858,7 @@ managedAttachmentsLegacyLayer("managed attachment migration after private migrat
         [170, "BackfillClaudeNativeSubagentEffortModelUpdate"],
         [171, "ProjectionThreadsTrapFastMode"],
         [173, "ExternalMcpPushDestinations"],
+        [174, "ExternalMcpBotBindings"],
       ]);
 
       const tracker = yield* trackerRows(sql);
@@ -982,6 +983,7 @@ managedAttachmentsLegacyLayer("managed attachment migration after private migrat
           { migration_id: 170, name: "BackfillClaudeNativeSubagentEffortModelUpdate" },
           { migration_id: 171, name: "ProjectionThreadsTrapFastMode" },
           { migration_id: 173, name: "ExternalMcpPushDestinations" },
+          { migration_id: 174, name: "ExternalMcpBotBindings" },
         ],
       );
       const groupConfigColumns = yield* sql<{ readonly name: string }>`
@@ -1190,6 +1192,7 @@ agentGatewayRetentionLegacyLayer(
           [170, "BackfillClaudeNativeSubagentEffortModelUpdate"],
           [171, "ProjectionThreadsTrapFastMode"],
           [173, "ExternalMcpPushDestinations"],
+          [174, "ExternalMcpBotBindings"],
         ]);
 
         const columns = yield* sql<{ readonly name: string }>`
@@ -1357,6 +1360,7 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
         [170, "BackfillClaudeNativeSubagentEffortModelUpdate"],
         [171, "ProjectionThreadsTrapFastMode"],
         [173, "ExternalMcpPushDestinations"],
+        [174, "ExternalMcpBotBindings"],
       ]);
 
       const tracker = yield* trackerRows(sql);
@@ -1465,6 +1469,7 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
           [170, "BackfillClaudeNativeSubagentEffortModelUpdate"],
           [171, "ProjectionThreadsTrapFastMode"],
           [173, "ExternalMcpPushDestinations"],
+          [174, "ExternalMcpBotBindings"],
         ],
       );
 
@@ -1627,6 +1632,7 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
         [170, "BackfillClaudeNativeSubagentEffortModelUpdate"],
         [171, "ProjectionThreadsTrapFastMode"],
         [173, "ExternalMcpPushDestinations"],
+        [174, "ExternalMcpBotBindings"],
       ]);
 
       const tracker = yield* trackerRows(sql);
@@ -1731,6 +1737,7 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
           [170, "BackfillClaudeNativeSubagentEffortModelUpdate"],
           [171, "ProjectionThreadsTrapFastMode"],
           [173, "ExternalMcpPushDestinations"],
+          [174, "ExternalMcpBotBindings"],
         ],
       );
       const preservedSpaces = yield* sql<{ readonly spaceId: string }>`
