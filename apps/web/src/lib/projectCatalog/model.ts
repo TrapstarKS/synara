@@ -196,3 +196,75 @@ export function splitGroup(catalog: ProjectCatalog, groupId: string): ProjectCat
     next = unlinkCheckout(next, groupId, ref);
   return next;
 }
+
+/** A project reported by another computer. Project ids differ between computers. */
+export interface RemoteProjectCandidate {
+  projectId: string;
+  name: string;
+  repositoryUrls: readonly string[];
+}
+export type RemoteProjectNoMatchReason =
+  | "identity-unsupported"
+  | "source-identity-unknown"
+  | "no-match";
+/**
+ * Result of matching a local project to another computer's projects by repository identity.
+ * A match is only ever a suggestion: the caller must show it and wait for the user to confirm.
+ */
+export type RemoteProjectSuggestion =
+  | {
+      kind: "suggested";
+      identity: string;
+      candidate: RemoteProjectCandidate;
+      requiresConfirmation: true;
+    }
+  | {
+      kind: "ambiguous";
+      identity: string;
+      candidates: RemoteProjectCandidate[];
+      requiresConfirmation: true;
+    }
+  | { kind: "none"; reason: RemoteProjectNoMatchReason };
+
+/** One unambiguous remote per side, like `catalogSuggestions`. */
+const singleRepositoryIdentity = (urls: readonly string[]): string | null =>
+  urls.length === 1 ? repositoryIdentity(urls[0]!) : null;
+
+export function suggestRemoteProject(input: {
+  sourceRepositoryUrls: readonly string[];
+  remoteSupportsRepositoryIdentity: boolean;
+  candidates: readonly RemoteProjectCandidate[];
+}): RemoteProjectSuggestion {
+  if (!input.remoteSupportsRepositoryIdentity)
+    return { kind: "none", reason: "identity-unsupported" };
+  const identity = singleRepositoryIdentity(input.sourceRepositoryUrls);
+  if (!identity) return { kind: "none", reason: "source-identity-unknown" };
+  const matches = [
+    ...new Map(
+      input.candidates
+        .filter((candidate) => singleRepositoryIdentity(candidate.repositoryUrls) === identity)
+        .map((candidate) => [candidate.projectId, candidate]),
+    ).values(),
+  ];
+  if (matches.length === 0) return { kind: "none", reason: "no-match" };
+  if (matches.length === 1)
+    return { kind: "suggested", identity, candidate: matches[0]!, requiresConfirmation: true };
+  return { kind: "ambiguous", identity, candidates: matches, requiresConfirmation: true };
+}
+
+/**
+ * Turns the user's explicit choice into the remote project id. Returns null unless the
+ * chosen id is one the suggestion offered, so a stale or forged choice never maps silently.
+ */
+export function confirmRemoteProject(
+  suggestion: RemoteProjectSuggestion,
+  chosenProjectId: string,
+): string | null {
+  if (suggestion.kind === "suggested")
+    return suggestion.candidate.projectId === chosenProjectId ? chosenProjectId : null;
+  if (suggestion.kind === "ambiguous")
+    return suggestion.candidates.some((candidate) => candidate.projectId === chosenProjectId)
+      ? chosenProjectId
+      : null;
+  return null;
+}

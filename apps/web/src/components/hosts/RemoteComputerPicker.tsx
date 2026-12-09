@@ -11,8 +11,27 @@ import { prepareRemoteComputerNavigation } from "~/lib/hosts/remoteComputerNavig
 import { Button } from "../ui/button";
 import { toastManager } from "../ui/toast";
 import { ComputerPicker } from "./ComputerPicker";
+import { PeerThreadPicker, type PeerThreadSourceProject } from "./PeerThreadPicker";
 
-export function RemoteComputerPicker() {
+/**
+ * The proxied page and the desktop directory keep switching computers as before.
+ * Outside the proxied page, the native variant starts threads on paired peers in
+ * this same window (DEV-56).
+ */
+export function RemoteComputerPicker({
+  sourceProject = null,
+}: {
+  sourceProject?: PeerThreadSourceProject | null;
+}) {
+  return (
+    <>
+      <DirectoryRemoteComputerPicker />
+      {isRemoteComputerPage() ? null : <PeerThreadPicker sourceProject={sourceProject} />}
+    </>
+  );
+}
+
+function DirectoryRemoteComputerPicker() {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const [switching, setSwitching] = useState(false);
