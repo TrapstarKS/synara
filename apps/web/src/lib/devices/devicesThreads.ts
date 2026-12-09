@@ -2,7 +2,7 @@
 // Purpose: Pure model for the Devices page: threads grouped by computer, then by state,
 //          with counters and computer/project filters. Composes the Activity logic.
 
-import type { ProjectId, ThreadId } from "@synara/contracts";
+import type { EnvironmentId, ProjectId, ThreadId } from "@synara/contracts";
 
 import {
   collectActivityScopeOptions,
@@ -11,7 +11,8 @@ import {
   resolveActivityStatusGroup,
   type ActivityScopeOption,
 } from "../../components/SidebarActivityView.logic";
-import type { SidebarThreadSummary } from "../../types";
+import { sortThreadsForSidebar } from "../../components/Sidebar.logic";
+import type { Project, SidebarThreadSummary } from "../../types";
 
 /** State sections inside a computer, in render order. */
 export type DevicesThreadState = "needsYou" | "working" | "waiting" | "unseenCompleted" | "idle";
@@ -166,4 +167,59 @@ export function buildDevicesThreadsModel(input: DevicesThreadsInput): DevicesThr
       input.preparingThreadIdSet,
     ),
   };
+}
+
+/** One computer's slice of the store: the local top-level slices or a peer partition. */
+export interface DevicesThreadSource {
+  /** Null for this computer. */
+  environmentId: EnvironmentId | null;
+  /** Null for this computer; the peer's name otherwise. */
+  hostName: string | null;
+  threads: readonly SidebarThreadSummary[];
+  projects: readonly Project[];
+}
+
+export interface DevicesThreadOwner {
+  environmentId: EnvironmentId | null;
+  hostName: string | null;
+}
+
+export interface DevicesThreadPool {
+  /** Every computer's threads, most recent first. */
+  threads: SidebarThreadSummary[];
+  /** Owner of a pooled row. Keyed by the row object, since thread ids can repeat across computers. */
+  ownerOf: (thread: SidebarThreadSummary) => DevicesThreadOwner;
+  projectById: ReadonlyMap<ProjectId, Project>;
+}
+
+const LOCAL_OWNER: DevicesThreadOwner = { environmentId: null, hostName: null };
+
+/** Pools the computers' threads and projects for `buildDevicesThreadsModel`. */
+export function poolDevicesThreads(sources: readonly DevicesThreadSource[]): DevicesThreadPool {
+  const owners = new Map<SidebarThreadSummary, DevicesThreadOwner>();
+  const projectById = new Map<ProjectId, Project>();
+  const threads: SidebarThreadSummary[] = [];
+  for (const source of sources) {
+    const owner =
+      source.environmentId === null
+        ? LOCAL_OWNER
+        : { environmentId: source.environmentId, hostName: source.hostName };
+    for (const project of source.projects) {
+      if (!projectById.has(project.id)) projectById.set(project.id, project);
+    }
+    for (const thread of source.threads) {
+      owners.set(thread, owner);
+      threads.push(thread);
+    }
+  }
+  return {
+    threads: sortThreadsForSidebar(threads, "updated_at", { attentionFirst: false }),
+    ownerOf: (thread) => owners.get(thread) ?? LOCAL_OWNER,
+    projectById,
+  };
+}
+
+/** The (environmentId, threadId) route that opens a peer's thread in this window (DEV-43). */
+export function devicesThreadHref(environmentId: EnvironmentId, threadId: ThreadId): string {
+  return `/computers/${encodeURIComponent(environmentId)}/${encodeURIComponent(threadId)}`;
 }

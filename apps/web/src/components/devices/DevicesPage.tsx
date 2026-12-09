@@ -9,6 +9,8 @@
 //          target, for 30 days. Each peer also has the "agents may work here" permission
 //          (#121, DEV-75), off by default.
 // Layer: Route UI component
+//          Below the computers, their threads by state (DEV-60, `DevicesThreadsSection`),
+//          each block headed by its computer with the same remove and rename handlers (DEV-61).
 // Exports: DevicesPage, peersAddInputFromText, PEERS_LIST_QUERY_KEY, PEER_REQUESTS_QUERY_KEY,
 //          PEERS_MAINTENANCE_QUERY_KEY
 
@@ -32,6 +34,7 @@ import {
   registerLocalEnvironmentFromExecutionContext,
   useEnvironmentRegistry,
 } from "~/lib/peers/environmentRegistry";
+import { usePeerConnectionState } from "~/lib/peers/PeerEnvironmentSubscriptions";
 import { formatRelativeTimeAgo } from "~/lib/relativeTime";
 import { ensureNativeApi } from "~/nativeApi";
 import { Button } from "../ui/button";
@@ -39,6 +42,8 @@ import { CopyTextButton } from "../ui/copyTextButton";
 import { Input } from "../ui/input";
 import { Switch } from "../ui/switch";
 import { toastManager } from "../ui/toast";
+import { PeerStatusText } from "./DevicesComputerHeader";
+import { DevicesThreadsSection, type DevicesThreadOpenTarget } from "./DevicesThreadsSection";
 import {
   SettingsEmptyState,
   SettingsListRow,
@@ -65,7 +70,11 @@ function peersApi() {
   return peers;
 }
 
-export function DevicesPage() {
+export function DevicesPage({
+  onOpenThread,
+}: {
+  onOpenThread: (target: DevicesThreadOpenTarget) => void;
+}) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const peersQuery = useQuery({
@@ -225,6 +234,8 @@ export function DevicesPage() {
   const peers = peersQuery.data?.peers ?? [];
   const pairingRequests = requestsQuery.data?.requests ?? [];
   const maintenanceComputers = maintenanceQuery.data?.computers ?? [];
+  const removingPeerId = removePeer.isPending ? (removePeer.variables?.id ?? null) : null;
+  const renamingPeerId = renamePeer.isPending ? (renamePeer.variables?.peerId ?? null) : null;
   return (
     <RouteInsetSurface>
       <RouteSurface>
@@ -317,7 +328,7 @@ export function DevicesPage() {
                       <Button
                         size="sm"
                         variant="outline"
-                        disabled={renamePeer.isPending && renamePeer.variables?.peerId === peer.id}
+                        disabled={renamingPeerId === peer.id}
                         onClick={() => setRenaming(peer)}
                       >
                         {t("settings:devicesRenameAction")}
@@ -325,7 +336,7 @@ export function DevicesPage() {
                       <Button
                         size="sm"
                         variant="outline"
-                        disabled={removePeer.isPending && removePeer.variables?.id === peer.id}
+                        disabled={removingPeerId === peer.id}
                         onClick={() => void confirmRemove(peer)}
                       >
                         {t("settings:devicesRemoveAction")}
@@ -378,6 +389,19 @@ export function DevicesPage() {
                 ))}
               </SettingsSection>
             ) : null}
+            <DevicesThreadsSection
+              onOpenThread={onOpenThread}
+              removingPeerId={removingPeerId}
+              onRemovePeer={(environment) => {
+                const peer = peers.find((candidate) => candidate.id === environment.peerId);
+                if (peer) void confirmRemove(peer);
+              }}
+              renamingPeerId={renamingPeerId}
+              onRenamePeer={(environment) => {
+                const peer = peers.find((candidate) => candidate.id === environment.peerId);
+                if (peer) setRenaming(peer);
+              }}
+            />
             <SettingsSection title="settings:devicesAddSection">
               <SettingsListRow
                 title={t("settings:devicesAddPlaceholder")}
@@ -446,15 +470,16 @@ function formatGrantExpiry(iso: string): string {
 }
 
 function PeerDescription({ peer }: { peer: PeerSummary }) {
-  const { t } = useTranslation();
-  const parts = [
-    t(peer.state === "online" ? "settings:devicesStateOnline" : "settings:devicesStateOffline"),
-    t(peer.route === "hub" ? "settings:devicesRouteHub" : "settings:devicesRouteTailnet"),
-  ];
-  if (peer.os) parts.push(peer.os);
-  if (!peer.environmentId) parts.push(t("settings:devicesNotConnectedYet"));
-  else if (peer.state === "offline" && peer.lastSeenAt) {
-    parts.push(t("settings:devicesLastSeen", { value: formatRelativeTimeAgo(peer.lastSeenAt) }));
-  }
-  return <span data-peer-state={peer.state}>{parts.join(" · ")}</span>;
+  const trackedState = usePeerConnectionState(peer.environmentId);
+  return (
+    <PeerStatusText
+      peer={{
+        os: peer.os,
+        route: peer.route,
+        state: trackedState ?? peer.state,
+        lastSeenAt: peer.lastSeenAt,
+        connected: peer.environmentId !== null,
+      }}
+    />
+  );
 }

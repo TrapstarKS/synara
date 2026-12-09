@@ -1110,5 +1110,14 @@
   "mindNewMemoryPlaceholder": "P. ej., las versiones se publican desde la rama principal.",
   "mindSaveMemory": "Guardar memoria",
   "mindMemorySaved": "Memoria guardada",
-  "mindMemoryReinforced": "Ya estaba guardada; memoria reforzada"
+  "mindMemoryReinforced": "Ya estaba guardada; memoria reforzada",
+  "peerState_connecting": "Conectando…",
+  "peerState_online": "En línea",
+  "peerState_offline": "Sin conexión",
+  "peerState_reconnecting": "Reconectando…",
+  "peerState_unauthorized": "No autorizado",
+  "peerState_expired": "Emparejamiento caducado",
+  "peerState_incompatible": "Necesita actualizarse",
+  "peerState_identityMismatch": "La identidad cambió",
+  "peerState_removed": "Eliminado"
 }

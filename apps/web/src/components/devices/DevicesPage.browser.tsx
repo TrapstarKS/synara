@@ -146,7 +146,7 @@ async function mount() {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   mounted = await render(
     <QueryClientProvider client={queryClient}>
-      <DevicesPage />
+      <DevicesPage onOpenThread={() => {}} />
     </QueryClientProvider>,
   );
   return mounted;

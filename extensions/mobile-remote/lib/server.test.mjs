@@ -1203,5 +1203,25 @@ test(
     for (let i = 0; peerClosed.length === peerSawClose && i < 200; i++)
       await new Promise((r) => setTimeout(r, 10));
     assert.equal(peerClosed.at(-1), 1000);
+    // Peer link states reach the backend through the same gate (DEV-30).
+    assert.equal(await open("/mobile/bridge/events"), 401);
+    assert.equal(
+      await open("/mobile/bridge/events", { ...withSecret, "x-forwarded-for": "203.0.113.9" }),
+      403,
+    );
+    const events = await open("/mobile/bridge/events", withSecret);
+    assert.equal(typeof events, "object", output);
+    const snapshot = JSON.parse(String((await events.firstMessage)[0]));
+    assert.equal(snapshot.type, "peer.snapshot");
+    assert.deepEqual(
+      snapshot.peers.map(({ peerId }) => peerId),
+      ["peer-1"],
+    );
+    // This fixture refuses `/mobile/events`, so the link is never online.
+    assert.ok(
+      ["connecting", "offline", "reconnecting"].includes(snapshot.peers[0].state),
+      snapshot.peers[0].state,
+    );
+    events.ws.terminate();
   },
 );
