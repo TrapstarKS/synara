@@ -518,6 +518,7 @@
   "emptyState_whatToDoIn": "¿Qué deberíamos hacer en",
   "pinned_messageUnavailable": "(mensaje no disponible)",
   "activeContextLimit": "Límite de contexto activo:",
+  "autoCompactsAt": "Se compacta automáticamente en",
   "approvalActions_promptCommand": "¿Aprobar este comando?",
   "callPageWebMCPTool": "Llamar a una herramienta WebMCP de la página",
   "chooseAnotherWindow": "Elegir otra ventana",

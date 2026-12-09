@@ -161,12 +161,18 @@ it.each(autoCompactWarningCases)(
     await render(<ContextWindowMeter usage={usage} />);
     await page.getByRole("button", { name: `Context window ${usedPercent}% used` }).click();
     const autoCopy = page.getByText(`It will compact automatically near ${limitLabel} tokens.`);
+    const autoLabel = page.getByText(`Auto-compacts at ${limitLabel} tokens`);
+    const limitText = page.getByText(`Active context limit: ${limitLabel} tokens`);
     if (compactsAutomatically) {
       await expect.element(autoCopy).toBeVisible();
+      await expect.element(autoLabel).toBeVisible();
       await expect.element(page.getByText(current)).not.toBeInTheDocument();
+      await expect.element(limitText).not.toBeInTheDocument();
     } else {
       await expect.element(page.getByText(current)).toBeVisible();
+      await expect.element(limitText).toBeVisible();
       await expect.element(autoCopy).not.toBeInTheDocument();
+      await expect.element(autoLabel).not.toBeInTheDocument();
     }
   },
 );
