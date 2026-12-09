@@ -19,6 +19,7 @@ import { AutomationService } from "../../automation/Services/AutomationService";
 import { OrchestrationCommandReceiptRepository } from "../../persistence/Services/OrchestrationCommandReceipts";
 import { AutomationRepository } from "../../persistence/Services/AutomationRepository";
 import { makeExternalControlTools } from "../controlTools";
+import { makeTaskArtifactsTool } from "../taskArtifacts";
 
 import { GitCore } from "../../git/Services/GitCore.ts";
 import { ServerConfig } from "../../config.ts";
@@ -770,6 +771,7 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
     createTaskTool,
     waitTaskTool,
     readTaskTool,
+    makeTaskArtifactsTool({ externalMcp, snapshot: snapshotQuery }),
     ...makeExternalControlTools({
       externalMcp,
       snapshot: snapshotQuery,
