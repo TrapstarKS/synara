@@ -3453,6 +3453,40 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
         });
       });
 
+    // Reports the post-compaction context size so the meter does not go blank
+    // until the next turn. Read structurally: older SDKs omit post_tokens.
+    const emitPostCompactionUsage = (
+      context: ClaudeSessionContext,
+      message: unknown,
+    ): Effect.Effect<void> =>
+      Effect.gen(function* () {
+        const postTokens = (message as { compact_metadata?: { post_tokens?: unknown } })
+          .compact_metadata?.post_tokens;
+        if (typeof postTokens !== "number" || !Number.isFinite(postTokens) || postTokens <= 0) {
+          return;
+        }
+        const maxTokens = claudeEffectiveContextBudget(context);
+        const usage = {
+          usedTokens: Math.round(
+            maxTokens !== undefined ? Math.min(postTokens, maxTokens) : postTokens,
+          ),
+          ...(maxTokens !== undefined ? { maxTokens } : {}),
+          tokenAccountingVersion: 1 as const,
+        };
+        context.lastKnownTokenUsage = usage;
+        const stamp = yield* makeEventStamp();
+        yield* offerRuntimeEvent(context, {
+          type: "thread.token-usage.updated",
+          eventId: stamp.eventId,
+          provider: PROVIDER,
+          createdAt: stamp.createdAt,
+          threadId: context.session.threadId,
+          ...(context.turnState ? { turnId: asCanonicalTurnId(context.turnState.turnId) } : {}),
+          payload: { usage },
+          providerRefs: nativeProviderRefs(context),
+        });
+      });
+
     // Logs each distinct unrecognized SDK message kind at most once per session.
     // Kinds the adapter does not model are Claude's own bookkeeping or features
     // newer than this adapter: Claude Code does not show them either, so they go
@@ -6216,6 +6250,7 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
                 detail: message,
               },
             });
+            yield* emitPostCompactionUsage(context, message);
             return;
           case "hook_started":
             yield* offerRuntimeEvent(context, {

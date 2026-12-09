@@ -699,11 +699,16 @@ function emitCloudflareBlockedLeg(
   } as unknown as SDKMessage);
 }
 
-function emitCompactionBoundary(query: FakeClaudeQuery, sessionId: string, uuid: string): void {
+function emitCompactionBoundary(
+  query: FakeClaudeQuery,
+  sessionId: string,
+  uuid: string,
+  metadata: { readonly trigger?: "manual" | "auto"; readonly post_tokens?: number } = {},
+): void {
   query.emit({
     type: "system",
     subtype: "compact_boundary",
-    compact_metadata: { trigger: "manual", pre_tokens: 150_000 },
+    compact_metadata: { trigger: "manual", pre_tokens: 150_000, ...metadata },
     session_id: sessionId,
     uuid,
   } as unknown as SDKMessage);
@@ -12063,6 +12068,126 @@ await agent("Draft the spec", { label: "delta-agent", phase: "Two" });
       if (terminal?.type === "item.completed") {
         assert.equal(terminal.payload.status, "failed");
       }
+    }).pipe(
+      Effect.provideService(Random.Random, makeDeterministicRandomService()),
+      Effect.provide(harness.layer),
+    );
+  });
+
+  it.effect.each([
+    { name: "present", postTokens: 30_000, expected: [30_000] },
+    { name: "above the budget", postTokens: 500_000, expected: [200_000] },
+    { name: "absent", postTokens: undefined, expected: [] },
+    { name: "zero", postTokens: 0, expected: [] },
+  ])(
+    "reports post-compaction usage after the compacted state (post_tokens $name)",
+    ({ postTokens, expected }) => {
+      const harness = makeHarness();
+      const nativeSessionId = "550e8400-e29b-41d4-a716-446655440000";
+      harness.query.supportedCommandList = [
+        { name: "compact", description: "Compact context", argumentHint: "" },
+      ];
+      return Effect.gen(function* () {
+        const adapter = yield* ClaudeAdapter;
+        const events: Array<ProviderRuntimeEvent> = [];
+        const turnCompleted = yield* Deferred.make<void>();
+        yield* adapter.streamEvents.pipe(
+          Stream.runForEach((event) => {
+            if (event.type === "turn.completed") return Deferred.succeed(turnCompleted, undefined);
+            if (isCompactionUsageEvent(event)) events.push(event);
+            return Effect.void;
+          }),
+          Effect.forkChild,
+        );
+
+        const session = yield* adapter.startSession({
+          threadId: THREAD_ID,
+          provider: "claudeAgent",
+          runtimeMode: "full-access",
+          resumeCursor: { resume: nativeSessionId },
+        });
+        const turn = yield* adapter.sendTurn({
+          threadId: session.threadId,
+          input: "/compact",
+          attachments: [],
+        });
+        emitCompactionBoundary(
+          harness.query,
+          nativeSessionId,
+          "post-tokens-boundary",
+          postTokens === undefined ? {} : { post_tokens: postTokens },
+        );
+        emitSuccessResult(harness.query, nativeSessionId, "post-tokens-result", {
+          total_tokens: 1,
+          input_tokens: 1,
+          output_tokens: 0,
+        });
+        yield* Deferred.await(turnCompleted);
+
+        const compactedIndex = events.findIndex(
+          (event) => event.type === "thread.state.changed" && event.payload.state === "compacted",
+        );
+        assert.equal(compactedIndex, 0);
+        const usageAfter = events
+          .slice(compactedIndex + 1)
+          .flatMap((event) =>
+            event.type === "thread.token-usage.updated" && event.payload.usage.usedTokens > 0
+              ? [event]
+              : [],
+          );
+        assert.deepEqual(
+          usageAfter.map((event) => event.payload.usage.usedTokens),
+          expected,
+        );
+        const usage = usageAfter[0];
+        const expectedUsedTokens = expected[0];
+        if (usage && expectedUsedTokens !== undefined) {
+          assert.equal(events[compactedIndex + 1], usage);
+          assert.equal(usage.turnId, turn.turnId);
+          assert.deepEqual(usage.payload.usage, {
+            usedTokens: expectedUsedTokens,
+            maxTokens: 200_000,
+            tokenAccountingVersion: 1,
+          });
+        }
+      }).pipe(
+        Effect.provideService(Random.Random, makeDeterministicRandomService()),
+        Effect.provide(harness.layer),
+      );
+    },
+  );
+
+  it.effect("reports post-compaction usage for an auto-compact without a user turn", () => {
+    const harness = makeHarness();
+    const nativeSessionId = "550e8400-e29b-41d4-a716-446655440000";
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+      const eventsFiber = yield* Stream.filter(adapter.streamEvents, isCompactionUsageEvent).pipe(
+        Stream.take(2),
+        Stream.runCollect,
+        Effect.forkChild,
+      );
+
+      yield* adapter.startSession({
+        threadId: THREAD_ID,
+        provider: "claudeAgent",
+        runtimeMode: "full-access",
+        resumeCursor: { resume: nativeSessionId },
+      });
+      emitCompactionBoundary(harness.query, nativeSessionId, "auto-boundary", {
+        trigger: "auto",
+        post_tokens: 42_000,
+      });
+
+      const [compacted, usage] = Array.from(yield* Fiber.join(eventsFiber));
+      assert.equal(compacted?.type, "thread.state.changed");
+      assertTokenUsageEvent(usage);
+      assert.equal(usage.turnId, undefined);
+      assert.deepEqual(usage.payload.usage, {
+        usedTokens: 42_000,
+        maxTokens: 200_000,
+        tokenAccountingVersion: 1,
+      });
     }).pipe(
       Effect.provideService(Random.Random, makeDeterministicRandomService()),
       Effect.provide(harness.layer),
