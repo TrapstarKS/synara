@@ -15,9 +15,7 @@ import {
   DecisionAuditRecord as DecisionAuditRecordSchema,
   type DecisionRequestCursor,
   type DecisionResolverMonthUsage,
-  type DecisionResolverId,
   type DecisionRpcErrorCode,
-  type DecisionValue,
   type DecisionsListRequestsInput,
   type DecisionsResolveInput,
   type DecisionsResolverIdInput,
@@ -25,7 +23,6 @@ import {
   WS_METHODS,
   WsRpcError,
 } from "@synara/contracts";
-import { normalizeAnswer } from "@synara/shared/decisions/normalize";
 import { Effect, Schema } from "effect";
 
 import { requireOwnerRole } from "../wsOwnerOnly.ts";
@@ -35,6 +32,7 @@ import type {
   DecisionResolverRecord,
 } from "./Services/DecisionRepository.ts";
 import { DecisionServiceError, type DecisionServiceShape } from "./Services/DecisionService.ts";
+import { resolveHumanDecision } from "./resolveHuman.ts";
 
 export const DECISION_RPC_WRITE_LIMIT = 10;
 export const DECISION_RPC_WRITE_WINDOW_MS = 60_000;
@@ -82,27 +80,6 @@ export const makeWriteLimiter = (
     writes.push(at);
     return Effect.void;
   });
-};
-
-/** The `normalizeAnswer` input shape of a typed value (see `valueJsonSchemaOf`). */
-const rawAnswerOf = (value: DecisionValue): unknown => {
-  switch (value.type) {
-    case "single_choice":
-      return value.optionId ?? { other: value.other };
-    case "multi_choice":
-      return value.optionIds;
-    case "boolean":
-    case "percent":
-    case "number":
-    case "structured":
-      return value.value;
-    case "scale":
-      return value.level;
-    case "weighted_split":
-      return value.weights;
-    case "ranking":
-      return value.order;
-  }
 };
 
 /** Start of the UTC month containing `at`, as the ISO timestamp the audit rows use. */
@@ -224,38 +201,18 @@ export function makeDecisionRpcHandlers({
       if (request === null) {
         return yield* rpcError("not_found", `Decision ${decisionId} not found.`);
       }
-      if (request.status !== "pending" && request.status !== "provisional") {
-        return yield* rpcError("already_resolved", "This decision is already settled.");
+      const outcome = yield* resolveHumanDecision(repository, { request, value, nowMs: now() });
+      switch (outcome.kind) {
+        case "not_found":
+          return yield* rpcError("not_found", `Decision ${decisionId} not found.`);
+        case "already_resolved":
+          return yield* rpcError("already_resolved", "This decision is already settled.");
+        case "expired":
+          return yield* rpcError("expired", "This decision is past its deadline.");
+        case "invalid_answer":
+          return yield* rpcError("invalid_answer", "The answer does not fit this decision.");
       }
-      const at = now();
-      if (request.status === "pending" && Date.parse(request.deadlineAt) <= at) {
-        return yield* rpcError("expired", "This decision is past its deadline.");
-      }
-      const normalized =
-        value.type === request.spec.type
-          ? normalizeAnswer(request.spec, rawAnswerOf(value))
-          : ({ ok: false } as const);
-      if (!normalized.ok) {
-        return yield* rpcError("invalid_answer", "The answer does not fit this decision.");
-      }
-      const outcome = yield* repository.resolveRequest({
-        decisionId,
-        status: "resolved",
-        value: normalized.value,
-        resolvedBy: { kind: "human", resolverId: request.resolverId as DecisionResolverId },
-        costNanoUsd: 0,
-        inputTokens: 0,
-        outputTokens: 0,
-        resolvedAt: new Date(at).toISOString(),
-      });
-      if (outcome.kind === "already_resolved") {
-        return yield* rpcError("already_resolved", "This decision is already settled.");
-      }
-      const stored = yield* repository.getRequest(decisionId);
-      if (stored === null) {
-        return yield* rpcError("not_found", `Decision ${decisionId} not found.`);
-      }
-      const decision: DecisionAuditRecord = yield* toAuditRecord(stored);
+      const decision: DecisionAuditRecord = yield* toAuditRecord(outcome.record);
       return { decision };
     });
 

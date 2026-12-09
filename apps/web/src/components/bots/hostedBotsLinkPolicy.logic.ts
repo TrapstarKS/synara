@@ -12,7 +12,13 @@ import type {
   ExternalMcpBotWriteGrants,
 } from "@synara/contracts";
 
-export const LINK_POLICY_GRANT_KEYS = ["tasks", "interrupt", "automations", "memory"] as const;
+export const LINK_POLICY_GRANT_KEYS = [
+  "tasks",
+  "interrupt",
+  "automations",
+  "memory",
+  "decisions",
+] as const;
 export type LinkPolicyGrantKey = (typeof LINK_POLICY_GRANT_KEYS)[number];
 
 export const LINK_POLICY_GRANT_DAYS = [1, 7, 30] as const;
@@ -41,6 +47,7 @@ export function defaultLinkPolicy(): HostedBotsLinkPolicy {
       interrupt: OFF_GRANT,
       automations: OFF_GRANT,
       memory: OFF_GRANT,
+      decisions: OFF_GRANT,
     },
     docPaths: [],
     threadTitleTemplate: LINK_POLICY_DEFAULT_TITLE_TEMPLATE,
@@ -71,6 +78,14 @@ export function setLinkPolicyGrant(
   const grant: ExternalMcpBotWriteGrant =
     next.state === "off" ? OFF_GRANT : { state: "on", expiresAt: grantExpiresAt(nowMs, next.days) };
   return { ...grants, [key]: grant };
+}
+
+/** A binding's grant for `key`; an optional grant a binding never stored counts as off. */
+export function linkPolicyGrant(
+  grants: ExternalMcpBotWriteGrants,
+  key: LinkPolicyGrantKey,
+): ExternalMcpBotWriteGrant {
+  return grants[key] ?? OFF_GRANT;
 }
 
 /** A grant counts as on only while it has not expired (null expiry = no end date). */

@@ -24,7 +24,8 @@ export interface BotWriteGrantContext {
   } | null;
 }
 
-function grantIsOn(
+/** An `on` grant that has not expired; absent or unreadable counts as off. */
+export function grantIsOn(
   grant: ExternalMcpBotWriteGrants[BotWriteGrantGroup] | undefined,
   nowMs: number,
 ): boolean {

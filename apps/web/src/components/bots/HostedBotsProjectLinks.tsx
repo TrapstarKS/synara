@@ -29,23 +29,29 @@ import {
 import { ensureNativeApi } from "~/nativeApi";
 import { useStore } from "~/store";
 
-const GRANT_KEYS = ["tasks", "interrupt", "automations", "memory"] as const;
+import {
+  isLinkPolicyGrantActive,
+  LINK_POLICY_GRANT_KEYS,
+  linkPolicyGrant,
+  type LinkPolicyGrantKey,
+} from "./hostedBotsLinkPolicy.logic";
+
 const GRANT_LABEL_KEYS = {
   tasks: "bots:hostedProjectLinkGrant_tasks",
   interrupt: "bots:hostedProjectLinkGrant_interrupt",
   automations: "bots:hostedProjectLinkGrant_automations",
   memory: "bots:hostedProjectLinkGrant_memory",
+  decisions: "bots:hostedProjectLinkGrant_decisions",
 } as const;
 
 /** Grants that are on and not yet expired, with their expiry (null = no expiry). */
 function activeGrants(
   grants: ExternalMcpBotWriteGrants,
   nowMs: number,
-): { key: (typeof GRANT_KEYS)[number]; expiresAt: string | null }[] {
-  return GRANT_KEYS.flatMap((key) => {
-    const grant = grants[key];
-    if (grant.state !== "on") return [];
-    if (grant.expiresAt !== null && Date.parse(grant.expiresAt) <= nowMs) return [];
+): { key: LinkPolicyGrantKey; expiresAt: string | null }[] {
+  return LINK_POLICY_GRANT_KEYS.flatMap((key) => {
+    const grant = linkPolicyGrant(grants, key);
+    if (!isLinkPolicyGrantActive(grant, nowMs)) return [];
     return [{ key, expiresAt: grant.expiresAt }];
   });
 }
@@ -207,7 +213,7 @@ function HostedBotsProjectLinkRow({
 }: {
   binding: ExternalMcpBotBinding;
   projectName: string;
-  grants: { key: (typeof GRANT_KEYS)[number]; expiresAt: string | null }[];
+  grants: { key: LinkPolicyGrantKey; expiresAt: string | null }[];
   removing: boolean;
   onEdit?: () => void;
   onRemove: () => void;

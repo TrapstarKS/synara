@@ -65,6 +65,7 @@ import { WorkspaceLayerLive } from "./workspace/runtimeLayer";
 import { ProjectFaviconResolverLive } from "./project/Layers/ProjectFaviconResolver";
 import { ExternalMcpRepositoryLive } from "./externalMcp/Layers/ExternalMcpRepository";
 import { DecisionRepositoryLive } from "./decisions/Layers/DecisionRepository";
+import { AgentesChatDecisionForwarderLive } from "./decisions/forwardAgentesChat";
 import { DecisionServiceLive } from "./decisions/Layers/DecisionService";
 import { ExternalMcpServiceLive } from "./externalMcp/Layers/ExternalMcpService";
 import { ExternalMcpGatewayLive } from "./externalMcp/Layers/ExternalMcpGateway";
@@ -340,6 +341,8 @@ export function makeServerRuntimeServicesLayer(
     // Signs the opaque pagination cursors of external tools.
     Layer.provideMerge(ServerSecretStoreLive),
     Layer.provideMerge(mindServiceLayer),
+    // DEC-22: `synara_get_decision` / `synara_resolve_decision` read and settle decisions.
+    Layer.provideMerge(DecisionRepositoryLive),
   );
   // Owner-managed push destinations behind the owner-only WS RPCs (BOT-37).
   const pushDestinationsLayer = PushDestinationsLive.pipe(
@@ -347,6 +350,14 @@ export function makeServerRuntimeServicesLayer(
     Layer.provide(ExternalMcpRepositoryLive),
     Layer.provide(ServerSecretStoreLive),
     Layer.provide(serverSettingsLayer),
+    Layer.provide(runtimeServicesLayer),
+  );
+  // DEC-22: forwards human decisions to bound agentes.chat bots; the human delivery calls it.
+  const decisionForwarderLayer = AgentesChatDecisionForwarderLive.pipe(
+    Layer.provide(pushDestinationsLayer),
+    Layer.provide(PushOutboxLive),
+    Layer.provide(ExternalMcpRepositoryLive),
+    Layer.provide(DecisionRepositoryLive),
     Layer.provide(runtimeServicesLayer),
   );
   // Push consumer + sender fibers, scoped to the server; off unless loopback-only (BOT-49).
@@ -473,6 +484,7 @@ export function makeServerRuntimeServicesLayer(
     externalMcpGatewayLayer,
     externalMcpPushLayer,
     pushDestinationsLayer,
+    decisionForwarderLayer,
     mcpConnectorsLayer,
     providerHealthLayer,
     ProjectPullRequestPinsLive,

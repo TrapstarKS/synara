@@ -48,6 +48,8 @@ import { OrchestrationEventStore } from "../../persistence/Services/Orchestratio
 import { makeExternalProjectDocsTools } from "../../agentGateway/projectDocs";
 import { ProjectAgentService } from "../../projectAgent/Services/ProjectAgentService";
 import { makeExternalMemoryTools } from "../memoryExternal";
+import { makeExternalDecisionTools } from "../decisionsExternal";
+import { DecisionRepository } from "../../decisions/Services/DecisionRepository";
 import { MindService } from "../../mind/Services/MindService";
 
 import { GitCore } from "../../git/Services/GitCore.ts";
@@ -294,6 +296,7 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
     yield* Effect.serviceOption(AutomationRepository),
   );
   const projectAgent = Option.getOrUndefined(yield* Effect.serviceOption(ProjectAgentService));
+  const decisionRepository = Option.getOrUndefined(yield* Effect.serviceOption(DecisionRepository));
 
   yield* recoverInterruptedAgentGatewayOperations({
     operationRepository: {
@@ -1095,6 +1098,9 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
     }),
     ...(projectAgent ? makeExternalProjectDocsTools({ externalMcp, projectAgent }) : []),
     ...(mindService ? makeExternalMemoryTools({ externalMcp, mindService }) : []),
+    ...(decisionRepository
+      ? makeExternalDecisionTools({ externalMcp, repository: decisionRepository })
+      : []),
   ];
   const toolsByName = new Map(tools.map((tool) => [tool.definition.name, tool]));
 

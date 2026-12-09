@@ -29,13 +29,14 @@ const ALL_CAPABILITIES = [
   "library:read",
   "instructions:read",
   "events:ack",
+  "decisions:use",
 ] as const;
 
 const decodeCreate = Schema.decodeUnknownSync(ExternalMcpCreateIntegrationInput);
 
 describe("ExternalMcpCapability", () => {
-  it("accepts all 18 capabilities in one integration", () => {
-    expect(ALL_CAPABILITIES).toHaveLength(18);
+  it("accepts all 19 capabilities in one integration", () => {
+    expect(ALL_CAPABILITIES).toHaveLength(19);
     expect(decodeCreate({ name: "bot", capabilities: ALL_CAPABILITIES }).capabilities).toEqual(
       ALL_CAPABILITIES,
     );

@@ -1550,6 +1550,8 @@
   "decisions_role_solo": "独立线程",
   "decisions_bots": "已绑定的机器人",
   "decisions_botsDescription": "同时允许绑定到这些项目的机器人使用此解析器。",
+  "decisions_forwardAgentesChat": "同时在 agentes.chat 中询问",
+  "decisions_forwardAgentesChatDescription": "将决策发送给绑定到该项目且拥有“决策”授权的机器人。以最先给出的回答为准，无论是在这里还是在 agentes.chat 中。",
   "decisions_monthlyCap": "每月上限",
   "decisions_monthlyCapDescription": "每个自然月的美元金额。留空表示不设上限。",
   "decisions_enabled": "启用",
