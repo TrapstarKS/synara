@@ -18,11 +18,14 @@ const MUTATIONS = [
   "synara_delete_automation",
   "synara_cancel_automation",
   "synara_cancel_automation_run",
+  "synara_remember",
+  "synara_confirm_memory",
+  "synara_forget_memory",
 ];
 
 describe("externalMcpToolAccess", () => {
-  it("covers the 17 external tools with valid capabilities and a positive version", () => {
-    expect(Object.keys(EXTERNAL_MCP_TOOL_ACCESS)).toHaveLength(17);
+  it("covers the 20 external tools with valid capabilities and a positive version", () => {
+    expect(Object.keys(EXTERNAL_MCP_TOOL_ACCESS)).toHaveLength(20);
     for (const entry of Object.values(EXTERNAL_MCP_TOOL_ACCESS)) {
       expect(ExternalMcpCapability.literals).toContain(entry.capability);
     }
@@ -36,7 +39,7 @@ describe("externalMcpToolAccess", () => {
       (name) => externalMcpToolAccess(name) === "read",
     );
     expect(reads.filter((name) => MUTATIONS.includes(name))).toEqual([]);
-    expect(reads).toHaveLength(17 - MUTATIONS.length);
+    expect(reads).toHaveLength(20 - MUTATIONS.length);
   });
 
   it("treats unknown tools as off", () => {

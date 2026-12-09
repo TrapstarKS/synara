@@ -45,7 +45,7 @@ interface MemoryToolDependencies {
  * agents can distinguish "rephrase" from "forget something first" from "bad id"
  * without parsing prose (plan 05 §6.3).
  */
-function memoryToolError(error: MindServiceError): GatewayToolError {
+export function memoryToolError(error: MindServiceError): GatewayToolError {
   if (error instanceof MindInvalidTextError) {
     return new GatewayToolError("memory_text_invalid", error.message);
   }

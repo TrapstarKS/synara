@@ -34,6 +34,9 @@ export const EXTERNAL_MCP_TOOL_ACCESS = {
   synara_delete_automation: { access: "approval", capability: "automations:write" },
   synara_cancel_automation: { access: "approval", capability: "automations:write" },
   synara_cancel_automation_run: { access: "approval", capability: "automations:write" },
+  synara_remember: { access: "approval", capability: "memory:write" },
+  synara_confirm_memory: { access: "approval", capability: "memory:write" },
+  synara_forget_memory: { access: "approval", capability: "memory:write" },
 } as const satisfies Readonly<Record<string, ExternalMcpToolPolicy>>;
 
 export type ExternalMcpToolName = keyof typeof EXTERNAL_MCP_TOOL_ACCESS;
