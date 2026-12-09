@@ -3,7 +3,11 @@
 // Layer: Web UI state helper
 // Depends on: Desktop update IPC contracts.
 
-import type { DesktopUpdateActionResult, DesktopUpdateState } from "@synara/contracts";
+import type {
+  DesktopUpdateActionResult,
+  DesktopUpdateState,
+  ServerDesktopUpdateStatus,
+} from "@synara/contracts";
 
 export function shouldShowDesktopInterfaceUpdate(
   state: DesktopUpdateState | null,
@@ -239,4 +243,30 @@ export function getDesktopUpdateErrorSignature(state: DesktopUpdateState | null)
   }
   const version = state.downloadedVersion ?? state.availableVersion ?? "";
   return `${state.errorContext}:${version}:${state.installFailureCount}:${state.message ?? ""}`;
+}
+
+// Server-reported agent work that holds back an update install. `null` status means the server
+// could not be read; that fails closed as waiting with an unknown (`null`) count.
+export type DesktopUpdateWaitingForAgents = { count: number | null };
+
+export function getDesktopUpdateWaitingForAgents(
+  status: Pick<ServerDesktopUpdateStatus, "busy" | "activeThreadCount"> | null,
+): DesktopUpdateWaitingForAgents | null {
+  if (status === null) return { count: null };
+  const count = status.activeThreadCount ?? null;
+  if (!status.busy && !count) return null;
+  return { count };
+}
+
+export type DesktopUpdateInstallAction = "install" | "wait" | "none";
+
+// `busy: null` means the busy read failed or is pending: never install on an unknown answer.
+export function resolveInstallAction(input: {
+  busy: boolean | null;
+  count: number | null;
+  installWhenIdle: boolean;
+}): DesktopUpdateInstallAction {
+  if (!input.installWhenIdle) return "none";
+  if (input.busy !== false || (input.count ?? 0) > 0) return "wait";
+  return "install";
 }
