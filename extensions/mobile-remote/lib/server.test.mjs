@@ -308,6 +308,35 @@ test(
     });
     assert.equal(recoveredPeer.status, 200);
     assert.match(await recoveredPeer.text(), /Synara fixture/);
+    await t.test("rename peer validates length", async () => {
+      assert.match(
+        (await admin("/peers/rename", "POST", { id: peer.id, name: "  " })).error,
+        /1-40/,
+      );
+      assert.match(
+        (await admin("/peers/rename", "POST", { id: peer.id, name: "x".repeat(41) })).error,
+        /1-40/,
+      );
+      assert.equal(
+        (await admin("/peers/rename", "POST", { id: "nope", name: "A" })).error,
+        "Unknown id",
+      );
+      assert.deepEqual(await admin("/peers/rename", "POST", { id: peer.id, name: " Studio " }), {
+        id: peer.id,
+        name: "Studio",
+      });
+      const listed = (await admin("/peers", "GET")).peers.find((item) => item.id === peer.id);
+      assert.equal(listed.name, "Studio");
+      const saved = JSON.parse(await readFile(join(directory, "state.json"), "utf8"));
+      assert.equal(saved.peers.find((item) => item.id === peer.id).name, "Studio");
+      const [device] = (await admin("/devices", "GET")).devices;
+      assert.match(
+        (await admin("/devices/rename", "POST", { id: device.id, name: "x".repeat(81) })).error,
+        /1-80/,
+      );
+      await admin("/devices/rename", "POST", { id: device.id, name: "iPad" });
+      assert.equal((await admin("/devices", "GET")).devices[0].name, "iPad");
+    });
     await admin("/peers/remove", "POST", { id: peer.id });
     assert.equal(
       (await post("/mobile/api/subscribe", { endpoint: "https://localhost/push" }, cookie)).status,
