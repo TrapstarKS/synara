@@ -5,7 +5,7 @@
 // Layer: Tasks UI component
 // Exports: useTaskSelection, TaskCardSurface, TaskSelection
 
-import type { TodoDueDate, TodoId } from "@synara/contracts";
+import type { TodoDueDate, TodoId, TodoMission } from "@synara/contracts";
 import { useState, type ReactNode } from "react";
 
 import { cn } from "~/lib/utils";
@@ -74,12 +74,15 @@ export function TaskCardSurface({
   mutations,
   className,
   children,
+  missions,
 }: {
   selection: TaskSelection;
   now: Date;
   mutations: Pick<TodoMutations, "updateTodo" | "updateTodoAsync">;
   className?: string;
   children: ReactNode;
+  /** Lets the card move its to-do between missions; omitted where missions aren't shown. */
+  missions?: readonly TodoMission[] | undefined;
 }) {
   const { projectNameById, projectCwdById, projectOptions } = useTaskProjects();
   const { selectedRow } = selection;
@@ -114,6 +117,7 @@ export function TaskCardSurface({
           onUpdateAsync={mutations.updateTodoAsync}
           onClose={() => selection.select(null)}
           autoFocusNotes={selection.autoFocusNotes}
+          missions={missions}
           className="absolute top-4 right-4 max-h-[calc(100%-2rem)] w-[min(22rem,calc(100%-2rem))]"
         />
       ) : null}

@@ -1,8 +1,8 @@
 // FILE: TasksView.tsx
 // Purpose: The Tasks route — one calm list of everything to do, any of which can be handed to
 //          an agent. Open to-dos come first (what needs the user, then what's working, then
-//          the rest), a line at the end adds a new one, missions fold their own to-dos with
-//          counted progress, and finished ones fade out below.
+//          the rest), a line at the end adds a new one (or a new mission), missions fold
+//          their own to-dos with counted progress, and finished ones fade out below.
 //          Selecting a to-do opens its card, floating beside the list.
 // Layer: Tasks route surface
 // Exports: TasksView (default)
@@ -24,6 +24,7 @@ import { TaskQuickAdd } from "./TaskQuickAdd";
 import { TasksViewSwitch } from "./TasksViewSwitch";
 import {
   buildTaskSections,
+  newMissionId,
   summarizeTaskList,
   type TaskMissionSection as MissionSection,
   type TaskRowModel,
@@ -43,7 +44,7 @@ export default function TasksView() {
   useEffect(() => {
     if (!tasksSurfaceEnabled) void navigate({ to: "/kanban", replace: true });
   }, [navigate, tasksSurfaceEnabled]);
-  const { todos, missions, isLoading, isError, refetch } = useTodoList();
+  const { todos, missions, missionsSupported, isLoading, isError, refetch } = useTodoList();
   const mutations = useTodoMutations();
   // Ticks relative times, and lets a just-linked chat settle from Starting to missing.
   const nowMs = useNowMs(true, 15_000);
@@ -87,6 +88,7 @@ export default function TasksView() {
       now={now}
       onUpdate={(input) => mutations.updateTodo(input)}
       onDelete={() => selection.removeTask(row.todo.id)}
+      missions={missions}
     />
   );
   const shownDone = showsAllDone ? completed : completed.slice(0, DONE_PREVIEW_COUNT);
@@ -101,7 +103,7 @@ export default function TasksView() {
           </div>
         </RouteSurfaceHeader>
 
-        <TaskCardSurface selection={selection} now={now} mutations={mutations}>
+        <TaskCardSurface selection={selection} now={now} mutations={mutations} missions={missions}>
           <div className="mx-auto flex w-full max-w-[36rem] flex-col gap-7 px-6 pt-10 pb-20">
             <header className="flex flex-col gap-1 px-3">
               <h1 className="text-2xl font-semibold tracking-tight text-foreground">
@@ -125,7 +127,16 @@ export default function TasksView() {
               <div role="list" aria-label={t("common:toDo")} className="flex flex-col gap-0.5">
                 {openRows.map(renderRow)}
               </div>
-              <TaskQuickAdd inputRef={quickAddRef} onCreate={selection.addTask} />
+              <TaskQuickAdd
+                inputRef={quickAddRef}
+                onCreate={selection.addTask}
+                onCreateMission={
+                  missionsSupported
+                    ? (title, { onError }) =>
+                        mutations.createMission({ id: newMissionId(), title }, { onError })
+                    : undefined
+                }
+              />
             </div>
 
             {missionSections.length > 0 ? (
