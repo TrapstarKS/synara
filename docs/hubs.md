@@ -269,6 +269,25 @@ notice stays for the next one. The same channel tells the agent when:
 - a turn started more children than its automatic wait could hold, with the list of uncovered
   threads.
 
+**Deadline.** A wait is due **30 minutes** after it was registered. If some of its threads have
+not finished by then, the agent gets one notice on its next turn. The notice lists each unfinished
+thread with its state and last activity, and the agent is told to offer you three choices: keep
+waiting, stop them, or review their latest activity. The deadline only informs. Nothing is
+stopped, no turn is started, and the wait stays active and still resumes the agent when its
+threads finish. The notice is sent once per wait.
+
+**Continuation budget.** Resumes that Synara starts on its own (a wait resume or a wave wake)
+are limited per thread:
+
+- at most **3 per hour** for each waiting thread. Further resumes stay pending, and each one
+  resumes once the hour window frees up;
+- no automatic resume for a thread **two levels down** a delegation chain, that is, a thread
+  created by an agent in a thread that another agent created. Its results are kept until you
+  continue that thread yourself.
+
+Each held resume leaves one notice for the waiting thread's next turn. The count comes from
+stored waits and accepted wake records, so a restart does not reset it.
+
 Notice text is untrusted data. It informs the agent and never approves, cancels or authorizes
 anything.
 
