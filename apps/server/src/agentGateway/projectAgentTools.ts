@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 import {
+  HubSpec,
   ProjectAgentForgetInput,
   ProjectAgentGetOverviewInput,
   ProjectAgentLibraryAddInput,
@@ -11,6 +12,7 @@ import {
   ProjectAgentReadDocumentInput,
   ProjectAgentRememberInput,
   ProjectAgentReportResultInput,
+  ProjectAgentRequestId,
   ProjectAgentWriteDocumentInput,
   ThreadId,
 } from "@synara/contracts";
@@ -25,6 +27,11 @@ import {
   WRITE_TOOL_ANNOTATIONS,
   type ToolEntry,
 } from "./toolRuntime.ts";
+
+const HubProposeCreateInput = Schema.Struct({
+  requestId: ProjectAgentRequestId,
+  spec: HubSpec,
+});
 
 interface ProjectAgentToolDependencies {
   readonly projectAgent: ProjectAgentServiceShape;
@@ -427,6 +434,65 @@ export function makeProjectAgentTools(
       }).pipe(Effect.catch((error) => Effect.succeed(mcpToolResultError(errorText(error))))),
   };
 
+  const hubProposeCreate: ToolEntry = {
+    requiredCapability: "thread:write",
+    requiresActiveTurn: true,
+    definition: {
+      name: "synara_hub_propose_create",
+      description:
+        "Propose a new hub. Nothing is created until the owner accepts the proposal card in Synara. spec: name, coordinatorTarget (model selection), optional goal, instructions, linkedProjectIds, workerDefaults, maxConcurrentWorkers (1-8), autoMemoryEnabled, pickupThreadId. Retrying with the same requestId returns the same proposal. Workers cannot propose hubs.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          requestId: { type: "string" },
+          spec: {
+            type: "object",
+            properties: {
+              name: { type: "string" },
+              goal: { type: "string" },
+              instructions: { type: "string" },
+              linkedProjectIds: { type: "array", items: { type: "string" } },
+              coordinatorTarget: { type: "object" },
+              workerDefaults: { type: "object" },
+              maxConcurrentWorkers: { type: "integer", minimum: 1, maximum: 8 },
+              autoMemoryEnabled: { type: "boolean" },
+              pickupThreadId: { type: "string" },
+            },
+            required: ["name", "coordinatorTarget"],
+          },
+        },
+        required: ["requestId", "spec"],
+      },
+      annotations: { title: "Propose hub", ...WRITE_TOOL_ANNOTATIONS },
+    },
+    handler: (args, context) =>
+      Effect.gen(function* () {
+        const principal = yield* resolvePrincipal(context.callerThreadId);
+        const input = yield* decodeInput(HubProposeCreateInput, args);
+        const result = yield* projectAgent
+          .proposeHubChange(
+            {
+              kind: "create",
+              requestId: input.requestId,
+              spec: input.spec,
+              ...(context.remoteCaller !== undefined ? { remoteCaller: true } : {}),
+            },
+            principal,
+          )
+          .pipe(Effect.mapError((error) => new ToolInputError(error.message)));
+        if (result.proposal === null) {
+          return yield* Effect.fail(
+            new ToolInputError("The hub proposal was not recorded; nothing was created."),
+          );
+        }
+        return mcpToolResultJson({
+          proposalId: result.proposal.proposalId,
+          state: result.proposal.state,
+          message: "Review the hub proposal card in Synara.",
+        });
+      }).pipe(Effect.catch((error) => Effect.succeed(mcpToolResultError(errorText(error))))),
+  };
+
   return [
     getOverview,
     listTasks,
@@ -441,5 +507,6 @@ export function makeProjectAgentTools(
     libraryAdd,
     listThreads,
     hubList,
+    hubProposeCreate,
   ];
 }

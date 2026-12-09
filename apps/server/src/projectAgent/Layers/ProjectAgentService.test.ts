@@ -29,6 +29,8 @@ import { TestClock } from "effect/testing";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { AgentGatewayOperationRepository } from "../../agentGateway/Services/AgentGatewayOperationRepository.ts";
 import { AgentGatewayOperationRepositoryLive } from "../../agentGateway/Layers/AgentGatewayOperationRepository.ts";
+import { makeProjectAgentTools } from "../../agentGateway/projectAgentTools.ts";
+import type { ToolContext } from "../../agentGateway/toolRuntime.ts";
 
 import { ServerConfig } from "../../config.ts";
 import { TextGeneration } from "../../git/Services/TextGeneration.ts";
@@ -1072,6 +1074,97 @@ it.effect("a dismissed proposal leaves config unchanged", () => {
     const after = Option.getOrThrow(yield* repository.getConfig(groupId));
     assert.equal(after.revision, config.revision);
     assert.notEqual(after.goal, "Proposed goal");
+  }).pipe(Effect.provide(harness.layer));
+});
+
+const runProposeCreateTool = (
+  service: ProjectAgentService["Service"],
+  callerThreadId: string,
+  args: Record<string, unknown>,
+) => {
+  const tool = makeProjectAgentTools({ projectAgent: service }).find(
+    (entry) => entry.definition.name === "synara_hub_propose_create",
+  )!;
+  return tool.handler(args, { callerThreadId } as unknown as ToolContext).pipe(
+    Effect.map((result) => ({
+      isError: result.isError === true,
+      text: (result.content[0] as { text: string }).text,
+    })),
+  );
+};
+
+it.effect("propose_create creates a pending proposal and no project", () => {
+  const harness = makeTestLayer();
+  return Effect.gen(function* () {
+    const service = yield* ProjectAgentService;
+    const config = (yield* configureTestGroup(service, "req-propose-create")).config!;
+    const projectCreatesBefore = harness.dispatched.filter(
+      (command) => command.type === "project.create",
+    ).length;
+    const result = yield* runProposeCreateTool(service, config.coordinatorThreadId, {
+      requestId: "propose-create-1",
+      spec: { name: "Research Hub", coordinatorTarget: modelSelection },
+    });
+    assert.equal(result.isError, false);
+    const body = JSON.parse(result.text) as { proposalId: string; state: string; message: string };
+    assert.equal(body.state, "pending");
+    assert.equal(body.message, "Review the hub proposal card in Synara.");
+    assert.equal(
+      harness.dispatched.filter((command) => command.type === "project.create").length,
+      projectCreatesBefore,
+    );
+
+    // Workers are refused and record nothing.
+    const asWorker = yield* runProposeCreateTool(
+      { ...service, resolvePrincipalForThread: () => Effect.succeed(workerPrincipal()) },
+      "thread-worker",
+      {
+        requestId: "propose-create-worker",
+        spec: { name: "Mine", coordinatorTarget: modelSelection },
+      },
+    );
+    assert.equal(asWorker.isError, true);
+    assert.equal(
+      harness.dispatched.filter((command) => command.type === "project.create").length,
+      projectCreatesBefore,
+    );
+  }).pipe(Effect.provide(harness.layer));
+});
+
+it.effect("propose_create replays by requestId", () => {
+  const harness = makeTestLayer();
+  return Effect.gen(function* () {
+    const service = yield* ProjectAgentService;
+    const config = (yield* configureTestGroup(service, "req-propose-replay")).config!;
+    const args = {
+      requestId: "propose-create-replay",
+      spec: { name: "Replay Hub", coordinatorTarget: modelSelection },
+    };
+    const first = yield* runProposeCreateTool(service, config.coordinatorThreadId, args);
+    const second = yield* runProposeCreateTool(service, config.coordinatorThreadId, args);
+    assert.equal(first.isError, false);
+    assert.equal(
+      (JSON.parse(second.text) as { proposalId: string }).proposalId,
+      (JSON.parse(first.text) as { proposalId: string }).proposalId,
+    );
+    const other = yield* runProposeCreateTool(service, config.coordinatorThreadId, {
+      ...args,
+      requestId: "propose-create-other",
+    });
+    assert.notEqual(
+      (JSON.parse(other.text) as { proposalId: string }).proposalId,
+      (JSON.parse(first.text) as { proposalId: string }).proposalId,
+    );
+    // A replay re-posts the card row under the same deterministic activity id.
+    const proposalRows = new Set(
+      harness.dispatched.flatMap((command) =>
+        command.type === "thread.activity.append" &&
+        command.activity.kind === "hub.proposal.created"
+          ? [command.activity.id]
+          : [],
+      ),
+    );
+    assert.equal(proposalRows.size, 2);
   }).pipe(Effect.provide(harness.layer));
 });
 
