@@ -27,6 +27,7 @@ import {
   type ResolvedProviderInstance,
 } from "@synara/shared/providerInstances";
 import {
+  orchestraWorkerRuntimeIssue,
   providerSupportsDelegatedRuntimeMode,
   runtimeModeEscalatesPrivilege,
 } from "@synara/shared/runtimeMode";
@@ -37,7 +38,9 @@ import type { ProviderDiscoveryServiceShape } from "../provider/Services/Provide
 export type AgentGatewayTargetErrorCode =
   | "provider_unavailable"
   | "model_unavailable"
-  | "model_option_unavailable";
+  | "model_option_unavailable"
+  | "orchestra_off"
+  | "orchestra_worker_refused";
 
 export class AgentGatewayTargetError extends Error {
   readonly code: AgentGatewayTargetErrorCode;
@@ -962,4 +965,57 @@ export function resolveAgentGatewayTarget(input: {
     }
     return target;
   });
+}
+
+const ORCHESTRA_WORKER_REPORT_HINT =
+  "Report this to the user; do not delegate to a different provider or model.";
+
+/**
+ * Resolve the thread's Orchestra worker exactly as the user selected it. Any
+ * unavailable provider, model, option or runtime mode fails with a reason;
+ * there is never a silent fallback to another target.
+ */
+export function resolveOrchestraWorkerTarget(input: {
+  readonly thread: {
+    readonly orchestraWorker?: ModelSelection | null;
+    readonly runtimeMode: RuntimeMode;
+  };
+  readonly discovery: ProviderDiscoveryServiceShape;
+  readonly availability?: AgentGatewayProviderAvailability;
+  readonly cwd?: string;
+}): Effect.Effect<ModelSelection, AgentGatewayTargetError> {
+  const worker = input.thread.orchestraWorker;
+  if (!worker) {
+    return Effect.fail(
+      new AgentGatewayTargetError("orchestra_off", "Orchestra mode is off for this thread."),
+    );
+  }
+  const runtimeIssue = orchestraWorkerRuntimeIssue({
+    parentRuntimeMode: input.thread.runtimeMode,
+    workerProvider: worker.provider,
+  });
+  if (runtimeIssue !== null) {
+    return Effect.fail(
+      new AgentGatewayTargetError(
+        "orchestra_worker_refused",
+        `${runtimeIssue} ${ORCHESTRA_WORKER_REPORT_HINT}`,
+        { provider: worker.provider, runtimeMode: input.thread.runtimeMode },
+      ),
+    );
+  }
+  return resolveAgentGatewayTarget({
+    target: worker,
+    discovery: input.discovery,
+    ...(input.availability ? { availability: input.availability } : {}),
+    ...(input.cwd ? { cwd: input.cwd } : {}),
+  }).pipe(
+    Effect.mapError(
+      (error) =>
+        new AgentGatewayTargetError(
+          error.code,
+          `The selected Orchestra worker is unavailable: ${error.message} ${ORCHESTRA_WORKER_REPORT_HINT}`,
+          error.details,
+        ),
+    ),
+  );
 }
