@@ -1154,6 +1154,11 @@ function makeHarnessLayer(
       claimContext: () => Effect.succeed(""),
       settleContext: (_sequence, _accepted, settle) => settle,
     },
+    notices: {
+      insert: () => Effect.succeed(false),
+      listPending: () => Effect.succeed([]),
+      markConsumed: () => Effect.succeed([]),
+    },
     reserve: (input: {
       operationId: string;
       callerThreadId: string;
