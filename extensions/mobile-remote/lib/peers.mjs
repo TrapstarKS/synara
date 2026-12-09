@@ -215,3 +215,34 @@ export function sealPeerSecrets(state, key) {
     ...(state.tombstones ? { tombstones: state.tombstones.map(seal) } : {}),
   };
 }
+
+const maintenanceGrantMs = 30 * 86400_000;
+const grantors = new Set(["local", "owner-device"]);
+
+/**
+ * Lets the computer behind bridge session `device` update this one for 30
+ * days (D-110). Only the admin socket calls this: a peer never grants itself.
+ */
+export function grantMaintenance(device, grantedBy = "local", now = Date.now()) {
+  if (device?.kind !== "peer")
+    throw new Error("Only a paired computer can get a maintenance grant.");
+  if (!grantors.has(grantedBy)) throw new Error("Invalid maintenance grantor.");
+  device.maintenanceGrant = { grantedAt: now, expiresAt: now + maintenanceGrantMs, grantedBy };
+  return device.maintenanceGrant;
+}
+
+/** The live grant of bridge session `peerId`; an expired one counts as none. */
+export function maintenanceGrantFor(devices, peerId, now = Date.now()) {
+  const device = devices.find(
+    (entry) => entry.id === peerId && entry.kind === "peer" && entry.expiresAt > now,
+  );
+  const grant = device?.maintenanceGrant;
+  return grant && grant.expiresAt > now ? grant : null;
+}
+
+/** A tombstoned computer loses every maintenance grant it held here. */
+export function dropMaintenanceGrants(devices, origin) {
+  const key = originKey(origin);
+  for (const device of devices)
+    if (device.hubOrigin && originKey(device.hubOrigin) === key) delete device.maintenanceGrant;
+}

@@ -701,7 +701,7 @@ describe("desktop updater RPC authorization", () => {
         );
       };
 
-      it("checks space first and writes the snapshot after the resume record, before the install IPC", async () => {
+      it("checks space, writes the snapshot, then the resume record, then installs", async () => {
         const order: string[] = [];
         const prepare = record(order);
         const create = vi.fn((version: string) =>
@@ -720,8 +720,8 @@ describe("desktop updater RPC authorization", () => {
         expect(order).toEqual([
           "status",
           "preflight",
-          "resume",
           `backup:${install.expectedVersion}`,
+          "resume",
           "install",
         ]);
       });

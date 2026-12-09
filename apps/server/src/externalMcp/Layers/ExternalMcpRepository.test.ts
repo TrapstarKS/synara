@@ -1,4 +1,4 @@
-import type { ExternalMcpClientKind } from "@synara/contracts";
+import type { ExternalMcpBotBinding, ExternalMcpClientKind } from "@synara/contracts";
 import { assert, it } from "@effect/vitest";
 import { Effect, Layer } from "effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
@@ -1082,6 +1082,253 @@ layer("ExternalMcpRepository", (it) => {
         (yield* repository.getIntegrationById("integration-caps"))?.capabilities,
         [],
       );
+    }),
+  );
+});
+
+const offGrant = { state: "off", expiresAt: null } as const;
+
+const botBinding = (
+  overrides: Partial<ExternalMcpBotBinding> & Pick<ExternalMcpBotBinding, "bindingId">,
+): ExternalMcpBotBinding =>
+  ({
+    integrationId: "integration-bind",
+    callerOrg: "org-1",
+    callerAgentId: "agent-bcb",
+    agentLabel: "BCB",
+    projectId: "project-bind",
+    capabilities: ["projects:read", "tasks:create"],
+    writeGrants: { tasks: offGrant, interrupt: offGrant, automations: offGrant, memory: offGrant },
+    runtimeCeiling: "full-access",
+    envCeiling: "local",
+    defaults: { environment: "local" },
+    threadTitleTemplate: "BCB {key}",
+    docPaths: ["docs/bcb.md"],
+    ownerNotes: "",
+    createdAt: "2026-07-20T00:00:00.000Z",
+    updatedAt: "2026-07-20T00:00:00.000Z",
+    ...overrides,
+  }) as ExternalMcpBotBinding;
+
+layer("ExternalMcpRepository bot bindings and caller authorship", (it) => {
+  it.effect("creates, replaces, scopes and removes bot bindings", () =>
+    Effect.gen(function* () {
+      const repository = yield* ExternalMcpRepository;
+      yield* createIntegration(repository, "bind");
+      yield* createIntegration(repository, "bind-other");
+      const first = botBinding({ bindingId: "binding-1" });
+      expect(yield* repository.upsertBotBinding(first)).toEqual(first);
+      yield* repository.upsertBotBinding(
+        botBinding({ bindingId: "binding-2", callerAgentId: "agent-radar", agentLabel: "Radar" }),
+      );
+
+      const replaced = yield* repository.upsertBotBinding(
+        botBinding({
+          bindingId: "binding-1",
+          agentLabel: "BCB renamed",
+          createdAt: "2026-07-21T00:00:00.000Z",
+          updatedAt: "2026-07-21T00:00:00.000Z",
+        }),
+      );
+      assert.equal(replaced?.agentLabel, "BCB renamed");
+      assert.equal(replaced?.createdAt, "2026-07-20T00:00:00.000Z");
+      assert.equal(replaced?.updatedAt, "2026-07-21T00:00:00.000Z");
+
+      // A bindingId owned by another integration is never taken over.
+      assert.isNull(
+        yield* repository.upsertBotBinding(
+          botBinding({ bindingId: "binding-1", integrationId: "integration-bind-other" }),
+        ),
+      );
+      // One binding per (integration, agent, project).
+      const duplicate = yield* Effect.exit(
+        repository.upsertBotBinding(botBinding({ bindingId: "binding-dup" })),
+      );
+      assert.isTrue(duplicate._tag === "Failure");
+
+      expect(
+        (yield* repository.getBotBindingsForCaller({
+          integrationId: "integration-bind",
+          callerAgentId: "agent-bcb",
+        })).map((binding) => binding.bindingId),
+      ).toEqual(["binding-1"]);
+      expect(
+        (yield* repository.getBotBindingsForCaller({
+          integrationId: "integration-bind-other",
+          callerAgentId: "agent-bcb",
+        })).length,
+      ).toBe(0);
+      expect(
+        (yield* repository.listBotBindings("integration-bind")).map((binding) => binding.bindingId),
+      ).toEqual(["binding-1", "binding-2"]);
+      assert.isTrue(
+        (yield* repository.listBotBindings()).some((binding) => binding.bindingId === "binding-2"),
+      );
+
+      assert.isTrue(yield* repository.removeBotBinding("binding-2"));
+      assert.isFalse(yield* repository.removeBotBinding("binding-2"));
+      expect((yield* repository.listBotBindings("integration-bind")).length).toBe(1);
+    }),
+  );
+
+  it.effect("stores caller identity config without a secret and clears it", () =>
+    Effect.gen(function* () {
+      const repository = yield* ExternalMcpRepository;
+      yield* createIntegration(repository, "identity");
+      assert.isNull(yield* repository.getCallerIdentityConfig("integration-identity"));
+      const config = {
+        required: true,
+        issuer: "https://bots.example.test",
+        audience: "synara.external-mcp",
+        org: "org-1",
+      };
+      assert.isTrue(
+        yield* repository.setCallerIdentityConfig({
+          integrationId: "integration-identity",
+          config,
+        }),
+      );
+      expect(yield* repository.getCallerIdentityConfig("integration-identity")).toEqual(config);
+      assert.isFalse(
+        yield* repository.setCallerIdentityConfig({ integrationId: "integration-missing", config }),
+      );
+      yield* repository.setCallerIdentityConfig({
+        integrationId: "integration-identity",
+        config: null,
+      });
+      assert.isNull(yield* repository.getCallerIdentityConfig("integration-identity"));
+    }),
+  );
+
+  it.effect("records the caller agent on tasks and audit; older rows read null", () =>
+    Effect.gen(function* () {
+      const repository = yield* ExternalMcpRepository;
+      const sql = yield* SqlClient.SqlClient;
+      yield* createIntegration(repository, "author");
+      yield* createIntegration(repository, "author-legacy");
+      const now = "2026-07-20T00:01:00.000Z";
+      // Separate integrations: each has a single concurrency slot.
+      for (const [integrationId, threadId, callerAgentId] of [
+        ["integration-author", "thread-bot", "agent-bcb"],
+        ["integration-author-legacy", "thread-legacy", undefined],
+      ] as const) {
+        yield* repository.reserveOperation({
+          operationId: `operation-${threadId}`,
+          integrationId,
+          requestId: `request-${threadId}`,
+          fingerprint: threadId,
+          requestedCount: 1,
+          planJson: "[]",
+          now,
+        });
+        yield* repository.registerTask({
+          integrationId,
+          operationId: `operation-${threadId}`,
+          requestId: `request-${threadId}`,
+          threadId,
+          projectId: "project-author",
+          ...(callerAgentId ? { callerAgentId } : {}),
+          now,
+        });
+      }
+      assert.equal(
+        (yield* repository.getTask({ integrationId: "integration-author", threadId: "thread-bot" }))
+          ?.callerAgentId,
+        "agent-bcb",
+      );
+      assert.isNull(
+        (yield* repository.getTask({
+          integrationId: "integration-author-legacy",
+          threadId: "thread-legacy",
+        }))?.callerAgentId,
+      );
+
+      assert.isTrue(
+        yield* repository.beginAudit({
+          auditId: "audit-author",
+          integrationId: "integration-author",
+          tool: "synara_create_task",
+          requestId: null,
+          projectId: null,
+          runtimeMode: null,
+          environment: null,
+          callerAgentId: "agent-bcb",
+          now,
+          windowId: 1,
+          rateLimitAuditId: "audit-author-window",
+          retentionCutoff: "2026-06-20T00:00:00.000Z",
+          rateLimitPerMinute: 5,
+        }),
+      );
+      const audit = yield* sql<{ readonly callerAgentId: string | null }>`
+        SELECT caller_agent_id AS "callerAgentId" FROM external_mcp_audit_log
+        WHERE audit_id = 'audit-author'
+      `;
+      expect(audit).toEqual([{ callerAgentId: "agent-bcb" }]);
+    }),
+  );
+
+  it.effect("revocation deletes the integration's bindings", () =>
+    Effect.gen(function* () {
+      const repository = yield* ExternalMcpRepository;
+      yield* createIntegration(repository, "revoke-bind");
+      yield* repository.upsertBotBinding(
+        botBinding({ bindingId: "binding-revoke", integrationId: "integration-revoke-bind" }),
+      );
+      assert.isTrue(
+        yield* repository.revokeIntegration({
+          integrationId: "integration-revoke-bind",
+          revokedAt: "2026-07-20T00:05:00.000Z",
+        }),
+      );
+      expect((yield* repository.listBotBindings("integration-revoke-bind")).length).toBe(0);
+    }),
+  );
+
+  it.effect("transfers bindings and caller identity to the recreated integration", () =>
+    Effect.gen(function* () {
+      const repository = yield* ExternalMcpRepository;
+      yield* createIntegration(repository, "old");
+      yield* createIntegration(repository, "new");
+      const config = { required: true, issuer: "iss", audience: "aud", org: "org-1" };
+      yield* repository.setCallerIdentityConfig({ integrationId: "integration-old", config });
+      yield* repository.upsertBotBinding(
+        botBinding({ bindingId: "binding-old-1", integrationId: "integration-old" }),
+      );
+      yield* repository.upsertBotBinding(
+        botBinding({
+          bindingId: "binding-old-2",
+          integrationId: "integration-old",
+          callerAgentId: "agent-radar",
+        }),
+      );
+
+      assert.isFalse(
+        yield* repository.transferIntegrationState({
+          fromIntegrationId: "integration-old",
+          toIntegrationId: "integration-missing",
+        }),
+      );
+      expect((yield* repository.listBotBindings("integration-old")).length).toBe(2);
+
+      assert.isTrue(
+        yield* repository.transferIntegrationState({
+          fromIntegrationId: "integration-old",
+          toIntegrationId: "integration-new",
+        }),
+      );
+      expect(
+        (yield* repository.listBotBindings("integration-new")).map((binding) => binding.bindingId),
+      ).toEqual(["binding-old-1", "binding-old-2"]);
+      expect(yield* repository.getCallerIdentityConfig("integration-new")).toEqual(config);
+      assert.isNull(yield* repository.getCallerIdentityConfig("integration-old"));
+
+      // Revoking the old integration afterwards finds nothing left to delete.
+      yield* repository.revokeIntegration({
+        integrationId: "integration-old",
+        revokedAt: "2026-07-20T00:05:00.000Z",
+      });
+      expect((yield* repository.listBotBindings("integration-new")).length).toBe(2);
     }),
   );
 });

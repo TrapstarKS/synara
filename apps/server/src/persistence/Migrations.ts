@@ -199,6 +199,8 @@ import Migration0156 from "./Migrations/156_TodoMissions.ts";
 import Migration0158 from "./Migrations/158_ProjectionThreadsOrchestra.ts";
 import Migration0159 from "./Migrations/159_ProjectAgentProposals.ts";
 import Migration0160 from "./Migrations/160_DecisionResolvers.ts";
+import Migration0163 from "./Migrations/163_ExternalMcpPushOutbox.ts";
+import Migration0164 from "./Migrations/164_ThreadRestartContinuations.ts";
 
 /**
  * Migration loader with all migrations defined inline.
@@ -395,6 +397,9 @@ export const migrationEntries = [
   [166, "DropRedundantThreadMessageCreatedIndex", Migration0147],
   [167, "PullRequestWatchAutoArchive", Migration0148],
   [168, "AgentGatewayNotices", Migration0149],
+  // Ids from 169 were reserved in parallel; 172, 176, 180 and 181 were never used and are
+  // retired (RETIRED_MIGRATION_IDS). A migration given a retired id would make
+  // reconcileMigrationLineage replay every migration above it on upgraded databases.
   [169, "ProjectAgentDeliveryAttempts", Migration0150],
   [170, "BackfillClaudeNativeSubagentEffortModelUpdate", Migration0151],
   [171, "ProjectionThreadsTrapFastMode", ProjectionThreadsTrapFastModeMigration],
@@ -404,6 +409,8 @@ export const migrationEntries = [
   [177, "ProjectionThreadsOrchestra", Migration0158],
   [178, "ProjectAgentProposals", Migration0159],
   [179, "DecisionResolvers", Migration0160],
+  [182, "ExternalMcpPushOutbox", Migration0163],
+  [183, "ThreadRestartContinuations", Migration0164],
 ] as const;
 
 export const makeMigrationLoader = (throughId?: number) =>
@@ -429,6 +436,9 @@ export const makeMigrationLoader = (throughId?: number) =>
  * prevented at the source instead, by `scripts/check-migration-lineage.ts`.
  */
 export const LAST_SHARED_LINEAGE_MIGRATION_ID = 16;
+/** Reserved ids that were never used; new migrations must take LATEST_MIGRATION_ID + 1. */
+export const RETIRED_MIGRATION_IDS: ReadonlySet<number> = new Set([172, 176, 180, 181]);
+
 export const LATEST_MIGRATION_ID = Math.max(...migrationEntries.map(([id]) => id));
 
 const canonicalMigrationNamesById: ReadonlyMap<number, string> = new Map(
