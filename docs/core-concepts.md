@@ -667,9 +667,10 @@ unfolded and finished ones folded, and your choice is kept for each mission. A t
 the list does not know stays in the ordinary status sections.
 
 Missions live in their own table. Deleting a mission detaches its to-dos and keeps them; a to-do
-can only join a mission that exists. Missions are created and changed through the owner's
-`todoMission.*` RPCs, which sit behind the same gate as Tasks. The Tasks menus and the
-`synara_*_todo` agent tools do not create missions or move a to-do into one yet.
+can only join a mission that exists. Missions are created and changed through the
+`todo.missionCreate`, `todo.missionUpdate`, and `todo.missionDelete` RPCs, which sit behind the
+same gate as Tasks. The Tasks menus and the `synara_*_todo` agent tools do not create missions or
+move a to-do into one yet.
 
 When a to-do is delegated to a chat, Synara records that chat's final reply as the to-do's
 **Result** once the turn has completed and been fully ingested. Only turns newer than the
