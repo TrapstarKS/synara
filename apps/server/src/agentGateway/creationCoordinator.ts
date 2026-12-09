@@ -5,6 +5,8 @@ import { join } from "node:path";
 import {
   CommandId,
   EventId,
+  ORCHESTRA_MAX_ACTIVE_WORKERS,
+  ORCHESTRA_MAX_DELEGATIONS_PER_USER_TURN,
   ProjectId,
   ThreadId,
   TurnId,
@@ -39,6 +41,7 @@ import { runWorktreeSetupScript } from "../worktreeSetup.ts";
 import {
   type AgentGatewayOperationRecord,
   type AgentGatewayOperationRepositoryShape,
+  type ReserveAgentGatewayOperationResult,
   isTerminalAgentGatewayOperationStatus,
 } from "./Services/AgentGatewayOperationRepository.ts";
 import type {
@@ -326,7 +329,8 @@ interface CreationOperationStore {
         readonly kind: "turn_creation_limit";
         readonly usedCount: number;
         readonly limit: number;
-      },
+      }
+    | Extract<ReserveAgentGatewayOperationResult, { readonly kind: "orchestra_limit" }>,
     Error
   >;
   readonly markDispatching: AgentGatewayOperationRepositoryShape["markDispatching"];
@@ -586,6 +590,14 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
                   operationKind: "create_threads",
                   allowAdditionalPlans:
                     context.kind === "provider-session" || context.kind === "orchestra-delegation",
+                  ...(isOrchestra
+                    ? {
+                        orchestraLimits: {
+                          maxActiveWorkers: ORCHESTRA_MAX_ACTIVE_WORKERS,
+                          maxDelegationsPerUserTurn: ORCHESTRA_MAX_DELEGATIONS_PER_USER_TURN,
+                        },
+                      }
+                    : {}),
                 }),
               markDispatching: operationRepository.markDispatching,
               recordWorktreeCreated: operationRepository.recordWorktreeCreated,
@@ -1261,6 +1273,8 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
                   index: entry.index,
                   notifyCreatorOnComplete: entry.spec.notifyCreatorOnComplete === true,
                   ...(shouldAwait(entry.spec) ? { awaitResult: true } : {}),
+                  // Marks Orchestra workers for the ceilings counted in reserve.
+                  ...(isOrchestra ? { orchestraRole: "worker" } : {}),
                   projectId: entry.projectId,
                   workspaceRoot: entry.workspaceRoot,
                   environment: entry.environment,
@@ -1322,6 +1336,22 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
               new GatewayToolError(
                 "concurrency_limited",
                 `This integration already has ${reservation.activeCount} active externally created tasks/operations (limit ${reservation.limit}).`,
+              ),
+            );
+          }
+          if (reservation.kind === "orchestra_limit") {
+            return yield* Effect.fail(
+              new GatewayToolError(
+                reservation.reason === "active_workers"
+                  ? "concurrency_limited"
+                  : "creation_limit_exceeded",
+                `Orchestra limit reached (${reservation.activeCount} running / ${reservation.delegatedCount} this request). Integrate results or do the work yourself.`,
+                {
+                  activeCount: reservation.activeCount,
+                  delegatedCount: reservation.delegatedCount,
+                  maxActiveWorkers: reservation.maxActiveWorkers,
+                  maxDelegationsPerUserTurn: reservation.maxDelegationsPerUserTurn,
+                },
               ),
             );
           }

@@ -73,7 +73,26 @@ export type ReserveAgentGatewayOperationResult =
   | { readonly kind: "replay"; readonly operation: AgentGatewayOperationRecord }
   | { readonly kind: "idempotency_conflict"; readonly operation: AgentGatewayOperationRecord }
   | { readonly kind: "creation_plan_locked"; readonly operation: AgentGatewayOperationRecord }
-  | { readonly kind: "turn_creation_limit"; readonly usedCount: number; readonly limit: number };
+  | { readonly kind: "turn_creation_limit"; readonly usedCount: number; readonly limit: number }
+  | {
+      readonly kind: "orchestra_limit";
+      /** Which ceiling refused the plan; both counts are reported either way. */
+      readonly reason: "active_workers" | "user_turn_delegations";
+      readonly activeCount: number;
+      readonly delegatedCount: number;
+      readonly maxActiveWorkers: number;
+      readonly maxDelegationsPerUserTurn: number;
+    };
+
+/**
+ * Orchestra ceilings checked inside the reservation transaction. Workers are
+ * counted across every turn of the orchestrator; delegations since its latest
+ * non-agent user message, so automatic continuations share that budget.
+ */
+export interface OrchestraReservationLimits {
+  readonly maxActiveWorkers: number;
+  readonly maxDelegationsPerUserTurn: number;
+}
 
 export interface ReserveAgentGatewayOperationInput {
   readonly operationId: string;
@@ -84,6 +103,7 @@ export interface ReserveAgentGatewayOperationInput {
   readonly fingerprint: string;
   readonly requestedCount: number;
   readonly allowAdditionalPlans?: boolean;
+  readonly orchestraLimits?: OrchestraReservationLimits;
   readonly resumeContextJson?: string;
   readonly planJson: string;
   readonly now: string;
