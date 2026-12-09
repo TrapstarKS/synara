@@ -10,6 +10,7 @@ import {
   deriveSynaraMcpToolTitle,
   extractMcpServerName,
   extractWebFetchUrl,
+  humanizeMcpToolIdentifier,
   isSynaraBrowserToolCall,
   normalizeCompactToolLabel,
   resolveCommandVisualKind,
@@ -163,6 +164,15 @@ describe("extractMcpServerName", () => {
   it("is null for tools that are not MCP calls", () => {
     expect(extractMcpServerName("Bash", { data: { item: { command: "ls" } } })).toBeNull();
     expect(extractMcpServerName(undefined, null)).toBeNull();
+  });
+});
+
+describe("humanizeMcpToolIdentifier", () => {
+  it("humanizes mcp identifiers and ignores plain tool names", () => {
+    expect(humanizeMcpToolIdentifier("mcp__synara__synara_update_plan")).toBe(
+      "Synara: Synara update plan",
+    );
+    expect(humanizeMcpToolIdentifier("Bash")).toBeNull();
   });
 });
 

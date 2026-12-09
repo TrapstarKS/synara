@@ -183,6 +183,21 @@ describe("environment subagent row presentation", () => {
       { ...base, lastToolName: "Read", totalTokens: 15_000, toolUses: 1 },
       "15k tokens · 1 tool call",
     ],
+    [
+      "humanizes mcp tool name",
+      {
+        ...base,
+        isActive: true,
+        statusKind: "running" as const,
+        lastToolName: "mcp__synara__synara_update_plan",
+      },
+      "Synara: Synara update plan",
+    ],
+    [
+      "keeps plain tool name",
+      { ...base, isActive: true, statusKind: "running" as const, lastToolName: "Bash" },
+      "Bash",
+    ],
     ["a row without usage has no meta", base, null],
   ])("%s", (_name, item, expected) => {
     expect(formatEnvironmentSubagentMeta(item)).toBe(expected);
