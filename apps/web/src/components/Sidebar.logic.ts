@@ -575,7 +575,8 @@ export interface ThreadStatusPill {
     | "Error"
     | "Plan Ready"
     | "In Background"
-    | "Reminder";
+    | "Reminder"
+    | "Usage Limit";
   colorClass: string;
   dotClass: string;
   pulse: boolean;
@@ -585,6 +586,8 @@ export interface ThreadStatusPill {
   dismissalKey?: string;
   /** Outstanding background tasks behind an "In Background" status. */
   backgroundTaskCount?: number;
+  /** When a "Usage Limit" thread resumes on its own. */
+  resetAt?: string;
 }
 
 /**
@@ -629,6 +632,7 @@ export const THREAD_STATUS_LABEL_KEYS: Record<ThreadStatusPill["label"], string>
   Connecting: "chat:composer_connecting",
   "Preparing worktree": "workspace:composer_preparingWorktree",
   Completed: "workspace:triageOutcome_completed",
+  "Usage Limit": "workspace:threadStatusUsageLimit",
 };
 
 const THREAD_STATUS_PRIORITY: Record<ThreadStatusPill["label"], number> = {
@@ -636,6 +640,7 @@ const THREAD_STATUS_PRIORITY: Record<ThreadStatusPill["label"], number> = {
   "Awaiting Input": 4,
   "Needs Answer": 4,
   Error: 4,
+  "Usage Limit": 4,
   Working: 3,
   Connecting: 3,
   "Preparing worktree": 3,
@@ -658,7 +663,15 @@ type ThreadStatusInput = Pick<
   dismissedStatusKey?: string | undefined;
   snoozedUntil?: string | null | undefined;
   snoozeReminderAt?: string | null | undefined;
+  usageLimitRecovery?: Thread["usageLimitRecovery"] | undefined;
 };
+
+/** An armed usage-limit wait that has not started resuming: the thread is blocked until reset. */
+export function hasWaitingUsageLimit(thread: {
+  usageLimitRecovery?: Thread["usageLimitRecovery"] | undefined;
+}): boolean {
+  return thread.usageLimitRecovery != null && thread.usageLimitRecovery.state !== "resuming";
+}
 
 function createThreadStatusDismissalKey(
   label: Extract<ThreadStatusPill["label"], "Pending Approval" | "Awaiting Input" | "Plan Ready">,
@@ -974,6 +987,17 @@ export function resolveThreadStatusPill(input: {
       pulse: false,
       ...working,
       dismissible: false,
+    };
+  }
+
+  if (hasWaitingUsageLimit(thread) && !isThreadActivelyWorking(thread)) {
+    return {
+      label: "Usage Limit",
+      colorClass: "text-amber-600 dark:text-amber-300/90",
+      dotClass: "bg-amber-500 dark:bg-amber-300/90",
+      pulse: false,
+      dismissible: false,
+      resetAt: thread.usageLimitRecovery!.resetAt,
     };
   }
 

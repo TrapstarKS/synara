@@ -186,5 +186,7 @@ export function formatMindHistoryOpLabel(op: MindHistoryEntry["op"]): string {
 /** Who acted: the viewer for user rows, the provider for agent rows. */
 export function formatMindHistoryActorLabel(actor: MindHistoryEntry["actor"]): string {
   if (actor.kind === "user") return "you";
+  // ponytail: plain fallback so the union stays exhaustive; BOT-30 (D17) owns the real label.
+  if (actor.kind === "external") return "via integration";
   return `agent · ${PROVIDER_DISPLAY_NAMES[actor.provider]}`;
 }

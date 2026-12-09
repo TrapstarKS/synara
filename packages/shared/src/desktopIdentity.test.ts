@@ -24,9 +24,36 @@ import {
   SYNARA_REMOTE_BUNDLE_ID,
   synaraDesktopIdentity,
   synaraSourceDesktopIdentity,
+  synaraMobileCompanionLocation,
 } from "./desktopIdentity";
 
 describe("desktopIdentity", () => {
+  it("gives every flavor its own mobile companion port and directory", () => {
+    const flavors = ["production", "development", "canary", "cua", "beta", "remote"] as const;
+    const locations = flavors.map((flavor) => synaraMobileCompanionLocation({ flavor }));
+    expect(new Set(locations.map((location) => location.port)).size).toBe(flavors.length);
+    expect(locations[0]).toEqual({ kind: "stable", home: undefined, port: 58091 });
+    expect(synaraMobileCompanionLocation({ flavor: "beta" }).port).toBe(58092);
+    expect(synaraMobileCompanionLocation({ flavor: "remote" }).port).toBe(58093);
+    // Non-Stable companions live under their own flavor home, which is unique per flavor.
+    expect(locations.slice(1).every((location) => location.kind === "flavorHome")).toBe(true);
+    const homes = flavors.map((flavor) => synaraDesktopIdentity(flavor).defaultHomeDirectoryName);
+    expect(new Set(homes).size).toBe(flavors.length);
+  });
+
+  it("applies the Stable companion overrides only to Stable", () => {
+    const stableOverrides = { home: " /private/mobile ", port: "58991" };
+    expect(synaraMobileCompanionLocation({ flavor: "production", stableOverrides })).toEqual({
+      kind: "stable",
+      home: "/private/mobile",
+      port: 58991,
+    });
+    expect(synaraMobileCompanionLocation({ flavor: "canary", stableOverrides })).toEqual({
+      kind: "flavorHome",
+      port: 58094,
+    });
+  });
+
   it("uses the exact canonical production and development bundle IDs", () => {
     expect(SYNARA_PRODUCTION_BUNDLE_ID).toBe("com.emanueledipietro.synara");
     expect(SYNARA_DEVELOPMENT_BUNDLE_ID).toBe("com.emanueledipietro.synara.dev");

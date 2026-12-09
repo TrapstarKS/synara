@@ -1,9 +1,11 @@
+import { COORDINATOR_CHECKIN_SILENT_SENTINEL } from "@synara/shared/coordinatorCheckin";
+
 export const PROJECT_BOT_PLAYBOOK_PATH = "docs/project-bot.md";
 
 const WORKER_RECOVERY_RULES =
   "Synara's health monitor owns bounded retries. Report terminal failures and blockers; do not create replacement threads without a new explicit user request.";
 
-export const PROJECT_BOT_HEARTBEAT_PROMPT = `Watch this hub's threads. When a thread finishes, dies, errors, hits a quota limit, or is interrupted, reply in this chat with a short status. Review the outcome and update decisions.md. ${WORKER_RECOVERY_RULES} Do not expand scope. Do not ask the user to start a goal. If everything is on track and nothing needs the user's attention, reply with exactly "SILENT" — no other text.`;
+export const PROJECT_BOT_HEARTBEAT_PROMPT = `Watch this hub's threads. When a thread finishes, dies, errors, hits a quota limit, or is interrupted, reply in this chat with a short status. Review the outcome and update decisions.md. ${WORKER_RECOVERY_RULES} Do not expand scope. Do not ask the user to start a goal. If everything is on track and nothing needs the user's attention, reply with exactly "${COORDINATOR_CHECKIN_SILENT_SENTINEL}" — no other text.`;
 
 export const PROJECT_BOT_WATCH_RULES = `Threads you start stay your job. Synara delivers completion and failure reports in this chat. Review each report and reply only when an outcome or blocker needs attention. ${WORKER_RECOVERY_RULES} Do not ask the user to start a goal. Goals are optional.`;
 

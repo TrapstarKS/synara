@@ -607,6 +607,8 @@ describe("ProviderRuntimeIngestion", () => {
       queuedTurnPromotions,
       serverSettings,
       readProjectedThread,
+      repeatedFailureSuspicion: (threadId = ThreadId.makeUnsafe("thread-1")) =>
+        Effect.runPromise(ingestion.repeatedFailureSuspicion(threadId)),
     };
   }
 
@@ -9900,12 +9902,13 @@ describe("ProviderRuntimeIngestion", () => {
         2000,
         childId,
       );
-      // A tool's requested model does not replace an observed model, but the
-      // worker definition's explicit effort must override the inherited Low.
+      // A tool's requested model does not replace an observed model; the
+      // worker's own effort is kept and no parent option (fastMode, ...) leaks.
       expect(spawned.modelSelection).toEqual({
         instanceId: "claudeAgent",
-        ...parentSelection,
-        options: { ...parentSelection.options, effort: "high" },
+        provider: "claudeAgent",
+        model: parentSelection.model,
+        options: { effort: "high" },
       });
 
       const childRefs = {
@@ -9926,11 +9929,13 @@ describe("ProviderRuntimeIngestion", () => {
         2000,
         childId,
       );
+      // The worker's own effort survives model-only observations, including
+      // a model change.
       const expectedSelection = {
         instanceId: "claudeAgent",
-        ...(observedModel === parentSelection.model
-          ? { ...parentSelection, options: { ...parentSelection.options, effort: "high" } }
-          : { provider: "claudeAgent", model: observedModel, options: { effort: "high" } }),
+        provider: "claudeAgent",
+        model: observedModel,
+        options: { effort: "high" },
       };
       expect(observed.modelSelection).toEqual(expectedSelection);
 
@@ -10024,10 +10029,86 @@ describe("ProviderRuntimeIngestion", () => {
       2000,
       childId,
     );
-    expect(child.modelSelection).toEqual({ instanceId: "claudeAgent", ...parentSelection });
+    const expected = {
+      instanceId: "claudeAgent",
+      provider: "claudeAgent",
+      model: parentSelection.model,
+    };
+    expect(child.modelSelection).toEqual(expected);
+    expect((await harness.readProjectedThread(childId))?.modelSelection).toEqual(expected);
+  });
+
+  it("never copies parent Claude options into a native child without identity", async () => {
+    const parentSelection = {
+      provider: "claudeAgent",
+      model: "claude-opus-5-5",
+      options: { effort: "max", fastMode: true },
+    } as const;
+    const harness = await createHarness({ parentModelSelection: parentSelection });
+    const childId = asThreadId("subagent:thread-1:no-identity");
+    harness.emit({
+      type: "item.completed",
+      eventId: asEventId("no-identity-child-message"),
+      provider: "claudeAgent",
+      createdAt: new Date().toISOString(),
+      threadId: asThreadId("thread-1"),
+      itemId: asItemId("no-identity-item"),
+      providerRefs: { providerThreadId: "no-identity", providerParentThreadId: "thread-1" },
+      payload: { itemType: "user_message", status: "completed", detail: "Do the work." },
+    });
+    await harness.drain();
+    const child = await waitForThread(harness.engine, () => true, 2000, childId);
+    expect(child.modelSelection).toEqual({
+      instanceId: "claudeAgent",
+      provider: "claudeAgent",
+      model: parentSelection.model,
+    });
+  });
+
+  it("never picks up the parent's Claude effort across a child model change", async () => {
+    const parentSelection = {
+      provider: "claudeAgent",
+      model: "claude-opus-5-5",
+      options: { effort: "low", fastMode: true },
+    } as const;
+    const harness = await createHarness({ parentModelSelection: parentSelection });
+    const childId = asThreadId("subagent:thread-1:model-change");
+    const base = {
+      provider: "claudeAgent" as const,
+      threadId: asThreadId("thread-1"),
+      createdAt: new Date().toISOString(),
+      providerRefs: { providerThreadId: "model-change", providerParentThreadId: "thread-1" },
+    };
+    harness.emit({
+      ...base,
+      type: "thread.metadata.updated",
+      eventId: asEventId("model-change-same-model"),
+      payload: { model: parentSelection.model, name: "First" },
+    });
+    await harness.drain();
+    const first = await waitForThread(
+      harness.engine,
+      (thread) => thread.title === "First",
+      2000,
+      childId,
+    );
+    expect(first.modelSelection).toEqual({
+      instanceId: "claudeAgent",
+      provider: "claudeAgent",
+      model: parentSelection.model,
+    });
+    harness.emit({
+      ...base,
+      type: "thread.metadata.updated",
+      eventId: asEventId("model-change-model"),
+      payload: { model: "claude-sonnet-5", name: "Second" },
+    });
+    await harness.drain();
+    await waitForThread(harness.engine, (thread) => thread.title === "Second", 2000, childId);
     expect((await harness.readProjectedThread(childId))?.modelSelection).toEqual({
       instanceId: "claudeAgent",
-      ...parentSelection,
+      provider: "claudeAgent",
+      model: "claude-sonnet-5",
     });
   });
 
@@ -10643,6 +10724,80 @@ describe("ProviderRuntimeIngestion", () => {
     const parentThread = await waitForThread(harness.engine, (entry) => entry.id === "thread-1");
     expect(parentThread.modelSelection.model).toBe("claude-opus-5-5");
   });
+
+  it.each([
+    {
+      label: "with its own effort",
+      own: { effort: "high", fastMode: true },
+      kept: { effort: "high" },
+    },
+    { label: "without its own effort", own: undefined, kept: undefined },
+  ] as const)(
+    "switches only the model on a native child model update $label",
+    async ({ own, kept }) => {
+      const parentSelection = {
+        provider: "claudeAgent",
+        model: "claude-opus-5-5",
+        options: { effort: "max", fastMode: true },
+      } as const;
+      const harness = await createHarness({ parentModelSelection: parentSelection });
+      const childId = asThreadId("subagent:thread-1:model-update-options");
+      const refs = {
+        providerThreadId: "model-update-options",
+        providerParentThreadId: "parent-provider-1",
+      };
+      harness.emit({
+        type: "turn.started",
+        eventId: asEventId("model-update-options-turn"),
+        provider: "claudeAgent",
+        createdAt: new Date().toISOString(),
+        threadId: asThreadId("thread-1"),
+        turnId: asTurnId("turn-model-update-options"),
+        providerRefs: refs,
+        payload: {},
+      });
+      await harness.drain();
+      await waitForThread(harness.engine, () => true, 2000, childId);
+      if (own) {
+        // The child's own effort, plus a model-specific option an older
+        // selection may still carry.
+        await Effect.runPromise(
+          harness.engine.dispatch({
+            type: "thread.meta.update",
+            commandId: CommandId.makeUnsafe("cmd-model-update-options-own"),
+            threadId: childId,
+            modelSelection: {
+              provider: "claudeAgent",
+              model: parentSelection.model,
+              options: own,
+            },
+          }),
+        );
+      }
+      harness.emit({
+        type: "thread.metadata.updated",
+        eventId: asEventId("model-update-options-model"),
+        provider: "claudeAgent",
+        createdAt: new Date().toISOString(),
+        threadId: asThreadId("thread-1"),
+        providerRefs: refs,
+        payload: { metadata: { model: "claude-haiku-5-5" } },
+      });
+      await harness.drain();
+      await waitForThread(
+        harness.engine,
+        (thread) => thread.modelSelection.model === "claude-haiku-5-5",
+        2000,
+        childId,
+      );
+      expect((await harness.readProjectedThread(childId))?.modelSelection).toEqual({
+        instanceId: "claudeAgent",
+        provider: "claudeAgent",
+        model: "claude-haiku-5-5",
+        ...(kept ? { options: kept } : {}),
+      });
+    },
+  );
 
   it("handles collab receiver and child provider refs on the same event without duplicate thread creation", async () => {
     const harness = await createHarness();
@@ -12603,6 +12758,105 @@ describe("ProviderRuntimeIngestion", () => {
       await harness.drain();
       expect(await projectedMessage(harness, "assistant:empty-item")).toBeUndefined();
       expect(await engineMessage(harness, "assistant:empty-item")).toBeUndefined();
+    });
+  });
+
+  describe("repeated failure tracking", () => {
+    const threadId = asThreadId("thread-1");
+
+    async function emitFailures(
+      harness: Awaited<ReturnType<typeof createHarness>>,
+      provider: "codex" | "claudeAgent",
+      turnId: TurnId,
+      count: number,
+    ) {
+      const base = { provider, threadId, turnId, createdAt: new Date().toISOString() } as const;
+      harness.emit({ ...base, type: "turn.started", eventId: asEventId(`${turnId}-start`) });
+      for (let attempt = 0; attempt < count; attempt += 1) {
+        harness.emit({
+          ...base,
+          type: "item.completed",
+          eventId: asEventId(`${turnId}-fail-${attempt}`),
+          itemId: asItemId(`${turnId}-cmd-${attempt}`),
+          payload: {
+            itemType: "command_execution",
+            status: "failed",
+            title: "Ran command",
+            detail: "bun run test",
+            data: { item: { aggregatedOutput: `FAIL after ${attempt + 12}ms` } },
+          },
+        });
+      }
+      await harness.drain();
+    }
+
+    it("marks suspicion after 3 identical failures", async () => {
+      const harness = await createHarness();
+      const turnId = asTurnId("repeat-turn");
+      await emitFailures(harness, "codex", turnId, 2);
+      expect(await harness.repeatedFailureSuspicion(threadId)).toBeNull();
+      harness.emit({
+        provider: "codex",
+        threadId,
+        turnId,
+        createdAt: new Date().toISOString(),
+        type: "item.completed",
+        eventId: asEventId("repeat-turn-fail-third"),
+        itemId: asItemId("repeat-turn-cmd-third"),
+        payload: {
+          itemType: "command_execution",
+          status: "failed",
+          title: "Ran command",
+          detail: "bun run test",
+          data: { item: { aggregatedOutput: "FAIL after 99ms" } },
+        },
+      });
+      await harness.drain();
+      expect(await harness.repeatedFailureSuspicion(threadId)).toMatchObject({ turnId, count: 3 });
+    });
+
+    it("appends one visible possible-loop notice per signature", async () => {
+      const harness = await createHarness();
+      await emitFailures(harness, "codex", asTurnId("repeat-notice-turn"), 4);
+      const thread = await harness.readProjectedThread();
+      const notices = thread!.activities.filter(
+        (activity) =>
+          (activity.payload as { nativeEventType?: unknown } | null)?.nativeEventType ===
+          "repeated_failure",
+      );
+      expect(notices).toHaveLength(1);
+      expect(notices[0]).toMatchObject({
+        kind: "runtime.warning",
+        summary: "Possible loop",
+        turnId: "repeat-notice-turn",
+        payload: { data: { count: 3 } },
+      });
+    });
+
+    it("clears at turn end", async () => {
+      const harness = await createHarness();
+      const turnId = asTurnId("repeat-end-turn");
+      await emitFailures(harness, "codex", turnId, 3);
+      expect(await harness.repeatedFailureSuspicion(threadId)).not.toBeNull();
+      harness.emit({
+        provider: "codex",
+        threadId,
+        turnId,
+        createdAt: new Date().toISOString(),
+        type: "turn.completed",
+        eventId: asEventId("repeat-end-turn-done"),
+        payload: { state: "completed" },
+      });
+      await harness.drain();
+      expect(await harness.repeatedFailureSuspicion(threadId)).toBeNull();
+    });
+
+    it("ignores claude", async () => {
+      const harness = await createHarness({
+        parentModelSelection: { provider: "claudeAgent", model: "claude-sonnet-4-5" },
+      });
+      await emitFailures(harness, "claudeAgent", asTurnId("repeat-claude-turn"), 3);
+      expect(await harness.repeatedFailureSuspicion(threadId)).toBeNull();
     });
   });
 });

@@ -3,6 +3,7 @@ import { Effect, Option } from "effect";
 import { threadHasInFlightTurn } from "../orchestration/commandInvariants.ts";
 import type { OrchestrationEngineShape } from "../orchestration/Services/OrchestrationEngine.ts";
 import type { ProjectionSnapshotQueryShape } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
+import { THREAD_AWAIT_DEFERRED } from "../orchestration/threadAwaitGuard.ts";
 import type { ProjectionTurnRepositoryShape } from "../persistence/Services/ProjectionTurns.ts";
 import type { CompletionRepository } from "./completionRepository.ts";
 import { summarizeWaitThreadText } from "./threadSummary.ts";
@@ -161,6 +162,8 @@ export const deliverGatewayCompletions = (dependencies: CompletionDeliveryDepend
       yield* Effect.gen(function* () {
         const threadId = ThreadId.makeUnsafe(wake.threadId);
         const parent = Option.getOrUndefined(yield* snapshotQuery.getThreadShellById(threadId));
+        // D18: a usage-limit recovery resumes the creator on its own; keep the wake.
+        if (parent?.usageLimitRecovery != null) return;
         if (
           parent === undefined ||
           parent.archivedAt != null ||
@@ -189,7 +192,7 @@ export const deliverGatewayCompletions = (dependencies: CompletionDeliveryDepend
         const commandId = CommandId.makeUnsafe(`gateway-wake:${wake.operationId}`);
         // The durable command is admitted before provider work starts, with a CAS
         // against the original parent turn. Only IDs enter the follow-up prompt.
-        yield* orchestrationEngine
+        const settled = yield* orchestrationEngine
           .dispatch({
             type: "thread.turn.start",
             commandId,
@@ -214,12 +217,14 @@ export const deliverGatewayCompletions = (dependencies: CompletionDeliveryDepend
             createdAt: wake.createdAt,
           })
           .pipe(
+            Effect.map(() => true),
             Effect.catchTags({
-              OrchestrationCommandInvariantError: () => Effect.void,
-              OrchestrationCommandPreviouslyRejectedError: () => Effect.void,
+              OrchestrationCommandInvariantError: (error) =>
+                Effect.succeed(!error.detail.startsWith(THREAD_AWAIT_DEFERRED)),
+              OrchestrationCommandPreviouslyRejectedError: () => Effect.succeed(true),
             }),
           );
-        yield* repository.finishWake(wake.operationId);
+        if (settled) yield* repository.finishWake(wake.operationId);
       }).pipe(
         Effect.catch((error) =>
           Effect.logWarning("gateway follow-up will retry", {
