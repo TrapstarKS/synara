@@ -18,6 +18,7 @@ import * as SqlClient from "effect/unstable/sql/SqlClient";
 
 import type { OrchestrationEngineShape } from "../orchestration/Services/OrchestrationEngine.ts";
 import type { ProjectionSnapshotQueryShape } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
+import { makeNoticeRepository } from "./noticeRepository.ts";
 
 const MAX_VISIBLE_WAITS = 100;
 const decodeTargets = Schema.decodeUnknownEffect(
@@ -62,6 +63,7 @@ export const makeThreadCoordination = (input: {
 }) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
+    const notices = yield* makeNoticeRepository;
     const list = (
       request: ThreadCoordinationListInput,
     ): Effect.Effect<ThreadCoordinationListResult, unknown> =>
@@ -193,6 +195,17 @@ export const makeThreadCoordination = (input: {
       `;
             if (rows.length === 0) return false;
             yield* input.questions.cancelForWait(request);
+            yield* notices.insert({
+              scope: "wait",
+              scopeId: request.waitId,
+              threadId: request.threadId,
+              kind: "wait.cancelled",
+              dedupeKey: `wait:${request.waitId}:cancelled`,
+              payload: {
+                waitId: request.waitId,
+                reason: "the user cancelled the wait from the coordination panel",
+              },
+            });
             return true;
           }),
         );

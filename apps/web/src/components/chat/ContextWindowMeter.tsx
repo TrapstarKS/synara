@@ -263,13 +263,19 @@ export function ContextWindowMeter(props: {
                 display.warningLevel >= 85 ? "text-destructive" : "text-warning",
               )}
             >
-              {t(`chat:contextWindowWarning${display.warningLevel}`)}
+              {usage.compactsAutomatically && display.warningLevel !== 85
+                ? t(`chat:contextWindowWarning${display.warningLevel}AutoCompact`, {
+                    limit: formatContextWindowTokens(usage.maxTokens),
+                  })
+                : t(`chat:contextWindowWarning${display.warningLevel}`)}
             </div>
           ) : null}
           {usage.maxTokens !== null ? (
             <div className="text-ui leading-snug text-muted-foreground">
-              {t("chat:activeContextLimit")} {formatContextWindowTokens(usage.maxTokens)}{" "}
-              {t("chat:tokens")}
+              {usage.compactsAutomatically
+                ? t("chat:autoCompactsAt")
+                : t("chat:activeContextLimit")}{" "}
+              {formatContextWindowTokens(usage.maxTokens)} {t("chat:tokens")}
             </div>
           ) : null}
           {props.showClaudeCache && activeWindowLabel ? (

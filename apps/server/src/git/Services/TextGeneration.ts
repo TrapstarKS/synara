@@ -11,6 +11,7 @@ import type { Effect } from "effect";
 import type {
   AutomationMode,
   ChatAttachment,
+  ModelAutoRoutingSlot,
   ModelSelection,
   ProviderStartOptions,
   ServerGenerateAutomationIntentResult,
@@ -18,6 +19,7 @@ import type {
 } from "@synara/contracts";
 
 import type { TextGenerationError } from "../Errors.ts";
+import type { ClaudeAutoClassifierAnswer } from "../../provider/claudeAutoClassifier.ts";
 
 /** Server-owned writing preferences; repository examples are untrusted style references. */
 export interface SourceControlWritingPreferences {
@@ -231,7 +233,17 @@ export type TextGenerationOperation =
   | "generateComposerPrediction"
   | "generateProjectDigest"
   | "generateAutomationIntent"
-  | "evaluateAutomationCompletion";
+  | "evaluateAutomationCompletion"
+  | "classifyClaudeAutoTurn";
+
+export interface ClaudeAutoTurnClassificationInput {
+  cwd: string;
+  /** Untrusted turn text; the builder truncates it. */
+  text: string;
+  slots: ReadonlyArray<ModelAutoRoutingSlot>;
+  modelSelection?: ModelSelection;
+  providerOptions?: ProviderStartOptions;
+}
 
 /**
  * TextGenerationShape - Service API for AI-generated Git and thread text.
@@ -302,6 +314,13 @@ export interface TextGenerationShape {
   readonly evaluateAutomationCompletion: (
     input: AutomationCompletionEvaluationInput,
   ) => Effect.Effect<AutomationCompletionEvaluationResult, TextGenerationError>;
+
+  /**
+   * Claude Auto tie-breaker (MOD-14). Only the Claude implementation provides it.
+   */
+  readonly classifyClaudeAutoTurn?: (
+    input: ClaudeAutoTurnClassificationInput,
+  ) => Effect.Effect<ClaudeAutoClassifierAnswer, TextGenerationError>;
 }
 
 /**

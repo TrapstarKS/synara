@@ -300,6 +300,7 @@ import {
   resolveComposerHighlightedItemId,
   resolveEnvironmentPanelPreferenceUpdate,
   resolveEnvironmentPanelVisible,
+  resolveClaudeCompactDisabledReason,
   resolveGitRepoUiState,
   resolveSettledThreadBranchMismatch,
   resolveThreadArtifactWorkspaceRoot,
@@ -364,6 +365,7 @@ import {
   ComposerModelPicker,
   type ComposerModelSelectionOptions,
 } from "./chat/ComposerModelPicker";
+import { deriveLastAutoRoutedModel } from "./chat/ComposerModelPicker.logic";
 import { ProviderInstancePicker } from "./chat/ProviderInstancePicker";
 import { ComposerPendingApprovalPanel } from "./chat/ComposerPendingApprovalPanel";
 import { HubPendingApprovals } from "./chat/group/HubPendingApprovals";
@@ -2532,20 +2534,27 @@ export default function ChatView({
       providerNativeCommands.map((command) => command.name),
       "compact",
     );
-  const claudeCompactDisabledReason = !canRequestNativeClaudeCompaction
-    ? isNativeCommandDiscoveryPending
-      ? "Checking Claude's available commands..."
-      : "Compaction is unavailable for this Claude session."
-    : hasLiveTurn || isConnecting
-      ? "Wait for Claude to finish before compacting."
-      : activePendingApproval || pendingUserInputs.length > 0
-        ? "Resolve the pending request before compacting."
-        : null;
+  // Same turn filter as the guard in useClaudeContextCompaction, so a refusal always has a reason.
+  const compactionBlockingBackgroundTasks = useMemo(
+    () => deriveActiveBackgroundTasksState(threadActivities, activeLatestTurn?.turnId),
+    [activeLatestTurn?.turnId, threadActivities],
+  );
+  const claudeCompactDisabledReasonKey = resolveClaudeCompactDisabledReason({
+    canRequestNativeCompaction: canRequestNativeClaudeCompaction,
+    isNativeCommandDiscoveryPending,
+    hasLiveTurn,
+    isConnecting,
+    hasPendingRequest: Boolean(activePendingApproval) || pendingUserInputs.length > 0,
+    activeBackgroundTasks: compactionBlockingBackgroundTasks,
+  });
+  const claudeCompactDisabledReason = claudeCompactDisabledReasonKey
+    ? t(`chat:${claudeCompactDisabledReasonKey}`)
+    : null;
   const standaloneClaudeCompactDisabledReason =
     activeThread?.claudeCacheReview != null
-      ? "Choose how to resume the held message above."
+      ? t("chat:compactBlocked_heldMessage")
       : isWorking
-        ? "Wait for Claude to finish before compacting."
+        ? t("chat:compactBlocked_waitForClaude")
         : claudeCompactDisabledReason;
   const { compact: onCompactClaudeContext, isSubmitting: isRequestingClaudeCompaction } =
     useClaudeContextCompaction({
@@ -5200,6 +5209,10 @@ export default function ChatView({
       appliedContextWindowSelection,
     ],
   );
+  const composerAutoRoutedModel = useMemo(
+    () => deriveLastAutoRoutedModel(threadActivities),
+    [threadActivities],
+  );
   const observedClaudeContextBudget = useMemo(
     () => deriveObservedClaudeContextBudget(threadActivities),
     [threadActivities],
@@ -5299,6 +5312,7 @@ export default function ChatView({
       hideModelLabel={!composerFooterControlsPlan.showModelLabel}
       hideStatusLabel={!composerFooterControlsPlan.showTraitsLabel}
       contextWindowLabel={composerContextWindowLabel}
+      autoRoutedModel={composerAutoRoutedModel}
       fastModeNotice={composerFastModeNotice}
       effortControl={settings.composerEffortSlider ? "slider" : "menu"}
       provider={selectedProvider}

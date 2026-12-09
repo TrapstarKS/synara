@@ -92,8 +92,9 @@ test(
       }
       const chunks = [];
       for await (const chunk of req) chunks.push(chunk);
-      const input = JSON.parse(Buffer.concat(chunks).toString());
-      requests.push({ url: req.url, headers: req.headers, input });
+      const raw = Buffer.concat(chunks).toString();
+      const input = JSON.parse(raw);
+      requests.push({ url: req.url, headers: req.headers, input, raw });
       if (input.method === "fail") {
         res.writeHead(500, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ secret: "private-error-detail" }));
@@ -233,6 +234,13 @@ test(
       assert.equal(sent.headers["mcp-session-id"], undefined);
       assert.equal(sent.url, "/mcp/external", "desktop owner tokens must not be added to the URL");
     }
+    // BOT-88: the caller declaration in params._meta must reach the computer byte for byte.
+    // Odd spacing and key order prove the hub forwards the raw body instead of re-serializing it.
+    const withMeta =
+      '{ "params": {"_meta": {"chat.agentes/caller": "eyJhbGciOiJIUzI1NiJ9.e30.c2ln", "x": [1, 2]},' +
+      ' "name": "synara_read_task", "arguments": {}}, "method": "tools/call", "id": 4, "jsonrpc": "2.0" }';
+    assert.equal((await send(endpoint, withMeta)).status, 200);
+    assert.equal(requests.at(-1).raw, withMeta);
     const forbidden = await send(endpoint, undefined, {
       Authorization: `Bearer syn_mcp_v1_${"b".repeat(43)}`,
     });

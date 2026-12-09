@@ -168,7 +168,7 @@ function SettingsRouteView() {
       case "behavior":
         return <ChatsSettingsView {...binding} />;
       case "privacy":
-        return <PrivacySettingsView />;
+        return <PrivacySettingsView {...binding} />;
       case "about":
         return <AboutSettingsView onOpenReleaseHistory={() => setReleaseHistoryOpen(true)} />;
       case "worktrees":

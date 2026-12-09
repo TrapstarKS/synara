@@ -262,8 +262,36 @@ export function resolveDevinModelVariant(input: {
   return (withDefaultContext[0] ?? preferred[0])?.model;
 }
 
+const MIN_CLAUDE_AUTO_COMPACT_WINDOW_TOKENS = 100_000;
+
+/**
+ * The one parser for Claude auto-compact window values: `"auto"`, `"1m"` or a
+ * whole number of thousands from 100k to 1000k (the range the Agent SDK takes).
+ */
+export function parseClaudeAutoCompactWindowTokens(
+  value: string | null | undefined,
+): number | "auto" | null {
+  const trimmed = trimOrNull(value);
+  if (trimmed === "auto") return "auto";
+  if (trimmed === "1m") return 1_000_000;
+  const match = trimmed ? /^(\d+)k$/u.exec(trimmed) : null;
+  const tokens = match ? Number(match[1]) * 1000 : null;
+  return tokens !== null && tokens >= MIN_CLAUDE_AUTO_COMPACT_WINDOW_TOKENS && tokens <= 1_000_000
+    ? tokens
+    : null;
+}
+
+// A preset, or a custom `"<n>k"` up to the model's own context capacity.
 export function hasAutoCompactWindowOption(caps: ModelCapabilities, value: string): boolean {
-  return caps.autoCompactWindowOptions?.some((option) => option.value === value) ?? false;
+  const options = caps.autoCompactWindowOptions;
+  if (!options || options.length === 0) return false;
+  if (options.some((option) => option.value === value)) return true;
+  const tokens = parseClaudeAutoCompactWindowTokens(value);
+  return (
+    typeof tokens === "number" &&
+    caps.contextWindowTokens !== undefined &&
+    tokens <= caps.contextWindowTokens
+  );
 }
 
 // Claude model ids may carry a context-window qualifier, e.g. `claude-fable-5-1[1m]`.
@@ -287,10 +315,48 @@ export function setAutoCompactWindowDefaultOverride(value: string | null | undef
   autoCompactWindowDefaultOverride = trimOrNull(value);
 }
 
-export function getDefaultAutoCompactWindow(caps: ModelCapabilities): string | null {
-  const override = autoCompactWindowDefaultOverride;
-  if (override && hasAutoCompactWindowOption(caps, override)) return override;
-  return caps.autoCompactWindowOptions?.find((option) => option.isDefault)?.value ?? null;
+// Per-model defaults keyed by canonical Claude slug (no `[1m]`), applied the
+// same way as the global override above.
+let autoCompactWindowModelDefaults: ReadonlyMap<string, string> = new Map();
+
+export function setAutoCompactWindowModelDefaults(
+  map:
+    | Readonly<Record<string, { readonly autoCompactWindow?: string | undefined }>>
+    | null
+    | undefined,
+): void {
+  autoCompactWindowModelDefaults = new Map(
+    Object.entries(map ?? {}).flatMap(([slug, settings]) => {
+      const value = trimOrNull(settings.autoCompactWindow);
+      return value ? [[slug, value] as const] : [];
+    }),
+  );
+}
+
+// Model default, then global; a level the model cannot take is skipped, not clamped.
+function userAutoCompactWindowDefault(
+  model: string | null | undefined,
+  accepts: (value: string) => boolean,
+): string | null {
+  const slug = normalizeModelSlug(model, "claudeAgent");
+  const modelDefault = slug
+    ? autoCompactWindowModelDefaults.get(stripClaudeContextWindowSuffix(slug))
+    : undefined;
+  for (const value of [modelDefault, autoCompactWindowDefaultOverride]) {
+    if (value && accepts(value)) return value;
+  }
+  return null;
+}
+
+export function getDefaultAutoCompactWindow(
+  caps: ModelCapabilities,
+  model?: string | null,
+): string | null {
+  return (
+    userAutoCompactWindowDefault(model, (value) => hasAutoCompactWindowOption(caps, value)) ??
+    caps.autoCompactWindowOptions?.find((option) => option.isDefault)?.value ??
+    null
+  );
 }
 
 export function resolveLabeledOptionValue(
@@ -420,6 +486,7 @@ function reasoningDescriptorId(provider: ProviderKind): string {
 function legacyCapabilityDescriptors(
   provider: ProviderKind,
   caps: ModelCapabilities,
+  model?: string | null,
 ): ProviderOptionDescriptor[] {
   const primaryOptions =
     provider === "opencode" ? (caps.variantOptions ?? []) : caps.reasoningEffortLevels;
@@ -457,7 +524,7 @@ function legacyCapabilityDescriptors(
     });
   }
   if (caps.autoCompactWindowOptions && caps.autoCompactWindowOptions.length > 0) {
-    const defaultValue = getDefaultAutoCompactWindow(caps);
+    const defaultValue = getDefaultAutoCompactWindow(caps, model);
     descriptors.push({
       id: "autoCompactWindow",
       label: "Auto-compact",
@@ -482,11 +549,12 @@ function legacyCapabilityDescriptors(
 export function getProviderOptionDescriptors(input: {
   provider: ProviderKind;
   caps: ModelCapabilities;
+  model?: string | null;
   selections?: ProviderOptionSelectionsInput;
 }): ReadonlyArray<ProviderOptionDescriptor> {
   const descriptors =
     input.caps.optionDescriptors?.map(cloneProviderOptionDescriptor) ??
-    legacyCapabilityDescriptors(input.provider, input.caps);
+    legacyCapabilityDescriptors(input.provider, input.caps, input.model);
   return descriptors.map((descriptor) => {
     let resolvedDescriptor = descriptor;
     // Remove the synthetic default also from catalogs cached by the old Claude adapter.
@@ -503,22 +571,28 @@ export function getProviderOptionDescriptors(input: {
       };
     }
     // Catalogs built before the user's default was applied carry the stock marker.
-    const override = autoCompactWindowDefaultOverride;
-    if (
-      descriptor.type === "select" &&
-      descriptor.id === "autoCompactWindow" &&
-      override &&
-      descriptor.options.some((option) => option.id === override)
-    ) {
-      // The baked current value is the stock default too; the selection, when
-      // present, replaces it below.
-      resolvedDescriptor = {
-        ...descriptor,
-        options: descriptor.options.map(({ isDefault: _isDefault, ...option }) =>
-          option.id === override ? { ...option, isDefault: true as const } : option,
-        ),
-        currentValue: override,
-      };
+    if (descriptor.type === "select" && descriptor.id === "autoCompactWindow") {
+      const override = userAutoCompactWindowDefault(
+        input.model,
+        (value) =>
+          descriptor.options.some((option) => option.id === value) ||
+          hasAutoCompactWindowOption(input.caps, value),
+      );
+      if (override) {
+        // A custom default is listed so the picker can show it as current.
+        const options = descriptor.options.some((option) => option.id === override)
+          ? descriptor.options
+          : [...descriptor.options, { id: override, label: override }];
+        // The baked current value is the stock default too; the selection, when
+        // present, replaces it below.
+        resolvedDescriptor = {
+          ...descriptor,
+          options: options.map(({ isDefault: _isDefault, ...option }) =>
+            option.id === override ? { ...option, isDefault: true as const } : option,
+          ),
+          currentValue: override,
+        };
+      }
     }
     return withProviderOptionCurrentValue(
       resolvedDescriptor,
@@ -811,7 +885,7 @@ export function normalizeClaudeModelOptions(
   caps: ModelCapabilities = getModelCapabilities("claudeAgent", model),
 ): ClaudeModelOptions | undefined {
   const defaultReasoningEffort = getDefaultEffort(caps);
-  const defaultAutoCompactWindow = getDefaultAutoCompactWindow(caps);
+  const defaultAutoCompactWindow = getDefaultAutoCompactWindow(caps, model);
   const resolvedEffort = trimOrNull(modelOptions?.effort);
   const resolvedAutoCompactWindow =
     trimOrNull(modelOptions?.autoCompactWindow) ?? trimOrNull(modelOptions?.contextWindow);
@@ -893,7 +967,10 @@ function effectiveClaudeAutoCompactWindow(
 ): string | undefined {
   return (
     normalizeClaudeModelOptions(selection.model, selection.options)?.autoCompactWindow ??
-    getDefaultAutoCompactWindow(getModelCapabilities("claudeAgent", selection.model)) ??
+    getDefaultAutoCompactWindow(
+      getModelCapabilities("claudeAgent", selection.model),
+      selection.model,
+    ) ??
     undefined
   );
 }

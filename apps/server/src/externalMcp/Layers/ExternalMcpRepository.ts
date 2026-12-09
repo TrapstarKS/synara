@@ -1,9 +1,11 @@
-import type {
+import {
+  type ExternalMcpBotBinding,
+  type ExternalMcpCallerIdentityConfig,
   ExternalMcpCapability,
-  ExternalMcpClientKind,
-  ExternalMcpProjectScope,
+  type ExternalMcpClientKind,
+  type ExternalMcpProjectScope,
 } from "@synara/contracts";
-import { Effect, Layer } from "effect";
+import { Effect, Layer, Schema } from "effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
 import { recordCreatedWorktreeInPlan } from "../../agentGateway/operationPlan.ts";
@@ -36,12 +38,60 @@ interface IntegrationRow {
 
 interface OperationRow extends ExternalMcpOperationRecord {}
 
+interface BotBindingRow {
+  readonly bindingId: string;
+  readonly integrationId: string;
+  readonly callerOrg: string;
+  readonly callerAgentId: string;
+  readonly agentLabel: string;
+  readonly projectId: string;
+  readonly capabilitiesJson: string;
+  readonly writeGrantsJson: string;
+  readonly runtimeCeiling: string;
+  readonly envCeiling: string;
+  readonly defaultsJson: string;
+  readonly threadTitleTemplate: string | null;
+  readonly docPathsJson: string;
+  readonly ownerNotes: string | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+// Rows are only written from decoded contract values, so the stored JSON is trusted here.
+function toBotBinding(row: BotBindingRow): ExternalMcpBotBinding {
+  return {
+    bindingId: row.bindingId,
+    integrationId: row.integrationId,
+    callerOrg: row.callerOrg,
+    callerAgentId: row.callerAgentId,
+    agentLabel: row.agentLabel,
+    projectId: row.projectId,
+    capabilities: parseCapabilities(row.capabilitiesJson),
+    writeGrants: JSON.parse(row.writeGrantsJson),
+    runtimeCeiling: row.runtimeCeiling,
+    envCeiling: row.envCeiling,
+    defaults: JSON.parse(row.defaultsJson),
+    threadTitleTemplate: row.threadTitleTemplate ?? "{key}",
+    docPaths: JSON.parse(row.docPathsJson),
+    ownerNotes: row.ownerNotes ?? "",
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  } as ExternalMcpBotBinding;
+}
+
 const repositoryError = (operation: string) => (cause: unknown) =>
   new Error(`External MCP repository failed during ${operation}.`, { cause });
 
+const isExternalMcpCapability = Schema.is(ExternalMcpCapability);
+
 function parseCapabilities(value: string): ReadonlyArray<ExternalMcpCapability> {
-  const parsed = JSON.parse(value) as unknown;
-  return Array.isArray(parsed) ? (parsed as ReadonlyArray<ExternalMcpCapability>) : [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(value);
+  } catch {
+    return [];
+  }
+  return Array.isArray(parsed) ? parsed.filter(isExternalMcpCapability) : [];
 }
 
 export const makeExternalMcpRepository = Effect.gen(function* () {
@@ -293,15 +343,22 @@ export const makeExternalMcpRepository = Effect.gen(function* () {
       .pipe(Effect.mapError(repositoryError("refreshPairingCode")));
 
   const revokeIntegration: ExternalMcpRepositoryShape["revokeIntegration"] = (input) =>
-    sql<{ readonly integrationId: string }>`
-      UPDATE external_mcp_integrations
-      SET revoked_at = ${input.revokedAt}, credential_hash = NULL
-      WHERE integration_id = ${input.integrationId} AND revoked_at IS NULL
-      RETURNING integration_id AS "integrationId"
-    `.pipe(
-      Effect.map((rows) => rows.length > 0),
-      Effect.mapError(repositoryError("revokeIntegration")),
-    );
+    sql
+      .withTransaction(
+        Effect.gen(function* () {
+          const rows = yield* sql<{ readonly integrationId: string }>`
+            UPDATE external_mcp_integrations
+            SET revoked_at = ${input.revokedAt}, credential_hash = NULL
+            WHERE integration_id = ${input.integrationId} AND revoked_at IS NULL
+            RETURNING integration_id AS "integrationId"
+          `;
+          yield* sql`
+            DELETE FROM external_mcp_bot_bindings WHERE integration_id = ${input.integrationId}
+          `;
+          return rows.length > 0;
+        }),
+      )
+      .pipe(Effect.mapError(repositoryError("revokeIntegration")));
 
   const touchLastUsed: ExternalMcpRepositoryShape["touchLastUsed"] = (input) =>
     sql`
@@ -362,11 +419,11 @@ export const makeExternalMcpRepository = Effect.gen(function* () {
             yield* sql`
               INSERT INTO external_mcp_audit_log (
                 audit_id, integration_id, tool, request_id, project_id, runtime_mode,
-                environment, outcome, created_task_ids_json, detail, created_at
+                environment, outcome, created_task_ids_json, detail, created_at, caller_agent_id
               ) VALUES (
                 ${input.auditId}, ${input.integrationId}, ${input.tool}, ${input.requestId},
                 ${input.projectId}, ${input.runtimeMode}, ${input.environment},
-                'started', '[]', NULL, ${input.now}
+                'started', '[]', NULL, ${input.now}, ${input.callerAgentId ?? null}
               )
             `;
           } else {
@@ -656,10 +713,10 @@ export const makeExternalMcpRepository = Effect.gen(function* () {
     sql`
       INSERT INTO external_mcp_tasks (
         integration_id, operation_id, request_id, thread_id, project_id,
-        status, created_at, updated_at
+        status, created_at, updated_at, caller_agent_id
       ) VALUES (
         ${input.integrationId}, ${input.operationId}, ${input.requestId}, ${input.threadId},
-        ${input.projectId}, 'planned', ${input.now}, ${input.now}
+        ${input.projectId}, 'planned', ${input.now}, ${input.now}, ${input.callerAgentId ?? null}
       )
       ON CONFLICT (integration_id, thread_id) DO NOTHING
     `.pipe(Effect.asVoid, Effect.mapError(repositoryError("registerTask")));
@@ -674,7 +731,8 @@ export const makeExternalMcpRepository = Effect.gen(function* () {
     sql<ExternalMcpTaskRecord>`
       SELECT integration_id AS "integrationId", operation_id AS "operationId",
         request_id AS "requestId", thread_id AS "threadId", project_id AS "projectId",
-        status, created_at AS "createdAt", updated_at AS "updatedAt"
+        status, caller_agent_id AS "callerAgentId",
+        created_at AS "createdAt", updated_at AS "updatedAt"
       FROM external_mcp_tasks
       WHERE integration_id = ${input.integrationId} AND thread_id = ${input.threadId}
       LIMIT 1
@@ -682,6 +740,156 @@ export const makeExternalMcpRepository = Effect.gen(function* () {
       Effect.map((rows) => rows[0] ?? null),
       Effect.mapError(repositoryError("getTask")),
     );
+
+  const selectBotBindings = (filter: {
+    readonly integrationId?: string;
+    readonly callerAgentId?: string;
+    readonly bindingId?: string;
+  }) =>
+    sql<BotBindingRow>`
+      SELECT binding_id AS "bindingId", integration_id AS "integrationId",
+        caller_org AS "callerOrg", caller_agent_id AS "callerAgentId",
+        agent_label AS "agentLabel", project_id AS "projectId",
+        capabilities_json AS "capabilitiesJson", write_grants_json AS "writeGrantsJson",
+        runtime_ceiling AS "runtimeCeiling", env_ceiling AS "envCeiling",
+        defaults_json AS "defaultsJson", thread_title_template AS "threadTitleTemplate",
+        doc_paths_json AS "docPathsJson", owner_notes AS "ownerNotes",
+        created_at AS "createdAt", updated_at AS "updatedAt"
+      FROM external_mcp_bot_bindings
+      WHERE (${filter.integrationId ?? null} IS NULL OR integration_id = ${filter.integrationId ?? null})
+        AND (${filter.callerAgentId ?? null} IS NULL OR caller_agent_id = ${filter.callerAgentId ?? null})
+        AND (${filter.bindingId ?? null} IS NULL OR binding_id = ${filter.bindingId ?? null})
+      ORDER BY created_at ASC, binding_id ASC
+    `.pipe(Effect.map((rows) => rows.map(toBotBinding)));
+
+  const listBotBindings: ExternalMcpRepositoryShape["listBotBindings"] = (integrationId) =>
+    selectBotBindings(integrationId === undefined ? {} : { integrationId }).pipe(
+      Effect.mapError(repositoryError("listBotBindings")),
+    );
+
+  const getBotBindingsForCaller: ExternalMcpRepositoryShape["getBotBindingsForCaller"] = (input) =>
+    selectBotBindings(input).pipe(Effect.mapError(repositoryError("getBotBindingsForCaller")));
+
+  const upsertBotBinding: ExternalMcpRepositoryShape["upsertBotBinding"] = (binding) =>
+    sql
+      .withTransaction(
+        Effect.gen(function* () {
+          const written = yield* sql<{ readonly bindingId: string }>`
+            INSERT INTO external_mcp_bot_bindings (
+              binding_id, integration_id, caller_org, caller_agent_id, agent_label, project_id,
+              capabilities_json, write_grants_json, runtime_ceiling, env_ceiling, defaults_json,
+              thread_title_template, doc_paths_json, owner_notes, created_at, updated_at
+            ) VALUES (
+              ${binding.bindingId}, ${binding.integrationId}, ${binding.callerOrg},
+              ${binding.callerAgentId}, ${binding.agentLabel}, ${binding.projectId},
+              ${JSON.stringify(binding.capabilities)}, ${JSON.stringify(binding.writeGrants)},
+              ${binding.runtimeCeiling}, ${binding.envCeiling}, ${JSON.stringify(binding.defaults)},
+              ${binding.threadTitleTemplate}, ${JSON.stringify(binding.docPaths)},
+              ${binding.ownerNotes}, ${binding.createdAt}, ${binding.updatedAt}
+            )
+            ON CONFLICT (binding_id) DO UPDATE SET
+              caller_org = excluded.caller_org,
+              caller_agent_id = excluded.caller_agent_id,
+              agent_label = excluded.agent_label,
+              project_id = excluded.project_id,
+              capabilities_json = excluded.capabilities_json,
+              write_grants_json = excluded.write_grants_json,
+              runtime_ceiling = excluded.runtime_ceiling,
+              env_ceiling = excluded.env_ceiling,
+              defaults_json = excluded.defaults_json,
+              thread_title_template = excluded.thread_title_template,
+              doc_paths_json = excluded.doc_paths_json,
+              owner_notes = excluded.owner_notes,
+              updated_at = excluded.updated_at
+            WHERE external_mcp_bot_bindings.integration_id = excluded.integration_id
+            RETURNING binding_id AS "bindingId"
+          `;
+          if (written.length === 0) return null;
+          const stored = yield* selectBotBindings({ bindingId: binding.bindingId });
+          return stored[0] ?? null;
+        }),
+      )
+      .pipe(Effect.mapError(repositoryError("upsertBotBinding")));
+
+  const removeBotBinding: ExternalMcpRepositoryShape["removeBotBinding"] = (bindingId) =>
+    sql<{ readonly bindingId: string }>`
+      DELETE FROM external_mcp_bot_bindings WHERE binding_id = ${bindingId}
+      RETURNING binding_id AS "bindingId"
+    `.pipe(
+      Effect.map((rows) => rows.length > 0),
+      Effect.mapError(repositoryError("removeBotBinding")),
+    );
+
+  const getCallerIdentityConfig: ExternalMcpRepositoryShape["getCallerIdentityConfig"] = (
+    integrationId,
+  ) =>
+    sql<{ readonly callerIdentityJson: string | null }>`
+      SELECT caller_identity_json AS "callerIdentityJson"
+      FROM external_mcp_integrations
+      WHERE integration_id = ${integrationId}
+      LIMIT 1
+    `.pipe(
+      Effect.map((rows) => {
+        const json = rows[0]?.callerIdentityJson;
+        return json ? (JSON.parse(json) as ExternalMcpCallerIdentityConfig) : null;
+      }),
+      Effect.mapError(repositoryError("getCallerIdentityConfig")),
+    );
+
+  const setCallerIdentityConfig: ExternalMcpRepositoryShape["setCallerIdentityConfig"] = (input) =>
+    sql<{ readonly integrationId: string }>`
+      UPDATE external_mcp_integrations
+      SET caller_identity_json = ${input.config === null ? null : JSON.stringify(input.config)}
+      WHERE integration_id = ${input.integrationId}
+      RETURNING integration_id AS "integrationId"
+    `.pipe(
+      Effect.map((rows) => rows.length > 0),
+      Effect.mapError(repositoryError("setCallerIdentityConfig")),
+    );
+
+  // ponytail: push destinations (BOT-107) do not exist yet; that card adds its table here.
+  const transferIntegrationState: ExternalMcpRepositoryShape["transferIntegrationState"] = (
+    input,
+  ) =>
+    sql
+      .withTransaction(
+        Effect.gen(function* () {
+          const target = yield* sql<{ readonly integrationId: string }>`
+            SELECT integration_id AS "integrationId"
+            FROM external_mcp_integrations
+            WHERE integration_id = ${input.toIntegrationId} AND revoked_at IS NULL
+            LIMIT 1
+          `;
+          if (target.length === 0 || input.fromIntegrationId === input.toIntegrationId) {
+            return false;
+          }
+          // The old integration's bindings win over any same (agent, project) on the new one.
+          yield* sql`
+            UPDATE OR REPLACE external_mcp_bot_bindings
+            SET integration_id = ${input.toIntegrationId}
+            WHERE integration_id = ${input.fromIntegrationId}
+          `;
+          yield* sql`
+            UPDATE external_mcp_integrations
+            SET caller_identity_json = (
+              SELECT caller_identity_json FROM external_mcp_integrations
+              WHERE integration_id = ${input.fromIntegrationId}
+            )
+            WHERE integration_id = ${input.toIntegrationId}
+              AND EXISTS (
+                SELECT 1 FROM external_mcp_integrations
+                WHERE integration_id = ${input.fromIntegrationId}
+                  AND caller_identity_json IS NOT NULL
+              )
+          `;
+          yield* sql`
+            UPDATE external_mcp_integrations SET caller_identity_json = NULL
+            WHERE integration_id = ${input.fromIntegrationId}
+          `;
+          return true;
+        }),
+      )
+      .pipe(Effect.mapError(repositoryError("transferIntegrationState")));
 
   return {
     listActiveProjects,
@@ -709,6 +917,13 @@ export const makeExternalMcpRepository = Effect.gen(function* () {
     registerTask,
     markTaskStatus,
     getTask,
+    listBotBindings,
+    getBotBindingsForCaller,
+    upsertBotBinding,
+    removeBotBinding,
+    getCallerIdentityConfig,
+    setCallerIdentityConfig,
+    transferIntegrationState,
   } satisfies ExternalMcpRepositoryShape;
 });
 

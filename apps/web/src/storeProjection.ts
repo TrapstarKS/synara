@@ -402,6 +402,7 @@ function sidebarThreadSummariesEqual(
     deepEqualJson(left.lastKnownPr ?? null, right.lastKnownPr ?? null) &&
     deepEqualJson(left.pullRequests ?? [], right.pullRequests ?? []) &&
     (left.handoff ?? null) === (right.handoff ?? null) &&
+    deepEqualJson(left.usageLimitRecovery ?? null, right.usageLimitRecovery ?? null) &&
     left.latestReplyPreview === right.latestReplyPreview
   );
 }
@@ -457,6 +458,7 @@ function buildSidebarThreadSummary(
     lastKnownPr: thread.lastKnownPr ?? null,
     pullRequests: thread.pullRequests ?? [],
     handoff: thread.handoff ?? null,
+    usageLimitRecovery: thread.usageLimitRecovery ?? null,
     ...(thread.latestReplyPreview !== undefined
       ? { latestReplyPreview: thread.latestReplyPreview }
       : {}),

@@ -73,6 +73,7 @@ export const ORCHESTRATION_WS_METHODS = {
   listProviderDeliveryBlockers: "orchestration.listProviderDeliveryBlockers",
   reconcileProviderDelivery: "orchestration.reconcileProviderDelivery",
   prepareQuitResume: "orchestration.prepareQuitResume",
+  markThreadSeen: "orchestration.markThreadSeen",
   subscribeShell: "orchestration.subscribeShell",
   unsubscribeShell: "orchestration.unsubscribeShell",
   subscribeThread: "orchestration.subscribeThread",
@@ -1257,6 +1258,8 @@ export const OrchestrationThread = Schema.Struct({
   autoArchiveDisabledAt: Schema.optional(Schema.NullOr(IsoDateTime)).pipe(
     Schema.withDecodingDefault(() => null),
   ),
+  /** Persistent per-thread Trap fast mode; snapshots written before it read false. */
+  trapFastMode: Schema.optional(Schema.Boolean).pipe(Schema.withDecodingDefault(() => false)),
   /** Orchestra worker target chosen for this thread; null leaves Orchestra off. */
   orchestraWorker: Schema.optional(Schema.NullOr(ModelSelection)).pipe(
     Schema.withDecodingDefault(() => null),
@@ -1382,6 +1385,8 @@ export const OrchestrationThreadShell = Schema.Struct({
   autoArchiveDisabledAt: Schema.optional(Schema.NullOr(IsoDateTime)).pipe(
     Schema.withDecodingDefault(() => null),
   ),
+  /** Persistent per-thread Trap fast mode; snapshots written before it read false. */
+  trapFastMode: Schema.optional(Schema.Boolean).pipe(Schema.withDecodingDefault(() => false)),
   /** Orchestra worker target chosen for this thread; null leaves Orchestra off. */
   orchestraWorker: Schema.optional(Schema.NullOr(ModelSelection)).pipe(
     Schema.withDecodingDefault(() => null),
@@ -1479,12 +1484,23 @@ export const OrchestrationShellStreamEvent = Schema.Union([
 ]);
 export type OrchestrationShellStreamEvent = typeof OrchestrationShellStreamEvent.Type;
 
+// Transient "a client read this thread" signal (#294). Never persisted and never
+// sequenced: it is only delivered live to shell subscribers that opted in with
+// `includeThreadSeen`, so older clients never see the new item kind.
+export const OrchestrationThreadSeenSignal = Schema.Struct({
+  kind: Schema.Literal("thread-seen"),
+  threadId: ThreadId,
+  seenAt: IsoDateTime,
+});
+export type OrchestrationThreadSeenSignal = typeof OrchestrationThreadSeenSignal.Type;
+
 export const OrchestrationShellStreamItem = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal("snapshot"),
     snapshot: OrchestrationShellSnapshot,
   }),
   OrchestrationShellStreamEvent,
+  OrchestrationThreadSeenSignal,
 ]);
 export type OrchestrationShellStreamItem = typeof OrchestrationShellStreamItem.Type;
 
@@ -1766,6 +1782,8 @@ const ThreadMetaUpdateClientFields = {
   isSettled: Schema.optional(Schema.Boolean),
   // Desired "Never auto-archive" state; the decider stamps autoArchiveDisabledAt.
   isAutoArchiveDisabled: Schema.optional(Schema.Boolean),
+  // Desired Trap fast mode; absent leaves the thread's current value unchanged.
+  trapFastMode: Schema.optional(Schema.Boolean),
   // Desired Orchestra worker target; null turns Orchestra off. orchestraRole is server-only.
   orchestraWorker: Schema.optional(Schema.NullOr(ModelSelection)),
   snoozedUntil: Schema.optional(Schema.NullOr(IsoDateTime)),
@@ -1890,6 +1908,8 @@ export const ThreadAwaitPrecondition = Schema.Struct({
   waitId: TrimmedNonEmptyString,
   sourceTurnId: TurnId,
   registeredSequence: NonNegativeInt,
+  // D16: the later completed turn the wait was re-anchored to; identity stays on sourceTurnId.
+  anchorTurnId: Schema.optional(TurnId),
 });
 export type ThreadAwaitPrecondition = typeof ThreadAwaitPrecondition.Type;
 
@@ -2744,6 +2764,7 @@ export const ThreadMetaUpdatedPayload = Schema.Struct({
   isPinned: Schema.optional(Schema.Boolean),
   settledAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   autoArchiveDisabledAt: Schema.optional(Schema.NullOr(IsoDateTime)),
+  trapFastMode: Schema.optional(Schema.Boolean),
   orchestraWorker: Schema.optional(Schema.NullOr(ModelSelection)),
   snoozedUntil: Schema.optional(Schema.NullOr(IsoDateTime)),
   snoozeReminderAt: Schema.optional(Schema.NullOr(IsoDateTime)),
@@ -3502,10 +3523,20 @@ export const OrchestrationPrepareQuitResumeResult = Schema.Struct({
 });
 export type OrchestrationPrepareQuitResumeResult = typeof OrchestrationPrepareQuitResumeResult.Type;
 
-export const OrchestrationSubscribeShellInput = Schema.Struct({});
+export const OrchestrationSubscribeShellInput = Schema.Struct({
+  // Opt in to transient `thread-seen` items. Omitted by older clients, whose
+  // decoders do not know that item kind.
+  includeThreadSeen: Schema.optional(Schema.Boolean),
+});
 export type OrchestrationSubscribeShellInput = typeof OrchestrationSubscribeShellInput.Type;
 
 export const OrchestrationUnsubscribeShellInput = Schema.Struct({});
+
+export const OrchestrationMarkThreadSeenInput = Schema.Struct({
+  threadId: ThreadId,
+  seenAt: IsoDateTime,
+});
+export type OrchestrationMarkThreadSeenInput = typeof OrchestrationMarkThreadSeenInput.Type;
 export type OrchestrationUnsubscribeShellInput = typeof OrchestrationUnsubscribeShellInput.Type;
 
 export const OrchestrationSubscribeThreadInput = Schema.Struct({
@@ -3665,6 +3696,10 @@ export const OrchestrationRpcSchemas = {
   prepareQuitResume: {
     input: OrchestrationPrepareQuitResumeInput,
     output: OrchestrationPrepareQuitResumeResult,
+  },
+  markThreadSeen: {
+    input: OrchestrationMarkThreadSeenInput,
+    output: Schema.Void,
   },
   subscribeShell: {
     input: OrchestrationSubscribeShellInput,

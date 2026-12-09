@@ -231,6 +231,50 @@ export const makeHubWorkRepository = Effect.gen(function* () {
       );
     },
 
+    moveQueued: ({ source, destination }) =>
+      sql
+        .withTransaction(
+          Effect.gen(function* () {
+            const [existing] = yield* sql<RecordRow>`
+              SELECT record_json AS "recordJson" FROM project_agent_work_items
+              WHERE work_item_id = ${destination.id}
+            `;
+            if (existing) {
+              const stored = yield* decodeRecord(existing.recordJson);
+              if (stored.requestId !== destination.requestId)
+                return yield* Effect.fail(
+                  conflict("This task already exists in the destination hub."),
+                );
+              return { item: stored, replayed: true };
+            }
+            const now = new Date().toISOString();
+            const cancelled = yield* sql<RecordRow>`
+              UPDATE project_agent_work_items
+              SET state = 'cancelled', slot_held = 0, revision = revision + 1,
+                record_json = json_set(record_json, '$.state', 'cancelled', '$.slotHeld', json('false'),
+                  '$.queueReason', 'moved', '$.revision', revision + 1, '$.updatedAt', ${now})
+              WHERE work_item_id = ${source.id} AND revision = ${source.revision}
+                AND state = 'queued' AND worker_thread_id IS NULL
+              RETURNING work_item_id
+            `;
+            if (cancelled.length === 0)
+              return yield* Effect.fail(conflict("Hub work changed. Reload and retry."));
+            const [position] = yield* sql<{ readonly taskIndex: number | null }>`
+              SELECT MAX(task_index) AS "taskIndex" FROM project_agent_work_items
+              WHERE project_id = ${destination.projectId} AND scope_key = ${destination.scopeKey}
+            `;
+            const stored = { ...destination, taskIndex: (position?.taskIndex ?? -1) + 1 };
+            yield* sql`
+              INSERT INTO project_agent_work_items
+                (work_item_id, project_id, scope_key, task_index, state, worker_thread_id, slot_held, revision, record_json)
+              VALUES (${stored.id}, ${stored.projectId}, ${stored.scopeKey}, ${stored.taskIndex},
+                ${stored.state}, ${stored.workerThreadId}, ${stored.slotHeld ? 1 : 0}, ${stored.revision}, ${JSON.stringify(stored)})
+            `;
+            return { item: stored, replayed: false };
+          }),
+        )
+        .pipe(Effect.mapError(storageError)),
+
     deleteProject: (projectId) =>
       sql
         .withTransaction(

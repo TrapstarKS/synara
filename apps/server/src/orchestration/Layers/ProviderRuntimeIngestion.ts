@@ -4,7 +4,7 @@ import {
 } from "../../computer/computerTurnTiming.ts";
 import {
   type AssistantDeliveryMode,
-  CLAUDE_CODE_EFFORT_OPTIONS,
+  CLAUDE_API_EFFORT_OPTIONS,
   CommandId,
   EventId,
   isToolLifecycleItemType,
@@ -125,9 +125,15 @@ import {
 import {
   ProviderRuntimeIngestionService,
   type ProviderRuntimeIngestionShape,
+  type RepeatedFailureSuspicion,
 } from "../Services/ProviderRuntimeIngestion.ts";
 import {
+  RepeatedFailureGuard,
+  type RepeatedFailureEvent,
+} from "../../provider/repeatedFailureGuard.ts";
+import {
   projectProviderRuntimeActivities,
+  projectRepeatedFailureActivity,
   providerActivityUpdateDedupeKey,
   providerActivityUpdateFingerprint,
   readableReasoningDetail,
@@ -360,6 +366,24 @@ function withParentInstanceId(
     return selection;
   }
   return { ...selection, instanceId } as ModelSelection;
+}
+
+// A native child's resolved model replaces its model only. Options are
+// model-specific (fastMode, context window, ...) and may have been inherited,
+// so only the child's own effort survives the switch.
+function subagentModelUpdateSelection(selection: ModelSelection, model: string): ModelSelection {
+  const instanceId = readModelSelectionProviderInstanceId(selection);
+  // Only the Claude adapter reports a resolved child model.
+  const options =
+    selection.provider === "claudeAgent" && selection.options?.effort
+      ? { effort: selection.options.effort }
+      : undefined;
+  return {
+    provider: selection.provider,
+    ...(instanceId !== undefined ? { instanceId } : {}),
+    model,
+    ...(options ? { options } : {}),
+  } as ModelSelection;
 }
 
 /**
@@ -905,7 +929,46 @@ export function selectProviderRuntimeJournalStream(input: {
   );
 }
 
+// Repeated-failure tracking (FAST-12) for providers without a native hook;
+// Claude denies repeats in its own PreToolUse hook (FAST-11).
+const FAILURE_OUTPUT_KEYS = ["error", "aggregatedOutput", "stderr", "output"] as const;
+
+function itemFailureOutput(data: unknown): string {
+  const records = [data, (data as { item?: unknown } | null | undefined)?.item];
+  for (const record of records) {
+    if (!record || typeof record !== "object") continue;
+    for (const key of FAILURE_OUTPUT_KEYS) {
+      const value = (record as Record<string, unknown>)[key];
+      if (typeof value === "string" && value.trim()) return value;
+      const message = (value as { message?: unknown } | null | undefined)?.message;
+      if (typeof message === "string" && message.trim()) return message;
+    }
+  }
+  return "";
+}
+
+function repeatedFailureEventFor(event: ProviderRuntimeEvent): RepeatedFailureEvent | null {
+  if (event.type !== "item.completed" || event.provider === "claudeAgent") return null;
+  const { itemType, status, title, detail, data } = event.payload;
+  if (!isToolLifecycleItemType(itemType) || status === "declined" || status === "inProgress") {
+    return null;
+  }
+  const target = `${title ?? ""}\n${detail ?? ""}`;
+  // A completed edit is progress (a red test with an edit between attempts must not fire).
+  if (status !== "failed")
+    return { kind: itemType, target, ok: true, mutating: itemType === "file_change" };
+  return { kind: itemType, target, ok: false, error: itemFailureOutput(data) };
+}
+
 const make = Effect.gen(function* () {
+  const repeatedFailureByThread = new Map<
+    ThreadId,
+    {
+      readonly turnId: TurnId;
+      readonly guard: RepeatedFailureGuard;
+      suspicion: RepeatedFailureSuspicion | null;
+    }
+  >();
   const orchestrationEngine = yield* OrchestrationEngineService;
   const serverConfig = yield* ServerConfig;
   const managedAttachmentRepository = yield* ManagedAttachmentRepository;
@@ -2678,14 +2741,17 @@ const make = Effect.gen(function* () {
                 };
               }
               if (parentSelection.provider === "claudeAgent") {
+                // A Claude child never inherits the parent's options (effort,
+                // fastMode, ...). Its effort is its own validated one (worker
+                // tier included), kept across model-only updates; its other
+                // options carry over only while the model is unchanged.
+                const ownPrevious =
+                  previousSelection?.provider === "claudeAgent" ? previousSelection : undefined;
+                const matching = ownPrevious?.model === model ? ownPrevious : undefined;
                 const effort =
-                  CLAUDE_CODE_EFFORT_OPTIONS.find((value) => value === identity.effort) ??
-                  (previousSelection?.provider === "claudeAgent"
-                    ? previousSelection.options?.effort
-                    : undefined);
+                  CLAUDE_API_EFFORT_OPTIONS.find((value) => value === identity.effort) ??
+                  ownPrevious?.options?.effort;
                 if (!observedModel && !effort) return undefined;
-                const matching =
-                  matchingSelection?.provider === "claudeAgent" ? matchingSelection : undefined;
                 return {
                   ...matching,
                   provider: "claudeAgent",
@@ -2700,6 +2766,13 @@ const make = Effect.gen(function* () {
               );
             })(),
           );
+
+          // Without a resolved selection the child runs the parent's provider
+          // and model, but never inherits the parent's options.
+          const childDefaultModelSelection = withParentInstanceId(parentThread.modelSelection, {
+            provider: parentThread.modelSelection.provider,
+            model: parentThread.modelSelection.model,
+          } as ModelSelection)!;
 
           if (Option.isNone(existingThread)) {
             // The read above hides soft-deleted threads, but `thread.create` is
@@ -2772,7 +2845,7 @@ const make = Effect.gen(function* () {
                 role: identity?.role,
                 prompt: identity?.prompt,
               }),
-              modelSelection: resolvedModelSelection ?? parentThread.modelSelection,
+              modelSelection: resolvedModelSelection ?? childDefaultModelSelection,
               runtimeMode: parentThread.runtimeMode,
               interactionMode: parentThread.interactionMode,
               envMode: parentThread.envMode,
@@ -2869,7 +2942,7 @@ const make = Effect.gen(function* () {
                 subagentAgentId: identity?.agentId ?? null,
                 subagentNickname: identity?.nickname ?? null,
                 subagentRole: identity?.role ?? null,
-                modelSelection: resolvedModelSelection ?? parentThread.modelSelection,
+                modelSelection: resolvedModelSelection ?? childDefaultModelSelection,
                 latestTurn: null,
                 messages: [],
                 proposedPlans: [],
@@ -3017,6 +3090,47 @@ const make = Effect.gen(function* () {
       // proves no particular turn ended. It must not fall back to the active
       // turn for any turn-scoped cleanup (messages, reasoning, tool rows).
       const isAmbiguousTerminal = terminalApplicability?.reason === "ambiguous-missing-turn-id";
+      const repeatedFailureEvent = rawEventTurnId ? repeatedFailureEventFor(event) : null;
+      if (repeatedFailureEvent && rawEventTurnId) {
+        let tracked = repeatedFailureByThread.get(thread.id);
+        if (tracked?.turnId !== rawEventTurnId) {
+          tracked = { turnId: rawEventTurnId, guard: new RepeatedFailureGuard(), suspicion: null };
+          repeatedFailureByThread.set(thread.id, tracked);
+        }
+        const result = tracked.guard.record(repeatedFailureEvent);
+        if (result.suspicious && result.signature) {
+          const isNewSignature = tracked.suspicion?.signature !== result.signature;
+          tracked.suspicion = {
+            turnId: rawEventTurnId,
+            signature: result.signature,
+            count: result.count,
+          };
+          // One visible notice per signature per turn (FAST-14). Replay of
+          // already-accepted events rebuilds the guard but must not re-append it.
+          if (isNewSignature && !rebuildAcceptedProgress) {
+            const activity = projectRepeatedFailureActivity(
+              event,
+              tracked.suspicion,
+              runtimeSequence,
+            );
+            yield* orchestrationEngine.dispatch({
+              type: "thread.activity.append",
+              commandId: providerCommandId(event, "repeated-failure-notice"),
+              threadId: thread.id,
+              activity,
+              createdAt: activity.createdAt,
+            });
+          }
+        }
+      }
+      if (
+        isTerminalTurnEvent &&
+        !isAmbiguousTerminal &&
+        (eventTurnId === undefined ||
+          repeatedFailureByThread.get(thread.id)?.turnId === eventTurnId)
+      ) {
+        repeatedFailureByThread.delete(thread.id);
+      }
       if (event.type === "turn.started" && rawEventTurnId) {
         yield* Cache.set(finalizedTurnKeys, providerTurnKey(thread.id, rawEventTurnId), false);
       }
@@ -4203,7 +4317,7 @@ const make = Effect.gen(function* () {
             type: "thread.meta.update",
             commandId: providerCommandId(event, "subagent-thread-model-update", thread.id),
             threadId: thread.id,
-            modelSelection: { ...thread.modelSelection, model: resolvedModel },
+            modelSelection: subagentModelUpdateSelection(thread.modelSelection, resolvedModel),
           });
         }
       }
@@ -5012,6 +5126,8 @@ const make = Effect.gen(function* () {
     start,
     reconcileSettledOpenTurns,
     drain: drainThroughCurrentHighWater,
+    repeatedFailureSuspicion: (threadId) =>
+      Effect.sync(() => repeatedFailureByThread.get(threadId)?.suspicion ?? null),
   } satisfies ProviderRuntimeIngestionShape;
 });
 

@@ -10,6 +10,7 @@ import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { expect } from "vitest";
 
 import { SqlitePersistenceMemory } from "../persistence/Layers/Sqlite.ts";
+import { makeNoticeRepository } from "./noticeRepository.ts";
 import { makeThreadCoordination } from "./threadCoordination.ts";
 
 const now = "2026-10-01T10:00:00.000Z";
@@ -108,6 +109,25 @@ layer("thread coordination views", (it) => {
         accepted: false,
       });
       expect((yield* h.service.list({ threadId: h.caller })).waits).toHaveLength(0);
+    }),
+  );
+
+  it.effect("a panel-cancelled wait leaves one notice", () =>
+    Effect.gen(function* () {
+      const h = yield* harness("panel-notice");
+      const notices = yield* makeNoticeRepository;
+      expect(yield* h.service.cancelWait({ threadId: h.caller, waitId: h.waitId })).toEqual({
+        accepted: true,
+      });
+      expect(yield* h.service.cancelWait({ threadId: h.caller, waitId: h.waitId })).toEqual({
+        accepted: false,
+      });
+      const pending = yield* notices.listPending(h.caller);
+      expect(pending.map((notice) => notice.dedupeKey)).toEqual([`wait:${h.waitId}:cancelled`]);
+      expect(JSON.parse(pending[0]!.payloadJson)).toEqual({
+        waitId: h.waitId,
+        reason: "the user cancelled the wait from the coordination panel",
+      });
     }),
   );
 
