@@ -3452,6 +3452,11 @@ const makeWsRpcHandlersLayer = () =>
             projectAgentService.unlinkProject(input, { kind: "user" }),
             "Failed to unlink repository",
           ),
+        [WS_METHODS.projectAgentMoveThreadToHub]: (input) =>
+          rpcEffect(
+            projectAgentService.moveThreadToHub(input, { kind: "user" }),
+            "Failed to move the thread to the hub",
+          ),
         [WS_METHODS.projectAgentPauseGroup]: (input) =>
           requireWsOwnerSession.pipe(
             Effect.andThen(

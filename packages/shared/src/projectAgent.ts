@@ -232,3 +232,11 @@ export function decodeProjectAgentListCursor(cursor: string | undefined): {
     return null;
   }
 }
+
+/** User message a hub's coordinator receives when a thread is handed to the hub. */
+export function hubPickupMessageText(sourceThread: {
+  readonly id: string;
+  readonly title: string | null | undefined;
+}): string {
+  return `A thread was handed to this hub for you to pick up: "${sourceThread.title ?? "Untitled thread"}" (thread id ${sourceThread.id}). Use synara_read_thread to read it and continue the work it was doing.`;
+}

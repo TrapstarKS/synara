@@ -18,6 +18,8 @@ import type {
   ProjectAgentRememberInput,
   ProjectAgentRememberResult,
   ProjectAgentUnlinkProjectInput,
+  ProjectAgentMoveThreadToHubInput,
+  ProjectAgentMoveThreadToHubResult,
   ProjectAgentContextPacket,
   ProjectAgentCreateTaskInput,
   ProjectAgentExcludeThreadInput,
@@ -88,6 +90,10 @@ export interface ProjectAgentServiceShape {
     input: ProjectAgentUnlinkProjectInput,
     principal: ProjectAgentPrincipal,
   ) => Effect.Effect<ProjectAgentOverview, ProjectAgentServiceError>;
+  readonly moveThreadToHub: (
+    input: ProjectAgentMoveThreadToHubInput,
+    principal: ProjectAgentPrincipal,
+  ) => Effect.Effect<ProjectAgentMoveThreadToHubResult, ProjectAgentServiceError>;
   readonly linkRepository: (
     input: ProjectAgentLinkRepositoryInput,
     principal: ProjectAgentPrincipal,

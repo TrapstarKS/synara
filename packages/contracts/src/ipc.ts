@@ -135,6 +135,8 @@ import type {
   ProjectAgentConfigureInput,
   ProjectAgentLinkProjectInput,
   ProjectAgentUnlinkProjectInput,
+  ProjectAgentMoveThreadToHubInput,
+  ProjectAgentMoveThreadToHubResult,
   ProjectAgentExportDocumentsInput,
   ProjectAgentExportDocumentsResult,
   ProjectAgentGetOverviewInput,
@@ -1839,6 +1841,9 @@ export interface NativeApi {
     configure: (input: ProjectAgentConfigureInput) => Promise<ProjectAgentOverview>;
     linkProject: (input: ProjectAgentLinkProjectInput) => Promise<ProjectAgentOverview>;
     unlinkProject: (input: ProjectAgentUnlinkProjectInput) => Promise<ProjectAgentOverview>;
+    moveThreadToHub: (
+      input: ProjectAgentMoveThreadToHubInput,
+    ) => Promise<ProjectAgentMoveThreadToHubResult>;
     startGoal: (input: ProjectAgentStartGoalInput) => Promise<ProjectGoal>;
     updateGoal: (input: ProjectAgentUpdateGoalInput) => Promise<ProjectGoal>;
     pauseGoal: (input: ProjectAgentGoalControlInput) => Promise<ProjectGoal>;

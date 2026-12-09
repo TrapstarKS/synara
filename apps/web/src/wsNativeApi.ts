@@ -1096,6 +1096,7 @@ export function createWsNativeApi(): NativeApi {
       configure: (input) => executionRequest(WS_METHODS.projectAgentConfigure, input),
       linkProject: (input) => executionRequest(WS_METHODS.projectAgentLinkProject, input),
       unlinkProject: (input) => executionRequest(WS_METHODS.projectAgentUnlinkProject, input),
+      moveThreadToHub: (input) => executionRequest(WS_METHODS.projectAgentMoveThreadToHub, input),
       pauseGroup: (input) => executionRequest(WS_METHODS.projectAgentPauseGroup, input),
       resumeGroup: (input) => executionRequest(WS_METHODS.projectAgentResumeGroup, input),
       archiveGroup: (input) => executionRequest(WS_METHODS.projectAgentArchiveGroup, input),
