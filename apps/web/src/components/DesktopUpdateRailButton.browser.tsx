@@ -7,7 +7,10 @@ import { page, userEvent } from "vitest/browser";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { render } from "vitest-browser-react";
 
-const desktopUpdateStatus = vi.hoisted(() => ({ read: null as null | (() => Promise<unknown>) }));
+const desktopUpdateStatus = vi.hoisted(() => ({
+  read: null as null | (() => Promise<unknown>),
+  prepareQuitResume: null as null | ((input: unknown) => Promise<unknown>),
+}));
 vi.mock("~/nativeApi", async (importOriginal) => {
   const actual = await importOriginal<typeof import("~/nativeApi")>();
   return {
@@ -15,7 +18,13 @@ vi.mock("~/nativeApi", async (importOriginal) => {
     readNativeApi: () => {
       const read = desktopUpdateStatus.read;
       if (!read) return actual.readNativeApi();
-      return { server: { getDesktopUpdateStatus: read } };
+      return {
+        server: { getDesktopUpdateStatus: read },
+        orchestration: {
+          prepareQuitResume: desktopUpdateStatus.prepareQuitResume,
+          dispatchCommand: async () => undefined,
+        },
+      };
     },
   };
 });
@@ -37,6 +46,7 @@ import { serverQueryKeys } from "~/lib/serverReactQuery";
 import { resolveTasksSurfaceSlot } from "~/sidebarNavOrdering";
 import { useDesktopUpdateInstallWhenIdle } from "~/hooks/useDesktopUpdateInstallWhenIdle";
 import type { SidebarThreadSummary } from "~/types";
+import { QUIT_RESUME_PREPARE_TIMEOUT_MS } from "~/lib/runningChatsQuitConfirmation";
 import { useStore } from "~/store";
 import {
   AppRail,
@@ -47,6 +57,7 @@ import {
 } from "./AppRail";
 import { AppRailUsage } from "./AppRailUsage";
 import { DesktopUpdateRailButton } from "./DesktopUpdateRailButton";
+import { restartWithRunningChatsResume } from "./RunningChatsQuitCoordinator";
 import { SidebarIconButton } from "./SidebarIconButton";
 
 const initial: DesktopUpdateState = {
@@ -71,6 +82,7 @@ const initial: DesktopUpdateState = {
 const previousFont = document.documentElement.style.getPropertyValue("--app-font-size-ui-2xs");
 afterEach(() => {
   desktopUpdateStatus.read = null;
+  desktopUpdateStatus.prepareQuitResume = null;
   useStore.setState(useStore.getInitialState(), true);
   vi.restoreAllMocks();
   if (previousFont)
@@ -323,7 +335,13 @@ describe("desktop update rail control", () => {
       }));
     }
 
-    function Fixture({ installNow }: { installNow: () => void }) {
+    function Fixture({
+      installNow,
+      withResume = false,
+    }: {
+      installNow: () => void;
+      withResume?: boolean;
+    }) {
       const idle = useDesktopUpdateInstallWhenIdle(installNow);
       return (
         <DesktopUpdateRailButton
@@ -331,7 +349,9 @@ describe("desktop update rail control", () => {
           installing={false}
           onClick={() => void idle.requestInstall()}
           waitingForAgents={idle.waitingForAgents}
-          onRestartNow={idle.restartNow}
+          onRestartNow={
+            withResume ? () => void restartWithRunningChatsResume(idle.restartNow) : idle.restartNow
+          }
         />
       );
     }
@@ -397,6 +417,54 @@ describe("desktop update rail control", () => {
           .click();
         await page.getByRole("menuitem", { name: "Restart now", exact: true }).click();
         expect(installNow).toHaveBeenCalledOnce();
+      } finally {
+        await screen.unmount();
+      }
+    });
+
+    async function clickRestartNow(count: number) {
+      await clickInstall();
+      await page
+        .getByRole("button", { name: `Update waits for ${count} agents to finish`, exact: true })
+        .click();
+      await page.getByRole("menuitem", { name: "Restart now", exact: true }).click();
+    }
+
+    it("restart now prepares resume within timeout", async () => {
+      const order: string[] = [];
+      const installNow = vi.fn(() => order.push("install"));
+      desktopUpdateStatus.prepareQuitResume = vi.fn(async () => {
+        order.push("prepare");
+      });
+      setRunningChats(2);
+      serverReports(true, 2);
+      const screen = await render(<Fixture installNow={installNow} withResume />);
+      try {
+        await clickRestartNow(2);
+        await vi.waitFor(() => expect(installNow).toHaveBeenCalledOnce());
+        expect(order).toEqual(["prepare", "install"]);
+        expect(desktopUpdateStatus.prepareQuitResume).toHaveBeenCalledWith(
+          expect.objectContaining({ threadIds: ["thread-0", "thread-1"] }),
+        );
+      } finally {
+        await screen.unmount();
+      }
+    });
+
+    it("restart now installs anyway when the resume prepare hangs", async () => {
+      const installNow = vi.fn();
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      desktopUpdateStatus.prepareQuitResume = vi.fn(() => new Promise(() => {}));
+      setRunningChats(2);
+      serverReports(true, 2);
+      const screen = await render(<Fixture installNow={installNow} withResume />);
+      try {
+        await clickRestartNow(2);
+        expect(installNow).not.toHaveBeenCalled();
+        await vi.waitFor(() => expect(installNow).toHaveBeenCalledOnce(), {
+          timeout: QUIT_RESUME_PREPARE_TIMEOUT_MS + 1000,
+        });
+        expect(warn).toHaveBeenCalledOnce();
       } finally {
         await screen.unmount();
       }
