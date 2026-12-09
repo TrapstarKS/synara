@@ -531,6 +531,8 @@ const ACTIVITY_PRIORITY_TIER_BY_STATUS: Record<
   "In Background": "working",
   Reconnecting: null,
   Offline: null,
+  // Another thread is doing the work; nothing here waits on the user.
+  "Waiting on Thread": "working",
 };
 
 const ACTIVITY_PRIORITY_TIER_RANK: Record<ActivityPriorityTier, number> = {

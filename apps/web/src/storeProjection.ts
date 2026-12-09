@@ -156,6 +156,9 @@ function toThreadShell(thread: Thread): ThreadShell {
     ...(thread.latestReplyPreview !== undefined
       ? { latestReplyPreview: thread.latestReplyPreview }
       : {}),
+    ...(thread.waitingOnChildren !== undefined
+      ? { waitingOnChildren: thread.waitingOnChildren }
+      : {}),
     ...(thread.pendingInteractions !== undefined
       ? { pendingInteractions: thread.pendingInteractions }
       : {}),
@@ -402,7 +405,8 @@ function sidebarThreadSummariesEqual(
     deepEqualJson(left.pullRequests ?? [], right.pullRequests ?? []) &&
     (left.handoff ?? null) === (right.handoff ?? null) &&
     deepEqualJson(left.usageLimitRecovery ?? null, right.usageLimitRecovery ?? null) &&
-    left.latestReplyPreview === right.latestReplyPreview
+    left.latestReplyPreview === right.latestReplyPreview &&
+    deepEqualJson(left.waitingOnChildren ?? null, right.waitingOnChildren ?? null)
   );
 }
 
@@ -460,6 +464,9 @@ function buildSidebarThreadSummary(
     usageLimitRecovery: thread.usageLimitRecovery ?? null,
     ...(thread.latestReplyPreview !== undefined
       ? { latestReplyPreview: thread.latestReplyPreview }
+      : {}),
+    ...(thread.waitingOnChildren !== undefined
+      ? { waitingOnChildren: thread.waitingOnChildren }
       : {}),
   };
   if (previous && sidebarThreadSummariesEqual(previous, nextSummary)) {

@@ -1421,6 +1421,17 @@ export const OrchestrationThreadShell = Schema.Struct({
    * assistant message finishes, never per streamed delta.
    */
   latestReplyPreview: Schema.optional(Schema.String),
+  /**
+   * Server-derived: threads this thread's active gateway wait (`synara_await_threads`, state
+   * `waiting`) still waits on, in wait-registration order. Absent when there is no such wait,
+   * when every target already finished, and from older servers.
+   */
+  waitingOnChildren: Schema.optional(Schema.Array(ThreadId)),
+  /**
+   * Server-derived: the waited-on thread from `waitingOnChildren` whose pending approval or
+   * question is oldest. Absent when no waited-on thread is blocked on the user.
+   */
+  blockedOnChild: Schema.optional(ThreadId),
 });
 export type OrchestrationThreadShell = typeof OrchestrationThreadShell.Type;
 

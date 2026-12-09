@@ -58,7 +58,7 @@ export interface DevicesThreadsInput {
   computerFilter?: string | null;
   /** Projects to keep (see `resolveActivityScope`), or null for all projects. */
   projectFilterIds?: ReadonlySet<ProjectId> | null;
-  /** Threads waiting on another thread (filled once the shell carries it). */
+  /** Threads waiting on another thread; defaults to the shell's `waitingOnChildren`. */
   isWaitingOnThread?: (thread: SidebarThreadSummary) => boolean;
   /** Last time each thread was seen working; see `rememberWorkingThreads`. */
   lastWorkingAtMsByThreadId?: ReadonlyMap<ThreadId, number>;
@@ -68,6 +68,13 @@ export interface DevicesThreadsInput {
 
 function emptyCounts(): DevicesThreadCounts {
   return { needsYou: 0, working: 0, waiting: 0, unseenCompleted: 0, idle: 0, total: 0 };
+}
+
+/** True while the thread's active gateway wait still has unfinished targets. */
+export function isThreadWaitingOnThread(
+  thread: Pick<SidebarThreadSummary, "waitingOnChildren">,
+): boolean {
+  return (thread.waitingOnChildren?.length ?? 0) > 0;
 }
 
 export function resolveDevicesThreadState(
@@ -80,7 +87,7 @@ export function resolveDevicesThreadState(
   const group = resolveActivityStatusGroup(thread);
   if (group === "attention") return "needsYou";
   if (group === "running") return "working";
-  if (options.isWaitingOnThread?.(thread)) return "waiting";
+  if ((options.isWaitingOnThread ?? isThreadWaitingOnThread)(thread)) return "waiting";
   const lastWorkingAtMs = options.lastWorkingAtMsByThreadId?.get(thread.id);
   if (
     lastWorkingAtMs !== undefined &&

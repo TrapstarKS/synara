@@ -579,7 +579,8 @@ export interface ThreadStatusPill {
     | "Reminder"
     | "Usage Limit"
     | "Reconnecting"
-    | "Offline";
+    | "Offline"
+    | "Waiting on Thread";
   colorClass: string;
   dotClass: string;
   pulse: boolean;
@@ -593,6 +594,8 @@ export interface ThreadStatusPill {
   resetAt?: string;
   /** Set when the pill reports the owning computer's link (a paired peer), not the thread. */
   peerState?: PeerConnectionState;
+  /** The threads a "Waiting on Thread" status waits on, in wait order. */
+  waitingOnThreadIds?: ReadonlyArray<ThreadId>;
 }
 
 /**
@@ -640,6 +643,7 @@ export const THREAD_STATUS_LABEL_KEYS: Record<ThreadStatusPill["label"], string>
   "Usage Limit": "workspace:threadStatusUsageLimit",
   Reconnecting: "workspace:peerState_reconnecting",
   Offline: "workspace:peerState_offline",
+  "Waiting on Thread": "workspace:threadStatusWaitingOnThread",
 };
 
 const THREAD_STATUS_PRIORITY: Record<ThreadStatusPill["label"], number> = {
@@ -653,6 +657,7 @@ const THREAD_STATUS_PRIORITY: Record<ThreadStatusPill["label"], number> = {
   "Preparing worktree": 3,
   "Plan Ready": 2,
   "In Background": 2,
+  "Waiting on Thread": 2,
   Reminder: 2,
   Reconnecting: 3,
   Completed: 1,
@@ -673,7 +678,31 @@ type ThreadStatusInput = Pick<
   snoozedUntil?: string | null | undefined;
   snoozeReminderAt?: string | null | undefined;
   usageLimitRecovery?: Thread["usageLimitRecovery"] | undefined;
+  waitingOnChildren?: Thread["waitingOnChildren"] | undefined;
 };
+
+/**
+ * The text for a "Waiting on Thread" status: names the first waited-on thread when its title is
+ * known and counts the rest. Shared by the row glyph and any other surface that shows the wait.
+ */
+export function describeWaitingOnThreadStatus(
+  waitingOnThreadIds: ReadonlyArray<ThreadId>,
+  titleOf: (threadId: ThreadId) => string | null | undefined,
+):
+  | { key: "workspace:threadStatusWaitingOnThread" }
+  | { key: "workspace:threadStatusWaitingOnNamedThread"; values: { title: string } }
+  | {
+      key: "workspace:threadStatusWaitingOnNamedThreads";
+      values: { title: string; count: number };
+    } {
+  const firstId = waitingOnThreadIds[0];
+  const title = firstId === undefined ? "" : (titleOf(firstId)?.trim() ?? "");
+  if (title.length === 0) return { key: "workspace:threadStatusWaitingOnThread" };
+  const others = waitingOnThreadIds.length - 1;
+  return others > 0
+    ? { key: "workspace:threadStatusWaitingOnNamedThreads", values: { title, count: others } }
+    : { key: "workspace:threadStatusWaitingOnNamedThread", values: { title } };
+}
 
 /** An armed usage-limit wait that has not started resuming: the thread is blocked until reset. */
 export function hasWaitingUsageLimit(thread: {
@@ -1089,6 +1118,20 @@ export function resolveThreadStatusPill(input: {
       dotClass: "bg-sky-500 dark:bg-sky-300/80",
       pulse: true,
       dismissible: false,
+    };
+  }
+
+  // Agent-to-agent waits (synara_await_threads) are not the user's to answer, so they sit
+  // with background work rather than with approvals and questions.
+  const waitingOnThreadIds = thread.waitingOnChildren ?? [];
+  if (!isThreadActivelyWorking(thread) && waitingOnThreadIds.length > 0) {
+    return {
+      label: "Waiting on Thread",
+      colorClass: "text-teal-600 dark:text-teal-300/90",
+      dotClass: "bg-teal-500 dark:bg-teal-300/90",
+      pulse: false,
+      dismissible: false,
+      waitingOnThreadIds,
     };
   }
 
