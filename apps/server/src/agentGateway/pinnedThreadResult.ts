@@ -15,6 +15,14 @@ import { summarizeOrchestraWorkerText, summarizeWaitThreadText } from "./threadS
 import { ToolInputError } from "./toolInput.ts";
 import { GatewayToolError } from "./toolRuntime.ts";
 
+// ORQ-27 reads these to tell a cancelled worker from one the user interrupted.
+export const AWAITED_TASK_DELETED = "Awaited task was deleted.";
+export const AWAITED_RUN_UNAVAILABLE = "Awaited run is no longer available.";
+export const AWAITED_QUEUED_TASK_CANCELLED =
+  "Awaited queued task was cancelled or removed before provider start.";
+export const AWAITED_TASK_CANCELLED_BEFORE_START =
+  "Awaited task was cancelled before provider start.";
+
 export interface PinnedThreadTarget {
   readonly threadId: string;
   readonly runId: string | null;
@@ -219,7 +227,7 @@ export const makePinnedThreadResultReader = (
             readThread: { tool: "synara_read_thread", arguments: { threadId } },
           };
         };
-        if (!child) return result("interrupted", pin.runId, "Awaited task was deleted.");
+        if (!child) return result("interrupted", pin.runId, AWAITED_TASK_DELETED);
         if (pin.runId === null && pin.messageId === null) {
           return yield* Effect.fail(
             new ToolInputError("An awaited task needs a run or message ID."),
@@ -244,7 +252,7 @@ export const makePinnedThreadResultReader = (
                 )[0];
         if (!turn || turn.turnId === null) {
           if (pin.runId !== null) {
-            return result("interrupted", pin.runId, "Awaited run is no longer available.");
+            return result("interrupted", pin.runId, AWAITED_RUN_UNAVAILABLE);
           }
           const queued = (yield* sql<{ cancelled: number; removed: number; stopped: number }>`
             SELECT
@@ -273,11 +281,7 @@ export const makePinnedThreadResultReader = (
                 WHERE thread_id = ${threadId} AND message_id = ${pin.messageId})
           `)[0];
           if (queued && (queued.cancelled === 1 || queued.removed === 1 || queued.stopped === 1)) {
-            return result(
-              "interrupted",
-              null,
-              "Awaited queued task was cancelled or removed before provider start.",
-            );
+            return result("interrupted", null, AWAITED_QUEUED_TASK_CANCELLED);
           }
           if (!(yield* dependencies.repository.isOutputSettled(threadId))) return null;
           const failure =
@@ -308,11 +312,7 @@ export const makePinnedThreadResultReader = (
             ORDER BY terminal.sequence LIMIT 1
           `)[0];
           if (cancelled) {
-            return result(
-              "interrupted",
-              pin.runId,
-              "Awaited task was cancelled before provider start.",
-            );
+            return result("interrupted", pin.runId, AWAITED_TASK_CANCELLED_BEFORE_START);
           }
           return null;
         }
@@ -374,7 +374,7 @@ export const makePinnedThreadResultReader = (
         const detail = Option.getOrUndefined(
           yield* dependencies.snapshotQuery.getThreadDetailById(threadId),
         );
-        if (!detail) return result("interrupted", turn.turnId, "Awaited task was deleted.");
+        if (!detail) return result("interrupted", turn.turnId, AWAITED_TASK_DELETED);
         const messages = detail.messages.filter(
           (message) => message.role === "assistant" && message.turnId === turn.turnId,
         );

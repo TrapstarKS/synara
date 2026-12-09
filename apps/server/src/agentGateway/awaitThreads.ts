@@ -45,6 +45,11 @@ import {
   renderThreadResultLines,
   USER_WROTE_AFTER_WAIT,
 } from "./threadSummary.ts";
+import {
+  makeOrchestraChildStateReader,
+  orchestraStateNote,
+  type OrchestraTerminalState,
+} from "./orchestraChildState.ts";
 import { errorText } from "./toolInput.ts";
 import {
   GatewayToolError,
@@ -74,6 +79,11 @@ const waitTargetLine = (target: WaitTarget, title: string | null) =>
       }
     : { threadId: target.pin.threadId, title, state: null };
 
+interface OrchestraWorkerOutcome {
+  readonly state: OrchestraTerminalState;
+  readonly note: string;
+}
+
 interface OrchestraWorkerShell {
   readonly title: string;
   readonly modelSelection: { readonly provider: string; readonly model: string };
@@ -97,6 +107,7 @@ const renderWaitResults = (
   targets: ReadonlyArray<WaitTarget>,
   titleOf: (threadId: string) => string | null,
   workers: ReadonlyMap<string, OrchestraWorkerShell>,
+  outcomes: ReadonlyMap<string, OrchestraWorkerOutcome> = new Map(),
 ): string[] => {
   const others = targets.filter((target) => !workers.has(target.pin.threadId));
   const workerTargets = targets.filter((target) => workers.has(target.pin.threadId));
@@ -121,7 +132,10 @@ const renderWaitResults = (
                 provider: shell.modelSelection.provider,
                 model: shell.modelSelection.model,
                 effort: null,
-                state: target.result ? orchestraChildState(target.result.state) : "running",
+                // ORQ-27: the typed end state (user interruption vs cancellation) wins.
+                state:
+                  outcomes.get(target.pin.threadId)?.state ??
+                  (target.result ? orchestraChildState(target.result.state) : "running"),
                 resultText: target.result?.summary ?? null,
                 error: target.result?.error ?? null,
               };
@@ -341,6 +355,7 @@ export const makeAwaitThreads = (input: {
       repository: input.completionRepository,
     });
     const pinTarget = yield* makeThreadTargetPinner(input);
+    const readOrchestraChildState = yield* makeOrchestraChildStateReader;
 
     const tool: ToolEntry = {
       requiredCapability: "thread:write",
@@ -748,6 +763,24 @@ export const makeAwaitThreads = (input: {
           const caller = Option.getOrNull(yield* input.snapshotQuery.getThreadShellById(threadId));
           if (!caller) return;
           const auto = awaitIsAuto(row.requestJson);
+          // ORQ-27: Orchestra workers report a typed end state and Synara's reason.
+          const workerOutcomes = new Map<string, OrchestraWorkerOutcome>();
+          for (const target of savedTargets) {
+            if (!target.result) continue;
+            const child = Option.getOrNull(
+              yield* input.snapshotQuery.getThreadShellById(target.result.threadId),
+            );
+            if (child?.orchestraRole !== "worker") continue;
+            const state = yield* readOrchestraChildState(target.result);
+            workerOutcomes.set(target.result.threadId, {
+              state,
+              note: orchestraStateNote(state, target.result.summary),
+            });
+          }
+          const workerNotes = [...workerOutcomes].map(
+            ([childId, outcome]) =>
+              `Orchestra worker ${childId} ended ${outcome.state}: ${outcome.note}`,
+          );
           const userWroteAfter = (yield* guard.userWroteAfter(
             threadId,
             preconditionFor(row, callerTurnId),
@@ -772,11 +805,13 @@ export const makeAwaitThreads = (input: {
           const text = titles
             ? [
                 "Synara child thread update: one or more threads you created finished. Review the outcomes below and continue the existing user-authorized task. Synara keeps notifying you as the remaining children finish; do not poll or register waits for them. Use synara_orchestrator_status or synara_read_thread for more detail.",
+                ...workerNotes,
                 ...userWroteAfter,
                 ...renderWaitResults(
                   savedTargets,
                   (threadId) => titles.get(threadId) ?? null,
                   workers,
+                  workerOutcomes,
                 ),
               ].join("\n\n")
             : null;
@@ -796,8 +831,9 @@ export const makeAwaitThreads = (input: {
                         'This was an until="any" wait: the first finished target resumed this thread and the wait keeps tracking the rest. Targets listed as still running are not finished; Synara resumes this thread again when the next one finishes, so do not poll them or register a new wait for them.',
                       ]
                     : []),
+                  ...workerNotes,
                   ...userWroteAfter,
-                  ...renderWaitResults(savedTargets, () => null, workers),
+                  ...renderWaitResults(savedTargets, () => null, workers, workerOutcomes),
                   "Continue the existing user-authorized task. Report each outcome in at most five sentences, including failures and missing work. Name any decision the user must make. Do not start replacement work for a failed thread unless the task requires it, and do not repeat this wait merely because a target failed.",
                 ].join("\n\n"),
               attachments: [],

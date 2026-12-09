@@ -14,7 +14,6 @@ import { makeAwaitRepository } from "./awaitRepository.ts";
 import type { CompletionRepository } from "./completionRepository.ts";
 import {
   formatOrchestraResults,
-  type OrchestraChildState,
   orchestraTurnUsage,
 } from "./orchestraResult.ts";
 import {
@@ -23,6 +22,11 @@ import {
   makeNoticeRepository,
   WAIT_BLOCKED_NOTICE,
 } from "./noticeRepository.ts";
+import {
+  makeOrchestraChildStateReader,
+  orchestraStateNote,
+  type OrchestraTerminalState,
+} from "./orchestraChildState.ts";
 import { makePinnedThreadResultReader } from "./pinnedThreadResult.ts";
 import { modelSelectionEffort } from "./targetResolver.ts";
 import { deriveAgentThreadStatus } from "./threadSummary.ts";
@@ -37,8 +41,10 @@ export type OrchestraInlineWaitOutcome =
   | {
       /** The worker finished and this call owns its delivery. */
       readonly kind: "delivered";
-      readonly state: OrchestraChildState;
+      readonly state: OrchestraTerminalState;
       readonly text: string;
+      /** ORQ-27: Synara's reason for this end state, for the orchestrator. */
+      readonly note: string;
     }
   | {
       /** The worker is blocked on the owner; the continuation still delivers its result. */
@@ -49,13 +55,6 @@ export type OrchestraInlineWaitOutcome =
       /** Still running (or the continuation already owns it); the continuation delivers. */
       readonly kind: "running";
     };
-
-const childState = (result: SynaraWaitedThreadResult): OrchestraChildState =>
-  result.state === "error"
-    ? "failed"
-    : result.state === "interrupted"
-      ? "interrupted"
-      : "completed";
 
 export const clampOrchestraInlineWaitMs = (timeoutMs: number | undefined): number =>
   Math.min(
@@ -85,6 +84,7 @@ export const makeOrchestraInlineWait = (dependencies: {
   Effect.gen(function* () {
     const repository = yield* makeAwaitRepository;
     const notices = yield* makeNoticeRepository;
+    const childState = yield* makeOrchestraChildStateReader;
     const readResult = yield* makePinnedThreadResultReader({
       snapshotQuery: dependencies.snapshotQuery,
       projectionTurns: dependencies.projectionTurns,
@@ -116,8 +116,9 @@ export const makeOrchestraInlineWait = (dependencies: {
         const shell = Option.getOrUndefined(
           yield* dependencies.snapshotQuery.getThreadShellById(result.threadId),
         );
-        const state = childState(result);
+        const state = yield* childState(result);
         const turn = yield* readTurn(result);
+        const resultText = turn.text;
         const text = formatOrchestraResults([
           {
             threadId: result.threadId,
@@ -126,12 +127,17 @@ export const makeOrchestraInlineWait = (dependencies: {
             model: shell?.modelSelection.model ?? null,
             effort: shell ? (modelSelectionEffort(shell.modelSelection) ?? null) : null,
             state,
-            resultText: turn.text,
+            resultText,
             error: result.error,
             ...(turn.usage ? { usage: turn.usage } : {}),
           },
         ]);
-        return { kind: "delivered" as const, state, text };
+        return {
+          kind: "delivered" as const,
+          state,
+          text,
+          note: orchestraStateNote(state, resultText),
+        };
       });
 
     /** One pass: deliver, report a blocked worker, or null to keep waiting. */
