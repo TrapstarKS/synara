@@ -154,6 +154,7 @@ import {
   DecisionResolution,
   type DecisionRequester,
 } from "../../decisions/Services/DecisionResolution.ts";
+import { AgentesChatDecisionForwarder } from "../../decisions/forwardAgentesChat.ts";
 import { DecisionService } from "../../decisions/Services/DecisionService.ts";
 import { makeAgentGatewaySecretRequestTools } from "../secretRequestTools.ts";
 import {
@@ -1633,6 +1634,9 @@ export const makeAgentGateway = Effect.gen(function* () {
   const decisionResolution = Option.getOrUndefined(yield* Effect.serviceOption(DecisionResolution));
   const decisionRepository = Option.getOrUndefined(yield* Effect.serviceOption(DecisionRepository));
   const decisionService = Option.getOrUndefined(yield* Effect.serviceOption(DecisionService));
+  const decisionForwarder = Option.getOrUndefined(
+    yield* Effect.serviceOption(AgentesChatDecisionForwarder),
+  );
   // The caller's project and hub role, read from server state on every call.
   const decisionRequesterFor = (threadId: string) =>
     Effect.gen(function* () {
@@ -1657,12 +1661,17 @@ export const makeAgentGateway = Effect.gen(function* () {
           repository: decisionRepository,
           service: decisionService,
           requesterFor: decisionRequesterFor,
-          // The human card in the asking thread (DEC-19).
+          // The human card in the asking thread (DEC-19), and the same question in
+          // agentes.chat when the human resolver forwards there (DEC-22). Best effort each.
           onHumanPending: (record, detail) => {
             const command = decisionRequestedCommand(record, detail);
-            return command
+            const card = command
               ? orchestrationEngine.dispatch(command).pipe(Effect.ignore)
               : Effect.void;
+            const forward = decisionForwarder
+              ? decisionForwarder.forward(record).pipe(Effect.asVoid)
+              : Effect.void;
+            return card.pipe(Effect.andThen(forward));
           },
         })
       : [];

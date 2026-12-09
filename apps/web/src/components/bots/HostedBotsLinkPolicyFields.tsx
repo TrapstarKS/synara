@@ -29,6 +29,7 @@ import {
   LINK_POLICY_OWNER_NOTES_MAX,
   docPathIssue,
   isLinkPolicyGrantActive,
+  linkPolicyGrant,
   ownerNotesOverLimit,
   setLinkPolicyGrant,
   titleTemplateIssue,
@@ -42,6 +43,7 @@ const GRANT_LABEL_KEYS = {
   interrupt: "bots:hostedProjectLinkGrant_interrupt",
   automations: "bots:hostedProjectLinkGrant_automations",
   memory: "bots:hostedProjectLinkGrant_memory",
+  decisions: "bots:hostedProjectLinkGrant_decisions",
 } as const;
 
 const DOC_PATH_ISSUE_KEYS = {
@@ -80,7 +82,7 @@ export function HostedBotsLinkPolicyFields({
   const nowMs = now();
 
   const anyGrantOn = LINK_POLICY_GRANT_KEYS.some((key) =>
-    isLinkPolicyGrantActive(value.writeGrants[key], nowMs),
+    isLinkPolicyGrantActive(linkPolicyGrant(value.writeGrants, key), nowMs),
   );
   const titleIssue = titleTemplateIssue(value.threadTitleTemplate);
   const notesOver = ownerNotesOverLimit(value.ownerNotes);
@@ -102,7 +104,7 @@ export function HostedBotsLinkPolicyFields({
       <fieldset className="flex flex-col gap-1.5" disabled={disabled}>
         <legend className="mb-1 font-medium text-ui">{t("bots:hostedLinkPolicyGrants")}</legend>
         {LINK_POLICY_GRANT_KEYS.map((key) => {
-          const grant = value.writeGrants[key];
+          const grant = linkPolicyGrant(value.writeGrants, key);
           const active = isLinkPolicyGrantActive(grant, nowMs);
           const label = t(GRANT_LABEL_KEYS[key]);
           return (

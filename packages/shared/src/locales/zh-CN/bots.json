@@ -203,6 +203,7 @@
   "hostedProjectLinkGrant_interrupt": "中断",
   "hostedProjectLinkGrant_automations": "自动化",
   "hostedProjectLinkGrant_memory": "记忆",
+  "hostedProjectLinkGrant_decisions": "决策",
   "hostedProjectLinkEdit": "编辑",
   "hostedProjectLinkEditNamed": "编辑与 {{value0}} 的关联",
   "hostedLinkCreateTitle": "关联项目",

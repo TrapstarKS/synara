@@ -1606,6 +1606,8 @@
   "decisions_role_solo": "Single threads",
   "decisions_bots": "Bound bots",
   "decisions_botsDescription": "Also let bots bound to these projects use this resolver.",
+  "decisions_forwardAgentesChat": "Also ask in agentes.chat",
+  "decisions_forwardAgentesChatDescription": "Send the decision to bots bound to the project with the Decisions grant. The first answer, here or in agentes.chat, wins.",
   "decisions_monthlyCap": "Monthly cap",
   "decisions_monthlyCapDescription": "USD per calendar month. Empty means no cap.",
   "decisions_enabled": "On",

@@ -49,6 +49,7 @@ import { makeExternalProjectDocsTools } from "../../agentGateway/projectDocs";
 import { ProjectAgentService } from "../../projectAgent/Services/ProjectAgentService";
 import { makeExternalMemoryTools } from "../memoryExternal";
 import { makeExternalDecisionTools } from "../decisionsExternal.ts";
+import { DecisionDelivery } from "../../decisions/Services/DecisionDelivery.ts";
 import { DecisionRepository } from "../../decisions/Services/DecisionRepository.ts";
 import { DecisionResolution } from "../../decisions/Services/DecisionResolution.ts";
 import { DecisionService } from "../../decisions/Services/DecisionService.ts";
@@ -301,6 +302,7 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
   const decisionResolution = Option.getOrUndefined(yield* Effect.serviceOption(DecisionResolution));
   const decisionRepository = Option.getOrUndefined(yield* Effect.serviceOption(DecisionRepository));
   const decisionService = Option.getOrUndefined(yield* Effect.serviceOption(DecisionService));
+  const decisionDelivery = Option.getOrUndefined(yield* Effect.serviceOption(DecisionDelivery));
 
   yield* recoverInterruptedAgentGatewayOperations({
     operationRepository: {
@@ -1105,14 +1107,10 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
     // Always listed for `decisions:use`; without the decision services a call is `unavailable`.
     ...makeExternalDecisionTools({
       externalMcp,
-      decisions:
-        decisionResolution && decisionRepository && decisionService
-          ? {
-              resolution: decisionResolution,
-              repository: decisionRepository,
-              service: decisionService,
-            }
-          : null,
+      repository: decisionRepository ?? null,
+      resolution: decisionResolution ?? null,
+      service: decisionService ?? null,
+      delivery: decisionDelivery,
     }),
   ];
   const toolsByName = new Map(tools.map((tool) => [tool.definition.name, tool]));

@@ -51,6 +51,8 @@ export const EXTERNAL_MCP_TOOL_ACCESS = {
   synara_list_decision_resolvers: { access: "read", capability: "decisions:use" },
   synara_decide: { access: "write", capability: "decisions:use" },
   synara_get_decision: { access: "read", capability: "decisions:use" },
+  // The person already chose in agentes.chat; the bot only relays that answer (DEC-22).
+  synara_resolve_decision: { access: "write", capability: "decisions:use" },
 } as const satisfies Readonly<Record<string, ExternalMcpToolPolicy>>;
 
 export type ExternalMcpToolName = keyof typeof EXTERNAL_MCP_TOOL_ACCESS;

@@ -89,6 +89,7 @@ interface ResolverDraft {
   url: string;
   seedMode: "random" | "fixed";
   seed: string;
+  forwardAgentesChat: boolean;
   key: string;
   projectIds: ReadonlySet<string>;
   roles: ReadonlySet<DecisionResolverRole>;
@@ -110,6 +111,7 @@ function draftFor(resolver: DecisionResolverView | null): ResolverDraft {
     url: config?.kind === "custom-http" ? config.url : "",
     seedMode: config?.kind === "rule" ? config.seedMode : "random",
     seed: config?.kind === "rule" ? (config.seed ?? "") : "",
+    forwardAgentesChat: config?.kind === "human" && config.forward === "agentes-chat",
     // Never rehydrated: the server keeps the key and returns only its last four characters.
     key: "",
     projectIds: new Set(resolver?.grant.projectIds ?? []),
@@ -153,7 +155,9 @@ export function buildDecisionResolverConfig(draft: ResolverDraft): DecisionResol
         ...(draft.seedMode === "fixed" ? { seed: draft.seed.trim() } : {}),
       };
     case "human":
-      return { kind: "human" };
+      return draft.forwardAgentesChat
+        ? { kind: "human", forward: "agentes-chat" }
+        : { kind: "human" };
   }
 }
 
@@ -438,6 +442,19 @@ function ResolverForm(props: {
             />
           </DisclosureRegion>
         </SettingsRow>
+      ) : null}
+      {draft.kind === "human" ? (
+        <SettingsRow
+          title="settings:decisions_forwardAgentesChat"
+          description="settings:decisions_forwardAgentesChatDescription"
+          control={
+            <Switch
+              checked={draft.forwardAgentesChat}
+              onCheckedChange={(forwardAgentesChat) => update({ forwardAgentesChat })}
+              aria-label={t("settings:decisions_forwardAgentesChat")}
+            />
+          }
+        />
       ) : null}
       {takesKey(draft.kind) ? (
         <SettingsRow

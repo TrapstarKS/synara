@@ -361,6 +361,8 @@ const httpUrl = (allowLoopbackHttp: boolean) =>
     }),
   );
 
+export const DECISION_FORWARD_AGENTES_CHAT = "agentes-chat" as const;
+
 const UsdPerMillionTokens = Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0));
 
 export const DecisionResolverConfig = Schema.Union([
@@ -390,7 +392,12 @@ export const DecisionResolverConfig = Schema.Union([
   })
     .check(Schema.makeFilter(({ seedMode, seed }) => seedMode === "random" || seed !== undefined))
     .annotate(closed),
-  Schema.Struct({ kind: Schema.Literal("human") }).annotate(closed),
+  Schema.Struct({
+    kind: Schema.Literal("human"),
+    // DEC-22: also notify the bound agentes.chat bots of the project (push destination of a
+    // binding with the `decisions` grant). The first answer, here or there, wins.
+    forward: Schema.optional(Schema.Literal(DECISION_FORWARD_AGENTES_CHAT)),
+  }).annotate(closed),
 ]);
 export type DecisionResolverConfig = typeof DecisionResolverConfig.Type;
 
@@ -648,3 +655,20 @@ export const DecisionSettledActivityPayload = Schema.Struct({
   fromRecommendation: Schema.optional(Schema.Boolean),
 });
 export type DecisionSettledActivityPayload = typeof DecisionSettledActivityPayload.Type;
+// --- External MCP (DEC-21, DEC-22) -----------------------------------------
+// A bound agentes.chat bot reads a decision it asked or one forwarded to it, and
+// answers a forwarded one for the owner. Same answer rules as `decisionsResolve`.
+
+export const ExternalDecisionGetInput = Schema.Struct({
+  decisionId: DecisionId,
+  // DEC-21: a bot reading its own decision may name the project; another project reads
+  // as missing.
+  projectId: Schema.optional(ProjectId),
+}).annotate(closed);
+export type ExternalDecisionGetInput = typeof ExternalDecisionGetInput.Type;
+
+export const ExternalDecisionResolveInput = Schema.Struct({
+  decisionId: DecisionId,
+  value: DecisionValue,
+}).annotate(closed);
+export type ExternalDecisionResolveInput = typeof ExternalDecisionResolveInput.Type;

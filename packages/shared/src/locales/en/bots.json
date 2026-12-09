@@ -203,6 +203,7 @@
   "hostedProjectLinkGrant_interrupt": "Interrupt",
   "hostedProjectLinkGrant_automations": "Automations",
   "hostedProjectLinkGrant_memory": "Memory",
+  "hostedProjectLinkGrant_decisions": "Decisions",
   "hostedProjectLinkEdit": "Edit",
   "hostedProjectLinkEditNamed": "Edit link to {{value0}}",
   "hostedLinkCreateTitle": "Link project",

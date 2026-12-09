@@ -8,6 +8,7 @@ import {
   ThreadId,
   TurnId,
 } from "./baseSchemas";
+import { DecisionId } from "./decision";
 import {
   EXTERNAL_MCP_MAX_REQUEST_ID_LENGTH,
   ExternalMcpBotBindingId,
@@ -28,6 +29,9 @@ export const ExternalMcpPushKind = Schema.Literals([
   "blocked",
   // BOT-108: the owner messaged, stopped or answered directly in a bot-created thread.
   "owner-intervened",
+  // DEC-22: a human decision forwarded to agentes.chat. Carries `decisionId` only; the bot
+  // reads the question with `synara_get_decision`, so no decision text enters the envelope.
+  "decision-requested",
 ]);
 export type ExternalMcpPushKind = typeof ExternalMcpPushKind.Type;
 
@@ -44,6 +48,7 @@ export const ExternalMcpPushEnvelope = Schema.Struct({
   projectId: ProjectId,
   turnId: Schema.optional(TurnId),
   requestId: Schema.optional(boundedTrimmedNonEmptyString(EXTERNAL_MCP_MAX_REQUEST_ID_LENGTH)),
+  decisionId: Schema.optional(DecisionId),
   occurredAt: IsoDateTime,
 }).annotate({ parseOptions: { onExcessProperty: "error" } });
 export type ExternalMcpPushEnvelope = typeof ExternalMcpPushEnvelope.Type;

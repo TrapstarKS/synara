@@ -65,6 +65,7 @@ import { WorkspaceLayerLive } from "./workspace/runtimeLayer";
 import { ProjectFaviconResolverLive } from "./project/Layers/ProjectFaviconResolver";
 import { ExternalMcpRepositoryLive } from "./externalMcp/Layers/ExternalMcpRepository";
 import { DecisionRepositoryLive } from "./decisions/Layers/DecisionRepository";
+import { AgentesChatDecisionForwarderLive } from "./decisions/forwardAgentesChat";
 import { DecisionServiceLive } from "./decisions/Layers/DecisionService";
 import { DecisionDeliveryLive } from "./decisions/delivery";
 import { DecisionResolutionLive } from "./decisions/resolution";
@@ -349,8 +350,9 @@ export function makeServerRuntimeServicesLayer(
     // Signs the opaque pagination cursors of external tools.
     Layer.provideMerge(ServerSecretStoreLive),
     Layer.provideMerge(mindServiceLayer),
-    // Bots decide through the same resolvers and audit as agents (DEC-21).
-    Layer.provideMerge(decisionServiceLayer),
+    // Bots decide through the same resolvers and audit as agents (DEC-21), and answer
+    // forwarded human decisions, delivered to the asking thread (DEC-22, DEC-15).
+    Layer.provideMerge(decisionDeliveryLayer),
   );
   // Owner-managed push destinations behind the owner-only WS RPCs (BOT-37).
   const pushDestinationsLayer = PushDestinationsLive.pipe(
@@ -358,6 +360,15 @@ export function makeServerRuntimeServicesLayer(
     Layer.provide(ExternalMcpRepositoryLive),
     Layer.provide(ServerSecretStoreLive),
     Layer.provide(serverSettingsLayer),
+    Layer.provide(runtimeServicesLayer),
+  );
+  // DEC-22: forwards human decisions to bound agentes.chat bots. The agent gateway calls it
+  // from DecisionResolution's onHumanPending hook, next to the transcript card (DEC-19).
+  const decisionForwarderLayer = AgentesChatDecisionForwarderLive.pipe(
+    Layer.provide(pushDestinationsLayer),
+    Layer.provide(PushOutboxLive),
+    Layer.provide(ExternalMcpRepositoryLive),
+    Layer.provide(DecisionRepositoryLive),
     Layer.provide(runtimeServicesLayer),
   );
   // Push consumer + sender fibers, scoped to the server; off unless loopback-only (BOT-49).
@@ -406,6 +417,10 @@ export function makeServerRuntimeServicesLayer(
       Layer.provideMerge(projectAgentServiceLayer),
       // The gateway serves the synara_* memory tools over the shared Mind service.
       Layer.provideMerge(mindServiceLayer),
+      // synara_decide and its siblings (DEC-14) read these as optional services, which a
+      // sibling layer cannot satisfy; the forwarder runs on a human hand-off (DEC-22).
+      Layer.provideMerge(decisionDeliveryLayer),
+      Layer.provideMerge(decisionForwarderLayer),
       Layer.provideMerge(runtimeServicesLayer),
       Layer.provideMerge(GitLayerLive),
       Layer.provideMerge(ProjectionTurnRepositoryLive),
@@ -485,6 +500,7 @@ export function makeServerRuntimeServicesLayer(
     externalMcpGatewayLayer,
     externalMcpPushLayer,
     pushDestinationsLayer,
+    decisionForwarderLayer,
     mcpConnectorsLayer,
     providerHealthLayer,
     ProjectPullRequestPinsLive,

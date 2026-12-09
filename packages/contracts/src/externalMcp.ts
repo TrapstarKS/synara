@@ -42,7 +42,9 @@ export const ExternalMcpCapability = Schema.Literals([
   "library:read",
   "instructions:read",
   "events:ack",
-  // Typed decisions through the owner's resolvers (DEC-21).
+  // Typed decisions through the owner's resolvers (DEC-21), and reading and answering
+  // decisions forwarded to agentes.chat (DEC-22). A bound caller also needs the binding's
+  // `decisions` grant.
   "decisions:use",
 ]);
 export type ExternalMcpCapability = typeof ExternalMcpCapability.Type;
@@ -105,7 +107,7 @@ export const ExternalMcpCreateIntegrationInput = Schema.Struct({
   projectIds: Schema.optional(Schema.Array(ProjectId).check(Schema.isMaxLength(100))),
   capabilities: Schema.Array(ExternalMcpCapability)
     .check(Schema.isMinLength(1))
-    .check(Schema.isMaxLength(18)),
+    .check(Schema.isMaxLength(19)),
   expiresInDays: Schema.optional(
     Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)).check(Schema.isLessThanOrEqualTo(365)),
   ),
@@ -300,7 +302,8 @@ export const ExternalMcpBotWriteGrants = Schema.Struct({
   automations: ExternalMcpBotWriteGrant,
   memory: ExternalMcpBotWriteGrant,
   publish: Schema.optional(ExternalMcpBotPublishGrant),
-  // Asking decisions in the bound project (DEC-21). Absent means off.
+  // Asking decisions in the bound project (DEC-21) and answering forwarded ones (DEC-22).
+  // Optional so bindings stored before it keep decoding; absent means off.
   decisions: Schema.optional(ExternalMcpBotWriteGrant),
 }).annotate({ parseOptions: { onExcessProperty: "error" } });
 export type ExternalMcpBotWriteGrants = typeof ExternalMcpBotWriteGrants.Type;

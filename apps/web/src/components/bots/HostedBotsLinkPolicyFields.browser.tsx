@@ -68,6 +68,19 @@ describe("HostedBotsLinkPolicyFields", () => {
     });
   });
 
+  it("turns on the Decisions grant of a binding stored before it existed", async () => {
+    const { decisions: _absent, ...stored } = defaultLinkPolicy().writeGrants;
+    await mount({ ...defaultLinkPolicy(), writeGrants: stored });
+    await expect.element(page.getByRole("switch", { name: "Decisions" })).not.toBeChecked();
+
+    await page.getByRole("switch", { name: "Decisions" }).click();
+
+    expect(latest?.writeGrants.decisions).toEqual({
+      state: "on",
+      expiresAt: "2026-12-16T12:00:00.000Z",
+    });
+  });
+
   it("shows an expired grant as off", async () => {
     const policy = defaultLinkPolicy();
     await mount({
