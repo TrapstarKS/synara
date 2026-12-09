@@ -268,5 +268,15 @@
   "hostedKnowledgeOpenFileFailed": "无法在编辑器中打开该文件。",
   "hostedKnowledgeProjects": "已授权的项目",
   "hostedKnowledgeNoGrant": "没有为此向机器人授权任何项目。",
-  "hostedKnowledgeGrantsFailed": "无法读取机器人的项目授权。"
+  "hostedKnowledgeGrantsFailed": "无法读取机器人的项目授权。",
+  "hostedRowActionsNamed": "{{value0}} 的操作",
+  "hostedRowCopy": "复制",
+  "hostedRowCopyLink": "链接",
+  "hostedRowCopyLinkStandalone": "复制链接",
+  "hostedRowCopyTaskId": "任务 ID",
+  "hostedRowCopyTaskIdStandalone": "复制任务 ID",
+  "hostedRowCopyTaskIdNamed": "复制任务 {{value0}} 的 ID",
+  "hostedRowLinkCopied": "链接已复制",
+  "hostedRowTaskIdCopied": "任务 ID 已复制",
+  "hostedRowCopyFailed": "无法复制"
 }

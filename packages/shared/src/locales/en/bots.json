@@ -268,5 +268,15 @@
   "hostedKnowledgeOpenFileFailed": "Could not open the file in an editor.",
   "hostedKnowledgeProjects": "Granted projects",
   "hostedKnowledgeNoGrant": "No project is granted to bots for this.",
-  "hostedKnowledgeGrantsFailed": "Could not read the bot project grants."
+  "hostedKnowledgeGrantsFailed": "Could not read the bot project grants.",
+  "hostedRowActionsNamed": "Actions for {{value0}}",
+  "hostedRowCopy": "Copy",
+  "hostedRowCopyLink": "Link",
+  "hostedRowCopyLinkStandalone": "Copy link",
+  "hostedRowCopyTaskId": "Task ID",
+  "hostedRowCopyTaskIdStandalone": "Copy task ID",
+  "hostedRowCopyTaskIdNamed": "Copy the task ID of {{value0}}",
+  "hostedRowLinkCopied": "Link copied",
+  "hostedRowTaskIdCopied": "Task ID copied",
+  "hostedRowCopyFailed": "Could not copy"
 }

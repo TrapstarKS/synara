@@ -268,5 +268,15 @@
   "hostedKnowledgeOpenFileFailed": "No se pudo abrir el archivo en un editor.",
   "hostedKnowledgeProjects": "Proyectos concedidos",
   "hostedKnowledgeNoGrant": "Ningún proyecto está concedido a los bots para esto.",
-  "hostedKnowledgeGrantsFailed": "No se pudieron leer las concesiones de proyectos de los bots."
+  "hostedKnowledgeGrantsFailed": "No se pudieron leer las concesiones de proyectos de los bots.",
+  "hostedRowActionsNamed": "Acciones de {{value0}}",
+  "hostedRowCopy": "Copiar",
+  "hostedRowCopyLink": "Enlace",
+  "hostedRowCopyLinkStandalone": "Copiar enlace",
+  "hostedRowCopyTaskId": "ID de la tarea",
+  "hostedRowCopyTaskIdStandalone": "Copiar ID de la tarea",
+  "hostedRowCopyTaskIdNamed": "Copiar el ID de la tarea {{value0}}",
+  "hostedRowLinkCopied": "Enlace copiado",
+  "hostedRowTaskIdCopied": "ID de la tarea copiado",
+  "hostedRowCopyFailed": "No se pudo copiar"
 }
