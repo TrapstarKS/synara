@@ -53,6 +53,7 @@ chat's context menu exempts that chat from both automatic archives. It does not 
 | Data                              | Automatic policy                                                                                                                                                                                     | Protected data                                                                                                                                                                                                              |
 | --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Database backups                  | At startup, after successful migrations, and during daily SQLite maintenance: newest migration snapshot; at most two recognized manual snapshots, with older manual snapshots expiring after 30 days | Active/failed migration marker, completed migration provenance, newly created snapshot, and newest manual snapshot regardless of age. Invalid recovery records stop finished-backup cleanup.                                |
+| Pre-update backups                | Before a server-requested desktop install, and at the same startup and daily cleanup as migration snapshots: newest pre-update snapshot                                                              | Snapshots named by an active migration marker or completed migration provenance                                                                                                                                             |
 | Deleted Codex rollouts and images | Capture a bounded private manifest before provider teardown; after seven days, reclaim captured regular files when teardown succeeded and the thread was permanently purged                          | Every surviving resume binding, archived threads, native subagent references, recent files, and images referenced by surviving messages/chunks/activities. Unknown provenance, ambiguous homes, and symlinks are preserved. |
 | Orphan overlay rollouts           | At the initial background sweep and daily thereafter, remove regular `rollout-*.jsonl` files older than 30 days from abandoned `codex-home-overlays/<profile UUID>/sessions`                         | Every surviving binding/cursor, archived and native subagent reference, recent file, open overlay, symlink, and unknown activity/reference state. Any referenced rollout preserves its entire overlay.                      |
 | SQLite journal                    | Seven-day provider receipt and completed-message delta retention, in short batches                                                                                                                   | Final message events, incomplete/empty-final messages, unapplied final events, and inflight/retry/uncertain deliveries                                                                                                      |
@@ -97,6 +98,35 @@ for historical image links, but thread deletion previously erased the resume
 binding without recording artifact ownership. Native CLI history is outside
 automatic retention. Unattributed legacy overlay
 rollouts now have a separate, conservative orphan policy described below.
+
+## Pre-update backups
+
+Before a desktop update installs through the server (an install requested by
+another computer, by iOS, or by the [fleet update](core-concepts.md#updating-several-computers) on a remote computer),
+Synara checks that a compressed snapshot of its own database fits in the backup
+directory (`<database>.backups/` beside the database). Without enough space it
+refuses with `insufficient_backup_space` before any chat is interrupted. It then
+writes `<database>.pre-update-<version>-<timestamp>-<UUID>.sqlite.gz`, before
+recording running chats for resume and before the install starts; a failed
+snapshot stops the install with `pre_update_backup_failed`.
+
+There is one snapshot per target version: a retried install for the same version
+keeps the existing file. Retention keeps only the newest pre-update snapshot. This
+family is separate from the pre-migration snapshots and their recovery marker, and
+it only ever uses this flavor's own database.
+
+To roll back to the data from before an update, stop every Synara process and
+restore with the server's restore command:
+
+```sh
+synara-restore-migration-backup <absolute-database-path> --pre-update-backup <absolute-pre-update-backup-path>
+```
+
+The backup must be a pre-update snapshot of that database inside its backup
+directory. The command refuses while a migration recovery is pending; restore that
+one with the default mode first. The live database files are kept beside the
+database under a `.failed-migration-` suffix. Restoring the data does not
+reinstall the previous app version.
 
 ## Orphan overlay rollout policy
 
