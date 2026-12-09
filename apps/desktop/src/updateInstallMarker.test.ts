@@ -30,6 +30,7 @@ import {
   readInstallMarker,
   recordInstallMarkerFailureSync,
   resolveInstallMarkerOutcome,
+  resolveNotAppliedUpdateVersion,
   writeInstallMarker,
   type UpdateInstallMarker,
 } from "./updateInstallMarker";
@@ -153,6 +154,17 @@ describe("updateInstallMarker", () => {
     expect(resolveInstallMarkerOutcome(marker(), "1.0.0", "2026-07-08T00:00:00.001Z")).toBe(
       "stale",
     );
+  });
+
+  it("reports the requested version as not applied when the app booted on another one", () => {
+    const now = "2026-07-02T00:00:00.000Z";
+    expect(resolveNotAppliedUpdateVersion(marker(), "1.0.0", now)).toBe("1.1.0");
+    expect(resolveNotAppliedUpdateVersion(marker({ phase: "failed" }), "1.0.0", now)).toBe("1.1.0");
+    expect(resolveNotAppliedUpdateVersion(marker(), "1.1.0", now)).toBeNull();
+    expect(
+      resolveNotAppliedUpdateVersion(marker(), "1.0.0", "2026-07-08T00:00:00.001Z"),
+    ).toBeNull();
+    expect(resolveNotAppliedUpdateVersion({}, "1.0.0", now)).toBeNull();
   });
 
   it("synchronously records the updater handoff", () => {

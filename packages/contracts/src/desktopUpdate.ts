@@ -46,6 +46,8 @@ export const ServerDesktopUpdateStatus = Schema.Struct({
   // Optional so older iOS clients and desktop parents that omit it still decode.
   activeThreadCount: Schema.optional(NonNegativeInt),
   message: Schema.NullOr(Message),
+  // Version the boot-time install marker requested but this launch did not reach.
+  notAppliedVersion: Schema.optional(Version),
 });
 export type ServerDesktopUpdateStatus = typeof ServerDesktopUpdateStatus.Type;
 

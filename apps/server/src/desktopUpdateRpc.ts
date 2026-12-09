@@ -281,6 +281,7 @@ export function makeDesktopUpdateRpcHandlers<E, R, PR = never>(
       ...capability,
       desktopUpdate: state,
       activeThreadCount: current.activeThreadCount ?? 1,
+      ...(current.notAppliedVersion ? { notAppliedVersion: current.notAppliedVersion } : {}),
       providers,
       updating: state?.status === "downloading",
     } satisfies MaintenanceInventory;

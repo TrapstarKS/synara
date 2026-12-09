@@ -32,6 +32,7 @@ export function attachDesktopUpdateControl(
     readonly supported: () => boolean;
     readonly getState: () => DesktopUpdateState;
     readonly getInstallBlockedReason: () => string | null;
+    readonly getNotAppliedVersion?: () => string | null;
     readonly check: () => Promise<void>;
     readonly download: () => Promise<unknown>;
     readonly install: () => Promise<unknown>;
@@ -47,12 +48,16 @@ export function attachDesktopUpdateControl(
   const supported = () =>
     supportsDesktopUpdateControl(input.isPackaged, input.platform) && input.supported();
 
-  const status = (message: string | null = null): ServerDesktopUpdateResult["status"] => ({
-    supported: supported(),
-    state: supported() ? input.getState() : null,
-    busy: committed || input.getInstallBlockedReason() !== null,
-    message: message ?? input.getInstallBlockedReason(),
-  });
+  const status = (message: string | null = null): ServerDesktopUpdateResult["status"] => {
+    const notAppliedVersion = input.getNotAppliedVersion?.() ?? null;
+    return {
+      supported: supported(),
+      state: supported() ? input.getState() : null,
+      busy: committed || input.getInstallBlockedReason() !== null,
+      message: message ?? input.getInstallBlockedReason(),
+      ...(notAppliedVersion ? { notAppliedVersion } : {}),
+    };
+  };
   const send = (
     id: string,
     result: ServerDesktopUpdateResult,
