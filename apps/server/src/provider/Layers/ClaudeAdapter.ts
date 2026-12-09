@@ -190,6 +190,7 @@ import {
   snapshotFromClaudeContextUsage,
 } from "../claudeTokenUsage.ts";
 import { blockingWaitDenial } from "../blockingWaitGuard.ts";
+import { RepeatedFailureGuard } from "../repeatedFailureGuard.ts";
 import {
   applyClaudeTaskToolResult,
   claudeTrackedTasksPayload,
@@ -253,6 +254,11 @@ import {
 } from "../supervisedProcessTeardown.ts";
 
 export { claudeHomeEnvironment } from "../claudeEnvironment.ts";
+
+// Appendix A.8 (FAST-11): fixed text, never echoes the failing output.
+const REPEATED_FAILURE_DENIAL =
+  "Same action failed 3 times with the same error; change approach or report the blocker.";
+const CLAUDE_MUTATING_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
 
 const PROVIDER = "claudeAgent" as const;
 
@@ -7813,6 +7819,66 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
               };
         };
 
+        // #51: deny the next identical action once it failed 3 times with the
+        // same error. One guard per scope: the parent ("") and each subagent
+        // (hook input agent_id). A new user prompt clears every scope.
+        const repeatedFailureScopes = new Map<
+          string,
+          { readonly guard: RepeatedFailureGuard; readonly blocked: Set<string> }
+        >();
+        const repeatedFailureHook = async (hookInput: HookInput): Promise<HookJSONOutput> => {
+          if (hookInput.hook_event_name === "UserPromptSubmit") {
+            repeatedFailureScopes.clear();
+            return {};
+          }
+          if (
+            hookInput.hook_event_name !== "PreToolUse" &&
+            hookInput.hook_event_name !== "PostToolUse" &&
+            hookInput.hook_event_name !== "PostToolUseFailure"
+          ) {
+            return {};
+          }
+          const scopeKey = hookInput.agent_id ?? "";
+          const action = {
+            kind: hookInput.tool_name,
+            target: JSON.stringify(hookInput.tool_input) ?? "",
+          };
+          const key = JSON.stringify([action.kind, action.target]);
+          let scope = repeatedFailureScopes.get(scopeKey);
+          if (hookInput.hook_event_name === "PreToolUse") {
+            return scope?.blocked.has(key)
+              ? {
+                  hookSpecificOutput: {
+                    hookEventName: "PreToolUse",
+                    permissionDecision: "deny",
+                    permissionDecisionReason: REPEATED_FAILURE_DENIAL,
+                  },
+                }
+              : {};
+          }
+          if (hookInput.hook_event_name === "PostToolUseFailure" && hookInput.is_interrupt) {
+            return {};
+          }
+          if (!scope) {
+            scope = { guard: new RepeatedFailureGuard(), blocked: new Set() };
+            repeatedFailureScopes.set(scopeKey, scope);
+          }
+          const failed = hookInput.hook_event_name === "PostToolUseFailure";
+          const mutating = !failed && CLAUDE_MUTATING_TOOLS.has(hookInput.tool_name);
+          const result = scope.guard.record({
+            ...action,
+            ok: !failed,
+            ...(failed ? { error: hookInput.error } : {}),
+            mutating,
+          });
+          // Mirror the guard: a mutating success clears everything, any other
+          // outcome below the threshold clears this action.
+          if (mutating) scope.blocked.clear();
+          else if (result.suspicious) scope.blocked.add(key);
+          else scope.blocked.delete(key);
+          return {};
+        };
+
         const canUseTool: CanUseTool = (toolName, toolInput, callbackOptions) =>
           Effect.runPromise(
             Effect.gen(function* () {
@@ -8214,7 +8280,11 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
             PreToolUse: [
               { hooks: [subagentSteerHook] },
               { matcher: "Bash", hooks: [blockingWaitHook] },
+              { hooks: [repeatedFailureHook] },
             ],
+            PostToolUse: [{ hooks: [repeatedFailureHook] }],
+            PostToolUseFailure: [{ hooks: [repeatedFailureHook] }],
+            UserPromptSubmit: [{ hooks: [repeatedFailureHook] }],
           },
           canUseTool,
           env: withClaudeArtifactOptIn(claudeSdkEnv, providerOptions?.enableArtifacts),
