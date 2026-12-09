@@ -46,7 +46,7 @@ export interface ParsedSubagentIdentityDirectory {
 
 // Internal agent definitions that only exist to carry effort (already surfaced
 // separately); they must never render as a subagent role/nickname suffix.
-const WORKER_TIER_ROLE_PATTERN = /^worker-(?:low|medium|high|xhigh)$/i;
+const WORKER_TIER_ROLE_PATTERN = /^worker-(?:low|medium|high|xhigh|max)$/i;
 
 export function isWorkerTierSubagentRole(role: string | null | undefined): boolean {
   return typeof role === "string" && WORKER_TIER_ROLE_PATTERN.test(role.trim());

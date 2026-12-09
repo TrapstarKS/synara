@@ -107,6 +107,7 @@ import {
 } from "../../persistence/Layers/Sqlite.ts";
 import { AGENT_GATEWAY_TURN_AUTHORITY_RETIRED } from "../../agentGateway/sessionLease.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
+import { makeSecretValueRegistry } from "../../secrets/secretValueRegistry.ts";
 import { ServerConfig } from "../../config.ts";
 import { claudeProjectKey } from "../claudeSeedSession.ts";
 import { PersistenceSqlError } from "../../persistence/Errors.ts";
@@ -11048,6 +11049,64 @@ fanout.layer("ProviderServiceLive fanout", (it) => {
       const binding = Option.getOrUndefined(yield* directory.getBinding(threadId));
       const runtimePayload = asRuntimePayloadRecord(binding?.runtimePayload);
       assert.equal(runtimePayload.activeTurnId, null);
+    }),
+  );
+});
+
+// Fake value only; never a real credential.
+const SCRUB_SECRET = "fake-provider-key-0123456789";
+const scrubbedJournal: ProviderRuntimeEvent[] = [];
+const scrubbedRouting = makeProviderServiceLayer({
+  secretRegistry: (() => {
+    const { registry } = makeSecretValueRegistry();
+    Effect.runSync(registry.register(SCRUB_SECRET));
+    return registry;
+  })(),
+  persistRuntimeEvent: (event) =>
+    Effect.sync(() => {
+      scrubbedJournal.push(event);
+      return { sequence: scrubbedJournal.length, event };
+    }),
+});
+scrubbedRouting.layer("ProviderServiceLive secret scrubbing", (it) => {
+  it.effect("journals adapter output with registered secrets redacted", () =>
+    Effect.gen(function* () {
+      const provider = yield* ProviderService;
+      const threadId = asThreadId("thread-secret-scrub");
+      yield* provider.startSession(threadId, {
+        provider: "codex",
+        threadId,
+        runtimeMode: "full-access",
+      });
+      yield* scrubbedRouting.codex.waitForRuntimeSubscribers();
+      for (const [index, delta] of ["key fake-provider", "-key-0123456789 end"].entries()) {
+        scrubbedRouting.codex.emit({
+          type: "content.delta",
+          eventId: asEventId(`evt-secret-delta-${index}`),
+          provider: "codex",
+          createdAt: new Date().toISOString(),
+          threadId,
+          payload: { streamKind: "assistant_text", delta },
+        });
+      }
+      scrubbedRouting.codex.emit({
+        type: "runtime.error",
+        eventId: asEventId("evt-secret-error"),
+        provider: "codex",
+        createdAt: new Date().toISOString(),
+        threadId,
+        payload: { message: `auth failed for ${SCRUB_SECRET}`, class: "provider_error" },
+      });
+      yield* waitUntil(
+        () => scrubbedJournal.some((event) => event.eventId === "evt-secret-error"),
+        500,
+        10,
+        "scrubbed events to be journaled",
+      );
+      const journaled = JSON.stringify(scrubbedJournal);
+      assert.notInclude(journaled, "0123456789");
+      assert.include(journaled, "key [redacted] end");
+      assert.include(journaled, "auth failed for [redacted]");
     }),
   );
 });

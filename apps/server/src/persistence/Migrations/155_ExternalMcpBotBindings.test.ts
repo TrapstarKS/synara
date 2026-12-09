@@ -14,7 +14,7 @@ layer("155_ExternalMcpBotBindings", (it) => {
   it.effect("adds bindings and caller columns, survives a 2x replay without data loss", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      yield* runMigrations({ toMigrationInclusive: 168 });
+      yield* runMigrations({ toMigrationInclusive: 173 });
 
       yield* sql`
         INSERT INTO external_mcp_integrations (

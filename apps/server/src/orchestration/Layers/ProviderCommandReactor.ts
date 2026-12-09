@@ -4,6 +4,13 @@ import { MCP_CONNECTORS_BETA_FEATURE } from "@synara/shared/betaFeatures";
 import { computerActivationMetadata } from "../../computer/computerActivation.ts";
 import { parseComputerInvocation } from "@synara/shared/computerInvocation";
 import { AgentGatewaySessionRegistry } from "../../agentGateway/Services/AgentGatewaySessionRegistry";
+import { AgentGatewayCredentials } from "../../agentGateway/Services/AgentGatewayCredentials";
+import {
+  ORCHESTRA_MODE_UNAVAILABLE_ACTIVITY_KIND,
+  ORCHESTRA_MODE_UNAVAILABLE_SUMMARY,
+  orchestraModeActive,
+  providerHasSynaraGatewayControl,
+} from "../../agentGateway/harnessPolicy.ts";
 import { ComputerService } from "../../computer/Services/ComputerService";
 import { providerWorkspaceChanged } from "../projectRelocationPaths.ts";
 import { resolveForkSourceCutoff } from "../forkSourceCutoff.ts";
@@ -52,6 +59,10 @@ import {
   type ProviderSession,
   type RuntimeMode,
   TurnId,
+  CLAUDE_AUTO_MODEL_SLUG,
+  ClaudeDefaultAutoCompactWindow,
+  ModelAutoRoutedPayload,
+  type ServerProviderUsageSnapshot,
 } from "@synara/contracts";
 import {
   Cache,
@@ -201,7 +212,18 @@ import { ServerConfig } from "../../config.ts";
 import { diagnosticIssueReason } from "@synara/shared/diagnosticIssue";
 import { reportBetaOperationalIssue } from "../../betaOperationalIssue.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
-import { providerUsageRecoveryBindingKey } from "../../providerUsage/index.ts";
+import { listProviderUsage, providerUsageRecoveryBindingKey } from "../../providerUsage/index.ts";
+import { resolveClaudeAutoPool } from "../../provider/claudeAutoPool.ts";
+import {
+  classifyClaudeAutoDecision,
+  type ClaudeAutoClassifiedDecision,
+} from "../../provider/claudeAutoClassifier.ts";
+import {
+  routeClaudeAutoTurn,
+  type ClaudeAutoPool as ClaudeAutoRouterPool,
+  type ClaudeAutoPreviousDecision,
+  type ClaudeAutoRouteDecision,
+} from "@synara/shared/modelAutoRouter";
 import {
   mergeProviderStartOptions,
   isProviderKind,
@@ -1122,6 +1144,10 @@ export interface ProviderCommandReactorLiveOptions {
   readonly usageLimitBindingReadTimeout?: Duration.Duration;
   readonly gatewayOperationCompletionWaitTimeout?: Duration.Duration;
   readonly gatewayOperationCompletionNegativeCacheTtl?: Duration.Duration;
+  /** Usage snapshot of one Claude instance for Claude Auto's reserve; defaults to the cached usage read. */
+  readonly loadClaudeAutoUsage?: (
+    instanceId: string,
+  ) => Effect.Effect<ServerProviderUsageSnapshot | null, unknown>;
 }
 
 interface ProviderCommandReactorConfigShape {
@@ -1131,6 +1157,9 @@ interface ProviderCommandReactorConfigShape {
   readonly usageLimitBindingReadTimeout: Duration.Duration;
   readonly gatewayOperationCompletionWaitTimeout: Duration.Duration;
   readonly gatewayOperationCompletionNegativeCacheTtl: Duration.Duration;
+  readonly loadClaudeAutoUsage:
+    | ProviderCommandReactorLiveOptions["loadClaudeAutoUsage"]
+    | undefined;
 }
 
 class ProviderCommandReactorConfig extends ServiceMap.Service<
@@ -1161,6 +1190,7 @@ const make = Effect.gen(function* () {
     usageLimitBindingReadTimeout,
     gatewayOperationCompletionWaitTimeout,
     gatewayOperationCompletionNegativeCacheTtl,
+    loadClaudeAutoUsage,
   } = yield* ProviderCommandReactorConfig;
   const orchestrationEngine = yield* OrchestrationEngineService;
   const deliveryRepository = yield* OrchestrationEventDeliveryRepository;
@@ -1171,6 +1201,9 @@ const make = Effect.gen(function* () {
   const providerDiscovery = yield* ProviderDiscoveryService;
   const computerService = yield* Effect.serviceOption(ComputerService);
   const gatewaySessions = yield* Effect.serviceOption(AgentGatewaySessionRegistry);
+  const gatewayCredentials = yield* Effect.serviceOption(AgentGatewayCredentials);
+  // Threads already told this process that Orchestra mode needs gateway control.
+  const orchestraNoticeThreads = new Set<string>();
   // Resolved at make time: fibers that run turn dispatch do not inherit the
   // layer environment, so per-turn serviceOption lookups would see an empty
   // context.
@@ -1284,6 +1317,208 @@ const make = Effect.gen(function* () {
   const threadSessionModelSelections = new Map<string, ModelSelection>();
   const rememberSessionModelSelection = (threadId: string, selection: ModelSelection) =>
     threadSessionModelSelections.set(threadId, pinClaudeAutoCompactWindow(selection));
+  // Claude Auto (MOD-13): `thread.modelSelection` stays `auto`; each turn runs a
+  // concrete slot model. The last decision per thread is the sticky input, rebuilt
+  // from the latest `model.auto-routed` activity after a restart (null = none).
+  const claudeAutoDecisions = new Map<string, ClaudeAutoPreviousDecision | null>();
+  const readClaudeAutoUsage = (instanceId: string) =>
+    (loadClaudeAutoUsage
+      ? loadClaudeAutoUsage(instanceId)
+      : listProviderUsage({ provider: "claudeAgent" }).pipe(
+          Effect.provideService(ServerConfig, serverConfig),
+          Effect.provideService(ServerSettingsService, serverSettings),
+          Effect.map(
+            (snapshots) =>
+              snapshots.find((entry) => (entry.instanceId ?? "claudeAgent") === instanceId) ?? null,
+          ),
+        )
+    ).pipe(
+      // Usage only tunes the reserve; a slow or failed read is stale data.
+      Effect.timeoutOption("2 seconds"),
+      Effect.map(Option.getOrNull),
+      Effect.catch(() => Effect.succeed(null)),
+    );
+  const previousClaudeAutoDecision = Effect.fnUntraced(function* (threadId: ThreadId) {
+    const cached = claudeAutoDecisions.get(threadId);
+    if (cached !== undefined) return cached;
+    // ponytail: full activity scan once per thread per process; add a kind-filtered query if threads grow huge.
+    const activities = yield* projectionThreadActivityRepository
+      .listByThreadId({ threadId })
+      .pipe(Effect.catch(() => Effect.succeed([])));
+    let restored: ClaudeAutoPreviousDecision | null = null;
+    for (let index = activities.length - 1; index >= 0; index -= 1) {
+      const activity = activities[index]!;
+      if (activity.kind !== "model.auto-routed") continue;
+      const payload = Schema.decodeUnknownOption(ModelAutoRoutedPayload)(activity.payload);
+      if (Option.isSome(payload)) {
+        restored = {
+          slot: payload.value.slot,
+          model: payload.value.model,
+          planMode: payload.value.reasons.includes("R2"),
+        };
+      }
+      break;
+    }
+    claudeAutoDecisions.set(threadId, restored);
+    return restored;
+  });
+  // Hub threads are tagged by their hub principal (MOD-21); everything else is "main".
+  const claudeAutoRole = (threadId: ThreadId) =>
+    (Option.isSome(projectAgentService)
+      ? projectAgentService.value.resolvePrincipalForThread(threadId)
+      : Effect.succeed({ kind: "user" } as const)
+    ).pipe(
+      Effect.map((principal): ModelAutoRoutedPayload["role"] =>
+        principal.kind === "worker"
+          ? "hub-worker"
+          : principal.kind === "coordinator"
+            ? "coordinator"
+            : "main",
+      ),
+      Effect.catch(() => Effect.succeed<ModelAutoRoutedPayload["role"]>("main")),
+    );
+  /**
+   * Resolve one Claude Auto turn to a concrete selection from the validated pool
+   * and record `model.auto-routed`. The prompt text is untrusted: it only picks
+   * a slot inside the pool. An empty pool fails the turn before any session starts.
+   */
+  const routeClaudeAutoSelection = Effect.fnUntraced(function* (input: {
+    readonly thread: Omit<OrchestrationThread, "activities">;
+    readonly selection: Extract<ModelSelection, { provider: "claudeAgent" }>;
+    readonly messageText: string;
+    readonly attachmentCount: number;
+    readonly planMode: boolean;
+    readonly createdAt: string;
+  }) {
+    const settings = yield* serverSettings.getSettings;
+    const instanceId = input.selection.instanceId ?? "claudeAgent";
+    const pool = yield* resolveClaudeAutoPool({
+      instanceId,
+      settings,
+      statuses: yield* providerHealth.getStatuses,
+      discovery: providerDiscovery,
+      usageSnapshot: yield* readClaudeAutoUsage(instanceId),
+    });
+    if (pool.slots.length === 0) {
+      return yield* new ProviderAdapterValidationError({
+        provider: "claudeAgent",
+        operation: "thread.turn.start",
+        issue:
+          "Auto has no available Claude model: enable at least one Auto slot model on this account, or pick a model.",
+      });
+    }
+    const routerPool: ClaudeAutoRouterPool = Object.fromEntries(
+      pool.slots.map(({ slot, ...config }) => [slot, config]),
+    );
+    const previous = yield* previousClaudeAutoDecision(input.thread.id);
+    let ruled: ClaudeAutoRouteDecision | undefined;
+    try {
+      ruled = routeClaudeAutoTurn({
+        text: input.messageText,
+        attachmentCount: input.attachmentCount,
+        planMode: input.planMode,
+        deepWork: Boolean(activeThreadGoal(input.thread)?.trim()),
+        ...(previous ? { previous } : {}),
+        pool: routerPool,
+        usage: pool.usage,
+        reservePercent: settings.providers.claudeAgent.autoRouting.reservePercent,
+      });
+    } catch {
+      ruled = undefined;
+    }
+    // Never a model outside the pool: the standard slot, else the first one.
+    const fallback = pool.slots.find((slot) => slot.slot === "standard") ?? pool.slots[0]!;
+    const decision: Omit<ClaudeAutoClassifiedDecision, "source"> & {
+      readonly source: ModelAutoRoutedPayload["source"];
+    } = ruled
+      ? yield* classifyClaudeAutoDecision({
+          enabled: settings.providers.claudeAgent.autoRouting.classifier,
+          decision: ruled,
+          pool: routerPool,
+          text: input.messageText,
+          // Same instance and account as the thread, on the light slot at low effort.
+          classify: (request) =>
+            Effect.gen(function* () {
+              const classifierInput = yield* resolveThreadTextGenerationInput({
+                threadId: input.thread.id,
+                modelSelection: {
+                  provider: "claudeAgent",
+                  instanceId,
+                  model: request.model,
+                  options: { effort: "low" },
+                } as ModelSelection,
+              });
+              if (!classifierInput || !textGeneration.classifyClaudeAutoTurn) {
+                return yield* new TextGenerationError({
+                  operation: "classifyClaudeAutoTurn",
+                  detail: "Claude Auto classifier is unavailable.",
+                });
+              }
+              return yield* textGeneration.classifyClaudeAutoTurn({
+                cwd: serverConfig.cwd,
+                text: request.text,
+                slots: request.slots,
+                modelSelection: classifierInput.modelSelection,
+                ...(classifierInput.providerOptions
+                  ? { providerOptions: classifierInput.providerOptions }
+                  : {}),
+              });
+            }),
+        })
+      : {
+          slot: fallback.slot,
+          model: fallback.model,
+          effort: fallback.effort,
+          reasons: [],
+          confidence: 0,
+          source: "fallback",
+        };
+    claudeAutoDecisions.set(input.thread.id, {
+      slot: decision.slot,
+      model: decision.model,
+      planMode: input.planMode,
+    });
+    const { effort: _effort, ...options } = input.selection.options ?? {};
+    const concrete: ModelSelection = {
+      ...input.selection,
+      model: decision.model,
+      options: { ...options, effort: decision.effort },
+    };
+    const window = input.selection.options?.autoCompactWindow;
+    const payload: ModelAutoRoutedPayload = {
+      slot: decision.slot,
+      model: decision.model,
+      effort: decision.effort,
+      autoCompactWindow: Schema.is(ClaudeDefaultAutoCompactWindow)(window)
+        ? window
+        : settings.claudeDefaultAutoCompactWindow,
+      reasons: decision.reasons,
+      source: decision.source,
+      confidence: decision.confidence,
+      role: yield* claudeAutoRole(input.thread.id),
+      ...(previous && previous.model !== decision.model ? { fromModel: previous.model } : {}),
+      ...(decision.classifierLatencyMs !== undefined
+        ? { classifierLatencyMs: Math.round(decision.classifierLatencyMs) }
+        : {}),
+      usage: pool.usage,
+    };
+    yield* orchestrationEngine.dispatch({
+      type: "thread.activity.append",
+      commandId: serverCommandId("model-auto-routed"),
+      threadId: input.thread.id,
+      activity: {
+        id: EventId.makeUnsafe(crypto.randomUUID()),
+        tone: "info",
+        kind: "model.auto-routed",
+        summary: `Auto: ${decision.model} (${decision.slot}, ${decision.effort})`,
+        payload,
+        turnId: null,
+        createdAt: input.createdAt,
+      },
+      createdAt: input.createdAt,
+    });
+    return concrete;
+  });
   const threadSessionComputerControl = new Map<string, boolean>();
   // `--chrome` is spawn-fixed, so a Claude in Chrome toggle restarts (and
   // resumes) the thread's Claude session on its next turn.
@@ -2493,6 +2728,7 @@ const make = Effect.gen(function* () {
     yield* threadAwaitGuard.cancel({
       threadId: event.payload.threadId,
       precondition,
+      reason: authorization.reason,
     });
     yield* queuedTurnPromotions.cancelMessage({
       threadId: event.payload.threadId,
@@ -4216,16 +4452,37 @@ const make = Effect.gen(function* () {
     // otherwise keep the model it was spawned with while the chat shows the new
     // one. A stored switch to another account stays with the rebind path.
     const spawnedSelection = threadSessionModelSelections.get(input.threadId);
+    // An Antigravity steer owns the existing process and model until the active turn settles.
+    const antigravitySteer = input.antigravitySteeringSession;
+    // Claude Auto resolves to a concrete slot model before any session starts. A
+    // steer rides the live turn, so it keeps the model that turn already runs.
+    const requestedTurnSelection = input.modelSelection ?? thread.modelSelection;
+    const claudeAutoSelection =
+      requestedTurnSelection.provider === "claudeAgent" &&
+      requestedTurnSelection.model === CLAUDE_AUTO_MODEL_SLUG &&
+      !antigravitySteer
+        ? input.dispatchMode === "steer" &&
+          spawnedSelection?.provider === "claudeAgent" &&
+          spawnedSelection.model !== CLAUDE_AUTO_MODEL_SLUG
+          ? spawnedSelection
+          : yield* routeClaudeAutoSelection({
+              thread,
+              selection: requestedTurnSelection,
+              messageText: input.messageText,
+              attachmentCount: input.attachments?.length ?? 0,
+              planMode: (input.interactionMode ?? thread.interactionMode) === "plan",
+              createdAt: input.createdAt,
+            })
+        : undefined;
+    const turnModelSelection = claudeAutoSelection ?? input.modelSelection;
     const sessionModelSelection =
-      input.modelSelection ??
+      turnModelSelection ??
       (spawnedSelection !== undefined &&
       resolveModelSelectionInstanceId(spawnedSelection) ===
         resolveModelSelectionInstanceId(thread.modelSelection) &&
       !isDeepStrictEqual(spawnedSelection, thread.modelSelection)
         ? thread.modelSelection
         : undefined);
-    // An Antigravity steer owns the existing process and model until the active turn settles.
-    const antigravitySteer = input.antigravitySteeringSession;
     const {
       activeSessionBeforeEnsure,
       activeSession,
@@ -4266,6 +4523,45 @@ const make = Effect.gen(function* () {
     // stopped projected session can still name the old provider after a model
     // switch until the projection catches up with the newly started session.
     selectedProvider = activeSession.provider;
+    if (
+      thread.orchestraWorker != null &&
+      !orchestraNoticeThreads.has(input.threadId) &&
+      !orchestraModeActive(
+        thread,
+        providerHasSynaraGatewayControl({
+          provider: selectedProvider as ProviderKind,
+          scopedGatewayConnectionAvailable: Option.isSome(gatewayCredentials),
+        }),
+      )
+    ) {
+      // The set dedupes within a process; across restarts the fixed command id
+      // keeps the stored notice single (a repeat fails its receipt check).
+      orchestraNoticeThreads.add(input.threadId);
+      yield* orchestrationEngine
+        .dispatch({
+          type: "thread.activity.append",
+          commandId: CommandId.makeUnsafe(`server:orchestra-mode-unavailable:${input.threadId}`),
+          threadId: input.threadId,
+          activity: {
+            id: EventId.makeUnsafe(`orchestra-mode-unavailable:${input.threadId}`),
+            tone: "info",
+            kind: ORCHESTRA_MODE_UNAVAILABLE_ACTIVITY_KIND,
+            summary: ORCHESTRA_MODE_UNAVAILABLE_SUMMARY,
+            payload: { provider: selectedProvider },
+            turnId: null,
+            createdAt: input.createdAt,
+          },
+          createdAt: input.createdAt,
+        })
+        .pipe(
+          Effect.catch((error) =>
+            Effect.logDebug("orchestra mode notice not recorded", {
+              threadId: input.threadId,
+              error,
+            }),
+          ),
+        );
+    }
     if (activeSession.provider === "claudeAgent" && input.dispatchMode !== "steer") {
       const latestThread = yield* resolveThreadShell(input.threadId);
       const pendingReview = latestThread?.claudeCacheReview;
@@ -4305,7 +4601,7 @@ const make = Effect.gen(function* () {
           : undefined;
       // In-session model controls run inside sendTurn, after this preflight.
       // Assess the requested model now without changing the native session.
-      const requestedSelection = input.modelSelection ?? thread.modelSelection;
+      const requestedSelection = turnModelSelection ?? thread.modelSelection;
       const observation = claudeCacheForModel(
         nativeObservation,
         requestedSelection.provider === "claudeAgent"
@@ -4355,6 +4651,30 @@ const make = Effect.gen(function* () {
       }
     }
     rememberSessionModelSelection(input.threadId, effectiveModelSelection);
+    // Managed settings (availableModels/deniedModels) can make Claude start on
+    // another model than Auto routed; surface it instead of trusting the route.
+    if (
+      claudeAutoSelection !== undefined &&
+      activeSession !== activeSessionBeforeEnsure &&
+      activeSession.model !== undefined &&
+      activeSession.model !== claudeAutoSelection.model
+    ) {
+      yield* orchestrationEngine.dispatch({
+        type: "thread.activity.append",
+        commandId: serverCommandId("model-auto-routed-mismatch"),
+        threadId: input.threadId,
+        activity: {
+          id: EventId.makeUnsafe(crypto.randomUUID()),
+          tone: "info",
+          kind: "model.auto-routed.mismatch",
+          summary: `Auto routed ${claudeAutoSelection.model}, but Claude started ${activeSession.model}`,
+          payload: { routedModel: claudeAutoSelection.model, observedModel: activeSession.model },
+          turnId: null,
+          createdAt: input.createdAt,
+        },
+        createdAt: input.createdAt,
+      });
+    }
     if (input.dispatchMode !== "steer" && computerControlRestartDeferred !== true) {
       // A fork provisions the parent-derived flag, not this turn's resolved
       // value; a deferred control-only restart provisions nothing yet. In both
@@ -4364,7 +4684,7 @@ const make = Effect.gen(function* () {
         forkComputerControl ?? enableComputerControl,
       );
     }
-    const completionContext =
+    const completionClaim =
       input.cacheReviewSource &&
       (input.cacheReviewSource.payload.dispatchOrigin ?? "user") === "user" &&
       input.dispatchMode !== "steer" &&
@@ -4386,6 +4706,31 @@ const make = Effect.gen(function* () {
             ),
           )
         : "";
+    // Gateway notices reach every model turn (user, wait resume, wave wake), not only
+    // user turns; `settleContext` consumes or releases them with the receipt.
+    const noticeContext =
+      input.cacheReviewSource &&
+      input.dispatchMode !== "steer" &&
+      input.reviewTarget === undefined &&
+      !input.messageText.trimStart().startsWith("/")
+        ? yield* gatewayOperations.notices.claim(
+            input.threadId,
+            input.completionEventSequence ?? input.sourceEventSequence,
+            Math.max(
+              0,
+              Math.min(
+                4_000,
+                PROVIDER_SEND_TURN_MAX_INPUT_CHARS -
+                  input.messageText.length -
+                  mentionContextSuffix.length -
+                  completionClaim.length -
+                  providerPromptOverheadChars -
+                  PROVIDER_INPUT_SAFETY_MARGIN_CHARS,
+              ),
+            ),
+          )
+        : "";
+    const completionContext = completionClaim + noticeContext;
     mentionContextSuffix += completionContext;
     // Bootstrap prompts wrap the user message in `<latest_user_message>` tags;
     // mentioned-thread context is appended after the assembled provider input
@@ -5060,7 +5405,7 @@ const make = Effect.gen(function* () {
         pendingContextBootstrapAttempts.set(input.threadId, pendingContextBootstrapAttempt);
       }
       const ensureSessionForStaleRetry = ensureSessionForThread(input.threadId, input.createdAt, {
-        ...(input.modelSelection !== undefined ? { modelSelection: input.modelSelection } : {}),
+        ...(turnModelSelection !== undefined ? { modelSelection: turnModelSelection } : {}),
         ...(input.providerOptions !== undefined ? { providerOptions: input.providerOptions } : {}),
         enableComputerControl,
         ...(input.runtimeMode !== undefined ? { runtimeMode: input.runtimeMode } : {}),
@@ -6200,6 +6545,7 @@ const make = Effect.gen(function* () {
           yield* threadAwaitGuard.cancel({
             threadId: event.payload.threadId,
             precondition: event.payload.awaitPrecondition,
+            reason: authorization.reason,
           });
         }
       }
@@ -6663,6 +7009,7 @@ const make = Effect.gen(function* () {
               yield* threadAwaitGuard.cancel({
                 threadId,
                 precondition: source.payload.awaitPrecondition,
+                reason: "the user cancelled the saved continuation",
               });
             }
             yield* setClaudeCacheReview(threadId, null, review.reviewId);
@@ -6790,6 +7137,7 @@ const make = Effect.gen(function* () {
                 yield* threadAwaitGuard.cancel({
                   threadId,
                   precondition: source.payload.awaitPrecondition,
+                  reason: authorization.reason,
                 });
                 yield* setClaudeCacheReview(
                   threadId,
@@ -6832,6 +7180,7 @@ const make = Effect.gen(function* () {
                       yield* threadAwaitGuard.cancel({
                         threadId,
                         precondition: source.payload.awaitPrecondition,
+                        reason: authorization.reason,
                       });
                     }
                   }),
@@ -7021,6 +7370,7 @@ const make = Effect.gen(function* () {
               yield* threadAwaitGuard.cancel({
                 threadId,
                 precondition: nextQueuedTurn.awaitPrecondition,
+                reason: authorization.reason,
               });
               yield* queuedTurnPromotions.cancelMessage({
                 threadId,
@@ -12599,6 +12949,7 @@ export const makeProviderCommandReactorLive = (options?: ProviderCommandReactorL
         usageLimitBindingReadTimeout,
         gatewayOperationCompletionWaitTimeout,
         gatewayOperationCompletionNegativeCacheTtl,
+        loadClaudeAutoUsage: options?.loadClaudeAutoUsage,
       }),
     ),
     Layer.provideMerge(OrchestrationEventDeliveryRepositoryLive),

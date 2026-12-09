@@ -42,6 +42,8 @@ import { DisclosureChevron } from "../../ui/DisclosureChevron";
 import { IconButton } from "../../ui/icon-button";
 import { Switch } from "../../ui/switch";
 import { ChatGptConnectorSetup } from "../ChatGptConnectorSetup";
+import { ClaudeAutoModeSettings } from "./ClaudeAutoModeSettings";
+import { ClaudeModelAutoCompactSettings } from "./ClaudeModelAutoCompactSettings";
 import { ProviderDocsLinks } from "./ProviderDocsLinks";
 import { ProviderInstallFieldControl } from "./ProviderInstallFieldControl";
 import {
@@ -308,6 +310,18 @@ export function ProviderAgentRow(props: {
                   updateSettings={props.updateSettings}
                 />
               ))}
+            {provider === "claudeAgent" ? (
+              <ClaudeModelAutoCompactSettings
+                settings={props.settings}
+                updateSettings={props.updateSettings}
+              />
+            ) : null}
+            {provider === "claudeAgent" ? (
+              <ClaudeAutoModeSettings
+                settings={props.settings}
+                updateSettings={props.updateSettings}
+              />
+            ) : null}
             <div className="flex items-center justify-between gap-3">
               <div className="min-w-0 text-ui leading-snug text-muted-foreground">
                 {t("settings:accounts_movedToAccounts", { value0: title })}

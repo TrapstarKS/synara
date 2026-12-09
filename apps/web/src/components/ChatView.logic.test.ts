@@ -17,6 +17,7 @@ import { AppSettingsSchema } from "../appSettings";
 import type { Thread } from "../types";
 
 import {
+  resolveClaudeCompactDisabledReason,
   accessModeModelSelectionToPersist,
   appendVoiceTranscriptToPrompt,
   autoWaitsForProviderHandoff,
@@ -288,14 +289,14 @@ describe("persisted native subagent work-log fallback", () => {
     ]);
   });
 
-  it("replaces stale spawn hints with the persisted child model and effort", () => {
+  it("receipt effort wins over projected selection", () => {
     const child = makeSubagentTestThread({
       id: ThreadId.makeUnsafe("subagent:parent:provider-child"),
       parentThreadId,
       sourceTurnId: turnId,
       modelSelection: {
         provider: "codex",
-        model: "gpt-5.6-luna",
+        model: "gpt-5.5",
         options: { reasoningEffort: "max" },
       },
       createdAt: "2026-09-07T18:00:02.000Z",
@@ -316,13 +317,40 @@ describe("persisted native subagent work-log fallback", () => {
     const [enriched] = enrichSubagentWorkEntries([staleEntry], [parent, child], parentThreadId);
     expect(enriched?.subagents?.[0]).toMatchObject({
       resolvedThreadId: child.id,
-      model: "gpt-5.6-luna",
-      effort: "max",
+      model: "gpt-5.5",
+      effort: "xhigh",
     });
   });
 
+  it.each(["gpt-5.6-sol", undefined] as const)(
+    "no observed model shows requested alias or nothing (%s)",
+    (requested) => {
+      // The child still projects its parent's provider and model.
+      const child = makeSubagentTestThread({
+        id: ThreadId.makeUnsafe("subagent:parent:provider-child"),
+        parentThreadId,
+        sourceTurnId: turnId,
+        createdAt: "2026-09-07T18:00:02.000Z",
+      });
+      const source: WorkLogEntry = {
+        ...entry,
+        subagents: [
+          {
+            threadId: "provider-child",
+            ...(requested ? { model: requested } : {}),
+            rawStatus: "running",
+          },
+        ],
+      };
+
+      const [enriched] = enrichSubagentWorkEntries([source], [parent, child], parentThreadId);
+      expect(enriched?.subagents?.[0]?.resolvedThreadId).toBe(child.id);
+      expect(enriched?.subagents?.[0]?.model).toBe(requested);
+    },
+  );
+
   it.each(["high", undefined] as const)(
-    "uses the saved Claude effort %s without inventing one when it is absent",
+    "keeps the receipt effort over the saved Claude effort %s",
     (effort) => {
       const child = makeSubagentTestThread({
         id: ThreadId.makeUnsafe("subagent:parent:provider-child"),
@@ -343,7 +371,7 @@ describe("persisted native subagent work-log fallback", () => {
       expect(enriched?.subagents?.[0]).toMatchObject({
         resolvedThreadId: child.id,
         model: "claude-opus-5-5",
-        effort: effort ?? "low",
+        effort: "low",
       });
     },
   );
@@ -3483,5 +3511,58 @@ describe("resolveComposerHighlightedItemId", () => {
     expect(
       resolveComposerHighlightedItemId({ menuOpen, highlightedItemId, items: menuItems }),
     ).toBe(expected);
+  });
+});
+
+describe("resolveClaudeCompactDisabledReason", () => {
+  const idle = {
+    canRequestNativeCompaction: true,
+    isNativeCommandDiscoveryPending: false,
+    hasLiveTurn: false,
+    isConnecting: false,
+    hasPendingRequest: false,
+    activeBackgroundTasks: null,
+  };
+
+  it("allows compaction when nothing blocks it", () => {
+    expect(resolveClaudeCompactDisabledReason(idle)).toBeNull();
+  });
+
+  it("explains active background tasks instead of failing silently", () => {
+    expect(
+      resolveClaudeCompactDisabledReason({
+        ...idle,
+        activeBackgroundTasks: { activeCount: 1, taskIds: ["task-1"], tasks: [] },
+      }),
+    ).toBe("compactBlocked_backgroundTasks");
+  });
+
+  it("keeps the earlier reasons ahead of background tasks", () => {
+    const tasks = { activeCount: 1, taskIds: ["task-1"], tasks: [] };
+    expect(
+      resolveClaudeCompactDisabledReason({
+        ...idle,
+        canRequestNativeCompaction: false,
+        isNativeCommandDiscoveryPending: true,
+        activeBackgroundTasks: tasks,
+      }),
+    ).toBe("compactBlocked_checkingCommands");
+    expect(resolveClaudeCompactDisabledReason({ ...idle, canRequestNativeCompaction: false })).toBe(
+      "compactBlocked_unavailable",
+    );
+    expect(
+      resolveClaudeCompactDisabledReason({
+        ...idle,
+        isConnecting: true,
+        activeBackgroundTasks: tasks,
+      }),
+    ).toBe("compactBlocked_waitForClaude");
+    expect(
+      resolveClaudeCompactDisabledReason({
+        ...idle,
+        hasPendingRequest: true,
+        activeBackgroundTasks: tasks,
+      }),
+    ).toBe("compactBlocked_pendingRequest");
   });
 });

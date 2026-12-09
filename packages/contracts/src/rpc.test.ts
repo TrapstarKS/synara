@@ -1,3 +1,4 @@
+import { Schema } from "effect";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -9,15 +10,18 @@ import {
   WsExternalCliSessionRpcGroup,
   WsFeatureRpcGroup,
   WsComputerRpcGroup,
+  WsPeersRpcGroup,
   WsProjectAgentRpcGroup,
+  WsTodoMissionRpcGroup,
   WsProjectsDiscoverScriptsRpc,
   WsProjectsProvisionFromGitHubRpc,
   WsProjectsSubscribeFileChangeRpc,
   WsRpcError,
+  WsSecretRequestRpcGroup,
 } from "./rpc";
 import { COMPUTER_WS_METHODS } from "./computer";
 import { ORCHESTRATION_WS_METHODS } from "./orchestration";
-import { WS_METHODS } from "./ws";
+import { PeersAddInput, PeersListResult, PeerSummary, WS_METHODS } from "./ws";
 
 describe("WS RPC contracts", () => {
   it("exports every hosts namespace RPC", () => {
@@ -76,7 +80,10 @@ describe("WS RPC contracts", () => {
       ...WsFeatureRpcGroup.requests.keys(),
       ...WsDeviceRpcGroup.requests.keys(),
       ...WsExternalCliSessionRpcGroup.requests.keys(),
+      ...WsPeersRpcGroup.requests.keys(),
       ...WsProjectAgentRpcGroup.requests.keys(),
+      ...WsSecretRequestRpcGroup.requests.keys(),
+      ...WsTodoMissionRpcGroup.requests.keys(),
     ]);
     const missing = Object.entries(WS_METHODS)
       .filter(([, method]) => !registered.has(method))
@@ -88,8 +95,53 @@ describe("WS RPC contracts", () => {
   it("exports project-agent RPCs in a satellite group", () => {
     expect(WsProjectAgentRpcGroup.requests.has("projectAgent.linkProject")).toBe(true);
     expect(WsProjectAgentRpcGroup.requests.has("projectAgent.unlinkProject")).toBe(true);
+    expect(WsProjectAgentRpcGroup.requests.has("projectAgent.moveThreadToHub")).toBe(true);
     expect(WsProjectAgentRpcGroup.requests.has("projectAgent.getOverview")).toBe(true);
     expect(WsFeatureRpcGroup.requests.has("projectAgent.linkProject")).toBe(false);
     expect(WsFeatureRpcGroup.requests.has("projectAgent.getOverview")).toBe(false);
+  });
+
+  it("keeps the peers registry off hosts.* and free of credentials", () => {
+    expect([...WsPeersRpcGroup.requests.keys()].toSorted()).toEqual([
+      "peers.add",
+      "peers.list",
+      "peers.remove",
+    ]);
+    expect(WsFeatureRpcGroup.requests.has(WS_METHODS.peersList)).toBe(false);
+
+    const peer = {
+      id: "peer-1",
+      name: "Studio Mac",
+      os: "darwin",
+      route: "tailnet",
+      environmentId: null,
+      state: "online",
+      lastSeenAt: "2026-12-09T00:00:00.000Z",
+    } as const;
+    expect(Object.keys(Schema.decodeUnknownSync(PeerSummary)(peer)).toSorted()).toEqual([
+      "environmentId",
+      "id",
+      "lastSeenAt",
+      "name",
+      "os",
+      "route",
+      "state",
+    ]);
+    // Extra fields such as a token are stripped, never echoed to the renderer.
+    const listed = Schema.decodeUnknownSync(PeersListResult)({
+      peers: [{ ...peer, token: "fake-token" }],
+    });
+    expect(listed.peers[0]).not.toHaveProperty("token");
+    expect(Schema.decodeUnknownSync(PeersAddInput)({ code: "123456" })).toEqual({ code: "123456" });
+    expect(() => Schema.decodeUnknownSync(PeersAddInput)({ name: "Mac" })).toThrow();
+  });
+
+  it("keeps todo mission RPCs in a satellite group until the server handles them", () => {
+    expect([...WsTodoMissionRpcGroup.requests.keys()].toSorted()).toEqual([
+      "todo.missionCreate",
+      "todo.missionDelete",
+      "todo.missionUpdate",
+    ]);
+    expect(WsFeatureRpcGroup.requests.has(WS_METHODS.todoMissionCreate)).toBe(false);
   });
 });

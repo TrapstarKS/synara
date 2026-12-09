@@ -10,6 +10,100 @@ const glyphs = {
 const icon = (name) =>
   `<span class="computer-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">${glyphs[name]}</svg></span>`;
 let timer;
+let threads = [];
+const filters = { computer: null, project: null };
+const stateLabels = {
+  running: "Rodando",
+  interrupted: "Interrompida",
+  completed: "Concluída",
+  error: "Falhou",
+};
+const unique = (values) => [...new Set(values.filter(Boolean))];
+
+// Pure: the chips offered for a thread list. Projects follow the chosen computer.
+function threadFacets(list, computer) {
+  const computers = [];
+  for (const thread of list)
+    if (!computers.some((entry) => entry.id === thread.computerId))
+      computers.push({ id: thread.computerId, name: thread.computer });
+  const scoped = computer ? list.filter((thread) => thread.computerId === computer) : list;
+  return { computers, projects: unique(scoped.map((thread) => thread.project)).toSorted() };
+}
+
+// Pure: both filters apply together; null means "all".
+function filterThreads(list, { computer, project }) {
+  return list.filter(
+    (thread) =>
+      (!computer || thread.computerId === computer) && (!project || thread.project === project),
+  );
+}
+
+function threadStatus(thread) {
+  if (thread.approval) return ["error", "Aguardando aprovação"];
+  if (thread.input) return ["error", "Aguardando resposta"];
+  return [
+    thread.state === "running" ? "online" : thread.state === "error" ? "error" : "offline",
+    stateLabels[thread.state] ?? "",
+  ];
+}
+
+function chips(id, label, options, key) {
+  const group = $(id);
+  group.hidden = options.length < 2;
+  group.replaceChildren(
+    ...[{ value: null, name: label }, ...options].map(({ value, name }) => {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "secondary chip";
+      chip.textContent = name;
+      chip.setAttribute("aria-pressed", String(filters[key] === value));
+      chip.addEventListener("click", () => {
+        filters[key] = value;
+        renderThreads();
+      });
+      return chip;
+    }),
+  );
+}
+
+function renderThreads() {
+  const facets = threadFacets(threads, filters.computer);
+  if (!facets.computers.some((entry) => entry.id === filters.computer)) filters.computer = null;
+  if (!facets.projects.includes(filters.project)) filters.project = null;
+  const several = facets.computers.length > 1;
+  chips(
+    "computer-filters",
+    "Todos os computadores",
+    facets.computers.map((entry) => ({ value: entry.id, name: entry.name })),
+    "computer",
+  );
+  chips(
+    "project-filters",
+    "Todos os projetos",
+    facets.projects.map((name) => ({ value: name, name })),
+    "project",
+  );
+  $("threads-section").hidden = threads.length === 0;
+  $("threads").replaceChildren(
+    ...filterThreads(threads, filters).map((thread) => {
+      const item = document.createElement("li");
+      const link = document.createElement("a");
+      link.className = "computer thread";
+      // Server-built host switch; anything else is not followed.
+      if (String(thread.url).startsWith("/mobile/host/")) link.href = thread.url;
+      const [state, label] = threadStatus(thread);
+      link.dataset.state = state;
+      link.innerHTML = `<div class="computer-text"><strong></strong><small></small></div><span class="computer-state"></span>`;
+      link.querySelector("strong").textContent = thread.title || "Sem título";
+      link.querySelector("small").textContent =
+        [thread.project, several ? thread.computer : null].filter(Boolean).join(" · ") ||
+        "Sem projeto";
+      link.querySelector(".computer-state").textContent = label;
+      item.append(link);
+      return item;
+    }),
+  );
+}
 
 async function api(path, value) {
   const response = await fetch("/mobile/api/" + path, {
@@ -87,6 +181,9 @@ async function refresh() {
       ...status.hosts.map((host) => card(host, host.id === status.host && host.id !== "local")),
     );
     $("empty").hidden = status.hosts.some((host) => host.id !== "local");
+    // Thread metadata is best effort; the computer list stays usable without it.
+    threads = (await api("threads").catch(() => null))?.threads ?? threads;
+    renderThreads();
   } catch (error) {
     $("connection").textContent = "Reconectando…";
     $("message").textContent = error.message;

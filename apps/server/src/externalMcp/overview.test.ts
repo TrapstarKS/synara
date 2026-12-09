@@ -48,6 +48,10 @@ describe("external MCP overview", () => {
       projectId: project.id,
       threads: { total: 6, active: 1 },
     });
+    expect(JSON.stringify(projects)).not.toMatch(
+      /workspaceRoot|worktreePath|branch|\/tmp\/allowed/,
+    );
+    expect(projects[0]).not.toHaveProperty("path");
     expect(projects[0]?.recentThreads?.map((item) => item.threadId)).toEqual([
       "thread-6",
       "thread-5",

@@ -9,6 +9,8 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { Layer } from "effect";
 
 import { AgentGatewayLive } from "./agentGateway/Layers/AgentGateway";
+import { SecretRequestServiceLive } from "./secrets/SecretRequestService";
+import { SecretValueRegistryLive } from "./secrets/secretValueRegistry";
 import { AgentGatewayOperationRepositoryLive } from "./agentGateway/Layers/AgentGatewayOperationRepository";
 import { AgentGatewayCredentialsWithSecretsLive } from "./agentGateway/Layers/AgentGatewayCredentials";
 import { BrowserAutomationHostLive } from "./browserAutomation/Layers/BrowserAutomationHost";
@@ -167,11 +169,15 @@ export function makeServerRuntimeServicesLayer(
   );
   const runtimeIngestionLayer = ProviderRuntimeIngestionLive.pipe(
     Layer.provideMerge(runtimeServicesLayer),
+    // Known secret values for scrubbing (#267); follows the settings below.
+    Layer.provideMerge(SecretValueRegistryLive),
     Layer.provideMerge(serverSettingsLayer),
     Layer.provideMerge(GitCoreLive),
     // Share the gateway/deletion manager; a sibling layer cannot satisfy optional services.
     Layer.provideMerge(DeviceServiceLive),
     Layer.provideMerge(ComputerServiceLive),
+    // One in-memory instance for the gateway tool and the owner's secretRequest.* RPCs.
+    Layer.provideMerge(SecretRequestServiceLive),
   );
   const hubOutputReactorLayer = HubOutputReactorLive.pipe(Layer.provideMerge(runtimeServicesLayer));
   const threadGitMetadataReactorLayer = ThreadGitMetadataReactorLive.pipe(
@@ -293,6 +299,7 @@ export function makeServerRuntimeServicesLayer(
   );
   const externalMcpGatewayLayer = ExternalMcpGatewayLive.pipe(
     Layer.provideMerge(externalMcpServiceLayer),
+    Layer.provideMerge(projectAgentServiceLayer),
     Layer.provideMerge(automationServiceLayer),
     Layer.provideMerge(OrchestrationCommandReceiptRepositoryLive),
     Layer.provideMerge(ExternalMcpRepositoryLive),
@@ -300,8 +307,13 @@ export function makeServerRuntimeServicesLayer(
     Layer.provideMerge(GitCoreLive),
     Layer.provideMerge(ProjectionTurnRepositoryLive),
     Layer.provideMerge(AgentGatewayOperationRepositoryLive),
+    Layer.provideMerge(ManagedAttachmentRepositoryLive),
+    Layer.provideMerge(ThreadDiagnosticsQueryLive),
     Layer.provideMerge(serverSettingsLayer),
     Layer.provideMerge(providerHealthLayer),
+    // Signs the opaque pagination cursors of external tools.
+    Layer.provideMerge(ServerSecretStoreLive),
+    Layer.provideMerge(mindServiceLayer),
   );
   // Connectors publish their proxies into the same credential registry the
   // provider adapters read, so new sessions pick them up.
@@ -342,6 +354,10 @@ export function makeServerRuntimeServicesLayer(
     Layer.provideMerge(OrchestrationEventDeliveryRepositoryLive),
     Layer.provideMerge(ProviderRuntimeEventRepositoryLive),
     Layer.provideMerge(ThreadDiagnosticsQueryLive),
+    // A sibling layer cannot satisfy the gateway's optional services. Same layer
+    // values as runtimeIngestionLayer, so Effect shares one instance of each.
+    Layer.provideMerge(SecretRequestServiceLive),
+    Layer.provideMerge(SecretValueRegistryLive),
   ).pipe(
     Layer.provideMerge(serverSettingsLayer),
     Layer.provideMerge(providerHealthLayer),

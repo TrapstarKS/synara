@@ -1941,6 +1941,64 @@ describe("OrchestrationEngine", () => {
     await system.dispose();
   });
 
+  it("duplicate commandId is applied once for thread.turn.start", async () => {
+    const system = await createOrchestrationSystem();
+    const createdAt = "2026-12-08T00:00:00.000Z";
+    await system.run(
+      system.engine.dispatch({
+        type: "project.create",
+        commandId: CommandId.makeUnsafe("cmd-followup-project"),
+        projectId: asProjectId("project-followup"),
+        title: "Follow-up project",
+        workspaceRoot: "/tmp/project-followup",
+        defaultModelSelection: null,
+        createdAt,
+      }),
+    );
+    await system.run(
+      system.engine.dispatch({
+        type: "thread.create",
+        commandId: CommandId.makeUnsafe("cmd-followup-thread"),
+        threadId: ThreadId.makeUnsafe("thread-followup"),
+        projectId: asProjectId("project-followup"),
+        title: "follow-up",
+        modelSelection: { provider: "codex", model: "gpt-5-codex" },
+        interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+        runtimeMode: "approval-required",
+        branch: null,
+        worktreePath: null,
+        createdAt,
+      }),
+    );
+    const followUp = {
+      type: "thread.turn.start" as const,
+      commandId: CommandId.makeUnsafe("cmd-followup-offline-resend"),
+      threadId: ThreadId.makeUnsafe("thread-followup"),
+      message: {
+        messageId: asMessageId("msg-followup-1"),
+        role: "user" as const,
+        text: "queued while offline",
+        attachments: [],
+      },
+      interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+      runtimeMode: "approval-required" as const,
+      createdAt,
+    };
+
+    const first = await system.run(system.engine.dispatch(followUp));
+    // A reconnect resend carries the identical command; it must return the original result.
+    await expect(system.run(system.engine.dispatch({ ...followUp }))).resolves.toEqual(first);
+
+    const events = Array.from(await system.run(Stream.runCollect(system.engine.readEvents(0))));
+    expect(events.filter((event) => event.type === "thread.message-sent")).toHaveLength(1);
+    expect(events.filter((event) => event.type === "thread.turn-start-requested")).toHaveLength(1);
+    const thread = (await system.run(system.engine.getReadModel())).threads.find(
+      (entry) => entry.id === "thread-followup",
+    );
+    expect(thread?.messages.filter((message) => message.role === "user")).toHaveLength(1);
+    await system.dispose();
+  });
+
   it("claims managed attachments atomically and rejects attachment changes on an accepted retry", async () => {
     const createdAt = now();
     const system = await createOrchestrationSystem();

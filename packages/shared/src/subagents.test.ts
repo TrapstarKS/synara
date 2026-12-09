@@ -264,7 +264,7 @@ describe("extractSubagentIdentityHints", () => {
 });
 
 describe("isWorkerTierSubagentRole", () => {
-  it.each(["worker-low", "worker-xhigh", " Worker-Low "])(
+  it.each(["worker-low", "worker-xhigh", "worker-max", " Worker-Low "])(
     "recognizes %s as a worker tier",
     (role) => {
       expect(isWorkerTierSubagentRole(role)).toBe(true);

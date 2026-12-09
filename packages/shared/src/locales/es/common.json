@@ -524,6 +524,7 @@
   "backgroundTaskFailed": "Tarea en segundo plano fallida",
   "branchTagOrCommit": "Rama, etiqueta o commit",
   "compactIsUnavailable": "La compactación no está disponible",
+  "cannotCompactYet": "Aún no se puede compactar",
   "computerTaskApproved": "Tarea de Ordenador aprobada",
   "computerTaskDeclined": "Tarea de Ordenador rechazada",
   "couldNotStartReview": "No se pudo iniciar la revisión",
