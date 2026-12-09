@@ -481,6 +481,64 @@ it.layer(BaseTestLayer)("OrchestrationProjectionPipeline", (it) => {
     }),
   );
 
+  it.effect("replays old events as trap_fast_mode off and persists meta updates", () =>
+    Effect.gen(function* () {
+      const projectionPipeline = yield* OrchestrationProjectionPipeline;
+      const eventStore = yield* OrchestrationEventStore;
+      const sql = yield* SqlClient.SqlClient;
+      const now = "2026-12-09T10:00:00.000Z";
+      const threadId = ThreadId.makeUnsafe("thread-trap-fast");
+      const projectId = ProjectId.makeUnsafe("project-trap-fast");
+      const base = (id: string) => ({
+        ...envelope(id, `cmd-${id}`),
+        aggregateKind: "thread" as const,
+        aggregateId: threadId,
+        occurredAt: now,
+      });
+      const readMode = () =>
+        sql<{ readonly trapFastMode: number }>`
+          SELECT trap_fast_mode AS "trapFastMode" FROM projection_threads WHERE thread_id = ${threadId}
+        `.pipe(Effect.map((rows) => rows[0]!.trapFastMode));
+
+      yield* eventStore.append({
+        type: "project.created",
+        ...envelope("evt-trap-project", "cmd-trap-project"),
+        ...projectCreated(projectId, "Project", "/tmp/project-trap-fast", now),
+      });
+      yield* eventStore.append({
+        type: "thread.created",
+        ...base("evt-trap-thread"),
+        ...threadCreated(
+          threadId,
+          projectId,
+          "Thread",
+          { provider: "codex", model: "gpt-5-codex" },
+          now,
+        ),
+      });
+      yield* eventStore.append({
+        ...base("evt-trap-legacy"),
+        type: "thread.meta-updated",
+        payload: { threadId, title: "Legacy", updatedAt: now },
+      });
+      yield* projectionPipeline.bootstrap;
+      assert.equal(yield* readMode(), 0);
+
+      yield* eventStore.append({
+        ...base("evt-trap-on"),
+        type: "thread.meta-updated",
+        payload: { threadId, trapFastMode: true, updatedAt: now },
+      });
+      yield* eventStore.append({
+        ...base("evt-trap-title"),
+        type: "thread.meta-updated",
+        payload: { threadId, title: "Renamed", updatedAt: now },
+      });
+      yield* projectionPipeline.bootstrap;
+      assert.equal(yield* readMode(), 1);
+    }),
+  );
+
   it.effect("persists turn-start thread settings into projection rows", () =>
     Effect.gen(function* () {
       const projectionPipeline = yield* OrchestrationProjectionPipeline;

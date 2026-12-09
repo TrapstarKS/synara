@@ -1,5 +1,5 @@
 import type { MessageId, SynaraWaitedThreadResult, ThreadId, TurnId } from "@synara/contracts";
-import { Effect } from "effect";
+import { Effect, Option } from "effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
 import { makeCompletionRepository } from "../agentGateway/completionRepository.ts";
@@ -7,7 +7,11 @@ import { makePinnedThreadResultReader } from "../agentGateway/pinnedThreadResult
 import { GatewayToolError } from "../agentGateway/toolRuntime.ts";
 import { ProjectionSnapshotQuery } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { ProjectionTurnRepository } from "../persistence/Services/ProjectionTurns.ts";
-import { pollExternalMcpTask } from "./waitForTask.ts";
+import {
+  gatedExternalMcpWaitState,
+  isBlockedWaitState,
+  pollExternalMcpTask,
+} from "./waitForTask.ts";
 
 type MessageWaitOutcome = Pick<
   SynaraWaitedThreadResult,
@@ -16,8 +20,9 @@ type MessageWaitOutcome = Pick<
 
 export const makeExternalMcpMessageWaiter = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
+  const snapshotQuery = yield* ProjectionSnapshotQuery;
   const readResult = yield* makePinnedThreadResultReader({
-    snapshotQuery: yield* ProjectionSnapshotQuery,
+    snapshotQuery,
     projectionTurns: yield* ProjectionTurnRepository,
     repository: yield* makeCompletionRepository,
   });
@@ -93,22 +98,24 @@ export const makeExternalMcpMessageWaiter = Effect.gen(function* () {
           }
         }
         const settled = yield* readResult({ threadId, messageId, runId });
-        return (
-          settled ?? {
-            runId,
-            state: runId === null ? "pending" : "running",
-            terminal: false,
-            summary: null,
-            summaryTruncated: false,
-            error: null,
-          }
-        );
+        if (settled) return settled;
+        // An owner gate holds the whole thread, so it also holds a queued message.
+        const shell = yield* snapshotQuery.getThreadShellById(threadId);
+        const live = runId === null ? "pending" : "running";
+        return {
+          runId,
+          state: Option.isSome(shell) ? gatedExternalMcpWaitState(shell.value, live) : live,
+          terminal: false,
+          summary: null,
+          summaryTruncated: false,
+          error: null,
+        };
       });
     const result = yield* pollExternalMcpTask(
       yield* read(null),
       input.timeoutMs,
       input.assertActive,
-      (value) => value.terminal,
+      (value) => value.terminal || isBlockedWaitState(value.state),
       (value) => read(value.runId),
     );
     return {
@@ -117,7 +124,7 @@ export const makeExternalMcpMessageWaiter = Effect.gen(function* () {
       runId: result.runId,
       state: result.state,
       terminal: result.terminal,
-      timedOut: !result.terminal,
+      timedOut: !result.terminal && !isBlockedWaitState(result.state),
       summary: result.summary,
       summaryTruncated: result.summaryTruncated,
       error: result.error,

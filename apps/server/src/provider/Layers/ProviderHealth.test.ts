@@ -434,6 +434,44 @@ function withTempCodexHome(configContent?: string) {
   });
 }
 
+const NPM_CODEX_PREFIX = "/Users/test/.nvm/versions/node/v24.13.0";
+const NPM_CODEX_BINARY_PATH = `${NPM_CODEX_PREFIX}/lib/node_modules/@openai/codex/bin/codex`;
+
+function isNpmCodexUpdate(args: ReadonlyArray<string>, command: string): boolean {
+  return (
+    command === "npm" &&
+    args.join(" ") === `install -g --prefix ${NPM_CODEX_PREFIX} @openai/codex@latest`
+  );
+}
+
+function npmCodexSettings() {
+  return {
+    ...allProvidersDisabledServerSettings,
+    providers: {
+      ...allProvidersDisabledServerSettings.providers,
+      codex: {
+        ...DEFAULT_SERVER_SETTINGS.providers.codex,
+        enabled: true,
+        binaryPath: NPM_CODEX_BINARY_PATH,
+      },
+    },
+  } satisfies typeof DEFAULT_SERVER_SETTINGS;
+}
+
+function npmCodexCachedStatus(instanceId: "codex" | "codex_work"): ServerProviderStatus {
+  return {
+    provider: "codex",
+    instanceId: instanceId as ProviderInstanceId,
+    driver: "codex",
+    status: "ready",
+    available: true,
+    authStatus: "authenticated",
+    checkedAt: "2026-07-15T12:00:00.000Z",
+    message: "Codex CLI is installed and authenticated.",
+    version: "7.3.46",
+  };
+}
+
 it.layer(NodeServices.layer)("ProviderHealth", (it) => {
   describe("provider update commands", () => {
     it("delegates native Claude release-channel truth to Claude", () => {
@@ -517,7 +555,7 @@ it.layer(NodeServices.layer)("ProviderHealth", (it) => {
           "/Users/test/.nvm/versions/node/v24.13.0",
           "@openai/codex@latest",
         ],
-        lockKey: "npm-global",
+        lockKey: "npm-global:/Users/test/.nvm/versions/node/v24.13.0",
         pathPrepend: "/Users/test/.nvm/versions/node/v24.13.0/bin",
       });
     });
@@ -604,13 +642,67 @@ it.layer(NodeServices.layer)("ProviderHealth", (it) => {
       }).pipe(Effect.scoped),
     );
 
-    it.effect("stops a hung provider process and persists a failed update state", () =>
+    it.effect("flags a slow provider update without stopping the installer", () =>
       Effect.gen(function* () {
         let killed = false;
         const fileSystem = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
         const baseDir = yield* fileSystem.makeTempDirectoryScoped({
-          prefix: "provider-update-timeout-",
+          prefix: "provider-update-slow-",
+        });
+        yield* writeProviderStatusCache({
+          filePath: resolveProviderStatusCachePath({
+            stateDir: path.join(baseDir, "userdata"),
+            provider: "codex",
+          }),
+          provider: npmCodexCachedStatus("codex"),
+        });
+        const layer = makeProviderHealthLive({ providerUpdateTimeoutMs: 20 }).pipe(
+          Layer.provideMerge(ServerSettingsService.layerTest(npmCodexSettings())),
+          Layer.provideMerge(ServerConfig.layerTest(process.cwd(), baseDir)),
+          Layer.provideMerge(
+            hangingSpawnerLayer({
+              onKill: () => (killed = true),
+              shouldHang: isNpmCodexUpdate,
+            }),
+          ),
+        );
+
+        const killedWhenFlaggedSlow = yield* TestClock.withLive(
+          Effect.gen(function* () {
+            const providerHealth = yield* ProviderHealth;
+            const serverSettings = yield* ServerSettingsService;
+            const updateFiber = yield* providerHealth
+              .updateProvider({ provider: "codex" })
+              .pipe(Effect.forkChild);
+            yield* providerHealth.streamChanges.pipe(
+              Stream.filter((providers) =>
+                providers.some((provider) =>
+                  provider.updateState?.message?.startsWith("Update is still running after"),
+                ),
+              ),
+              Stream.runHead,
+            );
+            const killedAtSlowSignal = killed;
+            // Only disabling the provider stops a running installer.
+            yield* serverSettings.updateSettings({ providers: { codex: { enabled: false } } });
+            yield* Fiber.join(updateFiber);
+            return killedAtSlowSignal;
+          }).pipe(Effect.provide(layer)),
+        );
+
+        assert.strictEqual(killedWhenFlaggedSlow, false);
+        assert.strictEqual(killed, true);
+      }),
+    );
+
+    it.effect("skips the update command when the installed version is already current", () =>
+      Effect.gen(function* () {
+        let npmRuns = 0;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "provider-update-current-",
         });
         yield* writeProviderStatusCache({
           filePath: resolveProviderStatusCachePath({
@@ -618,55 +710,130 @@ it.layer(NodeServices.layer)("ProviderHealth", (it) => {
             provider: "codex",
           }),
           provider: {
-            provider: "codex",
-            instanceId: "codex",
-            driver: "codex",
-            status: "ready",
-            available: true,
-            authStatus: "authenticated",
-            checkedAt: "2026-07-15T12:00:00.000Z",
-            message: "Codex CLI is installed and authenticated.",
-            version: "7.3.46",
-          },
-        });
-        const settings = {
-          ...allProvidersDisabledServerSettings,
-          providers: {
-            ...allProvidersDisabledServerSettings.providers,
-            codex: {
-              ...DEFAULT_SERVER_SETTINGS.providers.codex,
-              enabled: true,
-              binaryPath:
-                "/Users/test/.nvm/versions/node/v24.13.0/lib/node_modules/@openai/codex/bin/codex",
+            ...npmCodexCachedStatus("codex"),
+            versionAdvisory: {
+              status: "current",
+              currentVersion: "7.3.46",
+              latestVersion: "7.3.46",
+              updateCommand: null,
+              canUpdate: false,
+              checkedAt: "2026-07-15T12:00:00.000Z",
+              message: null,
             },
           },
-        } satisfies typeof DEFAULT_SERVER_SETTINGS;
-        const layer = makeProviderHealthLive({ providerUpdateTimeoutMs: 20 }).pipe(
-          Layer.provideMerge(ServerSettingsService.layerTest(settings)),
+        });
+        const layer = makeProviderHealthLive().pipe(
+          Layer.provideMerge(ServerSettingsService.layerTest(npmCodexSettings())),
           Layer.provideMerge(ServerConfig.layerTest(process.cwd(), baseDir)),
           Layer.provideMerge(
-            hangingSpawnerLayer({
-              onKill: () => (killed = true),
-              shouldHang: (args, command) =>
-                command === "npm" &&
-                args.join(" ") ===
-                  "install -g --prefix /Users/test/.nvm/versions/node/v24.13.0 @openai/codex@latest",
+            mockSpawnerLayer((args, command) => {
+              if (isNpmCodexUpdate(args, command)) npmRuns += 1;
+              return { stdout: "", stderr: "", code: 0 };
             }),
           ),
         );
 
         const result = yield* Effect.gen(function* () {
           const providerHealth = yield* ProviderHealth;
-          return yield* TestClock.withLive(providerHealth.updateProvider({ provider: "codex" }));
+          return yield* providerHealth.updateProvider({ provider: "codex" });
         }).pipe(Effect.provide(layer));
         const codex = result.providers.find((provider) => provider.provider === "codex");
 
-        assert.strictEqual(killed, true);
-        assert.strictEqual(codex?.updateState?.status, "failed");
-        assert.strictEqual(
-          codex?.updateState?.message,
-          "Update timed out after 20 milliseconds. The provider process was stopped.",
+        assert.strictEqual(npmRuns, 0);
+        assert.strictEqual(codex?.updateState?.status, "succeeded");
+        assert.strictEqual(codex?.updateState?.message, "Provider is already up to date.");
+      }),
+    );
+
+    it.effect("runs sibling instances that share an npm prefix in series", () =>
+      Effect.gen(function* () {
+        let npmRuns = 0;
+        let active = 0;
+        let maxActive = 0;
+        const firstStarted = yield* Deferred.make<void>();
+        const releaseFirst = yield* Deferred.make<void>();
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "provider-update-series-",
+        });
+        for (const instanceId of ["codex", "codex_work"] as const) {
+          yield* writeProviderStatusCache({
+            filePath: resolveProviderStatusCachePath({
+              stateDir: path.join(baseDir, "userdata"),
+              provider: "codex",
+              instanceId,
+            }),
+            provider: npmCodexCachedStatus(instanceId),
+          });
+        }
+        const settings = {
+          ...npmCodexSettings(),
+          providerInstances: {
+            codex_work: {
+              driver: "codex",
+              displayName: "Codex Work",
+              config: { binaryPath: NPM_CODEX_BINARY_PATH },
+            },
+          },
+        } satisfies typeof DEFAULT_SERVER_SETTINGS;
+        const spawnerLayer = Layer.succeed(
+          ChildProcessSpawner.ChildProcessSpawner,
+          ChildProcessSpawner.make((command) => {
+            const cmd = command as unknown as { command: string; args: ReadonlyArray<string> };
+            if (!isNpmCodexUpdate(cmd.args, cmd.command)) {
+              return Effect.succeed(mockHandle({ stdout: "", stderr: "", code: 0 }));
+            }
+            npmRuns += 1;
+            active += 1;
+            maxActive = Math.max(maxActive, active);
+            const exit = (npmRuns === 1 ? Deferred.await(releaseFirst) : Effect.void).pipe(
+              Effect.ensuring(Effect.sync(() => (active -= 1))),
+              // A failed exit skips the post-update refresh, keeping the test offline.
+              Effect.as(ChildProcessSpawner.ExitCode(1)),
+            );
+            return Deferred.succeed(firstStarted, undefined).pipe(
+              Effect.as(mockHandle({ stdout: "", stderr: "", code: 1 }, { exitCode: exit })),
+            );
+          }),
         );
+        const layer = makeProviderHealthLive().pipe(
+          Layer.provideMerge(ServerSettingsService.layerTest(settings)),
+          Layer.provideMerge(ServerConfig.layerTest(process.cwd(), baseDir)),
+          Layer.provideMerge(spawnerLayer),
+        );
+
+        const observed = yield* Effect.gen(function* () {
+          const providerHealth = yield* ProviderHealth;
+          const workUpdateStatus = providerHealth.getStatuses.pipe(
+            Effect.map(
+              (statuses) =>
+                statuses.find((status) => status.instanceId === "codex_work")?.updateState?.status,
+            ),
+          );
+          const first = yield* providerHealth
+            .updateProvider({ provider: "codex" })
+            .pipe(Effect.forkChild);
+          yield* Deferred.await(firstStarted);
+          const second = yield* providerHealth
+            .updateProvider({ provider: "codex", instanceId: "codex_work" as ProviderInstanceId })
+            .pipe(Effect.forkChild);
+          while ((yield* workUpdateStatus) !== "queued") {
+            yield* Effect.yieldNow;
+          }
+          for (let i = 0; i < 50; i += 1) {
+            yield* Effect.yieldNow;
+          }
+          const whileFirstRuns = { npmRuns, workStatus: yield* workUpdateStatus };
+          yield* Deferred.succeed(releaseFirst, undefined);
+          yield* Fiber.join(first);
+          yield* Fiber.join(second);
+          return whileFirstRuns;
+        }).pipe(Effect.provide(layer));
+
+        assert.deepStrictEqual(observed, { npmRuns: 1, workStatus: "queued" });
+        assert.strictEqual(npmRuns, 2);
+        assert.strictEqual(maxActive, 1);
       }),
     );
 

@@ -38,7 +38,7 @@ import {
 import { applyOrchestrationEvents, applyOrchestrationEventsHotPath } from "./storeEventReducer";
 import { persistState, readPersistedState, rememberProjectState } from "./storePersistence";
 import { initialState, type AppState } from "./storeState";
-import { persistThreadVisitedState } from "./threadVisitedPersistence";
+import { persistThreadVisitedState, publishThreadSeen } from "./threadVisitedPersistence";
 import type { Project, ThreadWorkspacePatch } from "./types";
 
 type ReadModelThread = OrchestrationReadModel["threads"][number];
@@ -362,8 +362,16 @@ export const useStore = create<AppStore>((set) => ({
     set((state) => removeDeletedProjectFromClientState(state, projectId)),
   removeDeletedThreadFromClientState: (threadId) =>
     set((state) => removeDeletedThreadFromClientState(state, threadId)),
-  markThreadVisited: (threadId, visitedAt) =>
-    set((state) => markThreadVisited(state, threadId, visitedAt)),
+  markThreadVisited: (threadId, visitedAt) => {
+    const at = visitedAt ?? new Date().toISOString();
+    let advanced = false;
+    set((state) => {
+      const next = markThreadVisited(state, threadId, at);
+      advanced = next !== state;
+      return next;
+    });
+    if (advanced) publishThreadSeen(threadId, at);
+  },
   markThreadUnread: (threadId) => set((state) => markThreadUnread(state, threadId)),
   toggleProject: (projectId) => set((state) => toggleProject(state, projectId)),
   setProjectExpanded: (projectId, expanded) =>

@@ -15,6 +15,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   projectProviderRuntimeActivities,
+  projectRepeatedFailureActivity,
   providerActivityUpdateDedupeKey,
   providerActivityUpdateFingerprint,
 } from "./providerRuntimeActivityProjection.ts";
@@ -512,6 +513,31 @@ it.each([
 });
 
 describe("projected activities satisfy the orchestration command schema", () => {
+  it("projects a schema-valid possible-loop notice with a truncated signature", () => {
+    const activity = projectRepeatedFailureActivity(
+      runtimeEvent({
+        type: "item.completed",
+        eventId: "repeated-failure-source",
+        turnId: TURN_ID,
+        payload: { itemType: "command_execution", status: "failed" },
+      }),
+      { turnId: TURN_ID, signature: "abcdefghijklmnopqrstuvwxyz", count: 3 },
+      7,
+    );
+    expect(() => decodeActivityAppendCommand(activity)).not.toThrow();
+    expect(activity).toMatchObject({
+      id: "repeated-failure-source:repeated-failure",
+      kind: "runtime.warning",
+      summary: "Possible loop",
+      turnId: TURN_ID,
+      sequence: 7,
+      payload: {
+        nativeEventType: "repeated_failure",
+        data: { count: 3, signature: "abcdefghijkl" },
+      },
+    });
+  });
+
   it("omits an absent approval request id instead of emitting an explicit undefined", () => {
     expectSchemaValidActivities(
       runtimeEvent({

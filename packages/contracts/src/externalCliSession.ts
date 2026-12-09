@@ -61,3 +61,10 @@ export const ExternalCliSessionStreamEvent = Schema.Union([
   }).annotate(strict),
 ]);
 export type ExternalCliSessionStreamEvent = typeof ExternalCliSessionStreamEvent.Type;
+
+/** Import a listed session as a thread (D9). Only the id crosses the wire; the server
+ * resolves it to the transcript it scanned, so a client can never name a path. */
+export const ExternalCliSessionImportInput = Schema.Struct({
+  sessionId: ExternalCliSessionId,
+}).annotate(strict);
+export type ExternalCliSessionImportInput = typeof ExternalCliSessionImportInput.Type;

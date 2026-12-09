@@ -165,7 +165,11 @@ export function ProviderUsageCard({
               </p>
             ) : null}
             {meterRows.length > 0 ? (
-              <ProviderUsageLimitRows rows={meterRows} surface="settings" />
+              <ProviderUsageLimitRows
+                rows={meterRows}
+                surface="settings"
+                instanceId={snapshot.instanceId ?? provider}
+              />
             ) : null}
             {hasResetCredits && resetCredits ? (
               <ProviderUsageResetCredits resetCredits={resetCredits} />

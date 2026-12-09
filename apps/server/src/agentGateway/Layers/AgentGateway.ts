@@ -20,6 +20,7 @@ import { ProjectionThreadMessageRepository } from "../../persistence/Services/Pr
  */
 import { computerSpaceDesignationForMessages } from "../../computer/computerSpaceDesignation.ts";
 import { randomUUID } from "node:crypto";
+import path from "node:path";
 import { WorkspaceEntries } from "../../workspace/Services/WorkspaceEntries";
 import { WorkspaceFileSystem } from "../../workspace/Services/WorkspaceFileSystem";
 import { makeWorkspaceExecutionTools } from "../workspaceExecutionTools";
@@ -79,10 +80,12 @@ import { ProviderService } from "../../provider/Services/ProviderService.ts";
 import { readProviderUsageForAgents } from "../../providerUsage/agentReader.ts";
 import { collectProviderUsageSnapshots, listProviderUsage } from "../../providerUsage/index.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
+import { resolveClaudeAutoPool } from "../../provider/claudeAutoPool.ts";
 import {
   AGENT_GATEWAY_TARGET_OPTIONS_DESCRIPTION,
   resolveAgentGatewayTarget,
   listDriverAccounts,
+  type ClaudeAutoPoolProbe,
   pickDriverStatus,
   type AgentGatewayProviderAvailability,
   type AgentGatewayProviderInstanceAvailability,
@@ -132,6 +135,13 @@ import { LOCAL_LOOPBACK_ATTACHMENT_PRINCIPAL } from "../../managedAttachmentPrin
 
 import { makeAgentGatewayAutomationTools } from "../automationTools.ts";
 import { makeAgentGatewayMemoryTools } from "../memoryTools.ts";
+import { makeAgentGatewaySecretRequestTools } from "../secretRequestTools.ts";
+import {
+  SECRET_REQUESTS_DIRECTORY,
+  SecretRequestService,
+} from "../../secrets/SecretRequestService.ts";
+import { SecretValueRegistry } from "../../secrets/secretValueRegistry.ts";
+import { hasOpenOwnerSession } from "../../wsConnectionSessions.ts";
 import { makeConnectorTools } from "../connectorTools.ts";
 import { projectAgentConnectorIds } from "../../projectAgent/connectorAccess.ts";
 import { McpConnectors } from "../../mcpConnectors/Services/McpConnectors.ts";
@@ -260,6 +270,9 @@ export const superviseScanLoop = <R>(
     }),
   );
 
+const lacksTarget = (spec: unknown) =>
+  typeof spec === "object" && spec !== null && !("target" in spec);
+
 export const makeAgentGateway = Effect.gen(function* () {
   const credentials = yield* AgentGatewayCredentials;
   const environment = Option.getOrUndefined(yield* Effect.serviceOption(ServerEnvironment));
@@ -336,6 +349,14 @@ export const makeAgentGateway = Effect.gen(function* () {
       }),
     );
   });
+  // MOD-21: Claude Auto targets (threads, automations, hub workers) need a non-empty pool.
+  const claudeAutoPool: ClaudeAutoPoolProbe = (instanceId) =>
+    Effect.all([serverSettings.getSettings, providerHealth.getStatuses]).pipe(
+      Effect.flatMap(([settings, statuses]) =>
+        resolveClaudeAutoPool({ instanceId, settings, statuses, discovery: providerDiscovery }),
+      ),
+      Effect.catch(() => Effect.succeed({ slots: [], reasons: ["pool-unreadable"] })),
+    );
   const loadProviderUsage = (provider?: ProviderKind, instanceId?: string) =>
     Effect.gen(function* () {
       const settings = yield* serverSettings.getSettings.pipe(Effect.timeout("3 seconds"));
@@ -466,6 +487,7 @@ export const makeAgentGateway = Effect.gen(function* () {
         discovery: providerDiscovery,
         ...(availability !== undefined ? { availability } : {}),
         cwd: project.workspaceRoot,
+        claudeAutoPool,
       });
     });
 
@@ -514,6 +536,7 @@ export const makeAgentGateway = Effect.gen(function* () {
     projectionTurns,
     providerDiscovery,
     loadProviderAvailabilities,
+    claudeAutoPool,
     requireThreadShell,
     workspacePaths: {
       homeDir: serverConfig.homeDir,
@@ -533,6 +556,9 @@ export const makeAgentGateway = Effect.gen(function* () {
 
   // --- write tools ----------------------------------------------------------
 
+  const projectRepository = Option.getOrUndefined(
+    yield* Effect.serviceOption(ProjectAgentRepository),
+  );
   const runCreateThreads = yield* makeCreateThreadsHandler({
     snapshotQuery,
     orchestrationEngine,
@@ -541,6 +567,7 @@ export const makeAgentGateway = Effect.gen(function* () {
     operationRepository,
     serverConfig,
     loadProviderAvailabilities,
+    claudeAutoPool,
     requireThreadShell,
     awaitedDispatch,
     announceWait: awaitRegistration.announceRegistration,
@@ -559,12 +586,22 @@ export const makeAgentGateway = Effect.gen(function* () {
           targetProjectId: input.targetProjectId,
         })
         .pipe(Effect.mapError((error) => new ToolInputError(error.message))),
+    ...(projectRepository
+      ? {
+          resolveHubWorkerAutoCompactWindow: (callerThreadId: string) =>
+            Effect.gen(function* () {
+              const principal = yield* projectAgentService.resolvePrincipalForThread(
+                ThreadId.makeUnsafe(callerThreadId),
+              );
+              if (principal.kind !== "coordinator") return undefined;
+              const config = yield* projectRepository.getConfig(principal.projectId);
+              return Option.getOrUndefined(config)?.workerRouting?.autoCompactWindow;
+            }).pipe(Effect.catch(() => Effect.succeed(undefined))),
+        }
+      : {}),
   });
 
   const hubRepository = Option.getOrUndefined(yield* Effect.serviceOption(HubWorkRepository));
-  const projectRepository = Option.getOrUndefined(
-    yield* Effect.serviceOption(ProjectAgentRepository),
-  );
   const attachmentRepository = Option.getOrUndefined(
     yield* Effect.serviceOption(ManagedAttachmentRepository),
   );
@@ -622,6 +659,32 @@ export const makeAgentGateway = Effect.gen(function* () {
         ...(context.remoteCaller ? { remoteCaller: context.remoteCaller } : {}),
       });
     });
+  // A Hub coordinator may omit a worker's target: it gets the Hub's
+  // workerRouting.modelSelection. Everyone else keeps the required-target error.
+  const fillHubWorkerTargets = (args: Record<string, unknown>, context: ToolContext) =>
+    Effect.gen(function* () {
+      const threads = Array.isArray(args.threads) ? (args.threads as unknown[]) : [];
+      if (
+        !threads.some(lacksTarget) ||
+        !projectRepository ||
+        context.remoteCaller ||
+        !isServerGroupsEnabled()
+      )
+        return args;
+      const principal = yield* projectAgentService.resolvePrincipalForThread(
+        ThreadId.makeUnsafe(context.callerThreadId),
+      );
+      if (principal.kind !== "coordinator") return args;
+      const config = yield* projectRepository.getConfig(principal.projectId);
+      const target = Option.getOrUndefined(config)?.workerRouting?.modelSelection;
+      if (!target) return args;
+      return {
+        ...args,
+        threads: threads.map((spec) =>
+          lacksTarget(spec) ? Object.assign({}, spec, { target }) : spec,
+        ),
+      };
+    }).pipe(Effect.catch(() => Effect.succeed(args)));
   const contextMessageIdsSchema = {
     type: "array",
     maxItems: 16,
@@ -648,7 +711,7 @@ export const makeAgentGateway = Effect.gen(function* () {
     definition: {
       name: "synara_create_threads",
       description:
-        "Create an exact batch of 1–20 standalone Synara threads. Hub coordinators instead submit durable workItems to the Hub queue: accepted does not mean started, and workerThreadId is available after admission. Give each Hub task a stable taskKey: the Hub freezes that key at the first decision, so a retry after a crash or a restart replays the same worker, while a new key from the same original message adds another task. Worktree threads start on a Synara-managed temporary branch pinned at baseRef (or the selected checkout's HEAD) and copy local checkout changes plus .worktreeinclude files when the ref is that checkout's HEAD; on the first turn Synara may rename the branch after the prompt and publish it. Validation/preflight failures create nothing and may be corrected with the same requestId; durable retries replay the exact operation. Each created thread's result includes a ready-to-use link (`thread://<threadId>`); when you mention a thread in a message to the user, write it as a markdown link like [title](thread://<threadId>).",
+        "Create an exact batch of 1–20 standalone Synara threads. Hub coordinators may omit target to use the hub's worker default. Hub coordinators instead submit durable workItems to the Hub queue: accepted does not mean started, and workerThreadId is available after admission. Give each Hub task a stable taskKey: the Hub freezes that key at the first decision, so a retry after a crash or a restart replays the same worker, while a new key from the same original message adds another task. Worktree threads start on a Synara-managed temporary branch pinned at baseRef (or the selected checkout's HEAD) and copy local checkout changes plus .worktreeinclude files when the ref is that checkout's HEAD; on the first turn Synara may rename the branch after the prompt and publish it. Validation/preflight failures create nothing and may be corrected with the same requestId; durable retries replay the exact operation. Each created thread's result includes a ready-to-use link (`thread://<threadId>`); when you mention a thread in a message to the user, write it as a markdown link like [title](thread://<threadId>).",
       inputSchema: {
         type: "object",
         properties: {
@@ -705,7 +768,7 @@ export const makeAgentGateway = Effect.gen(function* () {
                     "Omit to inherit the creating Hub coordinator's approval mode, including Approve for me. An explicit mode takes precedence.",
                 },
               },
-              required: ["prompt", "target"],
+              required: ["prompt"],
               additionalProperties: false,
             },
           },
@@ -721,7 +784,10 @@ export const makeAgentGateway = Effect.gen(function* () {
         openWorldHint: true,
       },
     },
-    handler: (args, context) => createWithHubQueue(decodeCreateThreadsInput(args), context),
+    handler: (args, context) =>
+      fillHubWorkerTargets(args, context).pipe(
+        Effect.flatMap((filled) => createWithHubQueue(decodeCreateThreadsInput(filled), context)),
+      ),
   };
 
   const createThread: ToolEntry = {
@@ -730,7 +796,7 @@ export const makeAgentGateway = Effect.gen(function* () {
     definition: {
       name: "synara_create_thread",
       description:
-        "Create exactly one standalone Synara thread. Hub coordinators receive a durable workItems entry that can remain queued until a worker slot is available; pass a stable taskKey so a retry after a crash or restart reuses the same worker. Worktree threads start on a Synara-managed temporary branch pinned at baseRef; on the first turn Synara may rename the branch after the prompt and publish it. For two or more threads use one synara_create_threads call instead. The result includes a ready-to-use link (`thread://<threadId>`); when you mention the thread in a message to the user, write it as a markdown link like [title](thread://<threadId>).",
+        "Create exactly one standalone Synara thread. Hub coordinators may omit target to use the hub's worker default. Hub coordinators receive a durable workItems entry that can remain queued until a worker slot is available; pass a stable taskKey so a retry after a crash or restart reuses the same worker. Worktree threads start on a Synara-managed temporary branch pinned at baseRef; on the first turn Synara may rename the branch after the prompt and publish it. For two or more threads use one synara_create_threads call instead. The result includes a ready-to-use link (`thread://<threadId>`); when you mention the thread in a message to the user, write it as a markdown link like [title](thread://<threadId>).",
       inputSchema: {
         type: "object",
         properties: {
@@ -792,10 +858,10 @@ export const makeAgentGateway = Effect.gen(function* () {
     handler: (args, context) =>
       Effect.suspend(() => {
         const explicitTarget = readRecordArg(args, "target");
-        let target: Record<string, unknown>;
+        let target: Record<string, unknown> | undefined;
         if (explicitTarget) {
           target = explicitTarget;
-        } else {
+        } else if (args.provider !== undefined) {
           const provider = parseProviderKind(readStringArg(args, "provider", { required: true })!);
           const modelSelection = buildModelSelection(provider, readStringArg(args, "model"));
           const options = readRecordArg(args, "options");
@@ -806,7 +872,7 @@ export const makeAgentGateway = Effect.gen(function* () {
         }
         const spec: Record<string, unknown> = {
           prompt: readStringArg(args, "prompt", { required: true })!,
-          target,
+          ...(target ? { target } : {}),
         };
         for (const key of [
           "title",
@@ -825,16 +891,20 @@ export const makeAgentGateway = Effect.gen(function* () {
           const value = args[key];
           if (value !== undefined) spec[key] = value;
         }
-        return createWithHubQueue(
-          decodeCreateThreadsInput({
-            requestId: readStringArg(args, "requestId", { required: true }),
-            ...(args.resumeCreatorOnComplete === undefined
-              ? {}
-              : { resumeCreatorOnComplete: args.resumeCreatorOnComplete }),
-            threads: [spec],
+        const input = {
+          requestId: readStringArg(args, "requestId", { required: true }),
+          ...(args.resumeCreatorOnComplete === undefined
+            ? {}
+            : { resumeCreatorOnComplete: args.resumeCreatorOnComplete }),
+          threads: [spec],
+        };
+        return fillHubWorkerTargets(input, context).pipe(
+          Effect.flatMap((filled) => {
+            // No target, no provider and no Hub default: keep the existing error.
+            if (!("target" in (filled.threads as Array<object>)[0]!))
+              readStringArg(args, "provider", { required: true });
+            return createWithHubQueue(decodeCreateThreadsInput(filled), context);
           }),
-          context,
-        ).pipe(
           Effect.map((result) => {
             if (result.isError) return result;
             const content = result.content[0];
@@ -1507,6 +1577,15 @@ export const makeAgentGateway = Effect.gen(function* () {
     },
   });
   const memoryTools = makeAgentGatewayMemoryTools({ mindService, requireThreadShell });
+  const secretRequests = Option.getOrUndefined(yield* Effect.serviceOption(SecretRequestService));
+  const secretValues = Option.getOrUndefined(yield* Effect.serviceOption(SecretValueRegistry));
+  const secretRequestTools = secretRequests
+    ? makeAgentGatewaySecretRequestTools({
+        secretRequests,
+        filePathOf: (id) => path.join(serverConfig.stateDir, SECRET_REQUESTS_DIRECTORY, id),
+        hasOwnerConnection: hasOpenOwnerSession,
+      })
+    : [];
   /**
    * The caller thread's canonical workspace root. Shared by the integrated
    * browser surface and the driver-backed `computer_browser_*` file-transfer
@@ -2128,6 +2207,7 @@ export const makeAgentGateway = Effect.gen(function* () {
     setThreadGoal,
     ...automationTools,
     ...memoryTools,
+    ...secretRequestTools,
     ...connectorTools,
     ...browserTools,
     ...mcpTools,
@@ -2208,6 +2288,7 @@ export const makeAgentGateway = Effect.gen(function* () {
             })
           : tools,
       onCapabilityDenied: surfaceCapabilityDenial,
+      ...(secretValues ? { scrubSecrets: secretValues.scrubKnownSecrets } : {}),
       // Namespace-insensitive: a session that never saw the catalog reaches
       // for prefixed spellings (synara_computer_click,
       // mcp__synara__computer_click). Those must deny with the card, never die

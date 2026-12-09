@@ -4,6 +4,7 @@ const urgent = (kind) => ["approval", "input", "failed"].includes(kind);
 const CONCURRENCY = 4;
 const MAX_OUTBOX = 512;
 const MAX_ENQUEUED_EVENT_IDS = 1000;
+const MAX_SHOWN = 1000;
 
 export function createPush(store, publicOrigin, dependencies = {}) {
   const { state, save } = store;
@@ -25,6 +26,10 @@ export function createPush(store, publicOrigin, dependencies = {}) {
     privateKey: state.vapid.privateKey,
   };
   const active = new Set();
+  // ponytail: in memory, so alerts shown before a companion restart are not closed remotely.
+  // Only devices that actually received an alert get a close push: iOS Safari may revoke a
+  // subscription after repeated pushes that show nothing, and Chrome may show a generic notice.
+  const shown = new Set();
   let stopped = false,
     scheduled,
     urgentStreak = 0;
@@ -33,7 +38,7 @@ export function createPush(store, publicOrigin, dependencies = {}) {
     return device?.subscription &&
       device.expiresAt > now() &&
       item.expiresAt > now() &&
-      (item.kind === "test" || device.preferences[item.kind])
+      (item.kind === "test" || item.kind === "close" || device.preferences[item.kind])
       ? device
       : undefined;
   }
@@ -86,6 +91,10 @@ export function createPush(store, publicOrigin, dependencies = {}) {
     if (!failure) {
       device.lastPushAt = new Date(now()).toISOString();
       delete device.pushError;
+      if (item.threadId && item.kind !== "close") {
+        shown.add(`${device.id}\n${item.threadId}`);
+        if (shown.size > MAX_SHOWN) shown.delete(shown.values().next().value);
+      }
       remove(item);
       return;
     }
@@ -146,6 +155,7 @@ export function createPush(store, publicOrigin, dependencies = {}) {
         id,
         deviceId: device.id,
         kind: event.kind,
+        ...(event.threadId ? { threadId: event.threadId } : {}),
         attempts: 0,
         nextAttempt: 0,
         expiresAt: now() + 3600_000,
@@ -169,10 +179,40 @@ export function createPush(store, publicOrigin, dependencies = {}) {
     save();
     schedule();
   }
+  // #294: the thread was read elsewhere. Drop its queued alerts and close the shown ones by
+  // tag prefix. The payload carries only the tag, never task content.
+  function close(threadId) {
+    const before = state.outbox.length;
+    state.outbox = state.outbox.filter(
+      (item) => active.has(item) || item.kind === "close" || item.threadId !== threadId,
+    );
+    let changed = state.outbox.length !== before;
+    for (const device of state.devices) {
+      if (!shown.delete(`${device.id}\n${threadId}`)) continue;
+      if (!device.subscription || device.expiresAt <= now()) continue;
+      const id = `${device.id}:close:${threadId}`;
+      if (state.outbox.some((item) => item.id === id)) continue;
+      state.outbox.push({
+        id,
+        deviceId: device.id,
+        kind: "close",
+        threadId,
+        attempts: 0,
+        nextAttempt: 0,
+        expiresAt: now() + 3600_000,
+        payload: { close: `synara:${threadId}:` },
+      });
+      changed = true;
+    }
+    if (!changed) return;
+    save();
+    schedule();
+  }
   const timer = setInterval(pump, 5000);
   timer.unref();
   schedule(); // Resume a durable queue immediately after restart.
   return {
+    close,
     enqueue,
     publicKey: state.vapid.publicKey,
     stop() {

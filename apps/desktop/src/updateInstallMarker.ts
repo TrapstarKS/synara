@@ -252,6 +252,19 @@ export function resolveInstallMarkerOutcome(
   return "failure";
 }
 
+// Boot-time divergence: the marker asked for a newer version that this launch did not reach.
+export function resolveNotAppliedUpdateVersion(
+  marker: unknown,
+  currentVersion: string,
+  nowIso: string,
+): string | null {
+  const outcome = resolveInstallMarkerOutcome(marker, currentVersion, nowIso);
+  if (outcome !== "failure" && outcome !== "already-failed") return null;
+  const version = (marker as UpdateInstallMarker).toVersion.trim();
+  // The wire Version is bounded; an oversized marker value is omitted rather than breaking status.
+  return version.length <= 128 ? version : null;
+}
+
 export function clearInstallMarker(filePath: string): void {
   FS.rmSync(filePath, { force: true });
 }

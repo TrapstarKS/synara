@@ -3,6 +3,7 @@ import { Effect } from "effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
 import { makeCompletionRepository } from "../agentGateway/completionRepository.ts";
+import { makeNoticeRepository } from "../agentGateway/noticeRepository.ts";
 import { makeNativeTurnCompletionReader } from "../agentGateway/pinnedThreadResult.ts";
 import { makeCoordinatorAnswerAuthority } from "../agentGateway/coordinatorAnswerAuthority.ts";
 import { toPersistenceSqlError, type PersistenceSqlError } from "../persistence/Errors.ts";
@@ -29,6 +30,7 @@ export const makeThreadAwaitGuard = Effect.gen(function* () {
   const completions = yield* makeCompletionRepository;
   const readNativeCompletion = yield* makeNativeTurnCompletionReader;
   const mayAnswerExecutor = yield* makeCoordinatorAnswerAuthority;
+  const notices = yield* makeNoticeRepository;
 
   const check = (
     input: ThreadAwaitGuardInput,
@@ -42,7 +44,8 @@ export const makeThreadAwaitGuard = Effect.gen(function* () {
         requestJson: string;
         messageId: string | null;
         commandId: string | null;
-      }>`SELECT state, request_json AS "requestJson", json_extract(dispatch_json, '$.message.messageId') AS "messageId",
+        anchorTurnId: TurnId | null;
+      }>`SELECT state, request_json AS "requestJson", anchor_turn_id AS "anchorTurnId", json_extract(dispatch_json, '$.message.messageId') AS "messageId",
         json_extract(dispatch_json, '$.commandId') AS "commandId"
         FROM agent_gateway_waits
         WHERE wait_id = ${precondition.waitId} AND caller_thread_id = ${threadId}
@@ -59,6 +62,8 @@ export const makeThreadAwaitGuard = Effect.gen(function* () {
         return { status: "cancelled", reason: "The saved wait no longer owns this continuation." };
       }
       const messageId = wait.messageId;
+      // D16: a later completed turn the wait re-anchored to; the wait's identity stays on sourceTurnId.
+      const anchorTurnId = wait.anchorTurnId ?? precondition.sourceTurnId;
       const metadata = yield* sql<{
         kind: string | null;
         questionId: string | null;
@@ -171,6 +176,7 @@ export const makeThreadAwaitGuard = Effect.gen(function* () {
         reviewMessageId: string | null;
         reviewStatus: string | null;
         compactionTurnId: string | null;
+        usageLimitRecovery: string | null;
       }>`SELECT thread.archived_at AS "archivedAt", thread.deleted_at AS "deletedAt",
           thread.sidechat_expired_at AS "expiredAt", thread.parent_thread_id AS "parentThreadId",
           (SELECT turn_id FROM projection_turns AS latest
@@ -180,7 +186,8 @@ export const makeThreadAwaitGuard = Effect.gen(function* () {
           session.active_turn_id AS "activeTurnId",
           json_extract(thread.claude_cache_review_json, '$.messageId') AS "reviewMessageId",
           json_extract(thread.claude_cache_review_json, '$.status') AS "reviewStatus",
-          json_extract(thread.claude_cache_review_json, '$.compactionTurnId') AS "compactionTurnId"
+          json_extract(thread.claude_cache_review_json, '$.compactionTurnId') AS "compactionTurnId",
+          thread.usage_limit_recovery_json AS "usageLimitRecovery"
         FROM projection_threads AS thread
         LEFT JOIN projection_thread_sessions AS session ON session.thread_id = thread.thread_id
         WHERE thread.thread_id = ${threadId}`;
@@ -202,6 +209,8 @@ export const makeThreadAwaitGuard = Effect.gen(function* () {
       const ownTurnId = input.acceptedTurnId ?? ownTurns[0]?.turnId ?? null;
       const compactionTurnId =
         messageId !== null && thread.reviewMessageId === messageId ? thread.compactionTurnId : null;
+      // A user message, another queued/started turn, or an interrupted/failed session only
+      // delays the continuation (D1, C18); the checks below defer while that lasts.
       const revoked = yield* sql<{ eventType: string }>`
         SELECT event_type AS "eventType" FROM orchestration_events
         WHERE stream_id = ${threadId} AND sequence > ${precondition.registeredSequence}
@@ -211,12 +220,6 @@ export const makeThreadAwaitGuard = Effect.gen(function* () {
               'thread.conversation-rollback-requested', 'thread.conversation-rolled-back',
               'thread.message-edit-resend-requested', 'thread.provider-handoff-requested',
               'thread.revert-requested')
-            OR (event_type = 'thread.message-sent' AND json_extract(payload_json, '$.role') = 'user'
-              AND (${messageId} IS NULL OR json_extract(payload_json, '$.messageId') <> ${messageId}))
-            OR (event_type IN ('thread.turn-start-requested', 'thread.turn-queued')
-              AND (${messageId} IS NULL OR json_extract(payload_json, '$.messageId') <> ${messageId}))
-            OR (event_type = 'thread.session-set'
-              AND json_extract(payload_json, '$.session.status') IN ('interrupted', 'error'))
             OR (event_type = 'thread.activity-appended'
               AND json_extract(payload_json, '$.activity.kind') = 'checkpoint.revert.started')
           )
@@ -228,9 +231,13 @@ export const makeThreadAwaitGuard = Effect.gen(function* () {
         };
       }
       if (stage === "accepted") return { status: "ready" };
+      if (thread.usageLimitRecovery !== null) {
+        // D18: the recovery resumes the thread on its own; the continuation waits for it.
+        return { status: "defer", reason: "The thread is waiting out a usage limit." };
+      }
 
       const sourceTurns = yield* sql<{ state: string }>`SELECT state FROM projection_turns
-        WHERE thread_id = ${threadId} AND turn_id = ${precondition.sourceTurnId}`;
+        WHERE thread_id = ${threadId} AND turn_id = ${anchorTurnId}`;
       const source = sourceTurns[0];
       if (!source) {
         return { status: "cancelled", reason: "The requesting turn is no longer available." };
@@ -238,32 +245,49 @@ export const makeThreadAwaitGuard = Effect.gen(function* () {
       if (source.state === "pending" || source.state === "running") {
         return { status: "defer", reason: "The requesting turn has not finished." };
       }
-      if (source.state !== "completed") {
-        return {
-          status: "cancelled",
-          reason: "The requesting turn did not complete successfully.",
-        };
-      }
       if (
-        thread.latestTurnId !== precondition.sourceTurnId &&
+        thread.latestTurnId !== null &&
+        thread.latestTurnId !== anchorTurnId &&
         !(
           stage === "delivery" &&
           ((ownTurnId !== null && thread.latestTurnId === ownTurnId) ||
             (compactionTurnId !== null && thread.latestTurnId === compactionTurnId))
         )
       ) {
-        return { status: "cancelled", reason: "Another turn superseded the requesting turn." };
+        // A newer turn (for example the user's, D1) only delays the continuation: once it
+        // completes, the wait re-anchors on it and resumes after it (D16).
+        const newer = yield* sql<{ state: string }>`SELECT state FROM projection_turns
+          WHERE thread_id = ${threadId} AND turn_id = ${thread.latestTurnId}`;
+        if (newer[0]?.state !== "completed") {
+          return { status: "defer", reason: "A newer turn has not finished." };
+        }
+        const anchored = yield* sql<{ waitId: string }>`UPDATE agent_gateway_waits
+          SET anchor_turn_id = ${thread.latestTurnId}
+          WHERE wait_id = ${precondition.waitId} AND caller_thread_id = ${threadId}
+            AND caller_turn_id = ${precondition.sourceTurnId}
+            AND registered_sequence = ${precondition.registeredSequence}
+            AND state <> 'cancelled' AND anchor_turn_id IS ${wait.anchorTurnId}
+          RETURNING wait_id AS "waitId"`;
+        if (anchored.length === 0) {
+          return { status: "defer", reason: "The wait was re-anchored concurrently." };
+        }
+        return yield* check(input, linkDepth);
       }
-      const terminal = yield* readNativeCompletion(threadId, precondition.sourceTurnId);
+      // D2: a user Stop already revoked the wait above, so an errored or interrupted turn
+      // only delays delivery until the next completed turn, which the wait re-anchors on.
+      if (source.state !== "completed") {
+        return { status: "defer", reason: "The requesting turn did not complete successfully." };
+      }
+      const terminal = yield* readNativeCompletion(threadId, anchorTurnId);
       if (terminal && terminal.state !== "completed") {
         return {
-          status: "cancelled",
+          status: "defer",
           reason: "The requesting provider turn did not complete successfully.",
         };
       }
       if (
         terminal?.state !== "completed" &&
-        !(yield* completions.hasCompletedRun(threadId, precondition.sourceTurnId))
+        !(yield* completions.hasCompletedRun(threadId, anchorTurnId))
       ) {
         return {
           status: "defer",
@@ -281,10 +305,8 @@ export const makeThreadAwaitGuard = Effect.gen(function* () {
           WHERE thread_id = ${threadId} AND state IN ('queued', 'promoting')
         ) WHERE ${messageId} IS NULL OR message_id <> ${messageId}`;
       if ((queued[0]?.count ?? 0) > 0) {
-        return {
-          status: "cancelled",
-          reason: "Queued work takes precedence over this continuation.",
-        };
+        // Queued work runs first; the continuation retries once the queue drains.
+        return { status: "defer", reason: "Queued work runs before this continuation." };
       }
       const pendingQueues = yield* sql<{ count: number }>`SELECT count(*) AS count
         FROM orchestration_events WHERE stream_id = ${threadId} AND event_type = 'thread.turn-queued'
@@ -301,10 +323,26 @@ export const makeThreadAwaitGuard = Effect.gen(function* () {
       ) {
         return { status: "defer", reason: "The provider session still has work in flight." };
       }
+      if (
+        stage === "admission" &&
+        (thread.sessionStatus === "interrupted" || thread.sessionStatus === "error")
+      ) {
+        // Only admission waits: the next turn that restarts the session clears it.
+        return {
+          status: "defer",
+          reason: "The provider session was interrupted and has not recovered.",
+        };
+      }
       const interactions = yield* sql<{ count: number }>`SELECT count(*) AS count
-        FROM projection_pending_interactions WHERE thread_id = ${threadId}
+        FROM projection_pending_interactions AS interaction WHERE thread_id = ${threadId}
           AND (status IN ('pending', 'retryable', 'responding')
-            OR (interaction_kind = 'userInput' AND status = 'uncertain'))`;
+            OR (interaction_kind = 'userInput' AND status = 'uncertain'
+              -- A question a restart left answerable by message never gets a callback answer.
+              AND NOT EXISTS (SELECT 1 FROM projection_thread_activities AS activity
+                WHERE activity.thread_id = interaction.thread_id
+                  AND activity.kind = 'provider.user-input.respond.failed'
+                  AND json_extract(activity.payload_json, '$.requestId') = interaction.request_id
+                  AND json_extract(activity.payload_json, '$.answerByMessage') = 1)))`;
       if ((interactions[0]?.count ?? 0) > 0) {
         return { status: "defer", reason: "A pending approval or question needs attention." };
       }
@@ -360,15 +398,46 @@ export const makeThreadAwaitGuard = Effect.gen(function* () {
       return false;
     }).pipe(Effect.mapError(toPersistenceSqlError("ThreadAwaitGuard.hasPending")));
 
-  const cancel = (input: Pick<ThreadAwaitGuardInput, "threadId" | "precondition">) =>
-    sql`UPDATE agent_gateway_waits SET state = 'cancelled', settled_at = ${new Date().toISOString()}
-      WHERE wait_id = ${input.precondition.waitId} AND caller_thread_id = ${input.threadId}
-        AND caller_turn_id = ${input.precondition.sourceTurnId}
-        AND registered_sequence = ${input.precondition.registeredSequence}
-        AND state <> 'cancelled'`.pipe(
-      Effect.asVoid,
-      Effect.mapError(toPersistenceSqlError("ThreadAwaitGuard.cancel")),
+  /**
+   * Final cancellation of a wait. The call that actually cancels it also leaves the caller
+   * one notice (`wait:<waitId>:cancelled`) in the same transaction, so it is never lost.
+   */
+  const cancel = (
+    input: Pick<ThreadAwaitGuardInput, "threadId" | "precondition"> & { readonly reason: string },
+  ) =>
+    Effect.gen(function* () {
+      const { waitId } = input.precondition;
+      const cancelled = yield* sql<{ waitId: string }>`UPDATE agent_gateway_waits
+        SET state = 'cancelled', settled_at = ${new Date().toISOString()}
+        WHERE wait_id = ${waitId} AND caller_thread_id = ${input.threadId}
+          AND caller_turn_id = ${input.precondition.sourceTurnId}
+          AND registered_sequence = ${input.precondition.registeredSequence}
+          AND state <> 'cancelled'
+        RETURNING wait_id AS "waitId"`;
+      if (cancelled.length === 0) return;
+      yield* notices.insert({
+        scope: "wait",
+        scopeId: waitId,
+        threadId: input.threadId,
+        kind: "wait.cancelled",
+        dedupeKey: `wait:${waitId}:cancelled`,
+        payload: { waitId, reason: input.reason },
+      });
+    }).pipe(sql.withTransaction, Effect.mapError(toPersistenceSqlError("ThreadAwaitGuard.cancel")));
+
+  /** True when a user message other than the continuation itself arrived after registration. */
+  const userWroteAfter = (
+    threadId: ThreadId,
+    precondition: ThreadAwaitPrecondition,
+    messageId: string | null,
+  ) =>
+    sql<{ count: number }>`SELECT count(*) AS count FROM orchestration_events
+      WHERE stream_id = ${threadId} AND sequence > ${precondition.registeredSequence}
+        AND event_type = 'thread.message-sent' AND json_extract(payload_json, '$.role') = 'user'
+        AND (${messageId} IS NULL OR json_extract(payload_json, '$.messageId') <> ${messageId})`.pipe(
+      Effect.map((rows) => (rows[0]?.count ?? 0) > 0),
+      Effect.mapError(toPersistenceSqlError("ThreadAwaitGuard.userWroteAfter")),
     );
 
-  return { check, hasPending, cancel };
+  return { check, hasPending, cancel, userWroteAfter };
 });
