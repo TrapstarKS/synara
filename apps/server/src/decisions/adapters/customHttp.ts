@@ -21,6 +21,8 @@ import {
 } from "@synara/shared/decisions/normalize";
 import { Option, Schema } from "effect";
 
+import { readCappedText, ResponseTooLargeError } from "./http.ts";
+
 /**
  * Custom HTTP decision resolver: the owner's own decision endpoint.
  *
@@ -81,31 +83,6 @@ export const signCustomHttpBody = (secret: string, timestamp: string, body: stri
 const isCustomHttpConfig = Schema.is(DecisionResolverConfig);
 const decodeProbabilities = Schema.decodeUnknownOption(DecisionResult.fields.probabilities);
 const decodeConfidence = Schema.decodeUnknownOption(DecisionConfidence);
-
-class TooLarge extends Error {}
-
-const readCapped = async (response: Response): Promise<string> => {
-  const declared = Number(response.headers.get("content-length"));
-  if (declared > CUSTOM_HTTP_MAX_RESPONSE_BYTES) {
-    await response.body?.cancel();
-    throw new TooLarge();
-  }
-  if (!response.body) return "";
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    size += value.byteLength;
-    if (size > CUSTOM_HTTP_MAX_RESPONSE_BYTES) {
-      await reader.cancel();
-      throw new TooLarge();
-    }
-    chunks.push(value);
-  }
-  return Buffer.concat(chunks).toString("utf8");
-};
 
 const parseAnswer = (
   spec: DecisionSpec,
@@ -204,9 +181,9 @@ export const resolveWithCustomHttp = async ({
       };
     }
     try {
-      return { kind: "done", outcome: parseAnswer(request.spec, await readCapped(response)) };
+      return { kind: "done", outcome: parseAnswer(request.spec, await readCappedText(response, CUSTOM_HTTP_MAX_RESPONSE_BYTES)) };
     } catch (error) {
-      if (error instanceof TooLarge)
+      if (error instanceof ResponseTooLargeError)
         return { kind: "done", outcome: decisionFail("invalid_answer") };
       return {
         kind: "done",

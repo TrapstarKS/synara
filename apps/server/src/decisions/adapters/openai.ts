@@ -45,6 +45,7 @@ export type OpenAiFailureReason =
   | "missing_key"
   | "invalid_key"
   | "rate_limited"
+  | "no_credit"
   | "down"
   | "timeout"
   | "refusal"
@@ -171,12 +172,16 @@ export const resolveWithOpenAi = async ({
   }
 
   if (!response.ok) {
+    if (response.status === 429) {
+      // OpenAI answers an exhausted quota with 429 too; that is no credit, not a
+      // rate limit to wait out (DEC-09 parallel). Only the short code is read.
+      const text = await readCappedText(response, 4_096).catch(() => "");
+      if (text.includes("insufficient_quota")) return fail("resolver_down", "no_credit");
+      return fail("rate_limited", "rate_limited", { retryAfterMs: retryAfterMs(response, now()) });
+    }
     await response.body?.cancel().catch(() => undefined);
     if (response.status === 401 || response.status === 403) {
       return fail("resolver_down", "invalid_key");
-    }
-    if (response.status === 429) {
-      return fail("rate_limited", "rate_limited", { retryAfterMs: retryAfterMs(response, now()) });
     }
     return fail("resolver_down", "down");
   }
@@ -195,6 +200,8 @@ export const resolveWithOpenAi = async ({
   const outputTokens = nonNegativeInt(usage.output_tokens);
   const costNanoUsd = decisionCostNanoUsd(config, { inputTokens, outputTokens });
 
+  // A truncated answer (max_output_tokens, content filter) is never a decision.
+  if (parsed.status === "incomplete") return fail("invalid_answer", "invalid_answer", { costNanoUsd });
   const output = outputOf(parsed);
   if (output.refusal) return fail("invalid_answer", "refusal", { costNanoUsd });
   if (output.text === undefined) return fail("invalid_answer", "invalid_answer", { costNanoUsd });

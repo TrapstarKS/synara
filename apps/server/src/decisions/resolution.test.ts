@@ -1,6 +1,7 @@
 import type { DecisionRequestInput, DecisionResolverConfig, ProjectId } from "@synara/contracts";
 import { assert, it } from "@effect/vitest";
 import { Effect, Fiber, Layer } from "effect";
+import { TestClock } from "effect/testing";
 import { beforeEach, vi } from "vitest";
 
 import { ServerSecretStore } from "../auth/Services/ServerSecretStore.ts";
@@ -12,6 +13,8 @@ import {
   RECOMMENDATION_MODEL,
   makeDecisionResolutionLive,
   redactKeyPatterns,
+  type DecisionAdapter,
+  type DecisionAdapterOutcome,
 } from "./resolution.ts";
 import { DecisionRepository } from "./Services/DecisionRepository.ts";
 import { DecisionResolution, type DecisionRequester } from "./Services/DecisionResolution.ts";
@@ -47,14 +50,16 @@ const fetchSpy = vi.fn<DecisionFetch>((url, init) =>
 );
 
 beforeEach(() => {
+  fakeAdapters.jev = async () => ({ ok: false, code: "resolver_down" });
+  fakeAdapters.openai = async () => ({ ok: false, code: "resolver_down" });
   store.clear();
   fetchSpy.mockClear();
   routes.jev = async () => json({}, 503);
   routes.openai = async () => json({}, 503);
 });
 
-const layer = it.layer(
-  makeDecisionResolutionLive({ fetch: fetchSpy }).pipe(
+const engineLayer = (options: Parameters<typeof makeDecisionResolutionLive>[0]) =>
+  makeDecisionResolutionLive(options).pipe(
     Layer.provideMerge(
       Layer.effect(
         DecisionService,
@@ -64,8 +69,35 @@ const layer = it.layer(
     Layer.provideMerge(DecisionRepositoryLive),
     Layer.provideMerge(memorySecretStore),
     Layer.provideMerge(SqlitePersistenceMemory),
-  ),
+  );
+
+const layer = it.layer(engineLayer({ fetch: fetchSpy }));
+
+// In-memory adapters for what a real adapter would already refuse: an answer
+// outside the spec, or an adapter that ignores its deadline.
+const fakeAdapters: { jev: DecisionAdapter; openai: DecisionAdapter } = {
+  jev: async () => ({ ok: false, code: "resolver_down" }),
+  openai: async () => ({ ok: false, code: "resolver_down" }),
+};
+const fakeLayer = it.layer(
+  engineLayer({
+    adapters: {
+      jev: (request) => fakeAdapters.jev(request),
+      openai: (request) => fakeAdapters.openai(request),
+    },
+  }),
 );
+const answered =
+  (value: unknown): DecisionAdapter =>
+  async (): Promise<DecisionAdapterOutcome> => ({
+    ok: true,
+    value: {
+      value: value as never,
+      costNanoUsd: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+    },
+  });
 
 const options = [
   { id: "a", label: "A" },
@@ -337,6 +369,107 @@ layer("DecisionResolution", (it) => {
       assert.strictEqual(page.items[0]?.status, "failed");
       assert.strictEqual(page.items[0]?.errorCode, "timeout");
       assert.isNotNull(page.items[0]?.deliveredAt);
+    }),
+  );
+  // Ported from the parallel DEC-13 (synara/db85f93d@0355ec07d).
+  it.effect("auto skips resolvers that cannot answer the type; an explicit one is refused", () =>
+    Effect.gen(function* () {
+      const rule = yield* register("p-type", "Rule", { kind: "rule", seedMode: "fixed", seed: "s" });
+      yield* register("p-type", "OpenAI", openAiConfig, OPENAI_KEY, { monthlyCapUsd: 5 });
+      routes.openai = async () => openAiAnswer(40);
+      const engine = yield* DecisionResolution;
+      const percent: DecisionRequestInput = { question: "How much?", spec: { type: "percent" } };
+
+      const auto = yield* engine.decide(agent("p-type"), percent);
+      assert.strictEqual(auto.result.resolvedBy.kind, "openai");
+      assert.deepStrictEqual(auto.result.value, { type: "percent", value: 40 });
+
+      const explicit = yield* Effect.flip(
+        engine.decide(agent("p-type"), { ...percent, resolverId: rule.resolverId }),
+      );
+      assert.strictEqual(explicit.code, "unsupported_type");
+
+      // The built-in rule adapter answers a choice without any network.
+      fetchSpy.mockClear();
+      const ruled = yield* engine.decide(agent("p-type"), {
+        ...choice,
+        resolverId: rule.resolverId,
+      });
+      assert.strictEqual(ruled.result.status, "resolved");
+      assert.strictEqual(ruled.result.resolvedBy.kind, "rule");
+      assert.strictEqual(fetchSpy.mock.calls.length, 0);
+    }),
+  );
+
+  it.effect("an explicit human resolver creates the pending card directly", () =>
+    Effect.gen(function* () {
+      yield* register("p-direct", "Jev", jevConfig, JEV_KEY);
+      const human = yield* register("p-direct", "Owner", { kind: "human" });
+      const engine = yield* DecisionResolution;
+      const surfaced: string[] = [];
+      const decided = yield* engine.decide(
+        agent("p-direct"),
+        { ...choice, resolverId: human.resolverId },
+        { onHumanPending: (record) => Effect.sync(() => void surfaced.push(record.decisionId)) },
+      );
+      assert.strictEqual(decided.result.status, "pending");
+      assert.strictEqual(decided.record.resolverId, human.resolverId);
+      assert.strictEqual(fetchSpy.mock.calls.length, 0);
+      assert.deepStrictEqual(surfaced, [decided.result.decisionId]);
+
+      const unreachable = yield* Effect.flip(
+        engine.decide(agent("p-direct", "thread-p-direct", false), {
+          ...choice,
+          resolverId: human.resolverId,
+        }),
+      );
+      assert.strictEqual(unreachable.code, "not_granted");
+    }),
+  );
+});
+
+fakeLayer("DecisionResolution post-validation and deadline", (it) => {
+  it.effect("escalates an answer outside the spec to the next resolver", () =>
+    Effect.gen(function* () {
+      const jev = yield* register("p-spec", "Jev", jevConfig, JEV_KEY);
+      yield* register("p-spec", "OpenAI", openAiConfig, OPENAI_KEY, { monthlyCapUsd: 5 });
+      // An option id outside the spec is untrusted output: invalid_answer, next resolver.
+      fakeAdapters.jev = answered({ type: "single_choice", optionId: "zzz" });
+      fakeAdapters.openai = answered({ type: "single_choice", optionId: "b" });
+      const decided = yield* (yield* DecisionResolution).decide(agent("p-spec"), {
+        ...choice,
+        resolverId: jev.resolverId,
+      });
+      assert.deepStrictEqual(
+        decided.attempts.map((attempt) => attempt.outcome),
+        ["invalid_answer", "ok"],
+      );
+      assert.strictEqual(decided.result.resolvedBy.kind, "openai");
+      assert.deepStrictEqual(decided.result.value, { type: "single_choice", optionId: "b" });
+    }),
+  );
+
+  it.effect("enforces the request deadline even when an adapter ignores it", () =>
+    Effect.gen(function* () {
+      yield* register("p-deadline", "Jev", jevConfig, JEV_KEY);
+      let started!: () => void;
+      const running = new Promise<void>((resolve) => (started = resolve));
+      fakeAdapters.jev = () => {
+        started();
+        return new Promise<DecisionAdapterOutcome>(() => undefined);
+      };
+      const fiber = yield* Effect.forkChild(
+        (yield* DecisionResolution).decide(agent("p-deadline", "thread-p-deadline", false), {
+          ...choice,
+          timeoutMs: 2_000,
+        }),
+      );
+      yield* Effect.promise(() => running);
+      yield* TestClock.adjust("3 seconds");
+      const { result, attempts } = yield* Fiber.join(fiber);
+      assert.strictEqual(result.status, "failed");
+      assert.deepStrictEqual(result.error, { code: "timeout" });
+      assert.strictEqual(attempts[0]?.reason, "deadline");
     }),
   );
 });

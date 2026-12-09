@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 
 import {
   DecisionResult as DecisionResultSchema,
+  DecisionValue as DecisionValueSchema,
   type DecisionErrorCode,
   type DecisionId,
   type DecisionResolvedBy,
@@ -14,6 +15,7 @@ import {
   type ProjectId,
 } from "@synara/contracts";
 import { cutDecisionContext } from "@synara/shared/decisions/decisionSchema";
+import { normalizeAnswer } from "@synara/shared/decisions/normalize";
 import { Effect, Layer, Option, Schema } from "effect";
 
 import { resolveWithCustomHttp } from "./adapters/customHttp.ts";
@@ -282,6 +284,39 @@ export const makeDecisionResolverProbe =
     );
   };
 
+// --- Post-validation -------------------------------------------------------
+
+const decodeValue = Schema.decodeUnknownOption(DecisionValueSchema);
+
+/** The wire shape of a value (`valueJsonSchemaOf`), so `normalizeAnswer` can re-check it. */
+export const rawDecisionValue = (value: DecisionValue): unknown => {
+  switch (value.type) {
+    case "single_choice":
+      return value.optionId ?? { other: value.other };
+    case "multi_choice":
+      return value.optionIds;
+    case "scale":
+      return value.level;
+    case "weighted_split":
+      return value.weights;
+    case "ranking":
+      return value.order;
+    default:
+      return value.value;
+  }
+};
+
+/**
+ * A decoded value that also fits its spec (option ids, ranges, step, schema), or
+ * null. A resolver answer is untrusted data even after its adapter normalized it.
+ */
+export const checkDecisionValue = (spec: DecisionSpec, value: unknown): DecisionValue | null => {
+  const decoded = decodeValue(value);
+  if (Option.isNone(decoded) || decoded.value.type !== spec.type) return null;
+  const normalized = normalizeAnswer(spec, rawDecisionValue(decoded.value));
+  return normalized.ok ? normalized.value : null;
+};
+
 // --- Results ---------------------------------------------------------------
 
 const decodeResult = Schema.decodeUnknownOption(DecisionResultSchema);
@@ -414,7 +449,7 @@ export const makeDecisionResolution = (options: DecisionResolutionOptions = {}) 
         // 3. Resolver choice. `auto` prefers the first API resolver (registration
         // order) that supports the type; a human is the fallback, not the default.
         const type = input.spec.type;
-        const human = requester.humanReachable
+        let human = requester.humanReachable
           ? granted.find((resolver) => resolver.kind === "human")
           : undefined;
         const apis = granted.filter(
@@ -435,8 +470,12 @@ export const makeDecisionResolution = (options: DecisionResolutionOptions = {}) 
               `Resolver ${primary.name} cannot answer a ${type} decision.`,
             );
           }
-          if (primary.kind === "human" && !requester.humanReachable) {
-            return yield* refuse("not_granted", "No person can answer a decision card here.");
+          if (primary.kind === "human") {
+            if (!requester.humanReachable) {
+              return yield* refuse("not_granted", "No person can answer a decision card here.");
+            }
+            // An explicit human resolver owns the card, not the first human granted.
+            human = primary;
           }
         } else {
           primary = apis[0] ?? human;
@@ -605,6 +644,14 @@ export const makeDecisionResolution = (options: DecisionResolutionOptions = {}) 
               }),
             catch: () => "adapter_threw" as const,
           }).pipe(
+            // The engine enforces the deadline too, even when an adapter ignores
+            // `timeoutMs` and `signal`; the timeout interrupts and aborts `signal`.
+            Effect.timeoutOption(remaining),
+            Effect.map(
+              Option.getOrElse(
+                (): DecisionAdapterOutcome => ({ ok: false, code: "timeout", reason: "deadline" }),
+              ),
+            ),
             Effect.orElseSucceed(
               (): DecisionAdapterOutcome => ({
                 ok: false,
@@ -631,22 +678,29 @@ export const makeDecisionResolution = (options: DecisionResolutionOptions = {}) 
             continue;
           }
 
-          // 7. Post-validation: the adapter already normalized; the contract decides.
+          // 7. Post-validation: the value against the spec (DEC-13 parallel), then
+          // the whole result against the contract.
           const answer = outcome.value;
           const resolvedBy: DecisionResolvedBy = {
             kind: resolver.kind,
             resolverId: resolver.resolverId as DecisionResolverId,
             ...(answer.model === undefined ? {} : { model: answer.model }),
           };
-          const checked = decodeResult({
-            decisionId,
-            status: "resolved",
-            value: answer.value,
-            ...(answer.probabilities === undefined ? {} : { probabilities: answer.probabilities }),
-            ...(answer.confidence === undefined ? {} : { confidence: answer.confidence }),
-            resolvedBy,
-          });
-          if (Option.isNone(checked) || answer.value.type !== type) {
+          const normalized = checkDecisionValue(input.spec, answer.value);
+          const checked =
+            normalized === null
+              ? Option.none()
+              : decodeResult({
+                  decisionId,
+                  status: "resolved",
+                  value: normalized,
+                  ...(answer.probabilities === undefined
+                    ? {}
+                    : { probabilities: answer.probabilities }),
+                  ...(answer.confidence === undefined ? {} : { confidence: answer.confidence }),
+                  resolvedBy,
+                });
+          if (normalized === null || Option.isNone(checked) || normalized.type !== type) {
             lastCode = "invalid_answer";
             attempts.push({
               resolverId: resolver.resolverId,
@@ -672,7 +726,7 @@ export const makeDecisionResolution = (options: DecisionResolutionOptions = {}) 
           attempts.push({ resolverId: resolver.resolverId, kind: resolver.kind, outcome: "ok" });
           return yield* settle({
             status: "resolved",
-            value: answer.value,
+            value: normalized,
             ...(answer.probabilities === undefined ? {} : { probabilities: answer.probabilities }),
             ...(answer.confidence === undefined ? {} : { confidence: answer.confidence }),
             resolvedBy,

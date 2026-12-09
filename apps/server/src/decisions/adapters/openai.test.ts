@@ -2,7 +2,7 @@ import type { DecisionSpec } from "@synara/contracts";
 import { describe, expect, it, vi } from "vitest";
 
 import type { DecisionFetch } from "./http.ts";
-import { buildOpenAiRequestBody, resolveWithOpenAi } from "./openai.ts";
+import { OPENAI_MAX_RESPONSE_BYTES, buildOpenAiRequestBody, resolveWithOpenAi } from "./openai.ts";
 
 // Fake key only; no request leaves the process.
 const KEY = "sk-test-key-not-real";
@@ -199,6 +199,41 @@ describe("resolveWithOpenAi", () => {
     expect(await resolve(spec, async () => Promise.reject(new Error("offline")))).toMatchObject({
       reason: "down",
     });
+  });
+
+  // Ported from the parallel DEC-09 (synara/dec09-openai-responses@3cd51e7b5).
+  it("treats an exhausted quota as no credit, not a rate limit", async () => {
+    const body = JSON.stringify({
+      error: { message: "quota", type: "insufficient_quota", code: "insufficient_quota" },
+    });
+    const outcome = await resolve(
+      { type: "percent" },
+      async () => new Response(body, { status: 429 }),
+    );
+    expect(outcome).toEqual({ ok: false, code: "resolver_down", reason: "no_credit" });
+  });
+
+  it("fails an incomplete response, keeping its cost", async () => {
+    const outcome = await resolve({ type: "percent" }, async () =>
+      Response.json({
+        status: "incomplete",
+        incomplete_details: { reason: "max_output_tokens" },
+        output: [
+          { type: "message", content: [{ type: "output_text", text: '{"value":4' }] },
+        ],
+        usage: { input_tokens: 1_000, output_tokens: 500 },
+      }),
+    );
+    expect(outcome).toMatchObject({ ok: false, code: "invalid_answer" });
+    expect(!outcome.ok && outcome.costNanoUsd).toBeGreaterThan(0);
+  });
+
+  it("refuses a body above 256 KiB", async () => {
+    const outcome = await resolve(
+      { type: "percent" },
+      async () => new Response("x".repeat(OPENAI_MAX_RESPONSE_BYTES + 1)),
+    );
+    expect(outcome).toMatchObject({ ok: false, code: "invalid_answer" });
   });
 
   it("times out at the remaining deadline", async () => {

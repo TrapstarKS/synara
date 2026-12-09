@@ -250,7 +250,63 @@ describe("resolveWithJev", () => {
   });
 });
 
+// Ported from the parallel DEC-08 (card/DEC-08@1af1a30da).
+describe("resolveWithJev, parallel DEC-08 cases", () => {
+  const spec: DecisionSpec = { type: "single_choice", options };
+  const answer = async () => json(choiceAnswer({ a: 0.2, b: 0.8, c: 0 }));
+
+  it("keeps an explicit OpenRouter model id", async () => {
+    const fetch = vi.fn<DecisionFetch>(answer);
+    await resolveWithJev({
+      config: { ...config, model: "~typesafe/jev-1.14" },
+      key: OPENROUTER_KEY,
+      question: "q",
+      spec,
+      fetch,
+    });
+    expect(JSON.parse(fetch.mock.calls[0]![1].body as string).model).toBe("~typesafe/jev-1.14");
+  });
+
+  it("honours an edited input price", async () => {
+    const outcome = await resolveWithJev({
+      config,
+      key: TYPESAFE_KEY,
+      question: "q",
+      spec,
+      fetch: answer,
+      pricePerMInput: 1,
+      typesafeBaseUrl: "https://jev.test/v1",
+    });
+    // 1M input tokens at US$ 1/M.
+    expect(outcome.ok && outcome.value.costNanoUsd).toBe(1_000_000_000);
+  });
+
+  it("never echoes the key or the provider body", async () => {
+    const outcome = await resolve(
+      spec,
+      async () => new Response(`bad key ${TYPESAFE_KEY}`, { status: 401 }),
+    );
+    expect(JSON.stringify(outcome)).not.toContain(TYPESAFE_KEY);
+    expect(JSON.stringify(outcome)).not.toContain("bad key");
+  });
+});
+
 describe("makeJevCircuit", () => {
+  it("honours Retry-After, capped at the refused-key cooldown", () => {
+    let now = 0;
+    const circuit = makeJevCircuit(() => now);
+    const limited = (retryAfterMs: number) =>
+      ({ ok: false, code: "rate_limited", reason: "rate_limited", retryAfterMs }) as const;
+    circuit.record("r", limited(10_000));
+    now = 4_000;
+    expect(circuit.check("r")).toBe("rate_limited");
+    now = 10_001;
+    expect(circuit.check("r")).toBeNull();
+    circuit.record("r", limited(999_999_000));
+    now += JEV_INVALID_KEY_COOLDOWN_MS + 1;
+    expect(circuit.check("r")).toBeNull();
+  });
+
   it("keeps a refused key out for 30 minutes and three outages out for 60 s", () => {
     let now = 0;
     const circuit = makeJevCircuit(() => now);

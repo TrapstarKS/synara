@@ -257,7 +257,9 @@ export const makeJevCircuit = (now: () => number = Date.now) => {
         return;
       }
       if (outcome.reason === "rate_limited" && outcome.retryAfterMs !== undefined) {
-        blockedUntil.set(resolverId, { at: now() + outcome.retryAfterMs, reason: "rate_limited" });
+        // A provider cannot park the resolver for longer than a refused key (DEC-08 parallel).
+        const wait = Math.min(outcome.retryAfterMs, JEV_INVALID_KEY_COOLDOWN_MS);
+        blockedUntil.set(resolverId, { at: now() + wait, reason: "rate_limited" });
       }
     },
   };
