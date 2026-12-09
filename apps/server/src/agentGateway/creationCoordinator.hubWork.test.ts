@@ -6,11 +6,16 @@ import {
   ThreadId,
   type ChatAttachment,
   type HubWorkRecord,
+  type ModelSelection,
   type OrchestrationCommand,
   type OrchestrationThreadShell,
   type RuntimeMode,
   type SynaraCreateThreadsInput,
 } from "@synara/contracts";
+import {
+  pinClaudeAutoCompactWindow,
+  setAutoCompactWindowModelDefaults,
+} from "@synara/shared/model";
 import { Effect, Layer, Option } from "effect";
 
 import type { ServerConfigShape } from "../config.ts";
@@ -99,11 +104,15 @@ function work(workId: string): HubWorkRecord {
 }
 
 const CLAUDE_TARGET = { provider: "claudeAgent", model: "claude-opus-5-5" } as const;
+const HAIKU_TARGET = { provider: "claudeAgent", model: "claude-haiku-4-5" } as const;
+const windowOf = (selection: ModelSelection) =>
+  (selection.options as { autoCompactWindow?: string } | undefined)?.autoCompactWindow;
 
 const makeFixture = Effect.fn(function* (
   scenario: string,
   runtimeMode: RuntimeMode = "approval-required",
   hubWindow?: string,
+  callerSelection: ModelSelection = TARGET,
 ) {
   const workId = `${WORK_ID}:${scenario}`;
   const operationRepository = yield* AgentGatewayOperationRepository;
@@ -175,13 +184,19 @@ const makeFixture = Effect.fn(function* (
                 { value: "400k", label: "400k" },
               ],
             },
+            {
+              slug: HAIKU_TARGET.model,
+              name: HAIKU_TARGET.model,
+              contextWindowOptions: [{ value: "200k", label: "200k" }],
+            },
           ],
         }),
     } as unknown as ProviderDiscoveryServiceShape,
     git: {} as GitCoreShape,
     serverConfig: { worktreesDir: "/tmp/hub-saga-worktrees" } as ServerConfigShape,
     loadProviderAvailabilities: Effect.succeed(new Map()),
-    requireThreadShell: () => Effect.succeed({ ...caller, runtimeMode }),
+    requireThreadShell: () =>
+      Effect.succeed({ ...caller, runtimeMode, modelSelection: callerSelection }),
     resolveHubWorkerAutoCompactWindow: (callerThreadId) =>
       Effect.succeed(callerThreadId === CALLER_ID ? hubWindow : undefined),
   });
@@ -333,6 +348,87 @@ layer("Hub work creation saga", (it) => {
           expected,
         );
       }),
+    );
+  }
+
+  // MOD-06: explicit > hub role > model default > global > catalog; children
+  // never copy the parent's window.
+  for (const {
+    name,
+    target,
+    hubWindow,
+    modelDefault,
+    caller: callerSelection,
+    created,
+    pinned,
+  } of [
+    {
+      name: "Haiku worker with a 400k hub window starts at its own 200k",
+      target: HAIKU_TARGET,
+      hubWindow: "400k",
+      modelDefault: undefined,
+      caller: undefined,
+      created: undefined,
+      pinned: "200k",
+    },
+    {
+      name: "Opus 5.5 worker with a 400k hub window starts at 400k over its model default",
+      target: CLAUDE_TARGET,
+      hubWindow: "400k",
+      modelDefault: "1m",
+      caller: undefined,
+      created: "400k",
+      pinned: "400k",
+    },
+    {
+      name: "explicit window beats the hub window and the model default",
+      target: { ...CLAUDE_TARGET, options: { autoCompactWindow: "200k" } },
+      hubWindow: "400k",
+      modelDefault: "1m",
+      caller: undefined,
+      created: "200k",
+      pinned: "200k",
+    },
+    {
+      name: "child of a 1m parent on another model starts at its own model window",
+      target: HAIKU_TARGET,
+      hubWindow: undefined,
+      modelDefault: undefined,
+      caller: { ...CLAUDE_TARGET, options: { autoCompactWindow: "1m" } },
+      created: undefined,
+      pinned: "200k",
+    },
+  ] as const) {
+    it.effect(name, () =>
+      Effect.gen(function* () {
+        setAutoCompactWindowModelDefaults(
+          modelDefault ? { [CLAUDE_TARGET.model]: { autoCompactWindow: modelDefault } } : null,
+        );
+        const fixture = yield* makeFixture(
+          `precedence-${name}`,
+          "approval-required",
+          hubWindow,
+          callerSelection,
+        );
+        const context: GatewayCreationContext = callerSelection
+          ? {
+              kind: "provider-session",
+              callerThreadId: CALLER_ID,
+              callerTurnId: "parent-turn",
+              assertAuthority: () => Effect.void,
+            }
+          : fixture.context;
+        const result = yield* fixture.handler(
+          { ...INPUT, threads: [{ ...INPUT.threads[0]!, target }] },
+          context,
+        );
+        assert.notEqual(result.isError, true, JSON.stringify(result));
+        const create = fixture.commands.find((command) => command.type === "thread.create");
+        if (create?.type !== "thread.create") throw new Error("missing worker create");
+        assert.equal(create.modelSelection.model, target.model);
+        assert.equal(windowOf(create.modelSelection), created);
+        assert.equal(windowOf(pinClaudeAutoCompactWindow(create.modelSelection)), pinned);
+      }).pipe(Effect.ensuring(Effect.sync(() => setAutoCompactWindowModelDefaults(null)))),
     );
   }
 
