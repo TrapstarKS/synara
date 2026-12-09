@@ -1159,6 +1159,8 @@ function makeHarnessLayer(
     },
     notices: {
       insert: () => Effect.succeed(false),
+      hasKey: () => Effect.succeed(false),
+      pendingInteractions: () => Effect.succeed([]),
       listPending: () => Effect.succeed([]),
       markConsumed: () => Effect.succeed([]),
       claim: () => Effect.succeed(""),
