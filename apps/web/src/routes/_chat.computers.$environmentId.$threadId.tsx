@@ -3,7 +3,10 @@
 //          reloads in this window. The local environment redirects to the plain thread route;
 //          an environment that never shows up falls back to local, without error.
 // Layer: Route container
-// Depends on: the environment registry (peers) and the chat route restore policy.
+//          A known peer mounts the regular ChatView inside that peer's API provider, so it reads
+//          the peer's store partition while the open thread's stream stays subscribed.
+// Depends on: the environment registry (peers), the per-environment API provider and peer
+//             subscriptions, and the chat route restore policy.
 
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
@@ -13,7 +16,11 @@ import {
   markRouteEnvironmentUnavailable,
   resolveComputerThreadRouteTarget,
 } from "../chatRouteRestore";
+import { EnvironmentId, ThreadId } from "@synara/contracts";
+import ChatView from "../components/ChatView";
 import { SplashScreen } from "../components/SplashScreen";
+import { EnvironmentApiProvider } from "../lib/peers/EnvironmentApiProvider";
+import { usePeerThreadSubscription } from "../lib/peers/PeerEnvironmentSubscriptions";
 import { readLocalEnvironmentId, useEnvironmentRegistry } from "../lib/peers/environmentRegistry";
 
 function ComputerThreadRouteView() {
@@ -59,8 +66,24 @@ function ComputerThreadRouteView() {
     }
   }, [environmentId, navigate, target, threadId]);
 
-  // The peer's chat surface mounts here once the environment API provider exists (DEV-47).
-  return <SplashScreen />;
+  if (target !== "peer") return <SplashScreen />;
+  return (
+    <PeerChatSurface
+      environmentId={EnvironmentId.makeUnsafe(environmentId)}
+      threadId={ThreadId.makeUnsafe(threadId)}
+    />
+  );
+}
+
+/** The peer's thread in the regular chat surface, scoped to that peer's API and store. */
+function PeerChatSurface(props: { environmentId: EnvironmentId; threadId: ThreadId }) {
+  usePeerThreadSubscription(props.environmentId, props.threadId);
+  return (
+    <EnvironmentApiProvider environmentId={props.environmentId}>
+      {/* Keyed so switching computers never carries one chat's view state into another. */}
+      <ChatView key={props.environmentId} threadId={props.threadId} />
+    </EnvironmentApiProvider>
+  );
 }
 
 export const Route = createFileRoute("/_chat/computers/$environmentId/$threadId")({

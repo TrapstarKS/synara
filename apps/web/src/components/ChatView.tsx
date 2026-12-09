@@ -98,7 +98,7 @@ import { holdQueuedComposerTurnsForStop } from "~/lib/queuedComposerDrain";
 import { resolveAuxiliaryTextGenerationSelection } from "~/lib/textGenerationCapabilities";
 import { resolveInheritedThreadContext } from "~/lib/threadBootstrap";
 import { cn, isMacNavigatorPlatform, newCommandId, newThreadId, randomUUID } from "~/lib/utils";
-import { readNativeApi } from "~/nativeApi";
+import { useEnvironmentApi } from "~/lib/peers/EnvironmentApiProvider";
 import { dispatchThreadSnoozedUntil, resolveSnoozeDeadline } from "~/lib/threadSnooze";
 import {
   ChatLinkActionsContext,
@@ -311,6 +311,9 @@ import {
   shouldStartActiveTurnLayoutGrace,
   turnNeedsProviderHandoff,
   type PendingFileUndo,
+  resolveChatPeerEnvironmentId,
+  scopeChatStoreSelector,
+  selectChatEnvironmentState,
 } from "./ChatView.logic";
 import {
   createRunningChildThreadIdsSelector,
@@ -698,6 +701,10 @@ export default function ChatView({
   const presentationMode = presentationModeProp ?? "default";
   const isFocusedPane = isFocusedPaneProp ?? true;
   const viewModeAction = viewModeActionProp ?? null;
+  // A peer `EnvironmentApiProvider` scopes this chat to that computer: store reads use its
+  // partition and commands go through its API. Outside one, both are the window's own.
+  const environmentApi = useEnvironmentApi();
+  const peerEnvironmentId = resolveChatPeerEnvironmentId(environmentApi);
   const markThreadVisited = useStore((store) => store.markThreadVisited);
   const syncServerShellSnapshot = useStore((store) => store.syncServerShellSnapshot);
   const setStoreThreadError = useStore((store) => store.setError);
@@ -825,15 +832,37 @@ export default function ChatView({
   const clearTemporaryThread = useTemporaryThreadStore((store) => store.clearTemporaryThread);
   const markWorkflowRunPaused = useWorkflowRunUiStore((store) => store.markPaused);
   const markWorkflowRunDismissed = useWorkflowRunUiStore((store) => store.markDismissed);
-  const serverThread = useStore(useMemo(() => createThreadSelector(threadId), [threadId]));
+  const serverThread = useStore(
+    useMemo(
+      () => scopeChatStoreSelector(createThreadSelector(threadId), peerEnvironmentId),
+      [peerEnvironmentId, threadId],
+    ),
+  );
   const sourceThreadSidechats = useStore(
-    useMemo(() => createSidechatSummariesForSourceSelector(threadId), [threadId]),
+    useMemo(
+      () =>
+        scopeChatStoreSelector(
+          createSidechatSummariesForSourceSelector(threadId),
+          peerEnvironmentId,
+        ),
+      [peerEnvironmentId, threadId],
+    ),
   );
   const threadDetailSyncState = useStore((state) =>
-    threadId ? (state.threadDetailSyncById?.[threadId] ?? null) : null,
+    threadId
+      ? (selectChatEnvironmentState(state, peerEnvironmentId).threadDetailSyncById?.[threadId] ??
+        null)
+      : null,
   );
   const orchestratorChildSummaries = useStore(
-    useMemo(() => createOrchestratorChildSummariesSelector(threadId), [threadId]),
+    useMemo(
+      () =>
+        scopeChatStoreSelector(
+          createOrchestratorChildSummariesSelector(threadId),
+          peerEnvironmentId,
+        ),
+      [peerEnvironmentId, threadId],
+    ),
   );
   const orchestratorChildStripItems = useMemo(
     () => deriveOrchestratorChildStripItems(orchestratorChildSummaries),
@@ -842,15 +871,24 @@ export default function ChatView({
   // Orchestrators often run many children; start collapsed to a one-line summary.
   const [orchestratorStripCompact, setOrchestratorStripCompact] = useState(true);
   const composerThreadSummaries = useStore(
-    useMemo(() => createComposerThreadMentionSourcesSelector(), []),
+    useMemo(
+      () => scopeChatStoreSelector(createComposerThreadMentionSourcesSelector(), peerEnvironmentId),
+      [peerEnvironmentId],
+    ),
   );
-  const composerThreadProjects = useStore((state) => state.projects);
+  const composerThreadProjects = useStore(
+    (state) => selectChatEnvironmentState(state, peerEnvironmentId).projects,
+  );
   const crossTaskSourceThreadId =
     serverThread?.creationSource && serverThread.sourceThreadId
       ? serverThread.sourceThreadId
       : null;
   const crossTaskSourceThread = useStore((state) =>
-    crossTaskSourceThreadId ? (state.threadShellById?.[crossTaskSourceThreadId] ?? null) : null,
+    crossTaskSourceThreadId
+      ? (selectChatEnvironmentState(state, peerEnvironmentId).threadShellById?.[
+          crossTaskSourceThreadId
+        ] ?? null)
+      : null,
   );
   // Read outside the memo: React Compiler infers `crossTaskSourceThread?.modelSelection`
   // for an in-memo read, which no longer matches the dependency list and makes it skip
@@ -870,7 +908,10 @@ export default function ChatView({
     ? null
     : (serverThread?.forkSourceThreadId ?? null);
   const forkSourceTitle = useStore((state) =>
-    forkSourceThreadId ? (state.threadShellById?.[forkSourceThreadId]?.title ?? null) : null,
+    forkSourceThreadId
+      ? (selectChatEnvironmentState(state, peerEnvironmentId).threadShellById?.[forkSourceThreadId]
+          ?.title ?? null)
+      : null,
   );
   const forkSource = useMemo(
     () =>
@@ -884,7 +925,11 @@ export default function ChatView({
   );
   const fallbackDraftProjectId = draftThread?.projectId ?? null;
   const fallbackDraftProject = useStore(
-    useMemo(() => createProjectSelector(fallbackDraftProjectId), [fallbackDraftProjectId]),
+    useMemo(
+      () =>
+        scopeChatStoreSelector(createProjectSelector(fallbackDraftProjectId), peerEnvironmentId),
+      [fallbackDraftProjectId, peerEnvironmentId],
+    ),
   );
   const draftFallbackModelSelection = useMemo<ModelSelection>(
     () =>
@@ -1207,11 +1252,14 @@ export default function ChatView({
   const latestTurnLive = Boolean(activeLatestTurn?.startedAt) && !latestTurnSettled;
   const activeProjectId = activeThread?.projectId ?? draftThread?.projectId ?? null;
   const activeProject = useStore(
-    useMemo(() => createProjectSelector(activeProjectId), [activeProjectId]),
+    useMemo(
+      () => scopeChatStoreSelector(createProjectSelector(activeProjectId), peerEnvironmentId),
+      [activeProjectId, peerEnvironmentId],
+    ),
   );
   const deletePlaceholderTerminalThread = useCallback(
     async (terminalThreadId: ThreadId) => {
-      const api = readNativeApi();
+      const api = environmentApi.readNativeApi();
       if (!api) return;
       // Body kept in a nested function: React Compiler's BuildHIR cannot lower a value block
       // (`?.`, `??`, ternary) that sits directly inside a `try`, and one of them makes the
@@ -1257,7 +1305,7 @@ export default function ChatView({
         });
       }
     },
-    [activeSplitView, handleNewChat, navigate, removeThreadFromSplitViews],
+    [environmentApi, activeSplitView, handleNewChat, navigate, removeThreadFromSplitViews],
   );
   const {
     terminalState,
@@ -1320,8 +1368,16 @@ export default function ChatView({
   const isChatProject = isContainerLandingProject;
   const activeProjectScripts =
     activeProject?.kind === "project" ? activeProject.scripts : undefined;
+  const activeThreadLineageId = activeThread?.id ?? null;
   const threadLineageThreads = useStore(
-    useMemo(() => createThreadLineageSelector(activeThread?.id ?? null), [activeThread?.id]),
+    useMemo(
+      () =>
+        scopeChatStoreSelector(
+          createThreadLineageSelector(activeThreadLineageId),
+          peerEnvironmentId,
+        ),
+      [activeThreadLineageId, peerEnvironmentId],
+    ),
   );
   // Read once here so the memo depends on the two fields it uses instead of the thread
   // object, whose identity changes with every streamed token (and re-rendered the header).
@@ -1488,7 +1544,8 @@ export default function ChatView({
   const autoReadThreadId = activeThread?.id;
   const activeTurnCompletedAt = activeLatestTurn?.completedAt;
   useEffect(() => {
-    if (!autoReadThreadId || isInactiveSplitPane) return;
+    // Visited marks are this window's: a peer thread is never marked here.
+    if (!autoReadThreadId || isInactiveSplitPane || peerEnvironmentId) return;
     if (!latestTurnSettled) return;
     if (!activeTurnCompletedAt) return;
     const turnCompletedAt = Date.parse(activeTurnCompletedAt);
@@ -1504,6 +1561,7 @@ export default function ChatView({
     isInactiveSplitPane,
     latestTurnSettled,
     markThreadVisited,
+    peerEnvironmentId,
   ]);
 
   // A chat back from snooze reads as unread until it is opened. Stamp the reminder time
@@ -1511,7 +1569,8 @@ export default function ChatView({
   const activeSnoozedUntil = activeThread?.snoozedUntil;
   const activeSnoozeReminderAt = activeThread?.snoozeReminderAt;
   useEffect(() => {
-    if (!autoReadThreadId || isInactiveSplitPane || !activeSnoozeReminderAt) return;
+    if (!autoReadThreadId || isInactiveSplitPane || !activeSnoozeReminderAt || peerEnvironmentId)
+      return;
     const returned = {
       snoozedUntil: activeSnoozedUntil,
       snoozeReminderAt: activeSnoozeReminderAt,
@@ -1525,6 +1584,7 @@ export default function ChatView({
     activeSnoozedUntil,
     activeSnoozeReminderAt,
     markThreadVisited,
+    peerEnvironmentId,
   ]);
 
   const { coordinatorThreadIds, summariesByProjectId, summaryFor } = useProjectAgentSummaries();
@@ -1693,8 +1753,12 @@ export default function ChatView({
   const runningChildSourceId = isSubagentThreadView ? activeThreadId : null;
   const runningChildThreadIds = useStore(
     useMemo(
-      () => createRunningChildThreadIdsSelector(runningChildParentId, runningChildSourceId),
-      [runningChildParentId, runningChildSourceId],
+      () =>
+        scopeChatStoreSelector(
+          createRunningChildThreadIdsSelector(runningChildParentId, runningChildSourceId),
+          peerEnvironmentId,
+        ),
+      [peerEnvironmentId, runningChildParentId, runningChildSourceId],
     ),
   );
   const runningAgents = useMemo(
@@ -1789,7 +1853,11 @@ export default function ChatView({
     ? (activeLatestTurn?.sourceProposedPlan?.threadId ?? null)
     : null;
   const sidebarPlanSourceThread = useStore(
-    useMemo(() => createThreadSelector(sidebarPlanSourceThreadId), [sidebarPlanSourceThreadId]),
+    useMemo(
+      () =>
+        scopeChatStoreSelector(createThreadSelector(sidebarPlanSourceThreadId), peerEnvironmentId),
+      [peerEnvironmentId, sidebarPlanSourceThreadId],
+    ),
   );
   const activeThreadPlanThreadId = activeThread?.id ?? null;
   const activeThreadPlanProposedPlans = activeThread?.proposedPlans;
@@ -2570,7 +2638,7 @@ export default function ChatView({
   );
   const onRespondToClaudeCacheReview = useCallback(
     async (review: PendingClaudeCacheReview, decision: ClaudeCacheReviewDecision) => {
-      const api = readNativeApi();
+      const api = environmentApi.readNativeApi();
       if (!api) throw new Error("Reconnect before choosing how to resume.");
       await api.orchestration.dispatchCommand({
         type: "thread.claude-cache.respond",
@@ -2583,7 +2651,7 @@ export default function ChatView({
       });
       if (decision === "never") updateSettings({ claudeConfirmColdCacheResume: false });
     },
-    [threadId, updateSettings],
+    [environmentApi, threadId, updateSettings],
   );
   const activeRootBranch = useMemo(
     () =>
@@ -2975,7 +3043,7 @@ export default function ChatView({
   }, [browserOpen, navigate, onToggleBrowserPanel, threadId]);
   const openBrowserUrl = useCallback(
     (url: string) => {
-      const api = readNativeApi();
+      const api = environmentApi.readNativeApi();
       void api?.browser.open({ threadId, initialUrl: url }).catch((error) => {
         toastManager.add({
           type: "error",
@@ -2998,7 +3066,7 @@ export default function ChatView({
         }),
       });
     },
-    [navigate, onOpenBrowserUrl, threadId, t],
+    [environmentApi, navigate, onOpenBrowserUrl, threadId, t],
   );
   // Chat links offer the built-in review view only for repositories this project owns,
   // matching the Environment panel; any other pull request or issue falls back to the in-app
@@ -3076,7 +3144,8 @@ export default function ChatView({
   const setThreadError = useCallback(
     (targetThreadId: ThreadId | null, error: string | null) => {
       if (!targetThreadId) return;
-      if (getThreadFromState(useStore.getState(), targetThreadId)) {
+      // The store writer is local; a peer thread's error stays in this view's draft errors.
+      if (!peerEnvironmentId && getThreadFromState(useStore.getState(), targetThreadId)) {
         setStoreThreadError(targetThreadId, error);
         return;
       }
@@ -3090,7 +3159,7 @@ export default function ChatView({
         };
       });
     },
-    [setLocalDraftErrorsByThreadId, setStoreThreadError],
+    [peerEnvironmentId, setLocalDraftErrorsByThreadId, setStoreThreadError],
   );
   const composerImageAttachmentCount = useCallback(
     () =>
@@ -3589,7 +3658,7 @@ export default function ChatView({
     setThreadError,
   });
   const stopActiveThreadSession = useCallback(async () => {
-    const api = readNativeApi();
+    const api = environmentApi.readNativeApi();
     if (
       !api ||
       !isServerThread ||
@@ -3606,7 +3675,7 @@ export default function ChatView({
       threadId: activeThread.id,
       createdAt: new Date().toISOString(),
     });
-  }, [activeThread, isServerThread]);
+  }, [environmentApi, activeThread, isServerThread]);
   const {
     handoffBusy,
     worktreeHandoffDialogOpen,
@@ -4109,7 +4178,7 @@ export default function ChatView({
   ]);
 
   const onInterrupt = useCallback(async () => {
-    const api = readNativeApi();
+    const api = environmentApi.readNativeApi();
     if (!api || !activeThread) return;
     // A user Stop pauses the waiting queue instead of sending it after the turn.
     const releaseQueueHold = holdQueuedComposerTurnsForStop(activeThread.id);
@@ -4128,7 +4197,7 @@ export default function ChatView({
         releaseQueueHold();
         throw error;
       });
-  }, [activeThread, phase]);
+  }, [environmentApi, activeThread, phase]);
 
   // A rejected interrupt (orchestration dispatch timeout, dead runtime) leaves the
   // UI spinning with no explanation, so the stop affordances report it.
@@ -4146,7 +4215,7 @@ export default function ChatView({
   }, [onInterrupt, t]);
 
   const onStopWorkflowRun = useCallback(async () => {
-    const api = readNativeApi();
+    const api = environmentApi.readNativeApi();
     if (!api || !activeThread || !workflowRunState) return;
     await api.orchestration.dispatchCommand({
       type: "thread.task.stop",
@@ -4155,7 +4224,7 @@ export default function ChatView({
       taskId: workflowRunState.workflowTaskId,
       createdAt: new Date().toISOString(),
     });
-  }, [activeThread, workflowRunState]);
+  }, [environmentApi, activeThread, workflowRunState]);
 
   const {
     backgroundSubagent: onBackgroundSubagentStripItem,
@@ -4561,7 +4630,7 @@ export default function ChatView({
 
   const onRevertToTurnCount = useCallback(
     async (turnCount: number) => {
-      const api = readNativeApi();
+      const api = environmentApi.readNativeApi();
       if (!api || !activeThread || isRevertingCheckpoint) return;
 
       if (hasLiveTurn || isSendBusy || isConnecting) {
@@ -4599,6 +4668,7 @@ export default function ChatView({
       setIsRevertingCheckpoint(false);
     },
     [
+      environmentApi,
       setIsRevertingCheckpoint,
       activeThread,
       hasLiveTurn,
@@ -4611,7 +4681,7 @@ export default function ChatView({
 
   const onUndoTurnFiles = useCallback(
     async (turnCounts: readonly number[]) => {
-      const api = readNativeApi();
+      const api = environmentApi.readNativeApi();
       if (!api || !activeThread || isRevertingCheckpoint || turnCounts.length === 0) return;
 
       if (hasLiveTurn || isSendBusy || isConnecting) {
@@ -4664,6 +4734,7 @@ export default function ChatView({
       });
     },
     [
+      environmentApi,
       setIsRevertingCheckpoint,
       setPendingFileUndo,
       activeThread,
@@ -6010,9 +6081,12 @@ export default function ChatView({
     });
   }
   const projectPanelNeedsAttention = useStore(
-    createGroupNeedsAttentionSelector({
-      groups: projectPanelAttentionGroups,
-    }),
+    scopeChatStoreSelector(
+      createGroupNeedsAttentionSelector({
+        groups: projectPanelAttentionGroups,
+      }),
+      peerEnvironmentId,
+    ),
   );
   // "Use default" in group settings means the app default — the project's default
   // model first, then the user's default provider, never the active thread's model.
@@ -7627,7 +7701,7 @@ export default function ChatView({
                       <GroupPausedBanner
                         projectId={activeThread!.projectId}
                         onResume={async () => {
-                          const api = readNativeApi();
+                          const api = environmentApi.readNativeApi();
                           if (!api?.projectAgent || !activeThread) return;
                           const overview = await api.projectAgent
                             .resumeGroup({

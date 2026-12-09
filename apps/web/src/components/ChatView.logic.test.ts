@@ -1,5 +1,6 @@
 import {
   CheckpointRef,
+  EnvironmentId,
   EventId,
   MessageId,
   ThreadId,
@@ -15,8 +16,16 @@ import type { QueuedComposerChatTurn } from "../composerDraftStore";
 import type { WorkLogEntry } from "../session-logic";
 import { AppSettingsSchema } from "../appSettings";
 import type { Thread } from "../types";
+import { LOCAL_ENVIRONMENT_API, createPeerEnvironmentApi } from "../lib/peers/environmentApi";
+import { createThreadSelector } from "../storeSelectors";
+import { syncServerThreadDetail } from "../storeProjection";
+import { updateEnvironmentState } from "../storeState";
+import { makeReadModelThread, makeState, makeThread } from "../storeTestFixtures";
 
 import {
+  resolveChatPeerEnvironmentId,
+  scopeChatStoreSelector,
+  selectChatEnvironmentState,
   resolveClaudeCompactDisabledReason,
   accessModeModelSelectionToPersist,
   appendVoiceTranscriptToPrompt,
@@ -3564,5 +3573,49 @@ describe("resolveClaudeCompactDisabledReason", () => {
         activeBackgroundTasks: tasks,
       }),
     ).toBe("compactBlocked_pendingRequest");
+  });
+});
+
+describe("chat environment scope", () => {
+  const PEER = EnvironmentId.makeUnsafe("env-peer");
+
+  function stateWithPeerThread() {
+    const local = makeThread({ title: "Local" });
+    const state = updateEnvironmentState(makeState(local), PEER, (environmentState) =>
+      syncServerThreadDetail(
+        environmentState,
+        makeReadModelThread({ id: local.id, title: "Peer" }),
+      ),
+    );
+    return { state, threadId: local.id };
+  }
+
+  it("reads the peer partition only inside a peer API", () => {
+    const peerApi = createPeerEnvironmentApi(PEER, () => {
+      throw new Error("building the handle must not open a transport");
+    });
+    expect(resolveChatPeerEnvironmentId(LOCAL_ENVIRONMENT_API)).toBeNull();
+    expect(resolveChatPeerEnvironmentId(peerApi)).toBe(PEER);
+  });
+
+  it("scopes a thread selector to the peer partition when ids collide", () => {
+    const { state, threadId } = stateWithPeerThread();
+    const selector = createThreadSelector(threadId);
+    expect(scopeChatStoreSelector(selector, PEER)(state)?.title).toBe("Peer");
+    expect(scopeChatStoreSelector(selector, null)(state)?.title).toBe("Local");
+  });
+
+  it("keeps local selectors and state untouched", () => {
+    const { state, threadId } = stateWithPeerThread();
+    const selector = createThreadSelector(threadId);
+    expect(scopeChatStoreSelector(selector, null)).toBe(selector);
+    expect(selectChatEnvironmentState(state, null)).toBe(state);
+  });
+
+  it("reads an unknown peer as empty instead of falling back to local", () => {
+    const { state, threadId } = stateWithPeerThread();
+    const unknown = EnvironmentId.makeUnsafe("env-unknown");
+    expect(scopeChatStoreSelector(createThreadSelector(threadId), unknown)(state)).toBeUndefined();
+    expect(selectChatEnvironmentState(state, unknown).projects).toEqual([]);
   });
 });
