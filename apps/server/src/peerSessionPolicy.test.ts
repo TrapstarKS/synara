@@ -1,14 +1,19 @@
 import {
   COMPUTER_WS_METHODS,
   COORDINATION_WS_METHODS,
+  ClientOrchestrationCommand,
   DEVICE_WS_METHODS,
   ORCHESTRATION_WS_METHODS,
+  OrchestrationCommand,
   WS_METHODS,
 } from "@synara/contracts";
+import type { Schema } from "effect";
 import { describe, expect, it } from "vitest";
 
 import {
+  isPeerCommandTypeAllowed,
   isPeerMethodAllowed,
+  PEER_COMMAND_TYPE_ACCESS,
   PEER_ORCHESTRATION_METHOD_ACCESS,
   PEER_WS_METHOD_ACCESS,
 } from "./peerSessionPolicy";
@@ -63,4 +68,39 @@ describe("peerSessionPolicy", () => {
       expect(isPeerMethodAllowed(method), method).toBe(false);
     }
   });
+
+  it("every command type is classified", () => {
+    const keys = Object.keys(PEER_COMMAND_TYPE_ACCESS).toSorted();
+    expect(keys).toEqual(commandTypes(OrchestrationCommand));
+    // The wire union (dispatchCommand input) is fully covered too.
+    for (const type of commandTypes(ClientOrchestrationCommand)) {
+      expect(keys, type).toContain(type);
+    }
+  });
+
+  it("allows exactly the D5 command types", () => {
+    expect(commandTypes(OrchestrationCommand).filter(isPeerCommandTypeAllowed)).toEqual(
+      [
+        "thread.create",
+        "thread.turn.start",
+        "thread.turn.interrupt",
+        "thread.approval.respond",
+        "thread.user-input.respond",
+        "thread.interaction-mode.set",
+      ].toSorted(),
+    );
+    for (const type of ["unknown.type", "", "toString", "__proto__", "constructor"]) {
+      expect(isPeerCommandTypeAllowed(type), type).toBe(false);
+    }
+  });
 });
+
+/** Collects every `type` literal of a (possibly nested) union of command structs. */
+function commandTypes(schema: Schema.Top): string[] {
+  return [...new Set(literalTypes(schema))].toSorted();
+}
+
+function literalTypes(node: unknown): string[] {
+  const s = node as { members?: readonly unknown[]; fields?: { type: { literal: string } } };
+  return s.members ? s.members.flatMap(literalTypes) : [s.fields!.type.literal];
+}
