@@ -425,6 +425,30 @@ layer("await and continue", (it) => {
     }),
   );
 
+  it.effect("gateway scan keeps delivering other waits after a defect in one row", () =>
+    Effect.gen(function* () {
+      const h = yield* harness("row-defect");
+      yield* h.register();
+      yield* h.finish(h.caller, "waiting");
+      yield* h.finish(h.children[0]!, "done");
+      const brokenId = "row-defect:broken";
+      // An empty caller id makes ThreadId.makeUnsafe throw, a defect sorted before the valid row.
+      yield* h.sql`INSERT INTO agent_gateway_waits
+        (wait_id, caller_thread_id, caller_turn_id, request_json, targets_json, registered_sequence, created_at)
+        SELECT ${brokenId}, '', caller_turn_id, request_json, targets_json, registered_sequence, '2000-01-01T00:00:00.000Z'
+        FROM agent_gateway_waits WHERE caller_thread_id = ${h.caller}`;
+      yield* h.service
+        .deliverPending()
+        .pipe(
+          Effect.ensuring(
+            h.sql`DELETE FROM agent_gateway_waits WHERE wait_id = ${brokenId}`.pipe(Effect.orDie),
+          ),
+        );
+      expect(h.starts()).toHaveLength(1);
+      expect(h.starts()[0]!.threadId).toBe(h.caller);
+    }),
+  );
+
   it.effect("retries a transient admission deferral with the identical frozen command", () =>
     Effect.gen(function* () {
       const h = yield* harness("defer");

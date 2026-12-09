@@ -42,7 +42,7 @@ import { isTemporaryWorktreeBranch } from "@synara/shared/git";
 import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
 
-import { Cause, Deferred, Effect, Exit, Fiber, Layer, Option, Schema, Stream } from "effect";
+import { Cause, Deferred, Effect, Exit, Fiber, Layer, Option, Ref, Schema, Stream } from "effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { TestClock } from "effect/testing";
 import { vi } from "vitest";
@@ -101,7 +101,7 @@ import {
   AgentGatewayOperationRepository,
   type AgentGatewayOperationRecord,
 } from "../Services/AgentGatewayOperationRepository.ts";
-import { AgentGatewayLive } from "./AgentGateway.ts";
+import { AgentGatewayLive, superviseScanLoop, superviseScanStep } from "./AgentGateway.ts";
 import { ComputerService } from "../../computer/Services/ComputerService.ts";
 import { makeComputerServiceLayer } from "../../computer/Layers/ComputerService.ts";
 import { FakeComputerBackend } from "../../computer/FakeComputerBackend.ts";
@@ -7406,4 +7406,31 @@ describe("AgentGateway", () => {
       assert.equal(harness.dispatched.length, 0);
     }).pipe(Effect.provide(gatewayLayer));
   });
+
+  it.effect("the scan loop restarts after a defect", () =>
+    Effect.gen(function* () {
+      const lastPassAt = yield* Ref.make<number | null>(null);
+      let passes = 0;
+      let later = 0;
+      const pass = Effect.gen(function* () {
+        passes += 1;
+        // A supervised step defect never stops the steps after it.
+        yield* superviseScanStep("test step failed", Effect.die("step defect"));
+        later += 1;
+        // An unsupervised defect escapes the pass and must restart the loop.
+        if (passes === 1) yield* Effect.die("escaped defect");
+      });
+      const fiber = yield* superviseScanLoop("test scan", pass, lastPassAt).pipe(Effect.forkChild);
+      yield* Effect.yieldNow;
+      assert.equal(passes, 1);
+      assert.isNull(yield* Ref.get(lastPassAt));
+      yield* TestClock.adjust("1 second");
+      assert.equal(passes, 2);
+      assert.equal(later, 2);
+      assert.isNotNull(yield* Ref.get(lastPassAt));
+      yield* TestClock.adjust("1 second");
+      assert.equal(passes, 3);
+      yield* Fiber.interrupt(fiber);
+    }),
+  );
 });
