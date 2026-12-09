@@ -1,11 +1,21 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { openStore } from "./store.mjs";
+import { createPrivateFixtureDirectory } from "./test-private-directory.mjs";
 import {
   addTombstone,
   clearTombstone,
   findTombstone,
   hostUrl,
   mayAutoPair,
+  openSecret,
+  parseStateKey,
+  revealPeerSecrets,
+  sealPeerSecrets,
+  sealSecret,
   pairWithPeer,
   pairWithTailnetPeer,
   parsePairingLink,
@@ -108,4 +118,70 @@ test("403 does not trigger re-pair", () => {
   const peers = [{ id: "a", origin: "https://pc.tail.ts.net:443" }];
   assert.equal(mayAutoPair("https://pc.tail.ts.net:443", { peers }), false);
   assert.equal(mayAutoPair("https://pc.tail.ts.net", { peers, tombstones: [] }), false);
+});
+
+test("peer secrets seal with AES-GCM and refuse another key or tampering", () => {
+  const key = randomBytes(32);
+  const sealed = sealSecret("fake-token", key);
+  assert.ok(sealed.startsWith("v1.") && !sealed.includes("fake-token"));
+  assert.equal(openSecret(sealed, key), "fake-token");
+  assert.equal(openSecret(sealed, randomBytes(32)), undefined);
+  assert.equal(openSecret(sealed.slice(0, -2) + "AA", key), undefined);
+  assert.equal(openSecret("v2.x", key), undefined);
+  assert.equal(parseStateKey(key.toString("base64url") + "\n")?.equals(key), true);
+  assert.equal(parseStateKey("short"), undefined);
+  assert.equal(parseStateKey(undefined), undefined);
+});
+
+test("plaintext wins on load and unreadable sealed copies are kept", () => {
+  const key = randomBytes(32);
+  const state = revealPeerSecrets(
+    {
+      peers: [
+        { id: "a", token: "new", tokenSealed: sealSecret("stale", key) },
+        { id: "b", tokenSealed: sealSecret("sealed-only", key) },
+        { id: "c", tokenSealed: sealSecret("other", randomBytes(32)) },
+      ],
+      tombstones: [{ origin: "https://x", bridgeTokenSealed: sealSecret("bridge", key) }],
+    },
+    key,
+  );
+  assert.deepEqual(
+    state.peers.map((peer) => peer.token),
+    ["new", "sealed-only", undefined],
+  );
+  assert.equal(state.peers[0].tokenSealed, undefined);
+  assert.ok(state.peers[2].tokenSealed);
+  assert.equal(state.tombstones[0].bridgeToken, "bridge");
+  // Without a key nothing is sealed and nothing is lost.
+  assert.equal(sealPeerSecrets(state, undefined), state);
+  const written = sealPeerSecrets(state, key);
+  assert.equal(openSecret(written.peers[1].tokenSealed, key), "sealed-only");
+  assert.equal(written.peers[2].tokenSealed, state.peers[2].tokenSealed);
+  assert.equal(state.peers[1].tokenSealed, undefined, "memory stays plaintext-only");
+});
+
+test("sealed state.json still opens in the previous version and after a rollback", (t) => {
+  const directory = createPrivateFixtureDirectory("synara-peer-seal-");
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const path = join(directory, "state.json");
+  const key = randomBytes(32);
+  const sealed = openStore(directory, { key });
+  sealed.state.peers = [{ id: "p", origin: "https://pc", token: "fake-a", bridgeToken: "fake-b" }];
+  sealed.save();
+  const onDisk = JSON.parse(readFileSync(path, "utf8"));
+  assert.equal(onDisk.version, 1);
+  assert.equal(openSecret(onDisk.peers[0].tokenSealed, key), "fake-a");
+  assert.equal(openSecret(onDisk.peers[0].bridgeTokenSealed, key), "fake-b");
+  // The previous version reads only the plaintext fields, kept for one release.
+  const previous = openStore(directory);
+  assert.equal(previous.state.peers[0].token, "fake-a");
+  // A rollback that rotated the token in plaintext beats the stale sealed copy.
+  onDisk.peers[0].token = "fake-rotated";
+  writeFileSync(path, JSON.stringify(onDisk));
+  assert.equal(openStore(directory, { key }).state.peers[0].token, "fake-rotated");
+  // The next release (sealed only) opens with the key.
+  delete onDisk.peers[0].token;
+  writeFileSync(path, JSON.stringify(onDisk));
+  assert.equal(openStore(directory, { key }).state.peers[0].token, "fake-a");
 });

@@ -24,6 +24,8 @@ export interface MobileCompanionOptions {
   readonly desktopExecutable?: string;
   readonly port?: number;
   readonly tunnelPath?: string;
+  /** Seals peer credentials in the companion's state; sent over stdin, never env. */
+  readonly stateKey?: string | undefined;
   readonly log: (message: string) => void;
 }
 
@@ -62,6 +64,7 @@ export function startMobileCompanion(options: MobileCompanionOptions): () => Pro
           ...process.env,
           ELECTRON_RUN_AS_NODE: "1",
           SYNARA_MOBILE_PARENT_STDIN: "1",
+          ...(options.stateKey ? { SYNARA_MOBILE_STATE_KEY_STDIN: "1" } : {}),
           ...(options.directory ? { SYNARA_MOBILE_HOME: options.directory } : {}),
           ...(options.desktopHome ? { SYNARA_MOBILE_DESKTOP_HOME: options.desktopHome } : {}),
           ...(options.desktopExecutable
@@ -88,6 +91,7 @@ export function startMobileCompanion(options: MobileCompanionOptions): () => Pro
       return;
     }
     child = current;
+    if (options.stateKey) current.stdin?.write(`${options.stateKey}\n`);
     const lifetime = new AbortController();
     let healthTimer: NodeJS.Timeout | undefined;
     let shutdownTimer: NodeJS.Timeout | undefined;
