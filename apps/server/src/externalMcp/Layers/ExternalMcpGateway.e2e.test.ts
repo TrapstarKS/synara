@@ -544,6 +544,33 @@ describe("external MCP gateway stdio flow", () => {
           authStatus: "authenticated",
         });
 
+        // BOT-88: params._meta stays on the exact params object the gateway reads the tool name
+        // from (before the tool lookup); nothing copies or enumerates params on the way in.
+        const callerMeta = { "chat.agentes/caller": "eyJhbGciOiJIUzI1NiJ9.e30.c2ln" };
+        const paramReads: Array<string | symbol> = [];
+        let paramsEnumerated = false;
+        const trackedParams = new Proxy(
+          { _meta: callerMeta, name: "synara_capabilities", arguments: { projectId: PROJECT_ID } },
+          {
+            get: (target, key, receiver) => {
+              paramReads.push(key);
+              return Reflect.get(target, key, receiver);
+            },
+            ownKeys: (target) => {
+              paramsEnumerated = true;
+              return Reflect.ownKeys(target);
+            },
+          },
+        );
+        const metaCall = yield* gateway.handlePost({
+          authorizationHeader: "Bearer syn_mcp_v1_e2e-client-generated-secret",
+          body: { jsonrpc: "2.0", id: "meta", method: "tools/call", params: trackedParams },
+        });
+        expect(toolPayload(metaCall.body as Record<string, unknown>).providers).toBeDefined();
+        expect(paramReads).toContain("name");
+        expect(paramsEnumerated).toBe(false);
+        expect(Reflect.get(trackedParams, "_meta")).toBe(callerMeta);
+
         const prompt = "Implement the external MCP end-to-end proof.";
         stdin.write(
           `${JSON.stringify({
@@ -771,7 +798,7 @@ describe("external MCP gateway stdio flow", () => {
           FROM external_mcp_audit_log
           ORDER BY created_at ASC, audit_id ASC
         `;
-        expect(auditRows).toHaveLength(10);
+        expect(auditRows).toHaveLength(11);
         expect(auditRows.find((row) => row.requestId === "external-e2e-request")).toMatchObject({
           projectId: PROJECT_ID,
           runtimeMode: "approval-required",
