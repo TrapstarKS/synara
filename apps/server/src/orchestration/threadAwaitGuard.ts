@@ -279,10 +279,8 @@ export const makeThreadAwaitGuard = Effect.gen(function* () {
           WHERE thread_id = ${threadId} AND state IN ('queued', 'promoting')
         ) WHERE ${messageId} IS NULL OR message_id <> ${messageId}`;
       if ((queued[0]?.count ?? 0) > 0) {
-        return {
-          status: "cancelled",
-          reason: "Queued work takes precedence over this continuation.",
-        };
+        // Queued work runs first; the continuation retries once the queue drains.
+        return { status: "defer", reason: "Queued work runs before this continuation." };
       }
       const pendingQueues = yield* sql<{ count: number }>`SELECT count(*) AS count
         FROM orchestration_events WHERE stream_id = ${threadId} AND event_type = 'thread.turn-queued'
