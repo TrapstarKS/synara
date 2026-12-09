@@ -1,4 +1,5 @@
 import type { HostedWorkspaceReadInput, HostedWorkspaceOverview } from "./hostedWorkspace";
+import type { DesktopBackgroundUpdateMode } from "./settings";
 import { UiLanguagePreference } from "./uiLocale";
 import type {
   AccountSaveInboxRecapInput,
@@ -1285,6 +1286,8 @@ export interface DesktopBridge {
    * power. The renderer reports the owner's "Allow connections" switch; the
    * main process persists both and owns the sleep blocker.
    */
+  /** Mirrors the server's `desktopBackgroundUpdate` setting into the main process. */
+  setBackgroundUpdateMode?: (mode: DesktopBackgroundUpdateMode) => Promise<void>;
   keepAwake?: {
     getState: () => Promise<DesktopKeepAwakeState>;
     setEnabled: (enabled: boolean) => Promise<DesktopKeepAwakeState>;

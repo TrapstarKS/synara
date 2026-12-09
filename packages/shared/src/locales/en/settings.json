@@ -1433,5 +1433,8 @@
   "claudeAutoCompact_auto": "Auto",
   "claudeAutoCompact_200k": "200k",
   "claudeAutoCompact_400k": "400k",
-  "claudeAutoCompact_1m": "1M"
+  "claudeAutoCompact_1m": "1M",
+  "general_updates": "Updates",
+  "installUpdateOnQuit_title": "Install updates when I quit",
+  "installUpdateOnQuit_description": "When you quit with no chat running, Synara installs the update it already downloaded and opens on the new version. It never restarts while you use it."
 }

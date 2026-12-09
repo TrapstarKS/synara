@@ -1559,6 +1559,12 @@ export default function Sidebar() {
     void queryClient.invalidateQueries({ queryKey: pullRequestQueryKeys.all });
   }, [pullRequestRepositoryConfig, queryClient]);
   const { settings: appSettings, serverSettings, updateSettings } = useAppSettings();
+  // UPD-32: the desktop main process installs on quit only from this mirrored server value.
+  const desktopBackgroundUpdate = serverSettings?.desktopBackgroundUpdate;
+  useEffect(() => {
+    if (!desktopBackgroundUpdate) return;
+    void window.desktopBridge?.setBackgroundUpdateMode?.(desktopBackgroundUpdate).catch(() => {});
+  }, [desktopBackgroundUpdate]);
   // The badge observes the open inbox list and shares its server snapshot, so an open inbox makes
   // it free; with the inbox closed it refreshes every 15 minutes.
   const pullRequestsReviewingQuery = useQuery({

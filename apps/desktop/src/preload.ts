@@ -266,6 +266,7 @@ contextBridge.exposeInMainWorld("desktopBridge", {
     setPreference: (enabled) => ipcRenderer.invoke(IPC.customTitleBarSetPreference, enabled),
     relaunch: () => ipcRenderer.invoke(IPC.customTitleBarRelaunch),
   },
+  setBackgroundUpdateMode: (mode) => ipcRenderer.invoke(IPC.setBackgroundUpdateMode, mode),
   keepAwake: {
     getState: () => ipcRenderer.invoke(IPC.keepAwake.getState),
     setEnabled: (enabled) => ipcRenderer.invoke(IPC.keepAwake.setEnabled, enabled),

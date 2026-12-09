@@ -1377,5 +1377,8 @@
   "claudeAutoCompact_auto": "自动",
   "claudeAutoCompact_200k": "200k",
   "claudeAutoCompact_400k": "400k",
-  "claudeAutoCompact_1m": "1M"
+  "claudeAutoCompact_1m": "1M",
+  "general_updates": "更新",
+  "installUpdateOnQuit_title": "退出时安装更新",
+  "installUpdateOnQuit_description": "退出时如果没有正在运行的聊天，Synara 会安装已下载的更新并以新版本打开。使用期间绝不会自行重启。"
 }

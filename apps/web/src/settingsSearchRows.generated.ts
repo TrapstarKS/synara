@@ -25,6 +25,12 @@ export const GENERATED_SETTINGS_SEARCH_ROWS: readonly GeneratedSettingsSearchRow
     description: "settings:pickTheDefaultWorkspaceModeForNewlyCreatedDraft",
   },
   {
+    target: "setting-install-update-on-quit",
+    section: "general",
+    title: "settings:installUpdateOnQuit_title",
+    description: "settings:installUpdateOnQuit_description",
+  },
+  {
     target: "setting-time-format",
     section: "general",
     title: "settings:changed_timeFormat",

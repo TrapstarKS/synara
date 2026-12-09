@@ -13,6 +13,7 @@ import { SettingResetButton, SettingsSelectControl } from "~/components/settings
 import { SettingsRow, SettingsSection } from "~/components/settings/SettingsPanelPrimitives";
 import { Button } from "~/components/ui/button";
 import { SelectItem } from "~/components/ui/select";
+import { Switch } from "~/components/ui/switch";
 import { useDesktopKeepAwake } from "~/hooks/useDesktopKeepAwake";
 import { useKeepAwakeState } from "~/hooks/useKeepAwakeState";
 import { useTranslation } from "~/i18n";
@@ -139,6 +140,27 @@ export function GeneralSettingsView(binding: AppSettingsBinding) {
           desktopKeepAwake.state ? <RemoteAccessKeepAwakeRow keepAwake={desktopKeepAwake} /> : null
         }
       />
+
+      {window.desktopBridge?.setBackgroundUpdateMode ? (
+        <SettingsSection title="settings:general_updates">
+          <SettingsRow
+            id="setting-install-update-on-quit"
+            title="settings:installUpdateOnQuit_title"
+            description="settings:installUpdateOnQuit_description"
+            control={
+              <Switch
+                checked={settings.desktopBackgroundUpdate === "download-and-install-on-quit"}
+                aria-label={t("settings:installUpdateOnQuit_title")}
+                onCheckedChange={(next) =>
+                  updateSettings({
+                    desktopBackgroundUpdate: next ? "download-and-install-on-quit" : "off",
+                  })
+                }
+              />
+            }
+          />
+        </SettingsSection>
+      ) : null}
 
       <SettingsSection title="settings:general_time">
         <SettingsRow

@@ -1377,5 +1377,8 @@
   "claudeAutoCompact_auto": "Automático",
   "claudeAutoCompact_200k": "200k",
   "claudeAutoCompact_400k": "400k",
-  "claudeAutoCompact_1m": "1M"
+  "claudeAutoCompact_1m": "1M",
+  "general_updates": "Actualizaciones",
+  "installUpdateOnQuit_title": "Instalar actualizaciones al salir",
+  "installUpdateOnQuit_description": "Al salir sin ningún chat en curso, Synara instala la actualización ya descargada y se abre en la nueva versión. Nunca se reinicia mientras lo usas."
 }

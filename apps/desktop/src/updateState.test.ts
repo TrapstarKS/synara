@@ -12,6 +12,8 @@ import {
   isUpdateVersionAllowedForFlavor,
   isUpdateVersionNewer,
   nextStatusAfterDownloadFailure,
+  parseDesktopBackgroundUpdateMode,
+  shouldInstallUpdateOnQuit,
   shouldCheckForUpdatesOnForeground,
   shouldBroadcastDownloadProgress,
   shouldAcceptAvailableUpdate,
@@ -509,5 +511,44 @@ describe("available update admission", () => {
         flavor: "beta",
       }),
     ).toBe(true);
+  });
+});
+
+describe("desktop background update (UPD-32)", () => {
+  it("parses only the known modes and falls back to off", () => {
+    expect(parseDesktopBackgroundUpdateMode("download")).toBe("download");
+    expect(parseDesktopBackgroundUpdateMode("download-and-install-on-quit")).toBe(
+      "download-and-install-on-quit",
+    );
+    expect(parseDesktopBackgroundUpdateMode("install-now")).toBe("off");
+    expect(parseDesktopBackgroundUpdateMode(undefined)).toBe("off");
+  });
+
+  it("installs on quit only in the install mode, downloaded and proven idle", () => {
+    const idle = { status: "downloaded" as const, runningCount: 0 };
+    expect(shouldInstallUpdateOnQuit({ mode: "download-and-install-on-quit", ...idle })).toBe(true);
+    expect(shouldInstallUpdateOnQuit({ mode: "download", ...idle })).toBe(false);
+    expect(shouldInstallUpdateOnQuit({ mode: "off", ...idle })).toBe(false);
+    expect(
+      shouldInstallUpdateOnQuit({
+        mode: "download-and-install-on-quit",
+        status: "downloaded",
+        runningCount: 2,
+      }),
+    ).toBe(false);
+    expect(
+      shouldInstallUpdateOnQuit({
+        mode: "download-and-install-on-quit",
+        status: "downloaded",
+        runningCount: null,
+      }),
+    ).toBe(false);
+    expect(
+      shouldInstallUpdateOnQuit({
+        mode: "download-and-install-on-quit",
+        status: "available",
+        runningCount: 0,
+      }),
+    ).toBe(false);
   });
 });
