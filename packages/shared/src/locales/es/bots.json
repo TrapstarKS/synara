@@ -235,5 +235,13 @@
   "hostedLinkPushRoutedElsewhere": "{{value0}} (se mueve desde otro vínculo)",
   "hostedLinkPushHint": "Los eventos de los hilos que inicia este agente van a este destino.",
   "hostedLinkSave": "Guardar",
-  "hostedLinkSaved": "Vínculo del proyecto guardado"
+  "hostedLinkSaved": "Vínculo del proyecto guardado",
+  "hostedAgentDetailConversations": "Conversaciones",
+  "hostedConversationChannels": "Conversaciones para leer",
+  "hostedConversationMessages": "Mensajes",
+  "hostedConversationLoading": "Cargando conversación…",
+  "hostedConversationFailed": "No se pudo leer esta conversación. Inténtalo de nuevo.",
+  "hostedConversationLoadEarlier": "Cargar anteriores",
+  "hostedConversationEmpty": "Aún no hay mensajes.",
+  "hostedConversationNone": "No hay conversaciones que puedas leer en este espacio de trabajo."
 }

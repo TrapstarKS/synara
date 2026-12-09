@@ -235,5 +235,13 @@
   "hostedLinkPushRoutedElsewhere": "{{value0}}（从其他关联移过来）",
   "hostedLinkPushHint": "此智能体启动的线程所产生的事件会发送到这里。",
   "hostedLinkSave": "保存",
-  "hostedLinkSaved": "项目关联已保存"
+  "hostedLinkSaved": "项目关联已保存",
+  "hostedAgentDetailConversations": "对话",
+  "hostedConversationChannels": "可读的对话",
+  "hostedConversationMessages": "消息",
+  "hostedConversationLoading": "正在加载对话…",
+  "hostedConversationFailed": "无法读取此对话。请重试。",
+  "hostedConversationLoadEarlier": "加载更早的消息",
+  "hostedConversationEmpty": "暂无消息。",
+  "hostedConversationNone": "此工作区中没有你可以阅读的对话。"
 }

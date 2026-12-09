@@ -235,5 +235,13 @@
   "hostedLinkPushRoutedElsewhere": "{{value0}} (moves from another link)",
   "hostedLinkPushHint": "Events from threads this agent starts go to this destination.",
   "hostedLinkSave": "Save",
-  "hostedLinkSaved": "Project link saved"
+  "hostedLinkSaved": "Project link saved",
+  "hostedAgentDetailConversations": "Conversations",
+  "hostedConversationChannels": "Conversations to read",
+  "hostedConversationMessages": "Messages",
+  "hostedConversationLoading": "Loading conversation…",
+  "hostedConversationFailed": "Could not read this conversation. Try again.",
+  "hostedConversationLoadEarlier": "Load earlier",
+  "hostedConversationEmpty": "No messages yet.",
+  "hostedConversationNone": "No conversations you can read in this workspace."
 }
