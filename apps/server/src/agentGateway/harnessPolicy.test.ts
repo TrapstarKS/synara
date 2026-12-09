@@ -2,6 +2,8 @@ import { assert, describe, it } from "@effect/vitest";
 import { AUTOMATION_AUTHORING_GUIDANCE } from "./automationAuthoringGuidance.ts";
 
 import {
+  orchestraModeActive,
+  providerHasSynaraGatewayControl,
   renderSynaraHarnessPolicy,
   SYNARA_HARNESS_POLICY_MARKER,
   takeSynaraHarnessPolicyForProviderSession,
@@ -10,6 +12,18 @@ import {
 } from "./harnessPolicy.ts";
 
 describe("Synara harness policy", () => {
+  it("orchestra mode stays inactive without gateway control", () => {
+    const thread = {
+      orchestraWorker: { provider: "codex" as const, model: "gpt-5.5" },
+    };
+    const gateway = (provider: "chatgpt" | "codex", scoped: boolean) =>
+      providerHasSynaraGatewayControl({ provider, scopedGatewayConnectionAvailable: scoped });
+    assert.isFalse(orchestraModeActive(thread, gateway("chatgpt", true)));
+    assert.isFalse(orchestraModeActive(thread, gateway("codex", false)));
+    assert.isTrue(orchestraModeActive(thread, gateway("codex", true)));
+    assert.isFalse(orchestraModeActive({ orchestraWorker: null }, gateway("codex", true)));
+  });
+
   it("points to batched reads without exceeding the shared prompt budget", () => {
     const policy = renderSynaraHarnessPolicy({ gatewayControlAvailable: true });
     assert.include(policy, "in one synara_execute call, not sequential Read/Grep");

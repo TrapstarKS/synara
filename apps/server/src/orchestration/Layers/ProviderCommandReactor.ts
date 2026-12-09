@@ -4,6 +4,13 @@ import { MCP_CONNECTORS_BETA_FEATURE } from "@synara/shared/betaFeatures";
 import { computerActivationMetadata } from "../../computer/computerActivation.ts";
 import { parseComputerInvocation } from "@synara/shared/computerInvocation";
 import { AgentGatewaySessionRegistry } from "../../agentGateway/Services/AgentGatewaySessionRegistry";
+import { AgentGatewayCredentials } from "../../agentGateway/Services/AgentGatewayCredentials";
+import {
+  ORCHESTRA_MODE_UNAVAILABLE_ACTIVITY_KIND,
+  ORCHESTRA_MODE_UNAVAILABLE_SUMMARY,
+  orchestraModeActive,
+  providerHasSynaraGatewayControl,
+} from "../../agentGateway/harnessPolicy.ts";
 import { ComputerService } from "../../computer/Services/ComputerService";
 import { providerWorkspaceChanged } from "../projectRelocationPaths.ts";
 import { resolveForkSourceCutoff } from "../forkSourceCutoff.ts";
@@ -1171,6 +1178,9 @@ const make = Effect.gen(function* () {
   const providerDiscovery = yield* ProviderDiscoveryService;
   const computerService = yield* Effect.serviceOption(ComputerService);
   const gatewaySessions = yield* Effect.serviceOption(AgentGatewaySessionRegistry);
+  const gatewayCredentials = yield* Effect.serviceOption(AgentGatewayCredentials);
+  // Threads already told this process that Orchestra mode needs gateway control.
+  const orchestraNoticeThreads = new Set<string>();
   // Resolved at make time: fibers that run turn dispatch do not inherit the
   // layer environment, so per-turn serviceOption lookups would see an empty
   // context.
@@ -4266,6 +4276,45 @@ const make = Effect.gen(function* () {
     // stopped projected session can still name the old provider after a model
     // switch until the projection catches up with the newly started session.
     selectedProvider = activeSession.provider;
+    if (
+      thread.orchestraWorker != null &&
+      !orchestraNoticeThreads.has(input.threadId) &&
+      !orchestraModeActive(
+        thread,
+        providerHasSynaraGatewayControl({
+          provider: selectedProvider as ProviderKind,
+          scopedGatewayConnectionAvailable: Option.isSome(gatewayCredentials),
+        }),
+      )
+    ) {
+      // The set dedupes within a process; across restarts the fixed command id
+      // keeps the stored notice single (a repeat fails its receipt check).
+      orchestraNoticeThreads.add(input.threadId);
+      yield* orchestrationEngine
+        .dispatch({
+          type: "thread.activity.append",
+          commandId: CommandId.makeUnsafe(`server:orchestra-mode-unavailable:${input.threadId}`),
+          threadId: input.threadId,
+          activity: {
+            id: EventId.makeUnsafe(`orchestra-mode-unavailable:${input.threadId}`),
+            tone: "info",
+            kind: ORCHESTRA_MODE_UNAVAILABLE_ACTIVITY_KIND,
+            summary: ORCHESTRA_MODE_UNAVAILABLE_SUMMARY,
+            payload: { provider: selectedProvider },
+            turnId: null,
+            createdAt: input.createdAt,
+          },
+          createdAt: input.createdAt,
+        })
+        .pipe(
+          Effect.catch((error) =>
+            Effect.logDebug("orchestra mode notice not recorded", {
+              threadId: input.threadId,
+              error,
+            }),
+          ),
+        );
+    }
     if (activeSession.provider === "claudeAgent" && input.dispatchMode !== "steer") {
       const latestThread = yield* resolveThreadShell(input.threadId);
       const pendingReview = latestThread?.claudeCacheReview;
