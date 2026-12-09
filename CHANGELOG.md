@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [1.0.53] — 2026-12-09
+
+- **Decisions from bots**: on a Human resolver with Bound bots on, Settings › Decisions now has **Card thread for bot decisions**: per granted project, the thread where you answer a bound bot's decision. The card names the bot that asked, your answer settles it without queuing anything to that thread's agent, and it is forwarded to agentes.chat like an agent's decision. Without a card thread, `onTimeout` settles it as before. See [Decisions](docs/decisions.md#bots).
+- **Decision audit retention**: settled and delivered decisions are deleted after 90 days (checked at startup and every 6 hours). Pending decisions and ones still owed to their thread stay.
+- **External MCP**: `synara_read_instruction_file` is now available to bots with `instructions:read` (a granted project's root AGENTS.md, CLAUDE.md or MEMORY.md, or a path from the bot link's doc paths). The tool policy moves to version 5, so a saved agentes.chat connection is reapplied to list it (or use **Reapply policy** in the bot permissions).
+
 ## [1.0.52] — 2026-12-09
 
 - **Bots screen**: /bots is now a native screen (board grouped into Needs you / Running / Waiting / Done, agents with their state and channels, conversations, memory and wiki, permissions) and replaces the embedded agentes.chat webview. See [Bots](docs/bots.md).
