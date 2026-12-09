@@ -1,4 +1,4 @@
-import { ORCHESTRATION_WS_METHODS, WS_METHODS } from "@synara/contracts";
+import { ORCHESTRATION_WS_METHODS, WS_METHODS, type OrchestrationCommand } from "@synara/contracts";
 
 /**
  * Method policy for `peer` sessions (a paired computer's bridge), decision D5.
@@ -311,4 +311,85 @@ const peerAllowedMethods: ReadonlySet<string> = new Set([
 /** Default-deny: true only for methods D5 allows a `peer` session to call. */
 export function isPeerMethodAllowed(method: string): boolean {
   return peerAllowedMethods.has(method);
+}
+
+/**
+ * command.type policy for `peer` sessions on orchestration.dispatchCommand
+ * (decision D5). Keyed by every literal of OrchestrationCommand (client and
+ * internal), so a new command type fails typecheck until classified. Internal
+ * types cannot arrive over the wire; they are listed deny so the record stays
+ * exhaustive. Payload limits (approval-required runtime mode on create, no
+ * "always allow" approvals) belong to the dispatch filter (DEV-25/DEV-26).
+ */
+export const PEER_COMMAND_TYPE_ACCESS = {
+  "space.create": "deny",
+  "space.meta.update": "deny",
+  "space.reorder": "deny",
+  "space.delete": "deny",
+  "space.projects.assign": "deny",
+  "project.create": "deny",
+  "project.meta.update": "deny",
+  "project.delete": "deny",
+  "thread.create": "allow",
+  "thread.handoff.create": "deny",
+  "thread.fork.create": "deny",
+  "thread.delete": "deny",
+  "thread.archive": "deny",
+  "thread.unarchive": "deny",
+  "thread.meta.update": "deny",
+  "thread.pull-request.link": "deny",
+  "thread.pull-request.unlink": "deny",
+  "thread.pinned-message.add": "deny",
+  "thread.pinned-message.remove": "deny",
+  "thread.pinned-message.done.set": "deny",
+  "thread.pinned-message.label.set": "deny",
+  "thread.runtime-mode.set": "deny",
+  "thread.interaction-mode.set": "allow",
+  "thread.turn.start": "allow",
+  "thread.turn.resume": "deny",
+  "thread.claude-cache.respond": "deny",
+  "thread.turn.interrupt": "allow",
+  "thread.task.stop": "deny",
+  "thread.task.background": "deny",
+  "thread.approval.respond": "allow",
+  "thread.user-input.respond": "allow",
+  "thread.checkpoint.revert": "deny",
+  "thread.message.edit-and-resend": "deny",
+  "thread.activity.append": "deny",
+  "thread.session.stop": "deny",
+  // Internal-only commands (not in ClientOrchestrationCommand).
+  "thread.usage-limit.admit": "deny",
+  "thread.usage-limit.source": "deny",
+  "thread.usage-limit.schedule": "deny",
+  "thread.usage-limit.defer": "deny",
+  "thread.usage-limit.started": "deny",
+  "thread.usage-limit.finish": "deny",
+  "thread.usage-limit.resume": "deny",
+  "thread.usage-limit.cancel": "deny",
+  "thread.usage-limit.cancel-turn": "deny",
+  "thread.claude-cache.compacted": "deny",
+  "thread.claude-cache.set": "deny",
+  "thread.session.set": "deny",
+  "thread.goal.continue": "deny",
+  "thread.messages.import": "deny",
+  "thread.message.assistant.delta": "deny",
+  "thread.message.assistant.complete": "deny",
+  "thread.message.user.bind-turn": "deny",
+  "thread.message.user.set-turn-boundary": "deny",
+  "thread.proposed-plan.upsert": "deny",
+  "thread.turn.diff.complete": "deny",
+  "thread.revert.complete": "deny",
+  "thread.conversation.rollback": "deny",
+  "thread.conversation.rollback.complete": "deny",
+  "thread.turn.dispatch-queued": "deny",
+  "thread.sidechat.activity.record": "deny",
+  "thread.sidechat.expire": "deny",
+  "thread.pull-request.sync": "deny",
+} as const satisfies Record<OrchestrationCommand["type"], PeerMethodAccess>;
+
+/** Default-deny: true only for the command types D5 allows a `peer` to dispatch. */
+export function isPeerCommandTypeAllowed(type: string): boolean {
+  return Object.hasOwn(PEER_COMMAND_TYPE_ACCESS, type)
+    ? PEER_COMMAND_TYPE_ACCESS[type as keyof typeof PEER_COMMAND_TYPE_ACCESS] === "allow"
+    : false;
 }
