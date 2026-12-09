@@ -81,6 +81,11 @@ async function withExternalMcpServer(
       listProjects: () => Effect.succeed([{ id: "project-route-test", title: "Route test" }]),
       createIntegration: () => Effect.die("not used"),
       revokeIntegration: () => Effect.succeed(false),
+      getBotCapabilities: (integrationId: string) =>
+        Effect.succeed({
+          callerRequired: integrationId === "integration-route-test",
+          unionCapabilities: ["runtime:local", "tasks:write"],
+        }),
       pair: () => Effect.die("not used"),
       assertActive: () => Effect.succeed(verified),
       assertProject: () => Effect.void,
@@ -470,6 +475,7 @@ describe("externalMcpRouteLayer", () => {
     ["GET", "/mcp/external"],
     ["DELETE", "/mcp/external"],
     ["GET", "/api/mcp/external/integrations"],
+    ["GET", "/api/mcp/external/integrations/bot-capabilities?integrationId=integration-route-test"],
     ["POST", "/api/mcp/external/integrations"],
     ["POST", "/api/mcp/external/integrations/revoke"],
     ["POST", "/api/mcp/external/integrations/pairing"],
@@ -548,5 +554,23 @@ describe("externalMcpRouteLayer", () => {
         expect(response.status).toBe(404);
       },
     );
+  });
+
+  it("reports bot capabilities only to the owner of a loopback instance", async () => {
+    const path = "/api/mcp/external/integrations/bot-capabilities";
+    await withExternalMcpServer({}, async ({ origin }) => {
+      const response = await fetch(`${origin}${path}?integrationId=integration-route-test`);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({
+        callerRequired: true,
+        unionCapabilities: ["runtime:local", "tasks:write"],
+      });
+      const missing = await fetch(`${origin}${path}`);
+      expect(missing.status).toBe(400);
+    });
+    await withExternalMcpServer({ role: "client" }, async ({ origin }) => {
+      const response = await fetch(`${origin}${path}?integrationId=integration-route-test`);
+      expect(response.status).toBe(403);
+    });
   });
 });

@@ -1,5 +1,6 @@
 import {
   ExternalMcpCreateIntegrationInput,
+  ExternalMcpIntegrationId,
   ExternalMcpPairInput,
   ExternalMcpRefreshPairingInput,
   ExternalMcpRevokeIntegrationInput,
@@ -84,6 +85,7 @@ const decodeCreateIntegration = Schema.decodeUnknownEffect(ExternalMcpCreateInte
 const decodeRevokeIntegration = Schema.decodeUnknownEffect(ExternalMcpRevokeIntegrationInput);
 const decodePair = Schema.decodeUnknownEffect(ExternalMcpPairInput);
 const decodeRefreshPairing = Schema.decodeUnknownEffect(ExternalMcpRefreshPairingInput);
+const decodeIntegrationId = Schema.decodeUnknownEffect(ExternalMcpIntegrationId);
 const decodeRuntimeChallenge = Schema.decodeUnknownEffect(
   Schema.Struct({
     nonce: Schema.String.check(Schema.isMinLength(24)).check(Schema.isMaxLength(128)),
@@ -289,6 +291,23 @@ const listProjects = HttpRouter.add(
   }).pipe(Effect.catch((error) => Effect.succeed(managementError(error)))),
 );
 
+// Owner-only (same guards as listIntegrations): whether the integration requires a caller
+// identity and the union of its bindings' capabilities, so "Connect Synara" can widen D1 (BOT-115).
+const getBotCapabilities = HttpRouter.add(
+  "GET",
+  "/api/mcp/external/integrations/bot-capabilities",
+  Effect.gen(function* () {
+    if (!(yield* localExternalMcpEnabled)) return disabledResponse();
+    yield* requireOwner(false);
+    const request = yield* HttpServerRequest.HttpServerRequest;
+    const integrationId = yield* decodeIntegrationId(
+      HttpServerRequest.toURL(request)?.searchParams.get("integrationId"),
+    ).pipe(Effect.mapError(() => ({ message: "Invalid integration id.", status: 400 as const })));
+    const externalMcp = yield* ExternalMcpService;
+    return HttpServerResponse.jsonUnsafe(yield* externalMcp.getBotCapabilities(integrationId));
+  }).pipe(Effect.catch((error) => Effect.succeed(managementError(error)))),
+);
+
 const createIntegration = HttpRouter.add(
   "POST",
   "/api/mcp/external/integrations",
@@ -314,7 +333,9 @@ const revokeIntegration = HttpRouter.add(
       Effect.mapError(() => ({ message: "Invalid revoke request.", status: 400 as const })),
     );
     return HttpServerResponse.jsonUnsafe({
-      revoked: yield* externalMcp.revokeIntegration(input.integrationId),
+      revoked: yield* externalMcp.revokeIntegration(input.integrationId, {
+        replacedByIntegrationId: input.replacedByIntegrationId,
+      }),
     });
   }).pipe(Effect.catch((error) => Effect.succeed(managementError(error)))),
 );
@@ -373,6 +394,7 @@ export const externalMcpRouteLayer = Layer.mergeAll(
   externalMethodNotAllowed("DELETE"),
   listIntegrations,
   listProjects,
+  getBotCapabilities,
   createIntegration,
   revokeIntegration,
   refreshPairing,

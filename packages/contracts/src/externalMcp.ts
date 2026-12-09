@@ -111,8 +111,19 @@ export type ExternalMcpCreateIntegrationResult = typeof ExternalMcpCreateIntegra
 
 export const ExternalMcpRevokeIntegrationInput = Schema.Struct({
   integrationId: ExternalMcpIntegrationId,
+  // Recreation (BOT-05/BOT-115): move bindings, caller identity and its secret to this
+  // active, paired integration before revoking the old one.
+  replacedByIntegrationId: Schema.optional(ExternalMcpIntegrationId),
 });
 export type ExternalMcpRevokeIntegrationInput = typeof ExternalMcpRevokeIntegrationInput.Type;
+
+// What the desktop's "Connect Synara" may request beyond D1 (BOT-115): the union of the
+// integration's binding capabilities, used only when the caller identity is required.
+export const ExternalMcpBotCapabilities = Schema.Struct({
+  callerRequired: Schema.Boolean,
+  unionCapabilities: Schema.Array(ExternalMcpCapability),
+});
+export type ExternalMcpBotCapabilities = typeof ExternalMcpBotCapabilities.Type;
 
 export const ExternalMcpRefreshPairingInput = Schema.Struct({
   integrationId: ExternalMcpIntegrationId,

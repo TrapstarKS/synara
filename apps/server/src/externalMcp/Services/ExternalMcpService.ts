@@ -1,4 +1,5 @@
 import type {
+  ExternalMcpBotCapabilities,
   ExternalMcpBotBinding,
   ExternalMcpCallerClaims,
   ExternalMcpCallerIdentityConfig,
@@ -73,7 +74,15 @@ export interface ExternalMcpServiceShape {
     ReadonlyArray<{ readonly id: string; readonly title: string }>,
     ExternalMcpError
   >;
-  readonly revokeIntegration: (integrationId: string) => Effect.Effect<boolean, ExternalMcpError>;
+  // With `replacedByIntegrationId`, bindings, caller identity and the caller secret move to
+  // that active, paired integration first; nothing is revoked when the move fails.
+  readonly revokeIntegration: (
+    integrationId: string,
+    options?: { readonly replacedByIntegrationId?: string | undefined },
+  ) => Effect.Effect<boolean, ExternalMcpError>;
+  readonly getBotCapabilities: (
+    integrationId: string,
+  ) => Effect.Effect<ExternalMcpBotCapabilities, ExternalMcpError>;
   readonly refreshPairing: (
     input: ExternalMcpRefreshPairingInput,
   ) => Effect.Effect<ExternalMcpCreateIntegrationResult, ExternalMcpError>;
