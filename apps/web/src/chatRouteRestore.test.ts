@@ -236,4 +236,18 @@ describe("remote (environment, thread) routes", () => {
       }),
     ).toBe("fallback-local");
   });
+
+  it("opens an unlisted computer with a cached shell as a peer only after the grace delay", () => {
+    const base = {
+      localEnvironmentId: LOCAL,
+      peerEnvironmentIds: new Set<string>(),
+      environmentId: "env-offline",
+      hasCachedPeerState: true,
+    };
+    // Before peers.list had its chance, an online peer must not flash as offline.
+    expect(resolveComputerThreadRouteTarget({ ...base, fallbackDelayElapsed: false })).toBe(
+      "pending",
+    );
+    expect(resolveComputerThreadRouteTarget({ ...base, fallbackDelayElapsed: true })).toBe("peer");
+  });
 });

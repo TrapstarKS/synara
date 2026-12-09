@@ -59,6 +59,8 @@ interface ChatComposerFooterProps {
     busy: boolean;
     connecting: boolean;
     expired: boolean;
+    /** Nothing can be sent (an offline peer computer): no send, stop or voice controls. */
+    readOnly?: boolean;
     hasPendingCacheReview?: boolean;
     preparingImages: boolean;
     preparingWorktree: boolean;
@@ -243,7 +245,7 @@ export function ChatComposerFooter({
             }}
           />
         ) : null}
-        {pendingInput?.progress ? (
+        {submission.readOnly ? null : pendingInput?.progress ? (
           row ? (
             // The single-row composer keeps its round send button; the question card above
             // spells out what Enter does.

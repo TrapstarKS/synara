@@ -123,10 +123,16 @@ export function resolveComputerThreadRouteTarget(input: {
   localEnvironmentId: string | null;
   peerEnvironmentIds: ReadonlySet<string>;
   fallbackDelayElapsed: boolean;
+  /**
+   * Whether a cached shell of this environment is on screen. Once the peer list had its grace
+   * delay, such a computer opens read-only as offline instead of falling back to local.
+   */
+  hasCachedPeerState?: boolean;
 }): ComputerThreadRouteTarget {
   if (input.environmentId === input.localEnvironmentId) return "local-thread";
   if (input.peerEnvironmentIds.has(input.environmentId)) return "peer";
-  return input.fallbackDelayElapsed ? "fallback-local" : "pending";
+  if (!input.fallbackDelayElapsed) return "pending";
+  return input.hasCachedPeerState ? "peer" : "fallback-local";
 }
 
 // Route fallback guards separate a stale URL from a temporarily empty startup snapshot.

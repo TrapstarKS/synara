@@ -1,4 +1,5 @@
-// Wires PeerSubscriptionManager to the window: the environment registry is
+// Wires PeerSubscriptionManager to the window: cached peer shells are restored
+// at boot (offline computers stay visible), the environment registry is
 // loaded from `peers.list` at boot and refreshed periodically, shell streams
 // follow its online peers, and `usePeerThreadSubscription` holds the
 // open peer thread's stream for as long as the caller stays mounted.
@@ -105,6 +106,8 @@ export function PeerEnvironmentSubscriptions() {
     } catch {
       // A different id is already registered; the window keeps it until reload.
     }
+    // After the local id is known, so the local environment is never restored as a peer.
+    useStore.getState().restoreCachedPeerEnvironments();
     return startPeersListSync(listPeersOverLocalServer);
   }, []);
   useEffect(() => {

@@ -1,7 +1,8 @@
 // FILE: _chat.computers.$environmentId.$threadId.tsx
 // Purpose: Addresses a thread by (environmentId, threadId) so a peer computer's thread opens and
 //          reloads in this window. The local environment redirects to the plain thread route;
-//          an environment that never shows up falls back to local, without error.
+//          an environment that never shows up falls back to local, without error, unless its
+//          cached shell is on screen: then it opens read-only as an offline computer.
 // Layer: Route container
 //          A known peer mounts the regular ChatView inside that peer's API provider, so it reads
 //          the peer's store partition while the open thread's stream stays subscribed.
@@ -21,7 +22,12 @@ import ChatView from "../components/ChatView";
 import { SplashScreen } from "../components/SplashScreen";
 import { EnvironmentApiProvider } from "../lib/peers/EnvironmentApiProvider";
 import { usePeerThreadSubscription } from "../lib/peers/PeerEnvironmentSubscriptions";
-import { readLocalEnvironmentId, useEnvironmentRegistry } from "../lib/peers/environmentRegistry";
+import {
+  findPeerEnvironment,
+  readLocalEnvironmentId,
+  useEnvironmentRegistry,
+} from "../lib/peers/environmentRegistry";
+import { useStore } from "../store";
 
 function ComputerThreadRouteView() {
   const { environmentId, threadId } = Route.useParams();
@@ -33,6 +39,9 @@ function ComputerThreadRouteView() {
   const peerEnvironmentIds = useMemo(
     () => new Set<string>(peers.map((peer) => peer.ref.environmentId)),
     [peers],
+  );
+  const hasCachedPeerState = useStore((state) =>
+    Boolean(state.peerStateByEnvironmentId?.[environmentId as EnvironmentId]),
   );
   // The peer list loads after the window starts, so an unknown environment gets the same grace
   // delay as an empty startup snapshot before it counts as absent.
@@ -52,6 +61,7 @@ function ComputerThreadRouteView() {
     localEnvironmentId: registeredLocalEnvironmentId ?? readLocalEnvironmentId(),
     peerEnvironmentIds,
     fallbackDelayElapsed,
+    hasCachedPeerState,
   });
 
   useEffect(() => {
@@ -77,7 +87,12 @@ function ComputerThreadRouteView() {
 
 /** The peer's thread in the regular chat surface, scoped to that peer's API and store. */
 function PeerChatSurface(props: { environmentId: EnvironmentId; threadId: ThreadId }) {
-  usePeerThreadSubscription(props.environmentId, props.threadId);
+  // An offline computer has no stream to hold; ChatView shows its last state read-only and the
+  // subscription starts once the peer list reports it online again.
+  const online = useEnvironmentRegistry(
+    (registry) => findPeerEnvironment(registry, props.environmentId)?.state === "online",
+  );
+  usePeerThreadSubscription(online ? props.environmentId : null, props.threadId);
   return (
     <EnvironmentApiProvider environmentId={props.environmentId}>
       {/* Keyed so switching computers never carries one chat's view state into another. */}

@@ -826,7 +826,7 @@ export function resolveActiveTurnLiveDiffState(input: {
   };
 }
 
-export type ThreadDetailHydration = "ready" | "loading" | "failed";
+export type ThreadDetailHydration = "ready" | "loading" | "failed" | "offline";
 
 /**
  * A server thread's shell row alone cannot distinguish "no messages" from
@@ -838,10 +838,13 @@ export function resolveThreadDetailHydration(input: {
   readonly isServerThread: boolean;
   readonly hasTimelineEntries: boolean;
   readonly detailSyncState: "synced" | "failed" | null;
+  /** The thread belongs to a peer computer that is offline, so no snapshot can arrive. */
+  readonly peerOffline?: boolean;
 }): ThreadDetailHydration {
   if (!input.isServerThread || input.hasTimelineEntries || input.detailSyncState === "synced") {
     return "ready";
   }
+  if (input.peerOffline) return "offline";
   return input.detailSyncState === "failed" ? "failed" : "loading";
 }
 
@@ -2712,6 +2715,17 @@ export function resolveChatPeerEnvironmentId(
   api: Pick<EnvironmentApi, "kind" | "environmentId">,
 ): EnvironmentId | null {
   return api.kind === "peer" ? api.environmentId : null;
+}
+
+/**
+ * Whether a peer chat's computer is offline: listed as offline, or absent from the peer list
+ * while its cached shell is shown. Local chats (`null`) are never offline here.
+ */
+export function isChatPeerComputerOffline(
+  peerEnvironmentId: EnvironmentId | null,
+  peer: { readonly state: "online" | "offline" } | undefined,
+): boolean {
+  return peerEnvironmentId !== null && peer?.state !== "online";
 }
 
 /** One environment's state, with the local environment reading the store as is. */

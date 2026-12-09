@@ -99,6 +99,7 @@ import { resolveAuxiliaryTextGenerationSelection } from "~/lib/textGenerationCap
 import { resolveInheritedThreadContext } from "~/lib/threadBootstrap";
 import { cn, isMacNavigatorPlatform, newCommandId, newThreadId, randomUUID } from "~/lib/utils";
 import { useEnvironmentApi } from "~/lib/peers/EnvironmentApiProvider";
+import { findPeerEnvironment, useEnvironmentRegistry } from "~/lib/peers/environmentRegistry";
 import { retryPeerThreadDetailSync } from "~/lib/peers/PeerEnvironmentSubscriptions";
 import { dispatchThreadSnoozedUntil, resolveSnoozeDeadline } from "~/lib/threadSnooze";
 import {
@@ -313,6 +314,7 @@ import {
   turnNeedsProviderHandoff,
   type PendingFileUndo,
   resolveChatPeerEnvironmentId,
+  isChatPeerComputerOffline,
   scopeChatStoreSelector,
   selectChatEnvironmentState,
 } from "./ChatView.logic";
@@ -408,7 +410,7 @@ import { ContextWindowMeter } from "./chat/ContextWindowMeter";
 import { ExpandedImageOverlay } from "./chat/ExpandedImageOverlay";
 import { ExpandedImagePreview } from "./chat/ExpandedImagePreview";
 import { useExpandedImagePreview } from "./chat/useExpandedImagePreview";
-import { ExpiredSidechatNotice } from "./chat/ExpiredSidechatNotice";
+import { ExpiredSidechatNotice, OfflinePeerComputerNotice } from "./chat/ExpiredSidechatNotice";
 import type { MessagesTimelineController } from "./chat/MessagesTimeline";
 import {
   buildTurnDiffSummaryByAssistantMessageId,
@@ -706,6 +708,12 @@ export default function ChatView({
   // partition and commands go through its API. Outside one, both are the window's own.
   const environmentApi = useEnvironmentApi();
   const peerEnvironmentId = resolveChatPeerEnvironmentId(environmentApi);
+  // An offline peer keeps its last known state on screen, read-only: nothing can reach it.
+  const peerComputer = useEnvironmentRegistry((registry) =>
+    peerEnvironmentId ? findPeerEnvironment(registry, peerEnvironmentId) : undefined,
+  );
+  const isPeerComputerOffline = isChatPeerComputerOffline(peerEnvironmentId, peerComputer);
+  const peerComputerName = peerComputer?.name ?? peerEnvironmentId ?? "";
   const markThreadVisited = useStore((store) => store.markThreadVisited);
   const syncServerShellSnapshot = useStore((store) => store.syncServerShellSnapshot);
   const setStoreThreadError = useStore((store) => store.setError);
@@ -2094,6 +2102,7 @@ export default function ChatView({
     isConnecting ||
     isComposerApprovalState ||
     isSidechatExpired ||
+    isPeerComputerOffline ||
     isNativeSubagentMessagingUnavailable;
   const canCollapsePastedTextToDraft = shouldEnableComposerPastedTextCollapse({
     isComposerApprovalState,
@@ -2418,6 +2427,7 @@ export default function ChatView({
     isServerThread,
     hasTimelineEntries: timelineEntries.length > 0,
     detailSyncState: threadDetailSyncState,
+    peerOffline: isPeerComputerOffline,
   });
   // Turn/session updates can arrive before the first transcript row. An empty
   // synced snapshot during startup must not restore the unstarted landing.
@@ -5226,7 +5236,7 @@ export default function ChatView({
   }, [onResumeTurn]);
   const onSend = useCallback(
     async (...args: Parameters<typeof submitComposerTurn>) => {
-      if (isNativeSubagentMessagingUnavailable) {
+      if (isNativeSubagentMessagingUnavailable || isPeerComputerOffline) {
         args[0]?.preventDefault();
         return false;
       }
@@ -5246,6 +5256,7 @@ export default function ChatView({
     [
       claudeSwitchKey,
       isNativeSubagentMessagingUnavailable,
+      isPeerComputerOffline,
       onResumeTurn,
       showComposerResume,
       submitComposerTurn,
@@ -6810,6 +6821,9 @@ export default function ChatView({
             {isSidechatExpired ? (
               <ExpiredSidechatNotice onStartNew={startReplacementSidechat} />
             ) : null}
+            {isPeerComputerOffline ? (
+              <OfflinePeerComputerNotice computerName={peerComputerName} />
+            ) : null}
             {showComposerOrchestratorStrip ? (
               <ComposerSubagentStrip
                 noun="thread"
@@ -6945,10 +6959,10 @@ export default function ChatView({
               COMPOSER_INPUT_SHELL_CLASS_NAME,
               composerProviderState.composerFrameClassName,
               composerOverlayOpen && !isComposerApprovalState && "overflow-visible",
-              isSidechatExpired && "pointer-events-none opacity-60",
+              (isSidechatExpired || isPeerComputerOffline) && "pointer-events-none opacity-60",
               isThreadDragOverComposer && "ring-1 ring-info/65",
             )}
-            aria-disabled={isSidechatExpired}
+            aria-disabled={isSidechatExpired || isPeerComputerOffline}
             // Soft grey tray behind the composer (new chat and started threads alike).
             data-composer-tray=""
             data-composer-layout={composerSingleRow ? "row" : undefined}
@@ -7215,7 +7229,11 @@ export default function ChatView({
                       activeThread?.usageLimitRecovery != null && phase !== "running",
                     busy: isSendBusy,
                     connecting: isConnecting,
-                    expired: isSidechatExpired || isNativeSubagentMessagingUnavailable,
+                    expired:
+                      isSidechatExpired ||
+                      isPeerComputerOffline ||
+                      isNativeSubagentMessagingUnavailable,
+                    readOnly: isPeerComputerOffline,
                     hasPendingCacheReview: activeThread?.claudeCacheReview != null,
                     preparingImages: isPreparingComposerImages,
                     preparingWorktree: isPreparingWorktree,
@@ -7909,7 +7927,7 @@ export default function ChatView({
         onOpenChange={setWorktreeHandoffDialogOpen}
         onConfirm={handleConfirmWorktreeHandoff}
       />
-      {!isInactiveSplitPane && activeProject && !isSidechatExpired ? (
+      {!isInactiveSplitPane && activeProject && !isSidechatExpired && !isPeerComputerOffline ? (
         <TranscriptSelectionActionLayer
           key={threadId}
           action={pendingTranscriptSelectionAction}

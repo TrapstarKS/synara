@@ -24,6 +24,7 @@ import { makeReadModelThread, makeState, makeThread } from "../storeTestFixtures
 
 import {
   resolveChatPeerEnvironmentId,
+  isChatPeerComputerOffline,
   scopeChatStoreSelector,
   selectChatEnvironmentState,
   resolveClaudeCompactDisabledReason,
@@ -3179,6 +3180,26 @@ describe("thread detail hydration", () => {
       resolveThreadDetailHydration({ isServerThread, hasTimelineEntries, detailSyncState }),
     ).toBe(expected);
   });
+
+  it("an offline peer thread without history shows offline instead of loading forever", () => {
+    expect(
+      resolveThreadDetailHydration({
+        isServerThread: true,
+        hasTimelineEntries: false,
+        detailSyncState: null,
+        peerOffline: true,
+      }),
+    ).toBe("offline");
+    // The last snapshot in memory stays on screen.
+    expect(
+      resolveThreadDetailHydration({
+        isServerThread: true,
+        hasTimelineEntries: true,
+        detailSyncState: "synced",
+        peerOffline: true,
+      }),
+    ).toBe("ready");
+  });
 });
 
 describe("turn dispatch settings", () => {
@@ -3596,6 +3617,14 @@ describe("chat environment scope", () => {
     });
     expect(resolveChatPeerEnvironmentId(LOCAL_ENVIRONMENT_API)).toBeNull();
     expect(resolveChatPeerEnvironmentId(peerApi)).toBe(PEER);
+  });
+
+  it("treats a peer chat as offline unless its computer is listed online", () => {
+    expect(isChatPeerComputerOffline(null, undefined)).toBe(false);
+    expect(isChatPeerComputerOffline(PEER, { state: "online" })).toBe(false);
+    expect(isChatPeerComputerOffline(PEER, { state: "offline" })).toBe(true);
+    // Unlisted but shown from the cache.
+    expect(isChatPeerComputerOffline(PEER, undefined)).toBe(true);
   });
 
   it("scopes a thread selector to the peer partition when ids collide", () => {
