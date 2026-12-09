@@ -20,6 +20,7 @@ import type {
 } from "@anthropic-ai/claude-agent-sdk";
 import {
   ApprovalRequestId,
+  type ClaudeAutoSubagentRouting,
   ProviderItemId,
   ProviderRuntimeEvent,
   ThreadId,
@@ -5404,6 +5405,209 @@ describe("ClaudeAdapterLive", () => {
     });
   });
 
+  describe("Claude Auto subagents (MOD-20)", () => {
+    const slot = {
+      light: { slot: "light", model: "claude-haiku-4-5", effort: "low", maxEffort: "medium" },
+      standard: { slot: "standard", model: "claude-sonnet-5", effort: "medium", maxEffort: "high" },
+      heavy: { slot: "heavy", model: "claude-opus-5-5", effort: "high", maxEffort: "xhigh" },
+    } as const;
+    const routing = (
+      slots: ClaudeAutoSubagentRouting["slots"],
+      parentAuto = false,
+    ): ClaudeAutoSubagentRouting => ({
+      parentAuto,
+      slots,
+      usage: { fresh: false },
+      reservePercent: 20,
+      autoCompactWindow: "auto",
+    });
+    const startLaunchHook = (
+      harness: ReturnType<typeof makeHarness>,
+      turn: { claudeAutoSubagents?: ClaudeAutoSubagentRouting; trapFastMode?: boolean },
+    ) =>
+      Effect.gen(function* () {
+        const adapter = yield* ClaudeAdapter;
+        yield* adapter.startSession({ threadId: THREAD_ID, runtimeMode: "full-access" });
+        yield* adapter.sendTurn({ threadId: THREAD_ID, input: "go", attachments: [], ...turn });
+        const hook = harness
+          .getLastCreateQueryInput()
+          ?.options.hooks?.PreToolUse?.find((entry) => entry.matcher === "Agent|Task|SendMessage")
+          ?.hooks[0];
+        assert.isDefined(hook);
+        return (toolUseId: string, toolInput: Record<string, unknown>) =>
+          Effect.promise(() =>
+            hook!(
+              {
+                hook_event_name: "PreToolUse",
+                tool_name: "Agent",
+                tool_input: toolInput,
+                tool_use_id: toolUseId,
+                session_id: "sdk-session-auto",
+                transcript_path: "/tmp/transcript",
+                cwd: "/tmp",
+              } as HookInput,
+              toolUseId,
+              { signal: new AbortController().signal },
+            ),
+          );
+      });
+    const updatedInput = (output: HookJSONOutput) => {
+      const specific = "hookSpecificOutput" in output ? output.hookSpecificOutput : undefined;
+      if (specific?.hookEventName !== "PreToolUse" || !specific.updatedInput) {
+        return assert.fail(`Expected an updatedInput, got ${JSON.stringify(output)}`);
+      }
+      return specific.updatedInput;
+    };
+    const run = <A, E>(
+      harness: ReturnType<typeof makeHarness>,
+      effect: Effect.Effect<A, E, ClaudeAdapter>,
+    ) =>
+      effect.pipe(
+        Effect.provideService(Random.Random, makeDeterministicRandomService()),
+        Effect.provide(harness.layer),
+      );
+
+    it.effect("worker-auto gets routed model and effort", () => {
+      const harness = makeHarness();
+      return run(
+        harness,
+        Effect.gen(function* () {
+          const adapter = yield* ClaudeAdapter;
+          const invoke = yield* startLaunchHook(harness, {
+            claudeAutoSubagents: routing([slot.standard]),
+          });
+          const input = updatedInput(
+            yield* invoke("tool-auto-a", {
+              subagent_type: "worker-auto",
+              description: "Review",
+              prompt: "Review the parser change",
+            }),
+          );
+          assert.equal(input.subagent_type, "worker-auto");
+          assert.equal(input.model, "sonnet");
+          assert.include(["medium", "high"], input.effort);
+          assert.equal(input.prompt, "Review the parser change");
+          const routed = yield* Stream.filter(
+            adapter.streamEvents,
+            (event) => event.type === "model.auto-routed",
+          ).pipe(Stream.runHead);
+          if (routed._tag !== "Some" || routed.value.type !== "model.auto-routed") {
+            return assert.fail("A routed launch must record model.auto-routed.");
+          }
+          assert.deepInclude(routed.value.payload, {
+            slot: "standard",
+            model: "claude-sonnet-5",
+            role: "subagent",
+            toolUseId: "tool-auto-a",
+            subagentModel: "alias-only",
+          });
+          assert.equal(routed.value.payload.effort, input.effort);
+          assert.notProperty(routed.value.payload, "prompt");
+        }),
+      );
+    });
+
+    it.effect("explicit model wins", () => {
+      const harness = makeHarness();
+      return run(
+        harness,
+        Effect.gen(function* () {
+          const invoke = yield* startLaunchHook(harness, {
+            claudeAutoSubagents: routing([slot.light, slot.standard, slot.heavy], true),
+          });
+          const explicit = [
+            { subagent_type: "worker-auto", model: "opus", prompt: "Do it" },
+            { subagent_type: "worker-auto", effort: "low", prompt: "Do it" },
+            { subagent_type: "worker-high", prompt: "Do it" },
+            { model: "haiku", prompt: "Do it" },
+            // A pinned agent type the parent did not ask Auto to choose.
+            { subagent_type: "opus-5-5", prompt: "Do it" },
+          ];
+          for (const [index, toolInput] of explicit.entries()) {
+            assert.deepEqual(yield* invoke(`tool-explicit-${index}`, toolInput), {});
+          }
+        }),
+      );
+    });
+
+    it.effect("fork is never routed", () => {
+      const harness = makeHarness();
+      return run(
+        harness,
+        Effect.gen(function* () {
+          const invoke = yield* startLaunchHook(harness, {
+            claudeAutoSubagents: routing([slot.standard], true),
+          });
+          assert.deepEqual(yield* invoke("tool-fork", { subagent_type: "fork", prompt: "Go" }), {});
+          // Unpinned launches under an Auto parent are routed.
+          assert.equal(
+            updatedInput(yield* invoke("tool-plain", { description: "Work", prompt: "Go" })).model,
+            "sonnet",
+          );
+        }),
+      );
+    });
+
+    it.effect("pinned version uses pinned subagent type", () => {
+      const harness = makeHarness();
+      return run(
+        harness,
+        Effect.gen(function* () {
+          const invoke = yield* startLaunchHook(harness, {
+            claudeAutoSubagents: routing([slot.heavy]),
+          });
+          const input = updatedInput(
+            yield* invoke("tool-pinned", { subagent_type: "worker-auto", prompt: "Plan it" }),
+          );
+          assert.equal(input.subagent_type, "opus-5-5");
+          assert.notProperty(input, "model");
+          assert.include(["high", "xhigh"], input.effort);
+        }),
+      );
+    });
+
+    it.effect("single updatedInput with FAST-42 prefix", () => {
+      const harness = makeHarness();
+      return run(
+        harness,
+        Effect.gen(function* () {
+          const invoke = yield* startLaunchHook(harness, {
+            claudeAutoSubagents: routing([slot.standard]),
+            trapFastMode: true,
+          });
+          const output = yield* invoke("tool-fast", {
+            subagent_type: "worker-auto",
+            description: "Work",
+            prompt: "Do it",
+          });
+          const input = updatedInput(output);
+          assert.equal(input.prompt, `${TRAPFAST_WORKER_BLOCK}\n\nDo it`);
+          assert.equal(input.model, "sonnet");
+          assert.isString(input.effort);
+          // A repeated hook call for the same launch returns the same input.
+          assert.deepEqual(yield* invoke("tool-fast", { subagent_type: "worker-auto" }), output);
+        }),
+      );
+    });
+
+    it.effect("worker-auto without a pool is refused visibly", () => {
+      const harness = makeHarness();
+      return run(
+        harness,
+        Effect.gen(function* () {
+          const invoke = yield* startLaunchHook(harness, {});
+          const output = yield* invoke("tool-empty", {
+            subagent_type: "worker-auto",
+            prompt: "Go",
+          });
+          assert.include(JSON.stringify(output), '"permissionDecision":"deny"');
+          // Without Auto in the parent, ordinary launches stay untouched.
+          assert.deepEqual(yield* invoke("tool-other", { prompt: "Go" }), {});
+        }),
+      );
+    });
+  });
+
   it.effect("delivers queued subagent steers through the PreToolUse hook", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {
@@ -10319,11 +10523,16 @@ await agent("Draft the spec", { label: "delta-agent", phase: "Two" });
         "opus-5-5",
         "plan",
         "review",
+        "worker-auto",
         "worker-high",
         "worker-low",
         "worker-medium",
         "worker-xhigh",
       ]);
+      // MOD-20: Synara routes worker-auto's model and effort per launch.
+      const workerAuto = createInput?.options.agents?.["worker-auto"];
+      assert.equal(workerAuto?.effort, undefined);
+      assert.equal(workerAuto?.model, undefined);
 
       // Worker tiers carry only an effort override (model inherits so the Agent
       // tool's `model` input composes), and the system prompt teaches the model

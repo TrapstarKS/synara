@@ -17,6 +17,7 @@ import {
 import { ClaudeCacheObservation } from "./claudeCache";
 import { ProviderUsageLimit } from "./usageLimit";
 import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance";
+import { ModelAutoRoutedPayload } from "./modelRouting";
 
 const TrimmedNonEmptyStringSchema = TrimmedNonEmptyString;
 const UnknownRecordSchema = Schema.Record(Schema.String, Schema.Unknown);
@@ -204,6 +205,7 @@ const ProviderRuntimeEventType = Schema.Literals([
   "mcp.status.updated",
   "mcp.oauth.completed",
   "model.rerouted",
+  "model.auto-routed",
   "config.warning",
   "deprecation.notice",
   "files.persisted",
@@ -258,6 +260,7 @@ const AccountRateLimitsUpdatedType = Schema.Literal("account.rate-limits.updated
 const McpStatusUpdatedType = Schema.Literal("mcp.status.updated");
 const McpOauthCompletedType = Schema.Literal("mcp.oauth.completed");
 const ModelReroutedType = Schema.Literal("model.rerouted");
+const ModelAutoRoutedType = Schema.Literal("model.auto-routed");
 const ConfigWarningType = Schema.Literal("config.warning");
 const DeprecationNoticeType = Schema.Literal("deprecation.notice");
 const FilesPersistedType = Schema.Literal("files.persisted");
@@ -1153,6 +1156,14 @@ const ProviderRuntimeModelReroutedEvent = Schema.Struct({
 });
 export type ProviderRuntimeModelReroutedEvent = typeof ProviderRuntimeModelReroutedEvent.Type;
 
+// A Claude Auto decision the adapter made for a subagent launch (MOD-20).
+const ProviderRuntimeModelAutoRoutedEvent = Schema.Struct({
+  ...ProviderRuntimeEventBase.fields,
+  type: ModelAutoRoutedType,
+  payload: ModelAutoRoutedPayload,
+});
+export type ProviderRuntimeModelAutoRoutedEvent = typeof ProviderRuntimeModelAutoRoutedEvent.Type;
+
 const ProviderRuntimeConfigWarningEvent = Schema.Struct({
   ...ProviderRuntimeEventBase.fields,
   type: ConfigWarningType,
@@ -1248,6 +1259,7 @@ export const ProviderRuntimeEventV2 = Schema.Union([
   ProviderRuntimeMcpStatusUpdatedEvent,
   ProviderRuntimeMcpOauthCompletedEvent,
   ProviderRuntimeModelReroutedEvent,
+  ProviderRuntimeModelAutoRoutedEvent,
   ProviderRuntimeConfigWarningEvent,
   ProviderRuntimeDeprecationNoticeEvent,
   ProviderRuntimeFilesPersistedEvent,

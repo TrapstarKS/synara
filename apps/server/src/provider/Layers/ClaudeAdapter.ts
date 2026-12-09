@@ -35,6 +35,7 @@ import type {
   AgentDefinition,
   HookInput,
   HookJSONOutput,
+  SyncHookJSONOutput,
   McpServerConfig,
   McpServerStatus,
   McpSetServersResult,
@@ -94,6 +95,9 @@ import {
   type ModelSelection,
   getAgentMentionAliases,
   CLAUDE_AUTO_MODEL_SLUG,
+  type ClaudeAutoSubagentRouting,
+  type ModelAutoRoutedPayload,
+  type ModelAutoSubagentModelBinding,
   PROJECT_SEED_CONVERSATION_PATH,
 } from "@synara/contracts";
 import {
@@ -112,6 +116,11 @@ import {
   trimOrNull,
 } from "@synara/shared/model";
 import { buildClaudeSubagentPrompt } from "@synara/shared/agentMentions";
+import {
+  routeClaudeAutoTurn,
+  type ClaudeAutoPool as ClaudeAutoRouterPool,
+  type ClaudeAutoRouteDecision,
+} from "@synara/shared/modelAutoRouter";
 import { assessClaudeCache } from "@synara/shared/claudeCache";
 import {
   isRequestTooLargeText,
@@ -739,6 +748,12 @@ interface ClaudeSessionContext {
   // Root only (FAST-41). Admitted subagent launches and resumes that may not
   // have a live run yet: hook tool_use_id -> Task tool_use_id holding the slot.
   readonly subagentAdmissions: Map<string, string>;
+  // Root only (MOD-20). The Agent tool input a launch was routed to, by hook
+  // tool_use_id, so a repeated PreToolUse returns the same single updatedInput.
+  readonly subagentLaunchInputs: Map<string, Record<string, unknown>>;
+  // The validated Claude Auto pool of the current turn (MOD-20); absent when
+  // the pool is empty or unknown, which refuses `worker-auto`.
+  claudeAutoSubagents?: ClaudeAutoSubagentRouting | undefined;
   // Root only. Non-subagent task id (Bash, Monitor) -> owning subagent's
   // Task tool_use_id; root tasks use the root thread id as owner.
   readonly subagentTaskOwners: Map<string, string>;
@@ -1882,6 +1897,8 @@ export const buildEmbeddedClaudeSystemPromptAppend = (
   ].join("\n");
 
 const CLAUDE_WORKER_EFFORT_TIERS = ["low", "medium", "high", "xhigh"] as const;
+// MOD-20: the worker whose model and effort Synara routes per launch (Auto).
+const CLAUDE_AUTO_SUBAGENT_TYPE = "worker-auto";
 const CLAUDE_WORKER_PROMPT = [
   "You are a general-purpose worker agent. Complete the assigned task end to end with the available tools.",
   "Your final reply is a concise report that begins with the outcome: its first 400 characters state the result, any checks you did not run, and any blockers; key findings and remaining risks follow.",
@@ -1931,7 +1948,138 @@ function buildClaudeSdkSubagents(): Record<string, AgentDefinition> {
     };
   }
 
+  // MOD-20: no model and no effort here; Synara routes both per launch in the
+  // Agent PreToolUse hook from the validated Claude Auto pool.
+  if (!agents[CLAUDE_AUTO_SUBAGENT_TYPE]) {
+    agents[CLAUDE_AUTO_SUBAGENT_TYPE] = {
+      description:
+        "General-purpose worker; Synara picks its model and reasoning effort for the task (Auto)",
+      prompt: CLAUDE_WORKER_PROMPT,
+    };
+  }
+
   return agents;
+}
+
+// The Agent tool's `model` accepts only these family aliases.
+const CLAUDE_AGENT_MODEL_ALIASES = ["sonnet", "opus", "haiku", "fable"] as const;
+// Agent types with no pinned model or effort: an Auto parent routes them too.
+const CLAUDE_UNPINNED_SUBAGENT_TYPES = new Set([undefined, "general-purpose"]);
+
+export type ClaudeAutoSubagentLaunch =
+  | { readonly kind: "unchanged" }
+  | { readonly kind: "deny"; readonly reason: string }
+  | {
+      readonly kind: "routed";
+      readonly input: Record<string, unknown>;
+      readonly payload: ModelAutoRoutedPayload;
+    };
+
+/**
+ * Route one Agent tool launch inside the validated Claude Auto pool (MOD-20,
+ * D-168). Routes `worker-auto`, and an unpinned launch while the parent turn is
+ * in Auto. The input is model output: only its strings are read, an explicit
+ * `model`, `effort` or `worker-<tier>` wins, and `fork` is never routed.
+ */
+export function routeClaudeAutoSubagentLaunch(input: {
+  readonly toolInput: Record<string, unknown>;
+  readonly routing: ClaudeAutoSubagentRouting | undefined;
+  readonly toolUseId: string;
+}): ClaudeAutoSubagentLaunch {
+  const text = (value: unknown) => (typeof value === "string" ? trimOrNull(value) : null);
+  const subagentType = text(input.toolInput.subagent_type) ?? undefined;
+  if (subagentType === "fork") return { kind: "unchanged" };
+  const explicit =
+    text(input.toolInput.model) !== null ||
+    text(input.toolInput.effort) !== null ||
+    (subagentType !== undefined && claudeWorkerEffortFromSubagentType(subagentType) !== undefined);
+  if (explicit) return { kind: "unchanged" };
+  const workerAuto = subagentType === CLAUDE_AUTO_SUBAGENT_TYPE;
+  if (
+    !workerAuto &&
+    !(input.routing?.parentAuto && CLAUDE_UNPINNED_SUBAGENT_TYPES.has(subagentType))
+  ) {
+    return { kind: "unchanged" };
+  }
+  const slots = input.routing?.slots ?? [];
+  if (!input.routing || slots.length === 0) {
+    return {
+      kind: "deny",
+      reason:
+        "Auto has no available Claude model for subagents on this account. Use a worker-<tier> subagent type or the Agent tool's model parameter instead.",
+    };
+  }
+  const pool: ClaudeAutoRouterPool = Object.fromEntries(
+    slots.map(({ slot, ...config }) => [slot, config]),
+  );
+  let decision: Omit<ClaudeAutoRouteDecision, "source"> & {
+    readonly source: ModelAutoRoutedPayload["source"];
+  };
+  try {
+    decision = routeClaudeAutoTurn({
+      text: [text(input.toolInput.description), text(input.toolInput.prompt)]
+        .filter((part): part is string => part !== null)
+        .join("\n\n"),
+      planMode: false,
+      pool,
+      usage: input.routing.usage,
+      reservePercent: input.routing.reservePercent,
+    });
+  } catch {
+    // Never a model outside the pool: the standard slot, else the first one.
+    const fallback = slots.find((slot) => slot.slot === "standard") ?? slots[0]!;
+    decision = {
+      slot: fallback.slot,
+      model: fallback.model,
+      effort: fallback.effort,
+      reasons: [],
+      confidence: 0,
+      source: "fallback",
+    };
+  }
+  const { model: _model, effort: _effort, ...rest } = input.toolInput;
+  // A slot names an exact version. The pinned subagent type keeps it; with
+  // none, only the family alias reaches the CLI, which picks the version.
+  let pinned: { readonly agentName: string } | undefined;
+  for (const candidate of getAgentMentionAliases("claudeAgent")) {
+    if (candidate.kind === "claude-subagent" && candidate.model === decision.model) {
+      pinned = candidate;
+      break;
+    }
+  }
+  const alias = CLAUDE_AGENT_MODEL_ALIASES.find((candidate) => candidate === decision.model);
+  const family =
+    alias ?? CLAUDE_AGENT_MODEL_ALIASES.find((candidate) => decision.model.includes(candidate));
+  let binding: ModelAutoSubagentModelBinding | undefined;
+  let routed: Record<string, unknown>;
+  if (pinned && !alias) {
+    binding = "pinned-subagent";
+    routed = { ...rest, subagent_type: pinned.agentName, effort: decision.effort };
+  } else if (family) {
+    binding = alias ? undefined : "alias-only";
+    routed = { ...rest, model: family, effort: decision.effort };
+  } else {
+    binding = "inherit";
+    routed = { ...rest, effort: decision.effort };
+  }
+  const toolUseId = trimOrNull(input.toolUseId);
+  return {
+    kind: "routed",
+    input: routed,
+    payload: {
+      slot: decision.slot,
+      model: decision.model,
+      effort: decision.effort,
+      autoCompactWindow: input.routing.autoCompactWindow,
+      reasons: decision.reasons,
+      source: decision.source,
+      confidence: decision.confidence,
+      role: "subagent",
+      ...(toolUseId && toolUseId.length <= 256 ? { toolUseId } : {}),
+      ...(binding ? { subagentModel: binding } : {}),
+      usage: input.routing.usage,
+    },
+  };
 }
 
 function isClaudeCompactionCommand(text: string | undefined): boolean {
@@ -2606,22 +2754,44 @@ function sendMessageResumeOwner(root: ClaudeSessionContext, to: unknown): string
 // prefixed to its prompt. Only launches are rewritten, so a SendMessage resume
 // never repeats it, and withPromptBlocks skips a prompt that already holds it:
 // the block reaches each subagent run once. Mode off leaves the input untouched.
-function trapFastWorkerLaunchOutput(
+function trapFastWorkerLaunchInput(
   root: ClaudeSessionContext,
-  toolInput: unknown,
-): HookJSONOutput {
-  if (!root.trapFast.active) return {};
-  if (typeof toolInput !== "object" || toolInput === null || Array.isArray(toolInput)) return {};
-  const input = toolInput as Record<string, unknown>;
-  if (typeof input.prompt !== "string") return {};
+  input: Record<string, unknown>,
+): Record<string, unknown> {
+  if (!root.trapFast.active) return input;
+  if (typeof input.prompt !== "string") return input;
   const prompt = withPromptBlocks({ text: input.prompt, blocks: [TRAPFAST_WORKER_BLOCK] });
-  if (prompt === input.prompt) return {};
-  return {
-    hookSpecificOutput: {
-      hookEventName: "PreToolUse",
-      updatedInput: { ...input, prompt },
-    },
-  };
+  return prompt === input.prompt ? input : { ...input, prompt };
+}
+
+// One launch's single updatedInput: the Auto route (MOD-20), then the FAST-42
+// worker block on top. Computed once per tool_use_id; a repeat returns it again.
+function subagentLaunchOutput(
+  root: ClaudeSessionContext,
+  toolUseId: string,
+  toolInput: unknown,
+  routeLaunch: (input: Record<string, unknown>) => ClaudeAutoSubagentLaunch,
+): SyncHookJSONOutput {
+  const cached = root.subagentLaunchInputs.get(toolUseId);
+  if (cached) {
+    return { hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput: cached } };
+  }
+  if (typeof toolInput !== "object" || toolInput === null || Array.isArray(toolInput)) return {};
+  const original = toolInput as Record<string, unknown>;
+  const route = routeLaunch(original);
+  if (route.kind === "deny") {
+    return {
+      hookSpecificOutput: {
+        hookEventName: "PreToolUse",
+        permissionDecision: "deny",
+        permissionDecisionReason: route.reason,
+      },
+    };
+  }
+  const updated = trapFastWorkerLaunchInput(root, route.kind === "routed" ? route.input : original);
+  if (updated === original) return {};
+  root.subagentLaunchInputs.set(toolUseId, updated);
+  return { hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput: updated } };
 }
 
 function findInFlightTool(
@@ -4585,6 +4755,7 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
           subagentToolUseIdByTaskId: new Map(),
           subagentToolUseIdAliases: new Map(),
           subagentAdmissions: new Map(),
+          subagentLaunchInputs: new Map(),
           subagentTaskOwners: new Map(),
           liveWorkflowTaskIds: new Set(),
           knownWorkflowTaskIds: new Set(),
@@ -5481,6 +5652,29 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
 
     // Transcript marker on the child thread, emitted only at actual delivery
     // (the PreToolUse hook fired inside the subagent), never on enqueue.
+    // Fire-and-forget from the synchronous hook path: the activity is a record,
+    // and the launch must not wait on the runtime event queue.
+    const emitSubagentAutoRouted = (
+      root: ClaudeSessionContext,
+      payload: ModelAutoRoutedPayload,
+    ): void => {
+      void Effect.runPromise(
+        Effect.gen(function* () {
+          const stamp = yield* makeEventStamp();
+          yield* offerRuntimeEvent(root, {
+            type: "model.auto-routed",
+            eventId: stamp.eventId,
+            provider: PROVIDER,
+            createdAt: stamp.createdAt,
+            threadId: root.session.threadId,
+            ...(root.turnState ? { turnId: asCanonicalTurnId(root.turnState.turnId) } : {}),
+            payload,
+            providerRefs: nativeProviderRefs(root),
+          });
+        }),
+      ).catch(() => undefined);
+    };
+
     const emitSubagentSteerDelivered = (
       run: ClaudeSubagentRun,
       message: string,
@@ -7395,6 +7589,7 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
         context.subagentToolUseIdByTaskId.clear();
         context.subagentToolUseIdAliases.clear();
         context.subagentAdmissions.clear();
+        context.subagentLaunchInputs.clear();
         context.subagentTaskOwners.clear();
         context.settledSubagentToolUseIds.clear();
         context.pendingSubagentSteers.clear();
@@ -8048,9 +8243,11 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
           const toolUseId = hookInput.tool_use_id;
           if (hookInput.hook_event_name === "PostToolUseFailure") {
             root.subagentAdmissions.delete(toolUseId);
+            root.subagentLaunchInputs.delete(toolUseId);
             return {};
           }
           if (hookInput.hook_event_name === "PostToolUse") {
+            root.subagentLaunchInputs.delete(toolUseId);
             const owner = root.subagentAdmissions.get(toolUseId);
             const response = hookInput.tool_response as { status?: unknown } | null | undefined;
             const launched =
@@ -8060,8 +8257,20 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
             }
             return {};
           }
+          // MOD-20: route a launch inside the turn's Auto pool and record the
+          // decision on the parent thread. The input is untrusted model output.
+          const launchOutput = () =>
+            subagentLaunchOutput(root, toolUseId, hookInput.tool_input, (toolInput) => {
+              const route = routeClaudeAutoSubagentLaunch({
+                toolInput,
+                routing: root.claudeAutoSubagents,
+                toolUseId,
+              });
+              if (route.kind === "routed") emitSubagentAutoRouted(root, route.payload);
+              return route;
+            });
           if (root.subagentAdmissions.has(toolUseId)) {
-            return isLaunch ? trapFastWorkerLaunchOutput(root, hookInput.tool_input) : {};
+            return isLaunch ? launchOutput() : {};
           }
           const owner = isLaunch
             ? toolUseId
@@ -8083,8 +8292,14 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
               },
             };
           }
+          const output: SyncHookJSONOutput = isLaunch ? launchOutput() : {};
+          // A refused launch never starts a run, so it holds no slot.
+          const specific = output.hookSpecificOutput;
+          if (specific?.hookEventName === "PreToolUse" && specific.permissionDecision === "deny") {
+            return output;
+          }
           root.subagentAdmissions.set(toolUseId, owner);
-          return isLaunch ? trapFastWorkerLaunchOutput(root, hookInput.tool_input) : {};
+          return output;
         };
 
         const canUseTool: CanUseTool = (toolName, toolInput, callbackOptions) =>
@@ -8727,6 +8942,7 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
             subagentToolUseIdByTaskId: new Map(),
             subagentToolUseIdAliases: new Map(),
             subagentAdmissions: new Map(),
+            subagentLaunchInputs: new Map(),
             subagentTaskOwners: new Map(),
             liveWorkflowTaskIds: new Set(),
             knownWorkflowTaskIds: new Set(),
@@ -9377,6 +9593,8 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
         // Compaction already validated these commands before turn admission.
         const turnNativeCommandNames =
           nativeCommandNames ?? (yield* resolveNativeCommandNames(context, input.input));
+        // MOD-20: each turn carries its own Auto pool; compaction runs no Agent.
+        if (!isCompaction) context.claudeAutoSubagents = input.claudeAutoSubagents;
         // Native commands must stay the first token, so they never carry mode blocks.
         const trapFastPlan = isClaudeNativeSlashCommand(input.input, turnNativeCommandNames)
           ? undefined
@@ -9539,7 +9757,12 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
           const context = yield* requireSession(input.threadId);
           const liveTurnState = context.turnState;
           if (liveTurnState === undefined || liveTurnState.synthetic === true) {
-            return yield* sendTurn(input);
+            // A steer names no Auto pool; the new turn keeps the live context.
+            return yield* sendTurn(
+              input.claudeAutoSubagents === undefined && context.claudeAutoSubagents
+                ? { ...input, claudeAutoSubagents: context.claudeAutoSubagents }
+                : input,
+            );
           }
 
           // Controls and attachment preparation can outlive this turn. A late

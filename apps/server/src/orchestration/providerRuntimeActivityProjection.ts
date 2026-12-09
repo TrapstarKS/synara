@@ -999,6 +999,24 @@ export function projectProviderRuntimeActivities(
       ];
     }
 
+    case "model.auto-routed": {
+      // Same activity the reactor writes for a main turn (MOD-13); the payload
+      // is ids and numbers only, never prompt text.
+      const { slot, model, effort } = event.payload;
+      return [
+        {
+          id: event.eventId,
+          createdAt: event.createdAt,
+          tone: "info",
+          kind: "model.auto-routed",
+          summary: `Auto subagent: ${model} (${slot}, ${effort})`,
+          payload: toActivityPayload(event.payload),
+          turnId: toTurnId(event.turnId) ?? null,
+          ...maybeSequence,
+        },
+      ];
+    }
+
     case "turn.tasks.updated": {
       return [
         {
