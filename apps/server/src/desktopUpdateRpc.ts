@@ -290,7 +290,9 @@ export function makeDesktopUpdateRpcHandlers<E, R, PR = never>(
         return { accepted: false, status: current };
       const backup = input.action === "install" ? preUpdateBackup : undefined;
       if (backup) {
-        yield* backup.preflight.pipe(Effect.mapError((cause) => preUpdateBackupError(cause, false)));
+        yield* backup.preflight.pipe(
+          Effect.mapError((cause) => preUpdateBackupError(cause, false)),
+        );
       }
       let resume: { interrupted: boolean; resumable: number } | undefined;
       if (interrupt) {
@@ -329,7 +331,9 @@ export function makeDesktopUpdateRpcHandlers<E, R, PR = never>(
         // After the resume record and before the install IPC.
         yield* backup
           .create(input.expectedVersion)
-          .pipe(Effect.mapError((cause) => preUpdateBackupError(cause, resume?.interrupted === true)));
+          .pipe(
+            Effect.mapError((cause) => preUpdateBackupError(cause, resume?.interrupted === true)),
+          );
       }
       const result = yield* request({
         action: input.action,

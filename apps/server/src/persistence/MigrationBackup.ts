@@ -2007,8 +2007,7 @@ export const restorePreUpdateBackup = (dbPath: string, backupPath: string) =>
       }
       await ensurePrivateRegularFile(resolvedBackupPath);
       if (
-        path.dirname(await fs.realpath(resolvedBackupPath)) !==
-        (await fs.realpath(backupDirectory))
+        path.dirname(await fs.realpath(resolvedBackupPath)) !== (await fs.realpath(backupDirectory))
       ) {
         throw new Error(`Pre-update backup escapes its canonical directory: ${backupPath}`);
       }
@@ -2022,7 +2021,9 @@ export const restorePreUpdateBackup = (dbPath: string, backupPath: string) =>
           beforeLiveDatabaseSwap: async () => ({
             suffix: `.failed-migration-${compactTimestamp(new Date())}-${randomUUID()}`,
             files: await Promise.all(
-              DATABASE_BUNDLE_SUFFIXES.map((suffix) => restoreFileFingerprint(`${dbPath}${suffix}`)),
+              DATABASE_BUNDLE_SUFFIXES.map((suffix) =>
+                restoreFileFingerprint(`${dbPath}${suffix}`),
+              ),
             ),
           }),
           afterLiveDatabaseRollback: async () => undefined,

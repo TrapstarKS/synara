@@ -649,7 +649,9 @@ describe("desktop updater RPC authorization", () => {
       it("checks space first and writes the snapshot after the resume record, before the install IPC", async () => {
         const order: string[] = [];
         const prepare = record(order);
-        const create = vi.fn((version: string) => Effect.sync(() => order.push(`backup:${version}`)));
+        const create = vi.fn((version: string) =>
+          Effect.sync(() => order.push(`backup:${version}`)),
+        );
         const handlers = makeDesktopUpdateRpcHandlers(busyWork, undefined, prepare, {
           preflight: Effect.sync(() => order.push("preflight")),
           create,
