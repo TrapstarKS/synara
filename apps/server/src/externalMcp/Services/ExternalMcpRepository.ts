@@ -83,6 +83,16 @@ export interface ExternalMcpTaskRecord {
   readonly updatedAt: string;
 }
 
+// A live Synara thread an integration created or continued, with the thread's current
+// project. Grant filtering happens in the service, which knows each integration's grant.
+export interface ExternalMcpThreadActivityRecord {
+  readonly integrationId: string;
+  readonly threadId: string;
+  readonly projectId: string;
+  readonly origin: "created" | "continued";
+  readonly at: string;
+}
+
 export interface ExternalMcpRepositoryShape {
   readonly listActiveProjects: () => Effect.Effect<ReadonlyArray<ExternalMcpProjectRecord>, Error>;
   readonly createIntegration: (input: {
@@ -234,6 +244,12 @@ export interface ExternalMcpRepositoryShape {
     readonly integrationId: string;
     readonly callerAgentId?: string;
   }) => Effect.Effect<ReadonlyArray<string>, Error>;
+  // Newest first: threads from `external_mcp_tasks` (created) and from successful
+  // `synara_send_message` audits matched to their accepted command receipt (continued).
+  // Deleted threads are skipped. Each source reads at most `limit` rows.
+  readonly listThreadActivity: (input: {
+    readonly limit: number;
+  }) => Effect.Effect<ReadonlyArray<ExternalMcpThreadActivityRecord>, Error>;
   // All bindings when integrationId is omitted (owner UI), else one integration's.
   readonly listBotBindings: (
     integrationId?: string,

@@ -24,11 +24,11 @@ export const DESKTOP_IPC_CHANNELS = {
   openRemoteComputers: "desktop:open-remote-computers",
   getRemoteComputers: "desktop:get-remote-computers",
   hostedWorkspace: {
-    setVisible: "desktop:hosted-workspace-visible",
     synaraConnection: {
       getState: "desktop:hosted-synara-state",
       connect: "desktop:hosted-synara-connect",
       disconnect: "desktop:hosted-synara-disconnect",
+      reapply: "desktop:hosted-synara-reapply",
     },
     runner: {
       getState: "desktop:hosted-runner-state",

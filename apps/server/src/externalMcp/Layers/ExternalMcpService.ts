@@ -9,11 +9,14 @@ import {
   type ExternalMcpCreateIntegrationResult,
   type ExternalMcpIntegration,
   type ExternalMcpPairResult,
+  HOSTED_BOTS_MAX_TEXT_LENGTH,
+  type HostedBotsSynaraThread,
   ThreadId,
 } from "@synara/contracts";
 import { EXTERNAL_MCP_TOOL_ACCESS } from "@synara/shared/externalMcpToolAccess";
 import { runtimeModeEscalatesPrivilege } from "@synara/shared/runtimeMode";
 import { Effect, Exit, Layer, Option, Schema } from "effect";
+import * as SqlClient from "effect/unstable/sql/SqlClient";
 
 import { resolveAgentGatewayTarget } from "../../agentGateway/targetResolver.ts";
 import { ServerSecretStore } from "../../auth/Services/ServerSecretStore.ts";
@@ -31,6 +34,10 @@ import {
 } from "../Services/ExternalMcpService.ts";
 import type { ExternalMcpIntegrationRecord } from "../Services/ExternalMcpRepository.ts";
 import { externalMcpLauncher, externalMcpShellCommand } from "../launcher.ts";
+import {
+  removeDestinationsForIntegration,
+  sweepRevokedPushDestinations,
+} from "../push/destinations.ts";
 
 const DEFAULT_EXPIRY_DAYS = 30;
 const PAIRING_TTL_MS = 10 * 60 * 1_000;
@@ -91,6 +98,20 @@ export const makeExternalMcpService = Effect.gen(function* () {
   const loadProviderAvailabilities = yield* makeExternalMcpProviderAvailabilityLoader;
   // One replay cache per process (the service is a process singleton).
   const callerJtiCache = createJtiCache(CALLER_JTI_TTL_MS);
+  const sql = yield* SqlClient.SqlClient;
+
+  // Boot retry of the revocation cascade (BOT-48): destinations of revoked integrations
+  // whose secrets could not be removed earlier. A failure must not block the server.
+  yield* sweepRevokedPushDestinations(secretStore).pipe(
+    Effect.tap((result) =>
+      result.removedDestinations + result.retainedDestinations > 0
+        ? Effect.logInfo("external MCP push revocation sweep", { ...result })
+        : Effect.void,
+    ),
+    Effect.catchCause((cause) =>
+      Effect.logWarning("external MCP push revocation sweep failed", { cause }),
+    ),
+  );
 
   const loadProjectsById = () =>
     repository.listActiveProjects().pipe(
@@ -297,19 +318,27 @@ export const makeExternalMcpService = Effect.gen(function* () {
       ),
     );
 
+  // Revoking twice is safe: the second call returns false and re-runs the cascade, which
+  // retries any destination whose secrets could not be removed the first time.
   const revokeOnly = (integrationId: string) =>
-    repository
-      .revokeIntegration({ integrationId, revokedAt: new Date().toISOString() })
-      .pipe(
-        Effect.mapError((cause) =>
-          toExternalMcpError(
-            "repository_error",
-            "Could not revoke the external MCP integration.",
-            500,
-            cause,
-          ),
+    Effect.gen(function* () {
+      const revoked = yield* repository.revokeIntegration({
+        integrationId,
+        revokedAt: new Date().toISOString(),
+      });
+      yield* removeDestinationsForIntegration(secretStore, integrationId);
+      return revoked;
+    }).pipe(
+      Effect.provideService(SqlClient.SqlClient, sql),
+      Effect.mapError((cause) =>
+        toExternalMcpError(
+          "repository_error",
+          "Could not revoke the external MCP integration.",
+          500,
+          cause,
         ),
-      );
+      ),
+    );
 
   const secretStoreFailure = (message: string) => (cause: unknown) =>
     toExternalMcpError("secret_store_error", message, 500, cause);
@@ -836,6 +865,16 @@ export const makeExternalMcpService = Effect.gen(function* () {
       return stored;
     });
 
+  const listBotBindings: ExternalMcpServiceShape["listBotBindings"] = (integrationId) =>
+    repository
+      .listBotBindings(integrationId)
+      .pipe(Effect.mapError(repositoryFailure("Could not list bot bindings.")));
+
+  const removeBotBinding: ExternalMcpServiceShape["removeBotBinding"] = (bindingId) =>
+    repository
+      .removeBotBinding(bindingId)
+      .pipe(Effect.mapError(repositoryFailure("Could not remove the bot binding.")));
+
   // HMAC keys use the UTF-8 bytes of this string (as agentes.chat's signer does), never a
   // decoded form, so a pasted secret must survive MCP_CALLER_IDENTITY's `,`-separated syntax.
   const resolveCallerSecret = (secret: string | undefined) =>
@@ -990,9 +1029,68 @@ export const makeExternalMcpService = Effect.gen(function* () {
       };
     });
 
+  const listIntegrationThreads: ExternalMcpServiceShape["listIntegrationThreads"] = (input) =>
+    Effect.gen(function* () {
+      const now = new Date().toISOString();
+      const [integrations, projectsById, activity] = yield* Effect.all([
+        repository.listIntegrations(),
+        loadProjectsById(),
+        // Over-read: rows outside a grant or repeated threads are dropped below.
+        repository.listThreadActivity({ limit: input.limit * 4 }),
+      ]).pipe(
+        Effect.mapError((cause) =>
+          cause instanceof ExternalMcpError
+            ? cause
+            : toExternalMcpError(
+                "repository_error",
+                "Could not read integration threads.",
+                500,
+                cause,
+              ),
+        ),
+      );
+      const grants = new Map(
+        integrations
+          .filter((integration) => integration.revokedAt === null && integration.expiresAt > now)
+          .map((integration) => [
+            integration.integrationId,
+            {
+              name: integration.name,
+              projectIds:
+                integration.projectScope === "all"
+                  ? new Set(projectsById.keys())
+                  : new Set(integration.projectIds),
+            },
+          ]),
+      );
+      const threads = new Map<string, HostedBotsSynaraThread>();
+      for (const row of activity) {
+        const grant = grants.get(row.integrationId);
+        if (!grant || !grant.projectIds.has(row.projectId)) continue;
+        const previous = threads.get(row.threadId);
+        if (previous) {
+          // Newest activity wins the timestamp; a thread the integration created stays "created".
+          if (row.origin === "created" && previous.origin !== "created") {
+            threads.set(row.threadId, { ...previous, origin: "created" });
+          }
+          continue;
+        }
+        if (threads.size >= input.limit) continue;
+        threads.set(row.threadId, {
+          threadId: row.threadId,
+          integrationId: row.integrationId,
+          integrationName: grant.name.slice(0, HOSTED_BOTS_MAX_TEXT_LENGTH),
+          origin: row.origin,
+          lastActivityAt: row.at,
+        });
+      }
+      return { threads: [...threads.values()] };
+    });
+
   return {
     createIntegration,
     listIntegrations,
+    listIntegrationThreads,
     listProjects,
     revokeIntegration,
     getBotCapabilities,
@@ -1004,7 +1102,9 @@ export const makeExternalMcpService = Effect.gen(function* () {
     assertTaskRead,
     listOwnedTaskThreadIds,
     beginAudit,
+    listBotBindings,
     upsertBotBinding,
+    removeBotBinding,
     setCallerIdentity,
     rotateCallerSecret,
     disableCallerIdentity,

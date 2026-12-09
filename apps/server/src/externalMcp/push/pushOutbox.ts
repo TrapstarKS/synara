@@ -34,6 +34,9 @@
  * may ack inside its webhook handler before the sender records `received` (row still
  * `sending`), or after a lease reclaim returned a delivered row to `pending`.
  *
+ * Status (BOT-37): `deliveryStats` is the owner-facing read of one destination's rows: counts
+ * by state plus the last delivery and the oldest pending time. It never reads `envelope_json`.
+ *
  * `envelope_json` holds only the content-free `synara.event.v1` envelope.
  */
 import * as Crypto from "node:crypto";
@@ -107,6 +110,33 @@ export interface PushOutboxAckResult {
   readonly unknown: number;
 }
 
+export type PushOutboxState =
+  | "pending"
+  | "sending"
+  | "received"
+  | "done"
+  | "failed"
+  | "canceled"
+  | "expired";
+
+export interface PushOutboxDeliveryStats {
+  readonly counts: Readonly<Record<PushOutboxState, number>>;
+  /** Latest `updated_at` of a `received` or `done` row. */
+  readonly lastDeliveredAt: string | null;
+  /** Oldest `created_at` of a `pending` row. */
+  readonly oldestPendingAt: string | null;
+}
+
+const emptyDeliveryCounts = (): Record<PushOutboxState, number> => ({
+  pending: 0,
+  sending: 0,
+  received: 0,
+  done: 0,
+  failed: 0,
+  canceled: 0,
+  expired: 0,
+});
+
 export interface PushOutboxShape {
   readonly enqueue: (
     input: PushOutboxEnqueueInput,
@@ -158,6 +188,10 @@ export interface PushOutboxShape {
     readonly integrationId: string;
     readonly deliveryIds: ReadonlyArray<string>;
   }) => Effect.Effect<PushOutboxAckResult, ExternalMcpError>;
+  /** Counts and timestamps of one destination's rows; never envelopes (BOT-37). */
+  readonly deliveryStats: (
+    destinationId: string,
+  ) => Effect.Effect<PushOutboxDeliveryStats, ExternalMcpError>;
   /** Runs `reclaimExpiredLeases` now and then every interval, in a fiber owned by the scope. */
   readonly startLeaseReclaimer: Effect.Effect<void, never, Scope.Scope>;
   /** Runs `expireStale` + `purgeTerminal` now and then every interval, in a scoped fiber. */
@@ -227,10 +261,16 @@ export const makePushOutbox = (options: PushOutboxOptions = {}) =>
       sql
         .withTransaction(
           Effect.gen(function* () {
+            // A destination left behind by a revoked integration (its secret removal is
+            // still pending a retry, BOT-48) counts as missing: nothing new is enqueued.
             const destinations = yield* sql<{ readonly projectIdsJson: string }>`
-              SELECT project_ids_json AS "projectIdsJson"
-              FROM external_mcp_push_destinations
-              WHERE destination_id = ${input.destinationId}`;
+              SELECT d.project_ids_json AS "projectIdsJson"
+              FROM external_mcp_push_destinations d
+              WHERE d.destination_id = ${input.destinationId}
+                AND NOT EXISTS (
+                  SELECT 1 FROM external_mcp_integrations i
+                  WHERE i.integration_id = d.integration_id AND i.revoked_at IS NOT NULL
+                )`;
             const destination = destinations[0];
             if (!destination) return { outcome: "destination-missing" } as const;
 
@@ -515,6 +555,35 @@ export const makePushOutbox = (options: PushOutboxOptions = {}) =>
         );
       }).pipe(Effect.mapError(storageError));
 
+    const deliveryStats: PushOutboxShape["deliveryStats"] = (destinationId) =>
+      Effect.gen(function* () {
+        const rows = yield* sql<{ readonly state: string; readonly count: number }>`
+          SELECT state, COUNT(*) AS count FROM external_mcp_push_outbox
+          WHERE destination_id = ${destinationId}
+          GROUP BY state`;
+        const counts = emptyDeliveryCounts();
+        for (const row of rows) {
+          if (Object.hasOwn(counts, row.state)) {
+            counts[row.state as PushOutboxState] = Number(row.count);
+          }
+        }
+        const [times] = yield* sql<{
+          readonly lastDeliveredAt: string | null;
+          readonly oldestPendingAt: string | null;
+        }>`
+          SELECT
+            MAX(CASE WHEN state IN ('received', 'done') THEN updated_at END)
+              AS "lastDeliveredAt",
+            MIN(CASE WHEN state = 'pending' THEN created_at END) AS "oldestPendingAt"
+          FROM external_mcp_push_outbox
+          WHERE destination_id = ${destinationId}`;
+        return {
+          counts,
+          lastDeliveredAt: times?.lastDeliveredAt ?? null,
+          oldestPendingAt: times?.oldestPendingAt ?? null,
+        } satisfies PushOutboxDeliveryStats;
+      }).pipe(Effect.mapError(storageError));
+
     const startLeaseReclaimer: PushOutboxShape["startLeaseReclaimer"] = Effect.forkScoped(
       reclaimExpiredLeases.pipe(
         Effect.catchCause((cause) =>
@@ -536,6 +605,7 @@ export const makePushOutbox = (options: PushOutboxOptions = {}) =>
       expireStale,
       purgeTerminal,
       ackDeliveries,
+      deliveryStats,
       startLeaseReclaimer,
       startMaintenance,
       expiredByCapCount: Effect.sync(() => expiredByCap),
@@ -543,3 +613,22 @@ export const makePushOutbox = (options: PushOutboxOptions = {}) =>
   });
 
 export const PushOutboxLive = Layer.effect(PushOutbox, makePushOutbox());
+
+/** Outbox states that may still be delivered; revocation moves them to `canceled`. */
+const NON_TERMINAL_PUSH_STATES = ["pending", "sending", "received"] as const;
+
+/**
+ * Cancels the pending/sending/received deliveries of one destination (BOT-48). Clears the
+ * lease so a sender holding a claim cannot complete it. Returns the number canceled.
+ */
+export const cancelPendingForDestination = (destinationId: string, updatedAt: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ readonly deliveryId: string }>`
+      UPDATE external_mcp_push_outbox
+      SET state = 'canceled', lease_until = NULL, claim_owner = NULL, updated_at = ${updatedAt}
+      WHERE destination_id = ${destinationId}
+        AND state IN ${sql.in(NON_TERMINAL_PUSH_STATES)}
+      RETURNING delivery_id AS "deliveryId"`;
+    return rows.length;
+  });

@@ -13,6 +13,9 @@ import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
+  HOSTED_BOTS_STALE_TIME_MS,
+  hostedBotsQueryKeys,
+  hostedBotsQueryOptions,
   hasReconciledServerProviderStatuses,
   invalidateProviderUsageQueries,
   LOCAL_SERVERS_VISIBLE_REFETCH_INTERVAL_MS,
@@ -36,6 +39,7 @@ const nativeApiMocks = vi.hoisted(() => ({
   getSettings: vi.fn<() => Promise<unknown>>(),
   getRecap: vi.fn(),
   listProviderUsage: vi.fn(),
+  readHostedBots: vi.fn(),
   ensureNativeApiCalls: { count: 0 },
 }));
 vi.mock("~/nativeApi", () => ({
@@ -46,6 +50,7 @@ vi.mock("~/nativeApi", () => ({
         getConfig: nativeApiMocks.getConfig,
         getSettings: nativeApiMocks.getSettings,
         listProviderUsage: nativeApiMocks.listProviderUsage,
+        readHostedBots: nativeApiMocks.readHostedBots,
       },
       stats: { getRecap: nativeApiMocks.getRecap },
     };
@@ -61,6 +66,7 @@ vi.mock("~/wsNativeApi", () => streamSnapshotMocks);
 
 beforeEach(() => {
   nativeApiMocks.ensureNativeApiCalls.count = 0;
+  nativeApiMocks.readHostedBots.mockReset();
   // No transport by default, as in the suites below that never open one.
   streamSnapshotMocks.readLatestServerConfigSnapshot.mockReset().mockReturnValue(null);
   streamSnapshotMocks.waitForInitialServerConfigSnapshot.mockReset().mockReturnValue(null);
@@ -930,5 +936,81 @@ describe("serverRecapQueryOptions", () => {
       queryClient.clear();
       vi.useRealTimers();
     }
+  });
+});
+
+describe("hosted Bots query keys and options", () => {
+  it("keeps keys stable and distinct per argument under one root", () => {
+    expect(hostedBotsQueryKeys.overview("c1")).toEqual(hostedBotsQueryKeys.overview("c1"));
+    const keys = [
+      hostedBotsQueryKeys.overview("c1"),
+      hostedBotsQueryKeys.overview("c2"),
+      hostedBotsQueryKeys.conversation("c1", "conv"),
+      hostedBotsQueryKeys.conversation("c1", "conv", "m9"),
+      hostedBotsQueryKeys.conversation("c1", "other"),
+      hostedBotsQueryKeys.wikiList("c1"),
+      hostedBotsQueryKeys.wikiPage("c1", "p1"),
+      hostedBotsQueryKeys.wikiPage("c1", "p2"),
+    ];
+    expect(new Set(keys.map((key) => JSON.stringify(key))).size).toBe(keys.length);
+    expect(hostedBotsQueryKeys.conversation("c1", "conv")).toEqual(
+      hostedBotsQueryKeys.conversation("c1", "conv", null),
+    );
+    for (const key of keys) {
+      expect(key.slice(0, 2)).toEqual([...hostedBotsQueryKeys.all]);
+      expect(key.slice(0, 3)).toEqual([...hostedBotsQueryKeys.connector(key[2])]);
+    }
+  });
+
+  it("calls the facade with the matching input and returns that view's data", async () => {
+    const queryClient = new QueryClient();
+    nativeApiMocks.readHostedBots.mockImplementation(async (input: { view: string }) => ({
+      view: input.view,
+      data: { echoed: input },
+    }));
+
+    await expect(queryClient.fetchQuery(hostedBotsQueryOptions.overview("c1"))).resolves.toEqual({
+      echoed: { view: "overview", connectorId: "c1" },
+    });
+    await queryClient.fetchQuery(hostedBotsQueryOptions.conversation("c1", "conv"));
+    await queryClient.fetchQuery(hostedBotsQueryOptions.conversation("c1", "conv", "m9"));
+    await queryClient.fetchQuery(hostedBotsQueryOptions.wikiList("c1"));
+    await queryClient.fetchQuery(hostedBotsQueryOptions.wikiPage("c1", "p1"));
+
+    expect(nativeApiMocks.readHostedBots.mock.calls.map(([input]) => input)).toEqual([
+      { view: "overview", connectorId: "c1" },
+      { view: "conversation", connectorId: "c1", conversationId: "conv" },
+      { view: "conversation", connectorId: "c1", conversationId: "conv", before: "m9" },
+      { view: "wikiList", connectorId: "c1" },
+      { view: "wikiPage", connectorId: "c1", pageId: "p1" },
+    ]);
+  });
+
+  it("rejects a result for a different view", async () => {
+    nativeApiMocks.readHostedBots.mockResolvedValue({ view: "wikiList", data: { pages: [] } });
+
+    await expect(
+      new QueryClient().fetchQuery({ ...hostedBotsQueryOptions.overview("c1"), retry: false }),
+    ).rejects.toThrow('Hosted Bots returned "wikiList" for a "overview" read.');
+  });
+
+  it("stays disabled without a connector and skips focus refetches", () => {
+    for (const options of [
+      hostedBotsQueryOptions.overview(null),
+      hostedBotsQueryOptions.conversation(null, "conv"),
+      hostedBotsQueryOptions.wikiList(""),
+      hostedBotsQueryOptions.wikiPage(null, "p1"),
+    ]) {
+      expect(options.enabled).toBe(false);
+    }
+    const options = hostedBotsQueryOptions.overview("c1");
+    expect(options.enabled).toBe(true);
+    expect(options.staleTime).toBe(HOSTED_BOTS_STALE_TIME_MS);
+    expect(options.refetchOnWindowFocus).toBe(false);
+
+    const observer = new QueryObserver(new QueryClient(), hostedBotsQueryOptions.overview(null));
+    const unsubscribe = observer.subscribe(() => {});
+    unsubscribe();
+    expect(nativeApiMocks.readHostedBots).not.toHaveBeenCalled();
   });
 });

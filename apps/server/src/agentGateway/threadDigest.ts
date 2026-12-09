@@ -36,7 +36,10 @@ const safeText = (text: string, maxLength: number, homeDir: string) =>
 // Integration and gateway dispatches carry deterministic ids derived from their
 // operation (external_mcp_operations / gateway receipts): `external:<digest>:message`
 // from synara_send_message, `agent:<digest>:message` from task creation.
-const isOwnerMessage = (message: OrchestrationMessage) =>
+// Shared with the push `owner-intervened` derivation (BOT-108).
+export const isOwnerMessage = (
+  message: Pick<OrchestrationMessage, "id" | "role" | "text" | "source" | "dispatchOrigin">,
+) =>
   message.role === "user" &&
   message.text.trim() !== "" &&
   message.dispatchOrigin !== "agent" &&

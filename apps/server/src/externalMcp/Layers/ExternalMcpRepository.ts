@@ -16,8 +16,10 @@ import {
   type ExternalMcpProjectRecord,
   type ExternalMcpRepositoryShape,
   type ExternalMcpTaskRecord,
+  type ExternalMcpThreadActivityRecord,
   type ReserveExternalMcpOperationResult,
 } from "../Services/ExternalMcpRepository.ts";
+import { externalSendCommandId } from "../sendCommandId.ts";
 
 interface IntegrationRow {
   readonly integrationId: string;
@@ -751,6 +753,64 @@ export const makeExternalMcpRepository = Effect.gen(function* () {
       Effect.map((rows) => rows.map((row) => row.threadId)),
       Effect.mapError(repositoryError("listTaskThreadIds")),
     );
+  const listThreadActivity: ExternalMcpRepositoryShape["listThreadActivity"] = (input) =>
+    Effect.gen(function* () {
+      const created = yield* sql<Omit<ExternalMcpThreadActivityRecord, "origin">>`
+        SELECT tasks.integration_id AS "integrationId", tasks.thread_id AS "threadId",
+          threads.project_id AS "projectId", tasks.updated_at AS "at"
+        FROM external_mcp_tasks AS tasks
+        JOIN projection_threads AS threads
+          ON threads.thread_id = tasks.thread_id AND threads.deleted_at IS NULL
+        WHERE tasks.status = 'created'
+        ORDER BY tasks.updated_at DESC, tasks.thread_id ASC
+        LIMIT ${input.limit}
+      `;
+      const sends = yield* sql<{
+        readonly integrationId: string;
+        readonly requestId: string;
+        readonly at: string;
+      }>`
+        SELECT integration_id AS "integrationId", request_id AS "requestId", created_at AS "at"
+        FROM external_mcp_audit_log
+        WHERE tool = 'synara_send_message' AND outcome = 'success' AND request_id IS NOT NULL
+        ORDER BY created_at DESC, audit_id ASC
+        LIMIT ${input.limit}
+      `;
+      const sendByCommandId = new Map(
+        sends.map((send) => [externalSendCommandId(send.integrationId, send.requestId), send]),
+      );
+      const continued: Array<ExternalMcpThreadActivityRecord> = [];
+      if (sendByCommandId.size > 0) {
+        const receipts = yield* sql<{
+          readonly commandId: string;
+          readonly threadId: string;
+          readonly projectId: string;
+        }>`
+          SELECT receipts.command_id AS "commandId", threads.thread_id AS "threadId",
+            threads.project_id AS "projectId"
+          FROM orchestration_command_receipts AS receipts
+          JOIN projection_threads AS threads
+            ON threads.thread_id = receipts.aggregate_id AND threads.deleted_at IS NULL
+          WHERE receipts.command_id IN ${sql.in([...sendByCommandId.keys()])}
+            AND receipts.aggregate_kind = 'thread' AND receipts.status = 'accepted'
+        `;
+        for (const receipt of receipts) {
+          const send = sendByCommandId.get(receipt.commandId);
+          if (!send) continue;
+          continued.push({
+            integrationId: send.integrationId,
+            threadId: receipt.threadId,
+            projectId: receipt.projectId,
+            origin: "continued",
+            at: send.at,
+          });
+        }
+      }
+      return [
+        ...created.map((row) => ({ ...row, origin: "created" as const })),
+        ...continued,
+      ].toSorted((left, right) => right.at.localeCompare(left.at));
+    }).pipe(Effect.mapError(repositoryError("listThreadActivity")));
 
   const selectBotBindings = (filter: {
     readonly integrationId?: string;
@@ -941,6 +1001,7 @@ export const makeExternalMcpRepository = Effect.gen(function* () {
     markTaskStatus,
     getTask,
     listTaskThreadIds,
+    listThreadActivity,
     listBotBindings,
     getBotBindingsForCaller,
     hasPushDestination,

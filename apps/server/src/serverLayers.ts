@@ -67,6 +67,7 @@ import { PushConsumerLive } from "./externalMcp/push/pushConsumer";
 import { PushOutboxLive } from "./externalMcp/push/pushOutbox";
 import { PushSenderLive } from "./externalMcp/push/pushSender";
 import { ExternalMcpPushLive } from "./externalMcp/push/pushWiring";
+import { PushDestinationsLive } from "./externalMcp/push/destinations";
 import { McpConnectorsLive } from "./mcpConnectors/Layers/McpConnectors";
 import { ServerEnvironmentLive } from "./environment/Layers/ServerEnvironment";
 import { AutomationRepositoryLive } from "./persistence/Layers/AutomationRepository";
@@ -296,6 +297,7 @@ export function makeServerRuntimeServicesLayer(
   );
   const externalMcpServiceLayer = ExternalMcpServiceLive.pipe(
     Layer.provideMerge(ExternalMcpRepositoryLive),
+    Layer.provideMerge(ServerSecretStoreLive),
     Layer.provideMerge(runtimeServicesLayer),
     Layer.provideMerge(serverSettingsLayer),
     Layer.provideMerge(providerHealthLayer),
@@ -320,6 +322,14 @@ export function makeServerRuntimeServicesLayer(
     // Signs the opaque pagination cursors of external tools.
     Layer.provideMerge(ServerSecretStoreLive),
     Layer.provideMerge(mindServiceLayer),
+  );
+  // Owner-managed push destinations behind the owner-only WS RPCs (BOT-37).
+  const pushDestinationsLayer = PushDestinationsLive.pipe(
+    Layer.provide(externalMcpServiceLayer),
+    Layer.provide(ExternalMcpRepositoryLive),
+    Layer.provide(ServerSecretStoreLive),
+    Layer.provide(serverSettingsLayer),
+    Layer.provide(runtimeServicesLayer),
   );
   // Push consumer + sender fibers, scoped to the server; off unless loopback-only (BOT-49).
   const externalMcpPushLayer = ExternalMcpPushLive.pipe(
@@ -436,6 +446,7 @@ export function makeServerRuntimeServicesLayer(
     externalMcpServiceLayer,
     externalMcpGatewayLayer,
     externalMcpPushLayer,
+    pushDestinationsLayer,
     mcpConnectorsLayer,
     providerHealthLayer,
     ProjectPullRequestPinsLive,

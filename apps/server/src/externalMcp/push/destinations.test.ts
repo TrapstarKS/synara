@@ -1,5 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
-import { Effect } from "effect";
+import { ExternalMcpBotBinding } from "@synara/contracts";
+import { Effect, Schema } from "effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
 import { SecretStoreError } from "../../auth/Services/ServerSecretStore.ts";
@@ -41,6 +42,28 @@ const integration = (
   concurrencyLimit: 2,
   ...overrides,
 });
+
+const off = { state: "off", expiresAt: null } as const;
+const binding = (bindingId: string, integrationId: string, projectId: string) =>
+  Schema.decodeUnknownSync(ExternalMcpBotBinding)({
+    bindingId,
+    integrationId,
+    callerOrg: "org-fake",
+    callerAgentId: `agent-${bindingId}`,
+    agentLabel: "Fake agent",
+    projectId,
+    capabilities: ["tasks:create"],
+    writeGrants: { tasks: off, interrupt: off, automations: off, memory: off },
+    runtimeCeiling: "approval-required",
+    envCeiling: "local",
+    defaults: {},
+    threadTitleTemplate: "Fake {key}",
+    docPaths: [],
+    ownerNotes: "",
+    createdAt: "2026-12-01T00:00:00.000Z",
+    updatedAt: "2026-12-01T00:00:00.000Z",
+  });
+const BINDINGS = [binding("b-bcb", "i1", "p1"), binding("b-p2", "i1", "p2")];
 
 const setup = (
   options: { hostedWorkspaceUrl?: string | undefined; failSecretSet?: boolean } = {},
@@ -85,6 +108,8 @@ const setup = (
             { id: "p1", title: "One" },
             { id: "p9", title: "Nine" },
           ]),
+        listBotBindings: (integrationId) =>
+          Effect.succeed(BINDINGS.filter((entry) => entry.integrationId === integrationId)),
       },
       hostedWorkspaceUrl: Effect.succeed(
         "hostedWorkspaceUrl" in options ? options.hostedWorkspaceUrl : `${HOST}/workspace`,
@@ -204,17 +229,76 @@ describe("push destinations", () => {
     }).pipe(Effect.provide(NodeSqliteClient.layerMemory())),
   );
 
+  it.effect("accepts a binding of the integration whose project it covers", () =>
+    Effect.gen(function* () {
+      const { service, secrets } = yield* setup();
+      for (const bindingId of ["b-unknown", "b-p2"]) {
+        assert.equal(
+          yield* errorCode(service.create({ ...baseInput, bindingId })),
+          "invalid_binding",
+        );
+      }
+      // A binding of another integration is refused too.
+      assert.equal(
+        yield* errorCode(service.create({ ...baseInput, integrationId: "i2", bindingId: "b-bcb" })),
+        "invalid_binding",
+      );
+      assert.equal(secrets.size, 0);
+
+      const routed = yield* service.create({ ...baseInput, bindingId: " b-bcb " });
+      assert.equal(routed.bindingId, "b-bcb");
+      const plain = yield* service.create({ ...baseInput, bindingId: null });
+      assert.isNull(plain.bindingId);
+      assert.deepEqual(
+        (yield* service.list({ integrationId: "i1" })).map((view) => view.bindingId),
+        ["b-bcb", null],
+      );
+    }).pipe(Effect.provide(NodeSqliteClient.layerMemory())),
+  );
+
+  it.effect("routes an existing destination to a binding it covers, and back", () =>
+    Effect.gen(function* () {
+      const { service } = yield* setup();
+      const created = yield* service.create({ ...baseInput, bindingId: null });
+      for (const bindingId of ["b-unknown", "b-p2"]) {
+        assert.equal(
+          yield* errorCode(service.setBinding({ destinationId: created.destinationId, bindingId })),
+          "invalid_binding",
+        );
+      }
+      assert.equal(
+        yield* errorCode(service.setBinding({ destinationId: "missing", bindingId: null })),
+        "destination_not_found",
+      );
+
+      const routed = yield* service.setBinding({
+        destinationId: created.destinationId,
+        bindingId: " b-bcb ",
+      });
+      assert.equal(routed.bindingId, "b-bcb");
+      const cleared = yield* service.setBinding({
+        destinationId: created.destinationId,
+        bindingId: null,
+      });
+      assert.isNull(cleared.bindingId);
+    }).pipe(Effect.provide(NodeSqliteClient.layerMemory())),
+  );
+
   it.effect("rotation replaces only the secret; remove deletes row, cursor and secrets", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       const { service, secrets } = yield* setup();
       yield* service.create(baseInput);
+      yield* sql`UPDATE external_mcp_push_destinations SET status = 'needs-reconfigure'
+        WHERE destination_id = 'd1'`;
 
       const rotated = yield* service.rotateSecret({
         destinationId: "d1",
         secret: FAKE_SECRET_ROTATED,
       });
       assert.notInclude(JSON.stringify(rotated), FAKE_SECRET_ROTATED);
+      // Rotating is the owner's fix for a paused destination: it resumes deliveries.
+      assert.equal(rotated.status, "active");
       assert.equal(secrets.get(pushSigningSecretName("d1")), FAKE_SECRET_ROTATED);
       assert.equal(secrets.get(pushUrlSecretName("d1")), FAKE_URL);
       assert.equal(

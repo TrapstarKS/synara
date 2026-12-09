@@ -177,7 +177,6 @@ import {
 } from "../appRail.logic";
 import { useRailShellStore } from "../railShellStore";
 import { isElectron } from "../env";
-import { canEmbedHostedWorkspace, normalizeHostedWorkspaceUrl } from "~/lib/hostedWorkspaceUrl";
 import { mindListQueryKey } from "../lib/mindListQuery";
 import { formatRelativeTime } from "../lib/relativeTime";
 import {
@@ -8250,13 +8249,6 @@ export default function Sidebar() {
         active: railActiveItem === "bots",
         onSelect: () => {
           selectRailRouteItem("bots");
-          const url = normalizeHostedWorkspaceUrl(appSettings.hostedWorkspaceUrl);
-          if (url && !canEmbedHostedWorkspace(url)) {
-            void ensureNativeApi()
-              .shell.openExternal(url)
-              .catch(() => navigate({ to: "/bots" }));
-            return;
-          }
           void navigate({ to: "/bots" });
           if (isMobile) setOpenMobile(false);
         },

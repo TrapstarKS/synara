@@ -9,6 +9,7 @@ import type {
   ExternalMcpPairResult,
   ExternalMcpRefreshPairingInput,
   ExternalMcpUpsertBotBindingInput,
+  HostedBotsSynaraThreads,
 } from "@synara/contracts";
 import { Data, ServiceMap } from "effect";
 import type { Effect } from "effect";
@@ -50,7 +51,7 @@ export interface ExternalMcpSetCallerIdentityInput {
   readonly audience: string;
   readonly org: string;
   /** The secret already in the host's MCP_CALLER_IDENTITY; omit to generate one. */
-  readonly secret?: string;
+  readonly secret?: string | undefined;
 }
 
 export interface ExternalMcpAuditMetadata {
@@ -74,6 +75,11 @@ export interface ExternalMcpServiceShape {
     ReadonlyArray<{ readonly id: string; readonly title: string }>,
     ExternalMcpError
   >;
+  // Owner read model for the Bots screen (BOT-63): live threads active integrations
+  // created or continued, each limited to its integration's current project grant.
+  readonly listIntegrationThreads: (input: {
+    readonly limit: number;
+  }) => Effect.Effect<HostedBotsSynaraThreads, ExternalMcpError>;
   // With `replacedByIntegrationId`, bindings, caller identity and the caller secret move to
   // that active, paired integration first; nothing is revoked when the move fails.
   readonly revokeIntegration: (
@@ -114,6 +120,11 @@ export interface ExternalMcpServiceShape {
     client: ExternalMcpVerifiedClient,
     metadata: ExternalMcpAuditMetadata,
   ) => Effect.Effect<string, ExternalMcpError>;
+  // Owner UI: all bindings, or one integration's. Bindings carry no secret material.
+  readonly listBotBindings: (
+    integrationId?: string,
+  ) => Effect.Effect<ReadonlyArray<ExternalMcpBotBinding>, ExternalMcpError>;
+  readonly removeBotBinding: (bindingId: string) => Effect.Effect<boolean, ExternalMcpError>;
   // Rejects a binding that reaches past the integration's projects, the binding capability
   // ceiling, its own runtime/env ceilings, the provider catalog, or the project root.
   readonly upsertBotBinding: (
