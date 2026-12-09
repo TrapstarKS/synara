@@ -328,7 +328,6 @@ import { ProviderSessionDirectory } from "./provider/Services/ProviderSessionDir
 import { defaultTranscriptRoots } from "./transcriptUsage";
 import { makeSecretRequestRpcHandlers } from "./wsSecretRequestRpc";
 import { SecretRequestService } from "./secrets/SecretRequestService";
-import { SecretValueRegistry } from "./secrets/secretValueRegistry";
 import {
   negotiateWsCompatibility,
   parseWsNegotiateSearchParams,
