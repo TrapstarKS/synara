@@ -10,6 +10,10 @@ import { makeCompletionRepository } from "./completionRepository.ts";
 import { makeNoticeRepository } from "./noticeRepository.ts";
 import { fingerprintOrchestrationCommand } from "../orchestration/commandFingerprint.ts";
 import { deliverGatewayCompletions } from "./completionDelivery.ts";
+import {
+  AUTO_CONTINUATIONS_PER_WINDOW,
+  makeAutoContinuationBudget,
+} from "./autoContinuationBudget.ts";
 import type { ProjectionSnapshotQueryShape } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import type { ProjectionTurnRepositoryShape } from "../persistence/Services/ProjectionTurns.ts";
 import type { OrchestrationEngineShape } from "../orchestration/Services/OrchestrationEngine.ts";
@@ -605,6 +609,81 @@ layer("gateway completion outbox", (it) => {
       yield* wave.deliver;
       expect(wave.commands).toHaveLength(0);
       expect(yield* wave.armed()).toBe(false);
+    }),
+  );
+
+  it.effect("an over-budget wave wake stays pending and leaves one notice", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const operations = yield* AgentGatewayOperationRepository;
+      const notices = yield* makeNoticeRepository;
+      const operationId = "budget-wake-wave";
+      const child = "budget-wake-child";
+      const creator = ThreadId.makeUnsafe("budget-wake-parent");
+      const sourceTurn = "budget-wake-source";
+      yield* operations.reserve({
+        operationId,
+        callerThreadId: creator,
+        callerTurnId: sourceTurn,
+        operationKind: "create_threads",
+        requestId: operationId,
+        fingerprint: operationId,
+        requestedCount: 1,
+        planJson: JSON.stringify([{ ids: { threadId: child, messageId: `${child}:initial` } }]),
+        resumeContextJson: JSON.stringify({
+          provider: "codex",
+          runtimeMode: "approval-required",
+          latestUserMessageAt: now,
+        }),
+        now,
+      });
+      yield* operations.complete({ operationId, resultJson: "{}", now });
+      yield* operations.completions.saveResult(child, JSON.stringify({ completedAt: now }));
+      yield* operations.completions.delivered(child, true);
+      const recent = new Date(Date.now() - 5 * 60 * 1000).toISOString();
+      for (let index = 0; index < AUTO_CONTINUATIONS_PER_WINDOW; index += 1) {
+        yield* sql`INSERT INTO orchestration_command_receipts
+          (command_id, aggregate_kind, aggregate_id, accepted_at, result_sequence, status, error)
+          VALUES (${`gateway-wake:budget-wake-earlier-${index}`}, 'thread', ${creator}, ${recent}, 1, 'accepted', NULL)`;
+      }
+      const commands: OrchestrationCommand[] = [];
+      const dependencies = {
+        repository: operations.completions,
+        snapshotQuery: {
+          getThreadShellById: () =>
+            Effect.sync(() =>
+              Option.some({
+                id: creator,
+                latestTurn: { turnId: sourceTurn, state: "completed" },
+                session: null,
+                modelSelection: { provider: "codex", model: "test-model" },
+                runtimeMode: "approval-required",
+                latestUserMessageAt: now,
+              }),
+            ),
+        } as unknown as ProjectionSnapshotQueryShape,
+        projectionTurns: {} as ProjectionTurnRepositoryShape,
+        orchestrationEngine: {
+          dispatch: (command: OrchestrationCommand) =>
+            Effect.sync(() => {
+              commands.push(command);
+              return { sequence: commands.length };
+            }),
+        } as unknown as OrchestrationEngineShape,
+        autoBudget: yield* makeAutoContinuationBudget,
+      };
+      yield* deliverGatewayCompletions(dependencies);
+      yield* deliverGatewayCompletions(dependencies);
+      expect(commands).toHaveLength(0);
+      expect(yield* operations.completions.pendingWakes()).toHaveLength(1);
+      expect((yield* notices.listPending(creator)).map((notice) => notice.dedupeKey)).toEqual([
+        `thread:${creator}:auto-budget:${operationId}`,
+      ]);
+      yield* sql`UPDATE orchestration_command_receipts SET accepted_at = ${now}
+        WHERE command_id LIKE 'gateway-wake:budget-wake-earlier-%'`;
+      yield* deliverGatewayCompletions(dependencies);
+      expect(commands).toHaveLength(1);
+      expect(yield* operations.completions.pendingWakes()).toHaveLength(0);
     }),
   );
 });
