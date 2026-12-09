@@ -7,7 +7,12 @@
 // bind — the machine account is owner state on remote hosts too — so the
 // check here is the session role and nothing else.
 
-import { type ServerProviderStatus, WsRpcError } from "@synara/contracts";
+import {
+  type ServerProviderStatus,
+  ServerProviderUpdateError,
+  type ServerProviderUpdateInput,
+  WsRpcError,
+} from "@synara/contracts";
 import { Effect } from "effect";
 
 import { withoutProviderAccountIdentity } from "./provider/providerStatusCache";
@@ -38,3 +43,22 @@ export const requireOwnerRole: Effect.Effect<void, WsRpcError> = Effect.gen(func
     );
   }
 });
+
+/**
+ * Provider updates run package-manager commands on this machine, so only the
+ * owner may start one. `peer` is refused until the maintenance grant (UPD-04)
+ * exists; the denial uses the RPC's own typed error.
+ */
+export const requireOwnerForProviderUpdate = (
+  input: ServerProviderUpdateInput,
+): Effect.Effect<void, ServerProviderUpdateError> =>
+  requireOwnerRole.pipe(
+    Effect.mapError(
+      (error) =>
+        new ServerProviderUpdateError({
+          provider: input.provider,
+          ...(input.instanceId ? { instanceId: input.instanceId } : {}),
+          reason: error.message,
+        }),
+    ),
+  );

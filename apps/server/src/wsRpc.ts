@@ -307,7 +307,11 @@ import {
 } from "./remoteSessions/sessionRegistry";
 import { HostConnectionRegistryService } from "./hostConnections/registry";
 import { makeHostConnectionsPort } from "./hostConnections/port";
-import { isOwnerRole, projectProviderStatusesForWsSession } from "./wsOwnerOnly";
+import {
+  isOwnerRole,
+  projectProviderStatusesForWsSession,
+  requireOwnerForProviderUpdate,
+} from "./wsOwnerOnly";
 import {
   negotiateWsCompatibility,
   parseWsNegotiateSearchParams,
@@ -2975,7 +2979,8 @@ const makeWsRpcHandlersLayer = () =>
             "Failed to refresh providers",
           ),
         [WS_METHODS.serverUpdateProvider]: (input) =>
-          providerHealth.updateProvider(input).pipe(
+          requireOwnerForProviderUpdate(input).pipe(
+            Effect.andThen(providerHealth.updateProvider(input)),
             Effect.flatMap(({ providers }) => publishProviderStatuses(providers)),
             Effect.map((providers) => ({ providers })),
           ),

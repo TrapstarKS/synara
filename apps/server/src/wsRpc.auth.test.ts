@@ -7,7 +7,7 @@ import { AuthError } from "./auth/Services/ServerAuth";
 import { MindProjectCapReachedError } from "./mind/Errors";
 import { RemoteSessionRegistry } from "./remoteSessions/sessionRegistry";
 import { CurrentWsSessionRole } from "./wsConnectionSessions";
-import { projectProviderStatusesForWsSession } from "./wsOwnerOnly";
+import { projectProviderStatusesForWsSession, requireOwnerForProviderUpdate } from "./wsOwnerOnly";
 import {
   authenticateRpcWebSocketUpgrade,
   authorizeDeviceFrameWebSocketUpgrade,
@@ -67,6 +67,23 @@ it.effect("saves a Mind memory only for the owner, as the user, within the proje
       input,
     ).pipe(Effect.provideService(CurrentWsSessionRole, "owner"), Effect.flip);
     assert.strictEqual(capped.message, "Project memory cap reached (500).");
+  }),
+);
+
+it.effect("reserves provider updates for owner sessions", () =>
+  Effect.gen(function* () {
+    const guard = requireOwnerForProviderUpdate({ provider: "codex" });
+    yield* guard.pipe(Effect.provideService(CurrentWsSessionRole, "owner"));
+    for (const role of ["peer", "client"] as const) {
+      const error = yield* Effect.flip(
+        guard.pipe(Effect.provideService(CurrentWsSessionRole, role)),
+      );
+      assert.strictEqual(error._tag, "ServerProviderUpdateError");
+      assert.strictEqual(error.provider, "codex");
+      assert.include(error.reason, "Owner authorization");
+    }
+    // A connection without a registered session keeps the default `client` role.
+    assert.strictEqual((yield* Effect.flip(guard))._tag, "ServerProviderUpdateError");
   }),
 );
 
