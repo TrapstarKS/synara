@@ -9,6 +9,7 @@ const fixture = vi.hoisted(() => ({
   proxied: false,
   list: vi.fn(),
   open: vi.fn(),
+  navigate: vi.fn(),
   prepare: vi.fn(),
   toast: vi.fn(),
 }));
@@ -22,6 +23,10 @@ vi.mock("~/lib/hosts/remoteComputerNavigation", () => ({
 }));
 vi.mock("../ui/toast", () => ({
   toastManager: { add: fixture.toast },
+}));
+vi.mock("@tanstack/react-router", async (original) => ({
+  ...(await original<typeof import("@tanstack/react-router")>()),
+  useNavigate: () => fixture.navigate,
 }));
 vi.mock("~/hooks/useHandleNewChat", () => ({ useHandleNewChat: () => ({}) }));
 
@@ -42,6 +47,7 @@ beforeEach(() => {
   fixture.proxied = false;
   fixture.list.mockResolvedValue(directory);
   fixture.open.mockResolvedValue(undefined);
+  fixture.navigate.mockResolvedValue(undefined);
   fixture.prepare.mockResolvedValue(true);
   Object.defineProperty(window, "desktopBridge", {
     configurable: true,
@@ -77,18 +83,20 @@ it("shows the selected computer and prevents selecting offline choices with the 
   await userEvent.keyboard("{ArrowDown}");
   await expect.element(page.getByRole("menuitem", { name: /Sleeping PC/ })).toHaveFocus();
   await userEvent.keyboard("{Enter}");
-  expect(fixture.open).not.toHaveBeenCalled();
+  expect(fixture.navigate).not.toHaveBeenCalled();
   await userEvent.keyboard("{ArrowDown}");
   await expect.element(page.getByRole("menuitem", { name: /Build Linux/ })).toHaveFocus();
   await userEvent.keyboard("{Enter}");
-  await expect.poll(() => fixture.open.mock.calls).toEqual([[{ computerId: "remote" }]]);
+  await expect.poll(() => fixture.navigate.mock.calls).toEqual([[{ to: "/devices" }]]);
+  expect(fixture.open).not.toHaveBeenCalled();
   expect(fixture.prepare).not.toHaveBeenCalled();
 });
 
-it("does not open another window when the selected computer is chosen", async () => {
+it("does not navigate when the selected computer is chosen", async () => {
   await renderPicker();
   await page.getByRole("button", { name: "Computer: Work Mac" }).click();
   await page.getByRole("menuitem", { name: /Work Mac/ }).click();
+  expect(fixture.navigate).not.toHaveBeenCalled();
   expect(fixture.open).not.toHaveBeenCalled();
 });
 
@@ -100,7 +108,7 @@ it("hides the picker for a local-only installation", async () => {
 });
 
 it("reports a failed switch while keeping the current computer selected", async () => {
-  fixture.open.mockRejectedValue(new Error("Connection unavailable"));
+  fixture.navigate.mockRejectedValue(new Error("Navigation failed"));
   await renderPicker();
   await page.getByRole("button", { name: "Computer: Work Mac" }).click();
   await page.getByRole("menuitem", { name: /Build Linux/ }).click();
@@ -130,7 +138,7 @@ it("blocks a proxy switch when editor drafts cannot be saved", async () => {
     type: "error",
     title: "Could not save editor changes",
   });
-  expect(fixture.open).not.toHaveBeenCalled();
+  expect(fixture.navigate).not.toHaveBeenCalled();
   await expect.element(page.getByRole("button", { name: "Computer: Work Mac" })).toBeVisible();
 });
 
