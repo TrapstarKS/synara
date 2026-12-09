@@ -44,6 +44,8 @@ import { ProviderDiscoveryService } from "../../provider/Services/ProviderDiscov
 import { ProviderHealth } from "../../provider/Services/ProviderHealth.ts";
 import { ServerSecretStore } from "../../auth/Services/ServerSecretStore.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
+import { MindService } from "../../mind/Services/MindService.ts";
+import { ProjectAgentService } from "../../projectAgent/Services/ProjectAgentService.ts";
 import { serveExternalMcpStdio, writeExternalMcpClientCredential } from "../bridge.ts";
 import {
   computeExternalMcpRuntimeProof,
@@ -2048,6 +2050,9 @@ describe("external MCP tool annotations", () => {
         AgentGatewayOperationRepositoryLive.pipe(Layer.provideMerge(SqlitePersistenceMemory)),
       ),
       Layer.provide(configLayer),
+      // Registers the optional memory and Library tools; only their definitions are listed.
+      Layer.provide(Layer.succeed(MindService, {} as never)),
+      Layer.provide(Layer.succeed(ProjectAgentService, {} as never)),
     );
 
     const tools = await Effect.runPromise(
