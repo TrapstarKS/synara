@@ -14,6 +14,7 @@ import {
   remoteMethodUnavailable,
   REMOTE_NATIVE_UNAVAILABLE,
 } from "@synara/shared/remoteCapabilities";
+import { isPeerMethodAllowed } from "./peerSessionPolicy";
 import {
   provideWsConnectionSession,
   WS_CONNECTION_SESSION_HEADER,
@@ -33,6 +34,8 @@ export interface WsRequestLease {
  * interval, so a saturated lane names what holds it without flooding the log.
  */
 export const WS_REQUEST_REJECTION_LOG_INTERVAL_MS = 10_000;
+
+export const PEER_METHOD_DENIED = "This method is not available to paired computers.";
 
 interface RejectionLogState {
   readonly loggedAtMs: number;
@@ -203,6 +206,10 @@ export const wsRequestAdmissionMiddlewareLayer = Layer.effect(
         remoteMethodUnavailable(options.rpc._tag)
       ) {
         return Effect.fail(new WsRpcError({ message: REMOTE_NATIVE_UNAVAILABLE }));
+      }
+      // Checked before the stream branch so subscribe* methods are admitted here too.
+      if (session.role === "peer" && !isPeerMethodAllowed(options.rpc._tag)) {
+        return Effect.fail(new WsRpcError({ message: PEER_METHOD_DENIED }));
       }
       const scoped = provideWsConnectionSession(effect, session);
       return RpcSchema.isStreamSchema(options.rpc.successSchema)
