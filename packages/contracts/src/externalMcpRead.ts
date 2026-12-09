@@ -158,10 +158,21 @@ export type ExternalMemoryRecallInput = typeof ExternalMemoryRecallInput.Type;
 export const ExternalInstructionFileName = Schema.Literals(["AGENTS.md", "CLAUDE.md", "MEMORY.md"]);
 export type ExternalInstructionFileName = typeof ExternalInstructionFileName.Type;
 
+export const EXTERNAL_INSTRUCTION_DOC_MAX_PATH_CHARS = 240;
+
+// Exactly one of `name` (a root instruction file) or `path` (an entry of the
+// caller's binding `docPaths`, BOT-102).
 export const ExternalInstructionFileInput = Schema.Struct({
   projectId: ProjectId,
-  name: ExternalInstructionFileName,
-});
+  name: Schema.optional(ExternalInstructionFileName),
+  path: Schema.optional(
+    TrimmedNonEmptyString.check(Schema.isMaxLength(EXTERNAL_INSTRUCTION_DOC_MAX_PATH_CHARS)),
+  ),
+}).check(
+  Schema.makeFilter((input) => (input.name === undefined) !== (input.path === undefined), {
+    message: "Pass exactly one of name or path.",
+  }),
+);
 export type ExternalInstructionFileInput = typeof ExternalInstructionFileInput.Type;
 
 const LibraryPath = TrimmedNonEmptyString.check(
