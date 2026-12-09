@@ -123,6 +123,9 @@ const ServerProviderStatusWire = Schema.Struct({
   voiceTranscriptionAvailable: Schema.optional(Schema.Boolean),
   supportsAutoRuntimeMode: Schema.optional(Schema.Boolean),
   autoRuntimeModeBinaryPath: Schema.optional(TrimmedNonEmptyString),
+  // Claude only: whether the Auto model has at least one usable slot on this
+  // instance. Absent means the server has not checked (or is older).
+  autoAvailable: Schema.optional(Schema.Boolean),
   version: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   checkedAt: IsoDateTime,
   message: Schema.optional(TrimmedNonEmptyString),
@@ -175,6 +178,9 @@ const ServerProviderStatusSource = Schema.Struct({
   voiceTranscriptionAvailable: Schema.optional(Schema.Boolean),
   supportsAutoRuntimeMode: Schema.optional(Schema.Boolean),
   autoRuntimeModeBinaryPath: Schema.optional(TrimmedNonEmptyString),
+  // Claude only: whether the Auto model has at least one usable slot on this
+  // instance. Absent means the server has not checked (or is older).
+  autoAvailable: Schema.optional(Schema.Boolean),
   version: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   checkedAt: IsoDateTime,
   message: Schema.optional(TrimmedNonEmptyString),

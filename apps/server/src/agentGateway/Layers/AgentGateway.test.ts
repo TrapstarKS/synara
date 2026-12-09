@@ -6108,6 +6108,82 @@ describe("AgentGateway", () => {
     );
   }
 
+  it.effect("create_thread with model auto persists auto", () => {
+    const { gatewayLayer, makeHarness } = makeHarnessLayer(baseThreads);
+    return Effect.gen(function* () {
+      const harness = yield* makeHarness;
+      const capabilities = toolResultJson(
+        (yield* harness.callTool({ token: "token-parent", name: "synara_capabilities", args: {} }))
+          .result,
+      );
+      const claude = (
+        capabilities.providers as Array<{ provider: string; models: Array<{ slug: string }> }>
+      ).find((provider) => provider.provider === "claudeAgent")!;
+      assert.include(
+        claude.models.map((model) => model.slug),
+        "auto",
+      );
+
+      const effort = yield* harness.callTool({
+        token: "token-parent",
+        name: "synara_create_thread",
+        args: {
+          requestId: "auto-effort",
+          prompt: "work",
+          target: { provider: "claudeAgent", model: "auto", options: { effort: "high" } },
+        },
+      });
+      assert.isTrue(isToolError(effort.result));
+      assert.include(toolErrorText(effort.result), "Auto chooses effort");
+      assert.lengthOf(harness.dispatched, 0);
+
+      const response = yield* harness.callTool({
+        token: "token-parent",
+        name: "synara_create_thread",
+        args: {
+          requestId: "auto-thread",
+          prompt: "work",
+          target: { provider: "claudeAgent", model: "auto" },
+        },
+      });
+      assert.isFalse(isToolError(response.result), toolErrorText(response.result));
+      const create = harness.dispatched.find((command) => command.type === "thread.create")!;
+      const turn = harness.dispatched.find((command) => command.type === "thread.turn.start")!;
+      // The child stores Auto; the reactor routes its first turn (MOD-13).
+      assert.deepEqual(create.modelSelection, {
+        provider: "claudeAgent",
+        instanceId: "claudeAgent",
+        model: "auto",
+      });
+      assert.deepEqual(turn.modelSelection, create.modelSelection);
+    }).pipe(Effect.provide(gatewayLayer));
+  });
+
+  it.effect("create_thread with model auto fails when the Auto pool is empty", () => {
+    const { gatewayLayer, makeHarness } = makeHarnessLayer(baseThreads, [], {
+      listModels: ({ provider }) =>
+        Effect.succeed({
+          source: "test",
+          models: provider === "claudeAgent" ? [{ slug: "claude-other", name: "Other" }] : [],
+        }),
+    });
+    return Effect.gen(function* () {
+      const harness = yield* makeHarness;
+      const response = yield* harness.callTool({
+        token: "token-parent",
+        name: "synara_create_thread",
+        args: {
+          requestId: "auto-empty",
+          prompt: "work",
+          target: { provider: "claudeAgent", model: "auto" },
+        },
+      });
+      assert.isTrue(isToolError(response.result));
+      assert.include(toolErrorText(response.result), "slot-unavailable:standard");
+      assert.lengthOf(harness.dispatched, 0);
+    }).pipe(Effect.provide(gatewayLayer));
+  });
+
   it.effect("creates a heartbeat automation on the caller thread by default", () => {
     const { gatewayLayer, makeHarness } = makeHarnessLayer(baseThreads);
     return Effect.gen(function* () {

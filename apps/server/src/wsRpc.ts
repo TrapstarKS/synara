@@ -76,6 +76,7 @@ import {
   type ServerConfigStreamEvent,
   type ServerDiagnosticsResult,
   type ServerLifecycleStreamEvent,
+  type ServerProviderStatus,
   type ServerSettings,
   type ServerUpdateSettingsInput,
   type HostedWorkspaceOverview,
@@ -232,6 +233,7 @@ import { ProjectionStateIncompleteError } from "./persistence/Errors";
 import { ProjectionSnapshotQuery } from "./orchestration/Services/ProjectionSnapshotQuery";
 import { shouldPublishThreadShellForEvent } from "./orchestration/threadShellEvents";
 import { ProviderDiscoveryService } from "./provider/Services/ProviderDiscoveryService";
+import { withClaudeAutoAvailability } from "./provider/claudeAutoPool";
 import { discoverSkillsCatalog, synaraSkillsDir } from "./provider/skillsCatalog";
 import { recoverUnregisteredGitHubCheckout } from "./project/githubProjectRegistration";
 import { ProviderAdapterRegistry } from "./provider/Services/ProviderAdapterRegistry";
@@ -1180,11 +1182,23 @@ const makeWsRpcHandlersLayer = () =>
         return result;
       });
 
+      const publishProviderStatuses = (statuses: ReadonlyArray<ServerProviderStatus>) =>
+        serverSettings.getSettings.pipe(
+          Effect.flatMap((settings) =>
+            withClaudeAutoAvailability({
+              statuses,
+              settings,
+              discovery: providerDiscoveryService,
+            }),
+          ),
+          Effect.catch(() => Effect.succeed(statuses)),
+          Effect.flatMap(projectProviderStatusesForWsSession),
+        );
       const readProviderStatuses = providerHealth.getStatuses.pipe(
-        Effect.flatMap(projectProviderStatusesForWsSession),
+        Effect.flatMap(publishProviderStatuses),
       );
       const streamProviderStatuses = providerHealth.streamChanges.pipe(
-        Stream.mapEffect(projectProviderStatusesForWsSession),
+        Stream.mapEffect(publishProviderStatuses),
       );
       const loadServerConfig = Effect.gen(function* () {
         const keybindingsConfig = yield* keybindings.loadConfigState;
@@ -2917,14 +2931,14 @@ const makeWsRpcHandlersLayer = () =>
         [WS_METHODS.serverRefreshProviders]: () =>
           rpcEffect(
             providerHealth.refresh.pipe(
-              Effect.flatMap(projectProviderStatusesForWsSession),
+              Effect.flatMap(publishProviderStatuses),
               Effect.map((providers) => ({ providers })),
             ),
             "Failed to refresh providers",
           ),
         [WS_METHODS.serverUpdateProvider]: (input) =>
           providerHealth.updateProvider(input).pipe(
-            Effect.flatMap(({ providers }) => projectProviderStatusesForWsSession(providers)),
+            Effect.flatMap(({ providers }) => publishProviderStatuses(providers)),
             Effect.map((providers) => ({ providers })),
           ),
         [WS_METHODS.serverListExternalMcpIntegrations]: () =>

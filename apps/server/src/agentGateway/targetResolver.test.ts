@@ -11,7 +11,9 @@ import type { ProviderDiscoveryServiceShape } from "../provider/Services/Provide
 import {
   AgentGatewayTargetError,
   agentGatewayTargetOptionGuidance,
+  CLAUDE_AUTO_MODEL_DESCRIPTOR,
   resolveAgentGatewayTarget,
+  type ClaudeAutoPoolProbe,
 } from "./targetResolver.ts";
 
 const discovery = {
@@ -858,4 +860,97 @@ describe("agent gateway target resolver", () => {
       assert.equal(invalidOption.code, "model_option_unavailable");
     }),
   );
+
+  describe("Claude Auto (MOD-21)", () => {
+    const seen: string[] = [];
+    const fullPool: ClaudeAutoPoolProbe = (instanceId) => {
+      seen.push(instanceId);
+      return Effect.succeed({ slots: [{ slot: "standard" }], reasons: [] });
+    };
+    const resolveAuto = (
+      target: ModelSelection,
+      claudeAutoPool: ClaudeAutoPoolProbe | null = fullPool,
+    ) =>
+      resolveAgentGatewayTarget({
+        target,
+        discovery,
+        ...(claudeAutoPool ? { claudeAutoPool } : {}),
+      }).pipe(
+        Effect.map((resolved) => ({ resolved, code: "ok" as const, details: undefined })),
+        Effect.catch((error) =>
+          Effect.succeed({ resolved: null, code: error.code, details: error.details }),
+        ),
+      );
+
+    it.effect("claude auto target resolves", () =>
+      Effect.gen(function* () {
+        seen.length = 0;
+        const target: ModelSelection = {
+          provider: "claudeAgent",
+          instanceId: "claudeAgent_work",
+          model: "auto",
+          options: { autoCompactWindow: "400k" },
+        };
+        const result = yield* resolveAuto(target);
+        assert.equal(result.code, "ok");
+        assert.deepStrictEqual(result.resolved, target);
+        assert.deepStrictEqual(seen, ["claudeAgent_work"]);
+        // Auto is Claude's sentinel only; other providers still need a discovered slug.
+        const codex = yield* resolveAuto({ provider: "codex", model: "auto" });
+        assert.equal(codex.code, "model_unavailable");
+      }),
+    );
+
+    it.effect("auto with explicit effort is rejected", () =>
+      Effect.gen(function* () {
+        const effort = yield* resolveAuto({
+          provider: "claudeAgent",
+          model: "auto",
+          options: { effort: "high" },
+        });
+        assert.equal(effort.code, "model_option_unavailable");
+        const fast = yield* resolveAuto({
+          provider: "claudeAgent",
+          model: "auto",
+          options: { fastMode: true },
+        });
+        assert.equal(fast.code, "model_option_unavailable");
+        const window = yield* resolveAuto({
+          provider: "claudeAgent",
+          model: "auto",
+          options: { autoCompactWindow: "50k" },
+        });
+        assert.equal(window.code, "model_option_unavailable");
+      }),
+    );
+
+    it.effect("auto with empty pool fails without fallback", () =>
+      Effect.gen(function* () {
+        const empty = yield* resolveAuto({ provider: "claudeAgent", model: "auto" }, () =>
+          Effect.succeed({ slots: [], reasons: ["slot-unavailable:standard"] }),
+        );
+        assert.equal(empty.code, "provider_unavailable");
+        assert.deepStrictEqual((empty.details as { reasons: unknown }).reasons, [
+          "slot-unavailable:standard",
+        ]);
+        // A caller without the pool probe fails closed too.
+        const unwired = yield* resolveAuto({ provider: "claudeAgent", model: "auto" }, null);
+        assert.equal(unwired.code, "provider_unavailable");
+      }),
+    );
+
+    it("advertises only the window for the auto entry", () => {
+      const guidance = agentGatewayTargetOptionGuidance({
+        provider: "claudeAgent",
+        models: [CLAUDE_AUTO_MODEL_DESCRIPTOR],
+        defaultModel: null,
+        available: true,
+        enabled: true,
+      });
+      assert.deepStrictEqual(
+        guidance.optionsByModel.auto?.map((rule) => rule.key),
+        ["autoCompactWindow"],
+      );
+    });
+  });
 });
