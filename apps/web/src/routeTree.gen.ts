@@ -30,6 +30,7 @@ import { Route as ChatGroupsIndexRouteImport } from './routes/_chat.groups.index
 import { Route as ChatAutomationsIndexRouteImport } from './routes/_chat.automations.index'
 import { Route as ChatKanbanProjectIdRouteImport } from './routes/_chat.kanban.$projectId'
 import { Route as ChatAutomationsAutomationIdRouteImport } from './routes/_chat.automations.$automationId'
+import { Route as ChatComputersEnvironmentIdThreadIdRouteImport } from './routes/_chat.computers.$environmentId.$threadId'
 
 const ChatRoute = ChatRouteImport.update({
   id: '/_chat',
@@ -136,6 +137,12 @@ const ChatAutomationsAutomationIdRoute =
     path: '/$automationId',
     getParentRoute: () => ChatAutomationsRoute,
   } as any)
+const ChatComputersEnvironmentIdThreadIdRoute =
+  ChatComputersEnvironmentIdThreadIdRouteImport.update({
+    id: '/computers/$environmentId/$threadId',
+    path: '/computers/$environmentId/$threadId',
+    getParentRoute: () => ChatRoute,
+  } as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof ChatIndexRoute
@@ -158,6 +165,7 @@ export interface FileRoutesByFullPath {
   '/pull-requests/': typeof ChatPullRequestsIndexRoute
   '/studio/': typeof ChatStudioIndexRoute
   '/tasks/': typeof ChatTasksIndexRoute
+  '/computers/$environmentId/$threadId': typeof ChatComputersEnvironmentIdThreadIdRoute
 }
 export interface FileRoutesByTo {
   '/$threadId': typeof ChatThreadIdRoute
@@ -178,6 +186,7 @@ export interface FileRoutesByTo {
   '/pull-requests': typeof ChatPullRequestsIndexRoute
   '/studio': typeof ChatStudioIndexRoute
   '/tasks': typeof ChatTasksIndexRoute
+  '/computers/$environmentId/$threadId': typeof ChatComputersEnvironmentIdThreadIdRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -202,6 +211,7 @@ export interface FileRoutesById {
   '/_chat/pull-requests/': typeof ChatPullRequestsIndexRoute
   '/_chat/studio/': typeof ChatStudioIndexRoute
   '/_chat/tasks/': typeof ChatTasksIndexRoute
+  '/_chat/computers/$environmentId/$threadId': typeof ChatComputersEnvironmentIdThreadIdRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -226,6 +236,7 @@ export interface FileRouteTypes {
     | '/pull-requests/'
     | '/studio/'
     | '/tasks/'
+    | '/computers/$environmentId/$threadId'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/$threadId'
@@ -246,6 +257,7 @@ export interface FileRouteTypes {
     | '/pull-requests'
     | '/studio'
     | '/tasks'
+    | '/computers/$environmentId/$threadId'
   id:
     | '__root__'
     | '/_chat'
@@ -269,6 +281,7 @@ export interface FileRouteTypes {
     | '/_chat/pull-requests/'
     | '/_chat/studio/'
     | '/_chat/tasks/'
+    | '/_chat/computers/$environmentId/$threadId'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -424,6 +437,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ChatAutomationsAutomationIdRouteImport
       parentRoute: typeof ChatAutomationsRoute
     }
+    '/_chat/computers/$environmentId/$threadId': {
+      id: '/_chat/computers/$environmentId/$threadId'
+      path: '/computers/$environmentId/$threadId'
+      fullPath: '/computers/$environmentId/$threadId'
+      preLoaderRoute: typeof ChatComputersEnvironmentIdThreadIdRouteImport
+      parentRoute: typeof ChatRoute
+    }
   }
 }
 
@@ -470,6 +490,7 @@ interface ChatRouteChildren {
   ChatMindIndexRoute: typeof ChatMindIndexRoute
   ChatStudioIndexRoute: typeof ChatStudioIndexRoute
   ChatTasksIndexRoute: typeof ChatTasksIndexRoute
+  ChatComputersEnvironmentIdThreadIdRoute: typeof ChatComputersEnvironmentIdThreadIdRoute
 }
 
 const ChatRouteChildren: ChatRouteChildren = {
@@ -490,6 +511,8 @@ const ChatRouteChildren: ChatRouteChildren = {
   ChatMindIndexRoute: ChatMindIndexRoute,
   ChatStudioIndexRoute: ChatStudioIndexRoute,
   ChatTasksIndexRoute: ChatTasksIndexRoute,
+  ChatComputersEnvironmentIdThreadIdRoute:
+    ChatComputersEnvironmentIdThreadIdRoute,
 }
 
 const ChatRouteWithChildren = ChatRoute._addFileChildren(ChatRouteChildren)

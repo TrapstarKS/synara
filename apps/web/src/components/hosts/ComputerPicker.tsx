@@ -4,6 +4,8 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import { appHistory } from "../../appNavigation";
 import { useHandleNewChat } from "../../hooks/useHandleNewChat";
 import { readExecutionContext } from "../../lib/hosts/executionContext";
+import { useEnvironmentApi } from "../../lib/peers/EnvironmentApiProvider";
+import { findPeerEnvironment, useEnvironmentRegistry } from "../../lib/peers/environmentRegistry";
 import { readWorkspaceFrame, workspaceRoute } from "../../lib/hosts/workspaceFrame";
 import {
   readWorkspaceSessions,
@@ -393,21 +395,34 @@ export function NewChatComputerPicker() {
 }
 
 /**
- * Discreet host chip beside the chat title: which computer runs this window and whether its
- * connection is live. Shown for a remote host, or locally once other computers can be linked,
- * so a single-computer setup keeps its header unchanged.
+ * Discreet host chip beside the chat title: which computer runs this chat and whether its
+ * connection is live. Inside a peer `EnvironmentApiProvider` it names that peer and follows its
+ * relay socket. Otherwise it is shown for a remote host, or locally once other computers can be
+ * linked, so a single-computer setup keeps its header unchanged.
  */
 export function ChatComputerLabel() {
+  const environmentApi = useEnvironmentApi();
+  const peerEnvironmentId = environmentApi.kind === "peer" ? environmentApi.environmentId : null;
+  const peerName = useEnvironmentRegistry((registry) =>
+    peerEnvironmentId ? (findPeerEnvironment(registry, peerEnvironmentId)?.name ?? null) : null,
+  );
   const context = readExecutionContext();
   const visible =
-    Boolean(context?.remote) || context?.controller.capabilities.remoteConnections === true;
+    peerEnvironmentId !== null ||
+    Boolean(context?.remote) ||
+    context?.controller.capabilities.remoteConnections === true;
   const [state, setState] = useState<WsTransportState>("connecting");
-  useEffect(
-    () => (visible ? addWsTransportStateListener(setState, { replayCurrent: true }) : undefined),
-    [visible],
-  );
-  if (!context || !visible) return null;
-  const label = context.execution.label;
+  useEffect(() => {
+    if (!visible) return undefined;
+    if (peerEnvironmentId !== null) {
+      return environmentApi.onStateChange(setState, { replayCurrent: true });
+    }
+    return addWsTransportStateListener(setState, { replayCurrent: true });
+  }, [environmentApi, peerEnvironmentId, visible]);
+  if (!visible) return null;
+  const label =
+    peerEnvironmentId !== null ? (peerName ?? peerEnvironmentId) : context?.execution.label;
+  if (!label) return null;
   const status =
     state === "open" ? "Connected" : state === "incompatible" ? "Update required" : "Reconnecting…";
   return (

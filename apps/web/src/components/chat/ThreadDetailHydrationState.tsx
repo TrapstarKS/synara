@@ -1,5 +1,6 @@
 // FILE: ThreadDetailHydrationState.tsx
-// Purpose: Render the transcript placeholder while thread history syncs (or after it fails).
+// Purpose: Render the transcript placeholder while thread history syncs (or after it fails, or
+//          while the peer computer that owns it is offline).
 // Layer: Chat presentation
 // Depends on: shared Spinner and Button primitives, DelayedLoaderFade.
 
@@ -13,7 +14,7 @@ export const ThreadDetailHydrationState = function ThreadDetailHydrationState({
   state,
   onRetry,
 }: {
-  state: "loading" | "failed";
+  state: "loading" | "failed" | "offline";
   onRetry: () => void;
 }) {
   const { t } = useTranslation();
@@ -33,6 +34,16 @@ export const ThreadDetailHydrationState = function ThreadDetailHydrationState({
           </span>
         </div>
       </DelayedLoaderFade>
+    );
+  }
+  if (state === "offline") {
+    // Nothing to retry: the peer manager subscribes again once the computer is back online.
+    return (
+      <div className="flex flex-col items-center gap-3 select-none">
+        <span className="text-ui leading-snug text-muted-foreground">
+          {t("chat:peerComputerOfflineTranscript")}
+        </span>
+      </div>
     );
   }
   return (

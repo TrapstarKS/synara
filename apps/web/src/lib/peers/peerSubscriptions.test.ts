@@ -1,0 +1,359 @@
+import {
+  EnvironmentId,
+  MessageId,
+  ORCHESTRATION_WS_CHANNELS,
+  ORCHESTRATION_WS_METHODS,
+  ThreadId,
+  type OrchestrationEvent,
+  type OrchestrationShellStreamItem,
+  type OrchestrationThreadStreamItem,
+} from "@synara/contracts";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("../../wsTransport", () => ({
+  WsTransport: vi.fn(),
+  rawSocketUrl: () => "ws://127.0.0.1:58091/ws?client=test",
+}));
+
+import { createThreadRefSelector, selectEnvironmentState, useStore } from "../../store";
+import {
+  makeDomainEvent,
+  makeReadModelThread,
+  makeShellSnapshot,
+  makeState,
+  makeThread,
+} from "../../storeTestFixtures";
+import { createPeerEnvironmentApi, type EnvironmentTransport } from "./environmentApi";
+import { registerLocalEnvironment, resetEnvironmentRegistry } from "./environmentRegistry";
+import { appPeerSubscriptionStore } from "./PeerEnvironmentSubscriptions";
+import { PeerSubscriptionManager } from "./peerSubscriptions";
+
+const LOCAL = EnvironmentId.makeUnsafe("env-local");
+const PEER_A = EnvironmentId.makeUnsafe("env-peer-a");
+const PEER_B = EnvironmentId.makeUnsafe("env-peer-b");
+const THREAD = ThreadId.makeUnsafe("thread-1");
+
+interface FakeTransport extends EnvironmentTransport {
+  readonly requests: Array<{ method: string; params: unknown }>;
+  listenerCount(channel: string): number;
+  push(channel: string, data: unknown): void;
+  disposed: boolean;
+  /** Methods whose next requests reject, as a refused relay call would. */
+  readonly rejecting: Set<string>;
+}
+
+function createFakeTransport(): FakeTransport {
+  const listeners = new Map<string, Set<(message: unknown) => void>>();
+  const requests: Array<{ method: string; params: unknown }> = [];
+  const transport: FakeTransport = {
+    requests,
+    disposed: false,
+    rejecting: new Set(),
+    listenerCount: (channel) => listeners.get(channel)?.size ?? 0,
+    push: (channel, data) => {
+      for (const listener of listeners.get(channel) ?? []) {
+        listener({ type: "push", sequence: 1, channel, data });
+      }
+    },
+    request: ((method: string, params: unknown) => {
+      requests.push({ method, params });
+      if (transport.rejecting.has(method)) return Promise.reject(new Error("refused"));
+      return Promise.resolve(undefined);
+    }) as EnvironmentTransport["request"],
+    subscribe: ((channel: string, listener: (message: unknown) => void) => {
+      let set = listeners.get(channel);
+      if (!set) {
+        set = new Set();
+        listeners.set(channel, set);
+      }
+      set.add(listener);
+      return () => set.delete(listener);
+    }) as unknown as EnvironmentTransport["subscribe"],
+    onStateChange: (() => () => undefined) as unknown as EnvironmentTransport["onStateChange"],
+    getState: (() => "open") as unknown as EnvironmentTransport["getState"],
+    dispose: async () => {
+      transport.disposed = true;
+    },
+  };
+  return transport;
+}
+
+const messageSent = (sequence: number, text: string): OrchestrationEvent =>
+  makeDomainEvent(
+    "thread.message-sent",
+    {
+      threadId: THREAD,
+      messageId: MessageId.makeUnsafe(`message-${sequence}`),
+      role: "user",
+      text,
+      attachments: [],
+      startsNewTurn: true,
+      turnId: null,
+      streaming: false,
+      source: "native",
+      createdAt: "2026-02-27T00:00:00.000Z",
+      updatedAt: "2026-02-27T00:00:00.000Z",
+    },
+    { sequence },
+  );
+
+const threadSnapshot = (
+  snapshotSequence: number,
+  title = "Peer",
+): OrchestrationThreadStreamItem => ({
+  kind: "snapshot",
+  snapshot: { snapshotSequence, thread: makeReadModelThread({ id: THREAD, title }) },
+});
+
+describe("PeerSubscriptionManager", () => {
+  let transports: Map<EnvironmentId, FakeTransport[]>;
+  let manager: PeerSubscriptionManager;
+
+  const latest = (environmentId: EnvironmentId): FakeTransport => {
+    const list = transports.get(environmentId);
+    const transport = list?.[list.length - 1];
+    if (!transport) throw new Error(`no transport for ${environmentId}`);
+    return transport;
+  };
+  const methods = (environmentId: EnvironmentId) =>
+    latest(environmentId).requests.map((request) => request.method);
+  const peerThreadMessages = (environmentId: EnvironmentId) =>
+    createThreadRefSelector({ environmentId, threadId: THREAD })(useStore.getState())?.messages.map(
+      (message) => message.text,
+    );
+
+  beforeEach(() => {
+    useStore.setState(useStore.getInitialState(), true);
+    resetEnvironmentRegistry();
+    registerLocalEnvironment(LOCAL);
+    useStore.setState(makeState(makeThread({ id: THREAD, title: "Local" })));
+    transports = new Map();
+    const apis = new Map<EnvironmentId, ReturnType<typeof createPeerEnvironmentApi>>();
+    manager = new PeerSubscriptionManager({
+      getApi: (environmentId) => {
+        let api = apis.get(environmentId);
+        if (!api) {
+          api = createPeerEnvironmentApi(environmentId, () => {
+            const transport = createFakeTransport();
+            transports.set(environmentId, [...(transports.get(environmentId) ?? []), transport]);
+            return transport;
+          });
+          apis.set(environmentId, api);
+        }
+        return api;
+      },
+      store: appPeerSubscriptionStore,
+      pendingEventLimit: 3,
+    });
+  });
+
+  afterEach(() => {
+    manager.dispose();
+    useStore.setState(useStore.getInitialState(), true);
+    resetEnvironmentRegistry();
+    vi.restoreAllMocks();
+  });
+
+  it("opens one shell stream per online peer and routes it to that peer's partition", () => {
+    manager.syncOnlinePeers([PEER_A, PEER_B]);
+    manager.syncOnlinePeers([PEER_A, PEER_B]);
+    expect(transports.get(PEER_A)).toHaveLength(1);
+    expect(methods(PEER_A)).toEqual([ORCHESTRATION_WS_METHODS.subscribeShell]);
+    expect(methods(PEER_B)).toEqual([ORCHESTRATION_WS_METHODS.subscribeShell]);
+
+    const shellThread = makeShellSnapshot(makeReadModelThread({ id: THREAD, title: "On A" }));
+    const upserted = (sequence: number, title: string): OrchestrationShellStreamItem => ({
+      kind: "thread-upserted",
+      sequence,
+      thread: { ...shellThread.threads[0]!, title },
+    });
+    // Events before the snapshot wait for it; stale ones are dropped.
+    latest(PEER_A).push(ORCHESTRATION_WS_CHANNELS.shellEvent, upserted(1, "stale"));
+    latest(PEER_A).push(ORCHESTRATION_WS_CHANNELS.shellEvent, upserted(3, "Renamed on A"));
+    expect(selectEnvironmentState(useStore.getState(), PEER_A).threadShellById?.[THREAD]).toBe(
+      undefined,
+    );
+    latest(PEER_A).push(ORCHESTRATION_WS_CHANNELS.shellEvent, {
+      kind: "snapshot",
+      snapshot: shellThread,
+    } satisfies OrchestrationShellStreamItem);
+
+    const state = useStore.getState();
+    expect(selectEnvironmentState(state, PEER_A).threadShellById?.[THREAD]?.title).toBe(
+      "Renamed on A",
+    );
+    expect(selectEnvironmentState(state, PEER_B).threadShellById?.[THREAD]).toBeUndefined();
+    expect(state.threadShellById?.[THREAD]?.title).toBe("Local");
+  });
+
+  it("subscribes the open thread, applies its stream, and resumes from the cursor", () => {
+    manager.syncOnlinePeers([PEER_A]);
+    const close = manager.openThread(PEER_A, THREAD);
+    expect(latest(PEER_A).requests.at(-1)).toEqual({
+      method: ORCHESTRATION_WS_METHODS.subscribeThread,
+      params: { threadId: THREAD },
+    });
+
+    const transport = latest(PEER_A);
+    transport.push(ORCHESTRATION_WS_CHANNELS.threadEvent, {
+      kind: "event",
+      event: messageSent(6, "early"),
+    } satisfies OrchestrationThreadStreamItem);
+    transport.push(ORCHESTRATION_WS_CHANNELS.threadEvent, threadSnapshot(5));
+    transport.push(ORCHESTRATION_WS_CHANNELS.threadEvent, {
+      kind: "replay",
+      events: [messageSent(6, "duplicate"), messageSent(7, "late")],
+    } satisfies OrchestrationThreadStreamItem);
+    expect(peerThreadMessages(PEER_A)).toEqual(["early", "late"]);
+    expect(createThreadRefSelector({ threadId: THREAD })(useStore.getState())?.messages).toEqual(
+      [],
+    );
+
+    close();
+    expect(manager.isThreadSubscribed(PEER_A, THREAD)).toBe(false);
+    expect(transport.requests.at(-1)).toEqual({
+      method: ORCHESTRATION_WS_METHODS.unsubscribeThread,
+      params: { threadId: THREAD },
+    });
+    transport.push(ORCHESTRATION_WS_CHANNELS.threadEvent, {
+      kind: "event",
+      event: messageSent(8, "after close"),
+    } satisfies OrchestrationThreadStreamItem);
+    expect(peerThreadMessages(PEER_A)).toEqual(["early", "late"]);
+
+    manager.openThread(PEER_A, THREAD);
+    expect(transport.requests.at(-1)).toEqual({
+      method: ORCHESTRATION_WS_METHODS.subscribeThread,
+      params: { threadId: THREAD, afterSequence: 7, batchReplay: true },
+    });
+  });
+
+  it("drops a cursor whose detail left the store", () => {
+    manager.syncOnlinePeers([PEER_A]);
+    const close = manager.openThread(PEER_A, THREAD);
+    latest(PEER_A).push(ORCHESTRATION_WS_CHANNELS.threadEvent, threadSnapshot(5));
+    close();
+    useStore.getState().evictEnvironmentThreadDetail({ environmentId: PEER_A, threadId: THREAD });
+
+    manager.openThread(PEER_A, THREAD);
+    expect(latest(PEER_A).requests.at(-1)).toEqual({
+      method: ORCHESTRATION_WS_METHODS.subscribeThread,
+      params: { threadId: THREAD },
+    });
+  });
+
+  it("cancels streams when a peer goes offline and resumes the open thread on return", () => {
+    manager.syncOnlinePeers([PEER_A]);
+    manager.openThread(PEER_A, THREAD);
+    const first = latest(PEER_A);
+    first.push(ORCHESTRATION_WS_CHANNELS.threadEvent, threadSnapshot(4));
+
+    manager.syncOnlinePeers([]);
+    expect(manager.isPeerSubscribed(PEER_A)).toBe(false);
+    expect(first.requests.map((request) => request.method).slice(-2)).toEqual([
+      ORCHESTRATION_WS_METHODS.unsubscribeThread,
+      ORCHESTRATION_WS_METHODS.unsubscribeShell,
+    ]);
+    expect(first.listenerCount(ORCHESTRATION_WS_CHANNELS.shellEvent)).toBe(0);
+    expect(first.listenerCount(ORCHESTRATION_WS_CHANNELS.threadEvent)).toBe(0);
+    expect(first.disposed).toBe(true);
+
+    manager.syncOnlinePeers([PEER_A]);
+    const second = latest(PEER_A);
+    expect(second).not.toBe(first);
+    expect(second.requests).toEqual([
+      { method: ORCHESTRATION_WS_METHODS.subscribeShell, params: {} },
+      {
+        method: ORCHESTRATION_WS_METHODS.subscribeThread,
+        params: { threadId: THREAD, afterSequence: 4, batchReplay: true },
+      },
+    ]);
+    second.push(ORCHESTRATION_WS_CHANNELS.threadEvent, {
+      kind: "replay",
+      events: [messageSent(5, "missed while offline")],
+    } satisfies OrchestrationThreadStreamItem);
+    expect(peerThreadMessages(PEER_A)).toEqual(["missed while offline"]);
+  });
+
+  it("asks for a fresh snapshot when events overflow before the first one", () => {
+    manager.syncOnlinePeers([PEER_A]);
+    manager.openThread(PEER_A, THREAD);
+    const transport = latest(PEER_A);
+    for (let sequence = 1; sequence <= 4; sequence++) {
+      transport.push(ORCHESTRATION_WS_CHANNELS.threadEvent, {
+        kind: "event",
+        event: messageSent(sequence, `m${sequence}`),
+      } satisfies OrchestrationThreadStreamItem);
+    }
+    expect(transport.requests.at(-1)).toEqual({
+      method: ORCHESTRATION_WS_METHODS.subscribeThread,
+      params: { threadId: THREAD },
+    });
+    transport.push(ORCHESTRATION_WS_CHANNELS.threadEvent, threadSnapshot(4));
+    expect(peerThreadMessages(PEER_A)).toEqual([]);
+  });
+
+  it("marks a refused thread stream failed and retries it from a fresh snapshot", async () => {
+    const detailState = () =>
+      selectEnvironmentState(useStore.getState(), PEER_A).threadDetailSyncById?.[THREAD];
+    manager.syncOnlinePeers([PEER_A]);
+    const transport = latest(PEER_A);
+    // A resumable cursor first, so the retry has one to drop.
+    const close = manager.openThread(PEER_A, THREAD);
+    transport.push(ORCHESTRATION_WS_CHANNELS.threadEvent, threadSnapshot(5));
+    close();
+
+    transport.rejecting.add(ORCHESTRATION_WS_METHODS.subscribeThread);
+    manager.openThread(PEER_A, THREAD);
+    await vi.waitFor(() => expect(detailState()).toBe("failed"));
+    // Only the peer partition reports the failure.
+    expect(useStore.getState().threadDetailSyncById?.[THREAD]).not.toBe("failed");
+
+    transport.rejecting.clear();
+    manager.retryThread(PEER_A, THREAD);
+    expect(detailState()).toBeUndefined();
+    expect(transport.requests.at(-1)).toEqual({
+      method: ORCHESTRATION_WS_METHODS.subscribeThread,
+      params: { threadId: THREAD },
+    });
+    transport.push(ORCHESTRATION_WS_CHANNELS.threadEvent, threadSnapshot(9, "Fresh"));
+    transport.push(ORCHESTRATION_WS_CHANNELS.threadEvent, {
+      kind: "event",
+      event: messageSent(10, "live"),
+    } satisfies OrchestrationThreadStreamItem);
+    expect(detailState()).toBe("synced");
+    expect(peerThreadMessages(PEER_A)).toEqual(["live"]);
+  });
+
+  it("ignores a refusal that arrives after the thread closed", async () => {
+    manager.syncOnlinePeers([PEER_A]);
+    const transport = latest(PEER_A);
+    transport.rejecting.add(ORCHESTRATION_WS_METHODS.subscribeThread);
+    const close = manager.openThread(PEER_A, THREAD);
+    close();
+    // Let the rejection settle.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(
+      selectEnvironmentState(useStore.getState(), PEER_A).threadDetailSyncById?.[THREAD],
+    ).toBeUndefined();
+    // Retrying a thread that is no longer open sends nothing.
+    const sent = transport.requests.length;
+    manager.retryThread(PEER_A, THREAD);
+    expect(transport.requests).toHaveLength(sent);
+  });
+
+  it("leaves no listeners or transports behind after dispose", () => {
+    manager.syncOnlinePeers([PEER_A, PEER_B]);
+    manager.openThread(PEER_A, THREAD);
+    manager.openThread(PEER_A, THREAD);
+    manager.dispose();
+    for (const environmentId of [PEER_A, PEER_B]) {
+      const transport = latest(environmentId);
+      expect(transport.listenerCount(ORCHESTRATION_WS_CHANNELS.shellEvent)).toBe(0);
+      expect(transport.listenerCount(ORCHESTRATION_WS_CHANNELS.threadEvent)).toBe(0);
+      expect(transport.disposed).toBe(true);
+    }
+    manager.syncOnlinePeers([PEER_A]);
+    expect(transports.get(PEER_A)).toHaveLength(1);
+  });
+});

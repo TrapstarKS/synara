@@ -137,6 +137,17 @@ export function RestoreOrCreateChatRoute({
         if (cancelled) {
           return;
         }
+        if (restorableRoute.environmentId) {
+          await navigate({
+            to: "/computers/$environmentId/$threadId",
+            params: {
+              environmentId: restorableRoute.environmentId,
+              threadId: restorableRoute.threadId,
+            },
+            replace: true,
+          });
+          return;
+        }
         await navigate({
           to: "/$threadId",
           params: { threadId: ThreadId.makeUnsafe(restorableRoute.threadId) },

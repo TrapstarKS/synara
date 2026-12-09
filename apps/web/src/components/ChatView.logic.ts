@@ -1,3 +1,5 @@
+import type { EnvironmentApi } from "../lib/peers/environmentApi";
+import { selectEnvironmentState, type AppState } from "../storeState";
 import {
   resolveComputerControlMode,
   type ComposerComputerControlMode,
@@ -6,6 +8,7 @@ import {
   ProjectId,
   ThreadId,
   type AssistantDeliveryMode,
+  type EnvironmentId,
   type GitWorktreeSetupPhase,
   type GitWorktreeSetupProgressEvent,
   type ModelSelection,
@@ -823,7 +826,7 @@ export function resolveActiveTurnLiveDiffState(input: {
   };
 }
 
-export type ThreadDetailHydration = "ready" | "loading" | "failed";
+export type ThreadDetailHydration = "ready" | "loading" | "failed" | "offline";
 
 /**
  * A server thread's shell row alone cannot distinguish "no messages" from
@@ -835,10 +838,13 @@ export function resolveThreadDetailHydration(input: {
   readonly isServerThread: boolean;
   readonly hasTimelineEntries: boolean;
   readonly detailSyncState: "synced" | "failed" | null;
+  /** The thread belongs to a peer computer that is offline, so no snapshot can arrive. */
+  readonly peerOffline?: boolean;
 }): ThreadDetailHydration {
   if (!input.isServerThread || input.hasTimelineEntries || input.detailSyncState === "synced") {
     return "ready";
   }
+  if (input.peerOffline) return "offline";
   return input.detailSyncState === "failed" ? "failed" : "loading";
 }
 
@@ -2698,4 +2704,46 @@ export function resolveClaudeCompactDisabledReason(input: {
   if (input.hasPendingRequest) return "compactBlocked_pendingRequest";
   if (input.activeBackgroundTasks !== null) return "compactBlocked_backgroundTasks";
   return null;
+}
+
+// ── Environment scope (DEV-47) ───────────────────────────────────────
+// A chat opened inside a peer `EnvironmentApiProvider` reads that peer's store partition
+// and talks to it through the provider's API. Outside one, nothing changes.
+
+/** The peer partition a chat reads: the peer API's environment, or null for this window. */
+export function resolveChatPeerEnvironmentId(
+  api: Pick<EnvironmentApi, "kind" | "environmentId">,
+): EnvironmentId | null {
+  return api.kind === "peer" ? api.environmentId : null;
+}
+
+/**
+ * Whether a peer chat's computer is offline: listed as offline, or absent from the peer list
+ * while its cached shell is shown. Local chats (`null`) are never offline here.
+ */
+export function isChatPeerComputerOffline(
+  peerEnvironmentId: EnvironmentId | null,
+  peer: { readonly state: "online" | "offline" } | undefined,
+): boolean {
+  return peerEnvironmentId !== null && peer?.state !== "online";
+}
+
+/** One environment's state, with the local environment reading the store as is. */
+export function selectChatEnvironmentState<S extends AppState>(
+  state: S,
+  peerEnvironmentId: EnvironmentId | null,
+): S | AppState {
+  return peerEnvironmentId === null ? state : selectEnvironmentState(state, peerEnvironmentId);
+}
+
+/**
+ * Scopes a store selector to the chat's environment. The local environment gets the selector
+ * itself back, so local reads keep their identity and memoization.
+ */
+export function scopeChatStoreSelector<T>(
+  selector: (state: AppState) => T,
+  peerEnvironmentId: EnvironmentId | null,
+): (state: AppState) => T {
+  if (peerEnvironmentId === null) return selector;
+  return (state) => selector(selectEnvironmentState(state, peerEnvironmentId));
 }

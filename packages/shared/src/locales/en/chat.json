@@ -1168,5 +1168,7 @@
   "autoRoutedReason_R9": "Effort raised for this turn",
   "autoRoutedReason_sticky": "Kept the previous model",
   "autoRoutedReason_fallback": "Router failed, so the default slot was used",
-  "autoRoutedReason_classifier": "Picked by the classifier"
+  "autoRoutedReason_classifier": "Picked by the classifier",
+  "peerComputerOfflineReadOnly": "{{computer}} is offline. This thread is read-only until it reconnects.",
+  "peerComputerOfflineTranscript": "This computer is offline. The conversation will load when it reconnects."
 }
