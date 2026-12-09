@@ -329,6 +329,17 @@ export const makeDecisionRepository = Effect.gen(function* () {
       Effect.mapError(repositoryError("monthCost")),
     );
 
+  const countRequests: DecisionRepositoryShape["countRequests"] = (input) =>
+    sql<{ readonly total: number }>`
+      SELECT COUNT(*) AS total
+      FROM decision_requests
+      WHERE project_id = ${input.projectId} AND created_at >= ${input.since}
+        AND (${input.callerThreadId ?? null} IS NULL OR caller_thread_id = ${input.callerThreadId ?? null})
+    `.pipe(
+      Effect.map(([row]) => row?.total ?? 0),
+      Effect.mapError(repositoryError("countRequests")),
+    );
+
   const listRequests: DecisionRepositoryShape["listRequests"] = (
     projectId,
     cursor,
@@ -374,6 +385,7 @@ export const makeDecisionRepository = Effect.gen(function* () {
     getRequest,
     findByIdempotency,
     monthCost,
+    countRequests,
     listRequests,
   } satisfies DecisionRepositoryShape;
 });
