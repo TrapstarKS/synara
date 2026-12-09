@@ -17,6 +17,7 @@ import { AppSettingsSchema } from "../appSettings";
 import type { Thread } from "../types";
 
 import {
+  resolveClaudeCompactDisabledReason,
   accessModeModelSelectionToPersist,
   appendVoiceTranscriptToPrompt,
   autoWaitsForProviderHandoff,
@@ -3483,5 +3484,54 @@ describe("resolveComposerHighlightedItemId", () => {
     expect(
       resolveComposerHighlightedItemId({ menuOpen, highlightedItemId, items: menuItems }),
     ).toBe(expected);
+  });
+});
+
+describe("resolveClaudeCompactDisabledReason", () => {
+  const idle = {
+    canRequestNativeCompaction: true,
+    isNativeCommandDiscoveryPending: false,
+    hasLiveTurn: false,
+    isConnecting: false,
+    hasPendingRequest: false,
+    activeBackgroundTasks: null,
+  };
+
+  it("allows compaction when nothing blocks it", () => {
+    expect(resolveClaudeCompactDisabledReason(idle)).toBeNull();
+  });
+
+  it("explains active background tasks instead of failing silently", () => {
+    expect(
+      resolveClaudeCompactDisabledReason({
+        ...idle,
+        activeBackgroundTasks: { activeCount: 1, taskIds: ["task-1"], tasks: [] },
+      }),
+    ).toBe("compactBlocked_backgroundTasks");
+  });
+
+  it("keeps the earlier reasons ahead of background tasks", () => {
+    const tasks = { activeCount: 1, taskIds: ["task-1"], tasks: [] };
+    expect(
+      resolveClaudeCompactDisabledReason({
+        ...idle,
+        canRequestNativeCompaction: false,
+        isNativeCommandDiscoveryPending: true,
+        activeBackgroundTasks: tasks,
+      }),
+    ).toBe("compactBlocked_checkingCommands");
+    expect(
+      resolveClaudeCompactDisabledReason({ ...idle, canRequestNativeCompaction: false }),
+    ).toBe("compactBlocked_unavailable");
+    expect(
+      resolveClaudeCompactDisabledReason({ ...idle, isConnecting: true, activeBackgroundTasks: tasks }),
+    ).toBe("compactBlocked_waitForClaude");
+    expect(
+      resolveClaudeCompactDisabledReason({
+        ...idle,
+        hasPendingRequest: true,
+        activeBackgroundTasks: tasks,
+      }),
+    ).toBe("compactBlocked_pendingRequest");
   });
 });

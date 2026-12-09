@@ -66,6 +66,7 @@ import {
   deriveSubagentTaskEnds,
   isLatestTurnSettled,
   isProviderFileEditWorkLogEntry,
+  type ActiveBackgroundTasksState,
   type WorkLogEntry,
 } from "../session-logic";
 import { localSubagentThreadId } from "./ChatView.selectors";
@@ -2638,4 +2639,35 @@ export function resolveComposerHighlightedItemId<Item extends { readonly id: str
     return input.highlightedItemId;
   }
   return input.items[0]?.id ?? null;
+}
+
+export type ClaudeCompactDisabledReasonKey =
+  | "compactBlocked_checkingCommands"
+  | "compactBlocked_unavailable"
+  | "compactBlocked_waitForClaude"
+  | "compactBlocked_pendingRequest"
+  | "compactBlocked_backgroundTasks";
+
+/**
+ * Why "Compact now" is refused, as a `chat:` translation key. Must cover every
+ * refusal in `useClaudeContextCompaction` so the button never fails silently;
+ * pass background tasks derived with the hook's `latestTurnId`.
+ */
+export function resolveClaudeCompactDisabledReason(input: {
+  canRequestNativeCompaction: boolean;
+  isNativeCommandDiscoveryPending: boolean;
+  hasLiveTurn: boolean;
+  isConnecting: boolean;
+  hasPendingRequest: boolean;
+  activeBackgroundTasks: ActiveBackgroundTasksState | null;
+}): ClaudeCompactDisabledReasonKey | null {
+  if (!input.canRequestNativeCompaction) {
+    return input.isNativeCommandDiscoveryPending
+      ? "compactBlocked_checkingCommands"
+      : "compactBlocked_unavailable";
+  }
+  if (input.hasLiveTurn || input.isConnecting) return "compactBlocked_waitForClaude";
+  if (input.hasPendingRequest) return "compactBlocked_pendingRequest";
+  if (input.activeBackgroundTasks !== null) return "compactBlocked_backgroundTasks";
+  return null;
 }

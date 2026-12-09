@@ -119,3 +119,32 @@ it("shows a reported zero cache read without inventing missing write counts", as
   await expect.element(page.getByText("0 tokens · 0% of input")).toBeVisible();
   await expect.element(page.getByText("Last request · written")).not.toBeInTheDocument();
 });
+
+it("compact disabled with background tasks reason", async () => {
+  const usage = deriveLatestContextWindowState([
+    {
+      id: EventId.makeUnsafe("usage"),
+      kind: "context-window.updated",
+      tone: "info",
+      summary: "Usage",
+      payload: { usedTokens: 100_000, maxTokens: 200_000, usedPercent: 50 },
+      turnId: null,
+      createdAt: "2026-09-17T00:00:01Z",
+    },
+  ]).snapshot!;
+  await render(
+    <ContextWindowMeter
+      usage={usage}
+      compactAction={{
+        disabledReason: "Wait for background tasks to finish before compacting.",
+        isSubmitting: false,
+        onCompact: async () => true,
+      }}
+    />,
+  );
+  await page.getByRole("button", { name: "Context window 50% used" }).click();
+  await expect.element(page.getByRole("button", { name: "Compact now" })).toBeDisabled();
+  await expect
+    .element(page.getByText("Wait for background tasks to finish before compacting."))
+    .toBeVisible();
+});
