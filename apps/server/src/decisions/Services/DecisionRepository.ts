@@ -1,0 +1,149 @@
+import type {
+  DecisionCallerKind,
+  DecisionResolvedBy,
+  DecisionResolver,
+  DecisionSpec,
+  DecisionStatus,
+  DecisionType,
+  DecisionValue,
+} from "@synara/contracts";
+import { Schema, ServiceMap } from "effect";
+import type { Effect } from "effect";
+
+/**
+ * A row in `decision_resolvers` or `decision_requests` that could not be read
+ * or written. Corrupt JSON columns surface here, never as an untyped value.
+ */
+export class DecisionRepositoryError extends Schema.TaggedErrorClass<DecisionRepositoryError>()(
+  "DecisionRepositoryError",
+  {
+    message: Schema.String,
+    cause: Schema.optional(Schema.Defect),
+  },
+) {}
+
+/** A registered resolver. Never carries its secret; only `secretHint`. */
+export interface DecisionResolverRecord extends DecisionResolver {
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+/** One audited decision request. `contextDigest` is a sha256, never the context. */
+export interface DecisionRequestRecord {
+  readonly decisionId: string;
+  readonly projectId: string;
+  readonly callerKind: DecisionCallerKind;
+  readonly callerThreadId: string | null;
+  readonly callerAgentId: string | null;
+  readonly resolverId: string;
+  readonly type: DecisionType;
+  readonly question: string;
+  readonly spec: DecisionSpec;
+  readonly contextDigest: string;
+  readonly status: DecisionStatus;
+  readonly value: DecisionValue | null;
+  readonly probabilities: Readonly<Record<string, number>> | null;
+  readonly confidence: number | null;
+  readonly resolvedBy: DecisionResolvedBy | null;
+  readonly costNanoUsd: number;
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  readonly idempotencyKey: string | null;
+  readonly deadlineAt: string;
+  readonly createdAt: string;
+  readonly resolvedAt: string | null;
+}
+
+export type InsertDecisionRequestInput = Omit<
+  DecisionRequestRecord,
+  | "value"
+  | "probabilities"
+  | "confidence"
+  | "resolvedBy"
+  | "costNanoUsd"
+  | "inputTokens"
+  | "outputTokens"
+  | "resolvedAt"
+> & { readonly status: "pending" | "provisional" };
+
+export type InsertDecisionRequestResult =
+  | { readonly kind: "inserted" }
+  // Same (projectId, idempotencyKey) already recorded; the earlier request is returned.
+  | { readonly kind: "duplicate"; readonly existing: DecisionRequestRecord };
+
+export interface ResolveDecisionRequestInput {
+  readonly decisionId: string;
+  readonly status: Exclude<DecisionStatus, "pending">;
+  readonly value?: DecisionValue;
+  readonly probabilities?: Readonly<Record<string, number>>;
+  readonly confidence?: number;
+  readonly resolvedBy?: DecisionResolvedBy;
+  // Added to the cost already recorded (a provisional answer may have cost too).
+  readonly costNanoUsd: number;
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  readonly resolvedAt: string;
+}
+
+export type ResolveDecisionRequestResult =
+  | { readonly kind: "resolved" }
+  | { readonly kind: "already_resolved" };
+
+export interface DecisionRequestCursor {
+  readonly createdAt: string;
+  readonly decisionId: string;
+}
+
+export interface DecisionRequestPage {
+  readonly items: ReadonlyArray<DecisionRequestRecord>;
+  readonly nextCursor: DecisionRequestCursor | null;
+}
+
+export interface DecisionRepositoryShape {
+  /** Non-deleted resolvers granted to the project, enabled or not. */
+  readonly listForProject: (
+    projectId: string,
+  ) => Effect.Effect<ReadonlyArray<DecisionResolverRecord>, DecisionRepositoryError>;
+  readonly get: (
+    resolverId: string,
+  ) => Effect.Effect<DecisionResolverRecord | null, DecisionRepositoryError>;
+  /** Inserts or replaces a resolver and its project grant. Revives a soft-deleted id. */
+  readonly upsert: (
+    resolver: DecisionResolver,
+    now: string,
+  ) => Effect.Effect<void, DecisionRepositoryError>;
+  readonly softDelete: (
+    resolverId: string,
+    now: string,
+  ) => Effect.Effect<boolean, DecisionRepositoryError>;
+  readonly insertRequest: (
+    input: InsertDecisionRequestInput,
+  ) => Effect.Effect<InsertDecisionRequestResult, DecisionRepositoryError>;
+  /** First answer wins: only a `pending` or `provisional` request changes. */
+  readonly resolveRequest: (
+    input: ResolveDecisionRequestInput,
+  ) => Effect.Effect<ResolveDecisionRequestResult, DecisionRepositoryError>;
+  readonly getRequest: (
+    decisionId: string,
+  ) => Effect.Effect<DecisionRequestRecord | null, DecisionRepositoryError>;
+  readonly findByIdempotency: (
+    projectId: string,
+    idempotencyKey: string,
+  ) => Effect.Effect<DecisionRequestRecord | null, DecisionRepositoryError>;
+  /** Total nano-USD spent by a resolver on requests created at or after `monthStart`. */
+  readonly monthCost: (
+    resolverId: string,
+    monthStart: string,
+  ) => Effect.Effect<number, DecisionRepositoryError>;
+  /** Newest first, keyed by (createdAt, decisionId). */
+  readonly listRequests: (
+    projectId: string,
+    cursor: DecisionRequestCursor | null,
+    limit?: number,
+  ) => Effect.Effect<DecisionRequestPage, DecisionRepositoryError>;
+}
+
+export class DecisionRepository extends ServiceMap.Service<
+  DecisionRepository,
+  DecisionRepositoryShape
+>()("synara/decisions/Services/DecisionRepository") {}

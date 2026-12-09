@@ -83,7 +83,9 @@ test(
     let pendingUpgradeClosed;
     const rawUpstreamSockets = new Set();
     const upgradeUrls = [];
+    const upgradeHeaders = [];
     upstream.on("upgrade", (req, socket, head) => {
+      upgradeHeaders.push(req.headers);
       rawUpstreamSockets.add(socket);
       socket.once("close", () => rawUpstreamSockets.delete(socket));
       socket.on("error", () => {});
@@ -249,6 +251,47 @@ test(
       await fetch(base + "/mobile/api/status", { headers: { Cookie: bridgeCookieValue } })
     ).json();
     assert.notEqual(bridgeStatus.paired, true);
+    const bridgeSocket = (headers) => {
+      const ws = new WebSocket(base.replace("http:", "ws:") + "/mobile/peer/ws?token=forged", {
+        headers: { Origin: origin, Host: "mobile.test:8443", ...headers },
+      });
+      ws.on("error", () => {});
+      return new Promise((resolve) => {
+        ws.once("open", () => resolve(ws));
+        ws.once("unexpected-response", (_req, response) => {
+          response.resume();
+          ws.terminate();
+          resolve(response.statusCode);
+        });
+      });
+    };
+    const route = { "x-synara-peer-route": "hub" };
+    // peer route rejects phone cookie
+    assert.equal(await bridgeSocket(route), 401);
+    assert.equal(await bridgeSocket({ ...route, Cookie: cookie }), 403);
+    assert.equal(await bridgeSocket({ ...route, Cookie: `${cookie}; ${bridgeCookieValue}` }), 403);
+    assert.equal(await bridgeSocket({ Cookie: bridgeCookieValue }), 400);
+    // peer route injects scope
+    const bridged = await bridgeSocket({
+      ...route,
+      Cookie: bridgeCookieValue,
+      "x-synara-session-scope": "owner",
+      "x-forwarded-for": "203.0.113.9",
+    });
+    assert.equal(typeof bridged, "object");
+    const forwarded = upgradeHeaders.at(-1);
+    assert.equal(forwarded["x-synara-session-scope"], "peer");
+    assert.equal(forwarded["x-synara-peer-route"], "hub");
+    assert.equal(forwarded.origin, `http://127.0.0.1:${upstream.address().port}`);
+    assert.equal(forwarded.cookie, undefined);
+    assert.equal(forwarded["x-forwarded-for"], undefined);
+    const bridgedUrl = new URL(upgradeUrls.at(-1), "http://local");
+    assert.equal(bridgedUrl.pathname, "/ws");
+    assert.equal(bridgedUrl.searchParams.getAll("token").join(), "desktop-secret");
+    const bridgedEcho = once(bridged, "message");
+    bridged.send("bridge");
+    assert.equal(String((await bridgedEcho)[0]), "bridge");
+    bridged.terminate();
     if (process.platform !== "win32") {
       assert.equal((await stat(join(directory, "state.json"))).mode & 0o777, 0o600);
       assert.equal((await stat(join(directory, "admin.sock"))).mode & 0o777, 0o600);
@@ -982,5 +1025,160 @@ test(
     // Off the tailnet, renewing means a new owner code.
     assert.equal((await local.admin("/peers/renew", "POST", { id: "remote" })).status, 409);
     assert.equal((await local.admin("/peers/renew", "POST", { id: "nope" })).status, 404);
+  },
+);
+test(
+  "local bridge needs loopback and the secret, then relays frames both ways",
+  { timeout: 20_000 },
+  async (t) => {
+    const directory = createPrivateFixtureDirectory("synara-mobile-bridge-test-");
+    const peerServer = http.createServer((_req, res) => res.writeHead(404).end());
+    const peerWss = new WebSocketServer({ noServer: true });
+    const peerUpgrades = [];
+    const peerClosed = [];
+    peerServer.on("upgrade", (req, socket, head) => {
+      if (req.url !== "/mobile/peer/ws") return socket.destroy();
+      peerUpgrades.push(req.headers);
+      peerWss.handleUpgrade(req, socket, head, (ws) => {
+        ws.send("from-peer");
+        ws.on("message", (data, binary) =>
+          String(data) === "close-me" ? ws.close(4001, "done") : ws.send(data, { binary }),
+        );
+        ws.on("close", (code) => peerClosed.push(code));
+      });
+    });
+    peerServer.listen(0, "127.0.0.1");
+    await once(peerServer, "listening");
+    const peerOrigin = `http://127.0.0.1:${peerServer.address().port}`;
+    const reservation = http.createServer().listen(0, "127.0.0.1");
+    await once(reservation, "listening");
+    const port = reservation.address().port;
+    await new Promise((r) => reservation.close(r));
+    const secret = "s".repeat(43);
+    const secretFile = join(directory, "bridge-secret");
+    await writeFile(secretFile, `${secret}\n`, { mode: 0o600 });
+    await writeFile(
+      join(directory, "state.json"),
+      JSON.stringify({
+        version: 1,
+        devices: [],
+        outbox: [],
+        checkpoint: null,
+        peers: [
+          {
+            id: "peer-1",
+            name: "Peer fixture",
+            origin: peerOrigin,
+            token: "peer-device-fixture",
+            bridgeToken: "bridge-fixture",
+            expiresAt: Date.now() + 86400_000,
+          },
+        ],
+      }),
+      { mode: 0o600 },
+    );
+    const child = spawn(
+      process.execPath,
+      [fileURLToPath(new URL("../server.mjs", import.meta.url))],
+      {
+        env: {
+          ...process.env,
+          SYNARA_MOBILE_HOME: directory,
+          SYNARA_MOBILE_ORIGIN: "https://mobile.test:8443",
+          SYNARA_MOBILE_UPSTREAM: peerOrigin,
+          SYNARA_MOBILE_PORT: String(port),
+          SYNARA_MOBILE_BRIDGE_SECRET_FILE: secretFile,
+        },
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    );
+    let output = "";
+    child.stdout.on("data", (data) => (output += data));
+    child.stderr.on("data", (data) => (output += data));
+    t.after(async () => {
+      child.kill("SIGTERM");
+      if (child.exitCode === null) await once(child, "exit");
+      for (const ws of peerWss.clients) ws.terminate();
+      peerWss.close();
+      peerServer.closeAllConnections();
+      await new Promise((r) => peerServer.close(r));
+      await rm(directory, { recursive: true, force: true });
+    });
+    for (let i = 0; ; i++) {
+      if (child.exitCode !== null || i >= 400) assert.fail(output);
+      try {
+        await fetch(`http://127.0.0.1:${port}/mobile/api/status`);
+        break;
+      } catch {}
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    const open = (path, headers = {}) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${port}${path}`, { headers });
+      ws.on("error", () => {});
+      return new Promise((resolve) => {
+        // Listen before `open` resolves: the peer greets right away.
+        const firstMessage = new Promise((r) => ws.once("message", (data) => r([data])));
+        ws.once("open", () => resolve({ ws, firstMessage }));
+        ws.once("unexpected-response", (_req, response) => {
+          response.resume();
+          ws.terminate();
+          resolve(response.statusCode);
+        });
+      });
+    };
+    const withSecret = { "x-synara-bridge-secret": secret };
+    // Without the secret, or not from the desktop on loopback, the route refuses.
+    assert.equal(await open("/mobile/bridge/peer-1/ws"), 401);
+    assert.equal(
+      await open("/mobile/bridge/peer-1/ws", { "x-synara-bridge-secret": "s".repeat(42) }),
+      401,
+    );
+    assert.equal(
+      await open("/mobile/bridge/peer-1/ws", { ...withSecret, Host: "mobile.test:8443" }),
+      403,
+    );
+    assert.equal(
+      await open("/mobile/bridge/peer-1/ws", { ...withSecret, "x-forwarded-for": "203.0.113.9" }),
+      403,
+    );
+    assert.equal(
+      await open("/mobile/bridge/peer-1/ws", { ...withSecret, Origin: "https://evil.test" }),
+      403,
+    );
+    assert.equal(await open("/mobile/bridge/unknown/ws", withSecret), 404);
+    assert.equal(await open("/mobile/bridge/peer-1/x/ws", withSecret), 404);
+    assert.equal(peerUpgrades.length, 0, "refusals never reach the peer");
+    // With the secret, frames pass both ways on the peer's own bridge route.
+    const bridged = await open("/mobile/bridge/peer-1/ws", {
+      ...withSecret,
+      Cookie: "synara-mobile=local-phone",
+      "x-synara-session-scope": "owner",
+    });
+    assert.equal(typeof bridged, "object", output);
+    assert.equal(String((await bridged.firstMessage)[0]), "from-peer");
+    const forwarded = peerUpgrades.at(-1);
+    assert.equal(forwarded.cookie, "synara-bridge=bridge-fixture");
+    assert.equal(forwarded["x-synara-peer-route"], "tailnet");
+    assert.equal(forwarded.origin, peerOrigin);
+    assert.equal(forwarded.host, new URL(peerOrigin).host);
+    assert.equal(forwarded["x-synara-bridge-secret"], undefined);
+    assert.equal(forwarded["x-synara-session-scope"], undefined);
+    const echo = once(bridged.ws, "message");
+    bridged.ws.send(Buffer.from([1, 2, 3]), { binary: true });
+    const [data, binary] = await echo;
+    assert.equal(binary, true);
+    assert.deepEqual([...data], [1, 2, 3]);
+    // Closing carries an explicit code across, in both directions.
+    const closed = once(bridged.ws, "close");
+    bridged.ws.send("close-me");
+    assert.equal((await closed)[0], 4001);
+    const second = await open("/mobile/bridge/peer-1/ws", withSecret);
+    await second.firstMessage;
+    const peerSawClose = peerClosed.length;
+    second.ws.close(1000);
+    await once(second.ws, "close");
+    for (let i = 0; peerClosed.length === peerSawClose && i < 200; i++)
+      await new Promise((r) => setTimeout(r, 10));
+    assert.equal(peerClosed.at(-1), 1000);
   },
 );

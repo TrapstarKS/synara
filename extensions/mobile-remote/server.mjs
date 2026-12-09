@@ -38,6 +38,21 @@ import {
 } from "./lib/peers.mjs";
 import { ensureServe, tailnetStatus } from "./lib/tailscale.mjs";
 import {
+  BRIDGE_MAX_PAYLOAD,
+  BRIDGE_SECRET_FILE_ENV,
+  BRIDGE_SECRET_HEADER,
+  bridgePeerId,
+  bridgeSecretMatches,
+  isLoopbackAddress,
+  readBridgeSecret,
+  relayBridge,
+} from "./lib/bridge.mjs";
+import {
+  WS_PEER_ROUTE_HEADER,
+  WS_SESSION_SCOPE_HEADER,
+  WS_SESSION_SCOPE_PEER,
+} from "./lib/peer-scope.mjs";
+import {
   readHubOptions,
   hubPeerUrl,
   hubPeerRoute,
@@ -186,6 +201,17 @@ function deviceFor(req) {
     token &&
     state.devices.find(
       (device) => device.tokenHash === hash(token) && device.expiresAt > Date.now(),
+    )
+  );
+}
+/** The live bridge-only session (`kind: peer`) behind the request's bridge cookie. */
+function bridgeDeviceFor(req) {
+  const token = readCookie(req, bridgeCookieName);
+  return (
+    token &&
+    state.devices.find(
+      (entry) =>
+        entry.kind === "peer" && entry.tokenHash === hash(token) && entry.expiresAt > Date.now(),
     )
   );
 }
@@ -944,15 +970,7 @@ const server = http.createServer(async (req, res) => {
     // A computer removing this one revokes both of its sessions here (S7).
     // Only the bridge credential may ask; a phone session cannot.
     if (url.pathname === "/mobile/api/peer/self-revoke" && req.method === "POST") {
-      const token = readCookie(req, bridgeCookieName);
-      const bridge =
-        token &&
-        state.devices.find(
-          (entry) =>
-            entry.kind === "peer" &&
-            entry.tokenHash === hash(token) &&
-            entry.expiresAt > Date.now(),
-        );
+      const bridge = bridgeDeviceFor(req);
       if (!bridge) return json(res, 401, { error: "Unknown bridge credential" });
       revokeDevices(new Set([bridge.id, bridge.phoneId]), "Computer removed");
       return json(res, 200, { ok: true });
@@ -1120,9 +1138,34 @@ const server = http.createServer(async (req, res) => {
 server.on("upgrade", async (req, socket, head) => {
   // HTTP releases its error listener before asynchronous discovery and the upstream handshake.
   socket.on("error", () => socket.destroy());
-  const device = deviceFor(req);
+  const bridgePeer = bridgePeerId(req.url);
+  if (bridgePeer !== undefined) {
+    await openLocalBridge(req, socket, head, bridgePeer);
+    return;
+  }
+  // The bridge's only entry (`/mobile/peer/ws`): bridge credential and route header
+  // required, phone cookie refused; the session reaches Synara scoped as `peer`.
+  const bridgeRoute = req.url.split("?")[0] === "/mobile/peer/ws";
+  const authenticate = bridgeRoute ? bridgeDeviceFor : deviceFor;
+  const device = authenticate(req);
   const events = req.url === "/mobile/events";
-  if (
+  const peerRoute = req.headers[WS_PEER_ROUTE_HEADER];
+  if (bridgeRoute) {
+    const refusal =
+      (!publicOriginFor(req) && !fromDesktop(req)) ||
+      !safeOrigin(req) ||
+      readCookie(req, cookieName)
+        ? "403 Forbidden"
+        : !device
+          ? "401 Unauthorized"
+          : !/^[\w.:-]{1,128}$/.test(peerRoute ?? "")
+            ? "400 Bad Request"
+            : "";
+    if (refusal) {
+      socket.end(`HTTP/1.1 ${refusal}\r\nConnection: close\r\n\r\n`);
+      return;
+    }
+  } else if (
     (!publicOriginFor(req) && !fromDesktop(req)) ||
     !safeOrigin(req) ||
     !device ||
@@ -1155,7 +1198,8 @@ server.on("upgrade", async (req, socket, head) => {
     });
     return;
   }
-  const peer = selectedPeer(req);
+  // A bridge session never hops on to another computer.
+  const peer = !bridgeRoute && selectedPeer(req);
   const peerToken = peer?.token;
   let targetUrl, headers;
   if (peer) {
@@ -1186,10 +1230,18 @@ server.on("upgrade", async (req, socket, head) => {
       socket.end("HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n");
       return;
     }
-    targetUrl = new URL(req.url, targetConfig.origin);
+    targetUrl = new URL(bridgeRoute ? "/ws" : req.url, targetConfig.origin);
     targetUrl.protocol = "ws:";
     if (targetConfig.token) targetUrl.searchParams.set("token", targetConfig.token);
-    headers = proxyHeaders(req, targetConfig);
+    // Built from scratch, not proxyHeaders: no client header (cookie, scope) gets through.
+    headers = bridgeRoute
+      ? {
+          host: targetUrl.host,
+          origin: new URL(targetConfig.origin).origin,
+          [WS_SESSION_SCOPE_HEADER]: WS_SESSION_SCOPE_PEER,
+          [WS_PEER_ROUTE_HEADER]: peerRoute,
+        }
+      : proxyHeaders(req, targetConfig);
   }
   if (socket.destroyed) return;
   const target = new WebSocket(targetUrl, {
@@ -1213,7 +1265,7 @@ server.on("upgrade", async (req, socket, head) => {
     }
     // Revocation/expiry may have happened during the upstream handshake.
     if (
-      deviceFor(req)?.id !== device.id ||
+      authenticate(req)?.id !== device.id ||
       (peer && !state.peers.some((entry) => entry.id === peer.id && entry.token === peerToken))
     ) {
       target.terminate();
@@ -1259,6 +1311,98 @@ server.on("upgrade", async (req, socket, head) => {
     });
   });
 });
+const bridgeSecretFile = process.env[BRIDGE_SECRET_FILE_ENV];
+const refuseUpgrade = (socket, status) => {
+  if (!socket.writableEnded) socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\n\r\n`);
+};
+/**
+ * Local bridge (`/mobile/bridge/<peerId>/ws`), outside the public gate: only the desktop
+ * backend on loopback, holding the per-launch secret, may open it. Each client gets its own
+ * link to the peer's `/mobile/peer/ws`, authenticated with the bridge credential this
+ * companion keeps; frames pass through unparsed.
+ */
+async function openLocalBridge(req, socket, head, peerId) {
+  // fromDesktop also refuses hub mode and anything a tailnet or reverse proxy forwarded.
+  if (
+    !isLoopbackAddress(req.socket.remoteAddress) ||
+    !fromDesktop(req) ||
+    req.headers.origin !== undefined
+  ) {
+    refuseUpgrade(socket, "403 Forbidden");
+    return;
+  }
+  const presented = req.headers[BRIDGE_SECRET_HEADER];
+  const secret = await readBridgeSecret(bridgeSecretFile);
+  if (!secret || !bridgeSecretMatches(secret, presented)) {
+    refuseUpgrade(socket, "401 Unauthorized");
+    return;
+  }
+  const peer = peerId && state.peers.find((entry) => entry.id === peerId);
+  if (!peer?.bridgeToken) {
+    refuseUpgrade(socket, "404 Not Found");
+    return;
+  }
+  const bridgeToken = peer.bridgeToken;
+  let targetUrl, origin;
+  try {
+    origin = new URL(peer.origin);
+    targetUrl = new URL("/mobile/peer/ws", origin);
+  } catch {
+    refuseUpgrade(socket, "502 Bad Gateway");
+    return;
+  }
+  targetUrl.protocol = targetUrl.protocol === "https:" ? "wss:" : "ws:";
+  if (socket.destroyed) return;
+  // Built from scratch: nothing from the local client reaches the peer.
+  const target = new WebSocket(targetUrl, {
+    headers: {
+      host: origin.host,
+      origin: origin.origin,
+      cookie: `${bridgeCookieName}=${bridgeToken}`,
+      [WS_PEER_ROUTE_HEADER]: "tailnet",
+    },
+    maxPayload: BRIDGE_MAX_PAYLOAD,
+    handshakeTimeout: 10_000,
+  });
+  let upgraded = false;
+  // Once relaying, relayBridge closes the client with an explicit code instead.
+  target.on("error", () => {
+    if (!upgraded) refuseUpgrade(socket, "502 Bad Gateway");
+  });
+  target.once("unexpected-response", (request, response) => {
+    response.resume();
+    request.destroy();
+    refuseUpgrade(socket, "502 Bad Gateway");
+  });
+  socket.once("close", () => {
+    if (target.readyState !== WebSocket.OPEN) target.terminate();
+  });
+  target.once("open", () => {
+    if (socket.destroyed) {
+      target.terminate();
+      return;
+    }
+    // The computer may have been removed or re-paired during the handshake.
+    if (!state.peers.some((entry) => entry.id === peer.id && entry.bridgeToken === bridgeToken)) {
+      target.terminate();
+      refuseUpgrade(socket, "403 Forbidden");
+      return;
+    }
+    upgraded = true;
+    wss.handleUpgrade(req, socket, head, (client) => {
+      // stopPeer closes it with 1008 when the computer is removed.
+      const clients = peerSockets.get(peer.id) ?? new Set();
+      clients.add(client);
+      peerSockets.set(peer.id, clients);
+      client.on("close", () => {
+        const current = peerSockets.get(peer.id);
+        current?.delete(client);
+        if (!current?.size) peerSockets.delete(peer.id);
+      });
+      relayBridge(client, target);
+    });
+  });
+}
 const peerLinks = new Map();
 function watchPeer(peer) {
   const link = { online: false, stopped: false };
