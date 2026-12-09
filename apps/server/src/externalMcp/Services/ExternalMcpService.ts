@@ -30,6 +30,8 @@ export interface ExternalMcpVerifiedClient {
 // A verified `chat.agentes/caller` statement and the caller's bindings in its org.
 export interface ExternalMcpVerifiedCaller {
   readonly claims: ExternalMcpCallerClaims;
+  /** The integration's `required` flag; an unbound caller is only narrowed when it is set. */
+  readonly required: boolean;
   readonly bindings: ReadonlyArray<ExternalMcpBotBinding>;
 }
 
@@ -48,6 +50,7 @@ export interface ExternalMcpAuditMetadata {
   readonly projectId?: string | null;
   readonly runtimeMode?: string | null;
   readonly environment?: string | null;
+  readonly callerAgentId?: string | null;
 }
 
 export interface ExternalMcpServiceShape {

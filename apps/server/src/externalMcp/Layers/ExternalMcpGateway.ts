@@ -8,6 +8,7 @@ import {
   ExternalMcpWaitTaskInput,
   ProjectId,
   ThreadId,
+  type ExternalMcpBotBinding,
   type ExternalMcpCapability,
   type SynaraCreateThreadsResult,
 } from "@synara/contracts";
@@ -78,6 +79,7 @@ import { ExternalMcpRepository } from "../Services/ExternalMcpRepository.ts";
 import {
   ExternalMcpError,
   ExternalMcpService,
+  type ExternalMcpVerifiedCaller,
   type ExternalMcpVerifiedClient,
 } from "../Services/ExternalMcpService.ts";
 import { makeExternalMcpAuditCompletion } from "../auditCompletion.ts";
@@ -96,11 +98,80 @@ const EXTERNAL_MCP_INSTRUCTIONS =
   "This is Synara's loopback-only external integration. Call synara_overview first to discover the allowed projects (with on-disk paths), provider availability, and granted scopes. Call synara_capabilities with a projectId to choose an exact provider instanceId and model from the advertised catalog. Tools are restricted to the integration's allowed projects and scopes. Task creation is one task per stable requestId and defaults to a managed worktree with approval-required execution.";
 const MCP_MAX_BATCH_MESSAGES = 50;
 
+// The verified `chat.agentes/caller` agent behind a tools/call; null without caller identity.
+interface ExternalToolCaller {
+  readonly agentId: string;
+  readonly conn: string;
+  readonly user?: string;
+  readonly bindings: ReadonlyArray<ExternalMcpBotBinding>;
+}
+
 interface ExternalToolContext {
   readonly principal: ExternalClientPrincipal;
+  // The effective client: the integration narrowed to the caller's bindings when one is verified.
   readonly client: ExternalMcpVerifiedClient;
+  readonly caller: ExternalToolCaller | null;
   readonly jsonRpcRequestId: JsonRpcId;
   readonly assertActive: () => Effect.Effect<void, GatewayToolError>;
+}
+
+// D-94: with required identity, an agent without bindings may only ask who it is.
+const UNBOUND_CALLER_TOOLS: ReadonlySet<string> = new Set(["synara_bot_profile"]);
+const UNBOUND_CALLER_CAPABILITIES: ReadonlySet<ExternalMcpCapability> = new Set(["projects:read"]);
+
+/**
+ * Scope one tools/call runs with. Without a verified caller the integration applies unchanged.
+ * A bound caller gets integration ∩ union(binding capabilities) and the bound projects inside the
+ * grant. An unbound caller is confined (to `synara_bot_profile`, no projects) only when identity
+ * is required; optional identity keeps the integration scope, as an absent statement would.
+ */
+export function resolveExternalMcpCallerScope(
+  client: ExternalMcpVerifiedClient,
+  verified: ExternalMcpVerifiedCaller | null,
+): {
+  readonly client: ExternalMcpVerifiedClient;
+  readonly caller: ExternalToolCaller | null;
+  readonly unbound: boolean;
+} {
+  if (verified === null) return { client, caller: null, unbound: false };
+  const { claims, bindings } = verified;
+  const caller: ExternalToolCaller = {
+    agentId: claims.agent,
+    conn: claims.conn,
+    ...(claims.user ? { user: claims.user } : {}),
+    bindings,
+  };
+  if (bindings.length === 0) {
+    if (!verified.required) return { client, caller, unbound: false };
+    return {
+      client: {
+        integration: client.integration,
+        capabilities: new Set(
+          [...client.capabilities].filter((capability) =>
+            UNBOUND_CALLER_CAPABILITIES.has(capability),
+          ),
+        ),
+        allowedProjectIds: new Set(),
+      },
+      caller,
+      unbound: true,
+    };
+  }
+  const boundCapabilities = new Set(bindings.flatMap((binding) => binding.capabilities));
+  const boundProjectIds = new Set<string>(bindings.map((binding) => binding.projectId));
+  return {
+    client: {
+      integration: client.integration,
+      capabilities: new Set(
+        [...client.capabilities].filter((capability) => boundCapabilities.has(capability)),
+      ),
+      allowedProjectIds: new Set(
+        [...client.allowedProjectIds].filter((projectId) => boundProjectIds.has(projectId)),
+      ),
+    },
+    caller,
+    unbound: false,
+  };
 }
 
 type ExternalTool = McpToolEntry<ExternalToolContext, ExternalMcpCapability>;
@@ -769,8 +840,18 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
         typeof rawArgs === "object" && rawArgs !== null && !Array.isArray(rawArgs)
           ? (rawArgs as Record<string, unknown>)
           : {};
+      // ADR 0181 §4: only tools/call carries the caller statement; a rejection is a tool
+      // error (audited below), never an HTTP 401.
+      const callerCheck = yield* externalMcp.verifyCaller(client, request.params._meta).pipe(
+        Effect.map((verified) => ({ verified, error: null })),
+        Effect.catch((error) => Effect.succeed({ verified: null, error })),
+      );
+      const scope = resolveExternalMcpCallerScope(client, callerCheck.verified);
       const auditId = yield* externalMcp
-        .beginAudit(client, readAuditMetadata(toolName, args))
+        .beginAudit(client, {
+          ...readAuditMetadata(toolName, args),
+          callerAgentId: scope.caller?.agentId ?? null,
+        })
         .pipe(
           Effect.catch((error) =>
             Effect.succeed(error).pipe(
@@ -791,6 +872,31 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
         outcome: "error",
         detail: "Tool call ended before audit completion.",
       });
+      if (callerCheck.error !== null) {
+        yield* auditCompletion.complete({
+          auditId,
+          outcome: "error",
+          detail: `Caller rejected: ${callerCheck.error.code}.`,
+        });
+        return jsonRpcResult(request.id, externalErrorResult(callerCheck.error));
+      }
+      if (scope.unbound && !UNBOUND_CALLER_TOOLS.has(toolName)) {
+        yield* auditCompletion.complete({
+          auditId,
+          outcome: "error",
+          detail: "Caller has no bot binding.",
+        });
+        return jsonRpcResult(
+          request.id,
+          externalErrorResult(
+            new GatewayToolError(
+              "caller_unbound",
+              "This agent has no Synara bot binding. Ask the owner to bind it to a project.",
+            ),
+          ),
+        );
+      }
+      const effectiveClient = scope.client;
       const tool = toolsByName.get(toolName);
       if (!tool) {
         yield* auditCompletion.complete({
@@ -800,7 +906,7 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
         });
         return jsonRpcError(request.id, JSON_RPC_INVALID_PARAMS, `Unknown tool "${toolName}".`);
       }
-      if (!client.capabilities.has(tool.requiredCapability)) {
+      if (!effectiveClient.capabilities.has(tool.requiredCapability)) {
         yield* auditCompletion.complete({
           auditId,
           outcome: "error",
@@ -811,7 +917,9 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
           externalErrorResult(
             new GatewayToolError(
               "capability_denied",
-              `This integration is not authorized for ${tool.requiredCapability}.`,
+              scope.caller === null
+                ? `This integration is not authorized for ${tool.requiredCapability}.`
+                : `This agent's bot bindings do not grant ${tool.requiredCapability}.`,
             ),
           ),
         );
@@ -826,7 +934,8 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
           integrationId: client.integration.integrationId,
           name: client.integration.name,
         },
-        client,
+        client: effectiveClient,
+        caller: scope.caller,
         jsonRpcRequestId: request.id,
         assertActive,
       };

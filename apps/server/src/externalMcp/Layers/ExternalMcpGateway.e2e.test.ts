@@ -1,3 +1,4 @@
+import { createHmac } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -10,7 +11,13 @@ import type {
   OrchestrationThreadShell,
   ServerProviderStatus,
 } from "@synara/contracts";
-import { MessageId, ProjectId, TurnId } from "@synara/contracts";
+import {
+  MessageId,
+  ProjectId,
+  TurnId,
+  type ExternalMcpCapability,
+  type ExternalMcpUpsertBotBindingInput,
+} from "@synara/contracts";
 import { allowedExternalMcpTools } from "@synara/shared/externalMcpToolAccess";
 import { Effect, Fiber, Layer, Option, Stream } from "effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
@@ -877,6 +884,309 @@ describe("external MCP gateway stdio flow", () => {
         const unknown = yield* waitWith({ threadId, messageId: "unknown-message" });
         expect(JSON.stringify(unknown.body)).toContain("message_not_found");
       }).pipe(Effect.provide(testLayer)),
+    );
+  });
+});
+
+describe("external MCP gateway caller identity (BOT-95)", () => {
+  const ISSUER = "https://bots.traphub.xyz";
+  const AUDIENCE = "hub.example.test";
+  const ORG = "org-pessoal";
+  const AWS = ProjectId.makeUnsafe("project-aws");
+  const ABC = ProjectId.makeUnsafe("project-abc");
+
+  const shell = (id: ProjectId, title: string): OrchestrationProjectShell => ({
+    ...projectShell(`/tmp/${id}`),
+    id,
+    title,
+  });
+  const projects = [shell(AWS, "AWS"), shell(ABC, "AnimeBrainrotCard")];
+
+  const snapshotLayer = Layer.succeed(ProjectionSnapshotQuery, {
+    getShellSnapshot: () =>
+      Effect.succeed({ snapshotSequence: 1, projects, threads: [], updatedAt: NOW }),
+    getProjectShellById: (projectId: string) =>
+      Effect.succeed(Option.fromNullishOr(projects.find((project) => project.id === projectId))),
+    getThreadShellById: () => Effect.succeed(Option.none()),
+    getThreadDetailById: () => Effect.succeed(Option.none()),
+  } as never);
+  const discoveryLayer = Layer.succeed(ProviderDiscoveryService, {
+    listModels: ({ provider }: { readonly provider: string }) =>
+      Effect.succeed({
+        models: provider === "codex" ? [{ slug: "gpt-5.5", name: "GPT-5.5" }] : [],
+        source: "test",
+      }),
+  } as never);
+  const healthStatuses = [
+    {
+      provider: "codex",
+      instanceId: "codex",
+      driver: "codex",
+      status: "ready",
+      available: true,
+      authStatus: "authenticated",
+      checkedAt: NOW,
+    },
+  ] as unknown as ReadonlyArray<ServerProviderStatus>;
+  const healthLayer = Layer.succeed(ProviderHealth, {
+    getStatuses: Effect.succeed(healthStatuses),
+    refresh: Effect.succeed(healthStatuses),
+    updateProvider: () => Effect.die("not used"),
+    streamChanges: Stream.empty,
+  } as never);
+  const configLayer = Layer.succeed(ServerConfig, {
+    baseDir: "/tmp/synara-caller-e2e",
+    worktreesDir: "/tmp/synara-caller-e2e/worktrees",
+    host: "127.0.0.1",
+    publicUrl: undefined,
+  } as never);
+
+  const makeLayer = () => {
+    const persistence = SqlitePersistenceMemory;
+    const repositoryLayer = ExternalMcpRepositoryLive.pipe(Layer.provideMerge(persistence));
+    // Fresh per test, so no secret outlives its test.
+    const secretLayer = Layer.sync(ServerSecretStore, () => {
+      const secrets = new Map<string, Uint8Array>();
+      return {
+        get: (name: string) => Effect.succeed(secrets.get(name) ?? null),
+        set: (name: string, value: Uint8Array) => Effect.sync(() => void secrets.set(name, value)),
+        getOrCreateRandom: () => Effect.die("not used"),
+        remove: (name: string) => Effect.sync(() => void secrets.delete(name)),
+      };
+    });
+    const serviceLayer = ExternalMcpServiceLive.pipe(
+      Layer.provideMerge(repositoryLayer),
+      Layer.provide(snapshotLayer),
+      Layer.provide(configLayer),
+      Layer.provide(discoveryLayer),
+      Layer.provide(healthLayer),
+      Layer.provide(ServerSettingsService.layerTest()),
+      Layer.provide(secretLayer),
+    );
+    const gatewayLayer = ExternalMcpGatewayLive.pipe(
+      Layer.provideMerge(serviceLayer),
+      Layer.provideMerge(repositoryLayer),
+      Layer.provide(snapshotLayer),
+      Layer.provide(Layer.succeed(OrchestrationEngineService, {} as never)),
+      Layer.provide(Layer.succeed(GitCore, {} as never)),
+      Layer.provide(discoveryLayer),
+      Layer.provide(healthLayer),
+      Layer.provide(ServerSettingsService.layerTest()),
+      Layer.provide(Layer.succeed(ProjectionTurnRepository, {} as never)),
+      Layer.provide(AgentGatewayOperationRepositoryLive.pipe(Layer.provideMerge(persistence))),
+      Layer.provide(configLayer),
+    );
+    return Layer.mergeAll(gatewayLayer, persistence);
+  };
+
+  const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
+  let jtiCounter = 0;
+  const callerMeta = (secret: string, agent: string) => {
+    const iat = Math.floor(Date.now() / 1000);
+    jtiCounter += 1;
+    const unsigned = `${encode({ alg: "HS256", typ: "JWT" })}.${encode({
+      iss: ISSUER,
+      aud: AUDIENCE,
+      org: ORG,
+      agent,
+      conn: "conn-1",
+      iat,
+      exp: iat + 60,
+      jti: `caller-e2e-${jtiCounter}`,
+      channel: "extra-claim-is-ignored",
+    })}`;
+    const signature = createHmac("sha256", Buffer.from(secret, "utf8"))
+      .update(unsigned)
+      .digest("base64url");
+    return { "chat.agentes/caller": `${unsigned}.${signature}` };
+  };
+
+  const binding = (
+    integrationId: string,
+    callerAgentId: string,
+    projectId: ProjectId,
+    capabilities: ReadonlyArray<ExternalMcpCapability>,
+  ): ExternalMcpUpsertBotBindingInput => {
+    const off = { state: "off", expiresAt: null } as const;
+    return {
+      integrationId,
+      callerOrg: ORG,
+      callerAgentId,
+      agentLabel: callerAgentId,
+      projectId,
+      capabilities: [...capabilities],
+      writeGrants: { tasks: off, interrupt: off, automations: off, memory: off },
+      runtimeCeiling: "approval-required",
+      envCeiling: "worktree",
+      defaults: {},
+      threadTitleTemplate: "Bot {key}",
+      docPaths: [],
+      ownerNotes: "",
+    };
+  };
+
+  it("scopes each tools/call to the verified caller's bindings and audits the agent", async () => {
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const service = yield* ExternalMcpService;
+        const gateway = yield* ExternalMcpGateway;
+        const sql = yield* SqlClient.SqlClient;
+        for (const project of projects) {
+          yield* sql`
+            INSERT INTO projection_projects (
+              project_id, title, workspace_root, scripts_json, created_at, updated_at, deleted_at
+            ) VALUES (
+              ${project.id}, ${project.title}, ${project.workspaceRoot}, '[]', ${NOW}, ${NOW}, NULL
+            )
+          `;
+        }
+        const grant: ExternalMcpCapability[] = [
+          "projects:read",
+          "tasks:create",
+          "tasks:read",
+          "tasks:wait",
+        ];
+        const issued = yield* service.createIntegration({
+          name: "agentes.chat",
+          projectIds: [AWS, ABC],
+          capabilities: grant,
+          expiresInDays: 30,
+        });
+        const integrationId = issued.integration.integrationId;
+        const credential = "syn_mcp_v1_caller-e2e-secret";
+        yield* service.pair(issued.pairingCode, credential);
+        yield* service.upsertBotBinding(binding(integrationId, "agent-bcb", ABC, grant));
+        yield* service.upsertBotBinding(
+          binding(integrationId, "agent-radar", AWS, ["projects:read"]),
+        );
+        const call = (
+          id: string,
+          name: string,
+          args: Record<string, unknown>,
+          meta?: Record<string, unknown>,
+        ) =>
+          gateway.handlePost({
+            authorizationHeader: `Bearer ${credential}`,
+            body: {
+              jsonrpc: "2.0",
+              id,
+              method: "tools/call",
+              params: { ...(meta ? { _meta: meta } : {}), name, arguments: args },
+            },
+          });
+        const allowedProjects = (response: { readonly body?: unknown }) =>
+          (
+            toolPayload(response.body as Record<string, unknown>).projects as Array<{
+              projectId: string;
+            }>
+          )
+            .map((project) => project.projectId)
+            .toSorted();
+
+        // Without caller identity the integration applies unchanged, statement or not.
+        expect(allowedProjects(yield* call("plain", "synara_list_allowed_projects", {}))).toEqual(
+          [ABC, AWS].toSorted(),
+        );
+
+        const { generatedSecret } = yield* service.setCallerIdentity(integrationId, {
+          required: true,
+          issuer: ISSUER,
+          audience: AUDIENCE,
+          org: ORG,
+        });
+        const secret = generatedSecret!;
+
+        // initialize and tools/list never carry the statement: no rejection, no per-agent cut.
+        const listed = yield* gateway.handlePost({
+          authorizationHeader: `Bearer ${credential}`,
+          body: { jsonrpc: "2.0", id: "list", method: "tools/list", params: {} },
+        });
+        expect(
+          (listed.body as { result: { tools: Array<{ name: string }> } }).result.tools.map(
+            (tool) => tool.name,
+          ),
+        ).toContain("synara_create_task");
+
+        // A missing statement is a tool error, not HTTP 401.
+        const missing = yield* call("missing", "synara_list_allowed_projects", {});
+        expect(missing.status).toBe(200);
+        expect(JSON.stringify(missing.body)).toContain("caller_required");
+        expect(JSON.stringify(missing.body)).toContain('"isError":true');
+
+        // Radar: AWS read-only binding.
+        const radarCreate = yield* call(
+          "radar-create",
+          "synara_create_task",
+          { requestId: "radar-1", projectId: AWS, prompt: "x" },
+          callerMeta(secret, "agent-radar"),
+        );
+        expect(JSON.stringify(radarCreate.body)).toContain("capability_denied");
+        const radarAbc = yield* call(
+          "radar-abc",
+          "synara_capabilities",
+          { projectId: ABC },
+          callerMeta(secret, "agent-radar"),
+        );
+        expect(JSON.stringify(radarAbc.body)).toContain("project_denied");
+        expect(
+          allowedProjects(
+            yield* call(
+              "radar-list",
+              "synara_list_allowed_projects",
+              {},
+              callerMeta(secret, "agent-radar"),
+            ),
+          ),
+        ).toEqual([AWS]);
+
+        // BCB: ABC binding with the full grant.
+        const bcbAbc = yield* call(
+          "bcb-abc",
+          "synara_capabilities",
+          { projectId: ABC },
+          callerMeta(secret, "agent-bcb"),
+        );
+        expect(JSON.stringify(bcbAbc.body)).not.toContain('"isError":true');
+        expect(toolPayload(bcbAbc.body as Record<string, unknown>).providers).toBeDefined();
+        const bcbAws = yield* call(
+          "bcb-aws",
+          "synara_capabilities",
+          { projectId: AWS },
+          callerMeta(secret, "agent-bcb"),
+        );
+        expect(JSON.stringify(bcbAws.body)).toContain("project_denied");
+
+        // D-94: an unbound agent gets nothing but synara_bot_profile.
+        const unbound = yield* call(
+          "unbound",
+          "synara_list_allowed_projects",
+          {},
+          callerMeta(secret, "agent-unbound"),
+        );
+        expect(JSON.stringify(unbound.body)).toContain("caller_unbound");
+
+        // A replayed statement is rejected.
+        const replayedMeta = callerMeta(secret, "agent-bcb");
+        yield* call("replay-1", "synara_list_allowed_projects", {}, replayedMeta);
+        const replayed = yield* call("replay-2", "synara_list_allowed_projects", {}, replayedMeta);
+        expect(JSON.stringify(replayed.body)).toContain("caller_required");
+
+        const audit = yield* sql<{
+          readonly tool: string;
+          readonly callerAgentId: string | null;
+          readonly detail: string | null;
+        }>`
+          SELECT tool, caller_agent_id AS "callerAgentId", detail
+          FROM external_mcp_audit_log
+          ORDER BY created_at ASC, audit_id ASC
+        `;
+        const agents = audit.map((row) => row.callerAgentId);
+        expect(agents.filter((agent) => agent === "agent-radar")).toHaveLength(3);
+        expect(agents.filter((agent) => agent === "agent-bcb")).toHaveLength(3);
+        expect(agents).toContain("agent-unbound");
+        expect(audit.filter((row) => row.detail?.includes("caller_required"))).toHaveLength(2);
+        expect(JSON.stringify(audit)).not.toContain(secret);
+      }).pipe(Effect.provide(makeLayer())),
     );
   });
 });

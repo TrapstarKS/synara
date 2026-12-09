@@ -536,6 +536,7 @@ export const makeExternalMcpService = Effect.gen(function* () {
           projectId: metadata.projectId ?? null,
           runtimeMode: metadata.runtimeMode ?? null,
           environment: metadata.environment ?? null,
+          callerAgentId: metadata.callerAgentId ?? null,
           now: nowDate.toISOString(),
           windowId,
           rateLimitAuditId: `mcp_rate_${client.integration.integrationId}_${windowId}`,
@@ -877,6 +878,7 @@ export const makeExternalMcpService = Effect.gen(function* () {
         .pipe(Effect.mapError(repositoryFailure("Could not read bot bindings.")));
       return {
         claims: result.claims,
+        required: callerConfig.required,
         bindings: bindings.filter((binding) => binding.callerOrg === result.claims.org),
       };
     });
