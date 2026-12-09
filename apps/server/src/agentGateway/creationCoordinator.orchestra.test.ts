@@ -7,6 +7,7 @@ import {
   type SynaraCreateThreadsInput,
 } from "@synara/contracts";
 import { Effect, Layer, Option } from "effect";
+import * as SqlClient from "effect/unstable/sql/SqlClient";
 
 import type { ServerConfigShape } from "../config.ts";
 import type { GitCoreShape } from "../git/Services/GitCore.ts";
@@ -164,12 +165,15 @@ const delegate = Effect.fn(function* (options: {
   readonly orchestrator: Partial<OrchestrationThreadShell>;
   readonly isolation?: OrchestraDelegationIsolation;
   readonly requests?: number;
+  /** Delegate again from an earlier case's orchestrator. */
+  readonly callerId?: string;
+  readonly requestId?: string;
 }) {
   const operationRepository = yield* AgentGatewayOperationRepository;
   const commands: OrchestrationCommand[] = [];
   const pins: unknown[] = [];
   orchestratorCount += 1;
-  const callerId = `orchestrator-${orchestratorCount}`;
+  const callerId = options.callerId ?? `orchestrator-${orchestratorCount}`;
   const orchestrator = {
     ...callerShell(callerId, null),
     orchestraWorker: WORKER,
@@ -222,7 +226,7 @@ const delegate = Effect.fn(function* (options: {
     requireThreadShell: () => Effect.succeed(orchestrator),
   });
   const input: typeof SynaraCreateThreadsInput.Type = {
-    requestId: "delegate-1",
+    requestId: options.requestId ?? "delegate-1",
     resumeCreatorOnComplete: true,
     threads: [
       {
@@ -365,6 +369,136 @@ it.layer(AgentGatewayOperationRepositoryLive.pipe(Layer.provideMerge(SqlitePersi
         });
         assert.include(JSON.stringify(results[0]), "Orchestra workers cannot create threads");
         assert.deepEqual(commands, []);
+      }),
+    );
+  },
+);
+
+/** Project a worker whose only turn has completed, which frees its slot. */
+const finishWorker = Effect.fn(function* (orchestratorId: string, workerId: string) {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`
+    INSERT INTO projection_threads (
+      thread_id, project_id, title, model_selection_json, latest_turn_id, created_at, updated_at,
+      source_thread_id, orchestra_role
+    ) VALUES (
+      ${workerId}, ${PROJECT_ID}, 'Worker', ${JSON.stringify(WORKER)}, 'worker-turn', ${NOW}, ${NOW},
+      ${orchestratorId}, 'worker'
+    )
+  `;
+  yield* sql`
+    INSERT INTO projection_turns (thread_id, turn_id, state, requested_at, checkpoint_files_json)
+    VALUES (${workerId}, 'worker-turn', 'completed', ${NOW}, '[]')
+  `;
+});
+
+/** A message on the orchestrator strictly after every delegation recorded so far. */
+const postMessage = Effect.fn(function* (
+  orchestratorId: string,
+  dispatchOrigin: "user" | "agent" | null,
+) {
+  const sql = yield* SqlClient.SqlClient;
+  const [latest] = yield* sql<{ readonly createdAt: string }>`
+    SELECT MAX(created_at) AS "createdAt"
+    FROM agent_gateway_operations
+    WHERE caller_thread_id = ${orchestratorId}
+  `;
+  const createdAt = new Date(Date.parse(latest!.createdAt) + 1).toISOString();
+  yield* sql`
+    INSERT INTO projection_thread_messages (
+      message_id, thread_id, role, text, is_streaming, created_at, updated_at, dispatch_origin
+    ) VALUES (
+      ${`message-${createdAt}-${dispatchOrigin}`}, ${orchestratorId}, 'user', 'Next', 0,
+      ${createdAt}, ${createdAt}, ${dispatchOrigin}
+    )
+  `;
+});
+
+it.layer(AgentGatewayOperationRepositoryLive.pipe(Layer.provideMerge(SqlitePersistenceMemory)))(
+  "Orchestra delegation ceilings",
+  (it) => {
+    /** Delegate `count` times from one orchestrator, finishing each worker when asked. */
+    const delegateMany = Effect.fn(function* (
+      callerId: string,
+      count: number,
+      options: { readonly finish: boolean; readonly prefix: string },
+    ) {
+      const outcomes: Array<{ readonly result: McpToolCallResult | undefined; created: number }> =
+        [];
+      for (let index = 0; index < count; index += 1) {
+        const { results, commands } = yield* delegate({
+          orchestrator: {},
+          callerId,
+          requestId: `${options.prefix}-${index}`,
+        });
+        const created = commands.filter((command) => command.type === "thread.create").length;
+        outcomes.push({ result: results[0], created });
+        if (options.finish && results[0]?.isError !== true) {
+          yield* finishWorker(callerId, resultJson(results[0]).threadIds[0]!);
+        }
+      }
+      return outcomes;
+    });
+
+    it.effect("a third concurrent worker is refused", () =>
+      Effect.gen(function* () {
+        const outcomes = yield* delegateMany("ceiling-concurrent", 3, {
+          finish: false,
+          prefix: "concurrent",
+        });
+        assert.notEqual(outcomes[0]!.result?.isError, true);
+        assert.notEqual(outcomes[1]!.result?.isError, true);
+        const refused = JSON.stringify(outcomes[2]!.result);
+        assert.equal(outcomes[2]!.result?.isError, true);
+        assert.include(refused, "concurrency_limited");
+        assert.include(
+          refused,
+          "Orchestra limit reached (2 running / 2 this request). Integrate results or do the work yourself.",
+        );
+        assert.equal(outcomes[2]!.created, 0);
+      }),
+    );
+
+    it.effect("a finished worker frees its slot", () =>
+      Effect.gen(function* () {
+        const callerId = "ceiling-freed";
+        const [first] = yield* delegateMany(callerId, 2, { finish: false, prefix: "freed" });
+        yield* finishWorker(callerId, resultJson(first!.result).threadIds[0]!);
+        const [third] = yield* delegateMany(callerId, 1, { finish: false, prefix: "freed-next" });
+        assert.notEqual(third!.result?.isError, true, JSON.stringify(third!.result));
+        assert.equal(third!.created, 1);
+      }),
+    );
+
+    it.effect("the fifth delegation for one user message is refused", () =>
+      Effect.gen(function* () {
+        const callerId = "ceiling-total";
+        const outcomes = yield* delegateMany(callerId, 5, { finish: true, prefix: "total" });
+        for (const outcome of outcomes.slice(0, 4)) {
+          assert.notEqual(outcome.result?.isError, true, JSON.stringify(outcome.result));
+        }
+        const refused = JSON.stringify(outcomes[4]!.result);
+        assert.equal(outcomes[4]!.result?.isError, true);
+        assert.include(refused, "creation_limit_exceeded");
+        assert.include(refused, "Orchestra limit reached (0 running / 4 this request).");
+        assert.equal(outcomes[4]!.created, 0);
+      }),
+    );
+
+    it.effect("a new user message resets the total", () =>
+      Effect.gen(function* () {
+        const callerId = "ceiling-reset";
+        yield* delegateMany(callerId, 4, { finish: true, prefix: "reset" });
+        // An automatic continuation is not a user message: the budget is still spent.
+        yield* postMessage(callerId, "agent");
+        const [continued] = yield* delegateMany(callerId, 1, { finish: true, prefix: "agent" });
+        assert.equal(continued!.result?.isError, true);
+        assert.include(JSON.stringify(continued!.result), "4 this request");
+
+        yield* postMessage(callerId, "user");
+        const [next] = yield* delegateMany(callerId, 1, { finish: true, prefix: "user" });
+        assert.notEqual(next!.result?.isError, true, JSON.stringify(next!.result));
+        assert.equal(next!.created, 1);
       }),
     );
   },
