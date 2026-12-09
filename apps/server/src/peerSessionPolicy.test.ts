@@ -7,16 +7,19 @@ import {
   OrchestrationCommand,
   WS_METHODS,
 } from "@synara/contracts";
-import type { Schema } from "effect";
+import { Effect, Exit, type Schema } from "effect";
 import { describe, expect, it } from "vitest";
 
 import {
   isPeerCommandTypeAllowed,
   isPeerMethodAllowed,
+  PEER_COMMAND_DENIED_MESSAGE,
   PEER_COMMAND_TYPE_ACCESS,
   PEER_ORCHESTRATION_METHOD_ACCESS,
   PEER_WS_METHOD_ACCESS,
+  requirePeerCommandTypeAllowed,
 } from "./peerSessionPolicy";
+import { CurrentWsSessionRole, type WsSessionRole } from "./wsConnectionSessions";
 
 describe("peerSessionPolicy", () => {
   it("every ws method is classified", () => {
@@ -92,6 +95,47 @@ describe("peerSessionPolicy", () => {
     for (const type of ["unknown.type", "", "toString", "__proto__", "constructor"]) {
       expect(isPeerCommandTypeAllowed(type), type).toBe(false);
     }
+  });
+
+  describe("dispatchCommand guard", () => {
+    const run = (role: WsSessionRole, type: string) =>
+      Effect.runSyncExit(
+        requirePeerCommandTypeAllowed({ type }).pipe(
+          Effect.provideService(CurrentWsSessionRole, role),
+        ),
+      );
+    const allowed = Object.entries(PEER_COMMAND_TYPE_ACCESS)
+      .filter(([, access]) => access === "allow")
+      .map(([type]) => type);
+    const denied = Object.entries(PEER_COMMAND_TYPE_ACCESS)
+      .filter(([, access]) => access === "deny")
+      .map(([type]) => type);
+
+    it.each(allowed)("peer may dispatch %s", (type) => {
+      expect(Exit.isSuccess(run("peer", type))).toBe(true);
+    });
+
+    it.each(["project", "space", "thread", "unknown"])(
+      "peer is refused every denied %s.* type",
+      (group) => {
+        const types =
+          group === "unknown"
+            ? ["unknown.type", "__proto__", ""]
+            : denied.filter((type) => type.startsWith(`${group}.`));
+        expect(types.length).toBeGreaterThan(0);
+        for (const type of types) {
+          const exit = run("peer", type);
+          expect(Exit.isFailure(exit), type).toBe(true);
+          expect(JSON.stringify(exit), type).toContain(PEER_COMMAND_DENIED_MESSAGE);
+        }
+      },
+    );
+
+    it("owner and client are not narrowed", () => {
+      for (const role of ["owner", "client"] as const) {
+        for (const type of denied) expect(Exit.isSuccess(run(role, type)), type).toBe(true);
+      }
+    });
   });
 });
 

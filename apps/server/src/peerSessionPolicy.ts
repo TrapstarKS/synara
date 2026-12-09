@@ -1,4 +1,12 @@
-import { ORCHESTRATION_WS_METHODS, WS_METHODS, type OrchestrationCommand } from "@synara/contracts";
+import {
+  ORCHESTRATION_WS_METHODS,
+  WS_METHODS,
+  WsRpcError,
+  type OrchestrationCommand,
+} from "@synara/contracts";
+import { Effect } from "effect";
+
+import { CurrentWsSessionRole } from "./wsConnectionSessions";
 
 /**
  * Method policy for `peer` sessions (a paired computer's bridge), decision D5.
@@ -394,4 +402,18 @@ export function isPeerCommandTypeAllowed(type: string): boolean {
   return Object.hasOwn(PEER_COMMAND_TYPE_ACCESS, type)
     ? PEER_COMMAND_TYPE_ACCESS[type as keyof typeof PEER_COMMAND_TYPE_ACCESS] === "allow"
     : false;
+}
+
+export const PEER_COMMAND_DENIED_MESSAGE = "This command is not available to a paired computer.";
+
+/**
+ * dispatchCommand guard (DEV-25): the connection-pinned role decides, never the
+ * payload. Only `peer` sessions are narrowed; owner and client pass unchanged.
+ */
+export function requirePeerCommandTypeAllowed(command: { readonly type: string }) {
+  return Effect.gen(function* () {
+    if ((yield* CurrentWsSessionRole) === "peer" && !isPeerCommandTypeAllowed(command.type)) {
+      return yield* Effect.fail(new WsRpcError({ message: PEER_COMMAND_DENIED_MESSAGE }));
+    }
+  });
 }

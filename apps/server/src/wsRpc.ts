@@ -325,6 +325,7 @@ import {
   streamExternalCliSessions,
   type ExternalCliSessionsDeps,
 } from "./wsOwnerOnly";
+import { requirePeerCommandTypeAllowed } from "./peerSessionPolicy";
 import {
   makeExternalCliSessionScanner,
   ownedSessionIdsFromBindings,
@@ -1899,6 +1900,7 @@ const makeWsRpcHandlersLayer = () =>
         [ORCHESTRATION_WS_METHODS.dispatchCommand]: (command) =>
           rpcEffect(
             Effect.gen(function* () {
+              yield* requirePeerCommandTypeAllowed(command);
               const principal = yield* CurrentManagedAttachmentPrincipal;
               if (
                 principal.ownerId.startsWith("remote-device:") &&
