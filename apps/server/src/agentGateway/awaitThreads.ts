@@ -34,6 +34,7 @@ import {
 import { mcpToolResultJson } from "./protocol.ts";
 import { compactSummary } from "./threadReadTools.ts";
 import { renderThreadResultData } from "./threadSummary.ts";
+import { makeOrchestraChildStateReader, orchestraStateNote } from "./orchestraChildState.ts";
 import { errorText } from "./toolInput.ts";
 import {
   GatewayToolError,
@@ -258,6 +259,7 @@ export const makeAwaitThreads = (input: {
       repository: input.completionRepository,
     });
     const pinTarget = yield* makeThreadTargetPinner(input);
+    const orchestraChildState = yield* makeOrchestraChildStateReader;
 
     const tool: ToolEntry = {
       requiredCapability: "thread:write",
@@ -554,6 +556,28 @@ export const makeAwaitThreads = (input: {
           const caller = Option.getOrNull(yield* input.snapshotQuery.getThreadShellById(threadId));
           if (!caller) return;
           const auto = awaitIsAuto(row.requestJson);
+          // ORQ-27: Orchestra workers report a typed end state and Synara's reason.
+          const workerOutcomes = new Map<string, { state: string; note: string }>();
+          for (const target of savedTargets) {
+            if (!target.result) continue;
+            const child = Option.getOrNull(
+              yield* input.snapshotQuery.getThreadShellById(target.result.threadId),
+            );
+            if (child?.orchestraRole !== "worker") continue;
+            const state = yield* orchestraChildState(target.result);
+            workerOutcomes.set(target.result.threadId, {
+              state,
+              note: orchestraStateNote(state, target.result.summary),
+            });
+          }
+          const workerNotes = [...workerOutcomes].map(
+            ([childId, outcome]) =>
+              `Orchestra worker ${childId} ended ${outcome.state}: ${outcome.note}`,
+          );
+          const withWorkerState = <T extends { readonly threadId: string }>(entry: T) => {
+            const outcome = workerOutcomes.get(entry.threadId);
+            return outcome ? { ...entry, orchestraState: outcome.state } : entry;
+          };
           const userWroteAfter = (yield* guard.userWroteAfter(
             threadId,
             preconditionFor(row, callerTurnId),
@@ -571,18 +595,19 @@ export const makeAwaitThreads = (input: {
           const text = titles
             ? [
                 "Synara child thread update: one or more threads you created finished. Review the outcomes below and continue the existing user-authorized task. Synara keeps notifying you as the remaining children finish; do not poll or register waits for them. Use synara_orchestrator_status or synara_read_thread for more detail.",
+                ...workerNotes,
                 ...userWroteAfter,
                 renderThreadResultData(
                   JSON.stringify(
                     savedTargets.map((target) =>
                       target.result
-                        ? {
+                        ? withWorkerState({
                             threadId: target.result.threadId,
                             title: titles.get(target.result.threadId) ?? null,
                             state: target.result.state,
                             summary: compactSummary(target.result.summary),
                             error: target.result.error,
-                          }
+                          })
                         : {
                             threadId: target.pin.threadId,
                             title: titles.get(target.pin.threadId) ?? null,
@@ -609,12 +634,14 @@ export const makeAwaitThreads = (input: {
                         "This was an until=any wait: targets listed as pending are still running. Register a new synara_await_threads wait for them if you still need their results.",
                       ]
                     : []),
+                  ...workerNotes,
                   ...userWroteAfter,
                   renderThreadResultData(
                     JSON.stringify(
-                      savedTargets.map(
-                        (target) =>
-                          target.result ?? { threadId: target.pin.threadId, state: "pending" },
+                      savedTargets.map((target) =>
+                        target.result
+                          ? withWorkerState(target.result)
+                          : { threadId: target.pin.threadId, state: "pending" },
                       ),
                     ),
                   ),

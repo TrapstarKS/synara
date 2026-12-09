@@ -32,6 +32,7 @@ import {
   ORCHESTRA_INLINE_WAIT_MAX_MS,
   type OrchestraInlineWait,
 } from "./orchestraInlineWait.ts";
+import { ORCHESTRA_STATE_NOTES } from "./orchestraChildState.ts";
 import { UNTRUSTED_CHILD_OUTPUT_HEADER } from "./orchestraResult.ts";
 import { mcpToolResultJson } from "./protocol.ts";
 import type { ToolContext } from "./toolRuntime.ts";
@@ -93,7 +94,9 @@ const harness = (prefix: string, childCount = 1) =>
         archivedAt: null,
         deletedAt: null,
         createdAt: now,
-        ...(child ? { creationSource: "synara_mcp", sourceThreadId: caller } : {}),
+        ...(child
+          ? { creationSource: "synara_mcp", sourceThreadId: caller, orchestraRole: "worker" }
+          : {}),
         session: { status: "running" },
         messages: [],
         latestTurn: {
@@ -146,6 +149,65 @@ const harness = (prefix: string, childCount = 1) =>
       createdAt: now,
       pins: children.map((id) => ({ threadId: id, runId: null, messageId: request(id) })),
     });
+    let eventVersion = 0;
+    const event = (
+      id: ThreadId,
+      type: string,
+      payload: Record<string, unknown>,
+      commandId: string | null = null,
+    ) =>
+      Effect.gen(function* () {
+        eventVersion += 1;
+        yield* sql`
+          INSERT INTO orchestration_events (event_id, aggregate_kind, stream_id, stream_version,
+            event_type, occurred_at, command_id, actor_kind, payload_json, metadata_json)
+          VALUES (${`${id}:event:${eventVersion}`}, 'thread', ${id}, ${eventVersion}, ${type},
+            ${now}, ${commandId}, ${commandId === null ? "server" : "client"},
+            ${JSON.stringify(payload)}, '{}')
+        `;
+      });
+    /** The worker run stops (no native completion): interrupted with partial output. */
+    const stop = (id: ThreadId, partialText: string) =>
+      Effect.gen(function* () {
+        const turn = Option.getOrThrow(
+          yield* projectionTurns.getByTurnId({ threadId: id, turnId: run(id) }),
+        );
+        yield* projectionTurns.upsertByTurnId({ ...turn, state: "interrupted", completedAt: now });
+        const thread = threads.get(id)!;
+        threads.set(id, {
+          ...thread,
+          session: { status: "ready" },
+          latestTurn: { ...thread.latestTurn!, state: "interrupted", completedAt: now },
+          messages: [
+            {
+              id: MessageId.makeUnsafe(`${id}:partial`),
+              role: "assistant",
+              text: partialText,
+              turnId: run(id),
+              streaming: false,
+              source: "native",
+              createdAt: now,
+              updatedAt: now,
+            },
+          ],
+        } as unknown as OrchestrationThread);
+      });
+    /** The worker never got a provider run: its session failed to start. */
+    const failStart = (id: ThreadId, error: string) =>
+      Effect.gen(function* () {
+        yield* sql`DELETE FROM projection_turns WHERE thread_id = ${id}`;
+        yield* event(id, "thread.turn-start-requested", { threadId: id, messageId: request(id) });
+        yield* event(id, "thread.session-set", {
+          threadId: id,
+          session: { status: "error", lastError: error },
+        });
+        const thread = threads.get(id)!;
+        threads.set(id, {
+          ...thread,
+          session: { status: "error", lastError: error },
+          latestTurn: null,
+        } as unknown as OrchestrationThread);
+      });
     const finish = (id: ThreadId, text: string) =>
       Effect.gen(function* () {
         const turn = Option.getOrThrow(
@@ -190,7 +252,19 @@ const harness = (prefix: string, childCount = 1) =>
       waitInline({ callerThreadId: caller, callerTurnId: run(caller), threadId, timeoutMs });
     const starts = () => dispatched.filter((command) => command.type === "thread.turn.start");
     const wait = () => repository.getByScope(caller, run(caller));
-    return { awaits, caller, children, threads, finish, inline, starts, wait };
+    return {
+      awaits,
+      caller,
+      children,
+      threads,
+      event,
+      stop,
+      failStart,
+      finish,
+      inline,
+      starts,
+      wait,
+    };
   });
 
 layer("orchestra inline wait", (it) => {
@@ -279,6 +353,104 @@ layer("orchestra inline wait", (it) => {
   );
 });
 
+layer("orchestra worker end states", (it) => {
+  it.effect("a worker that fails to start reports failed", () =>
+    Effect.gen(function* () {
+      const h = yield* harness("start-failure");
+      const worker = h.children[0]!;
+      yield* h.failStart(worker, "Not logged in to codex.");
+      const outcome = yield* h.inline(worker);
+      expect(outcome.kind).toBe("delivered");
+      if (outcome.kind !== "delivered") return;
+      expect(outcome.state).toBe("failed");
+      expect(outcome.text).toContain('"state":"failed"');
+      expect(outcome.text).toContain("Error: Not logged in to codex.");
+      expect(outcome.note).toBe(ORCHESTRA_STATE_NOTES.failed);
+    }),
+  );
+
+  it.effect("an interrupted worker reports interrupted", () =>
+    Effect.gen(function* () {
+      const h = yield* harness("user-stop");
+      const worker = h.children[0]!;
+      yield* h.event(
+        worker,
+        "thread.turn-interrupt-requested",
+        { threadId: worker, turnId: run(worker), requestedBy: "user", createdAt: now },
+        "client-stop-1",
+      );
+      yield* h.stop(worker, "half done by the worker");
+      const outcome = yield* h.inline(worker);
+      expect(outcome.kind).toBe("delivered");
+      if (outcome.kind !== "delivered") return;
+      expect(outcome.state).toBe("interrupted");
+      expect(outcome.text).toContain('"state":"interrupted"');
+      expect(outcome.text).toContain("half done by the worker");
+      expect(outcome.note).toBe(ORCHESTRA_STATE_NOTES.interrupted);
+    }),
+  );
+
+  it.effect("a cancelled worker keeps its partial result marked cancelled", () =>
+    Effect.gen(function* () {
+      const h = yield* harness("agent-stop");
+      const worker = h.children[0]!;
+      // The orchestrator stopped its own worker through synara_interrupt_thread.
+      yield* h.event(
+        worker,
+        "thread.turn-interrupt-requested",
+        { threadId: worker, createdAt: now },
+        "agent:orchestrator:interrupt",
+      );
+      yield* h.stop(worker, "partial cancelled report");
+      const outcome = yield* h.inline(worker);
+      expect(outcome.kind).toBe("delivered");
+      if (outcome.kind !== "delivered") return;
+      expect(outcome.state).toBe("cancelled");
+      expect(outcome.text).toContain('"state":"cancelled"');
+      expect(outcome.text).toContain("partial cancelled report");
+      expect(outcome.note).toBe(ORCHESTRA_STATE_NOTES.cancelled);
+    }),
+  );
+
+  it.effect("the continuation reports a cancelled worker with its typed state", () =>
+    Effect.gen(function* () {
+      const h = yield* harness("agent-stop-late");
+      const worker = h.children[0]!;
+      expect((yield* h.inline(worker)).kind).toBe("running");
+      yield* h.finish(h.caller, "orchestrating");
+      yield* h.event(
+        worker,
+        "thread.turn-interrupt-requested",
+        { threadId: worker, requestedBy: "agent", createdAt: now },
+        "agent:orchestrator:interrupt",
+      );
+      yield* h.stop(worker, "partial cancelled report");
+      yield* h.awaits.deliverPending();
+      yield* h.awaits.deliverPending();
+      expect(h.starts()).toHaveLength(1);
+      const text = h.starts()[0]!.message.text;
+      expect(text).toContain(
+        `Orchestra worker ${worker} ended cancelled: ${ORCHESTRA_STATE_NOTES.cancelled}`,
+      );
+      expect(text).toContain('"orchestraState":"cancelled"');
+      expect(text).toContain("partial cancelled report");
+    }),
+  );
+
+  it.effect("a worker that ends without a final message is not reported as plain success", () =>
+    Effect.gen(function* () {
+      const h = yield* harness("empty");
+      const worker = h.children[0]!;
+      yield* h.finish(worker, "");
+      const outcome = yield* h.inline(worker);
+      expect(outcome.kind).toBe("delivered");
+      if (outcome.kind !== "delivered") return;
+      expect(outcome.state).toBe("completed");
+      expect(outcome.note).toBe(ORCHESTRA_STATE_NOTES.completedEmpty);
+    }),
+  );
+});
+
 it("clamps the inline window to the D-ORQ-6 bounds", () => {
   expect(clampOrchestraInlineWaitMs(undefined)).toBe(ORCHESTRA_INLINE_WAIT_DEFAULT_MS);
   expect(clampOrchestraInlineWaitMs(120_000)).toBe(ORCHESTRA_INLINE_WAIT_MAX_MS);
@@ -297,7 +469,12 @@ it.effect("synara_delegate wait: true returns the inline result in the tool call
           threadId: input.threadId,
           ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {}),
         });
-        return { kind: "delivered", state: "completed", text: "formatted worker result" };
+        return {
+          kind: "delivered",
+          state: "completed",
+          text: "formatted worker result",
+          note: "The worker finished.",
+        };
       });
     const tool = makeOrchestraDelegateTool({
       requireThreadShell: () =>
@@ -333,6 +510,9 @@ it.effect("synara_delegate wait: true returns the inline result in the tool call
     expect(calls).toEqual([{ threadId: "worker-1", timeoutMs: 5_000 }]);
     expect(waited.state).toBe("completed");
     expect(waited.result).toBe("formatted worker result");
+    expect(waited.instruction).toBe(
+      "The worker finished. Its result is in result and will not be delivered again.",
+    );
 
     const background = parseToolJson(
       yield* tool.handler({ requestId: "r2", task: "Do it" }, context),
@@ -340,5 +520,41 @@ it.effect("synara_delegate wait: true returns the inline result in the tool call
     expect(calls).toHaveLength(1);
     expect(background.state).toBe("running");
     expect(background.result).toBeUndefined();
+  }),
+);
+
+it.effect("synara_delegate reports a worker whose creation failed as failed", () =>
+  Effect.gen(function* () {
+    const tool = makeOrchestraDelegateTool({
+      requireThreadShell: () =>
+        Effect.succeed({
+          orchestraWorker: { provider: "codex", model: "worker-model" },
+          orchestraRole: null,
+          modelSelection: { provider: "claudeAgent", model: "lead-model" },
+        } as never),
+      createThreads: () =>
+        Effect.succeed({
+          ...mcpToolResultJson({
+            error: {
+              code: "operation_failed",
+              message: "Synara could not dispatch the exact creation plan.",
+              details: { code: "dispatch_failed", message: "Model is not available." },
+            },
+          }),
+          isError: true,
+        }),
+      prepareWait: () => Effect.die("unused"),
+    });
+    const result = yield* tool.handler({ requestId: "r-fail", task: "Do it", wait: true }, {
+      callerThreadId: "lead",
+      callerTurnId: "lead-turn",
+      callerProvider: "claudeAgent",
+      assertCallerTurnActive: () => Effect.void,
+    } as unknown as ToolContext);
+    expect(result.isError).toBe(true);
+    const parsed = parseToolJson(result);
+    expect(parsed.state).toBe("failed");
+    expect(JSON.stringify(parsed.error)).toContain("Model is not available.");
+    expect(String(parsed.instruction)).toContain("Do not invent its result");
   }),
 );

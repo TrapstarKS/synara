@@ -41,7 +41,36 @@ const ORCHESTRA_DELEGATE_BLOCKED_INSTRUCTION =
   "The worker is blocked on the user (see state). Its result returns to you in this thread when it finishes; do not poll. Tell the user the worker needs them at link.";
 
 const ORCHESTRA_DELEGATE_DELIVERED_INSTRUCTION =
-  "The worker finished; its result is in result and will not be delivered again.";
+  "Its result is in result and will not be delivered again.";
+
+const ORCHESTRA_DELEGATE_START_FAILED_INSTRUCTION =
+  "The worker could not be started (see error); no worker is running and no result will follow. Do not invent its result. Do the work yourself or tell the user what failed.";
+
+/**
+ * ORQ-27: a creation that failed after dispatch began (provider or session
+ * start, worktree, dispatch) leaves no worker. Report it as a typed failed
+ * worker instead of a bare error so the orchestrator never waits for it.
+ */
+function toStartFailure(result: McpToolCallResult): McpToolCallResult | null {
+  if (result.isError !== true) return null;
+  const first = result.content[0];
+  if (first?.type !== "text") return null;
+  let parsed: { error?: { code?: unknown; message?: unknown; details?: unknown } };
+  try {
+    parsed = JSON.parse(first.text) as typeof parsed;
+  } catch {
+    return null;
+  }
+  if (parsed.error?.code !== "operation_failed") return null;
+  return {
+    ...mcpToolResultJson({
+      state: "failed",
+      error: parsed.error,
+      instruction: ORCHESTRA_DELEGATE_START_FAILED_INSTRUCTION,
+    }),
+    isError: true,
+  };
+}
 
 /**
  * Orchestra mode is live for this caller: the thread chose a worker, its
@@ -259,7 +288,7 @@ export function makeOrchestraDelegateTool(input: {
           },
         );
         const delegated = toDelegateResult(result);
-        if (!delegated) return result;
+        if (!delegated) return toStartFailure(result) ?? result;
         const callerTurnId = context.callerTurnId;
         if (!wait || !input.waitInline) return mcpToolResultJson(delegated.fields);
         const outcome = yield* input
@@ -279,7 +308,7 @@ export function makeOrchestraDelegateTool(input: {
             ...delegated.fields,
             state: outcome.state,
             result: outcome.text,
-            instruction: ORCHESTRA_DELEGATE_DELIVERED_INSTRUCTION,
+            instruction: `${outcome.note} ${ORCHESTRA_DELEGATE_DELIVERED_INSTRUCTION}`,
           });
         }
         if (outcome.kind === "blocked") {
