@@ -29,6 +29,9 @@ const digest = {
   blocked: "approval",
   recentTurns: [{ role: "assistant", summary: "done" }],
   lastError: "x".repeat(300),
+  originalRequest: "r".repeat(2_000),
+  ownerInterventions: [{ kind: "stop", text: "Stop requested", createdAt: at }],
+  pendingQuestion: { text: "q".repeat(500), options: ["yes", "no"] },
   updatedAt: at,
 };
 const activity = {
@@ -44,6 +47,15 @@ describe("externalMcpRead", () => {
     ok(ExternalThreadDigestResult, digest);
     bad(ExternalThreadDigestResult, { ...digest, lastError: "x".repeat(301) });
     bad(ExternalThreadDigestResult, { ...digest, untrusted: false });
+    bad(ExternalThreadDigestResult, { ...digest, originalRequest: "r".repeat(2_001) });
+    bad(ExternalThreadDigestResult, {
+      ...digest,
+      ownerInterventions: Array.from({ length: 11 }, () => digest.ownerInterventions[0]),
+    });
+    bad(ExternalThreadDigestResult, {
+      ...digest,
+      pendingQuestion: { text: "q".repeat(501), options: [] },
+    });
   });
 
   it("thread activity: summary ≤200, limit ≤100", () => {
