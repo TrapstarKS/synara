@@ -700,6 +700,8 @@ describe("external MCP gateway stdio flow", () => {
           })}\n`,
         );
         yield* Effect.promise(() => waitForOutput(outputLines, 4));
+        expect(toolPayload(outputLines[3]!)).not.toHaveProperty("worktreePath");
+        expect(toolPayload(outputLines[3]!)).not.toHaveProperty("branch");
         const summaryMessages = toolPayload(outputLines[3]!).messages as Array<{
           index: number;
           messageId: string;

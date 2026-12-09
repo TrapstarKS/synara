@@ -929,18 +929,22 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
             }),
           ),
         );
-        return mcpToolResultJson(
-          summarizeThreadDetail({
-            thread: detail,
-            cursor: input.cursor,
-            messageLimit: input.messageLimit,
-            maxMessageChars: input.maxMessageChars,
-            messageIndex: input.messageIndex,
-            messageOffsetChars: input.messageOffsetChars,
-            messageId: input.messageId,
-            messageVersion: input.messageVersion,
-          }),
-        );
+        // External integrations never see the owner's disk layout (as in synara_list_threads).
+        const {
+          branch: _branch,
+          worktreePath: _worktreePath,
+          ...summary
+        } = summarizeThreadDetail({
+          thread: detail,
+          cursor: input.cursor,
+          messageLimit: input.messageLimit,
+          maxMessageChars: input.maxMessageChars,
+          messageIndex: input.messageIndex,
+          messageOffsetChars: input.messageOffsetChars,
+          messageId: input.messageId,
+          messageVersion: input.messageVersion,
+        });
+        return mcpToolResultJson(summary);
       }).pipe(Effect.catch((error) => Effect.succeed(externalErrorResult(error)))),
   };
 
