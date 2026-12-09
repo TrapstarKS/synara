@@ -29,6 +29,7 @@ import {
   ThreadAutoArchiveDays,
   ArchivedThreadDeleteDays,
   ClaudeDefaultAutoCompactWindow,
+  ClaudeModelSettings,
   SourceControlWritingStyle,
   SourceControlCustomInstructions,
   type ProviderStartOptions,
@@ -507,6 +508,10 @@ export const AppSettingsSchema = Schema.Struct({
   // Server-backed: auto-compact window for Claude chats that haven't picked one.
   claudeDefaultAutoCompactWindow: ClaudeDefaultAutoCompactWindow.pipe(
     withDefaults(() => "200k" as const satisfies ClaudeDefaultAutoCompactWindow),
+  ),
+  // Server-backed: per-model Claude settings keyed by canonical slug (auto-compact window).
+  claudeModelSettings: Schema.Record(Schema.String, ClaudeModelSettings).pipe(
+    withDefaults((): Record<string, ClaudeModelSettings> => ({})),
   ),
   // Server-backed: archive a chat once all of its linked PRs are merged or closed.
   threadAutoArchiveOnPullRequestClose: Schema.Boolean.pipe(withDefaults(() => false)),
@@ -1746,6 +1751,7 @@ export function serverSettingsToAppSettings(settings: ServerSettingsView): Parti
     claudeEnableChrome: settings.providers.claudeAgent.enableChrome,
     claudeConfirmColdCacheResume: settings.providers.claudeAgent.confirmColdCacheResume,
     claudeHomePath: settings.providers.claudeAgent.homePath,
+    claudeModelSettings: settings.providers.claudeAgent.modelSettings,
     codexBinaryPath: settings.providers.codex.binaryPath,
     codexHomePath: settings.providers.codex.homePath,
     codexAccounts: settings.providers.codex.accounts,
@@ -1894,6 +1900,21 @@ function pruneProviderPatchAgainstCurrentSettings(
   }
 }
 
+// The server merges this map per model, so models dropped from the full map go as `null`.
+function claudeModelSettingsPatch(
+  next: Readonly<Record<string, ClaudeModelSettings>>,
+  current: Readonly<Record<string, ClaudeModelSettings>>,
+): Record<string, ClaudeModelSettings | null> {
+  return {
+    ...Object.fromEntries(
+      Object.keys(current)
+        .filter((slug) => !Object.hasOwn(next, slug))
+        .map((slug) => [slug, null]),
+    ),
+    ...next,
+  };
+}
+
 export function appSettingsPatchToServerSettingsPatch(
   patch: Partial<AppSettings>,
   currentSettings?: Pick<ServerSettingsView, "providers" | "hostedWorkspaceUrl">,
@@ -2010,6 +2031,7 @@ export function appSettingsPatchToServerSettingsPatch(
     hasOwn(patch, "claudeEnableChrome") ||
     hasOwn(patch, "claudeConfirmColdCacheResume") ||
     hasOwn(patch, "claudeHomePath") ||
+    hasOwn(patch, "claudeModelSettings") ||
     hasOwn(patch, "customClaudeModels")
   ) {
     providers.claudeAgent = {
@@ -2024,6 +2046,14 @@ export function appSettingsPatchToServerSettingsPatch(
         ? { confirmColdCacheResume: Boolean(patch.claudeConfirmColdCacheResume) }
         : {}),
       ...(hasOwn(patch, "claudeHomePath") ? { homePath: patch.claudeHomePath ?? "" } : {}),
+      ...(hasOwn(patch, "claudeModelSettings")
+        ? {
+            modelSettings: claudeModelSettingsPatch(
+              patch.claudeModelSettings ?? {},
+              currentSettings?.providers.claudeAgent.modelSettings ?? {},
+            ),
+          }
+        : {}),
       ...(hasOwn(patch, "customClaudeModels")
         ? { customModels: patch.customClaudeModels ?? [] }
         : {}),
