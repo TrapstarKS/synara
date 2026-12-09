@@ -36,8 +36,10 @@ export function useChatTimelineMessages({
   threadId,
   activeThread,
   pendingAutomationConversation,
-  peerEnvironmentId = null,
+  peerEnvironmentId: peerEnvironmentIdInput,
 }: ChatTimelineMessagesInput) {
+  // Not a destructuring default: React Compiler cannot lower one (chatHotPath.compiler.test.ts).
+  const peerEnvironmentId = peerEnvironmentIdInput ?? null;
   const [optimisticUserMessages, setOptimisticUserMessages] = useState<ChatMessage[]>([]);
   const optimisticUserMessagesRef = useRef(optimisticUserMessages);
   // Mirror during the commit, before events or async continuations can observe

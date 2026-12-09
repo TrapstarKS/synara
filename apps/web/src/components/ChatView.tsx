@@ -730,7 +730,9 @@ export default function ChatView({
   const peerComputer = useEnvironmentRegistry((registry) =>
     peerEnvironmentId ? findPeerEnvironment(registry, peerEnvironmentId) : undefined,
   );
-  const isPeerComputerOffline = isChatPeerComputerOffline(peerEnvironmentId, peerComputer);
+  // Boolean(): React Compiler cannot type an imported helper's result, and an unknown value
+  // used as a memo dependency makes it skip this component (ChatView.compiler.test.ts).
+  const isPeerComputerOffline = Boolean(isChatPeerComputerOffline(peerEnvironmentId, peerComputer));
   const peerComputerName = peerComputer?.name ?? peerEnvironmentId ?? "";
   // D8: a peer thread hides the controls that would act on this computer or that its server denies.
   const threadControls = resolveChatThreadControls(peerEnvironmentId);

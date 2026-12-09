@@ -78,9 +78,11 @@ export function useChatPendingInteractions({
   setComposerCursor,
   setComposerTrigger,
   setComposerHighlightedItemId,
-  environmentApi = LOCAL_ENVIRONMENT_API,
+  environmentApi: environmentApiInput,
   setThreadError,
 }: ChatPendingInteractionsInput) {
+  // Not a destructuring default: React Compiler cannot lower one (chatHotPath.compiler.test.ts).
+  const environmentApi = environmentApiInput ?? LOCAL_ENVIRONMENT_API;
   const activeThreadId = activeThread?.id ?? null;
   const threadActivities = activeThread?.activities ?? EMPTY_ACTIVITIES;
   const setLocalStoreThreadError = useStore((store) => store.setError);

@@ -44,13 +44,15 @@ interface TranscriptScrollGesture {
 
 export function useChatTranscriptScroll({
   activeThreadId,
-  activeEnvironmentId = null,
+  activeEnvironmentId: activeEnvironmentIdInput,
   legendListRef,
   timelineEntries,
   hasStreamingAssistantText,
   composerTranscriptInsetPx,
   isInactiveSplitPane,
 }: ChatTranscriptScrollInput) {
+  // Not a destructuring default: React Compiler cannot lower one (chatHotPath.compiler.test.ts).
+  const activeEnvironmentId = activeEnvironmentIdInput ?? null;
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
 
   // Scroll state belongs to one thread on one computer: a local and a remote

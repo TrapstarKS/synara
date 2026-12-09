@@ -805,24 +805,28 @@ export function useChatTurnFollowUps({
       const environmentId = environmentApi.environmentId;
       const threadIdForSend = activeThread.id;
       sendInFlightRef.current = true;
+      // No `finally`: React Compiler cannot lower it (chatHotPath.compiler.test.ts).
+      let previous: Awaited<ReturnType<typeof settlePendingComposerTurn>>;
       try {
-        const previous = await settlePendingComposerTurn(
+        previous = await settlePendingComposerTurn(
           turnApi,
           threadIdForSend,
           undefined,
           environmentId,
         );
-        if (previous.status === "unknown") {
-          setThreadError(threadIdForSend, input.uncertainMessage);
-          return false;
-        }
-        if (previous.status === "accepted") {
-          // The earlier send arrived; this press only confirmed it.
-          setThreadError(threadIdForSend, null);
-          return false;
-        }
-      } finally {
+      } catch (error) {
         sendInFlightRef.current = false;
+        throw error;
+      }
+      sendInFlightRef.current = false;
+      if (previous.status === "unknown") {
+        setThreadError(threadIdForSend, input.uncertainMessage);
+        return false;
+      }
+      if (previous.status === "accepted") {
+        // The earlier send arrived; this press only confirmed it.
+        setThreadError(threadIdForSend, null);
+        return false;
       }
       const command = buildRemoteFollowUpTurnStart({
         threadId: activeThread.id,
@@ -838,9 +842,11 @@ export function useChatTurnFollowUps({
       sendInFlightRef.current = true;
       try {
         await dispatchOwnedComposerTurn(turnApi, command, undefined, environmentId);
+        sendInFlightRef.current = false;
         setThreadError(threadIdForSend, null);
         return true;
       } catch (error) {
+        sendInFlightRef.current = false;
         if (composerTurnMayHaveBeenSent(error)) {
           // Keep the text. If the peer later confirms the send, an unchanged draft is cleared.
           rememberRestoredComposerTurn(threadIdForSend, command.message.messageId, environmentId);
@@ -852,8 +858,6 @@ export function useChatTurnFollowUps({
           error instanceof Error && error.message ? error.message : input.failureMessage,
         );
         return false;
-      } finally {
-        sendInFlightRef.current = false;
       }
     },
     [activeThread, environmentApi, isServerThread, sendInFlightRef, setThreadError],
