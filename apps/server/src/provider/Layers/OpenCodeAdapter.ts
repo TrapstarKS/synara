@@ -60,9 +60,17 @@ import {
   ProviderAdapterValidationError,
 } from "../Errors.ts";
 import {
+  providerHasSynaraGatewayControl,
   SYNARA_HARNESS_POLICY_VERSION,
   takeSynaraHarnessPolicyForProviderSession,
 } from "../../agentGateway/harnessPolicy.ts";
+import {
+  type AcpTrapFastDeliveryMarks,
+  type AcpTrapFastDeliveryState,
+  applyAcpTrapFastDelivery,
+  planAcpTrapFastPrompt,
+} from "../acp/AcpAdapterSessionSupport.ts";
+import { trapFastMainBlock } from "../trapFastMode.ts";
 import {
   isSynaraGatewayToolCall,
   shouldAllowSynaraComputerProviderTool,
@@ -234,9 +242,13 @@ interface OpenCodeResumeCursor {
   readonly harnessPolicyDelivery?: OpenCodeHarnessPolicyDelivery;
 }
 
-interface OpenCodeSessionContext extends OpenCodeMessageState<Part> {
+interface OpenCodeSessionContext extends OpenCodeMessageState<Part>, AcpTrapFastDeliveryState {
   harnessPolicyDelivered?: boolean;
   pendingHarnessPolicyTurnId: TurnId | undefined;
+  /** TrapFast marks owed by a submitted turn, stored once OpenCode accepts it. */
+  pendingTrapFastDelivery:
+    | { readonly turnId: TurnId; readonly next: AcpTrapFastDeliveryMarks }
+    | undefined;
   readonly gatewayControlAvailable: boolean;
   readonly enableComputerControl?: boolean;
   readonly autoApproveSynaraTools?: boolean;
@@ -286,6 +298,8 @@ interface OpenCodeSessionContext extends OpenCodeMessageState<Part> {
   activeTurnEmptyResponseRetryAttempted: boolean;
   activePromptInput: OpenCodePromptInput | undefined;
   activePromptIncludesHarnessPolicy: boolean;
+  /** The active prompt carries TrapFast reminder (d) but not main block (a). */
+  activePromptNeedsTrapFastMainOnReset: boolean;
   sessionRecoveryAttempted: boolean;
   activeInteractionMode: ProviderInteractionMode | undefined;
   appliedPermissionInteractionMode: "default" | "plan";
@@ -936,6 +950,9 @@ const clearActiveTurnState = Effect.fn("clearOpenCodeActiveTurnState")(function*
   if (context.pendingHarnessPolicyTurnId === context.activeTurnId) {
     context.pendingHarnessPolicyTurnId = undefined;
   }
+  if (context.pendingTrapFastDelivery?.turnId === context.activeTurnId) {
+    context.pendingTrapFastDelivery = undefined;
+  }
   if (context.activeTurnId) {
     forgetOpenCodePart(context, openCodeNextTextItemId(context.activeTurnId));
   }
@@ -960,6 +977,7 @@ const clearActiveTurnState = Effect.fn("clearOpenCodeActiveTurnState")(function*
   context.activeTurnEmptyResponseRetryAttempted = false;
   context.activePromptInput = undefined;
   context.activePromptIncludesHarnessPolicy = false;
+  context.activePromptNeedsTrapFastMainOnReset = false;
   context.sessionRecoveryAttempted = false;
   context.activeInteractionMode = undefined;
   context.activeAgent = undefined;
@@ -1231,6 +1249,12 @@ function buildOpenCodeResumeCursor(input: {
 }
 
 function markOpenCodeHarnessPolicyDelivered(context: OpenCodeSessionContext, turnId: TurnId): void {
+  // TrapFast marks follow the same "accepted by OpenCode" signal as the policy.
+  const trapFast = context.pendingTrapFastDelivery;
+  if (trapFast?.turnId === turnId) {
+    context.pendingTrapFastDelivery = undefined;
+    applyAcpTrapFastDelivery(context, trapFast.next);
+  }
   if (context.pendingHarnessPolicyTurnId !== turnId) {
     return;
   }
@@ -2523,16 +2547,25 @@ export function makeOpenCodeAdapterLive(options?: OpenCodeAdapterLiveOptions) {
             );
         context.activePromptIncludesHarnessPolicy =
           context.activePromptIncludesHarnessPolicy || retryHarnessPolicy !== null;
+        // The fresh native session never saw TrapFast block (a).
+        const retryTrapFastMain = context.activePromptNeedsTrapFastMainOnReset
+          ? trapFastMainBlock({
+              gatewayControlAvailable: providerHasSynaraGatewayControl({
+                provider,
+                scopedGatewayConnectionAvailable: context.gatewayControlAvailable,
+              }),
+            })
+          : null;
+        context.activePromptNeedsTrapFastMainOnReset = false;
+        context.trapFastMainDelivered = false;
+        const retryPrefixParts = [retryHarnessPolicy, retryTrapFastMain]
+          .filter((text): text is string => text !== null)
+          .map((text) => ({ type: "text" as const, text }));
         context.activePromptInput = {
           ...retryPromptInput,
           sessionID: context.openCodeSessionId,
-          ...(retryHarnessPolicy
-            ? {
-                parts: [
-                  { type: "text" as const, text: retryHarnessPolicy },
-                  ...(retryPromptInput.parts ?? []),
-                ],
-              }
+          ...(retryPrefixParts.length > 0
+            ? { parts: [...retryPrefixParts, ...(retryPromptInput.parts ?? [])] }
             : {}),
         };
         context.relatedSessionIds.clear();
@@ -4706,6 +4739,7 @@ export function makeOpenCodeAdapterLive(options?: OpenCodeAdapterLiveOptions) {
                 const context: OpenCodeSessionContext = {
                   ...(harnessPolicyDelivered ? { harnessPolicyDelivered: true } : {}),
                   pendingHarnessPolicyTurnId: undefined,
+                  pendingTrapFastDelivery: undefined,
                   session,
                   gatewayControlAvailable: started.gatewayControlAvailable,
                   enableComputerControl: input.enableComputerControl === true,
@@ -4755,6 +4789,7 @@ export function makeOpenCodeAdapterLive(options?: OpenCodeAdapterLiveOptions) {
                   activeTurnEmptyResponseRetryAttempted: false,
                   activePromptInput: undefined,
                   activePromptIncludesHarnessPolicy: false,
+                  activePromptNeedsTrapFastMainOnReset: false,
                   sessionRecoveryAttempted: false,
                   activeInteractionMode: undefined,
                   appliedPermissionInteractionMode: resumedSessionId ? "plan" : "default",
@@ -4883,8 +4918,18 @@ export function makeOpenCodeAdapterLive(options?: OpenCodeAdapterLiveOptions) {
             scopedGatewayConnectionAvailable: context.gatewayControlAvailable,
           },
         );
+        // Marks are stored only after OpenCode accepts the prompt (see
+        // markOpenCodeHarnessPolicyDelivered), so a rejected turn resends (a).
+        const trapFast = planAcpTrapFastPrompt(context, {
+          provider,
+          scopedGatewayConnectionAvailable: context.gatewayControlAvailable,
+          trapFastMode: input.trapFastMode,
+          text: input.input,
+        });
         const nativeV2 = isOpenCodeV2Client(context.client);
-        const providerText = nativeV2 ? text : [harnessPolicy, text].filter(Boolean).join("\n\n");
+        const providerText = [nativeV2 ? null : harnessPolicy, trapFast?.text, text]
+          .filter(Boolean)
+          .join("\n\n");
 
         const requestedAgent =
           input.modelSelection?.provider === provider
@@ -4902,6 +4947,7 @@ export function makeOpenCodeAdapterLive(options?: OpenCodeAdapterLiveOptions) {
         context.activeTurnId = turnId;
         context.allowNativeContinuation = true;
         context.pendingHarnessPolicyTurnId = harnessPolicy === null ? undefined : turnId;
+        context.pendingTrapFastDelivery = trapFast ? { turnId, next: trapFast.next } : undefined;
         context.activeTurnEventSerial = 0;
         context.activeTurnProviderActivitySerial = 0;
         context.activeTurnCompletionActivitySerial = 0;
@@ -4913,6 +4959,8 @@ export function makeOpenCodeAdapterLive(options?: OpenCodeAdapterLiveOptions) {
         context.activeTurnEmptyResponseRetryAttempted = false;
         context.activePromptInput = undefined;
         context.activePromptIncludesHarnessPolicy = harnessPolicy !== null;
+        context.activePromptNeedsTrapFastMainOnReset =
+          trapFast !== null && trapFast.next.trapFastActive && !trapFast.includesMain;
         context.sessionRecoveryAttempted = false;
         context.activeInteractionMode = interactionMode;
         // Always pin Synara's interaction mode to OpenCode's primary agent.

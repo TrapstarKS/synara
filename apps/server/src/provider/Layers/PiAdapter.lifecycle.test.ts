@@ -27,6 +27,11 @@ import { SYNARA_COMPUTER_TOOL_NAMES } from "../../agentGateway/computerToolPermi
 import { deriveServerPaths, ServerConfig } from "../../config.ts";
 import { PiAdapter, type PiAdapterShape } from "../Services/PiAdapter.ts";
 import { makePiAdapterLive } from "./PiAdapter.ts";
+import {
+  TRAPFAST_MAIN_WITHOUT_WAKE_BLOCK,
+  TRAPFAST_OFF_BLOCK,
+  TRAPFAST_REMINDER_BLOCK,
+} from "../trapFastMode.ts";
 
 // Lifecycle tests replace the selected CLI's transport here, while retaining the real SDK.
 vi.mock("../piSdkImports.ts", async (importOriginal) => {
@@ -755,6 +760,61 @@ it("queues a send during an active turn as an SDK follow-up instead of erroring"
     ).toBe(true);
     expect(events.filter((event) => event.type === "runtime.error")).toHaveLength(0);
     await expectNextTurn(adapter, events, turn.turnId);
+  });
+});
+
+function piUserTexts(session: AgentSession): string[] {
+  return session.messages
+    .filter((message) => message.role === "user")
+    .map((message) => JSON.stringify(message.content));
+}
+
+function trapFastBlocksIn(text: string): string[] {
+  return [
+    ["main", TRAPFAST_MAIN_WITHOUT_WAKE_BLOCK],
+    ["reminder", TRAPFAST_REMINDER_BLOCK],
+    ["off", TRAPFAST_OFF_BLOCK],
+  ]
+    .filter(
+      ([, block]) => text.includes(block!) || text.includes(JSON.stringify(block).slice(1, -1)),
+    )
+    .map(([name]) => name!);
+}
+
+it("delivers TrapFast block (a) once, reminder (d) per turn and (e) once when turned off", async () => {
+  responses("success", "success", "success", "success", "success");
+  await withAdapter(async (adapter, events) => {
+    const modes = [true, true, false, false, true];
+    for (const [index, trapFastMode] of modes.entries()) {
+      await Effect.runPromise(
+        adapter.sendTurn({ threadId, input: `TrapFast turn ${index}`, trapFastMode }),
+      );
+      await waitFor(() => expect(completions(events)).toHaveLength(index + 1));
+    }
+    const session = captured.sessions[0]!;
+    expect(piUserTexts(session).map(trapFastBlocksIn)).toEqual([
+      ["main", "reminder"],
+      ["reminder"],
+      ["off"],
+      [],
+      ["main", "reminder"],
+    ]);
+  });
+});
+
+it("sends only the TrapFast reminder on a follow-up queued after an accepted prompt", async () => {
+  responses("error", "success", "success");
+  await withAdapter(async (adapter, events) => {
+    await Effect.runPromise(
+      adapter.sendTurn({ threadId, input: "TrapFast first", trapFastMode: true }),
+    );
+    const session = captured.sessions[0]!;
+    await waitFor(() => expect(session.isRetrying).toBe(true));
+    await Effect.runPromise(
+      adapter.sendTurn({ threadId, input: "TrapFast queued", trapFastMode: true }),
+    );
+    expect(session.getFollowUpMessages().map(trapFastBlocksIn)).toEqual([["reminder"]]);
+    await waitFor(() => expect(completions(events)).toHaveLength(1));
   });
 });
 

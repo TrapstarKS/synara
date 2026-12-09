@@ -309,39 +309,95 @@ export function readAcpNativeCommandNames(runtime: {
  */
 export function takeAcpTrapFastPromptText(
   state: AcpTrapFastDeliveryState,
-  input: {
-    readonly provider: ProviderKind;
-    readonly scopedGatewayConnectionAvailable: boolean;
-    readonly trapFastMode: boolean | undefined;
-    readonly text: string | undefined;
-    readonly nativeCommandNames?: ReadonlySet<string> | undefined;
-    /** The reactor owes this turn the hidden repeated-failure note. */
-    readonly repeatedFailureNote?: boolean | undefined;
-  },
+  input: AcpTrapFastPromptInput,
 ): string | null {
+  const plan = planAcpTrapFastPrompt(state, input);
+  if (plan === null) return null;
+  applyAcpTrapFastDelivery(state, plan.next);
+  return plan.text;
+}
+
+export interface AcpTrapFastPromptInput {
+  readonly provider: ProviderKind;
+  readonly scopedGatewayConnectionAvailable: boolean;
+  readonly trapFastMode: boolean | undefined;
+  readonly text: string | undefined;
+  readonly nativeCommandNames?: ReadonlySet<string> | undefined;
+  /** The reactor owes this turn the hidden repeated-failure note. */
+  readonly repeatedFailureNote?: boolean | undefined;
+}
+
+export interface AcpTrapFastDeliveryMarks {
+  readonly trapFastActive: boolean;
+  readonly trapFastMainDelivered: boolean;
+}
+
+/** Text owed for one turn plus the marks to store once the provider accepts it. */
+export interface AcpTrapFastPromptPlan {
+  readonly text: string;
+  readonly includesMain: boolean;
+  readonly next: AcpTrapFastDeliveryMarks;
+}
+
+/**
+ * Same rules as {@link takeAcpTrapFastPromptText} without touching the marks,
+ * for adapters that store them only after the provider accepts the turn.
+ */
+export function planAcpTrapFastPrompt(
+  state: AcpTrapFastDeliveryState,
+  input: AcpTrapFastPromptInput,
+): AcpTrapFastPromptPlan | null {
   if (isAcpNativeSlashCommand(input.text, input.nativeCommandNames)) return null;
   // The hidden loop note (FAST-13) rides the same part, with or without the mode.
   const noteBlocks = input.repeatedFailureNote === true ? [REPEATED_FAILURE_NOTE_BLOCK] : [];
   if (input.trapFastMode !== true) {
     if (state.trapFastActive !== true) {
-      return noteBlocks.length > 0 ? withPromptBlocks({ text: "", blocks: noteBlocks }) : null;
+      if (noteBlocks.length === 0) return null;
+      return {
+        text: withPromptBlocks({ text: "", blocks: noteBlocks }),
+        includesMain: false,
+        next: {
+          trapFastActive: false,
+          trapFastMainDelivered: state.trapFastMainDelivered === true,
+        },
+      };
     }
-    state.trapFastActive = false;
-    state.trapFastMainDelivered = false;
-    return withPromptBlocks({ text: "", blocks: [TRAPFAST_OFF_BLOCK, ...noteBlocks] });
+    return {
+      text:
+        noteBlocks.length === 0
+          ? TRAPFAST_OFF_BLOCK
+          : withPromptBlocks({ text: "", blocks: [TRAPFAST_OFF_BLOCK, ...noteBlocks] }),
+      includesMain: false,
+      next: { trapFastActive: false, trapFastMainDelivered: false },
+    };
   }
-  const blocks =
-    state.trapFastMainDelivered === true
-      ? [TRAPFAST_REMINDER_BLOCK]
-      : [
-          trapFastMainBlock({
-            gatewayControlAvailable: providerHasSynaraGatewayControl(input),
-          }),
-          TRAPFAST_REMINDER_BLOCK,
-        ];
-  state.trapFastMainDelivered = true;
-  state.trapFastActive = true;
-  return withPromptBlocks({ text: "", blocks: [...blocks, ...noteBlocks] });
+  const includesMain = state.trapFastMainDelivered !== true;
+  const blocks = includesMain
+    ? [
+        trapFastMainBlock({
+          gatewayControlAvailable: providerHasSynaraGatewayControl(input),
+        }),
+        TRAPFAST_REMINDER_BLOCK,
+      ]
+    : [TRAPFAST_REMINDER_BLOCK];
+  return {
+    text: withPromptBlocks({ text: "", blocks: [...blocks, ...noteBlocks] }),
+    includesMain,
+    next: { trapFastActive: true, trapFastMainDelivered: true },
+  };
+}
+
+export function applyAcpTrapFastDelivery(
+  state: AcpTrapFastDeliveryState,
+  next: AcpTrapFastDeliveryMarks,
+): void {
+  // Only changed marks are written, so a note-only turn leaves the state as it was.
+  if ((state.trapFastActive === true) !== next.trapFastActive) {
+    state.trapFastActive = next.trapFastActive;
+  }
+  if ((state.trapFastMainDelivered === true) !== next.trapFastMainDelivered) {
+    state.trapFastMainDelivered = next.trapFastMainDelivered;
+  }
 }
 
 /** Same as {@link takeAcpTrapFastPromptText}, as an ACP text content block. */
