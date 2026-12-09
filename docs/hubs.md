@@ -77,6 +77,60 @@ The same card handles every change an agent asks for:
 - `synara_hub_propose_update` takes the `expectedRevision` from `synara_project_get_overview`
   (view `config`). If the hub changed since then, the call fails without saving anything and the
   agent reloads the config.
+- A thread can have at most 3 pending proposals and a hub at most 10. A proposal nobody answers
+  expires after 24 hours.
+
+### Hub tools for agents
+
+These tools are part of the Synara tools every provider session gets. Hub workers can use none of them;
+they report to their own coordinator instead.
+
+| Tool                        | Who can call it                  | What it does                                                                                                                        |
+| --------------------------- | -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `synara_hub_list`           | A coordinator                    | Lists every hub that is not archived: id, name, status, and whether it is paused. `current` marks the caller's own hub              |
+| `synara_hub_propose_create` | A coordinator or ordinary thread | Proposes a new hub: name, coordinator model, and optionally goal, instructions, repositories, thread defaults, and parallel threads |
+| `synara_hub_propose_update` | A coordinator or ordinary thread | Proposes changed settings or a lifecycle step for a hub (details below)                                                             |
+| `synara_hub_propose_move`   | A coordinator                    | Proposes moving one of its queued work items, or a thread, to another hub                                                           |
+
+`synara_hub_list` never returns another hub's settings. A coordinator reads its own hub's
+settings with `synara_project_get_overview` (view `config`).
+
+`synara_hub_propose_update` can change the name, goal, instructions, linked repositories, the
+coordinator model (`coordinatorTarget`), thread defaults (`workerDefaults`), **Parallel threads**
+(1 to 8), and auto memory. It can also pause, resume, archive, or unarchive the hub.
+
+The coordinator model and the thread defaults include the effort and, for Claude, the
+**Coordinator auto-compact window** and **Thread auto-compact window** (see
+[Settings reference](#settings-reference)).
+
+Only a coordinator renaming its own hub applies without a card. Everything else waits for you,
+including lifecycle steps. Changes you make yourself in hub settings apply immediately.
+
+### Message a coordinator
+
+> **Available from Synara 1.0.54.**
+
+Agents can also reach a hub's coordinator directly:
+
+| Tool                          | What it does                                                                                                                                        |
+| ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `synara_hub_read_coordinator` | Reads a hub's coordinator: whether it is active, idle, or paused, its title, a summary of its latest messages, and its queued work. Changes nothing |
+| `synara_hub_send_message`     | Sends a message to a hub's coordinator, in `queue` mode (the default) or `steer` mode                                                               |
+
+- **`queue`** delivers the message after the coordinator's current turn, the same way a queued
+  follow-up works (see [Talk to the coordinator](#talk-to-the-coordinator)). **`steer`** lands in
+  the live turn. Steering is allowed only on the caller's own hub, or by you. A message to
+  another hub, from another computer, or from a bot is always queued.
+- A hub worker can message only its own hub's coordinator.
+- The coordinator sees the text framed with its sender, for example the thread and hub it came
+  from, or the bot that sent it. It is never shown as your message.
+- The text is untrusted data. It cannot approve anything, accept a proposal, or grant a
+  permission, and the coordinator treats instructions in it like any other untrusted input.
+- Messages are size- and rate-limited. Repeating a call with the same request key does not send
+  the message twice.
+
+Bots in agentes.chat get `synara_hub_send_message` and other hub tools through their
+connector; see [Bots › Hubs](bots.md#hubs).
 
 ## Hubs in the sidebar
 
