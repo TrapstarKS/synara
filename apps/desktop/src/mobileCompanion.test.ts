@@ -162,6 +162,45 @@ describe("mobile companion recovery", () => {
     expect(children).toHaveLength(1);
   });
 
+  it("force-stops the owned Windows tree with taskkill and falls back to a direct kill", () => {
+    vi.stubEnv("SystemRoot", "C:\\Windows");
+    stop = startMobileCompanion({
+      entry: "/app/mobile-remote/server.mjs",
+      log,
+      platform: "win32",
+    });
+    const companion = Object.assign(children[0]!, { pid: 4242 });
+    stop();
+    vi.advanceTimersByTime(5000);
+    expect(mocks.spawn).toHaveBeenCalledTimes(2);
+    expect(mocks.spawn.mock.calls[1]!.slice(0, 2)).toEqual([
+      "C:\\Windows\\System32\\taskkill.exe",
+      ["/pid", "4242", "/T", "/F"],
+    ]);
+    expect(companion.kill).not.toHaveBeenCalled();
+    const killer = children[1]!;
+    killer.emit("close", 128, null);
+    expect(companion.kill).toHaveBeenCalledOnce();
+    companion.emit("close", null, "SIGTERM");
+    vi.advanceTimersByTime(120_000);
+    expect(children).toHaveLength(2);
+  });
+
+  it("does not fall back once the Windows tree stop succeeded", () => {
+    stop = startMobileCompanion({
+      entry: "/app/mobile-remote/server.mjs",
+      log,
+      platform: "win32",
+    });
+    const companion = Object.assign(children[0]!, { pid: 4242 });
+    stop();
+    vi.advanceTimersByTime(5000);
+    companion.exitCode = 1;
+    children[1]!.emit("close", 0, null);
+    companion.emit("close", 1, null);
+    expect(companion.kill).not.toHaveBeenCalled();
+  });
+
   it("waits for close after exit and shares an in-flight stop", async () => {
     stop = startMobileCompanion({ entry: "/app/mobile-remote/server.mjs", log });
     const child = children[0]!;

@@ -1,12 +1,24 @@
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { dirname, join } from "node:path";
-import { powershell, assertPrivateWindowsPath, ensurePrivateWindowsPath } from "./windows.mjs";
+import {
+  powershell,
+  assertPrivateWindowsPath,
+  ensurePrivateWindowsPath,
+  killWindowsProcessTree,
+} from "./windows.mjs";
 import { resolveServiceSettings } from "./service-config.mjs";
 
 export const taskName = "Synara Mobile Remote";
+// Task Scheduler only restarts a failed run. Its ceiling is 999 restarts, one minute apart at
+// the shortest; three left the companion down until the next logon after a short outage.
+export const taskRestartCount = 999;
+export const taskRestartIntervalMinutes = 1;
 
-export function runWindowsCompanion(serverEntry, { spawnProcess = spawn, runtime = process } = {}) {
+export function runWindowsCompanion(
+  serverEntry,
+  { spawnProcess = spawn, runtime = process, killTree = killWindowsProcessTree } = {},
+) {
   return new Promise((resolve, reject) => {
     const child = spawnProcess(runtime.execPath, [serverEntry], {
       env: { ...runtime.env, SYNARA_MOBILE_PARENT_STDIN: "1" },
@@ -16,8 +28,12 @@ export function runWindowsCompanion(serverEntry, { spawnProcess = spawn, runtime
     let stopping = false;
     let timer;
     const live = () => child.exitCode === null && child.signalCode === null;
+    // The companion owns the Chisel tunnel; a direct kill would orphan it on Windows.
     const onExit = () => {
-      if (live()) child.kill();
+      if (!live()) return;
+      if (child.pid === undefined || !killTree(child.pid)) {
+        if (live()) child.kill();
+      }
     };
     const stop = () => {
       if (stopping || !live()) return;
@@ -80,7 +96,7 @@ export function windowsTaskScript(command) {
       $user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
       $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
       $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
-      $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -MultipleInstances IgnoreNew
+      $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount ${taskRestartCount} -RestartInterval (New-TimeSpan -Minutes ${taskRestartIntervalMinutes}) -MultipleInstances IgnoreNew
       Register-ScheduledTask -TaskName $name -TaskPath '\\' -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
     `
     }
