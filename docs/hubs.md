@@ -53,7 +53,10 @@ instructions**. Each one opens the matching settings section, and hides once tha
 
 ### Hubs an agent proposes
 
-An agent can also ask for a hub, but only you create it. A coordinator or an ordinary thread calls
+An agent can also ask for a hub, and you decide whether to create it. (From Synara 1.0.54 a
+coordinator can also create one directly; see
+[Create and edit hubs directly](#create-and-edit-hubs-directly).) A coordinator or an ordinary
+thread calls
 `synara_hub_propose_create`, and a **Create a hub** proposal card appears in that thread. Nothing
 is created until you choose **Accept** on the card; **Dismiss** discards it. Hub workers cannot
 propose hubs.
@@ -103,8 +106,32 @@ The coordinator model and the thread defaults include the effort and, for Claude
 **Coordinator auto-compact window** and **Thread auto-compact window** (see
 [Settings reference](#settings-reference)).
 
-Only a coordinator renaming its own hub applies without a card. Everything else waits for you,
-including lifecycle steps. Changes you make yourself in hub settings apply immediately.
+In Synara 1.0.52, only a coordinator renaming its own hub applies without a card. Everything else
+waits for you, including lifecycle steps. Changes you make yourself in hub settings apply
+immediately.
+
+### Create and edit hubs directly
+
+> **Available from Synara 1.0.54.**
+
+Coordinators no longer need a card to create or change a hub:
+
+| Tool                | Who can call it | What it does                                                                                 |
+| ------------------- | --------------- | -------------------------------------------------------------------------------------------- |
+| `synara_hub_create` | A coordinator   | Creates a hub right away. It takes the same fields as `synara_hub_propose_create`            |
+| `synara_hub_update` | A coordinator   | Changes a hub's settings or lifecycle right away. Same fields as `synara_hub_propose_update` |
+
+- `synara_hub_update` also takes the `expectedRevision` from `synara_project_get_overview` (view
+  `config`). A stale revision fails without saving anything.
+- The change is recorded in the hub's activity log under the agent that made it. Changing the
+  coordinator's model follows the same rules as a change you save yourself (see
+  [Lifecycle](#lifecycle)).
+- The `synara_hub_propose_*` tools stay available. An agent uses them when it wants you to review
+  a change first, and ordinary threads still go through a card. Moving work between hubs is
+  always a proposal.
+- No agent tool deletes a hub. Only you can, from hub settings.
+
+Bots in agentes.chat with `hubs:write` get the same two tools; see [Bots › Hubs](bots.md#hubs).
 
 ### Message a coordinator
 

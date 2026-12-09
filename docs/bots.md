@@ -234,40 +234,46 @@ human decisions forwarded to agentes.chat. See [Decisions › Bots](decisions.md
 
 > **Available from Synara 1.0.54.**
 
-A linked bot can list and read hubs, propose new hubs and hub changes, and queue messages for a
-hub's coordinator. Two capabilities control this, and both are off by default:
+A linked bot can list and read hubs, create and edit hubs, and queue messages for a hub's
+coordinator. Two capabilities control this, and both are off by default:
 
-| Capability   | Tools                                                                               |
-| ------------ | ----------------------------------------------------------------------------------- |
-| `hubs:read`  | `synara_hub_list`, `synara_hub_read`                                                |
-| `hubs:write` | `synara_hub_propose_create`, `synara_hub_propose_update`, `synara_hub_send_message` |
+| Capability   | Tools                                                                                                                         |
+| ------------ | ----------------------------------------------------------------------------------------------------------------------------- |
+| `hubs:read`  | `synara_hub_list`, `synara_hub_read`                                                                                          |
+| `hubs:write` | `synara_hub_create`, `synara_hub_update`, `synara_hub_propose_create`, `synara_hub_propose_update`, `synara_hub_send_message` |
 
-The bot only sees hubs among the projects its link and the integration allow. It never
-changes a hub by itself: every create or update becomes a proposal card in Synara, and nothing
-happens until you choose **Accept**. Its messages to a coordinator are always queued, never
-steered, and arrive marked as coming from the bot, as untrusted data (see
-[Message a coordinator](hubs.md#message-a-coordinator)). A bot cannot delete a hub.
+The bot only sees hubs among the projects its link and the integration allow.
+
+- **Create and edit.** `synara_hub_create` and `synara_hub_update` apply right away, as they do
+  for a coordinator (see [Create and edit hubs directly](hubs.md#create-and-edit-hubs-directly)).
+  If you want to review changes first, require approval for these tools in agentes.chat, or tell
+  the bot to use `synara_hub_propose_create` and `synara_hub_propose_update`, which only put a
+  card in Synara.
+- **Messages.** Its messages to a coordinator are always queued, never steered, and arrive marked
+  as coming from the bot, as untrusted data (see
+  [Message a coordinator](hubs.md#message-a-coordinator)).
+- **No deletion.** A bot cannot delete a hub.
 
 To give a bot hub access:
 
 1. Make sure bot identity is on and the agent is linked to the project (steps 1 and 2 above).
    Without identity, every bot holding the connector would share the hub access.
 2. Open **Settings → Integrations**. Under **Advanced permissions** for the agentes.chat
-   integration, turn on `hubs:read`, and `hubs:write` only if the bot should propose changes or
-   message coordinators.
+   integration, turn on `hubs:read`, and `hubs:write` only if the bot should create or edit hubs
+   or message coordinators.
 3. Open **Bots**, select the agent, and open its project link. Confirm it holds the hub
    capabilities you turned on, then **Save**.
 4. Choose **Connect Synara** again so the connection asks agentes.chat for the new capabilities.
    Links, identity and the caller secret move to the new connection.
 5. In agentes.chat, tell the agent to call `synara_bot_profile`, then `synara_hub_list`.
    `capability_denied` means step 2, 3 or 4 is missing.
-6. Each `hubs:write` call shows an approval card in agentes.chat first. You can choose
-   **Always approve** there for that agent and tool. That only lets the call reach Synara; you
-   still accept or dismiss each hub proposal in Synara.
+6. Optionally, require approval in agentes.chat for `synara_hub_create`, `synara_hub_update`
+   or `synara_hub_send_message` for that agent. Synara does not ask again: once the call
+   arrives, a create or edit applies and a message is queued.
 
 To take the access back, turn the capabilities off and choose **Connect Synara** again, or
-remove the link. Proposals already waiting stay on their cards until you answer them or they
-expire.
+remove the link. Hubs the bot already created or changed stay as they are, and proposals already
+waiting stay on their cards until you answer them or they expire.
 
 ### Everything a bot reads is untrusted
 

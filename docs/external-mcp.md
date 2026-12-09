@@ -207,13 +207,17 @@ From Synara 1.0.54, two more capabilities, both off by default, expose hubs:
 
 - `synara_hub_list` and `synara_hub_read` (`hubs:read`) — list the hubs among the permitted
   projects, and read one hub's compact settings. Responses never contain disk paths.
-- `synara_hub_propose_create` and `synara_hub_propose_update` (`hubs:write`) — propose a new hub or
-  a change to a permitted hub. An external caller never applies a change: every call becomes a
-  proposal card the owner accepts or dismisses in Synara (see
-  [Hubs an agent proposes](hubs.md#hubs-an-agent-proposes)). Deleting a hub is not possible.
+- `synara_hub_create` and `synara_hub_update` (`hubs:write`) — create a hub, or change the
+  settings or lifecycle of a permitted hub. The change applies right away, as it does for a
+  coordinator (see [Create and edit hubs directly](hubs.md#create-and-edit-hubs-directly)).
+- `synara_hub_propose_create` and `synara_hub_propose_update` (`hubs:write`) — optional: the same
+  changes as a proposal card the owner accepts or dismisses in Synara (see
+  [Hubs an agent proposes](hubs.md#hubs-an-agent-proposes)).
 - `synara_hub_send_message` (`hubs:write`) — queue a message for a permitted hub's coordinator.
   External callers can only queue, never steer. The coordinator sees the message marked as coming
   from the bot, as untrusted data (see [Message a coordinator](hubs.md#message-a-coordinator)).
+
+No external tool deletes a hub.
 
 Creation requires a `prompt` and a stable `requestId`. `projectId`, `provider` and `model` may be
 omitted when a bot binding supplies them (see below); otherwise they are required. The default
@@ -254,14 +258,15 @@ missing from it is off for the hosted connector.
 
 From Synara 1.0.54 the table also has the hub tools:
 
-| Tool                                                                                | Access   | Capability   |
-| ----------------------------------------------------------------------------------- | -------- | ------------ |
-| `synara_hub_list`, `synara_hub_read`                                                | read     | `hubs:read`  |
-| `synara_hub_propose_create`, `synara_hub_propose_update`, `synara_hub_send_message` | approval | `hubs:write` |
+| Tool                                                                                                                          | Capability   |
+| ----------------------------------------------------------------------------------------------------------------------------- | ------------ |
+| `synara_hub_list`, `synara_hub_read`                                                                                          | `hubs:read`  |
+| `synara_hub_create`, `synara_hub_update`, `synara_hub_propose_create`, `synara_hub_propose_update`, `synara_hub_send_message` | `hubs:write` |
 
-Approving the card in agentes.chat only lets the call reach Synara. A hub change still waits
-for the owner to accept its proposal card in Synara, and a message is only queued. See
-[Bots › Hubs](bots.md#hubs) for how the owner grants these.
+A bot with `hubs:write` creates and edits hubs without a card in Synara. If a person should
+approve first, require it in agentes.chat, or have the bot use the `synara_hub_propose_*` tools.
+Messages to a coordinator are only queued. See [Bots › Hubs](bots.md#hubs) for how the owner
+grants these.
 
 What a binding changes:
 
