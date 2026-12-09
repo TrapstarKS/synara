@@ -820,6 +820,7 @@ export function projectEvent(
               ...(payload.autoArchiveDisabledAt !== undefined
                 ? { autoArchiveDisabledAt: payload.autoArchiveDisabledAt }
                 : {}),
+              ...(payload.trapFastMode !== undefined ? { trapFastMode: payload.trapFastMode } : {}),
               ...(payload.usageLimitRecoverySource !== undefined
                 ? { usageLimitRecoverySource: payload.usageLimitRecoverySource }
                 : {}),
