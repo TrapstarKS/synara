@@ -36,7 +36,11 @@ import {
 } from "./pinnedThreadResult.ts";
 import { mcpToolResultJson } from "./protocol.ts";
 import { compactSummary } from "./threadReadTools.ts";
-import { renderThreadResultData, USER_WROTE_AFTER_WAIT } from "./threadSummary.ts";
+import {
+  renderThreadResultData,
+  renderThreadResultLines,
+  USER_WROTE_AFTER_WAIT,
+} from "./threadSummary.ts";
 import { errorText } from "./toolInput.ts";
 import {
   GatewayToolError,
@@ -50,6 +54,20 @@ interface WaitTarget {
   readonly pin: PinnedThreadTarget;
   readonly result: SynaraWaitedThreadResult | null;
 }
+
+/** HUB-53: a waited target as one budgeted resume line; no result yet means still running. */
+const waitTargetLine = (target: WaitTarget, title: string | null) =>
+  target.result
+    ? {
+        threadId: target.result.threadId,
+        title,
+        state: target.result.state,
+        runId: target.result.runId,
+        summary: target.result.summary,
+        summaryTruncated: target.result.summaryTruncated,
+        error: target.result.error,
+      }
+    : { threadId: target.pin.threadId, title, state: null };
 
 const decodeTargets = Schema.decodeUnknownEffect(
   Schema.fromJsonString(
@@ -593,21 +611,9 @@ export const makeAwaitThreads = (input: {
                 "Synara child thread update: one or more threads you created finished. Review the outcomes below and continue the existing user-authorized task. Synara keeps notifying you as the remaining children finish; do not poll or register waits for them. Use synara_orchestrator_status or synara_read_thread for more detail.",
                 ...userWroteAfter,
                 renderThreadResultData(
-                  JSON.stringify(
+                  renderThreadResultLines(
                     savedTargets.map((target) =>
-                      target.result
-                        ? {
-                            threadId: target.result.threadId,
-                            title: titles.get(target.result.threadId) ?? null,
-                            state: target.result.state,
-                            summary: compactSummary(target.result.summary),
-                            error: target.result.error,
-                          }
-                        : {
-                            threadId: target.pin.threadId,
-                            title: titles.get(target.pin.threadId) ?? null,
-                            state: "pending",
-                          },
+                      waitTargetLine(target, titles.get(target.pin.threadId) ?? null),
                     ),
                   ),
                 ),
@@ -623,21 +629,19 @@ export const makeAwaitThreads = (input: {
               text:
                 text ??
                 [
-                  "Synara thread wait completed. Continue the existing user-authorized task using the requested results below. Check all outcomes and report failures or missing work honestly. Do not create replacement work or repeat this wait merely because a target failed. Use each readThread reference when a summary is truncated.",
+                  "Results from the threads you were waiting on. Each thread appears once with its latest state.",
                   ...(untilAny
                     ? [
-                        'This was an until="any" wait: the first finished target resumed this thread and the wait keeps tracking the rest. Targets listed as pending are still running; Synara resumes this thread again when the next one finishes, so do not poll them or register a new wait for them.',
+                        'This was an until="any" wait: the first finished target resumed this thread and the wait keeps tracking the rest. Targets listed as still running are not finished; Synara resumes this thread again when the next one finishes, so do not poll them or register a new wait for them.',
                       ]
                     : []),
                   ...userWroteAfter,
                   renderThreadResultData(
-                    JSON.stringify(
-                      savedTargets.map(
-                        (target) =>
-                          target.result ?? { threadId: target.pin.threadId, state: "pending" },
-                      ),
+                    renderThreadResultLines(
+                      savedTargets.map((target) => waitTargetLine(target, null)),
                     ),
                   ),
+                  "Continue the existing user-authorized task. Report each outcome in at most five sentences, including failures and missing work. Name any decision the user must make. Do not start replacement work for a failed thread unless the task requires it, and do not repeat this wait merely because a target failed.",
                 ].join("\n\n"),
               attachments: [],
             },
