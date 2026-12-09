@@ -195,6 +195,7 @@ import Migration0151 from "./Migrations/151_BackfillClaudeNativeSubagentEffortMo
 import ProjectionThreadsTrapFastModeMigration from "./Migrations/152_ProjectionThreadsTrapFastMode.ts";
 import Migration0154 from "./Migrations/154_ExternalMcpPushDestinations.ts";
 import Migration0155 from "./Migrations/155_ExternalMcpBotBindings.ts";
+import Migration0156 from "./Migrations/156_TodoMissions.ts";
 
 /**
  * Migration loader with all migrations defined inline.
@@ -396,6 +397,7 @@ export const migrationEntries = [
   [171, "ProjectionThreadsTrapFastMode", ProjectionThreadsTrapFastModeMigration],
   [173, "ExternalMcpPushDestinations", Migration0154],
   [174, "ExternalMcpBotBindings", Migration0155],
+  [175, "TodoMissions", Migration0156],
 ] as const;
 
 export const makeMigrationLoader = (throughId?: number) =>

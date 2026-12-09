@@ -859,6 +859,7 @@ managedAttachmentsLegacyLayer("managed attachment migration after private migrat
         [171, "ProjectionThreadsTrapFastMode"],
         [173, "ExternalMcpPushDestinations"],
         [174, "ExternalMcpBotBindings"],
+        [175, "TodoMissions"],
       ]);
 
       const tracker = yield* trackerRows(sql);
@@ -984,6 +985,7 @@ managedAttachmentsLegacyLayer("managed attachment migration after private migrat
           { migration_id: 171, name: "ProjectionThreadsTrapFastMode" },
           { migration_id: 173, name: "ExternalMcpPushDestinations" },
           { migration_id: 174, name: "ExternalMcpBotBindings" },
+          { migration_id: 175, name: "TodoMissions" },
         ],
       );
       const groupConfigColumns = yield* sql<{ readonly name: string }>`
@@ -1193,6 +1195,7 @@ agentGatewayRetentionLegacyLayer(
           [171, "ProjectionThreadsTrapFastMode"],
           [173, "ExternalMcpPushDestinations"],
           [174, "ExternalMcpBotBindings"],
+          [175, "TodoMissions"],
         ]);
 
         const columns = yield* sql<{ readonly name: string }>`
@@ -1361,6 +1364,7 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
         [171, "ProjectionThreadsTrapFastMode"],
         [173, "ExternalMcpPushDestinations"],
         [174, "ExternalMcpBotBindings"],
+        [175, "TodoMissions"],
       ]);
 
       const tracker = yield* trackerRows(sql);
@@ -1470,6 +1474,7 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
           [171, "ProjectionThreadsTrapFastMode"],
           [173, "ExternalMcpPushDestinations"],
           [174, "ExternalMcpBotBindings"],
+          [175, "TodoMissions"],
         ],
       );
 
@@ -1633,6 +1638,7 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
         [171, "ProjectionThreadsTrapFastMode"],
         [173, "ExternalMcpPushDestinations"],
         [174, "ExternalMcpBotBindings"],
+        [175, "TodoMissions"],
       ]);
 
       const tracker = yield* trackerRows(sql);
@@ -1738,6 +1744,7 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
           [171, "ProjectionThreadsTrapFastMode"],
           [173, "ExternalMcpPushDestinations"],
           [174, "ExternalMcpBotBindings"],
+          [175, "TodoMissions"],
         ],
       );
       const preservedSpaces = yield* sql<{ readonly spaceId: string }>`
