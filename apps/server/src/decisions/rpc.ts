@@ -14,6 +14,7 @@ import {
   type DecisionAuditRecord,
   DecisionAuditRecord as DecisionAuditRecordSchema,
   type DecisionRequestCursor,
+  type DecisionResolverMonthUsage,
   type DecisionResolverId,
   type DecisionRpcErrorCode,
   type DecisionValue,
@@ -102,6 +103,12 @@ const rawAnswerOf = (value: DecisionValue): unknown => {
     case "ranking":
       return value.order;
   }
+};
+
+/** Start of the UTC month containing `at`, as the ISO timestamp the audit rows use. */
+export const monthStartOf = (at: number): string => {
+  const date = new Date(at);
+  return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), 1)).toISOString();
 };
 
 const decodeAuditRecord = Schema.decodeUnknownEffect(DecisionAuditRecordSchema);
@@ -255,7 +262,14 @@ export function makeDecisionRpcHandlers({
   return {
     [WS_METHODS.decisionsListResolvers]: () =>
       ownerRead(
-        () => service.list().pipe(Effect.map((resolvers) => ({ resolvers }))),
+        () =>
+          Effect.all([service.list(), repository.monthUsage(monthStartOf(now()))]).pipe(
+            Effect.map(([resolvers, usage]) => ({
+              resolvers,
+              // Ids come from rows this server wrote through the same schemas.
+              monthUsage: usage as ReadonlyArray<DecisionResolverMonthUsage>,
+            })),
+          ),
         "Failed to list decision resolvers",
       ),
     [WS_METHODS.decisionsSaveResolver]: (input: DecisionsSaveResolverInput) =>

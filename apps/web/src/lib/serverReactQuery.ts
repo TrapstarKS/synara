@@ -548,7 +548,7 @@ export function serverStopLocalServerMutationOptions(input: { queryClient: Query
 export function decisionResolversQueryOptions(input: { enabled?: boolean } = {}) {
   return queryOptions({
     queryKey: serverQueryKeys.decisionResolvers(),
-    queryFn: async () => (await ensureNativeApi().decisions.listResolvers()).resolvers,
+    queryFn: () => ensureNativeApi().decisions.listResolvers(),
     enabled: input.enabled ?? true,
   });
 }

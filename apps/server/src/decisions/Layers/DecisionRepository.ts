@@ -340,6 +340,15 @@ export const makeDecisionRepository = Effect.gen(function* () {
       Effect.mapError(repositoryError("monthCost")),
     );
 
+  const monthUsage: DecisionRepositoryShape["monthUsage"] = (monthStart) =>
+    sql<{ readonly resolverId: string; readonly costNanoUsd: number; readonly count: number }>`
+      SELECT resolver_id AS "resolverId", COALESCE(SUM(cost_nano_usd), 0) AS "costNanoUsd",
+        COUNT(*) AS "count"
+      FROM decision_requests
+      WHERE created_at >= ${monthStart}
+      GROUP BY resolver_id
+    `.pipe(Effect.mapError(repositoryError("monthUsage")));
+
   const listRequests: DecisionRepositoryShape["listRequests"] = (
     projectId,
     cursor,
@@ -386,6 +395,7 @@ export const makeDecisionRepository = Effect.gen(function* () {
     getRequest,
     findByIdempotency,
     monthCost,
+    monthUsage,
     listRequests,
   } satisfies DecisionRepositoryShape;
 });

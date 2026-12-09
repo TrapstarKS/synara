@@ -321,3 +321,39 @@ layer("decision RPCs", (it) => {
     }),
   );
 });
+
+layer("decision RPC month usage", (it) => {
+  it.effect("lists this month's spend and count per resolver, ignoring older months", () =>
+    Effect.gen(function* () {
+      const rpc = yield* handlers;
+      const repo = yield* DecisionRepository;
+      const resolverId = "resolver-usage";
+      yield* repo.insertRequest(pending("d-usage-1", { resolverId }));
+      yield* repo.insertRequest(pending("d-usage-2", { resolverId }));
+      yield* repo.insertRequest(
+        pending("d-usage-old", { resolverId, createdAt: "2026-11-30T23:59:59.000Z" }),
+      );
+      for (const [decisionId, costNanoUsd] of [
+        ["d-usage-1", 1_500],
+        ["d-usage-old", 9_000],
+      ] as const) {
+        yield* repo.resolveRequest({
+          decisionId,
+          status: "resolved",
+          value: { type: "single_choice", optionId: "a" },
+          resolvedBy: { kind: "human", resolverId: resolverId as never },
+          costNanoUsd,
+          inputTokens: 0,
+          outputTokens: 0,
+          resolvedAt: "2026-12-09T00:00:05.000Z",
+        });
+      }
+
+      const { monthUsage } = yield* asOwner(rpc[WS_METHODS.decisionsListResolvers]());
+      assert.deepStrictEqual(
+        monthUsage?.find((usage) => usage.resolverId === resolverId),
+        { resolverId, costNanoUsd: 1_500, count: 2 },
+      );
+    }),
+  );
+});

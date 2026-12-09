@@ -528,8 +528,18 @@ export const DecisionResolverView = Schema.Struct({
   .annotate(closed);
 export type DecisionResolverView = typeof DecisionResolverView.Type;
 
+/** A resolver's spend and decision count since the start of the current UTC month. */
+export const DecisionResolverMonthUsage = Schema.Struct({
+  resolverId: DecisionResolverId,
+  costNanoUsd: NonNegativeInt,
+  count: NonNegativeInt,
+});
+export type DecisionResolverMonthUsage = typeof DecisionResolverMonthUsage.Type;
+
 export const DecisionsListResolversResult = Schema.Struct({
   resolvers: Schema.Array(DecisionResolverView),
+  // Only resolvers with requests this month appear; absent means none.
+  monthUsage: Schema.optional(Schema.Array(DecisionResolverMonthUsage)),
 });
 export type DecisionsListResolversResult = typeof DecisionsListResolversResult.Type;
 

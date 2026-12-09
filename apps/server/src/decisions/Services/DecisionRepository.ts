@@ -99,6 +99,12 @@ export interface DecisionRequestPage {
   readonly nextCursor: DecisionRequestCursor | null;
 }
 
+export interface DecisionResolverMonthUsageRecord {
+  readonly resolverId: string;
+  readonly costNanoUsd: number;
+  readonly count: number;
+}
+
 export interface DecisionRepositoryShape {
   /** Every non-deleted resolver, for the owner's global list. */
   readonly list: () => Effect.Effect<
@@ -140,6 +146,10 @@ export interface DecisionRepositoryShape {
     resolverId: string,
     monthStart: string,
   ) => Effect.Effect<number, DecisionRepositoryError>;
+  /** Spend and request count per resolver for requests created at or after `monthStart`. */
+  readonly monthUsage: (
+    monthStart: string,
+  ) => Effect.Effect<ReadonlyArray<DecisionResolverMonthUsageRecord>, DecisionRepositoryError>;
   /** Newest first, keyed by (createdAt, decisionId). */
   readonly listRequests: (
     projectId: string,
