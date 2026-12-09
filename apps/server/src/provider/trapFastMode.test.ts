@@ -70,15 +70,21 @@ describe("TrapFast prompt blocks", () => {
     expect(TRAPFAST_MAIN_WITHOUT_WAKE_BLOCK).not.toContain("completion wake");
   });
 
-  it("states three verification levels and the four check states", () => {
+  it("states three verification levels", () => {
     for (const block of [TRAPFAST_MAIN_WITH_WAKE_BLOCK, TRAPFAST_MAIN_WITHOUT_WAKE_BLOCK]) {
       expect(block).toContain("Per change:");
       expect(block).toContain("Final pass,");
       expect(block).toContain("Expensive checks");
-      for (const state of ["ran", "failed", "notRun", "skippedOptional"]) {
-        expect(block).toContain(state);
-      }
       expect(block).not.toMatch(/skip required/i);
+    }
+    expect(TRAPFAST_REMINDER_BLOCK).toContain("cheapest check per change");
+    expect(TRAPFAST_REMINDER_BLOCK).toContain("one final pass");
+    expect(TRAPFAST_REMINDER_BLOCK).toContain("expensive checks only when the change needs them");
+  });
+
+  it("names the four check states", () => {
+    for (const block of [TRAPFAST_MAIN_WITH_WAKE_BLOCK, TRAPFAST_MAIN_WITHOUT_WAKE_BLOCK]) {
+      expect(block).toMatch(/\bran, failed, notRun or skippedOptional\b/);
     }
   });
 });
