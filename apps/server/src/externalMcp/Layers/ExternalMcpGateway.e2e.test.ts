@@ -42,7 +42,6 @@ import { ExternalMcpGateway } from "../Services/ExternalMcpGateway.ts";
 import { ExternalMcpService } from "../Services/ExternalMcpService.ts";
 import { ExternalMcpRepositoryLive } from "./ExternalMcpRepository.ts";
 import { ExternalMcpGatewayLive } from "./ExternalMcpGateway.ts";
-import { ServerSecretStore } from "../../auth/Services/ServerSecretStore.ts";
 import { ThreadDiagnosticsQueryLive } from "../../diagnostics/Layers/ThreadDiagnosticsQuery.ts";
 import { ThreadDiagnosticsQuery } from "../../diagnostics/Services/ThreadDiagnosticsQuery.ts";
 import { OrchestrationEventStoreLive } from "../../persistence/Layers/OrchestrationEventStore.ts";
@@ -964,6 +963,10 @@ describe("external MCP tool annotations", () => {
       Layer.provideMerge(repositoryLayer),
       Layer.provide(snapshotLayer),
       Layer.provide(configLayer),
+      Layer.provide(Layer.succeed(ProviderDiscoveryService, {} as never)),
+      Layer.provide(Layer.succeed(ProviderHealth, {} as never)),
+      Layer.provide(ServerSettingsService.layerTest({})),
+      Layer.provide(Layer.succeed(ServerSecretStore, {} as never)),
     );
     const gatewayLayer = ExternalMcpGatewayLive.pipe(
       Layer.provideMerge(serviceLayer),

@@ -92,6 +92,13 @@ export const PEER_WS_METHOD_ACCESS = {
   serverCreateExternalMcpIntegration: "deny",
   serverRevokeExternalMcpIntegration: "deny",
   serverRefreshExternalMcpPairing: "deny",
+  // BOT-96: bot bindings and caller identity are owner-only.
+  serverListExternalMcpBotBindings: "deny",
+  serverUpsertExternalMcpBotBinding: "deny",
+  serverRemoveExternalMcpBotBinding: "deny",
+  serverSetExternalMcpCallerIdentity: "deny",
+  serverRotateExternalMcpCallerSecret: "deny",
+  serverDisableExternalMcpCallerIdentity: "deny",
   serverReadHostedWorkspace: "deny",
   // BOT-50: same guard as serverReadHostedWorkspace (owner-only hosted workspace reads).
   serverReadHostedBots: "deny",
