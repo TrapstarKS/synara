@@ -191,7 +191,7 @@ describe("environment subagent row presentation", () => {
         statusKind: "running" as const,
         lastToolName: "mcp__synara__synara_update_plan",
       },
-      "Synara: Synara update plan",
+      "Synara: Synara Update Plan",
     ],
     [
       "keeps plain tool name",

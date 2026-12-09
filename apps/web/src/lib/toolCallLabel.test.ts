@@ -170,7 +170,7 @@ describe("extractMcpServerName", () => {
 describe("humanizeMcpToolIdentifier", () => {
   it("humanizes mcp identifiers and ignores plain tool names", () => {
     expect(humanizeMcpToolIdentifier("mcp__synara__synara_update_plan")).toBe(
-      "Synara: Synara update plan",
+      "Synara: Synara Update Plan",
     );
     expect(humanizeMcpToolIdentifier("Bash")).toBeNull();
   });
