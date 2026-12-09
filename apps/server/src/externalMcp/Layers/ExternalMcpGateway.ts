@@ -37,6 +37,7 @@ import {
   renderBotThreadTitle,
 } from "../findOrCreateThread.ts";
 import { makeKeyedLock } from "../../provider/keyedLock.ts";
+import { PushOutbox } from "../push/pushOutbox";
 import { makeReadTaskArtifactTool, makeTaskArtifactsTool } from "../taskArtifacts";
 import { makeBotProfileTool } from "../botProfile";
 import { ManagedAttachmentRepository } from "../../persistence/Services/ManagedAttachments";
@@ -284,6 +285,7 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
   const orchestrationEvents = yield* OrchestrationEventStore;
   const mindService = Option.getOrUndefined(yield* Effect.serviceOption(MindService));
   const automationService = Option.getOrUndefined(yield* Effect.serviceOption(AutomationService));
+  const pushOutbox = Option.getOrUndefined(yield* Effect.serviceOption(PushOutbox));
   const secretStore = yield* Effect.serviceOption(ServerSecretStore);
   const commandReceipts = Option.getOrUndefined(
     yield* Effect.serviceOption(OrchestrationCommandReceiptRepository),
@@ -1066,6 +1068,7 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
       engine: orchestrationEngine,
       receipts: commandReceipts,
       automations: automationService,
+      ...(pushOutbox ? { pushOutbox } : {}),
       ...(automationRepository
         ? {
             activeAutomationRuns: (automationId) =>

@@ -3,7 +3,8 @@
  * deduplicated by `(destination_id, dedupe_key)` so a replayed event never enqueues twice.
  * `envelope_json` holds only the `synara.event.v1` metadata envelope (no titles, text or
  * paths). `claim_owner` + `lease_until` back the CAS-guarded claim and lease reclaim
- * (BOT-40), per the BOT-31 review. Older builds ignore the table.
+ * (BOT-40), per the BOT-31 review. Older builds refuse the newer database
+ * (MigrationSchemaTooNewError); must stay idempotent for gap replays (see 154).
  */
 import { Effect } from "effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";

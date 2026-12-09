@@ -356,6 +356,9 @@ const RULES: ReadonlyArray<Replacement> = [
   { pattern: /\bxox[abprs]-[A-Za-z0-9-]+/g, replace: REDACTED },
   { pattern: /\bAKIA[0-9A-Z]{16}\b/g, replace: REDACTED },
   { pattern: /\bAIza[0-9A-Za-z_-]{35}\b/g, replace: REDACTED },
+  // External MCP credentials and pairing codes. The prefix alone marks them, so a
+  // value cut short by truncation never falls under the generic long-run rule.
+  { pattern: /\bsyn_(?:mcp|pair)_v1_[A-Za-z0-9_-]*/g, replace: REDACTED },
   // JSON Web Tokens: three base64url segments, the header always starts "eyJ".
   {
     pattern: /\beyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g,

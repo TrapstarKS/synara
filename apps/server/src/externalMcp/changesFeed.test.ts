@@ -203,3 +203,86 @@ layer("changesFeed purge", (it) => {
     }),
   );
 });
+
+// BOT-78 reconciliation contract: a routine that saves `nextCursor` only after handling a page loses
+// nothing across downtime, and replaying a page (crash before save) repeats the same changes so
+// the caller can dedupe them by `sequence`. Own layer so the other tests' rows stay out.
+layer("changesFeed reconciliation", (it) => {
+  it.effect("resuming from the saved cursor after downtime yields every change exactly once", () =>
+    Effect.gen(function* () {
+      const store = yield* OrchestrationEventStore;
+      const create = (threadId: string) =>
+        store.append({
+          eventId: EventId.makeUnsafe(`recon-${threadId}`),
+          aggregateKind: "thread",
+          aggregateId: ThreadId.makeUnsafe(threadId),
+          occurredAt: now,
+          commandId: null,
+          causationEventId: null,
+          correlationId: null,
+          metadata: {},
+          type: "thread.created",
+          payload: Schema.decodeUnknownSync(ThreadCreatedPayload)({
+            threadId,
+            projectId: "allowed",
+            title: "t",
+            modelSelection: { provider: "codex", model: "fixture" },
+            branch: null,
+            worktreePath: null,
+            createdAt: now,
+            updatedAt: now,
+          }),
+        });
+      const deps: ChangesFeedDependencies = {
+        events: store,
+        snapshot: { getThreadShellsByIds: () => Effect.succeed([]) },
+        cursorKey: key,
+      };
+      const kinds = ["thread.created" as const];
+      const seen = new Map<number, string>();
+      let replayed = 0;
+      // One routine run: read pages from the saved cursor until a page comes back empty.
+      const run = (saved: string | undefined) =>
+        Effect.gen(function* () {
+          let cursor = saved;
+          for (;;) {
+            const page = yield* readExternalChanges(deps, allowed, {
+              kinds,
+              limit: 2,
+              ...(cursor ? { cursor } : {}),
+            });
+            assert.isFalse(page.resetRequired);
+            for (const change of page.changes) {
+              if (seen.has(change.sequence)) replayed += 1;
+              else seen.set(change.sequence, change.threadId);
+            }
+            cursor = page.nextCursor;
+            if (page.changes.length === 0) return cursor;
+          }
+        });
+
+      yield* create("before-1");
+      const afterFirstRun = yield* run(undefined);
+      assert.deepStrictEqual([...seen.values()], ["before-1"]);
+
+      // Synara off for the bot: no push, several pages of changes pile up.
+      for (const id of ["down-1", "down-2", "down-3", "down-4", "down-5"]) yield* create(id);
+      const afterSecondRun = yield* run(afterFirstRun);
+      assert.deepStrictEqual(
+        [...seen.values()],
+        ["before-1", "down-1", "down-2", "down-3", "down-4", "down-5"],
+      );
+      assert.strictEqual(replayed, 0);
+
+      // A crash before saving the cursor replays from the previous one: same sequences again.
+      yield* run(afterFirstRun);
+      assert.strictEqual(replayed, 5);
+      assert.strictEqual(seen.size, 6);
+
+      yield* create("after-1");
+      yield* run(afterSecondRun);
+      assert.strictEqual([...seen.values()].at(-1), "after-1");
+      assert.strictEqual(seen.size, 7);
+    }),
+  );
+});

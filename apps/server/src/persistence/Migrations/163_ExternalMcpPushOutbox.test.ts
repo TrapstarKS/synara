@@ -51,6 +51,17 @@ it.effect("adds the push outbox with dedupe, state check and safe replay", () =>
     yield* runMigrations();
     assert.deepEqual(yield* outbox, stored);
     assert.deepEqual(yield* existing, before);
+
+    // A tracker gap below the high-water mark (a lower reserved ID merged later) makes the
+    // lineage reconciler re-run from the gap; both push migrations must survive that.
+    yield* sql`DELETE FROM effect_sql_migrations WHERE migration_id = 173`;
+    // Every registered migration from the gap upward re-runs; later IDs vary with the registry.
+    const rerun = yield* runMigrations();
+    assert.deepEqual(rerun[0], [173, "ExternalMcpPushDestinations"]);
+    assert.deepInclude(rerun, [182, "ExternalMcpPushOutbox"]);
+    assert.isTrue(rerun.every(([id]) => id >= 173));
+    assert.deepEqual(yield* outbox, stored);
+    assert.deepEqual(yield* existing, before);
     assert.deepEqual(yield* sql`PRAGMA integrity_check`, [{ integrity_check: "ok" }]);
   }).pipe(Effect.provide(NodeSqliteClient.layerMemory())),
 );
