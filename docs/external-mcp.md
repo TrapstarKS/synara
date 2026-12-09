@@ -20,7 +20,8 @@ Use External MCP when work begins outside Synara but should execute through Syna
 and worktree pipeline.
 
 An integration can additionally grant `tasks:write`, `automations:read` and
-`automations:write`. The desktop's hosted **Connect Synara** never requests them; it asks only
+`automations:write`, and from Synara 1.0.54 `hubs:read` and `hubs:write` (see
+[External tools](#external-tools)). The desktop's hosted **Connect Synara** never requests them; it asks only
 for `projects:read`, `tasks:create`, `tasks:read`, `tasks:read-project` and `tasks:wait`, for
 the explicitly listed current projects and 30 days (see
 [Let hosted agents use Synara](bots.md#let-hosted-agents-use-synara)). These capabilities expose bounded existing-thread discovery, queue/steer,
@@ -231,6 +232,22 @@ The advertised catalog is filtered by the integration's granted scopes. It expos
   authority, is capped at 8,000 characters and rate limited per bot and per hub; reusing
   `idempotencyKey` returns the first delivery.
 
+From Synara 1.0.54, two more capabilities, both off by default, expose hubs:
+
+- `synara_hub_list` and `synara_hub_read` (`hubs:read`) — list the hubs among the permitted
+  projects, and read one hub's compact settings. Responses never contain disk paths.
+- `synara_hub_create` and `synara_hub_update` (`hubs:write`) — create a hub, or change the
+  settings or lifecycle of a permitted hub. The change applies right away, as it does for a
+  coordinator (see [Create and edit hubs directly](hubs.md#create-and-edit-hubs-directly)).
+- `synara_hub_propose_create` and `synara_hub_propose_update` (`hubs:write`) — optional: the same
+  changes as a proposal card the owner accepts or dismisses in Synara (see
+  [Hubs an agent proposes](hubs.md#hubs-an-agent-proposes)).
+- `synara_hub_send_message` (`hubs:write`) — queue a message for a permitted hub's coordinator.
+  External callers can only queue, never steer. The coordinator sees the message marked as coming
+  from the bot, as untrusted data (see [Message a coordinator](hubs.md#message-a-coordinator)).
+
+No external tool deletes a hub.
+
 Creation requires a `prompt` and a stable `requestId`. `projectId`, `provider` and `model` may be
 omitted when a bot binding supplies them (see below); otherwise they are required. The default
 environment is a managed worktree and the default runtime is approval-required. Local checkout
@@ -269,6 +286,18 @@ binding's write grant Synara checks in the target project.
 
 The table is `EXTERNAL_MCP_TOOL_ACCESS` in `packages/shared/src/externalMcpToolAccess.ts`; a tool
 missing from it is off for the hosted connector.
+
+From Synara 1.0.54 the table also has the hub tools:
+
+| Tool                                                                                                                          | Capability   |
+| ----------------------------------------------------------------------------------------------------------------------------- | ------------ |
+| `synara_hub_list`, `synara_hub_read`                                                                                          | `hubs:read`  |
+| `synara_hub_create`, `synara_hub_update`, `synara_hub_propose_create`, `synara_hub_propose_update`, `synara_hub_send_message` | `hubs:write` |
+
+A bot with `hubs:write` creates and edits hubs without a card in Synara. If a person should
+approve first, require it in agentes.chat, or have the bot use the `synara_hub_propose_*` tools.
+Messages to a coordinator are only queued. See [Bots › Hubs](bots.md#hubs) for how the owner
+grants these.
 
 What a binding changes:
 
