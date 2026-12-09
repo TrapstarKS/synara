@@ -1,4 +1,5 @@
 import {
+  ApprovalRequestId,
   CheckpointRef,
   CommandId,
   EnvironmentId,
@@ -25,6 +26,10 @@ import { makeReadModelThread, makeState, makeThread } from "../storeTestFixtures
 
 import {
   buildRemoteFollowUpTurnStart,
+  buildThreadApprovalRespondCommand,
+  buildThreadUserInputRespondCommand,
+  canOfferApprovalSessionGrant,
+  resolveRuntimeModeAfterEnvironmentApprovalDecision,
   resolveChatPeerEnvironmentId,
   scopeChatStoreSelector,
   selectChatEnvironmentState,
@@ -3665,5 +3670,107 @@ describe("buildRemoteFollowUpTurnStart", () => {
 
   it("sends nothing for blank text", () => {
     expect(buildRemoteFollowUpTurnStart({ ...base, text: "  \n " })).toBeNull();
+  });
+});
+
+describe("remote approvals and questions (DEV-52)", () => {
+  const base = {
+    threadId: ThreadId.makeUnsafe("thread-peer"),
+    requestId: ApprovalRequestId.makeUnsafe("request-1"),
+    commandId: CommandId.makeUnsafe("cmd-1"),
+    createdAt: "2026-12-09T00:00:00.000Z",
+  };
+
+  it("offers Always allow only on a local thread", () => {
+    expect(canOfferApprovalSessionGrant(false)).toBe(true);
+    expect(canOfferApprovalSessionGrant(true)).toBe(false);
+  });
+
+  it("sends a remote accept or decline with the current lifecycle generation", () => {
+    for (const decision of ["accept", "decline", "cancel"] as const) {
+      expect(
+        buildThreadApprovalRespondCommand({
+          ...base,
+          remote: true,
+          decision,
+          lifecycleGeneration: "gen-2",
+        }),
+      ).toEqual({
+        type: "thread.approval.respond",
+        commandId: base.commandId,
+        threadId: base.threadId,
+        requestId: base.requestId,
+        decision,
+        lifecycleGeneration: "gen-2",
+        createdAt: base.createdAt,
+      });
+    }
+  });
+
+  it("never sends a remote answer without a generation or with Always allow", () => {
+    expect(
+      buildThreadApprovalRespondCommand({
+        ...base,
+        remote: true,
+        decision: "accept",
+        lifecycleGeneration: undefined,
+      }),
+    ).toBeNull();
+    expect(
+      buildThreadApprovalRespondCommand({
+        ...base,
+        remote: true,
+        decision: "acceptForSession",
+        lifecycleGeneration: "gen-2",
+      }),
+    ).toBeNull();
+    expect(
+      buildThreadUserInputRespondCommand({
+        ...base,
+        remote: true,
+        answers: { q1: "yes" },
+        lifecycleGeneration: undefined,
+      }),
+    ).toBeNull();
+  });
+
+  it("keeps local answers unchanged, generation optional", () => {
+    expect(
+      buildThreadApprovalRespondCommand({
+        ...base,
+        remote: false,
+        decision: "acceptForSession",
+        lifecycleGeneration: undefined,
+      }),
+    ).toEqual({
+      type: "thread.approval.respond",
+      commandId: base.commandId,
+      threadId: base.threadId,
+      requestId: base.requestId,
+      decision: "acceptForSession",
+      createdAt: base.createdAt,
+    });
+    expect(
+      buildThreadUserInputRespondCommand({
+        ...base,
+        remote: true,
+        answers: { q1: "yes" },
+        lifecycleGeneration: "gen-3",
+      }),
+    ).toMatchObject({ type: "thread.user-input.respond", lifecycleGeneration: "gen-3" });
+  });
+
+  it("never switches a remote thread to full-access locally", () => {
+    const input = {
+      currentRuntimeMode: "approval-required" as RuntimeMode,
+      decision: "acceptForSession" as const,
+      requestKind: "command" as const,
+    };
+    expect(resolveRuntimeModeAfterEnvironmentApprovalDecision({ ...input, remote: true })).toBe(
+      null,
+    );
+    expect(resolveRuntimeModeAfterEnvironmentApprovalDecision({ ...input, remote: false })).toBe(
+      "full-access",
+    );
   });
 });

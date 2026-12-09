@@ -11,8 +11,13 @@ import { respondingInteractionReclaimAt } from "@synara/shared/pendingInteractio
 import { pendingRequestInstanceKey } from "@synara/shared/threadSummary";
 import type { Dispatch, RefObject, SetStateAction } from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  LOCAL_ENVIRONMENT_API,
+  readEnvironmentDispatchCommand,
+  type EnvironmentApi,
+} from "~/lib/peers/environmentApi";
+import { retryPeerThreadDetailSync } from "~/lib/peers/PeerEnvironmentSubscriptions";
 import { newCommandId } from "~/lib/utils";
-import { readNativeApi } from "~/nativeApi";
 import {
   collapseExpandedComposerCursor,
   detectComposerTrigger,
@@ -42,6 +47,7 @@ import {
   clearThreadDetailResumeCursor,
 } from "../../threadDetailResumeCursors";
 import { type Thread } from "../../types";
+import { buildThreadUserInputRespondCommand } from "../ChatView.logic";
 import { respondToThreadApproval } from "./respondToThreadApproval";
 import { usePendingUserInputDrafts } from "./usePendingUserInputDrafts";
 const EMPTY_ACTIVITIES: Thread["activities"] = [];
@@ -49,6 +55,10 @@ const EMPTY_PENDING_APPROVALS: PendingApproval[] = [];
 const EMPTY_PENDING_USER_INPUTS: PendingUserInput[] = [];
 const EMPTY_PENDING_USER_INPUT_ANSWERS: Record<string, PendingUserInputDraftAnswer> = {};
 interface ChatPendingInteractionsInput {
+  /** The open thread's environment: a remote thread's answers go to that computer. */
+  environmentApi?: EnvironmentApi;
+  /** Where an answer's error shows; a remote thread's error stays in the view. */
+  setThreadError?: (threadId: ThreadId, error: string | null) => void;
   threadId: ThreadId;
   activeThread: Thread | undefined;
   runtimeMode: RuntimeMode;
@@ -68,10 +78,13 @@ export function useChatPendingInteractions({
   setComposerCursor,
   setComposerTrigger,
   setComposerHighlightedItemId,
+  environmentApi = LOCAL_ENVIRONMENT_API,
+  setThreadError,
 }: ChatPendingInteractionsInput) {
   const activeThreadId = activeThread?.id ?? null;
   const threadActivities = activeThread?.activities ?? EMPTY_ACTIVITIES;
-  const setStoreThreadError = useStore((store) => store.setError);
+  const setLocalStoreThreadError = useStore((store) => store.setError);
+  const setStoreThreadError = setThreadError ?? setLocalStoreThreadError;
   const [respondingRequestKeys, setRespondingRequestKeys] = useState<string[]>([]);
   const [respondingUserInputRequestKeys, setRespondingUserInputRequestKeys] = useState<string[]>(
     [],
@@ -258,8 +271,7 @@ export function useChatPendingInteractions({
       lifecycleGeneration?: string,
       requestKind?: ProviderRequestKind,
     ) => {
-      const api = readNativeApi();
-      if (!api || !activeThreadId) return;
+      if (!readEnvironmentDispatchCommand(environmentApi) || !activeThreadId) return;
       const requestKey = pendingRequestInstanceKey(requestId, lifecycleGeneration);
 
       setRespondingRequestKeys((existing) =>
@@ -272,13 +284,15 @@ export function useChatPendingInteractions({
         lifecycleGeneration,
         requestKind,
         runtimeMode,
+        environmentApi,
+        setThreadError: setStoreThreadError,
       }).catch((err: unknown) => {
         setRespondingRequestKeys((existing) => existing.filter((key) => key !== requestKey));
         throw err;
       });
       setRespondingRequestKeys((existing) => existing.filter((key) => key !== requestKey));
     },
-    [activeThreadId, runtimeMode],
+    [activeThreadId, environmentApi, runtimeMode, setStoreThreadError],
   );
 
   const userInputSubmissionsRef = useRef(new Set<string>());
@@ -289,8 +303,8 @@ export function useChatPendingInteractions({
       answers: ProviderUserInputAnswers,
       lifecycleGeneration?: string,
     ) => {
-      const api = readNativeApi();
-      if (!api || !activeThreadId) return;
+      const dispatchCommand = readEnvironmentDispatchCommand(environmentApi);
+      if (!dispatchCommand || !activeThreadId) return;
       const requestKey = pendingRequestInstanceKey(requestId, lifecycleGeneration);
       const submissionKey = `${activeThreadId}:${requestKey}`;
       if (userInputSubmissionsRef.current.has(submissionKey)) return;
@@ -305,19 +319,29 @@ export function useChatPendingInteractions({
       );
       await Promise.resolve()
         .then(async () => {
-          await api.orchestration.dispatchCommand({
-            type: "thread.user-input.respond",
-            commandId: newCommandId(),
+          // A remote answer always carries the pending row's lifecycle generation.
+          const command = buildThreadUserInputRespondCommand({
+            remote: environmentApi.kind === "peer",
             threadId: activeThreadId,
             requestId,
             answers: dispatchAnswers,
-            ...(lifecycleGeneration !== undefined ? { lifecycleGeneration } : {}),
+            lifecycleGeneration,
+            commandId: newCommandId(),
             createdAt: new Date().toISOString(),
           });
+          if (!command) {
+            throw new Error("This question can no longer be answered here.");
+          }
+          await dispatchCommand(command);
           // Refresh identities and settlement after command acceptance; acceptance
           // alone does not mean Claude received the answer.
+          if (environmentApi.kind === "peer" && environmentApi.environmentId) {
+            retryPeerThreadDetailSync(environmentApi.environmentId, activeThreadId);
+            return;
+          }
+          const api = environmentApi.readNativeApi();
           clearThreadDetailResumeCursor(activeThreadId);
-          await api.orchestration.subscribeThread(buildThreadSubscribeInput(activeThreadId));
+          await api?.orchestration.subscribeThread(buildThreadSubscribeInput(activeThreadId));
         })
         .catch((err: unknown) => {
           setStoreThreadError(
@@ -335,7 +359,7 @@ export function useChatPendingInteractions({
           );
         });
     },
-    [activeThreadId, setStoreThreadError],
+    [activeThreadId, environmentApi, setStoreThreadError],
   );
 
   const onCancelActivePendingUserInput = useCallback(() => {

@@ -314,6 +314,7 @@ import {
   shouldStartActiveTurnLayoutGrace,
   turnNeedsProviderHandoff,
   type PendingFileUndo,
+  canOfferApprovalSessionGrant,
   resolveChatPeerEnvironmentId,
   scopeChatStoreSelector,
   selectChatEnvironmentState,
@@ -950,6 +951,26 @@ export default function ChatView({
   const [localDraftErrorsByThreadId, setLocalDraftErrorsByThreadId] = useState<
     Record<ThreadId, string | null>
   >({});
+  const setThreadError = useCallback(
+    (targetThreadId: ThreadId | null, error: string | null) => {
+      if (!targetThreadId) return;
+      // The store writer is local; a peer thread's error stays in this view's draft errors.
+      if (!peerEnvironmentId && getThreadFromState(useStore.getState(), targetThreadId)) {
+        setStoreThreadError(targetThreadId, error);
+        return;
+      }
+      setLocalDraftErrorsByThreadId((existing) => {
+        if ((existing[targetThreadId] ?? null) === error) {
+          return existing;
+        }
+        return {
+          ...existing,
+          [targetThreadId]: error,
+        };
+      });
+    },
+    [peerEnvironmentId, setLocalDraftErrorsByThreadId, setStoreThreadError],
+  );
 
   const [isRevertingCheckpoint, setIsRevertingCheckpoint] = useState(false);
   const [pendingFileUndo, setPendingFileUndo] = useState<PendingFileUndo | null>(null);
@@ -1187,7 +1208,7 @@ export default function ChatView({
   const diffOpen = rawSearch.panel === "diff";
   const browserOpen = rawSearch.panel === "browser";
   const resolvedDiffOpen = panelState ? panelState.panel === "diff" : diffOpen;
-  const onRespondToAsyncUserInput = useAsyncUserInputResponse(threadId);
+  const onRespondToAsyncUserInput = useAsyncUserInputResponse(threadId, environmentApi);
   const activeThreadId = activeThread?.id ?? null;
   const activeLatestTurn = activeThread?.latestTurn ?? null;
   // Read once here so memo bodies depend on the turn id instead of the turn object: a
@@ -1834,6 +1855,8 @@ export default function ChatView({
     onAdvanceActivePendingUserInput,
     onPreviousActivePendingUserInputQuestion,
   } = useChatPendingInteractions({
+    environmentApi,
+    setThreadError,
     threadId,
     activeThread,
     runtimeMode,
@@ -3148,26 +3171,6 @@ export default function ChatView({
   // Terminal-only threads should not pay to mount the hidden chat/composer pane.
   const shouldRenderChatPaneContent = !(
     terminalWorkspaceTerminalTabActive && terminalState.workspaceLayout === "terminal-only"
-  );
-  const setThreadError = useCallback(
-    (targetThreadId: ThreadId | null, error: string | null) => {
-      if (!targetThreadId) return;
-      // The store writer is local; a peer thread's error stays in this view's draft errors.
-      if (!peerEnvironmentId && getThreadFromState(useStore.getState(), targetThreadId)) {
-        setStoreThreadError(targetThreadId, error);
-        return;
-      }
-      setLocalDraftErrorsByThreadId((existing) => {
-        if ((existing[targetThreadId] ?? null) === error) {
-          return existing;
-        }
-        return {
-          ...existing,
-          [targetThreadId]: error,
-        };
-      });
-    },
-    [peerEnvironmentId, setLocalDraftErrorsByThreadId, setStoreThreadError],
   );
   const composerImageAttachmentCount = useCallback(
     () =>
@@ -6909,6 +6912,7 @@ export default function ChatView({
                       activePendingApproval.lifecycleGeneration,
                     ),
                   )}
+                  allowSessionApproval={canOfferApprovalSessionGrant(peerEnvironmentId !== null)}
                   onRespond={onRespondToApproval}
                 />
               </div>

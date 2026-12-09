@@ -6,25 +6,51 @@ import {
 } from "@synara/shared/asyncUserInput";
 import { useCallback } from "react";
 import { newCommandId, randomUUID } from "~/lib/utils";
-import { readNativeApi } from "~/nativeApi";
+import {
+  LOCAL_ENVIRONMENT_API,
+  readEnvironmentDispatchCommand,
+  type EnvironmentApi,
+} from "~/lib/peers/environmentApi";
+import { retryPeerThreadDetailSync } from "~/lib/peers/PeerEnvironmentSubscriptions";
 import { useStore } from "../../store";
 import { getThreadFromState } from "../../threadDerivation";
+import { resolveChatPeerEnvironmentId, selectChatEnvironmentState } from "../ChatView.logic";
 import {
   buildThreadSubscribeInput,
   clearThreadDetailResumeCursor,
 } from "../../threadDetailResumeCursors";
 
-export function useAsyncUserInputResponse(threadId: ThreadId) {
+export function useAsyncUserInputResponse(
+  threadId: ThreadId,
+  /** The thread's environment: a remote thread's answer goes to that computer. */
+  environmentApi: EnvironmentApi = LOCAL_ENVIRONMENT_API,
+) {
   return useCallback(
     async (messageId: MessageId, answers: readonly string[]) => {
-      const api = readNativeApi();
-      const thread = getThreadFromState(useStore.getState(), threadId);
+      const dispatchCommand = readEnvironmentDispatchCommand(environmentApi);
+      const peerEnvironmentId = resolveChatPeerEnvironmentId(environmentApi);
+      const thread = getThreadFromState(
+        selectChatEnvironmentState(useStore.getState(), peerEnvironmentId),
+        threadId,
+      );
       const input = thread?.messages.find((message) => message.id === messageId)?.asyncUserInput;
-      if (!api || !thread || !input)
+      // Refreshes the authoritative thread from its own environment.
+      const refresh = (): Promise<void> => {
+        if (peerEnvironmentId) {
+          retryPeerThreadDetailSync(peerEnvironmentId, threadId);
+          return Promise.resolve();
+        }
+        clearThreadDetailResumeCursor(threadId);
+        const api = environmentApi.readNativeApi();
+        return api
+          ? api.orchestration.subscribeThread(buildThreadSubscribeInput(threadId)).then(() => {})
+          : Promise.resolve();
+      };
+      if (!dispatchCommand || !thread || !input)
         throw new Error("This question is no longer available. Refresh the conversation.");
       if (input.response) return;
       try {
-        await api.orchestration.dispatchCommand({
+        await dispatchCommand({
           type: "thread.turn.start",
           commandId: newCommandId(),
           threadId,
@@ -47,15 +73,13 @@ export function useAsyncUserInputResponse(threadId: ThreadId) {
           )
         )
           throw error;
-        clearThreadDetailResumeCursor(threadId);
-        await api.orchestration.subscribeThread(buildThreadSubscribeInput(threadId));
+        await refresh();
         return;
       }
       // A competing client may have answered first. Refresh the authoritative
       // response; a refresh failure must not turn accepted input into a retry.
-      clearThreadDetailResumeCursor(threadId);
-      void api.orchestration.subscribeThread(buildThreadSubscribeInput(threadId)).catch(() => {});
+      void refresh().catch(() => {});
     },
-    [threadId],
+    [environmentApi, threadId],
   );
 }
