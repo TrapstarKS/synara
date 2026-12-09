@@ -9,6 +9,7 @@ import { Spinner } from "~/components/ui/spinner";
 import { useTranslation } from "~/i18n";
 import { hostedBotsQueryOptions } from "~/lib/serverReactQuery";
 import { cn } from "~/lib/utils";
+import { HostedBotsAgentDetail } from "./HostedBotsAgentDetail";
 import { HostedBotsAgents, HostedBotsChannels } from "./HostedBotsAgents";
 import { HostedBotsBoard } from "./HostedBotsBoard";
 import { useHostedBotsConnector } from "./useHostedBotsConnector";
@@ -116,6 +117,7 @@ function HostedBotsLoading() {
 function HostedBotsLayout({ overview }: { overview: HostedBotsOverview }) {
   const { t } = useTranslation();
   const [selectedAgentId, selectAgent] = useHostedBotsSelectedAgent();
+  const selectedAgent = overview.agents.find((agent) => agent.id === selectedAgentId) ?? null;
   return (
     <div className="grid gap-5 lg:grid-cols-3">
       <HostedBotsBoard tasks={overview.tasks} className="lg:col-span-2" />
@@ -130,6 +132,14 @@ function HostedBotsLayout({ overview }: { overview: HostedBotsOverview }) {
       <HostedBotsSlot slot="channels" title={t("bots:hostedChannels")}>
         <HostedBotsChannels channels={overview.channels} />
       </HostedBotsSlot>
+      {selectedAgent ? (
+        <HostedBotsAgentDetail
+          key={selectedAgent.id}
+          agent={selectedAgent}
+          tasks={overview.tasks}
+          className="lg:col-span-3"
+        />
+      ) : null}
     </div>
   );
 }

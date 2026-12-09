@@ -3,7 +3,7 @@
 //          Done, each row with its status and, when the workspace gave one, a link that opens
 //          the task in agentes.chat outside Synara. Approving and answering happen only there.
 // Layer: Bots UI component
-// Exports: HostedBotsBoard
+// Exports: HostedBotsBoard, HostedBotsTaskRow
 
 import type { HostedBotsTask } from "@synara/contracts";
 
@@ -65,7 +65,14 @@ export function HostedBotsBoard({
   );
 }
 
-function HostedBotsTaskRow({ task }: { task: HostedBotsTask }) {
+/** One task row; the agent detail hides the agent name, which the whole pane already names. */
+export function HostedBotsTaskRow({
+  task,
+  showAgent = true,
+}: {
+  task: HostedBotsTask;
+  showAgent?: boolean;
+}) {
   const { t } = useTranslation();
   const status = hostedBotsTaskStatusPresentation(task.status, t);
   const url = task.url;
@@ -81,7 +88,7 @@ function HostedBotsTaskRow({ task }: { task: HostedBotsTask }) {
     >
       <div className="flex min-w-0 flex-1 items-baseline gap-2.5 py-2.5">
         <span className="min-w-0 truncate text-ui">{task.title}</span>
-        {task.agentName ? (
+        {showAgent && task.agentName ? (
           <span className="max-w-40 shrink-0 truncate text-ui-sm text-muted-foreground">
             {task.agentName}
           </span>

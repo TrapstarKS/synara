@@ -150,5 +150,12 @@
   "hostedTaskOpenExternalNamed": "在 agentes.chat 中打开 {{value0}}",
   "hostedAgentStateNeedsYou": "需要你",
   "hostedAgentStateBusy": "工作中",
-  "hostedAgentStateIdle": "空闲"
+  "hostedAgentStateIdle": "空闲",
+  "hostedAgentDetailOverview": "概览",
+  "hostedAgentDetailViews": "智能体视图",
+  "hostedAgentDetailNow": "当前工作",
+  "hostedAgentDetailRecent": "最近工作",
+  "hostedAgentDetailRoutines": "例行任务",
+  "hostedAgentDetailPresence": "在线状态",
+  "hostedAgentDetailUnavailable": "无法通过 MCP 获取。"
 }
