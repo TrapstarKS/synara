@@ -426,14 +426,25 @@ export function watchSynara({
       Math.min(30000, 1000 * 2 ** Math.min(attempt++, 5)),
     );
   };
+  // Not terminal: the backend may be updated after the companion, so keep retrying slowly.
   const failClosed = () => {
-    stopped = true;
-    lifetime.abort();
+    if (stopped) return;
     clearTimeout(retry);
     clearHeartbeat();
-    monitor.stop();
-    socket?.terminate();
-    status("incompatible", "Synara protocol is unsupported. Update the mobile adapter.");
+    const current = socket;
+    socket = undefined;
+    current?.terminate();
+    try {
+      onDisconnect();
+    } catch {}
+    status("incompatible", "Synara protocol is unsupported. Update the mobile adapter; retrying.");
+    retry = setTimeout(
+      () => {
+        retry = undefined;
+        void connect();
+      },
+      Math.min(300000, 30000 * 2 ** Math.min(attempt++, 4)),
+    );
   };
   async function connect() {
     status("connecting");

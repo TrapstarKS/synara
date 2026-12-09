@@ -17,10 +17,12 @@ const thread = (state = "running", extra = {}) => ({
 });
 const snapshot = (...threads) => ({ kind: "snapshot", snapshot: { threads } });
 const upsert = (value) => ({ kind: "thread-upserted", thread: value });
+// Real timer even while a test mocks setTimeout.
+const realSetTimeout = setTimeout;
 const wait = async (predicate) => {
   for (let i = 0; i < 300; i++) {
     if (predicate()) return;
-    await new Promise((r) => setTimeout(r, 10));
+    await new Promise((r) => realSetTimeout(r, 10));
   }
   throw new Error("Timed out");
 };
@@ -477,6 +479,59 @@ test("incompatible negotiation never opens a feature socket", async (t) => {
   await wait(() => statuses.includes("incompatible"));
   await new Promise((r) => setTimeout(r, 1100));
   assert.equal(requests, 1);
+});
+
+test("incompatible protocol retries with backoff", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let requests = 0,
+    compatible = false;
+  const statuses = [];
+  const server = createServer((_req, res) => {
+    requests++;
+    res.end(
+      JSON.stringify(
+        compatible
+          ? {
+              protocolEpoch: 1,
+              negotiatedRevision: 1,
+              serverInstanceId: "fake",
+              capabilities: ["orchestration.cursor-safe-streams", "rpc.typed-errors"],
+            }
+          : { protocolEpoch: 2 },
+      ),
+    );
+  });
+  const sockets = new WebSocketServer({ server });
+  sockets.on("connection", (ws) =>
+    ws.on("message", (raw) => {
+      if (JSON.parse(raw)._tag === "Request")
+        ws.send(JSON.stringify({ _tag: "Chunk", requestId: "1", values: [snapshot(thread())] }));
+    }),
+  );
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const stop = watchSynara({
+    upstream: `http://127.0.0.1:${server.address().port}`,
+    onEvent: async () => {},
+    onStatus: (s) => statuses.push(s.state),
+  });
+  t.after(() => {
+    stop();
+    for (const c of sockets.clients) c.terminate();
+    sockets.close();
+    server.close();
+  });
+  await wait(() => statuses.includes("incompatible"));
+  t.mock.timers.tick(29999);
+  assert.equal(requests, 1);
+  t.mock.timers.tick(1);
+  await wait(() => requests === 2 && statuses.filter((s) => s === "incompatible").length === 2);
+  compatible = true;
+  t.mock.timers.tick(59999);
+  assert.equal(requests, 2);
+  t.mock.timers.tick(1);
+  await wait(() => statuses.includes("connected"));
+  assert.equal(requests, 3);
+  assert.ok(!statuses.includes("stopped"));
 });
 
 test("missing Effect Pong terminates a stalled socket", async (t) => {
