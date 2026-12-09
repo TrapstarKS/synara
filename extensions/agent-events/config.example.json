@@ -6,6 +6,7 @@
       "enabled": false,
       "type": "discord",
       "cliPath": "/absolute/path/to/approved/discord.mjs",
+      "guildId": "000000000000000000",
       "channelId": "000000000000000000",
       "includeBots": false,
       "contains": "release",

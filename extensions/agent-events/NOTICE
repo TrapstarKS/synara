@@ -6,3 +6,11 @@ License: https://www.gnu.org/licenses/agpl-3.0.txt
 The corresponding modified source is reproducible from the exact revision in
 upstream.json plus agentes-chat.patch. This patch is AGPL-3.0-only. The standalone
 event bridge remains under this repository's MIT license.
+
+Event sources (lib/sources.mjs, gmail-source.py) are original code under this
+repository's MIT license; no third-party or agentes.chat code is copied into them.
+The Discord source does not bundle a Discord client or credentials. It runs the
+operator's separately installed, already authenticated discord.mjs CLI (configured
+by absolute path) as a child process with the read command only. That CLI is not
+part of this repository and keeps its own license and terms. Discord is a
+trademark of Discord Inc.; this bridge is not affiliated with or endorsed by it.

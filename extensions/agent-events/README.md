@@ -152,6 +152,9 @@ The worker calls only `read <id> --after <cursor>`; sign in/check `whoami` throu
 that CLI first. It never sends Discord messages or reads other channels. Run it
 on the Mac where the CLI is already authenticated; the Mac must remain online.
 Do not copy Discord credentials to the VPS.
+The Discord source is original MIT code; it shells out to that separately
+installed CLI and ships no Discord client, so no third-party attribution is added
+beyond [NOTICE](NOTICE).
 
 **Gmail:** run on the VPS beside the existing Google Workspace MCP container.
 Set `container`, the exact connected `account`, and at least one filter:
