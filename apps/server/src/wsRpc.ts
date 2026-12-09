@@ -55,6 +55,7 @@ import {
   WsDeviceRpcGroup,
   WsFeatureRpcGroup,
   WsProjectAgentRpcGroup,
+  WsSecretRequestRpcGroup,
   WsRpcError,
   PullRequestsUnavailableError,
   type DeviceEvent,
@@ -302,6 +303,9 @@ import {
 import { HostConnectionRegistryService } from "./hostConnections/registry";
 import { makeHostConnectionsPort } from "./hostConnections/port";
 import { isOwnerRole, projectProviderStatusesForWsSession } from "./wsOwnerOnly";
+import { makeSecretRequestRpcHandlers } from "./wsSecretRequestRpc";
+import { SecretRequestService } from "./secrets/SecretRequestService";
+import { SecretValueRegistry } from "./secrets/secretValueRegistry";
 import {
   negotiateWsCompatibility,
   parseWsNegotiateSearchParams,
@@ -408,6 +412,7 @@ const THREAD_DETAIL_SNAPSHOT_BOOTSTRAP_POLL_MS = 100;
 const AdmittedWsFeatureRpcGroup = WsFeatureRpcGroup.merge(WsDeviceRpcGroup)
   .merge(WsComputerRpcGroup)
   .merge(WsProjectAgentRpcGroup)
+  .merge(WsSecretRequestRpcGroup)
   .middleware(WsRequestAdmissionMiddleware);
 
 // Relative subdirectories scaffolded under a freshly created chat container workspace root.
@@ -1526,6 +1531,11 @@ const makeWsRpcHandlersLayer = () =>
         const stopConnections = superviseHostConnections(hostConnections, hostConnectionRegistry);
         yield* Effect.addFinalizer(() => Effect.sync(stopConnections));
       }
+      // Owner-only, entirely (D4); see wsSecretRequestRpc.ts.
+      const secretRequestRpcHandlers = makeSecretRequestRpcHandlers({
+        secretRequests: Option.getOrUndefined(yield* Effect.serviceOption(SecretRequestService)),
+        secretValues: Option.getOrUndefined(yield* Effect.serviceOption(SecretValueRegistry)),
+      });
       const hostsRpcHandlers = makeHostsRpcHandlers({
         remoteAccess: makeRemoteAccessManagement({
           config,
@@ -3393,6 +3403,7 @@ const makeWsRpcHandlersLayer = () =>
           rpcEffect(providerService.addMcpServer(input), "Failed to add MCP server"),
         ...accountRpcHandlers,
         ...hostsRpcHandlers,
+        ...secretRequestRpcHandlers,
         [WS_METHODS.automationList]: (input) =>
           rpcEffect(automationService.list(input), "Failed to list automations"),
         [WS_METHODS.automationGetMemory]: ({ automationId }) =>

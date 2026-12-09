@@ -2332,8 +2332,7 @@ export const WsSubscribeTodoEventsRpc = Rpc.make(WS_METHODS.subscribeTodoEvents,
   stream: true,
 });
 
-// Defined here, joined to a feature group with their handlers (FEAT-08): a group
-// member without a server handler does not typecheck.
+// Served via WsSecretRequestRpcGroup (below), owner-only on the server.
 export const WsSecretRequestFulfillRpc = Rpc.make(WS_METHODS.secretRequestFulfill, {
   payload: SecretRequestFulfillInput,
   success: Schema.Void,
@@ -2861,6 +2860,14 @@ export const WsProjectAgentRpcGroup = RpcGroup.make(
   WsProjectAgentLibraryStatusRpc,
   WsProjectAgentResolveWorkerRpc,
   WsSubscribeProjectAgentEventsRpc,
+);
+
+// Secret-request RPCs (#144). Fulfill is the only message that carries a
+// secret value; the server serves this group to the owner role only.
+export const WsSecretRequestRpcGroup = RpcGroup.make(
+  WsSecretRequestFulfillRpc,
+  WsSecretRequestCancelRpc,
+  WsSubscribeSecretRequestEventsRpc,
 );
 
 export type WsFeatureRpc =

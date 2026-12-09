@@ -13,6 +13,7 @@ import {
   WsProjectsProvisionFromGitHubRpc,
   WsProjectsSubscribeFileChangeRpc,
   WsRpcError,
+  WsSecretRequestRpcGroup,
 } from "./rpc";
 import { COMPUTER_WS_METHODS } from "./computer";
 import { ORCHESTRATION_WS_METHODS } from "./orchestration";
@@ -75,6 +76,7 @@ describe("WS RPC contracts", () => {
       ...WsFeatureRpcGroup.requests.keys(),
       ...WsDeviceRpcGroup.requests.keys(),
       ...WsProjectAgentRpcGroup.requests.keys(),
+      ...WsSecretRequestRpcGroup.requests.keys(),
     ]);
     const missing = Object.entries(WS_METHODS)
       .filter(([, method]) => !registered.has(method))
