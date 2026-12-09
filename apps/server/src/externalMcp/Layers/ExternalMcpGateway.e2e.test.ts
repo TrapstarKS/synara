@@ -50,7 +50,6 @@ import { ExternalMcpGateway } from "../Services/ExternalMcpGateway.ts";
 import { ExternalMcpService } from "../Services/ExternalMcpService.ts";
 import { ExternalMcpRepositoryLive } from "./ExternalMcpRepository.ts";
 import { ExternalMcpGatewayLive } from "./ExternalMcpGateway.ts";
-import { ServerSecretStore } from "../../auth/Services/ServerSecretStore.ts";
 import { ThreadDiagnosticsQueryLive } from "../../diagnostics/Layers/ThreadDiagnosticsQuery.ts";
 import { ThreadDiagnosticsQuery } from "../../diagnostics/Services/ThreadDiagnosticsQuery.ts";
 import { OrchestrationEventStoreLive } from "../../persistence/Layers/OrchestrationEventStore.ts";
@@ -1035,6 +1034,8 @@ describe("external MCP gateway caller identity (BOT-95)", () => {
       Layer.provide(healthLayer),
       Layer.provide(ServerSettingsService.layerTest()),
       Layer.provide(Layer.succeed(ProjectionTurnRepository, {} as never)),
+      Layer.provide(Layer.succeed(ThreadDiagnosticsQuery, {} as never)),
+      Layer.provide(Layer.succeed(OrchestrationEventStore, {} as never)),
       Layer.provide(AgentGatewayOperationRepositoryLive.pipe(Layer.provideMerge(persistence))),
       Layer.provide(configLayer),
     );
