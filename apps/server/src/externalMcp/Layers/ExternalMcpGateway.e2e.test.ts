@@ -34,6 +34,8 @@ import { ExternalMcpGateway } from "../Services/ExternalMcpGateway.ts";
 import { ExternalMcpService } from "../Services/ExternalMcpService.ts";
 import { ExternalMcpRepositoryLive } from "./ExternalMcpRepository.ts";
 import { ExternalMcpGatewayLive } from "./ExternalMcpGateway.ts";
+import { ServerSecretStore } from "../../auth/Services/ServerSecretStore.ts";
+import { ThreadDiagnosticsQueryLive } from "../../diagnostics/Layers/ThreadDiagnosticsQuery.ts";
 import { ExternalMcpServiceLive } from "./ExternalMcpService.ts";
 
 const temporaryDirectories: string[] = [];
@@ -372,6 +374,12 @@ describe("external MCP gateway stdio flow", () => {
       ),
       Layer.provide(projectionTurnsLayer),
       Layer.provide(operationLayer),
+      Layer.provide(
+        Layer.succeed(ServerSecretStore, {
+          getOrCreateRandom: () => Effect.succeed(new Uint8Array(32).fill(3)),
+        } as never),
+      ),
+      Layer.provide(ThreadDiagnosticsQueryLive.pipe(Layer.provide(SqlitePersistenceMemory))),
       Layer.provide(configLayer),
     );
     const testLayer = Layer.mergeAll(gatewayLayer, serviceLayer, SqlitePersistenceMemory);

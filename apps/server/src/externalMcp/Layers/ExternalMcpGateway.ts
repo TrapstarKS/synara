@@ -20,6 +20,9 @@ import { AutomationService } from "../../automation/Services/AutomationService";
 import { OrchestrationCommandReceiptRepository } from "../../persistence/Services/OrchestrationCommandReceipts";
 import { AutomationRepository } from "../../persistence/Services/AutomationRepository";
 import { makeExternalControlTools } from "../controlTools";
+import { loadExternalCursorKey } from "../externalCursor.ts";
+import { ServerSecretStore } from "../../auth/Services/ServerSecretStore.ts";
+import { ThreadDiagnosticsQuery } from "../../diagnostics/Services/ThreadDiagnosticsQuery.ts";
 
 import { GitCore } from "../../git/Services/GitCore.ts";
 import { ServerConfig } from "../../config.ts";
@@ -197,6 +200,8 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
   const git = yield* GitCore;
   const serverConfig = yield* ServerConfig;
   const operationRepository = yield* AgentGatewayOperationRepository;
+  const threadDiagnostics = yield* ThreadDiagnosticsQuery;
+  const secretStore = yield* ServerSecretStore;
   const automationService = Option.getOrUndefined(yield* Effect.serviceOption(AutomationService));
   const commandReceipts = Option.getOrUndefined(
     yield* Effect.serviceOption(OrchestrationCommandReceiptRepository),
@@ -812,6 +817,8 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
     threadDigestTool,
     ...makeExternalControlTools({
       externalMcp,
+      diagnostics: threadDiagnostics,
+      cursorKey: loadExternalCursorKey.pipe(Effect.provideService(ServerSecretStore, secretStore)),
       snapshot: snapshotQuery,
       engine: orchestrationEngine,
       receipts: commandReceipts,

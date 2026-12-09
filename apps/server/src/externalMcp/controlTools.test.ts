@@ -16,6 +16,7 @@ import { makeExternalControlTools } from "./controlTools";
 import type { OrchestrationCommandReceipt } from "../persistence/Services/OrchestrationCommandReceipts";
 import { ExternalMcpError, type ExternalMcpVerifiedClient } from "./Services/ExternalMcpService";
 import type { AutomationServiceShape } from "../automation/Services/AutomationService";
+import type { DiagnosticThreadActivity } from "../diagnostics/Services/ThreadDiagnosticsQuery";
 
 const projectId = ProjectId.makeUnsafe("allowed");
 const target: OrchestrationThreadShell = {
@@ -67,6 +68,7 @@ function harness(
     definitions?: AutomationDefinition[];
     revoked?: boolean;
     activeRuns?: ReadonlyArray<AutomationRun>;
+    integrationId?: string;
   } = {},
 ) {
   const thread = { ...target, ...options.target };
@@ -100,7 +102,7 @@ function harness(
   } as unknown as AutomationServiceShape;
   const context = {
     client: {
-      integration: { integrationId: "one" },
+      integration: { integrationId: options.integrationId ?? "one" },
       capabilities: new Set(options.capabilities ?? capabilities),
       allowedProjectIds: new Set([projectId]),
     } as unknown as ExternalMcpVerifiedClient,
@@ -115,7 +117,27 @@ function harness(
           : Effect.fail(
               new ExternalMcpError({ code: "project_denied", message: "Denied project" }),
             ),
+      assertTaskRead: (_client, id) =>
+        id === thread.id
+          ? Effect.void
+          : Effect.fail(new ExternalMcpError({ code: "task_denied", message: "Denied task" })),
     },
+    diagnostics: {
+      getActivityCoverage: () =>
+        Effect.succeed({ highWaterSequence: activities.length, unsequencedCount: 0 }),
+      listActivities: (page) =>
+        Effect.succeed(
+          activities
+            .filter(
+              (row) =>
+                row.sequence <= (page.throughSequenceInclusive ?? Infinity) &&
+                row.sequence < (page.beforeSequenceExclusive ?? Infinity),
+            )
+            .toReversed()
+            .slice(0, page.limit),
+        ),
+    },
+    cursorKey: Effect.succeed(new Uint8Array(32).fill(7)),
     snapshot: {
       getThreadShellById: () => Effect.succeed(Option.some(thread)),
       getShellSnapshot: () =>
@@ -169,7 +191,60 @@ function harness(
   return { call, tools, commands, create, update, runNow, remove, resolveTarget, context };
 }
 
+const activities: DiagnosticThreadActivity[] = Array.from({ length: 3 }, (_, index) => ({
+  activityId: `activity-${index + 1}`,
+  threadId: "existing",
+  turnId: null,
+  tone: "tool",
+  kind: "tool.completed",
+  summary: `Ran step ${index + 1} in /Users/someone/secret-repo ${"x".repeat(400)}`,
+  payload: { command: "cat /Users/someone/secret-repo/.env", output: "RAW_PAYLOAD" },
+  sequence: index + 1,
+  createdAt: `2026-11-15T00:00:0${index}.000Z`,
+}));
+
 describe("external Synara control", () => {
+  it("read_thread_activity requires activity:read", async () => {
+    const denied = await harness().call("synara_read_thread_activity", { threadId: "existing" });
+    expect(denied.value.error.code).toBe("capability_denied");
+    const h = harness({ capabilities: [...capabilities, "activity:read"] });
+    expect(
+      (await h.call("synara_read_thread_activity", { threadId: "denied" })).value.error.code,
+    ).toBe("task_denied");
+
+    const first = await h.call("synara_read_thread_activity", { threadId: "existing", limit: 2 });
+    expect(first.isError).toBeFalsy();
+    expect(first.value.untrusted).toBe(true);
+    expect(first.value.items.map((item: { kind: string }) => item.kind)).toEqual([
+      "tool.completed",
+      "tool.completed",
+    ]);
+    for (const item of first.value.items) expect(item.summary.length).toBeLessThanOrEqual(200);
+    const json = JSON.stringify(first.value);
+    expect(json).not.toContain("RAW_PAYLOAD");
+    expect(json).not.toContain("payload");
+    expect(json).not.toContain("/Users/someone");
+
+    const second = await h.call("synara_read_thread_activity", {
+      threadId: "existing",
+      cursor: first.value.nextCursor,
+      limit: 2,
+    });
+    expect(second.value.items).toHaveLength(1);
+    expect(second.value.items[0].summary).toContain("step 1");
+    expect(second.value.nextCursor).toBeNull();
+
+    const foreign = harness({
+      capabilities: [...capabilities, "activity:read"],
+      integrationId: "two",
+    });
+    const replay = await foreign.call("synara_read_thread_activity", {
+      threadId: "existing",
+      cursor: first.value.nextCursor,
+    });
+    expect(replay.isError).toBe(true);
+  });
+
   it("lists only allowed thread metadata", async () => {
     const h = harness();
     const result = await h.call("synara_list_threads");
