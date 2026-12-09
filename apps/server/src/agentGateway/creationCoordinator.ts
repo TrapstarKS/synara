@@ -232,6 +232,8 @@ export type GatewayCreationContext =
       readonly integrationId: string;
       readonly allowedProjectIds: ReadonlySet<string>;
       readonly capabilities: ReadonlySet<string>;
+      // BOT-98: the verified chat.agentes caller, recorded on each task it creates.
+      readonly callerAgentId?: string | null;
       readonly assertAuthority: () => Effect.Effect<void, GatewayToolError>;
     };
 
@@ -526,6 +528,7 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
                 externalOperationRepository!.registerTask({
                   ...task,
                   integrationId: context.integrationId,
+                  callerAgentId: context.callerAgentId ?? null,
                 }),
               markTaskStatus: (operationId, status) =>
                 externalOperationRepository!.markTaskStatus({

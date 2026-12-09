@@ -18,6 +18,10 @@ import { AutomationService } from "../../automation/Services/AutomationService";
 import { OrchestrationCommandReceiptRepository } from "../../persistence/Services/OrchestrationCommandReceipts";
 import { AutomationRepository } from "../../persistence/Services/AutomationRepository";
 import { assertBotWriteGrant, botWriteDeniedAuditDetail } from "../botGrants";
+import {
+  resolveExternalCreateTask,
+  resolveExternalCreateTaskProject,
+} from "../createTaskDefaults.ts";
 import { makeExternalControlTools } from "../controlTools";
 import { makeReadTaskArtifactTool, makeTaskArtifactsTool } from "../taskArtifacts";
 import { ManagedAttachmentRepository } from "../../persistence/Services/ManagedAttachments";
@@ -474,7 +478,7 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
     definition: {
       name: "synara_create_task",
       description:
-        "Create exactly one Synara task in an explicitly allowed project. requestId is a stable idempotency key and cannot be reused with a different plan. Defaults to a managed worktree and approval-required runtime. Call synara_wait_for_task with the returned threads[0].threadId and threads[0].messageId until terminal.",
+        "Create exactly one Synara task in an explicitly allowed project. requestId is a stable idempotency key and cannot be reused with a different plan. projectId, provider and model may be omitted when your bot binding (or the project's default model) supplies them. Defaults to a managed worktree and approval-required runtime. Call synara_wait_for_task with the returned threads[0].threadId and threads[0].messageId until terminal.",
       inputSchema: {
         type: "object",
         properties: {
@@ -505,7 +509,7 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
               'Give the created task the computer-control tool family (observe, click, type, menus, clipboard). Requires the "computer:control" integration scope; every computer action still goes through operator approval.',
           },
         },
-        required: ["requestId", "projectId", "provider", "model", "prompt"],
+        required: ["requestId", "prompt"],
         additionalProperties: false,
       },
       annotations: {
@@ -521,9 +525,28 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
         const input = yield* decodeExternalCreateTask(args).pipe(
           Effect.mapError((cause) => new ToolInputError(errorText(cause))),
         );
-        yield* externalMcp.assertProject(context.client, input.projectId);
-        yield* assertBotWriteGrant(context, "tasks", input.projectId);
-        if (input.environment === "local" && !context.client.capabilities.has("runtime:local")) {
+        const bindings = context.caller?.bindings ?? [];
+        const projectId = yield* Effect.try({
+          try: () => resolveExternalCreateTaskProject(input, bindings),
+          catch: (error) => error,
+        });
+        yield* externalMcp.assertProject(context.client, projectId);
+        yield* assertBotWriteGrant(context, "tasks", projectId);
+        const project = yield* snapshotQuery.getProjectShellById(ProjectId.makeUnsafe(projectId));
+        const resolved = yield* Effect.try({
+          try: () =>
+            resolveExternalCreateTask({
+              request: input,
+              projectId,
+              binding: bindings.find((binding) => binding.projectId === projectId) ?? null,
+              projectDefault: Option.match(project, {
+                onNone: () => null,
+                onSome: (shell) => shell.defaultModelSelection,
+              }),
+            }),
+          catch: (error) => error,
+        });
+        if (resolved.environment === "local" && !context.client.capabilities.has("runtime:local")) {
           return yield* Effect.fail(
             new GatewayToolError(
               "capability_denied",
@@ -532,7 +555,7 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
           );
         }
         if (
-          input.runtimeMode === "full-access" &&
+          resolved.runtimeMode === "full-access" &&
           !context.client.capabilities.has("runtime:full-access")
         ) {
           return yield* Effect.fail(
@@ -558,17 +581,12 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
             requestId: input.requestId,
             threads: [
               {
-                projectId: input.projectId,
+                projectId,
                 prompt: input.prompt,
                 ...(input.title ? { title: input.title } : {}),
-                target: {
-                  provider: input.provider,
-                  ...(input.instanceId ? { instanceId: input.instanceId } : {}),
-                  model: input.model,
-                  ...(input.options ? { options: input.options } : {}),
-                },
-                ...(input.environment ? { environment: input.environment } : {}),
-                ...(input.runtimeMode ? { runtimeMode: input.runtimeMode } : {}),
+                target: resolved.target,
+                ...(resolved.environment ? { environment: resolved.environment } : {}),
+                ...(resolved.runtimeMode ? { runtimeMode: resolved.runtimeMode } : {}),
                 ...(input.baseRef ? { baseRef: input.baseRef } : {}),
                 ...(input.enableComputerControl === true ? { enableComputerControl: true } : {}),
               },
@@ -579,6 +597,7 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
             integrationId: context.client.integration.integrationId,
             allowedProjectIds: context.client.allowedProjectIds,
             capabilities: context.client.capabilities,
+            callerAgentId: context.caller?.agentId ?? null,
             assertAuthority: context.assertActive,
           },
         );

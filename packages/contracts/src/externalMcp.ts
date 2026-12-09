@@ -135,10 +135,13 @@ export type ExternalMcpPairResult = typeof ExternalMcpPairResult.Type;
 
 export const ExternalMcpCreateTaskInput = Schema.Struct({
   requestId: TrimmedNonEmptyString.check(Schema.isMaxLength(EXTERNAL_MCP_MAX_REQUEST_ID_LENGTH)),
-  projectId: ProjectId,
-  provider: ProviderKind,
+  // BOT-98: projectId, provider and model may be omitted when the caller's bot binding (or the
+  // project's default model) supplies them; the server refuses with project_required or
+  // model_required otherwise.
+  projectId: Schema.optional(ProjectId),
+  provider: Schema.optional(ProviderKind),
   instanceId: Schema.optional(ProviderInstanceId),
-  model: TrimmedNonEmptyString,
+  model: Schema.optional(TrimmedNonEmptyString),
   options: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
   prompt: TrimmedNonEmptyString.check(Schema.isMaxLength(EXTERNAL_MCP_MAX_PROMPT_CHARS)),
   title: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(240))),

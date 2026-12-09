@@ -1400,6 +1400,119 @@ describe("external MCP gateway caller identity (BOT-95)", () => {
       }).pipe(Effect.provide(makeLayer())),
     );
   });
+
+  it("creates a task from the caller binding's defaults and records the agent (BOT-98)", async () => {
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const service = yield* ExternalMcpService;
+        const gateway = yield* ExternalMcpGateway;
+        const sql = yield* SqlClient.SqlClient;
+        for (const project of projects) {
+          yield* sql`
+            INSERT INTO projection_projects (
+              project_id, title, workspace_root, scripts_json, created_at, updated_at, deleted_at
+            ) VALUES (
+              ${project.id}, ${project.title}, ${project.workspaceRoot}, '[]', ${NOW}, ${NOW}, NULL
+            )
+          `;
+        }
+        const grant: ExternalMcpCapability[] = [
+          "projects:read",
+          "tasks:create",
+          "runtime:local",
+          "runtime:full-access",
+        ];
+        const issued = yield* service.createIntegration({
+          name: "agentes.chat",
+          projectIds: [AWS, ABC],
+          capabilities: grant,
+          expiresInDays: 30,
+        });
+        const integrationId = issued.integration.integrationId;
+        const credential = "syn_mcp_v1_defaults-e2e-secret";
+        yield* service.pair(issued.pairingCode, credential);
+        const on = { state: "on", expiresAt: null } as const;
+        const bcbAbc = binding(integrationId, "agent-bcb", ABC, grant);
+        yield* service.upsertBotBinding({
+          ...bcbAbc,
+          writeGrants: { ...bcbAbc.writeGrants, tasks: on },
+          // A local checkout keeps the stub-git layer out of the plan.
+          envCeiling: "local",
+          defaults: { provider: "codex", model: "gpt-5.5", environment: "local" },
+        });
+        const radarAws = binding(integrationId, "agent-radar", AWS, grant);
+        const radarAbc = binding(integrationId, "agent-radar", ABC, grant);
+        yield* service.upsertBotBinding({
+          ...radarAws,
+          writeGrants: { ...radarAws.writeGrants, tasks: on },
+        });
+        yield* service.upsertBotBinding({
+          ...radarAbc,
+          writeGrants: { ...radarAbc.writeGrants, tasks: on },
+        });
+        const { generatedSecret } = yield* service.setCallerIdentity(integrationId, {
+          required: true,
+          issuer: ISSUER,
+          audience: AUDIENCE,
+          org: ORG,
+        });
+        const secret = generatedSecret!;
+        let callId = 0;
+        const create = (agent: string, args: Record<string, unknown>) =>
+          gateway
+            .handlePost({
+              authorizationHeader: `Bearer ${credential}`,
+              body: {
+                jsonrpc: "2.0",
+                id: `defaults-${(callId += 1)}`,
+                method: "tools/call",
+                params: {
+                  _meta: callerMeta(secret, agent),
+                  name: "synara_create_task",
+                  arguments: { prompt: "x", ...args },
+                },
+              },
+            })
+            .pipe(Effect.map((response) => JSON.stringify(response.body)));
+
+        // Above the binding's approval-required ceiling, even with the integration scope.
+        expect(
+          yield* create("agent-bcb", { requestId: "bcb-ceiling", runtimeMode: "full-access" }),
+        ).toContain("runtime_denied");
+        // Two bound projects: the agent must name one.
+        expect(yield* create("agent-radar", { requestId: "radar-1" })).toContain(
+          "project_required",
+        );
+        // No binding default and no project default model.
+        expect(yield* create("agent-radar", { requestId: "radar-2", projectId: AWS })).toContain(
+          "model_required",
+        );
+
+        // BCB: only prompt and requestId. The task is planned in ABC from the binding defaults;
+        // dispatch then fails against the stub engine, which is beside the point here.
+        // The model is resolved against the catalog before planning (unit tests cover the order).
+        expect(yield* create("agent-bcb", { requestId: "bcb-defaults" })).not.toContain(
+          "model_required",
+        );
+        const tasks = yield* sql<{
+          readonly projectId: string;
+          readonly callerAgentId: string | null;
+          readonly planJson: string;
+        }>`
+          SELECT tasks.project_id AS "projectId", tasks.caller_agent_id AS "callerAgentId",
+            operations.plan_json AS "planJson"
+          FROM external_mcp_tasks AS tasks
+          JOIN external_mcp_operations AS operations USING (operation_id)
+          WHERE tasks.request_id = 'bcb-defaults'
+        `;
+        expect(tasks).toHaveLength(1);
+        expect(tasks[0]!.projectId).toBe(ABC);
+        expect(tasks[0]!.callerAgentId).toBe("agent-bcb");
+        // The environment came from the binding defaults, not the gateway's worktree default.
+        expect(tasks[0]!.planJson).toContain('"environment":"local"');
+      }).pipe(Effect.provide(makeLayer())),
+    );
+  });
 });
 
 describe("external MCP tool annotations", () => {
