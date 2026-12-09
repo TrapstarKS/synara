@@ -53,6 +53,7 @@ import {
   buildStarredTabRows,
   type ComposerModelPickerRow as PickerRow,
   type ComposerModelPickerTab,
+  composerAutoRoutedModelLabel,
   composerModelDisplayName,
   MODEL_PICKER_POPUP_ATTRIBUTE,
   MODEL_PICKER_SHORTCUT_ROW_LIMIT,
@@ -121,6 +122,8 @@ type ComposerModelPickerProps = {
   hideModelLabel?: boolean;
   hideStatusLabel?: boolean;
   contextWindowLabel?: string | null;
+  /** Model Claude Auto last routed this thread to; shown next to "Auto" on the trigger. */
+  autoRoutedModel?: string | null;
   // Set when the thread's provider reported that the requested fast mode is not serving.
   fastModeNotice?: FastModeNotice | null;
   disabled?: boolean;
@@ -572,7 +575,12 @@ export function ComposerModelPicker(props: ComposerModelPickerProps) {
         // The default account is implied; only another one is worth the room.
         accountName={activeProviderTab?.dotted ? activeProviderTab.name : null}
         accountAccentColor={activeProviderTab?.accentColor}
-        modelLabel={composerModelDisplayName(activeProvider, modelLabel)}
+        modelLabel={composerAutoRoutedModelLabel({
+          provider: activeProvider,
+          model: props.model,
+          label: composerModelDisplayName(activeProvider, modelLabel),
+          autoRoutedModel: props.autoRoutedModel,
+        })}
         statusLabel={resolveComposerTraitStatusLabel(currentTraitSelection, t)}
         contextWindowLabel={activeProvider === "claudeAgent" ? props.contextWindowLabel : null}
         showsFastBadge={showsComposerFastModeBadge(currentTraitSelection)}

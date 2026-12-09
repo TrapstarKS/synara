@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { MODEL_OPTIONS_BY_PROVIDER, type ProviderKind } from "@synara/contracts";
+import {
+  MODEL_OPTIONS_BY_PROVIDER,
+  type OrchestrationThreadActivity,
+  type ProviderKind,
+} from "@synara/contracts";
 
 import {
   normalizeStarredModels,
@@ -12,7 +16,9 @@ import {
   buildProviderTabRows,
   buildStarredModelOptionsPatch,
   buildStarredTabRows,
+  composerAutoRoutedModelLabel,
   composerModelDisplayName,
+  deriveLastAutoRoutedModel,
   formatStarredTraitsLabel,
   modelPickerShortcutRowIndex,
   resolveStarredTraits,
@@ -314,5 +320,55 @@ describe("composerModelDisplayName", () => {
     expect(composerModelDisplayName("claudeAgent", "Claude")).toBe("Claude");
     expect(composerModelDisplayName("cursor", "Claude 4 Sonnet")).toBe("Claude 4 Sonnet");
     expect(composerModelDisplayName("opencode", "GPT-5")).toBe("GPT-5");
+  });
+});
+
+describe("Claude Auto trigger label", () => {
+  const routed = (id: string, model: string, role = "main") =>
+    ({
+      id,
+      kind: "model.auto-routed",
+      tone: "info",
+      summary: "Auto",
+      turnId: null,
+      createdAt: "2026-12-09T00:00:00.000Z",
+      payload: {
+        slot: "standard",
+        model,
+        effort: "medium",
+        autoCompactWindow: "auto",
+        reasons: ["R1"],
+        source: "rules",
+        confidence: 1,
+        role,
+        usage: { fresh: true },
+      },
+    }) as unknown as OrchestrationThreadActivity;
+
+  it("reads the last route of the thread's own turn, skipping subagent routes", () => {
+    expect(deriveLastAutoRoutedModel([])).toBeNull();
+    expect(
+      deriveLastAutoRoutedModel([
+        routed("a", "claude-sonnet-5"),
+        routed("b", "claude-opus-5-5"),
+        routed("c", "claude-haiku-5-5", "subagent"),
+      ]),
+    ).toBe("claude-opus-5-5");
+  });
+
+  it("appends the routed model only while Claude Auto is selected", () => {
+    const base = { provider: "claudeAgent", model: "auto", label: "Auto" } as const;
+    expect(composerAutoRoutedModelLabel({ ...base, autoRoutedModel: "claude-opus-4-7" })).toBe(
+      "Auto · Opus 4.7",
+    );
+    expect(composerAutoRoutedModelLabel({ ...base, autoRoutedModel: null })).toBe("Auto");
+    expect(
+      composerAutoRoutedModelLabel({
+        ...base,
+        model: "claude-opus-4-7",
+        label: "Opus 4.7",
+        autoRoutedModel: "claude-sonnet-5",
+      }),
+    ).toBe("Opus 4.7");
   });
 });
