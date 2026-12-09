@@ -1,6 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import { EXTERNAL_MCP_PUSH_EVENT_TYPE, ProjectId, ThreadId, TurnId } from "@synara/contracts";
 import { Effect } from "effect";
+import { TestClock } from "effect/testing";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
 import { runMigrations } from "../../persistence/Migrations.ts";
@@ -155,6 +156,163 @@ describe("push outbox", () => {
         ],
       );
       assert.strictEqual(yield* outbox.expiredByCapCount, 0);
+    }).pipe(Effect.provide(NodeSqliteClient.layerMemory())),
+  );
+
+  it.effect("claims pending rows oldest-first with a lease and never twice", () =>
+    Effect.gen(function* () {
+      const { outbox, rows } = yield* setup();
+      for (const key of ["k1", "k2", "k3"]) {
+        yield* outbox.enqueue({ destinationId: "d1", dedupeKey: key, envelope: envelope(key) });
+      }
+      yield* outbox.enqueue({ destinationId: "d2", dedupeKey: "k1", envelope: envelope("t1") });
+
+      const [first, second] = yield* Effect.all(
+        [outbox.claimBatch("d1", 2, 5_000), outbox.claimBatch("d1", 2, 5_000)],
+        { concurrency: "unbounded" },
+      );
+      const claimedIds = [...first, ...second].map((item) => item.deliveryId);
+      assert.deepEqual(claimedIds.toSorted(), ["del-1", "del-2", "del-3"]);
+      assert.strictEqual(new Set(claimedIds).size, claimedIds.length);
+      const batch = first.length === 2 ? first : second;
+      assert.deepEqual(
+        batch.map((item) => item.deliveryId),
+        ["del-1", "del-2"],
+      );
+      assert.strictEqual(batch[0]!.leaseUntil, "2026-12-09T00:00:05.000Z");
+      assert.strictEqual(batch[0]!.envelope.deliveryId, "del-1");
+      assert.strictEqual(batch[0]!.attempts, 0);
+      assert.notStrictEqual(first[0]?.claimToken, second[0]?.claimToken);
+
+      assert.deepEqual(yield* outbox.claimBatch("d1", 5), []);
+      assert.deepEqual(yield* outbox.claimBatch("d2", 0), []);
+      assert.deepEqual(
+        (yield* rows).map((row) => [row.deliveryId, row.state]),
+        [
+          ["del-1", "sending"],
+          ["del-2", "sending"],
+          ["del-3", "sending"],
+          ["del-4", "pending"],
+        ],
+      );
+    }).pipe(Effect.provide(NodeSqliteClient.layerMemory())),
+  );
+
+  it.effect("expired lease reclaimed", () =>
+    Effect.gen(function* () {
+      let clock = NOW.getTime();
+      const { outbox, rows } = yield* setup({ now: () => new Date(clock) });
+      yield* outbox.enqueue({ destinationId: "d1", dedupeKey: "k1", envelope: envelope("t1") });
+      yield* outbox.enqueue({ destinationId: "d1", dedupeKey: "k2", envelope: envelope("t2") });
+      const [stale] = yield* outbox.claimBatch("d1", 1, 1_000);
+      clock += 500;
+      yield* outbox.claimBatch("d1", 1, 10_000);
+
+      // Lease still valid: nothing to reclaim.
+      assert.strictEqual(yield* outbox.reclaimExpiredLeases, 0);
+      clock += 1_000;
+      assert.strictEqual(yield* outbox.reclaimExpiredLeases, 1);
+      assert.deepEqual(
+        (yield* rows).map((row) => [row.deliveryId, row.state]),
+        [
+          ["del-1", "pending"],
+          ["del-2", "sending"],
+        ],
+      );
+
+      // The crashed sender's token no longer holds the row; a new claim does.
+      const [fresh] = yield* outbox.claimBatch("d1", 1);
+      assert.strictEqual(fresh?.deliveryId, "del-1");
+      assert.isFalse(yield* outbox.markReceived("del-1", stale!.claimToken));
+      assert.isTrue(yield* outbox.markReceived("del-1", fresh!.claimToken));
+      // A received row has no lease and is never reclaimed.
+      clock += 60 * 60 * 1000;
+      assert.strictEqual(yield* outbox.reclaimExpiredLeases, 1);
+      assert.deepEqual(
+        (yield* rows).map((row) => [row.deliveryId, row.state]),
+        [
+          ["del-1", "received"],
+          ["del-2", "pending"],
+        ],
+      );
+    }).pipe(Effect.provide(NodeSqliteClient.layerMemory())),
+  );
+
+  it.effect("acks move rows to done only within their destination", () =>
+    Effect.gen(function* () {
+      const { outbox, rows } = yield* setup();
+      yield* outbox.enqueue({ destinationId: "d1", dedupeKey: "k1", envelope: envelope("t1") });
+      yield* outbox.enqueue({ destinationId: "d1", dedupeKey: "k2", envelope: envelope("t2") });
+      yield* outbox.enqueue({
+        destinationId: "d1",
+        dedupeKey: "k3",
+        envelope: envelope("t3", "p9"),
+      });
+      const [claimed] = yield* outbox.claimBatch("d1", 1);
+      assert.isTrue(yield* outbox.markReceived("del-1", claimed!.claimToken));
+
+      assert.isFalse(yield* outbox.markDone("d2", "del-1"));
+      assert.isTrue(yield* outbox.markDone("d1", "del-1"));
+      assert.isFalse(yield* outbox.markDone("d1", "del-1"));
+      // An ack that races the sender (row still pending) also completes it.
+      assert.isTrue(yield* outbox.markDone("d1", "del-2"));
+      assert.isFalse(yield* outbox.markDone("d1", "del-3"));
+      assert.isFalse(yield* outbox.markDone("d1", "missing"));
+      assert.isFalse(yield* outbox.markReceived("del-1", claimed!.claimToken));
+      assert.deepEqual(
+        (yield* rows).map((row) => [row.deliveryId, row.state]),
+        [
+          ["del-1", "done"],
+          ["del-2", "done"],
+          ["del-3", "canceled"],
+        ],
+      );
+    }).pipe(Effect.provide(NodeSqliteClient.layerMemory())),
+  );
+
+  it.effect("skips rows that are not yet due or already past their TTL", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const { outbox } = yield* setup();
+      yield* outbox.enqueue({ destinationId: "d1", dedupeKey: "k1", envelope: envelope("t1") });
+      yield* outbox.enqueue({ destinationId: "d1", dedupeKey: "k2", envelope: envelope("t2") });
+      yield* sql`UPDATE external_mcp_push_outbox SET next_attempt_at = '2026-12-09T01:00:00.000Z'
+        WHERE delivery_id = 'del-1'`;
+      yield* sql`UPDATE external_mcp_push_outbox SET expires_at = '2026-12-08T00:00:00.000Z'
+        WHERE delivery_id = 'del-2'`;
+      assert.deepEqual(yield* outbox.claimBatch("d1", 10), []);
+    }).pipe(Effect.provide(NodeSqliteClient.layerMemory())),
+  );
+
+  it.effect("the lease reclaimer runs at start and then periodically", () =>
+    Effect.gen(function* () {
+      let clock = NOW.getTime();
+      const { outbox, rows } = yield* setup({
+        now: () => new Date(clock),
+        reclaimIntervalMs: 1_000,
+      });
+      yield* outbox.enqueue({ destinationId: "d1", dedupeKey: "k1", envelope: envelope("t1") });
+      yield* outbox.enqueue({ destinationId: "d1", dedupeKey: "k2", envelope: envelope("t2") });
+      yield* outbox.claimBatch("d1", 1, 100);
+      clock += 200;
+      // A lease left behind by a crashed process is reclaimed at boot.
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* outbox.startLeaseReclaimer;
+          yield* TestClock.adjust("1 millis");
+          assert.deepEqual(
+            (yield* rows).map((row) => row.state),
+            ["pending", "pending"],
+          );
+          yield* outbox.claimBatch("d1", 2, 100);
+          clock += 200;
+          yield* TestClock.adjust("1 second");
+          assert.deepEqual(
+            (yield* rows).map((row) => row.state),
+            ["pending", "pending"],
+          );
+        }),
+      );
     }).pipe(Effect.provide(NodeSqliteClient.layerMemory())),
   );
 });
