@@ -3,6 +3,8 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 
+import * as NodeServices from "@effect/platform-node/NodeServices";
+
 import {
   AutomationId,
   CommandId,
@@ -176,7 +178,10 @@ import {
   makeHubCoordinatorMessaging,
   type SendToCoordinatorResult,
 } from "../hubCoordinatorMessaging.ts";
-import { cleanupGroupWorkspaceRoot } from "../../groupWorkspaceScaffold.ts";
+import {
+  cleanupGroupWorkspaceRoot,
+  prepareGroupWorkspaceRoot,
+} from "../../groupWorkspaceScaffold.ts";
 import {
   hashDocumentContent,
   materializeDocumentPath,
@@ -3193,7 +3198,9 @@ export const makeProjectAgentService = Effect.gen(function* () {
       kind: `hub.proposal.${stage}`,
       summary,
       payload: { proposalId: proposal.proposalId, state: proposal.state },
-      createdAt: isoNow(),
+      // The command id is deterministic and createdAt is part of its
+      // fingerprint: a fresh timestamp makes a requestId replay collide.
+      createdAt: stage === "created" ? proposal.createdAt : (proposal.resolvedAt ?? isoNow()),
       strict,
     });
 
@@ -4157,6 +4164,16 @@ export const makeProjectAgentService = Effect.gen(function* () {
           .getProjectShellById(projectId)
           .pipe(Effect.mapError(toServiceError("Failed to load project.")));
         if (Option.isNone(existingProject)) {
+          const workspaceRoot = path.join(
+            serverConfig.groupsWorkspaceRoot,
+            slugifyGroupTitle(spec.name),
+          );
+          // An internal dispatch skips the client normalizer that creates the
+          // folder, and the coordinator cannot start in a missing directory.
+          yield* prepareGroupWorkspaceRoot(workspaceRoot).pipe(
+            Effect.provide(NodeServices.layer),
+            Effect.mapError(toServiceError("Failed to create the hub workspace.")),
+          );
           yield* orchestrationEngine
             .dispatch({
               type: "project.create",
@@ -4164,10 +4181,7 @@ export const makeProjectAgentService = Effect.gen(function* () {
               projectId,
               kind: "group",
               title: spec.name,
-              workspaceRoot: path.join(
-                serverConfig.groupsWorkspaceRoot,
-                slugifyGroupTitle(spec.name),
-              ),
+              workspaceRoot,
               createWorkspaceRootIfMissing: true,
               createdAt: startedAt,
             })
@@ -4406,6 +4420,8 @@ export const makeProjectAgentService = Effect.gen(function* () {
           }
         }
         // Deterministic ids, so a replay re-surfaces the row without duplicating it.
+        // Only the first post is strict: a replay already has its row, and a row
+        // stored with other content (pre-fix timestamps) must not fail the replay.
         if (proposal.state === "pending") {
           yield* postProposalRow(
             proposal,
@@ -4417,7 +4433,7 @@ export const makeProjectAgentService = Effect.gen(function* () {
                   ? "Move queued hub work to another hub"
                   : "Move a thread to another hub"
                 : `Change hub: ${pendingKeys.join(", ")}`,
-            true,
+            created,
           );
         }
         return { appliedFields: directKeys, proposal };
