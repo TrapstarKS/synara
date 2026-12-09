@@ -266,6 +266,16 @@ const REPEATED_FAILURE_DENIAL =
   "Same action failed 3 times with the same error; change approach or report the blocker.";
 const CLAUDE_MUTATING_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
 
+// D5 (FAST-41): subagents that may run at once while TrapFast is on. The
+// orchestra mode reuses this cap for its "up to 2 executors" limit.
+export const TRAPFAST_MAX_CONCURRENT_SUBAGENTS = 2;
+const CLAUDE_SUBAGENT_LAUNCH_TOOLS = new Set(["Agent", "Task"]);
+const SUBAGENT_CAP_HOOK_MATCHER = "Agent|Task|SendMessage";
+
+function trapFastSubagentCapDenial(cap: number): string {
+  return `TrapFast mode allows at most ${cap} subagents running at once. Wait for a running subagent to finish, then launch or resume this one.`;
+}
+
 const PROVIDER = "claudeAgent" as const;
 
 // The Auto sentinel is not a real model: the reactor routes it to a slot model
@@ -725,6 +735,9 @@ interface ClaudeSessionContext {
   // (SendMessage to an existing agent) -> the original Task tool_use_id.
   readonly subagentToolUseIdByTaskId: Map<string, string>;
   readonly subagentToolUseIdAliases: Map<string, string>;
+  // Root only (FAST-41). Admitted subagent launches and resumes that may not
+  // have a live run yet: hook tool_use_id -> Task tool_use_id holding the slot.
+  readonly subagentAdmissions: Map<string, string>;
   // Root only. Non-subagent task id (Bash, Monitor) -> owning subagent's
   // Task tool_use_id; root tasks use the root thread id as owner.
   readonly subagentTaskOwners: Map<string, string>;
@@ -2556,6 +2569,38 @@ function resolveSubagentToolUseId(context: ClaudeSessionContext, toolUseId: stri
   return subagentRootContext(context).subagentToolUseIdAliases.get(toolUseId) ?? toolUseId;
 }
 
+// FAST-41: slots held now. A live run holds one; so does an admitted launch or
+// resume whose run has not started yet. Launches made with the mode off count.
+function subagentSlotOwners(root: ClaudeSessionContext): Set<string> {
+  const owners = new Set(root.subagentRuns.keys());
+  for (const owner of root.subagentAdmissions.values()) owners.add(owner);
+  return owners;
+}
+
+function releaseSubagentAdmissions(root: ClaudeSessionContext, ownerToolUseId: string): void {
+  for (const [toolUseId, owner] of root.subagentAdmissions) {
+    if (owner === ownerToolUseId) root.subagentAdmissions.delete(toolUseId);
+  }
+}
+
+// The Task tool_use_id a SendMessage `to` would resume: a known subagent, by
+// task id or launch name, with no live run. A message to a live run, a peer
+// session or an unknown name takes no new slot.
+function sendMessageResumeOwner(root: ClaudeSessionContext, to: unknown): string | undefined {
+  if (typeof to !== "string" || to.length === 0) return undefined;
+  const byTaskId = root.subagentToolUseIdByTaskId.get(to);
+  if (byTaskId !== undefined) {
+    return root.subagentRuns.has(byTaskId) ? undefined : byTaskId;
+  }
+  for (const run of root.subagentRuns.values()) {
+    if (run.launchTool?.input.name === to) return undefined;
+  }
+  for (const run of root.subagentRunHistory.values()) {
+    if (run.launchTool?.input.name === to) return run.toolUseId;
+  }
+  return undefined;
+}
+
 function findInFlightTool(
   context: ClaudeSessionContext,
   toolUseId: string,
@@ -3950,6 +3995,13 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
         // Only the live turn owns steers. One the CLI still holds runs as its
         // own next turn, where foreground work no longer delays it.
         context.pendingSteers.clear();
+        // An admitted launch that another hook or the permission check denied
+        // never starts and gets no post-tool hook; free its slot at turn end.
+        if (context.subagentRoot === undefined) {
+          for (const [toolUseId, owner] of context.subagentAdmissions) {
+            if (!context.subagentRuns.has(owner)) context.subagentAdmissions.delete(toolUseId);
+          }
+        }
         // A terminal foreground turn cannot retain its root callbacks once the
         // UI can no longer answer them. Agent callbacks remain actionable until
         // their own task has provider-terminal evidence or the session stops;
@@ -4509,6 +4561,7 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
           subagentRunHistory: new Map(),
           subagentToolUseIdByTaskId: new Map(),
           subagentToolUseIdAliases: new Map(),
+          subagentAdmissions: new Map(),
           subagentTaskOwners: new Map(),
           liveWorkflowTaskIds: new Set(),
           knownWorkflowTaskIds: new Set(),
@@ -5250,6 +5303,7 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
         }
         yield* dropPendingSubagentSteers(root, run);
         root.subagentRuns.delete(run.toolUseId);
+        releaseSubagentAdmissions(root, run.toolUseId);
         // Foreground hand-back can settle without a task_notification. Its
         // native task no longer pins an inactive routing/context cache entry.
         if (run.taskId !== undefined) root.terminalTaskIds.add(run.taskId);
@@ -7317,6 +7371,7 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
         context.subagentToolOwners.clear();
         context.subagentToolUseIdByTaskId.clear();
         context.subagentToolUseIdAliases.clear();
+        context.subagentAdmissions.clear();
         context.subagentTaskOwners.clear();
         context.settledSubagentToolUseIds.clear();
         context.pendingSubagentSteers.clear();
@@ -7951,6 +8006,62 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
           return {};
         };
 
+        // FAST-41 (D5): with TrapFast on, deny a launch (Agent/Task) or a
+        // resume (SendMessage to a finished subagent) that would exceed the cap.
+        // The slot frees when the run settles, or on a post-tool hook when the
+        // call failed or never started a run.
+        const subagentCapHook = async (hookInput: HookInput): Promise<HookJSONOutput> => {
+          if (
+            hookInput.hook_event_name !== "PreToolUse" &&
+            hookInput.hook_event_name !== "PostToolUse" &&
+            hookInput.hook_event_name !== "PostToolUseFailure"
+          ) {
+            return {};
+          }
+          const isLaunch = CLAUDE_SUBAGENT_LAUNCH_TOOLS.has(hookInput.tool_name);
+          if (!isLaunch && hookInput.tool_name !== "SendMessage") return {};
+          const root = await Effect.runPromise(Ref.get(contextRef)).catch(() => undefined);
+          if (!root) return {};
+          const toolUseId = hookInput.tool_use_id;
+          if (hookInput.hook_event_name === "PostToolUseFailure") {
+            root.subagentAdmissions.delete(toolUseId);
+            return {};
+          }
+          if (hookInput.hook_event_name === "PostToolUse") {
+            const owner = root.subagentAdmissions.get(toolUseId);
+            const response = hookInput.tool_response as { status?: unknown } | null | undefined;
+            const launched =
+              response?.status === "async_launched" || response?.status === "remote_launched";
+            if (owner !== undefined && !launched && !root.subagentRuns.has(owner)) {
+              root.subagentAdmissions.delete(toolUseId);
+            }
+            return {};
+          }
+          if (root.subagentAdmissions.has(toolUseId)) return {};
+          const owner = isLaunch
+            ? toolUseId
+            : sendMessageResumeOwner(root, (hookInput.tool_input as { to?: unknown } | null)?.to);
+          if (owner === undefined) return {};
+          const owners = subagentSlotOwners(root);
+          if (
+            root.trapFast.active &&
+            !owners.has(owner) &&
+            owners.size >= TRAPFAST_MAX_CONCURRENT_SUBAGENTS
+          ) {
+            return {
+              hookSpecificOutput: {
+                hookEventName: "PreToolUse",
+                permissionDecision: "deny",
+                permissionDecisionReason: trapFastSubagentCapDenial(
+                  TRAPFAST_MAX_CONCURRENT_SUBAGENTS,
+                ),
+              },
+            };
+          }
+          root.subagentAdmissions.set(toolUseId, owner);
+          return {};
+        };
+
         const canUseTool: CanUseTool = (toolName, toolInput, callbackOptions) =>
           Effect.runPromise(
             Effect.gen(function* () {
@@ -8353,9 +8464,16 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
               { hooks: [subagentSteerHook] },
               { matcher: "Bash", hooks: [blockingWaitHook] },
               { hooks: [repeatedFailureHook] },
+              { matcher: SUBAGENT_CAP_HOOK_MATCHER, hooks: [subagentCapHook] },
             ],
-            PostToolUse: [{ hooks: [repeatedFailureHook] }],
-            PostToolUseFailure: [{ hooks: [repeatedFailureHook] }],
+            PostToolUse: [
+              { hooks: [repeatedFailureHook] },
+              { matcher: SUBAGENT_CAP_HOOK_MATCHER, hooks: [subagentCapHook] },
+            ],
+            PostToolUseFailure: [
+              { hooks: [repeatedFailureHook] },
+              { matcher: SUBAGENT_CAP_HOOK_MATCHER, hooks: [subagentCapHook] },
+            ],
             UserPromptSubmit: [{ hooks: [repeatedFailureHook] }],
           },
           canUseTool,
@@ -8583,6 +8701,7 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
             subagentRunHistory: new Map(),
             subagentToolUseIdByTaskId: new Map(),
             subagentToolUseIdAliases: new Map(),
+            subagentAdmissions: new Map(),
             subagentTaskOwners: new Map(),
             liveWorkflowTaskIds: new Set(),
             knownWorkflowTaskIds: new Set(),

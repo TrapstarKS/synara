@@ -7,6 +7,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import type {
   Options as ClaudeQueryOptions,
   HookInput,
+  HookJSONOutput,
   McpServerConfig,
   McpServerStatus,
   ModelInfo,
@@ -5186,6 +5187,148 @@ describe("ClaudeAdapterLive", () => {
         assert.deepEqual(yield* invoke(pre("bun run typecheck")), {});
         assert.deepEqual(yield* invoke(pre("bun run typecheck", "agent-b")), {});
       }).pipe(Effect.provide(harness.layer));
+    });
+  });
+
+  describe("TrapFast subagent cap", () => {
+    const capDenial: HookJSONOutput = {
+      hookSpecificOutput: {
+        hookEventName: "PreToolUse",
+        permissionDecision: "deny",
+        permissionDecisionReason:
+          "TrapFast mode allows at most 2 subagents running at once. Wait for a running subagent to finish, then launch or resume this one.",
+      },
+    };
+    const startCapHook = (harness: ReturnType<typeof makeHarness>, trapFastMode: boolean) =>
+      Effect.gen(function* () {
+        const adapter = yield* ClaudeAdapter;
+        yield* adapter.startSession({ threadId: THREAD_ID, runtimeMode: "full-access" });
+        yield* adapter.sendTurn({
+          threadId: THREAD_ID,
+          input: "go",
+          attachments: [],
+          trapFastMode,
+        });
+        const options = harness.getLastCreateQueryInput()?.options;
+        const find = (event: "PreToolUse" | "PostToolUse" | "PostToolUseFailure") =>
+          options?.hooks?.[event]?.find((entry) => entry.matcher === "Agent|Task|SendMessage")
+            ?.hooks[0];
+        const hooks = {
+          PreToolUse: find("PreToolUse"),
+          PostToolUse: find("PostToolUse"),
+          PostToolUseFailure: find("PostToolUseFailure"),
+        };
+        assert.isDefined(hooks.PreToolUse);
+        assert.isDefined(hooks.PostToolUseFailure);
+        const invoke = (
+          event: keyof typeof hooks,
+          toolUseId: string,
+          extra: Record<string, unknown> = {},
+        ) =>
+          Effect.promise(() =>
+            hooks[event]!(
+              {
+                hook_event_name: event,
+                tool_name: "Agent",
+                tool_input: { description: "Work", prompt: "Do it" },
+                tool_use_id: toolUseId,
+                session_id: "sdk-session-cap",
+                transcript_path: "/tmp/transcript",
+                cwd: "/tmp",
+                ...extra,
+              } as HookInput,
+              toolUseId,
+              { signal: new AbortController().signal },
+            ),
+          );
+        return invoke;
+      });
+    // The stream handler pulls the next SDK message only after handling this one.
+    const emitAndWait = (harness: ReturnType<typeof makeHarness>, message: unknown) =>
+      Effect.gen(function* () {
+        const before = harness.query.iteratorNextCalls;
+        harness.query.emit(message as SDKMessage);
+        for (let i = 0; i < 10_000 && harness.query.iteratorNextCalls <= before; i += 1) {
+          yield* Effect.yieldNow;
+        }
+      });
+
+    it.effect("admits two of three", () => {
+      const harness = makeHarness();
+      return Effect.gen(function* () {
+        const invoke = yield* startCapHook(harness, true);
+        assert.deepEqual(yield* invoke("PreToolUse", "tool-agent-a"), {});
+        assert.deepEqual(yield* invoke("PreToolUse", "tool-agent-b"), {});
+        assert.deepEqual(yield* invoke("PreToolUse", "tool-agent-c"), capDenial);
+        // A repeated hook call for an admitted launch stays admitted.
+        assert.deepEqual(yield* invoke("PreToolUse", "tool-agent-a"), {});
+      }).pipe(
+        Effect.provideService(Random.Random, makeDeterministicRandomService()),
+        Effect.provide(harness.layer),
+      );
+    });
+
+    it.effect("releases on settle", () => {
+      const harness = makeHarness();
+      return Effect.gen(function* () {
+        const invoke = yield* startCapHook(harness, true);
+        assert.deepEqual(yield* invoke("PreToolUse", "tool-agent-a"), {});
+        assert.deepEqual(yield* invoke("PreToolUse", "tool-agent-b"), {});
+        yield* emitAndWait(harness, {
+          type: "system",
+          subtype: "task_started",
+          task_id: "task-cap-a",
+          tool_use_id: "tool-agent-a",
+          subagent_type: "worker-high",
+          description: "Work",
+          session_id: "sdk-session-cap",
+          uuid: "task-started-cap-a",
+        });
+        // A live run still holds its slot.
+        assert.deepEqual(yield* invoke("PreToolUse", "tool-agent-c"), capDenial);
+        yield* emitAndWait(harness, {
+          type: "system",
+          subtype: "task_notification",
+          task_id: "task-cap-a",
+          status: "completed",
+          output_file: "",
+          summary: "Done",
+          session_id: "sdk-session-cap",
+          uuid: "task-notification-cap-a",
+        });
+        assert.deepEqual(yield* invoke("PreToolUse", "tool-agent-c"), {});
+      }).pipe(
+        Effect.provideService(Random.Random, makeDeterministicRandomService()),
+        Effect.provide(harness.layer),
+      );
+    });
+
+    it.effect("releases on pre-start failure", () => {
+      const harness = makeHarness();
+      return Effect.gen(function* () {
+        const invoke = yield* startCapHook(harness, true);
+        assert.deepEqual(yield* invoke("PreToolUse", "tool-agent-a"), {});
+        assert.deepEqual(yield* invoke("PreToolUse", "tool-agent-b"), {});
+        yield* invoke("PostToolUseFailure", "tool-agent-a", { error: "Agent type not found" });
+        assert.deepEqual(yield* invoke("PreToolUse", "tool-agent-c"), {});
+        assert.deepEqual(yield* invoke("PreToolUse", "tool-agent-d"), capDenial);
+      }).pipe(
+        Effect.provideService(Random.Random, makeDeterministicRandomService()),
+        Effect.provide(harness.layer),
+      );
+    });
+
+    it.effect("does not cap subagents without the mode", () => {
+      const harness = makeHarness();
+      return Effect.gen(function* () {
+        const invoke = yield* startCapHook(harness, false);
+        for (const id of ["tool-agent-a", "tool-agent-b", "tool-agent-c"]) {
+          assert.deepEqual(yield* invoke("PreToolUse", id), {});
+        }
+      }).pipe(
+        Effect.provideService(Random.Random, makeDeterministicRandomService()),
+        Effect.provide(harness.layer),
+      );
     });
   });
 
