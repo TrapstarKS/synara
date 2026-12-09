@@ -260,6 +260,9 @@ export const superviseScanLoop = <R>(
     }),
   );
 
+const lacksTarget = (spec: unknown) =>
+  typeof spec === "object" && spec !== null && !("target" in spec);
+
 export const makeAgentGateway = Effect.gen(function* () {
   const credentials = yield* AgentGatewayCredentials;
   const environment = Option.getOrUndefined(yield* Effect.serviceOption(ServerEnvironment));
@@ -622,6 +625,32 @@ export const makeAgentGateway = Effect.gen(function* () {
         ...(context.remoteCaller ? { remoteCaller: context.remoteCaller } : {}),
       });
     });
+  // A Hub coordinator may omit a worker's target: it gets the Hub's
+  // workerRouting.modelSelection. Everyone else keeps the required-target error.
+  const fillHubWorkerTargets = (args: Record<string, unknown>, context: ToolContext) =>
+    Effect.gen(function* () {
+      const threads = Array.isArray(args.threads) ? (args.threads as unknown[]) : [];
+      if (
+        !threads.some(lacksTarget) ||
+        !projectRepository ||
+        context.remoteCaller ||
+        !isServerGroupsEnabled()
+      )
+        return args;
+      const principal = yield* projectAgentService.resolvePrincipalForThread(
+        ThreadId.makeUnsafe(context.callerThreadId),
+      );
+      if (principal.kind !== "coordinator") return args;
+      const config = yield* projectRepository.getConfig(principal.projectId);
+      const target = Option.getOrUndefined(config)?.workerRouting?.modelSelection;
+      if (!target) return args;
+      return {
+        ...args,
+        threads: threads.map((spec) =>
+          lacksTarget(spec) ? Object.assign({}, spec, { target }) : spec,
+        ),
+      };
+    }).pipe(Effect.catch(() => Effect.succeed(args)));
   const contextMessageIdsSchema = {
     type: "array",
     maxItems: 16,
@@ -648,7 +677,7 @@ export const makeAgentGateway = Effect.gen(function* () {
     definition: {
       name: "synara_create_threads",
       description:
-        "Create an exact batch of 1–20 standalone Synara threads. Hub coordinators instead submit durable workItems to the Hub queue: accepted does not mean started, and workerThreadId is available after admission. Give each Hub task a stable taskKey: the Hub freezes that key at the first decision, so a retry after a crash or a restart replays the same worker, while a new key from the same original message adds another task. Worktree threads start on a Synara-managed temporary branch pinned at baseRef (or the selected checkout's HEAD) and copy local checkout changes plus .worktreeinclude files when the ref is that checkout's HEAD; on the first turn Synara may rename the branch after the prompt and publish it. Validation/preflight failures create nothing and may be corrected with the same requestId; durable retries replay the exact operation. Each created thread's result includes a ready-to-use link (`thread://<threadId>`); when you mention a thread in a message to the user, write it as a markdown link like [title](thread://<threadId>).",
+        "Create an exact batch of 1–20 standalone Synara threads. Hub coordinators may omit target to use the hub's worker default. Hub coordinators instead submit durable workItems to the Hub queue: accepted does not mean started, and workerThreadId is available after admission. Give each Hub task a stable taskKey: the Hub freezes that key at the first decision, so a retry after a crash or a restart replays the same worker, while a new key from the same original message adds another task. Worktree threads start on a Synara-managed temporary branch pinned at baseRef (or the selected checkout's HEAD) and copy local checkout changes plus .worktreeinclude files when the ref is that checkout's HEAD; on the first turn Synara may rename the branch after the prompt and publish it. Validation/preflight failures create nothing and may be corrected with the same requestId; durable retries replay the exact operation. Each created thread's result includes a ready-to-use link (`thread://<threadId>`); when you mention a thread in a message to the user, write it as a markdown link like [title](thread://<threadId>).",
       inputSchema: {
         type: "object",
         properties: {
@@ -705,7 +734,7 @@ export const makeAgentGateway = Effect.gen(function* () {
                     "Omit to inherit the creating Hub coordinator's approval mode, including Approve for me. An explicit mode takes precedence.",
                 },
               },
-              required: ["prompt", "target"],
+              required: ["prompt"],
               additionalProperties: false,
             },
           },
@@ -721,7 +750,10 @@ export const makeAgentGateway = Effect.gen(function* () {
         openWorldHint: true,
       },
     },
-    handler: (args, context) => createWithHubQueue(decodeCreateThreadsInput(args), context),
+    handler: (args, context) =>
+      fillHubWorkerTargets(args, context).pipe(
+        Effect.flatMap((filled) => createWithHubQueue(decodeCreateThreadsInput(filled), context)),
+      ),
   };
 
   const createThread: ToolEntry = {
@@ -730,7 +762,7 @@ export const makeAgentGateway = Effect.gen(function* () {
     definition: {
       name: "synara_create_thread",
       description:
-        "Create exactly one standalone Synara thread. Hub coordinators receive a durable workItems entry that can remain queued until a worker slot is available; pass a stable taskKey so a retry after a crash or restart reuses the same worker. Worktree threads start on a Synara-managed temporary branch pinned at baseRef; on the first turn Synara may rename the branch after the prompt and publish it. For two or more threads use one synara_create_threads call instead. The result includes a ready-to-use link (`thread://<threadId>`); when you mention the thread in a message to the user, write it as a markdown link like [title](thread://<threadId>).",
+        "Create exactly one standalone Synara thread. Hub coordinators may omit target to use the hub's worker default. Hub coordinators receive a durable workItems entry that can remain queued until a worker slot is available; pass a stable taskKey so a retry after a crash or restart reuses the same worker. Worktree threads start on a Synara-managed temporary branch pinned at baseRef; on the first turn Synara may rename the branch after the prompt and publish it. For two or more threads use one synara_create_threads call instead. The result includes a ready-to-use link (`thread://<threadId>`); when you mention the thread in a message to the user, write it as a markdown link like [title](thread://<threadId>).",
       inputSchema: {
         type: "object",
         properties: {
@@ -792,10 +824,10 @@ export const makeAgentGateway = Effect.gen(function* () {
     handler: (args, context) =>
       Effect.suspend(() => {
         const explicitTarget = readRecordArg(args, "target");
-        let target: Record<string, unknown>;
+        let target: Record<string, unknown> | undefined;
         if (explicitTarget) {
           target = explicitTarget;
-        } else {
+        } else if (args.provider !== undefined) {
           const provider = parseProviderKind(readStringArg(args, "provider", { required: true })!);
           const modelSelection = buildModelSelection(provider, readStringArg(args, "model"));
           const options = readRecordArg(args, "options");
@@ -806,7 +838,7 @@ export const makeAgentGateway = Effect.gen(function* () {
         }
         const spec: Record<string, unknown> = {
           prompt: readStringArg(args, "prompt", { required: true })!,
-          target,
+          ...(target ? { target } : {}),
         };
         for (const key of [
           "title",
@@ -825,16 +857,20 @@ export const makeAgentGateway = Effect.gen(function* () {
           const value = args[key];
           if (value !== undefined) spec[key] = value;
         }
-        return createWithHubQueue(
-          decodeCreateThreadsInput({
-            requestId: readStringArg(args, "requestId", { required: true }),
-            ...(args.resumeCreatorOnComplete === undefined
-              ? {}
-              : { resumeCreatorOnComplete: args.resumeCreatorOnComplete }),
-            threads: [spec],
+        const input = {
+          requestId: readStringArg(args, "requestId", { required: true }),
+          ...(args.resumeCreatorOnComplete === undefined
+            ? {}
+            : { resumeCreatorOnComplete: args.resumeCreatorOnComplete }),
+          threads: [spec],
+        };
+        return fillHubWorkerTargets(input, context).pipe(
+          Effect.flatMap((filled) => {
+            // No target, no provider and no Hub default: keep the existing error.
+            if (!("target" in (filled.threads as Array<object>)[0]!))
+              readStringArg(args, "provider", { required: true });
+            return createWithHubQueue(decodeCreateThreadsInput(filled), context);
           }),
-          context,
-        ).pipe(
           Effect.map((result) => {
             if (result.isError) return result;
             const content = result.content[0];
