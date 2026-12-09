@@ -157,5 +157,22 @@
   "hostedAgentDetailRecent": "Trabajo reciente",
   "hostedAgentDetailRoutines": "Rutinas",
   "hostedAgentDetailPresence": "Presencia",
-  "hostedAgentDetailUnavailable": "No disponible por MCP."
+  "hostedAgentDetailUnavailable": "No disponible por MCP.",
+  "hostedProjectLinks": "Proyectos vinculados",
+  "hostedProjectLinksLoading": "Cargando proyectos vinculados…",
+  "hostedProjectLinksFailed": "No se pudieron cargar los proyectos vinculados.",
+  "hostedProjectLinksEmpty": "Este agente aún no está vinculado a ningún proyecto.",
+  "hostedProjectLinkAdd": "Vincular proyecto",
+  "hostedProjectLinkRemove": "Quitar",
+  "hostedProjectLinkRemoveNamed": "Quitar vínculo con {{value0}}",
+  "hostedProjectLinkRemoveTitle": "¿Quitar el vínculo con {{value0}}?",
+  "hostedProjectLinkRemoveDescription": "El agente pierde el acceso a este proyecto a través de Synara. Sus tareas e hilos se conservan.",
+  "hostedProjectLinkRemoveFailed": "No se pudo quitar el vínculo. Inténtalo de nuevo.",
+  "hostedProjectLinkModelDefault": "Modelo predeterminado",
+  "hostedProjectLinkNoGrants": "Solo lectura",
+  "hostedProjectLinkGrantUntil": "{{value0}} hasta el {{value1}}",
+  "hostedProjectLinkGrant_tasks": "Tareas",
+  "hostedProjectLinkGrant_interrupt": "Interrumpir",
+  "hostedProjectLinkGrant_automations": "Automatizaciones",
+  "hostedProjectLinkGrant_memory": "Memoria"
 }

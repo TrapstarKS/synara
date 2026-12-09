@@ -12,6 +12,7 @@ import { cn } from "~/lib/utils";
 import { HostedBotsAgentDetail } from "./HostedBotsAgentDetail";
 import { HostedBotsAgents, HostedBotsChannels } from "./HostedBotsAgents";
 import { HostedBotsBoard } from "./HostedBotsBoard";
+import { HostedBotsProjectLinks } from "./HostedBotsProjectLinks";
 import { useHostedBotsConnector } from "./useHostedBotsConnector";
 import { useHostedBotsSelectedAgent } from "./useHostedBotsSelectedAgent";
 
@@ -137,6 +138,7 @@ function HostedBotsLayout({ overview }: { overview: HostedBotsOverview }) {
           key={selectedAgent.id}
           agent={selectedAgent}
           tasks={overview.tasks}
+          projectLinks={<HostedBotsProjectLinks agentId={selectedAgent.id} />}
           className="lg:col-span-3"
         />
       ) : null}

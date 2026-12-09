@@ -157,5 +157,22 @@
   "hostedAgentDetailRecent": "最近工作",
   "hostedAgentDetailRoutines": "例行任务",
   "hostedAgentDetailPresence": "在线状态",
-  "hostedAgentDetailUnavailable": "无法通过 MCP 获取。"
+  "hostedAgentDetailUnavailable": "无法通过 MCP 获取。",
+  "hostedProjectLinks": "已关联的项目",
+  "hostedProjectLinksLoading": "正在加载已关联的项目…",
+  "hostedProjectLinksFailed": "无法加载已关联的项目。",
+  "hostedProjectLinksEmpty": "此智能体尚未关联任何项目。",
+  "hostedProjectLinkAdd": "关联项目",
+  "hostedProjectLinkRemove": "移除",
+  "hostedProjectLinkRemoveNamed": "移除与 {{value0}} 的关联",
+  "hostedProjectLinkRemoveTitle": "移除与 {{value0}} 的关联？",
+  "hostedProjectLinkRemoveDescription": "该智能体将无法再通过 Synara 访问此项目。其任务和线程会保留。",
+  "hostedProjectLinkRemoveFailed": "无法移除关联，请重试。",
+  "hostedProjectLinkModelDefault": "默认模型",
+  "hostedProjectLinkNoGrants": "只读",
+  "hostedProjectLinkGrantUntil": "{{value0}}，有效期至 {{value1}}",
+  "hostedProjectLinkGrant_tasks": "任务",
+  "hostedProjectLinkGrant_interrupt": "中断",
+  "hostedProjectLinkGrant_automations": "自动化",
+  "hostedProjectLinkGrant_memory": "记忆"
 }

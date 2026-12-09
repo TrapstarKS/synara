@@ -157,5 +157,22 @@
   "hostedAgentDetailRecent": "Recent work",
   "hostedAgentDetailRoutines": "Routines",
   "hostedAgentDetailPresence": "Presence",
-  "hostedAgentDetailUnavailable": "Not available over MCP."
+  "hostedAgentDetailUnavailable": "Not available over MCP.",
+  "hostedProjectLinks": "Linked projects",
+  "hostedProjectLinksLoading": "Loading linked projects…",
+  "hostedProjectLinksFailed": "Couldn't load linked projects.",
+  "hostedProjectLinksEmpty": "This agent isn't linked to a project yet.",
+  "hostedProjectLinkAdd": "Link project",
+  "hostedProjectLinkRemove": "Remove",
+  "hostedProjectLinkRemoveNamed": "Remove link to {{value0}}",
+  "hostedProjectLinkRemoveTitle": "Remove link to {{value0}}?",
+  "hostedProjectLinkRemoveDescription": "The agent loses access to this project through Synara. Its tasks and threads stay.",
+  "hostedProjectLinkRemoveFailed": "Couldn't remove the link. Try again.",
+  "hostedProjectLinkModelDefault": "Default model",
+  "hostedProjectLinkNoGrants": "Read only",
+  "hostedProjectLinkGrantUntil": "{{value0}} until {{value1}}",
+  "hostedProjectLinkGrant_tasks": "Tasks",
+  "hostedProjectLinkGrant_interrupt": "Interrupt",
+  "hostedProjectLinkGrant_automations": "Automations",
+  "hostedProjectLinkGrant_memory": "Memory"
 }

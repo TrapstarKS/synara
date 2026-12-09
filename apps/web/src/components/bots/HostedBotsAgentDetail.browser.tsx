@@ -77,6 +77,18 @@ describe("HostedBotsAgentDetail", () => {
     await expect.element(page.getByText("Not available over MCP.").first()).toBeVisible();
   });
 
+  it("shows Linked projects only when the section body is supplied", async () => {
+    mounted = await render(<HostedBotsAgentDetail agent={agent} tasks={tasks} />);
+    await expect.element(page.getByRole("region", { name: "Ana" })).toBeVisible();
+    expect(section("projects")).toBeNull();
+    await mounted.unmount();
+    mounted = await render(
+      <HostedBotsAgentDetail agent={agent} tasks={tasks} projectLinks={<p>ABC link</p>} />,
+    );
+    await expect.element(page.getByRole("button", { name: "Linked projects" })).toBeVisible();
+    expect(section("projects").textContent).toContain("ABC link");
+  });
+
   it("offers extra tabs only when a panel is supplied", async () => {
     mounted = await render(
       <HostedBotsAgentDetail

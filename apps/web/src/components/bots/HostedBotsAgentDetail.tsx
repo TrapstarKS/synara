@@ -31,11 +31,14 @@ export function HostedBotsAgentDetail({
   agent,
   tasks,
   tabs = [],
+  projectLinks,
   className,
 }: {
   agent: HostedBotsAgent;
   tasks: readonly HostedBotsTask[];
   tabs?: readonly HostedBotsAgentDetailTab[];
+  /** The "Linked projects" section body (BOT-109); omitted when not supplied. */
+  projectLinks?: ReactNode;
   className?: string;
 }) {
   const { t } = useTranslation();
@@ -81,7 +84,7 @@ export function HostedBotsAgentDetail({
       ) : null}
       <div className="mt-3" role={tabs.length > 0 ? "tabpanel" : undefined}>
         {activeTab === OVERVIEW_TAB ? (
-          <HostedBotsAgentOverview agentId={agent.id} tasks={tasks} />
+          <HostedBotsAgentOverview agentId={agent.id} tasks={tasks} projectLinks={projectLinks} />
         ) : (
           tabs.find((tab) => tab.key === activeTab)?.panel
         )}
@@ -93,9 +96,11 @@ export function HostedBotsAgentDetail({
 function HostedBotsAgentOverview({
   agentId,
   tasks,
+  projectLinks,
 }: {
   agentId: string;
   tasks: readonly HostedBotsTask[];
+  projectLinks: ReactNode;
 }) {
   const { t } = useTranslation();
   const work = useMemo(() => splitHostedAgentWork(agentId, tasks), [agentId, tasks]);
@@ -148,6 +153,11 @@ function HostedBotsAgentOverview({
           empty
         )}
       </HostedBotsDetailSection>
+      {projectLinks ? (
+        <HostedBotsDetailSection sectionKey="projects" title={t("bots:hostedProjectLinks")}>
+          {projectLinks}
+        </HostedBotsDetailSection>
+      ) : null}
       {/* Routines and Presence have no MCP source (D15: accepted gap). */}
       <HostedBotsDetailSection
         sectionKey="routines"
