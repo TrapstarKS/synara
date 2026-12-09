@@ -133,6 +133,11 @@ export const ExternalMcpPairResult = Schema.Struct({
 });
 export type ExternalMcpPairResult = typeof ExternalMcpPairResult.Type;
 
+// D-117: a write that asks the bound agent to publish live. Requires the binding's `publish` grant
+// and a verified requester on its allowlist; the server then prefixes its own authorization header.
+export const ExternalMcpTaskIntent = Schema.Literals(["publish-live"]);
+export type ExternalMcpTaskIntent = typeof ExternalMcpTaskIntent.Type;
+
 export const ExternalMcpCreateTaskInput = Schema.Struct({
   requestId: TrimmedNonEmptyString.check(Schema.isMaxLength(EXTERNAL_MCP_MAX_REQUEST_ID_LENGTH)),
   // BOT-98: projectId, provider and model may be omitted when the caller's bot binding (or the
@@ -151,6 +156,7 @@ export const ExternalMcpCreateTaskInput = Schema.Struct({
   // Requires the "computer:control" integration capability. Created tasks get
   // the computer tool family with per-action approval gating unchanged.
   enableComputerControl: Schema.optional(Schema.Boolean),
+  intent: Schema.optional(ExternalMcpTaskIntent),
 }).annotate({ parseOptions: { onExcessProperty: "error" } });
 export type ExternalMcpCreateTaskInput = typeof ExternalMcpCreateTaskInput.Type;
 
@@ -173,6 +179,9 @@ export const ExternalMcpFindOrCreateThreadInput = Schema.Struct({
     TrimmedNonEmptyString.check(Schema.isMaxLength(EXTERNAL_MCP_MAX_PROMPT_CHARS)),
   ),
   projectId: Schema.optional(ProjectId),
+  // Only applies when the thread is created; the first message then goes through the same
+  // publish-live authorization as synara_create_task (BOT-116).
+  intent: Schema.optional(ExternalMcpTaskIntent),
 }).annotate({ parseOptions: { onExcessProperty: "error" } });
 export type ExternalMcpFindOrCreateThreadInput = typeof ExternalMcpFindOrCreateThreadInput.Type;
 
@@ -248,11 +257,25 @@ export const ExternalMcpBotWriteGrant = Schema.Struct({
 }).annotate({ parseOptions: { onExcessProperty: "error" } });
 export type ExternalMcpBotWriteGrant = typeof ExternalMcpBotWriteGrant.Type;
 
+export const EXTERNAL_MCP_PUBLISH_ALLOWLIST_MAX = 20;
+
+// D-117: `publish` gates `intent: "publish-live"`. Only agentes.chat users listed here (the
+// verified `user` claim, ADR 0181) may ask a bound agent to publish live. Optional so bindings
+// stored before BOT-116 keep decoding; absent means off.
+export const ExternalMcpBotPublishGrant = Schema.Struct({
+  ...ExternalMcpBotWriteGrant.fields,
+  requesterAllowlist: Schema.Array(TrimmedNonEmptyString.check(Schema.isMaxLength(128))).check(
+    Schema.isMaxLength(EXTERNAL_MCP_PUBLISH_ALLOWLIST_MAX),
+  ),
+}).annotate({ parseOptions: { onExcessProperty: "error" } });
+export type ExternalMcpBotPublishGrant = typeof ExternalMcpBotPublishGrant.Type;
+
 export const ExternalMcpBotWriteGrants = Schema.Struct({
   tasks: ExternalMcpBotWriteGrant,
   interrupt: ExternalMcpBotWriteGrant,
   automations: ExternalMcpBotWriteGrant,
   memory: ExternalMcpBotWriteGrant,
+  publish: Schema.optional(ExternalMcpBotPublishGrant),
 }).annotate({ parseOptions: { onExcessProperty: "error" } });
 export type ExternalMcpBotWriteGrants = typeof ExternalMcpBotWriteGrants.Type;
 

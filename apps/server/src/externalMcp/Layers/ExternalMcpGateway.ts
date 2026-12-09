@@ -19,7 +19,13 @@ import { Effect, Layer, Option, Schema } from "effect";
 import { AutomationService } from "../../automation/Services/AutomationService";
 import { OrchestrationCommandReceiptRepository } from "../../persistence/Services/OrchestrationCommandReceipts";
 import { AutomationRepository } from "../../persistence/Services/AutomationRepository";
-import { assertBotWriteGrant, botWriteDeniedAuditDetail } from "../botGrants";
+import {
+  assertBotWriteGrant,
+  authorizeWriteIntent,
+  botWriteDeniedAuditDetail,
+  EXTERNAL_PUBLISH_INTENT_DESCRIPTION,
+  externalWriteText,
+} from "../botGrants";
 import {
   resolveExternalCreateTask,
   resolveExternalCreateTaskProject,
@@ -495,6 +501,18 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
       });
       yield* externalMcp.assertProject(context.client, projectId);
       yield* assertBotWriteGrant(context, "tasks", projectId);
+      const publish = yield* authorizeWriteIntent(context, input.intent, projectId);
+      // A replay keeps the first call's time so the prompt, and the creation fingerprint, match.
+      const authorizedAt =
+        publish === null
+          ? ""
+          : ((yield* externalRepository
+              .getOperationByRequest({
+                integrationId: context.client.integration.integrationId,
+                requestId: input.requestId,
+              })
+              .pipe(Effect.orElseSucceed(() => null)))?.createdAt ?? new Date().toISOString());
+      const prompt = externalWriteText(input.prompt, publish, authorizedAt);
       const project = yield* snapshotQuery.getProjectShellById(ProjectId.makeUnsafe(projectId));
       const resolved = yield* Effect.try({
         try: () =>
@@ -545,7 +563,7 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
           threads: [
             {
               projectId,
-              prompt: input.prompt,
+              prompt,
               ...(input.title ? { title: input.title } : {}),
               target: resolved.target,
               ...(resolved.environment ? { environment: resolved.environment } : {}),
@@ -616,6 +634,11 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
             description:
               'Give the created task the computer-control tool family (observe, click, type, menus, clipboard). Requires the "computer:control" integration scope; every computer action still goes through operator approval.',
           },
+          intent: {
+            type: "string",
+            enum: ["publish-live"],
+            description: EXTERNAL_PUBLISH_INTENT_DESCRIPTION,
+          },
         },
         required: ["requestId", "prompt"],
         additionalProperties: false,
@@ -661,6 +684,11 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
             description: "First message when the thread has to be created. Ignored otherwise.",
           },
           projectId: { type: "string" },
+          intent: {
+            type: "string",
+            enum: ["publish-live"],
+            description: EXTERNAL_PUBLISH_INTENT_DESCRIPTION,
+          },
         },
         required: ["key"],
         additionalProperties: false,
@@ -718,6 +746,7 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
                   projectId,
                   prompt: input.prompt,
                   title,
+                  ...(input.intent ? { intent: input.intent } : {}),
                 }).pipe(Effect.mapError((cause) => new ToolInputError(errorText(cause))));
                 const response = yield* createExternalTask(createInput, context);
                 const content = response.content[0];
