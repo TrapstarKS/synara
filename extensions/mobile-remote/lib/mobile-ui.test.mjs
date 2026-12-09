@@ -676,3 +676,38 @@ test("an offline conversation link opens the cached shell as a reply target", as
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(cached.get("/mobile"), { fresh: true });
 });
+
+test("close push shows nothing and closes only alerts of the read thread", async () => {
+  const handlers = {};
+  const closed = [];
+  let shown = 0;
+  const alert = (tag) => ({ tag, close: () => closed.push(tag) });
+  const context = vm.createContext({
+    URL,
+    self: {
+      location: { origin: "https://mobile.test" },
+      registration: {
+        showNotification: async () => shown++,
+        getNotifications: async () => [
+          alert("synara:task-1:completed"),
+          alert("synara:task-1:approval"),
+          alert("synara:task-12:completed"),
+        ],
+      },
+      addEventListener: (name, handler) => {
+        handlers[name] = handler;
+      },
+    },
+  });
+  vm.runInContext(readFileSync(new URL("../public/sw.js", import.meta.url), "utf8"), context);
+  let work;
+  handlers.push({
+    data: { json: () => ({ close: "synara:task-1:" }) },
+    waitUntil: (promise) => {
+      work = promise;
+    },
+  });
+  await work;
+  assert.equal(shown, 0);
+  assert.deepEqual(closed, ["synara:task-1:completed", "synara:task-1:approval"]);
+});

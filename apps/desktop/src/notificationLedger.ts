@@ -6,8 +6,15 @@
 const MAX_REMEMBERED_NOTIFICATIONS = 500;
 export const MAX_BADGE_COUNT = 99;
 
+/** The bit of an Electron `Notification` the ledger needs to take a shown alert down. */
+export interface ClosableNotification {
+  close(): void;
+}
+
 export class NotificationLedger {
   private readonly shown = new Set<string>();
+  /** Alerts still on screen, by identity, with the `host|thread` they belong to. */
+  private readonly live = new Map<string, { thread: string; notification: ClosableNotification }>();
   private readonly pendingByOwner = new Map<number, number>();
 
   /** True the first time an identity is seen; replays and other windows get false. */
@@ -21,6 +28,32 @@ export class NotificationLedger {
       this.shown.delete(this.shown.values().next().value!);
     }
     return true;
+  }
+
+  /** Remembers a shown alert so a read on another client can close it (#294). */
+  track(notificationId: string | undefined, thread: string, notification: ClosableNotification) {
+    const id = notificationId?.trim();
+    if (!id) return;
+    this.live.delete(id);
+    this.live.set(id, { thread, notification });
+    if (this.live.size > MAX_REMEMBERED_NOTIFICATIONS) {
+      this.live.delete(this.live.keys().next().value!);
+    }
+  }
+
+  /**
+   * Closes and forgets every alert of one `host|thread`; other threads keep theirs. The
+   * identity stays claimed, so a replay of the same event does not raise it again.
+   */
+  dismissThread(thread: string): number {
+    let closed = 0;
+    for (const [id, entry] of this.live) {
+      if (entry.thread !== thread) continue;
+      this.live.delete(id);
+      entry.notification.close();
+      closed += 1;
+    }
+    return closed;
   }
 
   /** Records one window's pending count; returns whether the badge total changed. */
