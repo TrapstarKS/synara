@@ -134,6 +134,7 @@ import {
   type AutomationDefinition,
   MAX_PINNED_PROJECTS,
   type DesktopUpdateState,
+  EnvironmentId,
   type OrchestrationShellSnapshot,
   type OrchestrationThreadPullRequest,
   PROVIDER_DISPLAY_NAMES,
@@ -192,7 +193,7 @@ import { isOrdinarySpaceProject } from "../lib/spaces";
 import { expandProjectHomePath, joinProjectPath } from "../lib/projectPaths";
 import { reconcileDeletedThreadsFromClient } from "../lib/deletedThreadClientReconciliation";
 import { deleteProjectFromClient } from "../lib/projectDelete";
-import { persistAppStateNow, useStore } from "../store";
+import { persistAppStateNow, resolvePeerEnvironmentId, useStore } from "../store";
 import { deepEqualJson } from "../storeNormalization";
 import { useThreadIdsWithPendingDraft } from "../composerDraftStore";
 import { getThreadFromState } from "../threadDerivation";
@@ -1606,6 +1607,15 @@ export default function Sidebar() {
   const routeThreadId = useParams({
     strict: false,
     select: (params) => (params.threadId ? ThreadId.makeUnsafe(params.threadId) : null),
+  });
+  // Set only on `/computers/$environmentId/$threadId`; a local id stays out of the remembered
+  // route so local routes keep their saved shape.
+  const routePeerEnvironmentId = useParams({
+    strict: false,
+    select: (params) =>
+      typeof params.environmentId === "string" && params.environmentId.length > 0
+        ? resolvePeerEnvironmentId(EnvironmentId.makeUnsafe(params.environmentId))
+        : null,
   });
   const pendingThreadRowAnchorRef = useRef<{
     threadId: ThreadId;
@@ -5826,15 +5836,18 @@ export default function Sidebar() {
       return;
     }
 
-    const nextLastThreadRoute = {
-      threadId: routeThreadId,
-      ...(routeSearch.splitViewId ? { splitViewId: routeSearch.splitViewId } : {}),
-    };
+    const nextLastThreadRoute: LastThreadRoute = routePeerEnvironmentId
+      ? { threadId: routeThreadId, environmentId: routePeerEnvironmentId }
+      : {
+          threadId: routeThreadId,
+          ...(routeSearch.splitViewId ? { splitViewId: routeSearch.splitViewId } : {}),
+        };
     const settle = window.setTimeout(() => {
       setLastThreadRoute((current) => {
         if (
           current?.threadId === nextLastThreadRoute.threadId &&
-          current?.splitViewId === nextLastThreadRoute.splitViewId
+          current?.splitViewId === nextLastThreadRoute.splitViewId &&
+          current?.environmentId === nextLastThreadRoute.environmentId
         ) {
           return current;
         }
@@ -5842,7 +5855,7 @@ export default function Sidebar() {
       });
     }, 0);
     return () => window.clearTimeout(settle);
-  }, [isOnSettings, routeSearch.splitViewId, routeThreadId]);
+  }, [isOnSettings, routePeerEnvironmentId, routeSearch.splitViewId, routeThreadId]);
 
   const handleThreadClick = useCallback(
     (

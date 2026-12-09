@@ -42,8 +42,7 @@ import {
   applyOrchestrationEvents,
   applyOrchestrationEventsHotPath,
 } from "./storeEventReducer";
-import { readExecutionContext } from "./lib/hosts/executionContext";
-import { useEnvironmentRegistry } from "./lib/peers/environmentRegistry";
+import { readLocalEnvironmentId } from "./lib/peers/environmentRegistry";
 import { persistState, readPersistedState, rememberProjectState } from "./storePersistence";
 import {
   initialState,
@@ -99,10 +98,7 @@ export function resolvePeerEnvironmentId(
   environmentId: EnvironmentId | null | undefined,
 ): EnvironmentId | null {
   if (!environmentId) return null;
-  const localEnvironmentId =
-    useEnvironmentRegistry.getState().local?.environmentId ??
-    readExecutionContext()?.execution.environmentId;
-  return environmentId === localEnvironmentId ? null : environmentId;
+  return environmentId === readLocalEnvironmentId() ? null : environmentId;
 }
 
 /** The state of the environment that owns `ref`. Local refs read the top-level slices. */
