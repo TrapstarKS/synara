@@ -1,5 +1,6 @@
 import { HostedWorkspaceReadInput, HostedWorkspaceOverview } from "./hostedWorkspace";
 import {
+  MaintenanceInventory,
   ServerDesktopUpdateInput,
   ServerDesktopUpdateResult,
   ServerDesktopUpdateStatus,
@@ -1522,6 +1523,15 @@ export const WsServerDesktopUpdateRpc = Rpc.make(WS_METHODS.serverDesktopUpdate,
   error: WsRpcError,
 });
 
+export const WsServerGetMaintenanceInventoryRpc = Rpc.make(
+  WS_METHODS.serverGetMaintenanceInventory,
+  {
+    payload: Schema.Struct({}),
+    success: MaintenanceInventory,
+    error: WsRpcError,
+  },
+);
+
 export const WsServerGetSettingsRpc = Rpc.make(WS_METHODS.serverGetSettings, {
   payload: Schema.Struct({}),
   success: ServerGetSettingsResult,
@@ -2661,6 +2671,7 @@ const WsServerProviderFeatureRpcGroup = RpcGroup.make(
   WsServerGetEnvironmentRpc,
   WsServerDesktopUpdateStatusRpc,
   WsServerDesktopUpdateRpc,
+  WsServerGetMaintenanceInventoryRpc,
   WsServerGetSettingsRpc,
   WsServerUpdateSettingsRpc,
   WsServerRefreshProvidersRpc,

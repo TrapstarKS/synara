@@ -3,6 +3,7 @@
 import { Schema } from "effect";
 
 import { boundedTrimmedNonEmptyString, NonNegativeInt } from "./baseSchemas";
+import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance";
 
 const Version = boundedTrimmedNonEmptyString(128);
 const Message = Schema.String.check(Schema.isMaxLength(4_096));
@@ -47,6 +48,34 @@ export const ServerDesktopUpdateStatus = Schema.Struct({
   message: Schema.NullOr(Message),
 });
 export type ServerDesktopUpdateStatus = typeof ServerDesktopUpdateStatus.Type;
+
+export const MaintenanceInventoryProvider = Schema.Struct({
+  provider: ProviderDriverKind,
+  instanceId: ProviderInstanceId,
+  currentVersion: Schema.NullOr(Version),
+  latestVersion: Schema.NullOr(Version),
+  // True only when Synara can run the provider's own update command for this install.
+  oneClick: Schema.Boolean,
+  manualReason: Schema.optional(Message),
+});
+export type MaintenanceInventoryProvider = typeof MaintenanceInventoryProvider.Type;
+
+// One machine's row in the fleet update dialog. Keys marked optional may be
+// absent on older servers; later additions must stay optional too.
+export const MaintenanceInventory = Schema.Struct({
+  flavor: DesktopUpdateWireState.fields.flavor,
+  appVersion: Version,
+  platform: Schema.Literals(["darwin", "win32", "linux"]),
+  updateCapability: Schema.Literals(["desktop-ipc", "manual", "none"]),
+  unsupportedReason: Schema.optional(Message),
+  desktopUpdate: Schema.NullOr(DesktopUpdateWireState),
+  activeThreadCount: NonNegativeInt,
+  continuesThreads: Schema.optional(Schema.Boolean),
+  notAppliedVersion: Schema.optional(Version),
+  providers: Schema.Array(MaintenanceInventoryProvider),
+  updating: Schema.Boolean,
+});
+export type MaintenanceInventory = typeof MaintenanceInventory.Type;
 
 export const ServerDesktopUpdateInput = Schema.Struct({
   action: Schema.Literals(["check", "download", "install"]),
