@@ -1443,5 +1443,14 @@
   "devicesRemoveAction": "Quitar",
   "devicesRemoveConfirm": "¿Quitar {{name}}?\nEsta computadora deja de conectarse a ella y su acceso se revoca. Empareja de nuevo para volver a agregarla.",
   "devicesRemoved": "{{name}} quitada",
-  "devicesRemoveFailed": "No se pudo quitar la computadora"
+  "devicesRemoveFailed": "No se pudo quitar la computadora",
+  "devicesRequestsSection": "Solicitudes de vinculación",
+  "devicesRequestAsked": "Solicitado {{value}}",
+  "devicesRequestWaiting": "Aceptado, esperando a que se conecte",
+  "devicesRequestAccept": "Aceptar",
+  "devicesRequestDecline": "Rechazar",
+  "devicesRequestDeclineConfirm": "¿Rechazar {{name}}?\nNo se vinculará y sus próximas solicitudes se rechazarán hasta que lo añadas con su enlace de vinculación.",
+  "devicesRequestAccepted": "{{name}} aceptado",
+  "devicesRequestDeclined": "{{name}} rechazado",
+  "devicesRequestFailed": "No se pudo responder a la solicitud de vinculación"
 }

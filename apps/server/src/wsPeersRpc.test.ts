@@ -75,6 +75,27 @@ async function startFakeAdmin() {
       }
       if (req.method === "POST" && req.url === "/peers/remove")
         return reply(200, { ok: true, revoked: true });
+      if (req.method === "GET" && req.url === "/peer-requests")
+        return reply(200, {
+          requests: [
+            {
+              id: "request-1",
+              name: "Laptop",
+              origin: "https://laptop.example.ts.net:8443",
+              requestedAt: Date.UTC(2026, 11, 1),
+              expiresAt: Date.UTC(2026, 11, 1, 0, 10),
+              accepted: false,
+            },
+            { id: "request-2", origin: "not a url", requestedAt: 1, expiresAt: 2 },
+          ],
+        });
+      if (
+        req.method === "POST" &&
+        (req.url === "/peer-requests/accept" || req.url === "/peer-requests/decline")
+      )
+        return body.id === "request-1"
+          ? reply(200, { ok: true })
+          : reply(404, { error: "Unknown or expired pairing request" });
       return reply(404, { error: "Unknown command" });
     });
   });
@@ -155,6 +176,42 @@ describe("peers RPCs over the companion admin socket", () => {
     expect(requests).toEqual([{ method: "POST", url: "/peers/remove", body: { id: "peer-1" } }]);
   });
 
+  it("lists pending pairing requests with the host only and drops malformed ones", async () => {
+    await startFakeAdmin();
+    const result = await run(handlers()[WS_METHODS.peersListRequests]());
+    expect(result).toEqual({
+      requests: [
+        {
+          id: "request-1",
+          name: "Laptop",
+          host: "laptop.example.ts.net:8443",
+          requestedAt: "2026-12-01T00:00:00.000Z",
+          expiresAt: "2026-12-01T00:10:00.000Z",
+          accepted: false,
+        },
+      ],
+    });
+  });
+
+  it("reports a missing companion as no pairing requests with a reason", async () => {
+    const result = await run(handlers()[WS_METHODS.peersListRequests]());
+    expect(result).toEqual({ requests: [], unavailableReason: "companion-unavailable" });
+  });
+
+  it("accepts and declines a pairing request through the admin routes", async () => {
+    await startFakeAdmin();
+    await run(handlers()[WS_METHODS.peersAcceptRequest]({ requestId: "request-1" }));
+    await run(handlers()[WS_METHODS.peersDeclineRequest]({ requestId: "request-1" }));
+    expect(requests).toEqual([
+      { method: "POST", url: "/peer-requests/accept", body: { id: "request-1" } },
+      { method: "POST", url: "/peer-requests/decline", body: { id: "request-1" } },
+    ]);
+    const expired = await run(
+      handlers()[WS_METHODS.peersAcceptRequest]({ requestId: "gone" }).pipe(Effect.flip),
+    );
+    expect(expired.message).toBe("Unknown or expired pairing request");
+  });
+
   it("fails add and remove with a coded error when the companion is absent", async () => {
     const error = await run(
       handlers()[WS_METHODS.peersRemove]({ peerId: "peer-1" }).pipe(Effect.flip),
@@ -169,6 +226,9 @@ describe("peers RPCs over the companion admin socket", () => {
       all[WS_METHODS.peersList](),
       all[WS_METHODS.peersAdd]({ link: "https://laptop.example/mobile#pair=fake-code" }),
       all[WS_METHODS.peersRemove]({ peerId: "peer-1" }),
+      all[WS_METHODS.peersListRequests](),
+      all[WS_METHODS.peersAcceptRequest]({ requestId: "request-1" }),
+      all[WS_METHODS.peersDeclineRequest]({ requestId: "request-1" }),
     ]) {
       const error = await run(
         Effect.flip(effect as Effect.Effect<unknown, { message: string }>),

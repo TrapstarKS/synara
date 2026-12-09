@@ -22,7 +22,14 @@ import type {
   ExternalCliSessionImportInput,
   ExternalCliSessionListResult,
 } from "./externalCliSession";
-import type { PeersAddInput, PeersListResult, PeersRemoveInput, PeerSummary } from "./ws";
+import type {
+  PeersAddInput,
+  PeersDecideRequestInput,
+  PeersListRequestsResult,
+  PeersListResult,
+  PeersRemoveInput,
+  PeerSummary,
+} from "./ws";
 import { Schema } from "effect";
 import type {
   ThreadCoordinationListInput,
@@ -1782,6 +1789,10 @@ export interface NativeApi {
     list: () => Promise<PeersListResult>;
     add: (input: PeersAddInput) => Promise<PeerSummary>;
     remove: (input: PeersRemoveInput) => Promise<void>;
+    /** Pending tailnet pairing requests the owner accepts or declines (DEV-69). */
+    listRequests: () => Promise<PeersListRequestsResult>;
+    acceptRequest: (input: PeersDecideRequestInput) => Promise<void>;
+    declineRequest: (input: PeersDecideRequestInput) => Promise<void>;
   };
   coordination?: {
     list: (input?: ThreadCoordinationListInput) => Promise<ThreadCoordinationListResult>;

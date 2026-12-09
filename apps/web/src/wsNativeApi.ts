@@ -1041,6 +1041,9 @@ export function createWsNativeApi(): NativeApi {
       list: () => transport.request(WS_METHODS.peersList, {}),
       add: (input) => transport.request(WS_METHODS.peersAdd, input),
       remove: (input) => transport.request(WS_METHODS.peersRemove, input),
+      listRequests: () => transport.request(WS_METHODS.peersListRequests, {}),
+      acceptRequest: (input) => transport.request(WS_METHODS.peersAcceptRequest, input),
+      declineRequest: (input) => transport.request(WS_METHODS.peersDeclineRequest, input),
     },
     coordination: {
       list: (input = {}) => transport.request(COORDINATION_WS_METHODS.list, input),

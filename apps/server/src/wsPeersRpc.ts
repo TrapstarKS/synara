@@ -16,8 +16,11 @@ import * as Path from "node:path";
 import {
   ACCOUNT_NAME_MAX_LENGTH,
   EnvironmentId,
+  PeerPairingRequest,
   PeerSummary,
   type PeersAddInput,
+  type PeersDecideRequestInput,
+  type PeersListRequestsResult,
   type PeersListResult,
   type PeersRemoveInput,
   WS_METHODS,
@@ -138,6 +141,7 @@ export function makeCompanionAdmin(
 }
 
 const isPeerSummary = Schema.is(PeerSummary);
+const isPeerPairingRequest = Schema.is(PeerPairingRequest);
 const isEnvironmentId = Schema.is(EnvironmentId);
 
 const text = (value: unknown, max: number) =>
@@ -171,6 +175,30 @@ function expectOk(response: AdminResponse): Record<string, unknown> {
       ? message.slice(0, 300)
       : `The mobile companion refused the command (${response.status}).`,
   );
+}
+
+const isoTime = (value: unknown) =>
+  typeof value === "number" && Number.isFinite(value) ? new Date(value).toISOString() : null;
+
+/** Companion output is untrusted: keep only well-formed display fields, never the full origin. */
+function toPeerPairingRequest(raw: unknown): PeerPairingRequest | null {
+  if (!raw || typeof raw !== "object") return null;
+  const request = raw as Record<string, unknown>;
+  let host: string | null = null;
+  try {
+    host = typeof request.origin === "string" ? new URL(request.origin).host || null : null;
+  } catch {
+    host = null;
+  }
+  const candidate = {
+    id: request.id,
+    name: text(request.name, ACCOUNT_NAME_MAX_LENGTH) ?? host,
+    host,
+    requestedAt: isoTime(request.requestedAt),
+    expiresAt: isoTime(request.expiresAt),
+    accepted: request.accepted === true,
+  };
+  return isPeerPairingRequest(candidate) ? candidate : null;
 }
 
 async function listPeers(admin: CompanionAdmin): Promise<PeerSummary[]> {
@@ -237,5 +265,31 @@ export function makePeersRpcHandlers({ admin }: { readonly admin: CompanionAdmin
         // The companion revokes the remote sessions first and tombstones the peer.
         await expectOk(await admin.request("POST", "/peers/remove", { id: input.peerId }));
       }, "Failed to remove the computer"),
+    [WS_METHODS.peersListRequests]: () =>
+      ownerPeersRpc(async (): Promise<PeersListRequestsResult> => {
+        try {
+          const data = expectOk(await admin.request("GET", "/peer-requests"));
+          return {
+            requests: (Array.isArray(data.requests) ? data.requests : []).flatMap((entry) => {
+              const request = toPeerPairingRequest(entry);
+              return request ? [request] : [];
+            }),
+          };
+        } catch (error) {
+          if (error instanceof CompanionUnavailable)
+            return { requests: [], unavailableReason: "companion-unavailable" };
+          throw error;
+        }
+      }, "Failed to list pairing requests"),
+    [WS_METHODS.peersAcceptRequest]: (input: PeersDecideRequestInput) =>
+      ownerPeersRpc(async (): Promise<void> => {
+        // The computer collects its credentials on its next verified request.
+        expectOk(await admin.request("POST", "/peer-requests/accept", { id: input.requestId }));
+      }, "Failed to accept the pairing request"),
+    [WS_METHODS.peersDeclineRequest]: (input: PeersDecideRequestInput) =>
+      ownerPeersRpc(async (): Promise<void> => {
+        // The companion drops the request and tombstones the computer.
+        expectOk(await admin.request("POST", "/peer-requests/decline", { id: input.requestId }));
+      }, "Failed to decline the pairing request"),
   };
 }
