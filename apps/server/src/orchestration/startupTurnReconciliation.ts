@@ -582,6 +582,18 @@ export interface RestartContinuation {
 export const RESTART_CONTINUATION_MAX_ATTEMPTS = 3;
 export const RESTART_CONTINUATION_CAPPED_ACTIVITY_KIND = "restart.continuation.capped";
 
+/**
+ * Quit-resume records written right before an update install (UPD-09) carry this
+ * prefix. Their resumes count toward the same cap, so an update that fails and
+ * restarts in a loop cannot resume a chat without end (UPD-18).
+ */
+export const UPDATE_RESUME_RECORD_ID_PREFIX = "update:";
+
+/** Pure: whether resuming this quit-resume record counts toward the crash-loop cap. */
+export function quitResumeRecordCountsTowardRestartCap(recordId: string): boolean {
+  return recordId.startsWith(UPDATE_RESUME_RECORD_ID_PREFIX);
+}
+
 /** Pure: whether this boot may continue after counting its `attempts`-th try. */
 export function restartContinuationWithinCap(attempts: number): boolean {
   return attempts <= RESTART_CONTINUATION_MAX_ATTEMPTS;

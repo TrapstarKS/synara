@@ -11,7 +11,9 @@ import {
   findRestartOrphanedTasks,
   planRestartContinuations,
   planRestartTurnReconciliation,
+  quitResumeRecordCountsTowardRestartCap,
   reconcileRestartStuckTurns,
+  UPDATE_RESUME_RECORD_ID_PREFIX,
   type RestartContinuableThread,
   type ReconcilablePendingInteraction,
   type ReconcilableThread,
@@ -806,6 +808,16 @@ describe("planRestartContinuations", () => {
     expect(
       planRestartContinuations({ threads, commands, continueThreadsAfterRestart: false }),
     ).toEqual([]);
+  });
+});
+
+describe("quitResumeRecordCountsTowardRestartCap", () => {
+  it("counts only update-install records toward the restart cap", () => {
+    expect(quitResumeRecordCountsTowardRestartCap(`${UPDATE_RESUME_RECORD_ID_PREFIX}abc`)).toBe(
+      true,
+    );
+    expect(quitResumeRecordCountsTowardRestartCap("6f1c2d3e-quit")).toBe(false);
+    expect(quitResumeRecordCountsTowardRestartCap("crash:boot-1")).toBe(false);
   });
 });
 

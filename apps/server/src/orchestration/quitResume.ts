@@ -69,6 +69,7 @@ import {
 import { OrchestrationEngineService } from "./Services/OrchestrationEngine.ts";
 import {
   planRestartContinuationCappedActivity,
+  quitResumeRecordCountsTowardRestartCap,
   restartContinuationWithinCap,
 } from "./startupTurnReconciliation.ts";
 import { ProjectionPendingInteractionRepository } from "../persistence/Services/ProjectionPendingInteractions.ts";
@@ -527,6 +528,8 @@ export const prepareQuitResume = (input: {
   >;
   readonly dispatch: (command: OrchestrationCommand) => Effect.Effect<unknown, unknown>;
   readonly abandonAfter?: Duration.Input;
+  /** Marks the record's origin, e.g. `UPDATE_RESUME_RECORD_ID_PREFIX` for an update install. */
+  readonly recordIdPrefix?: string;
 }): Effect.Effect<OrchestrationPrepareQuitResumeResult, unknown, FileSystem.FileSystem> =>
   Effect.gen(function* () {
     // Stamp before the snapshot: anything that completes after the snapshot is
@@ -536,7 +539,7 @@ export const prepareQuitResume = (input: {
     const record = buildQuitResumeRecord({
       request: input.request,
       threads: readModel.threads,
-      recordId: randomUUID(),
+      recordId: `${input.recordIdPrefix ?? ""}${randomUUID()}`,
       now,
     });
     yield* persistQuitResumeRecord({ path: input.recordPath, record });
@@ -667,12 +670,14 @@ const dispatchResumeCommands = (input: {
 
 /**
  * Boot-time consumer of a claimed record. Runs once after restart reconciliation
- * has settled the orphaned turns. Every failure is contained and logged —
- * resuming must never affect server startup.
+ * has settled the orphaned turns. A record written by an update install counts
+ * each resume toward the restart-continuation cap of this boot (UPD-18). Every
+ * failure is contained and logged — resuming must never affect server startup.
  */
 export const resumeQuitInterruptedChats = (
   claimed: QuitResumeRecordRead,
-): Effect.Effect<void, never, OrchestrationEngineService> =>
+  bootId: string,
+): Effect.Effect<void, never, OrchestrationEngineService | SqlClient.SqlClient> =>
   Effect.gen(function* () {
     if (claimed.kind !== "record") {
       return;
@@ -708,10 +713,14 @@ export const resumeQuitInterruptedChats = (
     });
 
     const isCrash = record.recordId.startsWith("crash:");
+    const beforeDispatch = quitResumeRecordCountsTowardRestartCap(record.recordId)
+      ? yield* updateResumeAdmission({ engine, record, threads: readModel.threads, bootId })
+      : undefined;
     yield* dispatchResumeCommands({
       engine,
       commands: plan.commands,
       label: "quit-resume",
+      ...(beforeDispatch ? { beforeDispatch } : {}),
       ...(isCrash
         ? {
             onAccepted: () => reportReliabilityIssue("recovery.crash_resume_accepted"),
@@ -884,6 +893,49 @@ const admitRestartContinuation = (input: {
         ),
       );
     return false;
+  });
+
+/**
+ * An update install that keeps failing restarts the app in a loop; each resume of
+ * its record counts like a restart continuation and stops past the same cap
+ * (UPD-18). A thread recorded while connecting has no turn id; it is counted on
+ * its latest turn, or resumes uncounted when it never had one (its resumed turn
+ * is then counted by the next update).
+ */
+const updateResumeAdmission = (input: {
+  readonly engine: Pick<OrchestrationEngineService["Service"], "dispatch">;
+  readonly record: QuitResumeRecord;
+  readonly threads: ReadonlyArray<QuitResumeThread>;
+  readonly bootId: string;
+}): Effect.Effect<
+  (command: ThreadTurnResumeCommand) => Effect.Effect<boolean>,
+  never,
+  SqlClient.SqlClient
+> =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const latestTurnIdByThread = new Map(
+      input.threads.map((thread) => [thread.id, thread.latestTurn?.turnId] as const),
+    );
+    const turnIdByThread = new Map(
+      input.record.threads.map(
+        (entry) =>
+          [entry.threadId, entry.turnId ?? latestTurnIdByThread.get(entry.threadId)] as const,
+      ),
+    );
+    const now = new Date().toISOString();
+    return (command: ThreadTurnResumeCommand) => {
+      const turnId = turnIdByThread.get(command.threadId);
+      return turnId === undefined
+        ? Effect.succeed(true)
+        : admitRestartContinuation({
+            engine: input.engine,
+            threadId: command.threadId,
+            turnId,
+            bootId: input.bootId,
+            now,
+          }).pipe(Effect.provideService(SqlClient.SqlClient, sql));
+    };
   });
 
 /**

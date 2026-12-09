@@ -204,7 +204,7 @@ export function resumeInterruptedWorkAfterBoot(input: {
   readonly bootId: string;
   readonly restartReconciledAt: string;
 }): Effect.Effect<void, never, OrchestrationEngineService | SqlClient.SqlClient> {
-  return resumeQuitInterruptedChats(input.quitResumeRecord).pipe(
+  return resumeQuitInterruptedChats(input.quitResumeRecord, input.bootId).pipe(
     Effect.andThen(
       resumeRestartContinuations({
         continuations: input.restartContinuations,

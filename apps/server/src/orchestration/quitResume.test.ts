@@ -19,11 +19,15 @@ import {
   prepareQuitResume,
   readQuitResumeRecord,
   recordRestartContinuationAttempt,
+  resumeQuitInterruptedChats,
   resumeRestartContinuations,
   type QuitResumeRecord,
   type QuitResumeThread,
 } from "./quitResume.ts";
-import { RESTART_CONTINUATION_CAPPED_ACTIVITY_KIND } from "./startupTurnReconciliation.ts";
+import {
+  RESTART_CONTINUATION_CAPPED_ACTIVITY_KIND,
+  UPDATE_RESUME_RECORD_ID_PREFIX,
+} from "./startupTurnReconciliation.ts";
 import { OrchestrationEngineService } from "./Services/OrchestrationEngine.ts";
 import { ProjectionPendingInteractionRepository } from "../persistence/Services/ProjectionPendingInteractions.ts";
 import { ProjectionSnapshotQuery } from "./Services/ProjectionSnapshotQuery.ts";
@@ -769,6 +773,68 @@ describe("restart continuation", () => {
       ["cut-3", 3],
       ["cut-4", 4],
       ["cut-5", 5],
+    ]);
+  });
+
+  it("update resumes count toward the crash cap", async () => {
+    const dispatched: OrchestrationCommand[] = [];
+    let thread = makeThread("loop");
+    const engine = {
+      getReadModel: () => Effect.sync(() => ({ threads: [thread], projects: liveProjects })),
+      dispatch: (command: OrchestrationCommand) =>
+        Effect.sync(() => {
+          dispatched.push(command);
+          return { sequence: dispatched.length };
+        }),
+    };
+    const rows = await Effect.runPromise(
+      Effect.gen(function* () {
+        // Each update install fails and restarts while the resumed turn runs.
+        for (const boot of [1, 2, 3, 4, 5]) {
+          thread = makeThread("loop", { latestTurn: makeLatestTurn(`cut-${boot}`) });
+          const record = {
+            ...makeRecord([{ threadId: "loop", turnId: `cut-${boot}` }]),
+            recordId: `${UPDATE_RESUME_RECORD_ID_PREFIX}u${boot}`,
+          };
+          yield* resumeQuitInterruptedChats({ kind: "record", record }, `boot-${boot}`);
+        }
+        // A plain quit record is the user's own action and never counts.
+        thread = makeThread("quit");
+        yield* resumeQuitInterruptedChats(
+          { kind: "record", record: makeRecord([{ threadId: "quit", turnId: "quit-turn" }]) },
+          "boot-6",
+        );
+        const sql = yield* SqlClient.SqlClient;
+        return yield* sql<{
+          thread_id: string;
+          attempts: number;
+        }>`SELECT thread_id, attempts FROM thread_restart_continuations ORDER BY attempts`;
+      }).pipe(
+        Effect.provideService(OrchestrationEngineService, engine as never),
+        Effect.provide(SqlitePersistenceMemory),
+      ),
+    );
+    expect(dispatched.map((command) => [command.type, command.commandId])).toEqual([
+      ["thread.turn.resume", "quit-resume:update:u1:loop"],
+      ["thread.turn.resume", "quit-resume:update:u2:loop"],
+      ["thread.turn.resume", "quit-resume:update:u3:loop"],
+      ["thread.activity.append", "restart-continuation-capped:boot-4:loop"],
+      ["thread.activity.append", "restart-continuation-capped:boot-5:loop"],
+      ["thread.turn.resume", `quit-resume:${RECORD_ID}:quit`],
+    ]);
+    expect(dispatched[3]).toMatchObject({
+      activity: {
+        kind: RESTART_CONTINUATION_CAPPED_ACTIVITY_KIND,
+        turnId: "cut-4",
+        payload: { attempts: 4 },
+      },
+    });
+    expect(rows.map((row) => [row.thread_id, row.attempts])).toEqual([
+      ["loop", 1],
+      ["loop", 2],
+      ["loop", 3],
+      ["loop", 4],
+      ["loop", 5],
     ]);
   });
 

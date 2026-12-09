@@ -232,6 +232,7 @@ import {
 } from "./orchestration/dispatchCommandNormalization";
 import { sanitizeOrchestrationEventProviderOptions } from "./orchestration/providerOptionsSecurity";
 import { prepareQuitResume } from "./orchestration/quitResume";
+import { UPDATE_RESUME_RECORD_ID_PREFIX } from "./orchestration/startupTurnReconciliation";
 import { makeImportThreadHandler } from "./orchestration/importThreadRoute";
 import { makeProjectImportHandlers } from "./orchestration/projectImportRoute";
 import { makeProjectImportRepository } from "./persistence/projectImportRepository";
@@ -741,6 +742,8 @@ const makeWsRpcHandlersLayer = () =>
               recordPath: config.quitResumeStatePath,
               getReadModel: orchestrationEngine.getReadModel,
               dispatch: dispatchOrchestrationCommand,
+              // UPD-18: resuming this record counts toward the restart-continuation cap.
+              recordIdPrefix: UPDATE_RESUME_RECORD_ID_PREFIX,
             }).pipe(Effect.provideService(FileSystem.FileSystem, fileSystem)),
           ),
         // config.dbPath is this flavor's own database; no other data home is touched.
