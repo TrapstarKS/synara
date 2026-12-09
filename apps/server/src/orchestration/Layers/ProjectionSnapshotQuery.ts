@@ -138,6 +138,7 @@ const ProjectionThreadDbRowSchema = ProjectionThread.mapFields(
     isProjectImport: Schema.Number,
     createBranchFlowCompleted: Schema.Number,
     isPinned: Schema.Number,
+    trapFastMode: Schema.Number,
     usageLimitRecovery: Schema.optional(Schema.NullOr(Schema.fromJsonString(UsageLimitRecovery))),
     usageLimitRecoverySource: Schema.optional(
       Schema.NullOr(Schema.fromJsonString(UsageLimitRecoverySource)),
@@ -168,6 +169,7 @@ const ProjectionThreadShellDbRowSchema = Schema.Struct(ProjectionThreadShellFiel
     isProjectImport: Schema.Number,
     createBranchFlowCompleted: Schema.Number,
     isPinned: Schema.Number,
+    trapFastMode: Schema.Number,
     usageLimitRecovery: Schema.optional(Schema.NullOr(Schema.fromJsonString(UsageLimitRecovery))),
     usageLimitRecoverySource: Schema.optional(
       Schema.NullOr(Schema.fromJsonString(UsageLimitRecoverySource)),
@@ -900,8 +902,7 @@ function toProjectedThreadShellFromStoredSummary(input: {
     archivedAt: threadRow.archivedAt ?? null,
     settledAt: threadRow.settledAt ?? null,
     autoArchiveDisabledAt: threadRow.autoArchiveDisabledAt ?? null,
-    // FAST-22 adds the trap_fast_mode column; until then every read path reports it off.
-    trapFastMode: false,
+    trapFastMode: threadRow.trapFastMode > 0,
     // ORQ-12 adds the columns; until then every read path reports Orchestra off.
     orchestraWorker: null,
     orchestraRole: null,
@@ -983,8 +984,7 @@ function toProjectedThread(input: {
     archivedAt: threadRow.archivedAt ?? null,
     settledAt: threadRow.settledAt ?? null,
     autoArchiveDisabledAt: threadRow.autoArchiveDisabledAt ?? null,
-    // FAST-22 adds the trap_fast_mode column; until then every read path reports it off.
-    trapFastMode: false,
+    trapFastMode: threadRow.trapFastMode > 0,
     // ORQ-12 adds the columns; until then every read path reports Orchestra off.
     orchestraWorker: null,
     orchestraRole: null,
@@ -1248,6 +1248,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
           archived_at AS "archivedAt",
           settled_at AS "settledAt",
           auto_archive_disabled_at AS "autoArchiveDisabledAt",
+          trap_fast_mode AS "trapFastMode",
           usage_limit_recovery_source_json AS "usageLimitRecoverySource",
           usage_limit_recovery_json AS "usageLimitRecovery",
           usage_limit_recovery_cancelled_at AS "usageLimitRecoveryCancelledAt",
@@ -1325,6 +1326,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
           archived_at AS "archivedAt",
           settled_at AS "settledAt",
           auto_archive_disabled_at AS "autoArchiveDisabledAt",
+          trap_fast_mode AS "trapFastMode",
           usage_limit_recovery_source_json AS "usageLimitRecoverySource",
           usage_limit_recovery_json AS "usageLimitRecovery",
           usage_limit_recovery_cancelled_at AS "usageLimitRecoveryCancelledAt",
@@ -2218,6 +2220,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
           archived_at AS "archivedAt",
           settled_at AS "settledAt",
           auto_archive_disabled_at AS "autoArchiveDisabledAt",
+          trap_fast_mode AS "trapFastMode",
           usage_limit_recovery_source_json AS "usageLimitRecoverySource",
           usage_limit_recovery_json AS "usageLimitRecovery",
           usage_limit_recovery_cancelled_at AS "usageLimitRecoveryCancelledAt",
@@ -2300,6 +2303,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
           archived_at AS "archivedAt",
           settled_at AS "settledAt",
           auto_archive_disabled_at AS "autoArchiveDisabledAt",
+          trap_fast_mode AS "trapFastMode",
           usage_limit_recovery_source_json AS "usageLimitRecoverySource",
           usage_limit_recovery_json AS "usageLimitRecovery",
           usage_limit_recovery_cancelled_at AS "usageLimitRecoveryCancelledAt",
@@ -2835,6 +2839,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
           archived_at AS "archivedAt",
           settled_at AS "settledAt",
           auto_archive_disabled_at AS "autoArchiveDisabledAt",
+          trap_fast_mode AS "trapFastMode",
           usage_limit_recovery_source_json AS "usageLimitRecoverySource",
           usage_limit_recovery_json AS "usageLimitRecovery",
           usage_limit_recovery_cancelled_at AS "usageLimitRecoveryCancelledAt",

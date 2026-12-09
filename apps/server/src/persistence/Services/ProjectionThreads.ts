@@ -122,6 +122,7 @@ export const ProjectionThread = Schema.Struct({
   autoArchiveDisabledAt: Schema.optional(Schema.NullOr(IsoDateTime)).pipe(
     Schema.withDecodingDefault(() => null),
   ),
+  trapFastMode: Schema.optional(Schema.Boolean).pipe(Schema.withDecodingDefault(() => false)),
   // A host-owned wait and cancellation fence survive restarts independently of UI clients.
   usageLimitRecovery: Schema.optional(Schema.NullOr(UsageLimitRecovery)),
   usageLimitRecoverySource: Schema.optional(Schema.NullOr(UsageLimitRecoverySource)),
