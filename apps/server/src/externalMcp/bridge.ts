@@ -610,7 +610,10 @@ export function requestTimeoutForBody(body: string): number {
         params?: { name?: unknown; arguments?: { timeoutMs?: unknown } };
       };
       if (request.method !== "tools/call") continue;
-      if (request.params?.name === "synara_create_task") {
+      if (
+        request.params?.name === "synara_create_task" ||
+        request.params?.name === "synara_find_or_create_thread"
+      ) {
         serverWorkMs += EXTERNAL_MCP_CREATE_TIMEOUT_MS;
         continue;
       }

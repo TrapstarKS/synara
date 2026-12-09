@@ -183,6 +183,16 @@ describe("external MCP stdio bridge", () => {
         }),
       ),
     ).toBe(605_000);
+    expect(
+      requestTimeoutForBody(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: 6,
+          method: "tools/call",
+          params: { name: "synara_find_or_create_thread", arguments: { key: "k" } },
+        }),
+      ),
+    ).toBe(605_000);
   });
 
   it("fails clearly for missing and multiple running instances", () => {

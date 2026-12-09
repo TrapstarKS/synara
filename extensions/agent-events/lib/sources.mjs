@@ -112,12 +112,15 @@ export function matches(source, event) {
 }
 
 export function discordPage(source, cursor, result) {
-  const messages = result.messages;
+  let messages = result.messages;
   if (
     !Array.isArray(messages) ||
     messages.some((item) => !/^\d{15,22}$/.test(item.id ?? "") || typeof item.text !== "string")
   )
     throw new Error("Invalid Discord response");
+  // The same snowflake can appear twice when the CLI pages overlap; emit it once.
+  const seen = new Set();
+  messages = messages.filter((item) => !seen.has(item.id) && seen.add(item.id));
   messages.sort((a, b) => (BigInt(a.id) < BigInt(b.id) ? -1 : 1));
   const newest = messages.at(-1)?.id;
   const nextCursor =

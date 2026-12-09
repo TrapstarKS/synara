@@ -10,6 +10,7 @@ import {
 
 const MUTATIONS = [
   "synara_create_task",
+  "synara_find_or_create_thread",
   "synara_send_message",
   "synara_interrupt_thread",
   "synara_create_automation",
@@ -19,10 +20,11 @@ const MUTATIONS = [
   "synara_cancel_automation",
   "synara_cancel_automation_run",
 ];
+const WRITES = ["synara_ack_events"];
 
 describe("externalMcpToolAccess", () => {
-  it("covers the 22 external tools with valid capabilities and a positive version", () => {
-    expect(Object.keys(EXTERNAL_MCP_TOOL_ACCESS)).toHaveLength(22);
+  it("covers the 25 external tools with valid capabilities and a positive version", () => {
+    expect(Object.keys(EXTERNAL_MCP_TOOL_ACCESS)).toHaveLength(25);
     for (const entry of Object.values(EXTERNAL_MCP_TOOL_ACCESS)) {
       expect(ExternalMcpCapability.literals).toContain(entry.capability);
     }
@@ -36,7 +38,9 @@ describe("externalMcpToolAccess", () => {
       (name) => externalMcpToolAccess(name) === "read",
     );
     expect(reads.filter((name) => MUTATIONS.includes(name))).toEqual([]);
-    expect(reads).toHaveLength(22 - MUTATIONS.length);
+    for (const name of WRITES) expect(externalMcpToolAccess(name)).toBe("write");
+    expect(reads.filter((name) => WRITES.includes(name))).toEqual([]);
+    expect(reads).toHaveLength(25 - MUTATIONS.length - WRITES.length);
   });
 
   it("treats unknown tools as off", () => {
@@ -51,9 +55,11 @@ describe("externalMcpToolAccess", () => {
       "synara_overview",
       "synara_capabilities",
       "synara_list_allowed_projects",
+      "synara_bot_profile",
       "synara_wait_for_task",
     ]);
     expect(allowedExternalMcpTools(["computer:control", "runtime:full-access"])).toEqual([]);
+    expect(allowedExternalMcpTools(["events:ack"])).toEqual(["synara_ack_events"]);
     expect(allowedExternalMcpTools(ExternalMcpCapability.literals)).toEqual(
       Object.keys(EXTERNAL_MCP_TOOL_ACCESS),
     );

@@ -943,6 +943,37 @@ describe("wsNativeApi", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it("uses websocket RPC for external MCP bot bindings and the caller identity", async () => {
+    requestMock.mockResolvedValue({});
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const { createWsNativeApi } = await import("./wsNativeApi");
+    const api = createWsNativeApi();
+    const identityInput = {
+      integrationId: "integration-1",
+      required: true,
+      issuer: "https://bots.example.test",
+      audience: "synara",
+      org: "org-1",
+    };
+
+    await api.server.listExternalMcpBotBindings({ integrationId: "integration-1" });
+    await api.server.removeExternalMcpBotBinding({ bindingId: "binding-1" });
+    await api.server.setExternalMcpCallerIdentity(identityInput);
+    await api.server.rotateExternalMcpCallerSecret({ integrationId: "integration-1" });
+    await api.server.disableExternalMcpCallerIdentity({ integrationId: "integration-1" });
+
+    expect(requestMock.mock.calls).toEqual([
+      [WS_METHODS.serverListExternalMcpBotBindings, { integrationId: "integration-1" }],
+      [WS_METHODS.serverRemoveExternalMcpBotBinding, { bindingId: "binding-1" }],
+      [WS_METHODS.serverSetExternalMcpCallerIdentity, identityInput],
+      [WS_METHODS.serverRotateExternalMcpCallerSecret, { integrationId: "integration-1" }],
+      [WS_METHODS.serverDisableExternalMcpCallerIdentity, { integrationId: "integration-1" }],
+    ]);
+    expect(api.server.upsertExternalMcpBotBinding).toBeTypeOf("function");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("fetches auth session state over HTTP", async () => {
     const fetchMock = vi.fn().mockResolvedValue(
       new Response(

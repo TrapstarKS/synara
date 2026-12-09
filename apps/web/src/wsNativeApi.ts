@@ -859,7 +859,32 @@ export function createWsNativeApi(): NativeApi {
         executionRequest(WS_METHODS.serverRevokeExternalMcpIntegration, input),
       refreshExternalMcpPairing: (input: ExternalMcpRefreshPairingInput) =>
         executionRequest(WS_METHODS.serverRefreshExternalMcpPairing, input),
+      listExternalMcpBotBindings: (input) =>
+        executionRequest(WS_METHODS.serverListExternalMcpBotBindings, input),
+      upsertExternalMcpBotBinding: (input) =>
+        executionRequest(WS_METHODS.serverUpsertExternalMcpBotBinding, input),
+      removeExternalMcpBotBinding: (input) =>
+        executionRequest(WS_METHODS.serverRemoveExternalMcpBotBinding, input),
+      setExternalMcpCallerIdentity: (input) =>
+        executionRequest(WS_METHODS.serverSetExternalMcpCallerIdentity, input),
+      rotateExternalMcpCallerSecret: (input) =>
+        executionRequest(WS_METHODS.serverRotateExternalMcpCallerSecret, input),
+      disableExternalMcpCallerIdentity: (input) =>
+        executionRequest(WS_METHODS.serverDisableExternalMcpCallerIdentity, input),
+      listExternalMcpPushDestinations: (input = {}) =>
+        executionRequest(WS_METHODS.serverListExternalMcpPushDestinations, input),
+      createExternalMcpPushDestination: (input) =>
+        executionRequest(WS_METHODS.serverCreateExternalMcpPushDestination, input),
+      rotateExternalMcpPushDestinationSecret: (input) =>
+        executionRequest(WS_METHODS.serverRotateExternalMcpPushDestinationSecret, input),
+      setExternalMcpPushDestinationBinding: (input) =>
+        executionRequest(WS_METHODS.serverSetExternalMcpPushDestinationBinding, input),
+      removeExternalMcpPushDestination: (input) =>
+        executionRequest(WS_METHODS.serverRemoveExternalMcpPushDestination, input),
+      readExternalMcpPushDeliveryStatus: (input) =>
+        executionRequest(WS_METHODS.serverReadExternalMcpPushDeliveryStatus, input),
       readHostedWorkspace: (input) => executionRequest(WS_METHODS.serverReadHostedWorkspace, input),
+      readHostedBots: (input) => executionRequest(WS_METHODS.serverReadHostedBots, input),
       listMcpConnectors: () => executionRequest(WS_METHODS.serverListMcpConnectors),
       listMcpConnectorProposals: () => executionRequest(WS_METHODS.serverListMcpConnectorProposals),
       resolveMcpConnectorProposal: (input) =>

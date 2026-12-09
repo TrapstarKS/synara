@@ -21,6 +21,7 @@ import {
 import { missionProgress } from "@synara/shared/todo";
 
 import { formatRelativeTime, formatRelativeTimeAgo } from "~/lib/relativeTime";
+import { buildSections, type Section } from "~/lib/sections";
 import { t, getFormatLocale } from "~/i18n";
 import { canSessionAnswerPendingRequests, deriveActiveWorkStartedAt } from "../../session-logic";
 import type { SidebarThreadSummary } from "../../types";
@@ -369,11 +370,7 @@ export interface TaskRowModel {
   thread: SidebarThreadSummary | null;
 }
 
-export interface TaskSection {
-  key: TaskSectionKey;
-  label: string;
-  rows: TaskRowModel[];
-}
+export type TaskSection = Section<TaskSectionKey, TaskRowModel>;
 
 const SECTION_BY_STATUS: Record<Exclude<TaskStatusKind, "done">, TaskSectionKey> = {
   needs: "needs",
@@ -445,37 +442,23 @@ export function buildTaskSections(
   completed: TaskRowModel[];
   missionSections: TaskMissionSection[];
 } {
-  const bySection = new Map<TaskSectionKey, TaskRowModel[]>();
   const byMission = new Map<TodoMissionId, TaskRowModel[]>(
     missions.map((mission) => [mission.id, []]),
   );
-  const completed: TaskRowModel[] = [];
+  const statusRows: TaskRowModel[] = [];
   for (const row of rows) {
     const missionRows = row.todo.missionId ? byMission.get(row.todo.missionId) : undefined;
-    if (missionRows) {
-      missionRows.push(row);
-      continue;
-    }
-    if (row.status.kind === "done") {
-      completed.push(row);
-      continue;
-    }
-    const key = SECTION_BY_STATUS[row.status.kind];
-    const list = bySection.get(key) ?? [];
-    list.push(row);
-    bySection.set(key, list);
+    if (missionRows) missionRows.push(row);
+    else statusRows.push(row);
   }
-  const sections = SECTION_ORDER.flatMap((key) => {
-    const sectionRows = bySection.get(key);
-    return sectionRows && sectionRows.length > 0
-      ? [
-          {
-            key,
-            label: translate(SECTION_LABEL_KEYS[key]),
-            rows: sectionRows.toSorted(compareOpenRows),
-          },
-        ]
-      : [];
+  const { sections, completed } = buildSections({
+    rows: statusRows,
+    isCompleted: (row) => row.status.kind === "done",
+    // Done rows never reach sectionOf; the fallback only satisfies the type.
+    sectionOf: (row) => (row.status.kind === "done" ? "todo" : SECTION_BY_STATUS[row.status.kind]),
+    order: SECTION_ORDER,
+    labelOf: (key) => translate(SECTION_LABEL_KEYS[key]),
+    compare: compareOpenRows,
   });
   // Every known mission gets a section, even an empty one, so it can be filled.
   const missionSections = missions.toSorted(compareMissions).map((mission): TaskMissionSection => {

@@ -83,6 +83,16 @@ export interface ExternalMcpTaskRecord {
   readonly updatedAt: string;
 }
 
+// A live Synara thread an integration created or continued, with the thread's current
+// project. Grant filtering happens in the service, which knows each integration's grant.
+export interface ExternalMcpThreadActivityRecord {
+  readonly integrationId: string;
+  readonly threadId: string;
+  readonly projectId: string;
+  readonly origin: "created" | "continued";
+  readonly at: string;
+}
+
 export interface ExternalMcpRepositoryShape {
   readonly listActiveProjects: () => Effect.Effect<ReadonlyArray<ExternalMcpProjectRecord>, Error>;
   readonly createIntegration: (input: {
@@ -229,6 +239,17 @@ export interface ExternalMcpRepositoryShape {
     readonly integrationId: string;
     readonly threadId: string;
   }) => Effect.Effect<ExternalMcpTaskRecord | null, Error>;
+  // Thread ids of one integration's tasks, narrowed to one creating agent when given.
+  readonly listTaskThreadIds: (input: {
+    readonly integrationId: string;
+    readonly callerAgentId?: string;
+  }) => Effect.Effect<ReadonlyArray<string>, Error>;
+  // Newest first: threads from `external_mcp_tasks` (created) and from successful
+  // `synara_send_message` audits matched to their accepted command receipt (continued).
+  // Deleted threads are skipped. Each source reads at most `limit` rows.
+  readonly listThreadActivity: (input: {
+    readonly limit: number;
+  }) => Effect.Effect<ReadonlyArray<ExternalMcpThreadActivityRecord>, Error>;
   // All bindings when integrationId is omitted (owner UI), else one integration's.
   readonly listBotBindings: (
     integrationId?: string,
@@ -244,6 +265,12 @@ export interface ExternalMcpRepositoryShape {
     binding: ExternalMcpBotBinding,
   ) => Effect.Effect<ExternalMcpBotBinding | null, Error>;
   readonly removeBotBinding: (bindingId: string) => Effect.Effect<boolean, Error>;
+  // True when a push destination exists for the integration, integration-wide or routed to one
+  // of the given bindings (BOT-107). Metadata only; never reads the delivery URL or secret.
+  readonly hasPushDestination: (input: {
+    readonly integrationId: string;
+    readonly bindingIds: ReadonlyArray<string>;
+  }) => Effect.Effect<boolean, Error>;
   // Only issuer/audience/org/required; the signing secret lives in the secret store.
   readonly getCallerIdentityConfig: (
     integrationId: string,

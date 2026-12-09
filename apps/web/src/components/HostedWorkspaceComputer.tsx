@@ -1,9 +1,9 @@
 import type { DesktopHostedRunnerState } from "@synara/contracts";
 import { useEffect, useId, useState } from "react";
 import { useAppSettings } from "~/appSettings";
-import { useHostedWorkspaceStore } from "~/hostedWorkspaceStore";
 import { useTranslation } from "~/i18n";
 import { normalizeHostedWorkspaceUrl } from "~/lib/hostedWorkspaceUrl";
+import { ensureNativeApi } from "~/nativeApi";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { Switch } from "./ui/switch";
@@ -145,7 +145,11 @@ export function HostedWorkspaceComputer() {
           </p>
           <Button
             size="sm"
-            onClick={() => useHostedWorkspaceStore.getState().show(state.pairing!.url)}
+            onClick={() =>
+              void ensureNativeApi()
+                .shell.openExternal(state.pairing!.url)
+                .catch(() => setFailed(true))
+            }
           >
             {t("bots:hostedComputerAuthorize")}
           </Button>

@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import { discordPage, matches, readSource, runJson, validateSource } from "./sources.mjs";
 
@@ -152,4 +155,85 @@ test("Gmail helper exit codes become failure classes without leaking output", as
       },
     );
   }
+});
+
+// BOT-81: Discord source coverage with a sanitized CLI fixture and no network.
+const discordFixture = () =>
+  JSON.parse(readFileSync(new URL("./fixtures/discord-read.json", import.meta.url), "utf8"));
+const guildSource = {
+  ...source,
+  channelId: "1100000000000000001",
+  guildId: "1000000000000000001",
+};
+const noNetwork = (t) =>
+  t.mock.method(globalThis, "fetch", async () => {
+    throw new Error("Discord source must not use the network");
+  });
+
+test("Discord fixture message converts into a bounded bridge event", async (t) => {
+  const fetchMock = noNetwork(t);
+  const page = await readSource(guildSource, "1300000000000000001", {
+    run: async () => discordFixture(),
+  });
+  assert.equal(page.cursor, "1300000000000000003");
+  assert.deepEqual(page.events[0], {
+    id: "1300000000000000002",
+    channelId: guildSource.channelId,
+    authorId: "1200000000000000001",
+    author: "Example Person",
+    bot: false,
+    text: "Deploy finished on staging",
+    at: "2026-12-09T08:00:00.000Z",
+    url: "https://discord.com/channels/1000000000000000001/1100000000000000001/1300000000000000002",
+    attachments: [{ filename: "build.log" }],
+  });
+  assert.deepEqual(
+    page.events.filter((event) => matches(guildSource, event)).map((event) => event.id),
+    ["1300000000000000002"],
+  );
+  assert.equal(fetchMock.mock.callCount(), 0);
+});
+
+test("Discord dedupes by message id within a page and across re-reads", () => {
+  const fixture = discordFixture();
+  const duplicated = { messages: [...fixture.messages, ...discordFixture().messages] };
+  const first = discordPage(guildSource, "1300000000000000001", duplicated);
+  assert.deepEqual(
+    first.events.map((event) => event.id),
+    ["1300000000000000002", "1300000000000000003"],
+  );
+  const again = discordPage(guildSource, first.cursor, discordFixture());
+  assert.equal(again.cursor, first.cursor);
+  assert.deepEqual(again.events, []);
+});
+
+test("Discord CLI credential failure does not expose or log the token", async (t) => {
+  const fakeToken = "fake-discord-token.NOT-REAL.0000";
+  const directory = mkdtempSync(join(tmpdir(), "agent-events-discord-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const cliPath = join(directory, "discord.mjs");
+  writeFileSync(
+    cliPath,
+    `console.log(${JSON.stringify(`{"error":"401 Unauthorized ${fakeToken}"`)});\n` +
+      `console.error(${JSON.stringify(`Invalid token ${fakeToken}`)});\nprocess.exit(2);\n`,
+  );
+  const fetchMock = noNetwork(t);
+  const logged = [];
+  for (const method of ["log", "error", "warn", "info", "debug"])
+    t.mock.method(console, method, (...args) => logged.push(args.join(" ")));
+  const failure = await readSource(
+    validateSource({ ...guildSource, cliPath }),
+    "1300000000000000001",
+  ).then(
+    () => assert.fail("expected the source to fail"),
+    (error) => error,
+  );
+  assert.equal(
+    failure.message,
+    "Source read failed; verify its local credentials and configuration",
+  );
+  assert.equal(failure.exitCode, 2);
+  for (const text of [failure.message, String(failure.stack), JSON.stringify(failure), ...logged])
+    assert.equal(text.includes(fakeToken), false);
+  assert.equal(fetchMock.mock.callCount(), 0);
 });

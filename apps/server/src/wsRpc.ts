@@ -90,6 +90,8 @@ import {
   type ServerProviderStatus,
   type ServerSettings,
   type ServerUpdateSettingsInput,
+  type HostedBotsReadInput,
+  type HostedBotsReadResult,
   type HostedWorkspaceOverview,
   WS_PEER_ROUTE_HEADER,
   WS_SESSION_SCOPE_HEADER,
@@ -230,6 +232,7 @@ import {
   attachmentPrincipalForSession,
   CurrentManagedAttachmentPrincipal,
   LOCAL_LOOPBACK_ATTACHMENT_PRINCIPAL,
+  type ManagedAttachmentPrincipal,
 } from "./managedAttachmentPrincipal";
 import { Open, resolveAvailableEditors } from "./open";
 import {
@@ -270,9 +273,13 @@ import { UsageAnalyticsQuery } from "./usageAnalyticsStats";
 import { ThreadSearchQuery } from "./threadSearch";
 import { redactSensitiveProcessArgs } from "./processArgumentRedaction";
 import { ServerEnvironment } from "./environment/Services/ServerEnvironment";
-import { ExternalMcpService } from "./externalMcp/Services/ExternalMcpService";
 import {
-  type McpConnectorError,
+  ExternalMcpError,
+  ExternalMcpService,
+  type ExternalMcpServiceShape,
+} from "./externalMcp/Services/ExternalMcpService";
+import {
+  McpConnectorError,
   type McpConnectorsShape,
   McpConnectors,
 } from "./mcpConnectors/Services/McpConnectors";
@@ -285,7 +292,7 @@ import { SecretValueRegistry } from "./secrets/secretValueRegistry";
 import { ChatGptConnector } from "./provider/chatgptConnector/Services/ChatGptConnector";
 import { openChatGptLogin } from "./provider/chatgptConnector/login";
 import { ChatGptExternalBrowser } from "./provider/chatgptConnector/Services/ChatGptExternalBrowser";
-import { isLoopbackHost } from "./startupAccess";
+import { externalMcpLoopbackGateCode, isLoopbackHost } from "./startupAccess";
 import { TerminalManager } from "./terminal/Services/Manager";
 import { TerminalThreadTitleTracker } from "./terminal/terminalThreadTitleTracker";
 import { resolveOutOfRootFileReference } from "./workspace/outOfRootFileReference";
@@ -328,11 +335,15 @@ import {
   type WsConnectionSession,
   type WsSessionRole,
 } from "./wsConnectionSessions";
+import { makeExternalMcpBotRpcHandlers } from "./wsExternalMcpBotRpc";
 import { makeAccountRpcHandlers } from "./wsAccountRpc";
 import { makeDecisionRpcHandlers } from "./decisions/rpc";
 import { DecisionRepository } from "./decisions/Services/DecisionRepository";
 import { DecisionService } from "./decisions/Services/DecisionService";
 import { makeHostsRpcHandlers } from "./wsHostsRpc";
+import { PushDestinations } from "./externalMcp/push/destinations";
+import { PushOutbox } from "./externalMcp/push/pushOutbox";
+import { makeExternalMcpPushRpcHandlers } from "./wsExternalMcpPushRpc";
 import {
   companionDirectory,
   companionMaintenanceGrants,
@@ -453,29 +464,37 @@ export function listHubProposalsAsOwner(
   );
 }
 
-export function readConfiguredHostedWorkspace(
+const hostedWorkspaceUnavailable = () =>
+  new WsRpcError({ message: "Workspace access is unavailable.", retryable: false });
+
+/**
+ * Authorizes a paired remote device to read one hosted workspace connector.
+ * The device may only use the existing HTTP connector whose origin matches the
+ * shared `hostedWorkspaceUrl` and whose path is `/mcp`. Returns the reading
+ * principal; every refusal is the same opaque error, without the connector URL.
+ */
+export function requireConfiguredHostedConnector(
   connectorId: string,
   settings: Pick<ServerSettingsShape, "getSettings">,
-  connectors: Pick<McpConnectorsShape, "enabled" | "list" | "readHostedWorkspace">,
-): Effect.Effect<HostedWorkspaceOverview, WsRpcError> {
-  const unavailable = () =>
-    new WsRpcError({ message: "Workspace access is unavailable.", retryable: false });
+  connectors: Pick<McpConnectorsShape, "enabled" | "list">,
+): Effect.Effect<ManagedAttachmentPrincipal, WsRpcError> {
   return Effect.gen(function* () {
     // This identity comes only from a server-issued paired-device lease.
     const principal = yield* CurrentManagedAttachmentPrincipal;
     if (principal.ownerKind !== "session" || !principal.ownerId.startsWith("remote-device:"))
-      return yield* Effect.fail(unavailable());
-    if (!connectors.enabled) return yield* Effect.fail(unavailable());
+      return yield* Effect.fail(hostedWorkspaceUnavailable());
+    if (!connectors.enabled) return yield* Effect.fail(hostedWorkspaceUnavailable());
     const configured = (yield* settings.getSettings).hostedWorkspaceUrl;
     const origin = configured ? normalizeHostedWorkspaceOrigin(configured) : null;
-    if (!origin) return yield* Effect.fail(unavailable());
+    if (!origin) return yield* Effect.fail(hostedWorkspaceUnavailable());
     const connector = (yield* connectors.list()).find((entry) => entry.connectorId === connectorId);
-    if (!connector || connector.transport === "stdio") return yield* Effect.fail(unavailable());
+    if (!connector || connector.transport === "stdio")
+      return yield* Effect.fail(hostedWorkspaceUnavailable());
     let endpoint: URL;
     try {
       endpoint = new URL(connector.url);
     } catch {
-      return yield* Effect.fail(unavailable());
+      return yield* Effect.fail(hostedWorkspaceUnavailable());
     }
     if (
       endpoint.origin !== origin ||
@@ -483,10 +502,101 @@ export function readConfiguredHostedWorkspace(
       endpoint.password ||
       endpoint.pathname.replace(/\/$/, "") !== "/mcp"
     ) {
-      return yield* Effect.fail(unavailable());
+      return yield* Effect.fail(hostedWorkspaceUnavailable());
     }
-    return yield* connectors.readHostedWorkspace(connectorId);
-  }).pipe(Effect.mapError(unavailable));
+    return principal;
+  }).pipe(Effect.mapError(hostedWorkspaceUnavailable));
+}
+
+export function readConfiguredHostedWorkspace(
+  connectorId: string,
+  settings: Pick<ServerSettingsShape, "getSettings">,
+  connectors: Pick<McpConnectorsShape, "enabled" | "list" | "readHostedWorkspace">,
+): Effect.Effect<HostedWorkspaceOverview, WsRpcError> {
+  return requireConfiguredHostedConnector(connectorId, settings, connectors).pipe(
+    Effect.andThen(() => connectors.readHostedWorkspace(connectorId)),
+    Effect.mapError(hostedWorkspaceUnavailable),
+  );
+}
+
+/** The only views `server.readHostedBots` serves; all of them are reads. */
+const HOSTED_BOTS_READ_VIEWS: ReadonlySet<string> = new Set([
+  "overview",
+  "conversation",
+  "wikiList",
+  "wikiPage",
+  "synaraThreads",
+]);
+
+/** Upper bound for the Bots screen's "Synara threads" list (BOT-63). */
+export const HOSTED_BOTS_SYNARA_THREADS_LIMIT = 50;
+
+/** Fixed owner-facing messages; connector URLs and tokens never reach the client. */
+function hostedBotsReadError(cause: unknown): WsRpcError {
+  const code = cause instanceof McpConnectorError ? cause.code : undefined;
+  if (code === "hosted_read_timeout") {
+    return new WsRpcError({
+      message: "The workspace did not answer in time.",
+      code,
+      retryable: true,
+    });
+  }
+  if (code === "hosted_invalid_id") {
+    return new WsRpcError({ message: "Choose a valid workspace item.", code, retryable: false });
+  }
+  return new WsRpcError({ message: "Could not read the workspace.", retryable: false });
+}
+
+/**
+ * `server.readHostedBots`: the owner reads any connector it names; a paired
+ * remote device reads only the configured workspace connector. Reads go
+ * through the per-principal cache in the connectors service.
+ */
+export function readHostedBotsForSession(
+  input: HostedBotsReadInput,
+  isOwner: boolean,
+  settings: Pick<ServerSettingsShape, "getSettings">,
+  connectors: Pick<McpConnectorsShape, "enabled" | "list" | "readHostedBots">,
+  externalMcp: Pick<ExternalMcpServiceShape, "listIntegrationThreads">,
+): Effect.Effect<HostedBotsReadResult, WsRpcError> {
+  return Effect.gen(function* () {
+    if (!HOSTED_BOTS_READ_VIEWS.has(input.view)) {
+      return yield* Effect.fail(
+        isOwner
+          ? new WsRpcError({ message: "This workspace view is not available.", retryable: false })
+          : hostedWorkspaceUnavailable(),
+      );
+    }
+    if (input.view === "synaraThreads") {
+      // Synara's own records, not a connector read; a remote device still has to
+      // name the configured workspace connector before it sees them.
+      if (!isOwner) {
+        yield* requireConfiguredHostedConnector(input.connectorId, settings, connectors);
+      }
+      const data = yield* externalMcp
+        .listIntegrationThreads({ limit: HOSTED_BOTS_SYNARA_THREADS_LIMIT })
+        .pipe(
+          Effect.mapError((cause) =>
+            isOwner ? hostedBotsReadError(cause) : hostedWorkspaceUnavailable(),
+          ),
+        );
+      return { view: "synaraThreads", data };
+    }
+    if (isOwner) {
+      const principal = yield* CurrentManagedAttachmentPrincipal;
+      return yield* connectors
+        .readHostedBots(input, principal)
+        .pipe(Effect.mapError(hostedBotsReadError));
+    }
+    const principal = yield* requireConfiguredHostedConnector(
+      input.connectorId,
+      settings,
+      connectors,
+    );
+    return yield* connectors
+      .readHostedBots(input, principal)
+      .pipe(Effect.mapError(hostedWorkspaceUnavailable));
+  });
 }
 
 export function updateServerSettingsForSession(
@@ -1840,13 +1950,39 @@ const makeWsRpcHandlersLayer = () =>
       const requireLoopbackOwner = (message: string) =>
         Effect.gen(function* () {
           yield* requireWsOwnerSession;
-          if (!isLoopbackHost(config.host) || config.publicUrl !== undefined) {
-            return yield* Effect.fail(new WsRpcError({ message }));
-          }
+          const code = externalMcpLoopbackGateCode(config);
+          if (code) return yield* Effect.fail(new WsRpcError({ message, code }));
         });
       const requireOwner = requireLoopbackOwner(
         "External MCP management is available only on a loopback-only instance.",
       );
+      const externalMcpBotRpcHandlers = makeExternalMcpBotRpcHandlers({
+        externalMcp,
+        requireOwner,
+      });
+      // Push destinations (BOT-37): owner-only, loopback-only. Optional so harnesses that build
+      // the WS layer without the push services refuse these methods instead of failing to build.
+      const pushDestinations = Option.getOrUndefined(yield* Effect.serviceOption(PushDestinations));
+      const pushOutbox = Option.getOrUndefined(yield* Effect.serviceOption(PushOutbox));
+      const pushUnavailable = Effect.fail(
+        new ExternalMcpError({
+          code: "push_unavailable",
+          message: "Push destinations are unavailable on this server.",
+          status: 500,
+        }),
+      );
+      const externalMcpPushRpcHandlers = makeExternalMcpPushRpcHandlers({
+        destinations: pushDestinations ?? {
+          create: () => pushUnavailable,
+          list: () => pushUnavailable,
+          get: () => pushUnavailable,
+          rotateSecret: () => pushUnavailable,
+          setBinding: () => pushUnavailable,
+          remove: () => pushUnavailable,
+        },
+        outbox: pushOutbox ?? { deliveryStats: () => pushUnavailable },
+        loopbackOnly: isLoopbackHost(config.host) && config.publicUrl === undefined,
+      });
       // Connectors: available in Stable and Beta. Sign-in redirects to this
       // machine's loopback port, so only a loopback-only instance can finish it.
       const requireConnectorsEnabled = Effect.gen(function* () {
@@ -3179,6 +3315,7 @@ const makeWsRpcHandlersLayer = () =>
             requireOwner.pipe(Effect.andThen(externalMcp.refreshPairing(input))),
             "Failed to refresh external MCP pairing",
           ),
+        ...externalMcpBotRpcHandlers,
         [WS_METHODS.serverReadHostedWorkspace]: (input) =>
           rpcEffect(
             requireConnectorsEnabled.pipe(
@@ -3197,6 +3334,27 @@ const makeWsRpcHandlersLayer = () =>
                     mcpConnectors,
                   );
                 }),
+              ),
+            ),
+            "Failed to read workspace",
+          ),
+        [WS_METHODS.serverReadHostedBots]: (input) =>
+          rpcEffect(
+            requireConnectorsEnabled.pipe(
+              Effect.andThen(
+                requireLoopbackOwner("").pipe(
+                  Effect.as(true),
+                  Effect.catch(() => Effect.succeed(false)),
+                ),
+              ),
+              Effect.flatMap((isOwner) =>
+                readHostedBotsForSession(
+                  input,
+                  isOwner,
+                  serverSettings,
+                  mcpConnectors,
+                  externalMcp,
+                ),
               ),
             ),
             "Failed to read workspace",
@@ -3621,6 +3779,7 @@ const makeWsRpcHandlersLayer = () =>
         ...accountRpcHandlers,
         ...hostsRpcHandlers,
         ...decisionRpcHandlers,
+        ...externalMcpPushRpcHandlers,
         ...secretRequestRpcHandlers,
         ...makePeersRpcHandlers({
           admin: makeCompanionAdmin(companionDirectory(SERVER_DESKTOP_FLAVOR, config.baseDir)),

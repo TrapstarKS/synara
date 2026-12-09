@@ -140,7 +140,7 @@ export function useCopyToClipboard<TContext = void>({
   return { copyToClipboard, isCopied };
 }
 
-interface CopyToastLabels {
+export interface CopyToastLabels {
   successTitle: string;
   /** Shown under the success title — usually the thing that was copied. */
   successDescription: string;
@@ -151,7 +151,7 @@ interface CopyToastLabels {
  * Shared "copy + toast" plumbing behind every copy-X convenience hook below:
  * one success/error toast shape, one place to change it.
  */
-function useCopyWithToasts(): (value: string, labels: CopyToastLabels) => void {
+export function useCopyWithToasts(): (value: string, labels: CopyToastLabels) => void {
   const { t } = useTranslation();
 
   const { copyToClipboard } = useCopyToClipboard<CopyToastLabels>({

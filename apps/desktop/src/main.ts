@@ -735,7 +735,6 @@ const pendingCountSenders = new WeakSet<Electron.WebContents>();
 const desktopNotificationRetainer = createDesktopNotificationRetainer<Notification>();
 let browserPerfInterval: ReturnType<typeof setInterval> | null = null;
 let hostedWorkspaceNotifications: HostedWorkspaceNotifications | null = null;
-let hostedWorkspaceVisible = false;
 let hostedWorkspaceRunner: HostedWorkspaceRunner | null = null;
 let hostedRunnerStopGeneration = 0;
 let hostedSynaraConnection: HostedSynaraConnection | null = null;
@@ -2729,7 +2728,8 @@ function getHostedWorkspaceNotifications(): HostedWorkspaceNotifications {
   hostedWorkspaceNotifications ??= new HostedWorkspaceNotifications({
     file: Path.join(STATE_DIR, "hosted-workspace-notifications.json"),
     fetch: (url, init) => session.fromPartition(HOSTED_WORKSPACE_PARTITION).fetch(url, init),
-    foreground: () => hostedWorkspaceVisible && isWindowForeground(mainWindow),
+    // Synara no longer shows the workspace page (BOT-69), so no notice is ever on screen.
+    foreground: () => false,
     show: (url, notificationId, notice) => {
       const title =
         notice.agentName ??
@@ -6051,8 +6051,7 @@ function registerIpcHandlers(): void {
     });
   });
   ipcMain.removeHandler(IPC.hostedWorkspace.setNotificationsEnabled);
-  ipcMain.removeHandler(IPC.hostedWorkspace.setVisible);
-  for (const method of ["getState", "connect", "disconnect"] as const) {
+  for (const method of ["getState", "connect", "disconnect", "reapply"] as const) {
     ipcMain.removeHandler(IPC.hostedWorkspace.synaraConnection[method]);
     ipcMain.handle(IPC.hostedWorkspace.synaraConnection[method], (event, input: unknown) => {
       if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame)
@@ -6071,15 +6070,6 @@ function registerIpcHandlers(): void {
       return connection[method]();
     });
   }
-  ipcMain.handle(IPC.hostedWorkspace.setVisible, (event, visible: unknown) => {
-    if (
-      typeof visible !== "boolean" ||
-      event.sender !== mainWindow?.webContents ||
-      event.senderFrame !== event.sender.mainFrame
-    )
-      throw new Error("Invalid hosted workspace visibility");
-    hostedWorkspaceVisible = visible;
-  });
   for (const method of ["getState", "connect", "pause", "resume", "stop", "disconnect"] as const) {
     ipcMain.removeHandler(IPC.hostedWorkspace.runner[method]);
     ipcMain.handle(IPC.hostedWorkspace.runner[method], (event, input: unknown) => {
@@ -6859,7 +6849,6 @@ function getDesktopCustomTitleBarState() {
 }
 
 function createWindow(): BrowserWindow {
-  hostedWorkspaceVisible = false;
   const savedWindowState = readDesktopWindowState(DESKTOP_WINDOW_STATE_PATH);
   const primaryDisplay = screen.getPrimaryDisplay();
   const restoredBounds = savedWindowState

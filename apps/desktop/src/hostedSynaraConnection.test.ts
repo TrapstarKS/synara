@@ -20,6 +20,7 @@ async function harness(
     ambiguous?: boolean;
     tools?: unknown[];
     projects?: Array<{ id: string; title: string }>;
+    botCapabilities?: { callerRequired: boolean; unionCapabilities: string[] };
   } = {},
 ) {
   const root = await FS.mkdtemp(Path.join(OS.tmpdir(), "synara-hosted-link-"));
@@ -35,12 +36,24 @@ async function harness(
       return { revoked: true };
     }
     if (path.endsWith("/pair")) return { integrationId: "mcp_int_test", expiresAt };
+    if (path.includes("/integrations/bot-capabilities?"))
+      return options.botCapabilities ?? { callerRequired: false, unionCapabilities: [] };
     if (path.endsWith("/projects")) return options.projects ?? [{ id: "project-a", title: "A" }];
     if (input) {
       const integrationId = integrations.length
         ? `mcp_int_test_${integrations.length}`
         : "mcp_int_test";
-      integrations.push({ integrationId, pairedAt: expiresAt, expiresAt, revokedAt: null });
+      integrations.push({
+        integrationId,
+        pairedAt: expiresAt,
+        expiresAt,
+        revokedAt: null,
+        capabilities: input.capabilities,
+        allowedProjects: input.projectIds.map((projectId: string) => ({
+          projectId,
+          title: `Title ${projectId}`,
+        })),
+      });
       return {
         integration: { integrationId, expiresAt },
         pairingCode: "syn_pair_v1_test",
@@ -138,6 +151,24 @@ describe("HostedSynaraConnection", () => {
     );
     expect(await h.connection.disconnect()).toMatchObject({ status: "disconnected" });
     await expect(FS.stat(h.file)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("reports a lapsed integration as expired without its endpoint or id", async () => {
+    const h = await harness();
+    await h.connection.connect({ url: origin });
+    const saved = JSON.parse(await FS.readFile(h.file, "utf8"));
+    const lapsed = "2020-01-01T00:00:00.000Z";
+    await FS.writeFile(h.file, JSON.stringify({ ...saved, expiresAt: lapsed }));
+    expect(await h.connection.getState()).toEqual({
+      status: "expired",
+      origin,
+      endpoint: null,
+      integrationId: null,
+      expiresAt: lapsed,
+      policyVersion: null,
+      capabilities: [],
+      projects: [],
+    });
   });
 
   it("maps tool access from the shared table", async () => {
@@ -297,6 +328,65 @@ describe("HostedSynaraConnection", () => {
     expect(h.integrations).toHaveLength(1);
   });
 
+  it("reports the grant behind a connected state", async () => {
+    const h = await harness();
+    await h.connection.connect({ url: origin });
+    expect(await h.connection.getState()).toMatchObject({
+      status: "connected",
+      policyVersion: EXTERNAL_MCP_TOOL_POLICY_VERSION,
+      capabilities: [
+        "projects:read",
+        "tasks:create",
+        "tasks:read",
+        "tasks:read-project",
+        "tasks:wait",
+      ],
+      projects: [{ projectId: "project-a", title: "Title project-a" }],
+    });
+  });
+
+  it("reports the expiry of an expired saved connection", async () => {
+    const h = await harness();
+    await h.connection.connect({ url: origin });
+    const saved = JSON.parse(await FS.readFile(h.file, "utf8"));
+    const expiresAt = "2000-01-01T00:00:00.000Z";
+    await FS.writeFile(h.file, JSON.stringify({ ...saved, expiresAt }));
+    expect(await h.connection.getState()).toMatchObject({ status: "expired", expiresAt });
+  });
+
+  it("reapply reaplica e revoga antiga", async () => {
+    const h = await harness();
+    const first = await h.connection.connect({ url: origin });
+    const state = await h.connection.reapply();
+    expect(state).toMatchObject({
+      status: "connected",
+      integrationId: "mcp_int_test_1",
+      policyVersion: EXTERNAL_MCP_TOOL_POLICY_VERSION,
+      projects: [{ projectId: "project-a", title: "A" }],
+    });
+    expect(state.integrationId).not.toBe(first.integrationId);
+    expect(h.integrations[0].revokedAt).toBeTruthy();
+    expect(h.integrations[1].revokedAt).toBeNull();
+    expect(h.servers).toHaveLength(1);
+    expect(h.servers[0].id).not.toBe(connectorId);
+  });
+
+  it("keeps the current connection when a same-version reapply fails", async () => {
+    const options: { projects?: Array<{ id: string; title: string }> } = {};
+    const h = await harness(options);
+    await h.connection.connect({ url: origin });
+    options.projects = [];
+    await expect(h.connection.reapply()).rejects.toThrow("Add a project");
+    expect(h.integrations[0].revokedAt).toBeNull();
+    expect(await h.connection.getState()).toMatchObject({ status: "connected" });
+  });
+
+  it("refuses to reapply without a saved connection", async () => {
+    const h = await harness();
+    await expect(h.connection.reapply()).rejects.toThrow("Connect Synara");
+    expect(h.local).not.toHaveBeenCalled();
+  });
+
   it("revokes the previous integration when the policy cannot be reapplied", async () => {
     const options: { projects?: Array<{ id: string; title: string }> } = {};
     const h = await harness(options);
@@ -308,5 +398,108 @@ describe("HostedSynaraConnection", () => {
     expect(h.integrations[0].revokedAt).toBeTruthy();
     expect(h.servers).toHaveLength(0);
     await expect(FS.stat(h.file)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  describe("capabilities conditioned on required caller identity (BOT-115)", () => {
+    const D1 = ["projects:read", "tasks:create", "tasks:read", "tasks:read-project", "tasks:wait"];
+    const bcb = { callerRequired: true, unionCapabilities: ["tasks:write", "runtime:local"] };
+    const created = (h: Awaited<ReturnType<typeof harness>>) =>
+      h.local.mock.calls
+        .filter(([path, body]) => path === "/api/mcp/external/integrations" && body)
+        .map(([, body]) => body.capabilities);
+
+    it("asks only D1 while caller identity is not required, even with bindings", async () => {
+      const options: Parameters<typeof harness>[0] = {};
+      const h = await harness(options);
+      await h.connection.connect({ url: origin });
+      options.botCapabilities = { ...bcb, callerRequired: false };
+      expect(await h.connection.connect({ url: origin })).toMatchObject({
+        integrationId: "mcp_int_test",
+      });
+      expect(created(h)).toEqual([D1]);
+      expect(h.local).toHaveBeenCalledWith(
+        "/api/mcp/external/integrations/bot-capabilities?integrationId=mcp_int_test",
+      );
+    });
+
+    it("recreates with the BCB union and hands the old state to the new integration", async () => {
+      const options: Parameters<typeof harness>[0] = {
+        tools: [
+          { name: "synara_overview", label: "Overview" },
+          { name: "synara_send_message", label: "Send" },
+        ],
+      };
+      const h = await harness(options);
+      await h.connection.connect({ url: origin });
+      options.botCapabilities = bcb;
+      expect(await h.connection.connect({ url: origin })).toMatchObject({
+        status: "connected",
+        integrationId: "mcp_int_test_1",
+      });
+      expect(created(h)).toEqual([D1, [...D1, "tasks:write", "runtime:local"]]);
+      expect(h.local).toHaveBeenCalledWith("/api/mcp/external/integrations/revoke", {
+        integrationId: "mcp_int_test",
+        replacedByIntegrationId: "mcp_int_test_1",
+      });
+      const puts = h.hosted.mock.calls.filter(([url]) => String(url).endsWith("/tools"));
+      expect(JSON.parse(String(puts.at(-1)![1]!.body)).tools.map((tool: any) => tool.name)).toEqual(
+        ["synara_overview", "synara_send_message"],
+      );
+      expect(JSON.parse(await FS.readFile(h.file, "utf8")).capabilities).toEqual([
+        ...D1,
+        "tasks:write",
+        "runtime:local",
+      ]);
+      // Same union: no further recreation.
+      await h.connection.connect({ url: origin });
+      expect(created(h)).toHaveLength(2);
+    });
+
+    it("keeps the union when a policy change recreates the connection", async () => {
+      const options: Parameters<typeof harness>[0] = {};
+      const h = await harness(options);
+      await h.connection.connect({ url: origin });
+      options.botCapabilities = bcb;
+      await makeLegacy(h.file);
+      expect(await h.connection.reconcilePolicy()).toMatchObject({
+        integrationId: "mcp_int_test_1",
+      });
+      expect(created(h).at(-1)).toEqual([...D1, "tasks:write", "runtime:local"]);
+      expect(h.local).toHaveBeenCalledWith("/api/mcp/external/integrations/revoke", {
+        integrationId: "mcp_int_test",
+        replacedByIntegrationId: "mcp_int_test_1",
+      });
+    });
+
+    it("still revokes the old integration when the server cannot hand over its state", async () => {
+      const options: Parameters<typeof harness>[0] = {};
+      const h = await harness(options);
+      await h.connection.connect({ url: origin });
+      options.botCapabilities = bcb;
+      const revoke = h.local.getMockImplementation()!;
+      h.local.mockImplementation(async (path: string, input?: any) => {
+        if (input?.replacedByIntegrationId) throw new Error("transfer failed");
+        return revoke(path, input);
+      });
+      await h.connection.connect({ url: origin });
+      expect(h.local).toHaveBeenCalledWith("/api/mcp/external/integrations/revoke", {
+        integrationId: "mcp_int_test",
+      });
+      expect(h.integrations[0].revokedAt).toBeTruthy();
+    });
+
+    it("treats a connection saved before BOT-115 as D1 and ignores unknown capabilities", async () => {
+      const options: Parameters<typeof harness>[0] = {};
+      const h = await harness(options);
+      await h.connection.connect({ url: origin });
+      const { capabilities, ...legacy } = JSON.parse(await FS.readFile(h.file, "utf8"));
+      expect(capabilities).toEqual(D1);
+      await FS.writeFile(h.file, JSON.stringify(legacy));
+      options.botCapabilities = { callerRequired: true, unionCapabilities: ["admin:everything"] };
+      expect(await h.connection.connect({ url: origin })).toMatchObject({
+        integrationId: "mcp_int_test",
+      });
+      expect(created(h)).toEqual([D1]);
+    });
   });
 });

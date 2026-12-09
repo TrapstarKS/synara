@@ -26,7 +26,6 @@ vi.mock("~/nativeApi", () => ({
 import { APP_SETTINGS_STORAGE_KEY } from "~/appSettingsStorage";
 import { serverQueryKeys } from "~/lib/serverReactQuery";
 import { HostedWorkspaceCard } from "./HostedWorkspaceCard";
-import { useHostedWorkspaceStore } from "~/hostedWorkspaceStore";
 
 let mounted: { unmount(): void | Promise<void> } | null = null;
 
@@ -53,7 +52,6 @@ describe("HostedWorkspaceCard", () => {
   beforeEach(() => {
     localStorage.removeItem(APP_SETTINGS_STORAGE_KEY);
     localStorage.setItem("synara:server-settings-migrated:v1", "1");
-    useHostedWorkspaceStore.getState().close();
     harness.openExternal.mockReset();
     harness.openExternal.mockResolvedValue(undefined);
     harness.updateSettings.mockReset();

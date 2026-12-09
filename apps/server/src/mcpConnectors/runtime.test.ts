@@ -63,6 +63,7 @@ const call = { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "lis
 function makeRuntime(
   initial: string | null = null,
   saveHook?: (document: string) => Promise<void>,
+  hostedWorkspaceOrigin?: () => Promise<string | null | undefined>,
 ) {
   let saved = initial;
   let failSaves = false;
@@ -85,6 +86,7 @@ function makeRuntime(
       warnings.push(JSON.stringify({ message, fields }));
     },
     now: () => now,
+    ...(hostedWorkspaceOrigin ? { hostedWorkspaceOrigin } : {}),
   });
   return {
     runtime,
@@ -345,6 +347,32 @@ describe("McpConnectorRuntime.connect", () => {
     });
   });
 
+  it("requests read scope for the hosted workspace connector", async () => {
+    const harness = makeRuntime(null, undefined, async () => "https://workspace.example");
+    await harness.runtime.init();
+    mocks.probe.mockResolvedValue({
+      kind: "oauth",
+      resourceMetadataUrl: undefined,
+      scope: "read write manage",
+    });
+    mocks.auth.mockImplementation(async (provider, options) => {
+      const url = new URL("https://auth.example.com/authorize");
+      url.searchParams.set("state", await provider.state());
+      if (options.scope) url.searchParams.set("scope", options.scope);
+      provider.redirectToAuthorization(url);
+      return "REDIRECT";
+    });
+
+    const hosted = await harness.runtime.connect({ url: "https://workspace.example/mcp" });
+    expect(new URL(hosted.authorizationUrl!).searchParams.get("scope")).toBe("read");
+
+    // Other connectors keep the scope their server asks for.
+    const other = await harness.runtime.connect({ url: "https://mcp.vendor.com/mcp" });
+    expect(new URL(other.authorizationUrl!).searchParams.get("scope")).toBe("read write manage");
+    const preset = await harness.runtime.connect({ presetId: "supabase" });
+    expect(new URL(preset.authorizationUrl!).searchParams.get("scope")).toBe("read write manage");
+  });
+
   it("explains vendors that refuse to register Synara", async () => {
     const harness = makeRuntime();
     mocks.probe.mockResolvedValue({
@@ -386,6 +414,191 @@ describe("McpConnectorRuntime.connect", () => {
     });
     expect(first.connector?.serverName).toBe("docs_connector");
     expect(second.connector?.serverName).toBe("docs_2_connector");
+  });
+});
+
+describe("McpConnectorRuntime hosted workspace reads", () => {
+  async function connectWorkspace() {
+    const harness = makeRuntime();
+    await harness.runtime.init();
+    mocks.probe.mockResolvedValue({ kind: "open", serverName: "workspace" });
+    await harness.runtime.connect({ url: "https://workspace.example/mcp", name: "Workspace" });
+    return { harness, connectorId: harness.runtime.list()[0]!.connectorId };
+  }
+  const messageId = (index: number) => `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`;
+
+  it("refuses a write tool before anything is forwarded", async () => {
+    const { harness, connectorId } = await connectWorkspace();
+    await expect(
+      harness.runtime.callHostedReadTool(connectorId, "send_to_agent", { agent_id: "a" }),
+    ).rejects.toMatchObject({ name: "McpConnectorFailure", code: "hosted_tool_not_allowed" });
+    await expect(
+      harness.runtime.readHostedConversation({ connectorId, conversationId: "../channels" }),
+    ).rejects.toMatchObject({ code: "hosted_invalid_id" });
+    expect(mocks.forward).not.toHaveBeenCalled();
+  });
+
+  it("turns a timed-out read into a typed failure", async () => {
+    const { harness, connectorId } = await connectWorkspace();
+    const timeout = vi
+      .spyOn(AbortSignal, "timeout")
+      .mockReturnValue(AbortSignal.abort(new DOMException("timed out", "TimeoutError")));
+    try {
+      mocks.forward.mockResolvedValue(
+        ok({ jsonrpc: "2.0", id: 1, error: { code: -32000, message: "did not answer in time" } }),
+      );
+      await expect(harness.runtime.listHostedWikiPages(connectorId)).rejects.toMatchObject({
+        code: "hosted_read_timeout",
+      });
+      expect(timeout).toHaveBeenCalledWith(15_000);
+      expect(mocks.forward.mock.calls[0]![0].signal.aborted).toBe(true);
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+
+  it("passes before when paging a conversation and projects the page", async () => {
+    const { harness, connectorId } = await connectWorkspace();
+    const conversationId = messageId(99);
+    mocks.forward.mockResolvedValue(
+      ok({
+        result: {
+          structuredContent: {
+            messages: [
+              {
+                id: messageId(1),
+                author: { kind: "person", name: "Ana" },
+                sent_at: "2026-12-08T10:00:00.000Z",
+                untrusted_text: "hi\u202e there",
+                attachments: [],
+              },
+              {
+                id: messageId(2),
+                author: { kind: "agent", name: "Lodi" },
+                sent_at: "2026-12-08T10:01:00.000Z",
+                untrusted_text: "<script>x</script>",
+              },
+            ],
+          },
+        },
+      }),
+    );
+    await expect(
+      harness.runtime.readHostedConversation({ connectorId, conversationId, before: messageId(3) }),
+    ).resolves.toEqual({
+      untrusted: true,
+      conversationId,
+      messages: [
+        {
+          id: messageId(1),
+          authorName: "Ana",
+          authorKind: "human",
+          text: "hi there",
+          createdAt: "2026-12-08T10:00:00.000Z",
+          untrusted: true,
+        },
+        {
+          id: messageId(2),
+          authorName: "Lodi",
+          authorKind: "agent",
+          text: "<script>x</script>",
+          createdAt: "2026-12-08T10:01:00.000Z",
+          untrusted: true,
+        },
+      ],
+      nextBefore: null,
+    });
+    expect(mocks.forward.mock.calls[0]![0].body.params).toEqual({
+      name: "read_conversation",
+      arguments: { channel_id: conversationId, limit: 50, before: messageId(3) },
+    });
+  });
+
+  it("offers the oldest message as the next before on a full page", async () => {
+    const { harness, connectorId } = await connectWorkspace();
+    const messages = Array.from({ length: 50 }, (_, index) => ({
+      id: messageId(index + 1),
+      author: { kind: "agent", name: "Lodi" },
+      untrusted_text: `m${index}`,
+    }));
+    mocks.forward.mockResolvedValue(ok({ result: { structuredContent: { messages } } }));
+    const page = await harness.runtime.readHostedConversation({
+      connectorId,
+      conversationId: messageId(99),
+      scope: "task",
+    });
+    expect(page.nextBefore).toBe(messageId(1));
+    expect(mocks.forward.mock.calls[0]![0].body.params.arguments).toEqual({
+      task_id: messageId(99),
+      limit: 50,
+    });
+  });
+
+  it("projects wiki pages and keeps links on the workspace origin", async () => {
+    const { harness, connectorId } = await connectWorkspace();
+    mocks.forward.mockImplementation(async (request) =>
+      request.body.params.name === "list_wiki_pages"
+        ? ok({
+            result: {
+              structuredContent: {
+                pages: [
+                  {
+                    id: "page-1",
+                    slug: "notes",
+                    title: "Notes",
+                    url: "https://workspace.example/w/notes",
+                    updated_at: "2026-12-08T10:00:00Z",
+                  },
+                  { id: "page-2", title: "Elsewhere", url: "https://evil.example/w/x" },
+                ],
+                next_cursor: null,
+              },
+            },
+          })
+        : ok({
+            result: {
+              content: [
+                {
+                  type: "text",
+                  text: JSON.stringify({
+                    id: "page-1",
+                    title: "Notes",
+                    url: "/w/notes",
+                    updated_at: "2026-12-08T10:00:00Z",
+                    can_edit: true,
+                    body: { untrusted_text: "# Notes\n\nbody" },
+                  }),
+                },
+              ],
+            },
+          }),
+    );
+    await expect(harness.runtime.listHostedWikiPages(connectorId)).resolves.toEqual({
+      untrusted: true,
+      pages: [
+        {
+          id: "page-1",
+          title: "Notes",
+          updatedAt: "2026-12-08T10:00:00Z",
+          url: "https://workspace.example/w/notes",
+        },
+        { id: "page-2", title: "Elsewhere", updatedAt: null, url: null },
+      ],
+    });
+    await expect(
+      harness.runtime.readHostedWikiPage({ connectorId, pageId: "page-1" }),
+    ).resolves.toEqual({
+      untrusted: true,
+      id: "page-1",
+      title: "Notes",
+      body: "# Notes\n\nbody",
+      updatedAt: "2026-12-08T10:00:00Z",
+      url: "https://workspace.example/w/notes",
+    });
+    expect(mocks.forward.mock.calls.map(([request]) => request.body.params)).toEqual([
+      { name: "list_wiki_pages", arguments: { limit: 50 } },
+      { name: "read_wiki_page", arguments: { page: "page-1" } },
+    ]);
   });
 });
 

@@ -1,4 +1,9 @@
-import type { HostedWorkspaceReadInput, HostedWorkspaceOverview } from "./hostedWorkspace";
+import type {
+  HostedBotsReadInput,
+  HostedBotsReadResult,
+  HostedWorkspaceReadInput,
+  HostedWorkspaceOverview,
+} from "./hostedWorkspace";
 import type { DesktopBackgroundUpdateMode } from "./settings";
 import { UiLanguagePreference } from "./uiLocale";
 import type {
@@ -87,11 +92,23 @@ import type {
   AuthWebSocketTokenResult,
 } from "./auth";
 import type {
+  ExternalMcpBotBinding,
+  ExternalMcpCapability,
   ExternalMcpCreateIntegrationInput,
   ExternalMcpCreateIntegrationResult,
+  ExternalMcpDisableCallerIdentityInput,
+  ExternalMcpDisableCallerIdentityResult,
   ExternalMcpIntegration,
+  ExternalMcpListBotBindingsInput,
   ExternalMcpRefreshPairingInput,
+  ExternalMcpRemoveBotBindingInput,
+  ExternalMcpRemoveBotBindingResult,
   ExternalMcpRevokeIntegrationInput,
+  ExternalMcpRotateCallerSecretInput,
+  ExternalMcpRotateCallerSecretResult,
+  ExternalMcpSetCallerIdentityInput,
+  ExternalMcpSetCallerIdentityResult,
+  ExternalMcpUpsertBotBindingInput,
 } from "./externalMcp";
 import type {
   DecisionsCheckResolverResult,
@@ -105,6 +122,16 @@ import type {
   DecisionsSaveResolverInput,
   DecisionsSaveResolverResult,
 } from "./decision";
+import type {
+  ExternalMcpCreatePushDestinationInput,
+  ExternalMcpListPushDestinationsInput,
+  ExternalMcpPushDeliveryStatus,
+  ExternalMcpPushDestination,
+  ExternalMcpPushDestinationRef,
+  ExternalMcpRemovePushDestinationResult,
+  ExternalMcpRotatePushDestinationSecretInput,
+  ExternalMcpSetPushDestinationBindingInput,
+} from "./externalMcpPush";
 import type {
   McpConnector,
   McpConnectorConnectInput,
@@ -1216,11 +1243,18 @@ export interface DesktopHostedRunnerState {
 }
 
 export interface DesktopHostedSynaraConnectionState {
-  status: "disconnected" | "connected";
+  /** `expired`: the saved 30-day integration lapsed; only `origin` and `expiresAt` are set. */
+  status: "disconnected" | "connected" | "expired";
   origin: string | null;
   endpoint: string | null;
   integrationId: string | null;
+  /** Set for a connected grant, and for a saved one that has expired (status "expired"). */
   expiresAt: string | null;
+  /** Tool policy version applied when the grant was made; compare with EXTERNAL_MCP_TOOL_POLICY_VERSION. */
+  policyVersion?: number | null;
+  capabilities?: readonly ExternalMcpCapability[];
+  /** Projects explicitly granted to the workspace (ids and titles only, no credentials). */
+  projects?: readonly { projectId: string; title: string }[];
 }
 
 export interface DesktopBridge {
@@ -1276,11 +1310,12 @@ export interface DesktopBridge {
   showInFolder: (path: string) => Promise<void>;
   getRemoteComputers?: () => Promise<RemoteComputerDirectory>;
   hostedWorkspace?: {
-    setVisible: (visible: boolean) => Promise<void>;
     synaraConnection?: {
       getState: () => Promise<DesktopHostedSynaraConnectionState>;
       connect: (input: { url: string }) => Promise<DesktopHostedSynaraConnectionState>;
       disconnect: () => Promise<DesktopHostedSynaraConnectionState>;
+      /** Recreates the grant with the current tool policy and revokes the old one; absent on older builds. */
+      reapply?: () => Promise<DesktopHostedSynaraConnectionState>;
     };
     runner: {
       getState: () => Promise<DesktopHostedRunnerState>;
@@ -1659,7 +1694,45 @@ export interface NativeApi {
     refreshExternalMcpPairing: (
       input: ExternalMcpRefreshPairingInput,
     ) => Promise<ExternalMcpCreateIntegrationResult>;
+    listExternalMcpBotBindings: (
+      input: ExternalMcpListBotBindingsInput,
+    ) => Promise<ReadonlyArray<ExternalMcpBotBinding>>;
+    upsertExternalMcpBotBinding: (
+      input: ExternalMcpUpsertBotBindingInput,
+    ) => Promise<ExternalMcpBotBinding>;
+    removeExternalMcpBotBinding: (
+      input: ExternalMcpRemoveBotBindingInput,
+    ) => Promise<ExternalMcpRemoveBotBindingResult>;
+    setExternalMcpCallerIdentity: (
+      input: ExternalMcpSetCallerIdentityInput,
+    ) => Promise<ExternalMcpSetCallerIdentityResult>;
+    rotateExternalMcpCallerSecret: (
+      input: ExternalMcpRotateCallerSecretInput,
+    ) => Promise<ExternalMcpRotateCallerSecretResult>;
+    disableExternalMcpCallerIdentity: (
+      input: ExternalMcpDisableCallerIdentityInput,
+    ) => Promise<ExternalMcpDisableCallerIdentityResult>;
+    /** Owner-only (BOT-37). Outputs never carry the webhook URL or the signing secret. */
+    listExternalMcpPushDestinations: (
+      input?: ExternalMcpListPushDestinationsInput,
+    ) => Promise<ReadonlyArray<ExternalMcpPushDestination>>;
+    createExternalMcpPushDestination: (
+      input: ExternalMcpCreatePushDestinationInput,
+    ) => Promise<ExternalMcpPushDestination>;
+    rotateExternalMcpPushDestinationSecret: (
+      input: ExternalMcpRotatePushDestinationSecretInput,
+    ) => Promise<ExternalMcpPushDestination>;
+    setExternalMcpPushDestinationBinding: (
+      input: ExternalMcpSetPushDestinationBindingInput,
+    ) => Promise<ExternalMcpPushDestination>;
+    removeExternalMcpPushDestination: (
+      input: ExternalMcpPushDestinationRef,
+    ) => Promise<ExternalMcpRemovePushDestinationResult>;
+    readExternalMcpPushDeliveryStatus: (
+      input: ExternalMcpPushDestinationRef,
+    ) => Promise<ExternalMcpPushDeliveryStatus>;
     readHostedWorkspace: (input: HostedWorkspaceReadInput) => Promise<HostedWorkspaceOverview>;
+    readHostedBots: (input: HostedBotsReadInput) => Promise<HostedBotsReadResult>;
     listMcpConnectors: () => Promise<ReadonlyArray<McpConnector>>;
     listMcpConnectorProposals: () => Promise<ReadonlyArray<McpConnectorProposal>>;
     resolveMcpConnectorProposal: (

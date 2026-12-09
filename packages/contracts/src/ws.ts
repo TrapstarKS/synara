@@ -1,4 +1,4 @@
-import { HostedWorkspaceReadInput } from "./hostedWorkspace";
+import { HostedBotsReadInput, HostedWorkspaceReadInput } from "./hostedWorkspace";
 import {
   DecisionsListRequestsInput,
   DecisionsResolveInput,
@@ -307,9 +307,22 @@ import {
 } from "./githubInbox";
 import {
   ExternalMcpCreateIntegrationInput,
+  ExternalMcpDisableCallerIdentityInput,
+  ExternalMcpListBotBindingsInput,
   ExternalMcpRefreshPairingInput,
+  ExternalMcpRemoveBotBindingInput,
   ExternalMcpRevokeIntegrationInput,
+  ExternalMcpRotateCallerSecretInput,
+  ExternalMcpSetCallerIdentityInput,
+  ExternalMcpUpsertBotBindingInput,
 } from "./externalMcp";
+import {
+  ExternalMcpCreatePushDestinationInput,
+  ExternalMcpListPushDestinationsInput,
+  ExternalMcpPushDestinationRef,
+  ExternalMcpRotatePushDestinationSecretInput,
+  ExternalMcpSetPushDestinationBindingInput,
+} from "./externalMcpPush";
 import {
   McpConnectorConnectInput,
   McpConnectorDisconnectInput,
@@ -586,7 +599,20 @@ export const WS_METHODS = {
   serverCreateExternalMcpIntegration: "server.createExternalMcpIntegration",
   serverRevokeExternalMcpIntegration: "server.revokeExternalMcpIntegration",
   serverRefreshExternalMcpPairing: "server.refreshExternalMcpPairing",
+  serverListExternalMcpBotBindings: "server.listExternalMcpBotBindings",
+  serverUpsertExternalMcpBotBinding: "server.upsertExternalMcpBotBinding",
+  serverRemoveExternalMcpBotBinding: "server.removeExternalMcpBotBinding",
+  serverSetExternalMcpCallerIdentity: "server.setExternalMcpCallerIdentity",
+  serverRotateExternalMcpCallerSecret: "server.rotateExternalMcpCallerSecret",
+  serverDisableExternalMcpCallerIdentity: "server.disableExternalMcpCallerIdentity",
+  serverListExternalMcpPushDestinations: "server.listExternalMcpPushDestinations",
+  serverCreateExternalMcpPushDestination: "server.createExternalMcpPushDestination",
+  serverRotateExternalMcpPushDestinationSecret: "server.rotateExternalMcpPushDestinationSecret",
+  serverSetExternalMcpPushDestinationBinding: "server.setExternalMcpPushDestinationBinding",
+  serverRemoveExternalMcpPushDestination: "server.removeExternalMcpPushDestination",
+  serverReadExternalMcpPushDeliveryStatus: "server.readExternalMcpPushDeliveryStatus",
   serverReadHostedWorkspace: "server.readHostedWorkspace",
+  serverReadHostedBots: "server.readHostedBots",
   serverListMcpConnectors: "server.listMcpConnectors",
   serverListMcpConnectorProposals: "server.listMcpConnectorProposals",
   serverResolveMcpConnectorProposal: "server.resolveMcpConnectorProposal",
@@ -995,6 +1021,36 @@ const WebSocketRequestBody = Schema.Union([
   tagRequestBody(WS_METHODS.serverCreateExternalMcpIntegration, ExternalMcpCreateIntegrationInput),
   tagRequestBody(WS_METHODS.serverRevokeExternalMcpIntegration, ExternalMcpRevokeIntegrationInput),
   tagRequestBody(WS_METHODS.serverRefreshExternalMcpPairing, ExternalMcpRefreshPairingInput),
+  tagRequestBody(WS_METHODS.serverListExternalMcpBotBindings, ExternalMcpListBotBindingsInput),
+  tagRequestBody(WS_METHODS.serverUpsertExternalMcpBotBinding, ExternalMcpUpsertBotBindingInput),
+  tagRequestBody(WS_METHODS.serverRemoveExternalMcpBotBinding, ExternalMcpRemoveBotBindingInput),
+  tagRequestBody(WS_METHODS.serverSetExternalMcpCallerIdentity, ExternalMcpSetCallerIdentityInput),
+  tagRequestBody(
+    WS_METHODS.serverRotateExternalMcpCallerSecret,
+    ExternalMcpRotateCallerSecretInput,
+  ),
+  tagRequestBody(
+    WS_METHODS.serverDisableExternalMcpCallerIdentity,
+    ExternalMcpDisableCallerIdentityInput,
+  ),
+  tagRequestBody(
+    WS_METHODS.serverListExternalMcpPushDestinations,
+    ExternalMcpListPushDestinationsInput,
+  ),
+  tagRequestBody(
+    WS_METHODS.serverCreateExternalMcpPushDestination,
+    ExternalMcpCreatePushDestinationInput,
+  ),
+  tagRequestBody(
+    WS_METHODS.serverRotateExternalMcpPushDestinationSecret,
+    ExternalMcpRotatePushDestinationSecretInput,
+  ),
+  tagRequestBody(
+    WS_METHODS.serverSetExternalMcpPushDestinationBinding,
+    ExternalMcpSetPushDestinationBindingInput,
+  ),
+  tagRequestBody(WS_METHODS.serverRemoveExternalMcpPushDestination, ExternalMcpPushDestinationRef),
+  tagRequestBody(WS_METHODS.serverReadExternalMcpPushDeliveryStatus, ExternalMcpPushDestinationRef),
   tagRequestBody(WS_METHODS.serverListMcpConnectors, Schema.Struct({})),
   tagRequestBody(WS_METHODS.serverListMcpConnectorProposals, Schema.Struct({})),
   tagRequestBody(WS_METHODS.serverResolveMcpConnectorProposal, McpConnectorResolveProposalInput),
@@ -1005,6 +1061,13 @@ const WebSocketRequestBody = Schema.Union([
   ]),
   tagRequestBody(WS_METHODS.serverDisconnectMcpConnector, McpConnectorDisconnectInput),
   tagRequestBody(WS_METHODS.serverReadHostedWorkspace, HostedWorkspaceReadInput),
+  Schema.Union([
+    tagRequestBody(WS_METHODS.serverReadHostedBots, HostedBotsReadInput.members[0]),
+    tagRequestBody(WS_METHODS.serverReadHostedBots, HostedBotsReadInput.members[1]),
+    tagRequestBody(WS_METHODS.serverReadHostedBots, HostedBotsReadInput.members[2]),
+    tagRequestBody(WS_METHODS.serverReadHostedBots, HostedBotsReadInput.members[3]),
+    tagRequestBody(WS_METHODS.serverReadHostedBots, HostedBotsReadInput.members[4]),
+  ]),
   tagRequestBody(WS_METHODS.serverGetMcpConnectorSetup, Schema.Struct({})),
   tagRequestBody(WS_METHODS.serverListWorktrees, Schema.Struct({})),
   tagRequestBody(WS_METHODS.serverGetStorageUsage, ServerStorageUsageInput),

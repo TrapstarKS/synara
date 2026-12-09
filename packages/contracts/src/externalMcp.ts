@@ -12,6 +12,17 @@ export const EXTERNAL_MCP_MAX_WAIT_MS = 60_000;
 export const EXTERNAL_MCP_CREATE_TIMEOUT_MS = 10 * 60_000;
 export const EXTERNAL_MCP_MAX_MESSAGE_CHARS = 10_000;
 
+/**
+ * `WsRpcError.code` when owner-only loopback features (external MCP, inbound
+ * Bots push) are refused because of how the server is exposed. The code names
+ * the reason only; the public URL or host never leaves the server.
+ */
+export const ExternalMcpLoopbackGateCode = Schema.Literals([
+  "external-mcp-public-url",
+  "external-mcp-non-loopback",
+]);
+export type ExternalMcpLoopbackGateCode = typeof ExternalMcpLoopbackGateCode.Type;
+
 export const ExternalMcpCapability = Schema.Literals([
   "projects:read",
   "tasks:create",
@@ -111,8 +122,19 @@ export type ExternalMcpCreateIntegrationResult = typeof ExternalMcpCreateIntegra
 
 export const ExternalMcpRevokeIntegrationInput = Schema.Struct({
   integrationId: ExternalMcpIntegrationId,
+  // Recreation (BOT-05/BOT-115): move bindings, caller identity and its secret to this
+  // active, paired integration before revoking the old one.
+  replacedByIntegrationId: Schema.optional(ExternalMcpIntegrationId),
 });
 export type ExternalMcpRevokeIntegrationInput = typeof ExternalMcpRevokeIntegrationInput.Type;
+
+// What the desktop's "Connect Synara" may request beyond D1 (BOT-115): the union of the
+// integration's binding capabilities, used only when the caller identity is required.
+export const ExternalMcpBotCapabilities = Schema.Struct({
+  callerRequired: Schema.Boolean,
+  unionCapabilities: Schema.Array(ExternalMcpCapability),
+});
+export type ExternalMcpBotCapabilities = typeof ExternalMcpBotCapabilities.Type;
 
 export const ExternalMcpRefreshPairingInput = Schema.Struct({
   integrationId: ExternalMcpIntegrationId,
@@ -133,12 +155,20 @@ export const ExternalMcpPairResult = Schema.Struct({
 });
 export type ExternalMcpPairResult = typeof ExternalMcpPairResult.Type;
 
+// D-117: a write that asks the bound agent to publish live. Requires the binding's `publish` grant
+// and a verified requester on its allowlist; the server then prefixes its own authorization header.
+export const ExternalMcpTaskIntent = Schema.Literals(["publish-live"]);
+export type ExternalMcpTaskIntent = typeof ExternalMcpTaskIntent.Type;
+
 export const ExternalMcpCreateTaskInput = Schema.Struct({
   requestId: TrimmedNonEmptyString.check(Schema.isMaxLength(EXTERNAL_MCP_MAX_REQUEST_ID_LENGTH)),
-  projectId: ProjectId,
-  provider: ProviderKind,
+  // BOT-98: projectId, provider and model may be omitted when the caller's bot binding (or the
+  // project's default model) supplies them; the server refuses with project_required or
+  // model_required otherwise.
+  projectId: Schema.optional(ProjectId),
+  provider: Schema.optional(ProviderKind),
   instanceId: Schema.optional(ProviderInstanceId),
-  model: TrimmedNonEmptyString,
+  model: Schema.optional(TrimmedNonEmptyString),
   options: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
   prompt: TrimmedNonEmptyString.check(Schema.isMaxLength(EXTERNAL_MCP_MAX_PROMPT_CHARS)),
   title: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(240))),
@@ -148,8 +178,34 @@ export const ExternalMcpCreateTaskInput = Schema.Struct({
   // Requires the "computer:control" integration capability. Created tasks get
   // the computer tool family with per-action approval gating unchanged.
   enableComputerControl: Schema.optional(Schema.Boolean),
+  intent: Schema.optional(ExternalMcpTaskIntent),
 }).annotate({ parseOptions: { onExcessProperty: "error" } });
 export type ExternalMcpCreateTaskInput = typeof ExternalMcpCreateTaskInput.Type;
+
+export const EXTERNAL_MCP_MAX_THREAD_KEY_LENGTH = 40;
+
+const isLineBreakOrControl = (char: string) => {
+  const code = char.codePointAt(0)!;
+  return code < 0x20 || code === 0x7f || code === 0x2028 || code === 0x2029;
+};
+
+// BOT-99: the key names one thread of a bot binding (for example a release date). It is
+// rendered into the binding's threadTitleTemplate, so it must stay on a single line.
+export const ExternalMcpFindOrCreateThreadInput = Schema.Struct({
+  key: TrimmedNonEmptyString.check(Schema.isMaxLength(EXTERNAL_MCP_MAX_THREAD_KEY_LENGTH)).check(
+    Schema.makeFilter((key) => ![...key].some(isLineBreakOrControl), {
+      message: "key must be a single line without control characters.",
+    }),
+  ),
+  prompt: Schema.optional(
+    TrimmedNonEmptyString.check(Schema.isMaxLength(EXTERNAL_MCP_MAX_PROMPT_CHARS)),
+  ),
+  projectId: Schema.optional(ProjectId),
+  // Only applies when the thread is created; the first message then goes through the same
+  // publish-live authorization as synara_create_task (BOT-116).
+  intent: Schema.optional(ExternalMcpTaskIntent),
+}).annotate({ parseOptions: { onExcessProperty: "error" } });
+export type ExternalMcpFindOrCreateThreadInput = typeof ExternalMcpFindOrCreateThreadInput.Type;
 
 export const ExternalMcpReadTaskInput = Schema.Struct({
   threadId: ThreadId,
@@ -223,11 +279,25 @@ export const ExternalMcpBotWriteGrant = Schema.Struct({
 }).annotate({ parseOptions: { onExcessProperty: "error" } });
 export type ExternalMcpBotWriteGrant = typeof ExternalMcpBotWriteGrant.Type;
 
+export const EXTERNAL_MCP_PUBLISH_ALLOWLIST_MAX = 20;
+
+// D-117: `publish` gates `intent: "publish-live"`. Only agentes.chat users listed here (the
+// verified `user` claim, ADR 0181) may ask a bound agent to publish live. Optional so bindings
+// stored before BOT-116 keep decoding; absent means off.
+export const ExternalMcpBotPublishGrant = Schema.Struct({
+  ...ExternalMcpBotWriteGrant.fields,
+  requesterAllowlist: Schema.Array(TrimmedNonEmptyString.check(Schema.isMaxLength(128))).check(
+    Schema.isMaxLength(EXTERNAL_MCP_PUBLISH_ALLOWLIST_MAX),
+  ),
+}).annotate({ parseOptions: { onExcessProperty: "error" } });
+export type ExternalMcpBotPublishGrant = typeof ExternalMcpBotPublishGrant.Type;
+
 export const ExternalMcpBotWriteGrants = Schema.Struct({
   tasks: ExternalMcpBotWriteGrant,
   interrupt: ExternalMcpBotWriteGrant,
   automations: ExternalMcpBotWriteGrant,
   memory: ExternalMcpBotWriteGrant,
+  publish: Schema.optional(ExternalMcpBotPublishGrant),
 }).annotate({ parseOptions: { onExcessProperty: "error" } });
 export type ExternalMcpBotWriteGrants = typeof ExternalMcpBotWriteGrants.Type;
 
@@ -293,3 +363,52 @@ export const ExternalMcpListBotBindingsInput = Schema.Struct({
   integrationId: Schema.optional(ExternalMcpIntegrationId),
 }).annotate({ parseOptions: { onExcessProperty: "error" } });
 export type ExternalMcpListBotBindingsInput = typeof ExternalMcpListBotBindingsInput.Type;
+
+export const ExternalMcpRemoveBotBindingResult = Schema.Struct({ removed: Schema.Boolean });
+export type ExternalMcpRemoveBotBindingResult = typeof ExternalMcpRemoveBotBindingResult.Type;
+
+// The caller secret is checked by the server (length, no commas or whitespace) and is never
+// trimmed here: the HMAC key is the exact UTF-8 string the agentes.chat host holds.
+const CallerSecretInput = Schema.String.check(Schema.isMaxLength(512));
+
+export const ExternalMcpSetCallerIdentityInput = Schema.Struct({
+  integrationId: ExternalMcpIntegrationId,
+  required: Schema.Boolean,
+  issuer: TrimmedNonEmptyString.check(Schema.isMaxLength(240)),
+  audience: TrimmedNonEmptyString.check(Schema.isMaxLength(240)),
+  org: TrimmedNonEmptyString.check(Schema.isMaxLength(240)),
+  // The secret already in the host's MCP_CALLER_IDENTITY; omit to have the server generate one.
+  secret: Schema.optional(CallerSecretInput),
+}).annotate({ parseOptions: { onExcessProperty: "error" } });
+export type ExternalMcpSetCallerIdentityInput = typeof ExternalMcpSetCallerIdentityInput.Type;
+
+// `generatedSecret` is present only when the server generated the secret, and only in this
+// one response; nothing else returns it again.
+export const ExternalMcpSetCallerIdentityResult = Schema.Struct({
+  config: ExternalMcpCallerIdentityConfig,
+  generatedSecret: Schema.optional(Schema.String),
+});
+export type ExternalMcpSetCallerIdentityResult = typeof ExternalMcpSetCallerIdentityResult.Type;
+
+export const ExternalMcpRotateCallerSecretInput = Schema.Struct({
+  integrationId: ExternalMcpIntegrationId,
+  secret: Schema.optional(CallerSecretInput),
+}).annotate({ parseOptions: { onExcessProperty: "error" } });
+export type ExternalMcpRotateCallerSecretInput = typeof ExternalMcpRotateCallerSecretInput.Type;
+
+export const ExternalMcpRotateCallerSecretResult = Schema.Struct({
+  generatedSecret: Schema.optional(Schema.String),
+});
+export type ExternalMcpRotateCallerSecretResult = typeof ExternalMcpRotateCallerSecretResult.Type;
+
+export const ExternalMcpDisableCallerIdentityInput = Schema.Struct({
+  integrationId: ExternalMcpIntegrationId,
+}).annotate({ parseOptions: { onExcessProperty: "error" } });
+export type ExternalMcpDisableCallerIdentityInput =
+  typeof ExternalMcpDisableCallerIdentityInput.Type;
+
+export const ExternalMcpDisableCallerIdentityResult = Schema.Struct({
+  disabled: Schema.Boolean,
+});
+export type ExternalMcpDisableCallerIdentityResult =
+  typeof ExternalMcpDisableCallerIdentityResult.Type;

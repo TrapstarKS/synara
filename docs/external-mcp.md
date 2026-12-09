@@ -19,8 +19,11 @@ running inside Synara.
 Use External MCP when work begins outside Synara but should execute through Synara's durable task
 and worktree pipeline.
 
-Hosted connections can additionally grant `tasks:write`, `automations:read` and
-`automations:write`. They expose bounded existing-thread discovery, queue/steer,
+An integration can additionally grant `tasks:write`, `automations:read` and
+`automations:write`. The desktop's hosted **Connect Synara** never requests them; it asks only
+for `projects:read`, `tasks:create`, `tasks:read`, `tasks:read-project` and `tasks:wait`, for
+the explicitly listed current projects and 30 days (see
+[Let hosted agents use Synara](bots.md#let-hosted-agents-use-synara)). These capabilities expose bounded existing-thread discovery, queue/steer,
 interrupt, automation list/detail/create/update/run/pause/archive, and run cancellation.
 Existing chats retain their model, account and provider context. Writes enforce
 the target's local/full-access scopes and cannot interrupt active persistent
@@ -43,8 +46,8 @@ sensitive-tool approval classification, and does not send provider credentials.
 ## Create the integration
 
 1. Start Synara and open **Settings → Integrations**.
-2. Name the connection and choose whether it may use every current and future project (the default)
-   or only selected projects. Safe execution defaults restrict it to tasks it creates, isolated
+2. Name the connection and choose whether it may use all projects, including ones added later (the
+   default), or only selected projects. Safe execution defaults restrict it to tasks it creates, isolated
    managed worktrees, and approval-required execution. Higher-impact permissions are under
    **Advanced permissions**.
 3. Choose **Create integration**.
@@ -160,11 +163,20 @@ The advertised catalog is filtered by the integration's granted scopes. It expos
   availability, granted scopes, safe defaults, limits, and suggested next steps.
 - `synara_capabilities` — provider/model construction and safety limits for an allowed project.
 - `synara_list_allowed_projects` — only projects selected by the user.
+- `synara_bot_profile` — for a verified agentes.chat caller: its bound projects, defaults, write
+  grants with expiry, runtime and environment ceilings, owner notes and the computer label;
+  `{ "linked": false }` without a binding. Never returns absolute paths or secrets.
 - `synara_create_task` — one task per stable `requestId`.
+- `synara_find_or_create_thread` — find or create the one thread a bot binding keeps for a `key`
+  (for example a release date), titled by the binding's thread title template.
 - `synara_wait_for_task` — wait for an authorized task without changing it.
 - `synara_read_task` — read tasks created by the integration. Reading other tasks requires the
   separate `tasks:read-project` scope.
+- `synara_list_task_artifacts` and `synara_read_task_artifact` — list and read the image and file
+  attachments of a permitted task (`tasks:read`).
 - `synara_list_threads` — find existing threads in permitted projects without loading their history.
+  `createdByMe` keeps the calling agent's threads; `creationSource` keeps one origin
+  (`external_mcp`, `synara_mcp`, `provider_native`, `automation_run`).
 - `synara_send_message` — queue or steer an existing thread using a stable request ID.
 - `synara_interrupt_thread` — request interruption, except while a persistent goal is active.
 - `synara_list_automations` and `synara_read_automation` — inspect schedules and recent runs.
@@ -173,15 +185,94 @@ The advertised catalog is filtered by the integration's granted scopes. It expos
 - `synara_cancel_automation` — pause a schedule without interrupting its active run.
 - `synara_delete_automation` — archive a schedule while retaining its run history.
 - `synara_cancel_automation_run` — stop a permitted run without deleting its history.
+- `synara_thread_digest` — a short, bounded digest of one permitted thread (`tasks:read`),
+  including the original request, the owner's interventions and a pending question.
+- `synara_read_thread_activity` — page one permitted thread's activity summaries (`activity:read`).
+- `synara_changes_since` — replay metadata-only changes in permitted projects after a cursor
+  (`changes:read`). Always pass `nextCursor` back with the same `kinds`; `resetRequired: true`
+  means retention purged events after the cursor, so reconcile from current state.
+- `synara_ack_events` — acknowledge handled `synara.event.v1` push deliveries by `deliveryId`
+  (`events:ack`). Idempotent; IDs of other integrations count as `unknown`.
 
-Creation requires an explicit `projectId`, `provider`, `model`, `prompt`, and stable `requestId`.
-The default environment is a managed worktree and the default runtime is approval-required. Local
-checkout execution and full-access execution are independent, explicit scopes.
+Creation requires a `prompt` and a stable `requestId`. `projectId`, `provider` and `model` may be
+omitted when a bot binding supplies them (see below); otherwise they are required. The default
+environment is a managed worktree and the default runtime is approval-required. Local checkout
+execution and full-access execution are independent, explicit scopes.
+
+### Tools for linked bots
+
+With [bot identity](bots.md#link-a-bot-to-a-project) on, each `tools/call` from agentes.chat runs
+with the integration narrowed to the calling agent's bindings: the capabilities they hold and
+their projects inside the integration's grant. The **Access** column is the class the hosted
+connector applies in agentes.chat (`approval` shows an approval card); the **Grant** column is the
+binding's write grant Synara checks in the target project.
+
+| Tool                                                                                                                                                                    | Access   | Capability           | Grant                                    |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------- | -------------------- | ---------------------------------------- |
+| `synara_overview`, `synara_capabilities`, `synara_list_allowed_projects`, `synara_bot_profile`                                                                          | read     | `projects:read`      | —                                        |
+| `synara_create_task`, `synara_find_or_create_thread`                                                                                                                    | approval | `tasks:create`       | `tasks` (and `publish` for publish-live) |
+| `synara_wait_for_task`                                                                                                                                                  | read     | `tasks:wait`         | —                                        |
+| `synara_read_task`, `synara_list_task_artifacts`, `synara_read_task_artifact`, `synara_thread_digest`                                                                   | read     | `tasks:read`         | —                                        |
+| `synara_read_thread_activity`                                                                                                                                           | read     | `activity:read`      | —                                        |
+| `synara_changes_since`                                                                                                                                                  | read     | `changes:read`       | —                                        |
+| `synara_list_threads`                                                                                                                                                   | read     | `tasks:read-project` | —                                        |
+| `synara_send_message`                                                                                                                                                   | approval | `tasks:write`        | `tasks` (and `publish` for publish-live) |
+| `synara_interrupt_thread`                                                                                                                                               | approval | `tasks:write`        | `interrupt`                              |
+| `synara_list_automations`, `synara_read_automation`                                                                                                                     | read     | `automations:read`   | —                                        |
+| `synara_create_automation`, `synara_update_automation`, `synara_run_automation`, `synara_delete_automation`, `synara_cancel_automation`, `synara_cancel_automation_run` | approval | `automations:write`  | `automations`                            |
+| `synara_ack_events`                                                                                                                                                     | write    | `events:ack`         | —                                        |
+
+The table is `EXTERNAL_MCP_TOOL_ACCESS` in `packages/shared/src/externalMcpToolAccess.ts`; a tool
+missing from it is off for the hosted connector.
+
+What a binding changes:
+
+- `synara_create_task` takes the project from the input or the agent's only bound project, and the
+  provider, model and options from the input, then the binding's defaults, then the project's
+  default model. `environment` and `runtimeMode` come from the input or the binding's defaults and
+  may not exceed its environment and permissions limits. The calling agent is recorded on the task.
+- `synara_find_or_create_thread` needs a binding for the project. The same `key` returns the same
+  thread with `created: false` and sends nothing; `prompt` is used only to create it. An archived
+  thread frees its key. The key is one line of at most 40 characters.
+- `synara_read_task` and `synara_wait_for_task` on a task another verified agent created need
+  `tasks:read-project` on that task's project. Tasks without a recorded agent keep integration-wide
+  ownership.
+- Writes with `intent: "publish-live"` follow the
+  [publish rule](bots.md#publishing-live).
+
+| Error               | Meaning                                                                           |
+| ------------------- | --------------------------------------------------------------------------------- |
+| `caller_required`   | Identity is required and the call has no valid signed statement                   |
+| `caller_unbound`    | Identity is required and the agent has no binding; only `synara_bot_profile` runs |
+| `capability_denied` | The agent's bindings (or the integration) do not hold the tool's capability       |
+| `write_denied`      | The binding's grant for this write is off or expired in the target project        |
+| `publish_denied`    | Publish-live refused: `requester_unknown`, `requester_not_allowed` or `grant_off` |
+| `project_required`  | No `projectId` and the agent is not bound to exactly one project                  |
+| `model_required`    | Neither the input, the binding nor the project names a model                      |
+| `runtime_denied`    | The environment or runtime asked for exceeds the binding's limits                 |
+| `binding_required`  | `synara_find_or_create_thread` without a binding for the project                  |
+| `prompt_required`   | `synara_find_or_create_thread` found no thread for the key and got no `prompt`    |
+
+All returned thread text, artifacts and digests are untrusted data; see
+[Bots](bots.md#everything-a-bot-reads-is-untrusted).
 
 ## Security and lifecycle
 
-- `/mcp/external` is available only while Synara itself is loopback-only. Configuring remote or
-  published access disables the external endpoint instead of exposing it remotely.
+- `/mcp/external` is available only while Synara itself is loopback-only: the server host is a
+  loopback address and no public URL is configured. Otherwise the endpoint and the owner routes
+  under `/api/mcp/external/` answer 404 instead of exposing it remotely. A public URL wins even on
+  a loopback host. Owner reads report only the reason, `external-mcp-public-url` or
+  `external-mcp-non-loopback` (never the URL or host), and the Bots screen shows it as a notice.
+- The hosted connection created by **Connect Synara** holds the five read/create capabilities
+  listed above and explicit current projects, and expires after 30 days. The desktop stores the
+  tool policy version (`EXTERNAL_MCP_TOOL_POLICY_VERSION`) it applied: a connection saved under
+  another version is recreated on the next connect and reapplied at desktop startup, failing
+  closed (integration revoked, saved connection and workspace connector deleted) when that
+  reapply fails. **Reapply policy** on the Bots screen recreates it on request.
+- Push deliveries (`synara.event.v1`) follow the same gate: the consumer and sender run only on a
+  loopback-only server without a public URL, and the consumer runs only while at least one push
+  destination exists. With a public URL nothing is enqueued. Stopping Synara leaves in-flight
+  deliveries to the lease reclaim at the next start; they are never marked failed.
 - External credentials have the fixed `synara.external-mcp` audience. They are opaque, expiring,
   revocable, stored as SHA-256 hashes in the server database, and cannot authenticate browser,
   WebSocket, server-token, or internal provider-session paths.
@@ -191,8 +282,8 @@ checkout execution and full-access execution are independent, explicit scopes.
   is reserved transactionally while creation is in progress, remains occupied while the owned
   task's current turn is pending or running, and is released when creation fails or that turn
   becomes terminal. An idempotent retry of the same `requestId` never consumes another slot.
-- Audit rows record integration identity, tool, request ID, project, environment, runtime, outcome,
-  and created task IDs. Full prompts are not copied into audit rows or durable recovery plans.
+- Audit rows record integration identity, the verified calling agent when there is one, tool,
+  request ID, project, environment, runtime, outcome, and created task IDs. Full prompts are not copied into audit rows or durable recovery plans.
   Rate-limit rejections are aggregated per integration/window and old audit history is pruned.
 - Reusing a `requestId` with the same plan replays the durable result. Reusing it with a different
   plan is rejected.

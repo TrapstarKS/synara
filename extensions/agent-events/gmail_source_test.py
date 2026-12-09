@@ -63,6 +63,67 @@ class GmailSourceTest(unittest.TestCase):
         self.assertEqual(source.failure_kind(KeyError("me@example.com")), "failed")
         self.assertEqual(source.EXIT_CODES, {"auth_expired": 3, "transient": 4, "not_connected": 5})
 
+    def test_poll_turns_new_history_into_filtered_bounded_bridge_events(self):
+        # Integrated path the bridge consumes: history -> metadata -> filter -> bounded event + cursor.
+        class Session:
+            closed = False
+
+            def close(self):
+                self.closed = True
+
+        session = Session()
+
+        async def google_session(_):
+            return session, {"historyId": "30"}
+
+        messages = {
+            "messages/match": {"threadId": "t1", "labelIds": ["INBOX"], "internalDate": "1700000000000", "snippet": "Build &amp; deploy " + "x" * 20000, "payload": {"headers": [{"name": "From", "value": "CI <alerts@example.com>"}, {"name": "Subject", "value": "Build failed"}]}},
+            "messages/other": {"threadId": "t2", "labelIds": ["INBOX"], "snippet": "hi", "payload": {"headers": [{"name": "From", "value": "alerts@example.com.attacker.test"}, {"name": "Subject", "value": "Build failed"}]}},
+            "messages/deleted": None,
+        }
+
+        def api(_session, resource, _params=None):
+            if resource == "history":
+                return {"history": [{"messagesAdded": [{"message": {"id": "match"}}, {"message": {"id": "other"}}, {"message": {"id": "deleted"}}]}], "historyId": "31"}
+            return messages[resource]
+
+        filters = {"from": ["alerts@example.com"], "labelsAll": ["INBOX"]}
+        with patch.object(source, "google_session", google_session), patch.object(source, "api", api):
+            result = asyncio.run(source.poll({"account": "me@example.com", "cursor": {"historyId": "20", "checkedAt": 1}, "filters": filters}))
+        self.assertTrue(session.closed)
+        self.assertEqual(result["cursor"]["historyId"], "31")
+        self.assertEqual([event["id"] for event in result["events"]], ["match"])
+        event = result["events"][0]
+        # Same field names the Node matcher and delivery envelope read.
+        self.assertEqual({key: event[key] for key in ["threadId", "from", "subject", "labels", "at"]}, {"threadId": "t1", "from": "CI <alerts@example.com>", "subject": "Build failed", "labels": ["INBOX"], "at": "1700000000000"})
+        self.assertTrue(event["snippet"].startswith("Build & deploy"))
+        self.assertLessEqual(len(json.dumps(event, ensure_ascii=False)), 11000)
+
+    def test_first_poll_baselines_without_events(self):
+        class Session:
+            def close(self):
+                pass
+
+        async def google_session(_):
+            return Session(), {"historyId": "40"}
+
+        with patch.object(source, "google_session", google_session), patch.object(source, "api") as api:
+            result = asyncio.run(source.poll({"account": "me@example.com", "filters": {"labelsAll": ["INBOX"]}}))
+        self.assertEqual(result["events"], [])
+        self.assertEqual(result["cursor"]["historyId"], "40")
+        api.assert_not_called()
+
+    def test_stdin_invocation_like_bridge_reports_only_class(self):
+        # The bridge runs `python - <options>` with this file on stdin (docker exec -i); mirror that.
+        account = "private.person@example.com"
+        helper = Path(__file__).with_name("gmail-source.py").read_text(encoding="utf8") + "\n"
+        options = json.dumps({"account": account, "cursor": {"historyId": "1", "checkedAt": 1}, "filters": {"labelsAll": ["INBOX"]}})
+        result = subprocess.run([sys.executable, "-I", "-", options], input=helper, capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, "")
+        self.assertEqual(json.loads(result.stderr), {"error": "failed"})
+        self.assertNotIn(account, result.stderr)
+
     def test_cli_failure_reports_only_class(self):
         # Without the Workspace MCP packages the read fails; output must hold only the class.
         account = "private.person@example.com"

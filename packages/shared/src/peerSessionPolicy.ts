@@ -291,6 +291,22 @@ export const PEER_WS_METHOD_ACCESS = {
   decisionsRemoveResolver: "deny",
   decisionsListRequests: "deny",
   decisionsResolve: "deny",
+  // BOT-96: bot bindings and caller identity are owner-only.
+  serverListExternalMcpBotBindings: "deny",
+  serverUpsertExternalMcpBotBinding: "deny",
+  serverRemoveExternalMcpBotBinding: "deny",
+  serverSetExternalMcpCallerIdentity: "deny",
+  serverRotateExternalMcpCallerSecret: "deny",
+  serverDisableExternalMcpCallerIdentity: "deny",
+  // BOT-37: push destinations are owner-only (URL and secret never leave the owner).
+  serverListExternalMcpPushDestinations: "deny",
+  serverCreateExternalMcpPushDestination: "deny",
+  serverRotateExternalMcpPushDestinationSecret: "deny",
+  serverSetExternalMcpPushDestinationBinding: "deny",
+  serverRemoveExternalMcpPushDestination: "deny",
+  serverReadExternalMcpPushDeliveryStatus: "deny",
+  // BOT-50: same guard as serverReadHostedWorkspace (owner-only hosted workspace reads).
+  serverReadHostedBots: "deny",
 } as const satisfies Record<keyof typeof WS_METHODS, PeerMethodAccess>;
 
 export const PEER_ORCHESTRATION_METHOD_ACCESS = {
