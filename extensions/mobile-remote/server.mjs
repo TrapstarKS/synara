@@ -163,10 +163,25 @@ function deviceFor(req) {
 function cookie(token, age = 90 * 86400) {
   return `${cookieName}=${token}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${age}`;
 }
+// Every computer's UI shares this origin. Keep it out of other sites' frames,
+// leaving same-origin framing for the app's hosted workspace panels.
+const htmlPolicy = "frame-ancestors 'self'; base-uri 'self'; object-src 'none'";
+/** Adds CSP and nosniff to HTML responses; an upstream CSP is kept, so both apply. */
+function secureHeaders(headers) {
+  const type = headers["content-type"] ?? headers["Content-Type"];
+  if (!String(type).includes("text/html")) return headers;
+  const upstream = headers["content-security-policy"];
+  return {
+    ...headers,
+    "content-security-policy": upstream ? [upstream, htmlPolicy].flat() : htmlPolicy,
+    "x-content-type-options": "nosniff",
+  };
+}
 function json(res, status, value, headers = {}) {
   res.writeHead(status, {
     "Content-Type": "application/json",
     "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
     ...headers,
   });
   res.end(JSON.stringify(value));
@@ -303,11 +318,14 @@ function redirect(res, location) {
 }
 function offline(req, res) {
   if (pageRequest(req)) {
-    res.writeHead(503, {
-      "Content-Type": "text/html; charset=utf-8",
-      "Cache-Control": "no-store",
-      "Retry-After": "2",
-    });
+    res.writeHead(
+      503,
+      secureHeaders({
+        "Content-Type": "text/html; charset=utf-8",
+        "Cache-Control": "no-store",
+        "Retry-After": "2",
+      }),
+    );
     return res.end(
       '<!doctype html><html lang="pt-BR"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="refresh" content="2"><title>Synara</title><style>html{color-scheme:light dark;font:16px system-ui}body{display:grid;min-height:90vh;place-items:center;margin:0;background:#101010;color:#ededed}main{max-width:28rem;padding:2rem;text-align:center}p{color:#a1a1a1}a{color:inherit}</style><main><h1>Reconectando ao Synara</h1><p>A conexão com o computador está temporariamente indisponível. Esta tela reconecta automaticamente.</p><a href="/mobile">Escolher outro computador</a></main></html>'.replace(
         "/mobile",
@@ -529,7 +547,10 @@ function proxyPeer(req, res, peer) {
         offline(req, res);
         return;
       }
-      res.writeHead(response.statusCode, { ...response.headers, "cache-control": "no-store" });
+      res.writeHead(
+        response.statusCode,
+        secureHeaders({ ...response.headers, "cache-control": "no-store" }),
+      );
       response.pipe(res);
     },
   );
@@ -575,7 +596,7 @@ async function proxy(req, res) {
     targetUrl,
     { method: req.method, headers: proxyHeaders(req, targetConfig) },
     (response) => {
-      const headers = { ...response.headers, "cache-control": "no-store" };
+      const headers = secureHeaders({ ...response.headers, "cache-control": "no-store" });
       const isHtml =
         String(headers["content-type"]).includes("text/html") && response.statusCode === 200;
       if (!isHtml) {
@@ -638,12 +659,15 @@ const server = http.createServer(async (req, res) => {
       return json(res, 403, { error: "Invalid origin" });
     if (assetMap[url.pathname] && ["GET", "HEAD"].includes(req.method)) {
       const [file, type] = assetMap[url.pathname];
-      res.writeHead(200, {
-        "Content-Type": type,
-        "Cache-Control": "no-store",
-        "X-Content-Type-Options": "nosniff",
-        ...(file === "sw.js" ? { "Service-Worker-Allowed": "/" } : {}),
-      });
+      res.writeHead(
+        200,
+        secureHeaders({
+          "Content-Type": type,
+          "Cache-Control": "no-store",
+          "x-content-type-options": "nosniff",
+          ...(file === "sw.js" ? { "Service-Worker-Allowed": "/" } : {}),
+        }),
+      );
       return res.end(req.method === "HEAD" ? undefined : readFileSync(join(root, "public", file)));
     }
     // These fixed assets are public. Origin enforcement applies to data and actions.
@@ -815,6 +839,11 @@ const server = http.createServer(async (req, res) => {
     }
     const hostMatch = /^\/mobile\/host\/([\w-]{1,64})$/.exec(url.pathname);
     if (hostMatch && req.method === "GET") {
+      // The host cookie steers every later request, so only this origin (or a
+      // typed URL / notification open) may switch it. Old clients omit the header.
+      const site = req.headers["sec-fetch-site"];
+      if (site && site !== "same-origin" && site !== "none")
+        return json(res, 403, { error: "Invalid origin" });
       const id = hostMatch[1];
       if (
         (id === "local" && hub.enabled) ||
