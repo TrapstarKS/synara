@@ -1129,5 +1129,7 @@
   "autoRoutedReason_R9": "Esfuerzo aumentado en este turno",
   "autoRoutedReason_sticky": "Se mantuvo el modelo anterior",
   "autoRoutedReason_fallback": "El enrutador falló, así que se usó el espacio predeterminado",
-  "autoRoutedReason_classifier": "Elegido por el clasificador"
+  "autoRoutedReason_classifier": "Elegido por el clasificador",
+  "remoteFollowUpSendFailed": "No se pudo enviar el mensaje al otro equipo. Revisa la conversación antes de volver a enviarlo.",
+  "remoteFollowUpAttachmentsUnsupported": "Todavía no se pueden enviar adjuntos a otro equipo. Quítalos para enviar."
 }

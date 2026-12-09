@@ -1129,5 +1129,7 @@
   "autoRoutedReason_R9": "本轮提高了推理强度",
   "autoRoutedReason_sticky": "沿用上一个模型",
   "autoRoutedReason_fallback": "路由失败，已使用默认档位",
-  "autoRoutedReason_classifier": "由分类器选择"
+  "autoRoutedReason_classifier": "由分类器选择",
+  "remoteFollowUpSendFailed": "无法将消息发送到另一台电脑。再次发送前请先检查对话。",
+  "remoteFollowUpAttachmentsUnsupported": "暂不支持向另一台电脑发送附件。请移除附件后再发送。"
 }

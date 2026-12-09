@@ -2,7 +2,12 @@
 // transport and NativeApi unchanged; a peer handle owns its own `WsTransport`
 // against the local server's `/peers/<environmentId>/ws` relay. The renderer
 // never sees peer credentials: the relay authenticates on the server side.
-import type { EnvironmentId, NativeApi } from "@synara/contracts";
+import {
+  ORCHESTRATION_WS_METHODS,
+  type ClientOrchestrationCommand,
+  type EnvironmentId,
+  type NativeApi,
+} from "@synara/contracts";
 import { readNativeApi } from "../../nativeApi";
 import { WsTransport, rawSocketUrl } from "../../wsTransport";
 import { getConnectionClients } from "../hosts/connectionClients";
@@ -59,6 +64,26 @@ export const LOCAL_ENVIRONMENT_API: EnvironmentApi = Object.freeze({
   onStateChange: ((...args) =>
     getConnectionClients().execution.onStateChange(...args)) as WsTransport["onStateChange"],
 });
+
+export type EnvironmentDispatchCommand = (
+  command: ClientOrchestrationCommand,
+) => Promise<{ sequence: number }>;
+
+/**
+ * Dispatches an orchestration command to the environment the API belongs to: the window's
+ * NativeApi for local, the peer relay socket for a peer. Null while the local API is not ready.
+ * Sends exactly once; a transport failure reaches the caller and is never re-sent here.
+ */
+export function readEnvironmentDispatchCommand(
+  api: EnvironmentApi,
+): EnvironmentDispatchCommand | null {
+  if (api.kind === "local") {
+    const nativeApi = api.readNativeApi();
+    return nativeApi ? (command) => nativeApi.orchestration.dispatchCommand(command) : null;
+  }
+  return (command) =>
+    api.request<{ sequence: number }>(ORCHESTRATION_WS_METHODS.dispatchCommand, { command });
+}
 
 /**
  * A peer handle whose transport opens on first use, so building one has no side

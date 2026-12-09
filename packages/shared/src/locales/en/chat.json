@@ -1168,5 +1168,7 @@
   "autoRoutedReason_R9": "Effort raised for this turn",
   "autoRoutedReason_sticky": "Kept the previous model",
   "autoRoutedReason_fallback": "Router failed, so the default slot was used",
-  "autoRoutedReason_classifier": "Picked by the classifier"
+  "autoRoutedReason_classifier": "Picked by the classifier",
+  "remoteFollowUpSendFailed": "Couldn't send the message to the other computer. Check the conversation before sending again.",
+  "remoteFollowUpAttachmentsUnsupported": "Attachments can't be sent to another computer yet. Remove them to send."
 }

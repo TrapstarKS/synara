@@ -1,5 +1,6 @@
 import {
   CheckpointRef,
+  CommandId,
   EnvironmentId,
   EventId,
   MessageId,
@@ -23,6 +24,7 @@ import { updateEnvironmentState } from "../storeState";
 import { makeReadModelThread, makeState, makeThread } from "../storeTestFixtures";
 
 import {
+  buildRemoteFollowUpTurnStart,
   resolveChatPeerEnvironmentId,
   scopeChatStoreSelector,
   selectChatEnvironmentState,
@@ -3617,5 +3619,51 @@ describe("chat environment scope", () => {
     const unknown = EnvironmentId.makeUnsafe("env-unknown");
     expect(scopeChatStoreSelector(createThreadSelector(threadId), unknown)(state)).toBeUndefined();
     expect(selectChatEnvironmentState(state, unknown).projects).toEqual([]);
+  });
+});
+
+describe("buildRemoteFollowUpTurnStart", () => {
+  const base = {
+    threadId: ThreadId.makeUnsafe("thread-peer"),
+    runtimeMode: "approval-required" as RuntimeMode,
+    interactionMode: "default" as const,
+    dispatchMode: "queue" as const,
+    commandId: CommandId.makeUnsafe("cmd-1"),
+    messageId: MessageId.makeUnsafe("msg-1"),
+    createdAt: "2026-12-09T00:00:00.000Z",
+  };
+
+  it("builds a text-only turn start that keeps the peer thread's own modes", () => {
+    expect(buildRemoteFollowUpTurnStart({ ...base, text: "  keep going \n" })).toEqual({
+      type: "thread.turn.start",
+      commandId: base.commandId,
+      threadId: base.threadId,
+      message: { messageId: base.messageId, role: "user", text: "keep going", attachments: [] },
+      dispatchMode: "queue",
+      runtimeMode: "approval-required",
+      interactionMode: "default",
+      createdAt: base.createdAt,
+    });
+  });
+
+  it("never carries a model, workspace path or provider option to the peer", () => {
+    const command = buildRemoteFollowUpTurnStart({ ...base, text: "hi", dispatchMode: "steer" });
+    expect(command?.dispatchMode).toBe("steer");
+    expect(Object.keys(command ?? {}).toSorted()).toEqual(
+      [
+        "commandId",
+        "createdAt",
+        "dispatchMode",
+        "interactionMode",
+        "message",
+        "runtimeMode",
+        "threadId",
+        "type",
+      ].toSorted(),
+    );
+  });
+
+  it("sends nothing for blank text", () => {
+    expect(buildRemoteFollowUpTurnStart({ ...base, text: "  \n " })).toBeNull();
   });
 });
