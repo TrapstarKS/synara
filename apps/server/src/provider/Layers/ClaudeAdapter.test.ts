@@ -1,5 +1,5 @@
 import { MixedScheduler, MaxOpsBeforeYield } from "effect/Scheduler";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
@@ -14103,6 +14103,65 @@ describe("ClaudeAdapterLive forkThread", () => {
       Layer.provideMerge(NodeServices.layer),
     );
   }
+
+  it.effect("fork strips trapfast block", () => {
+    const forkedSessionId = "3c1d2e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f";
+    const transcriptDir = path.join(configDir, "projects", "-repo-source");
+    mkdirSync(transcriptDir, { recursive: true });
+    const transcript = path.join(transcriptDir, `${forkedSessionId}.jsonl`);
+    const blocks = `${trapFastMainBlock({ gatewayControlAvailable: false })}\n\n${TRAPFAST_REMINDER_BLOCK}`;
+    const toolResult = {
+      type: "tool_result",
+      tool_use_id: "read-1",
+      content: `${TRAPFAST_REMINDER_BLOCK}\n\nfile text`,
+    };
+    const entries = [
+      {
+        type: "user",
+        uuid: "u1",
+        sessionId: forkedSessionId,
+        message: { role: "user", content: `${blocks}\n\nFirst task` },
+      },
+      {
+        type: "user",
+        uuid: "u2",
+        sessionId: forkedSessionId,
+        message: {
+          role: "user",
+          content: [
+            { type: "text", text: blocks },
+            { type: "image", source: { type: "base64", media_type: "image/png", data: "AA==" } },
+            toolResult,
+          ],
+        },
+      },
+      {
+        type: "assistant",
+        uuid: "a1",
+        sessionId: forkedSessionId,
+        message: { role: "assistant", content: [{ type: "text", text: "Done" }] },
+      },
+    ];
+    writeFileSync(transcript, `${entries.map((entry) => JSON.stringify(entry)).join("\n")}\n`);
+    const layer = makeForkLayer(async () => ({ sessionId: forkedSessionId }));
+
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+      yield* adapter.forkThread!({
+        sourceThreadId: THREAD_ID,
+        threadId: RESUME_THREAD_ID,
+        runtimeMode: "full-access",
+        sourceCwd: "/repo/source",
+        sourceResumeCursor: { threadId: String(THREAD_ID), resume: SOURCE_SESSION_ID },
+      });
+      const lines = readFileSync(transcript, "utf8").split("\n");
+      assert.equal(lines.at(-1), "");
+      const forked = lines.filter((line) => line.length > 0).map((line) => JSON.parse(line));
+      assert.equal(forked[0].message.content, "First task");
+      assert.deepEqual(forked[1].message.content, [entries[1]!.message.content[1], toolResult]);
+      assert.deepEqual(forked[2], entries[2]);
+    }).pipe(Effect.provide(layer));
+  });
 
   it.effect("forks natively from the persisted cursor and drops source uuid pins", () => {
     const forkCalls: Array<{

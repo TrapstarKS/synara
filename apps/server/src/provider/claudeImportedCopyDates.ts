@@ -91,9 +91,14 @@ export async function restoreClaudeImportedCopyDates(input: {
     throw new Error("The native Claude copy did not preserve the expected message provenance.");
   }
   if (!changed) return;
+  await replaceClaudeTranscriptFile(file, updated);
+}
+
+/** Replace a native transcript through a private temporary file and an atomic rename. */
+export async function replaceClaudeTranscriptFile(file: string, contents: string): Promise<void> {
   const temporary = `${file}.${randomUUID()}.tmp`;
   try {
-    await writeFile(temporary, updated, { flag: "wx", mode: 0o600 });
+    await writeFile(temporary, contents, { flag: "wx", mode: 0o600 });
     await rename(temporary, file);
   } finally {
     await rm(temporary, { force: true });
