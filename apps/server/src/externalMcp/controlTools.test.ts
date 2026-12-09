@@ -139,7 +139,6 @@ function harness(
             .slice(0, page.limit),
         ),
     },
-    cursorKey: Effect.succeed(new Uint8Array(32).fill(7)),
     snapshot: {
       getThreadShellById: () => Effect.succeed(Option.some(thread)),
       getShellSnapshot: () =>
