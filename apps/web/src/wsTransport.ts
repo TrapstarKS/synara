@@ -478,6 +478,11 @@ export class RemoteConnectionUnavailableError extends Error {
   }
 }
 
+/** A peer computer's relay on this server (`/peers/<environmentId>/ws`). */
+function isPeerRelayPath(pathname: string): boolean {
+  return /^\/peers\/[^/]+\/ws$/.test(pathname);
+}
+
 /** Bounded so a stalled negotiate falls back to bootstrap instead of hanging. */
 const NEGOTIATE_HTTP_TIMEOUT_MS = 5_000;
 
@@ -498,8 +503,12 @@ export async function negotiateOverHttp(
   // never runs and the transport wedges; the legacy socket path got that
   // backstop for free from the browser's WS handshake timeout. The caller's
   // lifetime signal is composed in so disposal aborts the request too.
-  const remote = new URL(rawSocketUrl(explicitUrl)).pathname.startsWith("/ws/remote/");
-  const deadline = AbortSignal.timeout(remote ? 60_000 : NEGOTIATE_HTTP_TIMEOUT_MS);
+  const pathname = new URL(rawSocketUrl(explicitUrl)).pathname;
+  const remote = pathname.startsWith("/ws/remote/");
+  // A peer's negotiation opens a link through both companions before the remote
+  // answers, so it gets the relayed budget too (DEV-51).
+  const relayed = remote || isPeerRelayPath(pathname);
+  const deadline = AbortSignal.timeout(relayed ? 60_000 : NEGOTIATE_HTTP_TIMEOUT_MS);
   const signal = lifetimeSignal ? AbortSignal.any([lifetimeSignal, deadline]) : deadline;
   let response: Response;
   try {
@@ -1886,7 +1895,9 @@ export class WsTransport {
   private async negotiateCompatibility(): Promise<WsBootstrapNegotiateResult> {
     const httpResult = await negotiateOverHttp(this.explicitUrl, this.lifetime.signal);
     if (httpResult) return httpResult;
-    if (new URL(this.explicitUrl!).pathname.startsWith("/ws/remote/"))
+    // Relayed endpoints serve only the HTTP negotiation, never a bootstrap socket.
+    const pathname = new URL(this.explicitUrl!).pathname;
+    if (pathname.startsWith("/ws/remote/") || isPeerRelayPath(pathname))
       throw new Error("Remote host negotiation unavailable");
     // dispose() may have run while the request was in flight; it captured a
     // null runtime and returned, so building one here would strand it.

@@ -13,7 +13,10 @@ import {
   ProjectId,
   ThreadId,
   type AssistantDeliveryMode,
+  type ClientOrchestrationCommand,
+  type CommandId,
   type EnvironmentId,
+  type MessageId,
   type GitWorktreeSetupPhase,
   type GitWorktreeSetupProgressEvent,
   type ModelSelection,
@@ -2762,4 +2765,35 @@ export function resolveChatThreadControls(
   peerEnvironmentId: EnvironmentId | null,
 ): PeerThreadControlVisibility {
   return peerEnvironmentId === null ? LOCAL_THREAD_CONTROLS : PEER_THREAD_CONTROLS;
+}
+
+// ── Remote follow-up (DEV-50) ────────────────────────────────────────
+
+/**
+ * The `thread.turn.start` a peer chat's composer sends. Text only: no attachments, skills,
+ * mentions or model choice. The peer keeps the thread's own model, runtime and interaction
+ * modes, and its server sanitizes the command (DEV-26/27). The command id is fresh per send.
+ */
+export function buildRemoteFollowUpTurnStart(input: {
+  readonly threadId: ThreadIdType;
+  readonly text: string;
+  readonly runtimeMode: RuntimeMode;
+  readonly interactionMode: ProviderInteractionMode;
+  readonly dispatchMode: "queue" | "steer";
+  readonly commandId: CommandId;
+  readonly messageId: MessageId;
+  readonly createdAt: string;
+}): Extract<ClientOrchestrationCommand, { type: "thread.turn.start" }> | null {
+  const text = input.text.trim();
+  if (text.length === 0) return null;
+  return {
+    type: "thread.turn.start",
+    commandId: input.commandId,
+    threadId: input.threadId,
+    message: { messageId: input.messageId, role: "user", text, attachments: [] },
+    dispatchMode: input.dispatchMode,
+    runtimeMode: input.runtimeMode,
+    interactionMode: input.interactionMode,
+    createdAt: input.createdAt,
+  };
 }

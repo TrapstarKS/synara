@@ -14,10 +14,25 @@
 // (`server.getEnvironment`) over the same link: a different flavor is refused, the
 // first contact records the remote's `environmentId` in the companion, and a later
 // divergence is refused as `identity-mismatch` (DEV-32).
+//
+// `/peers/:environmentId/ws/negotiate` answers the renderer's HTTP negotiation the
+// same way the local `/ws/negotiate` does, but with the remote's answer: the backend
+// opens a short-lived link to the remote's bootstrap socket and asks it itself, so no
+// renderer frame crosses there. Only the feature socket's compatibility query is
+// forwarded on the relay, which lets the remote's `/ws` admit the negotiated session.
 
 import * as FS from "node:fs/promises";
 
-import { ExecutionEnvironmentDescriptor, WS_METHODS } from "@synara/contracts";
+import {
+  type AuthSessionId,
+  ExecutionEnvironmentDescriptor,
+  WS_BOOTSTRAP_METHOD,
+  WS_COMPATIBILITY_QUERY,
+  WS_METHODS,
+  type WsBootstrapNegotiateInput,
+  WsBootstrapNegotiateResult,
+  WsCompatibilityError,
+} from "@synara/contracts";
 import { desktopFlavorFromBundleId } from "@synara/shared/betaFeatures";
 import {
   SYNARA_DESKTOP_BUNDLE_ID_ENV,
@@ -38,11 +53,17 @@ import { ServerConfig } from "./config";
 import { serverEnvironmentChannel } from "./environment/Layers/ServerEnvironment";
 import { upgradeNativeWebSocket } from "./nodeHttpServer";
 import { RemoteSessionRegistryService } from "./remoteSessions/sessionRegistry";
-import { shouldRejectUntrustedRequestOrigin } from "./trustedOrigins";
+import {
+  isTrustedAppOrigin,
+  normalizeCorsOrigin,
+  shouldRejectUntrustedRequestOrigin,
+} from "./trustedOrigins";
+import { parseWsNegotiateSearchParams } from "./wsCompatibility";
 import { type CompanionAdmin, companionDirectory, makeCompanionAdmin } from "./wsPeersRpc";
 import { authenticateRpcWebSocketUpgrade } from "./wsRpc";
 
 export const PEER_BRIDGE_WS_PATH = "/peers/:environmentId/ws";
+export const PEER_BRIDGE_NEGOTIATE_PATH = "/peers/:environmentId/ws/negotiate";
 /** Same env name and header as extensions/mobile-remote/lib/bridge.mjs. */
 export const MOBILE_BRIDGE_SECRET_FILE_ENV = "SYNARA_MOBILE_BRIDGE_SECRET_FILE";
 export const MOBILE_BRIDGE_SECRET_HEADER = "x-synara-bridge-secret";
@@ -52,6 +73,7 @@ export const PEER_BRIDGE_MAX_PAYLOAD = 16 * 1024 * 1024;
 const environmentIdPattern = /^[\w.:-]{1,256}$/;
 const BRIDGE_HANDSHAKE_TIMEOUT_MS = 10_000;
 const IDENTITY_PROBE_TIMEOUT_MS = 10_000;
+const NEGOTIATE_TIMEOUT_MS = 10_000;
 /** Far above any renderer request id, so the probe never collides with one. */
 const IDENTITY_PROBE_REQUEST_ID = "9007199254740991";
 
@@ -149,19 +171,25 @@ export function makeDefaultPeerBridgeTarget(
 }
 
 const decodeEnvironmentDescriptor = Schema.decodeUnknownOption(ExecutionEnvironmentDescriptor);
+const decodeNegotiateResult = Schema.decodeUnknownOption(WsBootstrapNegotiateResult);
+const decodeCompatibilityError = Schema.decodeUnknownOption(WsCompatibilityError);
+
+/** An RPC exit as the remote encoded it; untrusted until decoded. */
+type PeerLinkExit = Readonly<Record<string, unknown>>;
 
 /**
- * Sends one `server.getEnvironment` request over the opened link and waits for its
- * exit. Remote output is untrusted: anything but a well-formed descriptor, a closed
- * link or silence past the deadline is `null`. Listeners are removed before the link
- * is handed to the relay, so no frame of the renderer's session is consumed here.
+ * Sends one RPC request over the opened link and waits for its exit. Remote output is
+ * untrusted: a closed link or silence past the deadline is `null`. Listeners are removed
+ * before the link is handed on, so no frame of the renderer's session is consumed here.
  */
-export function probePeerEnvironment(
+function requestOverPeerLink(
   target: WebSocket,
-  timeoutMs: number = IDENTITY_PROBE_TIMEOUT_MS,
-): Promise<ExecutionEnvironmentDescriptor | null> {
+  tag: string,
+  payload: unknown,
+  timeoutMs: number,
+): Promise<PeerLinkExit | null> {
   return new Promise((resolve) => {
-    const finish = (value: ExecutionEnvironmentDescriptor | null) => {
+    const finish = (value: PeerLinkExit | null) => {
       clearTimeout(timer);
       target.off("message", onMessage);
       target.off("close", onClose);
@@ -181,12 +209,8 @@ export function probePeerEnvironment(
         const message = frame as Record<string, unknown>;
         if (message._tag !== "Exit" || String(message.requestId) !== IDENTITY_PROBE_REQUEST_ID)
           continue;
-        const exit = message.exit as Record<string, unknown> | undefined;
-        finish(
-          exit?._tag === "Success"
-            ? Option.getOrNull(decodeEnvironmentDescriptor(exit.value))
-            : null,
-        );
+        const exit = message.exit;
+        finish(exit && typeof exit === "object" ? (exit as PeerLinkExit) : null);
         return;
       }
     };
@@ -194,15 +218,76 @@ export function probePeerEnvironment(
     target.on("message", onMessage);
     target.once("close", onClose);
     target.send(
-      JSON.stringify({
-        _tag: "Request",
-        id: IDENTITY_PROBE_REQUEST_ID,
-        tag: WS_METHODS.serverGetEnvironment,
-        payload: {},
-        headers: [],
-      }),
+      JSON.stringify({ _tag: "Request", id: IDENTITY_PROBE_REQUEST_ID, tag, payload, headers: [] }),
     );
   });
+}
+
+/**
+ * Sends one `server.getEnvironment` request over the opened link. Anything but a
+ * well-formed descriptor, a closed link or silence past the deadline is `null`.
+ */
+export async function probePeerEnvironment(
+  target: WebSocket,
+  timeoutMs: number = IDENTITY_PROBE_TIMEOUT_MS,
+): Promise<ExecutionEnvironmentDescriptor | null> {
+  const exit = await requestOverPeerLink(target, WS_METHODS.serverGetEnvironment, {}, timeoutMs);
+  return exit?._tag === "Success"
+    ? Option.getOrNull(decodeEnvironmentDescriptor(exit.value))
+    : null;
+}
+
+/** The remote's negotiation verdict, in the shape the local `/ws/negotiate` answers. */
+export type PeerNegotiation =
+  | { readonly status: 200; readonly body: WsBootstrapNegotiateResult }
+  | { readonly status: 426; readonly body: WsCompatibilityError };
+
+/**
+ * Asks the remote's bootstrap socket to negotiate `input`. Its answer is untrusted: only a
+ * well-formed result or a typed compatibility refusal counts, anything else is `null`.
+ */
+export async function negotiateOverPeerLink(
+  target: WebSocket,
+  input: WsBootstrapNegotiateInput,
+  timeoutMs: number = NEGOTIATE_TIMEOUT_MS,
+): Promise<PeerNegotiation | null> {
+  const exit = await requestOverPeerLink(target, WS_BOOTSTRAP_METHOD, input, timeoutMs);
+  if (exit?._tag === "Success") {
+    const result = Option.getOrNull(decodeNegotiateResult(exit.value));
+    return result ? { status: 200, body: result } : null;
+  }
+  if (exit?._tag !== "Failure" || !Array.isArray(exit.cause)) return null;
+  for (const reason of exit.cause as unknown[]) {
+    if (!reason || typeof reason !== "object") continue;
+    const error = Option.getOrNull(
+      decodeCompatibilityError((reason as Record<string, unknown>).error),
+    );
+    if (error) return { status: 426, body: error };
+  }
+  return null;
+}
+
+/**
+ * The companion link for `kind`: the feature socket carries only the renderer's
+ * compatibility query (never its token or anything else), and the bootstrap link
+ * none, since its request is built here.
+ */
+export function peerBridgeLinkUrl(
+  bridgeUrl: string,
+  kind: "feature" | "bootstrap",
+  rendererQuery: URLSearchParams = new URLSearchParams(),
+): string {
+  const url = new URL(bridgeUrl);
+  url.search = "";
+  if (kind === "bootstrap") {
+    url.pathname = `${url.pathname}/bootstrap`;
+    return url.toString();
+  }
+  for (const key of Object.values(WS_COMPATIBILITY_QUERY)) {
+    const value = rendererQuery.get(key);
+    if (value !== null) url.searchParams.set(key, value);
+  }
+  return url.toString();
 }
 
 export type PeerIdentityRefusal =
@@ -320,6 +405,55 @@ function environmentIdParam(params: Readonly<Record<string, string | undefined>>
   }
 }
 
+type PeerAdmission =
+  | { readonly _tag: "Refused"; readonly response: HttpServerResponse.HttpServerResponse }
+  | {
+      readonly _tag: "Admitted";
+      readonly url: URL;
+      readonly authenticated: { readonly sessionId: AuthSessionId } | null;
+      readonly peerId: string;
+      readonly secret: string;
+    };
+
+const refuse = (response: HttpServerResponse.HttpServerResponse): PeerAdmission => ({
+  _tag: "Refused",
+  response,
+});
+
+/** Opens the companion link, mapping a refusal to the status the renderer sees. */
+const acquireBridgeLink = (url: string, secret: string) =>
+  Effect.acquireRelease(
+    Effect.tryPromise(() => openBridgeTarget(url, secret)),
+    (socket) => Effect.sync(() => socket.terminate()),
+  ).pipe(
+    Effect.catch((failure) => {
+      const status = failure.cause instanceof BridgeRefused ? failure.cause.status : 0;
+      return Effect.succeed(
+        status === 404
+          ? HttpServerResponse.text("Unknown computer", { status: 404 })
+          : HttpServerResponse.text("The computer is unreachable", { status: 502 }),
+      );
+    }),
+  );
+
+const sessionFailureResponse = (
+  error: unknown,
+): Effect.Effect<HttpServerResponse.HttpServerResponse> => {
+  if (error instanceof SessionCredentialError)
+    return Effect.succeed(HttpServerResponse.text(error.message, { status: 401 }));
+  if (error instanceof SessionCapacityError)
+    return Effect.succeed(
+      HttpServerResponse.text(error.message, {
+        status: 429,
+        headers: {
+          "Cache-Control": "no-store",
+          "Retry-After": String(error.retryAfterSeconds),
+        },
+      }),
+    );
+  return Effect.succeed(HttpServerResponse.empty());
+};
+
 export const makePeerBridgeRouteLayer = (
   makeTarget: (baseDir: string) => PeerBridgeTarget = (baseDir) =>
     makeDefaultPeerBridgeTarget(baseDir),
@@ -329,58 +463,72 @@ export const makePeerBridgeRouteLayer = (
       const router = yield* HttpRouter.HttpRouter;
       const config = yield* ServerConfig;
       const bridgeTarget = makeTarget(config.baseDir);
+
+      // Same admission for the relay and its negotiation: trusted origin, the local
+      // `/ws` authentication, owner only, then a known computer and this launch's secret.
+      const admitPeer = Effect.gen(function* () {
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        const serverAuth = yield* ServerAuth;
+        const url = HttpServerRequest.toURL(request);
+        if (
+          !url ||
+          shouldRejectUntrustedRequestOrigin({
+            rawOrigin: request.headers.origin,
+            requestOrigin: url.origin,
+            config,
+          })
+        ) {
+          return refuse(HttpServerResponse.text("Forbidden", { status: 403 }));
+        }
+        // Same admission as the local `/ws`; only the owner may cross to another computer.
+        const authenticated = yield* authenticateRpcWebSocketUpgrade({
+          config,
+          legacyToken: url.searchParams.get("token"),
+          request: makeEffectAuthRequest(request),
+          serverAuth,
+          remoteSessions: yield* RemoteSessionRegistryService,
+        }).pipe(Effect.catch(() => Effect.succeed("refused" as const)));
+        if (authenticated === "refused")
+          return refuse(HttpServerResponse.text("Unauthorized", { status: 401 }));
+        if (authenticated && authenticated.role !== "owner")
+          return refuse(HttpServerResponse.text("Forbidden", { status: 403 }));
+
+        const environmentId = environmentIdParam(yield* HttpRouter.params);
+        if (!environmentId) return refuse(HttpServerResponse.text("Not Found", { status: 404 }));
+        const secret = yield* Effect.promise(() => bridgeTarget.readSecret());
+        if (!secret)
+          return refuse(
+            HttpServerResponse.text("The computer bridge is unavailable", { status: 503 }),
+          );
+        const peerId = yield* Effect.promise(() => bridgeTarget.resolvePeerId(environmentId));
+        if (!peerId) return refuse(HttpServerResponse.text("Unknown computer", { status: 404 }));
+        return {
+          _tag: "Admitted",
+          url,
+          authenticated: authenticated ?? null,
+          peerId,
+          secret,
+        } satisfies PeerAdmission as PeerAdmission;
+      });
+
       yield* router.add(
         "GET",
         PEER_BRIDGE_WS_PATH,
         Effect.gen(function* () {
           const request = yield* HttpServerRequest.HttpServerRequest;
-          const serverAuth = yield* ServerAuth;
-          const url = HttpServerRequest.toURL(request);
-          if (
-            !url ||
-            shouldRejectUntrustedRequestOrigin({
-              rawOrigin: request.headers.origin,
-              requestOrigin: url.origin,
-              config,
-            })
-          ) {
-            return HttpServerResponse.text("Forbidden", { status: 403 });
-          }
-          // Same admission as the local `/ws`; only the owner may cross to another computer.
-          const authenticated = yield* authenticateRpcWebSocketUpgrade({
-            config,
-            legacyToken: url.searchParams.get("token"),
-            request: makeEffectAuthRequest(request),
-            serverAuth,
-            remoteSessions: yield* RemoteSessionRegistryService,
-          }).pipe(Effect.catch(() => Effect.succeed("refused" as const)));
-          if (authenticated === "refused")
-            return HttpServerResponse.text("Unauthorized", { status: 401 });
-          if (authenticated && authenticated.role !== "owner")
-            return HttpServerResponse.text("Forbidden", { status: 403 });
-
-          const environmentId = environmentIdParam(yield* HttpRouter.params);
-          if (!environmentId) return HttpServerResponse.text("Not Found", { status: 404 });
-          const secret = yield* Effect.promise(() => bridgeTarget.readSecret());
-          if (!secret)
-            return HttpServerResponse.text("The computer bridge is unavailable", { status: 503 });
-          const peerId = yield* Effect.promise(() => bridgeTarget.resolvePeerId(environmentId));
-          if (!peerId) return HttpServerResponse.text("Unknown computer", { status: 404 });
+          const admission = yield* admitPeer;
+          if (admission._tag === "Refused") return admission.response;
+          const { authenticated, peerId, secret, url } = admission;
 
           const bridge = Effect.scoped(
             Effect.gen(function* () {
               // Opened only after the session check, and before the renderer is
               // upgraded so a refusal stays an HTTP status.
-              const target = yield* Effect.acquireRelease(
-                Effect.tryPromise(() => openBridgeTarget(bridgeTarget.bridgeUrl(peerId), secret)),
-                (socket) => Effect.sync(() => socket.terminate()),
-              ).pipe(Effect.catch((failure) => Effect.succeed(failure.cause)));
-              if (!(target instanceof WebSocket)) {
-                const status = target instanceof BridgeRefused ? target.status : 0;
-                return status === 404
-                  ? HttpServerResponse.text("Unknown computer", { status: 404 })
-                  : HttpServerResponse.text("The computer is unreachable", { status: 502 });
-              }
+              const target = yield* acquireBridgeLink(
+                peerBridgeLinkUrl(bridgeTarget.bridgeUrl(peerId), "feature", url.searchParams),
+                secret,
+              );
+              if (!(target instanceof WebSocket)) return target;
               const refusal = yield* Effect.promise(async () =>
                 checkPeerIdentity(bridgeTarget, peerId, await probePeerEnvironment(target)),
               );
@@ -404,23 +552,45 @@ export const makePeerBridgeRouteLayer = (
                 bridge,
               )
             : yield* bridge;
-        }).pipe(
-          Effect.catch((error: unknown): Effect.Effect<HttpServerResponse.HttpServerResponse> => {
-            if (error instanceof SessionCredentialError)
-              return Effect.succeed(HttpServerResponse.text(error.message, { status: 401 }));
-            if (error instanceof SessionCapacityError)
-              return Effect.succeed(
-                HttpServerResponse.text(error.message, {
-                  status: 429,
-                  headers: {
-                    "Cache-Control": "no-store",
-                    "Retry-After": String(error.retryAfterSeconds),
-                  },
-                }),
+        }).pipe(Effect.catch(sessionFailureResponse)),
+      );
+
+      // The renderer's HTTP negotiation, answered by the remote's bootstrap socket over a
+      // link of its own. Like `/ws/remote/:hostId/ws/negotiate`, no bootstrap socket is
+      // relayed: the request is built here from the parsed query.
+      yield* router.add(
+        "GET",
+        PEER_BRIDGE_NEGOTIATE_PATH,
+        Effect.gen(function* () {
+          const request = yield* HttpServerRequest.HttpServerRequest;
+          const admission = yield* admitPeer;
+          if (admission._tag === "Refused") return admission.response;
+          const { peerId, secret, url } = admission;
+          // Desktop renderers fetch from synara://app, as on the local negotiation route.
+          const origin = normalizeCorsOrigin(request.headers.origin);
+          const headers = {
+            "Cache-Control": "no-store",
+            ...(origin && isTrustedAppOrigin({ origin, requestOrigin: url.origin, config })
+              ? { "Access-Control-Allow-Origin": origin, Vary: "Origin" }
+              : {}),
+          };
+          const input = parseWsNegotiateSearchParams(url.searchParams);
+          if (input instanceof WsCompatibilityError)
+            return HttpServerResponse.jsonUnsafe(input, { status: 426, headers });
+          return yield* Effect.scoped(
+            Effect.gen(function* () {
+              const target = yield* acquireBridgeLink(
+                peerBridgeLinkUrl(bridgeTarget.bridgeUrl(peerId), "bootstrap"),
+                secret,
               );
-            return Effect.succeed(HttpServerResponse.empty());
-          }),
-        ),
+              if (!(target instanceof WebSocket)) return target;
+              const answer = yield* Effect.promise(() => negotiateOverPeerLink(target, input));
+              return answer
+                ? HttpServerResponse.jsonUnsafe(answer.body, { status: answer.status, headers })
+                : HttpServerResponse.text("The computer is unreachable", { status: 502, headers });
+            }),
+          );
+        }).pipe(Effect.catch(sessionFailureResponse)),
       );
     }),
   );

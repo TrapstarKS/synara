@@ -100,6 +100,7 @@ import { resolveInheritedThreadContext } from "~/lib/threadBootstrap";
 import { cn, isMacNavigatorPlatform, newCommandId, newThreadId, randomUUID } from "~/lib/utils";
 import { useEnvironmentApi } from "~/lib/peers/EnvironmentApiProvider";
 import { findPeerEnvironment, useEnvironmentRegistry } from "~/lib/peers/environmentRegistry";
+import { readEnvironmentDispatchCommand } from "~/lib/peers/environmentApi";
 import { retryPeerThreadDetailSync } from "~/lib/peers/PeerEnvironmentSubscriptions";
 import { dispatchThreadSnoozedUntil, resolveSnoozeDeadline } from "~/lib/threadSnooze";
 import {
@@ -117,6 +118,7 @@ import {
   resolveAppModelSelection,
   resolveAssistantDeliveryMode,
   resolveDefaultProviderInstanceId,
+  resolveFollowUpDispatchMode,
   useAppSettings,
 } from "../appSettings";
 import {
@@ -4212,25 +4214,24 @@ export default function ChatView({
   ]);
 
   const onInterrupt = useCallback(async () => {
-    const api = environmentApi.readNativeApi();
-    if (!api || !activeThread) return;
+    // A peer chat stops the turn on that computer, through its relay socket.
+    const dispatchCommand = readEnvironmentDispatchCommand(environmentApi);
+    if (!dispatchCommand || !activeThread) return;
     // A user Stop pauses the waiting queue instead of sending it after the turn.
     const releaseQueueHold = holdQueuedComposerTurnsForStop(activeThread.id);
-    await api.orchestration
-      .dispatchCommand({
-        type: "thread.turn.interrupt",
-        requestedBy: "user",
-        ...(activeThread.usageLimitRecovery && phase !== "running"
-          ? { usageLimitRecoveryId: activeThread.usageLimitRecovery.id }
-          : {}),
-        commandId: newCommandId(),
-        threadId: activeThread.id,
-        createdAt: new Date().toISOString(),
-      })
-      .catch((error: unknown) => {
-        releaseQueueHold();
-        throw error;
-      });
+    await dispatchCommand({
+      type: "thread.turn.interrupt",
+      requestedBy: "user",
+      ...(activeThread.usageLimitRecovery && phase !== "running"
+        ? { usageLimitRecoveryId: activeThread.usageLimitRecovery.id }
+        : {}),
+      commandId: newCommandId(),
+      threadId: activeThread.id,
+      createdAt: new Date().toISOString(),
+    }).catch((error: unknown) => {
+      releaseQueueHold();
+      throw error;
+    });
   }, [environmentApi, activeThread, phase]);
 
   // A rejected interrupt (orchestration dispatch timeout, dead runtime) leaves the
@@ -5132,12 +5133,14 @@ export default function ChatView({
   });
 
   const {
+    onSendRemoteFollowUp,
     onSubmitPlanFollowUp,
     onResumeTurn,
     onEditUserMessage,
     onResumeWorkflowRun,
     onImplementPlanInNewThread,
   } = useChatTurnFollowUps({
+    environmentApi,
     threadId,
     activeThread,
     isServerThread,
@@ -5259,6 +5262,28 @@ export default function ChatView({
         args[0]?.preventDefault();
         return false;
       }
+      if (peerEnvironmentId) {
+        // A peer chat sends its text once, through the peer. Queue drains never send to it:
+        // only a person pressing Send does.
+        args[0]?.preventDefault();
+        if (args[2] !== undefined || !activeThread) return false;
+        if (composerImages.length > 0 || composerFiles.length > 0) {
+          setThreadError(activeThread.id, t("chat:remoteFollowUpAttachmentsUnsupported"));
+          return false;
+        }
+        const threadIdForSend = activeThread.id;
+        const accepted = await onSendRemoteFollowUp({
+          text: composerEditorRef.current?.readSnapshot().value ?? promptRef.current,
+          dispatchMode: resolveFollowUpDispatchMode({
+            behavior: settings.followUpBehavior,
+            hasLiveTurn,
+          }),
+          failureMessage: t("chat:remoteFollowUpSendFailed"),
+          uncertainMessage: t("chat:remoteFollowUpUncertain"),
+        });
+        if (accepted) clearComposerInput(threadIdForSend);
+        return accepted;
+      }
       if (showComposerResume && args[2] === undefined) {
         args[0]?.preventDefault();
         return onResumeTurn();
@@ -5273,12 +5298,24 @@ export default function ChatView({
       return accepted;
     },
     [
+      activeThread,
       claudeSwitchKey,
+      clearComposerInput,
+      composerEditorRef,
+      composerFiles.length,
+      composerImages.length,
+      hasLiveTurn,
       isNativeSubagentMessagingUnavailable,
       isPeerComputerOffline,
       onResumeTurn,
+      onSendRemoteFollowUp,
+      peerEnvironmentId,
+      promptRef,
+      setThreadError,
+      settings.followUpBehavior,
       showComposerResume,
       submitComposerTurn,
+      t,
     ],
   );
   const showClaudeModelSwitchNote =

@@ -1,4 +1,12 @@
-import { EnvironmentId } from "@synara/contracts";
+import {
+  CommandId,
+  EnvironmentId,
+  MessageId,
+  ORCHESTRATION_WS_METHODS,
+  ThreadId,
+  type ClientOrchestrationCommand,
+  type NativeApi,
+} from "@synara/contracts";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -34,6 +42,8 @@ import {
   LOCAL_ENVIRONMENT_API,
   createPeerEnvironmentApi,
   peerEnvironmentSocketUrl,
+  readEnvironmentComposerTurnApi,
+  readEnvironmentDispatchCommand,
   type EnvironmentApi,
   type EnvironmentTransport,
 } from "./environmentApi";
@@ -199,5 +209,98 @@ describe("EnvironmentApiProvider", () => {
       </>,
     );
     expect(outer).toEqual([LOCAL_ENVIRONMENT_API]);
+  });
+});
+
+describe("readEnvironmentDispatchCommand", () => {
+  const interrupt: ClientOrchestrationCommand = {
+    type: "thread.turn.interrupt",
+    requestedBy: "user",
+    commandId: CommandId.makeUnsafe("cmd-interrupt"),
+    threadId: ThreadId.makeUnsafe("thread-peer"),
+    createdAt: "2026-12-09T00:00:00.000Z",
+  };
+
+  it("sends a peer command once over the peer relay, never the window's API", async () => {
+    const transport = fakeTransport();
+    transport.request.mockResolvedValueOnce({ sequence: 7 } as never);
+    const dispatch = readEnvironmentDispatchCommand(
+      createPeerEnvironmentApi(PEER, () => transport),
+    );
+    expect(dispatch).not.toBeNull();
+    await expect(dispatch!(interrupt)).resolves.toEqual({ sequence: 7 });
+    expect(transport.request).toHaveBeenCalledTimes(1);
+    expect(transport.request).toHaveBeenCalledWith(ORCHESTRATION_WS_METHODS.dispatchCommand, {
+      command: interrupt,
+    });
+    expect(localTransport.request).not.toHaveBeenCalled();
+  });
+
+  it("surfaces a peer transport failure without sending again", async () => {
+    const transport = fakeTransport();
+    transport.request.mockRejectedValueOnce(new Error("relay closed"));
+    const dispatch = readEnvironmentDispatchCommand(
+      createPeerEnvironmentApi(PEER, () => transport),
+    );
+    await expect(dispatch!(interrupt)).rejects.toThrow("relay closed");
+    expect(transport.request).toHaveBeenCalledTimes(1);
+  });
+
+  it("uses the window's NativeApi for local and is null until it exists", async () => {
+    const dispatchCommand = vi.fn(async () => ({ sequence: 3 }));
+    const local: EnvironmentApi = {
+      ...LOCAL_ENVIRONMENT_API,
+      readNativeApi: () => ({ orchestration: { dispatchCommand } }) as unknown as NativeApi,
+    };
+    await expect(readEnvironmentDispatchCommand(local)!(interrupt)).resolves.toEqual({
+      sequence: 3,
+    });
+    expect(dispatchCommand).toHaveBeenCalledWith(interrupt);
+    expect(
+      readEnvironmentDispatchCommand({ ...LOCAL_ENVIRONMENT_API, readNativeApi: () => undefined }),
+    ).toBeNull();
+  });
+});
+
+describe("readEnvironmentComposerTurnApi", () => {
+  const turnStart = {
+    type: "thread.turn.start",
+    commandId: CommandId.makeUnsafe("cmd-turn"),
+    threadId: ThreadId.makeUnsafe("thread-peer"),
+    message: {
+      messageId: MessageId.makeUnsafe("msg-turn"),
+      role: "user",
+      text: "hello",
+      attachments: [],
+    },
+    runtimeMode: "approval-required",
+    interactionMode: "default",
+    createdAt: "2026-12-09T00:00:00.000Z",
+  } as const satisfies ClientOrchestrationCommand;
+
+  it("sends and settles a peer turn over the peer relay only", async () => {
+    const transport = fakeTransport();
+    transport.request
+      .mockResolvedValueOnce({ sequence: 4 } as never)
+      .mockResolvedValueOnce({ status: "accepted", sequence: 4 } as never);
+    const turnApi = readEnvironmentComposerTurnApi(createPeerEnvironmentApi(PEER, () => transport));
+    await expect(turnApi!.orchestration.dispatchCommand(turnStart)).resolves.toEqual({
+      sequence: 4,
+    });
+    await expect(
+      turnApi!.orchestration.settleTurnDispatch!({ command: turnStart }),
+    ).resolves.toEqual({ status: "accepted", sequence: 4 });
+    expect(transport.request.mock.calls).toEqual([
+      [ORCHESTRATION_WS_METHODS.dispatchCommand, { command: turnStart }],
+      [ORCHESTRATION_WS_METHODS.settleTurnDispatch, { command: turnStart }],
+    ]);
+    expect(localTransport.request).not.toHaveBeenCalled();
+  });
+
+  it("is the window's NativeApi for local and null until it exists", () => {
+    expect(readEnvironmentComposerTurnApi(LOCAL_ENVIRONMENT_API)).toBe(localNativeApi);
+    expect(
+      readEnvironmentComposerTurnApi({ ...LOCAL_ENVIRONMENT_API, readNativeApi: () => undefined }),
+    ).toBeNull();
   });
 });
