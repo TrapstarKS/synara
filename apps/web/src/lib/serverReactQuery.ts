@@ -1,5 +1,7 @@
 import type {
   ComputerProvisionResult,
+  HostedBotsReadInput,
+  HostedBotsReadResult,
   ProviderKind,
   ServerConfig,
   ServerConsumeCodexResetCreditInput,
@@ -62,6 +64,23 @@ export const serverQueryKeys = {
     ["server", "studioThreadOutputs", threadId] as const,
   computerStatus: () => ["server", "computerStatus"] as const,
   computerAuditHistory: () => ["server", "computerAuditHistory"] as const,
+};
+
+/**
+ * Hosted Bots reads (`server.readHostedBots`). Each view and argument gets its
+ * own key; `all` and the per-connector root invalidate everything below them.
+ */
+export const hostedBotsQueryKeys = {
+  all: ["server", "hostedBots"] as const,
+  connector: (connectorId: string | null) => ["server", "hostedBots", connectorId] as const,
+  overview: (connectorId: string | null) =>
+    ["server", "hostedBots", connectorId, "overview"] as const,
+  conversation: (connectorId: string | null, conversationId: string, before?: string | null) =>
+    ["server", "hostedBots", connectorId, "conversation", conversationId, before ?? null] as const,
+  wikiList: (connectorId: string | null) =>
+    ["server", "hostedBots", connectorId, "wikiList"] as const,
+  wikiPage: (connectorId: string | null, pageId: string) =>
+    ["server", "hostedBots", connectorId, "wikiPage", pageId] as const,
 };
 
 export const serverMutationKeys = {
@@ -729,3 +748,80 @@ export function serverAllProviderUsageQueryOptions(
     },
   });
 }
+
+/**
+ * Matches the server's hosted Bots cache TTL (`HOSTED_BOTS_CACHE_DEFAULT_TTL_MS`),
+ * so a fresh client read never asks for data the server would serve from cache.
+ */
+export const HOSTED_BOTS_STALE_TIME_MS = 5_000;
+
+type HostedBotsView = HostedBotsReadResult["view"];
+type HostedBotsViewData<V extends HostedBotsView> = Extract<
+  HostedBotsReadResult,
+  { view: V }
+>["data"];
+
+async function readHostedBotsView<V extends HostedBotsView>(
+  input: Extract<HostedBotsReadInput, { view: V }>,
+): Promise<HostedBotsViewData<V>> {
+  const result = await ensureNativeApi().server.readHostedBots(input);
+  if (result.view !== input.view) {
+    throw new Error(`Hosted Bots returned "${result.view}" for a "${input.view}" read.`);
+  }
+  return result.data as HostedBotsViewData<V>;
+}
+
+function requireConnectorId(connectorId: string | null): string {
+  if (!connectorId) throw new Error("No hosted Bots connector is configured.");
+  return connectorId;
+}
+
+// Focus refetch stays off: BOT-66 owns visibility-driven refreshes.
+const HOSTED_BOTS_QUERY_DEFAULTS = {
+  staleTime: HOSTED_BOTS_STALE_TIME_MS,
+  refetchOnWindowFocus: false,
+} as const;
+
+export const hostedBotsQueryOptions = {
+  overview: (connectorId: string | null) =>
+    queryOptions({
+      queryKey: hostedBotsQueryKeys.overview(connectorId),
+      queryFn: () =>
+        readHostedBotsView({ view: "overview", connectorId: requireConnectorId(connectorId) }),
+      enabled: connectorId !== null && connectorId !== "",
+      ...HOSTED_BOTS_QUERY_DEFAULTS,
+    }),
+  conversation: (connectorId: string | null, conversationId: string, before?: string | null) =>
+    queryOptions({
+      queryKey: hostedBotsQueryKeys.conversation(connectorId, conversationId, before),
+      queryFn: () =>
+        readHostedBotsView({
+          view: "conversation",
+          connectorId: requireConnectorId(connectorId),
+          conversationId,
+          ...(before ? { before } : {}),
+        }),
+      enabled: connectorId !== null && connectorId !== "",
+      ...HOSTED_BOTS_QUERY_DEFAULTS,
+    }),
+  wikiList: (connectorId: string | null) =>
+    queryOptions({
+      queryKey: hostedBotsQueryKeys.wikiList(connectorId),
+      queryFn: () =>
+        readHostedBotsView({ view: "wikiList", connectorId: requireConnectorId(connectorId) }),
+      enabled: connectorId !== null && connectorId !== "",
+      ...HOSTED_BOTS_QUERY_DEFAULTS,
+    }),
+  wikiPage: (connectorId: string | null, pageId: string) =>
+    queryOptions({
+      queryKey: hostedBotsQueryKeys.wikiPage(connectorId, pageId),
+      queryFn: () =>
+        readHostedBotsView({
+          view: "wikiPage",
+          connectorId: requireConnectorId(connectorId),
+          pageId,
+        }),
+      enabled: connectorId !== null && connectorId !== "",
+      ...HOSTED_BOTS_QUERY_DEFAULTS,
+    }),
+};

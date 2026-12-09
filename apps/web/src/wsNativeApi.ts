@@ -860,6 +860,7 @@ export function createWsNativeApi(): NativeApi {
       refreshExternalMcpPairing: (input: ExternalMcpRefreshPairingInput) =>
         executionRequest(WS_METHODS.serverRefreshExternalMcpPairing, input),
       readHostedWorkspace: (input) => executionRequest(WS_METHODS.serverReadHostedWorkspace, input),
+      readHostedBots: (input) => executionRequest(WS_METHODS.serverReadHostedBots, input),
       listMcpConnectors: () => executionRequest(WS_METHODS.serverListMcpConnectors),
       listMcpConnectorProposals: () => executionRequest(WS_METHODS.serverListMcpConnectorProposals),
       resolveMcpConnectorProposal: (input) =>

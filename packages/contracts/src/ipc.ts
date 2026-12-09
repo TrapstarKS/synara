@@ -1,4 +1,9 @@
-import type { HostedWorkspaceReadInput, HostedWorkspaceOverview } from "./hostedWorkspace";
+import type {
+  HostedBotsReadInput,
+  HostedBotsReadResult,
+  HostedWorkspaceReadInput,
+  HostedWorkspaceOverview,
+} from "./hostedWorkspace";
 import type { DesktopBackgroundUpdateMode } from "./settings";
 import { UiLanguagePreference } from "./uiLocale";
 import type {
@@ -1625,6 +1630,7 @@ export interface NativeApi {
       input: ExternalMcpRefreshPairingInput,
     ) => Promise<ExternalMcpCreateIntegrationResult>;
     readHostedWorkspace: (input: HostedWorkspaceReadInput) => Promise<HostedWorkspaceOverview>;
+    readHostedBots: (input: HostedBotsReadInput) => Promise<HostedBotsReadResult>;
     listMcpConnectors: () => Promise<ReadonlyArray<McpConnector>>;
     listMcpConnectorProposals: () => Promise<ReadonlyArray<McpConnectorProposal>>;
     resolveMcpConnectorProposal: (
