@@ -135,9 +135,10 @@ The verified agent ID is recorded on the audit row and on the tasks it creates.
    (**Agent decides** leaves them to the call). A local environment or full-access
    permissions need the matching capability on the link.
 3. Under **Write access**, turn on only what the agent needs: **Tasks** (create, send),
-   **Interrupt**, **Automations**, **Decisions**. Each grant stays on for 1, 7 or 30 days
-   and then counts as off. **Memory** is stored, but the external memory writes are gated
-   by `memory:write` and an approval card, not by this grant.
+   **Interrupt**, **Automations**, **Memory**, **Decisions**. Each grant stays on for 1, 7
+   or 30 days and then counts as off. A verified agent's memory writes (remember, confirm,
+   forget) need the **Memory** grant in addition to `memory:write` and the approval card;
+   without it they fail with `write_denied`.
 4. Under **Advanced**, set **Thread title** (must contain `{key}`, at most 120
    characters), **Project docs** (up to 20 paths relative to the project root; absolute
    paths and `..` are refused) and **Owner notes** (up to 4,096 characters, which the

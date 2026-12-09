@@ -26,6 +26,7 @@ import type {
   MindServiceError,
   MindServiceShape,
 } from "../mind/Services/MindService.ts";
+import { assertBotWriteGrant, type BotWriteGrantContext } from "./botGrants.ts";
 import { resolveExternalProjectId } from "./projectGrant.ts";
 import type {
   ExternalMcpServiceShape,
@@ -34,6 +35,8 @@ import type {
 
 interface MemoryContext {
   readonly client: ExternalMcpVerifiedClient;
+  /** The verified bot caller; absent or null keeps the integration scope (D-96). */
+  readonly caller?: BotWriteGrantContext["caller"];
   readonly assertActive: () => Effect.Effect<void, GatewayToolError>;
 }
 
@@ -69,7 +72,8 @@ const toResult = (error: unknown) =>
 
 /**
  * Project memory for external bots. Reads (BOT-23): recall and status. Writes
- * (BOT-26): remember, confirm and forget, gated by `memory:write`, classified
+ * (BOT-26): remember, confirm and forget, gated by `memory:write` (and, for a
+ * verified bot caller, the binding's `memory` write grant), classified
  * `approval` in the tool table, journaled with the `external` actor and rate
  * limited per integration; remember never auto-confirms. The project comes
  * from an explicit, grant-checked `projectId` (BOT-22), so no thread or active
@@ -120,6 +124,9 @@ export function makeExternalMemoryTools(deps: {
         context.client,
         args.projectId,
       );
+      // A verified bot also needs the binding's `memory` write grant on this project.
+      if (capability === WRITE_CAPABILITY)
+        yield* assertBotWriteGrant({ caller: context.caller ?? null }, "memory", projectId);
       const input = yield* Schema.decodeUnknownEffect(schema)(
         { ...args, projectId },
         { onExcessProperty: "error" },

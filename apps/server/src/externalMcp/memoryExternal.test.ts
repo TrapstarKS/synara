@@ -1,7 +1,8 @@
-import { MIND_RECALL_HYGIENE_NOTE } from "@synara/contracts";
+import { type ExternalMcpBotWriteGrants, MIND_RECALL_HYGIENE_NOTE } from "@synara/contracts";
 import { Effect } from "effect";
 import { beforeEach, describe, expect, it } from "vitest";
 
+import type { BotWriteGrantContext } from "./botGrants.ts";
 import { EXTERNAL_MEMORY_WRITES_PER_MINUTE, makeExternalMemoryTools } from "./memoryExternal.ts";
 import type { ExternalMcpVerifiedClient } from "./Services/ExternalMcpService.ts";
 
@@ -57,11 +58,13 @@ const call = async (
   args: Record<string, unknown>,
   capabilities: ReadonlyArray<string> = ["memory:read"],
   integrationId?: string,
+  caller?: BotWriteGrantContext["caller"],
 ) => {
   const result = await Effect.runPromise(
     tool!.handler(args, {
       client: client(capabilities, integrationId),
       assertActive: () => Effect.void,
+      ...(caller === undefined ? {} : { caller }),
     }),
   );
   const [content] = result.content;
@@ -167,6 +170,48 @@ describe("external memory tools", () => {
         expect(JSON.stringify(body)).toContain("capability_denied");
       }
       expect(calls).toEqual([]);
+    });
+
+    it("needs the binding's memory grant when a bot caller is verified", async () => {
+      const off = { state: "off", expiresAt: null } as const;
+      const grants = (memory: ExternalMcpBotWriteGrants["memory"]): ExternalMcpBotWriteGrants => ({
+        tasks: off,
+        interrupt: off,
+        automations: off,
+        memory,
+      });
+      const bot = (writeGrants: ExternalMcpBotWriteGrants, projectId = "project-granted") => ({
+        agentId: "agent-bcb",
+        bindings: [{ projectId, writeGrants }] as never,
+      });
+      const byId = { projectId: "project-granted", memoryId: "m1" };
+      const writes = [
+        [remember, { projectId: "project-granted", text: "t", type: "semantic" }],
+        [confirm, byId],
+        [forget, byId],
+      ] as const;
+      const denied = [
+        bot(grants(off)),
+        bot(grants({ state: "on", expiresAt: null }), "project-other"),
+      ];
+      for (const caller of denied)
+        for (const [tool, args] of writes) {
+          const { isError, body } = await call(tool, args, W, undefined, caller);
+          expect(isError).toBe(true);
+          expect(JSON.stringify(body)).toContain("write_denied");
+        }
+      expect(calls).toEqual([]);
+      // Reads never need the grant.
+      expect(
+        (await call(recall, { projectId: "project-granted" }, undefined, undefined, denied[0]))
+          .isError,
+      ).toBe(false);
+      calls.length = 0;
+
+      const granted = bot(grants({ state: "on", expiresAt: null }));
+      for (const [tool, args] of writes)
+        expect((await call(tool, args, W, undefined, granted)).isError).toBe(false);
+      expect(calls).toMatchObject([{ op: "remember" }, { op: "confirm" }, { op: "forget" }]);
     });
 
     it("rate limits writes per integration", async () => {
