@@ -575,6 +575,50 @@ export interface RestartContinuation {
   readonly turnId: TurnId;
 }
 
+/**
+ * Crash-loop cap (D24): boots in a row that may continue one thread's cut turn
+ * before continuation stops. A completed turn or a user message resets it.
+ */
+export const RESTART_CONTINUATION_MAX_ATTEMPTS = 3;
+export const RESTART_CONTINUATION_CAPPED_ACTIVITY_KIND = "restart.continuation.capped";
+
+/** Pure: whether this boot may continue after counting its `attempts`-th try. */
+export function restartContinuationWithinCap(attempts: number): boolean {
+  return attempts <= RESTART_CONTINUATION_MAX_ATTEMPTS;
+}
+
+/**
+ * Pure: the activity a capped thread shows instead of another continuation.
+ * The id derives from the boot so a repeated pass of one boot dedups.
+ */
+export function planRestartContinuationCappedActivity(input: {
+  readonly threadId: ThreadId;
+  readonly turnId: TurnId;
+  readonly attempts: number;
+  readonly bootId: string;
+  readonly now: string;
+}): ThreadActivityAppendCommand {
+  const commandKey = `restart-continuation-capped:${input.bootId}:${input.threadId}`;
+  return {
+    type: "thread.activity.append",
+    commandId: CommandId.makeUnsafe(commandKey),
+    threadId: input.threadId,
+    activity: {
+      id: EventId.makeUnsafe(commandKey),
+      tone: "info",
+      kind: RESTART_CONTINUATION_CAPPED_ACTIVITY_KIND,
+      summary: "Waiting for your message",
+      payload: {
+        detail: `Synara restarted ${input.attempts} times in a row while this chat was running, so it stopped continuing on its own. Send a message to continue.`,
+        attempts: input.attempts,
+      },
+      turnId: input.turnId,
+      createdAt: input.now,
+    },
+    createdAt: input.now,
+  };
+}
+
 const STALE_PENDING_REQUEST_ACTIVITY_KINDS = new Set([
   "provider.approval.respond.failed",
   "provider.user-input.respond.failed",

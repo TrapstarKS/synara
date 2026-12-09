@@ -23,6 +23,7 @@ import {
   type QuitResumeRecord,
   type QuitResumeThread,
 } from "./quitResume.ts";
+import { RESTART_CONTINUATION_CAPPED_ACTIVITY_KIND } from "./startupTurnReconciliation.ts";
 import { OrchestrationEngineService } from "./Services/OrchestrationEngine.ts";
 import { ProjectionPendingInteractionRepository } from "../persistence/Services/ProjectionPendingInteractions.ts";
 import { ProjectionSnapshotQuery } from "./Services/ProjectionSnapshotQuery.ts";
@@ -666,7 +667,7 @@ describe("restart continuation", () => {
         yield* run;
         const recordAttempt = (bootId: string) =>
           recordRestartContinuationAttempt({ ...continuations[0]!, bootId, now: NOW });
-        expect(yield* recordAttempt("boot-1")).toBe(true);
+        expect(yield* recordAttempt("boot-1")).toBe(1);
         const sql = yield* SqlClient.SqlClient;
         return yield* sql<{
           thread_id: string;
@@ -709,6 +710,102 @@ describe("restart continuation", () => {
       }).pipe(Effect.provide(SqlitePersistenceMemory)),
     );
     expect(attempts).toEqual([{ attempts: 3, last_boot_id: "boot-3" }]);
+  });
+
+  it("crash cap stops repeated continuation", async () => {
+    const dispatched: OrchestrationCommand[] = [];
+    // Every boot finds the thread's newest continuation cut again.
+    let thread = makeThread("loop", { latestTurn: makeLatestTurn("cut-1", "interrupted") });
+    const engine = {
+      getReadModel: () => Effect.sync(() => ({ threads: [thread], projects: liveProjects })),
+      dispatch: (command: OrchestrationCommand) =>
+        Effect.sync(() => {
+          dispatched.push(command);
+          return { sequence: dispatched.length };
+        }),
+    };
+    const rows = await Effect.runPromise(
+      Effect.gen(function* () {
+        for (const boot of [1, 2, 3, 4, 5]) {
+          thread = makeThread("loop", {
+            latestTurn: makeLatestTurn(`cut-${boot}`, "interrupted"),
+          });
+          yield* resumeRestartContinuations({
+            continuations: [{ threadId: threadId("loop"), turnId: turnId(`cut-${boot}`) }],
+            quitResumeRecords: [{ kind: "absent" }],
+            continueThreadsAfterRestart: true,
+            bootId: `boot-${boot}`,
+            recordedAt: RECORDED_AT,
+          });
+        }
+        const sql = yield* SqlClient.SqlClient;
+        return yield* sql<{
+          turn_id: string;
+          attempts: number;
+        }>`SELECT turn_id, attempts FROM thread_restart_continuations ORDER BY attempts`;
+      }).pipe(
+        Effect.provideService(OrchestrationEngineService, engine as never),
+        Effect.provide(SqlitePersistenceMemory),
+      ),
+    );
+    expect(dispatched.map((command) => [command.type, command.commandId])).toEqual([
+      ["thread.turn.resume", "restart-continuation:boot-1:loop"],
+      ["thread.turn.resume", "restart-continuation:boot-2:loop"],
+      ["thread.turn.resume", "restart-continuation:boot-3:loop"],
+      ["thread.activity.append", "restart-continuation-capped:boot-4:loop"],
+      ["thread.activity.append", "restart-continuation-capped:boot-5:loop"],
+    ]);
+    expect(dispatched[3]).toMatchObject({
+      activity: {
+        kind: RESTART_CONTINUATION_CAPPED_ACTIVITY_KIND,
+        summary: "Waiting for your message",
+        turnId: "cut-4",
+        payload: { attempts: 4 },
+      },
+    });
+    expect(rows.map((row) => [row.turn_id, row.attempts])).toEqual([
+      ["cut-1", 1],
+      ["cut-2", 2],
+      ["cut-3", 3],
+      ["cut-4", 4],
+      ["cut-5", 5],
+    ]);
+  });
+
+  it("resets the cap after a stable turn", async () => {
+    const counts = await Effect.runPromise(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const attempt = (turn: string, bootId: string, now: string) =>
+          recordRestartContinuationAttempt({
+            threadId: threadId("loop"),
+            turnId: turnId(turn),
+            bootId,
+            now,
+          });
+        const counts: Array<number | null> = [];
+        counts.push(yield* attempt("cut-1", "boot-1", "2026-06-14T10:01:00.000Z"));
+        counts.push(yield* attempt("cut-2", "boot-2", "2026-06-14T10:02:00.000Z"));
+        counts.push(yield* attempt("cut-3", "boot-3", "2026-06-14T10:03:00.000Z"));
+        // The continuation of cut-3 completed: the chain proved stable.
+        yield* sql`
+          INSERT INTO projection_turns (thread_id, turn_id, state, requested_at, completed_at, checkpoint_files_json)
+          VALUES ('loop', 'stable', 'completed', '2026-06-14T10:03:10.000Z', '2026-06-14T10:04:00.000Z', '[]')
+        `;
+        counts.push(yield* attempt("cut-4", "boot-4", "2026-06-14T10:05:00.000Z"));
+        counts.push(yield* attempt("cut-5", "boot-5", "2026-06-14T10:06:00.000Z"));
+        // A user message also starts a fresh chain; the hidden resume request does not.
+        yield* sql`
+          INSERT INTO projection_thread_messages (message_id, thread_id, role, text, is_streaming, created_at, updated_at)
+          VALUES
+            ('turn-resume:evt-1', 'loop', 'user', '', 0, '2026-06-14T10:06:30.000Z', '2026-06-14T10:06:30.000Z'),
+            ('user-1', 'loop', 'user', 'go on', 0, '2026-06-14T10:07:00.000Z', '2026-06-14T10:07:00.000Z')
+        `;
+        counts.push(yield* attempt("cut-6", "boot-6", "2026-06-14T10:08:00.000Z"));
+        return counts;
+      }).pipe(Effect.provide(SqlitePersistenceMemory)),
+    );
+    expect(counts).toEqual([1, 2, 3, 1, 2, 1]);
   });
 
   it("does not continue when the setting is off or nothing was cut", async () => {
