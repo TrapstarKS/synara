@@ -21,6 +21,7 @@ import WorkspaceInitializationMigration from "./Migrations/133_ProjectionTurnsWo
 import SpacesMigration from "./Migrations/079_Spaces.ts";
 import AgentGatewayNoticesMigration from "./Migrations/149_AgentGatewayNotices.ts";
 import ProjectAgentDeliveryAttemptsMigration from "./Migrations/150_ProjectAgentDeliveryAttempts.ts";
+import ProjectionThreadsOrchestraMigration from "./Migrations/158_ProjectionThreadsOrchestra.ts";
 import { SqlitePersistenceMemory } from "./Layers/Sqlite.ts";
 
 const layer = it.layer(Layer.mergeAll(NodeSqliteClient.layerMemory()));
@@ -860,6 +861,7 @@ managedAttachmentsLegacyLayer("managed attachment migration after private migrat
         [173, "ExternalMcpPushDestinations"],
         [174, "ExternalMcpBotBindings"],
         [175, "TodoMissions"],
+        [177, "ProjectionThreadsOrchestra"],
       ]);
 
       const tracker = yield* trackerRows(sql);
@@ -986,6 +988,7 @@ managedAttachmentsLegacyLayer("managed attachment migration after private migrat
           { migration_id: 173, name: "ExternalMcpPushDestinations" },
           { migration_id: 174, name: "ExternalMcpBotBindings" },
           { migration_id: 175, name: "TodoMissions" },
+          { migration_id: 177, name: "ProjectionThreadsOrchestra" },
         ],
       );
       const groupConfigColumns = yield* sql<{ readonly name: string }>`
@@ -1196,6 +1199,7 @@ agentGatewayRetentionLegacyLayer(
           [173, "ExternalMcpPushDestinations"],
           [174, "ExternalMcpBotBindings"],
           [175, "TodoMissions"],
+          [177, "ProjectionThreadsOrchestra"],
         ]);
 
         const columns = yield* sql<{ readonly name: string }>`
@@ -1365,6 +1369,7 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
         [173, "ExternalMcpPushDestinations"],
         [174, "ExternalMcpBotBindings"],
         [175, "TodoMissions"],
+        [177, "ProjectionThreadsOrchestra"],
       ]);
 
       const tracker = yield* trackerRows(sql);
@@ -1475,6 +1480,7 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
           [173, "ExternalMcpPushDestinations"],
           [174, "ExternalMcpBotBindings"],
           [175, "TodoMissions"],
+          [177, "ProjectionThreadsOrchestra"],
         ],
       );
 
@@ -1639,6 +1645,7 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
         [173, "ExternalMcpPushDestinations"],
         [174, "ExternalMcpBotBindings"],
         [175, "TodoMissions"],
+        [177, "ProjectionThreadsOrchestra"],
       ]);
 
       const tracker = yield* trackerRows(sql);
@@ -1745,6 +1752,7 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
           [173, "ExternalMcpPushDestinations"],
           [174, "ExternalMcpBotBindings"],
           [175, "TodoMissions"],
+          [177, "ProjectionThreadsOrchestra"],
         ],
       );
       const preservedSpaces = yield* sql<{ readonly spaceId: string }>`
@@ -2609,6 +2617,37 @@ it.effect("adds hub delivery attempt columns idempotently", () =>
     assert.deepStrictEqual(
       yield* sql`SELECT delivery_attempts FROM project_agent_event_inbox WHERE inbox_id = 'i1'`,
       [{ delivery_attempts: 0 }],
+    );
+  }).pipe(Effect.provide(NodeSqliteClient.layerMemory())),
+);
+
+it.effect("orchestra columns are added idempotently", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* runMigrations({ toMigrationInclusive: 168 });
+    assert.notInclude(yield* tableColumnNames(sql, "projection_threads"), "orchestra_role");
+    yield* sql`INSERT INTO projection_threads (thread_id, project_id, title, created_at, updated_at)
+      VALUES ('old-thread', 'project-1', 'Old thread', '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z')`;
+    const before = yield* sql`SELECT * FROM projection_threads`;
+
+    yield* runMigrations();
+    yield* ProjectionThreadsOrchestraMigration;
+    yield* ProjectionThreadsOrchestraMigration;
+
+    const columns = yield* tableColumnNames(sql, "projection_threads");
+    for (const column of ["orchestra_worker_json", "orchestra_role"]) {
+      assert.strictEqual(columns.filter((name) => name === column).length, 1);
+    }
+    // Old columns untouched; new columns NULL (no backfill).
+    // Explicit column list: a cached `SELECT *` statement would hide new columns.
+    const oldColumns = Object.keys(before[0] ?? {}).join(", ");
+    assert.deepStrictEqual(
+      yield* sql.unsafe(`SELECT ${oldColumns} FROM projection_threads`),
+      before,
+    );
+    assert.deepStrictEqual(
+      yield* sql`SELECT orchestra_worker_json, orchestra_role FROM projection_threads`,
+      [{ orchestra_worker_json: null, orchestra_role: null }],
     );
   }).pipe(Effect.provide(NodeSqliteClient.layerMemory())),
 );
