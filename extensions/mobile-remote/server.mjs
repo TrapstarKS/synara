@@ -973,7 +973,15 @@ server.on("upgrade", async (req, socket, head) => {
     !device ||
     !(events || req.url.startsWith("/ws"))
   ) {
-    socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+    // An expired session answers 401 with its reason, so a computer waits for
+    // its owner to renew instead of treating it as a revocation (D15).
+    const token = !device && readCookie(req, cookieName);
+    const expired = token && state.devices.some((entry) => entry.tokenHash === hash(token));
+    socket.end(
+      expired
+        ? 'HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: 20\r\nConnection: close\r\n\r\n{"reason":"expired"}'
+        : "HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n",
+    );
     return;
   }
   if (events) {
@@ -1120,7 +1128,8 @@ function watchPeer(peer) {
       clearInterval(ping);
       if (link.ws !== ws) return;
       link.online = false;
-      if (link.stopped || link.timer) return;
+      // An expired session only comes back through its owner (D15).
+      if (link.stopped || link.expired || link.timer) return;
       link.timer = setTimeout(() => {
         link.timer = undefined;
         connect();
@@ -1153,15 +1162,28 @@ function watchPeer(peer) {
       if (event) push.enqueue(event);
     });
     ws.on("unexpected-response", (request, response) => {
-      link.unauthorized = [401, 403].includes(response.statusCode);
-      link.error = link.unauthorized
-        ? "Pareie este computador de novo."
-        : [502, 503, 504].includes(response.statusCode)
-          ? "Conexão remota interrompida. Reconectando automaticamente…"
-          : `HTTP ${response.statusCode}`;
-      response.resume();
-      request.destroy();
-      retry();
+      let raw = "";
+      response.setEncoding("utf8");
+      response.on("data", (chunk) => (raw = (raw + chunk).slice(0, 512)));
+      response.once("close", () => {
+        let reason;
+        try {
+          reason = JSON.parse(raw).reason;
+        } catch {}
+        link.unauthorized = [401, 403].includes(response.statusCode);
+        // The issuer says so, or our copy of the term has run out on an issuer
+        // that no longer keeps the session.
+        link.expired = link.unauthorized && (reason === "expired" || peer.expiresAt <= Date.now());
+        link.error = link.expired
+          ? "Sessão vencida. Renove o pareamento deste computador."
+          : link.unauthorized
+            ? "Pareie este computador de novo."
+            : [502, 503, 504].includes(response.statusCode)
+              ? "Conexão remota interrompida. Reconectando automaticamente…"
+              : `HTTP ${response.statusCode}`;
+        request.destroy();
+        retry();
+      });
     });
     ws.on("error", retry);
     ws.on("close", retry);
@@ -1181,6 +1203,9 @@ function upsertPeer(paired) {
       })
     : paired;
   if (!existing) state.peers.push(peer);
+  // Our copy of the issuer's 90-day term (D15); renewing is the owner's call.
+  peer.expiresAt = Date.now() + 90 * 86400_000;
+  delete peer.renew;
   // Pairing by hand lifts the tombstone; sessions it still owed a revoke go now.
   const tombstone = findTombstone(state.tombstones, peer.origin);
   if (tombstone?.bridgeToken) void selfRevoke(tombstone);
@@ -1222,8 +1247,9 @@ async function discoverPeers() {
         known.os = computer.os;
         save();
       }
-      // Never a known computer (even one that answered 401/403) or a tombstone.
-      if (!mayAutoPair(origin, state)) continue;
+      // Never a known computer (even one that answered 401/403 or expired) or
+      // a tombstone, unless its owner asked to renew it here.
+      if (!mayAutoPair(origin, state) && !known?.renew) continue;
       if ((discoveryBackoff.get(origin) ?? 0) > Date.now()) continue;
       discoveryBackoff.set(origin, Date.now() + 10 * 60_000);
       const nonce = secret();
@@ -1415,8 +1441,23 @@ const admin = http.createServer(async (req, res) => {
           name,
           origin,
           online: Boolean(peerLinks.get(id)?.online),
+          expired: Boolean(peerLinks.get(id)?.expired),
         })),
       });
+    // The owner renews an expired computer: discovery asks it again, and that
+    // computer's owner must accept the pending request (DEV-04).
+    if (req.method === "POST" && req.url === "/peers/renew") {
+      const { id } = await body(req);
+      const peer = state.peers.find((entry) => entry.id === id);
+      if (!peer) return json(res, 404, { error: "Unknown computer" });
+      if (!discoveryTimer)
+        return json(res, 409, { error: "Pair this computer again with an owner code." });
+      peer.renew = true;
+      discoveryBackoff.delete(peer.origin);
+      save();
+      void discoverPeers();
+      return json(res, 202, { pending: true });
+    }
     if (req.method === "POST" && req.url === "/peers") {
       const input = await body(req);
       const paired = await pairWithPeer(

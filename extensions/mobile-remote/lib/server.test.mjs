@@ -4,6 +4,7 @@ import http from "node:http";
 import net from "node:net";
 import { once } from "node:events";
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { rm, stat, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -399,8 +400,13 @@ test(
 );
 
 // A companion whose tailnet holds one hub computer that confirms every nonce.
-async function startTailnetCompanion(t) {
+async function startTailnetCompanion(t, seed) {
   const directory = createPrivateFixtureDirectory("synara-mobile-tailnet-pair-");
+  if (seed)
+    await writeFile(
+      join(directory, "state.json"),
+      JSON.stringify({ version: 1, devices: [], outbox: [], checkpoint: null, ...seed }),
+    );
   const hubName = "hub.example.ts.net";
   let verifications = 0;
   const verifier = http.createServer((req, res) => {
@@ -681,5 +687,80 @@ test(
     assert.equal(state.tombstones.length, 1);
     assert.equal(state.tombstones[0].origin, remote.base);
     assert.equal(state.tombstones[0].bridgeToken, peer.bridgeToken, "retried once it is back");
+  },
+);
+
+test(
+  "expired peer is not renewed silently",
+  { timeout: 30_000, skip: process.platform === "win32" && "admin pipe needs the token" },
+  async (t) => {
+    const token = "fixture-expiring-session";
+    const remote = await startTailnetCompanion(t, {
+      devices: [
+        {
+          id: "hub-phone",
+          tokenHash: createHash("sha256").update(token).digest("hex"),
+          kind: "phone",
+          name: "Hub",
+          expiresAt: Date.now() + 1500,
+          preferences: { completed: true, failed: true, approval: true, input: true },
+        },
+      ],
+    });
+    const handshake = (cookie) =>
+      new Promise((resolve, reject) => {
+        const ws = new WebSocket(remote.base.replace("http:", "ws:") + "/mobile/events", {
+          headers: { Cookie: `synara-mobile=${cookie}`, Origin: remote.origin },
+        });
+        ws.on("open", () => {
+          ws.terminate();
+          resolve({ status: 101 });
+        });
+        ws.on("unexpected-response", (request, response) => {
+          let raw = "";
+          response.on("data", (chunk) => (raw += chunk));
+          response.on("end", () => {
+            request.destroy();
+            resolve({ status: response.statusCode, body: raw });
+          });
+        });
+        ws.on("error", reject);
+      });
+    let expired;
+    for (let i = 0; i < 100; i++) {
+      expired = await handshake(token);
+      if (expired.status !== 101) break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    // The issuer tells an expired session (401) from an unknown one (403).
+    assert.deepEqual(expired, { status: 401, body: '{"reason":"expired"}' });
+    assert.equal((await handshake("never-issued")).status, 403);
+
+    // The computer holding that session marks it expired and stops there.
+    const local = await startTailnetCompanion(t, {
+      peers: [
+        {
+          id: "remote",
+          name: "Remote",
+          origin: remote.base,
+          token,
+          expiresAt: Date.now() + 86400_000,
+        },
+      ],
+    });
+    let listed;
+    for (let i = 0; i < 100; i++) {
+      listed = (await local.admin("/peers", "GET")).body.peers[0];
+      if (listed.expired) break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    assert.equal(listed.expired, true, local.output());
+    assert.equal(listed.online, false);
+    const [peer] = (await local.readState()).peers;
+    assert.equal(peer.token, token, "no new session without the owner");
+    assert.equal((await remote.readState()).pendingPeers, undefined, "no renewal request sent");
+    // Off the tailnet, renewing means a new owner code.
+    assert.equal((await local.admin("/peers/renew", "POST", { id: "remote" })).status, 409);
+    assert.equal((await local.admin("/peers/renew", "POST", { id: "nope" })).status, 404);
   },
 );
