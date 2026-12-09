@@ -142,7 +142,9 @@ describe("project agent tool surface", () => {
     expect(hubList?.requiredCapability).toBe("thread:read");
     expect(hubList?.requiresActiveTurn).toBeUndefined();
     for (const tool of tools) {
-      expect(tool.definition.description.length, tool.definition.name).toBeLessThanOrEqual(400);
+      // Proposal tools get the 500-character budget of HMCP-12/13.
+      const budget = tool.definition.name.startsWith("synara_hub_propose_") ? 500 : 400;
+      expect(tool.definition.description.length, tool.definition.name).toBeLessThanOrEqual(budget);
     }
     const context = { callerThreadId: "thread-1" } as unknown as ToolContext;
     const overview = byName.get("synara_project_get_overview")!;
@@ -223,5 +225,63 @@ describe("project agent tool surface", () => {
     );
     expect(JSON.stringify(missing)).toContain("Invalid tool input");
     expect(calls).toHaveLength(1);
+  });
+
+  it("serves synara_hub_propose_create as a turn-bound write that only proposes", async () => {
+    const tool = byName.get("synara_hub_propose_create");
+    expect(tool?.requiredCapability).toBe("thread:write");
+    expect(tool?.requiresActiveTurn).toBe(true);
+    expect(tool?.definition.description).toContain("Nothing is created until the owner accepts");
+    expect(
+      (tool?.definition.inputSchema as { required?: string[] }).required?.slice().sort(),
+    ).toEqual(["requestId", "spec"]);
+
+    const calls: unknown[] = [];
+    const service = {
+      ...stubService,
+      proposeHubChange: (input: unknown) => {
+        calls.push(input);
+        return Effect.succeed({
+          appliedFields: [],
+          proposal: { proposalId: "hub-proposal-1", state: "pending" },
+        });
+      },
+    } as unknown as ProjectAgentServiceShape;
+    const proposeCreate = makeProjectAgentTools({ projectAgent: service }).find(
+      (entry) => entry.definition.name === "synara_hub_propose_create",
+    )!;
+    const spec = {
+      name: "Hub",
+      coordinatorTarget: { provider: "codex", instanceId: "codex", model: "gpt-5" },
+    };
+
+    // A spec over the contract limits never reaches the service.
+    const tooMany = await Effect.runPromise(
+      proposeCreate.handler({ requestId: "r", spec: { ...spec, maxConcurrentWorkers: 9 } }, {
+        callerThreadId: "thread-1",
+      } as unknown as ToolContext),
+    );
+    expect(JSON.stringify(tooMany)).toContain("Invalid tool input");
+    const noRequestId = await Effect.runPromise(
+      proposeCreate.handler({ spec }, { callerThreadId: "thread-1" } as unknown as ToolContext),
+    );
+    expect(JSON.stringify(noRequestId)).toContain("Invalid tool input");
+    expect(calls).toHaveLength(0);
+
+    // Remote peers are flagged so the policy never applies their change directly.
+    const remote = await Effect.runPromise(
+      proposeCreate.handler({ requestId: "r", spec }, {
+        callerThreadId: "thread-1",
+        remoteCaller: {},
+      } as unknown as ToolContext),
+    );
+    expect(JSON.parse((remote.content[0] as { text: string }).text)).toEqual({
+      proposalId: "hub-proposal-1",
+      state: "pending",
+      message: "Review the hub proposal card in Synara.",
+    });
+    expect(calls).toEqual([
+      expect.objectContaining({ kind: "create", requestId: "r", remoteCaller: true }),
+    ]);
   });
 });
