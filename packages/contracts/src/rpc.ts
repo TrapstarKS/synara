@@ -473,6 +473,8 @@ import {
   MindSearchResult,
   MindSetPinnedInput,
   MindUpdateInput,
+  MindCreateInput,
+  MindCreateResult,
 } from "./mind";
 import {
   HostsEnrollmentResult,
@@ -2303,6 +2305,12 @@ export const WsMindUpdateRpc = Rpc.make(WS_METHODS.mindUpdate, {
   error: WsRpcError,
 });
 
+export const WsMindCreateRpc = Rpc.make(WS_METHODS.mindCreate, {
+  payload: MindCreateInput,
+  success: MindCreateResult,
+  error: WsRpcError,
+});
+
 export const WsMindHistoryRpc = Rpc.make(WS_METHODS.mindHistory, {
   payload: MindHistoryInput,
   success: MindHistoryResult,
@@ -2743,6 +2751,7 @@ const WsAutomationMindFeatureRpcGroup = RpcGroup.make(
   WsMindSetPinnedRpc,
   WsMindAffirmRpc,
   WsMindUpdateRpc,
+  WsMindCreateRpc,
   WsMindHistoryRpc,
   WsMindProfileGetRpc,
   WsMindProfileSetRpc,
