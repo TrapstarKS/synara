@@ -71,6 +71,7 @@ function summary(thread) {
   return {
     id: thread.id,
     title: preview(thread.title, 72),
+    projectId: text(thread.projectId) ? thread.projectId : null,
     turn: turn?.turnId ?? null,
     state: turn?.state ?? null,
     approval: thread.hasPendingApprovals === true,
@@ -153,6 +154,8 @@ export function createShellMonitor({
       isSubagent: thread.isSubagent === true || thread.id.startsWith("subagent:"),
     }));
   }
+  // Project titles stay in memory; the next snapshot refills them after a restart.
+  const projects = new Map();
   const pendingCompletions = new Map();
   let stopped = false;
   let serialized = Promise.resolve();
@@ -226,6 +229,20 @@ export function createShellMonitor({
   };
   return {
     checkpoint: () => structuredClone(state),
+    /** Metadata for the phone's thread list: visible top-level threads only. */
+    threads: () =>
+      state.threads
+        .filter((thread) => !thread.archived && !thread.isSubagent)
+        .map((thread) => ({
+          id: thread.id,
+          title: thread.title,
+          projectId: thread.projectId ?? null,
+          project: (thread.projectId && projects.get(thread.projectId)) ?? null,
+          state: thread.state,
+          approval: thread.approval,
+          input: thread.input,
+          updatedAt: thread.updatedAt,
+        })),
     stop() {
       stopped = true;
       for (const threadId of pendingCompletions.keys()) cancelCompletion(threadId);
@@ -299,6 +316,18 @@ export function createShellMonitor({
             await onEvent(eventFor(current, id, kind));
           }
         }
+        if (snapshot) projects.clear();
+        for (const project of snapshot
+          ? Array.isArray(item.snapshot.projects)
+            ? item.snapshot.projects
+            : []
+          : item.kind === "project-upserted"
+            ? [item.project]
+            : [])
+          if (record(project) && text(project.id))
+            projects.set(project.id, preview(project.title, 72));
+        if (item.kind === "project-removed" && text(item.projectId))
+          projects.delete(item.projectId);
         if (item.kind === "thread-removed" && text(item.threadId)) {
           next.delete(item.threadId);
           cancelCompletion(item.threadId);
@@ -566,7 +595,7 @@ export function watchSynara({
     }
   }
   void connect();
-  return () => {
+  const stop = () => {
     stopped = true;
     lifetime.abort();
     clearTimeout(retry);
@@ -575,4 +604,6 @@ export function watchSynara({
     socket?.terminate();
     status("stopped");
   };
+  // Callers keep using the return value as the stop function.
+  return Object.assign(stop, { threads: () => monitor.threads() });
 }

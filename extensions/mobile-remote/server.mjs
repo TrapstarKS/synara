@@ -330,6 +330,73 @@ function peerUrl(peer, path) {
   const route = requested.pathname + requested.search;
   return hub.enabled ? hubPeerUrl(hub.targets, peer.origin, route) : new URL(route, peer.origin);
 }
+const threadStates = new Set(["running", "interrupted", "completed", "error"]);
+const peerText = (value, max) =>
+  typeof value === "string" && value.length > 0 ? value.slice(0, max) : null;
+/** A peer's own thread metadata, fetched with this hub's device session (never a bridge credential). */
+async function peerThreads(peer) {
+  const target = peerUrl(peer, "/mobile/api/threads?scope=local");
+  return new Promise((resolve, reject) => {
+    const request = (target.protocol === "https:" ? https : http).request(
+      target,
+      {
+        headers: {
+          host: new URL(peer.origin).host,
+          origin: peer.origin,
+          accept: "application/json",
+          cookie: `${cookieName}=${peer.token}`,
+        },
+        timeout: 5000,
+      },
+      (response) => {
+        if (response.statusCode !== 200) {
+          response.resume();
+          reject(new Error(`HTTP ${response.statusCode}`));
+          return;
+        }
+        let bytes = 0;
+        const chunks = [];
+        response.on("data", (chunk) => {
+          bytes += chunk.length;
+          if (bytes > 2 * 1024 * 1024) request.destroy(new Error("Peer response too large"));
+          else chunks.push(chunk);
+        });
+        response.on("end", () => {
+          try {
+            const { threads } = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+            if (!Array.isArray(threads)) throw new Error("Invalid peer threads");
+            // Peer output is untrusted: keep typed, bounded metadata only.
+            resolve(
+              threads
+                .slice(0, 2000)
+                .filter(
+                  (thread) =>
+                    peerText(thread?.id, 512) === thread?.id &&
+                    Number.isFinite(Date.parse(thread.updatedAt)),
+                )
+                .map((thread) => ({
+                  id: thread.id,
+                  title: peerText(thread.title, 160) ?? "",
+                  projectId: peerText(thread.projectId, 512),
+                  project: peerText(thread.project, 160),
+                  state: threadStates.has(thread.state) ? thread.state : null,
+                  approval: thread.approval === true,
+                  input: thread.input === true,
+                  updatedAt: String(thread.updatedAt).slice(0, 64),
+                })),
+            );
+          } catch (error) {
+            reject(error);
+          }
+        });
+        response.on("error", reject);
+      },
+    );
+    request.on("timeout", () => request.destroy(new Error("Peer timed out")));
+    request.on("error", reject);
+    request.end();
+  });
+}
 const hostedMcpPath = "/mcp/external";
 const hostedMcpBodyLimit = 1024 * 1024;
 const hostedMcpResponseLimit = 2 * 1024 * 1024;
@@ -752,6 +819,27 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { ok: true }, { "Set-Cookie": cookie(token) });
     }
     const device = deviceFor(req);
+    if (url.pathname === "/mobile/api/threads" && req.method === "GET") {
+      if (!device) return json(res, 401, { error: "Pair this device first." });
+      const local = hub.enabled ? [] : (stopMonitor.threads?.() ?? []);
+      // A peer answers with its own threads only, so hubs never fan out recursively.
+      if (url.searchParams.get("scope") === "local") return json(res, 200, { threads: local });
+      const tag = (computer, threads) =>
+        threads.map((thread) => ({
+          ...thread,
+          computerId: computer.id,
+          computer: computer.name,
+          url: hostUrl(computer.id, `/${encodeURIComponent(thread.id)}`),
+        }));
+      const remote = await Promise.all(
+        state.peers
+          .filter((peer) => peerLinks.get(peer.id)?.online)
+          .map(async (peer) => tag(peer, await peerThreads(peer).catch(() => []))),
+      );
+      const threads = [...tag({ id: "local", name: localName }, local), ...remote.flat()];
+      threads.sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+      return json(res, 200, { threads });
+    }
     if (url.pathname === "/mobile/api/status" && req.method === "GET") {
       const connection = {
         hub: hub.enabled,
