@@ -40,16 +40,27 @@ test("pairing with a peer keeps only its session cookie", async () => {
   const calls = [];
   const peer = await pairWithPeer("https://pc.test:8443/mobile#pair=code", "Windows", {
     fetch: async (url, options) => {
-      calls.push([String(url), options.headers.Origin, JSON.parse(options.body).code]);
-      return new Response("{}", {
-        headers: { "Set-Cookie": "synara-mobile=tok; Path=/; HttpOnly" },
-      });
+      const input = JSON.parse(options.body);
+      calls.push([String(url), options.headers.Origin, input.code, input.bridge]);
+      const headers = new Headers({ "Set-Cookie": "synara-mobile=tok; Path=/; HttpOnly" });
+      headers.append("Set-Cookie", "synara-bridge=btok; Path=/mobile/peer; HttpOnly");
+      return new Response("{}", { headers });
     },
   });
   assert.deepEqual(calls, [
-    ["https://pc.test:8443/mobile/api/pair", "https://pc.test:8443", "code"],
+    ["https://pc.test:8443/mobile/api/pair", "https://pc.test:8443", "code", true],
   ]);
   assert.equal(peer.token, "tok");
+  assert.equal(peer.bridgeToken, "btok");
   assert.equal(peer.origin, "https://pc.test:8443");
   assert.equal(peer.name, "Windows");
+});
+
+test("an older peer without a bridge session keeps only the phone path", async () => {
+  const peer = await pairWithPeer("https://pc.test:8443/mobile#pair=code", "Mac", {
+    fetch: async () =>
+      new Response("{}", { headers: { "Set-Cookie": "synara-mobile=tok; Path=/; HttpOnly" } }),
+  });
+  assert.equal(peer.token, "tok");
+  assert.equal("bridgeToken" in peer, false);
 });
