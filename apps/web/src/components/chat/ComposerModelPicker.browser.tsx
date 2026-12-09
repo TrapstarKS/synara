@@ -1042,3 +1042,42 @@ describe("Claude composer budget suffix", () => {
     },
   );
 });
+
+describe("Claude Auto trigger", () => {
+  it("auto trigger shows last routed model", async () => {
+    const picker = (autoRoutedModel: string | null, compact = false) => (
+      <ComposerModelPicker
+        provider="claudeAgent"
+        model={"auto" as ModelSlug}
+        lockedProvider={null}
+        modelOptionsByProvider={{
+          ...EMPTY_BY_PROVIDER,
+          claudeAgent: [{ slug: "auto" as ModelSlug, name: "Auto" }],
+        }}
+        onProviderModelChange={vi.fn()}
+        threadId={THREAD_ID}
+        modelOptions={undefined}
+        prompt=""
+        onPromptChange={vi.fn()}
+        autoRoutedModel={autoRoutedModel}
+        hideModelLabel={compact}
+      />
+    );
+    const screen = await render(picker(null));
+    const button = page.getByRole("button", { name: "Change model and reasoning" });
+    try {
+      await expect.element(button).toHaveTextContent(/^Auto/u);
+      await expect.element(button).not.toHaveTextContent(/·/u);
+      await screen.rerender(picker("claude-sonnet-4-6"));
+      await expect.element(button).toHaveTextContent(/^Auto · Sonnet 4\.6/u);
+      // A later turn routes elsewhere and the trigger follows.
+      await screen.rerender(picker("claude-opus-4-7"));
+      await expect.element(button).toHaveTextContent(/^Auto · Opus 4\.7/u);
+      // A narrow composer drops the label like any model name; the title keeps it.
+      await screen.rerender(picker("claude-opus-4-7", true));
+      await expect.element(button).toHaveAttribute("title", "Auto · Opus 4.7");
+    } finally {
+      await screen.unmount();
+    }
+  });
+});

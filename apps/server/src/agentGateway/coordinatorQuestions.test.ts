@@ -1025,7 +1025,7 @@ describe("coordinator questions", () => {
     expect((await h.starts(child))[0]!.message.text).toContain('"answerSource":"human"');
   });
 
-  it.each(["stop", "archive", "new-user-message", "cancel-wait"] as const)(
+  it.each(["stop", "archive", "cancel-wait"] as const)(
     "revokes prepared executor answers after coordinator %s",
     async (action) => {
       const h = await harness();
@@ -1055,29 +1055,12 @@ describe("coordinator questions", () => {
             createdAt: h.now(),
           }),
         );
-      else if (action === "archive")
+      else
         await h.run(
           h.engine.dispatch({
             type: "thread.archive",
             commandId: h.commandId(),
             threadId: h.parent,
-          }),
-        );
-      else
-        await h.run(
-          h.engine.dispatch({
-            type: "thread.turn.start",
-            commandId: h.commandId(),
-            threadId: h.parent,
-            message: {
-              messageId: MessageId.makeUnsafe("human-takes-over"),
-              role: "user",
-              text: "Do something else",
-              attachments: [],
-            },
-            runtimeMode: "approval-required",
-            interactionMode: "default",
-            createdAt: h.now(),
           }),
         );
       await h.reload();
@@ -1086,4 +1069,42 @@ describe("coordinator questions", () => {
       expect((await h.run(h.repository.get(questionId)))?.state).toBe("cancelled");
     },
   );
+
+  it("keeps a prepared executor answer after a coordinator user message (D1)", async () => {
+    const h = await harness();
+    const child = h.executors[0]!;
+    const questionId = (
+      await h.call("synara_ask_coordinator", { requestId: "q", question: "Question?" }, child)
+    ).data.questionId as string;
+    await h.finish(child);
+    await h.finish(h.parent);
+    await h.scan();
+    const turn = TurnId.makeUnsafe("coordinator:cancel");
+    await h.activate((await h.starts(h.parent))[0]!, turn);
+    expect(
+      (await h.call("synara_answer_question", { questionId, answer: "Answer" }, h.parent, turn))
+        .response.isError,
+    ).not.toBe(true);
+    await h.run(
+      h.engine.dispatch({
+        type: "thread.turn.start",
+        commandId: h.commandId(),
+        threadId: h.parent,
+        message: {
+          messageId: MessageId.makeUnsafe("human-takes-over"),
+          role: "user",
+          text: "Do something else",
+          attachments: [],
+        },
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+        createdAt: h.now(),
+      }),
+    );
+    await h.reload();
+    await h.scan();
+    await h.scan();
+    expect(await h.starts(child)).toHaveLength(1);
+    expect((await h.run(h.repository.get(questionId)))?.state).not.toBe("cancelled");
+  });
 });

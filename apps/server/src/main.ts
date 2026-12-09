@@ -1,5 +1,8 @@
 import { requestLocalRemoteAccess, saveRemoteInvitation } from "./remotePairing/cli";
-import { setAutoCompactWindowDefaultOverride } from "@synara/shared/model";
+import {
+  setAutoCompactWindowDefaultOverride,
+  setAutoCompactWindowModelDefaults,
+} from "@synara/shared/model";
 import { accountApiIssuer, accountStateDirectory, readAccountFile } from "./accountAuth";
 import { startRemoteBillingPolicy } from "./remoteBillingPolicy";
 import { DEFAULT_ACCOUNT_URL, resolveConfiguredAccountUrl } from "@synara/shared/account";
@@ -714,15 +717,13 @@ const makeServerProgram = (input: CliInput) =>
     const autoCompactDefaultChanges = yield* serverSettings.streamChanges.pipe(
       Stream.toQueue({ capacity: "unbounded" }),
     );
-    setAutoCompactWindowDefaultOverride(
-      (yield* serverSettings.getSettings).claudeDefaultAutoCompactWindow,
-    );
+    const applyAutoCompactDefaults = (settings: ServerSettings) => {
+      setAutoCompactWindowDefaultOverride(settings.claudeDefaultAutoCompactWindow);
+      setAutoCompactWindowModelDefaults(settings.providers.claudeAgent.modelSettings);
+    };
+    applyAutoCompactDefaults(yield* serverSettings.getSettings);
     yield* Stream.fromQueue(autoCompactDefaultChanges).pipe(
-      Stream.runForEach((settings) =>
-        Effect.sync(() =>
-          setAutoCompactWindowDefaultOverride(settings.claudeDefaultAutoCompactWindow),
-        ),
-      ),
+      Stream.runForEach((settings) => Effect.sync(() => applyAutoCompactDefaults(settings))),
       Effect.forkChild,
     );
 

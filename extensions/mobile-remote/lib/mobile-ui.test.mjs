@@ -14,6 +14,10 @@ async function uiScenario({
   statusReader,
   subscriptionReader,
   subscribeResponse,
+  indexedDB,
+  WebSocket,
+  search = "",
+  fetchOverride,
 }) {
   const elements = new Map();
   const writes = [];
@@ -55,7 +59,15 @@ async function uiScenario({
     document: {
       hidden: false,
       getElementById: element,
-      createElement: () => ({ setAttribute() {} }),
+      createElement: () => ({
+        setAttribute() {},
+        append(...children) {
+          this.children = children;
+        },
+        addEventListener(event, handler) {
+          this[`on${event}`] = handler;
+        },
+      }),
       addEventListener(name, handler) {
         handlers[name] = handler;
       },
@@ -70,7 +82,10 @@ async function uiScenario({
     Uint8Array,
     AbortController,
     matchMedia: () => ({ matches: standalone }),
-    location: { hash: "", origin: "https://mobile.test" },
+    location: { hash: "", search, origin: "https://mobile.test", protocol: "https:" },
+    ...(indexedDB ? { indexedDB } : {}),
+    ...(WebSocket ? { WebSocket } : {}),
+    crypto: { randomUUID: () => `id-${++nextTimer}` },
     history: { replaceState() {} },
     navigator: {
       userAgent,
@@ -90,6 +105,10 @@ async function uiScenario({
       },
     },
     fetch: async (url, options) => {
+      if (fetchOverride) {
+        const response = await fetchOverride(url, options);
+        if (response) return response;
+      }
       if (url.endsWith("/subscribe")) {
         writes.push(JSON.parse(options.body));
         if (subscribeResponse) await subscribeResponse();
@@ -392,4 +411,303 @@ test("notification click follows only same-origin links and focuses an existing 
   await click("https://evil.test/steal");
   assert.deepEqual(navigated, ["/task-123", "/mobile"]);
   assert.equal(focused, 2);
+});
+
+test("thread filters combine computer and project and scope project chips", () => {
+  const context = vm.createContext({
+    document: { getElementById: () => ({}), addEventListener() {} },
+    window: { addEventListener() {} },
+    location: { hash: "" },
+    fetch: () => new Promise(() => {}),
+    setTimeout() {},
+    clearTimeout() {},
+    URLSearchParams,
+  });
+  vm.runInContext(
+    readFileSync(new URL("../public/computers.js", import.meta.url), "utf8"),
+    context,
+  );
+  const threads = [
+    { id: "a", computerId: "local", computer: "Mac", project: "synara" },
+    { id: "b", computerId: "win", computer: "PC", project: "synara" },
+    { id: "c", computerId: "win", computer: "PC", project: "site" },
+    { id: "d", computerId: "local", computer: "Mac", project: null },
+  ];
+  const ids = (filters) => [...context.filterThreads(threads, filters)].map((thread) => thread.id);
+  assert.deepEqual(ids({ computer: null, project: null }), ["a", "b", "c", "d"]);
+  assert.deepEqual(ids({ computer: "win", project: null }), ["b", "c"]);
+  assert.deepEqual(ids({ computer: null, project: "synara" }), ["a", "b"]);
+  assert.deepEqual(ids({ computer: "win", project: "synara" }), ["b"]);
+  assert.deepEqual(ids({ computer: "local", project: "site" }), []);
+  const facets = context.threadFacets(threads, null);
+  assert.deepEqual(
+    [...facets.computers].map((entry) => entry.id),
+    ["local", "win"],
+  );
+  assert.deepEqual([...facets.projects], ["site", "synara"]);
+  assert.deepEqual([...context.threadFacets(threads, "local").projects], ["synara"]);
+});
+
+// A minimal IndexedDB with one object store; rows outlive a scenario to model a reload.
+function memoryIndexedDB(rows = new Map()) {
+  const later = (fn) => Promise.resolve().then(fn);
+  const store = {
+    getAll: () => ({ result: [...rows.values()].map((row) => structuredClone(row)) }),
+    put: (item) => (rows.set(item.commandId, structuredClone(item)), { result: item.commandId }),
+    delete: (key) => (rows.delete(key), { result: undefined }),
+    clear: () => (rows.clear(), { result: undefined }),
+  };
+  const db = {
+    close() {},
+    createObjectStore() {},
+    transaction() {
+      const transaction = {
+        objectStore: () => ({
+          ...Object.fromEntries(
+            Object.entries(store).map(([name, operation]) => [
+              name,
+              (...args) => {
+                const request = operation(...args);
+                later(() => transaction.oncomplete?.());
+                return request;
+              },
+            ]),
+          ),
+        }),
+      };
+      return transaction;
+    },
+  };
+  return {
+    rows,
+    open() {
+      const request = { result: db };
+      later(() => {
+        request.onupgradeneeded?.();
+        request.onsuccess?.();
+      });
+      return request;
+    },
+  };
+}
+// Answers the shell subscription with one thread and records every dispatched command.
+function computerSocket(dispatched, { threadId = "thread-1", reply = "Success" } = {}) {
+  return class {
+    constructor(url) {
+      this.url = String(url);
+      Promise.resolve().then(() => this.onopen?.());
+    }
+    send(raw) {
+      const frame = JSON.parse(raw);
+      const answer = (value) =>
+        Promise.resolve().then(() => this.onmessage?.({ data: JSON.stringify(value) }));
+      if (frame.tag === "orchestration.subscribeShell")
+        answer({
+          _tag: "Chunk",
+          requestId: "1",
+          values: [
+            {
+              kind: "snapshot",
+              snapshot: {
+                threads: [
+                  { id: threadId, runtimeMode: "approval-required", interactionMode: "default" },
+                ],
+              },
+            },
+          ],
+        });
+      if (frame.tag === "orchestration.dispatchCommand") {
+        dispatched.push(frame.payload);
+        answer({ _tag: "Exit", requestId: "2", exit: { _tag: reply } });
+      }
+    }
+    close() {}
+  };
+}
+const negotiation = async (url) =>
+  url.startsWith("/ws/negotiate")
+    ? { ok: true, json: async () => ({ negotiatedRevision: 3, serverInstanceId: "server-1" }) }
+    : undefined;
+const offline = async (url) => {
+  if (url.startsWith("/ws/negotiate") || url.endsWith("/status")) throw new TypeError("offline");
+};
+const settle = async (flush) => {
+  for (let index = 0; index < 20; index++) await flush();
+};
+
+test("offline queue survives reload and leaves once on reconnect", async () => {
+  const database = memoryIndexedDB();
+  const writing = await uiScenario({
+    indexedDB: database,
+    search: "?reply=thread-1",
+    fetchOverride: offline,
+  });
+  assert.equal(writing.elements.get("reply-form").hidden, false);
+  writing.context.document.getElementById("reply-text").value = "  continue with the tests  ";
+  await writing.clicks["reply-form:submit"]({ preventDefault() {}, submitter: {} });
+  await settle(writing.flush);
+  const [queued] = database.rows.values();
+  assert.equal(database.rows.size, 1);
+  assert.equal(queued.text, "continue with the tests");
+  assert.equal(queued.threadId, "thread-1");
+  assert.equal(queued.host, "local");
+  assert.match(writing.elements.get("message").textContent, /Sem conexão/);
+
+  // Reload while still offline: the entry is still there and marked pending.
+  const reloaded = await uiScenario({ indexedDB: database, fetchOverride: offline });
+  await settle(reloaded.flush);
+  assert.equal(reloaded.elements.get("outbox-section").hidden, false);
+  assert.equal(reloaded.elements.get("outbox-state").textContent, "1 pendente");
+  assert.equal(database.rows.size, 1);
+
+  // Reconnect: the same commandId is dispatched once, with the thread's own modes.
+  const dispatched = [];
+  const online = await uiScenario({
+    indexedDB: database,
+    WebSocket: computerSocket(dispatched),
+    fetchOverride: negotiation,
+  });
+  await settle(online.flush);
+  await online.poll();
+  await settle(online.flush);
+  assert.equal(dispatched.length, 1);
+  assert.equal(dispatched[0].type, "thread.turn.start");
+  assert.equal(dispatched[0].commandId, queued.commandId);
+  assert.equal(dispatched[0].message.messageId, queued.messageId);
+  assert.deepEqual(dispatched[0].message.attachments, []);
+  assert.equal(dispatched[0].runtimeMode, "approval-required");
+  assert.equal(database.rows.size, 0);
+  assert.equal(online.elements.get("outbox-section").hidden, true);
+});
+
+test("a refused follow-up waits for a manual resend and other computers keep their queue", async () => {
+  const database = memoryIndexedDB();
+  const base = { threadId: "thread-1", text: "hi", createdAt: "2026-12-09T00:00:00.000Z" };
+  database.rows.set("a", { ...base, commandId: "a", messageId: "m-a", host: "local" });
+  database.rows.set("b", { ...base, commandId: "b", messageId: "m-b", host: "windows" });
+  const dispatched = [];
+  const result = await uiScenario({
+    indexedDB: database,
+    WebSocket: computerSocket(dispatched, { reply: "Failure" }),
+    fetchOverride: negotiation,
+  });
+  await settle(result.flush);
+  await result.poll();
+  await settle(result.flush);
+  assert.equal(dispatched.length, 1);
+  assert.equal(database.rows.get("a").failed, "O computador recusou a mensagem.");
+  assert.equal(database.rows.get("b").failed, undefined);
+  await result.clicks["outbox-retry:click"]({ preventDefault() {}, currentTarget: {} });
+  await settle(result.flush);
+  assert.equal(dispatched.length, 2);
+  assert.equal(dispatched[1].commandId, "a");
+});
+
+test("logout clears the offline queue", async () => {
+  const database = memoryIndexedDB();
+  database.rows.set("a", {
+    commandId: "a",
+    messageId: "m-a",
+    threadId: "thread-1",
+    host: "local",
+    text: "hi",
+    createdAt: "2026-12-09T00:00:00.000Z",
+  });
+  const result = await uiScenario({
+    indexedDB: database,
+    initialStatus: { monitor: { state: "offline" } },
+  });
+  await settle(result.flush);
+  assert.equal(database.rows.size, 1);
+  result.setStatus({ paired: false });
+  await result.clicks["logout:click"]({ preventDefault() {}, currentTarget: {} });
+  await settle(result.flush);
+  assert.equal(database.rows.size, 0);
+});
+
+test("an offline conversation link opens the cached shell as a reply target", async () => {
+  const handlers = {};
+  const cached = new Map([["/mobile", { cached: true }]]);
+  let network = false;
+  const context = vm.createContext({
+    URL,
+    Response: {
+      redirect: (url, code) => ({ redirect: url, code }),
+      error: () => ({ error: true }),
+    },
+    caches: {
+      match: async (path) => cached.get(path),
+      open: async () => ({
+        addAll: async () => {},
+        put: async (path, value) => cached.set(path, value),
+      }),
+    },
+    fetch: async () => {
+      if (!network) throw new TypeError("offline");
+      return { ok: true, type: "basic", clone: () => ({ fresh: true }) };
+    },
+    self: {
+      location: { origin: "https://mobile.test" },
+      addEventListener: (name, handler) => {
+        handlers[name] = handler;
+      },
+    },
+  });
+  vm.runInContext(readFileSync(new URL("../public/sw.js", import.meta.url), "utf8"), context);
+  async function navigate(path, mode = "navigate") {
+    let response;
+    handlers.fetch({
+      request: { url: "https://mobile.test" + path, method: "GET", mode },
+      respondWith: (value) => {
+        response = value;
+      },
+    });
+    return response;
+  }
+  assert.deepEqual(await navigate("/task-123"), {
+    redirect: "/mobile?reply=task-123",
+    code: 302,
+  });
+  assert.deepEqual(await navigate("/mobile?reply=task-123"), { cached: true });
+  assert.equal(await navigate("/api/attachments/x", "cors"), undefined);
+  network = true;
+  const live = await navigate("/mobile");
+  assert.equal(live.ok, true);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(cached.get("/mobile"), { fresh: true });
+});
+
+test("close push shows nothing and closes only alerts of the read thread", async () => {
+  const handlers = {};
+  const closed = [];
+  let shown = 0;
+  const alert = (tag) => ({ tag, close: () => closed.push(tag) });
+  const context = vm.createContext({
+    URL,
+    self: {
+      location: { origin: "https://mobile.test" },
+      registration: {
+        showNotification: async () => shown++,
+        getNotifications: async () => [
+          alert("synara:task-1:completed"),
+          alert("synara:task-1:approval"),
+          alert("synara:task-12:completed"),
+        ],
+      },
+      addEventListener: (name, handler) => {
+        handlers[name] = handler;
+      },
+    },
+  });
+  vm.runInContext(readFileSync(new URL("../public/sw.js", import.meta.url), "utf8"), context);
+  let work;
+  handlers.push({
+    data: { json: () => ({ close: "synara:task-1:" }) },
+    waitUntil: (promise) => {
+      work = promise;
+    },
+  });
+  await work;
+  assert.equal(shown, 0);
+  assert.deepEqual(closed, ["synara:task-1:completed", "synara:task-1:approval"]);
 });

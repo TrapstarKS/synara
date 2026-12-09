@@ -24,7 +24,7 @@ import { useState, type ReactNode } from "react";
 import type { FastModeNotice } from "~/lib/fastModeState";
 import { cn } from "~/lib/utils";
 import { Input } from "../ui/input";
-import { type ProviderOptions } from "../../providerModelOptions";
+import { isClaudeAutoModel, type ProviderOptions } from "../../providerModelOptions";
 import { MenuRadioGroup, MenuRadioItem, MenuSub, MenuSubTrigger } from "../ui/menu";
 import { ComposerEffortSliderCard } from "./ComposerEffortSliderCard";
 import { ComposerPickerMenuSubPopup } from "./ComposerPickerMenuPopup";
@@ -51,6 +51,7 @@ function TraitRow(props: {
   value: string;
   options: ReadonlyArray<{ value: string; label: string; isDefault?: boolean }>;
   disabled?: boolean;
+  ariaLabel?: string;
   onValueChange: (value: string) => void;
   /** Extra submenu content below the options (custom input, warnings). */
   footer?: ReactNode;
@@ -60,7 +61,10 @@ function TraitRow(props: {
   const [open, setOpen] = useState(false);
   return (
     <MenuSub open={open} onOpenChange={setOpen}>
-      <MenuSubTrigger disabled={props.disabled ?? false}>
+      <MenuSubTrigger
+        disabled={props.disabled ?? false}
+        {...(props.ariaLabel ? { "aria-label": props.ariaLabel } : {})}
+      >
         <span className="flex min-w-0 flex-1 items-center justify-between gap-3">
           <span className="truncate">{props.label}</span>
           <span className={cn("truncate", COMPOSER_MUTED_ACCENT_TEXT_CLASS_NAME)}>
@@ -229,6 +233,20 @@ export function ComposerModelPickerTraitRows(props: {
           }
           commitTrait(plan.patch);
         }}
+      />,
+    );
+  } else if (isClaudeAutoModel(provider, model)) {
+    // Auto routes effort per turn, so the row only reports it.
+    rows.push(
+      <TraitRow
+        key="effort"
+        label={t("chat:traitsPicker_effort")}
+        value="auto"
+        valueLabel={t("chat:traitsPicker_effortAuto")}
+        ariaLabel={t("chat:traitsPicker_effortAutoLocked")}
+        disabled
+        options={[]}
+        onValueChange={() => {}}
       />,
     );
   }

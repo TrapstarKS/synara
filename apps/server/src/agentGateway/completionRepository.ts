@@ -3,6 +3,7 @@ import { Effect } from "effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
 import { PROVIDER_RUNTIME_INGESTION_CONSUMER } from "../persistence/Services/ProviderRuntimeEvents.ts";
+import { makeNoticeRepository } from "./noticeRepository.ts";
 import { renderThreadResultData } from "./threadSummary.ts";
 
 export interface GatewayCompletionRow {
@@ -28,6 +29,7 @@ export interface GatewayCompletionWake {
 /** Durable outbox and provider-send assignments, sharing the command ledger's transaction. */
 export const makeCompletionRepository = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
+  const notices = yield* makeNoticeRepository;
   const isOutputSettled = (childThreadId: string) =>
     sql<{ count: number }>`
     SELECT count(*) AS count FROM provider_runtime_events
@@ -153,6 +155,7 @@ export const makeCompletionRepository = Effect.gen(function* () {
       Effect.gen(function* () {
         const completed = yield* settle;
         if (completed) {
+          yield* notices.settle(eventSequence, accepted);
           yield* sql`UPDATE agent_gateway_completions
           SET context_consumed = ${accepted ? 1 : 0},
               context_event_sequence = ${accepted ? eventSequence : null}

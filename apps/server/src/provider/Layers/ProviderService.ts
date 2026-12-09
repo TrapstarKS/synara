@@ -121,6 +121,7 @@ import { settleConcurrentTeardowns } from "../settleConcurrentTeardowns.ts";
 import {
   makeProviderRuntimeEventPumpHealthRegistry,
   runProviderRuntimeEventPump,
+  scrubRuntimeEventStreamSecrets,
 } from "../providerRuntimeEventPump.ts";
 import {
   AGENT_GATEWAY_CREDENTIAL_ROTATION_REQUIRED,
@@ -128,6 +129,10 @@ import {
 } from "../../agentGateway/sessionLease.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
 import { ServerSecretStore } from "../../auth/Services/ServerSecretStore.ts";
+import {
+  SecretValueRegistry,
+  type SecretValueRegistryShape,
+} from "../../secrets/secretValueRegistry.ts";
 import { ServerConfig } from "../../config.ts";
 import { transferNativeAccountContinuation } from "../nativeAccountContinuation.ts";
 import {
@@ -167,6 +172,8 @@ export interface ProviderServiceLiveOptions {
   /** Test override for supervised event retry timing. */
   readonly runtimeEventRetryBaseDelayMs?: number;
   readonly runtimeEventRetryMaxDelayMs?: number;
+  /** Masks known secret values in adapter output before it is journaled (#267). */
+  readonly secretRegistry?: SecretValueRegistryShape;
   /** See ProviderRuntimeEventPumpOptions.deltaCoalesceWindowMs. Off unless set. */
   readonly runtimeEventDeltaCoalesceWindowMs?: number;
   /** Server-authoritative start gate. Omit only in isolated tests and embedded callers. */
@@ -2808,7 +2815,10 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
     yield* Effect.forEach(adapters, (adapter) =>
       runProviderRuntimeEventPump({
         provider: adapter.provider,
-        stream: adapter.streamEvents,
+        stream:
+          options?.secretRegistry === undefined
+            ? adapter.streamEvents
+            : scrubRuntimeEventStreamSecrets(adapter.streamEvents, options.secretRegistry),
         batchAssistantText:
           options?.persistRuntimeEvent !== undefined &&
           adapter.runtimeEventDelivery === "fresh-ids-once",
@@ -6410,7 +6420,9 @@ export function makeDurableProviderServiceLive(options?: ProviderServiceLiveOpti
     ProviderService,
     Effect.gen(function* () {
       const runtimeEvents = yield* ProviderRuntimeEventRepository;
+      const secretRegistry = yield* SecretValueRegistry;
       return yield* makeProviderService({
+        secretRegistry,
         // Each streamed delta costs a journal row and an engine transaction;
         // with many agents streaming that saturated the event loop. 100 ms
         // caps each item at ~10 updates/s, which still reads as live text.

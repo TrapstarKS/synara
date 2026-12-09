@@ -1,5 +1,5 @@
 // Owns updater admission and progress policy; package lanes must never replace one another.
-import type { DesktopUpdateState } from "@synara/contracts";
+import type { DesktopBackgroundUpdateMode, DesktopUpdateState } from "@synara/contracts";
 import type { SynaraDesktopFlavor } from "@synara/shared/desktopIdentity";
 
 export type DownloadProgressSample = {
@@ -304,5 +304,25 @@ export function shouldAcceptAvailableUpdate(input: {
     isUpdateVersionAllowedForFlavor(input.version, input.flavor) &&
     isUpdateVersionNewer(input.currentVersion, input.version) &&
     updateFilesMatchRuntimeArch(input.info, input.platform, input.arch)
+  );
+}
+
+// UPD-32: the renderer mirrors the server setting; anything unexpected is "off".
+// Available updates already download in the background in every mode, so only
+// "download-and-install-on-quit" changes behavior.
+export function parseDesktopBackgroundUpdateMode(value: unknown): DesktopBackgroundUpdateMode {
+  return value === "download" || value === "download-and-install-on-quit" ? value : "off";
+}
+
+// Installs only on a user quit that proved no chat is running; an unknown count fails closed.
+export function shouldInstallUpdateOnQuit(input: {
+  readonly mode: DesktopBackgroundUpdateMode;
+  readonly status: DesktopUpdateState["status"];
+  readonly runningCount: number | null;
+}): boolean {
+  return (
+    input.mode === "download-and-install-on-quit" &&
+    input.status === "downloaded" &&
+    input.runningCount === 0
   );
 }

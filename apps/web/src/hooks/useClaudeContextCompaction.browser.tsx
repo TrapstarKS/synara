@@ -76,6 +76,7 @@ describe("useClaudeContextCompaction", () => {
       });
       expect(actions.onAccepted).toHaveBeenCalledExactlyOnceWith(threadId);
       expect(actions.onFailure).not.toHaveBeenCalled();
+      expect(mocks.toast).not.toHaveBeenCalled();
     } finally {
       await hook.unmount();
     }
@@ -96,6 +97,9 @@ describe("useClaudeContextCompaction", () => {
       const first = hook.result.current.compact();
       expect(await hook.result.current.compact()).toBe(false);
       expect(mocks.dispatchCommand).toHaveBeenCalledTimes(1);
+      expect(mocks.toast).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ description: "Compaction is already being requested." }),
+      );
       release?.();
       expect(await first).toBe(true);
     } finally {
@@ -129,6 +133,9 @@ describe("useClaudeContextCompaction", () => {
       );
       expect(await hook.result.current.compact()).toBe(false);
       expect(mocks.dispatchCommand).not.toHaveBeenCalled();
+      expect(mocks.toast).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ description: "Choose how to resume the held message above." }),
+      );
     } finally {
       await hook.unmount();
     }
@@ -187,9 +194,14 @@ describe("useClaudeContextCompaction", () => {
     }
   });
 
-  it.each(["approval", "question", "background", "active-turn"] as const)(
-    "rechecks newly arrived %s work before dispatch",
-    async (kind) => {
+  it.each([
+    ["approval", "Resolve the pending request before compacting."],
+    ["question", "Resolve the pending request before compacting."],
+    ["background", "Wait for background tasks to finish before compacting."],
+    ["active-turn", "Wait for Claude to finish before compacting."],
+  ] as const)(
+    "rechecks newly arrived %s work before dispatch and explains the refusal",
+    async (kind, description) => {
       const hook = await renderHook(() =>
         useClaudeContextCompaction({ threadId, disabledReason: null, ...callbacks() }),
       );
@@ -222,11 +234,38 @@ describe("useClaudeContextCompaction", () => {
         );
         expect(await hook.result.current.compact()).toBe(false);
         expect(mocks.dispatchCommand).not.toHaveBeenCalled();
+        expect(mocks.toast).toHaveBeenCalledExactlyOnceWith({
+          type: "warning",
+          title: "Can't compact yet",
+          description,
+        });
       } finally {
         await hook.unmount();
       }
     },
   );
+
+  it("shows the disabled reason as a toast instead of refusing silently", async () => {
+    const hook = await renderHook(() =>
+      useClaudeContextCompaction({
+        threadId,
+        disabledReason: "Wait for background tasks to finish before compacting.",
+        ...callbacks(),
+      }),
+    );
+    try {
+      expect(await hook.result.current.compact()).toBe(false);
+      expect(mocks.dispatchCommand).not.toHaveBeenCalled();
+      expect(mocks.toast).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          type: "warning",
+          description: "Wait for background tasks to finish before compacting.",
+        }),
+      );
+    } finally {
+      await hook.unmount();
+    }
+  });
 
   it("keeps independent request ownership when switching threads", async () => {
     const secondThreadId = ThreadId.makeUnsafe("claude-compact-thread-2");

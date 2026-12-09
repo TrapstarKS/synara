@@ -51,6 +51,50 @@ it("shows Auto as applied with the 967k runtime threshold and no pending Auto", 
   await expect.element(page.getByText("Next turn:", { exact: false })).not.toBeInTheDocument();
 });
 
+it("ring reappears after compaction", async () => {
+  const activity = (
+    id: string,
+    kind: string,
+    payload: OrchestrationThreadActivity["payload"],
+    createdAt: string,
+  ): OrchestrationThreadActivity => ({
+    id: EventId.makeUnsafe(id),
+    kind,
+    tone: "info",
+    summary: kind,
+    payload,
+    turnId: null,
+    createdAt,
+  });
+  const compacted = [
+    activity(
+      "pre",
+      "context-window.updated",
+      { usedTokens: 190_000, maxTokens: 200_000 },
+      "2026-09-17T00:00:00Z",
+    ),
+    activity("compact", "context-compaction", { state: "compacted" }, "2026-09-17T00:00:01Z"),
+  ];
+  expect(deriveLatestContextWindowState(compacted).snapshot).toBeNull();
+
+  const usage = deriveLatestContextWindowState([
+    ...compacted,
+    activity(
+      "post",
+      "context-window.updated",
+      {
+        provider: "claudeAgent",
+        usedTokens: 20_000,
+        maxTokens: 200_000,
+        tokenAccountingVersion: 1,
+      },
+      "2026-09-17T00:00:01Z",
+    ),
+  ]).snapshot!;
+  await render(<ContextWindowMeter usage={usage} />);
+  await expect.element(page.getByRole("button", { name: "Context window 10% used" })).toBeVisible();
+});
+
 it("shows observed Codex cache reads for the last request and session", async () => {
   const usage = deriveLatestContextWindowState([
     {
@@ -119,3 +163,89 @@ it("shows a reported zero cache read without inventing missing write counts", as
   await expect.element(page.getByText("0 tokens · 0% of input")).toBeVisible();
   await expect.element(page.getByText("Last request · written")).not.toBeInTheDocument();
 });
+
+it("compact disabled with background tasks reason", async () => {
+  const usage = deriveLatestContextWindowState([
+    {
+      id: EventId.makeUnsafe("usage"),
+      kind: "context-window.updated",
+      tone: "info",
+      summary: "Usage",
+      payload: { usedTokens: 100_000, maxTokens: 200_000, usedPercent: 50 },
+      turnId: null,
+      createdAt: "2026-09-17T00:00:01Z",
+    },
+  ]).snapshot!;
+  await render(
+    <ContextWindowMeter
+      usage={usage}
+      compactAction={{
+        disabledReason: "Wait for background tasks to finish before compacting.",
+        isSubmitting: false,
+        onCompact: async () => true,
+      }}
+    />,
+  );
+  await page.getByRole("button", { name: "Context window 50% used" }).click();
+  await expect.element(page.getByRole("button", { name: "Compact now" })).toBeDisabled();
+  await expect
+    .element(page.getByText("Wait for background tasks to finish before compacting."))
+    .toBeVisible();
+});
+
+const autoCompactWarningCases = [
+  { maxTokens: 967_000, limitLabel: "967k" },
+  { maxTokens: 400_000, limitLabel: "400k" },
+  { maxTokens: 200_000, limitLabel: "200k" },
+].flatMap((window) =>
+  [
+    { level: 70, usedPercent: 72, current: "Consider starting a fresh thread soon." },
+    {
+      level: 95,
+      usedPercent: 96,
+      current: "Start a new thread or compact if the provider supports it.",
+    },
+  ].flatMap((warning) =>
+    [true, false].map((compactsAutomatically) =>
+      Object.assign({ compactsAutomatically }, window, warning),
+    ),
+  ),
+);
+
+it.each(autoCompactWarningCases)(
+  "warning $level% at $limitLabel with auto-compact $compactsAutomatically",
+  async ({ maxTokens, limitLabel, usedPercent, current, compactsAutomatically }) => {
+    const usage = deriveLatestContextWindowState([
+      {
+        id: EventId.makeUnsafe("usage"),
+        kind: "context-window.updated",
+        tone: "info",
+        summary: "Usage",
+        payload: {
+          usedTokens: Math.round((maxTokens * usedPercent) / 100),
+          maxTokens,
+          usedPercent,
+          compactsAutomatically,
+        },
+        turnId: null,
+        createdAt: "2026-09-17T00:00:01Z",
+      },
+    ]).snapshot!;
+    await render(<ContextWindowMeter usage={usage} />);
+    await page.getByRole("button", { name: `Context window ${usedPercent}% used` }).click();
+    const autoCopy = page.getByText(`It will compact automatically near ${limitLabel} tokens.`);
+    const autoLabel = page.getByText(`Auto-compacts at ${limitLabel} tokens`);
+    const limitText = page.getByText(`Active context limit: ${limitLabel} tokens`);
+    if (compactsAutomatically) {
+      await expect.element(autoCopy).toBeVisible();
+      await expect.element(autoLabel).toBeVisible();
+      await expect.element(page.getByText(current)).not.toBeInTheDocument();
+      await expect.element(limitText).not.toBeInTheDocument();
+    } else {
+      await expect.element(page.getByText(current)).toBeVisible();
+      await expect.element(limitText).toBeVisible();
+      await expect.element(autoCopy).not.toBeInTheDocument();
+      await expect.element(autoLabel).not.toBeInTheDocument();
+    }
+  },
+);

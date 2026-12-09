@@ -2,15 +2,57 @@
 // Purpose: Verifies the Windows updater hardening stays shell-free.
 // Layer: Desktop update runtime tests
 
-import { describe, expect, it, vi } from "vitest";
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
+import * as FS from "node:fs";
+import * as OS from "node:os";
+import * as Path from "node:path";
+
+import { afterAll, describe, expect, it, vi } from "vitest";
 
 import {
   buildPowerShellExecArgs,
+  buildUpdateSignaturePayload,
   buildPowerShellExecutablePath,
   hardenElectronUpdater,
+  resolveUpdateSignatureUrl,
   resolveWindowsUpdatePublisherNames,
   verifyWindowsUpdateCodeSignature,
 } from "./electronUpdaterSecurity";
+
+const tempDir = FS.mkdtempSync(Path.join(OS.tmpdir(), "synara-updater-ed25519-"));
+afterAll(() => FS.rmSync(tempDir, { recursive: true, force: true }));
+
+const keyPair = generateKeyPairSync("ed25519");
+const otherKeyPair = generateKeyPairSync("ed25519");
+const rawPublicKey = (key: typeof keyPair.publicKey) =>
+  Buffer.from(key.export({ format: "jwk" }).x as string, "base64url").toString("base64");
+
+const installerPath = Path.join(tempDir, "SynaraSetup.exe");
+FS.writeFileSync(installerPath, "fake installer bytes");
+const installerSha512 = createHash("sha512").update("fake installer bytes").digest("hex");
+const signInstaller = (flavor: string, privateKey = keyPair.privateKey) =>
+  sign(null, buildUpdateSignaturePayload(flavor, installerSha512), privateKey).toString("base64");
+
+const feed = {
+  info: { version: "9.9.9" },
+  provider: {
+    resolveFiles: () => [{ url: new URL("https://feed.example/beta/SynaraSetup.exe") }],
+  },
+};
+
+function hardenUnsigned(fetchSignature: (url: URL) => Promise<string | null>, publicKey?: string) {
+  const updater = {
+    verifyUpdateCodeSignature: vi.fn(async () => "old verifier"),
+    verifySignature: vi.fn(async (_file: string): Promise<string | null> => null),
+    updateInfoAndProvider: feed,
+  };
+  hardenElectronUpdater({ BaseUpdater: class {} }, updater, "win32", [], {
+    publicKey: publicKey ?? rawPublicKey(keyPair.publicKey),
+    flavor: "beta",
+    fetchSignature,
+  });
+  return updater;
+}
 
 describe("electronUpdaterSecurity", () => {
   it("uses the absolute Windows PowerShell executable", () => {
@@ -254,5 +296,73 @@ describe("electronUpdaterSecurity", () => {
         "C:\\Temp\\SynaraSetup.exe",
       ),
     ).resolves.toContain("no valid embedded publisher subject DN");
+  });
+
+  it("accepts an unsigned-build installer with a valid ed25519 signature for its flavor", async () => {
+    const fetchSignature = vi.fn(async () => `${signInstaller("beta")}\n`);
+    const updater = hardenUnsigned(fetchSignature);
+
+    await expect(updater.verifySignature(installerPath)).resolves.toBeNull();
+    expect(fetchSignature).toHaveBeenCalledWith(
+      new URL("https://feed.example/beta/SynaraSetup.exe.sig"),
+      undefined,
+    );
+  });
+
+  it.each([
+    ["a signature from another flavor", async () => signInstaller("production")],
+    ["a signature from another key", async () => signInstaller("beta", otherKeyPair.privateKey)],
+    ["a missing signature file", async () => null],
+    ["a malformed signature file", async () => "not-a-signature"],
+    [
+      "a failed signature fetch",
+      async () => {
+        throw new Error("HTTP 500");
+      },
+    ],
+  ])("fails closed on %s", async (_label, fetchSignature) => {
+    const updater = hardenUnsigned(fetchSignature);
+
+    await expect(updater.verifySignature(installerPath)).resolves.toContain(
+      "ed25519 verification blocked",
+    );
+  });
+
+  it("fails closed when the build has no embedded update signing key", async () => {
+    const fetchSignature = vi.fn(async () => signInstaller("beta"));
+    const updater = hardenUnsigned(fetchSignature, "");
+
+    await expect(updater.verifySignature(installerPath)).resolves.toContain(
+      "no valid embedded update signing public key",
+    );
+    expect(fetchSignature).not.toHaveBeenCalled();
+
+    const noOptions = { verifySignature: vi.fn(), verifyUpdateCodeSignature: vi.fn() };
+    hardenElectronUpdater({ BaseUpdater: class {} }, noOptions, "win32", []);
+    await expect(noOptions.verifySignature(installerPath)).resolves.toContain(
+      "no valid embedded update signing public key",
+    );
+  });
+
+  it("keeps the Authenticode path when a publisher DN is embedded", () => {
+    const originalVerifySignature = vi.fn();
+    const updater = {
+      verifySignature: originalVerifySignature,
+      verifyUpdateCodeSignature: vi.fn(),
+    };
+
+    hardenElectronUpdater({ BaseUpdater: class {} }, updater, "win32", ["CN=Synara, O=Acme"], {
+      publicKey: rawPublicKey(keyPair.publicKey),
+      flavor: "beta",
+    });
+
+    expect(updater.verifySignature).toBe(originalVerifySignature);
+  });
+
+  it("resolves the signature URL next to the feed installer", () => {
+    expect(resolveUpdateSignatureUrl(feed)?.href).toBe(
+      "https://feed.example/beta/SynaraSetup.exe.sig",
+    );
+    expect(resolveUpdateSignatureUrl(null)).toBeNull();
   });
 });

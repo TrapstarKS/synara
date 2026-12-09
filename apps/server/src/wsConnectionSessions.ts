@@ -19,7 +19,11 @@ import {
   type ManagedAttachmentPrincipal,
 } from "./managedAttachmentPrincipal";
 
-export type WsSessionRole = "owner" | "client";
+/**
+ * `peer` is a local connection the desktop downgraded for another computer's
+ * companion hop; it is never an owner.
+ */
+export type WsSessionRole = "owner" | "client" | "peer";
 
 export const CurrentWsSessionRole = ServiceMap.Reference<WsSessionRole>(
   "synara/ws/CurrentSessionRole",
@@ -92,6 +96,16 @@ export class WsConnectionSessions extends ServiceMap.Service<
   WsConnectionSessionsShape
 >()("synara/ws/WsConnectionSessions") {}
 
+// Process-wide, not per registry: every registry instance holds real sockets of
+// this one server, and consumers outside the WebSocket route (the agent gateway)
+// cannot reach the route-local instance.
+let openOwnerSessions = 0;
+
+/** True while at least one owner-role WebSocket connection is open. */
+export function hasOpenOwnerSession(): boolean {
+  return openOwnerSessions > 0;
+}
+
 export const makeWsConnectionSessions = Effect.sync(() => {
   const sessions = new Map<
     string,
@@ -103,8 +117,11 @@ export const makeWsConnectionSessions = Effect.sync(() => {
         const key = randomUUID();
         const cleanups = new Set<() => void>();
         sessions.set(key, { session, cleanups });
+        const isOwner = session.role === "owner";
+        if (isOwner) openOwnerSessions += 1;
         yield* Effect.addFinalizer(() =>
           Effect.sync(() => {
+            if (isOwner) openOwnerSessions -= 1;
             sessions.delete(key);
             for (const cleanup of cleanups) cleanup();
             cleanups.clear();

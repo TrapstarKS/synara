@@ -4,19 +4,88 @@ import { Effect } from "effect";
 import { vi } from "vitest";
 
 import { AuthError } from "./auth/Services/ServerAuth";
+import { MindProjectCapReachedError } from "./mind/Errors";
 import { RemoteSessionRegistry } from "./remoteSessions/sessionRegistry";
 import { CurrentWsSessionRole } from "./wsConnectionSessions";
-import { projectProviderStatusesForWsSession } from "./wsOwnerOnly";
+import { projectProviderStatusesForWsSession, requireOwnerForProviderUpdate } from "./wsOwnerOnly";
 import {
   authenticateRpcWebSocketUpgrade,
   authorizeDeviceFrameWebSocketUpgrade,
   canManageExternalMcp,
+  createMindMemory,
 } from "./wsRpc";
 
 it("reserves external MCP management for owner sessions", () => {
   assert.isTrue(canManageExternalMcp("owner"));
   assert.isFalse(canManageExternalMcp("client"));
 });
+
+it.effect("saves a Mind memory only for the owner, as the user, within the project cap", () =>
+  Effect.gen(function* () {
+    const remember = vi.fn((_: unknown) =>
+      Effect.succeed({
+        memoryId: "memory-1" as never,
+        created: true,
+        reinforced: false,
+        replayed: false,
+      }),
+    );
+    const input = { projectId: "project-1" as never, text: "Use SQLite." };
+
+    const denied = yield* createMindMemory({ remember }, input).pipe(
+      Effect.provideService(CurrentWsSessionRole, "client"),
+      Effect.flip,
+    );
+    assert.include(denied.message, "Owner authorization");
+    assert.strictEqual(remember.mock.calls.length, 0);
+
+    const saved = yield* createMindMemory({ remember }, input).pipe(
+      Effect.provideService(CurrentWsSessionRole, "owner"),
+    );
+    assert.deepEqual(saved, { memoryId: "memory-1", created: true });
+    assert.deepEqual(remember.mock.calls[0]?.[0], {
+      projectId: "project-1",
+      text: "Use SQLite.",
+      type: "semantic",
+      actor: { kind: "user" },
+      threadId: null,
+      turnId: null,
+    });
+
+    const capped = yield* createMindMemory(
+      {
+        remember: () =>
+          Effect.fail(
+            new MindProjectCapReachedError({
+              projectId: "project-1",
+              count: 500,
+              cap: 500,
+              message: "Project memory cap reached (500).",
+            }),
+          ),
+      },
+      input,
+    ).pipe(Effect.provideService(CurrentWsSessionRole, "owner"), Effect.flip);
+    assert.strictEqual(capped.message, "Project memory cap reached (500).");
+  }),
+);
+
+it.effect("reserves provider updates for owner sessions", () =>
+  Effect.gen(function* () {
+    const guard = requireOwnerForProviderUpdate({ provider: "codex" });
+    yield* guard.pipe(Effect.provideService(CurrentWsSessionRole, "owner"));
+    for (const role of ["peer", "client"] as const) {
+      const error = yield* Effect.flip(
+        guard.pipe(Effect.provideService(CurrentWsSessionRole, role)),
+      );
+      assert.strictEqual(error._tag, "ServerProviderUpdateError");
+      assert.strictEqual(error.provider, "codex");
+      assert.include(error.reason, "Owner authorization");
+    }
+    // A connection without a registered session keeps the default `client` role.
+    assert.strictEqual((yield* Effect.flip(guard))._tag, "ServerProviderUpdateError");
+  }),
+);
 
 it.effect("reserves provider account labels for owner sessions", () =>
   Effect.gen(function* () {

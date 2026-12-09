@@ -3292,6 +3292,29 @@ describe("sendTurn", () => {
     );
   });
 
+  it("omits synara tool instructions when the gateway server is not configured", async () => {
+    const { manager, context, sendRequest } = createSendTurnHarness();
+    // A lease without a configured MCP server (no gateway endpoint) exposes no synara_* tools.
+    Object.assign(context, {
+      enableComputerControl: true,
+      gatewaySessionLease: { connection: { url: "http://127.0.0.1:0/mcp", bearerToken: "x" } },
+    });
+
+    await manager.sendTurn({
+      threadId: asThreadId("thread_1"),
+      input: "Investigate the crash",
+      interactionMode: "default",
+    });
+
+    const params = sendRequest.mock.calls.find(([, method]) => method === "turn/start")?.[2] as {
+      collaborationMode: { settings: { developer_instructions: string } };
+    };
+    const instructions = params.collaborationMode.settings.developer_instructions;
+    expect(instructions).toBe(codexDefaultModeDeveloperInstructions(false));
+    expect(instructions).not.toContain("synara_");
+    expect(instructions).not.toContain("computer_");
+  });
+
   it("maps Debug to native default collaboration while preserving full-access overrides", async () => {
     const { manager, context, sendRequest } = createSendTurnHarness();
 
