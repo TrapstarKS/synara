@@ -24,6 +24,7 @@ import {
   THREAD_GOAL_BLOCK_ATTEMPT_LIMIT,
   THREAD_GOAL_MAX_CHARS,
   ThreadMetaUpdatedPayload,
+  OrchestrationThreadShell,
   ThreadTurnStartCommand,
   ThreadCreatedPayload,
   ThreadTurnDiff,
@@ -45,6 +46,7 @@ const decodeOrchestrationProposedPlan = Schema.decodeUnknownEffect(Orchestration
 const decodeOrchestrationSession = Schema.decodeUnknownEffect(OrchestrationSession);
 const decodeThreadCreatedPayload = Schema.decodeUnknownEffect(ThreadCreatedPayload);
 const decodeThreadMetaUpdatedPayload = Schema.decodeUnknownEffect(ThreadMetaUpdatedPayload);
+const decodeOrchestrationThreadShell = Schema.decodeUnknownEffect(OrchestrationThreadShell);
 const decodeProviderStartOptions = Schema.decodeUnknownEffect(ProviderStartOptions);
 const decodeClientOrchestrationCommand = Schema.decodeUnknownEffect(ClientOrchestrationCommand);
 const decodeOrchestrationCommand = Schema.decodeUnknownEffect(OrchestrationCommand);
@@ -1019,5 +1021,50 @@ it.effect("preserves optional empty thread shell verification across versions", 
         true,
       );
     }
+  }),
+);
+
+it.effect("old thread shells decode with orchestraWorker null", () =>
+  Effect.gen(function* () {
+    const shell = yield* decodeOrchestrationThreadShell({
+      id: "thread-1",
+      projectId: "project-1",
+      title: "Old thread",
+      modelSelection: { provider: "codex", model: "gpt-5.4" },
+      runtimeMode: "full-access",
+      branch: null,
+      worktreePath: null,
+      latestTurn: null,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+      session: null,
+    });
+    assert.strictEqual(shell.orchestraWorker, null);
+    assert.strictEqual(shell.orchestraRole, null);
+  }),
+);
+
+it.effect("client meta update rejects orchestraRole", () =>
+  Effect.gen(function* () {
+    const command = yield* decodeClientOrchestrationCommand({
+      type: "thread.meta.update",
+      commandId: "cmd-client-orchestra-role-spoof",
+      threadId: "thread-1",
+      orchestraWorker: { provider: "claudeAgent", model: "claude-opus-4-6" },
+      orchestraRole: "worker",
+    });
+    assert.strictEqual(command.type, "thread.meta.update");
+    if (command.type !== "thread.meta.update") return;
+    assert.strictEqual("orchestraRole" in command, false);
+    assert.strictEqual(command.orchestraWorker?.provider, "claudeAgent");
+
+    const disabled = yield* decodeClientOrchestrationCommand({
+      type: "thread.meta.update",
+      commandId: "cmd-client-orchestra-off",
+      threadId: "thread-1",
+      orchestraWorker: null,
+    });
+    if (disabled.type !== "thread.meta.update") return;
+    assert.strictEqual(disabled.orchestraWorker, null);
   }),
 );
