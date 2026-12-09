@@ -1,7 +1,14 @@
+import { ProjectId, ThreadId, TurnId, type OrchestrationCommand } from "@synara/contracts";
 import { Effect, Scope } from "effect";
 import { describe, expect, it } from "vitest";
 
-import { closeServerRuntimePipeline, startServerRuntimePipeline } from "./effectServer.ts";
+import {
+  closeServerRuntimePipeline,
+  resumeInterruptedWorkAfterBoot,
+  startServerRuntimePipeline,
+} from "./effectServer.ts";
+import { OrchestrationEngineService } from "./orchestration/Services/OrchestrationEngine.ts";
+import { SqlitePersistenceMemory } from "./persistence/Layers/Sqlite.ts";
 
 describe("server runtime pipeline shutdown", () => {
   it("persists accepted provider terminal work before the engine stops", async () => {
@@ -86,6 +93,83 @@ describe("server runtime pipeline startup", () => {
       "open-turn-ledger-pruned",
       "automation-scheduler-started",
       "provider-runtime-reconciler-started",
+    ]);
+  });
+});
+
+type ResumeCommand = Extract<OrchestrationCommand, { readonly type: "thread.turn.resume" }>;
+
+describe("server boot resume", () => {
+  const PROJECT = ProjectId.makeUnsafe("project-1");
+  const RECORDED_AT = "2026-06-14T10:00:00.000Z";
+  const interruptedThread = (id: string, running = false) => ({
+    id: ThreadId.makeUnsafe(id),
+    projectId: PROJECT,
+    deletedAt: null,
+    archivedAt: null,
+    runtimeMode: "full-access" as const,
+    interactionMode: "default" as const,
+    session: null,
+    latestTurn: {
+      turnId: TurnId.makeUnsafe(running ? `${id}-next` : `${id}-turn`),
+      state: running ? ("running" as const) : ("interrupted" as const),
+      requestedAt: "2026-06-14T09:00:00.000Z",
+      startedAt: "2026-06-14T09:00:01.000Z",
+      completedAt: running ? null : "2026-06-14T09:59:00.000Z",
+      assistantMessageId: null,
+    },
+  });
+
+  it("quit-resume and restart continuation never double-resume", async () => {
+    const threads = new Map(["quit", "cut"].map((id) => [id, interruptedThread(id)] as const));
+    const dispatched: ResumeCommand[] = [];
+    const engine = {
+      getReadModel: () =>
+        Effect.sync(() => ({
+          threads: [...threads.values()],
+          projects: [{ id: PROJECT, deletedAt: null }],
+        })),
+      dispatch: (command: ResumeCommand) =>
+        Effect.sync(() => {
+          dispatched.push(command);
+          threads.set(command.threadId, interruptedThread(command.threadId, true));
+          return { sequence: dispatched.length };
+        }),
+    };
+    const quitRecord = {
+      kind: "record" as const,
+      record: {
+        version: 1 as const,
+        recordId: "quit-1",
+        recordedAt: RECORDED_AT,
+        continuationPrompt: "Continue where you left off.",
+        threads: [
+          { threadId: ThreadId.makeUnsafe("quit"), turnId: TurnId.makeUnsafe("quit-turn") },
+        ],
+      },
+    };
+
+    await Effect.runPromise(
+      resumeInterruptedWorkAfterBoot({
+        quitResumeRecord: quitRecord,
+        previousResumeRecord: quitRecord,
+        // Restart reconciliation also cut the quit-resumed thread.
+        restartContinuations: ["quit", "cut"].map((id) => ({
+          threadId: ThreadId.makeUnsafe(id),
+          turnId: TurnId.makeUnsafe(`${id}-turn`),
+        })),
+        continueThreadsAfterRestart: true,
+        bootId: "boot-1",
+        restartReconciledAt: RECORDED_AT,
+      }).pipe(
+        Effect.provideService(OrchestrationEngineService, engine as never),
+        Effect.provide(SqlitePersistenceMemory),
+      ),
+    );
+
+    expect(dispatched.map((command) => [command.threadId, command.commandId])).toEqual([
+      ["quit", "quit-resume:quit-1:quit"],
+      ["cut", "restart-continuation:boot-1:cut"],
     ]);
   });
 });

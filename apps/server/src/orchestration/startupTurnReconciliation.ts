@@ -558,21 +558,65 @@ export function planRestartTurnReconciliation(input: {
 /** Thread fields the restart continuation planner reads on top of reconciliation. */
 export interface RestartContinuableThread extends ReconcilableThread {
   readonly latestTurn: {
-    readonly turnId?: TurnId;
+    readonly turnId?: TurnId | undefined;
     readonly state: "running" | "interrupted" | "completed" | "error";
   } | null;
-  readonly archivedAt?: string | null;
-  readonly deletedAt?: string | null;
-  readonly settledAt?: string | null;
-  readonly sidechatSourceThreadId?: ThreadId | null;
+  readonly archivedAt?: string | null | undefined;
+  readonly deletedAt?: string | null | undefined;
+  readonly settledAt?: string | null | undefined;
+  readonly sidechatSourceThreadId?: ThreadId | null | undefined;
   readonly sidechatContext?: unknown;
-  readonly hasPendingApprovals?: boolean;
-  readonly hasPendingUserInput?: boolean;
+  readonly hasPendingApprovals?: boolean | undefined;
+  readonly hasPendingUserInput?: boolean | undefined;
 }
 
 export interface RestartContinuation {
   readonly threadId: ThreadId;
   readonly turnId: TurnId;
+}
+
+/**
+ * Crash-loop cap (D24): boots in a row that may continue one thread's cut turn
+ * before continuation stops. A completed turn or a user message resets it.
+ */
+export const RESTART_CONTINUATION_MAX_ATTEMPTS = 3;
+export const RESTART_CONTINUATION_CAPPED_ACTIVITY_KIND = "restart.continuation.capped";
+
+/** Pure: whether this boot may continue after counting its `attempts`-th try. */
+export function restartContinuationWithinCap(attempts: number): boolean {
+  return attempts <= RESTART_CONTINUATION_MAX_ATTEMPTS;
+}
+
+/**
+ * Pure: the activity a capped thread shows instead of another continuation.
+ * The id derives from the boot so a repeated pass of one boot dedups.
+ */
+export function planRestartContinuationCappedActivity(input: {
+  readonly threadId: ThreadId;
+  readonly turnId: TurnId;
+  readonly attempts: number;
+  readonly bootId: string;
+  readonly now: string;
+}): ThreadActivityAppendCommand {
+  const commandKey = `restart-continuation-capped:${input.bootId}:${input.threadId}`;
+  return {
+    type: "thread.activity.append",
+    commandId: CommandId.makeUnsafe(commandKey),
+    threadId: input.threadId,
+    activity: {
+      id: EventId.makeUnsafe(commandKey),
+      tone: "info",
+      kind: RESTART_CONTINUATION_CAPPED_ACTIVITY_KIND,
+      summary: "Waiting for your message",
+      payload: {
+        detail: `Synara restarted ${input.attempts} times in a row while this chat was running, so it stopped continuing on its own. Send a message to continue.`,
+        attempts: input.attempts,
+      },
+      turnId: input.turnId,
+      createdAt: input.now,
+    },
+    createdAt: input.now,
+  };
 }
 
 const STALE_PENDING_REQUEST_ACTIVITY_KINDS = new Set([
@@ -635,6 +679,9 @@ export function planRestartContinuations(input: {
 
 /**
  * Reconcile restart-orphaned turns once at boot.
+ *
+ * Returns the interrupted turns `planRestartContinuations` allows to continue,
+ * ignoring the user setting; the boot dispatcher applies it.
  *
  * Reads the engine's in-memory command read model (post-bootstrap projection
  * state, kept current as commands commit), hydrates only stuck thread details to
@@ -719,7 +766,7 @@ export const reconcileOrphanedTurns = Effect.fnUntraced(function* (
       findRestartOrphanedTasks(thread.activities ?? [], processStartedAt).length > 0,
   );
   if (threadsNeedingRestartCleanup.length === 0) {
-    return;
+    return [];
   }
 
   const reconciled = yield* Effect.forEach(
@@ -765,7 +812,14 @@ export const reconcileOrphanedTurns = Effect.fnUntraced(function* (
                 ),
               { discard: true },
             );
-            return commands.length;
+            // Candidates only: the caller applies the user's setting and the
+            // quit-resume exclusion before anything is dispatched.
+            const continuations = planRestartContinuations({
+              threads: [detail],
+              commands,
+              continueThreadsAfterRestart: true,
+            });
+            return { commandCount: commands.length, continuations };
           }),
         )
         .pipe(
@@ -778,20 +832,26 @@ export const reconcileOrphanedTurns = Effect.fnUntraced(function* (
               Effect.as(Option.none()),
             ),
           ),
-          Effect.map(Option.getOrElse(() => 0)),
+          Effect.map(
+            Option.getOrElse(() => ({
+              commandCount: 0,
+              continuations: [] as ReadonlyArray<RestartContinuation>,
+            })),
+          ),
         ),
     { concurrency: 4 },
   );
   const threadIds = threadsNeedingRestartCleanup.flatMap((thread, index) =>
-    reconciled[index] ? [thread.id] : [],
+    reconciled[index]?.commandCount ? [thread.id] : [],
   );
   if (threadIds.length > 0) {
     yield* Effect.logInfo("reconciling restart-stuck turns", {
-      commandCount: reconciled.reduce((total, count) => total + count, 0),
+      commandCount: reconciled.reduce((total, result) => total + result.commandCount, 0),
       threadCount: threadIds.length,
       threadIds,
     });
   }
+  return reconciled.flatMap((result) => result.continuations);
 });
 
 export const reconcileRestartStuckTurns = reconcileOrphanedTurns();

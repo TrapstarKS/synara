@@ -2868,3 +2868,38 @@ it.effect("adds restart continuation table idempotently", () =>
     assert.strictEqual(duplicate._tag, "Failure");
   }).pipe(Effect.provide(NodeSqliteClient.layerMemory())),
 );
+
+it.effect("restores a pre-restart-continuation backup and replays across an ID gap", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    // A restored backup taken before 183: tracker at 169 with existing rows.
+    yield* runMigrations({ toMigrationInclusive: 169 });
+    yield* sql`INSERT INTO project_agent_receipts (request_id, project_id, operation, result_json, created_at, boot_id)
+        VALUES ('r1', 'p1', 'remember', '{"ok":true}', '2026-12-01T00:00:00.000Z', 'boot-0')`;
+    const readOld = sql`SELECT * FROM project_agent_receipts ORDER BY request_id`;
+    const before = yield* readOld;
+
+    yield* runMigrations();
+    assert.deepStrictEqual(yield* readOld, before);
+    yield* sql`INSERT INTO thread_restart_continuations (thread_id, turn_id, attempts, last_boot_id, updated_at)
+        VALUES ('t1', 'turn1', 2, 'boot-1', '2026-12-09T00:00:00.000Z')`;
+    const readAll = Effect.all({
+      old: readOld,
+      continuations: sql`SELECT * FROM thread_restart_continuations`,
+    });
+    const migrated = yield* readAll;
+
+    // A lower reserved ID merged later leaves a tracker gap; lineage reconciliation
+    // re-runs every migration from the gap, including 183, over live data.
+    yield* sql`DELETE FROM effect_sql_migrations WHERE migration_id = 169`;
+    yield* runMigrations();
+    assert.deepStrictEqual(yield* readAll, migrated);
+    assert.deepStrictEqual(
+      (yield* trackerRows(sql)).filter((row) => row.migration_id >= 169),
+      [
+        { migration_id: 169, name: "ProjectAgentDeliveryAttempts" },
+        { migration_id: 183, name: "ThreadRestartContinuations" },
+      ],
+    );
+  }).pipe(Effect.provide(NodeSqliteClient.layerMemory())),
+);

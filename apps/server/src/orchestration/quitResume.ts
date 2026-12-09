@@ -55,6 +55,7 @@ import {
 } from "@synara/contracts";
 import { TURN_RESUME_MESSAGE_ID_PREFIX } from "@synara/shared/turnResume";
 import { Duration, Effect, FileSystem, Option, Schema } from "effect";
+import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { randomUUID } from "node:crypto";
 
 import { writeFileStringAtomically } from "../atomicWrite";
@@ -66,6 +67,10 @@ import {
   type ThreadResumePreconditionViolation,
 } from "./commandInvariants.ts";
 import { OrchestrationEngineService } from "./Services/OrchestrationEngine.ts";
+import {
+  planRestartContinuationCappedActivity,
+  restartContinuationWithinCap,
+} from "./startupTurnReconciliation.ts";
 import { ProjectionPendingInteractionRepository } from "../persistence/Services/ProjectionPendingInteractions.ts";
 import { ProjectionTurnRepository } from "../persistence/Services/ProjectionTurns.ts";
 import { ProjectionSnapshotQuery } from "./Services/ProjectionSnapshotQuery.ts";
@@ -265,6 +270,10 @@ export const captureCrashResumeRecord = Effect.gen(function* () {
   ),
 );
 
+/** Hidden continuation sent after a crash or a restart cut a running turn. */
+const CRASH_RESUME_CONTINUATION_PROMPT =
+  "Synara stopped unexpectedly while this task was running. Check the conversation and current workspace state, verify whether pending operations already completed before repeating them, and continue the remaining work. Preserve pending approval and user decisions; ask again when needed.";
+
 function buildCrashResumeRecord(input: {
   readModel: OrchestrationReadModel;
   blocked: ReadonlySet<ThreadId>;
@@ -296,8 +305,7 @@ function buildCrashResumeRecord(input: {
   return buildQuitResumeRecord({
     request: {
       threadIds: threads.slice(0, QUIT_RESUME_MAX_THREADS).map((thread) => thread.id),
-      continuationPrompt:
-        "Synara stopped unexpectedly while this task was running. Check the conversation and current workspace state, verify whether pending operations already completed before repeating them, and continue the remaining work. Preserve pending approval and user decisions; ask again when needed.",
+      continuationPrompt: CRASH_RESUME_CONTINUATION_PROMPT,
     },
     threads,
     recordId: `crash:${randomUUID()}`,
@@ -337,6 +345,8 @@ export function planQuitResumeTurns(input: {
   readonly threads: ReadonlyArray<QuitResumeThread>;
   readonly projects: ReadonlyArray<QuitResumeProject>;
   readonly now: string;
+  /** Command id namespace; restart continuations use their own so ids never collide. */
+  readonly commandKeyPrefix?: string;
 }): QuitResumePlan {
   const threadsById = new Map(input.threads.map((thread) => [thread.id, thread] as const));
   const liveProjectIds = new Set(
@@ -371,7 +381,7 @@ export function planQuitResumeTurns(input: {
       skip(entry.threadId, violation);
       continue;
     }
-    const key = `quit-resume:${input.record.recordId}:${entry.threadId}`;
+    const key = `${input.commandKeyPrefix ?? "quit-resume"}:${input.record.recordId}:${entry.threadId}`;
     // Same hidden continuation as the composer's Resume: no chat message, and a
     // request that never reached the provider is delivered again instead.
     commands.push({
@@ -614,6 +624,48 @@ export const claimQuitResumeRecordAtStartup: Effect.Effect<
 );
 
 /**
+ * Dispatch hidden continuations one by one. The decider re-checks each
+ * `resumePrecondition` atomically, so a rejection means the thread moved on
+ * between the plan and the dispatch; neither outcome fails the caller.
+ */
+const dispatchResumeCommands = (input: {
+  readonly engine: Pick<OrchestrationEngineService["Service"], "dispatch">;
+  readonly commands: ReadonlyArray<ThreadTurnResumeCommand>;
+  readonly label: string;
+  readonly beforeDispatch?: (command: ThreadTurnResumeCommand) => Effect.Effect<boolean>;
+  readonly onAccepted?: () => void;
+  readonly onRejected?: () => void;
+  readonly onFailed?: () => void;
+}): Effect.Effect<void> =>
+  Effect.forEach(
+    input.commands,
+    (command) =>
+      (input.beforeDispatch?.(command) ?? Effect.succeed(true)).pipe(
+        Effect.flatMap((proceed) =>
+          !proceed
+            ? Effect.void
+            : input.engine.dispatch(command).pipe(
+                Effect.tap(() => Effect.sync(() => input.onAccepted?.())),
+                Effect.asVoid,
+                Effect.catchTag("OrchestrationCommandInvariantError", (error) =>
+                  Effect.logInfo(`${input.label} turn was not accepted`, {
+                    threadId: command.threadId,
+                    detail: error.detail,
+                  }).pipe(Effect.tap(() => Effect.sync(() => input.onRejected?.()))),
+                ),
+                Effect.catchCause((cause) =>
+                  Effect.logWarning(`${input.label} turn failed to dispatch`, {
+                    threadId: command.threadId,
+                    cause,
+                  }).pipe(Effect.tap(() => Effect.sync(() => input.onFailed?.()))),
+                ),
+              ),
+        ),
+      ),
+    { discard: true },
+  );
+
+/**
  * Boot-time consumer of a claimed record. Runs once after restart reconciliation
  * has settled the orphaned turns. Every failure is contained and logged —
  * resuming must never affect server startup.
@@ -655,47 +707,19 @@ export const resumeQuitInterruptedChats = (
       threadIds: plan.commands.map((command) => command.threadId),
     });
 
-    yield* Effect.forEach(
-      plan.commands,
-      (command) =>
-        engine.dispatch(command).pipe(
-          Effect.tap(() =>
-            Effect.sync(() => {
-              if (record.recordId.startsWith("crash:"))
-                reportReliabilityIssue("recovery.crash_resume_accepted");
-            }),
-          ),
-          // The decider re-checks the resume precondition atomically; a rejection
-          // here means the thread moved on between the plan and the dispatch.
-          Effect.catchTag("OrchestrationCommandInvariantError", (error) =>
-            Effect.logInfo("quit-resume turn was not accepted", {
-              threadId: command.threadId,
-              detail: error.detail,
-            }).pipe(
-              Effect.tap(() =>
-                Effect.sync(() => {
-                  if (record.recordId.startsWith("crash:"))
-                    reportReliabilityIssue("recovery.crash_resume_skipped");
-                }),
-              ),
-            ),
-          ),
-          Effect.catchCause((cause) =>
-            Effect.logWarning("quit-resume turn failed to dispatch", {
-              threadId: command.threadId,
-              cause,
-            }).pipe(
-              Effect.tap(() =>
-                Effect.sync(() => {
-                  if (record.recordId.startsWith("crash:"))
-                    reportReliabilityIssue("recovery.crash_resume_failed");
-                }),
-              ),
-            ),
-          ),
-        ),
-      { discard: true },
-    );
+    const isCrash = record.recordId.startsWith("crash:");
+    yield* dispatchResumeCommands({
+      engine,
+      commands: plan.commands,
+      label: "quit-resume",
+      ...(isCrash
+        ? {
+            onAccepted: () => reportReliabilityIssue("recovery.crash_resume_accepted"),
+            onRejected: () => reportReliabilityIssue("recovery.crash_resume_skipped"),
+            onFailed: () => reportReliabilityIssue("recovery.crash_resume_failed"),
+          }
+        : {}),
+    });
   }).pipe(
     Effect.catchCause((cause) =>
       Effect.logWarning("resuming chats after quit failed", { cause }).pipe(
@@ -706,5 +730,225 @@ export const resumeQuitInterruptedChats = (
           }),
         ),
       ),
+    ),
+  );
+
+/** Threads a quit/crash record already owns; restart continuation must leave them alone. */
+export function quitResumeRecordThreadIds(
+  reads: ReadonlyArray<QuitResumeRecordRead>,
+): ReadonlySet<ThreadId> {
+  const ids = new Set<ThreadId>();
+  for (const read of reads) {
+    if (read.kind !== "record") continue;
+    for (const entry of read.record.threads) ids.add(entry.threadId);
+  }
+  return ids;
+}
+
+/**
+ * Pure: turn the restart continuation candidates (#154) into the same hidden
+ * `thread.turn.resume` commands quit-resume sends. Threads owned by a quit or
+ * crash record are dropped so one boot never resumes a thread twice; duplicate
+ * candidates collapse. Command ids derive from the boot so a re-run of the same
+ * boot dedups in the engine receipts.
+ */
+export function planRestartContinuationTurns(input: {
+  readonly continuations: ReadonlyArray<{ readonly threadId: ThreadId; readonly turnId: TurnId }>;
+  readonly quitResumeThreadIds: ReadonlySet<ThreadId>;
+  readonly bootId: string;
+  /** Taken before restart reconciliation; anything newer means the thread moved on. */
+  readonly recordedAt: string;
+  readonly threads: ReadonlyArray<QuitResumeThread>;
+  readonly projects: ReadonlyArray<QuitResumeProject>;
+  readonly now: string;
+}): QuitResumePlan {
+  const seen = new Set<ThreadId>();
+  const threads: Array<QuitResumeRecord["threads"][number]> = [];
+  for (const entry of input.continuations) {
+    if (seen.has(entry.threadId) || input.quitResumeThreadIds.has(entry.threadId)) continue;
+    seen.add(entry.threadId);
+    threads.push({ threadId: entry.threadId, turnId: entry.turnId });
+  }
+  return planQuitResumeTurns({
+    record: {
+      version: 1,
+      recordId: input.bootId,
+      recordedAt: input.recordedAt,
+      continuationPrompt: CRASH_RESUME_CONTINUATION_PROMPT,
+      threads,
+    },
+    threads: input.threads,
+    projects: input.projects,
+    now: input.now,
+    commandKeyPrefix: "restart-continuation",
+  });
+}
+
+/**
+ * Count one boot's attempt to continue `(thread, turn)` durably and return the
+ * consecutive attempt count; the same boot never counts twice. A continuation
+ * resumes in a new turn, so the count carries over from the thread's earlier
+ * cut turns until the chain proves stable: a turn completed or the user wrote
+ * after the last attempt resets it. Null when the row could not be written:
+ * the caller must not continue a turn whose attempt it cannot count (crash-loop
+ * cap, D24).
+ */
+export const recordRestartContinuationAttempt = (input: {
+  readonly threadId: ThreadId;
+  readonly turnId: TurnId;
+  readonly bootId: string;
+  readonly now: string;
+}): Effect.Effect<number | null, never, SqlClient.SqlClient> =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    return yield* Effect.gen(function* () {
+      yield* sql`
+        DELETE FROM thread_restart_continuations
+        WHERE thread_id = ${input.threadId}
+          AND (
+            EXISTS (
+              SELECT 1 FROM projection_turns AS turn
+              WHERE turn.thread_id = thread_restart_continuations.thread_id
+                AND turn.state = 'completed'
+                AND turn.completed_at > thread_restart_continuations.updated_at
+            )
+            OR EXISTS (
+              SELECT 1 FROM projection_thread_messages AS message
+              WHERE message.thread_id = thread_restart_continuations.thread_id
+                AND message.role = 'user'
+                AND message.message_id NOT LIKE ${`${TURN_RESUME_MESSAGE_ID_PREFIX}%`}
+                AND message.created_at > thread_restart_continuations.updated_at
+            )
+          )
+      `;
+      yield* sql`
+        INSERT INTO thread_restart_continuations (thread_id, turn_id, attempts, last_boot_id, updated_at)
+        VALUES (
+          ${input.threadId},
+          ${input.turnId},
+          1 + COALESCE((
+            SELECT MAX(attempts) FROM thread_restart_continuations
+            WHERE thread_id = ${input.threadId} AND last_boot_id IS NOT ${input.bootId}
+          ), 0),
+          ${input.bootId},
+          ${input.now}
+        )
+        ON CONFLICT (thread_id, turn_id) DO UPDATE SET
+          attempts = excluded.attempts,
+          last_boot_id = excluded.last_boot_id,
+          updated_at = excluded.updated_at
+        WHERE thread_restart_continuations.last_boot_id IS NOT excluded.last_boot_id
+      `;
+      const rows = yield* sql<{ readonly attempts: number }>`
+        SELECT attempts FROM thread_restart_continuations
+        WHERE thread_id = ${input.threadId} AND turn_id = ${input.turnId}
+      `;
+      return rows[0]?.attempts ?? null;
+    }).pipe(sql.withTransaction);
+  }).pipe(
+    Effect.catchCause((cause) =>
+      Effect.logWarning("could not record restart continuation attempt; not continuing", {
+        threadId: input.threadId,
+        cause,
+      }).pipe(Effect.as(null)),
+    ),
+  );
+
+/**
+ * Count the attempt, then either allow the continuation or, past the cap,
+ * leave the thread showing it waits for the user (D24).
+ */
+const admitRestartContinuation = (input: {
+  readonly engine: Pick<OrchestrationEngineService["Service"], "dispatch">;
+  readonly threadId: ThreadId;
+  readonly turnId: TurnId;
+  readonly bootId: string;
+  readonly now: string;
+}): Effect.Effect<boolean, never, SqlClient.SqlClient> =>
+  Effect.gen(function* () {
+    const attempts = yield* recordRestartContinuationAttempt(input);
+    if (attempts === null) return false;
+    if (restartContinuationWithinCap(attempts)) return true;
+    yield* Effect.logInfo("restart continuation capped; waiting for the user", {
+      threadId: input.threadId,
+      attempts,
+    });
+    yield* input.engine
+      .dispatch(planRestartContinuationCappedActivity({ ...input, attempts }))
+      .pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("could not record the restart continuation cap", {
+            threadId: input.threadId,
+            cause,
+          }),
+        ),
+      );
+    return false;
+  });
+
+/**
+ * Boot-time continuation of turns cut by the restart (#154). Runs after
+ * restart reconciliation and after the quit-resume dispatch, forked so it never
+ * delays readiness. Disabled by `continueThreadsAfterRestart`. Every failure is
+ * contained and logged.
+ */
+export const resumeRestartContinuations = (input: {
+  readonly continuations: ReadonlyArray<{ readonly threadId: ThreadId; readonly turnId: TurnId }>;
+  readonly quitResumeRecords: ReadonlyArray<QuitResumeRecordRead>;
+  readonly continueThreadsAfterRestart: boolean;
+  readonly bootId: string;
+  readonly recordedAt: string;
+}): Effect.Effect<void, never, OrchestrationEngineService | SqlClient.SqlClient> =>
+  Effect.gen(function* () {
+    if (!input.continueThreadsAfterRestart || input.continuations.length === 0) {
+      return;
+    }
+    const engine = yield* OrchestrationEngineService;
+    const sql = yield* SqlClient.SqlClient;
+    const readModel = yield* engine.getReadModel();
+    const now = new Date().toISOString();
+    const plan = planRestartContinuationTurns({
+      continuations: input.continuations,
+      quitResumeThreadIds: quitResumeRecordThreadIds(input.quitResumeRecords),
+      bootId: input.bootId,
+      recordedAt: input.recordedAt,
+      threads: readModel.threads,
+      projects: readModel.projects,
+      now,
+    });
+    if (plan.skipped.length > 0) {
+      yield* Effect.logInfo("skipping restart continuation for threads that moved on", {
+        skipped: plan.skipped,
+      });
+    }
+    if (plan.commands.length === 0) {
+      return;
+    }
+    const turnIdByThread = new Map(
+      input.continuations.map((entry) => [entry.threadId, entry.turnId] as const),
+    );
+    yield* Effect.logInfo("continuing turns interrupted by the restart", {
+      threadIds: plan.commands.map((command) => command.threadId),
+    });
+    yield* dispatchResumeCommands({
+      engine,
+      commands: plan.commands,
+      label: "restart continuation",
+      beforeDispatch: (command) => {
+        const turnId = turnIdByThread.get(command.threadId);
+        return turnId === undefined
+          ? Effect.succeed(false)
+          : admitRestartContinuation({
+              engine,
+              threadId: command.threadId,
+              turnId,
+              bootId: input.bootId,
+              now,
+            }).pipe(Effect.provideService(SqlClient.SqlClient, sql));
+      },
+    });
+  }).pipe(
+    Effect.catchCause((cause) =>
+      Effect.logWarning("continuing turns after restart failed", { cause }),
     ),
   );
