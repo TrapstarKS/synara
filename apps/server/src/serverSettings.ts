@@ -8,6 +8,7 @@
 import { isDeepStrictEqual } from "node:util";
 
 import {
+  CLAUDE_AUTO_MODEL_SLUG,
   DEFAULT_DROID_GIT_TEXT_GENERATION_MODEL,
   DEFAULT_GIT_TEXT_GENERATION_MODEL,
   DEFAULT_MODEL_BY_PROVIDER,
@@ -296,15 +297,20 @@ export function resolveTextGenerationProvider(settings: ServerSettings): ServerS
   const selection = settings.textGenerationModelSelection;
   const selectedInstance = findTextGenerationSelectionInstance(settings, selection);
   if (selectedInstance?.enabled && hasDedicatedTextGenerationProvider(selectedInstance.driver)) {
+    // Git text generation has no Auto router; a stored Claude `auto` uses the Claude default.
+    const model = isClaudeAutoTextGeneration(selectedInstance.driver, selection.model)
+      ? DEFAULT_MODEL_BY_PROVIDER.claudeAgent
+      : selection.model;
     return selectedInstance.driver === selection.provider &&
-      selectedInstance.instanceId === selection.instanceId
+      selectedInstance.instanceId === selection.instanceId &&
+      model === selection.model
       ? settings
       : {
           ...settings,
           textGenerationModelSelection: {
             provider: selectedInstance.driver,
             instanceId: selectedInstance.instanceId,
-            model: selection.model,
+            model,
           } as ModelSelection,
         };
   }
@@ -325,6 +331,10 @@ export function resolveTextGenerationProvider(settings: ServerSettings): ServerS
           : DEFAULT_MODEL_BY_PROVIDER[fallback.driver],
     } as ModelSelection,
   };
+}
+
+function isClaudeAutoTextGeneration(driver: string, model: string): boolean {
+  return driver === "claudeAgent" && model === CLAUDE_AUTO_MODEL_SLUG;
 }
 
 function findTextGenerationSelectionInstance(
@@ -623,6 +633,20 @@ function normalizeSettings(
           cause,
         }),
     ),
+    Effect.flatMap((settings) => {
+      if (patch.textGenerationModelSelection === undefined) return Effect.succeed(settings);
+      const selection = settings.textGenerationModelSelection;
+      const driver =
+        findTextGenerationSelectionInstance(settings, selection)?.driver ?? selection.provider;
+      return isClaudeAutoTextGeneration(driver, selection.model)
+        ? Effect.fail(
+            new ServerSettingsError({
+              settingsPath,
+              detail: "Claude Auto is not available for Git text generation.",
+            }),
+          )
+        : Effect.succeed(settings);
+    }),
   );
 }
 
