@@ -1033,6 +1033,7 @@ export function createWsNativeApi(): NativeApi {
     },
     externalCliSessions: {
       list: () => transport.request(WS_METHODS.externalCliSessionsList, {}),
+      import: (input) => transport.request(WS_METHODS.externalCliSessionsImport, input),
     },
     coordination: {
       list: (input = {}) => transport.request(COORDINATION_WS_METHODS.list, input),

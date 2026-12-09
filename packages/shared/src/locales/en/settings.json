@@ -1449,5 +1449,9 @@
   "externalCliSessionsLoadFailed": "Couldn't load the sessions.",
   "externalCliSessionWorking": "Working",
   "externalCliSessionDone": "Done",
-  "externalCliSessionNoFolder": "Unknown folder"
+  "externalCliSessionNoFolder": "Unknown folder",
+  "externalCliSessionImport": "Import as thread",
+  "externalCliSessionImported": "Imported as a thread",
+  "externalCliSessionAlreadyImported": "Already imported",
+  "externalCliSessionImportFailed": "Couldn't import the session"
 }

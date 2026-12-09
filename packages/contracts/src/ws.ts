@@ -62,7 +62,7 @@ import {
   AutomationUpdateInput,
 } from "./automation";
 import { TodoCreateInput, TodoDeleteInput, TodoStreamEvent, TodoUpdateInput } from "./todo";
-import { ExternalCliSessionListInput } from "./externalCliSession";
+import { ExternalCliSessionImportInput, ExternalCliSessionListInput } from "./externalCliSession";
 import {
   SecretRequestCancelInput,
   SecretRequestFulfillInput,
@@ -577,6 +577,7 @@ export const WS_METHODS = {
   secretRequestFulfill: "secretRequest.fulfill",
   secretRequestCancel: "secretRequest.cancel",
   subscribeSecretRequestEvents: "secretRequest.subscribe",
+  externalCliSessionsImport: "externalCliSessions.import",
   projectAgentGetOverview: "projectAgent.getOverview",
   projectAgentListSummaries: "projectAgent.listSummaries",
   projectAgentConfigure: "projectAgent.configure",
@@ -955,6 +956,7 @@ const WebSocketRequestBody = Schema.Union([
   tagRequestBody(WS_METHODS.secretRequestFulfill, SecretRequestFulfillInput),
   tagRequestBody(WS_METHODS.secretRequestCancel, SecretRequestCancelInput),
   tagRequestBody(WS_METHODS.subscribeSecretRequestEvents, Schema.Struct({})),
+  tagRequestBody(WS_METHODS.externalCliSessionsImport, ExternalCliSessionImportInput),
   tagRequestBody(WS_METHODS.projectAgentGetOverview, ProjectAgentGetOverviewInput),
   tagRequestBody(WS_METHODS.projectAgentListSummaries, ProjectAgentListSummariesInput),
   tagRequestBody(WS_METHODS.projectAgentConfigure, ProjectAgentConfigureInput),
