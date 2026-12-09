@@ -4847,6 +4847,127 @@ it.effect("rolls up one created worker only after its unstarted Hub peers fail o
   }).pipe(Effect.provide(harness.layer));
 });
 
+it.effect("roll-up does not wait for a worker blocked on approval past the deadline", () => {
+  const harness = makeTestLayer();
+  return Effect.gen(function* () {
+    const service = yield* ProjectAgentService;
+    const workRepository = yield* HubWorkRepository;
+    const overview = yield* configureTestGroup(service, "req-hub-partial-setup");
+    const coordinatorThreadId = overview.config!.coordinatorThreadId;
+    const doneThread = ThreadId.makeUnsafe("thread-hub-partial-done");
+    const blockedThread = ThreadId.makeUnsafe("thread-hub-partial-blocked");
+    yield* service.recordManagedWorkerThreads({
+      requestId: "req-hub-partial-record",
+      batchId: "hub-work-batch:partial-request",
+      callerThreadId: coordinatorThreadId,
+      threadIds: [doneThread, blockedThread],
+      titles: ["Alpha", "Beta"],
+    });
+    const makeWork = (id: string, index: number, workerThreadId: ThreadId): HubWorkRecord => ({
+      id,
+      projectId: groupId,
+      targetProjectId: groupId,
+      sourceThreadId: coordinatorThreadId,
+      sourceMessageId: null,
+      title: id,
+      workerThreadId,
+      state: "working",
+      queueReason: null,
+      resultSummary: null,
+      progress: null,
+      requestId: "partial-request",
+      scopeKey: "partial-scope",
+      fingerprint: "partial-plan",
+      taskIndex: index,
+      creationSpec: { prompt: id, target: modelSelection },
+      sourceMessages: [],
+      slotHeld: true,
+      admittedAt: null,
+      admissionCommandId: null,
+      admissionMessageId: null,
+      admissionPreviousState: null,
+      admissionPreviousSlotHeld: false,
+      revision: 0,
+      createdAt: now,
+      updatedAt: now,
+    });
+    yield* workRepository.submit({
+      projectId: groupId,
+      requestId: "partial-request",
+      scopeKey: "partial-scope",
+      fingerprint: "partial-plan",
+      records: [
+        makeWork("hub-partial-done", 0, doneThread),
+        makeWork("hub-partial-blocked", 1, blockedThread),
+      ],
+    });
+    // TestClock starts at the unix epoch: Beta has waited on an approval
+    // since then; Alpha finished a minute later.
+    harness.threadShells[doneThread] = {
+      projectId: groupId,
+      title: "Alpha",
+      session: { status: "ready", updatedAt: "1970-01-01T00:01:00.000Z", lastError: null },
+      latestTurn: { state: "completed", startedAt: "1970-01-01T00:00:00.000Z" },
+    };
+    harness.threadShells[blockedThread] = {
+      projectId: groupId,
+      title: "Beta",
+      session: { status: "ready", updatedAt: "1970-01-01T00:00:00.000Z", lastError: null },
+      latestTurn: { state: "running", startedAt: "1970-01-01T00:00:00.000Z" },
+      hasPendingApprovals: true,
+    };
+    yield* service.ingestSettledThreadEvent({
+      threadId: blockedThread,
+      sourceEventId: "hub-partial-blocked-wait",
+      eventType: "approval.requested",
+      createdAt: "1970-01-01T00:00:00.000Z",
+    });
+    yield* service.ingestSettledThreadEvent({
+      threadId: doneThread,
+      sourceEventId: "hub-partial-done",
+      eventType: "thread.turn-diff-completed",
+      createdAt: "1970-01-01T00:01:00.000Z",
+    });
+    const rollups = () => activityRows(harness, "synara.workers.settled");
+    // Inside the deadline the blocked worker still holds the roll-up.
+    yield* TestClock.adjust("10 minutes");
+    yield* service.inspectWorkerHealth();
+    assert.equal(rollups().length, 0);
+
+    // Past the deadline the partial roll-up goes out without waiting.
+    yield* TestClock.adjust("21 minutes");
+    yield* service.inspectWorkerHealth();
+    assert.equal(rollups().length, 1);
+    const partial = rollups()[0]!;
+    if (partial.type === "thread.activity.append") {
+      assert.equal(
+        partial.activity.summary,
+        "1 of 2 threads are done, 1 needs the user: Beta ⚠ needs the user (waiting for approval), Alpha ✓ — no result filed",
+      );
+      assert.equal(partial.threadId, coordinatorThreadId);
+    }
+    // Later health passes in the same state post nothing new.
+    yield* service.inspectWorkerHealth();
+    assert.equal(rollups().length, 1);
+
+    // Once the blocked worker really finishes, the final roll-up still posts.
+    yield* service.ingestSettledThreadEvent({
+      threadId: blockedThread,
+      sourceEventId: "hub-partial-blocked-done",
+      eventType: "thread.turn-diff-completed",
+      createdAt: "1970-01-01T00:32:00.000Z",
+    });
+    assert.equal(rollups().length, 2);
+    const final = rollups()[1]!;
+    if (final.type === "thread.activity.append") {
+      assert.equal(
+        final.activity.summary,
+        "All 2 threads finished: Beta ✓ — no result filed, Alpha ✓ — no result filed",
+      );
+    }
+  }).pipe(Effect.provide(Layer.merge(harness.layer, TestClock.layer())));
+});
+
 it.effect("flags quiet and overdue workers once per episode", () => {
   const harness = makeTestLayer();
   return Effect.gen(function* () {

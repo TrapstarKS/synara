@@ -5,9 +5,11 @@ import {
   formatWorkerBatchRollup,
   formatWorkerSettlementReport,
   formatWorkerWatchLine,
+  HUB_ROLLUP_WAITING_DEADLINE_MS,
   isFailedWorkerSessionStatus,
   isManagedWorkerThread,
   isWorkerAlertEvent,
+  isWorkerBlockedPastRollupDeadline,
   lastAssistantTextFromMessages,
   shouldMaterializeWorkerSettlementReport,
   workerInboxReportPath,
@@ -89,6 +91,41 @@ describe("worker health", () => {
         ],
       }),
     ).toBe("All 2 threads finished: Alpha \u2713 — no result filed, Beta \u2713");
+    expect(
+      formatWorkerBatchRollup({
+        threads: [
+          { title: "Alpha", outcome: "completed", result: "Done" },
+          { title: "Beta", outcome: "waiting-approval", needsUser: true },
+          { title: "Gamma", outcome: "waiting-input", needsUser: true },
+        ],
+      }),
+    ).toBe(
+      "1 of 3 threads are done, 2 need the user: Alpha: Done, Beta \u26a0 needs the user (waiting for approval), Gamma \u26a0 needs the user (waiting for input)",
+    );
+  });
+
+  it("treats a worker as blocked only past the roll-up deadline", () => {
+    const since = "2026-01-01T00:00:00.000Z";
+    const sinceMs = Date.parse(since);
+    const waiting = { settleOutcome: "waiting-approval" as const, waitingSince: since };
+    expect(
+      isWorkerBlockedPastRollupDeadline(waiting, sinceMs + HUB_ROLLUP_WAITING_DEADLINE_MS),
+    ).toBe(false);
+    expect(
+      isWorkerBlockedPastRollupDeadline(waiting, sinceMs + HUB_ROLLUP_WAITING_DEADLINE_MS + 1),
+    ).toBe(true);
+    expect(
+      isWorkerBlockedPastRollupDeadline(
+        { settleOutcome: "completed", waitingSince: since },
+        sinceMs + 2 * HUB_ROLLUP_WAITING_DEADLINE_MS,
+      ),
+    ).toBe(false);
+    expect(
+      isWorkerBlockedPastRollupDeadline(
+        { settleOutcome: "waiting-approval", waitingSince: null },
+        sinceMs + 2 * HUB_ROLLUP_WAITING_DEADLINE_MS,
+      ),
+    ).toBe(false);
   });
 
   it("formats a quota failure for the coordinator packet", () => {

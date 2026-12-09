@@ -221,6 +221,7 @@ import {
   WORKER_RECOVERY_REDELIVER_DELAY_MS,
   WORKER_STUCK_RUNNING_QUIET_MS,
   WORKER_STUCK_WAITING_MS,
+  isWorkerBlockedPastRollupDeadline,
   WORKER_TOOL_OVERTIME_MS,
   WORKER_WAKE_EVENT_TYPES,
   workerInboxReportPath,
@@ -834,9 +835,19 @@ export const makeProjectAgentService = Effect.gen(function* () {
       const peers = input.replayDelivery
         ? batch
         : batch.map((row) => (row.threadId === worker.threadId ? worker : row));
+      const nowMs = yield* Clock.currentTimeMillis;
+      const isHubBatch = worker.batchId.startsWith("hub-work-batch:");
+      const isSettled = (row: ProjectManagedWorker) =>
+        row.settledAt !== null && isTerminalWorkerSettleOutcome(row.settleOutcome);
+      // D4/D14: in a hub batch, a worker blocked on an approval or user input
+      // past the deadline no longer holds the roll-up back — it goes out with
+      // that worker marked "needs the user".
+      const needsUser = (row: ProjectManagedWorker) =>
+        isHubBatch && isWorkerBlockedPastRollupDeadline(row, nowMs);
+      const isRollupReady = (row: ProjectManagedWorker) => isSettled(row) || needsUser(row);
 
       let unstartedWork: ReadonlyArray<{ readonly title: string; readonly state: string }> = [];
-      if (worker.batchId.startsWith("hub-work-batch:")) {
+      if (isHubBatch) {
         if (Option.isNone(hubWorkRepository)) return;
         const anchor = yield* hubWorkRepository.value
           .findByWorker(worker.threadId)
@@ -854,9 +865,7 @@ export const makeProjectAgentService = Effect.gen(function* () {
             if (!record.workerThreadId)
               return record.state !== "failed" && record.state !== "cancelled";
             const peer = peerById.get(record.workerThreadId);
-            return (
-              !peer || peer.settledAt === null || !isTerminalWorkerSettleOutcome(peer.settleOutcome)
-            );
+            return !peer || !isRollupReady(peer);
           })
         )
           return;
@@ -865,12 +874,17 @@ export const makeProjectAgentService = Effect.gen(function* () {
         input.suppressRows !== true &&
         peers.length + unstartedWork.length > 1 &&
         // Waiting on approval/input records a settle row but is not an end
-        // state — the roll-up waits until every worker has really finished.
-        peers.every(
-          (row) => row.settledAt !== null && isTerminalWorkerSettleOutcome(row.settleOutcome),
-        )
+        // state — the roll-up waits until every worker has really finished,
+        // except a hub worker blocked past the deadline (at least one other
+        // worker must have finished for a partial roll-up).
+        peers.every(isRollupReady) &&
+        peers.some(isSettled)
       ) {
-        const signature = peers.map((row) => row.settleOutcome ?? "pending").join("|");
+        // A blocked worker's signature part differs from its later real
+        // outcome, so the final roll-up still posts once it settles.
+        const signature = peers
+          .map((row) => (needsUser(row) ? "needs-user" : (row.settleOutcome ?? "pending")))
+          .join("|");
         const rollupKey = `${worker.batchId}:${signature}`;
         const rollupInserted = yield* repository
           .insertInboxEvent({
@@ -895,16 +909,24 @@ export const makeProjectAgentService = Effect.gen(function* () {
           const prByThread = new Map(
             peerShells.map((peer) => [peer.id, peer.lastKnownPr?.url ?? null]),
           );
-          const threads = peers.map((row) => ({
-            threadId: row.threadId,
-            title: row.title,
-            outcome: row.settleOutcome ?? "failed",
-            result: row.resultSummary,
-            pr:
-              row.threadId === worker.threadId && input.prUrl !== undefined
-                ? prUrl
-                : (prByThread.get(row.threadId) ?? null),
-          }));
+          const threads = peers.map((row) => {
+            const blocked = needsUser(row);
+            return {
+              threadId: row.threadId,
+              title: row.title,
+              outcome: blocked
+                ? row.settleOutcome === "waiting-input"
+                  ? ("waiting-input" as const)
+                  : ("waiting-approval" as const)
+                : (row.settleOutcome ?? "failed"),
+              result: row.resultSummary,
+              pr:
+                row.threadId === worker.threadId && input.prUrl !== undefined
+                  ? prUrl
+                  : (prByThread.get(row.threadId) ?? null),
+              ...(blocked ? { needsUser: true } : {}),
+            };
+          });
           const allFinished = threads.every(
             (thread) => thread.outcome === "completed" || thread.outcome === "stopped",
           );
@@ -937,6 +959,7 @@ export const makeProjectAgentService = Effect.gen(function* () {
   // so a restart mid-episode resumes the same step.
   const inspectManagedWorkerHealth = (input: {
     readonly worker: ProjectManagedWorker;
+    readonly coordinatorThreadId: ThreadId;
     readonly shell: Option.Option<OrchestrationThreadShell>;
     /** Thread ids with a live provider session (connecting/ready/running).
      * null when the live listing failed — the disconnect check is skipped. */
@@ -1510,6 +1533,19 @@ export const makeProjectAgentService = Effect.gen(function* () {
       }
       if (updated !== worker) {
         yield* persistWorkerUpdate({ ...updated, updatedAt: nowIso });
+      }
+      // A hub worker still blocked past the roll-up deadline: the rest of its
+      // batch may already be done, so post the partial roll-up now instead of
+      // waiting for a settle event that may never come. Deduped per signature.
+      if (
+        updated.batchId.startsWith("hub-work-batch:") &&
+        isWorkerBlockedPastRollupDeadline(updated, nowMs)
+      ) {
+        yield* postWorkerBatchRollup({
+          worker: updated,
+          coordinatorThreadId: input.coordinatorThreadId,
+          createdAt: nowIso,
+        });
       }
     });
 
@@ -7300,7 +7336,12 @@ export const makeProjectAgentService = Effect.gen(function* () {
               .pipe(Effect.catch(() => Effect.succeed(Option.none())));
             const worker = workerByThread.get(threadId);
             if (worker !== undefined) {
-              yield* inspectManagedWorkerHealth({ worker, shell, liveWorkerThreadIds }).pipe(
+              yield* inspectManagedWorkerHealth({
+                worker,
+                shell,
+                liveWorkerThreadIds,
+                coordinatorThreadId: config.coordinatorThreadId,
+              }).pipe(
                 Effect.catch((error) =>
                   Effect.logWarning("failed to inspect Hub worker", {
                     projectId: config.projectId,
