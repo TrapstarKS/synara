@@ -28,6 +28,8 @@ const backend = vi.hoisted(() => ({
   grants: [] as PeersSetMaintenanceGrantInput[],
   agentsAllowed: [] as Array<{ peerId: string; allowed: boolean }>,
   failAgentsAllowed: false,
+  hubBridgeAvailable: false,
+  hubBridge: [] as Array<{ peerId: string; enabled: boolean }>,
 }));
 
 vi.mock("~/nativeApi", () => ({
@@ -37,6 +39,7 @@ vi.mock("~/nativeApi", () => ({
       list: async () => ({
         peers: [...backend.peers],
         ...(backend.unavailable ? { unavailableReason: "companion-unavailable" } : {}),
+        hubBridgeAvailable: backend.hubBridgeAvailable,
       }),
       add: async (input: PeersAddInput) => {
         backend.added.push(input);
@@ -107,6 +110,12 @@ vi.mock("~/nativeApi", () => ({
           peer.id === input.peerId ? { ...peer, agentsAllowed: input.allowed } : peer,
         );
       },
+      setHubBridge: async (input: { peerId: string; enabled: boolean }) => {
+        backend.hubBridge.push(input);
+        backend.peers = backend.peers.map((peer) =>
+          peer.id === input.peerId ? { ...peer, hubBridge: input.enabled } : peer,
+        );
+      },
     },
   }),
 }));
@@ -166,6 +175,8 @@ describe("DevicesPage", () => {
     backend.grants = [];
     backend.agentsAllowed = [];
     backend.failAgentsAllowed = false;
+    backend.hubBridgeAvailable = false;
+    backend.hubBridge = [];
     resetEnvironmentRegistry();
   });
   afterEach(async () => {
@@ -352,6 +363,25 @@ describe("DevicesPage", () => {
       ),
     );
     await expect.element(toggle).not.toBeChecked();
+  });
+
+  it("offers the hub fallback switch, off by default, only with a configured hub", async () => {
+    await mount();
+    await expect.element(page.getByText("Studio desktop")).toBeVisible();
+    expect(page.getByRole("switch").elements()).toHaveLength(0);
+    await mounted?.unmount();
+
+    backend.hubBridgeAvailable = true;
+    await mount();
+    const toggle = page.getByRole("switch", {
+      name: "Reach Studio desktop through the hub if the tailnet fails",
+    });
+    await expect.element(toggle).not.toBeChecked();
+    await toggle.click();
+    await vi.waitFor(() =>
+      expect(backend.hubBridge).toEqual([{ peerId: "peer-1", enabled: true }]),
+    );
+    await expect.element(toggle).toBeChecked();
   });
 
   it("says when the companion cannot be reached", async () => {

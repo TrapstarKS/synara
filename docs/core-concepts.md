@@ -640,6 +640,39 @@ PRs. **Link pull request…** links a PR by URL or number, and **Unlink from thi
 link without closing or changing the PR on GitHub. An unlinked PR is not re-added automatically
 by branch discovery or command recognition.
 
+## Your other computers
+
+Each computer runs its own Synara and its bundled mobile companion. **Help (?) → Remote
+computers** opens the **Devices** page, which lists this computer and the paired ones with their
+status and route (Tailnet or Hub), adds one by pairing code or link, and removes one. A thread
+on another computer opens in the main window at `/computers/<environmentId>/<threadId>` and still
+runs on that computer, with its repositories and provider login.
+
+- **Bridge.** The main window reaches a paired computer through the local backend and companion,
+  which relay to the other computer's companion with a bridge-only credential. The renderer never
+  holds that credential. The bridge refuses a computer on another release channel (flavor) or one
+  whose identity changed since the first contact.
+- **Peer scope.** On the receiving computer, a bridge connection is a `peer` session: it can read
+  threads, start a thread, send a follow-up, answer approvals and questions, and stop a turn.
+  Threads it starts run with approvals required, without provider options or computer control,
+  and without a chosen folder or worktree. Terminal, files and settings are not available.
+- **Pending requests.** Computers on the same tailnet find each other, but a pairing request stays
+  pending until the receiving computer's owner accepts it (`cli.mjs peer-requests accept <id>`).
+  An expired computer stays expired until its owner renews it.
+- **Tombstones.** Declining a request or removing a computer records a tombstone, so it never
+  re-pairs on its own. Pairing it again by hand clears the tombstone.
+- **Hub opt-in.** The bridge always tries the tailnet first. It goes through a self-hosted VPS hub
+  only for a computer that opted in, and only when the tailnet link failed. The owner opts a
+  computer in with the **Hub fallback** switch on its row in the **Devices** page.
+- **Flavors.** Stable, Beta, Remote, Canary, CUA and development builds each keep their own
+  companion, paired devices and port; one never reads another's data.
+- **Stay awake.** A computer is reachable only while it is awake, logged in, online and running
+  Synara. **Settings → General → Stay awake for remote access** prevents sleep while remote access
+  is on and the computer is plugged in.
+
+The [mobile companion guide](../extensions/mobile-remote/README.md) covers pairing, the bridge
+and recovery; the [VPS hub guide](../extensions/mobile-remote/VPS.md) covers the hub.
+
 ## Hubs
 
 **Bots** opens the configured agentes.chat workspace. Its workspace settings connect

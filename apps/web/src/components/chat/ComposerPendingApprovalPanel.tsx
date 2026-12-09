@@ -20,6 +20,8 @@ interface ComposerPendingApprovalPanelProps {
   approval: PendingApproval;
   pendingCount: number;
   isResponding: boolean;
+  /** False hides "Always allow", e.g. on a remote thread whose peer refuses it. */
+  allowSessionApproval?: boolean;
   onRespond: (
     requestId: ApprovalRequestId,
     decision: ProviderApprovalDecision,
@@ -157,6 +159,7 @@ export const ComposerPendingApprovalPanel = function ComposerPendingApprovalPane
   approval,
   pendingCount,
   isResponding,
+  allowSessionApproval = true,
   onRespond,
 }: ComposerPendingApprovalPanelProps) {
   const { t } = useTranslation();
@@ -170,7 +173,9 @@ export const ComposerPendingApprovalPanel = function ComposerPendingApprovalPane
     : undefined;
   const actions =
     computerScope?.actions ??
-    (approval.sessionApprovalAvailable === false ? WITHOUT_SESSION_APPROVAL : APPROVAL_ACTIONS);
+    (approval.sessionApprovalAvailable === false || !allowSessionApproval
+      ? WITHOUT_SESSION_APPROVAL
+      : APPROVAL_ACTIONS);
 
   const respondOnce = (action: ApprovalAction) => {
     if (isResponding || submittedRequestKeyRef.current === submissionKey) return;

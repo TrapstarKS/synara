@@ -6,10 +6,9 @@ import { render } from "vitest-browser-react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const fixture = vi.hoisted(() => ({
-  proxied: false,
+  proxied: true,
   list: vi.fn(),
   open: vi.fn(),
-  navigate: vi.fn(),
   prepare: vi.fn(),
   toast: vi.fn(),
 }));
@@ -17,6 +16,7 @@ vi.mock("~/lib/hosts/remoteComputers", async (original) => ({
   ...(await original<typeof import("~/lib/hosts/remoteComputers")>()),
   isRemoteComputerPage: () => fixture.proxied,
   fetchRemoteComputers: (...args: unknown[]) => fixture.list(...args),
+  openRemoteComputer: (...args: unknown[]) => fixture.open(...args),
 }));
 vi.mock("~/lib/hosts/remoteComputerNavigation", () => ({
   prepareRemoteComputerNavigation: fixture.prepare,
@@ -24,13 +24,9 @@ vi.mock("~/lib/hosts/remoteComputerNavigation", () => ({
 vi.mock("../ui/toast", () => ({
   toastManager: { add: fixture.toast },
 }));
-vi.mock("@tanstack/react-router", async (original) => ({
-  ...(await original<typeof import("@tanstack/react-router")>()),
-  useNavigate: () => fixture.navigate,
-}));
 vi.mock("~/hooks/useHandleNewChat", () => ({ useHandleNewChat: () => ({}) }));
 // The native peer variant has its own test (PeerThreadPicker.browser.tsx).
-vi.mock("./PeerThreadPicker", () => ({ PeerThreadPicker: () => null }));
+vi.mock("./PeerThreadPicker", () => ({ PeerThreadPicker: () => <p>Peer thread picker</p> }));
 
 import { RemoteComputerPicker } from "./RemoteComputerPicker";
 
@@ -46,21 +42,14 @@ let queryClient: QueryClient;
 
 beforeEach(() => {
   vi.resetAllMocks();
-  fixture.proxied = false;
+  fixture.proxied = true;
   fixture.list.mockResolvedValue(directory);
-  fixture.open.mockResolvedValue(undefined);
-  fixture.navigate.mockResolvedValue(undefined);
   fixture.prepare.mockResolvedValue(true);
-  Object.defineProperty(window, "desktopBridge", {
-    configurable: true,
-    value: { getRemoteComputers: fixture.list, openRemoteComputers: fixture.open },
-  });
   queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 });
 
 afterEach(() => {
   queryClient.clear();
-  Object.defineProperty(window, "desktopBridge", { configurable: true, value: undefined });
 });
 
 async function renderPicker() {
@@ -85,32 +74,33 @@ it("shows the selected computer and prevents selecting offline choices with the 
   await userEvent.keyboard("{ArrowDown}");
   await expect.element(page.getByRole("menuitem", { name: /Sleeping PC/ })).toHaveFocus();
   await userEvent.keyboard("{Enter}");
-  expect(fixture.navigate).not.toHaveBeenCalled();
+  expect(fixture.open).not.toHaveBeenCalled();
   await userEvent.keyboard("{ArrowDown}");
   await expect.element(page.getByRole("menuitem", { name: /Build Linux/ })).toHaveFocus();
   await userEvent.keyboard("{Enter}");
-  await expect.poll(() => fixture.navigate.mock.calls).toEqual([[{ to: "/devices" }]]);
-  expect(fixture.open).not.toHaveBeenCalled();
-  expect(fixture.prepare).not.toHaveBeenCalled();
+  await expect.poll(() => fixture.open.mock.calls).toEqual([["remote"]]);
+  expect(fixture.prepare).toHaveBeenCalledTimes(1);
 });
 
 it("does not navigate when the selected computer is chosen", async () => {
   await renderPicker();
   await page.getByRole("button", { name: "Computer: Work Mac" }).click();
   await page.getByRole("menuitem", { name: /Work Mac/ }).click();
-  expect(fixture.navigate).not.toHaveBeenCalled();
+  expect(fixture.prepare).not.toHaveBeenCalled();
   expect(fixture.open).not.toHaveBeenCalled();
 });
 
-it("hides the picker for a local-only installation", async () => {
-  fixture.list.mockResolvedValue({ host: "local", hosts: [directory.hosts[0]] });
+it("shows only the native peer picker outside the proxied page", async () => {
+  fixture.proxied = false;
   const result = await renderPicker();
-  await expect.poll(() => fixture.list.mock.calls.length).toBe(1);
-  await expect.element(result.container).toHaveTextContent("");
+  await expect.element(result.container).toHaveTextContent("Peer thread picker");
+  expect(fixture.list).not.toHaveBeenCalled();
 });
 
 it("reports a failed switch while keeping the current computer selected", async () => {
-  fixture.navigate.mockRejectedValue(new Error("Navigation failed"));
+  fixture.open.mockImplementation(() => {
+    throw new Error("Navigation failed");
+  });
   await renderPicker();
   await page.getByRole("button", { name: "Computer: Work Mac" }).click();
   await page.getByRole("menuitem", { name: /Build Linux/ }).click();
@@ -119,7 +109,6 @@ it("reports a failed switch while keeping the current computer selected", async 
 });
 
 it("shows proxy loading and lets the user retry a directory failure", async () => {
-  fixture.proxied = true;
   fixture.list.mockRejectedValue(new Error("Offline"));
   await renderPicker();
   await expect.element(page.getByRole("status")).toHaveTextContent("Loading computers…");
@@ -130,7 +119,6 @@ it("shows proxy loading and lets the user retry a directory failure", async () =
 });
 
 it("blocks a proxy switch when editor drafts cannot be saved", async () => {
-  fixture.proxied = true;
   fixture.prepare.mockResolvedValue(false);
   await renderPicker();
   await page.getByRole("button", { name: "Computer: Work Mac" }).click();
@@ -140,7 +128,7 @@ it("blocks a proxy switch when editor drafts cannot be saved", async () => {
     type: "error",
     title: "Could not save editor changes",
   });
-  expect(fixture.navigate).not.toHaveBeenCalled();
+  expect(fixture.open).not.toHaveBeenCalled();
   await expect.element(page.getByRole("button", { name: "Computer: Work Mac" })).toBeVisible();
 });
 

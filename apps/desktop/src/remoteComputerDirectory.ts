@@ -1,99 +1,23 @@
+// FILE: remoteComputerDirectory.ts
+// Purpose: Pairs this desktop with its companion or configured hub (owner socket) and reads
+//          the sanitized computer directory and hosted MCP endpoint for the main window.
+// Layer: Desktop main-process helper.
+
 import * as Crypto from "node:crypto";
 import * as Http from "node:http";
 import * as FS from "node:fs";
 import * as OS from "node:os";
 import * as Path from "node:path";
 import type { RemoteComputerDirectory } from "@synara/contracts";
-import { BrowserWindow, dialog, session, shell } from "electron";
-import { DESKTOP_IPC_CHANNELS } from "./ipcChannels";
+import { session } from "electron";
 
 const PARTITION = "persist:synara-remote-computers";
-let remoteWindow: BrowserWindow | null = null;
 const pendingConnections = new Map<string, Promise<RemoteConnection>>();
-const notificationContexts = new WeakMap<
-  Electron.WebContents,
-  {
-    base: string;
-    hostIds: ReadonlySet<string>;
-    local: boolean;
-    generation: number;
-  }
->();
-
-export function isRemoteNotificationSender(event: Electron.IpcMainInvokeEvent): boolean {
-  const context = notificationContexts.get(event.sender);
-  if (!context || event.sender.isDestroyed() || event.senderFrame !== event.sender.mainFrame)
-    return false;
-  try {
-    return new URL(event.senderFrame.url).origin === context.base;
-  } catch {
-    return false;
-  }
-}
-
-export async function remoteNotificationTarget(
-  event: Electron.IpcMainInvokeEvent,
-  threadId?: string,
-) {
-  if (!isRemoteNotificationSender(event)) return null;
-  const context = notificationContexts.get(event.sender)!;
-  const generation = context.generation;
-  const cookies = await event.sender.session.cookies
-    .get({ url: context.base, name: "synara-host" })
-    .catch(() => null);
-  if (!cookies) return null;
-  if (
-    !isRemoteNotificationSender(event) ||
-    notificationContexts.get(event.sender) !== context ||
-    context.generation !== generation
-  )
-    return null;
-  const hostId =
-    cookies.find((cookie) => cookie.name === "synara-host")?.value ??
-    (context.local ? "local" : undefined);
-  if (!hostId || !context.hostIds.has(hostId)) return null;
-  const window = BrowserWindow.fromWebContents(event.sender);
-  if (!window || window.isDestroyed()) return null;
-  return {
-    window,
-    scope: `${context.base}|${hostId}`,
-    activate: () => {
-      if (window.isDestroyed()) return;
-      if (window.isMinimized()) window.restore();
-      window.show();
-      window.focus();
-      if (!threadId) return;
-      void (async () => {
-        const current = await event.sender.session.cookies
-          .get({ url: context.base, name: "synara-host" })
-          .catch(() => null);
-        const currentHost =
-          current?.find((cookie) => cookie.name === "synara-host")?.value ??
-          (context.local ? "local" : undefined);
-        if (window.isDestroyed()) return;
-        if (
-          notificationContexts.get(event.sender) === context &&
-          context.generation === generation &&
-          current !== null &&
-          isRemoteNotificationSender(event) &&
-          currentHost === hostId
-        ) {
-          event.sender.send(DESKTOP_IPC_CHANNELS.remoteNotificationOpen, threadId);
-        } else {
-          await window.loadURL(
-            `${context.base}/mobile/host/${encodeURIComponent(hostId)}?to=${encodeURIComponent(`/${encodeURIComponent(threadId)}`)}`,
-          );
-        }
-      })().catch(() => undefined);
-    },
-  };
-}
 
 interface RemoteOptions {
   readonly log: (message: string) => void;
   readonly directory?: string;
   readonly port?: number;
-  readonly computerId?: string;
 }
 interface RemoteConnection {
   readonly base: string;
@@ -296,86 +220,4 @@ export async function getHostedSynaraEndpoint(options: RemoteOptions): Promise<s
     throw new Error("Connect this computer to your Synara remote service first.");
   }
   return new URL(`/mcp/hosts/${encodeURIComponent(id)}`, url.origin).href;
-}
-
-export async function openRemoteComputersWindow(options: RemoteOptions): Promise<void> {
-  let base: string;
-  let target: string;
-  let connection: RemoteConnection;
-  try {
-    connection = await prepareRemote(options);
-    base = connection.base;
-    target = `${base}/mobile/computers`;
-    if (options.computerId !== undefined) {
-      const computer = connection.directory.hosts.find((host) => host.id === options.computerId);
-      if (!computer?.online) throw new Error("The selected computer is unavailable");
-      target = `${base}/mobile/host/${encodeURIComponent(computer.id)}?to=/`;
-    }
-  } catch (error) {
-    options.log(
-      `remote computers unavailable: ${error instanceof Error ? error.message : String(error)}`,
-    );
-    void dialog.showMessageBox({
-      type: "info",
-      message: "Remote computers are unavailable",
-      detail: "Check that Synara and your remote service are online and updated, then try again.",
-    });
-    return;
-  }
-  if (remoteWindow && !remoteWindow.isDestroyed()) {
-    notificationContexts.set(remoteWindow.webContents, {
-      base,
-      hostIds: new Set(connection.directory.hosts.map((host) => host.id)),
-      local: connection.directory.host === "local",
-      generation: 0,
-    });
-    await remoteWindow.loadURL(target);
-    remoteWindow.show();
-    remoteWindow.focus();
-    return;
-  }
-  const window = new BrowserWindow({
-    width: 1180,
-    height: 800,
-    minWidth: 720,
-    minHeight: 560,
-    title: "Computers",
-    backgroundColor: "#101010",
-    autoHideMenuBar: true,
-    webPreferences: {
-      preload: Path.join(__dirname, "remotePreload.js"),
-      partition: PARTITION,
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: true,
-    },
-  });
-  remoteWindow = window;
-  notificationContexts.set(window.webContents, {
-    base,
-    hostIds: new Set(connection.directory.hosts.map((host) => host.id)),
-    local: connection.directory.host === "local",
-    generation: 0,
-  });
-  window.webContents.on("did-start-navigation", (_event, _url, _inPlace, mainFrame) => {
-    const context = notificationContexts.get(window.webContents);
-    if (mainFrame && context) context.generation++;
-  });
-  window.on("closed", () => {
-    if (remoteWindow === window) remoteWindow = null;
-  });
-  const external = (url: string) => {
-    if (/^https?:/i.test(url)) void shell.openExternal(url);
-  };
-  window.webContents.setWindowOpenHandler(({ url }) => {
-    if (new URL(url).origin === base) void window.loadURL(url);
-    else external(url);
-    return { action: "deny" };
-  });
-  window.webContents.on("will-navigate", (event, url) => {
-    if (new URL(url).origin === base) return;
-    event.preventDefault();
-    external(url);
-  });
-  await window.loadURL(target);
 }

@@ -7,7 +7,8 @@
 //          material ever reaches this page. The computers holding a bridge session into this one
 //          get a "may update this computer" switch (UPD-31, D-110): granted only here, on the
 //          target, for 30 days. Each peer also has the "agents may work here" permission
-//          (#121, DEV-75), off by default.
+//          (#121, DEV-75), off by default. With a configured hub, the owner can opt a computer
+//          into the hub fallback for when its tailnet fails (DEV-35).
 // Layer: Route UI component
 //          Below the computers, their threads by state (DEV-60, `DevicesThreadsSection`),
 //          each block headed by its computer with the same remove and rename handlers (DEV-61).
@@ -205,6 +206,17 @@ export function DevicesPage({
     },
     onSettled: () => queryClient.invalidateQueries({ queryKey: PEERS_LIST_QUERY_KEY }),
   });
+  const setHubBridge = useMutation({
+    mutationFn: (input: { peerId: string; enabled: boolean }) => peersApi().setHubBridge(input),
+    onError: (error) => {
+      toastManager.add({
+        type: "error",
+        title: t("settings:devicesHubBridgeFailed"),
+        ...(error instanceof Error ? { description: error.message } : {}),
+      });
+    },
+    onSettled: () => queryClient.invalidateQueries({ queryKey: PEERS_LIST_QUERY_KEY }),
+  });
   const setAgentsAllowed = useMutation({
     mutationFn: ({ peer, allowed }: { peer: PeerSummary; allowed: boolean }) =>
       peersApi().setAgentsAllowed({ peerId: peer.id, allowed }),
@@ -236,6 +248,7 @@ export function DevicesPage({
   const maintenanceComputers = maintenanceQuery.data?.computers ?? [];
   const removingPeerId = removePeer.isPending ? (removePeer.variables?.id ?? null) : null;
   const renamingPeerId = renamePeer.isPending ? (renamePeer.variables?.peerId ?? null) : null;
+  const hubBridgeAvailable = peersQuery.data?.hubBridgeAvailable === true;
   return (
     <RouteInsetSurface>
       <RouteSurface>
@@ -324,6 +337,26 @@ export function DevicesPage({
                           text={peer.environmentId}
                           label={t("settings:devicesIdLabel")}
                         />
+                      ) : null}
+                      {hubBridgeAvailable ? (
+                        <label
+                          className="flex items-center gap-2 text-ui-sm text-muted-foreground"
+                          title={t("settings:devicesHubBridgeDescription")}
+                        >
+                          <Switch
+                            checked={
+                              setHubBridge.isPending && setHubBridge.variables?.peerId === peer.id
+                                ? setHubBridge.variables.enabled
+                                : peer.hubBridge === true
+                            }
+                            disabled={setHubBridge.isPending}
+                            aria-label={t("settings:devicesHubBridgeLabel", { name: peer.name })}
+                            onCheckedChange={(checked) =>
+                              setHubBridge.mutate({ peerId: peer.id, enabled: Boolean(checked) })
+                            }
+                          />
+                          {t("settings:devicesHubBridgeAction")}
+                        </label>
                       ) : null}
                       <Button
                         size="sm"

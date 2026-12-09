@@ -421,13 +421,8 @@ import { hardenBrowserAnnotationWebviewPreferences } from "./browserAnnotations/
 import { LOCAL_HTML_PREVIEW_SCHEME } from "./localHtmlPreviewProtocol";
 import { createMobileBridgeSecretFile, type MobileBridgeSecretFile } from "./mobileBridgeSecret";
 import { MOBILE_BRIDGE_SECRET_FILE_ENV, startMobileCompanion } from "./mobileCompanion";
-import {
-  getRemoteComputerDirectory,
-  getHostedSynaraEndpoint,
-  openRemoteComputersWindow,
-  isRemoteNotificationSender,
-  remoteNotificationTarget,
-} from "./remoteComputersWindow";
+import { getRemoteComputerDirectory, getHostedSynaraEndpoint } from "./remoteComputerDirectory";
+import { peerThreadMenuAction, resolveNotificationScope } from "./notificationScope";
 import {
   APP_SNAP_SETTINGS_PANE_URLS,
   registerAppSnapIpcHandlers,
@@ -2356,16 +2351,6 @@ function configureApplicationMenu(): void {
               },
               { type: "separator" as const },
             ]),
-        {
-          label: "Remote Computers...",
-          click: () =>
-            void openRemoteComputersWindow({
-              log: writeDesktopLogHeader,
-              directory: MOBILE_COMPANION_DIRECTORY,
-              port: MOBILE_COMPANION_PORT,
-            }),
-        },
-        { type: "separator" },
         { role: process.platform === "darwin" ? "close" : "quit" },
       ],
     },
@@ -6281,23 +6266,6 @@ function registerIpcHandlers(): void {
     }),
   });
 
-  ipcMain.removeHandler(IPC.openRemoteComputers);
-  ipcMain.handle(IPC.openRemoteComputers, (_event, input?: { computerId?: unknown }) => {
-    if (
-      input !== undefined &&
-      (!input ||
-        typeof input !== "object" ||
-        (input.computerId !== undefined &&
-          (typeof input.computerId !== "string" || !/^[\w-]{1,64}$/.test(input.computerId))))
-    )
-      throw new Error("Invalid remote computer");
-    return openRemoteComputersWindow({
-      log: writeDesktopLogHeader,
-      directory: MOBILE_COMPANION_DIRECTORY,
-      port: MOBILE_COMPANION_PORT,
-      ...(typeof input?.computerId === "string" ? { computerId: input.computerId } : {}),
-    });
-  });
   ipcMain.removeHandler(IPC.getRemoteComputers);
   ipcMain.handle(IPC.getRemoteComputers, () =>
     getRemoteComputerDirectory({
@@ -6668,8 +6636,10 @@ function registerIpcHandlers(): void {
   ipcMain.handle(
     IPC.notificationsIsSupported,
     async (event) =>
-      ((event.sender === mainWindow?.webContents && event.senderFrame === event.sender.mainFrame) ||
-        isRemoteNotificationSender(event)) &&
+      // Only the main window raises alerts: peer threads reach it over the peer relay
+      // (DEV-42), so the Computers window no longer runs a second monitor for them.
+      event.sender === mainWindow?.webContents &&
+      event.senderFrame === event.sender.mainFrame &&
       Notification.isSupported(),
   );
 
@@ -6686,18 +6656,21 @@ function registerIpcHandlers(): void {
             suppressWhenForeground?: unknown;
             threadId?: unknown;
             notificationId?: unknown;
+            environmentId?: unknown;
           }
         | null
         | undefined,
     ) => {
       const local =
         event.sender === mainWindow?.webContents && event.senderFrame === event.sender.mainFrame;
+      if (!local) return false;
+      const target = resolveNotificationScope(input?.environmentId);
+      if (!target) return false;
       const threadId =
         typeof input?.threadId === "string" && input.threadId.length <= 512
           ? input.threadId.trim()
           : undefined;
-      const remote = local ? null : await remoteNotificationTarget(event, threadId);
-      if (!local && !remote) return false;
+      const peerEnvironmentId = target.environmentId;
       return showDesktopNotification({
         title: typeof input?.title === "string" ? input.title.slice(0, 256) : "",
         body: typeof input?.body === "string" ? input.body.slice(0, 4096) : "",
@@ -6705,12 +6678,20 @@ function registerIpcHandlers(): void {
         suppressWhenForeground: input?.suppressWhenForeground === true,
         ...(threadId ? { threadId } : {}),
         ...(typeof input?.notificationId === "string"
+          ? { notificationId: `${target.scope}|${input.notificationId.slice(0, 512)}` }
+          : {}),
+        ...(threadId ? { ledgerThread: `${target.scope}|${threadId}` } : {}),
+        ...(peerEnvironmentId && threadId
           ? {
-              notificationId: `${remote ? remote.scope : "local"}|${input.notificationId.slice(0, 512)}`,
+              activate: () => {
+                focusMainWindow();
+                mainWindow?.webContents.send(
+                  IPC.menuAction,
+                  peerThreadMenuAction(peerEnvironmentId, threadId),
+                );
+              },
             }
           : {}),
-        ...(threadId ? { ledgerThread: `${remote ? remote.scope : "local"}|${threadId}` } : {}),
-        ...(remote ? { targetWindow: remote.window, activate: remote.activate } : {}),
       });
     },
   );

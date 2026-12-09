@@ -64,6 +64,12 @@ import {
   hubPeerUrl,
   hubPeerRoute,
   hubPeerMcpUrl,
+  hubBridgeRequest,
+  bridgeRoutes,
+  peerHubBridge,
+  bridgeFallsBack,
+  HUB_BRIDGE_PATH,
+  HUB_BRIDGE_TARGET_HEADER,
   createHubRouteLimiter,
   hubPairingFetch,
   hubClientAddress,
@@ -1161,6 +1167,10 @@ server.on("upgrade", async (req, socket, head) => {
     await openLocalBridge(req, socket, head, bridgePeer);
     return;
   }
+  if (hub.enabled && req.url.split("?")[0] === HUB_BRIDGE_PATH) {
+    openHubBridge(req, socket, head);
+    return;
+  }
   // The bridge's only entry (`/mobile/peer/ws`): bridge credential and route header
   // required, phone cookie refused; the session reaches Synara scoped as `peer`.
   // `/mobile/peer/ws/bootstrap` reaches the negotiation socket the same way (DEV-51).
@@ -1393,38 +1403,132 @@ async function openLocalBridge(req, socket, head, peerId) {
     return;
   }
   const bridgeToken = peer.bridgeToken;
-  let targetUrl, origin;
-  try {
-    origin = new URL(peer.origin);
-    const linkPath = bridgeLinkPath(req.url);
-    targetUrl = new URL(`/mobile/peer${linkPath}`, origin);
-    if (linkPath === "/ws") forwardCompatibilityQuery(req.url, targetUrl);
-  } catch {
-    refuseUpgrade(socket, "502 Bad Gateway");
+  // Tailnet first; the hub only for an opted-in computer whose tailnet link failed (D4).
+  // The hub relays only the feature socket, so a bootstrap link stays on the tailnet (DEV-51).
+  const linkPath = bridgeLinkPath(req.url);
+  const routes = linkPath === "/ws" ? bridgeRoutes(peer) : bridgeRoutes(peer).slice(0, 1);
+  let target;
+  let upgraded = false;
+  socket.once("close", () => {
+    if (target && target.readyState !== WebSocket.OPEN) target.terminate();
+  });
+  const dial = (index) => {
+    const { route, computer } = routes[index];
+    let targetUrl, origin;
+    try {
+      origin = new URL(routes[index].origin);
+      targetUrl = new URL(`/mobile/peer${linkPath}`, origin);
+      // The feature link carries only the compatibility query on (DEV-51).
+      if (linkPath === "/ws") forwardCompatibilityQuery(req.url, targetUrl);
+    } catch {
+      refuseUpgrade(socket, "502 Bad Gateway");
+      return;
+    }
+    targetUrl.protocol = targetUrl.protocol === "https:" ? "wss:" : "ws:";
+    if (socket.destroyed) return;
+    // Built from scratch: nothing from the local client reaches the peer.
+    const attempt = new WebSocket(targetUrl, {
+      headers: {
+        host: origin.host,
+        origin: origin.origin,
+        cookie: `${bridgeCookieName}=${bridgeToken}`,
+        [WS_PEER_ROUTE_HEADER]: route,
+        ...(computer ? { [HUB_BRIDGE_TARGET_HEADER]: computer } : {}),
+      },
+      maxPayload: BRIDGE_MAX_PAYLOAD,
+      handshakeTimeout: 10_000,
+    });
+    target = attempt;
+    let settled = false;
+    const failed = (fallback) => {
+      if (settled) return;
+      settled = true;
+      if (fallback && index + 1 < routes.length && !socket.destroyed) dial(index + 1);
+      else refuseUpgrade(socket, "502 Bad Gateway");
+    };
+    // Once relaying, relayBridge closes the client with an explicit code instead.
+    attempt.on("error", () => {
+      if (!upgraded) failed(bridgeFallsBack());
+    });
+    attempt.once("unexpected-response", (request, response) => {
+      response.resume();
+      request.destroy();
+      failed(bridgeFallsBack(response.statusCode));
+    });
+    attempt.once("open", () => {
+      settled = true;
+      if (socket.destroyed) {
+        attempt.terminate();
+        return;
+      }
+      // The computer may have been removed or re-paired during the handshake.
+      if (!state.peers.some((entry) => entry.id === peer.id && entry.bridgeToken === bridgeToken)) {
+        attempt.terminate();
+        refuseUpgrade(socket, "403 Forbidden");
+        return;
+      }
+      upgraded = true;
+      wss.handleUpgrade(req, socket, head, (client) => {
+        // stopPeer closes it with 1008 when the computer is removed.
+        const clients = peerSockets.get(peer.id) ?? new Set();
+        clients.add(client);
+        peerSockets.set(peer.id, clients);
+        client.on("close", () => {
+          const current = peerSockets.get(peer.id);
+          current?.delete(client);
+          if (!current?.size) peerSockets.delete(peer.id);
+        });
+        relayBridge(client, attempt);
+      });
+    });
+  };
+  dial(0);
+}
+/**
+ * Hub only: forwards a computer-to-computer bridge link to the opted-in computer's own
+ * `/mobile/peer/ws` over its tunnel. The hub sees the traffic but holds no credential for
+ * it; the computer behind it authenticates the bridge credential and scopes the session.
+ */
+function openHubBridge(req, socket, head) {
+  if (!publicOriginFor(req) || !safeOrigin(req)) {
+    refuseUpgrade(socket, "403 Forbidden");
     return;
   }
-  targetUrl.protocol = targetUrl.protocol === "https:" ? "wss:" : "ws:";
-  if (socket.destroyed) return;
-  // Built from scratch: nothing from the local client reaches the peer.
-  const target = new WebSocket(targetUrl, {
-    headers: {
-      host: origin.host,
-      origin: origin.origin,
-      cookie: `${bridgeCookieName}=${bridgeToken}`,
-      [WS_PEER_ROUTE_HEADER]: "tailnet",
-    },
+  let request;
+  try {
+    request = hubBridgeRequest(hub.targets, req, readCookie(req, bridgeCookieName));
+  } catch (error) {
+    refuseUpgrade(socket, error.status === 401 ? "401 Unauthorized" : "404 Not Found");
+    return;
+  }
+  if (hubRouteLimited(hubClientAddress(req, hub.trustedProxyHops), request.route)) {
+    refuseUpgrade(socket, "429 Too Many Requests");
+    return;
+  }
+  const target = new WebSocket(request.url, {
+    headers: request.headers,
     maxPayload: BRIDGE_MAX_PAYLOAD,
     handshakeTimeout: 10_000,
   });
   let upgraded = false;
-  // Once relaying, relayBridge closes the client with an explicit code instead.
   target.on("error", () => {
     if (!upgraded) refuseUpgrade(socket, "502 Bad Gateway");
   });
-  target.once("unexpected-response", (request, response) => {
+  target.once("unexpected-response", (upstream, response) => {
     response.resume();
-    request.destroy();
-    refuseUpgrade(socket, "502 Bad Gateway");
+    upstream.destroy();
+    // The computer's own refusal passes through, so the caller does not retry it elsewhere.
+    const status = response.statusCode;
+    refuseUpgrade(
+      socket,
+      status === 401
+        ? "401 Unauthorized"
+        : status === 403
+          ? "403 Forbidden"
+          : status === 400
+            ? "400 Bad Request"
+            : "502 Bad Gateway",
+    );
   });
   socket.once("close", () => {
     if (target.readyState !== WebSocket.OPEN) target.terminate();
@@ -1434,25 +1538,8 @@ async function openLocalBridge(req, socket, head, peerId) {
       target.terminate();
       return;
     }
-    // The computer may have been removed or re-paired during the handshake.
-    if (!state.peers.some((entry) => entry.id === peer.id && entry.bridgeToken === bridgeToken)) {
-      target.terminate();
-      refuseUpgrade(socket, "403 Forbidden");
-      return;
-    }
     upgraded = true;
-    wss.handleUpgrade(req, socket, head, (client) => {
-      // stopPeer closes it with 1008 when the computer is removed.
-      const clients = peerSockets.get(peer.id) ?? new Set();
-      clients.add(client);
-      peerSockets.set(peer.id, clients);
-      client.on("close", () => {
-        const current = peerSockets.get(peer.id);
-        current?.delete(client);
-        if (!current?.size) peerSockets.delete(peer.id);
-      });
-      relayBridge(client, target);
-    });
+    wss.handleUpgrade(req, socket, head, (client) => relayBridge(client, target));
   });
 }
 const peerLinks = new Map();
@@ -1850,19 +1937,46 @@ const admin = http.createServer(async (req, res) => {
     }
     if (req.method === "GET" && req.url === "/peers")
       return json(res, 200, {
-        peers: state.peers.map(({ id, name, origin, os, environmentId, agentsAllowed }) => ({
-          id,
-          name,
-          origin,
-          os: os ?? null,
-          environmentId: environmentId ?? null,
-          agentsAllowed: agentsAllowed === true,
+        peers: state.peers.map((peer) => ({
+          id: peer.id,
+          name: peer.name,
+          origin: peer.origin,
+          os: peer.os ?? null,
+          environmentId: peer.environmentId ?? null,
+          agentsAllowed: peer.agentsAllowed === true,
           route: hub.enabled ? "hub" : "tailnet",
-          online: Boolean(peerLinks.get(id)?.online),
-          expired: Boolean(peerLinks.get(id)?.expired),
-          lastSeenAt: peerLinks.get(id)?.lastSeenAt ?? null,
+          online: Boolean(peerLinks.get(peer.id)?.online),
+          expired: Boolean(peerLinks.get(peer.id)?.expired),
+          lastSeenAt: peerLinks.get(peer.id)?.lastSeenAt ?? null,
+          hubBridge: Boolean(peerHubBridge(peer)),
         })),
+        // The hub fallback needs this computer's configured hub (DEV-35).
+        hubBridgeAvailable: Boolean(vpsConnection),
       });
+    // Owner-only opt-in to reach a computer through this computer's hub when the
+    // tailnet fails (DEV-35, D4). The public server has no route here, so a peer
+    // never opts itself in; turning it off removes the record entirely.
+    if (req.method === "POST" && req.url === "/peers/hub-bridge") {
+      const { id, enabled } = await body(req);
+      if (typeof enabled !== "boolean")
+        return json(res, 400, { error: "enabled must be a boolean" });
+      const peer = state.peers.find((entry) => entry.id === id);
+      if (!peer) return json(res, 404, { error: "Unknown computer" });
+      if (!enabled) delete peer.hubBridge;
+      else {
+        if (!vpsConnection) return json(res, 409, { error: "This computer has no configured hub" });
+        const hubBridge = {
+          enabled: true,
+          hubOrigin: new URL(vpsConnection.tunnelUrl).origin,
+          computerOrigin: peer.origin,
+        };
+        if (!peerHubBridge({ hubBridge }))
+          return json(res, 400, { error: "The hub and the computer need HTTPS origins" });
+        peer.hubBridge = hubBridge;
+      }
+      save();
+      return json(res, 200, { id, hubBridge: enabled });
+    }
     // The local backend reports the environmentId the computer's Synara answered
     // over the bridge: recorded on first contact, refused when it later differs.
     if (req.method === "POST" && req.url === "/peers/identity") {

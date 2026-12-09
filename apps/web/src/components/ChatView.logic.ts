@@ -12,6 +12,7 @@ import {
 import {
   ProjectId,
   ThreadId,
+  type ApprovalRequestId,
   type AssistantDeliveryMode,
   type ClientOrchestrationCommand,
   type CommandId,
@@ -28,6 +29,7 @@ import {
   type ProviderKind,
   type ProviderRequestKind,
   type ProviderStartOptions,
+  type ProviderUserInputAnswers,
   type RuntimeMode,
   type ServerProviderAuthStatus,
   type ThreadId as ThreadIdType,
@@ -2825,4 +2827,88 @@ export function buildRemoteFollowUpTurnStart(input: {
     interactionMode: input.interactionMode,
     createdAt: input.createdAt,
   };
+}
+
+// ── Remote approvals and questions (DEV-52) ──────────────────────────
+
+/**
+ * "Always allow" is a session-wide grant a peer may not give (decision D5): the peer server
+ * refuses it, so a remote approval card never offers it.
+ */
+export function canOfferApprovalSessionGrant(remote: boolean): boolean {
+  return !remote;
+}
+
+/**
+ * The `thread.approval.respond` a chat sends. A remote answer always carries the pending
+ * row's lifecycle generation and never "Always allow"; without either it is not sent (the
+ * peer server refuses both anyway). Null means nothing may be sent.
+ */
+export function buildThreadApprovalRespondCommand(input: {
+  readonly remote: boolean;
+  readonly threadId: ThreadIdType;
+  readonly requestId: ApprovalRequestId;
+  readonly decision: ProviderApprovalDecision;
+  readonly lifecycleGeneration: string | undefined;
+  readonly commandId: CommandId;
+  readonly createdAt: string;
+}): Extract<ClientOrchestrationCommand, { type: "thread.approval.respond" }> | null {
+  if (input.remote) {
+    if (input.lifecycleGeneration === undefined || input.decision === "acceptForSession") {
+      return null;
+    }
+  }
+  return {
+    type: "thread.approval.respond",
+    commandId: input.commandId,
+    threadId: input.threadId,
+    requestId: input.requestId,
+    decision: input.decision,
+    ...(input.lifecycleGeneration !== undefined
+      ? { lifecycleGeneration: input.lifecycleGeneration }
+      : {}),
+    createdAt: input.createdAt,
+  };
+}
+
+/** The `thread.user-input.respond` a chat sends; a remote answer needs the lifecycle generation. */
+export function buildThreadUserInputRespondCommand(input: {
+  readonly remote: boolean;
+  readonly threadId: ThreadIdType;
+  readonly requestId: ApprovalRequestId;
+  readonly answers: ProviderUserInputAnswers;
+  readonly lifecycleGeneration: string | undefined;
+  readonly commandId: CommandId;
+  readonly createdAt: string;
+}): Extract<ClientOrchestrationCommand, { type: "thread.user-input.respond" }> | null {
+  if (input.remote && input.lifecycleGeneration === undefined) return null;
+  return {
+    type: "thread.user-input.respond",
+    commandId: input.commandId,
+    threadId: input.threadId,
+    requestId: input.requestId,
+    answers: input.answers,
+    ...(input.lifecycleGeneration !== undefined
+      ? { lifecycleGeneration: input.lifecycleGeneration }
+      : {}),
+    createdAt: input.createdAt,
+  };
+}
+
+/**
+ * The runtime mode to persist locally after an approval decision. A remote thread's runtime
+ * mode belongs to that computer, so it is never switched to full-access from here.
+ */
+export function resolveRuntimeModeAfterEnvironmentApprovalDecision(input: {
+  readonly remote: boolean;
+  readonly currentRuntimeMode: RuntimeMode;
+  readonly decision: ProviderApprovalDecision;
+  readonly requestKind?: ProviderRequestKind | undefined;
+}): RuntimeMode | null {
+  if (input.remote) return null;
+  return resolveRuntimeModeAfterApprovalDecision(
+    input.currentRuntimeMode,
+    input.decision,
+    input.requestKind,
+  );
 }

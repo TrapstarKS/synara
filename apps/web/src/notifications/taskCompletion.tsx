@@ -3,8 +3,8 @@
 // Layer: Notification runtime
 // Exports: TaskCompletionNotifications and browser permission helpers
 
-import { ThreadId } from "@synara/contracts";
-import { useNavigate, useParams } from "@tanstack/react-router";
+import { ThreadId, type EnvironmentId } from "@synara/contracts";
+import { useNavigate, useParams, useRouter } from "@tanstack/react-router";
 import { useMemo, useEffect, useRef, useState } from "react";
 import { toastManager } from "../components/ui/toast";
 import { resolveVisibleToastThreadIds } from "../components/ui/toastRouteVisibility";
@@ -17,6 +17,7 @@ import { useStore } from "../store";
 import {
   collectSnoozedThreadIds,
   createNotificationThreadsSelector,
+  createPeerNotificationThreadsSelector,
   createSidebarThreadSummariesSelector,
 } from "../storeSelectors";
 import { useTerminalStateStore } from "../terminalStateStore";
@@ -32,8 +33,11 @@ import {
   collectCompletedTerminalCandidates,
   collectInputNeededThreadCandidates,
   collectTerminalAttentionCandidates,
+  collectPeerThreadAlerts,
   collectSnoozeReminderCandidates,
+  createPeerNotificationBurstLimiter,
   isNotificationRuntimeFreshTimestamp,
+  parsePeerThreadMenuAction,
   shouldAttemptSystemTaskNotification,
   shouldShowThreadNotificationToast,
 } from "./taskCompletion.logic";
@@ -82,14 +86,12 @@ function isWindowForeground(): boolean {
   return document.visibilityState === "visible" && document.hasFocus();
 }
 
-// The phone gets the companion's push alerts, so its proxied page stays quiet. The desktop
-// "remote computers" window loads the same proxied page in Electron and gets no push, so it
-// must raise its own alerts.
+// The phone gets the companion's push alerts, so its proxied page stays quiet. Peer threads
+// on the desktop alert through the main window's peer relay (DEV-42).
 function isMobileRemoteShell(): boolean {
   return (
     typeof document !== "undefined" &&
-    document.querySelector('meta[name="synara-mobile-remote"][content="true"]') !== null &&
-    !desktopNotificationBridge()
+    document.querySelector('meta[name="synara-mobile-remote"][content="true"]') !== null
   );
 }
 
@@ -159,6 +161,62 @@ async function showSystemThreadNotification(
   return true;
 }
 
+/** Route of a peer thread (DEV-43). */
+const PEER_THREAD_ROUTE_PATH = "/computers/$environmentId/$threadId";
+
+// The peer thread route lands with DEV-43; until it is registered, opening a peer alert
+// only brings the window forward instead of routing to a missing page.
+function openPeerThread(
+  router: ReturnType<typeof useRouter>,
+  environmentId: string,
+  threadId: string,
+): void {
+  if (!(PEER_THREAD_ROUTE_PATH in (router.routesByPath as Record<string, unknown>))) return;
+  void router.navigate({
+    to: PEER_THREAD_ROUTE_PATH,
+    params: { environmentId, threadId },
+  } as never);
+}
+
+/**
+ * Raises one peer thread's alert from the main window. Peer threads reach this window over
+ * the peer relay (DEV-42), so the Computers window no longer has to be open for them.
+ */
+async function showSystemPeerThreadNotification(
+  copy: ThreadNotificationCopy,
+  environmentId: EnvironmentId,
+  threadId: Thread["id"],
+  eventId: string,
+  router: ReturnType<typeof useRouter>,
+): Promise<boolean> {
+  const { body, title } = copy;
+  const notificationId = threadNotificationIdentity({ hostId: environmentId, threadId, eventId });
+  const desktop = desktopNotificationBridge();
+  if (desktop) {
+    if (!(await desktop.notifications.isSupported())) return false;
+    return desktop.notifications.show({
+      title,
+      body,
+      silent: false,
+      // Peer threads are never on screen in this window yet, so they alert even in focus.
+      suppressWhenForeground: false,
+      threadId,
+      notificationId,
+      environmentId,
+    });
+  }
+  if (readBrowserNotificationPermissionState() !== "granted") return false;
+  const notification = new Notification(title, {
+    body,
+    tag: `thread-notification:${environmentId}:${threadId}`,
+  });
+  notification.addEventListener("click", () => {
+    window.focus();
+    openPeerThread(router, environmentId, threadId);
+  });
+  return true;
+}
+
 function showThreadToast(
   copy: ThreadNotificationCopy,
   threadId: Thread["id"],
@@ -187,6 +245,7 @@ function showThreadToast(
 export function TaskCompletionNotifications() {
   const { settings } = useAppSettings();
   const navigate = useNavigate();
+  const router = useRouter();
   const activeThreadId = useParams({
     strict: false,
     select: (params) =>
@@ -224,6 +283,11 @@ export function TaskCompletionNotifications() {
   const notifiedCompletionKeysRef = useRef(new Set<string>());
   const notifiedSnoozeKeysRef = useRef(new Set<string>());
   const notifiedAttentionKeysRef = useRef(new Set<string>());
+  const notifiedPeerKeysRef = useRef(new Set<string>());
+  const [peerNotificationThreadsSelector] = useState(() => createPeerNotificationThreadsSelector());
+  const peerThreadsByEnvironmentId = useStore(peerNotificationThreadsSelector);
+  const previousPeerThreadsRef = useRef<ReadonlyMap<EnvironmentId, readonly Thread[]>>(new Map());
+  const [allowPeerNotification] = useState(() => createPeerNotificationBurstLimiter());
 
   useEffect(() => {
     const onMenuAction = desktopNotificationBridge()?.onMenuAction;
@@ -232,6 +296,11 @@ export function TaskCompletionNotifications() {
     }
 
     const unsubscribe = onMenuAction((action) => {
+      const peerThread = parsePeerThreadMenuAction(action);
+      if (peerThread) {
+        openPeerThread(router, peerThread.environmentId, peerThread.threadId);
+        return;
+      }
       const prefix = "notification-open-thread:";
       if (!action.startsWith(prefix)) {
         return;
@@ -246,7 +315,7 @@ export function TaskCompletionNotifications() {
     return () => {
       unsubscribe?.();
     };
-  }, [navigate]);
+  }, [navigate, router]);
 
   useEffect(() => {
     if (!threadsHydrated) return;
@@ -441,6 +510,44 @@ export function TaskCompletionNotifications() {
     threads,
     threadsHydrated,
     visibleThreadIds,
+  ]);
+
+  // Peer threads: completions and input requests from each peer's shell stream (DEV-42).
+  // Terminals and snooze reminders stay local; peers raise only system alerts, because an
+  // in-app toast could not open a peer thread yet.
+  useEffect(() => {
+    const previousByEnvironmentId = previousPeerThreadsRef.current;
+    previousPeerThreadsRef.current = peerThreadsByEnvironmentId;
+    // No peer thread is on screen in this window yet, so focus never suppresses these.
+    const enabled = settings.enableSystemTaskCompletionNotifications && !isMobileRemoteShell();
+    for (const [environmentId, threads] of peerThreadsByEnvironmentId) {
+      const previousThreads = previousByEnvironmentId.get(environmentId);
+      // The first snapshot of a peer is its baseline: nothing in it is a new event.
+      if (!previousThreads) continue;
+      const alerts = collectPeerThreadAlerts(environmentId, previousThreads, threads, {
+        waitForSubagents: settings.notifyAfterSubagentsFinish,
+        runtimeStartedAtMs,
+        notifiedKeys: notifiedPeerKeysRef.current,
+      });
+      if (!enabled) continue;
+      for (const alert of alerts) {
+        if (!allowPeerNotification(environmentId, Date.now())) break;
+        void showSystemPeerThreadNotification(
+          alert.copy,
+          environmentId,
+          alert.threadId,
+          alert.eventId,
+          router,
+        );
+      }
+    }
+  }, [
+    allowPeerNotification,
+    peerThreadsByEnvironmentId,
+    router,
+    runtimeStartedAtMs,
+    settings.enableSystemTaskCompletionNotifications,
+    settings.notifyAfterSubagentsFinish,
   ]);
 
   return null;

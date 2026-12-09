@@ -1,12 +1,10 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 import { useTranslation } from "~/i18n";
 import {
   fetchRemoteComputers,
   isRemoteComputerPage,
-  readRemoteComputerDirectory,
-  remoteComputerUrl,
+  openRemoteComputer,
 } from "~/lib/hosts/remoteComputers";
 import { prepareRemoteComputerNavigation } from "~/lib/hosts/remoteComputerNavigation";
 import { Button } from "../ui/button";
@@ -15,46 +13,35 @@ import { ComputerPicker } from "./ComputerPicker";
 import { PeerThreadPicker, type PeerThreadSourceProject } from "./PeerThreadPicker";
 
 /**
- * The proxied page and the desktop directory keep switching computers as before.
- * Outside the proxied page, the native variant starts threads on paired peers in
- * this same window (DEV-56).
+ * The proxied page (PWA) keeps switching computers through the hub. Outside it, the
+ * native variant starts threads on paired peers in this same window (DEV-56); the
+ * desktop directory branch went away with the separate window (DEV-84).
  */
 export function RemoteComputerPicker({
   sourceProject = null,
 }: {
   sourceProject?: PeerThreadSourceProject | null;
 }) {
-  return (
-    <>
-      <DirectoryRemoteComputerPicker />
-      {isRemoteComputerPage() ? null : <PeerThreadPicker sourceProject={sourceProject} />}
-    </>
+  return isRemoteComputerPage() ? (
+    <ProxiedRemoteComputerPicker />
+  ) : (
+    <PeerThreadPicker sourceProject={sourceProject} />
   );
 }
 
-function DirectoryRemoteComputerPicker() {
+function ProxiedRemoteComputerPicker() {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
-  const navigate = useNavigate();
   const [switching, setSwitching] = useState(false);
   const [switchError, setSwitchError] = useState(false);
-  const proxied = isRemoteComputerPage();
-  const bridge = window.desktopBridge;
-  const enabled = proxied || Boolean(bridge?.getRemoteComputers);
   const directory = useQuery({
-    queryKey: ["remote-computers", proxied ? "proxy" : "desktop"],
-    enabled,
+    queryKey: ["remote-computers", "proxy"],
     staleTime: 5_000,
     refetchInterval: 10_000,
     refetchOnWindowFocus: true,
     retry: 1,
-    queryFn: async ({ signal }) =>
-      proxied
-        ? fetchRemoteComputers(signal)
-        : readRemoteComputerDirectory(await bridge!.getRemoteComputers!()),
+    queryFn: ({ signal }) => fetchRemoteComputers(signal),
   });
-  if (!enabled || (!proxied && !directory.data && !directory.isError)) return null;
-  if (!proxied && directory.data && directory.data.hosts.length <= 1) return null;
 
   const currentId = directory.data?.host ?? "local";
   const selected = directory.data?.hosts.find((host) => host.id === currentId);
@@ -64,20 +51,15 @@ function DirectoryRemoteComputerPicker() {
     setSwitching(true);
     setSwitchError(false);
     try {
-      if (proxied) {
-        if (!(await prepareRemoteComputerNavigation(queryClient))) {
-          toastManager.add({
-            type: "error",
-            title: t("common:couldNotSaveEditorChanges"),
-            description: t("common:yourDraftIsPreservedResolveTheSaveErrorIn"),
-          });
-          return;
-        }
-        window.location.assign(remoteComputerUrl(computerId));
-      } else {
-        // DEV-70: the desktop app opens the Devices page instead of the separate window.
-        await navigate({ to: "/devices" });
+      if (!(await prepareRemoteComputerNavigation(queryClient))) {
+        toastManager.add({
+          type: "error",
+          title: t("common:couldNotSaveEditorChanges"),
+          description: t("common:yourDraftIsPreservedResolveTheSaveErrorIn"),
+        });
+        return;
       }
+      openRemoteComputer(computerId);
     } catch {
       setSwitchError(true);
     } finally {

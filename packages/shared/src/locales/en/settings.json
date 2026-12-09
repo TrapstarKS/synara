@@ -1541,5 +1541,9 @@
   "devicesComputerCounts": "Threads on {{name}}",
   "devicesComputerActions": "More actions for {{name}}",
   "devicesCopyId": "Copy ID",
-  "devicesIdCopied": "Computer ID copied"
+  "devicesIdCopied": "Computer ID copied",
+  "devicesHubBridgeAction": "Hub fallback",
+  "devicesHubBridgeLabel": "Reach {{name}} through the hub if the tailnet fails",
+  "devicesHubBridgeDescription": "Off by default. When on, this computer is reached through your hub only if the tailnet link fails. The hub can read that traffic.",
+  "devicesHubBridgeFailed": "Couldn't change the hub fallback"
 }

@@ -13,14 +13,13 @@ const devServerUrl = `http://localhost:${port}`;
 const requiredFiles = [
   "dist-electron/main.js",
   "dist-electron/preload.js",
-  "dist-electron/remotePreload.js",
   "dist-electron/guestPreload.js",
   "../server/dist/index.mjs",
 ];
 const watchedDirectories = [
   {
     directory: "dist-electron",
-    files: new Set(["main.js", "preload.js", "remotePreload.js", "guestPreload.js"]),
+    files: new Set(["main.js", "preload.js", "guestPreload.js"]),
   },
   { directory: "../server/dist", files: new Set(["index.mjs"]) },
 ];

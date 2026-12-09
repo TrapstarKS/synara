@@ -511,6 +511,7 @@ import {
   PeersDecideRequestInput,
   PeersSetMaintenanceGrantInput,
   PeersSetAgentsAllowedInput,
+  PeersSetHubBridgeInput,
   PeerSummary,
   WS_METHODS,
 } from "./ws";
@@ -2475,6 +2476,12 @@ export const WsPeersRenameRpc = Rpc.make(WS_METHODS.peersRename, {
   error: WsRpcError,
 });
 
+export const WsPeersSetHubBridgeRpc = Rpc.make(WS_METHODS.peersSetHubBridge, {
+  payload: PeersSetHubBridgeInput,
+  success: Schema.Void,
+  error: WsRpcError,
+});
+
 // Kept out of WsFeatureRpcGroup until the server implements the handlers (DEV-34).
 export const WsPeersListRequestsRpc = Rpc.make(WS_METHODS.peersListRequests, {
   payload: Schema.Struct({}),
@@ -2523,6 +2530,7 @@ export const WsPeersRpcGroup = RpcGroup.make(
   WsPeersMaintenanceListRpc,
   WsPeersSetMaintenanceGrantRpc,
   WsPeersSetAgentsAllowedRpc,
+  WsPeersSetHubBridgeRpc,
 );
 
 // Served beside WsFeatureRpcGroup through the admitted group in apps/server/src/wsRpc.ts.

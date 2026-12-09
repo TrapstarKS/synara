@@ -32,6 +32,7 @@ import type {
   PeersMaintenanceListResult,
   PeersSetMaintenanceGrantInput,
   PeersSetAgentsAllowedInput,
+  PeersSetHubBridgeInput,
   PeerSummary,
 } from "./ws";
 import { Schema } from "effect";
@@ -465,7 +466,7 @@ import type {
   OrchestrationUnsubscribeThreadInput,
 } from "./orchestration";
 import type { EditorId } from "./editor";
-import type { ThreadId } from "./baseSchemas";
+import type { EnvironmentId, ThreadId } from "./baseSchemas";
 import type {
   ProviderComposerCapabilities,
   ProviderGetComposerCapabilitiesInput,
@@ -916,9 +917,14 @@ export interface DesktopNotificationInput {
    * replay or a second window on the same host cannot raise a duplicate alert.
    */
   notificationId?: string;
+  /**
+   * Peer computer the thread runs on, for threads the main window follows over the peer
+   * relay. Omitted for this computer's own threads.
+   */
+  environmentId?: EnvironmentId;
 }
 
-/** Restricted bridge for the remote-computer renderer; no local machine access. */
+/** The notification slice of the desktop bridge the web notifier depends on. */
 export type DesktopNotificationBridge = Pick<DesktopBridge, "notifications" | "onMenuAction">;
 
 export interface DesktopWindowState {
@@ -1251,7 +1257,6 @@ export interface DesktopBridge {
   openExternal: (url: string) => Promise<boolean>;
   showInFolder: (path: string) => Promise<void>;
   getRemoteComputers?: () => Promise<RemoteComputerDirectory>;
-  openRemoteComputers?: (input?: { readonly computerId?: string }) => Promise<void>;
   hostedWorkspace?: {
     setVisible: (visible: boolean) => Promise<void>;
     synaraConnection?: {
@@ -1802,6 +1807,7 @@ export interface NativeApi {
     maintenanceList: () => Promise<PeersMaintenanceListResult>;
     setMaintenanceGrant: (input: PeersSetMaintenanceGrantInput) => Promise<void>;
     setAgentsAllowed: (input: PeersSetAgentsAllowedInput) => Promise<void>;
+    setHubBridge: (input: PeersSetHubBridgeInput) => Promise<void>;
   };
   coordination?: {
     list: (input?: ThreadCoordinationListInput) => Promise<ThreadCoordinationListResult>;

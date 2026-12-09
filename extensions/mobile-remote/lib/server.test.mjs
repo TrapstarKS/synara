@@ -450,6 +450,13 @@ test(
       });
       const listed = (await admin("/peers", "GET")).peers.find((item) => item.id === peer.id);
       assert.equal(listed.name, "Studio");
+      assert.equal(listed.hubBridge, false);
+      assert.equal((await admin("/peers", "GET")).hubBridgeAvailable, false);
+      assert.match(
+        (await admin("/peers/hub-bridge", "POST", { id: peer.id, enabled: true })).error,
+        /no configured hub/,
+        "the hub bridge needs this computer's hub",
+      );
       const saved = JSON.parse(await readFile(join(directory, "state.json"), "utf8"));
       assert.equal(saved.peers.find((item) => item.id === peer.id).name, "Studio");
       const [device] = (await admin("/devices", "GET")).devices;

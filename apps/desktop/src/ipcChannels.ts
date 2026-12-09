@@ -21,7 +21,6 @@ export const DESKTOP_IPC_CHANNELS = {
     revealApp: "desktop:safari-access-reveal-app",
   },
   showInFolder: "desktop:show-in-folder",
-  openRemoteComputers: "desktop:open-remote-computers",
   getRemoteComputers: "desktop:get-remote-computers",
   hostedWorkspace: {
     setVisible: "desktop:hosted-workspace-visible",
@@ -95,7 +94,6 @@ export const DESKTOP_IPC_CHANNELS = {
   interfaceUpdateConfirm: "desktop:interface-update-confirm",
   notificationsIsSupported: "desktop:notifications-is-supported",
   notificationsShow: "desktop:notifications-show",
-  remoteNotificationOpen: "desktop:remote-notification-open",
   notificationsSetPendingCount: "desktop:notifications-set-pending-count",
   notificationsDismissThread: "desktop:notifications-dismiss-thread",
   zoomFactor: "desktop:zoom-factor",

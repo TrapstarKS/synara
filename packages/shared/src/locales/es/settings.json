@@ -1485,5 +1485,9 @@
   "devicesComputerCounts": "Hilos en {{name}}",
   "devicesComputerActions": "Más acciones para {{name}}",
   "devicesCopyId": "Copiar ID",
-  "devicesIdCopied": "ID del ordenador copiado"
+  "devicesIdCopied": "ID del ordenador copiado",
+  "devicesHubBridgeAction": "Respaldo por hub",
+  "devicesHubBridgeLabel": "Llegar a {{name}} por el hub si falla la tailnet",
+  "devicesHubBridgeDescription": "Desactivado por defecto. Si lo activas, este equipo se alcanza por tu hub solo cuando falla el enlace de la tailnet. El hub puede leer ese tráfico.",
+  "devicesHubBridgeFailed": "No se pudo cambiar el respaldo por hub"
 }

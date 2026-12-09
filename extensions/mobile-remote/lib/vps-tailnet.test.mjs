@@ -12,7 +12,7 @@ import { createPrivateFixtureDirectory } from "./test-private-directory.mjs";
 import { hash, defaults } from "./store.mjs";
 import { adminAddress } from "./admin.mjs";
 
-async function fixture(t, configuredOrigin) {
+async function fixture(t, configuredOrigin, peers) {
   const directory = createPrivateFixtureDirectory("synara-vps-tailnet-");
   const canonical = "https://desktop.hub.example.test";
   const statusFile = join(directory, "tailnet.json");
@@ -66,6 +66,7 @@ globalThis.setInterval = (callback, delay, ...args) => interval(callback, delay 
       ],
       outbox: [],
       checkpoint: null,
+      ...(peers ? { peers } : {}),
     }),
     { mode: 0o600 },
   );
@@ -157,26 +158,27 @@ globalThis.setInterval = (callback, delay, ...args) => interval(callback, delay 
     assert.fail(`Companion did not reach expected state: ${output}`);
   };
   await waitFor(async () => (await request(new URL(canonical).host)).status === 200);
-  const pairing = async () => {
+  const admin = async (path, method = "POST", payload = {}) => {
     const { adminToken } = JSON.parse(await readFile(join(directory, "state.json"), "utf8"));
     return new Promise((resolve, reject) => {
       const req = http.request(
         {
           socketPath: adminAddress(directory),
-          path: "/pair",
-          method: "POST",
+          path,
+          method,
           headers: adminToken ? { Authorization: `Bearer ${adminToken}` } : {},
         },
         (response) => {
           let raw = "";
           response.on("data", (chunk) => (raw += chunk));
-          response.on("end", () => resolve(JSON.parse(raw)));
+          response.on("end", () => resolve({ status: response.statusCode, ...JSON.parse(raw) }));
         },
       );
       req.on("error", reject);
-      req.end("{}");
+      req.end(method === "GET" ? undefined : JSON.stringify(payload));
     });
   };
+  const pairing = () => admin("/pair");
   return {
     directory,
     canonical,
@@ -185,6 +187,7 @@ globalThis.setInterval = (callback, delay, ...args) => interval(callback, delay 
     request,
     waitFor,
     pairing,
+    admin,
     setTailnet: async (value) => {
       await writeFile(statusFile + ".tmp", JSON.stringify(value));
       await rename(statusFile + ".tmp", statusFile);
@@ -293,3 +296,37 @@ test(
     assert.equal((await value.request(new URL(value.canonical).host)).status, 200);
   },
 );
+
+test("owner opts a computer into the hub bridge only with a configured hub", async (t) => {
+  const peer = {
+    id: "studio",
+    name: "Studio",
+    origin: "https://studio.tailnet.example.test",
+    bridgeToken: "b".repeat(43),
+  };
+  const value = await fixture(t, undefined, [peer]);
+  const listed = async () => (await value.admin("/peers", "GET")).peers[0].hubBridge;
+  const saved = async () =>
+    JSON.parse(await readFile(join(value.directory, "state.json"), "utf8")).peers[0].hubBridge;
+  assert.equal((await value.admin("/peers", "GET")).hubBridgeAvailable, true);
+  assert.equal(await listed(), false, "off by default");
+  assert.equal(
+    (await value.admin("/peers/hub-bridge", "POST", { id: "studio", enabled: "yes" })).status,
+    400,
+  );
+  assert.equal(
+    (await value.admin("/peers/hub-bridge", "POST", { id: "nope", enabled: true })).status,
+    404,
+  );
+  const enabled = await value.admin("/peers/hub-bridge", "POST", { id: "studio", enabled: true });
+  assert.deepEqual(enabled, { status: 200, id: "studio", hubBridge: true });
+  assert.equal(await listed(), true);
+  assert.deepEqual(await saved(), {
+    enabled: true,
+    hubOrigin: "https://hub.example.test",
+    computerOrigin: peer.origin,
+  });
+  await value.admin("/peers/hub-bridge", "POST", { id: "studio", enabled: false });
+  assert.equal(await listed(), false);
+  assert.equal(await saved(), undefined, "turning it off removes the record");
+});

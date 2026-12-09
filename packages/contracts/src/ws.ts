@@ -362,6 +362,8 @@ export const PeerSummary = Schema.Struct({
    * peer. Off by default; absent means off.
    */
   agentsAllowed: Schema.optional(Schema.Boolean),
+  /** The owner opted this computer into the hub fallback when its tailnet fails (DEV-35). */
+  hubBridge: Schema.optional(Schema.Boolean),
 });
 export type PeerSummary = typeof PeerSummary.Type;
 
@@ -369,6 +371,8 @@ export const PeersListResult = Schema.Struct({
   peers: Schema.Array(PeerSummary),
   /** Set when the list is empty because the companion could not be reached. */
   unavailableReason: Schema.optional(Schema.Literal("companion-unavailable")),
+  /** This computer has a configured hub, so a computer can opt into the hub bridge. */
+  hubBridgeAvailable: Schema.optional(Schema.Boolean),
 });
 export type PeersListResult = typeof PeersListResult.Type;
 
@@ -455,6 +459,9 @@ export const PeersSetAgentsAllowedInput = Schema.Struct({
   allowed: Schema.Boolean,
 });
 export type PeersSetAgentsAllowedInput = typeof PeersSetAgentsAllowedInput.Type;
+/** Owner-only opt-in to reach a computer through this computer's hub (DEV-35). */
+export const PeersSetHubBridgeInput = Schema.Struct({ peerId: PeerId, enabled: Schema.Boolean });
+export type PeersSetHubBridgeInput = typeof PeersSetHubBridgeInput.Type;
 
 // ── Peer Session Scope ───────────────────────────────────────────────
 
@@ -685,6 +692,7 @@ export const WS_METHODS = {
   peersMaintenanceList: "peers.maintenanceList",
   peersSetMaintenanceGrant: "peers.setMaintenanceGrant",
   peersSetAgentsAllowed: "peers.setAgentsAllowed",
+  peersSetHubBridge: "peers.setHubBridge",
 
   // Automation methods
   automationList: "automation.list",
