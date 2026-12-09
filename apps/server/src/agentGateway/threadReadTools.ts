@@ -23,7 +23,9 @@ import { mcpToolResultError, mcpToolResultJson } from "./protocol.ts";
 import {
   AGENT_GATEWAY_TARGET_OPTIONS_DESCRIPTION,
   agentGatewayTargetOptionGuidance,
+  CLAUDE_AUTO_MODEL_DESCRIPTOR,
   loadAgentGatewayProviderCatalog,
+  type ClaudeAutoPoolProbe,
   type AgentGatewayProviderAvailability,
 } from "./targetResolver.ts";
 import {
@@ -86,6 +88,8 @@ export interface ThreadReadToolsInput {
     unknown,
     never
   >;
+  /** Lists Claude Auto in capabilities only when its pool is non-empty. */
+  readonly claudeAutoPool?: ClaudeAutoPoolProbe;
   readonly requireThreadShell: (
     threadId: string,
   ) => Effect.Effect<OrchestrationThreadShell, unknown, never>;
@@ -102,6 +106,7 @@ export function makeThreadReadTools(input: ThreadReadToolsInput): ReadonlyArray<
     projectionTurns,
     providerDiscovery,
     loadProviderAvailabilities,
+    claudeAutoPool,
     requireThreadShell,
     workspacePaths,
     loadProviderUsage,
@@ -252,7 +257,19 @@ export function makeThreadReadTools(input: ThreadReadToolsInput): ReadonlyArray<
             cwd: project.workspaceRoot,
             ...(callerMode ? { callerMode } : {}),
             ...(instanceId ? { instanceId } : {}),
-          }),
+          }).pipe(
+            Effect.flatMap((catalog) =>
+              provider !== "claudeAgent" || !catalog.available || !claudeAutoPool
+                ? Effect.succeed(catalog)
+                : claudeAutoPool(catalog.instanceId ?? provider).pipe(
+                    Effect.map((pool) =>
+                      pool.slots.length > 0
+                        ? { ...catalog, models: [...catalog.models, CLAUDE_AUTO_MODEL_DESCRIPTOR] }
+                        : catalog,
+                    ),
+                  ),
+            ),
+          ),
         );
         const targetConstruction = Object.fromEntries(
           providers.map((provider) => [

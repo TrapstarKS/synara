@@ -79,10 +79,12 @@ import { ProviderService } from "../../provider/Services/ProviderService.ts";
 import { readProviderUsageForAgents } from "../../providerUsage/agentReader.ts";
 import { collectProviderUsageSnapshots, listProviderUsage } from "../../providerUsage/index.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
+import { resolveClaudeAutoPool } from "../../provider/claudeAutoPool.ts";
 import {
   AGENT_GATEWAY_TARGET_OPTIONS_DESCRIPTION,
   resolveAgentGatewayTarget,
   listDriverAccounts,
+  type ClaudeAutoPoolProbe,
   pickDriverStatus,
   type AgentGatewayProviderAvailability,
   type AgentGatewayProviderInstanceAvailability,
@@ -299,6 +301,14 @@ export const makeAgentGateway = Effect.gen(function* () {
       }),
     );
   });
+  // MOD-21: Claude Auto targets (threads, automations, hub workers) need a non-empty pool.
+  const claudeAutoPool: ClaudeAutoPoolProbe = (instanceId) =>
+    Effect.all([serverSettings.getSettings, providerHealth.getStatuses]).pipe(
+      Effect.flatMap(([settings, statuses]) =>
+        resolveClaudeAutoPool({ instanceId, settings, statuses, discovery: providerDiscovery }),
+      ),
+      Effect.catch(() => Effect.succeed({ slots: [], reasons: ["pool-unreadable"] })),
+    );
   const loadProviderUsage = (provider?: ProviderKind, instanceId?: string) =>
     Effect.gen(function* () {
       const settings = yield* serverSettings.getSettings.pipe(Effect.timeout("3 seconds"));
@@ -439,6 +449,7 @@ export const makeAgentGateway = Effect.gen(function* () {
         discovery: providerDiscovery,
         ...(availability !== undefined ? { availability } : {}),
         cwd: project.workspaceRoot,
+        claudeAutoPool,
       });
     });
 
@@ -487,6 +498,7 @@ export const makeAgentGateway = Effect.gen(function* () {
     projectionTurns,
     providerDiscovery,
     loadProviderAvailabilities,
+    claudeAutoPool,
     requireThreadShell,
     workspacePaths: {
       homeDir: serverConfig.homeDir,
@@ -514,6 +526,7 @@ export const makeAgentGateway = Effect.gen(function* () {
     operationRepository,
     serverConfig,
     loadProviderAvailabilities,
+    claudeAutoPool,
     requireThreadShell,
     awaitedDispatch,
     announceWait: awaitRegistration.announceRegistration,

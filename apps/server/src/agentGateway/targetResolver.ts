@@ -1,6 +1,8 @@
 import {
   CHATGPT_REASONING_EFFORT_OPTIONS,
+  CLAUDE_AUTO_MODEL_SLUG,
   CLAUDE_CODE_EFFORT_OPTIONS,
+  ClaudeDefaultAutoCompactWindow,
   CODEX_REASONING_EFFORT_OPTIONS,
   DEFAULT_MODEL_BY_PROVIDER,
   DROID_REASONING_EFFORT_OPTIONS,
@@ -30,9 +32,38 @@ import {
   providerSupportsDelegatedRuntimeMode,
   runtimeModeEscalatesPrivilege,
 } from "@synara/shared/runtimeMode";
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
 
 import type { ProviderDiscoveryServiceShape } from "../provider/Services/ProviderDiscoveryService.ts";
+
+/**
+ * Claude Auto pool for one instance (MOD-12 `resolveClaudeAutoPool`). Injected so
+ * the resolver does not need settings; no slots means Auto is unavailable there.
+ */
+export type ClaudeAutoPoolProbe = (instanceId: string) => Effect.Effect<{
+  readonly slots: ReadonlyArray<unknown>;
+  readonly reasons: ReadonlyArray<string>;
+}>;
+
+export function isClaudeAutoTarget(target: Pick<ModelSelection, "provider" | "model">): boolean {
+  return target.provider === "claudeAgent" && target.model === CLAUDE_AUTO_MODEL_SLUG;
+}
+
+/** Capabilities entry for Claude Auto. Auto picks effort itself, so only the window is offered. */
+export const CLAUDE_AUTO_MODEL_DESCRIPTOR: ProviderModelDescriptor = {
+  slug: CLAUDE_AUTO_MODEL_SLUG,
+  name: "Auto",
+  description:
+    "Synara routes each turn to a configured Claude slot model and effort. Omit options.effort.",
+  optionDescriptors: [
+    {
+      id: "autoCompactWindow",
+      label: "Auto-compact window",
+      type: "select",
+      options: ClaudeDefaultAutoCompactWindow.literals.map((id) => ({ id, label: id })),
+    },
+  ],
+};
 
 export type AgentGatewayTargetErrorCode =
   | "provider_unavailable"
@@ -550,7 +581,10 @@ function modelTargetOptionRules(
       replaceAllowedValues(descriptor.id, [true, false]);
     }
   }
-  return rules;
+  // Auto chooses effort per turn; advertising it would invite a rejected target.
+  return isClaudeAutoTarget({ provider, model: model.slug })
+    ? rules.filter((rule) => rule.key !== primaryOptionKey)
+    : rules;
 }
 
 function preferredExampleOptionValue(
@@ -794,12 +828,70 @@ function validateAdvertisedOption(
   }
 }
 
+/**
+ * Claude Auto (D-169): the thread persists `model: "auto"` and the reactor routes
+ * each turn inside the validated pool (MOD-13). An empty pool fails here with its
+ * reasons; there is no fallback to a concrete model.
+ */
+function resolveClaudeAutoTarget(
+  target: ModelSelection,
+  probe: ClaudeAutoPoolProbe | undefined,
+): Effect.Effect<ModelSelection, AgentGatewayTargetError> {
+  return Effect.gen(function* () {
+    const options = (target.options ?? {}) as Record<string, unknown>;
+    if (options.effort !== undefined) {
+      return yield* Effect.fail(
+        new AgentGatewayTargetError(
+          "model_option_unavailable",
+          "Auto chooses effort; omit options.effort.",
+          { provider: target.provider, model: target.model, option: "effort" },
+        ),
+      );
+    }
+    // The reactor keeps every option but effort on the routed model, so only the
+    // window is accepted; fast/thinking belong to a concrete model.
+    for (const [option, value] of Object.entries(options)) {
+      if (value === undefined) continue;
+      if (option === "autoCompactWindow" && Schema.is(ClaudeDefaultAutoCompactWindow)(value)) {
+        continue;
+      }
+      const available =
+        option === "autoCompactWindow" ? ClaudeDefaultAutoCompactWindow.literals : [];
+      return yield* Effect.fail(
+        new AgentGatewayTargetError(
+          "model_option_unavailable",
+          `Option "${option}" is not available for ${target.provider}/${target.model}.${
+            available.length > 0 ? ` Available values: ${available.join(", ")}.` : ""
+          }`,
+          { provider: target.provider, model: target.model, option, available },
+        ),
+      );
+    }
+    const instanceId = target.instanceId ?? defaultInstanceIdForProvider(target.provider);
+    const pool = probe ? yield* probe(instanceId) : { slots: [], reasons: ["auto-not-supported"] };
+    if (pool.slots.length === 0) {
+      return yield* Effect.fail(
+        new AgentGatewayTargetError(
+          "provider_unavailable",
+          `Claude Auto has no available model on instance "${instanceId}" (${
+            pool.reasons.join(", ") || "empty pool"
+          }). Pick a concrete model from synara_capabilities.`,
+          { provider: target.provider, instanceId, reasons: pool.reasons },
+        ),
+      );
+    }
+    return target;
+  });
+}
+
 /** Resolve an exact advertised target before any git/orchestration side effect. */
 export function resolveAgentGatewayTarget(input: {
   readonly target: ModelSelection;
   readonly discovery: ProviderDiscoveryServiceShape;
   readonly availability?: AgentGatewayProviderAvailability;
   readonly cwd?: string;
+  /** Without it, Claude Auto targets fail closed. */
+  readonly claudeAutoPool?: ClaudeAutoPoolProbe;
 }): Effect.Effect<ModelSelection, AgentGatewayTargetError> {
   return Effect.gen(function* () {
     let targetAvailability = input.availability;
@@ -835,6 +927,9 @@ export function resolveAgentGatewayTarget(input: {
         ...(selected.authStatus !== undefined ? { authStatus: selected.authStatus } : {}),
         instances,
       } satisfies AgentGatewayProviderAvailability;
+    }
+    if (isClaudeAutoTarget(input.target)) {
+      return yield* resolveClaudeAutoTarget(input.target, input.claudeAutoPool);
     }
     const catalog = yield* loadAgentGatewayProviderCatalog({
       provider: input.target.provider,
