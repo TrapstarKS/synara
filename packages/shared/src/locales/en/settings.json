@@ -1166,6 +1166,7 @@
   "usageDurationUnderMinute": "<1m",
   "usageDeficit": "{{percent}}% in deficit",
   "usageReserve": "{{percent}}% in reserve",
+  "usagePeakReserve": "reached {{percent}}% in reserve",
   "usageRunsOut": "Runs out in {{duration}}",
   "usageLastsUntilReset": "Lasts until reset",
   "usageLimitReached": "Limit reached",

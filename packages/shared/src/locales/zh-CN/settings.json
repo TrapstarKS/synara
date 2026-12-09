@@ -1155,6 +1155,7 @@
   "usageDurationUnderMinute": "不足 1 分钟",
   "usageDeficit": "超出计划用量 {{percent}}%",
   "usageReserve": "比计划用量节余 {{percent}}%",
+  "usagePeakReserve": "曾比计划用量节余 {{percent}}%",
   "usageRunsOut": "将在 {{duration}}后耗尽",
   "usageLastsUntilReset": "可持续至重置",
   "usageLimitReached": "已达限额",

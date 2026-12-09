@@ -25,6 +25,14 @@ export function usageReserveKey(instanceId: string, label: string, resetsAt: str
   return `${instanceId}|${label}|${resetsAt}`;
 }
 
+/** Memory key for a display row, or null when the row has no window end to scope it to. */
+export function usageReserveKeyForRow(
+  instanceId: string | null | undefined,
+  row: { label: string; resetsAt?: string | undefined },
+): string | null {
+  return instanceId && row.resetsAt ? usageReserveKey(instanceId, row.label, row.resetsAt) : null;
+}
+
 function resetsAtMsFromKey(key: string): number {
   return Date.parse(key.slice(key.lastIndexOf("|") + 1));
 }
