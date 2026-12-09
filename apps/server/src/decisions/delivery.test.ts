@@ -2,6 +2,7 @@ import type {
   DecisionRequestInput,
   OrchestrationThreadShell,
   ProjectId,
+  ThreadId,
   ThreadTurnStartCommand,
 } from "@synara/contracts";
 import { assert, it } from "@effect/vitest";
@@ -201,6 +202,38 @@ describe("decision delivery", () => {
       yield* answer(record.decisionId, "a");
       const delivery = yield* makeDelivery();
       assert.strictEqual(yield* delivery.deliver(record.decisionId), "audit_only");
+      assert.lengthOf(dispatched, 0);
+    }).pipe(Effect.provide(freshLayer())),
+  );
+
+  it.effect("updates the card of a bot's decision but queues nothing to that thread", () =>
+    Effect.gen(function* () {
+      const projectId = "p-bot" as ProjectId;
+      const threadId = "thread-p-bot" as ThreadId;
+      const service = yield* DecisionService;
+      yield* service.register({
+        name: "Me",
+        config: { kind: "human", botCardThreads: [{ projectId, threadId }] },
+        grant: { projectIds: [projectId], bots: "bound" },
+      });
+      const engine = yield* DecisionResolution;
+      const decided = yield* engine.decide(
+        { kind: "bot", projectId, agentId: "agent-1", threadId, humanReachable: true },
+        choice,
+      );
+      assert.strictEqual(decided.result.status, "pending");
+      yield* answer(decided.record.decisionId, "a");
+      const settled: string[] = [];
+      const resolution = yield* DecisionResolution;
+      const delivery = makeDecisionDeliveryWith({
+        repository: yield* DecisionRepository,
+        resultOf: resolution.resultOf,
+        threadOf: (id) => Effect.succeed(threadShell(id)),
+        dispatch: (command) => Effect.sync(() => void dispatched.push(command)),
+        onSettled: (record) => Effect.sync(() => void settled.push(record.decisionId)),
+      });
+      assert.strictEqual(yield* delivery.deliver(decided.record.decisionId), "audit_only");
+      assert.deepStrictEqual(settled, [decided.record.decisionId]);
       assert.lengthOf(dispatched, 0);
     }).pipe(Effect.provide(freshLayer())),
   );

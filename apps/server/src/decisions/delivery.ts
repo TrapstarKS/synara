@@ -92,8 +92,10 @@ export const makeDecisionDeliveryWith = (deps: DecisionDeliveryDeps): DecisionDe
           ? null
           : yield* deps.threadOf(record.callerThreadId).pipe(Effect.orElseSucceed(() => null));
       if (deps.onSettled && thread !== null) yield* deps.onSettled(record).pipe(Effect.ignore);
-      // No thread, or an archived one: the audit row is the only record.
-      if (thread === null || (thread.archivedAt ?? null) !== null) {
+      // No thread, or an archived one: the audit row is the only record. A bot's decision
+      // only borrows the owner's card thread (DEC-21); the bot polls for the answer, so
+      // nothing is queued to that thread's agent.
+      if (thread === null || (thread.archivedAt ?? null) !== null || record.callerKind === "bot") {
         yield* deps.repository.markDelivered(record.decisionId, iso());
         return "audit_only" as const;
       }

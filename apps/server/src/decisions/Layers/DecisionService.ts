@@ -61,6 +61,15 @@ export const makeDecisionService = (probe: DecisionResolverProbe = defaultProbe)
       // The schema error names the failing field, not the value.
       decodeResolver(candidate).pipe(
         Effect.mapError(() => invalid("Resolver configuration is invalid.")),
+        // DEC-21: a bot card thread only for a project the resolver is granted to.
+        Effect.filterOrFail(
+          ({ config, grant }) =>
+            config.kind !== "human" ||
+            (config.botCardThreads ?? []).every((entry) =>
+              grant.projectIds.includes(entry.projectId),
+            ),
+          () => invalid("A bot card thread must belong to a granted project."),
+        ),
       );
 
     const checkSecretShape = (kind: DecisionResolver["kind"], secret: string | undefined) => {

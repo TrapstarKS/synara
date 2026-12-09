@@ -46,6 +46,9 @@ export const decisionRequestedCommand = (
     ...(record.recommendation === null ? {} : { recommendation: record.recommendation }),
     ...(detail.why ? { why: shorten(detail.why, 2_000) } : {}),
     deadlineAt: record.deadlineAt,
+    ...(record.callerKind === "bot" && record.callerAgentId
+      ? { requestedByBot: record.callerAgentId }
+      : {}),
   };
   return {
     type: "thread.activity.append",

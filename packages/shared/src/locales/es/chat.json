@@ -1153,6 +1153,7 @@
   "trapFastModeIndicatorTitle": "El modo TrapFast está activado en este hilo",
   "decisionCard_label": "Solicitud de decisión",
   "decisionCard_title": "Se necesita una decisión",
+  "decisionCard_requestedByBot": "Lo pregunta el bot vinculado {{agent}}, no el agente de este hilo. El bot lee tu respuesta.",
   "decisionCard_yes": "Sí",
   "decisionCard_no": "No",
   "decisionCard_scaleLevel": "{{level}} de {{levels}}",

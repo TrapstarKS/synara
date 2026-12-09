@@ -97,6 +97,18 @@ describe("DecisionRequestCard", () => {
     expect(card.getByRole("button", { name: "Send answer", exact: true }).query()).toBeNull();
   });
 
+  it("names the bound bot that asked (DEC-21)", async () => {
+    const card = await mount({ request: { ...choice, requestedByBot: "agent-bcb" } });
+    await expect
+      .element(
+        card.getByText(
+          "Asked by bound bot agent-bcb, not this thread's agent. The bot reads your answer.",
+          { exact: true },
+        ),
+      )
+      .toBeVisible();
+  });
+
   it("closes on already_resolved when another answer won", async () => {
     harness.resolve.mockRejectedValue(
       Object.assign(new Error("already resolved"), { code: "already_resolved" }),

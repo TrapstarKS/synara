@@ -13,6 +13,7 @@ import {
   type DecisionType,
   type DecisionValue,
   type ProjectId,
+  decisionBotCardThreadOf,
 } from "@synara/contracts";
 import { cutDecisionContext } from "@synara/shared/decisions/decisionSchema";
 import { normalizeAnswer } from "@synara/shared/decisions/normalize";
@@ -449,8 +450,14 @@ export const makeDecisionResolution = (options: DecisionResolutionOptions = {}) 
         // 3. Resolver choice. `auto` prefers the first API resolver (registration
         // order) that supports the type; a human is the fallback, not the default.
         const type = input.spec.type;
+        // A bot's card goes to the thread its human resolver names for the project (DEC-21),
+        // so only that resolver can own it.
+        const ownsCard = (resolver: DecisionResolverRecord) =>
+          requester.kind === "agent" ||
+          (requester.threadId !== null &&
+            decisionBotCardThreadOf(resolver.config, projectId) === requester.threadId);
         let human = requester.humanReachable
-          ? granted.find((resolver) => resolver.kind === "human")
+          ? granted.find((resolver) => resolver.kind === "human" && ownsCard(resolver))
           : undefined;
         const apis = granted.filter(
           (resolver) => resolver.kind !== "human" && resolverSupportsType(resolver.kind, type),
@@ -471,7 +478,7 @@ export const makeDecisionResolution = (options: DecisionResolutionOptions = {}) 
             );
           }
           if (primary.kind === "human") {
-            if (!requester.humanReachable) {
+            if (!requester.humanReachable || !ownsCard(primary)) {
               return yield* refuse("not_granted", "No person can answer a decision card here.");
             }
             // An explicit human resolver owns the card, not the first human granted.

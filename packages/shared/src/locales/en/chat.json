@@ -1192,6 +1192,7 @@
   "trapFastModeIndicatorTitle": "TrapFast mode is on for this thread",
   "decisionCard_label": "Decision request",
   "decisionCard_title": "Decision needed",
+  "decisionCard_requestedByBot": "Asked by bound bot {{agent}}, not this thread's agent. The bot reads your answer.",
   "decisionCard_yes": "Yes",
   "decisionCard_no": "No",
   "decisionCard_scaleLevel": "{{level}} of {{levels}}",

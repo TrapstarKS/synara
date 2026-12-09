@@ -86,7 +86,8 @@ A person is a fallback, not the default. The chain is:
 1. The chosen resolver.
 2. At most one other API resolver, when the first one fails, times out, has no budget
    left or answers below `minConfidence`.
-3. You, when the asking thread can show you a card. The decision is then `pending`.
+3. You, when the asking thread can show you a card (for a bot, the card thread you chose;
+   see [Bots](#bots)). The decision is then `pending`.
 4. `onTimeout`: with a recommendation and no `fail`, the recommendation becomes a
    **provisional** answer, marked as such. Otherwise the decision fails.
 
@@ -186,10 +187,14 @@ A bot has no thread, so every call names a `projectId`. A call goes through when
    (otherwise `write_denied`). Without bot identity, the integration's capability is enough;
 4. a resolver in the project has **Bound bots** on (otherwise `not_granted`).
 
-The request is audited with the calling agent's id. No person sees a card for a bot's
-decision, so the chain skips the human step and `onTimeout` settles it; poll
-`synara_get_decision` with the `decisionId` (and optionally the `projectId`) for a decision
-the bot asked. A bot never reads another caller's decision this way.
+The request is audited with the calling agent's id. A bot has no thread of its own, so its
+human step needs a thread you pick: on a **Human** resolver with **Bound bots** on,
+**Card thread for bot decisions** names, per granted project, the thread where the card
+appears. The card says which bot asked. Your answer settles the decision; nothing is queued
+to that thread's agent. Without a card thread for the project, or when that thread is
+archived or gone, the chain skips the human step and `onTimeout` settles the decision. The
+bot polls `synara_get_decision` with the `decisionId` (and optionally the `projectId`) for a
+decision it asked. A bot never reads another caller's decision this way.
 
 The owner turns this on in two places: **Ask and answer decisions** under **Advanced
 permissions** in **Settings → Integrations** (`decisions:use`), and the **Decisions** switch

@@ -9,6 +9,7 @@
 
 import {
   ProjectId,
+  ThreadId,
   type DecisionResolverConfig,
   type DecisionResolverKind,
   type DecisionResolverMonthUsage,
@@ -90,6 +91,8 @@ interface ResolverDraft {
   seedMode: "random" | "fixed";
   seed: string;
   forwardAgentesChat: boolean;
+  /** Human kind: project id → the thread that shows a bot decision's card (DEC-21). */
+  botCardThreads: ReadonlyMap<string, string>;
   key: string;
   projectIds: ReadonlySet<string>;
   roles: ReadonlySet<DecisionResolverRole>;
@@ -112,6 +115,11 @@ function draftFor(resolver: DecisionResolverView | null): ResolverDraft {
     seedMode: config?.kind === "rule" ? config.seedMode : "random",
     seed: config?.kind === "rule" ? (config.seed ?? "") : "",
     forwardAgentesChat: config?.kind === "human" && config.forward === "agentes-chat",
+    botCardThreads: new Map(
+      config?.kind === "human"
+        ? (config.botCardThreads ?? []).map((entry) => [entry.projectId, entry.threadId])
+        : [],
+    ),
     // Never rehydrated: the server keeps the key and returns only its last four characters.
     key: "",
     projectIds: new Set(resolver?.grant.projectIds ?? []),
@@ -154,10 +162,20 @@ export function buildDecisionResolverConfig(draft: ResolverDraft): DecisionResol
         seedMode: draft.seedMode,
         ...(draft.seedMode === "fixed" ? { seed: draft.seed.trim() } : {}),
       };
-    case "human":
-      return draft.forwardAgentesChat
-        ? { kind: "human", forward: "agentes-chat" }
-        : { kind: "human" };
+    case "human": {
+      // Only granted projects keep a card thread; the server refuses any other.
+      const botCardThreads = [...draft.botCardThreads]
+        .filter(([projectId]) => draft.projectIds.has(projectId))
+        .map(([projectId, threadId]) => ({
+          projectId: ProjectId.makeUnsafe(projectId),
+          threadId: ThreadId.makeUnsafe(threadId),
+        }));
+      return {
+        kind: "human",
+        ...(draft.forwardAgentesChat ? { forward: "agentes-chat" as const } : {}),
+        ...(botCardThreads.length > 0 ? { botCardThreads } : {}),
+      };
+    }
   }
 }
 
@@ -219,9 +237,13 @@ function toggled<T>(set: ReadonlySet<T>, value: T): ReadonlySet<T> {
   return next;
 }
 
+const NO_CARD_THREAD = "";
+
 function ResolverForm(props: {
   resolver: DecisionResolverView | null;
   projects: ReadonlyArray<{ id: string; title: string }>;
+  /** Unarchived threads per project, for the bot card thread (DEC-21). */
+  threadsByProject: ReadonlyMap<string, ReadonlyArray<{ id: string; title: string }>>;
   onSaved: (generatedSecret: { name: string; secret: string } | null) => void;
   onCancel: (() => void) | null;
 }) {
@@ -529,6 +551,53 @@ function ResolverForm(props: {
           />
         }
       />
+      {draft.kind === "human" && draft.bots ? (
+        <SettingsRow
+          title="settings:decisions_botCardThread"
+          description="settings:decisions_botCardThreadDescription"
+        >
+          <div className="mt-3 grid gap-2">
+            {props.projects
+              .filter((project) => draft.projectIds.has(project.id))
+              .map((project) => {
+                const threads = props.threadsByProject.get(project.id) ?? [];
+                const selected = draft.botCardThreads.get(project.id) ?? NO_CARD_THREAD;
+                const selectedTitle =
+                  threads.find((thread) => thread.id === selected)?.title ??
+                  t("settings:decisions_botCardThreadNone");
+                return (
+                  <div
+                    key={project.id}
+                    className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between"
+                  >
+                    <span className="min-w-0 truncate text-ui leading-snug">{project.title}</span>
+                    <SettingsSelectControl
+                      value={selected}
+                      ariaLabel={`${t("settings:decisions_botCardThread")}: ${project.title}`}
+                      triggerClassName="w-full sm:w-64"
+                      valueContent={selectedTitle}
+                      onValueChange={(threadId) => {
+                        const next = new Map(draft.botCardThreads);
+                        if (threadId === NO_CARD_THREAD) next.delete(project.id);
+                        else next.set(project.id, threadId);
+                        update({ botCardThreads: next });
+                      }}
+                    >
+                      <SelectItem hideIndicator value={NO_CARD_THREAD}>
+                        {t("settings:decisions_botCardThreadNone")}
+                      </SelectItem>
+                      {threads.map((thread) => (
+                        <SelectItem hideIndicator key={thread.id} value={thread.id}>
+                          {thread.title}
+                        </SelectItem>
+                      ))}
+                    </SettingsSelectControl>
+                  </div>
+                );
+              })}
+          </div>
+        </SettingsRow>
+      ) : null}
       <SettingsRow
         title="settings:decisions_monthlyCap"
         description="settings:decisions_monthlyCapDescription"
@@ -708,6 +777,13 @@ export function DecisionsSettingsPanel(props: { active: boolean }) {
     title: project.title,
   }));
   const projectTitles = new Map(projects.map((project) => [project.id, project.title]));
+  const threadsByProject = new Map<string, Array<{ id: string; title: string }>>();
+  for (const thread of projectsQuery.data?.threads ?? []) {
+    if ((thread.archivedAt ?? null) !== null) continue;
+    const list = threadsByProject.get(String(thread.projectId)) ?? [];
+    list.push({ id: String(thread.id), title: thread.title });
+    threadsByProject.set(String(thread.projectId), list);
+  }
   const resolvers = resolversQuery.data?.resolvers ?? [];
   const usage = new Map(
     (resolversQuery.data?.monthUsage ?? []).map((entry) => [entry.resolverId, entry]),
@@ -774,6 +850,7 @@ export function DecisionsSettingsPanel(props: { active: boolean }) {
         key={editing ? `edit:${editing.resolverId}` : `new:${formEpoch}`}
         resolver={editing}
         projects={projects}
+        threadsByProject={threadsByProject}
         onCancel={editing ? closeForm : null}
         onSaved={(secret) => {
           if (secret) setGenerated(secret);

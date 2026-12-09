@@ -363,6 +363,17 @@ const httpUrl = (allowLoopbackHttp: boolean) =>
 
 export const DECISION_FORWARD_AGENTES_CHAT = "agentes-chat" as const;
 
+/**
+ * DEC-21: the project thread where the owner answers the human card of a decision a bound
+ * bot asked. A bot has no thread; without an entry for its project nobody sees a card and
+ * `onTimeout` settles the decision.
+ */
+export const DecisionBotCardThread = Schema.Struct({
+  projectId: ProjectId,
+  threadId: ThreadId,
+}).annotate(closed);
+export type DecisionBotCardThread = typeof DecisionBotCardThread.Type;
+
 const UsdPerMillionTokens = Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0));
 
 export const DecisionResolverConfig = Schema.Union([
@@ -397,9 +408,25 @@ export const DecisionResolverConfig = Schema.Union([
     // DEC-22: also notify the bound agentes.chat bots of the project (push destination of a
     // binding with the `decisions` grant). The first answer, here or there, wins.
     forward: Schema.optional(Schema.Literal(DECISION_FORWARD_AGENTES_CHAT)),
+    // DEC-21: per project, the thread that shows the card of a bot's decision.
+    botCardThreads: Schema.optional(
+      Schema.Array(DecisionBotCardThread).check(
+        Schema.isMaxLength(200),
+        Schema.makeFilter((entries) => unique(entries.map((entry) => entry.projectId))),
+      ),
+    ),
   }).annotate(closed),
 ]);
 export type DecisionResolverConfig = typeof DecisionResolverConfig.Type;
+
+/** The owner-chosen card thread for bot decisions in `projectId`, if any (DEC-21). */
+export const decisionBotCardThreadOf = (
+  config: DecisionResolverConfig,
+  projectId: string,
+): string | null =>
+  config.kind === "human"
+    ? (config.botCardThreads?.find((entry) => entry.projectId === projectId)?.threadId ?? null)
+    : null;
 
 export const DecisionResolverRole = Schema.Literals(["coordinator", "worker", "solo"]);
 export type DecisionResolverRole = typeof DecisionResolverRole.Type;
@@ -643,6 +670,8 @@ export const DecisionRequestedActivityPayload = Schema.Struct({
   recommendation: Schema.optional(DecisionValue),
   why: Schema.optional(Schema.String.check(Schema.isMaxLength(2_000))),
   deadlineAt: IsoDateTime,
+  // DEC-21: the bound bot's agent id when a bot, not this thread's agent, asked.
+  requestedByBot: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(256))),
 });
 export type DecisionRequestedActivityPayload = typeof DecisionRequestedActivityPayload.Type;
 

@@ -124,6 +124,11 @@ beforeEach(() => {
       { id: "project-a", title: "Alpha" },
       { id: "project-b", title: "Beta app" },
     ],
+    threads: [
+      { id: "thread-a1", projectId: "project-a", title: "Release desk", archivedAt: null },
+      { id: "thread-a2", projectId: "project-a", title: "Old desk", archivedAt: NOW },
+      { id: "thread-b1", projectId: "project-b", title: "Beta chat", archivedAt: null },
+    ],
   });
   fixture.toast.mockReset();
 });
@@ -227,5 +232,28 @@ describe("DecisionsSettingsPanel", () => {
     await page.getByRole("button", { name: "Done" }).click();
     await expect.element(page.getByTestId("decision-generated-secret")).not.toBeInTheDocument();
     expect(document.body.textContent).not.toContain(FAKE_HMAC);
+  });
+
+  it("saves the owner's card thread for bot decisions on a human resolver (DEC-21)", async () => {
+    await renderPanel();
+    await page.getByRole("textbox", { name: "Name" }).fill("Owner");
+    await page.getByRole("combobox", { name: "Type" }).click();
+    await page.getByRole("option", { name: "Human" }).click();
+    await page.getByRole("checkbox", { name: "Alpha" }).click();
+    await page.getByRole("switch", { name: "Bound bots" }).click();
+    await page.getByRole("combobox", { name: "Card thread for bot decisions: Alpha" }).click();
+    // Archived threads and other projects' threads are not offered.
+    await expect.element(page.getByRole("option", { name: "Old desk" })).not.toBeInTheDocument();
+    await expect.element(page.getByRole("option", { name: "Beta chat" })).not.toBeInTheDocument();
+    await page.getByRole("option", { name: "Release desk" }).click();
+    await page.getByRole("button", { name: "Save resolver" }).click();
+
+    await expect.poll(() => fixture.saveResolver.mock.calls.length).toBe(1);
+    const input = fixture.saveResolver.mock.calls[0]?.[0] as DecisionsSaveResolverInput;
+    expect(input.config).toEqual({
+      kind: "human",
+      botCardThreads: [{ projectId: "project-a", threadId: "thread-a1" }],
+    });
+    expect(input.grant?.bots).toBe("bound");
   });
 });

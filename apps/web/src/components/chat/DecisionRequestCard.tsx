@@ -192,7 +192,8 @@ function outcomeText(
 }
 
 /**
- * A decision waiting for a person, in the thread of the agent that asked. The
+ * A decision waiting for a person, in the thread of the agent that asked (or, for a
+ * bound bot, the card thread the owner picked; DEC-21). The
  * question, context and recommendation are the agent's own text, shown as text.
  * The first answer wins on the server; a later one gets `already_resolved`.
  */
@@ -248,6 +249,11 @@ export function DecisionRequestCard({ decision }: { decision: WorkLogDecisionReq
       header={
         <div className="space-y-1">
           <span className="text-ui-lg font-semibold">{t("chat:decisionCard_title")}</span>
+          {request.requestedByBot ? (
+            <p className="text-ui-sm text-muted-foreground" dir="auto">
+              {t("chat:decisionCard_requestedByBot", { agent: request.requestedByBot })}
+            </p>
+          ) : null}
           {!open ? (
             <p className="text-ui leading-snug" dir="auto">
               {request.question}

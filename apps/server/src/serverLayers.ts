@@ -331,6 +331,23 @@ export function makeServerRuntimeServicesLayer(
     Layer.provideMerge(providerHealthLayer),
     Layer.provideMerge(ServerSecretStoreLive),
   );
+  // Owner-managed push destinations behind the owner-only WS RPCs (BOT-37).
+  const pushDestinationsLayer = PushDestinationsLive.pipe(
+    Layer.provide(externalMcpServiceLayer),
+    Layer.provide(ExternalMcpRepositoryLive),
+    Layer.provide(ServerSecretStoreLive),
+    Layer.provide(serverSettingsLayer),
+    Layer.provide(runtimeServicesLayer),
+  );
+  // DEC-22: forwards human decisions to bound agentes.chat bots. The agent gateway calls it
+  // from DecisionResolution's onHumanPending hook, next to the transcript card (DEC-19).
+  const decisionForwarderLayer = AgentesChatDecisionForwarderLive.pipe(
+    Layer.provide(pushDestinationsLayer),
+    Layer.provide(PushOutboxLive),
+    Layer.provide(ExternalMcpRepositoryLive),
+    Layer.provide(DecisionRepositoryLive),
+    Layer.provide(runtimeServicesLayer),
+  );
   const externalMcpGatewayLayer = ExternalMcpGatewayLive.pipe(
     // One outbox instance (memoized) backs `synara_ack_events` and the push loop.
     Layer.provideMerge(PushOutboxLive),
@@ -353,23 +370,8 @@ export function makeServerRuntimeServicesLayer(
     // Bots decide through the same resolvers and audit as agents (DEC-21), and answer
     // forwarded human decisions, delivered to the asking thread (DEC-22, DEC-15).
     Layer.provideMerge(decisionDeliveryLayer),
-  );
-  // Owner-managed push destinations behind the owner-only WS RPCs (BOT-37).
-  const pushDestinationsLayer = PushDestinationsLive.pipe(
-    Layer.provide(externalMcpServiceLayer),
-    Layer.provide(ExternalMcpRepositoryLive),
-    Layer.provide(ServerSecretStoreLive),
-    Layer.provide(serverSettingsLayer),
-    Layer.provide(runtimeServicesLayer),
-  );
-  // DEC-22: forwards human decisions to bound agentes.chat bots. The agent gateway calls it
-  // from DecisionResolution's onHumanPending hook, next to the transcript card (DEC-19).
-  const decisionForwarderLayer = AgentesChatDecisionForwarderLive.pipe(
-    Layer.provide(pushDestinationsLayer),
-    Layer.provide(PushOutboxLive),
-    Layer.provide(ExternalMcpRepositoryLive),
-    Layer.provide(DecisionRepositoryLive),
-    Layer.provide(runtimeServicesLayer),
+    // A bot's human decision is forwarded like an agent's (DEC-21, DEC-22).
+    Layer.provideMerge(decisionForwarderLayer),
   );
   // Push consumer + sender fibers, scoped to the server; off unless loopback-only (BOT-49).
   const externalMcpPushLayer = ExternalMcpPushLive.pipe(

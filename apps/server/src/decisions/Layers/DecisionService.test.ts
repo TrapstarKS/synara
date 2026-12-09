@@ -185,6 +185,27 @@ layer("DecisionService", (it) => {
     }),
   );
 
+  it.effect("keeps a bot card thread to a granted project (DEC-21)", () =>
+    Effect.gen(function* () {
+      const service = yield* DecisionService;
+      const card = (projectId: string) => ({
+        kind: "human" as const,
+        botCardThreads: [{ projectId: projectId as ProjectId, threadId: "thread-1" as never }],
+      });
+      const { resolver } = yield* service.register({
+        name: "Owner",
+        config: card("project-a"),
+        grant: { projectIds, bots: "bound" },
+      });
+      assert.deepStrictEqual(resolver.config, card("project-a"));
+      const outside = yield* service
+        .update(resolver.resolverId, { config: card("project-b") })
+        .pipe(Effect.flip);
+      assert.strictEqual(outside._tag, "DecisionServiceError");
+      yield* service.remove(resolver.resolverId);
+    }),
+  );
+
   it("maps principals to decision roles", () => {
     const projectId = "project-a" as ProjectId;
     const threadId = "thread-1" as never;

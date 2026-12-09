@@ -1153,6 +1153,7 @@
   "trapFastModeIndicatorTitle": "此线程已开启 TrapFast 模式",
   "decisionCard_label": "决策请求",
   "decisionCard_title": "需要你做决定",
+  "decisionCard_requestedByBot": "由已绑定的机器人 {{agent}} 提问，而非本线程的智能体。机器人会读取你的回答。",
   "decisionCard_yes": "是",
   "decisionCard_no": "否",
   "decisionCard_scaleLevel": "{{level}} / {{levels}}",

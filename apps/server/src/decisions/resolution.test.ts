@@ -1,4 +1,9 @@
-import type { DecisionRequestInput, DecisionResolverConfig, ProjectId } from "@synara/contracts";
+import type {
+  DecisionRequestInput,
+  DecisionResolverConfig,
+  ProjectId,
+  ThreadId,
+} from "@synara/contracts";
 import { assert, it } from "@effect/vitest";
 import { Effect, Fiber, Layer } from "effect";
 import { TestClock } from "effect/testing";
@@ -207,6 +212,47 @@ layer("DecisionResolution", (it) => {
       const hours =
         (Date.parse(decided.record.deadlineAt) - Date.parse(decided.record.createdAt)) / 3_600_000;
       assert.isAtLeast(hours, 23.9);
+    }),
+  );
+
+  it.effect("shows a bot's decision on the owner's card thread for the project (DEC-21)", () =>
+    Effect.gen(function* () {
+      const service = yield* DecisionService;
+      const projectId = "p-bot-card" as ProjectId;
+      const { resolver: human } = yield* service.register({
+        name: "Owner",
+        config: {
+          kind: "human",
+          botCardThreads: [{ projectId, threadId: "thread-card" as ThreadId }],
+        },
+        grant: { projectIds: [projectId], bots: "bound" },
+      });
+      const engine = yield* DecisionResolution;
+      const bot = (threadId: string | null) =>
+        ({
+          kind: "bot",
+          projectId,
+          agentId: "agent-1",
+          threadId,
+          humanReachable: threadId !== null,
+        }) satisfies DecisionRequester;
+      const surfaced: string[] = [];
+      const decided = yield* engine.decide(bot("thread-card"), choice, {
+        onHumanPending: (record) => Effect.sync(() => void surfaced.push(record.decisionId)),
+      });
+      assert.strictEqual(decided.result.status, "pending");
+      assert.strictEqual(decided.record.resolverId, human.resolverId);
+      assert.strictEqual(decided.record.callerKind, "bot");
+      assert.strictEqual(decided.record.callerThreadId, "thread-card");
+      assert.deepStrictEqual(surfaced, [decided.result.decisionId]);
+
+      // Another thread is not the one the owner picked, and no thread means no person:
+      // with no API resolver either, nothing can answer.
+      for (const threadId of ["thread-other", null]) {
+        const refused = yield* Effect.flip(engine.decide(bot(threadId), choice));
+        assert.strictEqual(refused.code, "unsupported_type");
+      }
+      assert.strictEqual(surfaced.length, 1);
     }),
   );
 

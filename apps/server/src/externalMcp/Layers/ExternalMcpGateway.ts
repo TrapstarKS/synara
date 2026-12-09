@@ -51,6 +51,8 @@ import { makeExternalMemoryTools } from "../memoryExternal";
 import { makeExternalInstructionFileTool } from "../instructionFileExternal.ts";
 import { providerHomeRoots } from "../../agentGateway/instructionFiles.ts";
 import { makeExternalDecisionTools } from "../decisionsExternal.ts";
+import { decisionRequestedCommand } from "../../decisions/activities.ts";
+import { AgentesChatDecisionForwarder } from "../../decisions/forwardAgentesChat.ts";
 import { DecisionDelivery } from "../../decisions/Services/DecisionDelivery.ts";
 import { DecisionRepository } from "../../decisions/Services/DecisionRepository.ts";
 import { DecisionResolution } from "../../decisions/Services/DecisionResolution.ts";
@@ -305,6 +307,9 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
   const decisionRepository = Option.getOrUndefined(yield* Effect.serviceOption(DecisionRepository));
   const decisionService = Option.getOrUndefined(yield* Effect.serviceOption(DecisionService));
   const decisionDelivery = Option.getOrUndefined(yield* Effect.serviceOption(DecisionDelivery));
+  const decisionForwarder = Option.getOrUndefined(
+    yield* Effect.serviceOption(AgentesChatDecisionForwarder),
+  );
 
   yield* recoverInterruptedAgentGatewayOperations({
     operationRepository: {
@@ -1118,6 +1123,29 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
       resolution: decisionResolution ?? null,
       service: decisionService ?? null,
       delivery: decisionDelivery,
+      // DEC-21: the owner's card thread for bot decisions must still be live in the project.
+      cardThreadOf: (threadId, projectId) =>
+        snapshotQuery.getThreadShellById(ThreadId.makeUnsafe(threadId)).pipe(
+          Effect.map(Option.getOrNull),
+          Effect.map(
+            (thread) =>
+              thread !== null &&
+              thread.projectId === projectId &&
+              (thread.archivedAt ?? null) === null,
+          ),
+          Effect.orElseSucceed(() => false),
+        ),
+      // The card in that thread (DEC-19) and, when the resolver forwards, agentes.chat (DEC-22).
+      onHumanPending: (record, detail) => {
+        const command = decisionRequestedCommand(record, detail);
+        const card = command
+          ? orchestrationEngine.dispatch(command).pipe(Effect.ignore)
+          : Effect.void;
+        const forward = decisionForwarder
+          ? decisionForwarder.forward(record).pipe(Effect.asVoid)
+          : Effect.void;
+        return card.pipe(Effect.andThen(forward));
+      },
     }),
   ];
   const toolsByName = new Map(tools.map((tool) => [tool.definition.name, tool]));
