@@ -267,7 +267,7 @@ export const makeAwaitThreads = (input: {
       definition: {
         name: "synara_await_threads",
         description:
-          "Wait durably for 1–20 Synara thread results and automatically continue this calling thread once every pinned run finishes. Returns immediately; finish your current response when independent work is done. Synara sends one follow-up here with the results, so the user does not need to say continue. Prefer this after delegating work when you will need its results. Pins each current run or queued message; optional runIds select exact runs. Set until=any when orchestrating many threads: Synara continues this thread as soon as the first target finishes (the results list the rest as pending), so you can react and register a new wait for the remaining ones. Repeating the same call in this turn reuses its wait; different targets require a new turn. A new message here does not cancel the wait. Stop, archive, or deletion cancels it. This does not interrupt the target threads or authorize new work. For a short read-only status check use synara_wait_for_threads.",
+          "Waits durably for the results of 1–20 Synara threads and resumes this thread with them once they finish. Returns at once: end your response when independent work is done. A new message here does not cancel the wait. Stopping, archiving, or deleting this thread cancels it, and Synara then tells you once. Pins each current run or queued message; runIds select exact runs. The call neither interrupts the targets nor authorizes new work. Repeating the same call in this turn returns the same wait.",
         inputSchema: {
           type: "object",
           properties: {
@@ -422,7 +422,7 @@ export const makeAwaitThreads = (input: {
             threadIds: request.threadIds,
             instruction:
               row.state === "waiting"
-                ? "Wait registered. Finish your current response when independent work is done. Synara will continue this thread once with every result. Do not poll or ask the user to resume you."
+                ? "Wait registered. End your response when independent work is done. Synara resumes this thread with the results and will tell you if a thread is blocked on the user. Do not poll the targets or ask the user to resume you."
                 : `This wait is ${row.state}; do not register a replacement for the same work.`,
           } satisfies SynaraAwaitThreadsResult);
         }).pipe(

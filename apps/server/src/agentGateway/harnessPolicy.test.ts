@@ -78,6 +78,9 @@ describe("Synara harness policy", () => {
     assert.include(policy, "Finish your current response");
     assert.include(policy, "continue this thread automatically");
     assert.include(policy, "synara_set_thread_pull_request");
+    for (const phrase of ["keep calling", "cancels the wait", "only polls"]) {
+      assert.notInclude(policy, phrase);
+    }
     assert.include(policy, "for this thread's work");
     assert.include(policy, "links add up");
     assert.include(policy, "only read, review, or mention");
