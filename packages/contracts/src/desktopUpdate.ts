@@ -77,8 +77,18 @@ export const MaintenanceInventory = Schema.Struct({
 });
 export type MaintenanceInventory = typeof MaintenanceInventory.Type;
 
+// Host-side refusals; WsRpcError.code carries one so a fleet caller can skip the row.
+export const DesktopUpdateRefusal = Schema.Literals([
+  "flavor_mismatch",
+  "not_newer",
+  "already_updating",
+]);
+export type DesktopUpdateRefusal = typeof DesktopUpdateRefusal.Type;
+
 export const ServerDesktopUpdateInput = Schema.Struct({
   action: Schema.Literals(["check", "download", "install"]),
+  // Sent by remote callers; the host refuses when it differs from its own flavor.
+  callerFlavor: Schema.optional(DesktopUpdateWireState.fields.flavor),
   confirmRestart: Schema.optional(Schema.Literal(true)),
   expectedVersion: Schema.optional(Version),
   // A second request bearing this one-use token acknowledges receipt of the first response.
@@ -90,6 +100,7 @@ export const ServerDesktopUpdateResult = Schema.Struct({
   accepted: Schema.Boolean,
   status: ServerDesktopUpdateStatus,
   restartToken: Schema.optional(boundedTrimmedNonEmptyString(128)),
+  refusal: Schema.optional(DesktopUpdateRefusal),
 });
 export type ServerDesktopUpdateResult = typeof ServerDesktopUpdateResult.Type;
 

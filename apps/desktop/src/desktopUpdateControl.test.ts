@@ -90,6 +90,9 @@ function fixture(
     resumeDownload: () => {
       state = { ...state, status: "downloading" };
     },
+    setState: (patch: Partial<DesktopUpdateState>) => {
+      state = { ...state, ...patch };
+    },
   };
 }
 
@@ -185,5 +188,49 @@ describe("desktop updater control", () => {
     downloading.callbacks.shift()?.();
     expect(blocked.install).not.toHaveBeenCalled();
     expect(downloading.install).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { label: "an equal version", current: "1.0.1-remote.1", downloaded: "1.0.1-remote.1" },
+    { label: "a downgrade", current: "1.0.2-remote.1", downloaded: "1.0.1-remote.1" },
+    { label: "another channel", current: "1.0.0-remote.1", downloaded: "1.0.1-beta.1" },
+  ])("refuses installing $label as not_newer", ({ current, downloaded }) => {
+    const f = fixture();
+    f.setState({ currentVersion: current, downloadedVersion: downloaded });
+    expect(f.request({ expectedVersion: downloaded })).toMatchObject({
+      accepted: false,
+      refusal: "not_newer",
+    });
+    expect(f.request({ expectedVersion: downloaded })?.restartToken).toBeUndefined();
+    f.callbacks.forEach((callback) => callback());
+    expect(f.install).not.toHaveBeenCalled();
+  });
+
+  it("refuses a second download or install while an update is in progress", () => {
+    const downloading = fixture();
+    downloading.resumeDownload();
+    for (const action of ["download", "install"]) {
+      expect(downloading.request({ action })).toMatchObject({
+        accepted: false,
+        refusal: "already_updating",
+      });
+    }
+    expect(downloading.request({ action: "check" })?.accepted).toBe(true);
+
+    const committing = fixture();
+    const token = committing.request({})?.restartToken;
+    committing.callbacks.shift()?.();
+    committing.request({ restartToken: token });
+    expect(committing.request({ action: "download" })).toMatchObject({
+      accepted: false,
+      refusal: "already_updating",
+    });
+  });
+
+  it("keeps the owner's confirmed install free of refusals", () => {
+    const f = fixture({ flavor: "production" });
+    const prepared = f.request({});
+    expect(prepared).toMatchObject({ accepted: true });
+    expect(prepared?.refusal).toBeUndefined();
   });
 });

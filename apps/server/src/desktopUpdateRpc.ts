@@ -222,6 +222,15 @@ export function makeDesktopUpdateRpcHandlers<E, R, PR = never>(
         );
       }
       const current = yield* status;
+      // Remote callers declare their flavor; Stable and Beta never update each other.
+      if (input.callerFlavor && input.callerFlavor !== (current.state?.flavor ?? serverFlavor())) {
+        return yield* Effect.fail(
+          new WsRpcError({
+            code: "flavor_mismatch",
+            message: "This computer runs a different Synara channel and was skipped.",
+          }),
+        );
+      }
       if (!current.supported || (input.action === "install" && current.busy))
         return { accepted: false, status: current };
       // The parent status round trip may overlap a turn start; re-read immediately before commit.
@@ -241,6 +250,14 @@ export function makeDesktopUpdateRpcHandlers<E, R, PR = never>(
         ...(input.expectedVersion ? { expectedVersion: input.expectedVersion } : {}),
         ...(input.restartToken ? { restartToken: input.restartToken } : {}),
       });
+      if (result.refusal) {
+        return yield* Effect.fail(
+          new WsRpcError({
+            code: result.refusal,
+            message: result.status.message ?? "The desktop updater refused this update.",
+          }),
+        );
+      }
       return { ...result, status: { ...result.status, busy: current.busy || result.status.busy } };
     });
   // Same authority and busy read as status; a failed count read reports one active thread.

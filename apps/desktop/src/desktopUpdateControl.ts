@@ -5,10 +5,13 @@ import type { ChildProcess } from "node:child_process";
 
 import {
   DesktopUpdateIpcRequest,
+  type DesktopUpdateRefusal,
   type DesktopUpdateState,
   type ServerDesktopUpdateResult,
 } from "@synara/contracts";
 import { Schema } from "effect";
+
+import { isUpdateVersionAllowedForFlavor, isUpdateVersionNewer } from "./updateState";
 
 export const DESKTOP_UPDATE_IPC_ENV = "SYNARA_DESKTOP_UPDATE_IPC";
 
@@ -71,8 +74,12 @@ export function attachDesktopUpdateControl(
   const onMessage = (raw: unknown): void => {
     if (!input.isCurrentChild() || !Schema.is(DesktopUpdateIpcRequest)(raw)) return;
     const request = raw;
-    const refuse = (message: string) =>
-      send(request.id, { accepted: false, status: status(message) });
+    const refuse = (message: string, refusal?: DesktopUpdateRefusal) =>
+      send(request.id, {
+        accepted: false,
+        status: status(message),
+        ...(refusal ? { refusal } : {}),
+      });
     if (!supported()) {
       refuse(
         "Updates from iOS require the packaged Synara Desktop app on macOS with its updater enabled.",
@@ -84,7 +91,11 @@ export function attachDesktopUpdateControl(
       return;
     }
     if (committed) {
-      refuse("Synara is already preparing to restart.");
+      refuse("Synara is already preparing to restart.", "already_updating");
+      return;
+    }
+    if (request.action !== "check" && input.getState().status === "downloading") {
+      refuse("Synara is already downloading an update.", "already_updating");
       return;
     }
     if (request.action === "check" || request.action === "download") {
@@ -104,6 +115,16 @@ export function attachDesktopUpdateControl(
       return;
     }
     const state = input.getState();
+    // Revalidated here, not trusted from the caller: never a downgrade, a reinstall or another lane.
+    if (
+      request.expectedVersion &&
+      (!isUpdateVersionNewer(state.currentVersion, request.expectedVersion) ||
+        !isUpdateVersionAllowedForFlavor(request.expectedVersion, state.flavor))
+    ) {
+      ticket = null;
+      refuse("This update is not newer than the installed Synara on its channel.", "not_newer");
+      return;
+    }
     if (
       !request.expectedVersion ||
       state.status !== "downloaded" ||
