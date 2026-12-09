@@ -10,6 +10,7 @@ import { Layer } from "effect";
 
 import { AgentGatewayLive } from "./agentGateway/Layers/AgentGateway";
 import { SecretRequestServiceLive } from "./secrets/SecretRequestService";
+import { SecretValueRegistryLive } from "./secrets/secretValueRegistry";
 import { AgentGatewayOperationRepositoryLive } from "./agentGateway/Layers/AgentGatewayOperationRepository";
 import { AgentGatewayCredentialsWithSecretsLive } from "./agentGateway/Layers/AgentGatewayCredentials";
 import { BrowserAutomationHostLive } from "./browserAutomation/Layers/BrowserAutomationHost";
@@ -168,6 +169,8 @@ export function makeServerRuntimeServicesLayer(
   );
   const runtimeIngestionLayer = ProviderRuntimeIngestionLive.pipe(
     Layer.provideMerge(runtimeServicesLayer),
+    // Known secret values for scrubbing (#267); follows the settings below.
+    Layer.provideMerge(SecretValueRegistryLive),
     Layer.provideMerge(serverSettingsLayer),
     Layer.provideMerge(GitCoreLive),
     // Share the gateway/deletion manager; a sibling layer cannot satisfy optional services.
