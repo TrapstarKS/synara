@@ -3,6 +3,7 @@ import path from "node:path";
 import {
   PROJECT_AGENT_DOCUMENT_MAX_BYTES,
   type HubConfigPatch,
+  type HubProposal,
   type ProjectAgentConfigureInput,
   type ProjectId,
 } from "@synara/contracts";
@@ -185,4 +186,23 @@ export function describeProposedChange(
     lines.push(text.includes("\n") ? `${key}:\n${text.replace(/^/gm, "  ")}` : `${key}: ${text}`);
   }
   return lines.join("\n");
+}
+
+/** The owner-facing diff of a stored proposal, as shown on its review card. */
+export function describeHubProposal(proposal: HubProposal): string {
+  if (proposal.kind === "create")
+    return describeProposedChange({ kind: "create" }, proposal.payload);
+  if (proposal.kind === "move") return describeProposedChange({ kind: "move" }, proposal.payload);
+  const { expectedRevision: _expectedRevision, ...values } = proposal.payload;
+  const units = hubPatchChanges(proposal.payload);
+  const change: HubChange =
+    units.length === 1
+      ? units[0]!.change
+      : {
+          kind: "configure",
+          fields: units.flatMap((unit) =>
+            unit.change.kind === "configure" ? unit.change.fields : [],
+          ),
+        };
+  return describeProposedChange(change, values);
 }

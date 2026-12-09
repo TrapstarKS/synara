@@ -63,6 +63,7 @@ import {
 } from "./agentActivity.logic";
 import { AutomationCreatedCard } from "./AutomationCreatedCard";
 import { McpConnectorProposalCard } from "../settings/McpConnectorProposalCard";
+import { HubProposalCard } from "./HubProposalCard";
 import { MCP_CONNECTORS_ON } from "~/betaFeatures";
 import { BackgroundTaskRow } from "./BackgroundTaskRow";
 import { getChatTranscriptTextStyle } from "./chatTypography";
@@ -842,6 +843,9 @@ export const TimelineWorkEntryRow = memo(function TimelineWorkEntryRow(props: {
     return MCP_CONNECTORS_ON ? (
       <McpConnectorProposalCard proposalId={workEntry.connectorProposalId} />
     ) : null;
+  }
+  if (workEntry.hubProposalId) {
+    return <HubProposalCard proposalId={workEntry.hubProposalId} />;
   }
   if (automation) {
     return (
