@@ -145,7 +145,13 @@ export function makeHubWorkGateway(dependencies: {
           workItemId: record.id,
           batchId: `hub-work-batch:${stableGatewayDigest({ projectId: record.projectId, scopeKey: record.scopeKey }, 40)}`,
           callerThreadId: record.sourceThreadId,
-          sourceTurnId: record.delegationTurnId ?? record.sourceMessages[0]?.turnId ?? null,
+          // Work moved from another hub keeps sources whose turns belong to the origin coordinator.
+          sourceTurnId:
+            record.delegationTurnId ??
+            (record.sourceMessages[0]?.threadId === record.sourceThreadId
+              ? record.sourceMessages[0]?.turnId
+              : undefined) ??
+            null,
           assertAuthority: () => assertWorkAuthority(record),
           prepareAttachments: (targetThreadId, targetMessageId) =>
             cloneDelegatedAttachments({
