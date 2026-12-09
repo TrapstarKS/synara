@@ -95,7 +95,7 @@ On Windows, runtime discovery validates the directory and runtime file together 
 
 The backend also retries private-directory validation when its initial check could not publish the desktop credential. Recovery is limited to the same runtime and directory, preserves the existing ACL requirements, and stops after successful publication. Shutdown cancels recovery before removing the runtime file. A transient PowerShell failure therefore does not require a backend restart merely to restore remote discovery.
 
-Every minute each companion looks for the owner's other online computers in `tailscale status` and pairs with their companions automatically. The peer accepts a pairing only over Tailscale Serve HTTPS, when the `Tailscale-User-Login` header is its own owner, the caller is one of that owner's online computers, and a callback to the caller's origin confirms the one-time nonce. The phone then picks the computer in **Celular → Computador**. A manual link still works:
+Every minute each companion looks for the owner's other online computers in `tailscale status` and asks their companions to pair. The peer records such a request only over Tailscale Serve HTTPS, when the `Tailscale-User-Login` header is its own owner, the caller is one of that owner's online computers, and a callback to the caller's origin confirms the one-time nonce. The request stays pending until the peer's owner runs `cli.mjs peer-requests` and then `peer-requests accept <id>` (or `decline <id>`) there; the asking computer collects its session on its next attempt, within ten minutes. The phone then picks the computer in **Celular → Computador**. A manual link still works:
 
 ```sh
 # on the peer (Windows)
