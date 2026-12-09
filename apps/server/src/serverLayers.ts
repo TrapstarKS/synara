@@ -9,6 +9,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { Layer } from "effect";
 
 import { AgentGatewayLive } from "./agentGateway/Layers/AgentGateway";
+import { AgentGatewayScanSignalLive } from "./agentGateway/Layers/AgentGatewayScanSignal";
 import { SecretRequestServiceLive } from "./secrets/SecretRequestService";
 import { SecretValueRegistryLive } from "./secrets/secretValueRegistry";
 import { AgentGatewayOperationRepositoryLive } from "./agentGateway/Layers/AgentGatewayOperationRepository";
@@ -212,6 +213,8 @@ export function makeServerRuntimeServicesLayer(
     Layer.provideMerge(TextGenerationLayerLive),
     Layer.provideMerge(serverSettingsLayer),
     Layer.provideMerge(AgentGatewayOperationRepositoryLive),
+    // The same layer value as the gateway's, so the reactor wakes that scan.
+    Layer.provideMerge(AgentGatewayScanSignalLive),
     Layer.provideMerge(projectAgentServiceLayer),
     // Persistence-level only: the reactor must recognize coordinator threads to
     // pre-approve Synara group tools — the same first lookup the project agent
@@ -348,6 +351,7 @@ export function makeServerRuntimeServicesLayer(
     Layer.provideMerge(GitLayerLive),
     Layer.provideMerge(ProjectionTurnRepositoryLive),
     Layer.provideMerge(AgentGatewayOperationRepositoryLive),
+    Layer.provideMerge(AgentGatewayScanSignalLive),
     Layer.provideMerge(OrchestrationEventDeliveryRepositoryLive),
     Layer.provideMerge(ProviderRuntimeEventRepositoryLive),
     Layer.provideMerge(ThreadDiagnosticsQueryLive),

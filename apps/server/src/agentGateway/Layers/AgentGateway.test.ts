@@ -42,7 +42,19 @@ import { isTemporaryWorktreeBranch } from "@synara/shared/git";
 import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
 
-import { Cause, Deferred, Effect, Exit, Fiber, Layer, Option, Ref, Schema, Stream } from "effect";
+import {
+  Cause,
+  Deferred,
+  Effect,
+  Exit,
+  Fiber,
+  Layer,
+  Option,
+  Queue,
+  Ref,
+  Schema,
+  Stream,
+} from "effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { TestClock } from "effect/testing";
 import { vi } from "vitest";
@@ -103,6 +115,7 @@ import {
   type AgentGatewayOperationRecord,
 } from "../Services/AgentGatewayOperationRepository.ts";
 import { AgentGatewayLive, superviseScanLoop, superviseScanStep } from "./AgentGateway.ts";
+import { makeAgentGatewayScanSignal } from "./AgentGatewayScanSignal.ts";
 import { ComputerService } from "../../computer/Services/ComputerService.ts";
 import { makeComputerServiceLayer } from "../../computer/Layers/ComputerService.ts";
 import { FakeComputerBackend } from "../../computer/FakeComputerBackend.ts";
@@ -7580,6 +7593,37 @@ describe("AgentGateway", () => {
       assert.isNotNull(yield* Ref.get(lastPassAt));
       yield* TestClock.adjust("1 second");
       assert.equal(passes, 3);
+      yield* Fiber.interrupt(fiber);
+    }),
+  );
+
+  it.effect("a wait resumes without waiting for the next scan tick", () =>
+    Effect.gen(function* () {
+      const signal = yield* makeAgentGatewayScanSignal;
+      const lastPassAt = yield* Ref.make<number | null>(null);
+      const finishedPasses = yield* Queue.unbounded<number>();
+      let passes = 0;
+      const pass = Effect.suspend(() => Queue.offer(finishedPasses, ++passes));
+      const settle = Effect.forEach(Array.from({ length: 20 }), () => Effect.yieldNow, {
+        discard: true,
+      });
+      const fiber = yield* superviseScanLoop("test scan", pass, lastPassAt, signal.wait).pipe(
+        Effect.forkChild,
+      );
+      assert.equal(yield* Queue.take(finishedPasses), 1);
+      // A settled turn wakes the scan while the clock stays frozen.
+      yield* signal.notify;
+      assert.equal(yield* Queue.take(finishedPasses), 2);
+      // A burst of signals coalesces into one more pass.
+      yield* signal.notify;
+      yield* signal.notify;
+      yield* signal.notify;
+      assert.equal(yield* Queue.take(finishedPasses), 3);
+      yield* settle;
+      assert.equal(passes, 3);
+      // The one-second tick stays as the safety net.
+      yield* TestClock.adjust("1 second");
+      assert.equal(yield* Queue.take(finishedPasses), 4);
       yield* Fiber.interrupt(fiber);
     }),
   );
