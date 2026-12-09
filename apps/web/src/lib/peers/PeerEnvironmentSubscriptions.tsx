@@ -1,11 +1,22 @@
-// Wires PeerSubscriptionManager to the window: shell streams follow the online
-// peers in the environment registry, and `usePeerThreadSubscription` holds the
+// Wires PeerSubscriptionManager to the window: the environment registry is
+// loaded from `peers.list` at boot and refreshed periodically, shell streams
+// follow its online peers, and `usePeerThreadSubscription` holds the
 // open peer thread's stream for as long as the caller stays mounted.
-import type { EnvironmentId, ThreadId } from "@synara/contracts";
+import {
+  WS_METHODS,
+  type EnvironmentId,
+  type PeersListResult,
+  type ThreadId,
+} from "@synara/contracts";
 import { useEffect } from "react";
 import { resolvePeerEnvironmentId, selectEnvironmentState, useStore } from "../../store";
-import { getSharedPeerEnvironmentApi } from "./environmentApi";
-import { useEnvironmentRegistry, type EnvironmentRegistryState } from "./environmentRegistry";
+import { LOCAL_ENVIRONMENT_API, getSharedPeerEnvironmentApi } from "./environmentApi";
+import {
+  applyPeersList,
+  registerLocalEnvironmentFromExecutionContext,
+  useEnvironmentRegistry,
+  type EnvironmentRegistryState,
+} from "./environmentRegistry";
 import { PeerSubscriptionManager, type PeerSubscriptionStore } from "./peerSubscriptions";
 
 export const appPeerSubscriptionStore: PeerSubscriptionStore = {
@@ -44,8 +55,54 @@ export function selectOnlinePeerEnvironmentIds(state: EnvironmentRegistryState):
     .map((peer) => peer.ref.environmentId);
 }
 
-/** Keeps one shell stream per online peer. Renders nothing. */
+/** No push channel announces peer changes, so the list is re-read on this interval. */
+export const PEERS_LIST_REFRESH_MS = 10_000;
+
+/**
+ * Loads `peers.list` into the environment registry now and every `intervalMs`.
+ * Requests never overlap, and failures (no companion, not the owner) keep the
+ * last list. Returns the stop function.
+ */
+export function startPeersListSync(
+  listPeers: () => Promise<PeersListResult>,
+  intervalMs: number = PEERS_LIST_REFRESH_MS,
+): () => void {
+  let stopped = false;
+  let inFlight = false;
+  const refresh = () => {
+    if (stopped || inFlight) return;
+    inFlight = true;
+    listPeers()
+      .then((result) => {
+        if (!stopped) applyPeersList(result);
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        inFlight = false;
+      });
+  };
+  refresh();
+  const timer = setInterval(refresh, intervalMs);
+  return () => {
+    stopped = true;
+    clearInterval(timer);
+  };
+}
+
+const listPeersOverLocalServer = () =>
+  LOCAL_ENVIRONMENT_API.request<PeersListResult>(WS_METHODS.peersList, {});
+
+/** Loads the peer registry and keeps one shell stream per online peer. Renders nothing. */
 export function PeerEnvironmentSubscriptions() {
+  useEffect(() => {
+    try {
+      // Peers matching the local id are filtered out of the registry only once it is known.
+      registerLocalEnvironmentFromExecutionContext();
+    } catch {
+      // A different id is already registered; the window keeps it until reload.
+    }
+    return startPeersListSync(listPeersOverLocalServer);
+  }, []);
   useEffect(() => {
     const manager = getPeerSubscriptionManager();
     manager.syncOnlinePeers(selectOnlinePeerEnvironmentIds(useEnvironmentRegistry.getState()));
