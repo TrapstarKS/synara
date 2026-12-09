@@ -6,7 +6,9 @@ import {
   clearAcpActiveTurn,
   finalizeAcpActiveTurnCost,
   forkAcpAdapterTurnIdleWatchdog,
+  applyAcpTrapFastDelivery,
   isAcpNativeSlashCommand,
+  planAcpTrapFastPrompt,
   readAcpNativeCommandNames,
   recordAcpSessionCost,
   resolveAcpSessionCwd,
@@ -386,6 +388,28 @@ describe("ACP TrapFast prompt helper", () => {
     expect(take({}, true, "/unknown thing", { nativeCommandNames: names })).toContain(
       TRAPFAST_REMINDER_BLOCK,
     );
+  });
+
+  it("plans without touching the marks until the turn is applied", () => {
+    const state: AcpTrapFastDeliveryState = {};
+    const plan = planAcpTrapFastPrompt(state, baseInput);
+    expect(plan).toEqual({
+      text: `${TRAPFAST_MAIN_WITHOUT_WAKE_BLOCK}\n\n${TRAPFAST_REMINDER_BLOCK}`,
+      includesMain: true,
+      next: { trapFastActive: true, trapFastMainDelivered: true },
+    });
+    expect(state).toEqual({});
+    expect(planAcpTrapFastPrompt(state, baseInput)?.includesMain).toBe(true);
+    applyAcpTrapFastDelivery(state, plan!.next);
+    expect(planAcpTrapFastPrompt(state, baseInput)).toMatchObject({
+      text: TRAPFAST_REMINDER_BLOCK,
+      includesMain: false,
+    });
+    expect(planAcpTrapFastPrompt(state, { ...baseInput, trapFastMode: false })).toEqual({
+      text: TRAPFAST_OFF_BLOCK,
+      includesMain: false,
+      next: { trapFastActive: false, trapFastMainDelivered: false },
+    });
   });
 
   it("returns an ACP text part", () => {
