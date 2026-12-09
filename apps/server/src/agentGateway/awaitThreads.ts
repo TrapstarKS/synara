@@ -49,6 +49,7 @@ const USER_WROTE_AFTER_NOTICE =
 interface WaitTarget {
   readonly pin: PinnedThreadTarget;
   readonly result: SynaraWaitedThreadResult | null;
+  readonly deliveredInline?: true;
 }
 
 const decodeTargets = Schema.decodeUnknownEffect(
@@ -61,6 +62,7 @@ const decodeTargets = Schema.decodeUnknownEffect(
           messageId: Schema.NullOr(Schema.String),
         }),
         result: Schema.NullOr(SynaraWaitedThreadResult),
+        deliveredInline: Schema.optionalKey(Schema.Literal(true)),
       }),
     ),
   ),
@@ -537,9 +539,18 @@ export const makeAwaitThreads = (input: {
           const current = yield* repository.getById(row.waitId);
           if (!current || current.state !== "waiting") return;
           row = current;
-          const savedTargets = yield* decodeTargets(row.targetsJson);
+          // ORQ-24: results already returned inline to the caller never resume it again.
+          const savedTargets = (yield* decodeTargets(row.targetsJson)).filter(
+            (target) => !target.deliveredInline,
+          );
           const untilAny = awaitUntilAny(row.requestJson);
-          if (check.status !== "ready" || !awaitTargetsReady(untilAny, savedTargets)) return;
+          if (check.status !== "ready") return;
+          if (savedTargets.length === 0) {
+            // Every target went inline and the caller turn is over: nothing left to resume.
+            yield* repository.settle(row.waitId, "dispatched", gatewayIsoNow());
+            return;
+          }
+          if (!awaitTargetsReady(untilAny, savedTargets)) return;
           const caller = Option.getOrNull(yield* input.snapshotQuery.getThreadShellById(threadId));
           if (!caller) return;
           const auto = awaitIsAuto(row.requestJson);
@@ -757,7 +768,7 @@ export const makeAwaitThreads = (input: {
                 covered.add(target.pin.threadId);
                 rowTargets += 1;
               }
-              if (previous.state === "dispatched" && target.result) {
+              if ((previous.state === "dispatched" || target.deliveredInline) && target.result) {
                 // A message-pinned target gains its runId later; remember both identities.
                 delivered.add(canonicalJson([target.pin.threadId, target.result.runId]));
                 if (target.pin.messageId)

@@ -31,6 +31,7 @@ const decodeTargets = Schema.decodeUnknownEffect(
           messageId: Schema.NullOr(Schema.String),
         }),
         result: Schema.NullOr(SynaraWaitedThreadResult),
+        deliveredInline: Schema.optionalKey(Schema.Literal(true)),
       }),
     ),
   ),
