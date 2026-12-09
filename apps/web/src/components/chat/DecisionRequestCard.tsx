@@ -1,5 +1,5 @@
 // FILE: DecisionRequestCard.tsx
-// Purpose: The transcript card of a decision an agent handed to a person (DEC-19).
+// Purpose: The transcript card of a decision an agent handed to a person (DEC-19, DEC-20).
 // Layer: Web chat component
 // Exports: DecisionRequestCard, decisionQuestionOf, decisionRawAnswerOf
 
@@ -26,6 +26,12 @@ import type { WorkLogDecisionRequest } from "../../workLog";
 import { Button } from "../ui/button";
 import { ProposalCardFrame } from "../ui/proposal-card";
 import { Textarea } from "../ui/textarea";
+import {
+  DecisionValueEditor,
+  initialDecisionRaw,
+  isEditorSpec,
+  splitTotal,
+} from "./DecisionValueEditor";
 import { UserInputQuestionForm } from "./UserInputQuestionForm";
 
 type Translate = ReturnType<typeof useTranslation>["t"];
@@ -197,6 +203,10 @@ export function DecisionRequestCard({ decision }: { decision: WorkLogDecisionReq
   const [draft, setDraft] = useState<PendingUserInputDraftAnswer | undefined>(undefined);
   const { request } = decision;
   const { spec } = request;
+  // Percent, split, number, ranking and structured answers (DEC-20).
+  const [editorRaw, setEditorRaw] = useState<unknown>(() =>
+    isEditorSpec(spec) ? initialDecisionRaw(spec, request.recommendation) : undefined,
+  );
 
   // The settlement activity can lag the answer; the RPC result closes the card first.
   const answered = mutation.data?.decision;
@@ -217,8 +227,11 @@ export function DecisionRequestCard({ decision }: { decision: WorkLogDecisionReq
     !closedByRefusal && (settlement === undefined || settlement.status === "provisional");
 
   const question = decisionQuestionOf(request, t);
-  const answer = question ? normalizeAnswer(spec, decisionRawAnswerOf(spec, draft)) : null;
-  const value = answer?.ok ? answer.value : null;
+  const raw = question ? decisionRawAnswerOf(spec, draft) : editorRaw;
+  const answer = normalizeAnswer(spec, raw);
+  // normalizeAnswer rescales a split that is close to 100; a person must hit 100 exactly.
+  const value =
+    answer.ok && (spec.type !== "weighted_split" || splitTotal(raw) === 100) ? answer.value : null;
   const disabled = mutation.isPending || !open;
   const send = () => {
     if (value === null || disabled) return;
@@ -235,7 +248,7 @@ export function DecisionRequestCard({ decision }: { decision: WorkLogDecisionReq
       header={
         <div className="space-y-1">
           <span className="text-ui-lg font-semibold">{t("chat:decisionCard_title")}</span>
-          {!open || question === null ? (
+          {!open ? (
             <p className="text-ui leading-snug" dir="auto">
               {request.question}
             </p>
@@ -253,11 +266,9 @@ export function DecisionRequestCard({ decision }: { decision: WorkLogDecisionReq
           }
         : {})}
       actions={
-        question === null ? null : (
-          <Button size="sm" disabled={disabled || value === null} onClick={send}>
-            {mutation.isPending ? t("chat:submitting") : t("chat:sendAnswer")}
-          </Button>
-        )
+        <Button size="sm" disabled={disabled || value === null} onClick={send}>
+          {mutation.isPending ? t("chat:submitting") : t("chat:sendAnswer")}
+        </Button>
       }
       outcome={settlement ? outcomeText(spec, settlement, t) : errorText(mutation.error, t)}
       error={mutation.isError && !closedByRefusal ? errorText(mutation.error, t) : null}
@@ -316,10 +327,18 @@ export function DecisionRequestCard({ decision }: { decision: WorkLogDecisionReq
           </UserInputQuestionForm>
         </form>
       ) : null}
-      {open && question === null ? (
-        <p className="mt-3 text-ui-sm text-muted-foreground">
-          {t("chat:decisionCard_unsupported")}
-        </p>
+      {open && question === null && isEditorSpec(spec) ? (
+        <div className="mt-3" dir="auto">
+          <p className="mb-2 text-ui-lg font-medium leading-snug">{request.question}</p>
+          <DecisionValueEditor
+            spec={spec}
+            recommendation={request.recommendation}
+            disabled={disabled}
+            raw={editorRaw}
+            fits={answer.ok}
+            onChange={setEditorRaw}
+          />
+        </div>
       ) : null}
     </ProposalCardFrame>
   );

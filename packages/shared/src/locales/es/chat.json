@@ -1169,5 +1169,15 @@
   "decisionCard_recommendation": "El agente recomienda: {{answer}}",
   "decisionCard_recommendationWhy": "El agente recomienda: {{answer}}. {{why}}",
   "decisionCard_other": "Otra respuesta",
-  "decisionCard_unsupported": "Este tipo de respuesta aún no se puede responder en la conversación."
+  "decisionCard_percentLabel": "Porcentaje",
+  "decisionCard_numberLabel": "Valor",
+  "decisionCard_numberRange": "Entre {{min}} y {{max}}, en pasos de {{step}}",
+  "decisionCard_weightLabel": "Peso de {{label}}",
+  "decisionCard_splitTotal": "Total: {{total}} %",
+  "decisionCard_splitMustTotal": "Los pesos deben sumar 100.",
+  "decisionCard_moveUp": "Subir {{label}}",
+  "decisionCard_moveDown": "Bajar {{label}}",
+  "decisionCard_jsonLabel": "Respuesta en JSON",
+  "decisionCard_jsonInvalid": "Esto no es JSON válido.",
+  "decisionCard_jsonMismatch": "El JSON no tiene la forma pedida."
 }

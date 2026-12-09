@@ -1169,5 +1169,15 @@
   "decisionCard_recommendation": "代理推荐：{{answer}}",
   "decisionCard_recommendationWhy": "代理推荐：{{answer}}。{{why}}",
   "decisionCard_other": "其他回答",
-  "decisionCard_unsupported": "这种回答类型暂时无法在对话中回答。"
+  "decisionCard_percentLabel": "百分比",
+  "decisionCard_numberLabel": "数值",
+  "decisionCard_numberRange": "介于 {{min}} 和 {{max}} 之间，步长 {{step}}",
+  "decisionCard_weightLabel": "{{label}} 的权重",
+  "decisionCard_splitTotal": "合计：{{total}}%",
+  "decisionCard_splitMustTotal": "权重之和必须为 100。",
+  "decisionCard_moveUp": "上移 {{label}}",
+  "decisionCard_moveDown": "下移 {{label}}",
+  "decisionCard_jsonLabel": "JSON 回答",
+  "decisionCard_jsonInvalid": "这不是有效的 JSON。",
+  "decisionCard_jsonMismatch": "该 JSON 不符合要求的结构。"
 }

@@ -1208,5 +1208,15 @@
   "decisionCard_recommendation": "The agent recommends: {{answer}}",
   "decisionCard_recommendationWhy": "The agent recommends: {{answer}}. {{why}}",
   "decisionCard_other": "Other answer",
-  "decisionCard_unsupported": "This answer type cannot be answered in the transcript yet."
+  "decisionCard_percentLabel": "Percent",
+  "decisionCard_numberLabel": "Value",
+  "decisionCard_numberRange": "Between {{min}} and {{max}}, in steps of {{step}}",
+  "decisionCard_weightLabel": "Weight for {{label}}",
+  "decisionCard_splitTotal": "Total: {{total}}%",
+  "decisionCard_splitMustTotal": "The weights must add up to 100.",
+  "decisionCard_moveUp": "Move {{label}} up",
+  "decisionCard_moveDown": "Move {{label}} down",
+  "decisionCard_jsonLabel": "JSON answer",
+  "decisionCard_jsonInvalid": "This is not valid JSON.",
+  "decisionCard_jsonMismatch": "The JSON does not match the requested shape."
 }

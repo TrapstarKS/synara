@@ -201,4 +201,111 @@ describe("DecisionRequestCard", () => {
     });
     await expect.element(card.getByText("Answered by Jev: Alpha", { exact: true })).toBeVisible();
   });
+  it("sends percent, number, split, ranking and structured answers (DEC-20)", async () => {
+    harness.resolve.mockImplementation(async (input: { value: unknown }) =>
+      resolvedRecord(input.value),
+    );
+    const sendButton = (card: ReturnType<typeof page.getByRole>) =>
+      card.getByRole("button", { name: "Send answer", exact: true });
+
+    let card = await mount({ request: request({ type: "percent" }) });
+    await expect.element(sendButton(card)).toBeDisabled();
+    await card.getByRole("spinbutton", { name: "Percent", exact: true }).fill("120");
+    await expect.element(sendButton(card)).toBeDisabled();
+    await card.getByRole("spinbutton", { name: "Percent", exact: true }).fill("37.5");
+    await sendButton(card).click();
+    expect(harness.resolve).toHaveBeenLastCalledWith({
+      decisionId: "dec-1",
+      value: { type: "percent", value: 37.5 },
+    });
+    await mounted?.unmount();
+
+    card = await mount({
+      request: request({ type: "number", min: 0, max: 10, step: 0.5, unit: "GB" }),
+    });
+    await expect
+      .element(card.getByText("Between 0 and 10, in steps of 0.5", { exact: true }))
+      .toBeVisible();
+    await card.getByRole("spinbutton", { name: "Value", exact: true }).fill("4.4");
+    await sendButton(card).click();
+    // Snapped to the nearest step by normalizeAnswer.
+    expect(harness.resolve).toHaveBeenLastCalledWith({
+      decisionId: "dec-1",
+      value: { type: "number", value: 4.5 },
+    });
+    await mounted?.unmount();
+
+    card = await mount({
+      request: request({
+        type: "weighted_split",
+        options: [
+          { id: "a", label: "Alpha" },
+          { id: "b", label: "Beta" },
+        ],
+      }),
+    });
+    await card.getByRole("spinbutton", { name: "Weight for Alpha", exact: true }).fill("60");
+    await card.getByRole("spinbutton", { name: "Weight for Beta", exact: true }).fill("38");
+    // 98 would be rescaled by the server; a person must reach 100 exactly.
+    await expect
+      .element(card.getByText("Total: 98% · The weights must add up to 100.", { exact: true }))
+      .toBeVisible();
+    await expect.element(sendButton(card)).toBeDisabled();
+    await card.getByRole("spinbutton", { name: "Weight for Beta", exact: true }).fill("40");
+    await expect.element(card.getByText("Total: 100%", { exact: true })).toBeVisible();
+    await sendButton(card).click();
+    expect(harness.resolve).toHaveBeenLastCalledWith({
+      decisionId: "dec-1",
+      value: { type: "weighted_split", weights: { a: 60, b: 40 } },
+    });
+    await mounted?.unmount();
+
+    card = await mount({
+      request: request({
+        type: "ranking",
+        options: [
+          { id: "a", label: "Alpha" },
+          { id: "b", label: "Beta" },
+          { id: "c", label: "Gamma" },
+        ],
+      }),
+    });
+    await expect
+      .element(card.getByRole("button", { name: "Move Alpha up", exact: true }))
+      .toBeDisabled();
+    await card.getByRole("button", { name: "Move Gamma up", exact: true }).click();
+    await card.getByRole("button", { name: "Move Alpha down", exact: true }).click();
+    await sendButton(card).click();
+    expect(harness.resolve).toHaveBeenLastCalledWith({
+      decisionId: "dec-1",
+      value: { type: "ranking", order: ["c", "a", "b"] },
+    });
+    await mounted?.unmount();
+
+    card = await mount({
+      request: request({
+        type: "structured",
+        jsonSchema: {
+          type: "object",
+          properties: { name: { type: "string" } },
+          required: ["name"],
+          additionalProperties: false,
+        },
+      }),
+    });
+    const json = card.getByRole("textbox", { name: "JSON answer", exact: true });
+    await json.fill("{ nope");
+    await expect.element(card.getByText("This is not valid JSON.", { exact: true })).toBeVisible();
+    await json.fill('{"other": 1}');
+    await expect
+      .element(card.getByText("The JSON does not match the requested shape.", { exact: true }))
+      .toBeVisible();
+    await expect.element(sendButton(card)).toBeDisabled();
+    await json.fill('{"name": "Ada"}');
+    await sendButton(card).click();
+    expect(harness.resolve).toHaveBeenLastCalledWith({
+      decisionId: "dec-1",
+      value: { type: "structured", value: { name: "Ada" } },
+    });
+  });
 });
