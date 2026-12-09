@@ -1850,12 +1850,13 @@ const admin = http.createServer(async (req, res) => {
     }
     if (req.method === "GET" && req.url === "/peers")
       return json(res, 200, {
-        peers: state.peers.map(({ id, name, origin, os, environmentId }) => ({
+        peers: state.peers.map(({ id, name, origin, os, environmentId, agentsAllowed }) => ({
           id,
           name,
           origin,
           os: os ?? null,
           environmentId: environmentId ?? null,
+          agentsAllowed: agentsAllowed === true,
           route: hub.enabled ? "hub" : "tailnet",
           online: Boolean(peerLinks.get(id)?.online),
           expired: Boolean(peerLinks.get(id)?.expired),
@@ -1873,6 +1874,20 @@ const admin = http.createServer(async (req, res) => {
       if (result === "mismatch") return json(res, 409, { error: "identity-mismatch" });
       if (result === "recorded") save();
       return json(res, 200, { result });
+    }
+    // "Agents may work here" (#121, DEV-75): off by default, set only here by the
+    // owner's local backend, and gone with the peer record when it is removed. The
+    // backend reads it on every agent tool call, so turning it off cuts the next one.
+    if (req.method === "POST" && req.url === "/peers/agents") {
+      const { id, allowed } = await body(req);
+      if (typeof allowed !== "boolean")
+        return json(res, 400, { error: "allowed must be a boolean" });
+      const peer = state.peers.find((entry) => entry.id === id);
+      if (!peer) return json(res, 404, { error: "Unknown computer" });
+      if (allowed) peer.agentsAllowed = true;
+      else delete peer.agentsAllowed;
+      save();
+      return json(res, 200, { id, agentsAllowed: allowed });
     }
     // The owner renews an expired computer: discovery asks it again, and that
     // computer's owner must accept the pending request (DEV-04).

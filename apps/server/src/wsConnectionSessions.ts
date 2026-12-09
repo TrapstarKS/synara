@@ -34,6 +34,8 @@ export interface WsConnectionSession {
   readonly role: WsSessionRole;
   readonly attachmentPrincipal: ManagedAttachmentPrincipal;
   readonly desktopUpdateAuthority?: string | undefined;
+  /** Companion bridge session id behind a `peer` connection (UPD-04); set only with that role. */
+  readonly peerId?: string | undefined;
 }
 
 /**

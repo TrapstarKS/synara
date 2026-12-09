@@ -460,6 +460,29 @@ test(
       await admin("/devices/rename", "POST", { id: device.id, name: "iPad" });
       assert.equal((await admin("/devices", "GET")).devices[0].name, "iPad");
     });
+    await t.test("agents permission is off by default and revocable", async () => {
+      const listedPeer = async () =>
+        (await admin("/peers", "GET")).peers.find((item) => item.id === peer.id);
+      const savedPeer = async () =>
+        JSON.parse(await readFile(join(directory, "state.json"), "utf8")).peers.find(
+          (item) => item.id === peer.id,
+        );
+      assert.equal((await listedPeer()).agentsAllowed, false);
+      assert.match(
+        (await admin("/peers/agents", "POST", { id: peer.id, allowed: "yes" })).error,
+        /boolean/,
+      );
+      assert.equal(
+        (await admin("/peers/agents", "POST", { id: "nope", allowed: true })).error,
+        "Unknown computer",
+      );
+      await admin("/peers/agents", "POST", { id: peer.id, allowed: true });
+      assert.equal((await listedPeer()).agentsAllowed, true);
+      assert.equal((await savedPeer()).agentsAllowed, true);
+      await admin("/peers/agents", "POST", { id: peer.id, allowed: false });
+      assert.equal((await listedPeer()).agentsAllowed, false);
+      assert.equal("agentsAllowed" in (await savedPeer()), false);
+    });
     await admin("/peers/remove", "POST", { id: peer.id });
     assert.equal(
       (await post("/mobile/api/subscribe", { endpoint: "https://localhost/push" }, cookie)).status,

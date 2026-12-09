@@ -339,7 +339,7 @@ export function receiveRemoteTool(input: {
         ),
       );
     const args = input.call.arguments;
-    if ("environmentId" in args)
+    if ("environmentId" in args || "computerId" in args)
       return gatewayToolErrorResult(
         new GatewayToolError("capability_denied", "Nested remote delegation is not supported."),
       );

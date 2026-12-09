@@ -13,6 +13,7 @@ import { describe, expect, it } from "vitest";
 import {
   isPeerCommandTypeAllowed,
   limitPeerSettleCommand,
+  isPeerMaintenanceMethod,
   isPeerMethodAllowed,
   PEER_COMMAND_DENIED_MESSAGE,
   PEER_COMMAND_TYPE_ACCESS,
@@ -365,6 +366,22 @@ describe("settleTurnDispatch guard (DEV-51)", () => {
   it("owner and client settle the command unchanged", () => {
     expect(run("owner")).toBe(turnStart);
     expect(run("client")).toBe(turnStart);
+  });
+
+  it("puts exactly the four maintenance methods in the grant-gated class", () => {
+    const maintenance = [
+      ...Object.values(WS_METHODS),
+      ...Object.values(ORCHESTRATION_WS_METHODS),
+    ].filter(isPeerMaintenanceMethod);
+    expect(maintenance.toSorted()).toEqual(
+      [
+        WS_METHODS.serverGetMaintenanceInventory,
+        WS_METHODS.serverDesktopUpdateStatus,
+        WS_METHODS.serverDesktopUpdate,
+        WS_METHODS.serverUpdateProvider,
+      ].toSorted(),
+    );
+    for (const method of maintenance) expect(isPeerMethodAllowed(method), method).toBe(false);
   });
 });
 

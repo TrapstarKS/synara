@@ -1,5 +1,11 @@
 import { deriveProviderInstances } from "@synara/shared/providerInstances";
 import { makeRemoteAwareTools, receiveRemoteTool } from "../remoteTools";
+import {
+  makeCompanionPeerAgentPermission,
+  makePeerAgentBridge,
+  makePeerAwareTools,
+} from "../peerAgentTools";
+import { makeDefaultCompanionAdmin, makeDefaultPeerBridgeTarget } from "../../peerBridgeClient";
 import { ServerEnvironment } from "../../environment/Services/ServerEnvironment";
 import { HostConnectionRegistryService } from "../../hostConnections/registry";
 import { ProjectionThreadMessageRepository } from "../../persistence/Services/ProjectionThreadMessages.ts";
@@ -2252,6 +2258,20 @@ export const makeAgentGateway = Effect.gen(function* () {
       .map((tool) => tool.definition.name),
   );
 
+  const assertCrossComputerWriteAllowed = (callerThreadId: string) =>
+    Effect.gen(function* () {
+      const principal = yield* projectAgentService.resolvePrincipalForThread(
+        ThreadId.makeUnsafe(callerThreadId),
+      );
+      if (principal.kind === "coordinator" || principal.kind === "worker")
+        return yield* Effect.fail(
+          new GatewayToolError(
+            "capability_denied",
+            "Hub coordinators and workers cannot delegate across computers; their ownership is local to the hub.",
+          ),
+        );
+    });
+
   return {
     coordination,
     ...(environment
@@ -2263,30 +2283,26 @@ export const makeAgentGateway = Effect.gen(function* () {
     handleMcpPost: makeAgentGatewayMcpTransport({
       credentials,
       snapshotQuery,
-      tools:
-        environment && connections
-          ? makeRemoteAwareTools({
-              tools,
-              environment,
-              connections,
-              requireThreadShell,
-              appendThreadCreationRecap: (input) =>
-                appendThreadCreationRecap(orchestrationEngine, input),
-              assertRemoteWriteAllowed: (callerThreadId) =>
-                Effect.gen(function* () {
-                  const principal = yield* projectAgentService.resolvePrincipalForThread(
-                    ThreadId.makeUnsafe(callerThreadId),
-                  );
-                  if (principal.kind === "coordinator" || principal.kind === "worker")
-                    return yield* Effect.fail(
-                      new GatewayToolError(
-                        "capability_denied",
-                        "Hub coordinators and workers cannot delegate across computers; their ownership is local to the hub.",
-                      ),
-                    );
-                }),
-            })
-          : tools,
+      tools: makePeerAwareTools({
+        tools:
+          environment && connections
+            ? makeRemoteAwareTools({
+                tools,
+                environment,
+                connections,
+                requireThreadShell,
+                appendThreadCreationRecap: (input) =>
+                  appendThreadCreationRecap(orchestrationEngine, input),
+                assertRemoteWriteAllowed: assertCrossComputerWriteAllowed,
+              })
+            : tools,
+        // DEV-75: the companion's per-computer "agents may work here", read on every call.
+        permission: makeCompanionPeerAgentPermission(
+          makeDefaultCompanionAdmin(serverConfig.baseDir),
+        ),
+        bridge: makePeerAgentBridge(makeDefaultPeerBridgeTarget(serverConfig.baseDir)),
+        assertPeerWriteAllowed: assertCrossComputerWriteAllowed,
+      }),
       onCapabilityDenied: surfaceCapabilityDenial,
       ...(secretValues ? { scrubSecrets: secretValues.scrubKnownSecrets } : {}),
       // Namespace-insensitive: a session that never saw the catalog reaches

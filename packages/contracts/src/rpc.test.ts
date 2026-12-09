@@ -21,7 +21,7 @@ import {
 } from "./rpc";
 import { COMPUTER_WS_METHODS } from "./computer";
 import { ORCHESTRATION_WS_METHODS } from "./orchestration";
-import { PeersAddInput, PeersListResult, PeerSummary, WS_METHODS } from "./ws";
+import { PeersAddInput, PeersListResult, PeersRenameInput, PeerSummary, WS_METHODS } from "./ws";
 
 describe("WS RPC contracts", () => {
   it("exports every hosts namespace RPC", () => {
@@ -103,9 +103,16 @@ describe("WS RPC contracts", () => {
 
   it("keeps the peers registry off hosts.* and free of credentials", () => {
     expect([...WsPeersRpcGroup.requests.keys()].toSorted()).toEqual([
+      "peers.acceptRequest",
       "peers.add",
+      "peers.declineRequest",
       "peers.list",
+      "peers.listRequests",
+      "peers.maintenanceList",
       "peers.remove",
+      "peers.rename",
+      "peers.setAgentsAllowed",
+      "peers.setMaintenanceGrant",
     ]);
     expect(WsFeatureRpcGroup.requests.has(WS_METHODS.peersList)).toBe(false);
 
@@ -134,6 +141,12 @@ describe("WS RPC contracts", () => {
     expect(listed.peers[0]).not.toHaveProperty("token");
     expect(Schema.decodeUnknownSync(PeersAddInput)({ code: "123456" })).toEqual({ code: "123456" });
     expect(() => Schema.decodeUnknownSync(PeersAddInput)({ name: "Mac" })).toThrow();
+    expect(
+      Schema.decodeUnknownSync(PeersRenameInput)({ peerId: "peer-1", name: " Studio " }),
+    ).toEqual({ peerId: "peer-1", name: "Studio" });
+    expect(() =>
+      Schema.decodeUnknownSync(PeersRenameInput)({ peerId: "peer-1", name: "x".repeat(41) }),
+    ).toThrow();
   });
 
   it("keeps todo mission RPCs in a satellite group until the server handles them", () => {

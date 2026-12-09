@@ -16,10 +16,18 @@ import * as Path from "node:path";
 import {
   ACCOUNT_NAME_MAX_LENGTH,
   EnvironmentId,
+  PeerPairingRequest,
+  PeerMaintenanceAccess,
   PeerSummary,
   type PeersAddInput,
+  type PeersDecideRequestInput,
+  type PeersListRequestsResult,
   type PeersListResult,
+  type PeersMaintenanceListResult,
   type PeersRemoveInput,
+  type PeersRenameInput,
+  type PeersSetMaintenanceGrantInput,
+  type PeersSetAgentsAllowedInput,
   WS_METHODS,
   WsRpcError,
 } from "@synara/contracts";
@@ -137,7 +145,23 @@ export function makeCompanionAdmin(
   };
 }
 
+/**
+ * Live maintenance grant check for bridge session `peerId` (UPD-04/UPD-05).
+ * Fails closed: no companion, an error or any answer but `granted: true` is no grant.
+ */
+export function companionMaintenanceGrants(admin: CompanionAdmin) {
+  return (peerId: string): Effect.Effect<boolean> =>
+    Effect.promise(() =>
+      admin.request("GET", `/maintenance-grant?id=${encodeURIComponent(peerId)}`).then(
+        (response) => response.status === 200 && response.data.granted === true,
+        () => false,
+      ),
+    );
+}
+
 const isPeerSummary = Schema.is(PeerSummary);
+const isPeerPairingRequest = Schema.is(PeerPairingRequest);
+const isPeerMaintenanceAccess = Schema.is(PeerMaintenanceAccess);
 const isEnvironmentId = Schema.is(EnvironmentId);
 
 const text = (value: unknown, max: number) =>
@@ -155,12 +179,45 @@ function toPeerSummary(raw: unknown): PeerSummary | null {
     // Recorded by the peer bridge on first contact (DEV-32); dropped when malformed.
     environmentId: isEnvironmentId(peer.environmentId) ? peer.environmentId : null,
     state: peer.online === true ? "online" : "offline",
+    agentsAllowed: peer.agentsAllowed === true,
     lastSeenAt:
       typeof peer.lastSeenAt === "number" && Number.isFinite(peer.lastSeenAt)
         ? new Date(peer.lastSeenAt).toISOString()
         : null,
   };
   return isPeerSummary(candidate) ? candidate : null;
+}
+
+const isoFromMs = (value: unknown) =>
+  typeof value === "number" && Number.isFinite(value) ? new Date(value).toISOString() : null;
+
+/**
+ * A computer's live bridge session (`kind: peer`) from the companion's `/devices`, with its
+ * "may update this machine" grant (UPD-05). Untrusted: malformed entries and grants drop.
+ */
+function toPeerMaintenanceAccess(raw: unknown, now: number): PeerMaintenanceAccess | null {
+  if (!raw || typeof raw !== "object") return null;
+  const device = raw as Record<string, unknown>;
+  if (device.kind !== "peer") return null;
+  if (typeof device.expiresAt === "number" && device.expiresAt <= now) return null;
+  const rawGrant = device.maintenanceGrant as Record<string, unknown> | null | undefined;
+  const grant =
+    rawGrant && typeof rawGrant === "object"
+      ? {
+          grantedAt: isoFromMs(rawGrant.grantedAt),
+          expiresAt: isoFromMs(rawGrant.expiresAt),
+          grantedBy: rawGrant.grantedBy,
+        }
+      : null;
+  const candidate = {
+    sessionId: device.id,
+    name: text(device.name, ACCOUNT_NAME_MAX_LENGTH) ?? text(device.id, ACCOUNT_NAME_MAX_LENGTH),
+    grant,
+  };
+  if (isPeerMaintenanceAccess(candidate)) return candidate;
+  // A malformed grant reads as none; the computer itself stays listed.
+  const withoutGrant = { ...candidate, grant: null };
+  return isPeerMaintenanceAccess(withoutGrant) ? withoutGrant : null;
 }
 
 function expectOk(response: AdminResponse): Record<string, unknown> {
@@ -171,6 +228,30 @@ function expectOk(response: AdminResponse): Record<string, unknown> {
       ? message.slice(0, 300)
       : `The mobile companion refused the command (${response.status}).`,
   );
+}
+
+const isoTime = (value: unknown) =>
+  typeof value === "number" && Number.isFinite(value) ? new Date(value).toISOString() : null;
+
+/** Companion output is untrusted: keep only well-formed display fields, never the full origin. */
+function toPeerPairingRequest(raw: unknown): PeerPairingRequest | null {
+  if (!raw || typeof raw !== "object") return null;
+  const request = raw as Record<string, unknown>;
+  let host: string | null = null;
+  try {
+    host = typeof request.origin === "string" ? new URL(request.origin).host || null : null;
+  } catch {
+    host = null;
+  }
+  const candidate = {
+    id: request.id,
+    name: text(request.name, ACCOUNT_NAME_MAX_LENGTH) ?? host,
+    host,
+    requestedAt: isoTime(request.requestedAt),
+    expiresAt: isoTime(request.expiresAt),
+    accepted: request.accepted === true,
+  };
+  return isPeerPairingRequest(candidate) ? candidate : null;
 }
 
 async function listPeers(admin: CompanionAdmin): Promise<PeerSummary[]> {
@@ -237,5 +318,80 @@ export function makePeersRpcHandlers({ admin }: { readonly admin: CompanionAdmin
         // The companion revokes the remote sessions first and tombstones the peer.
         await expectOk(await admin.request("POST", "/peers/remove", { id: input.peerId }));
       }, "Failed to remove the computer"),
+    [WS_METHODS.peersRename]: (input: PeersRenameInput) =>
+      ownerPeersRpc(async (): Promise<PeerSummary> => {
+        // The name is a local label only: the companion keeps identity on the id.
+        await expectOk(
+          await admin.request("POST", "/peers/rename", { id: input.peerId, name: input.name }),
+        );
+        const peer = (await listPeers(admin)).find((entry) => entry.id === input.peerId);
+        if (!peer) throw new Error("The computer is no longer paired.");
+        return peer;
+      }, "Failed to rename the computer"),
+    [WS_METHODS.peersListRequests]: () =>
+      ownerPeersRpc(async (): Promise<PeersListRequestsResult> => {
+        try {
+          const data = expectOk(await admin.request("GET", "/peer-requests"));
+          return {
+            requests: (Array.isArray(data.requests) ? data.requests : []).flatMap((entry) => {
+              const request = toPeerPairingRequest(entry);
+              return request ? [request] : [];
+            }),
+          };
+        } catch (error) {
+          if (error instanceof CompanionUnavailable)
+            return { requests: [], unavailableReason: "companion-unavailable" };
+          throw error;
+        }
+      }, "Failed to list pairing requests"),
+    [WS_METHODS.peersAcceptRequest]: (input: PeersDecideRequestInput) =>
+      ownerPeersRpc(async (): Promise<void> => {
+        // The computer collects its credentials on its next verified request.
+        expectOk(await admin.request("POST", "/peer-requests/accept", { id: input.requestId }));
+      }, "Failed to accept the pairing request"),
+    [WS_METHODS.peersDeclineRequest]: (input: PeersDecideRequestInput) =>
+      ownerPeersRpc(async (): Promise<void> => {
+        // The companion drops the request and tombstones the computer.
+        expectOk(await admin.request("POST", "/peer-requests/decline", { id: input.requestId }));
+      }, "Failed to decline the pairing request"),
+    [WS_METHODS.peersMaintenanceList]: () =>
+      ownerPeersRpc(async (): Promise<PeersMaintenanceListResult> => {
+        let data: Record<string, unknown>;
+        try {
+          data = expectOk(await admin.request("GET", "/devices"));
+        } catch (error) {
+          if (error instanceof CompanionUnavailable)
+            return { computers: [], unavailableReason: "companion-unavailable" };
+          throw error;
+        }
+        const now = Date.now();
+        return {
+          computers: (Array.isArray(data.devices) ? data.devices : []).flatMap((device) => {
+            const access = toPeerMaintenanceAccess(device, now);
+            return access ? [access] : [];
+          }),
+        };
+      }, "Failed to list computers"),
+    // Granted on this computer (the target) by its owner, never through the peer scope.
+    [WS_METHODS.peersSetMaintenanceGrant]: (input: PeersSetMaintenanceGrantInput) =>
+      ownerPeersRpc(async (): Promise<void> => {
+        await expectOk(
+          await admin.request(
+            "POST",
+            input.granted ? "/maintenance-grant/grant" : "/maintenance-grant/revoke",
+            input.granted ? { id: input.sessionId, grantedBy: "local" } : { id: input.sessionId },
+          ),
+        );
+      }, "Failed to change the update permission"),
+    [WS_METHODS.peersSetAgentsAllowed]: (input: PeersSetAgentsAllowedInput) =>
+      ownerPeersRpc(async (): Promise<void> => {
+        // Stored on the companion's peer record, so removing the computer drops it too.
+        await expectOk(
+          await admin.request("POST", "/peers/agents", {
+            id: input.peerId,
+            allowed: input.allowed,
+          }),
+        );
+      }, "Failed to change the computer's agent permission"),
   };
 }

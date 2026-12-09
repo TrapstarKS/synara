@@ -12,6 +12,7 @@ import { CurrentWsSessionRole } from "./wsConnectionSessions";
 
 // The peer policy lives in @synara/shared so the web client hides the controls it denies (DEV-53).
 export {
+  isPeerMaintenanceMethod,
   isPeerMethodAllowed,
   PEER_ORCHESTRATION_METHOD_ACCESS,
   PEER_WS_METHOD_ACCESS,

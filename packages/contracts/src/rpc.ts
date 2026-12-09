@@ -504,7 +504,13 @@ import {
   HostsUpdateInput,
   PeersAddInput,
   PeersListResult,
+  PeersMaintenanceListResult,
   PeersRemoveInput,
+  PeersRenameInput,
+  PeersListRequestsResult,
+  PeersDecideRequestInput,
+  PeersSetMaintenanceGrantInput,
+  PeersSetAgentsAllowedInput,
   PeerSummary,
   WS_METHODS,
 } from "./ws";
@@ -2463,8 +2469,61 @@ export const WsPeersRemoveRpc = Rpc.make(WS_METHODS.peersRemove, {
   error: WsRpcError,
 });
 
+export const WsPeersRenameRpc = Rpc.make(WS_METHODS.peersRename, {
+  payload: PeersRenameInput,
+  success: PeerSummary,
+  error: WsRpcError,
+});
+
 // Kept out of WsFeatureRpcGroup until the server implements the handlers (DEV-34).
-export const WsPeersRpcGroup = RpcGroup.make(WsPeersListRpc, WsPeersAddRpc, WsPeersRemoveRpc);
+export const WsPeersListRequestsRpc = Rpc.make(WS_METHODS.peersListRequests, {
+  payload: Schema.Struct({}),
+  success: PeersListRequestsResult,
+  error: WsRpcError,
+});
+
+export const WsPeersAcceptRequestRpc = Rpc.make(WS_METHODS.peersAcceptRequest, {
+  payload: PeersDecideRequestInput,
+  success: Schema.Void,
+  error: WsRpcError,
+});
+
+export const WsPeersDeclineRequestRpc = Rpc.make(WS_METHODS.peersDeclineRequest, {
+  payload: PeersDecideRequestInput,
+  success: Schema.Void,
+  error: WsRpcError,
+});
+
+export const WsPeersMaintenanceListRpc = Rpc.make(WS_METHODS.peersMaintenanceList, {
+  payload: Schema.Struct({}),
+  success: PeersMaintenanceListResult,
+  error: WsRpcError,
+});
+
+export const WsPeersSetMaintenanceGrantRpc = Rpc.make(WS_METHODS.peersSetMaintenanceGrant, {
+  payload: PeersSetMaintenanceGrantInput,
+  success: Schema.Void,
+  error: WsRpcError,
+});
+
+export const WsPeersSetAgentsAllowedRpc = Rpc.make(WS_METHODS.peersSetAgentsAllowed, {
+  payload: PeersSetAgentsAllowedInput,
+  success: Schema.Void,
+  error: WsRpcError,
+});
+
+export const WsPeersRpcGroup = RpcGroup.make(
+  WsPeersListRpc,
+  WsPeersAddRpc,
+  WsPeersRemoveRpc,
+  WsPeersRenameRpc,
+  WsPeersListRequestsRpc,
+  WsPeersAcceptRequestRpc,
+  WsPeersDeclineRequestRpc,
+  WsPeersMaintenanceListRpc,
+  WsPeersSetMaintenanceGrantRpc,
+  WsPeersSetAgentsAllowedRpc,
+);
 
 // Served beside WsFeatureRpcGroup through the admitted group in apps/server/src/wsRpc.ts.
 export const WsExternalCliSessionRpcGroup = RpcGroup.make(

@@ -1037,6 +1037,18 @@ export function createWsNativeApi(): NativeApi {
       list: () => transport.request(WS_METHODS.externalCliSessionsList, {}),
       import: (input) => transport.request(WS_METHODS.externalCliSessionsImport, input),
     },
+    peers: {
+      list: () => transport.request(WS_METHODS.peersList, {}),
+      add: (input) => transport.request(WS_METHODS.peersAdd, input),
+      remove: (input) => transport.request(WS_METHODS.peersRemove, input),
+      rename: (input) => transport.request(WS_METHODS.peersRename, input),
+      listRequests: () => transport.request(WS_METHODS.peersListRequests, {}),
+      acceptRequest: (input) => transport.request(WS_METHODS.peersAcceptRequest, input),
+      declineRequest: (input) => transport.request(WS_METHODS.peersDeclineRequest, input),
+      maintenanceList: () => transport.request(WS_METHODS.peersMaintenanceList, {}),
+      setMaintenanceGrant: (input) => transport.request(WS_METHODS.peersSetMaintenanceGrant, input),
+      setAgentsAllowed: (input) => transport.request(WS_METHODS.peersSetAgentsAllowed, input),
+    },
     coordination: {
       list: (input = {}) => transport.request(COORDINATION_WS_METHODS.list, input),
       cancelWait: (input) => transport.request(COORDINATION_WS_METHODS.cancelWait, input),

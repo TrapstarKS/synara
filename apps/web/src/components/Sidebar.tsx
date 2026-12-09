@@ -8,6 +8,7 @@ import {
 } from "../lib/hosts/workspaceFrame";
 import { WorkspaceProjectItem, WorkspaceThreadRow } from "./hosts/WorkspaceProjects";
 import { RemoteComputerPicker } from "./hosts/RemoteComputerPicker";
+import { RemoteComputersMenuEntry } from "./hosts/RemoteComputersMenuEntry";
 import { SidebarProjectRowContent } from "./SidebarProjectRowContent";
 import { installLongPressContextMenu } from "./sidebarThreadRowGestures";
 import {
@@ -58,7 +59,6 @@ import {
   CodeReviewIcon,
   CopyIcon,
   CustomizeIcon,
-  DeviceLaptopIcon,
   FeedbackIcon,
   GitBranchIcon,
   ExternalLinkIcon,
@@ -1123,15 +1123,7 @@ function SidebarHelpMenu({
           </MenuGroup>
           <MenuSeparator />
           <MenuGroup>
-            {window.desktopBridge?.openRemoteComputers ? (
-              <MenuItem
-                className={SIDEBAR_CONTEXT_MENU_ITEM_CLASS_NAME}
-                onClick={() => void window.desktopBridge?.openRemoteComputers?.()}
-              >
-                <SidebarContextMenuIcon icon={DeviceLaptopIcon} />
-                <span>Remote computers</span>
-              </MenuItem>
-            ) : null}
+            <RemoteComputersMenuEntry />
             {onCustomizeSidebar ? (
               <MenuItem
                 className={SIDEBAR_CONTEXT_MENU_ITEM_CLASS_NAME}
@@ -1781,7 +1773,8 @@ export default function Sidebar() {
     shortcutLabelForCommand(keybindings, "sidebar.addProject") ??
     (isMacNavigatorPlatform() ? t("workspace:o") : t("workspace:ctrlShiftO"));
   const usageSettingsShortcutLabel = shortcutLabelForCommand(keybindings, "settings.usage");
-  const { activeProjectId: focusedProjectId } = useFocusedChatContext();
+  const { activeProjectId: focusedProjectId, activeProject: focusedProject } =
+    useFocusedChatContext();
   const latestProjectId = useLatestProjectStore((state) => state.latestProjectId);
   // Shared with the composer project picker, which opens this same dialog.
   const createProjectDialogOpen = useCreateProjectDialogStore((state) => state.isOpen);
@@ -8672,7 +8665,7 @@ export default function Sidebar() {
         ) : null}
         <div className={isMobile ? "flex min-h-0 min-w-0 flex-1 flex-col" : "contents"}>
           <SidebarContent ref={setSidebarContentElement} className="gap-0 font-system-ui">
-            <RemoteComputerPicker />
+            <RemoteComputerPicker sourceProject={focusedProject} />
             {showArm64IntelBuildWarning && arm64IntelBuildWarningDescription ? (
               <SidebarGroup className="px-2 pt-2 pb-0">
                 <Alert variant="warning" className="rounded-2xl border-warning/40 bg-warning/8">

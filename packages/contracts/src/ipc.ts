@@ -22,6 +22,18 @@ import type {
   ExternalCliSessionImportInput,
   ExternalCliSessionListResult,
 } from "./externalCliSession";
+import type {
+  PeersAddInput,
+  PeersListResult,
+  PeersRemoveInput,
+  PeersRenameInput,
+  PeersDecideRequestInput,
+  PeersListRequestsResult,
+  PeersMaintenanceListResult,
+  PeersSetMaintenanceGrantInput,
+  PeersSetAgentsAllowedInput,
+  PeerSummary,
+} from "./ws";
 import { Schema } from "effect";
 import type {
   ThreadCoordinationListInput,
@@ -1775,6 +1787,21 @@ export interface NativeApi {
     list: () => Promise<ExternalCliSessionListResult>;
     /** Copies the session into a thread through the project import route (D9). */
     import: (input: ExternalCliSessionImportInput) => Promise<ImportProjectResult>;
+  };
+  /** Owner-only companion peer registry (DEV-34). No method returns a peer credential. */
+  peers?: {
+    list: () => Promise<PeersListResult>;
+    add: (input: PeersAddInput) => Promise<PeerSummary>;
+    remove: (input: PeersRemoveInput) => Promise<void>;
+    rename: (input: PeersRenameInput) => Promise<PeerSummary>;
+    /** Pending tailnet pairing requests the owner accepts or declines (DEV-69). */
+    listRequests: () => Promise<PeersListRequestsResult>;
+    acceptRequest: (input: PeersDecideRequestInput) => Promise<void>;
+    declineRequest: (input: PeersDecideRequestInput) => Promise<void>;
+    /** Computers with a bridge session into this one and their "may update" grant (UPD-31). */
+    maintenanceList: () => Promise<PeersMaintenanceListResult>;
+    setMaintenanceGrant: (input: PeersSetMaintenanceGrantInput) => Promise<void>;
+    setAgentsAllowed: (input: PeersSetAgentsAllowedInput) => Promise<void>;
   };
   coordination?: {
     list: (input?: ThreadCoordinationListInput) => Promise<ThreadCoordinationListResult>;
