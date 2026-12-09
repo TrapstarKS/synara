@@ -29,6 +29,7 @@ export const DESKTOP_IPC_CHANNELS = {
       getState: "desktop:hosted-synara-state",
       connect: "desktop:hosted-synara-connect",
       disconnect: "desktop:hosted-synara-disconnect",
+      reapply: "desktop:hosted-synara-reapply",
     },
     runner: {
       getState: "desktop:hosted-runner-state",

@@ -79,6 +79,7 @@ import type {
   AuthWebSocketTokenResult,
 } from "./auth";
 import type {
+  ExternalMcpCapability,
   ExternalMcpCreateIntegrationInput,
   ExternalMcpCreateIntegrationResult,
   ExternalMcpIntegration,
@@ -1189,7 +1190,13 @@ export interface DesktopHostedSynaraConnectionState {
   origin: string | null;
   endpoint: string | null;
   integrationId: string | null;
+  /** Set for a connected grant, and for a saved one that has expired (status stays "disconnected"). */
   expiresAt: string | null;
+  /** Tool policy version applied when the grant was made; compare with EXTERNAL_MCP_TOOL_POLICY_VERSION. */
+  policyVersion?: number | null;
+  capabilities?: readonly ExternalMcpCapability[];
+  /** Projects explicitly granted to the workspace (ids and titles only, no credentials). */
+  projects?: readonly { projectId: string; title: string }[];
 }
 
 export interface DesktopBridge {
@@ -1251,6 +1258,8 @@ export interface DesktopBridge {
       getState: () => Promise<DesktopHostedSynaraConnectionState>;
       connect: (input: { url: string }) => Promise<DesktopHostedSynaraConnectionState>;
       disconnect: () => Promise<DesktopHostedSynaraConnectionState>;
+      /** Recreates the grant with the current tool policy and revokes the old one; absent on older builds. */
+      reapply?: () => Promise<DesktopHostedSynaraConnectionState>;
     };
     runner: {
       getState: () => Promise<DesktopHostedRunnerState>;

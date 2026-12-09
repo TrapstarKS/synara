@@ -6067,7 +6067,7 @@ function registerIpcHandlers(): void {
   });
   ipcMain.removeHandler(IPC.hostedWorkspace.setNotificationsEnabled);
   ipcMain.removeHandler(IPC.hostedWorkspace.setVisible);
-  for (const method of ["getState", "connect", "disconnect"] as const) {
+  for (const method of ["getState", "connect", "disconnect", "reapply"] as const) {
     ipcMain.removeHandler(IPC.hostedWorkspace.synaraConnection[method]);
     ipcMain.handle(IPC.hostedWorkspace.synaraConnection[method], (event, input: unknown) => {
       if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame)
