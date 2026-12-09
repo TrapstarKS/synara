@@ -9,18 +9,26 @@ import {
   createRouter,
   Link,
   Outlet,
+  type RouteComponent,
   RouterProvider,
 } from "@tanstack/react-router";
-import type { ComponentType } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
 const harness = vi.hoisted(() => ({ readHostedBots: vi.fn() }));
 
-vi.mock("~/nativeApi", () => ({
+vi.mock("~/nativeApi", async (importOriginal) => ({
+  // Keep the real exports: the link dialog (BOT-110) pulls in pickers that read them.
+  ...(await importOriginal<typeof import("~/nativeApi")>()),
   ensureNativeApi: () => ({
-    server: { readHostedBots: harness.readHostedBots },
+    server: {
+      readHostedBots: harness.readHostedBots,
+      // Sections covered by their own browser tests (BOT-67, BOT-109).
+      listExternalMcpPushDestinations: async () => [],
+      listExternalMcpIntegrations: async () => [],
+      listExternalMcpBotBindings: async () => [],
+    },
   }),
 }));
 vi.mock("~/components/RouteInsetSurface", () => ({
@@ -53,7 +61,7 @@ const overview = {
 };
 
 // The production `/_chat/bots` route component, mounted in a small router without the chat layout.
-const BotsRouteComponent = (botsRoute as AnyRoute).options.component as ComponentType;
+const BotsRouteComponent = (botsRoute as AnyRoute).options.component as RouteComponent;
 
 type NavigateListener = (url: string) => void;
 let navigateListener: NavigateListener | null = null;
@@ -114,13 +122,17 @@ async function mountRouter({ initialPath = "/bots", connected = true, withBridge
     path: "/",
     component: () => <p>Home screen</p>,
   });
+  // Pathless "_chat" layout so the bots route keeps its production id `/_chat/bots`, which
+  // the selected-agent hook (BOT-60) reads its `agent` search param from.
+  const chat = createRoute({ getParentRoute: () => root, id: "_chat", component: Outlet });
   const bots = createRoute({
-    getParentRoute: () => root,
+    getParentRoute: () => chat,
     path: "/bots",
+    validateSearch: (botsRoute as AnyRoute).options.validateSearch,
     component: BotsRouteComponent,
   });
   const router = createRouter({
-    routeTree: root.addChildren([home, bots]),
+    routeTree: root.addChildren([home, chat.addChildren([bots])]),
     history: createMemoryHistory({ initialEntries: [initialPath] }),
   });
   mounted = await render(
@@ -130,6 +142,10 @@ async function mountRouter({ initialPath = "/bots", connected = true, withBridge
   );
   await expect.poll(() => router.state.status).toBe("idle");
   return router;
+}
+
+function overviewReads() {
+  return harness.readHostedBots.mock.calls.filter(([input]) => input.view === "overview").length;
 }
 
 function expectNoEmbeddedWorkspace() {
@@ -142,7 +158,11 @@ describe("/bots route", () => {
     localStorage.setItem(MIGRATED_KEY, "1");
     navigateListener = null;
     harness.readHostedBots.mockReset();
-    harness.readHostedBots.mockResolvedValue({ view: "overview", data: overview });
+    harness.readHostedBots.mockImplementation(async (input: { view: string }) =>
+      input.view === "synaraThreads"
+        ? { view: "synaraThreads", data: { threads: [] } }
+        : { view: "overview", data: overview },
+    );
   });
   afterEach(async () => {
     await mounted?.unmount();
@@ -170,7 +190,7 @@ describe("/bots route", () => {
   it("keeps the cached overview when leaving /bots and coming back", async () => {
     const router = await mountRouter();
     await expect.element(page.getByRole("region", { name: "Agents" })).toHaveTextContent("2");
-    expect(harness.readHostedBots).toHaveBeenCalledTimes(1);
+    expect(overviewReads()).toBe(1);
 
     await page.getByRole("link", { name: "Home" }).click();
     await expect.element(page.getByText("Home screen")).toBeVisible();
@@ -183,8 +203,33 @@ describe("/bots route", () => {
     // The cached overview renders at once, with no loading state and no second read.
     await expect.element(page.getByRole("region", { name: "Agents" })).toHaveTextContent("2");
     expect(page.getByRole("status").elements()).toHaveLength(0);
-    expect(harness.readHostedBots).toHaveBeenCalledTimes(1);
+    expect(overviewReads()).toBe(1);
     expectNoEmbeddedWorkspace();
+  });
+
+  it("opens the agent detail from the list and from an ?agent= link", async () => {
+    const router = await mountRouter();
+    const agents = page.getByRole("region", { name: "Agents" });
+    await expect.element(agents).toHaveTextContent("2");
+    expect(page.getByRole("region", { name: "Lodi" }).elements()).toHaveLength(0);
+
+    await agents.getByRole("button", { name: /Lodi/ }).click();
+    await expect.poll(() => router.state.location.search).toEqual({ agent: "lodi" });
+    await expect.element(page.getByRole("region", { name: "Lodi" })).toBeVisible();
+    await expect
+      .element(agents.getByRole("button", { name: /Lodi/ }))
+      .toHaveAttribute("aria-pressed", "true");
+    expectNoEmbeddedWorkspace();
+
+    // Clicking the selected agent again closes the detail.
+    await agents.getByRole("button", { name: /Lodi/ }).click();
+    await expect.poll(() => router.state.location.search).toEqual({});
+    expect(page.getByRole("region", { name: "Lodi" }).elements()).toHaveLength(0);
+
+    await mounted?.unmount();
+    mounted = null;
+    await mountRouter({ initialPath: "/bots?agent=rex" });
+    await expect.element(page.getByRole("region", { name: "Rex" })).toBeVisible();
   });
 
   it("routes a workspace deep link from another screen to the native /bots", async () => {

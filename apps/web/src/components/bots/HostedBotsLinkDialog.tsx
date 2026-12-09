@@ -1,7 +1,8 @@
 // FILE: HostedBotsLinkDialog.tsx
 // Purpose: Create or edit one bot↔project link (BOT-110): connection, project, default
 //          provider/model/effort, default environment and permissions with their ceilings,
-//          and the event destination the link's threads are pushed to.
+//          the event destination the link's threads are pushed to, and the policy part
+//          (BOT-111: write grants, doc paths, thread title, owner notes).
 //          Only format is checked here; the server (BOT-94) validates every value.
 // Layer: Bots UI component
 // Exports: HostedBotsLinkDialog
@@ -57,6 +58,14 @@ import {
   runtimeModesWithin,
   selectionFromBindingDefaults,
 } from "./hostedBotsLinkDialog.logic";
+import { HostedBotsLinkPolicyFields } from "./HostedBotsLinkPolicyFields";
+import {
+  type HostedBotsLinkPolicy,
+  defaultLinkPolicy,
+  linkPolicyFromBinding,
+  linkPolicyIsValid,
+  normalizeLinkPolicy,
+} from "./hostedBotsLinkPolicy.logic";
 
 // Select value for "no default": the bot's request (or the server default) decides.
 const UNSET = "unset";
@@ -148,6 +157,14 @@ function HostedBotsLinkForm({
   const [runtimeMode, setRuntimeMode] = useState<RuntimeMode | null>(
     binding?.defaults.runtimeMode ?? null,
   );
+  const [policy, setPolicy] = useState<HostedBotsLinkPolicy>(() =>
+    binding
+      ? linkPolicyFromBinding(binding)
+      : {
+          ...defaultLinkPolicy(),
+          threadTitleTemplate: defaultThreadTitleTemplate(defaultAgentLabel(agent.name, agent.id)),
+        },
+  );
   // undefined = keep the current route; string = a destination id; PUSH_FALLBACK = none.
   const [chosenPush, setChosenPush] = useState<string | undefined>(undefined);
   const [error, setError] = useState<string | null>(null);
@@ -202,6 +219,7 @@ function HostedBotsLinkForm({
     mutationFn: async () => {
       if (!integration || !projectId) throw new Error(t("bots:unknownError"));
       const label = binding?.agentLabel ?? defaultAgentLabel(agent.name, agent.id);
+      const savedPolicy = normalizeLinkPolicy(policy);
       const saved = await ensureNativeApi().server.upsertExternalMcpBotBinding({
         ...(binding ? { bindingId: binding.bindingId } : {}),
         integrationId: integration.integrationId,
@@ -214,12 +232,7 @@ function HostedBotsLinkForm({
           envCeiling,
           runtimeCeiling,
         }),
-        writeGrants: binding?.writeGrants ?? {
-          tasks: { state: "off", expiresAt: null },
-          interrupt: { state: "off", expiresAt: null },
-          automations: { state: "off", expiresAt: null },
-          memory: { state: "off", expiresAt: null },
-        },
+        writeGrants: savedPolicy.writeGrants,
         runtimeCeiling,
         envCeiling,
         defaults: bindingDefaultsFromSelection({
@@ -227,9 +240,9 @@ function HostedBotsLinkForm({
           environment,
           runtimeMode,
         }),
-        threadTitleTemplate: binding?.threadTitleTemplate ?? defaultThreadTitleTemplate(label),
-        docPaths: binding?.docPaths ?? [],
-        ownerNotes: binding?.ownerNotes ?? "",
+        threadTitleTemplate: savedPolicy.threadTitleTemplate,
+        docPaths: savedPolicy.docPaths,
+        ownerNotes: savedPolicy.ownerNotes,
       });
       // Route the chosen destination to this link (BOT-107); release the previous one.
       const nextPush = pushValue === PUSH_FALLBACK ? null : pushValue;
@@ -266,6 +279,7 @@ function HostedBotsLinkForm({
     integration !== undefined &&
     projectId !== null &&
     callerOrg.length > 0 &&
+    linkPolicyIsValid(policy) &&
     !saveMutation.isPending;
 
   const submit = (event: FormEvent<HTMLFormElement>) => {
@@ -482,6 +496,12 @@ function HostedBotsLinkForm({
             </SettingsSelectControl>
             <span className="text-ui-xs text-muted-foreground">{t("bots:hostedLinkPushHint")}</span>
           </label>
+
+          <HostedBotsLinkPolicyFields
+            value={policy}
+            onChange={setPolicy}
+            disabled={saveMutation.isPending}
+          />
 
           {error ? (
             <p role="alert" className="text-ui-sm text-destructive">
