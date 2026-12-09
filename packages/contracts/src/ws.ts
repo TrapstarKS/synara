@@ -63,6 +63,7 @@ import {
 } from "./automation";
 import { TodoCreateInput, TodoDeleteInput, TodoStreamEvent, TodoUpdateInput } from "./todo";
 import { ExternalCliSessionListInput } from "./externalCliSession";
+import { SecretRequestCancelInput, SecretRequestFulfillInput } from "./secretRequest";
 import {
   ProjectAgentConfigureInput,
   ProjectAgentLinkProjectInput,
@@ -567,6 +568,11 @@ export const WS_METHODS = {
   // External CLI sessions (metadata only, #101)
   externalCliSessionsList: "externalCliSessions.list",
   subscribeExternalCliSessions: "externalCliSessions.subscribe",
+
+  // Secret requests (the value only travels in fulfill, never in events)
+  secretRequestFulfill: "secretRequest.fulfill",
+  secretRequestCancel: "secretRequest.cancel",
+  subscribeSecretRequestEvents: "secretRequest.subscribe",
   projectAgentGetOverview: "projectAgent.getOverview",
   projectAgentListSummaries: "projectAgent.listSummaries",
   projectAgentConfigure: "projectAgent.configure",
@@ -940,6 +946,10 @@ const WebSocketRequestBody = Schema.Union([
   tagRequestBody(WS_METHODS.subscribeTodoEvents, Schema.Struct({})),
   tagRequestBody(WS_METHODS.externalCliSessionsList, ExternalCliSessionListInput),
   tagRequestBody(WS_METHODS.subscribeExternalCliSessions, ExternalCliSessionListInput),
+  // Secret request methods
+  tagRequestBody(WS_METHODS.secretRequestFulfill, SecretRequestFulfillInput),
+  tagRequestBody(WS_METHODS.secretRequestCancel, SecretRequestCancelInput),
+  tagRequestBody(WS_METHODS.subscribeSecretRequestEvents, Schema.Struct({})),
   tagRequestBody(WS_METHODS.projectAgentGetOverview, ProjectAgentGetOverviewInput),
   tagRequestBody(WS_METHODS.projectAgentListSummaries, ProjectAgentListSummariesInput),
   tagRequestBody(WS_METHODS.projectAgentConfigure, ProjectAgentConfigureInput),
