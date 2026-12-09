@@ -71,6 +71,7 @@ import {
 import { ClaudeAdapter, type ClaudeAdapterShape } from "../Services/ClaudeAdapter.ts";
 import {
   buildEmbeddedClaudeSystemPromptAppend,
+  CLAUDE_AUTO_DELEGATION_BLOCK,
   claudeHomeEnvironment,
   makeClaudeAdapterLive as makeClaudeAdapterLiveBase,
   type ClaudeAdapterLiveOptions,
@@ -19309,6 +19310,55 @@ describe("Claude TrapFast prompt blocks", () => {
       }
       return texts;
     });
+
+  it.effect("delegation guidance mentions worker-auto only when Auto pool is available", () => {
+    const harness = makeHarness();
+    const pool = {
+      parentAuto: false,
+      slots: [{ slot: "standard", model: "claude-sonnet-5", effort: "medium", maxEffort: "high" }],
+      usage: { fresh: false },
+      reservePercent: 20,
+      autoCompactWindow: "auto",
+    } satisfies ClaudeAutoSubagentRouting;
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+      yield* adapter.startSession({ threadId: THREAD_ID, runtimeMode: "full-access" });
+      const iterator = harness.getLastCreateQueryInput()!.prompt[Symbol.asyncIterator]();
+      const send = (input: string, withPool: boolean, trapFastMode = false) =>
+        adapter.sendTurn({
+          threadId: THREAD_ID,
+          input,
+          attachments: [],
+          trapFastMode,
+          ...(withPool ? { claudeAutoSubagents: pool } : {}),
+        });
+
+      yield* send("one", false);
+      yield* send("two", true);
+      yield* send("three", true);
+      yield* send("four", false);
+      yield* send("five", true, true);
+      const [one, two, three, four, five] = yield* promptTexts(iterator, 5);
+
+      // The static system prompt never promises worker-auto; the turn block does.
+      assert.notInclude(buildEmbeddedClaudeSystemPromptAppend(true), "worker-auto");
+      assert.equal(one, "one");
+      assert.equal(two, `${CLAUDE_AUTO_DELEGATION_BLOCK}\n\ntwo`);
+      assert.equal(three, "three");
+      assert.equal(four, "four");
+      // An emptied pool owes the block again; it follows the TrapFast blocks.
+      const main = trapFastMainBlock({ gatewayControlAvailable: false });
+      assert.equal(
+        five,
+        `${main}\n\n${TRAPFAST_REMINDER_BLOCK}\n\n${CLAUDE_AUTO_DELEGATION_BLOCK}\n\nfive`,
+      );
+      assert.include(CLAUDE_AUTO_DELEGATION_BLOCK, "subagent_type worker-auto");
+      assert.include(CLAUDE_AUTO_DELEGATION_BLOCK, 'target.model to "auto"');
+    }).pipe(
+      Effect.provideService(Random.Random, makeDeterministicRandomService()),
+      Effect.provide(harness.layer),
+    );
+  });
 
   it.effect("delivers the main block once, the reminder every turn and the off block once", () => {
     const harness = makeHarness();

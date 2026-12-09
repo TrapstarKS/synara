@@ -404,6 +404,23 @@ function planClaudeTrapFastBlocks(input: {
     : { blocks: [], next: input.state };
 }
 
+// MOD-22 (D-168, D-169): taught only while the turn's Claude Auto pool is
+// non-empty, so the model never asks for `worker-auto` that would be refused.
+export const CLAUDE_AUTO_DELEGATION_BLOCK =
+  'To let Synara pick model and effort for a subagent, use subagent_type worker-auto and omit model and effort. For new Claude threads, set target.model to "auto".';
+
+// Pure: once per session while the pool is available. An empty pool sends
+// nothing and owes the block again when the pool returns; compaction resets it.
+export function planClaudeAutoDelegationGuidance(input: {
+  readonly delivered: boolean;
+  readonly poolAvailable: boolean;
+}): { readonly blocks: ReadonlyArray<string>; readonly delivered: boolean } {
+  if (!input.poolAvailable) return { blocks: [], delivered: false };
+  return input.delivered
+    ? { blocks: [], delivered: true }
+    : { blocks: [CLAUDE_AUTO_DELEGATION_BLOCK], delivered: true };
+}
+
 type ClaudeTurnErrorCode = SDKAssistantMessageError | typeof CLAUDE_EDGE_BLOCKED_ERROR_CODE;
 
 interface ClaudeTurnState {
@@ -582,6 +599,8 @@ interface ClaudeSessionContext {
   // Spawn-fixed: the system prompt promised the gateway completion wake.
   readonly gatewayControlAvailable: boolean;
   trapFast: ClaudeTrapFastState;
+  // MOD-22: the Auto delegation block is in the live history.
+  autoDelegationGuidanceDelivered: boolean;
   session: ProviderSession;
   readonly lifecycleGeneration?: string;
   readonly cacheProcessId: string;
@@ -4680,6 +4699,7 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
           gatewayControlAvailable: context.gatewayControlAvailable,
           // Subagent runs never start turns, so they never carry TrapFast blocks.
           trapFast: CLAUDE_TRAPFAST_INITIAL_STATE,
+          autoDelegationGuidanceDelivered: false,
           commandDiscoveryKey: context.commandDiscoveryKey,
           accountDiscoveryKey: context.accountDiscoveryKey,
           ...(context.lifecycleGeneration === undefined
@@ -6629,6 +6649,7 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
             if (context.turnState) context.turnState.compactionInProgress = false;
             // The summary may drop the main TrapFast block; resend it next turn.
             context.trapFast = { ...context.trapFast, mainDelivered: false };
+            context.autoDelegationGuidanceDelivered = false;
             invalidateClaudeCache(context);
             context.lastKnownTokenUsage = undefined;
             context.tokenUsageState = "skip-compaction-call";
@@ -8864,6 +8885,7 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
             gatewayControlAvailable: agentGatewayCredentials !== undefined,
             // A restart resends the main block; resumed history may still owe the off block.
             trapFast: { mainDelivered: false, active: trapFastActive },
+            autoDelegationGuidanceDelivered: false,
             session,
             artifactsEnabled: providerOptions?.enableArtifacts === true,
             ...(input.lifecycleGeneration !== undefined
@@ -9603,11 +9625,21 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
               enabled: input.trapFastMode === true,
               gatewayControlAvailable: context.gatewayControlAvailable,
             });
+        const autoGuidancePlan =
+          trapFastPlan === undefined || isCompaction
+            ? undefined
+            : planClaudeAutoDelegationGuidance({
+                delivered: context.autoDelegationGuidanceDelivered,
+                poolAvailable: input.claudeAutoSubagents !== undefined,
+              });
         const message = yield* buildUserMessageEffect(input, {
           fileSystem,
           attachmentsDir: serverConfig.attachmentsDir,
           nativeCommandNames: turnNativeCommandNames,
-          promptBlocks: trapFastPlan?.blocks,
+          promptBlocks:
+            trapFastPlan === undefined
+              ? undefined
+              : [...trapFastPlan.blocks, ...(autoGuidancePlan?.blocks ?? [])],
         });
 
         // The prompt queue is unbounded. Check cancellation and admit native
@@ -9636,6 +9668,9 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
         // provably its current mode, so subsequent turns re-send unconditionally.
         context.firstTurnSpawnModeAuthoritative = false;
 
+        if (autoGuidancePlan !== undefined) {
+          context.autoDelegationGuidanceDelivered = autoGuidancePlan.delivered;
+        }
         // Mark TrapFast blocks delivered only now that the turn was accepted.
         if (trapFastPlan !== undefined && trapFastPlan.next !== context.trapFast) {
           const activeChanged = trapFastPlan.next.active !== context.trapFast.active;

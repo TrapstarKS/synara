@@ -2767,6 +2767,13 @@ describe("AgentGateway", () => {
         "A timeout never retries, replaces, cancels, or creates work",
       );
 
+      // MOD-22: thread creation teaches the Claude Auto target.
+      for (const name of ["synara_create_thread", "synara_create_threads"]) {
+        const description = tools.find((tool) => tool.name === name)?.description ?? "";
+        assert.include(description, "model `auto` lets Synara pick model and effort", name);
+        assert.include(description, "when synara_capabilities lists it", name);
+      }
+
       const setThreadGoal = tools.find((tool) => tool.name === "synara_set_thread_goal");
       assert.include(
         setThreadGoal?.description ?? "",
