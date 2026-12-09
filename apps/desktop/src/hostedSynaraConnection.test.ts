@@ -2,6 +2,7 @@ import * as FS from "node:fs/promises";
 import * as Path from "node:path";
 import * as OS from "node:os";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { EXTERNAL_MCP_TOOL_POLICY_VERSION } from "@synara/shared/externalMcpToolAccess";
 import { HostedSynaraConnection } from "./hostedSynaraConnection";
 
 const origin = "https://workspace.example";
@@ -95,6 +96,13 @@ async function harness(
     hostedFetch: hosted as typeof fetch,
   });
   return { connection, local, hosted, endpoint, file, servers, integrations };
+}
+
+/** Rewrites the saved file as one written before policy versions existed. */
+async function makeLegacy(file: string) {
+  const { policyVersion, ...legacy } = JSON.parse(await FS.readFile(file, "utf8"));
+  expect(policyVersion).toBe(EXTERNAL_MCP_TOOL_POLICY_VERSION);
+  await FS.writeFile(file, JSON.stringify(legacy));
 }
 
 describe("HostedSynaraConnection", () => {
@@ -253,5 +261,52 @@ describe("HostedSynaraConnection", () => {
     expect(h.integrations[0].revokedAt).toBeTruthy();
     expect(h.servers.at(-1).orgId).toBe(connectorId);
     expect(h.servers).toHaveLength(1);
+  });
+
+  it("reapplies policy for an old saved connection", async () => {
+    const h = await harness();
+    await h.connection.connect({ url: origin });
+    await makeLegacy(h.file);
+    expect(await h.connection.reconcilePolicy()).toMatchObject({
+      status: "connected",
+      integrationId: "mcp_int_test_1",
+    });
+    expect(JSON.parse(await FS.readFile(h.file, "utf8")).policyVersion).toBe(
+      EXTERNAL_MCP_TOOL_POLICY_VERSION,
+    );
+    expect(h.integrations[0].revokedAt).toBeTruthy();
+    expect(h.servers).toHaveLength(1);
+  });
+
+  it("recreates an old saved connection on connect", async () => {
+    const h = await harness();
+    await h.connection.connect({ url: origin });
+    await makeLegacy(h.file);
+    expect(await h.connection.connect({ url: origin })).toMatchObject({
+      integrationId: "mcp_int_test_1",
+    });
+    expect(h.integrations[0].revokedAt).toBeTruthy();
+  });
+
+  it("keeps a same-version connection", async () => {
+    const h = await harness();
+    await h.connection.connect({ url: origin });
+    const callsBefore = h.local.mock.calls.length + h.hosted.mock.calls.length;
+    expect(await h.connection.reconcilePolicy()).toBeNull();
+    expect(h.local.mock.calls.length + h.hosted.mock.calls.length).toBe(callsBefore);
+    expect(h.integrations).toHaveLength(1);
+  });
+
+  it("revokes the previous integration when the policy cannot be reapplied", async () => {
+    const options: { projects?: Array<{ id: string; title: string }> } = {};
+    const h = await harness(options);
+    await h.connection.connect({ url: origin });
+    await makeLegacy(h.file);
+    options.projects = [];
+    expect(await h.connection.reconcilePolicy()).toMatchObject({ status: "disconnected" });
+    expect(h.integrations).toHaveLength(1);
+    expect(h.integrations[0].revokedAt).toBeTruthy();
+    expect(h.servers).toHaveLength(0);
+    await expect(FS.stat(h.file)).rejects.toMatchObject({ code: "ENOENT" });
   });
 });

@@ -7459,6 +7459,16 @@ async function bootstrap(browserNetworkGuardReady: Promise<void>): Promise<void>
   }
   await browserSessionRestored;
 
+  // Reclassify a workspace connection saved under an older tool policy (fails closed).
+  void waitForBackendWindowReady(backendHttpUrl)
+    .then(() => getHostedSynaraConnection().reconcilePolicy())
+    .catch((error) => {
+      if (isBackendReadinessAborted(error)) return;
+      writeDesktopLogHeader(
+        `hosted synara connection policy reconcile failed message=${formatErrorMessage(error)}`,
+      );
+    });
+
   if (isDevelopment) {
     void waitForBackendWindowReady(backendHttpUrl)
       .then((source) => {
