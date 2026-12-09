@@ -28,19 +28,34 @@ export type AgentThreadStatus =
   | "interrupted"
   | "error";
 
+export interface ThreadPendingGates {
+  readonly hasPendingApprovals?: boolean | undefined;
+  readonly hasPendingUserInput?: boolean | undefined;
+}
+
+/** The owner gate blocking a thread, if any. Approval outranks user input. */
+export const pendingGateStatus = (
+  thread: ThreadPendingGates,
+): "waiting-for-approval" | "waiting-for-user-input" | null =>
+  thread.hasPendingApprovals
+    ? "waiting-for-approval"
+    : thread.hasPendingUserInput
+      ? "waiting-for-user-input"
+      : null;
+
 /**
  * Collapse session/turn/pending projections into one status an agent can act
  * on. Pending gates win over turn state: a thread blocked on approval is not
  * "working" even though its turn is still running.
  */
-export function deriveAgentThreadStatus(thread: {
-  readonly session: OrchestrationThreadShell["session"];
-  readonly latestTurn: OrchestrationThreadShell["latestTurn"];
-  readonly hasPendingApprovals?: boolean | undefined;
-  readonly hasPendingUserInput?: boolean | undefined;
-}): AgentThreadStatus {
-  if (thread.hasPendingApprovals) return "waiting-for-approval";
-  if (thread.hasPendingUserInput) return "waiting-for-user-input";
+export function deriveAgentThreadStatus(
+  thread: ThreadPendingGates & {
+    readonly session: OrchestrationThreadShell["session"];
+    readonly latestTurn: OrchestrationThreadShell["latestTurn"];
+  },
+): AgentThreadStatus {
+  const gate = pendingGateStatus(thread);
+  if (gate !== null) return gate;
   const sessionStatus = thread.session?.status;
   const turnState = thread.latestTurn?.state;
   if (turnState === "running" || sessionStatus === "running" || sessionStatus === "starting") {
