@@ -8,6 +8,7 @@ import {
   ExternalMcpCapability,
   ExternalMcpCreateIntegrationInput,
   ExternalMcpUpsertBotBindingInput,
+  EXTERNAL_MCP_MAX_CAPABILITIES,
 } from "./externalMcp";
 
 const ALL_CAPABILITIES = [
@@ -30,13 +31,15 @@ const ALL_CAPABILITIES = [
   "instructions:read",
   "events:ack",
   "decisions:use",
+  "hubs:read",
+  "hubs:write",
 ] as const;
 
 const decodeCreate = Schema.decodeUnknownSync(ExternalMcpCreateIntegrationInput);
 
 describe("ExternalMcpCapability", () => {
-  it("accepts all 19 capabilities in one integration", () => {
-    expect(ALL_CAPABILITIES).toHaveLength(19);
+  it("accepts all 21 capabilities in one integration", () => {
+    expect(ALL_CAPABILITIES).toHaveLength(21);
     expect(decodeCreate({ name: "bot", capabilities: ALL_CAPABILITIES }).capabilities).toEqual(
       ALL_CAPABILITIES,
     );
@@ -47,10 +50,12 @@ describe("ExternalMcpCapability", () => {
     expect(() => decodeCreate({ name: "bot", capabilities: ["events:write"] })).toThrow();
   });
 
-  it("rejects more than 18 entries", () => {
-    expect(() =>
-      decodeCreate({ name: "bot", capabilities: [...ALL_CAPABILITIES, "projects:read"] }),
-    ).toThrow();
+  it("rejects more than EXTERNAL_MCP_MAX_CAPABILITIES entries", () => {
+    const tooMany = Array.from(
+      { length: EXTERNAL_MCP_MAX_CAPABILITIES + 1 },
+      () => "projects:read" as const,
+    );
+    expect(() => decodeCreate({ name: "bot", capabilities: tooMany })).toThrow();
   });
 });
 

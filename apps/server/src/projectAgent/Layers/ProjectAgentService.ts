@@ -2914,7 +2914,7 @@ export const makeProjectAgentService = Effect.gen(function* () {
     readonly requestId: string;
     readonly projectId: ProjectId;
     readonly linkedProjectId: ProjectId;
-    readonly actorKind: "user" | "coordinator";
+    readonly actorKind: "user" | "coordinator" | "system";
     readonly actorThreadId: ThreadId | null;
   }) =>
     Effect.gen(function* () {
@@ -2975,11 +2975,13 @@ export const makeProjectAgentService = Effect.gen(function* () {
 
   const HUB_CHANGED_MESSAGE = "hub changed since the proposal";
 
+  // "system" names an external bot (hubs:write); the activity summary says which.
   type HubActivityActor = {
-    readonly actorKind: "user" | "coordinator";
+    readonly actorKind: "user" | "coordinator" | "system";
     readonly actorThreadId: ThreadId | null;
   };
   const USER_ACTIVITY_ACTOR: HubActivityActor = { actorKind: "user", actorThreadId: null };
+  const EXTERNAL_ACTIVITY_ACTOR: HubActivityActor = { actorKind: "system", actorThreadId: null };
 
   // Applies a hub patch as the user, reusing configure, writeDocument, the link
   // helper and the lifecycle methods. Every step derives its own requestId, and
@@ -4241,6 +4243,60 @@ export const makeProjectAgentService = Effect.gen(function* () {
           );
         }
         return { appliedFields: directKeys, proposal };
+      }),
+
+    applyExternalHubChange: (input) =>
+      Effect.gen(function* () {
+        const valuesError = proposedValuesError(
+          input.kind === "create" ? input.spec : input.patch,
+          serverConfig.groupsWorkspaceRoot,
+        );
+        if (valuesError !== null) return yield* Effect.fail(fail(valuesError, "invalid"));
+        const user = { kind: "user" } as const;
+        let projectId: ProjectId;
+        let fields: ReadonlyArray<string>;
+        if (input.kind === "create") {
+          const overview = yield* impl.createHubFromSpec(
+            input.spec,
+            { requestId: input.requestId },
+            user,
+          );
+          projectId = overview.projectId;
+          fields = ["create"];
+        } else {
+          fields = hubPatchChanges(input.patch).map((unit) => unit.key);
+          if (fields.length === 0) {
+            return yield* Effect.fail(fail("The hub change is empty.", "invalid"));
+          }
+          projectId = input.projectId;
+          yield* applyHubPatch(projectId, input.patch, input.requestId, EXTERNAL_ACTIVITY_ACTOR);
+        }
+        const config = yield* requireConfig(projectId);
+        // One labelled row per request, so a replay does not repeat it.
+        const markerId = `${input.requestId}:external-actor`;
+        const marked = yield* replayReceipt(markerId, projectId, () => true);
+        if (marked === null) {
+          yield* appendActivity({
+            projectId,
+            kind: "config-updated",
+            ...EXTERNAL_ACTIVITY_ACTOR,
+            goalId: null,
+            taskId: null,
+            source: null,
+            summary:
+              input.kind === "create"
+                ? `Hub created by external bot ${input.actorLabel}.`
+                : `Hub changed by external bot ${input.actorLabel}: ${fields.join(", ")}.`,
+            createdAt: isoNow(),
+          });
+          yield* storeReceipt(markerId, projectId, "applyExternalHubChange", true);
+        }
+        return {
+          projectId,
+          coordinatorThreadId: config.coordinatorThreadId,
+          revision: config.revision,
+          appliedFields: fields,
+        };
       }),
 
     resolveHubProposal: (input, principal) =>

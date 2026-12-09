@@ -74,6 +74,8 @@ export function ExternalMcpSettingsPanel(props: { active: boolean }) {
   const [allowAutomationRead, setAllowAutomationRead] = useState(false);
   const [allowAutomationWrite, setAllowAutomationWrite] = useState(false);
   const [allowDecisions, setAllowDecisions] = useState(false);
+  const [allowHubRead, setAllowHubRead] = useState(false);
+  const [allowHubWrite, setAllowHubWrite] = useState(false);
   const [allowLocal, setAllowLocal] = useState(false);
   const [allowFullAccess, setAllowFullAccess] = useState(false);
   const [allowComputerControl, setAllowComputerControl] = useState(false);
@@ -107,6 +109,8 @@ export function ExternalMcpSettingsPanel(props: { active: boolean }) {
     if (allowAutomationRead || allowAutomationWrite) next.push("automations:read");
     if (allowAutomationWrite) next.push("automations:write");
     if (allowDecisions) next.push("decisions:use");
+    if (allowHubRead || allowHubWrite) next.push("hubs:read");
+    if (allowHubWrite) next.push("hubs:write");
     if (allowLocal) next.push("runtime:local");
     if (allowFullAccess) next.push("runtime:full-access");
     if (allowComputerControl) next.push("computer:control");
@@ -117,6 +121,8 @@ export function ExternalMcpSettingsPanel(props: { active: boolean }) {
     allowComputerControl,
     allowDecisions,
     allowFullAccess,
+    allowHubRead,
+    allowHubWrite,
     allowLocal,
     allowProjectRead,
     allowTaskWrite,
@@ -416,6 +422,32 @@ export function ExternalMcpSettingsPanel(props: { active: boolean }) {
                   checked={allowDecisions}
                   onCheckedChange={setAllowDecisions}
                   aria-label={t("settings:useDecisions")}
+                />
+              </div>
+              <div className="flex items-start justify-between gap-4">
+                <div>
+                  <div className="text-ui leading-snug font-medium">{t("settings:readHubs")}</div>
+                  <div className="mt-0.5 text-ui-sm leading-relaxed text-muted-foreground">
+                    {t("settings:readHubsDescription")}
+                  </div>
+                </div>
+                <Switch
+                  checked={allowHubRead}
+                  onCheckedChange={setAllowHubRead}
+                  aria-label={t("settings:readHubs")}
+                />
+              </div>
+              <div className="flex items-start justify-between gap-4">
+                <div>
+                  <div className="text-ui leading-snug font-medium">{t("settings:manageHubs")}</div>
+                  <div className="mt-0.5 text-ui-sm leading-relaxed text-muted-foreground">
+                    {t("settings:manageHubsDescription")}
+                  </div>
+                </div>
+                <Switch
+                  checked={allowHubWrite}
+                  onCheckedChange={setAllowHubWrite}
+                  aria-label={t("settings:manageHubs")}
                 />
               </div>
               <div className="flex items-start justify-between gap-4">

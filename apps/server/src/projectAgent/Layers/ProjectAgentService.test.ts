@@ -1149,6 +1149,76 @@ it.effect("hub proposal audit trail records proposer and resolver", () => {
   }).pipe(Effect.provide(harness.layer));
 });
 
+it.effect("an external bot's hub change applies directly, once, and names the bot", () => {
+  const harness = makeTestLayer();
+  return Effect.gen(function* () {
+    const service = yield* ProjectAgentService;
+    const repository = yield* ProjectAgentRepository;
+    const config = (yield* configureTestGroup(service, "req-external-hub")).config!;
+    const before = (yield* repository.listActivity({ projectId: groupId, limit: 100 })).length;
+    const change = {
+      kind: "update" as const,
+      requestId: "ext-hub-update:abc",
+      actorLabel: '"Radar" (agent radar)',
+      projectId: groupId,
+      patch: { goal: "Bot goal", name: "Bot Hub", expectedRevision: config.revision },
+    };
+    const first = yield* service.applyExternalHubChange(change);
+    const replayed = yield* service.applyExternalHubChange(change);
+    assert.deepEqual(first.appliedFields, ["name", "goal"]);
+    assert.equal(replayed.revision, first.revision);
+    const applied = Option.getOrThrow(yield* repository.getConfig(groupId));
+    assert.equal(applied.goal, "Bot goal");
+    assert.equal(applied.coordinatorName, "Bot Hub");
+    assert.equal(applied.revision, first.revision);
+    // No proposal: nothing pending for the owner.
+    assert.equal((yield* service.listHubProposals({}, { kind: "user" })).proposals.length, 0);
+    const activity = yield* repository.listActivity({ projectId: groupId, limit: 100 });
+    assert.equal(activity.length > before, true);
+    const fresh = activity.filter(
+      (row) => row.kind === "config-updated" && row.actorKind === "system",
+    );
+    assert.equal(
+      fresh.filter((row) => row.summary.includes('external bot "Radar" (agent radar)')).length,
+      1,
+    );
+    // A stale revision applies nothing.
+    const stale = yield* Effect.exit(
+      service.applyExternalHubChange({
+        ...change,
+        requestId: "ext-hub-update:stale",
+        patch: { goal: "Late", expectedRevision: config.revision },
+      }),
+    );
+    assert.equal(stale._tag, "Failure");
+    assert.equal(Option.getOrThrow(yield* repository.getConfig(groupId)).goal, "Bot goal");
+
+    const created = yield* service.applyExternalHubChange({
+      kind: "create",
+      requestId: "ext-hub-create:abc",
+      actorLabel: '"Radar" (agent radar)',
+      spec: hubSpec({ linkedProjectIds: [ordinaryId] }),
+    });
+    const again = yield* service.applyExternalHubChange({
+      kind: "create",
+      requestId: "ext-hub-create:abc",
+      actorLabel: '"Radar" (agent radar)',
+      spec: hubSpec({ linkedProjectIds: [ordinaryId] }),
+    });
+    assert.equal(again.projectId, created.projectId);
+    assert.deepEqual(created.appliedFields, ["create"]);
+    assert.equal(
+      harness.dispatched.filter((command) => command.type === "project.create").length,
+      1,
+    );
+    const createdRows = (yield* repository.listActivity({
+      projectId: created.projectId,
+      limit: 100,
+    })).filter((row) => row.summary.startsWith("Hub created by external bot"));
+    assert.equal(createdRows.length, 1);
+  }).pipe(Effect.provide(harness.layer));
+});
+
 const runProposeCreateTool = (
   service: ProjectAgentService["Service"],
   callerThreadId: string,

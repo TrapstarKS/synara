@@ -49,6 +49,7 @@ import { makeExternalProjectDocsTools } from "../../agentGateway/projectDocs";
 import { ProjectAgentService } from "../../projectAgent/Services/ProjectAgentService";
 import { makeExternalMemoryTools } from "../memoryExternal";
 import { makeExternalDecisionTools } from "../decisionsExternal.ts";
+import { makeExternalHubTools } from "../hubsExternal.ts";
 import { DecisionDelivery } from "../../decisions/Services/DecisionDelivery.ts";
 import { DecisionRepository } from "../../decisions/Services/DecisionRepository.ts";
 import { DecisionResolution } from "../../decisions/Services/DecisionResolution.ts";
@@ -1112,6 +1113,8 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
       service: decisionService ?? null,
       delivery: decisionDelivery,
     }),
+    // Always listed for `hubs:*`; without the project agent service a call is `unavailable`.
+    ...makeExternalHubTools({ externalMcp, projectAgent: projectAgent ?? null }),
   ];
   const toolsByName = new Map(tools.map((tool) => [tool.definition.name, tool]));
 

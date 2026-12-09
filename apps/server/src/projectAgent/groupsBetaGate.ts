@@ -53,6 +53,7 @@ export function gateProjectAgentServiceForStable(
     linkProject: refuse,
     createHubFromSpec: refuse,
     proposeHubChange: refuse,
+    applyExternalHubChange: refuse,
     resolveHubProposal: refuse,
     listHubProposals: refuse,
     unlinkProject: refuse,

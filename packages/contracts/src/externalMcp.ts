@@ -46,8 +46,16 @@ export const ExternalMcpCapability = Schema.Literals([
   // decisions forwarded to agentes.chat (DEC-22). A bound caller also needs the binding's
   // `decisions` grant.
   "decisions:use",
+  // Hubs inside the granted projects: list and read a compact config (`hubs:read`); propose a
+  // new hub or a hub change for the owner to accept in Synara (`hubs:write`). A bot never
+  // applies a hub change itself.
+  "hubs:read",
+  "hubs:write",
 ]);
 export type ExternalMcpCapability = typeof ExternalMcpCapability.Type;
+
+/** Upper bound for a capability list: room for every capability plus future ones. */
+export const EXTERNAL_MCP_MAX_CAPABILITIES = 32;
 
 export const ExternalMcpClientKind = Schema.Literals([
   "codex",
@@ -107,7 +115,7 @@ export const ExternalMcpCreateIntegrationInput = Schema.Struct({
   projectIds: Schema.optional(Schema.Array(ProjectId).check(Schema.isMaxLength(100))),
   capabilities: Schema.Array(ExternalMcpCapability)
     .check(Schema.isMinLength(1))
-    .check(Schema.isMaxLength(19)),
+    .check(Schema.isMaxLength(EXTERNAL_MCP_MAX_CAPABILITIES)),
   expiresInDays: Schema.optional(
     Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)).check(Schema.isLessThanOrEqualTo(365)),
   ),
@@ -334,7 +342,9 @@ const botBindingEditableFields = {
   callerAgentId: TrimmedNonEmptyString,
   agentLabel: TrimmedNonEmptyString.check(Schema.isMaxLength(80)),
   projectId: ProjectId,
-  capabilities: Schema.Array(ExternalMcpCapability).check(Schema.isMaxLength(16)),
+  capabilities: Schema.Array(ExternalMcpCapability).check(
+    Schema.isMaxLength(EXTERNAL_MCP_MAX_CAPABILITIES),
+  ),
   writeGrants: ExternalMcpBotWriteGrants,
   runtimeCeiling: RuntimeMode,
   envCeiling: Schema.Literals(["local", "worktree"]),

@@ -91,6 +91,27 @@ export interface ProposeHubChangeResult {
   readonly proposal: HubProposal | null;
 }
 
+/**
+ * A hub change by an external bot with `hubs:write` (owner decision 2026-12-09: applied
+ * directly, no proposal). The caller checks the bot's scope; `requestId` is already
+ * namespaced per integration and agent, and `actorLabel` is server-built, never tool text.
+ */
+export type ExternalHubChangeInput = {
+  readonly requestId: string;
+  readonly actorLabel: string;
+} & (
+  | { readonly kind: "create"; readonly spec: HubSpec }
+  | { readonly kind: "update"; readonly projectId: ProjectId; readonly patch: HubConfigPatch }
+);
+
+export interface ExternalHubChangeResult {
+  readonly projectId: ProjectId;
+  readonly coordinatorThreadId: ThreadId;
+  readonly revision: number;
+  /** "create", or the applied `HubConfigPatch` keys. */
+  readonly appliedFields: ReadonlyArray<string>;
+}
+
 export interface ProjectAgentServiceShape {
   readonly notifyWorkItemChanged?: (input: {
     readonly projectId: ProjectId;
@@ -141,6 +162,13 @@ export interface ProjectAgentServiceShape {
     input: ProposeHubChangeInput,
     principal: ProjectAgentPrincipal,
   ) => Effect.Effect<ProposeHubChangeResult, ProjectAgentServiceError>;
+  /**
+   * Applies an external bot's hub create or update as the owner (the hub activity names the
+   * bot as a system actor). Replaying `requestId` returns the same hub without reapplying.
+   */
+  readonly applyExternalHubChange: (
+    input: ExternalHubChangeInput,
+  ) => Effect.Effect<ExternalHubChangeResult, ProjectAgentServiceError>;
   /** Owner only. Resolves a pending proposal once; accepting applies it as the user. */
   readonly resolveHubProposal: (
     input: ProjectAgentResolveProposalInput,

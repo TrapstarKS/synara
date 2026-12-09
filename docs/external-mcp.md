@@ -50,7 +50,8 @@ sensitive-tool approval classification, and does not send provider credentials.
    default), or only selected projects. Safe execution defaults restrict it to tasks it creates, isolated
    managed worktrees, and approval-required execution. Higher-impact permissions are under
    **Advanced permissions**, including **Ask and answer decisions** (`decisions:use`; see
-   [Decisions › Bots](decisions.md#bots)).
+   [Decisions › Bots](decisions.md#bots)), **Read hubs** (`hubs:read`) and **Create and edit
+   hubs** (`hubs:write`, which also turns on reading).
 3. Choose **Create integration**.
 4. For Codex, Claude Code, or another agentic MCP client, copy the generated setup prompt into the
    client. The prompt guides that agent through the one-time pairing, installs the correct local
@@ -201,6 +202,21 @@ The advertised catalog is filtered by the integration's granted scopes. It expos
   forwarded to agentes.chat (push kind `decision-requested`, `decisions:use`). `synara_get_decision`
   shows a decision only when the calling bot asked it or when it was forwarded; anything else reads
   as `not_found`. See [Decisions › agentes.chat](decisions.md#answer-in-agenteschat).
+- `synara_hub_list`, `synara_hub_read` — the hubs whose own project is inside the grant, and one
+  hub's compact config: name, paused and archived flags, coordinator and worker targets and runtime
+  modes, limits, granted linked projects, memory settings, routines without prompts, and
+  `revision` (`hubs:read`). A hub outside the grant reads as `hub_not_found`. No disk paths and no
+  provider start options are returned.
+- `synara_hub_create`, `synara_hub_update` — create a hub or change its name, goal, instructions,
+  links, coordinator target, worker defaults, worker limit, auto memory or lifecycle (pause, resume,
+  archive, unarchive) (`hubs:write`). Both apply at once with no review card in Synara; a bot that
+  wants a person's approval asks for it in agentes.chat first. Deleting a hub is not offered.
+  Linked projects must be granted; `pickupThreadId` must be a task the integration can read;
+  `workerDefaults.providerOptions` is refused, and local or full-access worker defaults need
+  `runtime:local` or `runtime:full-access`. `synara_hub_update` needs `expectedRevision` from
+  `synara_hub_read`. A `requestId` replay returns the same result. Writes are limited to 5 a minute
+  per integration, and the hub activity names the bot (or the integration) as the author. A new
+  hub is readable afterwards only when the grant covers it (all projects).
 
 Creation requires a `prompt` and a stable `requestId`. `projectId`, `provider` and `model` may be
 omitted when a bot binding supplies them (see below); otherwise they are required. The default
@@ -235,6 +251,8 @@ binding's write grant Synara checks in the target project.
 | `synara_list_decision_resolvers`                                                                                                                                        | read     | `decisions:use`      | —                                        |
 | `synara_get_decision`                                                                                                                                                   | read     | `decisions:use`      | `decisions` when forwarded               |
 | `synara_decide`, `synara_resolve_decision`                                                                                                                              | write    | `decisions:use`      | `decisions`                              |
+| `synara_hub_list`, `synara_hub_read`                                                                                                                                    | read     | `hubs:read`          | —                                        |
+| `synara_hub_create`, `synara_hub_update`                                                                                                                                | write    | `hubs:write`         | —                                        |
 
 The table is `EXTERNAL_MCP_TOOL_ACCESS` in `packages/shared/src/externalMcpToolAccess.ts`; a tool
 missing from it is off for the hosted connector.
