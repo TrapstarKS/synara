@@ -4684,7 +4684,7 @@ const make = Effect.gen(function* () {
         forkComputerControl ?? enableComputerControl,
       );
     }
-    const completionContext =
+    const completionClaim =
       input.cacheReviewSource &&
       (input.cacheReviewSource.payload.dispatchOrigin ?? "user") === "user" &&
       input.dispatchMode !== "steer" &&
@@ -4706,6 +4706,31 @@ const make = Effect.gen(function* () {
             ),
           )
         : "";
+    // Gateway notices reach every model turn (user, wait resume, wave wake), not only
+    // user turns; `settleContext` consumes or releases them with the receipt.
+    const noticeContext =
+      input.cacheReviewSource &&
+      input.dispatchMode !== "steer" &&
+      input.reviewTarget === undefined &&
+      !input.messageText.trimStart().startsWith("/")
+        ? yield* gatewayOperations.notices.claim(
+            input.threadId,
+            input.completionEventSequence ?? input.sourceEventSequence,
+            Math.max(
+              0,
+              Math.min(
+                4_000,
+                PROVIDER_SEND_TURN_MAX_INPUT_CHARS -
+                  input.messageText.length -
+                  mentionContextSuffix.length -
+                  completionClaim.length -
+                  providerPromptOverheadChars -
+                  PROVIDER_INPUT_SAFETY_MARGIN_CHARS,
+              ),
+            ),
+          )
+        : "";
+    const completionContext = completionClaim + noticeContext;
     mentionContextSuffix += completionContext;
     // Bootstrap prompts wrap the user message in `<latest_user_message>` tags;
     // mentioned-thread context is appended after the assembled provider input
