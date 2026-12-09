@@ -853,6 +853,7 @@ managedAttachmentsLegacyLayer("managed attachment migration after private migrat
         [166, "DropRedundantThreadMessageCreatedIndex"],
         [167, "PullRequestWatchAutoArchive"],
         [168, "AgentGatewayNotices"],
+        [170, "BackfillClaudeNativeSubagentEffortModelUpdate"],
       ]);
 
       const tracker = yield* trackerRows(sql);
@@ -973,6 +974,7 @@ managedAttachmentsLegacyLayer("managed attachment migration after private migrat
           { migration_id: 166, name: "DropRedundantThreadMessageCreatedIndex" },
           { migration_id: 167, name: "PullRequestWatchAutoArchive" },
           { migration_id: 168, name: "AgentGatewayNotices" },
+          { migration_id: 170, name: "BackfillClaudeNativeSubagentEffortModelUpdate" },
         ],
       );
       const groupConfigColumns = yield* sql<{ readonly name: string }>`
@@ -1177,6 +1179,7 @@ agentGatewayRetentionLegacyLayer(
           [166, "DropRedundantThreadMessageCreatedIndex"],
           [167, "PullRequestWatchAutoArchive"],
           [168, "AgentGatewayNotices"],
+          [170, "BackfillClaudeNativeSubagentEffortModelUpdate"],
         ]);
 
         const columns = yield* sql<{ readonly name: string }>`
@@ -1340,6 +1343,7 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
         [166, "DropRedundantThreadMessageCreatedIndex"],
         [167, "PullRequestWatchAutoArchive"],
         [168, "AgentGatewayNotices"],
+        [170, "BackfillClaudeNativeSubagentEffortModelUpdate"],
       ]);
 
       const tracker = yield* trackerRows(sql);
@@ -1444,6 +1448,7 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
           [166, "DropRedundantThreadMessageCreatedIndex"],
           [167, "PullRequestWatchAutoArchive"],
           [168, "AgentGatewayNotices"],
+          [170, "BackfillClaudeNativeSubagentEffortModelUpdate"],
         ],
       );
 
@@ -1602,6 +1607,7 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
         [166, "DropRedundantThreadMessageCreatedIndex"],
         [167, "PullRequestWatchAutoArchive"],
         [168, "AgentGatewayNotices"],
+        [170, "BackfillClaudeNativeSubagentEffortModelUpdate"],
       ]);
 
       const tracker = yield* trackerRows(sql);
@@ -1702,6 +1708,7 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
           [166, "DropRedundantThreadMessageCreatedIndex"],
           [167, "PullRequestWatchAutoArchive"],
           [168, "AgentGatewayNotices"],
+          [170, "BackfillClaudeNativeSubagentEffortModelUpdate"],
         ],
       );
       const preservedSpaces = yield* sql<{ readonly spaceId: string }>`
@@ -2518,9 +2525,12 @@ it.effect("restores a backup with pre-M0 rows", () =>
     yield* sql`DELETE FROM effect_sql_migrations WHERE migration_id = 168`;
     yield* runMigrations();
     assert.deepStrictEqual(yield* full, migrated);
-    assert.deepStrictEqual((yield* trackerRows(sql)).at(-1), {
-      migration_id: 168,
-      name: "AgentGatewayNotices",
-    });
+    assert.deepStrictEqual(
+      (yield* trackerRows(sql)).find((row) => row.migration_id === 168),
+      {
+        migration_id: 168,
+        name: "AgentGatewayNotices",
+      },
+    );
   }).pipe(Effect.provide(NodeSqliteClient.layerMemory())),
 );
