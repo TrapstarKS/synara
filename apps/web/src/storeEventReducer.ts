@@ -1,8 +1,9 @@
 // FILE: storeEventReducer.ts
 // Purpose: Reduces ordered orchestration domain events into normalized client state.
-// Exports: Normal and hot-path event batch reducers.
+// Exports: Normal and hot-path event batch reducers, plus per-environment wrappers.
 
 import {
+  type EnvironmentId,
   type OrchestrationEvent,
   type OrchestrationPendingInteraction,
   type ThreadId,
@@ -59,7 +60,7 @@ import {
   upsertProject,
   upsertSpace,
 } from "./storeProjection";
-import type { AppState } from "./storeState";
+import { updateEnvironmentState, type AppState } from "./storeState";
 import type { ChatMessage, Thread } from "./types";
 
 type ThreadMessageSentEvent = Extract<OrchestrationEvent, { type: "thread.message-sent" }>;
@@ -2074,4 +2075,29 @@ export function applyOrchestrationEventsHotPath(
     }
   }
   return nextState;
+}
+
+/**
+ * Applies events to one environment's partition with the same reducer. `null` is the
+ * local environment and behaves exactly like `applyOrchestrationEventsHotPath`.
+ */
+export function applyEnvironmentOrchestrationEventsHotPath(
+  state: AppState,
+  peerEnvironmentId: EnvironmentId | null,
+  events: ReadonlyArray<OrchestrationEvent>,
+  options?: ApplyOrchestrationEventOptions,
+): AppState {
+  return updateEnvironmentState(state, peerEnvironmentId, (environmentState) =>
+    applyOrchestrationEventsHotPath(environmentState, events, options),
+  );
+}
+
+export function applyEnvironmentOrchestrationEvents(
+  state: AppState,
+  peerEnvironmentId: EnvironmentId | null,
+  events: ReadonlyArray<OrchestrationEvent>,
+): AppState {
+  return updateEnvironmentState(state, peerEnvironmentId, (environmentState) =>
+    applyOrchestrationEvents(environmentState, events),
+  );
 }
