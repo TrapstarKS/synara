@@ -599,6 +599,18 @@
     "./releaseDownloads": {
       "types": "./src/releaseDownloads.ts",
       "import": "./src/releaseDownloads.ts"
+    },
+    "./decisions/decisionSchema": {
+      "types": "./src/decisions/decisionSchema.ts",
+      "import": "./src/decisions/decisionSchema.ts"
+    },
+    "./decisions/jevQuestions": {
+      "types": "./src/decisions/jevQuestions.ts",
+      "import": "./src/decisions/jevQuestions.ts"
+    },
+    "./decisions/normalize": {
+      "types": "./src/decisions/normalize.ts",
+      "import": "./src/decisions/normalize.ts"
     }
   },
   "scripts": {
