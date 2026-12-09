@@ -87,6 +87,10 @@ import {
   TodoCreateInput,
   TodoDeleteInput,
   TodoListResult,
+  TodoMission,
+  TodoMissionCreateInput,
+  TodoMissionDeleteInput,
+  TodoMissionUpdateInput,
   TodoStreamEvent,
   TodoUpdateInput,
 } from "./todo";
@@ -2289,6 +2293,31 @@ export const WsTodoDeleteRpc = Rpc.make(WS_METHODS.todoDelete, {
   success: Schema.Void,
   error: WsRpcError,
 });
+
+export const WsTodoMissionCreateRpc = Rpc.make(WS_METHODS.todoMissionCreate, {
+  payload: TodoMissionCreateInput,
+  success: TodoMission,
+  error: WsRpcError,
+});
+
+export const WsTodoMissionUpdateRpc = Rpc.make(WS_METHODS.todoMissionUpdate, {
+  payload: TodoMissionUpdateInput,
+  success: TodoMission,
+  error: WsRpcError,
+});
+
+export const WsTodoMissionDeleteRpc = Rpc.make(WS_METHODS.todoMissionDelete, {
+  payload: TodoMissionDeleteInput,
+  success: Schema.Void,
+  error: WsRpcError,
+});
+
+// Kept out of WsFeatureRpcGroup until the server implements the handlers (FEAT-18).
+export const WsTodoMissionRpcGroup = RpcGroup.make(
+  WsTodoMissionCreateRpc,
+  WsTodoMissionUpdateRpc,
+  WsTodoMissionDeleteRpc,
+);
 
 export const WsMindSetPinnedRpc = Rpc.make(WS_METHODS.mindSetPinned, {
   payload: MindSetPinnedInput,

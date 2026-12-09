@@ -10,6 +10,7 @@ import {
   WsFeatureRpcGroup,
   WsComputerRpcGroup,
   WsProjectAgentRpcGroup,
+  WsTodoMissionRpcGroup,
   WsProjectsDiscoverScriptsRpc,
   WsProjectsProvisionFromGitHubRpc,
   WsProjectsSubscribeFileChangeRpc,
@@ -77,6 +78,7 @@ describe("WS RPC contracts", () => {
       ...WsDeviceRpcGroup.requests.keys(),
       ...WsExternalCliSessionRpcGroup.requests.keys(),
       ...WsProjectAgentRpcGroup.requests.keys(),
+      ...WsTodoMissionRpcGroup.requests.keys(),
     ]);
     const missing = Object.entries(WS_METHODS)
       .filter(([, method]) => !registered.has(method))
@@ -91,5 +93,14 @@ describe("WS RPC contracts", () => {
     expect(WsProjectAgentRpcGroup.requests.has("projectAgent.getOverview")).toBe(true);
     expect(WsFeatureRpcGroup.requests.has("projectAgent.linkProject")).toBe(false);
     expect(WsFeatureRpcGroup.requests.has("projectAgent.getOverview")).toBe(false);
+  });
+
+  it("keeps todo mission RPCs in a satellite group until the server handles them", () => {
+    expect([...WsTodoMissionRpcGroup.requests.keys()].toSorted()).toEqual([
+      "todo.missionCreate",
+      "todo.missionDelete",
+      "todo.missionUpdate",
+    ]);
+    expect(WsFeatureRpcGroup.requests.has(WS_METHODS.todoMissionCreate)).toBe(false);
   });
 });
