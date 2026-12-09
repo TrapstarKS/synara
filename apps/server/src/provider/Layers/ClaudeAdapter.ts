@@ -248,6 +248,7 @@ import { extractProposedPlanMarkdown, withProviderPlanModePrompt } from "../plan
 import {
   TRAPFAST_OFF_BLOCK,
   TRAPFAST_REMINDER_BLOCK,
+  TRAPFAST_WORKER_BLOCK,
   trapFastMainBlock,
   withPromptBlocks,
 } from "../trapFastMode.ts";
@@ -2599,6 +2600,28 @@ function sendMessageResumeOwner(root: ClaudeSessionContext, to: unknown): string
     if (run.launchTool?.input.name === to) return run.toolUseId;
   }
   return undefined;
+}
+
+// FAST-42 (D10): with TrapFast on, an admitted launch gets the worker block (b)
+// prefixed to its prompt. Only launches are rewritten, so a SendMessage resume
+// never repeats it, and withPromptBlocks skips a prompt that already holds it:
+// the block reaches each subagent run once. Mode off leaves the input untouched.
+function trapFastWorkerLaunchOutput(
+  root: ClaudeSessionContext,
+  toolInput: unknown,
+): HookJSONOutput {
+  if (!root.trapFast.active) return {};
+  if (typeof toolInput !== "object" || toolInput === null || Array.isArray(toolInput)) return {};
+  const input = toolInput as Record<string, unknown>;
+  if (typeof input.prompt !== "string") return {};
+  const prompt = withPromptBlocks({ text: input.prompt, blocks: [TRAPFAST_WORKER_BLOCK] });
+  if (prompt === input.prompt) return {};
+  return {
+    hookSpecificOutput: {
+      hookEventName: "PreToolUse",
+      updatedInput: { ...input, prompt },
+    },
+  };
 }
 
 function findInFlightTool(
@@ -8037,7 +8060,9 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
             }
             return {};
           }
-          if (root.subagentAdmissions.has(toolUseId)) return {};
+          if (root.subagentAdmissions.has(toolUseId)) {
+            return isLaunch ? trapFastWorkerLaunchOutput(root, hookInput.tool_input) : {};
+          }
           const owner = isLaunch
             ? toolUseId
             : sendMessageResumeOwner(root, (hookInput.tool_input as { to?: unknown } | null)?.to);
@@ -8059,7 +8084,7 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
             };
           }
           root.subagentAdmissions.set(toolUseId, owner);
-          return {};
+          return isLaunch ? trapFastWorkerLaunchOutput(root, hookInput.tool_input) : {};
         };
 
         const canUseTool: CanUseTool = (toolName, toolInput, callbackOptions) =>
