@@ -14,6 +14,10 @@ import {
   hubClientAddress,
   hubPeerRoute,
   createHubRouteLimiter,
+  hubBridgeRequest,
+  peerHubBridge,
+  bridgeRoutes,
+  bridgeFallsBack,
 } from "./hub.mjs";
 import { adminAddress } from "./admin.mjs";
 import { createPrivateFixtureDirectory } from "./test-private-directory.mjs";
@@ -130,6 +134,243 @@ test("hub rate limits use only the explicitly trusted proxy position", () => {
   request.headers["x-forwarded-for"] = "not-an-ip";
   assert.equal(hubClientAddress(request, 1), "127.0.0.1");
 });
+
+test("hub bridge route needs an upgrade and the route header", () => {
+  const { targets } = readHubOptions(configured("http://127.0.0.1:62001"));
+  const routed = { "x-synara-peer-route": "hub" };
+  assert.equal(hubPeerRoute("/mobile/peer/ws", "GET"), null);
+  assert.equal(hubPeerRoute("/mobile/peer/ws", "GET", { headers: routed }), null);
+  assert.equal(hubPeerRoute("/mobile/peer/ws", "GET", { upgrade: true }), null);
+  for (const bad of ["", "has space", "x".repeat(129)])
+    assert.equal(
+      hubPeerRoute("/mobile/peer/ws", "GET", {
+        headers: { "x-synara-peer-route": bad },
+        upgrade: true,
+      }),
+      null,
+    );
+  assert.equal(
+    hubPeerRoute("/mobile/peer/ws", "GET", { headers: routed, upgrade: true })?.name,
+    "bridge",
+  );
+  assert.equal(hubPeerRoute("/mobile/peer/ws", "POST", { headers: routed, upgrade: true }), null);
+  // The generic peer path (HTTP proxy, phone cookie) never carries it.
+  assert.throws(() => hubPeerUrl(targets, "https://mac.example.test", "/mobile/peer/ws"), {
+    status: 404,
+  });
+});
+
+test("hub bridge forwards only the bridge credential to the fixed route", () => {
+  const { targets } = readHubOptions(configured("http://127.0.0.1:62001"));
+  const request = (url, headers = {}) => ({
+    url,
+    method: "GET",
+    headers: {
+      "x-synara-peer-route": "hub",
+      "x-synara-peer-target": "https://mac.example.test",
+      ...headers,
+    },
+  });
+  const forwarded = hubBridgeRequest(targets, request("/mobile/peer/ws?x=1"), "b".repeat(43));
+  assert.equal(forwarded.url.href, "ws://127.0.0.1:62001/mobile/peer/ws");
+  assert.deepEqual(forwarded.headers, {
+    host: "mac.example.test",
+    origin: "https://mac.example.test",
+    cookie: `synara-bridge=${"b".repeat(43)}`,
+    "x-synara-peer-route": "hub",
+  });
+  for (const path of ["/mcp/external", "/api/auth/pairing-token", "/ws", "/mobile/peer/ws/x"])
+    assert.throws(() => hubBridgeRequest(targets, request(path), "b".repeat(43)), {
+      status: 404,
+    });
+  assert.throws(
+    () =>
+      hubBridgeRequest(
+        targets,
+        request("/mobile/peer/ws", { "x-synara-peer-target": "https://unknown.example.test" }),
+        "b".repeat(43),
+      ),
+    { status: 404 },
+  );
+  assert.throws(
+    () =>
+      hubBridgeRequest(
+        targets,
+        request("/mobile/peer/ws", { "x-synara-peer-route": undefined }),
+        "b".repeat(43),
+      ),
+    { status: 404 },
+  );
+  for (const token of [undefined, "", "short", "bad token;x=y".repeat(2)])
+    assert.throws(() => hubBridgeRequest(targets, request("/mobile/peer/ws"), token), {
+      status: 401,
+    });
+});
+
+test("bridge uses the hub only for an opted-in computer, after the tailnet", () => {
+  const peer = { id: "peer-1", origin: "https://mac.tailnet.test:8443" };
+  const optIn = {
+    enabled: true,
+    hubOrigin: "https://hub.example.test",
+    computerOrigin: "https://mac.example.test",
+  };
+  assert.deepEqual(bridgeRoutes(peer), [{ origin: peer.origin, route: "tailnet" }]);
+  for (const hubBridge of [
+    { ...optIn, enabled: false },
+    { ...optIn, enabled: "true" },
+    { ...optIn, hubOrigin: "http://hub.example.test" },
+    { ...optIn, hubOrigin: "https://hub.example.test/path" },
+    { ...optIn, computerOrigin: "https://user:pw@mac.example.test" },
+    { ...optIn, computerOrigin: undefined },
+  ]) {
+    assert.equal(peerHubBridge({ ...peer, hubBridge }), null);
+    assert.equal(bridgeRoutes({ ...peer, hubBridge }).length, 1);
+  }
+  assert.deepEqual(bridgeRoutes({ ...peer, hubBridge: optIn }), [
+    { origin: peer.origin, route: "tailnet" },
+    {
+      origin: "https://hub.example.test",
+      route: "hub",
+      computer: "https://mac.example.test",
+    },
+  ]);
+  // Only a failed path falls back; the computer's own refusal does not.
+  assert.equal(bridgeFallsBack(), true);
+  for (const status of [500, 502, 503, 504]) assert.equal(bridgeFallsBack(status), true);
+  for (const status of [400, 401, 403, 404, 429]) assert.equal(bridgeFallsBack(status), false);
+});
+
+test(
+  "hub relays an opted-in bridge link with only the bridge credential",
+  { timeout: 20_000 },
+  async (t) => {
+    const directory = createPrivateFixtureDirectory("synara-hub-bridge-test-");
+    const computerOrigin = "https://mac.example.test";
+    const origin = "https://hub.example.test";
+    const upgrades = [];
+    const computer = http.createServer((_req, res) => res.writeHead(404).end());
+    const computerWs = new WebSocketServer({ noServer: true });
+    computer.on("upgrade", (req, socket, head) => {
+      upgrades.push({ url: req.url, headers: req.headers });
+      if (req.headers.cookie === "synara-bridge=refused-bridge-fixture") {
+        socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+        return;
+      }
+      computerWs.handleUpgrade(req, socket, head, (ws) =>
+        ws.on("message", (data, binary) => ws.send(data, { binary })),
+      );
+    });
+    computer.listen(0, "127.0.0.1");
+    await once(computer, "listening");
+    const reservation = http.createServer();
+    reservation.listen(0, "127.0.0.1");
+    await once(reservation, "listening");
+    const port = reservation.address().port;
+    await new Promise((resolve) => reservation.close(resolve));
+    const child = spawn(
+      process.execPath,
+      [fileURLToPath(new URL("../server.mjs", import.meta.url))],
+      {
+        env: {
+          ...process.env,
+          SYNARA_MOBILE_HOME: directory,
+          SYNARA_MOBILE_PORT: String(port),
+          SYNARA_MOBILE_HUB: "1",
+          SYNARA_MOBILE_ORIGIN: origin,
+          SYNARA_MOBILE_UPSTREAM: "not-a-local-runtime",
+          SYNARA_MOBILE_HUB_PEERS: JSON.stringify({
+            [computerOrigin]: `http://127.0.0.1:${computer.address().port}`,
+          }),
+        },
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    );
+    let output = "";
+    child.stdout.on("data", (data) => (output += data));
+    child.stderr.on("data", (data) => (output += data));
+    t.after(async () => {
+      child.kill("SIGTERM");
+      if (child.exitCode === null) await once(child, "exit");
+      for (const socket of computerWs.clients) socket.terminate();
+      computerWs.close();
+      computer.closeAllConnections();
+      await new Promise((resolve) => computer.close(resolve));
+      await rm(directory, { recursive: true, force: true });
+    });
+    for (let i = 0; ; i++) {
+      if (child.exitCode !== null || i >= 400) assert.fail(output);
+      try {
+        await fetch(`http://127.0.0.1:${port}/mobile/api/status`, {
+          headers: { Host: "hub.example.test" },
+        });
+        break;
+      } catch {}
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    const bridgeHeaders = {
+      Host: "hub.example.test",
+      Origin: origin,
+      Cookie: "synara-bridge=bridge-fixture-0123456789; synara-mobile=phone; synara-host=x",
+      "x-synara-peer-route": "hub",
+      "x-synara-peer-target": computerOrigin,
+      "x-synara-session-scope": "owner",
+    };
+    const open = (path, headers) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${port}${path}`, { headers });
+      ws.on("error", () => {});
+      return new Promise((resolve) => {
+        ws.once("open", () => resolve(ws));
+        ws.once("unexpected-response", (_request, response) => {
+          response.resume();
+          ws.terminate();
+          resolve(response.statusCode);
+        });
+      });
+    };
+    const without = (name) =>
+      Object.fromEntries(Object.entries(bridgeHeaders).filter(([key]) => key !== name));
+    assert.equal(await open("/mobile/peer/ws", without("x-synara-peer-route")), 404);
+    assert.equal(
+      await open("/mobile/peer/ws", {
+        ...bridgeHeaders,
+        "x-synara-peer-target": "https://other.example.test",
+      }),
+      404,
+    );
+    assert.equal(
+      await open("/mobile/peer/ws", { ...bridgeHeaders, Cookie: "synara-mobile=phone" }),
+      401,
+    );
+    assert.equal(
+      await open("/mobile/peer/ws", { ...bridgeHeaders, Origin: "https://evil.test" }),
+      403,
+    );
+    assert.equal(upgrades.length, 0, "refusals never reach the computer");
+    // The computer's own refusal passes through, so the caller does not retry it.
+    assert.equal(
+      await open("/mobile/peer/ws", {
+        ...bridgeHeaders,
+        Cookie: "synara-bridge=refused-bridge-fixture",
+      }),
+      403,
+    );
+    const ws = await open("/mobile/peer/ws?resume=1", bridgeHeaders);
+    assert.equal(typeof ws, "object", output);
+    const forwarded = upgrades.at(-1);
+    assert.equal(forwarded.url, "/mobile/peer/ws");
+    assert.equal(forwarded.headers.host, "mac.example.test");
+    assert.equal(forwarded.headers.origin, computerOrigin);
+    assert.equal(forwarded.headers.cookie, "synara-bridge=bridge-fixture-0123456789");
+    assert.equal(forwarded.headers["x-synara-peer-route"], "hub");
+    assert.equal(forwarded.headers["x-synara-peer-target"], undefined);
+    assert.equal(forwarded.headers["x-synara-session-scope"], undefined);
+    const echo = once(ws, "message");
+    ws.send(Buffer.from([7, 8]), { binary: true });
+    assert.deepEqual([...(await echo)[0]], [7, 8]);
+    ws.close(1000);
+    await once(ws, "close");
+  },
+);
 
 test(
   "hub without a desktop pairs phones and proxies only configured peers with revocation",
