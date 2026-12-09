@@ -19,7 +19,8 @@ import { AutomationService } from "../../automation/Services/AutomationService";
 import { OrchestrationCommandReceiptRepository } from "../../persistence/Services/OrchestrationCommandReceipts";
 import { AutomationRepository } from "../../persistence/Services/AutomationRepository";
 import { makeExternalControlTools } from "../controlTools";
-import { makeTaskArtifactsTool } from "../taskArtifacts";
+import { makeReadTaskArtifactTool, makeTaskArtifactsTool } from "../taskArtifacts";
+import { ManagedAttachmentRepository } from "../../persistence/Services/ManagedAttachments";
 
 import { GitCore } from "../../git/Services/GitCore.ts";
 import { ServerConfig } from "../../config.ts";
@@ -772,6 +773,12 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
     waitTaskTool,
     readTaskTool,
     makeTaskArtifactsTool({ externalMcp, snapshot: snapshotQuery }),
+    makeReadTaskArtifactTool({
+      externalMcp,
+      snapshot: snapshotQuery,
+      attachmentsDir: serverConfig.attachmentsDir,
+      attachments: Option.getOrUndefined(yield* Effect.serviceOption(ManagedAttachmentRepository)),
+    }),
     ...makeExternalControlTools({
       externalMcp,
       snapshot: snapshotQuery,

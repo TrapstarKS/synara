@@ -468,6 +468,7 @@ describe("external MCP gateway stdio flow", () => {
           "synara_wait_for_task",
           "synara_read_task",
           "synara_list_task_artifacts",
+          "synara_read_task_artifact",
         ]);
         const readTaskProperties = listedTools.find((tool) => tool.name === "synara_read_task")
           ?.inputSchema.properties;
