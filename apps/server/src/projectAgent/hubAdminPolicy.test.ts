@@ -128,10 +128,14 @@ describe("classifyHubChange", () => {
     }
   });
 
-  it("lets the local owner apply anything except deleting a hub", () => {
+  it("lets the local owner apply anything except deleting or moving", () => {
     for (const change of allChanges) {
       expect(classify(principals.user, change)).toBe(
-        change.kind === "delete" ? "forbidden" : "direct",
+        change.kind === "delete"
+          ? "forbidden"
+          : change.kind === "move"
+            ? "needs-approval"
+            : "direct",
       );
     }
   });

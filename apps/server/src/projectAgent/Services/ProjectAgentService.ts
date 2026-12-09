@@ -1,5 +1,6 @@
 import type {
   HubConfigPatch,
+  HubMoveRequest,
   HubProposal,
   HubSpec,
   ProjectActivity,
@@ -81,6 +82,7 @@ export type ProposeHubChangeInput = {
 } & (
   | { readonly kind: "create"; readonly spec: HubSpec }
   | { readonly kind: "update"; readonly projectId: ProjectId; readonly patch: HubConfigPatch }
+  | { readonly kind: "move"; readonly move: HubMoveRequest }
 );
 
 export interface ProposeHubChangeResult {

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import {
   HubConfigPatch,
+  HubMoveRequest,
   HubSpec,
   ProjectAgentForgetInput,
   ProjectAgentGetOverviewInput,
@@ -568,6 +569,57 @@ export function makeProjectAgentTools(
       }).pipe(Effect.catch((error) => Effect.succeed(mcpToolResultError(errorText(error))))),
   };
 
+  const hubProposeMove: ToolEntry = {
+    requiredCapability: "thread:write",
+    requiresActiveTurn: true,
+    definition: {
+      name: "synara_hub_propose_move",
+      description:
+        'Coordinator only. Propose moving a queued work item out of your hub (kind "work-item": workItemId, fromProjectId, toProjectId) or a thread into another hub (kind "thread": threadId, toProjectId). Nothing moves until the owner accepts the proposal card; running work cannot move. Replaying requestId returns the same proposal.',
+      inputSchema: {
+        type: "object",
+        properties: {
+          requestId: { type: "string" },
+          kind: { type: "string", enum: ["work-item", "thread"] },
+          workItemId: { type: "string" },
+          fromProjectId: { type: "string" },
+          threadId: { type: "string" },
+          toProjectId: { type: "string" },
+        },
+        required: ["requestId", "kind", "toProjectId"],
+      },
+      annotations: { title: "Propose hub move", ...WRITE_TOOL_ANNOTATIONS },
+    },
+    handler: (args, context) =>
+      Effect.gen(function* () {
+        const principal = yield* resolvePrincipal(context.callerThreadId);
+        const { requestId } = yield* decodeInput(
+          Schema.Struct({ requestId: ProjectAgentRequestId }),
+          args,
+        );
+        const move = yield* decodeInput(HubMoveRequest, args);
+        const result = yield* projectAgent
+          .proposeHubChange(
+            {
+              kind: "move",
+              requestId,
+              callerThreadId: ThreadId.makeUnsafe(context.callerThreadId),
+              move,
+            },
+            principal,
+          )
+          .pipe(Effect.mapError((error) => new ToolInputError(error.message)));
+        if (result.proposal === null) {
+          return mcpToolResultError("The move was not turned into a proposal.");
+        }
+        return mcpToolResultJson({
+          proposalId: result.proposal.proposalId,
+          state: result.proposal.state,
+          message: "Review the hub proposal card in Synara.",
+        });
+      }).pipe(Effect.catch((error) => Effect.succeed(mcpToolResultError(errorText(error))))),
+  };
+
   return [
     getOverview,
     listTasks,
@@ -584,5 +636,6 @@ export function makeProjectAgentTools(
     hubList,
     hubProposeCreate,
     hubProposeUpdate,
+    hubProposeMove,
   ];
 }

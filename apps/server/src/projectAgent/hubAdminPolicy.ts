@@ -51,6 +51,9 @@ export function classifyHubChange(input: {
   const { principal, targetProjectId, change, remoteCaller } = input;
   if (principal.kind === "worker" || principal.kind === "group-member") return "forbidden";
   if (change.kind === "delete") return "forbidden";
+  // A move touches another hub's queue or links, so even the owner's own
+  // agent call becomes a proposal.
+  if (change.kind === "move") return "needs-approval";
   if (remoteCaller) return "needs-approval";
   if (canConfigureProject(principal)) return "direct";
   if (

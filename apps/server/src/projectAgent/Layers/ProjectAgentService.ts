@@ -30,6 +30,7 @@ import {
   PROVIDER_DISPLAY_NAMES,
   hubWorkItem,
   type HubConfigPatch,
+  type HubMoveRequest,
   type HubProposal,
   type OrchestrationCommand,
   type ProjectActivity,
@@ -161,6 +162,7 @@ import {
   type HubPatchKey,
 } from "../hubAdminPolicy.ts";
 import { gateProjectAgentServiceForStable, isServerGroupsEnabled } from "../groupsBetaGate.ts";
+import { makeHubWorkService } from "../hubWorkService.ts";
 import { cleanupGroupWorkspaceRoot } from "../../groupWorkspaceScaffold.ts";
 import {
   hashDocumentContent,
@@ -3043,6 +3045,55 @@ export const makeProjectAgentService = Effect.gen(function* () {
       expectedRevision: revision,
     }) as HubConfigPatch;
 
+  // Only the hub's own coordinator proposes a move; the owner still decides.
+  const proposedMoveError = (
+    move: HubMoveRequest,
+    principal: ProjectAgentPrincipal,
+  ): ProjectAgentServiceError | null => {
+    if (principal.kind !== "coordinator") {
+      return fail("Only a hub coordinator can propose a move between hubs.", "forbidden");
+    }
+    if (move.kind === "work-item" && !isCoordinatorPrincipal(principal, move.fromProjectId)) {
+      return fail("A coordinator can only move work out of its own hub.", "forbidden");
+    }
+    const fromProjectId = move.kind === "work-item" ? move.fromProjectId : principal.projectId;
+    if (move.toProjectId === fromProjectId) {
+      return fail("Choose a different hub as the move target.", "invalid");
+    }
+    return null;
+  };
+
+  // Applies an accepted move as the user through the existing move services,
+  // which replay by requestId.
+  const applyHubMove = (move: HubMoveRequest, requestId: string) =>
+    Effect.gen(function* () {
+      const user = { kind: "user" } as const;
+      if (move.kind === "thread") {
+        yield* impl.moveThreadToHub(
+          { requestId, threadId: move.threadId, toProjectId: move.toProjectId },
+          user,
+        );
+        return;
+      }
+      if (Option.isNone(hubWorkRepository)) {
+        return yield* Effect.fail(fail("Hub work is unavailable on this host.", "unconfigured"));
+      }
+      yield* makeHubWorkService({
+        repository: hubWorkRepository.value,
+        projectAgentRepository: repository,
+        projectAgentService: impl,
+        snapshotQuery,
+      }).moveQueuedWorkItem(
+        {
+          workItemId: move.workItemId,
+          fromProjectId: move.fromProjectId,
+          toProjectId: move.toProjectId,
+          requestId,
+        },
+        user,
+      );
+    });
+
   // A factual row in the caller's thread; the agent's own text is never echoed back.
   const postProposalRow = (
     proposal: HubProposal,
@@ -3949,11 +4000,18 @@ export const makeProjectAgentService = Effect.gen(function* () {
     proposeHubChange: (input, principal) =>
       Effect.gen(function* () {
         const proposals = yield* requireProposalRepository;
-        const targetProjectId = input.kind === "update" ? input.projectId : null;
+        const targetProjectId =
+          input.kind === "update"
+            ? input.projectId
+            : input.kind === "move"
+              ? input.move.toProjectId
+              : null;
         const units =
           input.kind === "create"
             ? [{ key: "create" as const, change: { kind: "create" as const } }]
-            : hubPatchChanges(input.patch);
+            : input.kind === "move"
+              ? [{ key: "move" as const, change: { kind: "move" as const } }]
+              : hubPatchChanges(input.patch);
         if (units.length === 0) {
           return yield* Effect.fail(fail("The hub change is empty.", "invalid"));
         }
@@ -3969,11 +4027,16 @@ export const makeProjectAgentService = Effect.gen(function* () {
         if (decided.some((unit) => unit.decision === "forbidden")) {
           return yield* Effect.fail(fail("This thread cannot change hub settings.", "forbidden"));
         }
-        const valuesError = proposedValuesError(
-          input.kind === "create" ? input.spec : input.patch,
-          serverConfig.groupsWorkspaceRoot,
-        );
-        if (valuesError !== null) return yield* Effect.fail(fail(valuesError, "invalid"));
+        if (input.kind === "move") {
+          const moveError = proposedMoveError(input.move, principal);
+          if (moveError !== null) return yield* Effect.fail(moveError);
+        } else {
+          const valuesError = proposedValuesError(
+            input.kind === "create" ? input.spec : input.patch,
+            serverConfig.groupsWorkspaceRoot,
+          );
+          if (valuesError !== null) return yield* Effect.fail(fail(valuesError, "invalid"));
+        }
         const directKeys = decided.filter((unit) => unit.decision === "direct").map((u) => u.key);
         const pendingKeys = decided
           .filter((unit) => unit.decision === "needs-approval")
@@ -3983,7 +4046,9 @@ export const makeProjectAgentService = Effect.gen(function* () {
         const requestKey = `${callerThreadId ?? "user"}:${input.requestId}`;
 
         let baseRevision: number | undefined;
-        if (input.kind === "create") {
+        if (input.kind === "move") {
+          // classifyHubChange never applies a move directly.
+        } else if (input.kind === "create") {
           if (directKeys.length > 0) {
             yield* impl.createHubFromSpec(input.spec, { requestId: input.requestId }, principal);
             return { appliedFields: ["create"], proposal: null };
@@ -4051,35 +4116,54 @@ export const makeProjectAgentService = Effect.gen(function* () {
                 proposal:
                   input.kind === "create"
                     ? { ...common, kind: "create", payload: input.spec }
-                    : {
-                        ...common,
-                        kind: "update",
-                        targetProjectId: input.projectId,
-                        payload: pickPatch(
-                          input.patch,
-                          pendingKeys as ReadonlyArray<HubPatchKey>,
-                          baseRevision ?? input.patch.expectedRevision,
-                        ),
-                      },
+                    : input.kind === "move"
+                      ? {
+                          ...common,
+                          kind: "move",
+                          targetProjectId: input.move.toProjectId,
+                          payload: input.move,
+                        }
+                      : {
+                          ...common,
+                          kind: "update",
+                          targetProjectId: input.projectId,
+                          payload: pickPatch(
+                            input.patch,
+                            pendingKeys as ReadonlyArray<HubPatchKey>,
+                            baseRevision ?? input.patch.expectedRevision,
+                          ),
+                        },
                 requestId: input.requestId,
                 expiresAt: new Date(
                   Date.parse(createdAt) + HUB_PROPOSAL_LIMITS.expiresAfterMs,
                 ).toISOString(),
               })
               .pipe(Effect.mapError(toServiceError("Failed to save the hub proposal.")));
-        const activityProjectId = targetProjectId ?? principalProjectId(principal);
-        if (created && activityProjectId !== null) {
-          yield* appendActivity({
-            projectId: activityProjectId,
-            kind: "proposal-created",
-            actorKind: principal.kind === "coordinator" ? "coordinator" : "system",
-            actorThreadId: callerThreadId,
-            goalId: null,
-            taskId: null,
-            source: null,
-            summary: `Hub proposal awaiting the owner: ${pendingKeys.join(", ")}.`,
-            createdAt,
-          });
+        // A move is audited in both hubs it touches.
+        const activityProjectIds = [
+          ...new Set(
+            [
+              targetProjectId ?? principalProjectId(principal),
+              input.kind === "move" && input.move.kind === "work-item"
+                ? input.move.fromProjectId
+                : null,
+            ].filter((projectId): projectId is ProjectId => projectId !== null),
+          ),
+        ];
+        if (created) {
+          for (const projectId of activityProjectIds) {
+            yield* appendActivity({
+              projectId,
+              kind: "proposal-created",
+              actorKind: principal.kind === "coordinator" ? "coordinator" : "system",
+              actorThreadId: callerThreadId,
+              goalId: null,
+              taskId: null,
+              source: null,
+              summary: `Hub proposal awaiting the owner: ${pendingKeys.join(", ")}.`,
+              createdAt,
+            });
+          }
         }
         // Deterministic ids, so a replay re-surfaces the row without duplicating it.
         if (proposal.state === "pending") {
@@ -4088,7 +4172,11 @@ export const makeProjectAgentService = Effect.gen(function* () {
             "created",
             input.kind === "create"
               ? `Create hub: ${input.spec.name}`
-              : `Change hub: ${pendingKeys.join(", ")}`,
+              : input.kind === "move"
+                ? input.move.kind === "work-item"
+                  ? "Move queued hub work to another hub"
+                  : "Move a thread to another hub"
+                : `Change hub: ${pendingKeys.join(", ")}`,
             true,
           );
         }
@@ -4138,8 +4226,6 @@ export const makeProjectAgentService = Effect.gen(function* () {
         let projectId = targetProjectId;
         if (input.resolution === "dismissed") {
           won = yield* mark("pending", "dismissed");
-        } else if (proposal.kind === "move") {
-          won = yield* mark("pending", "failed", "Moving work between hubs is not supported yet.");
         } else if (isStale) {
           won = yield* mark("pending", "failed", HUB_CHANGED_MESSAGE);
         } else {
@@ -4150,9 +4236,13 @@ export const makeProjectAgentService = Effect.gen(function* () {
                 ? impl
                     .createHubFromSpec(proposal.payload, { requestId }, principal)
                     .pipe(Effect.map((overview) => overview.projectId))
-                : applyHubPatch(targetProjectId!, proposal.payload, requestId).pipe(
-                    Effect.as(targetProjectId),
-                  ),
+                : proposal.kind === "move"
+                  ? applyHubMove(proposal.payload, requestId).pipe(
+                      Effect.as(proposal.payload.toProjectId),
+                    )
+                  : applyHubPatch(targetProjectId!, proposal.payload, requestId).pipe(
+                      Effect.as(targetProjectId),
+                    ),
             );
             if (applied._tag === "Success") {
               projectId = applied.value;
@@ -4172,9 +4262,17 @@ export const makeProjectAgentService = Effect.gen(function* () {
         }
         const resolved = yield* load;
         if (!won) return resolved;
-        if (projectId !== null) {
-          yield* appendActivity({
+        const resolvedProjectIds = new Set(
+          [
             projectId,
+            proposal.kind === "move" && proposal.payload.kind === "work-item"
+              ? proposal.payload.fromProjectId
+              : null,
+          ].filter((id): id is ProjectId => id !== null),
+        );
+        for (const resolvedProjectId of resolvedProjectIds) {
+          yield* appendActivity({
+            projectId: resolvedProjectId,
             kind: "proposal-resolved",
             actorKind: "user",
             actorThreadId: null,

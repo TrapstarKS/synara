@@ -59,7 +59,7 @@ describe("project agent tool surface", () => {
       expect(tool?.requiredCapability).toBe(capability);
       expect(tool?.requiresActiveTurn).toBe(activeTurn);
     }
-    expect(tools.length).toBe(15);
+    expect(tools.length).toBe(16);
   });
 
   it("declares the documented inputs for each new tool", () => {
@@ -217,6 +217,76 @@ describe("project agent tool surface", () => {
     expect(calls).toEqual([
       expect.objectContaining({ kind: "create", requestId: "r", remoteCaller: true }),
     ]);
+  });
+  it("propose_move always needs approval", async () => {
+    const tool = byName.get("synara_hub_propose_move");
+    expect(tool?.requiredCapability).toBe("thread:write");
+    expect(tool?.requiresActiveTurn).toBe(true);
+
+    // Even the owner's own principal cannot apply a move directly; workers are refused.
+    const hubA = ProjectId.makeUnsafe("hub-a");
+    const thread = ThreadId.makeUnsafe("thread-1");
+    const decide = (principal: Parameters<typeof classifyHubChange>[0]["principal"]) =>
+      classifyHubChange({
+        principal,
+        targetProjectId: hubA,
+        change: { kind: "move" },
+        remoteCaller: false,
+      });
+    expect(decide({ kind: "user" })).toBe("needs-approval");
+    expect(decide({ kind: "coordinator", threadId: thread, projectId: hubA })).toBe(
+      "needs-approval",
+    );
+    expect(decide({ kind: "worker", threadId: thread, projectId: hubA, taskId: null })).toBe(
+      "forbidden",
+    );
+
+    const calls: unknown[] = [];
+    const service = {
+      ...stubService,
+      proposeHubChange: (input: unknown) => {
+        calls.push(input);
+        return Effect.succeed({
+          appliedFields: [],
+          proposal: { proposalId: "hub-proposal-1", state: "pending" },
+        });
+      },
+    } as unknown as ProjectAgentServiceShape;
+    const moveTool = makeProjectAgentTools({ projectAgent: service }).find(
+      (entry) => entry.definition.name === "synara_hub_propose_move",
+    )!;
+    const context = { callerThreadId: "thread-1" } as unknown as ToolContext;
+    const result = await Effect.runPromise(
+      moveTool.handler(
+        {
+          requestId: "r1",
+          kind: "work-item",
+          workItemId: "work-1",
+          fromProjectId: "hub-a",
+          toProjectId: "hub-b",
+        },
+        context,
+      ),
+    );
+    expect(JSON.stringify(result)).toContain("hub-proposal-1");
+    expect(calls).toEqual([
+      {
+        kind: "move",
+        requestId: "r1",
+        callerThreadId: "thread-1",
+        move: {
+          kind: "work-item",
+          workItemId: "work-1",
+          fromProjectId: "hub-a",
+          toProjectId: "hub-b",
+        },
+      },
+    ]);
+    const missing = await Effect.runPromise(
+      moveTool.handler({ requestId: "r2", kind: "thread", toProjectId: "hub-b" }, context),
+    );
+    expect(JSON.stringify(missing)).toContain("Invalid tool input");
+    expect(calls).toHaveLength(1);
   });
 });
 
