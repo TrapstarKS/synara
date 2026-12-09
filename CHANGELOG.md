@@ -1,5 +1,9 @@
 # Changelog
 
+## [Unreleased]
+
+- Orchestra mode: pick a **Worker** (provider, model and effort) beside the model picker, and the thread's model can hand bounded tasks to it with `synara_delegate`. The worker gets only the brief, runs in the orchestrator's access mode (never wider), and cannot delegate further. At most 2 workers run at once and 4 delegations follow each of your messages. Results return inline or when the worker ends, once, as untrusted data of up to 16,000 bytes, with the worker's model and reported usage. Failed, interrupted, cancelled and blocked workers are reported with their state and link, and stopping the orchestrator stops its workers. New chats start with your last worker choice, also editable in Settings → General. See [Orchestra mode](docs/core-concepts.md#orchestra-mode).
+
 ## [1.0.51] — 2026-11-29
 
 - Picking the auto-compact window that matches your Settings default (for example 400k) no longer snaps back to 200k in the composer, and new messages use it.
