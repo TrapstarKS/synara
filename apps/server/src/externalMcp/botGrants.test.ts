@@ -43,6 +43,17 @@ const outcome = (
 };
 
 describe("assertBotWriteGrant", () => {
+  it("treats a missing decisions grant as off and an on grant as granted (DEC-21)", () => {
+    const on = { state: "on", expiresAt: null } as const;
+    expect(
+      outcome(callerWith([{ projectId: "abc", writeGrants: allOff }]), "decisions", "abc"),
+    ).toBe("write_denied");
+    const granted = callerWith([{ projectId: "abc", writeGrants: { ...allOff, decisions: on } }]);
+    expect(outcome(granted, "decisions", "abc")).toBe("granted");
+    expect(outcome(granted, "decisions", "aws")).toBe("write_denied");
+    expect(outcome({ caller: null }, "decisions", "abc")).toBe("granted");
+  });
+
   it("leaves behavior unchanged without a verified caller", () => {
     for (const group of ["tasks", "interrupt", "automations", "memory"] as const) {
       expect(outcome({ caller: null }, group, "project-abc")).toBe("granted");

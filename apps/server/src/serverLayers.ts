@@ -349,6 +349,8 @@ export function makeServerRuntimeServicesLayer(
     // Signs the opaque pagination cursors of external tools.
     Layer.provideMerge(ServerSecretStoreLive),
     Layer.provideMerge(mindServiceLayer),
+    // Bots decide through the same resolvers and audit as agents (DEC-21).
+    Layer.provideMerge(decisionServiceLayer),
   );
   // Owner-managed push destinations behind the owner-only WS RPCs (BOT-37).
   const pushDestinationsLayer = PushDestinationsLive.pipe(

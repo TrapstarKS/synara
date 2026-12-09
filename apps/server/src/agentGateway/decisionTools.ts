@@ -10,7 +10,10 @@ import { Effect, Schema, SchemaIssue } from "effect";
 import { tokensCostNanoUsd } from "../decisions/adapters/http.ts";
 import { JEV_DEFAULT_PRICE_PER_M_INPUT } from "../decisions/adapters/jev.ts";
 import { resolverSupportsType } from "../decisions/resolution.ts";
-import type { DecisionRepositoryShape } from "../decisions/Services/DecisionRepository.ts";
+import type {
+  DecisionRepositoryShape,
+  DecisionResolverRecord,
+} from "../decisions/Services/DecisionRepository.ts";
 import {
   DecisionResolutionError,
   type DecideHooks,
@@ -79,32 +82,40 @@ const decodeDecisionId = Schema.decodeUnknownEffect(DecisionId);
 const toolError = (code: string, message: string) => new GatewayToolError(code, message);
 const refuse = (code: string, message: string) => Effect.fail(toolError(code, message));
 
-const resultEnvelope = (result: DecisionResult, extra: Record<string, unknown> = {}) =>
+export const decisionResultEnvelope = (
+  result: DecisionResult,
+  extra: Record<string, unknown> = {},
+  pendingMessage: string = PENDING_MESSAGE,
+) =>
   mcpToolResultJson({
     decision: result,
     ...(result.status === "pending"
-      ? { status: "pending", decisionId: result.decisionId, message: PENDING_MESSAGE }
+      ? { status: "pending", decisionId: result.decisionId, message: pendingMessage }
       : {}),
     ...extra,
     note: UNTRUSTED_DECISION_NOTE,
   });
 
-const decideEnvelope = (decided: DecideResult) =>
-  resultEnvelope(decided.result, {
-    ...(decided.duplicate ? { duplicate: true } : {}),
-    ...(decided.attempts.length > 0
-      ? {
-          attempts: decided.attempts.map((attempt) => ({
-            resolverId: attempt.resolverId,
-            kind: attempt.kind,
-            outcome: attempt.outcome,
-            ...(attempt.reason === undefined ? {} : { reason: attempt.reason }),
-          })),
-        }
-      : {}),
-  });
+export const decisionDecideEnvelope = (decided: DecideResult, pendingMessage?: string) =>
+  decisionResultEnvelope(
+    decided.result,
+    {
+      ...(decided.duplicate ? { duplicate: true } : {}),
+      ...(decided.attempts.length > 0
+        ? {
+            attempts: decided.attempts.map((attempt) => ({
+              resolverId: attempt.resolverId,
+              kind: attempt.kind,
+              outcome: attempt.outcome,
+              ...(attempt.reason === undefined ? {} : { reason: attempt.reason }),
+            })),
+          }
+        : {}),
+    },
+    pendingMessage,
+  );
 
-const asToolResult = (
+export const asDecisionToolResult = (
   effect: Effect.Effect<McpToolCallResult, unknown>,
 ): Effect.Effect<McpToolCallResult> =>
   effect.pipe(
@@ -137,7 +148,7 @@ const optionSchema = {
 };
 
 // Flat on purpose so every provider accepts it; the strict decode happens in the handler.
-const DECIDE_INPUT_SCHEMA = {
+export const DECIDE_INPUT_SCHEMA = {
   type: "object",
   properties: {
     question: { type: "string", maxLength: 2_000 },
@@ -180,6 +191,24 @@ const DECIDE_INPUT_SCHEMA = {
   required: ["question", "spec"],
   additionalProperties: false,
 } as const;
+
+/** The resolver list a caller may use, without config or secrets. */
+export const describeDecisionResolvers = (
+  resolvers: ReadonlyArray<Pick<DecisionResolverRecord, "resolverId" | "name" | "kind" | "config">>,
+) =>
+  mcpToolResultJson({
+    resolvers: resolvers.map((resolver) => ({
+      resolverId: resolver.resolverId,
+      name: resolver.name,
+      kind: resolver.kind,
+      types: DECISION_TYPES.filter((type) => resolverSupportsType(resolver.kind, type)),
+      approxCostUsd: approximateDecisionCostUsd(resolver.config),
+    })),
+  });
+
+export const decodeDecisionRequestInput = decodeInput;
+export const decodeDecisionIdArgument = decodeDecisionId;
+export const formatDecisionIssue = formatIssue;
 
 export function makeDecisionTools(deps: DecisionToolDependencies): readonly ToolEntry[] {
   const requireRequester = (context: ToolContext) =>
@@ -225,22 +254,14 @@ export function makeDecisionTools(deps: DecisionToolDependencies): readonly Tool
       annotations: { title: "List decision resolvers", ...READ_ONLY_TOOL_ANNOTATIONS },
     },
     handler: (_args, context) =>
-      asToolResult(
+      asDecisionToolResult(
         Effect.gen(function* () {
           const requester = yield* requireRequester(context);
           const resolvers = yield* grantedResolvers(requester);
           if (resolvers.length === 0) {
             return yield* refuse("not_granted", "No decision resolver is granted to this thread.");
           }
-          return mcpToolResultJson({
-            resolvers: resolvers.map((resolver) => ({
-              resolverId: resolver.resolverId,
-              name: resolver.name,
-              kind: resolver.kind,
-              types: DECISION_TYPES.filter((type) => resolverSupportsType(resolver.kind, type)),
-              approxCostUsd: approximateDecisionCostUsd(resolver.config),
-            })),
-          });
+          return describeDecisionResolvers(resolvers);
         }),
       ),
   };
@@ -257,7 +278,7 @@ export function makeDecisionTools(deps: DecisionToolDependencies): readonly Tool
       annotations: { title: "Decide", ...WRITE_TOOL_ANNOTATIONS, openWorldHint: true },
     },
     handler: (args, context) =>
-      asToolResult(
+      asDecisionToolResult(
         Effect.gen(function* () {
           if (context.remoteCaller) {
             return yield* refuse(
@@ -276,7 +297,7 @@ export function makeDecisionTools(deps: DecisionToolDependencies): readonly Tool
             input,
             deps.onHumanPending ? { onHumanPending: deps.onHumanPending } : undefined,
           );
-          return decideEnvelope(decided);
+          return decisionDecideEnvelope(decided);
         }),
       ),
   };
@@ -296,7 +317,7 @@ export function makeDecisionTools(deps: DecisionToolDependencies): readonly Tool
       annotations: { title: "Get a decision", ...READ_ONLY_TOOL_ANNOTATIONS },
     },
     handler: (args, context) =>
-      asToolResult(
+      asDecisionToolResult(
         Effect.gen(function* () {
           const requester = yield* requireRequester(context);
           const decisionId = yield* decodeDecisionId(args.decisionId).pipe(
@@ -307,7 +328,7 @@ export function makeDecisionTools(deps: DecisionToolDependencies): readonly Tool
           if (record === null || record.projectId !== requester.projectId) {
             return yield* refuse("not_found", `Decision ${decisionId} was not found.`);
           }
-          return resultEnvelope(yield* deps.resolution.resultOf(record));
+          return decisionResultEnvelope(yield* deps.resolution.resultOf(record));
         }),
       ),
   };

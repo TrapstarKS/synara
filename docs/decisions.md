@@ -176,7 +176,18 @@ verify(request, secret):
 
 ## Bots
 
-The **Bound bots** grant is stored with each resolver, but bots cannot ask decisions
-yet: the decision tools are offered only to agents in Synara threads. Bot support will
-need a decisions capability on the bot's connection, a project link and that grant;
-until it ships, a bot's connection does not list the tools. See [Bots and connected services](bots.md).
+Bots on the [external MCP](external-mcp.md#tools-for-linked-bots) get the same three tools.
+A bot has no thread, so every call names a `projectId`. A call goes through when:
+
+1. the integration, narrowed to the calling agent's bindings, holds `decisions:use`;
+2. the project is inside the integration's grant and the agent's bindings
+   (otherwise `project_denied`);
+3. with bot identity on, the agent's binding in that project has the `decisions` grant on
+   (otherwise `write_denied`). Without bot identity, the integration's capability is enough;
+4. a resolver in the project has **Bound bots** on (otherwise `not_granted`).
+
+The request is audited with the calling agent's id. No person sees a card for a bot's
+decision, so the chain skips the human step and `onTimeout` settles it; poll
+`synara_get_decision` for a stored decision. The `decisions:use` box in the external MCP
+settings and the `decisions` switch on a bot link are not in the app yet, so the owner cannot
+turn them on from the UI.

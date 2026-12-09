@@ -42,6 +42,8 @@ export const ExternalMcpCapability = Schema.Literals([
   "library:read",
   "instructions:read",
   "events:ack",
+  // Typed decisions through the owner's resolvers (DEC-21).
+  "decisions:use",
 ]);
 export type ExternalMcpCapability = typeof ExternalMcpCapability.Type;
 
@@ -298,6 +300,8 @@ export const ExternalMcpBotWriteGrants = Schema.Struct({
   automations: ExternalMcpBotWriteGrant,
   memory: ExternalMcpBotWriteGrant,
   publish: Schema.optional(ExternalMcpBotPublishGrant),
+  // Asking decisions in the bound project (DEC-21). Absent means off.
+  decisions: Schema.optional(ExternalMcpBotWriteGrant),
 }).annotate({ parseOptions: { onExcessProperty: "error" } });
 export type ExternalMcpBotWriteGrants = typeof ExternalMcpBotWriteGrants.Type;
 

@@ -48,6 +48,10 @@ import { OrchestrationEventStore } from "../../persistence/Services/Orchestratio
 import { makeExternalProjectDocsTools } from "../../agentGateway/projectDocs";
 import { ProjectAgentService } from "../../projectAgent/Services/ProjectAgentService";
 import { makeExternalMemoryTools } from "../memoryExternal";
+import { makeExternalDecisionTools } from "../decisionsExternal.ts";
+import { DecisionRepository } from "../../decisions/Services/DecisionRepository.ts";
+import { DecisionResolution } from "../../decisions/Services/DecisionResolution.ts";
+import { DecisionService } from "../../decisions/Services/DecisionService.ts";
 import { MindService } from "../../mind/Services/MindService";
 
 import { GitCore } from "../../git/Services/GitCore.ts";
@@ -294,6 +298,9 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
     yield* Effect.serviceOption(AutomationRepository),
   );
   const projectAgent = Option.getOrUndefined(yield* Effect.serviceOption(ProjectAgentService));
+  const decisionResolution = Option.getOrUndefined(yield* Effect.serviceOption(DecisionResolution));
+  const decisionRepository = Option.getOrUndefined(yield* Effect.serviceOption(DecisionRepository));
+  const decisionService = Option.getOrUndefined(yield* Effect.serviceOption(DecisionService));
 
   yield* recoverInterruptedAgentGatewayOperations({
     operationRepository: {
@@ -1095,6 +1102,18 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
     }),
     ...(projectAgent ? makeExternalProjectDocsTools({ externalMcp, projectAgent }) : []),
     ...(mindService ? makeExternalMemoryTools({ externalMcp, mindService }) : []),
+    // Always listed for `decisions:use`; without the decision services a call is `unavailable`.
+    ...makeExternalDecisionTools({
+      externalMcp,
+      decisions:
+        decisionResolution && decisionRepository && decisionService
+          ? {
+              resolution: decisionResolution,
+              repository: decisionRepository,
+              service: decisionService,
+            }
+          : null,
+    }),
   ];
   const toolsByName = new Map(tools.map((tool) => [tool.definition.name, tool]));
 
