@@ -18,7 +18,7 @@ import {
   type ThreadId,
 } from "@synara/contracts";
 import { desktopFlavorFromBundleId } from "@synara/shared/betaFeatures";
-import { Effect, ServiceMap } from "effect";
+import { Duration, Effect, Fiber, ServiceMap } from "effect";
 
 import packageJson from "../package.json" with { type: "json" };
 
@@ -91,6 +91,8 @@ export interface DesktopUpdateActiveWork {
   readonly busy: boolean;
   // Absent when the read failed; busy is then true without a trustworthy count.
   readonly activeThreadCount?: number;
+  // Chats to record for resume when an install interrupts running work.
+  readonly activeThreadIds?: ReadonlyArray<ThreadId>;
 }
 
 // Counts chats with projected work or a queued turn; non-thread work only affects busy.
@@ -101,13 +103,13 @@ export function readDesktopUpdateActiveWork(input: {
   readonly providerWork: Effect.Effect<boolean>;
 }): Effect.Effect<DesktopUpdateActiveWork> {
   return Effect.gen(function* () {
-    const active = new Set<string>(input.queuedThreadIds);
+    const active = new Set<ThreadId>(input.queuedThreadIds as ReadonlyArray<ThreadId>);
     for (const thread of input.threads) {
       if (hasDesktopUpdateThreadWork(thread)) active.add(thread.id);
     }
     const activeThreadCount = active.size;
     const busy = activeThreadCount > 0 || input.hasOtherWork || (yield* input.providerWork);
-    return { busy, activeThreadCount };
+    return { busy, activeThreadCount, activeThreadIds: [...active] };
   });
 }
 
@@ -147,8 +149,35 @@ function serverFlavor(): MaintenanceInventory["flavor"] {
   return flavor === "development" || flavor === "unknown" ? "production" : flavor;
 }
 
+// Same bound as the web quit wait (QUIT_RESUME_PREPARE_TIMEOUT_MS), which the server cannot import.
+export const DESKTOP_UPDATE_RESUME_PREPARE_TIMEOUT_MS = 1500;
+export const DESKTOP_UPDATE_RESUME_PROMPT =
+  "Synara restarted to install an update while this chat was still running. Continue where you left off.";
+
+// Records the chats for resume (and interrupts them); resolves with the recorded ids.
+export type DesktopUpdateResumePreparer = (input: {
+  readonly threadIds: ReadonlyArray<ThreadId>;
+  readonly continuationPrompt: string;
+}) => Effect.Effect<{ readonly recordedThreadIds: ReadonlyArray<ThreadId> }, unknown>;
+
 function serverPlatform(): MaintenanceInventory["platform"] {
   return process.platform === "darwin" || process.platform === "win32" ? process.platform : "linux";
+}
+
+// Detached so a timeout leaves a late write to the abandon sweep instead of interrupting it mid-write.
+function prepareResumeBounded(
+  prepareResume: DesktopUpdateResumePreparer,
+  threadIds: ReadonlyArray<ThreadId>,
+) {
+  return Effect.gen(function* () {
+    if (threadIds.length === 0) return { recordedThreadIds: [] };
+    const fiber = yield* Effect.forkDetach(
+      prepareResume({ threadIds, continuationPrompt: DESKTOP_UPDATE_RESUME_PROMPT }),
+    );
+    return yield* Fiber.join(fiber).pipe(
+      Effect.timeout(Duration.millis(DESKTOP_UPDATE_RESUME_PREPARE_TIMEOUT_MS)),
+    );
+  }).pipe(Effect.catchCause(() => Effect.succeed(undefined)));
 }
 
 export function makeDesktopUpdateRpcHandlers<E, R, PR = never>(
@@ -158,6 +187,7 @@ export function makeDesktopUpdateRpcHandlers<E, R, PR = never>(
     never,
     PR
   > = Effect.succeed([]),
+  prepareResume?: DesktopUpdateResumePreparer,
 ) {
   const activeWork = readActiveWork.pipe(
     Effect.catch(() => Effect.succeed<DesktopUpdateActiveWork>({ busy: true })),
@@ -231,10 +261,34 @@ export function makeDesktopUpdateRpcHandlers<E, R, PR = never>(
           }),
         );
       }
-      if (!current.supported || (input.action === "install" && current.busy))
+      const interrupt = input.action === "install" && input.interruptRunning === true;
+      if (!current.supported || (input.action === "install" && current.busy && !interrupt))
         return { accepted: false, status: current };
-      // The parent status round trip may overlap a turn start; re-read immediately before commit.
-      if (input.action === "install" && (yield* busy)) {
+      let resume: { interrupted: boolean; resumable: number } | undefined;
+      if (interrupt) {
+        // Fresh read: the record must cover work that started during the status round trip.
+        const work = yield* activeWork;
+        resume = { interrupted: work.busy, resumable: 0 };
+        if (work.busy) {
+          const threadIds = work.activeThreadIds ?? [];
+          // A failed read has no ids to record; never interrupt chats that cannot resume.
+          const prepared =
+            prepareResume && (threadIds.length > 0 || work.activeThreadCount === 0)
+              ? yield* prepareResumeBounded(prepareResume, threadIds)
+              : undefined;
+          if (!prepared) {
+            return yield* Effect.fail(
+              new WsRpcError({
+                code: "resume_prepare_failed",
+                message: "Synara could not save running chats for resume, so it did not restart.",
+              }),
+            );
+          }
+          resume.resumable = prepared.recordedThreadIds.length;
+        }
+        // UPD-15 inserts its backup here, after the record and before the install IPC.
+      } else if (input.action === "install" && (yield* busy)) {
+        // The parent status round trip may overlap a turn start; re-read immediately before commit.
         return {
           accepted: false,
           status: {
@@ -258,7 +312,11 @@ export function makeDesktopUpdateRpcHandlers<E, R, PR = never>(
           }),
         );
       }
-      return { ...result, status: { ...result.status, busy: current.busy || result.status.busy } };
+      return {
+        ...result,
+        ...resume,
+        status: { ...result.status, busy: current.busy || result.status.busy },
+      };
     });
   // Same authority and busy read as status; a failed count read reports one active thread.
   const inventory = Effect.gen(function* () {
