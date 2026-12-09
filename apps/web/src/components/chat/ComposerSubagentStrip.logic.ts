@@ -8,7 +8,7 @@
 // Exports: deriveComposerSubagentStripItems, toSubagentStripItem,
 // mergeSubagentSnapshots, and the row types
 
-import { ThreadId, type TurnId } from "@synara/contracts";
+import { type ProviderKind, ThreadId, type TurnId } from "@synara/contracts";
 import { t } from "~/i18n";
 
 import type { WorkLogEntry, WorkLogSubagent } from "../../session-logic";
@@ -35,6 +35,14 @@ export interface ComposerSubagentStripItem {
   fullLabel: string;
   role: string | null;
   modelLabel: string | undefined;
+  // Tooltip parts, each from the child alone (see buildSubagentTooltipModel).
+  provider?: ProviderKind | undefined;
+  model?: string | undefined;
+  effortLabel?: string | undefined;
+  speed?: "fast" | "ultrafast" | undefined;
+  cwd?: string | undefined;
+  branch?: string | undefined;
+  latestUpdate?: string | undefined;
   statusLabel: string | undefined;
   statusKind: SubagentStatusKind | null;
   isActive: boolean;
@@ -76,6 +84,10 @@ export function mergeSubagentSnapshots(
     role: next.role ?? previous.role,
     model: next.model ?? previous.model,
     effort: next.effort ?? previous.effort,
+    provider: next.provider ?? previous.provider,
+    speed: next.speed ?? previous.speed,
+    cwd: next.cwd ?? previous.cwd,
+    branch: next.branch ?? previous.branch,
     background: next.background ?? previous.background,
     prompt: next.prompt ?? previous.prompt,
     title: next.title ?? previous.title,
@@ -170,6 +182,13 @@ export function toSubagentStripItem(
     role: presentation.role,
     modelLabel:
       modelLabel && effortLabel ? `${modelLabel} · ${effortLabel}` : (modelLabel ?? effortLabel),
+    provider: subagent.provider,
+    model: modelLabel,
+    effortLabel,
+    speed: subagent.speed,
+    cwd: subagent.cwd,
+    branch: subagent.branch,
+    latestUpdate: subagent.latestUpdate,
     statusLabel,
     statusKind,
     isActive: statusKind === "running",

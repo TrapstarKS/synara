@@ -2350,6 +2350,16 @@ function persistedSubagentEffort(selection: ModelSelection): string | undefined 
   return undefined;
 }
 
+function persistedSubagentSpeed(selection: ModelSelection): "fast" | "ultrafast" | undefined {
+  const options = selection.options as
+    | { fastMode?: boolean; ultrafastMode?: boolean; serviceTier?: string }
+    | undefined;
+  if (options?.fastMode !== true) return undefined;
+  return options.ultrafastMode === true || options.serviceTier === "ultrafast"
+    ? "ultrafast"
+    : "fast";
+}
+
 function persistedSubagentToWorkLogSubagent(
   thread: Thread,
   parentThreadId: ThreadIdType,
@@ -2599,7 +2609,13 @@ export function enrichSubagentWorkEntries(
           parentSelection.model !== selection.model
         ) {
           nextSubagent.model = selection.model;
+          const speed = persistedSubagentSpeed(selection);
+          if (speed) nextSubagent.speed = speed;
         }
+        nextSubagent.provider = selection.provider;
+        const cwd = matchedThread.worktreePath ?? matchedThread.workingDirectory;
+        if (cwd) nextSubagent.cwd = cwd;
+        if (matchedThread.branch) nextSubagent.branch = matchedThread.branch;
         // The receipt's declared effort wins over the projected selection.
         const effort = subagent.effort ?? persistedSubagentEffort(selection);
         if (effort) nextSubagent.effort = effort;

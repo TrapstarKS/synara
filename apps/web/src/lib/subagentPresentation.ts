@@ -8,8 +8,11 @@ import {
   isWorkerTierSubagentRole,
   resolveSubagentIdentityFromDirectory,
 } from "@synara/shared/subagents";
+import { PROVIDER_DISPLAY_NAMES } from "@synara/contracts";
+import { markdownToPlainText, truncatePlainText } from "@synara/shared/markdownPlainText";
 import { formatModelDisplayName } from "@synara/shared/model";
 import { t } from "~/i18n";
+import type { ComposerSubagentStripItem } from "../components/chat/ComposerSubagentStrip.logic";
 
 const SUBAGENT_ACCENT_PALETTE = [
   "#b84e44",
@@ -586,4 +589,41 @@ export function subagentStatusDotClassName(
     default:
       return "bg-muted-foreground/25";
   }
+}
+
+const SUBAGENT_TOOLTIP_ACTIVITY_MAX_LENGTH = 160;
+
+export interface SubagentTooltipModel {
+  provider?: string;
+  model?: string;
+  effort?: string;
+  speed?: "fast" | "ultrafast";
+  status?: string;
+  cwd?: string;
+  branch?: string;
+  latestActivity?: string;
+}
+
+type SubagentTooltipSource = Pick<
+  ComposerSubagentStripItem,
+  "provider" | "model" | "effortLabel" | "speed" | "statusLabel" | "cwd" | "branch" | "latestUpdate"
+>;
+
+// The strip row's hover content. Every field comes from the child alone (the
+// item's effort and speed never fall back to the parent); absent fields are
+// omitted, and the latest activity is one line of capped plain text.
+export function buildSubagentTooltipModel(item: SubagentTooltipSource): SubagentTooltipModel {
+  const activity = item.latestUpdate ? markdownToPlainText(item.latestUpdate).trim() : "";
+  return {
+    ...(item.provider ? { provider: PROVIDER_DISPLAY_NAMES[item.provider] } : {}),
+    ...(item.model ? { model: item.model } : {}),
+    ...(item.effortLabel ? { effort: item.effortLabel } : {}),
+    ...(item.speed ? { speed: item.speed } : {}),
+    ...(item.statusLabel ? { status: item.statusLabel } : {}),
+    ...(item.cwd ? { cwd: item.cwd } : {}),
+    ...(item.branch ? { branch: item.branch } : {}),
+    ...(activity
+      ? { latestActivity: truncatePlainText(activity, SUBAGENT_TOOLTIP_ACTIVITY_MAX_LENGTH) }
+      : {}),
+  };
 }

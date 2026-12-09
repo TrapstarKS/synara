@@ -372,6 +372,12 @@ export interface WorkLogSubagent {
   role?: string | undefined;
   model?: string | undefined;
   effort?: string | undefined;
+  // From the child's own thread: provider and workspace always; speed only
+  // once the child's selection is its own, never the parent's projection.
+  provider?: ProviderKind | undefined;
+  speed?: "fast" | "ultrafast" | undefined;
+  cwd?: string | undefined;
+  branch?: string | undefined;
   background?: boolean | undefined;
   prompt?: string | undefined;
   rawStatus?: string | undefined;
