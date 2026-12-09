@@ -791,6 +791,28 @@ describe("deriveWorkLogEntries", () => {
     expect(entry?.detail).toBe("abc123def456");
   });
 
+  it("labels the loop guard stop as an error row", () => {
+    const entries = deriveWorkLogEntries(
+      [
+        makeActivity({
+          id: "loop-stop",
+          kind: "runtime.warning",
+          tone: "error",
+          summary: "Loop stopped",
+          payload: {
+            message: "Synara stopped this turn.",
+            nativeEventType: "synara.loop-guard/stopped",
+          },
+        }),
+      ],
+      undefined,
+    );
+    const entry = entries.find((candidate) => candidate.id === "loop-stop");
+    expect(entry?.label).toBe("Loop stopped: the same action kept failing");
+    expect(entry?.detail).toBe("Synara stopped this turn.");
+    expect(entry?.tone).toBe("error");
+  });
+
   it("hides persisted Pi unsupported-UI warnings but keeps extension notifications", () => {
     const entries = deriveWorkLogEntries(
       [

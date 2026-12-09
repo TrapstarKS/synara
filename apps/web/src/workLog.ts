@@ -573,6 +573,9 @@ export function isMissingCheckpointBaselineActivity(
 // Pi unsupported-UI notices are log-only now; hide the rows old hosts stored.
 // Extension notifications themselves (mode changes, saved settings) stay visible.
 const PI_UNSUPPORTED_UI_WARNING = /^Pi extension UI API '[^']+' is not supported in Synara yet\.$/;
+// Mirrors REPEATED_FAILURE_STOP_NATIVE_EVENT_TYPE in apps/server/src/provider/repeatedFailureGuard.ts.
+const REPEATED_FAILURE_STOP_NATIVE_EVENT_TYPE = "synara.loop-guard/stopped";
+
 function isLogOnlyPiWarning(activity: OrchestrationThreadActivity): boolean {
   if (activity.kind !== "runtime.warning") return false;
   return PI_UNSUPPORTED_UI_WARNING.test(asTrimmedString(asRecord(activity.payload)?.message) ?? "");
@@ -2230,6 +2233,15 @@ function toDerivedWorkLogEntry(activity: OrchestrationThreadActivity): DerivedWo
       entry.label = "Provider retrying";
       entry.labelTranslation = { message: "chat:providerRetrying" };
     }
+  }
+  // The server's loop guard stopped the turn after its note was ignored (FAST-16).
+  if (
+    activity.kind === "runtime.warning" &&
+    nativeEventType === REPEATED_FAILURE_STOP_NATIVE_EVENT_TYPE
+  ) {
+    entry.label = "Loop stopped: the same action kept failing";
+    entry.labelTranslation = { message: "chat:loopGuardStopped" };
+    entry.tone = "error";
   }
   // A Claude Monitor event wakes the agent like a finished background task, so
   // it gets the same standalone row that marks where the new response starts.

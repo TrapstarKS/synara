@@ -692,6 +692,7 @@
   "continueInANewThread": "在新对话中继续",
   "grantThesePermissions": "授予这些权限？",
   "handOffToNewWorktree": "移交到新 worktree",
+  "loopGuardStopped": "循环已停止：同一操作反复失败",
   "monitorFailed": "监控{{value0}}失败",
   "orTypeYourOwnAnswer": "或输入你自己的回答…",
   "showAllRows": "显示全部 {{value0}} 行",

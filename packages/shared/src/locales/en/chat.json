@@ -609,6 +609,7 @@
   "proposedPlan_downloadToFolder": "Download to .plan folder",
   "grantThesePermissions": "Grant these permissions?",
   "handOffToNewWorktree": "Hand off to new worktree",
+  "loopGuardStopped": "Loop stopped: the same action kept failing",
   "monitorFailed": "Monitor{{value0}} failed",
   "orTypeYourOwnAnswer": "Or type your own answer…",
   "queuedActions_queuedActions": "Queued follow-up actions",

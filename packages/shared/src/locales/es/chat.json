@@ -609,6 +609,7 @@
   "proposedPlan_downloadToFolder": "Descargar en la carpeta .plan",
   "grantThesePermissions": "¿Conceder estos permisos?",
   "handOffToNewWorktree": "Traspasar a un worktree nuevo",
+  "loopGuardStopped": "Bucle detenido: la misma acción seguía fallando",
   "monitorFailed": "Monitor{{value0}} fallido",
   "orTypeYourOwnAnswer": "O escribe tu propia respuesta…",
   "queuedActions_queuedActions": "Acciones de seguimiento en cola",
