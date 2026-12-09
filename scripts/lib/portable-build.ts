@@ -7,7 +7,6 @@ export const PORTABLE_BUILD_ROOTS = ["apps/desktop/dist-electron", "apps/server/
 const required = [
   "apps/desktop/dist-electron/main.js",
   "apps/desktop/dist-electron/preload.js",
-  "apps/desktop/dist-electron/remotePreload.js",
   "apps/desktop/dist-electron/guestPreload.js",
   "apps/desktop/dist-electron/cuaDriverHostStandalone.js",
   "apps/server/dist/index.mjs",

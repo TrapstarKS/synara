@@ -86,14 +86,12 @@ function isWindowForeground(): boolean {
   return document.visibilityState === "visible" && document.hasFocus();
 }
 
-// The phone gets the companion's push alerts, so its proxied page stays quiet. The desktop
-// "remote computers" window loads the same proxied page in Electron and gets no push, so it
-// must raise its own alerts.
+// The phone gets the companion's push alerts, so its proxied page stays quiet. Peer threads
+// on the desktop alert through the main window's peer relay (DEV-42).
 function isMobileRemoteShell(): boolean {
   return (
     typeof document !== "undefined" &&
-    document.querySelector('meta[name="synara-mobile-remote"][content="true"]') !== null &&
-    !desktopNotificationBridge()
+    document.querySelector('meta[name="synara-mobile-remote"][content="true"]') !== null
   );
 }
 

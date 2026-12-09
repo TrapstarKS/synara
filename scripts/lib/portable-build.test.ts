@@ -11,7 +11,7 @@ function fixture() {
   roots.push(root);
   for (const path of [
     "bun.lock",
-    ...["main", "preload", "remotePreload", "guestPreload", "cuaDriverHostStandalone"].map(
+    ...["main", "preload", "guestPreload", "cuaDriverHostStandalone"].map(
       (name) => `apps/desktop/dist-electron/${name}.js`,
     ),
     ...[
@@ -47,11 +47,11 @@ describe("portable release outputs", () => {
       "Missing portable build output: apps/server/dist/languageWorker.mjs",
     );
   });
-  it("rejects a portable desktop without its remote notification preload", () => {
+  it("rejects a portable desktop without its guest preload", () => {
     const root = fixture();
-    rmSync(join(root, "apps/desktop/dist-electron/remotePreload.js"));
+    rmSync(join(root, "apps/desktop/dist-electron/guestPreload.js"));
     expect(() => portableBuildManifest(root, commit, {})).toThrow(
-      "Missing portable build output: apps/desktop/dist-electron/remotePreload.js",
+      "Missing portable build output: apps/desktop/dist-electron/guestPreload.js",
     );
   });
   it("rejects stale source, lockfile, publisher and Vite settings", () => {

@@ -36,7 +36,7 @@ const liveUiBuild = createLiveUiBuildTracker({
   repoRoot,
   version: pkg.version,
   outputDir: path.join(repoRoot, "apps/desktop/dist-electron"),
-  parts: ["main", "preload", "remotePreload", "guestPreload", "cuaDriverHostStandalone"],
+  parts: ["main", "preload", "guestPreload", "cuaDriverHostStandalone"],
 });
 const liveUiHooks = (part: string) => ({
   "build:prepare": () => liveUiBuild.begin(part),
@@ -79,11 +79,6 @@ export default defineConfig([
     ...shared,
     entry: ["src/preload.ts"],
     hooks: liveUiHooks("preload"),
-  },
-  {
-    ...shared,
-    entry: ["src/remotePreload.ts"],
-    hooks: liveUiHooks("remotePreload"),
   },
   {
     ...shared,

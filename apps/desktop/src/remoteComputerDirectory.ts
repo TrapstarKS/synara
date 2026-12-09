@@ -1,20 +1,23 @@
+// FILE: remoteComputerDirectory.ts
+// Purpose: Pairs this desktop with its companion or configured hub (owner socket) and reads
+//          the sanitized computer directory and hosted MCP endpoint for the main window.
+// Layer: Desktop main-process helper.
+
 import * as Crypto from "node:crypto";
 import * as Http from "node:http";
 import * as FS from "node:fs";
 import * as OS from "node:os";
 import * as Path from "node:path";
 import type { RemoteComputerDirectory } from "@synara/contracts";
-import { BrowserWindow, dialog, session, shell } from "electron";
+import { session } from "electron";
 
 const PARTITION = "persist:synara-remote-computers";
-let remoteWindow: BrowserWindow | null = null;
 const pendingConnections = new Map<string, Promise<RemoteConnection>>();
 
 interface RemoteOptions {
   readonly log: (message: string) => void;
   readonly directory?: string;
   readonly port?: number;
-  readonly computerId?: string;
 }
 interface RemoteConnection {
   readonly base: string;
@@ -217,70 +220,4 @@ export async function getHostedSynaraEndpoint(options: RemoteOptions): Promise<s
     throw new Error("Connect this computer to your Synara remote service first.");
   }
   return new URL(`/mcp/hosts/${encodeURIComponent(id)}`, url.origin).href;
-}
-
-export async function openRemoteComputersWindow(options: RemoteOptions): Promise<void> {
-  let base: string;
-  let target: string;
-  let connection: RemoteConnection;
-  try {
-    connection = await prepareRemote(options);
-    base = connection.base;
-    target = `${base}/mobile/computers`;
-    if (options.computerId !== undefined) {
-      const computer = connection.directory.hosts.find((host) => host.id === options.computerId);
-      if (!computer?.online) throw new Error("The selected computer is unavailable");
-      target = `${base}/mobile/host/${encodeURIComponent(computer.id)}?to=/`;
-    }
-  } catch (error) {
-    options.log(
-      `remote computers unavailable: ${error instanceof Error ? error.message : String(error)}`,
-    );
-    void dialog.showMessageBox({
-      type: "info",
-      message: "Remote computers are unavailable",
-      detail: "Check that Synara and your remote service are online and updated, then try again.",
-    });
-    return;
-  }
-  if (remoteWindow && !remoteWindow.isDestroyed()) {
-    await remoteWindow.loadURL(target);
-    remoteWindow.show();
-    remoteWindow.focus();
-    return;
-  }
-  const window = new BrowserWindow({
-    width: 1180,
-    height: 800,
-    minWidth: 720,
-    minHeight: 560,
-    title: "Computers",
-    backgroundColor: "#101010",
-    autoHideMenuBar: true,
-    webPreferences: {
-      preload: Path.join(__dirname, "remotePreload.js"),
-      partition: PARTITION,
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: true,
-    },
-  });
-  remoteWindow = window;
-  window.on("closed", () => {
-    if (remoteWindow === window) remoteWindow = null;
-  });
-  const external = (url: string) => {
-    if (/^https?:/i.test(url)) void shell.openExternal(url);
-  };
-  window.webContents.setWindowOpenHandler(({ url }) => {
-    if (new URL(url).origin === base) void window.loadURL(url);
-    else external(url);
-    return { action: "deny" };
-  });
-  window.webContents.on("will-navigate", (event, url) => {
-    if (new URL(url).origin === base) return;
-    event.preventDefault();
-    external(url);
-  });
-  await window.loadURL(target);
 }

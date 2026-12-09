@@ -421,11 +421,7 @@ import { hardenBrowserAnnotationWebviewPreferences } from "./browserAnnotations/
 import { LOCAL_HTML_PREVIEW_SCHEME } from "./localHtmlPreviewProtocol";
 import { createMobileBridgeSecretFile, type MobileBridgeSecretFile } from "./mobileBridgeSecret";
 import { MOBILE_BRIDGE_SECRET_FILE_ENV, startMobileCompanion } from "./mobileCompanion";
-import {
-  getRemoteComputerDirectory,
-  getHostedSynaraEndpoint,
-  openRemoteComputersWindow,
-} from "./remoteComputersWindow";
+import { getRemoteComputerDirectory, getHostedSynaraEndpoint } from "./remoteComputerDirectory";
 import { peerThreadMenuAction, resolveNotificationScope } from "./notificationScope";
 import {
   APP_SNAP_SETTINGS_PANE_URLS,
@@ -2355,16 +2351,6 @@ function configureApplicationMenu(): void {
               },
               { type: "separator" as const },
             ]),
-        {
-          label: "Remote Computers...",
-          click: () =>
-            void openRemoteComputersWindow({
-              log: writeDesktopLogHeader,
-              directory: MOBILE_COMPANION_DIRECTORY,
-              port: MOBILE_COMPANION_PORT,
-            }),
-        },
-        { type: "separator" },
         { role: process.platform === "darwin" ? "close" : "quit" },
       ],
     },
@@ -6280,23 +6266,6 @@ function registerIpcHandlers(): void {
     }),
   });
 
-  ipcMain.removeHandler(IPC.openRemoteComputers);
-  ipcMain.handle(IPC.openRemoteComputers, (_event, input?: { computerId?: unknown }) => {
-    if (
-      input !== undefined &&
-      (!input ||
-        typeof input !== "object" ||
-        (input.computerId !== undefined &&
-          (typeof input.computerId !== "string" || !/^[\w-]{1,64}$/.test(input.computerId))))
-    )
-      throw new Error("Invalid remote computer");
-    return openRemoteComputersWindow({
-      log: writeDesktopLogHeader,
-      directory: MOBILE_COMPANION_DIRECTORY,
-      port: MOBILE_COMPANION_PORT,
-      ...(typeof input?.computerId === "string" ? { computerId: input.computerId } : {}),
-    });
-  });
   ipcMain.removeHandler(IPC.getRemoteComputers);
   ipcMain.handle(IPC.getRemoteComputers, () =>
     getRemoteComputerDirectory({

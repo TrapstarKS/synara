@@ -912,7 +912,7 @@ export interface DesktopNotificationInput {
   environmentId?: EnvironmentId;
 }
 
-/** Restricted bridge for the remote-computer renderer; no local machine access. */
+/** The notification slice of the desktop bridge the web notifier depends on. */
 export type DesktopNotificationBridge = Pick<DesktopBridge, "notifications" | "onMenuAction">;
 
 export interface DesktopWindowState {
@@ -1245,7 +1245,6 @@ export interface DesktopBridge {
   openExternal: (url: string) => Promise<boolean>;
   showInFolder: (path: string) => Promise<void>;
   getRemoteComputers?: () => Promise<RemoteComputerDirectory>;
-  openRemoteComputers?: (input?: { readonly computerId?: string }) => Promise<void>;
   hostedWorkspace?: {
     setVisible: (visible: boolean) => Promise<void>;
     synaraConnection?: {

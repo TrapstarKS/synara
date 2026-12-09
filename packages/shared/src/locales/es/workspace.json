@@ -1084,8 +1084,6 @@
   "peerThread_approvalNote": "Se ejecuta con aprobación obligatoria en ese equipo.",
   "peerThread_createError": "No se pudo iniciar el hilo en ese equipo.",
   "remoteComputers_menu": "Equipos remotos",
-  "remoteComputers_openDevices": "Dispositivos",
-  "remoteComputers_openWindow": "Ventana aparte",
   "childThreadCount_one": "{{count}} conversación hija",
   "childThreadCount_other": "{{count}} conversaciones hijas",
   "showChildThreads_one": "Mostrar {{count}} conversación hija",
