@@ -2365,7 +2365,6 @@ function persistedSubagentToWorkLogSubagent(
     ...(thread.subagentAgentId ? { agentId: thread.subagentAgentId } : {}),
     ...(thread.subagentNickname ? { nickname: thread.subagentNickname } : {}),
     ...(thread.subagentRole ? { role: thread.subagentRole } : {}),
-    model: thread.modelSelection.model,
     ...(effort ? { effort } : {}),
     rawStatus: thread.latestTurn?.state ?? thread.session?.status,
     ...(latestUpdate ? { latestUpdate } : {}),
@@ -2588,8 +2587,21 @@ export function enrichSubagentWorkEntries(
       const nextSubagent = Object.assign({}, subagent);
       if (matchedThread) {
         nextSubagent.resolvedThreadId = matchedThread.id;
-        nextSubagent.model = matchedThread.modelSelection.model;
-        const effort = persistedSubagentEffort(matchedThread.modelSelection);
+        const selection = matchedThread.modelSelection;
+        // Until its own model is observed, a child projects its parent's
+        // provider and model; keep the requested alias (or nothing) instead.
+        const parentSelection = matchedThread.parentThreadId
+          ? threadById.get(matchedThread.parentThreadId)?.modelSelection
+          : undefined;
+        if (
+          !parentSelection ||
+          parentSelection.provider !== selection.provider ||
+          parentSelection.model !== selection.model
+        ) {
+          nextSubagent.model = selection.model;
+        }
+        // The receipt's declared effort wins over the projected selection.
+        const effort = subagent.effort ?? persistedSubagentEffort(selection);
         if (effort) nextSubagent.effort = effort;
       }
       if (matchedPresentation) {
