@@ -1,6 +1,7 @@
 import { EventId, ProjectId, ThreadCreatedPayload, ThreadId } from "@synara/contracts";
 import { assert, it } from "@effect/vitest";
 import { Effect, Layer, Schema } from "effect";
+import * as SqlClient from "effect/unstable/sql/SqlClient";
 
 import { OrchestrationEventStoreLive } from "../persistence/Layers/OrchestrationEventStore.ts";
 import { SqlitePersistenceMemory } from "../persistence/Layers/Sqlite.ts";
@@ -133,6 +134,72 @@ layer("changesFeed", (it) => {
         }),
       );
       assert.match(String((otherFilter as Error).message), /not a valid cursor/);
+    }),
+  );
+});
+
+// Own layer so the purge cannot touch the other test's rows, in either order.
+layer("changesFeed purge", (it) => {
+  it.effect("resetRequired after purge", () =>
+    Effect.gen(function* () {
+      const store = yield* OrchestrationEventStore;
+      const sql = yield* SqlClient.SqlClient;
+      const create = (threadId: string) =>
+        store.append({
+          eventId: EventId.makeUnsafe(`purge-${threadId}`),
+          aggregateKind: "thread",
+          aggregateId: ThreadId.makeUnsafe(threadId),
+          occurredAt: now,
+          commandId: null,
+          causationEventId: null,
+          correlationId: null,
+          metadata: {},
+          type: "thread.created",
+          payload: Schema.decodeUnknownSync(ThreadCreatedPayload)({
+            threadId,
+            projectId: "allowed",
+            title: "t",
+            modelSelection: { provider: "codex", model: "fixture" },
+            branch: null,
+            worktreePath: null,
+            createdAt: now,
+            updatedAt: now,
+          }),
+        });
+      const deps: ChangesFeedDependencies = {
+        events: store,
+        snapshot: { getThreadShellsByIds: () => Effect.succeed([]) },
+        cursorKey: key,
+      };
+
+      const start = yield* readExternalChanges(deps, allowed, { kinds: ["thread.created"] });
+      const stale = start.nextCursor;
+      yield* create("purged-a");
+      yield* create("purged-b");
+      const kept = yield* create("kept");
+
+      const intact = yield* readExternalChanges(deps, allowed, {
+        cursor: stale,
+        kinds: ["thread.created"],
+      });
+      assert.isFalse(intact.resetRequired);
+
+      yield* sql`DELETE FROM orchestration_events WHERE sequence < ${kept.sequence}`;
+      const reset = yield* readExternalChanges(deps, allowed, {
+        cursor: stale,
+        kinds: ["thread.created"],
+      });
+      assert.isTrue(reset.resetRequired);
+      assert.deepStrictEqual(
+        reset.changes.map((change) => change.threadId),
+        ["kept"],
+      );
+      const resumed = yield* readExternalChanges(deps, allowed, {
+        cursor: reset.nextCursor,
+        kinds: ["thread.created"],
+      });
+      assert.isFalse(resumed.resetRequired);
+      assert.lengthOf(resumed.changes, 0);
     }),
   );
 });

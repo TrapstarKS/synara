@@ -80,7 +80,7 @@ export const readExternalChanges = (
     const limit = input.limit ?? DEFAULT_LIMIT;
     const filterFingerprint = externalFilterFingerprint({ tool: "synara_changes_since", kinds });
     const key = yield* deps.cursorKey;
-    const from = yield* Effect.try({
+    const cursorFrom = yield* Effect.try({
       try: () => {
         const cursor = decodeExternalCursor(
           key,
@@ -88,7 +88,7 @@ export const readExternalChanges = (
           client.integrationId,
           filterFingerprint,
         );
-        if (!cursor) return 0;
+        if (!cursor) return null;
         const { s } = cursor.position;
         if (typeof s !== "number" || !Number.isSafeInteger(s) || s < 0) {
           throw new ToolInputError('Argument "cursor" is not a valid cursor for this request.');
@@ -99,6 +99,12 @@ export const readExternalChanges = (
     });
 
     const highWater = yield* deps.events.getHighWaterSequence();
+    // Retention can purge the oldest events. A cursor older than the lowest retained sequence would
+    // skip them silently, so restart at the valid start and tell the caller to reconcile.
+    const [oldest] = yield* Stream.runCollect(deps.events.readFromSequence(0, 1, highWater));
+    const validStart = oldest ? oldest.sequence - 1 : 0;
+    const resetRequired = cursorFrom !== null && cursorFrom < validStart;
+    const from = resetRequired ? validStart : (cursorFrom ?? 0);
     const events = yield* Stream.runCollect(
       deps.events.readFromSequence(from, limit, highWater, {
         eventTypes: kinds.flatMap((kind) => EVENT_TYPES_BY_KIND[kind]),
@@ -151,6 +157,6 @@ export const readExternalChanges = (
         filterFingerprint,
         position: { s: next },
       }),
-      resetRequired: false,
+      resetRequired,
     } satisfies ExternalChangesSinceResult;
   });
