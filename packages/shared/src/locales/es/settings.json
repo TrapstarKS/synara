@@ -1443,5 +1443,12 @@
   "devicesRemoveAction": "Quitar",
   "devicesRemoveConfirm": "¿Quitar {{name}}?\nEsta computadora deja de conectarse a ella y su acceso se revoca. Empareja de nuevo para volver a agregarla.",
   "devicesRemoved": "{{name}} quitada",
-  "devicesRemoveFailed": "No se pudo quitar la computadora"
+  "devicesRemoveFailed": "No se pudo quitar la computadora",
+  "devicesMaintenanceSection": "Pueden actualizar esta computadora",
+  "devicesMaintenanceAllowedUntil": "Permitido hasta el {{date}}",
+  "devicesMaintenanceNotAllowed": "No permitido. Actívalo para que actualice Synara aquí durante 30 días.",
+  "devicesMaintenanceToggle": "Permitir que {{name}} actualice esta computadora",
+  "devicesMaintenanceGranted": "{{name}} puede actualizar esta computadora durante 30 días",
+  "devicesMaintenanceRevoked": "{{name}} ya no puede actualizar esta computadora",
+  "devicesMaintenanceFailed": "No se pudo cambiar el permiso de actualización"
 }

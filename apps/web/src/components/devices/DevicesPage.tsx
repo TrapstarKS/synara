@@ -1,17 +1,20 @@
 // FILE: DevicesPage.tsx
 // Purpose: The Devices route (#10, DEV-59): this computer plus the companion's paired peers
 //          with their state, adding a peer by pairing code or link, and removing one (the
-//          server revokes the peer's access and keeps a tombstone).
+//          server revokes the peer's access and keeps a tombstone). The computers holding a
+//          bridge session into this one get a "may update this computer" switch (UPD-31, D-110):
+//          granted only here, on the target, for 30 days.
 // Layer: Route UI component
-// Exports: DevicesPage, peersAddInputFromText, PEERS_LIST_QUERY_KEY
+// Exports: DevicesPage, peersAddInputFromText, PEERS_LIST_QUERY_KEY,
+//          PEERS_MAINTENANCE_QUERY_KEY
 
-import type { PeersAddInput, PeerSummary } from "@synara/contracts";
+import type { PeerMaintenanceAccess, PeersAddInput, PeerSummary } from "@synara/contracts";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useEffect, useState } from "react";
 
 import { RouteInsetSurface } from "~/components/RouteInsetSurface";
 import { RouteSurface, RouteSurfaceHeader } from "~/components/RouteSurface";
-import { useTranslation } from "~/i18n";
+import { getFormatLocale, useTranslation } from "~/i18n";
 import {
   applyPeersList,
   registerLocalEnvironmentFromExecutionContext,
@@ -20,6 +23,7 @@ import { formatRelativeTimeAgo } from "~/lib/relativeTime";
 import { ensureNativeApi } from "~/nativeApi";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
+import { Switch } from "../ui/switch";
 import { toastManager } from "../ui/toast";
 import {
   SettingsEmptyState,
@@ -28,6 +32,7 @@ import {
 } from "../settings/SettingsPanelPrimitives";
 
 export const PEERS_LIST_QUERY_KEY = ["peers", "list"] as const;
+export const PEERS_MAINTENANCE_QUERY_KEY = ["peers", "maintenance"] as const;
 
 // ponytail: polls `peers.list`; a peer event stream would drop the interval.
 const PEERS_LIST_REFETCH_MS = 10_000;
@@ -60,6 +65,33 @@ export function DevicesPage() {
   useEffect(() => {
     if (peersQuery.data) applyPeersList(peersQuery.data);
   }, [peersQuery.data]);
+
+  const maintenanceQuery = useQuery({
+    queryKey: PEERS_MAINTENANCE_QUERY_KEY,
+    queryFn: () => peersApi().maintenanceList(),
+    refetchInterval: PEERS_LIST_REFETCH_MS,
+  });
+  const setMaintenanceGrant = useMutation({
+    mutationFn: ({ computer, granted }: { computer: PeerMaintenanceAccess; granted: boolean }) =>
+      peersApi().setMaintenanceGrant({ sessionId: computer.sessionId, granted }),
+    onSuccess: (_result, { computer, granted }) => {
+      toastManager.add({
+        type: "success",
+        title: t(
+          granted ? "settings:devicesMaintenanceGranted" : "settings:devicesMaintenanceRevoked",
+          { name: computer.name },
+        ),
+      });
+    },
+    onError: (error) => {
+      toastManager.add({
+        type: "error",
+        title: t("settings:devicesMaintenanceFailed"),
+        ...(error instanceof Error ? { description: error.message } : {}),
+      });
+    },
+    onSettled: () => queryClient.invalidateQueries({ queryKey: PEERS_MAINTENANCE_QUERY_KEY }),
+  });
 
   const [pairingText, setPairingText] = useState("");
   const addPeer = useMutation({
@@ -108,6 +140,7 @@ export function DevicesPage() {
   };
 
   const peers = peersQuery.data?.peers ?? [];
+  const maintenanceComputers = maintenanceQuery.data?.computers ?? [];
   return (
     <RouteInsetSurface>
       <RouteSurface>
@@ -150,6 +183,38 @@ export function DevicesPage() {
             ) : peersQuery.isSuccess && peers.length === 0 ? (
               <SettingsEmptyState layout="status">{t("settings:devicesEmpty")}</SettingsEmptyState>
             ) : null}
+            {maintenanceComputers.length > 0 ? (
+              <SettingsSection title="settings:devicesMaintenanceSection">
+                {maintenanceComputers.map((computer) => (
+                  <SettingsListRow
+                    key={computer.sessionId}
+                    title={computer.name}
+                    description={
+                      computer.grant
+                        ? t("settings:devicesMaintenanceAllowedUntil", {
+                            date: formatGrantExpiry(computer.grant.expiresAt),
+                          })
+                        : t("settings:devicesMaintenanceNotAllowed")
+                    }
+                    actions={
+                      <Switch
+                        aria-label={t("settings:devicesMaintenanceToggle", {
+                          name: computer.name,
+                        })}
+                        checked={computer.grant !== null}
+                        disabled={
+                          setMaintenanceGrant.isPending &&
+                          setMaintenanceGrant.variables?.computer.sessionId === computer.sessionId
+                        }
+                        onCheckedChange={(checked) =>
+                          setMaintenanceGrant.mutate({ computer, granted: Boolean(checked) })
+                        }
+                      />
+                    }
+                  />
+                ))}
+              </SettingsSection>
+            ) : null}
             <SettingsSection title="settings:devicesAddSection">
               <SettingsListRow
                 title={t("settings:devicesAddPlaceholder")}
@@ -180,6 +245,10 @@ export function DevicesPage() {
       </RouteSurface>
     </RouteInsetSurface>
   );
+}
+
+function formatGrantExpiry(iso: string): string {
+  return new Intl.DateTimeFormat(getFormatLocale(), { dateStyle: "medium" }).format(new Date(iso));
 }
 
 function PeerDescription({ peer }: { peer: PeerSummary }) {

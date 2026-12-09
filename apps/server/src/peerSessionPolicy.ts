@@ -257,6 +257,9 @@ export const PEER_WS_METHOD_ACCESS = {
   peersList: "deny",
   peersAdd: "deny",
   peersRemove: "deny",
+  // A peer never grants itself "may update this machine" (D-110).
+  peersMaintenanceList: "deny",
+  peersSetMaintenanceGrant: "deny",
   mindCreate: "deny",
   todoMissionCreate: "deny",
   todoMissionUpdate: "deny",

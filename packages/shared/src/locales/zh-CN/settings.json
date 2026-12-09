@@ -1443,5 +1443,12 @@
   "devicesRemoveAction": "移除",
   "devicesRemoveConfirm": "移除 {{name}}？\n这台电脑将不再连接它，并撤销它的访问权限。重新配对即可再次添加。",
   "devicesRemoved": "已移除 {{name}}",
-  "devicesRemoveFailed": "无法移除电脑"
+  "devicesRemoveFailed": "无法移除电脑",
+  "devicesMaintenanceSection": "可更新此电脑",
+  "devicesMaintenanceAllowedUntil": "允许至 {{date}}",
+  "devicesMaintenanceNotAllowed": "未允许。开启后，它可在 30 天内更新此电脑上的 Synara。",
+  "devicesMaintenanceToggle": "允许 {{name}} 更新此电脑",
+  "devicesMaintenanceGranted": "{{name}} 可在 30 天内更新此电脑",
+  "devicesMaintenanceRevoked": "{{name}} 不再能更新此电脑",
+  "devicesMaintenanceFailed": "无法更改更新权限"
 }

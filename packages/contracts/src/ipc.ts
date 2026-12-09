@@ -22,7 +22,14 @@ import type {
   ExternalCliSessionImportInput,
   ExternalCliSessionListResult,
 } from "./externalCliSession";
-import type { PeersAddInput, PeersListResult, PeersRemoveInput, PeerSummary } from "./ws";
+import type {
+  PeersAddInput,
+  PeersListResult,
+  PeersMaintenanceListResult,
+  PeersRemoveInput,
+  PeersSetMaintenanceGrantInput,
+  PeerSummary,
+} from "./ws";
 import { Schema } from "effect";
 import type {
   ThreadCoordinationListInput,
@@ -1782,6 +1789,9 @@ export interface NativeApi {
     list: () => Promise<PeersListResult>;
     add: (input: PeersAddInput) => Promise<PeerSummary>;
     remove: (input: PeersRemoveInput) => Promise<void>;
+    /** Computers with a bridge session into this one and their "may update" grant (UPD-31). */
+    maintenanceList: () => Promise<PeersMaintenanceListResult>;
+    setMaintenanceGrant: (input: PeersSetMaintenanceGrantInput) => Promise<void>;
   };
   coordination?: {
     list: (input?: ThreadCoordinationListInput) => Promise<ThreadCoordinationListResult>;

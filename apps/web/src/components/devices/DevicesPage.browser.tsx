@@ -1,6 +1,11 @@
 import "../../index.css";
 
-import type { PeersAddInput, PeerSummary } from "@synara/contracts";
+import type {
+  PeerMaintenanceAccess,
+  PeersAddInput,
+  PeersSetMaintenanceGrantInput,
+  PeerSummary,
+} from "@synara/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
@@ -14,6 +19,8 @@ const backend = vi.hoisted(() => ({
   confirm: true,
   added: [] as PeersAddInput[],
   removed: [] as string[],
+  computers: [] as PeerMaintenanceAccess[],
+  grants: [] as PeersSetMaintenanceGrantInput[],
 }));
 
 vi.mock("~/nativeApi", () => ({
@@ -41,6 +48,24 @@ vi.mock("~/nativeApi", () => ({
       remove: async ({ peerId }: { peerId: string }) => {
         backend.removed.push(peerId);
         backend.peers = backend.peers.filter((peer) => peer.id !== peerId);
+      },
+      maintenanceList: async () => ({ computers: [...backend.computers] }),
+      setMaintenanceGrant: async (input: PeersSetMaintenanceGrantInput) => {
+        backend.grants.push(input);
+        backend.computers = backend.computers.map((computer) =>
+          computer.sessionId === input.sessionId
+            ? {
+                ...computer,
+                grant: input.granted
+                  ? {
+                      grantedAt: "2026-12-09T00:00:00.000Z",
+                      expiresAt: "2027-01-08T00:00:00.000Z",
+                      grantedBy: "local",
+                    }
+                  : null,
+              }
+            : computer,
+        );
       },
     },
   }),
@@ -84,6 +109,8 @@ describe("DevicesPage", () => {
     backend.confirm = true;
     backend.added = [];
     backend.removed = [];
+    backend.computers = [];
+    backend.grants = [];
     resetEnvironmentRegistry();
   });
   afterEach(async () => {
@@ -138,6 +165,32 @@ describe("DevicesPage", () => {
     await vi.waitFor(() => expect(backend.removed).toEqual(["peer-1"]));
     await expect.element(page.getByText("Studio desktop")).not.toBeInTheDocument();
     await expect.element(page.getByText(/No other computers yet/)).toBeVisible();
+  });
+
+  it("hides the update section when no computer holds a session here", async () => {
+    await mount();
+    await expect.element(page.getByText("Studio desktop")).toBeVisible();
+    await expect.element(page.getByText("Can update this computer")).not.toBeInTheDocument();
+  });
+
+  it("grants and revokes 'may update this computer' per computer", async () => {
+    backend.computers = [{ sessionId: "bridge-1", name: "Hub PC", grant: null }];
+    await mount();
+    await expect.element(page.getByText("Can update this computer")).toBeVisible();
+    const toggle = page.getByRole("switch", { name: "Let Hub PC update this computer" });
+    await expect.element(toggle).not.toBeChecked();
+    await expect.element(page.getByText(/^Not allowed\./)).toBeVisible();
+
+    await toggle.click();
+    await expect.element(toggle).toBeChecked();
+    await expect.element(page.getByText(/^Allowed until /)).toBeVisible();
+
+    await toggle.click();
+    await expect.element(toggle).not.toBeChecked();
+    expect(backend.grants).toEqual([
+      { sessionId: "bridge-1", granted: true },
+      { sessionId: "bridge-1", granted: false },
+    ]);
   });
 
   it("says when the companion cannot be reached", async () => {

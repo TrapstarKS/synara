@@ -382,6 +382,34 @@ export type PeersAddInput = typeof PeersAddInput.Type;
 export const PeersRemoveInput = Schema.Struct({ peerId: PeerId });
 export type PeersRemoveInput = typeof PeersRemoveInput.Type;
 
+/** "May update this computer" (UPD-05, D-110): 30 days, granted only on the target. */
+export const PeerMaintenanceGrant = Schema.Struct({
+  grantedAt: IsoDateTime,
+  expiresAt: IsoDateTime,
+  grantedBy: Schema.Literals(["local", "owner-device"]),
+});
+export type PeerMaintenanceGrant = typeof PeerMaintenanceGrant.Type;
+
+/** A computer holding a bridge session into this one, with its live grant (expired reads as null). */
+export const PeerMaintenanceAccess = Schema.Struct({
+  sessionId: PeerId,
+  name: boundedTrimmedNonEmptyString(ACCOUNT_NAME_MAX_LENGTH),
+  grant: Schema.NullOr(PeerMaintenanceGrant),
+});
+export type PeerMaintenanceAccess = typeof PeerMaintenanceAccess.Type;
+
+export const PeersMaintenanceListResult = Schema.Struct({
+  computers: Schema.Array(PeerMaintenanceAccess),
+  unavailableReason: Schema.optional(Schema.Literal("companion-unavailable")),
+});
+export type PeersMaintenanceListResult = typeof PeersMaintenanceListResult.Type;
+
+export const PeersSetMaintenanceGrantInput = Schema.Struct({
+  sessionId: PeerId,
+  granted: Schema.Boolean,
+});
+export type PeersSetMaintenanceGrantInput = typeof PeersSetMaintenanceGrantInput.Type;
+
 // ── Peer Session Scope ───────────────────────────────────────────────
 
 /**
@@ -603,6 +631,8 @@ export const WS_METHODS = {
   peersList: "peers.list",
   peersAdd: "peers.add",
   peersRemove: "peers.remove",
+  peersMaintenanceList: "peers.maintenanceList",
+  peersSetMaintenanceGrant: "peers.setMaintenanceGrant",
 
   // Automation methods
   automationList: "automation.list",

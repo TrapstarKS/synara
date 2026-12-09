@@ -105,7 +105,9 @@ describe("WS RPC contracts", () => {
     expect([...WsPeersRpcGroup.requests.keys()].toSorted()).toEqual([
       "peers.add",
       "peers.list",
+      "peers.maintenanceList",
       "peers.remove",
+      "peers.setMaintenanceGrant",
     ]);
     expect(WsFeatureRpcGroup.requests.has(WS_METHODS.peersList)).toBe(false);
 
