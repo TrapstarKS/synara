@@ -98,11 +98,19 @@ export function attachDesktopUpdateControl(
       refuse("Synara is already downloading an update.", "already_updating");
       return;
     }
-    if (request.action === "check" || request.action === "download") {
-      if (ticket !== null) {
-        ticket = null;
-      }
-      const operation = request.action === "check" ? input.check() : input.download();
+    if (request.action !== "install") {
+      ticket = null;
+      // The reply cannot wait for a download; callers poll status for downloadedVersion.
+      const operation =
+        request.action === "check"
+          ? input.check()
+          : request.action === "download"
+            ? input.download()
+            : input
+                .check()
+                .then(() =>
+                  input.getState().status === "available" ? input.download() : undefined,
+                );
       void operation.catch(() => {}); // The canonical updater publishes the failure state.
       send(request.id, { accepted: true, status: status() });
       return;

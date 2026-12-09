@@ -86,7 +86,8 @@ export const DesktopUpdateRefusal = Schema.Literals([
 export type DesktopUpdateRefusal = typeof DesktopUpdateRefusal.Type;
 
 export const ServerDesktopUpdateInput = Schema.Struct({
-  action: Schema.Literals(["check", "download", "install"]),
+  // prepare = check, then download when available; never restarts or issues a restartToken.
+  action: Schema.Literals(["check", "download", "prepare", "install"]),
   // Sent by remote callers; the host refuses when it differs from its own flavor.
   callerFlavor: Schema.optional(DesktopUpdateWireState.fields.flavor),
   confirmRestart: Schema.optional(Schema.Literal(true)),
@@ -108,7 +109,7 @@ export const DesktopUpdateIpcRequest = Schema.Struct({
   type: Schema.Literal("synara:desktop-update:request"),
   id: boundedTrimmedNonEmptyString(128),
   authority: boundedTrimmedNonEmptyString(256),
-  action: Schema.Literals(["status", "check", "download", "install"]),
+  action: Schema.Literals(["status", "check", "download", "prepare", "install"]),
   expectedVersion: Schema.optional(Version),
   restartToken: Schema.optional(boundedTrimmedNonEmptyString(128)),
 });
