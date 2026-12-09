@@ -9,9 +9,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { restartWithRunningChatsResume } from "~/components/RunningChatsQuitCoordinator";
 import { LOCAL_ENVIRONMENT_API, getSharedPeerEnvironmentApi } from "~/lib/peers/environmentApi";
 import { abortableWait, runLocalUpdateLast } from "~/lib/updateFleet/localStep";
-import { saveFleetRun, toPersistedFleetRun } from "~/lib/updateFleet/persist";
 import { planFleetUpdate, type FleetPlan } from "~/lib/updateFleet/plan";
-import { createFleetRunEffects, runFleetUpdate, type FleetRunMode } from "~/lib/updateFleet/run";
+import { createFleetRunEffects, type FleetRunMode } from "~/lib/updateFleet/run";
+import { startFleetUpdate, useUpdateFleetRunStore } from "~/lib/updateFleet/runStore";
 import {
   collectFleetSources,
   defaultFleetSourceDeps,
@@ -40,7 +40,8 @@ export interface UpdateFleetEntry {
   readonly running: boolean;
   readonly openDialog: () => void;
   readonly onOpenChange: (open: boolean) => void;
-  readonly onUpdate: (mode: FleetRunMode) => void;
+  /** `plan` is the dialog's plan after the owner's per-row choice (UPD-36). */
+  readonly onUpdate: (input: { readonly mode: FleetRunMode; readonly plan: FleetPlan }) => void;
 }
 
 /**
@@ -109,18 +110,14 @@ export function useUpdateFleetEntry(input: {
   );
 
   const onUpdate = useCallback(
-    (mode: FleetRunMode) => {
+    (input: { readonly mode: FleetRunMode; readonly plan: FleetPlan }) => {
       const snapshot = snapshotRef.current;
       const flavor = snapshot?.local.inventory?.flavor;
       if (!snapshot || !flavor || runRef.current) return;
       // Freeze the plan the owner confirmed; late answers no longer change what runs.
       stopCollecting();
-      const runPlan = planOf(snapshot);
+      const runPlan = input.plan;
       if (runPlan.rows.length === 0) return;
-      const controller = new AbortController();
-      runRef.current = controller;
-      setRunning(true);
-      setOpen(false);
       const effects = createFleetRunEffects({
         apiFor: (row) =>
           row.isLocal
@@ -139,16 +136,15 @@ export function useUpdateFleetEntry(input: {
           }),
         wait: abortableWait,
       });
-      void runFleetUpdate({
-        plan: runPlan,
-        mode,
-        signal: controller.signal,
-        effects,
-        persist: (state) =>
-          saveFleetRun(
-            toPersistedFleetRun({ flavor, mode, plan: runPlan, state, now: Date.now() }),
-          ),
-      }).finally(() => {
+      // The run store (UPD-36) owns the run, the UPD-29 capsule and the UPD-30 result toast.
+      if (!startFleetUpdate({ plan: runPlan, mode: input.mode, flavor, effects })) return;
+      const session = useUpdateFleetRunStore.getState().session;
+      if (!session) return;
+      const controller = new AbortController();
+      runRef.current = controller;
+      setRunning(true);
+      setOpen(false);
+      void session.controller.done.finally(() => {
         if (runRef.current === controller) runRef.current = null;
         setRunning(false);
       });
