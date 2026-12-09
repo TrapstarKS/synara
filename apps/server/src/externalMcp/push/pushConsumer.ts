@@ -14,8 +14,14 @@
  *   skipped with stale state.
  * - Origin filter (D8, the only value BOT-36 accepts): only threads the destination's
  *   integration created (`external_mcp_tasks`). Other threads advance the cursor silently.
- * - A destination in `needs-reconfigure` is consumed too, so its cursor never holds back
- *   event pruning; pausing the send is the sender's job (BOT-43).
+ * - Pause (BOT-43): a destination in `needs-reconfigure` is consumed too, so reconfiguring
+ *   loses no events (the outbox pending cap still bounds it) and its cursor never holds back
+ *   event pruning. Only the send pauses: the sender takes `sendableDestinationIds`, which
+ *   lists `active` destinations only.
+ * - Stuck alert (BOT-43): `inspectOutboxHealth` flags a destination whose oldest `pending`
+ *   item is older than `PUSH_OUTBOX_STUCK_PENDING_MS`, in the `projectAgent/workerHealth`
+ *   pattern (threshold constant + pure classifier). The signal carries ids and counts only,
+ *   never the destination URL or an envelope.
  *
  * Scheduling and server wiring belong to BOT-49.
  */
@@ -32,7 +38,7 @@ import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { ORCHESTRATION_PROJECTOR_NAMES } from "../../orchestration/Layers/ProjectionPipeline";
 import { OrchestrationEventStore } from "../../persistence/Services/OrchestrationEventStore";
 import { ExternalMcpError } from "../Services/ExternalMcpService";
-import { pushCursorConsumerName } from "./destinations";
+import { type ExternalMcpPushDestinationStatus, pushCursorConsumerName } from "./destinations";
 import {
   deriveExternalPushKinds,
   EXTERNAL_PUSH_BLOCKING_ACTIVITY_KINDS,
@@ -60,6 +66,48 @@ export type PushConsumeBatchResult =
   /** Another runner moved the cursor first; this batch was rolled back. */
   | { readonly outcome: "conflict" };
 
+/** Oldest `pending` age past which a destination's outbox counts as stuck (BOT-43). */
+export const PUSH_OUTBOX_STUCK_PENDING_MS = 15 * 60_000;
+
+/** Content-free health signal for a destination whose outbox stopped draining. */
+export interface PushOutboxStuckSignal {
+  readonly type: "push.outbox-stuck";
+  readonly destinationId: string;
+  readonly status: ExternalMcpPushDestinationStatus;
+  readonly pendingCount: number;
+  readonly oldestPendingAt: string;
+  readonly oldestPendingAgeMs: number;
+}
+
+/** A paused destination keeps enqueuing; only the sender skips it. */
+export function isPushDestinationSendPaused(status: ExternalMcpPushDestinationStatus): boolean {
+  return status === "needs-reconfigure";
+}
+
+/** Pure stuck check (workerHealth pattern): null while the oldest pending item is fresh. */
+export function classifyPushOutboxHealth(input: {
+  readonly destinationId: string;
+  readonly status: ExternalMcpPushDestinationStatus;
+  readonly pendingCount: number;
+  readonly oldestPendingAt: string | null;
+  readonly nowMs: number;
+  readonly stuckAfterMs?: number;
+}): PushOutboxStuckSignal | null {
+  if (input.pendingCount <= 0 || input.oldestPendingAt === null) return null;
+  const oldestMs = Date.parse(input.oldestPendingAt);
+  if (!Number.isFinite(oldestMs)) return null;
+  const ageMs = input.nowMs - oldestMs;
+  if (ageMs <= (input.stuckAfterMs ?? PUSH_OUTBOX_STUCK_PENDING_MS)) return null;
+  return {
+    type: "push.outbox-stuck",
+    destinationId: input.destinationId,
+    status: input.status,
+    pendingCount: input.pendingCount,
+    oldestPendingAt: input.oldestPendingAt,
+    oldestPendingAgeMs: ageMs,
+  };
+}
+
 export interface PushConsumerShape {
   /** Consumes at most one batch for a destination. */
   readonly consumeBatch: (
@@ -67,8 +115,18 @@ export interface PushConsumerShape {
   ) => Effect.Effect<PushConsumeBatchResult, ExternalMcpError>;
   /** Consumes batches until the destination is caught up; returns the items enqueued. */
   readonly drain: (destinationId: string) => Effect.Effect<number, ExternalMcpError>;
-  /** Drains every destination. */
+  /** Drains every destination, paused ones included (BOT-43). */
   readonly drainAll: Effect.Effect<number, ExternalMcpError>;
+  /** Destinations the sender may deliver to: `active` only; `needs-reconfigure` is paused. */
+  readonly sendableDestinationIds: Effect.Effect<ReadonlyArray<string>, ExternalMcpError>;
+  /**
+   * Stuck-outbox signals, one per destination whose oldest pending item passed the threshold.
+   * Each new stuck episode (oldest pending delivery) is logged once per process.
+   */
+  readonly inspectOutboxHealth: Effect.Effect<
+    ReadonlyArray<PushOutboxStuckSignal>,
+    ExternalMcpError
+  >;
 }
 
 export class PushConsumer extends ServiceMap.Service<PushConsumer, PushConsumerShape>()(
@@ -78,6 +136,7 @@ export class PushConsumer extends ServiceMap.Service<PushConsumer, PushConsumerS
 export interface PushConsumerOptions {
   readonly batchSize?: number;
   readonly now?: () => Date;
+  readonly stuckAfterMs?: number;
 }
 
 class PushCursorConflict extends Data.TaggedError("PushCursorConflict")<{}> {}
@@ -259,7 +318,81 @@ export const makePushConsumer = (options: PushConsumerOptions = {}) =>
       return total;
     });
 
-    return { consumeBatch, drain, drainAll } satisfies PushConsumerShape;
+    const sendableDestinationIds: PushConsumerShape["sendableDestinationIds"] = sql<{
+      readonly destinationId: string;
+    }>`
+      SELECT destination_id AS "destinationId" FROM external_mcp_push_destinations
+      WHERE status = 'active'
+      ORDER BY destination_id`.pipe(
+      Effect.map((rows) => rows.map((row) => row.destinationId)),
+      Effect.mapError(storageError),
+    );
+
+    // Last alerted stuck episode per destination, so the health loop logs each one once.
+    const alertedEpisodes = new Map<string, string>();
+
+    const inspectOutboxHealth: PushConsumerShape["inspectOutboxHealth"] = Effect.gen(function* () {
+      const rows = yield* sql<{
+        readonly destinationId: string;
+        readonly status: string;
+        readonly pendingCount: number;
+        readonly oldestPendingAt: string | null;
+        readonly oldestDeliveryId: string | null;
+      }>`
+        SELECT destinations.destination_id AS "destinationId", destinations.status,
+          COUNT(outbox.delivery_id) AS "pendingCount",
+          MIN(outbox.created_at) AS "oldestPendingAt",
+          (SELECT oldest.delivery_id FROM external_mcp_push_outbox AS oldest
+            WHERE oldest.destination_id = destinations.destination_id
+              AND oldest.state = 'pending'
+            ORDER BY oldest.created_at, oldest.rowid LIMIT 1) AS "oldestDeliveryId"
+        FROM external_mcp_push_destinations AS destinations
+        LEFT JOIN external_mcp_push_outbox AS outbox
+          ON outbox.destination_id = destinations.destination_id AND outbox.state = 'pending'
+        GROUP BY destinations.destination_id
+        ORDER BY destinations.destination_id`.pipe(Effect.mapError(storageError));
+      const nowMs = now().getTime();
+      const signals: Array<PushOutboxStuckSignal> = [];
+      for (const row of rows) {
+        const signal = classifyPushOutboxHealth({
+          destinationId: row.destinationId,
+          status: row.status === "active" ? "active" : "needs-reconfigure",
+          pendingCount: row.pendingCount,
+          oldestPendingAt: row.oldestPendingAt,
+          nowMs,
+          ...(options.stuckAfterMs === undefined ? {} : { stuckAfterMs: options.stuckAfterMs }),
+        });
+        if (signal === null) {
+          alertedEpisodes.delete(row.destinationId);
+          continue;
+        }
+        signals.push(signal);
+        const episode = row.oldestDeliveryId ?? signal.oldestPendingAt;
+        if (alertedEpisodes.get(row.destinationId) === episode) continue;
+        alertedEpisodes.set(row.destinationId, episode);
+        // Ids and counts only: never the destination URL, secret or envelope.
+        yield* Effect.logWarning("external MCP push outbox stuck", {
+          destinationId: signal.destinationId,
+          status: signal.status,
+          pendingCount: signal.pendingCount,
+          oldestPendingAgeMs: signal.oldestPendingAgeMs,
+        });
+      }
+      // Forget removed destinations.
+      const present = new Set(rows.map((row) => row.destinationId));
+      for (const destinationId of alertedEpisodes.keys()) {
+        if (!present.has(destinationId)) alertedEpisodes.delete(destinationId);
+      }
+      return signals;
+    });
+
+    return {
+      consumeBatch,
+      drain,
+      drainAll,
+      sendableDestinationIds,
+      inspectOutboxHealth,
+    } satisfies PushConsumerShape;
   });
 
 export const PushConsumerLive = Layer.effect(PushConsumer, makePushConsumer());
