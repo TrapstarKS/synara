@@ -555,6 +555,84 @@ export function planRestartTurnReconciliation(input: {
   return commands;
 }
 
+/** Thread fields the restart continuation planner reads on top of reconciliation. */
+export interface RestartContinuableThread extends ReconcilableThread {
+  readonly latestTurn: {
+    readonly turnId?: TurnId;
+    readonly state: "running" | "interrupted" | "completed" | "error";
+  } | null;
+  readonly archivedAt?: string | null;
+  readonly deletedAt?: string | null;
+  readonly settledAt?: string | null;
+  readonly sidechatSourceThreadId?: ThreadId | null;
+  readonly sidechatContext?: unknown;
+  readonly hasPendingApprovals?: boolean;
+  readonly hasPendingUserInput?: boolean;
+}
+
+export interface RestartContinuation {
+  readonly threadId: ThreadId;
+  readonly turnId: TurnId;
+}
+
+const STALE_PENDING_REQUEST_ACTIVITY_KINDS = new Set([
+  "provider.approval.respond.failed",
+  "provider.user-input.respond.failed",
+]);
+
+/**
+ * Pure: picks, from the turns `planRestartTurnReconciliation` just interrupted,
+ * the ones that may continue on their own after the restart. Only an in-flight
+ * turn cut by the process boundary qualifies (not a dangling pointer on an
+ * already terminal session), and never a thread the user archived, settled or
+ * stopped, one waiting on a human decision, a sidechat, or a native/subagent
+ * child that its root runtime owns.
+ */
+export function planRestartContinuations(input: {
+  readonly threads: ReadonlyArray<RestartContinuableThread>;
+  readonly commands: ReturnType<typeof planRestartTurnReconciliation>;
+  readonly continueThreadsAfterRestart: boolean;
+}): ReadonlyArray<RestartContinuation> {
+  if (!input.continueThreadsAfterRestart) return [];
+  const interrupted = new Set<ThreadId>();
+  const pendingDecision = new Set<ThreadId>();
+  for (const command of input.commands) {
+    if (command.type === "thread.session.set" && command.session.status === "interrupted") {
+      interrupted.add(command.threadId);
+    } else if (
+      command.type === "thread.activity.append" &&
+      STALE_PENDING_REQUEST_ACTIVITY_KINDS.has(command.activity.kind)
+    ) {
+      pendingDecision.add(command.threadId);
+    }
+  }
+  const continuations: RestartContinuation[] = [];
+  for (const thread of input.threads) {
+    if (!interrupted.has(thread.id) || !threadHasInFlightTurn(thread)) continue;
+    const turnId =
+      thread.session?.activeTurnId ??
+      (thread.latestTurn?.state === "running" ? thread.latestTurn.turnId : undefined);
+    if (turnId == null) continue;
+    const excluded =
+      thread.archivedAt != null ||
+      thread.deletedAt != null ||
+      thread.settledAt != null ||
+      thread.session?.status === "stopped" ||
+      (thread.activities ?? []).some(
+        (activity) => activity.kind === "turn.stop-requested" && activity.turnId === turnId,
+      ) ||
+      pendingDecision.has(thread.id) ||
+      thread.hasPendingApprovals === true ||
+      thread.hasPendingUserInput === true ||
+      thread.sidechatSourceThreadId != null ||
+      thread.sidechatContext != null ||
+      thread.creationSource === "provider_native" ||
+      thread.id.startsWith("subagent:");
+    if (!excluded) continuations.push({ threadId: thread.id, turnId });
+  }
+  return continuations;
+}
+
 /**
  * Reconcile restart-orphaned turns once at boot.
  *
