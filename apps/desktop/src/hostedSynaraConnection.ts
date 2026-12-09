@@ -5,6 +5,7 @@ import * as OS from "node:os";
 import type { DesktopHostedSynaraConnectionState, ExternalMcpCapability } from "@synara/contracts";
 import {
   allowedExternalMcpTools,
+  EXTERNAL_MCP_TOOL_POLICY_VERSION,
   externalMcpToolAccess,
 } from "@synara/shared/externalMcpToolAccess";
 import { normalizeHostedWorkspaceOrigin } from "@synara/shared/hostedWorkspace";
@@ -26,6 +27,8 @@ type SavedConnection = {
   connectorId: string;
   orgId: string;
   expiresAt: string;
+  /** EXTERNAL_MCP_TOOL_POLICY_VERSION applied at connect; files written before it count as 0. */
+  policyVersion: number;
 };
 const emptyState = (): DesktopHostedSynaraConnectionState => ({
   status: "disconnected",
@@ -75,7 +78,10 @@ export class HostedSynaraConnection {
         !this.validEndpoint(value.endpoint)
       )
         return null;
-      return value;
+      return {
+        ...value,
+        policyVersion: Number.isInteger(value.policyVersion) ? value.policyVersion : 0,
+      };
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
       throw new Error("Could not read the Synara workspace connection.", { cause: error });
@@ -238,108 +244,153 @@ export class HostedSynaraConnection {
         existing.origin === origin &&
         existing.orgId === orgId &&
         existing.endpoint === endpoint &&
+        existing.policyVersion === EXTERNAL_MCP_TOOL_POLICY_VERSION &&
         Date.parse(existing.expiresAt) > Date.now() &&
         (await this.active(existing))
       )
         return this.connectedState(existing);
-      // D2/D3: explicit current projects (never "all", which also grants future
-      // ones) and a 30-day grant. The server accepts at most 100 project ids.
-      const projects = await this.options.localRequest("/api/mcp/external/projects");
-      const projectIds = Array.isArray(projects)
-        ? projects
-            .map((project: { id?: unknown }) => project?.id)
-            .filter((id): id is string => typeof id === "string" && id.length > 0)
-            .slice(0, 100)
-        : [];
-      if (projectIds.length === 0)
-        throw new Error("Add a project in Synara before connecting the workspace.");
-      const label = `Synara · ${OS.hostname()}`.slice(0, 80);
-      const created = (await this.options.localRequest("/api/mcp/external/integrations", {
-        name: label,
-        projectScope: "selected",
-        projectIds,
-        capabilities: CAPABILITIES,
-        expiresInDays: 30,
-        clientKind: "other",
-      })) as { integration: { integrationId: string; expiresAt: string }; pairingCode: string };
-      if (!created.integration?.integrationId || !created.pairingCode)
-        throw new Error("Synara could not create the workspace connection.");
-      const integrationId = created.integration.integrationId;
-      let connectorId: string | null = null;
+      return this.recreate(origin, orgId, endpoint, existing);
+    });
+  }
+
+  /**
+   * Boot-time reclassification: a connection saved under an older tool policy is
+   * recreated with the current one. If that fails, the connection is removed
+   * (fail closed) instead of keeping the old grants.
+   */
+  reconcilePolicy(): Promise<DesktopHostedSynaraConnectionState | null> {
+    return this.serialize(async () => {
+      const existing = await this.saved();
+      if (!existing || existing.policyVersion === EXTERNAL_MCP_TOOL_POLICY_VERSION) return null;
       try {
-        const credential = `syn_mcp_v1_${randomBytes(32).toString("base64url")}`;
-        await this.options.localRequest("/api/mcp/external/pair", {
-          pairingCode: created.pairingCode,
-          credential,
-        });
-        const base = `/api/app/organizations/${orgId}/connectors/custom`;
-        const connected = await this.hosted(origin, base, "POST", {
-          serverUrl: endpoint,
-          apiKey: credential,
-          label,
-        });
-        if (connected.status !== "connected" || !ID.test(connected.server?.id ?? ""))
-          throw new Error("The workspace could not save the Synara connection.");
-        connectorId = connected.server.id;
-        const server = await this.hosted(origin, `${base}/${connectorId}/refresh`, "POST", {});
+        const endpoint = await this.options.endpoint();
         if (
-          !Array.isArray(server.tools) ||
-          !server.tools.some((tool: any) => tool.name === "synara_overview")
+          existing.origin !== (await this.options.configuredOrigin()) ||
+          !this.validEndpoint(endpoint)
         )
-          throw new Error(
-            "The workspace cannot reach Synara yet. Update both computers and try again.",
-          );
-        // Access comes from the shared table, never from the server's self-reported hints.
-        const tools = server.tools.filter(
-          (tool: any) => ALLOWED_TOOLS.has(tool.name) && externalMcpToolAccess(tool.name) !== "off",
-        );
-        await this.hosted(origin, `${base}/${connectorId}/tools`, "PUT", {
-          label,
-          tools: tools.map((tool: any) => ({
-            name: tool.name,
-            label: tool.label || tool.name,
-            access: externalMcpToolAccess(tool.name),
-            confirmed: true,
-          })),
-        });
-        await this.store({
-          origin,
-          endpoint,
-          integrationId,
-          connectorId: connected.server.id,
-          orgId,
-          expiresAt: created.integration.expiresAt,
-        });
-      } catch (error) {
-        await this.options
-          .localRequest("/api/mcp/external/integrations/revoke", { integrationId })
-          .catch(() => undefined);
-        if (connectorId)
-          await this.hosted(
-            origin,
-            `/api/app/organizations/${orgId}/connectors/custom/${connectorId}`,
-            "DELETE",
-          ).catch(() => undefined);
-        throw error;
-      }
-      if (existing) {
+          throw new Error("The saved workspace connection no longer matches this Synara.");
+        return await this.recreate(existing.origin, existing.orgId, endpoint, existing);
+      } catch {
         await this.options
           .localRequest("/api/mcp/external/integrations/revoke", {
             integrationId: existing.integrationId,
           })
           .catch(() => undefined);
+        await this.store(null);
         await this.hosted(
           existing.origin,
           `/api/app/organizations/${existing.orgId}/connectors/custom/${existing.connectorId}`,
           "DELETE",
         ).catch(() => undefined);
+        return emptyState();
       }
-      return this.connectedState({
+    });
+  }
+
+  private async recreate(
+    origin: string,
+    orgId: string,
+    endpoint: string,
+    existing: SavedConnection | null,
+  ): Promise<DesktopHostedSynaraConnectionState> {
+    // D2/D3: explicit current projects (never "all", which also grants future
+    // ones) and a 30-day grant. The server accepts at most 100 project ids.
+    const projects = await this.options.localRequest("/api/mcp/external/projects");
+    const projectIds = Array.isArray(projects)
+      ? projects
+          .map((project: { id?: unknown }) => project?.id)
+          .filter((id): id is string => typeof id === "string" && id.length > 0)
+          .slice(0, 100)
+      : [];
+    if (projectIds.length === 0)
+      throw new Error("Add a project in Synara before connecting the workspace.");
+    const label = `Synara · ${OS.hostname()}`.slice(0, 80);
+    const created = (await this.options.localRequest("/api/mcp/external/integrations", {
+      name: label,
+      projectScope: "selected",
+      projectIds,
+      capabilities: CAPABILITIES,
+      expiresInDays: 30,
+      clientKind: "other",
+    })) as { integration: { integrationId: string; expiresAt: string }; pairingCode: string };
+    if (!created.integration?.integrationId || !created.pairingCode)
+      throw new Error("Synara could not create the workspace connection.");
+    const integrationId = created.integration.integrationId;
+    let connectorId: string | null = null;
+    try {
+      const credential = `syn_mcp_v1_${randomBytes(32).toString("base64url")}`;
+      await this.options.localRequest("/api/mcp/external/pair", {
+        pairingCode: created.pairingCode,
+        credential,
+      });
+      const base = `/api/app/organizations/${orgId}/connectors/custom`;
+      const connected = await this.hosted(origin, base, "POST", {
+        serverUrl: endpoint,
+        apiKey: credential,
+        label,
+      });
+      if (connected.status !== "connected" || !ID.test(connected.server?.id ?? ""))
+        throw new Error("The workspace could not save the Synara connection.");
+      connectorId = connected.server.id;
+      const server = await this.hosted(origin, `${base}/${connectorId}/refresh`, "POST", {});
+      if (
+        !Array.isArray(server.tools) ||
+        !server.tools.some((tool: any) => tool.name === "synara_overview")
+      )
+        throw new Error(
+          "The workspace cannot reach Synara yet. Update both computers and try again.",
+        );
+      // Access comes from the shared table, never from the server's self-reported hints.
+      const tools = server.tools.filter(
+        (tool: any) => ALLOWED_TOOLS.has(tool.name) && externalMcpToolAccess(tool.name) !== "off",
+      );
+      await this.hosted(origin, `${base}/${connectorId}/tools`, "PUT", {
+        label,
+        tools: tools.map((tool: any) => ({
+          name: tool.name,
+          label: tool.label || tool.name,
+          access: externalMcpToolAccess(tool.name),
+          confirmed: true,
+        })),
+      });
+      await this.store({
         origin,
         endpoint,
         integrationId,
+        connectorId: connected.server.id,
+        orgId,
         expiresAt: created.integration.expiresAt,
+        policyVersion: EXTERNAL_MCP_TOOL_POLICY_VERSION,
       });
+    } catch (error) {
+      await this.options
+        .localRequest("/api/mcp/external/integrations/revoke", { integrationId })
+        .catch(() => undefined);
+      if (connectorId)
+        await this.hosted(
+          origin,
+          `/api/app/organizations/${orgId}/connectors/custom/${connectorId}`,
+          "DELETE",
+        ).catch(() => undefined);
+      throw error;
+    }
+    if (existing) {
+      await this.options
+        .localRequest("/api/mcp/external/integrations/revoke", {
+          integrationId: existing.integrationId,
+        })
+        .catch(() => undefined);
+      await this.hosted(
+        existing.origin,
+        `/api/app/organizations/${existing.orgId}/connectors/custom/${existing.connectorId}`,
+        "DELETE",
+      ).catch(() => undefined);
+    }
+    return this.connectedState({
+      origin,
+      endpoint,
+      integrationId,
+      expiresAt: created.integration.expiresAt,
     });
   }
 
