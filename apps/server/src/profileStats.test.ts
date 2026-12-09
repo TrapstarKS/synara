@@ -282,6 +282,116 @@ describe("ProfileStatsQuery", () => {
     );
   });
 
+  // BUG-01 stopped emitting thread token usage from Claude task_progress /
+  // task_notification. Rows that older builds persisted from those events must
+  // not move any total: Claude totals come from turn results only.
+  it("totals unchanged without task usage events", async () => {
+    await runProfileStatsTest(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const statsQuery = yield* ProfileStatsQuery;
+        for (const [threadId, parentThreadId, creationSource] of [
+          ["claude-root", null, null],
+          ["claude-child", "claude-root", "provider_native"],
+        ] as const) {
+          yield* sql`
+            INSERT INTO projection_threads
+              (thread_id, project_id, title, model_selection_json, runtime_mode, interaction_mode,
+               env_mode, created_at, updated_at, parent_thread_id, creation_source)
+            VALUES (${threadId}, 'project', 'Claude', '{"provider":"claudeAgent","model":"claude-opus-5-5"}',
+              'full-access', 'default', 'local', '2026-10-05', '2026-10-05',
+              ${parentThreadId}, ${creationSource})
+          `;
+        }
+        const addActivity = (
+          id: number,
+          threadId: string,
+          kind: string,
+          payload: object,
+          createdAt: string,
+        ) => sql`
+          INSERT INTO projection_thread_activities
+            (activity_id, thread_id, turn_id, tone, kind, summary, payload_json, sequence, created_at)
+          VALUES (${String(id)}, ${threadId}, 'turn', 'info', ${kind}, 'x',
+            ${JSON.stringify(payload)}, ${id}, ${createdAt})
+        `;
+        // Turn-level usage: a 150k request snapshot and the settled result.
+        yield* addActivity(
+          1,
+          "claude-root",
+          "context-window.updated",
+          {
+            usedTokens: 150_000,
+            maxTokens: 200_000,
+            provider: "claudeAgent",
+            usageSessionId: "native:1",
+          },
+          "2026-10-05T12:00:00Z",
+        );
+        yield* addActivity(
+          9,
+          "claude-root",
+          "turn.completed",
+          {
+            tokenAccountingVersion: 1,
+            mainLoopTokens: 150_500,
+            totalCostUsd: 0.5,
+            modelUsage: {
+              "claude-opus-5-5": {
+                inputTokens: 500,
+                outputTokens: 500,
+                cacheReadInputTokens: 149_500,
+                cacheCreationInputTokens: 0,
+                costUSD: 0.5,
+              },
+            },
+          },
+          "2026-10-05T12:05:00Z",
+        );
+        const before = yield* statsQuery.getProfileTokenStats({ utcOffsetMinutes: 0 });
+        expect(before.lifetimeTotalTokens).toBe(150_500);
+
+        // What emitTaskUsageSnapshot used to persist: a cumulative per-task total
+        // (900k) clamped into usedTokens, on the root and on a subagent child.
+        const taskUsage = (totalProcessedTokens: number) => ({
+          usedTokens: 200_000,
+          lastUsedTokens: 200_000,
+          totalProcessedTokens,
+          inputTokens: totalProcessedTokens - 1_000,
+          outputTokens: 1_000,
+          maxTokens: 200_000,
+          toolUses: 12,
+          durationMs: 60_000,
+          provider: "claudeAgent",
+          usageSessionId: "native:1",
+        });
+        yield* addActivity(
+          2,
+          "claude-root",
+          "context-window.updated",
+          taskUsage(900_000),
+          "2026-10-05T12:01:00Z",
+        );
+        yield* addActivity(
+          3,
+          "claude-root",
+          "context-window.updated",
+          taskUsage(950_000),
+          "2026-10-05T12:02:00Z",
+        );
+        yield* addActivity(
+          4,
+          "claude-child",
+          "context-window.updated",
+          taskUsage(400_000),
+          "2026-10-05T12:03:00Z",
+        );
+        const after = yield* statsQuery.getProfileTokenStats({ utcOffsetMinutes: 0 });
+        expect(after).toEqual(before);
+      }),
+    );
+  });
+
   it("uses versioned Claude results once, recovers retained main usage, and excludes unverifiable history", async () => {
     await runProfileStatsTest(
       Effect.gen(function* () {

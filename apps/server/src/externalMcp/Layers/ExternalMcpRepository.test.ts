@@ -1058,6 +1058,32 @@ layer("ExternalMcpRepository", (it) => {
       }
     }),
   );
+
+  it.effect("drops unknown capabilities", () =>
+    Effect.gen(function* () {
+      const repository = yield* ExternalMcpRepository;
+      const sql = yield* SqlClient.SqlClient;
+      yield* createIntegration(repository, "caps");
+      yield* sql`
+        UPDATE external_mcp_integrations
+        SET capabilities_json = '["tasks:read","bogus"]'
+        WHERE integration_id = 'integration-caps'
+      `;
+      assert.deepStrictEqual(
+        (yield* repository.getIntegrationById("integration-caps"))?.capabilities,
+        ["tasks:read"],
+      );
+      yield* sql`
+        UPDATE external_mcp_integrations
+        SET capabilities_json = 'not json'
+        WHERE integration_id = 'integration-caps'
+      `;
+      assert.deepStrictEqual(
+        (yield* repository.getIntegrationById("integration-caps"))?.capabilities,
+        [],
+      );
+    }),
+  );
 });
 
 const offGrant = { state: "off", expiresAt: null } as const;

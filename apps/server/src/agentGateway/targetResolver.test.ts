@@ -11,7 +11,10 @@ import type { ProviderDiscoveryServiceShape } from "../provider/Services/Provide
 import {
   AgentGatewayTargetError,
   agentGatewayTargetOptionGuidance,
+  CLAUDE_AUTO_MODEL_DESCRIPTOR,
   resolveAgentGatewayTarget,
+  resolveOrchestraWorkerTarget,
+  type ClaudeAutoPoolProbe,
 } from "./targetResolver.ts";
 
 const discovery = {
@@ -856,6 +859,178 @@ describe("agent gateway target resolver", () => {
         Effect.catch((error) => Effect.succeed(error)),
       );
       assert.equal(invalidOption.code, "model_option_unavailable");
+    }),
+  );
+
+  describe("Claude Auto (MOD-21)", () => {
+    const seen: string[] = [];
+    const fullPool: ClaudeAutoPoolProbe = (instanceId) => {
+      seen.push(instanceId);
+      return Effect.succeed({ slots: [{ slot: "standard" }], reasons: [] });
+    };
+    const resolveAuto = (
+      target: ModelSelection,
+      claudeAutoPool: ClaudeAutoPoolProbe | null = fullPool,
+    ) =>
+      resolveAgentGatewayTarget({
+        target,
+        discovery,
+        ...(claudeAutoPool ? { claudeAutoPool } : {}),
+      }).pipe(
+        Effect.map((resolved) => ({ resolved, code: "ok" as const, details: undefined })),
+        Effect.catch((error) =>
+          Effect.succeed({ resolved: null, code: error.code, details: error.details }),
+        ),
+      );
+
+    it.effect("claude auto target resolves", () =>
+      Effect.gen(function* () {
+        seen.length = 0;
+        const target: ModelSelection = {
+          provider: "claudeAgent",
+          instanceId: "claudeAgent_work",
+          model: "auto",
+          options: { autoCompactWindow: "400k" },
+        };
+        const result = yield* resolveAuto(target);
+        assert.equal(result.code, "ok");
+        assert.deepStrictEqual(result.resolved, target);
+        assert.deepStrictEqual(seen, ["claudeAgent_work"]);
+        // Auto is Claude's sentinel only; other providers still need a discovered slug.
+        const codex = yield* resolveAuto({ provider: "codex", model: "auto" });
+        assert.equal(codex.code, "model_unavailable");
+      }),
+    );
+
+    it.effect("auto with explicit effort is rejected", () =>
+      Effect.gen(function* () {
+        const effort = yield* resolveAuto({
+          provider: "claudeAgent",
+          model: "auto",
+          options: { effort: "high" },
+        });
+        assert.equal(effort.code, "model_option_unavailable");
+        const fast = yield* resolveAuto({
+          provider: "claudeAgent",
+          model: "auto",
+          options: { fastMode: true },
+        });
+        assert.equal(fast.code, "model_option_unavailable");
+        const window = yield* resolveAuto({
+          provider: "claudeAgent",
+          model: "auto",
+          options: { autoCompactWindow: "50k" },
+        });
+        assert.equal(window.code, "model_option_unavailable");
+      }),
+    );
+
+    it.effect("auto with empty pool fails without fallback", () =>
+      Effect.gen(function* () {
+        const empty = yield* resolveAuto({ provider: "claudeAgent", model: "auto" }, () =>
+          Effect.succeed({ slots: [], reasons: ["slot-unavailable:standard"] }),
+        );
+        assert.equal(empty.code, "provider_unavailable");
+        assert.deepStrictEqual((empty.details as { reasons: unknown }).reasons, [
+          "slot-unavailable:standard",
+        ]);
+        // A caller without the pool probe fails closed too.
+        const unwired = yield* resolveAuto({ provider: "claudeAgent", model: "auto" }, null);
+        assert.equal(unwired.code, "provider_unavailable");
+      }),
+    );
+
+    it("advertises only the window for the auto entry", () => {
+      const guidance = agentGatewayTargetOptionGuidance({
+        provider: "claudeAgent",
+        models: [CLAUDE_AUTO_MODEL_DESCRIPTOR],
+        defaultModel: null,
+        available: true,
+        enabled: true,
+      });
+      assert.deepStrictEqual(
+        guidance.optionsByModel.auto?.map((rule) => rule.key),
+        ["autoCompactWindow"],
+      );
+    });
+  });
+});
+
+describe("orchestra worker target", () => {
+  const failure = <A>(effect: Effect.Effect<A, AgentGatewayTargetError>) =>
+    effect.pipe(
+      Effect.map(() => ({ code: "unexpected-success", message: "" })),
+      Effect.catch((error) => Effect.succeed(error)),
+    );
+
+  it.effect("orchestra worker target resolves exactly as selected", () =>
+    Effect.gen(function* () {
+      const worker: ModelSelection = {
+        provider: "codex",
+        model: "gpt-5.6-terra",
+        options: { reasoningEffort: "high" },
+      };
+      const result = yield* resolveOrchestraWorkerTarget({
+        thread: { orchestraWorker: worker, runtimeMode: "approval-required" },
+        discovery,
+      });
+      assert.deepEqual(result, worker);
+
+      const off = yield* failure(
+        resolveOrchestraWorkerTarget({
+          thread: { orchestraWorker: null, runtimeMode: "full-access" },
+          discovery,
+        }),
+      );
+      assert.equal(off.code, "orchestra_off");
+      assert.equal(off.message, "Orchestra mode is off for this thread.");
+    }),
+  );
+
+  it.effect("an unavailable worker model fails without fallback", () =>
+    Effect.gen(function* () {
+      const removed = yield* failure(
+        resolveOrchestraWorkerTarget({
+          thread: {
+            orchestraWorker: { provider: "codex", model: "gpt-removed" },
+            runtimeMode: "full-access",
+          },
+          discovery,
+        }),
+      );
+      assert.equal(removed.code, "model_unavailable");
+      assert.include(removed.message, "do not delegate to a different provider or model");
+
+      const signedOut = yield* failure(
+        resolveOrchestraWorkerTarget({
+          thread: {
+            orchestraWorker: { provider: "codex", model: "gpt-5.6-terra" },
+            runtimeMode: "full-access",
+          },
+          discovery,
+          availability: { enabled: true, authStatus: "unauthenticated" },
+        }),
+      );
+      assert.equal(signedOut.code, "provider_unavailable");
+    }),
+  );
+
+  it.effect("antigravity worker under approval-required is refused", () =>
+    Effect.gen(function* () {
+      const worker: ModelSelection = {
+        provider: "antigravity",
+        model: DEFAULT_MODEL_BY_PROVIDER.antigravity,
+      };
+      for (const runtimeMode of ["approval-required", "auto"] as const) {
+        const refused = yield* failure(
+          resolveOrchestraWorkerTarget({
+            thread: { orchestraWorker: worker, runtimeMode },
+            discovery,
+          }),
+        );
+        assert.equal(refused.code, "orchestra_worker_refused");
+        assert.include(refused.message, "Full access");
+      }
     }),
   );
 });

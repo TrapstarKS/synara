@@ -2,8 +2,8 @@ import "../../../index.css";
 
 import { type ServerProviderStatus } from "@synara/contracts";
 import { PROVIDER_DESCRIPTORS } from "@synara/shared/providerMetadata";
-import { page } from "vitest/browser";
-import { beforeEach, expect, it, vi } from "vitest";
+import { page, userEvent } from "vitest/browser";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { render } from "vitest-browser-react";
 import { useState } from "react";
 
@@ -31,6 +31,16 @@ vi.mock("~/lib/serverReactQuery", async (importOriginal) => ({
 }));
 vi.mock("~/hooks/useProviderStatusesForLocalConfig", () => ({
   useProviderStatusesForLocalConfig: () => harness.statuses,
+}));
+const CLAUDE_MODEL_OPTIONS = [
+  { slug: "claude-opus-5-5", name: "Opus 5.5" },
+  { slug: "claude-opus-5-5[1m]", name: "Opus 5.5 (1M)" },
+  { slug: "claude-haiku-4-5", name: "Haiku 4.5" },
+];
+vi.mock("~/hooks/useProviderModelCatalog", () => ({
+  useProviderModelCatalog: () => ({
+    modelOptionsByProvider: { claudeAgent: CLAUDE_MODEL_OPTIONS },
+  }),
 }));
 vi.mock("~/hooks/useProviderStatusRefresh", () => ({
   useRefreshProviderStatusesNow: () => harness.refresh,
@@ -425,4 +435,160 @@ it("offers no agents reset for account-only changes", async () => {
   expect(
     page.getByRole("button", { name: "Reset agents to default", exact: true }).elements(),
   ).toHaveLength(0);
+});
+
+describe("per-model auto-compact", () => {
+  async function openClaude(settings: Partial<AppSettings> = {}) {
+    const updateSettings = vi.fn();
+    await render(
+      <ProvidersSettingsPanel
+        {...props}
+        settings={{ ...props.settings, ...settings }}
+        updateSettings={updateSettings}
+      />,
+    );
+    await agentOptions("Claude").click();
+    return updateSettings;
+  }
+  const select = (model: string) =>
+    page.getByRole("combobox", { name: `Auto-compact for ${model}`, exact: true });
+
+  it("per-model auto-compact rows clamp to the model max", async () => {
+    await openClaude();
+    // One row per canonical model: the `[1m]` variant folds into Opus 5.5.
+    expect(page.getByRole("combobox", { name: /^Auto-compact for / }).elements()).toHaveLength(2);
+    await expect.element(select("Haiku 4.5")).toHaveTextContent("Global default");
+    await select("Haiku 4.5").click();
+    await expect.element(page.getByRole("option", { name: "200k" })).toBeVisible();
+    expect(page.getByRole("option", { name: "1M" }).elements()).toHaveLength(0);
+    expect(page.getByRole("option", { name: "400k" }).elements()).toHaveLength(0);
+    await userEvent.keyboard("{Escape}");
+    await select("Opus 5.5").click();
+    await expect.element(page.getByRole("option", { name: "1M" })).toBeVisible();
+  });
+
+  it("custom value saves in k", async () => {
+    const updateSettings = await openClaude({
+      claudeModelSettings: { "claude-haiku-4-5": { autoCompactWindow: "200k" } },
+    });
+    await select("Opus 5.5").click();
+    await page.getByRole("option", { name: "Custom…" }).click();
+    const input = page.getByRole("textbox", { name: /^Custom auto-compact for Opus 5\.5/u });
+    await input.fill("50");
+    await userEvent.tab();
+    await expect.element(page.getByText("Enter a whole number from 100 to 1000.")).toBeVisible();
+    expect(updateSettings).not.toHaveBeenCalled();
+    await input.fill("300");
+    await userEvent.tab();
+    expect(updateSettings).toHaveBeenLastCalledWith({
+      claudeModelSettings: {
+        "claude-haiku-4-5": { autoCompactWindow: "200k" },
+        "claude-opus-5-5": { autoCompactWindow: "300k" },
+      },
+    });
+  });
+
+  it("reset returns to the global default", async () => {
+    const updateSettings = await openClaude({
+      claudeModelSettings: {
+        "claude-opus-5-5": { autoCompactWindow: "400k" },
+        "claude-haiku-4-5": { autoCompactWindow: "200k" },
+      },
+    });
+    await expect.element(select("Opus 5.5")).toHaveTextContent("400k");
+    await expect.element(select("Haiku 4.5")).toHaveTextContent("200k");
+    await page.getByRole("button", { name: "Reset Auto-compact for Opus 5.5 to default" }).click();
+    expect(updateSettings).toHaveBeenLastCalledWith({
+      claudeModelSettings: { "claude-haiku-4-5": { autoCompactWindow: "200k" } },
+    });
+  });
+});
+
+describe("claude auto mode", () => {
+  async function openClaude(settings: Partial<AppSettings> = {}) {
+    const updateSettings = vi.fn();
+    await render(
+      <ProvidersSettingsPanel
+        {...props}
+        settings={{ ...props.settings, ...settings }}
+        updateSettings={updateSettings}
+      />,
+    );
+    await agentOptions("Claude").click();
+    return updateSettings;
+  }
+  const control = (name: string) => page.getByRole("combobox", { name, exact: true });
+
+  it("auto slots save model and effort", async () => {
+    const updateSettings = vi.fn();
+    const routing = defaults.claudeAutoRouting;
+    const view = (claudeAutoRouting: AppSettings["claudeAutoRouting"]) => (
+      <ProvidersSettingsPanel
+        {...props}
+        settings={{ ...props.settings, claudeAutoRouting }}
+        updateSettings={updateSettings}
+      />
+    );
+    const screen = await render(view(routing));
+    await agentOptions("Claude").click();
+    await control("Light slot model").click();
+    await page.getByRole("option", { name: "Opus 5.5", exact: true }).click();
+    const saved = {
+      ...routing,
+      slots: {
+        ...routing.slots,
+        light: { model: "claude-opus-5-5", effort: "low", maxEffort: "medium" },
+      },
+    } as const;
+    expect(updateSettings).toHaveBeenLastCalledWith({ claudeAutoRouting: saved });
+
+    // The saved value comes back; raising the minimum lifts the cap with it.
+    await screen.rerender(view(saved));
+    await expect.element(control("Light slot model")).toHaveTextContent("Opus 5.5");
+    await expect.element(control("Light slot effort cap")).toHaveTextContent("Medium");
+    await control("Light slot minimum effort").click();
+    await page.getByRole("option", { name: "High", exact: true }).click();
+    expect(updateSettings).toHaveBeenLastCalledWith({
+      claudeAutoRouting: {
+        ...saved,
+        slots: {
+          ...saved.slots,
+          light: { model: "claude-opus-5-5", effort: "high", maxEffort: "high" },
+        },
+      },
+    });
+  });
+
+  it("missing slot model shows unavailable", async () => {
+    const updateSettings = await openClaude({
+      claudeAutoRouting: {
+        ...defaults.claudeAutoRouting,
+        slots: {
+          ...defaults.claudeAutoRouting.slots,
+          heavy: { model: "claude-gone-1", effort: "high", maxEffort: "xhigh" },
+        },
+      },
+    });
+    await expect
+      .element(control("Heavy slot model"))
+      .toHaveTextContent("claude-gone-1 (unavailable)");
+    await page.getByRole("button", { name: "Reset Heavy slot model to default" }).click();
+    expect(updateSettings).toHaveBeenLastCalledWith({
+      claudeAutoRouting: defaults.claudeAutoRouting,
+    });
+    // Haiku takes no effort, so its slot shows no effort controls.
+    expect(
+      page.getByRole("combobox", { name: "Light slot minimum effort" }).elements(),
+    ).toHaveLength(0);
+  });
+
+  it("effort cap excludes max", async () => {
+    await openClaude();
+    await control("Heavy slot effort cap").click();
+    await expect
+      .element(page.getByRole("option", { name: "Extra High", exact: true }))
+      .toBeVisible();
+    expect(page.getByRole("option", { name: "Max", exact: true }).elements()).toHaveLength(0);
+    expect(page.getByRole("option", { name: /ultra/iu }).elements()).toHaveLength(0);
+  });
 });

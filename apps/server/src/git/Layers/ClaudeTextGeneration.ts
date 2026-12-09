@@ -38,6 +38,7 @@ import { ServerConfig } from "../../config.ts";
 import { spawnProviderProcess } from "../../platform/effectProcessRuntime.ts";
 import { forceTeardownEffectProcessTree } from "../../platform/supervisedProcessTeardown.ts";
 import { buildClaudeInstanceProcessEnv } from "../../provider/claudeEnvironment.ts";
+import { buildClaudeAutoClassifierPrompt } from "../../provider/claudeAutoClassifier.ts";
 
 const CLAUDE_TIMEOUT_MS = 180_000;
 const CLAUDE_SAFE_MODE_ENV_KEY = "CLAUDE_CODE_SAFE_MODE";
@@ -551,7 +552,25 @@ const makeClaudeTextGeneration = Effect.gen(function* () {
       });
     });
 
+  const classifyClaudeAutoTurn: NonNullable<TextGenerationShape["classifyClaudeAutoTurn"]> =
+    Effect.fn("ClaudeTextGeneration.classifyClaudeAutoTurn")(function* (input) {
+      const modelSelection = yield* requireClaudeModelSelection(
+        "classifyClaudeAutoTurn",
+        input.modelSelection,
+      );
+      const { prompt, outputSchemaJson } = buildClaudeAutoClassifierPrompt(input);
+      return yield* runClaudeJson({
+        operation: "classifyClaudeAutoTurn",
+        cwd: input.cwd,
+        prompt,
+        outputSchemaJson,
+        modelSelection,
+        ...(input.providerOptions ? { providerOptions: input.providerOptions } : {}),
+      });
+    });
+
   return {
+    classifyClaudeAutoTurn,
     generateCommitMessage,
     generatePrContent,
     generateDiffSummary,

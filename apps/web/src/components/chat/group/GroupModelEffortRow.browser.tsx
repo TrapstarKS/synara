@@ -86,3 +86,31 @@ it("commits a Hub account's own runtime capabilities when switching accounts", a
     await screen.unmount();
   }
 });
+
+it("keeps the window when switching Claude models", async () => {
+  const onChange = vi.fn();
+  const screen = await render(
+    <GroupModelRow
+      title="Coordinator model"
+      description="Account and model used by the coordinator."
+      selection={{
+        provider: "claudeAgent",
+        model: "claude-sonnet-4-6",
+        instanceId: "claudeAgent",
+        options: { autoCompactWindow: "1m" },
+      }}
+      defaultSelection={null}
+      projectCwd="/tmp/group"
+      onChange={onChange}
+    />,
+  );
+  try {
+    await page.getByRole("button").click();
+    await page.getByRole("menuitem", { name: "Claude · Work", exact: true }).hover();
+    await page.getByRole("menuitemradio", { name: "Claude Sonnet 4.6", exact: true }).click();
+    const selected = onChange.mock.lastCall?.[0] as ModelSelection;
+    expect(selected.options).toEqual({ autoCompactWindow: "1m" });
+  } finally {
+    await screen.unmount();
+  }
+});

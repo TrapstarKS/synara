@@ -9,8 +9,10 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   findRestartOrphanedTasks,
+  planRestartContinuations,
   planRestartTurnReconciliation,
   reconcileRestartStuckTurns,
+  type RestartContinuableThread,
   type ReconcilablePendingInteraction,
   type ReconcilableThread,
 } from "./startupTurnReconciliation.ts";
@@ -752,6 +754,57 @@ describe("planRestartTurnReconciliation", () => {
 
     expect(
       planRestartTurnReconciliation({ threads: [thread], pendingInteractions, now: NOW }),
+    ).toEqual([]);
+  });
+});
+
+describe("planRestartContinuations", () => {
+  it("restart continuation skips archived, settled, stopped and pending threads", () => {
+    const cut = (id: string, overrides: Partial<Omit<RestartContinuableThread, "id">> = {}) =>
+      makeThread(id, { session: makeSession(id), ...overrides }) as RestartContinuableThread;
+    const threads: RestartContinuableThread[] = [
+      cut("eligible"),
+      cut("from-latest-turn", {
+        session: makeSession("from-latest-turn", { activeTurnId: null }),
+        latestTurn: { turnId: TurnId.makeUnsafe("latest-turn"), state: "running" },
+      }),
+      cut("archived", { archivedAt: NOW }),
+      cut("deleted", { deletedAt: NOW }),
+      cut("settled", { settledAt: NOW }),
+      cut("stopped", {
+        activities: [
+          {
+            ...makeActivity("stop", "turn.stop-requested", { requestedBy: "user" }, 1),
+            turnId: TurnId.makeUnsafe("stopped-turn"),
+          },
+        ],
+      }),
+      cut("pending"),
+      cut("pending-flag", { hasPendingUserInput: true }),
+      cut("sidechat", { sidechatSourceThreadId: ThreadId.makeUnsafe("eligible") }),
+      cut("native", { creationSource: "provider_native" }),
+      cut("subagent:eligible:tool-1"),
+      // Dangling pointer on an already terminal session: not a cut turn.
+      cut("terminal", { session: makeSession("terminal", { status: "error" }) }),
+      makeThread("idle"),
+    ];
+    const commands = planRestartTurnReconciliation({
+      threads,
+      pendingInteractions: [makePendingInteraction("pending", "approval", "req-1", "pending")],
+      now: NOW,
+    });
+
+    expect(
+      planRestartContinuations({ threads, commands, continueThreadsAfterRestart: true }),
+    ).toEqual([
+      { threadId: ThreadId.makeUnsafe("eligible"), turnId: TurnId.makeUnsafe("eligible-turn") },
+      {
+        threadId: ThreadId.makeUnsafe("from-latest-turn"),
+        turnId: TurnId.makeUnsafe("latest-turn"),
+      },
+    ]);
+    expect(
+      planRestartContinuations({ threads, commands, continueThreadsAfterRestart: false }),
     ).toEqual([]);
   });
 });

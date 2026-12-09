@@ -3,6 +3,7 @@ import { Effect } from "effect";
 
 import type { ProjectionTurnRepositoryShape } from "../persistence/Services/ProjectionTurns.ts";
 import { GatewayToolError } from "../agentGateway/toolRuntime.ts";
+import { pendingGateStatus, type ThreadPendingGates } from "../agentGateway/threadSummary.ts";
 
 export const externalMcpMessageWaitCall = (threadId: ThreadId, messageId: MessageId) => ({
   tool: "synara_wait_for_task",
@@ -13,6 +14,10 @@ export type ExternalMcpWaitState =
   | "idle"
   | "pending"
   | "running"
+  // Blocked on the owner. Not terminal (the run resumes) and not live (no progress
+  // until the owner answers), so neither predicate below matches them.
+  | "waiting-for-approval"
+  | "waiting-for-user-input"
   | "completed"
   | "error"
   | "interrupted";
@@ -22,20 +27,35 @@ const isTerminalWaitState = (state: ExternalMcpWaitState) =>
 
 const isLiveWaitState = (state: ExternalMcpWaitState) => state === "pending" || state === "running";
 
+export const isBlockedWaitState = (state: ExternalMcpWaitState) =>
+  state === "waiting-for-approval" || state === "waiting-for-user-input";
+
+/** A live run stops at an owner gate; other states pass through unchanged. */
+export const gatedExternalMcpWaitState = <S extends ExternalMcpWaitState>(
+  thread: ThreadPendingGates,
+  state: S,
+): S | "waiting-for-approval" | "waiting-for-user-input" =>
+  isLiveWaitState(state) ? (pendingGateStatus(thread) ?? state) : state;
+
 export const requestedExternalMcpRunId = (
   input: { readonly runId?: string | null | undefined },
   latestTurnId: string | null,
 ): string | null => (Object.hasOwn(input, "runId") ? (input.runId ?? null) : latestTurnId);
 
-export const latestExternalMcpWaitState = (thread: {
-  readonly latestTurn: {
-    readonly turnId: string;
-    readonly state: ExternalMcpWaitState;
-  } | null;
-  readonly session: { readonly status: string } | null;
-}): { readonly runId: string | null; readonly state: ExternalMcpWaitState } | null => {
+export const latestExternalMcpWaitState = (
+  thread: ThreadPendingGates & {
+    readonly latestTurn: {
+      readonly turnId: string;
+      readonly state: ExternalMcpWaitState;
+    } | null;
+    readonly session: { readonly status: string } | null;
+  },
+): { readonly runId: string | null; readonly state: ExternalMcpWaitState } | null => {
   if (thread.latestTurn !== null && isLiveWaitState(thread.latestTurn.state)) {
-    return { runId: thread.latestTurn.turnId, state: thread.latestTurn.state };
+    return {
+      runId: thread.latestTurn.turnId,
+      state: gatedExternalMcpWaitState(thread, thread.latestTurn.state),
+    };
   }
   if (thread.session?.status === "error") return { runId: null, state: "error" };
   if (thread.session?.status === "interrupted" || thread.session?.status === "stopped") {
@@ -107,6 +127,8 @@ export const waitForExternalMcpTaskState = Effect.fn(function* (input: {
     { readonly runId: string | null; readonly state: ExternalMcpWaitState } | null,
     unknown
   >;
+  /** Owner gates of the thread, read while a pinned run is live. */
+  readonly readPendingGates?: () => Effect.Effect<ThreadPendingGates, unknown>;
 }) {
   const threadId = ThreadId.makeUnsafe(input.threadId);
   const initial = {
@@ -120,7 +142,7 @@ export const waitForExternalMcpTaskState = Effect.fn(function* (input: {
     initial,
     input.timeoutMs,
     input.assertActive,
-    (value) => isTerminalWaitState(value.state),
+    (value) => isTerminalWaitState(value.state) || isBlockedWaitState(value.state),
     ({ runId, state }) =>
       Effect.gen(function* () {
         if (runId === null && input.resolveLatestTurn) {
@@ -139,11 +161,15 @@ export const waitForExternalMcpTaskState = Effect.fn(function* (input: {
             new GatewayToolError("thread_not_found", `Thread "${input.threadId}" was not found.`),
           );
         }
+        const next = runId
+          ? (snapshot.turns.find((turn) => turn.turnId === runId)?.state ?? state)
+          : "pending";
         return {
           runId,
-          state: runId
-            ? (snapshot.turns.find((turn) => turn.turnId === runId)?.state ?? state)
-            : "pending",
+          state:
+            input.readPendingGates && isLiveWaitState(next)
+              ? gatedExternalMcpWaitState(yield* input.readPendingGates(), next)
+              : next,
         };
       }),
   );
@@ -151,6 +177,7 @@ export const waitForExternalMcpTaskState = Effect.fn(function* (input: {
     runId,
     state,
     terminal: isTerminalWaitState(state),
-    timedOut: !isTerminalWaitState(state),
+    // A blocked run returns at once: it is neither finished nor a timeout.
+    timedOut: !isTerminalWaitState(state) && !isBlockedWaitState(state),
   } as const;
 });

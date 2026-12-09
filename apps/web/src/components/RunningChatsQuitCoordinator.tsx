@@ -12,12 +12,74 @@ import {
   quitResumeContinuationPrompt,
   stopRunningChatsForQuit,
   type RunningChatQuitSummary,
+  type StopRunningChatsForQuitResult,
 } from "~/lib/runningChatsQuitConfirmation";
 import { newCommandId } from "~/lib/utils";
 import { readNativeApi } from "~/nativeApi";
 import { useStore } from "~/store";
 
 import { RunningChatsQuitDialog, type RunningChatsQuitDecision } from "./RunningChatsQuitDialog";
+
+/**
+ * Interrupts the given chats; with `resume`, first asks the server (bounded by
+ * QUIT_RESUME_PREPARE_TIMEOUT_MS) to record them for a continuation at next launch.
+ * Shared by the quit dialog and the desktop update "Restart now" action.
+ */
+export function stopRunningChatsForDesktopQuit(
+  chats: ReadonlyArray<Pick<RunningChatQuitSummary, "id">>,
+  resume: boolean,
+): Promise<StopRunningChatsForQuitResult> {
+  return stopRunningChatsForQuit({
+    chats,
+    dispatchInterrupt: (threadId) => {
+      const api = readNativeApi();
+      if (!api) {
+        return;
+      }
+      return api.orchestration.dispatchCommand({
+        type: "thread.turn.interrupt",
+        commandId: newCommandId(),
+        threadId: ThreadId.makeUnsafe(threadId),
+        createdAt: new Date().toISOString(),
+      });
+    },
+    ...(resume
+      ? {
+          resume: {
+            prepare: (threadIds: ReadonlyArray<string>) => {
+              const api = readNativeApi();
+              if (!api) {
+                return Promise.reject(new Error("Native API unavailable"));
+              }
+              return api.orchestration.prepareQuitResume({
+                threadIds: threadIds.map((threadId) => ThreadId.makeUnsafe(threadId)),
+                continuationPrompt: quitResumeContinuationPrompt(APP_DISPLAY_NAME),
+              });
+            },
+          },
+        }
+      : {}),
+  });
+}
+
+/**
+ * Desktop update "Restart now": records the running chats for resume like the quit
+ * dialog does, then restarts. The user asked explicitly, so a failed or slow prepare
+ * (bounded by the quit timeout) never blocks the install.
+ */
+export async function restartWithRunningChatsResume(restart: () => void): Promise<void> {
+  try {
+    const chats = listRunningChatsFromDesktopStore(useStore.getState());
+    if (chats.length > 0) {
+      const { resumeRecorded } = await stopRunningChatsForDesktopQuit(chats, true);
+      if (!resumeRecorded) {
+        console.warn("[desktop-update] Resume was not recorded before restart; installing anyway.");
+      }
+    }
+  } finally {
+    restart();
+  }
+}
 
 export function RunningChatsQuitCoordinator() {
   const [chats, setChats] = useState<ReadonlyArray<RunningChatQuitSummary> | null>(null);
@@ -52,37 +114,7 @@ export function RunningChatsQuitCoordinator() {
         return;
       }
 
-      const stopped = stopRunningChatsForQuit({
-        chats: chatsToStop,
-        dispatchInterrupt: (threadId) => {
-          const api = readNativeApi();
-          if (!api) {
-            return;
-          }
-          return api.orchestration.dispatchCommand({
-            type: "thread.turn.interrupt",
-            commandId: newCommandId(),
-            threadId: ThreadId.makeUnsafe(threadId),
-            createdAt: new Date().toISOString(),
-          });
-        },
-        ...(decision.resume
-          ? {
-              resume: {
-                prepare: (threadIds: ReadonlyArray<string>) => {
-                  const api = readNativeApi();
-                  if (!api) {
-                    return Promise.reject(new Error("Native API unavailable"));
-                  }
-                  return api.orchestration.prepareQuitResume({
-                    threadIds: threadIds.map((threadId) => ThreadId.makeUnsafe(threadId)),
-                    continuationPrompt: quitResumeContinuationPrompt(APP_DISPLAY_NAME),
-                  });
-                },
-              },
-            }
-          : {}),
-      });
+      const stopped = stopRunningChatsForDesktopQuit(chatsToStop, decision.resume);
 
       if (decision.resume) {
         // The resume record must be durable before the desktop is allowed to stop the

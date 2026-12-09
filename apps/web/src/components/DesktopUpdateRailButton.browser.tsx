@@ -7,6 +7,28 @@ import { page, userEvent } from "vitest/browser";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { render } from "vitest-browser-react";
 
+const desktopUpdateStatus = vi.hoisted(() => ({
+  read: null as null | (() => Promise<unknown>),
+  prepareQuitResume: null as null | ((input: unknown) => Promise<unknown>),
+}));
+vi.mock("~/nativeApi", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("~/nativeApi")>();
+  return {
+    ...actual,
+    readNativeApi: () => {
+      const read = desktopUpdateStatus.read;
+      if (!read) return actual.readNativeApi();
+      return {
+        server: { getDesktopUpdateStatus: read },
+        orchestration: {
+          prepareQuitResume: desktopUpdateStatus.prepareQuitResume,
+          dispatchCommand: async () => undefined,
+        },
+      };
+    },
+  };
+});
+
 const settings = vi.hoisted(() => ({
   codexHomePath: "",
   railUsageProviders: ["codex", "claudeAgent"],
@@ -22,6 +44,10 @@ import { getAppTypographyScale } from "~/lib/appTypography";
 import { CircleQuestionIcon } from "~/lib/icons";
 import { serverQueryKeys } from "~/lib/serverReactQuery";
 import { resolveTasksSurfaceSlot } from "~/sidebarNavOrdering";
+import { useDesktopUpdateInstallWhenIdle } from "~/hooks/useDesktopUpdateInstallWhenIdle";
+import type { SidebarThreadSummary } from "~/types";
+import { QUIT_RESUME_PREPARE_TIMEOUT_MS } from "~/lib/runningChatsQuitConfirmation";
+import { useStore } from "~/store";
 import {
   AppRail,
   appRailButtonClassName,
@@ -31,6 +57,7 @@ import {
 } from "./AppRail";
 import { AppRailUsage } from "./AppRailUsage";
 import { DesktopUpdateRailButton } from "./DesktopUpdateRailButton";
+import { restartWithRunningChatsResume } from "./RunningChatsQuitCoordinator";
 import { SidebarIconButton } from "./SidebarIconButton";
 
 const initial: DesktopUpdateState = {
@@ -54,6 +81,10 @@ const initial: DesktopUpdateState = {
 
 const previousFont = document.documentElement.style.getPropertyValue("--app-font-size-ui-2xs");
 afterEach(() => {
+  desktopUpdateStatus.read = null;
+  desktopUpdateStatus.prepareQuitResume = null;
+  useStore.setState(useStore.getInitialState(), true);
+  vi.restoreAllMocks();
   if (previousFont)
     document.documentElement.style.setProperty("--app-font-size-ui-2xs", previousFont);
   else document.documentElement.style.removeProperty("--app-font-size-ui-2xs");
@@ -277,5 +308,166 @@ describe("desktop update rail control", () => {
     } finally {
       await screen.unmount();
     }
+  });
+
+  describe("install when idle", () => {
+    const ready = { ...initial, status: "downloaded" as const, downloadedVersion: "0.9.3" };
+
+    function setRunningChats(count: number) {
+      const summaries: Record<string, SidebarThreadSummary> = {};
+      for (let index = 0; index < count; index += 1) {
+        summaries[`thread-${index}`] = {
+          id: `thread-${index}`,
+          title: `Chat ${index}`,
+          session: { status: "running" },
+        } as unknown as SidebarThreadSummary;
+      }
+      useStore.setState({ sidebarThreadSummaryById: summaries });
+    }
+
+    function serverReports(busy: boolean, activeThreadCount: number) {
+      desktopUpdateStatus.read = vi.fn(async () => ({
+        supported: true,
+        state: null,
+        busy,
+        activeThreadCount,
+        message: null,
+      }));
+    }
+
+    function Fixture({
+      installNow,
+      withResume = false,
+    }: {
+      installNow: () => void;
+      withResume?: boolean;
+    }) {
+      const idle = useDesktopUpdateInstallWhenIdle(installNow);
+      return (
+        <DesktopUpdateRailButton
+          state={ready}
+          installing={false}
+          onClick={() => void idle.requestInstall()}
+          waitingForAgents={idle.waitingForAgents}
+          onRestartNow={
+            withResume ? () => void restartWithRunningChatsResume(idle.restartNow) : idle.restartNow
+          }
+        />
+      );
+    }
+
+    async function clickInstall() {
+      await page
+        .getByRole("button", {
+          name: "Update 0.9.3 is ready. Click to restart and install.",
+          exact: true,
+        })
+        .click();
+    }
+
+    it("does not restart while agents are active and shows the count", async () => {
+      const installNow = vi.fn();
+      setRunningChats(2);
+      serverReports(true, 2);
+      const screen = await render(<Fixture installNow={installNow} />);
+      try {
+        await clickInstall();
+        await expect
+          .element(
+            page.getByRole("button", { name: "Update waits for 2 agents to finish", exact: true }),
+          )
+          .toBeVisible();
+        expect(installNow).not.toHaveBeenCalled();
+      } finally {
+        await screen.unmount();
+      }
+    });
+
+    it("installs once agents finish and the server reports idle", async () => {
+      const installNow = vi.fn();
+      setRunningChats(1);
+      serverReports(true, 1);
+      const screen = await render(<Fixture installNow={installNow} />);
+      try {
+        await clickInstall();
+        await expect
+          .element(
+            page.getByRole("button", { name: "Update waits for 1 agent to finish", exact: true }),
+          )
+          .toBeVisible();
+        expect(installNow).not.toHaveBeenCalled();
+        serverReports(false, 0);
+        setRunningChats(0);
+        await vi.waitFor(() => expect(installNow).toHaveBeenCalledOnce());
+        expect(desktopUpdateStatus.read).toHaveBeenCalledOnce();
+      } finally {
+        await screen.unmount();
+      }
+    });
+
+    it("restart now installs immediately while agents are active", async () => {
+      const installNow = vi.fn();
+      setRunningChats(3);
+      serverReports(true, 3);
+      const screen = await render(<Fixture installNow={installNow} />);
+      try {
+        await clickInstall();
+        await page
+          .getByRole("button", { name: "Update waits for 3 agents to finish", exact: true })
+          .click();
+        await page.getByRole("menuitem", { name: "Restart now", exact: true }).click();
+        expect(installNow).toHaveBeenCalledOnce();
+      } finally {
+        await screen.unmount();
+      }
+    });
+
+    async function clickRestartNow(count: number) {
+      await clickInstall();
+      await page
+        .getByRole("button", { name: `Update waits for ${count} agents to finish`, exact: true })
+        .click();
+      await page.getByRole("menuitem", { name: "Restart now", exact: true }).click();
+    }
+
+    it("restart now prepares resume within timeout", async () => {
+      const order: string[] = [];
+      const installNow = vi.fn(() => order.push("install"));
+      desktopUpdateStatus.prepareQuitResume = vi.fn(async () => {
+        order.push("prepare");
+      });
+      setRunningChats(2);
+      serverReports(true, 2);
+      const screen = await render(<Fixture installNow={installNow} withResume />);
+      try {
+        await clickRestartNow(2);
+        await vi.waitFor(() => expect(installNow).toHaveBeenCalledOnce());
+        expect(order).toEqual(["prepare", "install"]);
+        expect(desktopUpdateStatus.prepareQuitResume).toHaveBeenCalledWith(
+          expect.objectContaining({ threadIds: ["thread-0", "thread-1"] }),
+        );
+      } finally {
+        await screen.unmount();
+      }
+    });
+
+    it("restart now installs anyway when the resume prepare hangs", async () => {
+      const installNow = vi.fn();
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      desktopUpdateStatus.prepareQuitResume = vi.fn(() => new Promise(() => {}));
+      setRunningChats(2);
+      serverReports(true, 2);
+      const screen = await render(<Fixture installNow={installNow} withResume />);
+      try {
+        await clickRestartNow(2);
+        expect(installNow).not.toHaveBeenCalled();
+        await vi.waitFor(() => expect(installNow).toHaveBeenCalledOnce(), {
+          timeout: QUIT_RESUME_PREPARE_TIMEOUT_MS + 1000,
+        });
+        expect(warn).toHaveBeenCalledOnce();
+      } finally {
+        await screen.unmount();
+      }
+    });
   });
 });
