@@ -20,6 +20,7 @@ import {
   shouldShowDesktopUpdateButton,
   shouldShowDesktopInterfaceUpdate,
   shouldToastDesktopUpdateActionResult,
+  shouldOpenUpdateFleetDialog,
 } from "./desktopUpdate.logic";
 
 const baseState: DesktopUpdateState = {
@@ -522,5 +523,30 @@ describe("desktop update install-when-idle", () => {
   it("does nothing without an install-when-idle intent", () => {
     expect(resolveInstallAction({ busy: false, count: 0, installWhenIdle: false })).toBe("none");
     expect(resolveInstallAction({ busy: true, count: 1, installWhenIdle: false })).toBe("none");
+  });
+});
+
+describe("shouldOpenUpdateFleetDialog", () => {
+  it("keeps the local flow without peers and without provider updates", () => {
+    expect(
+      shouldOpenUpdateFleetDialog({ action: "install", peerCount: 0, providerUpdateCount: 0 }),
+    ).toBe(false);
+  });
+
+  it("opens the fleet dialog with a peer or a provider update", () => {
+    expect(
+      shouldOpenUpdateFleetDialog({ action: "install", peerCount: 1, providerUpdateCount: 0 }),
+    ).toBe(true);
+    expect(
+      shouldOpenUpdateFleetDialog({ action: "download", peerCount: 0, providerUpdateCount: 2 }),
+    ).toBe(true);
+  });
+
+  it("never replaces a plain check or a disabled button", () => {
+    for (const action of ["check", "none"] as const) {
+      expect(shouldOpenUpdateFleetDialog({ action, peerCount: 3, providerUpdateCount: 3 })).toBe(
+        false,
+      );
+    }
   });
 });

@@ -270,3 +270,17 @@ export function resolveInstallAction(input: {
   if (input.busy !== false || (input.count ?? 0) > 0) return "wait";
   return "install";
 }
+
+/**
+ * UPD-28: the rail button opens the fleet dialog instead of installing directly when there is
+ * more than this app to update: a paired computer, or a one-click provider update here. Without
+ * either it keeps the FEAT-13 local flow. "check" stays a plain check.
+ */
+export function shouldOpenUpdateFleetDialog(input: {
+  readonly action: DesktopUpdateButtonAction;
+  readonly peerCount: number;
+  readonly providerUpdateCount: number;
+}): boolean {
+  if (input.action !== "download" && input.action !== "install") return false;
+  return input.peerCount > 0 || input.providerUpdateCount > 0;
+}
