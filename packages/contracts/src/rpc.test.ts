@@ -103,8 +103,11 @@ describe("WS RPC contracts", () => {
 
   it("keeps the peers registry off hosts.* and free of credentials", () => {
     expect([...WsPeersRpcGroup.requests.keys()].toSorted()).toEqual([
+      "peers.acceptRequest",
       "peers.add",
+      "peers.declineRequest",
       "peers.list",
+      "peers.listRequests",
       "peers.remove",
       "peers.rename",
     ]);

@@ -391,6 +391,31 @@ export const PeersRenameInput = Schema.Struct({
   name: boundedTrimmedNonEmptyString(PEER_NAME_MAX_LENGTH),
 });
 export type PeersRenameInput = typeof PeersRenameInput.Type;
+/**
+ * A tailnet computer asking to pair with this one (DEV-04). It holds no
+ * credential: the owner accepts or declines it here (D2).
+ */
+export const PeerPairingRequest = Schema.Struct({
+  id: PeerId,
+  name: boundedTrimmedNonEmptyString(ACCOUNT_NAME_MAX_LENGTH),
+  /** Host of the requesting computer, so the owner can tell who is asking. */
+  host: boundedTrimmedNonEmptyString(256),
+  requestedAt: IsoDateTime,
+  expiresAt: IsoDateTime,
+  /** Accepted and waiting for the computer to collect its credentials. */
+  accepted: Schema.Boolean,
+});
+export type PeerPairingRequest = typeof PeerPairingRequest.Type;
+
+export const PeersListRequestsResult = Schema.Struct({
+  requests: Schema.Array(PeerPairingRequest),
+  /** Set when the list is empty because the companion could not be reached. */
+  unavailableReason: Schema.optional(Schema.Literal("companion-unavailable")),
+});
+export type PeersListRequestsResult = typeof PeersListRequestsResult.Type;
+
+export const PeersDecideRequestInput = Schema.Struct({ requestId: PeerId });
+export type PeersDecideRequestInput = typeof PeersDecideRequestInput.Type;
 
 // ── Peer Session Scope ───────────────────────────────────────────────
 
@@ -614,6 +639,9 @@ export const WS_METHODS = {
   peersAdd: "peers.add",
   peersRemove: "peers.remove",
   peersRename: "peers.rename",
+  peersListRequests: "peers.listRequests",
+  peersAcceptRequest: "peers.acceptRequest",
+  peersDeclineRequest: "peers.declineRequest",
 
   // Automation methods
   automationList: "automation.list",

@@ -1505,5 +1505,14 @@
   "devicesRenameTitle": "Rename {{name}}",
   "devicesRenameDescription": "The name is only a label on this computer, up to 40 characters.",
   "devicesRenamed": "Renamed to {{name}}",
-  "devicesRenameFailed": "Couldn't rename the computer"
+  "devicesRenameFailed": "Couldn't rename the computer",
+  "devicesRequestsSection": "Pairing requests",
+  "devicesRequestAsked": "Asked {{value}}",
+  "devicesRequestWaiting": "Accepted, waiting for it to connect",
+  "devicesRequestAccept": "Accept",
+  "devicesRequestDecline": "Decline",
+  "devicesRequestDeclineConfirm": "Decline {{name}}?\nIt won't be paired, and its later requests are refused until you add it with its pairing link.",
+  "devicesRequestAccepted": "{{name}} accepted",
+  "devicesRequestDeclined": "{{name}} declined",
+  "devicesRequestFailed": "Couldn't answer the pairing request"
 }

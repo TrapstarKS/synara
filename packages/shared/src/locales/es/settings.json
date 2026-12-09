@@ -1449,5 +1449,14 @@
   "devicesRenameTitle": "Renombrar {{name}}",
   "devicesRenameDescription": "El nombre es solo una etiqueta en este equipo, de hasta 40 caracteres.",
   "devicesRenamed": "Renombrado a {{name}}",
-  "devicesRenameFailed": "No se pudo renombrar el equipo"
+  "devicesRenameFailed": "No se pudo renombrar el equipo",
+  "devicesRequestsSection": "Solicitudes de vinculación",
+  "devicesRequestAsked": "Solicitado {{value}}",
+  "devicesRequestWaiting": "Aceptado, esperando a que se conecte",
+  "devicesRequestAccept": "Aceptar",
+  "devicesRequestDecline": "Rechazar",
+  "devicesRequestDeclineConfirm": "¿Rechazar {{name}}?\nNo se vinculará y sus próximas solicitudes se rechazarán hasta que lo añadas con su enlace de vinculación.",
+  "devicesRequestAccepted": "{{name}} aceptado",
+  "devicesRequestDeclined": "{{name}} rechazado",
+  "devicesRequestFailed": "No se pudo responder a la solicitud de vinculación"
 }

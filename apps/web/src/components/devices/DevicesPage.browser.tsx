@@ -1,13 +1,14 @@
 import "../../index.css";
 
-import type { PeersAddInput, PeerSummary } from "@synara/contracts";
+import type { PeerPairingRequest, PeersAddInput, PeerSummary } from "@synara/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { render } from "vitest-browser-react";
 
 // Fake companion registry behind `peers.*`: add appends, remove drops (the server
-// revokes and tombstones; here the peer simply stops being listed).
+// revokes and tombstones; here the peer simply stops being listed). Accepting a
+// pairing request pairs that computer; declining drops it (the companion tombstones it).
 const backend = vi.hoisted(() => ({
   peers: [] as PeerSummary[],
   unavailable: false,
@@ -15,6 +16,10 @@ const backend = vi.hoisted(() => ({
   added: [] as PeersAddInput[],
   removed: [] as string[],
   renamed: [] as Array<{ peerId: string; name: string }>,
+  });
+
+  requests: [] as PeerPairingRequest[],
+  decisions: [] as string[],
 }));
 
 vi.mock("~/nativeApi", () => ({
@@ -50,6 +55,25 @@ vi.mock("~/nativeApi", () => ({
         backend.removed.push(peerId);
         backend.peers = backend.peers.filter((peer) => peer.id !== peerId);
       },
+      listRequests: async () => ({ requests: [...backend.requests] }),
+      acceptRequest: async ({ requestId }: { requestId: string }) => {
+        backend.decisions.push(`accept:${requestId}`);
+        const request = backend.requests.find((entry) => entry.id === requestId)!;
+        backend.requests = backend.requests.filter((entry) => entry.id !== requestId);
+        backend.peers.push({
+          id: `peer-${requestId}`,
+          name: request.name,
+          os: null,
+          route: "tailnet",
+          environmentId: null,
+          state: "online",
+          lastSeenAt: null,
+        });
+      },
+      declineRequest: async ({ requestId }: { requestId: string }) => {
+        backend.decisions.push(`decline:${requestId}`);
+        backend.requests = backend.requests.filter((entry) => entry.id !== requestId);
+      },
     },
   }),
 }));
@@ -74,6 +98,15 @@ const DESKTOP: PeerSummary = {
   lastSeenAt: "2026-12-01T10:00:00.000Z",
 };
 
+const REQUEST: PeerPairingRequest = {
+  id: "request-1",
+  name: "Garage laptop",
+  host: "garage.example.ts.net:8443",
+  requestedAt: "2026-12-01T10:00:00.000Z",
+  expiresAt: "2026-12-01T10:10:00.000Z",
+  accepted: false,
+};
+
 let mounted: Awaited<ReturnType<typeof render>> | null = null;
 async function mount() {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -93,6 +126,8 @@ describe("DevicesPage", () => {
     backend.added = [];
     backend.removed = [];
     backend.renamed = [];
+    backend.requests = [];
+    backend.decisions = [];
     resetEnvironmentRegistry();
   });
   afterEach(async () => {
@@ -179,6 +214,43 @@ describe("DevicesPage", () => {
     expect(copy.all()).toHaveLength(1);
     await copy.click();
     await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith("env-desktop"));
+  it("hides the pairing requests section when nothing is pending", async () => {
+    await mount();
+    await expect.element(page.getByText("Studio desktop")).toBeVisible();
+    await expect.element(page.getByText("Pairing requests")).not.toBeInTheDocument();
+  });
+
+  it("accepts a pending pairing request and lists the new computer", async () => {
+    backend.requests = [{ ...REQUEST }];
+    await mount();
+    await expect.element(page.getByText("Pairing requests")).toBeVisible();
+    await expect.element(page.getByText(/garage\.example\.ts\.net:8443 · Asked/)).toBeVisible();
+    await page.getByRole("button", { name: "Accept" }).click();
+    await vi.waitFor(() => expect(backend.decisions).toEqual(["accept:request-1"]));
+    await expect.element(page.getByText("Pairing requests")).not.toBeInTheDocument();
+    await expect.element(page.getByText("Garage laptop")).toBeVisible();
+  });
+
+  it("declines a pending pairing request only after confirmation", async () => {
+    backend.requests = [{ ...REQUEST }];
+    await mount();
+    const decline = page.getByRole("button", { name: "Decline" });
+    backend.confirm = false;
+    await decline.click();
+    expect(backend.decisions).toEqual([]);
+
+    backend.confirm = true;
+    await decline.click();
+    await vi.waitFor(() => expect(backend.decisions).toEqual(["decline:request-1"]));
+    await expect.element(page.getByText("Garage laptop")).not.toBeInTheDocument();
+    expect(backend.peers.map((peer) => peer.id)).toEqual(["peer-1"]);
+  });
+
+  it("shows an accepted request as waiting, without actions", async () => {
+    backend.requests = [{ ...REQUEST, accepted: true }];
+    await mount();
+    await expect.element(page.getByText(/Accepted, waiting for it to connect/)).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Accept" })).not.toBeInTheDocument();
   });
 
   it("says when the companion cannot be reached", async () => {

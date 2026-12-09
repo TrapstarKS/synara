@@ -1,14 +1,16 @@
 // FILE: DevicesPage.tsx
 // Purpose: The Devices route (#10, DEV-59): this computer plus the companion's paired peers
 //          with their state, adding a peer by pairing code or link, and removing one (the
-//          server revokes the peer's access and keeps a tombstone). Peers can be renamed (a local
-//          label, DEV-67), and each computer's full environment ID can be copied; no key material
-//          ever reaches this page.
+//          server revokes the peer's access and keeps a tombstone), and accepting or
+//          declining a tailnet computer's pending pairing request (DEV-69). Peers can be renamed
+//          (a local label, DEV-67), and each computer's full environment ID can be copied; no key
+//          material ever reaches this page.
 // Layer: Route UI component
-// Exports: DevicesPage, peersAddInputFromText, PEERS_LIST_QUERY_KEY
+// Exports: DevicesPage, peersAddInputFromText, PEERS_LIST_QUERY_KEY, PEER_REQUESTS_QUERY_KEY
 
 import {
   PEER_NAME_MAX_LENGTH,
+  type PeerPairingRequest,
   type PeersAddInput,
   type PeersRenameInput,
   type PeerSummary,
@@ -38,6 +40,7 @@ import {
 } from "../settings/SettingsPanelPrimitives";
 
 export const PEERS_LIST_QUERY_KEY = ["peers", "list"] as const;
+export const PEER_REQUESTS_QUERY_KEY = ["peers", "requests"] as const;
 
 // ponytail: polls `peers.list`; a peer event stream would drop the interval.
 const PEERS_LIST_REFETCH_MS = 10_000;
@@ -70,6 +73,43 @@ export function DevicesPage() {
   useEffect(() => {
     if (peersQuery.data) applyPeersList(peersQuery.data);
   }, [peersQuery.data]);
+
+  const requestsQuery = useQuery({
+    queryKey: PEER_REQUESTS_QUERY_KEY,
+    queryFn: () => peersApi().listRequests(),
+    refetchInterval: PEERS_LIST_REFETCH_MS,
+  });
+  const decideRequest = useMutation({
+    mutationFn: ({ request, accept }: { request: PeerPairingRequest; accept: boolean }) =>
+      accept
+        ? peersApi().acceptRequest({ requestId: request.id })
+        : peersApi().declineRequest({ requestId: request.id }),
+    onSuccess: (_result, { request, accept }) => {
+      toastManager.add({
+        type: "success",
+        title: t(accept ? "settings:devicesRequestAccepted" : "settings:devicesRequestDeclined", {
+          name: request.name,
+        }),
+      });
+    },
+    onError: (error) => {
+      toastManager.add({
+        type: "error",
+        title: t("settings:devicesRequestFailed"),
+        ...(error instanceof Error ? { description: error.message } : {}),
+      });
+    },
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: PEER_REQUESTS_QUERY_KEY });
+      void queryClient.invalidateQueries({ queryKey: PEERS_LIST_QUERY_KEY });
+    },
+  });
+  const confirmDecline = async (request: PeerPairingRequest) => {
+    const confirmed = await ensureNativeApi().dialogs.confirm(
+      t("settings:devicesRequestDeclineConfirm", { name: request.name }),
+    );
+    if (confirmed) decideRequest.mutate({ request, accept: false });
+  };
 
   const [pairingText, setPairingText] = useState("");
   const addPeer = useMutation({
@@ -138,6 +178,7 @@ export function DevicesPage() {
   };
 
   const peers = peersQuery.data?.peers ?? [];
+  const pairingRequests = requestsQuery.data?.requests ?? [];
   return (
     <RouteInsetSurface>
       <RouteSurface>
@@ -146,6 +187,42 @@ export function DevicesPage() {
         </RouteSurfaceHeader>
         <main className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
           <div className="mx-auto flex w-full max-w-3xl flex-col gap-6 p-4 sm:p-6">
+            {pairingRequests.length > 0 ? (
+              <SettingsSection title="settings:devicesRequestsSection">
+                {pairingRequests.map((request) => {
+                  const deciding =
+                    decideRequest.isPending && decideRequest.variables?.request.id === request.id;
+                  return (
+                    <SettingsListRow
+                      key={request.id}
+                      title={request.name}
+                      description={<PairingRequestDescription request={request} />}
+                      actions={
+                        request.accepted ? null : (
+                          <div className="flex items-center gap-2">
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              disabled={deciding}
+                              onClick={() => void confirmDecline(request)}
+                            >
+                              {t("settings:devicesRequestDecline")}
+                            </Button>
+                            <Button
+                              size="sm"
+                              disabled={deciding}
+                              onClick={() => decideRequest.mutate({ request, accept: true })}
+                            >
+                              {t("settings:devicesRequestAccept")}
+                            </Button>
+                          </div>
+                        )
+                      }
+                    />
+                  );
+                })}
+              </SettingsSection>
+            ) : null}
             <SettingsSection title="settings:devicesComputersSection">
               <SettingsListRow
                 title={t("settings:devicesThisComputer")}
@@ -250,6 +327,22 @@ export function DevicesPage() {
         />
       </RouteSurface>
     </RouteInsetSurface>
+  );
+}
+
+function PairingRequestDescription({ request }: { request: PeerPairingRequest }) {
+  const { t } = useTranslation();
+  return (
+    <span>
+      {[
+        request.host,
+        request.accepted
+          ? t("settings:devicesRequestWaiting")
+          : t("settings:devicesRequestAsked", {
+              value: formatRelativeTimeAgo(request.requestedAt),
+            }),
+      ].join(" · ")}
+    </span>
   );
 }
 

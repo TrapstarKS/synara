@@ -1449,5 +1449,14 @@
   "devicesRenameTitle": "重命名 {{name}}",
   "devicesRenameDescription": "名称只是这台电脑上的标签，最多 40 个字符。",
   "devicesRenamed": "已重命名为 {{name}}",
-  "devicesRenameFailed": "无法重命名这台电脑"
+  "devicesRenameFailed": "无法重命名这台电脑",
+  "devicesRequestsSection": "配对请求",
+  "devicesRequestAsked": "{{value}}请求",
+  "devicesRequestWaiting": "已接受，等待其连接",
+  "devicesRequestAccept": "接受",
+  "devicesRequestDecline": "拒绝",
+  "devicesRequestDeclineConfirm": "拒绝 {{name}}？\n它不会被配对，在你使用其配对链接添加它之前，它之后的请求都会被拒绝。",
+  "devicesRequestAccepted": "已接受 {{name}}",
+  "devicesRequestDeclined": "已拒绝 {{name}}",
+  "devicesRequestFailed": "无法回应配对请求"
 }
