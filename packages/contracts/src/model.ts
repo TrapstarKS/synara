@@ -7,17 +7,6 @@ export const CODEX_REASONING_EFFORT_OPTIONS = ["low", "medium", "high", "xhigh"]
 export type CodexReasoningEffort = string;
 export const CLAUDE_API_EFFORT_OPTIONS = ["low", "medium", "high", "xhigh", "max"] as const;
 export type ClaudeApiEffort = (typeof CLAUDE_API_EFFORT_OPTIONS)[number];
-// Claude "Auto" sentinel: Synara routes each turn to a configured slot model,
-// so the Claude CLI never receives this slug. Other providers' `auto` is theirs.
-export const CLAUDE_AUTO_MODEL_SLUG = "auto";
-// Auto never picks `max` (fixed at spawn, cold-cache restart), ultrathink or ultracode.
-export const CLAUDE_AUTO_EFFORT_OPTIONS = [
-  "low",
-  "medium",
-  "high",
-  "xhigh",
-] as const satisfies readonly ClaudeApiEffort[];
-export type ClaudeAutoEffort = (typeof CLAUDE_AUTO_EFFORT_OPTIONS)[number];
 export const CLAUDE_PROMPT_MODE_OPTIONS = ["ultrathink"] as const;
 export type ClaudePromptMode = (typeof CLAUDE_PROMPT_MODE_OPTIONS)[number];
 export const CLAUDE_CODE_MODE_OPTIONS = ["ultracode"] as const;
@@ -720,11 +709,6 @@ export const MODEL_OPTIONS_BY_PROVIDER = {
     },
   ],
   claudeAgent: [
-    {
-      slug: CLAUDE_AUTO_MODEL_SLUG,
-      name: "Auto",
-      capabilities: EMPTY_MODEL_CAPABILITIES,
-    },
     {
       slug: "claude-fable-5-1",
       name: "Claude Fable 5.1",

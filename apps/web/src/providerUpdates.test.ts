@@ -3,12 +3,7 @@
 // Layer: Web utility tests
 // Exports: Vitest suites for providerUpdates.ts
 
-import {
-  DEFAULT_SERVER_SETTINGS,
-  type ProviderKind,
-  type ServerProviderStatus,
-  type ServerSettings,
-} from "@synara/contracts";
+import type { ProviderKind, ServerProviderStatus, ServerSettings } from "@synara/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -97,7 +92,6 @@ function serverSettings(overrides: Partial<ServerSettings["providers"]> = {}): S
         enableChrome: false,
         confirmColdCacheResume: false,
         modelSettings: {},
-        autoRouting: DEFAULT_SERVER_SETTINGS.providers.claudeAgent.autoRouting,
       },
       cursor: { ...provider, binaryPath: "cursor-agent", apiEndpoint: "" },
       devin: { ...provider, binaryPath: "devin" },
@@ -167,7 +161,6 @@ describe("getVisibleProviderUpdateStatuses", () => {
           enableChrome: false,
           confirmColdCacheResume: false,
           modelSettings: {},
-          autoRouting: DEFAULT_SERVER_SETTINGS.providers.claudeAgent.autoRouting,
           customModels: [],
         },
       });
