@@ -93,6 +93,8 @@ export const PEER_WS_METHOD_ACCESS = {
   serverRevokeExternalMcpIntegration: "deny",
   serverRefreshExternalMcpPairing: "deny",
   serverReadHostedWorkspace: "deny",
+  // BOT-50: same guard as serverReadHostedWorkspace (owner-only hosted workspace reads).
+  serverReadHostedBots: "deny",
   serverListMcpConnectors: "deny",
   serverListMcpConnectorProposals: "deny",
   serverResolveMcpConnectorProposal: "deny",
