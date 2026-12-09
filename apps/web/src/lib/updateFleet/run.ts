@@ -168,6 +168,11 @@ export async function runFleetUpdate(input: {
   readonly signal: AbortSignal;
   readonly effects: FleetRunEffects;
   readonly onState?: (state: FleetRunState) => void;
+  /**
+   * UPD-25: writes the run's result before this app installs, so it survives the relaunch, and
+   * again with the final result when this app did not restart. A failed write never blocks.
+   */
+  readonly persist?: (state: FleetRunState) => void;
 }): Promise<FleetRunState> {
   const { plan, mode, signal, effects } = input;
   const sequence = buildFleetRunSequence(plan);
@@ -283,6 +288,15 @@ export async function runFleetUpdate(input: {
 
   await Promise.all([...[...perMachine.values()].flat(), remotes]);
 
+  let persisted = false;
+  const persist = (state: FleetRunState) => {
+    try {
+      input.persist?.(state);
+    } catch {
+      // Storage full or unavailable: the run itself goes on.
+    }
+  };
+
   // Step 4: this app last, and only if no remote is still on its way back.
   const local = sequence.localInstall;
   if (local && appOf(local.row)?.phase === "prepared") {
@@ -293,6 +307,8 @@ export async function runFleetUpdate(input: {
       setApp(local.row, { phase: "cancelled" });
     } else {
       setApp(local.row, { phase: "installing" });
+      persisted = true;
+      persist(snapshot());
       try {
         const result = await effects.installLocal(mode, signal);
         setApp(local.row, result === "later" ? { phase: "later" } : { phase: "installing" });
@@ -315,6 +331,7 @@ export async function runFleetUpdate(input: {
   }
   const final = snapshot();
   input.onState?.(final);
+  if (persisted) persist(final);
   return final;
 }
 
