@@ -263,7 +263,11 @@ export function ContextWindowMeter(props: {
                 display.warningLevel >= 85 ? "text-destructive" : "text-warning",
               )}
             >
-              {t(`chat:contextWindowWarning${display.warningLevel}`)}
+              {usage.compactsAutomatically && display.warningLevel !== 85
+                ? t(`chat:contextWindowWarning${display.warningLevel}AutoCompact`, {
+                    limit: formatContextWindowTokens(usage.maxTokens),
+                  })
+                : t(`chat:contextWindowWarning${display.warningLevel}`)}
             </div>
           ) : null}
           {usage.maxTokens !== null ? (

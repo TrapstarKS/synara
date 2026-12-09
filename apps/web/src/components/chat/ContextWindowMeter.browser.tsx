@@ -148,3 +148,54 @@ it("compact disabled with background tasks reason", async () => {
     .element(page.getByText("Wait for background tasks to finish before compacting."))
     .toBeVisible();
 });
+
+const autoCompactWarningCases = [
+  { maxTokens: 967_000, limitLabel: "967k" },
+  { maxTokens: 400_000, limitLabel: "400k" },
+  { maxTokens: 200_000, limitLabel: "200k" },
+].flatMap((window) =>
+  [
+    { level: 70, usedPercent: 72, current: "Consider starting a fresh thread soon." },
+    {
+      level: 95,
+      usedPercent: 96,
+      current: "Start a new thread or compact if the provider supports it.",
+    },
+  ].flatMap((warning) =>
+    [true, false].map((compactsAutomatically) =>
+      Object.assign({ compactsAutomatically }, window, warning),
+    ),
+  ),
+);
+
+it.each(autoCompactWarningCases)(
+  "warning $level% at $limitLabel with auto-compact $compactsAutomatically",
+  async ({ maxTokens, limitLabel, usedPercent, current, compactsAutomatically }) => {
+    const usage = deriveLatestContextWindowState([
+      {
+        id: EventId.makeUnsafe("usage"),
+        kind: "context-window.updated",
+        tone: "info",
+        summary: "Usage",
+        payload: {
+          usedTokens: Math.round((maxTokens * usedPercent) / 100),
+          maxTokens,
+          usedPercent,
+          compactsAutomatically,
+        },
+        turnId: null,
+        createdAt: "2026-09-17T00:00:01Z",
+      },
+    ]).snapshot!;
+    await render(<ContextWindowMeter usage={usage} />);
+    await page.getByRole("button", { name: `Context window ${usedPercent}% used` }).click();
+    const autoCopy = page.getByText(`It will compact automatically near ${limitLabel} tokens.`);
+    if (compactsAutomatically) {
+      await expect.element(autoCopy).toBeVisible();
+      await expect.element(page.getByText(current)).not.toBeInTheDocument();
+    } else {
+      await expect.element(page.getByText(current)).toBeVisible();
+      await expect.element(autoCopy).not.toBeInTheDocument();
+    }
+  },
+);
