@@ -42,6 +42,7 @@ import {
   normalizeModelSlug,
   resolveSelectableModel,
   setAutoCompactWindowDefaultOverride,
+  setAutoCompactWindowModelDefaults,
 } from "@synara/shared/model";
 import {
   APP_SNAP_SHORTCUT_KEYS,
@@ -2977,7 +2978,7 @@ let resolvedAppSettings:
   | { local: AppSettings; server: ServerSettingsView | undefined; settings: AppSettings }
   | undefined;
 
-function resolveAppSettings(
+export function resolveAppSettings(
   local: AppSettings,
   server: ServerSettingsView | undefined,
 ): AppSettings {
@@ -2990,6 +2991,7 @@ function resolveAppSettings(
   });
   resolvedAppSettings = { local, server, settings };
   setAutoCompactWindowDefaultOverride(settings.claudeDefaultAutoCompactWindow);
+  setAutoCompactWindowModelDefaults(server?.providers.claudeAgent.modelSettings);
   return settings;
 }
 
