@@ -251,6 +251,20 @@ export const PEER_WS_METHOD_ACCESS = {
   projectAgentLibraryStatus: "deny",
   projectAgentResolveWorker: "deny",
   subscribeProjectAgentEvents: "deny",
+  projectAgentMoveThreadToHub: "deny",
+  serverGetMaintenanceInventory: "deny",
+  // Peer registry is the desktop owner's admin surface; a peer never manages peers.
+  peersList: "deny",
+  peersAdd: "deny",
+  peersRemove: "deny",
+  mindCreate: "deny",
+  todoMissionCreate: "deny",
+  todoMissionUpdate: "deny",
+  todoMissionDelete: "deny",
+  externalCliSessionsImport: "deny",
+  secretRequestFulfill: "deny",
+  secretRequestCancel: "deny",
+  subscribeSecretRequestEvents: "deny",
 } as const satisfies Record<keyof typeof WS_METHODS, PeerMethodAccess>;
 
 export const PEER_ORCHESTRATION_METHOD_ACCESS = {
