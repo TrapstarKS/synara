@@ -823,6 +823,14 @@ describe("Claude Synara harness policy", () => {
     assert.include(text, "include all decision context");
     assert.include(text, "Synara MCP control is unavailable");
   });
+
+  // D4: the product keeps the haiku tier for mechanical work; "do not use Haiku" is operator policy.
+  it("keeps the mechanical-work delegation line", () => {
+    assert.include(
+      buildEmbeddedClaudeSystemPromptAppend(true),
+      "Honor explicit user instructions about a subagent's model or effort verbatim; otherwise match task complexity: mechanical work → haiku or worker-low, standard work → sonnet or worker-medium, hard reasoning → opus or fable with worker-high and above.",
+    );
+  });
 });
 
 describe("ClaudeAdapterLive", () => {
