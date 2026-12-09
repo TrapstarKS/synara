@@ -710,6 +710,7 @@ export type MessagesTimelineRow =
       inlineWorkGroupId?: string;
       collapsedTurnItems?: CollapsedTurnItem[];
       connectorProposalIds?: string[];
+      hubProposalIds?: string[];
       // Set on the terminal assistant, or the request if an interrupted turn
       // produced no assistant/work rows.
       turnHeader?: TurnHeader;
@@ -1191,12 +1192,13 @@ export function deriveReplyCopyTextByMessageId(
   return replyCopyTextByMessageId;
 }
 
-// Notices, handoff boundaries, and connector proposals stay visible in their
+// Notices, handoff boundaries, and connector or hub proposals stay visible in their
 // own rows when a turn's work is grouped or folded.
 export function isStandaloneWorkEntry(
   entry: Pick<
     WorkLogEntry,
     | "connectorProposalId"
+    | "hubProposalId"
     | "synaraWorkerNotice"
     | "providerHandoff"
     | "turnFailure"
@@ -1208,6 +1210,7 @@ export function isStandaloneWorkEntry(
 ): boolean {
   return Boolean(
     entry.connectorProposalId ||
+    entry.hubProposalId ||
     entry.synaraWorkerNotice ||
     entry.providerHandoff ||
     entry.turnFailure ||
@@ -1814,6 +1817,7 @@ function collapseSettledTurns(
     const foldIndices: number[] = [];
     const recapIndices: number[] = [];
     const connectorProposalIds: string[] = [];
+    const hubProposalIds: string[] = [];
     // Scanning backwards, so this ends as the earliest visual the turn keeps.
     let firstKeptVisual: Extract<MessagesTimelineRow, { kind: "inline-visual" }> | null = null;
     let wokenAt: string | null = null;
@@ -1834,6 +1838,12 @@ function collapseSettledTurns(
         if (connectorProposalId) {
           recapIndices.push(scan);
           connectorProposalIds.push(connectorProposalId);
+          continue;
+        }
+        const hubProposalId = prev.groupedEntries[0]?.hubProposalId;
+        if (hubProposalId) {
+          recapIndices.push(scan);
+          hubProposalIds.push(hubProposalId);
           continue;
         }
         // Standalone rows stay visible without stopping the fold of nearby work.
@@ -2028,6 +2038,9 @@ function collapseSettledTurns(
 
     if (connectorProposalIds.length > 0) {
       row.connectorProposalIds = [...new Set(connectorProposalIds.reverse())];
+    }
+    if (hubProposalIds.length > 0) {
+      row.hubProposalIds = [...new Set(hubProposalIds.reverse())];
     }
 
     if (!options.collapseWork) {
@@ -2321,6 +2334,7 @@ function workLogEntryContentEqual(a: WorkLogEntry, b: WorkLogEntry): boolean {
     workLogSubagentRunsEqual(a.subagentRun, b.subagentRun) &&
     workLogAutomationsEqual(a.automation, b.automation) &&
     a.connectorProposalId === b.connectorProposalId &&
+    a.hubProposalId === b.hubProposalId &&
     workLogSynaraThreadCreationsEqual(a.synaraThreadCreation, b.synaraThreadCreation) &&
     workLogLiveActivitiesEqual(a.liveActivity, b.liveActivity) &&
     workLogToolDetailsEqual(a.toolDetails, b.toolDetails) &&
@@ -2491,6 +2505,7 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
         a.inlineWorkGroupId === bm.inlineWorkGroupId &&
         collapsedTurnItemsEqual(a.collapsedTurnItems, bm.collapsedTurnItems) &&
         stringArraysEqual(a.connectorProposalIds, bm.connectorProposalIds) &&
+        stringArraysEqual(a.hubProposalIds, bm.hubProposalIds) &&
         turnHeadersEqual(a.turnHeader, bm.turnHeader) &&
         a.turnHeaderRowId === bm.turnHeaderRowId &&
         turnEndMarkersEqual(a.turnEndMarker, bm.turnEndMarker) &&

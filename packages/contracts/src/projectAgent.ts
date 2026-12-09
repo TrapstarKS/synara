@@ -710,6 +710,8 @@ export type ProjectAgentListProposalsInput = typeof ProjectAgentListProposalsInp
 
 export const ProjectAgentListProposalsResult = Schema.Struct({
   proposals: Schema.Array(HubProposal),
+  /** Server-rendered full diff per proposal id, shown on the owner's review card. */
+  descriptions: Schema.optional(Schema.Record(ProjectAgentProposalId, Schema.String)),
 });
 export type ProjectAgentListProposalsResult = typeof ProjectAgentListProposalsResult.Type;
 

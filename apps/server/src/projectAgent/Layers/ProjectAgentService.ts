@@ -155,6 +155,7 @@ import { isAllowedGroupCoordinatorCreateTarget } from "../groupCreateAllowlist.t
 import {
   HUB_PROPOSAL_LIMITS,
   classifyHubChange,
+  describeHubProposal,
   hubPatchChanges,
   proposalQuotaError,
   proposedValuesError,
@@ -4319,7 +4320,12 @@ export const makeProjectAgentService = Effect.gen(function* () {
             ...(input.threadId !== undefined ? { callerThreadId: input.threadId } : {}),
           })
           .pipe(Effect.mapError(toServiceError("Failed to list hub proposals.")));
-        return { proposals: pending };
+        return {
+          proposals: pending,
+          descriptions: Object.fromEntries(
+            pending.map((proposal) => [proposal.proposalId, describeHubProposal(proposal)]),
+          ),
+        };
       }),
 
     linkRepository: (input, principal) =>

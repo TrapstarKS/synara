@@ -1093,5 +1093,19 @@
   "mindNewMemoryPlaceholder": "例如：版本从主分支发布。",
   "mindSaveMemory": "保存记忆",
   "mindMemorySaved": "记忆已保存",
-  "mindMemoryReinforced": "已保存过；记忆已加强"
+  "mindMemoryReinforced": "已保存过；记忆已加强",
+  "hubProposal": "Hub 提议",
+  "hubProposalCreate": "创建 Hub",
+  "hubProposalUpdate": "更改 Hub 设置",
+  "hubProposalMove": "移动到其他 Hub",
+  "hubProposalSummary": "一个代理请求了此 Hub 更改。接受前请查看完整更改。",
+  "hubProposalLoading": "正在加载 Hub 提议…",
+  "hubProposalUnavailable": "请在所属电脑上打开 Synara 以查看此提议。",
+  "hubProposalNotPending": "此 Hub 提议已不再待处理。",
+  "hubProposalApplied": "已接受 · 已应用",
+  "hubProposalDismissed": "已忽略",
+  "hubProposalExpired": "已过期",
+  "hubProposalFailed": "未应用：{{value0}}",
+  "hubProposalUnknownError": "未知错误",
+  "hubProposalResolveFailed": "无法处理此提议。"
 }

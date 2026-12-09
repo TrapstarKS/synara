@@ -2484,6 +2484,26 @@ describe("deriveWorkLogEntries", () => {
     );
   });
 
+  it("keeps hub proposal activities without turn id", () => {
+    const entries = deriveWorkLogEntries(
+      [
+        makeActivity({
+          id: "hub-proposal",
+          kind: "hub.proposal.created",
+          tone: "info",
+          summary: "Change hub: maxConcurrentWorkers",
+          payload: { proposalId: "hub-proposal-1", state: "pending" },
+        }),
+        makeActivity({ id: "newer", turnId: "turn-2", kind: "tool.started", summary: "Working" }),
+      ],
+      TurnId.makeUnsafe("turn-2"),
+      { visibleTurnIds: new Set([TurnId.makeUnsafe("turn-2")]) },
+    );
+    expect(entries.find((entry) => entry.id === "hub-proposal")?.hubProposalId).toBe(
+      "hub-proposal-1",
+    );
+  });
+
   it("exposes a provider-independent Synara thread creation recap", () => {
     const threads = [
       {
