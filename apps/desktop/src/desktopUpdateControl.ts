@@ -45,7 +45,6 @@ export function attachDesktopUpdateControl(
     readonly check: () => Promise<void>;
     readonly download: () => Promise<unknown>;
     readonly install: () => Promise<unknown>;
-    readonly getNotAppliedVersion?: () => string | null;
   },
 ): void {
   let ticket: {

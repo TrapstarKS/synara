@@ -630,7 +630,7 @@ export const makeAwaitThreads = (input: {
         // The frozen command keeps the anchor it was built with; a later re-anchor must reach the decider.
         yield* input.orchestrationEngine.dispatch({
           ...command,
-          awaitPrecondition: waitPrecondition(row),
+          awaitPrecondition: preconditionFor(row, callerTurnId),
         });
         yield* repository.settle(row.waitId, "dispatched", gatewayIsoNow());
       }).pipe(
