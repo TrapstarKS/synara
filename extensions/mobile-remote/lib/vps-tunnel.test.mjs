@@ -11,6 +11,7 @@ import {
   nativeSshPath,
   sshTunnelArguments,
   startVpsTunnel,
+  tunnelLogLine,
   vpsTunnelArguments,
 } from "./vps-tunnel.mjs";
 import { sshFixture } from "./vps-ssh-fixture.mjs";
@@ -27,6 +28,7 @@ const configuration = {
 function fakeChild() {
   return Object.assign(new EventEmitter(), {
     stdin: new PassThrough(),
+    stderr: new PassThrough(),
     kill: () => assert.fail("must close stdin, not kill an unverified PID"),
   });
 }
@@ -52,8 +54,12 @@ test("Chisel is pinned and forwards only the assigned loopback ports without arg
   );
 });
 
-test("the supervisor owns the runner through stdin and keeps authentication only in its environment", () => {
+test("the supervisor owns the runner through stdin and sends authentication only on that pipe", () => {
   const child = fakeChild();
+  const previousAuth = process.env.AUTH;
+  process.env.AUTH = "inherited-secret";
+  let sent = "";
+  child.stdin.on("data", (chunk) => (sent += chunk));
   let invocation;
   const stop = startVpsTunnel({
     configuration,
@@ -63,8 +69,12 @@ test("the supervisor owns the runner through stdin and keeps authentication only
       return child;
     },
   });
+  if (previousAuth === undefined) delete process.env.AUTH;
+  else process.env.AUTH = previousAuth;
   assert.equal(invocation[0], process.execPath);
-  assert.equal(invocation[2].env.AUTH, configuration.auth);
+  assert.equal(invocation[2].env.AUTH, undefined);
+  assert.deepEqual(invocation[2].stdio, ["pipe", "ignore", "pipe"]);
+  assert.equal(sent, `${configuration.auth}\n`);
   assert.equal(invocation[2].env.ELECTRON_RUN_AS_NODE, "1");
   assert.ok(!invocation[1].join(" ").includes(configuration.auth));
   assert.equal(child.stdin.writableEnded, false);
@@ -159,6 +169,30 @@ test("the supervisor backs off after failure, cancels retries and hides child er
   assert.ok(!logs.join(" ").includes(configuration.auth));
 });
 
+test("tunnel stderr reaches the log without credentials or private paths", async () => {
+  const child = fakeChild();
+  const logs = [];
+  const stop = startVpsTunnel({
+    configuration,
+    binaryPath: "/private/chisel",
+    directory: "/private/mobile",
+    log: (message) => logs.push(message),
+    spawnProcess: () => child,
+  });
+  child.stderr.write("client: Connection error: dial tcp: i/o timeout\n");
+  child.stderr.write(`client: using ${configuration.auth.split(":")[1]}\n`);
+  child.stderr.write("client: Authentication failed\n");
+  child.stderr.end("load key /private/mobile/vps-ssh-key failed\n");
+  await new Promise((resolve) => setImmediate(resolve));
+  stop();
+  assert.deepEqual(logs, [
+    "VPS tunnel: client: Connection error: dial tcp: i/o timeout",
+    "VPS tunnel: load key <private>/vps-ssh-key failed",
+  ]);
+  assert.equal(tunnelLogLine("  \u001b[31m  ", {}), undefined);
+  assert.equal(tunnelLogLine("x".repeat(400)).length, "VPS tunnel: ".length + 300);
+});
+
 async function until(predicate, milliseconds = 5000) {
   const deadline = Date.now() + milliseconds;
   while (!predicate()) {
@@ -233,9 +267,11 @@ for (const transport of ["Chisel", "OpenSSH"])
       t.after(() => rmSync(directory, { recursive: true, force: true }));
       const childEntry = join(directory, "fake-tunnel.mjs");
       const pidFile = join(directory, "tunnel.pid");
+      const authFile = join(directory, "tunnel.auth");
+      const logFile = join(directory, "companion.log");
       writeFileSync(
         childEntry,
-        `import {writeFileSync} from 'node:fs'; writeFileSync(process.env.TEST_PID_FILE, String(process.pid)); setInterval(() => {}, 1000);`,
+        `import {writeFileSync} from 'node:fs'; console.error('client: Connection error: refused'); writeFileSync(process.env.TEST_AUTH_FILE, process.env.AUTH ?? ''); writeFileSync(process.env.TEST_PID_FILE, String(process.pid)); setInterval(() => {}, 1000);`,
       );
       const binary = join(directory, "tunnel");
       writeFileSync(
@@ -246,12 +282,14 @@ for (const transport of ["Chisel", "OpenSSH"])
       const entry = join(directory, "companion.mjs");
       writeFileSync(
         entry,
-        `import { startVpsTunnel } from ${JSON.stringify(pathToFileURL(fileURLToPath(new URL("./vps-tunnel.mjs", import.meta.url))).href)}; startVpsTunnel({configuration:JSON.parse(process.env.TEST_CONFIG),binaryPath:process.env.TEST_BINARY,directory:process.env.TEST_DIRECTORY}); setInterval(() => {}, 1000);`,
+        `import { appendFileSync } from 'node:fs'; import { startVpsTunnel } from ${JSON.stringify(pathToFileURL(fileURLToPath(new URL("./vps-tunnel.mjs", import.meta.url))).href)}; startVpsTunnel({configuration:JSON.parse(process.env.TEST_CONFIG),binaryPath:process.env.TEST_BINARY,directory:process.env.TEST_DIRECTORY,log:(m)=>appendFileSync(process.env.TEST_LOG_FILE,m+'\\n')}); setInterval(() => {}, 1000);`,
       );
       const companion = spawn(process.execPath, [entry], {
         env: {
           ...process.env,
           TEST_PID_FILE: pidFile,
+          TEST_AUTH_FILE: authFile,
+          TEST_LOG_FILE: logFile,
           TEST_BINARY: binary,
           TEST_CONFIG: JSON.stringify(
             transport === "OpenSSH" ? { ...configuration, ssh: sshFixture } : configuration,
@@ -269,6 +307,12 @@ for (const transport of ["Chisel", "OpenSSH"])
       await until(() => existsSync(pidFile));
       tunnelPid = Number(readFileSync(pidFile, "utf8"));
       assert.equal(alive(tunnelPid), true);
+      assert.equal(
+        readFileSync(authFile, "utf8"),
+        transport === "Chisel" ? configuration.auth : "",
+      );
+      await until(() => existsSync(logFile));
+      assert.match(readFileSync(logFile, "utf8"), /VPS tunnel: client: Connection error: refused/);
       companion.kill("SIGKILL");
       await until(() => !alive(tunnelPid));
     },
