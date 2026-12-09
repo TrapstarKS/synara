@@ -83,7 +83,9 @@ test(
     let pendingUpgradeClosed;
     const rawUpstreamSockets = new Set();
     const upgradeUrls = [];
+    const upgradeHeaders = [];
     upstream.on("upgrade", (req, socket, head) => {
+      upgradeHeaders.push(req.headers);
       rawUpstreamSockets.add(socket);
       socket.once("close", () => rawUpstreamSockets.delete(socket));
       socket.on("error", () => {});
@@ -249,6 +251,79 @@ test(
       await fetch(base + "/mobile/api/status", { headers: { Cookie: bridgeCookieValue } })
     ).json();
     assert.notEqual(bridgeStatus.paired, true);
+    const bridgeSocket = (headers) => {
+      const ws = new WebSocket(base.replace("http:", "ws:") + "/mobile/peer/ws?token=forged", {
+        headers: { Origin: origin, Host: "mobile.test:8443", ...headers },
+      });
+      ws.on("error", () => {});
+      return new Promise((resolve) => {
+        ws.once("open", () => resolve(ws));
+        ws.once("unexpected-response", (_req, response) => {
+          response.resume();
+          ws.terminate();
+          resolve(response.statusCode);
+        });
+      });
+    };
+    const route = { "x-synara-peer-route": "hub" };
+    // peer route rejects phone cookie
+    assert.equal(await bridgeSocket(route), 401);
+    assert.equal(await bridgeSocket({ ...route, Cookie: cookie }), 403);
+    assert.equal(await bridgeSocket({ ...route, Cookie: `${cookie}; ${bridgeCookieValue}` }), 403);
+    assert.equal(await bridgeSocket({ Cookie: bridgeCookieValue }), 400);
+    // peer route injects scope
+    const bridged = await bridgeSocket({
+      ...route,
+      Cookie: bridgeCookieValue,
+      "x-synara-session-scope": "owner",
+      "x-forwarded-for": "203.0.113.9",
+    });
+    assert.equal(typeof bridged, "object");
+    const forwarded = upgradeHeaders.at(-1);
+    assert.equal(forwarded["x-synara-session-scope"], "peer");
+    assert.equal(forwarded["x-synara-peer-route"], "hub");
+    assert.equal(forwarded.origin, `http://127.0.0.1:${upstream.address().port}`);
+    assert.equal(forwarded.cookie, undefined);
+    assert.equal(forwarded["x-forwarded-for"], undefined);
+    const bridgedUrl = new URL(upgradeUrls.at(-1), "http://local");
+    assert.equal(bridgedUrl.pathname, "/ws");
+    assert.equal(bridgedUrl.searchParams.getAll("token").join(), "desktop-secret");
+    const bridgedEcho = once(bridged, "message");
+    bridged.send("bridge");
+    assert.equal(String((await bridgedEcho)[0]), "bridge");
+    bridged.terminate();
+    // bridge credential cannot open /ws: replayed as the phone cookie, it is
+    // refused on /ws*, alerts and proxied HTTP instead of acting as an owner.
+    const bridgeAsPhone = `synara-mobile=${bridgeCookieValue.slice("synara-bridge=".length)}`;
+    const upgradeStatus = (path) => {
+      const ws = new WebSocket(base.replace("http:", "ws:") + path, {
+        headers: { Cookie: bridgeAsPhone, Origin: origin, Host: "mobile.test:8443" },
+      });
+      ws.on("error", () => {});
+      return new Promise((resolve) => {
+        ws.once("open", () => {
+          ws.terminate();
+          resolve("open");
+        });
+        ws.once("unexpected-response", (_req, response) => {
+          response.resume();
+          ws.terminate();
+          resolve(response.statusCode);
+        });
+      });
+    };
+    const upgradesBefore = upgradeUrls.length;
+    assert.equal(await upgradeStatus("/ws"), 403);
+    assert.equal(await upgradeStatus("/ws/negotiate"), 403);
+    assert.equal(await upgradeStatus("/mobile/events"), 403);
+    assert.equal(upgradeUrls.length, upgradesBefore);
+    for (const path of ["/", "/headers", "/mobile/api/threads", "/mobile/api/status"])
+      assert.equal(
+        (await fetch(base + path, { headers: { Cookie: bridgeAsPhone, Origin: origin } })).status,
+        403,
+        path,
+      );
+    assert.equal((await post("/mobile/api/preferences", preferences, bridgeAsPhone)).status, 403);
     if (process.platform !== "win32") {
       assert.equal((await stat(join(directory, "state.json"))).mode & 0o777, 0o600);
       assert.equal((await stat(join(directory, "admin.sock"))).mode & 0o777, 0o600);
