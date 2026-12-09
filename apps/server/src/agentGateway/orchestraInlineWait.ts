@@ -12,7 +12,11 @@ import type { ProjectionTurnRepositoryShape } from "../persistence/Services/Proj
 import { isProviderApiErrorText } from "@synara/shared/providerApiErrorText";
 import { makeAwaitRepository } from "./awaitRepository.ts";
 import type { CompletionRepository } from "./completionRepository.ts";
-import { formatOrchestraResults, type OrchestraChildState } from "./orchestraResult.ts";
+import {
+  formatOrchestraResults,
+  type OrchestraChildState,
+  orchestraTurnUsage,
+} from "./orchestraResult.ts";
 import {
   blockedNoticeKey,
   blockedNoticePayload,
@@ -20,6 +24,7 @@ import {
   WAIT_BLOCKED_NOTICE,
 } from "./noticeRepository.ts";
 import { makePinnedThreadResultReader } from "./pinnedThreadResult.ts";
+import { modelSelectionEffort } from "./targetResolver.ts";
 import { deriveAgentThreadStatus } from "./threadSummary.ts";
 
 export const ORCHESTRA_INLINE_WAIT_DEFAULT_MS = 30_000;
@@ -86,20 +91,24 @@ export const makeOrchestraInlineWait = (dependencies: {
       repository: dependencies.completionRepository,
     });
 
-    /** The worker's full final text (the pinned reader keeps only a short summary). */
-    const fullText = (result: SynaraWaitedThreadResult) =>
+    /** The worker's full final text (the pinned reader keeps only a short summary) and turn usage. */
+    const readTurn = (result: SynaraWaitedThreadResult) =>
       Effect.gen(function* () {
-        if (result.runId === null) return result.summary;
+        if (result.runId === null) return { text: result.summary, usage: undefined };
+        const runId = result.runId;
         const detail = Option.getOrUndefined(
           yield* dependencies.snapshotQuery.getThreadDetailById(result.threadId),
         );
         const message = detail?.messages.findLast(
           (entry) =>
             entry.role === "assistant" &&
-            entry.turnId === result.runId &&
+            entry.turnId === runId &&
             !isProviderApiErrorText(entry.text),
         );
-        return message?.text ?? result.summary;
+        return {
+          text: message?.text ?? result.summary,
+          usage: detail ? orchestraTurnUsage(detail.activities, runId) : undefined,
+        };
       });
 
     const render = (result: SynaraWaitedThreadResult) =>
@@ -108,16 +117,18 @@ export const makeOrchestraInlineWait = (dependencies: {
           yield* dependencies.snapshotQuery.getThreadShellById(result.threadId),
         );
         const state = childState(result);
+        const turn = yield* readTurn(result);
         const text = formatOrchestraResults([
           {
             threadId: result.threadId,
             title: shell?.title ?? null,
             provider: shell?.modelSelection.provider ?? null,
             model: shell?.modelSelection.model ?? null,
-            effort: null,
+            effort: shell ? (modelSelectionEffort(shell.modelSelection) ?? null) : null,
             state,
-            resultText: yield* fullText(result),
+            resultText: turn.text,
             error: result.error,
+            ...(turn.usage ? { usage: turn.usage } : {}),
           },
         ]);
         return { kind: "delivered" as const, state, text };

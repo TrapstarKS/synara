@@ -101,6 +101,7 @@ const harness = (prefix: string, childCount = 1) =>
           : {}),
         session: { status: "running" },
         messages: [],
+        activities: [],
         latestTurn: {
           turnId: run(id),
           state: "running",
