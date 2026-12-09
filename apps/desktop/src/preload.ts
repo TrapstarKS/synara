@@ -390,6 +390,7 @@ contextBridge.exposeInMainWorld("desktopBridge", {
     isSupported: () => ipcRenderer.invoke(IPC.notificationsIsSupported),
     show: (input) => ipcRenderer.invoke(IPC.notificationsShow, input),
     setPendingCount: (count) => ipcRenderer.send(IPC.notificationsSetPendingCount, count),
+    dismissThread: (threadId) => ipcRenderer.send(IPC.notificationsDismissThread, threadId),
   },
   appSnap: {
     captureCurrentApp: (requestId) => ipcRenderer.invoke(IPC.appSnap.captureCurrentApp, requestId),

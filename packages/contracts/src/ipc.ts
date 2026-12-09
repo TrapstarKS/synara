@@ -1370,6 +1370,8 @@ export interface DesktopBridge {
     show: (input: DesktopNotificationInput) => Promise<boolean>;
     /** Items this window's host still owes the user a look at; the app badge sums windows. */
     setPendingCount?: (count: number) => void;
+    /** Closes this host's alerts for a thread another client already read (#294). */
+    dismissThread?: (threadId: ThreadId) => void;
   };
   appSnap: {
     captureCurrentApp: (requestId: string) => Promise<DesktopAppSnapCapture>;

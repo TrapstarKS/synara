@@ -2664,6 +2664,8 @@ function showDesktopNotification(input: {
   suppressWhenForeground?: boolean;
   threadId?: string;
   notificationId?: string;
+  /** `host|thread` the alert belongs to, so a read on another client can close it. */
+  ledgerThread?: string;
   targetWindow?: BrowserWindow;
   activate?: () => void;
 }): boolean {
@@ -2707,6 +2709,9 @@ function showDesktopNotification(input: {
   });
 
   desktopNotificationRetainer.retain(notification);
+  if (input.ledgerThread) {
+    notificationLedger.track(input.notificationId, input.ledgerThread, notification);
+  }
   notification.show();
   return true;
 }
@@ -6616,10 +6621,20 @@ function registerIpcHandlers(): void {
               notificationId: `${remote ? remote.scope : "local"}|${input.notificationId.slice(0, 512)}`,
             }
           : {}),
+        ...(threadId ? { ledgerThread: `${remote ? remote.scope : "local"}|${threadId}` } : {}),
         ...(remote ? { targetWindow: remote.window, activate: remote.activate } : {}),
       });
     },
   );
+
+  // Another client read a local thread (#294): take its alerts down here too.
+  ipcMain.removeAllListeners(IPC.notificationsDismissThread);
+  ipcMain.on(IPC.notificationsDismissThread, (event, threadId: unknown) => {
+    const local =
+      event.sender === mainWindow?.webContents && event.senderFrame === event.sender.mainFrame;
+    if (!local || typeof threadId !== "string" || threadId.length > 512) return;
+    notificationLedger.dismissThread(`local|${threadId.trim()}`);
+  });
 
   ipcMain.removeAllListeners(IPC.notificationsSetPendingCount);
   ipcMain.on(IPC.notificationsSetPendingCount, (event, count: unknown) =>
