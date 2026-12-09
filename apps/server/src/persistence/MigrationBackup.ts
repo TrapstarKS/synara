@@ -6,7 +6,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { pipeline } from "node:stream/promises";
 import { createGunzip, createGzip } from "node:zlib";
 
-import { Effect } from "effect";
+import { Effect, Semaphore } from "effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import {
   MIGRATION_RECOVERY_MAX_RESUME_ATTEMPTS,
@@ -527,11 +527,11 @@ const removeStaleRegularFiles = (directory: string, matches: (name: string) => b
  * stranded partial could never be reclaimed by any existing cleanup path.
  */
 function isMigrationBackupPartial(dbBasename: string): (name: string) => boolean {
-  const partialPrefix = `.${dbBasename}.pre-migration-`;
+  const partialPrefixes = [`.${dbBasename}.pre-migration-`, `.${dbBasename}.pre-update-`];
   // `VACUUM INTO` writes its target through a rollback journal, which a crash
   // strands next to the partial as `<partial>-journal`.
   return (name) =>
-    name.startsWith(partialPrefix) &&
+    partialPrefixes.some((prefix) => name.startsWith(prefix)) &&
     (name.endsWith(".partial") || name.endsWith(".partial-journal"));
 }
 
@@ -763,6 +763,37 @@ const preMigrationBackupFamily = (
   };
 };
 
+/** Snapshots taken before a desktop update installs; never referenced by a migration marker. */
+export const PRE_UPDATE_BACKUP_RETENTION = 1;
+
+function escapedDatabaseBasename(dbPath: string): string {
+  return path.basename(dbPath).replaceAll(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+}
+
+/** `<db>.pre-update-<version>-<timestamp>-<uuid>.sqlite.gz`; group 1 is the version label. */
+function preUpdateBackupNamePattern(dbPath: string): RegExp {
+  return new RegExp(
+    `^${escapedDatabaseBasename(dbPath)}\\.pre-update-([A-Za-z0-9_-]+)-(\\d{8}T\\d{9}Z)-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\\.sqlite\\.gz$`,
+    "iu",
+  );
+}
+
+const preUpdateBackupFamily = (
+  dbPath: string,
+  protectedNames: ReadonlySet<string>,
+): MigrationArtifactFamily => {
+  const namePattern = preUpdateBackupNamePattern(dbPath);
+  return {
+    directory: migrationBackupDirectory(dbPath),
+    prefix: `${path.basename(dbPath)}.pre-update-`,
+    suffixes: [".sqlite.gz"],
+    timestampMs: (name) => artifactTimestampMs(namePattern.exec(name)?.[2] ?? ""),
+    retention: PRE_UPDATE_BACKUP_RETENTION,
+    protectedNames,
+    ensurePrivate: true,
+  };
+};
+
 function manualBackupTimestampMs(dbPath: string, name: string): number | null {
   const cleanupMatch = /^manual-pre-cleanup-(\d{8})\.sqlite$/u.exec(name);
   if (cleanupMatch) return artifactTimestampMs(`${cleanupMatch[1]}T000000000Z`);
@@ -820,6 +851,7 @@ async function pruneDatabaseBackupFiles(
     pruneMigrationArtifactFamily(
       preMigrationBackupFamily(dbPath, migrationRetention, protectedNames),
     ),
+    pruneMigrationArtifactFamily(preUpdateBackupFamily(dbPath, protectedNames)),
     pruneMigrationArtifactFamily({
       directory: migrationBackupDirectory(dbPath),
       prefix: "",
@@ -932,21 +964,21 @@ export const pruneMigrationBackups = (
     ]);
   });
 
-export const createMigrationBackup = (dbPath: string, plan: MigrationBackupPlan) =>
+/**
+ * Writes one compressed `VACUUM INTO` snapshot named `<finalName>.gz` into the
+ * backup directory, refusing first when the filesystem cannot hold it.
+ */
+const writeCompressedDatabaseSnapshot = (dbPath: string, finalName: string) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const backupDirectory = migrationBackupDirectory(dbPath);
     yield* attemptPromise(() => ensurePrivateBackupDirectory(backupDirectory));
-    const basename = path.basename(dbPath);
     // Unconditional, not age-gated. Every partial found here outlived the
     // process that wrote it, and the 24h staleness cutoff that used to guard
     // this sweep is what let a restart loop accumulate them without bound.
     yield* attemptPromise(() => removeMigrationBackupPartials(dbPath));
     const requiredBytes = yield* estimateMigrationBackupRequiredBytes(dbPath);
     yield* attemptPromise(() => assertBackupSpaceAvailable(requiredBytes, backupDirectory));
-    const createdAt = new Date().toISOString();
-    const uniqueSuffix = `${compactTimestamp(new Date(createdAt))}-${randomUUID()}`;
-    const finalName = `${basename}.pre-migration-${safeVersionLabel(plan.sourceVersion)}-to-v${plan.targetVersion}-${uniqueSuffix}.sqlite`;
     const backupPath = path.join(backupDirectory, `${finalName}.gz`);
     const snapshotDirectory = path.join(backupDirectory, `.${finalName}.partial`);
     const temporaryPath = path.join(snapshotDirectory, "snapshot.sqlite");
@@ -992,9 +1024,69 @@ export const createMigrationBackup = (dbPath: string, plan: MigrationBackupPlan)
       // interrupting an ordinary Promise does not stop its filesystem writes.
       Effect.uninterruptible,
     );
+    return backupPath;
+  });
+
+export const createMigrationBackup = (dbPath: string, plan: MigrationBackupPlan) =>
+  Effect.gen(function* () {
+    const createdAt = new Date().toISOString();
+    const uniqueSuffix = `${compactTimestamp(new Date(createdAt))}-${randomUUID()}`;
+    const finalName = `${path.basename(dbPath)}.pre-migration-${safeVersionLabel(plan.sourceVersion)}-to-v${plan.targetVersion}-${uniqueSuffix}.sqlite`;
+    const backupPath = yield* writeCompressedDatabaseSnapshot(dbPath, finalName);
     yield* pruneMigrationBackups(dbPath, MIGRATION_BACKUP_RETENTION, backupPath);
     return { ...plan, backupPath, createdAt } satisfies MigrationBackupResult;
   });
+
+/**
+ * Refuses before anything is stopped when a pre-update snapshot cannot fit.
+ * Fails with {@link InsufficientMigrationBackupSpaceError}; an indeterminate
+ * estimate proceeds, as it does before a migration.
+ */
+export const assertPreUpdateBackupSpace = (dbPath: string) =>
+  Effect.gen(function* () {
+    const backupDirectory = migrationBackupDirectory(dbPath);
+    yield* attemptPromise(() => ensurePrivateBackupDirectory(backupDirectory));
+    const requiredBytes = yield* estimateMigrationBackupRequiredBytes(dbPath);
+    yield* attemptPromise(() => assertBackupSpaceAvailable(requiredBytes, backupDirectory));
+  });
+
+// Two installs racing would sweep each other's partial snapshot.
+const preUpdateBackupLock = Semaphore.makeUnsafe(1);
+
+/**
+ * Snapshots the live database before a desktop update installs `targetVersion`.
+ *
+ * One snapshot per target version: a retry for the same version keeps the
+ * existing file instead of overwriting it. Retention keeps
+ * {@link PRE_UPDATE_BACKUP_RETENTION} snapshot, separate from the
+ * `pre-migration` family and its recovery marker. The caller passes its own
+ * flavor's database; nothing here derives another data home.
+ */
+export const createPreUpdateBackup = (dbPath: string, targetVersion: string) =>
+  preUpdateBackupLock.withPermit(
+    Effect.gen(function* () {
+      const versionLabel = safeVersionLabel(targetVersion).slice(0, 64);
+      const namePattern = preUpdateBackupNamePattern(dbPath);
+      const existing = yield* attemptPromise(async () => {
+        const names = await fs.readdir(migrationBackupDirectory(dbPath)).catch(nullOnMissing);
+        const name = names?.find((entry) => namePattern.exec(entry)?.[1] === versionLabel);
+        if (!name) return null;
+        const existingPath = path.join(migrationBackupDirectory(dbPath), name);
+        await ensurePrivateRegularFile(existingPath);
+        return existingPath;
+      });
+      if (existing) return { backupPath: existing, reused: true };
+      const uniqueSuffix = `${compactTimestamp(new Date())}-${randomUUID()}`;
+      const finalName = `${path.basename(dbPath)}.pre-update-${versionLabel}-${uniqueSuffix}.sqlite`;
+      const backupPath = yield* writeCompressedDatabaseSnapshot(dbPath, finalName);
+      yield* attemptPromise(() =>
+        pruneMigrationArtifactFamily(
+          preUpdateBackupFamily(dbPath, new Set([path.basename(backupPath)])),
+        ),
+      );
+      return { backupPath, reused: false };
+    }),
+  );
 
 /** Durably replaces private JSON in one atomic rename; never leaves a partial behind. */
 async function writePrivateJsonFile(filePath: string, payload: unknown): Promise<void> {
@@ -1886,5 +1978,55 @@ export const restoreMarkedMigrationBackup = (
       );
       await recordCompletedRestore(dbPath, restoreMarkerPayload);
       await removeRecoveryMarkerIfPresent(dbPath);
+    }).pipe(Effect.uninterruptible),
+  );
+
+/**
+ * Explicit restore of one `pre-update` snapshot, for rolling back a failed
+ * desktop update. The operator stops every Synara process first; the lifecycle
+ * lock refuses while a server still holds the database. The live database is
+ * moved aside as a `failed-migration` bundle, never deleted.
+ */
+export const restorePreUpdateBackup = (dbPath: string, backupPath: string) =>
+  withDatabaseLifecycleLock(
+    dbPath,
+    attemptPromise(async () => {
+      if (await readMigrationRecoveryMarker(dbPath)) {
+        throw new Error(
+          "A migration recovery is pending for this database. Restore it with the default mode first.",
+        );
+      }
+      const backupDirectory = path.resolve(migrationBackupDirectory(dbPath));
+      const resolvedBackupPath = path.resolve(backupPath);
+      if (
+        backupPath !== resolvedBackupPath ||
+        path.dirname(resolvedBackupPath) !== backupDirectory ||
+        !preUpdateBackupNamePattern(dbPath).test(path.basename(resolvedBackupPath))
+      ) {
+        throw new Error(`Not a pre-update backup of this database: ${backupPath}`);
+      }
+      await ensurePrivateRegularFile(resolvedBackupPath);
+      if (
+        path.dirname(await fs.realpath(resolvedBackupPath)) !==
+        (await fs.realpath(backupDirectory))
+      ) {
+        throw new Error(`Pre-update backup escapes its canonical directory: ${backupPath}`);
+      }
+      // ponytail: no write-ahead marker; a crash mid-swap leaves the live files in the
+      // failed-migration bundle beside the database for manual recovery.
+      await Effect.runPromise(
+        restoreSqliteMigrationBackup({
+          dbPath,
+          backupPath: resolvedBackupPath,
+          latestSupportedMigrationId: latestMigrationId,
+          beforeLiveDatabaseSwap: async () => ({
+            suffix: `.failed-migration-${compactTimestamp(new Date())}-${randomUUID()}`,
+            files: await Promise.all(
+              DATABASE_BUNDLE_SUFFIXES.map((suffix) => restoreFileFingerprint(`${dbPath}${suffix}`)),
+            ),
+          }),
+          afterLiveDatabaseRollback: async () => undefined,
+        }),
+      );
     }).pipe(Effect.uninterruptible),
   );
