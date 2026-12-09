@@ -4,6 +4,7 @@
 
 import { Fragment, type ReactNode, createElement, useEffect } from "react";
 import {
+  type EnvironmentId,
   type OrchestrationEvent,
   type OrchestrationReadModel,
   type OrchestrationShellSnapshot,
@@ -35,16 +36,38 @@ import {
   syncServerThreadDetail,
   syncServerThreadDetailHotPath,
 } from "./storeProjection";
-import { applyOrchestrationEvents, applyOrchestrationEventsHotPath } from "./storeEventReducer";
+import {
+  applyEnvironmentOrchestrationEvents,
+  applyEnvironmentOrchestrationEventsHotPath,
+  applyOrchestrationEvents,
+  applyOrchestrationEventsHotPath,
+} from "./storeEventReducer";
+import { readExecutionContext } from "./lib/hosts/executionContext";
+import { useEnvironmentRegistry } from "./lib/peers/environmentRegistry";
 import { persistState, readPersistedState, rememberProjectState } from "./storePersistence";
-import { initialState, type AppState } from "./storeState";
+import {
+  initialState,
+  removeEnvironmentState,
+  selectEnvironmentState,
+  updateEnvironmentState,
+  type AppState,
+  type EnvironmentState,
+  type ThreadRef,
+} from "./storeState";
+import { getThreadFromState } from "./threadDerivation";
 import { persistThreadVisitedState, publishThreadSeen } from "./threadVisitedPersistence";
-import type { Project, ThreadWorkspacePatch } from "./types";
+import type { Project, Thread, ThreadWorkspacePatch } from "./types";
 
 type ReadModelThread = OrchestrationReadModel["threads"][number];
 
-export type { AppState } from "./storeState";
-export { EMPTY_THREAD_IDS } from "./storeState";
+export type { AppState, EnvironmentState, ThreadRef } from "./storeState";
+export {
+  EMPTY_ENVIRONMENT_STATE,
+  EMPTY_THREAD_IDS,
+  removeEnvironmentState,
+  selectEnvironmentState,
+  updateEnvironmentState,
+} from "./storeState";
 export {
   applySpaceOrder,
   applyShellEvent,
@@ -58,7 +81,48 @@ export {
   syncServerThreadDetail,
   syncServerThreadDetailHotPath,
 } from "./storeProjection";
-export { applyOrchestrationEvents, applyOrchestrationEventsHotPath } from "./storeEventReducer";
+export {
+  applyEnvironmentOrchestrationEvents,
+  applyEnvironmentOrchestrationEventsHotPath,
+  applyOrchestrationEvents,
+  applyOrchestrationEventsHotPath,
+} from "./storeEventReducer";
+
+// ── Environment partitions ───────────────────────────────────────────
+
+/**
+ * Maps an environment id to its partition key: `null` for the local environment
+ * (top-level slices), the id itself for a peer. The local id comes from the
+ * environment registry, falling back to the window's frozen execution context.
+ */
+export function resolvePeerEnvironmentId(
+  environmentId: EnvironmentId | null | undefined,
+): EnvironmentId | null {
+  if (!environmentId) return null;
+  const localEnvironmentId =
+    useEnvironmentRegistry.getState().local?.environmentId ??
+    readExecutionContext()?.execution.environmentId;
+  return environmentId === localEnvironmentId ? null : environmentId;
+}
+
+/** The state of the environment that owns `ref`. Local refs read the top-level slices. */
+export function selectEnvironmentStateForRef(
+  state: AppState,
+  ref: Pick<ThreadRef, "environmentId">,
+): EnvironmentState {
+  return selectEnvironmentState(state, resolvePeerEnvironmentId(ref.environmentId));
+}
+
+export function selectThreadByRef(state: AppState, ref: ThreadRef): Thread | undefined {
+  return getThreadFromState(selectEnvironmentStateForRef(state, ref), ref.threadId);
+}
+
+/** Like `createThreadSelector`, but scoped to the thread's environment. */
+export function createThreadRefSelector(
+  ref: ThreadRef | null | undefined,
+): (state: AppState) => Thread | undefined {
+  return (state) => (ref ? selectThreadByRef(state, ref) : undefined);
+}
 
 const debouncedPersistState = new Debouncer(
   (state: AppState) => {
@@ -322,6 +386,29 @@ interface AppStore extends AppState {
   ) => void;
   setError: (threadId: ThreadId, error: string | null) => void;
   setThreadWorkspace: (threadId: ThreadId, patch: ThreadWorkspacePatch) => void;
+  /** Per-environment writers. A local (or missing) environment id updates the top-level slices. */
+  syncEnvironmentShellSnapshot: (
+    environmentId: EnvironmentId | null,
+    snapshot: OrchestrationShellSnapshot,
+  ) => void;
+  syncEnvironmentThreadDetail: (
+    environmentId: EnvironmentId | null,
+    thread: ReadModelThread,
+  ) => void;
+  applyEnvironmentShellEvent: (
+    environmentId: EnvironmentId | null,
+    event: OrchestrationShellStreamEvent,
+  ) => void;
+  applyEnvironmentOrchestrationEvents: (
+    environmentId: EnvironmentId | null,
+    events: ReadonlyArray<OrchestrationEvent>,
+  ) => void;
+  applyEnvironmentOrchestrationEventsHotPath: (
+    environmentId: EnvironmentId | null,
+    events: ReadonlyArray<OrchestrationEvent>,
+  ) => void;
+  evictEnvironmentThreadDetail: (ref: ThreadRef) => void;
+  removePeerEnvironment: (environmentId: EnvironmentId) => void;
 }
 
 export const useStore = create<AppStore>((set) => ({
@@ -394,6 +481,50 @@ export const useStore = create<AppStore>((set) => ({
   setError: (threadId, error) => set((state) => setError(state, threadId, error)),
   setThreadWorkspace: (threadId, patch) =>
     set((state) => setThreadWorkspace(state, threadId, patch)),
+  syncEnvironmentShellSnapshot: (environmentId, snapshot) =>
+    set((state) =>
+      updateEnvironmentState(state, resolvePeerEnvironmentId(environmentId), (environmentState) =>
+        syncServerShellSnapshot(environmentState, snapshot),
+      ),
+    ),
+  syncEnvironmentThreadDetail: (environmentId, thread) =>
+    set((state) =>
+      updateEnvironmentState(state, resolvePeerEnvironmentId(environmentId), (environmentState) =>
+        syncServerThreadDetail(environmentState, thread),
+      ),
+    ),
+  applyEnvironmentShellEvent: (environmentId, event) =>
+    set((state) =>
+      updateEnvironmentState(state, resolvePeerEnvironmentId(environmentId), (environmentState) =>
+        applyShellEvent(environmentState, event),
+      ),
+    ),
+  applyEnvironmentOrchestrationEvents: (environmentId, events) =>
+    set((state) =>
+      applyEnvironmentOrchestrationEvents(state, resolvePeerEnvironmentId(environmentId), events),
+    ),
+  applyEnvironmentOrchestrationEventsHotPath: (environmentId, events) =>
+    set((state) =>
+      applyEnvironmentOrchestrationEventsHotPath(
+        state,
+        resolvePeerEnvironmentId(environmentId),
+        events,
+        { updateSidebarSummary: false },
+      ),
+    ),
+  evictEnvironmentThreadDetail: (ref) =>
+    set((state) =>
+      updateEnvironmentState(
+        state,
+        resolvePeerEnvironmentId(ref.environmentId),
+        (environmentState) => evictThreadDetailFromClientState(environmentState, ref.threadId),
+      ),
+    ),
+  removePeerEnvironment: (environmentId) =>
+    set((state) => {
+      const peerEnvironmentId = resolvePeerEnvironmentId(environmentId);
+      return peerEnvironmentId ? removeEnvironmentState(state, peerEnvironmentId) : state;
+    }),
 }));
 
 // Persist state changes with debouncing to avoid localStorage thrashing.
