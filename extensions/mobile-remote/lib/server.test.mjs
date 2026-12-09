@@ -292,6 +292,38 @@ test(
     bridged.send("bridge");
     assert.equal(String((await bridgedEcho)[0]), "bridge");
     bridged.terminate();
+    // bridge credential cannot open /ws: replayed as the phone cookie, it is
+    // refused on /ws*, alerts and proxied HTTP instead of acting as an owner.
+    const bridgeAsPhone = `synara-mobile=${bridgeCookieValue.slice("synara-bridge=".length)}`;
+    const upgradeStatus = (path) => {
+      const ws = new WebSocket(base.replace("http:", "ws:") + path, {
+        headers: { Cookie: bridgeAsPhone, Origin: origin, Host: "mobile.test:8443" },
+      });
+      ws.on("error", () => {});
+      return new Promise((resolve) => {
+        ws.once("open", () => {
+          ws.terminate();
+          resolve("open");
+        });
+        ws.once("unexpected-response", (_req, response) => {
+          response.resume();
+          ws.terminate();
+          resolve(response.statusCode);
+        });
+      });
+    };
+    const upgradesBefore = upgradeUrls.length;
+    assert.equal(await upgradeStatus("/ws"), 403);
+    assert.equal(await upgradeStatus("/ws/negotiate"), 403);
+    assert.equal(await upgradeStatus("/mobile/events"), 403);
+    assert.equal(upgradeUrls.length, upgradesBefore);
+    for (const path of ["/", "/headers", "/mobile/api/threads", "/mobile/api/status"])
+      assert.equal(
+        (await fetch(base + path, { headers: { Cookie: bridgeAsPhone, Origin: origin } })).status,
+        403,
+        path,
+      );
+    assert.equal((await post("/mobile/api/preferences", preferences, bridgeAsPhone)).status, 403);
     if (process.platform !== "win32") {
       assert.equal((await stat(join(directory, "state.json"))).mode & 0o777, 0o600);
       assert.equal((await stat(join(directory, "admin.sock"))).mode & 0o777, 0o600);

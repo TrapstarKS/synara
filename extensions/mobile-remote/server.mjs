@@ -185,6 +185,11 @@ function selectedPeer(req) {
   const id = readCookie(req, hostCookieName);
   return id && state.peers.find((peer) => peer.id === id);
 }
+/**
+ * The live session behind the request's device cookie, with its `kind`. A
+ * bridge credential (`kind: peer`) presented here is refused by every caller:
+ * it opens `/mobile/peer/ws` only, never `/ws*`, alerts or proxied HTTP (D1a).
+ */
 function deviceFor(req) {
   const token = readCookie(req, cookieName);
   return (
@@ -796,6 +801,8 @@ const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, origin ?? publicUrl);
     if (url.origin !== (origin ?? publicUrl).origin)
       return json(res, 400, { error: "Invalid URL" });
+    if (deviceFor(req)?.kind === "peer")
+      return json(res, 403, { error: "A bridge credential cannot open this route." });
     if (
       (hub.enabled && url.pathname.startsWith("/mcp/hosts")) ||
       (!hub.enabled && url.pathname === hostedMcpPath)
@@ -1154,6 +1161,7 @@ server.on("upgrade", async (req, socket, head) => {
     (!publicOriginFor(req) && !fromDesktop(req)) ||
     !safeOrigin(req) ||
     !device ||
+    device.kind === "peer" ||
     !(events || req.url.startsWith("/ws"))
   ) {
     // An expired session answers 401 with its reason, so a computer waits for
