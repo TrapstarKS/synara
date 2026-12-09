@@ -55,6 +55,7 @@ import { mcpToolResultError, mcpToolResultJson, type McpToolCallResult } from ".
 import {
   AgentGatewayTargetError,
   resolveAgentGatewayTarget,
+  type ClaudeAutoPoolProbe,
   type AgentGatewayProviderAvailability,
 } from "./targetResolver.ts";
 import { ToolInputError, errorText } from "./toolInput.ts";
@@ -174,6 +175,8 @@ interface CreationCoordinatorDependencies {
     ReadonlyMap<ProviderKind, AgentGatewayProviderAvailability>,
     unknown
   >;
+  /** Without it, Claude Auto targets fail closed. */
+  readonly claudeAutoPool?: ClaudeAutoPoolProbe;
   readonly requireThreadShell: (
     threadId: string,
   ) => Effect.Effect<OrchestrationThreadShell, ToolInputError>;
@@ -296,6 +299,7 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
     announceWait,
     serverConfig,
     loadProviderAvailabilities,
+    claudeAutoPool,
     requireThreadShell,
     authorizeManagedGoalCreation,
     recordManagedWorkerThreads,
@@ -647,6 +651,7 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
             discovery: providerDiscovery,
             ...(providerAvailability !== undefined ? { availability: providerAvailability } : {}),
             cwd: project.workspaceRoot,
+            ...(claudeAutoPool ? { claudeAutoPool } : {}),
           });
           const externalPolicy =
             context.kind === "external-client"
