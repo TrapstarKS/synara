@@ -191,6 +191,7 @@ import Migration0147 from "./Migrations/147_DropRedundantThreadMessageCreatedInd
 import Migration0148 from "./Migrations/148_PullRequestWatchAutoArchive.ts";
 import Migration0149 from "./Migrations/149_AgentGatewayNotices.ts";
 import Migration0154 from "./Migrations/154_ExternalMcpPushDestinations.ts";
+import Migration0155 from "./Migrations/155_ExternalMcpBotBindings.ts";
 import Migration0163 from "./Migrations/163_ExternalMcpPushOutbox.ts";
 
 /**
@@ -389,6 +390,7 @@ export const migrationEntries = [
   [167, "PullRequestWatchAutoArchive", Migration0148],
   [168, "AgentGatewayNotices", Migration0149],
   [173, "ExternalMcpPushDestinations", Migration0154],
+  [174, "ExternalMcpBotBindings", Migration0155],
   [182, "ExternalMcpPushOutbox", Migration0163],
 ] as const;
 

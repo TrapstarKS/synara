@@ -854,6 +854,7 @@ managedAttachmentsLegacyLayer("managed attachment migration after private migrat
         [167, "PullRequestWatchAutoArchive"],
         [168, "AgentGatewayNotices"],
         [173, "ExternalMcpPushDestinations"],
+        [174, "ExternalMcpBotBindings"],
         [182, "ExternalMcpPushOutbox"],
       ]);
 
@@ -976,6 +977,7 @@ managedAttachmentsLegacyLayer("managed attachment migration after private migrat
           { migration_id: 167, name: "PullRequestWatchAutoArchive" },
           { migration_id: 168, name: "AgentGatewayNotices" },
           { migration_id: 173, name: "ExternalMcpPushDestinations" },
+          { migration_id: 174, name: "ExternalMcpBotBindings" },
           { migration_id: 182, name: "ExternalMcpPushOutbox" },
         ],
       );
@@ -1182,6 +1184,7 @@ agentGatewayRetentionLegacyLayer(
           [167, "PullRequestWatchAutoArchive"],
           [168, "AgentGatewayNotices"],
           [173, "ExternalMcpPushDestinations"],
+          [174, "ExternalMcpBotBindings"],
           [182, "ExternalMcpPushOutbox"],
         ]);
 
@@ -1347,6 +1350,7 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
         [167, "PullRequestWatchAutoArchive"],
         [168, "AgentGatewayNotices"],
         [173, "ExternalMcpPushDestinations"],
+        [174, "ExternalMcpBotBindings"],
         [182, "ExternalMcpPushOutbox"],
       ]);
 
@@ -1453,6 +1457,7 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
           [167, "PullRequestWatchAutoArchive"],
           [168, "AgentGatewayNotices"],
           [173, "ExternalMcpPushDestinations"],
+          [174, "ExternalMcpBotBindings"],
           [182, "ExternalMcpPushOutbox"],
         ],
       );
@@ -1613,6 +1618,7 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
         [167, "PullRequestWatchAutoArchive"],
         [168, "AgentGatewayNotices"],
         [173, "ExternalMcpPushDestinations"],
+        [174, "ExternalMcpBotBindings"],
         [182, "ExternalMcpPushOutbox"],
       ]);
 
@@ -1715,6 +1721,7 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
           [167, "PullRequestWatchAutoArchive"],
           [168, "AgentGatewayNotices"],
           [173, "ExternalMcpPushDestinations"],
+          [174, "ExternalMcpBotBindings"],
           [182, "ExternalMcpPushOutbox"],
         ],
       );
@@ -2532,9 +2539,12 @@ it.effect("restores a backup with pre-M0 rows", () =>
     yield* sql`DELETE FROM effect_sql_migrations WHERE migration_id = 168`;
     yield* runMigrations({ toMigrationInclusive: 168 });
     assert.deepStrictEqual(yield* full, migrated);
-    assert.deepStrictEqual((yield* trackerRows(sql)).at(-1), {
-      migration_id: 168,
-      name: "AgentGatewayNotices",
-    });
+    assert.deepStrictEqual(
+      (yield* trackerRows(sql)).find((row) => row.migration_id === 168),
+      {
+        migration_id: 168,
+        name: "AgentGatewayNotices",
+      },
+    );
   }).pipe(Effect.provide(NodeSqliteClient.layerMemory())),
 );

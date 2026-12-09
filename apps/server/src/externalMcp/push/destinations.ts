@@ -16,6 +16,11 @@
  * - Origin filter (D8): only threads created by the integration, plus their `blocked`
  *   interactions. It is the only accepted value.
  *
+ * Routing (BOT-107): a destination may name a bot binding (`bindingId`) of its own
+ * integration whose project it covers. Threads created by that binding's agent go only
+ * to the binding's destinations; the rest fall back to the integration destinations
+ * (no `bindingId`). The consumer (BOT-42) applies the route.
+ *
  * Per the BOT-31 review, each destination owns one cursor row in
  * `orchestration_consumer_state` (`external-mcp-push.v1:<id>`), seeded at the current
  * MAX(orchestration_events.sequence) on create (no backfill) and deleted on remove.
@@ -106,7 +111,7 @@ export interface PushDestinationsDeps {
   readonly externalMcp: Pick<ExternalMcpServiceShape, "assertActive" | "assertProject">;
   readonly repository: Pick<
     ExternalMcpRepositoryShape,
-    "getIntegrationById" | "listActiveProjects"
+    "getIntegrationById" | "listActiveProjects" | "listBotBindings"
   >;
   /** Raw `hostedWorkspaceUrl` setting; its https origin is the host allowlist. */
   readonly hostedWorkspaceUrl: Effect.Effect<string | undefined, unknown>;
@@ -305,6 +310,29 @@ export const makePushDestinations = (deps: PushDestinationsDeps) =>
         for (const projectId of projectIds) {
           yield* deps.externalMcp.assertProject(client, projectId);
         }
+        const bindingId = input.bindingId?.trim() || null;
+        if (bindingId !== null) {
+          const bindings = yield* deps.repository
+            .listBotBindings(input.integrationId)
+            .pipe(Effect.mapError(storageError));
+          const binding = bindings.find((candidate) => candidate.bindingId === bindingId);
+          // The binding must belong to this integration and its project must be covered,
+          // otherwise the route could never deliver.
+          if (!binding || binding.integrationId !== input.integrationId) {
+            return yield* fail(
+              "invalid_binding",
+              "The binding does not belong to this integration.",
+              400,
+            );
+          }
+          if (!projectIds.includes(binding.projectId)) {
+            return yield* fail(
+              "invalid_binding",
+              "The destination must cover the binding's project.",
+              400,
+            );
+          }
+        }
 
         const destinationId = makeId();
         const timestamp = now();
@@ -330,7 +358,7 @@ export const makePushDestinations = (deps: PushDestinationsDeps) =>
                   updated_at, secret_ref, binding_id)
                 VALUES (${destinationId}, ${input.integrationId}, ${JSON.stringify(projectIds)},
                   ${originFilter}, 'active', ${timestamp}, ${timestamp},
-                  ${pushSecretRef(destinationId)}, ${input.bindingId ?? null})`;
+                  ${pushSecretRef(destinationId)}, ${bindingId})`;
               yield* sql`INSERT INTO orchestration_consumer_state (consumer_name,
                   last_acked_sequence, created_at, updated_at)
                 SELECT ${pushCursorConsumerName(destinationId)}, COALESCE(MAX(sequence), 0),
