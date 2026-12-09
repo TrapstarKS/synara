@@ -1,7 +1,9 @@
 import { ThreadId, TurnId, type SynaraWaitedThreadResult } from "@synara/contracts";
+import { TURN_RESUME_MESSAGE_ID_PREFIX } from "@synara/shared/turnResume";
 import { Effect, Option, Schema } from "effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
+import { isRestartContinuationHeld } from "../orchestration/restartContinuationHolds.ts";
 import type { ProjectionSnapshotQueryShape } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import {
   joinMessageTextChunks,
@@ -178,6 +180,13 @@ export const makeThreadTargetPinner = (dependencies: ThreadTargetDependencies) =
       });
   });
 
+/** Error of an awaited run the restart cut and nothing continued; the wait adds a restart notice. */
+export const WAIT_TARGET_RESTART_CUT_ERROR =
+  "Awaited run was cut by a server restart and was not continued.";
+
+/** A restart can cut a continuation again; the crash cap (3) bounds the chain. */
+const MAX_CONTINUATION_HOPS = 4;
+
 export const makePinnedThreadResultReader = (
   dependencies: ThreadTargetDependencies & {
     readonly repository: Pick<
@@ -189,7 +198,10 @@ export const makePinnedThreadResultReader = (
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const readNativeCompletion = yield* makeNativeTurnCompletionReader;
-    return (pin: PinnedThreadTarget): Effect.Effect<SynaraWaitedThreadResult | null, unknown> =>
+    const read = (
+      pin: PinnedThreadTarget,
+      hops: number,
+    ): Effect.Effect<SynaraWaitedThreadResult | null, unknown> =>
       Effect.gen(function* () {
         const threadId = ThreadId.makeUnsafe(pin.threadId);
         const result = (
@@ -314,6 +326,38 @@ export const makePinnedThreadResultReader = (
         if (turn.state !== "completed" && turn.state !== "error" && turn.state !== "interrupted") {
           return null;
         }
+        let restartCut = false;
+        if (turn.state === "interrupted") {
+          // HUB-8A: a run the restart cut follows its continuation turn instead of
+          // ending the wait; the boot decides first, so a held run keeps waiting.
+          if (isRestartContinuationHeld(threadId, turn.turnId)) return null;
+          const continuation = (yield* sql<{ eventId: string }>`
+            SELECT event_id AS "eventId" FROM orchestration_events
+            WHERE stream_id = ${threadId} AND event_type = 'thread.goal-continuation-requested'
+              AND json_extract(payload_json, '$.sourceTurnId') = ${turn.turnId}
+              AND (command_id GLOB 'restart-continuation:*' OR command_id GLOB 'quit-resume:*')
+            ORDER BY sequence LIMIT 1
+          `)[0];
+          if (continuation && hops < MAX_CONTINUATION_HOPS) {
+            const messageId = `${TURN_RESUME_MESSAGE_ID_PREFIX}${continuation.eventId}`;
+            const next = (yield* dependencies.projectionTurns.listByThreadId({ threadId })).find(
+              (entry) => entry.turnId !== null && entry.pendingMessageId === messageId,
+            );
+            if (next?.turnId) {
+              return yield* read({ threadId, runId: next.turnId, messageId }, hops + 1);
+            }
+            // Requested but not started yet; once the thread moves on without it, deliver.
+            if (child.latestTurn?.turnId === turn.turnId) return null;
+          }
+          restartCut =
+            (yield* sql<{ cut: number }>`
+                SELECT EXISTS (SELECT 1 FROM orchestration_events
+                  WHERE stream_id = ${threadId} AND event_type = 'thread.session-set'
+                    AND command_id GLOB 'restart-reconcile:*'
+                    AND json_extract(payload_json, '$.session.status') = 'interrupted'
+                    AND occurred_at >= ${turn.requestedAt}) AS cut
+              `)[0]?.cut === 1;
+        }
         const terminal = yield* readNativeCompletion(threadId, turn.turnId);
         if (terminal) {
           const pendingOutput = (yield* sql<{ count: number }>`
@@ -397,7 +441,9 @@ export const makePinnedThreadResultReader = (
             ? (terminal?.error ??
               (child.latestTurn?.turnId === turn.turnId ? child.session?.lastError : null) ??
               "Awaited run failed.")
-            : null;
+            : state === "interrupted" && restartCut
+              ? WAIT_TARGET_RESTART_CUT_ERROR
+              : null;
         return result(
           state,
           turn.turnId,
@@ -405,4 +451,5 @@ export const makePinnedThreadResultReader = (
           stored ? joinMessageTextChunks(stored) : messages.at(-1)?.text,
         );
       });
+    return (pin: PinnedThreadTarget) => read(pin, 0);
   });

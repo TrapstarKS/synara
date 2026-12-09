@@ -70,6 +70,7 @@ import {
 import { OrchestrationEngineService } from "./Services/OrchestrationEngine.ts";
 import { ProjectionSnapshotQuery } from "./Services/ProjectionSnapshotQuery.ts";
 import { ProviderCommandReactor } from "./Services/ProviderCommandReactor.ts";
+import { holdRestartContinuations } from "./restartContinuationHolds.ts";
 import { reportReliabilityIssue } from "../reliability";
 
 /** The `thread.session.set` variant of the internal orchestration command union. */
@@ -799,6 +800,16 @@ export const reconcileOrphanedTurns = Effect.fnUntraced(function* (
               now,
               retireTasksStartedBefore: processStartedAt,
             });
+            // Candidates only: the caller applies the user's setting and the
+            // quit-resume exclusion before anything is dispatched.
+            const continuations = planRestartContinuations({
+              threads: [detail],
+              commands,
+              continueThreadsAfterRestart: true,
+            });
+            // Held before the turn turns interrupted, so a wait on it never sees
+            // that state ahead of the boot's continuation decision. Wake never continues.
+            if (touchedBefore === undefined) yield* holdRestartContinuations(continuations);
             yield* Effect.forEach(
               commands,
               (command) =>
@@ -812,13 +823,6 @@ export const reconcileOrphanedTurns = Effect.fnUntraced(function* (
                 ),
               { discard: true },
             );
-            // Candidates only: the caller applies the user's setting and the
-            // quit-resume exclusion before anything is dispatched.
-            const continuations = planRestartContinuations({
-              threads: [detail],
-              commands,
-              continueThreadsAfterRestart: true,
-            });
             return { commandCount: commands.length, continuations };
           }),
         )

@@ -30,6 +30,7 @@ import { canonicalJson, gatewayIsoNow, stableGatewayDigest } from "./creationUti
 import { makeNoticeRepository } from "./noticeRepository.ts";
 import {
   makePinnedThreadResultReader,
+  WAIT_TARGET_RESTART_CUT_ERROR,
   makeThreadTargetPinner,
   type PinnedThreadTarget,
 } from "./pinnedThreadResult.ts";
@@ -532,6 +533,28 @@ export const makeAwaitThreads = (input: {
               ? Effect.succeed(target)
               : readResult(target.pin).pipe(Effect.map((result) => ({ pin: target.pin, result }))),
           );
+          const restartCut = results.flatMap((target, index) =>
+            targets[index]!.result === null &&
+            target.result?.state === "interrupted" &&
+            target.result.error === WAIT_TARGET_RESTART_CUT_ERROR
+              ? [target.pin.threadId]
+              : [],
+          );
+          if (restartCut.length > 0) {
+            // Before the result is saved, so the resume that carries it also carries the notice.
+            yield* notices.insert({
+              scope: "wait",
+              scopeId: row.waitId,
+              threadId: row.callerThreadId,
+              kind: "wait.restart",
+              dedupeKey: `wait:${row.waitId}:restart`,
+              payload: {
+                waitId: row.waitId,
+                threadIds: restartCut,
+                reason: "A server restart cut these threads' runs and they were not continued.",
+              },
+            });
+          }
           const targetsJson = JSON.stringify(results);
           if (targetsJson !== row.targetsJson) {
             yield* repository.saveTargets(row.waitId, row.targetsJson, targetsJson);

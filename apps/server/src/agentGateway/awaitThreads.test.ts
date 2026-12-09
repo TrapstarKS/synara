@@ -14,6 +14,10 @@ import {
 import { OrchestrationCommandInvariantError } from "../orchestration/Errors.ts";
 import type { OrchestrationEngineShape } from "../orchestration/Services/OrchestrationEngine.ts";
 import type { ProjectionSnapshotQueryShape } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
+import {
+  holdRestartContinuations,
+  releaseRestartContinuations,
+} from "../orchestration/restartContinuationHolds.ts";
 import { THREAD_AWAIT_DEFERRED } from "../orchestration/threadAwaitGuard.ts";
 import { ProjectionTurnRepositoryLive } from "../persistence/Layers/ProjectionTurns.ts";
 import { ProviderRuntimeEventRepositoryLive } from "../persistence/Layers/ProviderRuntimeEvents.ts";
@@ -37,6 +41,7 @@ import {
 } from "./awaitThreads.ts";
 import { makeCompletionRepository } from "./completionRepository.ts";
 import { makeNoticeRepository } from "./noticeRepository.ts";
+import { WAIT_TARGET_RESTART_CUT_ERROR } from "./pinnedThreadResult.ts";
 import type { ToolContext } from "./toolRuntime.ts";
 
 const now = "2026-09-30T22:00:00.000Z";
@@ -1083,5 +1088,143 @@ layer("await and continue", (it) => {
       expect(h.starts()).toHaveLength(1);
       expect(h.starts()[0]!.message.text).toContain("budgeted result");
     }),
+  );
+
+  /** The restart reconciliation interrupts the child's running turn (session-set `restart-reconcile:`). */
+  const cutByRestart = (h: Effect.Success<ReturnType<typeof harness>>, child: ThreadId) =>
+    Effect.gen(function* () {
+      const runId = TurnId.makeUnsafe(`${child}:run`);
+      const turn = Option.getOrThrow(
+        yield* (yield* ProjectionTurnRepository).getByTurnId({ threadId: child, turnId: runId }),
+      );
+      yield* (yield* ProjectionTurnRepository).upsertByTurnId({
+        ...turn,
+        state: "interrupted",
+        completedAt: now,
+      });
+      yield* h.sql`UPDATE projection_thread_sessions SET status = 'interrupted', active_turn_id = NULL
+        WHERE thread_id = ${child}`;
+      yield* h.sql`INSERT INTO orchestration_events
+        (event_id, aggregate_kind, stream_id, stream_version, event_type, occurred_at, command_id, actor_kind, payload_json, metadata_json)
+        VALUES (${`${child}:restart-reconcile`}, 'thread', ${child}, 1, 'thread.session-set', ${now},
+          ${`restart-reconcile:${child}:${now}`}, 'server',
+          ${JSON.stringify({ threadId: child, session: { status: "interrupted", activeTurnId: null } })}, '{}')`;
+      const thread = h.threads.get(child)!;
+      h.threads.set(child, {
+        ...thread,
+        latestTurn: { ...thread.latestTurn!, state: "interrupted", completedAt: now },
+      });
+      return runId;
+    });
+
+  it.effect("a wait spanning a restart resumes once", () =>
+    Effect.gen(function* () {
+      const h = yield* harness("restart-span");
+      const child = h.children[0]!;
+      yield* h.register();
+      yield* h.finish(h.caller, "waiting");
+      // Reconciliation holds the candidate before it interrupts the turn.
+      const held = [{ threadId: child, turnId: `${child}:run` }];
+      yield* holdRestartContinuations(held);
+      yield* cutByRestart(h, child);
+      yield* h.service.deliverPending();
+      expect(h.starts()).toHaveLength(0);
+
+      // The boot continues the child (HUB-88) and then releases the hold.
+      yield* h.sql`INSERT INTO orchestration_events
+        (event_id, aggregate_kind, stream_id, stream_version, event_type, occurred_at, command_id, actor_kind, payload_json, metadata_json)
+        VALUES ('restart-span-continue', 'thread', ${child}, 2, 'thread.goal-continuation-requested', ${now},
+          ${`restart-continuation:boot-1:${child}`}, 'server',
+          ${JSON.stringify({ threadId: child, sourceTurnId: `${child}:run`, trigger: "manual-resume" })}, '{}')`;
+      yield* releaseRestartContinuations(held);
+      yield* h.service.deliverPending();
+      expect(h.starts()).toHaveLength(0);
+
+      // The continuation turn starts, then finishes: the pin follows it.
+      const later = new Date(Date.parse(now) + 1_000).toISOString();
+      const continued = TurnId.makeUnsafe(`${child}:continued`);
+      yield* h.sql`INSERT INTO projection_turns
+        (thread_id, turn_id, pending_message_id, state, requested_at, started_at, checkpoint_files_json)
+        VALUES (${child}, ${continued}, 'turn-resume:restart-span-continue', 'running', ${later}, ${later}, '[]')`;
+      const thread = h.threads.get(child)!;
+      h.threads.set(child, {
+        ...thread,
+        latestTurn: {
+          ...thread.latestTurn!,
+          turnId: continued,
+          state: "running",
+          completedAt: null,
+        },
+      });
+      yield* h.service.deliverPending();
+      expect(h.starts()).toHaveLength(0);
+
+      yield* h.sql`UPDATE projection_turns SET state = 'completed', completed_at = ${later}
+        WHERE thread_id = ${child} AND turn_id = ${continued}`;
+      h.threads.set(child, {
+        ...h.threads.get(child)!,
+        messages: [
+          {
+            id: MessageId.makeUnsafe(`${child}:continued-answer`),
+            role: "assistant",
+            text: "continued result",
+            turnId: continued,
+            streaming: false,
+            source: "native",
+            createdAt: later,
+            updatedAt: later,
+          },
+        ],
+      } as unknown as OrchestrationThread);
+      yield* h.runtime.append({
+        type: "turn.completed",
+        eventId: EventId.makeUnsafe(`${child}:continued-finished`),
+        provider: "codex",
+        threadId: child,
+        turnId: continued,
+        createdAt: later,
+        payload: { state: "completed" },
+      });
+      yield* h.runtime.advanceConsumerCursorThrough({
+        consumerName: PROVIDER_RUNTIME_INGESTION_CONSUMER,
+        throughSequence: yield* h.runtime.getHighWaterSequence,
+        updatedAt: later,
+      });
+      yield* h.service.deliverPending();
+      yield* h.service.deliverPending();
+      expect(h.starts()).toHaveLength(1);
+      expect(h.starts()[0]!.message.text).toContain("continued result");
+      const pending = yield* (yield* makeNoticeRepository).listPending(h.caller);
+      expect(pending.filter((notice) => notice.kind === "wait.restart")).toHaveLength(0);
+    }),
+  );
+
+  it.effect(
+    "a wait whose child the restart cut without continuation gets interrupted and one notice",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* harness("restart-cut");
+        const child = h.children[0]!;
+        yield* h.register();
+        yield* h.finish(h.caller, "waiting");
+        const held = [{ threadId: child, turnId: `${child}:run` }];
+        yield* holdRestartContinuations(held);
+        yield* cutByRestart(h, child);
+        // The setting is off: the boot decides without continuing.
+        yield* releaseRestartContinuations(held);
+        yield* h.service.deliverPending();
+        yield* h.service.deliverPending();
+        expect(h.starts()).toHaveLength(1);
+        const saved = yield* h.repository.getByScope(h.caller, `${h.caller}:run`);
+        const targets = JSON.parse(saved!.targetsJson);
+        expect(targets[0].result).toMatchObject({
+          state: "interrupted",
+          error: WAIT_TARGET_RESTART_CUT_ERROR,
+        });
+        const pending = yield* (yield* makeNoticeRepository).listPending(h.caller);
+        const restart = pending.filter((notice) => notice.kind === "wait.restart");
+        expect(restart).toHaveLength(1);
+        expect(restart[0]!.dedupeKey).toBe(`wait:${saved!.waitId}:restart`);
+      }),
   );
 });
