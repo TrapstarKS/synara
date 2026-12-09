@@ -5,8 +5,19 @@ import { ClaudeAutoEffortSetting, ClaudeDefaultAutoCompactWindow } from "./setti
 export const ModelAutoRoutingSlot = Schema.Literals(["light", "standard", "heavy"]);
 export type ModelAutoRoutingSlot = typeof ModelAutoRoutingSlot.Type;
 
-// R1 explicit model request, R2 plan mode, R3 sticky, R4 heavy, R5 light, R6 default.
-export const ModelAutoRoutingRuleId = Schema.Literals(["R1", "R2", "R3", "R4", "R5", "R6"]);
+// R1 explicit model request, R2 plan mode, R3 sticky, R4 heavy, R5 light, R6 default,
+// R7 usage reserve, R8 context ceiling, R9 per-turn effort raise.
+export const ModelAutoRoutingRuleId = Schema.Literals([
+  "R1",
+  "R2",
+  "R3",
+  "R4",
+  "R5",
+  "R6",
+  "R7",
+  "R8",
+  "R9",
+]);
 export type ModelAutoRoutingRuleId = typeof ModelAutoRoutingRuleId.Type;
 
 export const ModelAutoRoutingSource = Schema.Literals([

@@ -19,6 +19,7 @@ import type {
   ProviderForkThreadResult,
   ProviderRuntimeEvent,
   ProviderSession,
+  ServerProviderStatus,
   ServerSettings,
 } from "@synara/contracts";
 import {
@@ -113,7 +114,10 @@ import { OrchestrationProjectionSnapshotQueryLive } from "../Layers/ProjectionSn
 import { ProjectionSnapshotQuery } from "../Services/ProjectionSnapshotQuery.ts";
 import { ProviderRuntimeIngestionLive } from "../Layers/ProviderRuntimeIngestion.ts";
 import { ProviderRuntimeIngestionService } from "../Services/ProviderRuntimeIngestion.ts";
-import { makeProviderCommandReactorLive } from "../Layers/ProviderCommandReactor.ts";
+import {
+  makeProviderCommandReactorLive,
+  type ProviderCommandReactorLiveOptions,
+} from "../Layers/ProviderCommandReactor.ts";
 import { ProjectAgentService } from "../../projectAgent/Services/ProjectAgentService.ts";
 import { ProjectAgentRepository } from "../../persistence/Services/ProjectAgentRepository.ts";
 import {
@@ -400,6 +404,11 @@ export function useProviderCommandReactorHarness(options?: {
     readonly threadModelSelection?: ModelSelection;
     readonly skillCatalogHomeDir?: string;
     readonly listNativeSkills?: ProviderAdapterShape<ProviderAdapterError>["listSkills"];
+    readonly listModels?: ProviderAdapterShape<ProviderAdapterError>["listModels"];
+    readonly providerStatuses?: ReadonlyArray<ServerProviderStatus>;
+    readonly loadClaudeAutoUsage?: NonNullable<
+      ProviderCommandReactorLiveOptions["loadClaudeAutoUsage"]
+    >;
     readonly sessionModelSwitch?: "unsupported" | "in-session" | "restart-session";
     readonly conversationRollback?: "native" | "restart-session";
     readonly checkpointStore?: Partial<CheckpointStoreShape>;
@@ -882,6 +891,7 @@ export function useProviderCommandReactorHarness(options?: {
           getByProvider: () =>
             Effect.succeed({
               listSkills: input?.listNativeSkills,
+              listModels: input?.listModels,
             } as ProviderAdapterShape<ProviderAdapterError>),
           listProviders: () => Effect.succeed([]),
         }),
@@ -909,7 +919,7 @@ export function useProviderCommandReactorHarness(options?: {
       ),
       Layer.provideMerge(
         Layer.succeed(ProviderHealth, {
-          getStatuses: Effect.succeed([]),
+          getStatuses: Effect.succeed(input?.providerStatuses ?? []),
           refresh: Effect.succeed([]),
           updateProvider: () => Effect.die("updateProvider unsupported in test"),
           streamChanges: Stream.empty,
