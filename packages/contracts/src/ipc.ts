@@ -18,6 +18,7 @@ import type {
 } from "./editorDebug";
 import type { EditorIntelligenceInput, EditorIntelligenceResult } from "./editorIntelligence";
 import { Schema } from "effect";
+import type { PeersStreamEvent } from "./ws";
 import type {
   ThreadCoordinationListInput,
   ThreadCoordinationListResult,
@@ -1968,5 +1969,10 @@ export interface NativeApi {
     inputScroll: (input: ComputerInputScrollInput) => Promise<ComputerActionResult>;
     inputKey: (input: ComputerInputKeyInput) => Promise<ComputerActionResult>;
     onEvent: (callback: (event: ComputerEvent) => void) => () => void;
+  };
+  /** Owner-only companion peers. Absent where the connected server cannot serve them. */
+  peers?: {
+    /** Streams peer state changes; `null` means the stream is down and callers should poll. */
+    onStateChange: (callback: (event: PeersStreamEvent | null) => void) => () => void;
   };
 }

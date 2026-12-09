@@ -1,5 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
+import { usePeerStateStream } from "~/hooks/usePeerStateStream";
 import { useTranslation } from "~/i18n";
 import {
   fetchRemoteComputers,
@@ -20,11 +21,17 @@ export function RemoteComputerPicker() {
   const proxied = isRemoteComputerPage();
   const bridge = window.desktopBridge;
   const enabled = proxied || Boolean(bridge?.getRemoteComputers);
+  const queryKey = ["remote-computers", proxied ? "proxy" : "desktop"];
+  // The proxied page talks to another computer's server, which serves peers only to its owner.
+  const streaming = usePeerStateStream(enabled && !proxied, () => {
+    void queryClient.invalidateQueries({ queryKey });
+  });
   const directory = useQuery({
-    queryKey: ["remote-computers", proxied ? "proxy" : "desktop"],
+    queryKey,
     enabled,
     staleTime: 5_000,
-    refetchInterval: 10_000,
+    // Polling is only the fallback while the peer state stream is down.
+    refetchInterval: streaming ? false : 10_000,
     refetchOnWindowFocus: true,
     retry: 1,
     queryFn: async ({ signal }) =>

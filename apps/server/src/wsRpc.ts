@@ -1527,6 +1527,9 @@ const makeWsRpcHandlersLayer = () =>
         const stopConnections = superviseHostConnections(hostConnections, hostConnectionRegistry);
         yield* Effect.addFinalizer(() => Effect.sync(stopConnections));
       }
+      const peersRpcHandlers = makePeersRpcHandlers({
+        admin: makeCompanionAdmin(companionDirectory(SERVER_DESKTOP_FLAVOR, config.baseDir)),
+      });
       const hostsRpcHandlers = makeHostsRpcHandlers({
         remoteAccess: makeRemoteAccessManagement({
           config,
@@ -3394,9 +3397,13 @@ const makeWsRpcHandlersLayer = () =>
           rpcEffect(providerService.addMcpServer(input), "Failed to add MCP server"),
         ...accountRpcHandlers,
         ...hostsRpcHandlers,
-        ...makePeersRpcHandlers({
-          admin: makeCompanionAdmin(companionDirectory(SERVER_DESKTOP_FLAVOR, config.baseDir)),
-        }),
+        ...peersRpcHandlers,
+        [WS_METHODS.subscribePeers]: (input, { clientId }) =>
+          streamAdmission.guard(
+            clientId,
+            { key: "peers.state" },
+            peersRpcHandlers[WS_METHODS.subscribePeers](input),
+          ),
         [WS_METHODS.automationList]: (input) =>
           rpcEffect(automationService.list(input), "Failed to list automations"),
         [WS_METHODS.automationGetMemory]: ({ automationId }) =>

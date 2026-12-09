@@ -1221,6 +1221,10 @@ export function createWsNativeApi(): NativeApi {
       inputKey: (input) => executionRequest(COMPUTER_WS_METHODS.inputKey, input),
       onEvent: computerEventListeners.subscribe,
     },
+    // Remote hosts serve peers only to their own owner.
+    ...(remoteExecution
+      ? {}
+      : { peers: { onStateChange: (callback) => transport.subscribePeerState(callback) } }),
     browser: {
       ...(!remoteExecution && window.desktopBridge?.browser?.vault
         ? { vault: window.desktopBridge.browser.vault }

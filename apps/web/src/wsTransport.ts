@@ -45,6 +45,7 @@ import {
   WS_METHODS,
   WsCompatibilityError,
   WsFeatureRpcGroup,
+  WsPeersRpcGroup,
   WsProjectAgentRpcGroup,
   type AutomationStreamEvent,
   type TodoStreamEvent,
@@ -60,6 +61,7 @@ import {
   type ProjectAgentStreamEvent,
   type ProjectDevServerEvent,
   type ProjectFileChangeEvent,
+  type PeersStreamEvent,
   type ProjectWatchFileInput,
   type ServerConfig,
   type ServerConfigStreamEvent,
@@ -125,6 +127,13 @@ type PushListener<C extends WsPushChannel> = (message: WsPushMessage<C>) => void
 type RpcClientEffect = typeof makeRpcClient;
 type RpcClientInstance =
   RpcClientEffect extends Effect.Effect<infer Client, any, any> ? Client : never;
+
+type PeerStateSubscription = {
+  readonly listeners: Set<(event: PeersStreamEvent | null) => void>;
+  cursor: string | undefined;
+};
+
+const PEER_STATE_STREAM_KEY = "peers.state";
 
 type ProjectFileChangeSubscription = {
   readonly input: ProjectWatchFileInput;
@@ -301,7 +310,10 @@ function awaitWithAbort<A>(promise: Promise<A>, signal: AbortSignal | undefined)
 // real RPC error (or an `unsupported-platform` availability) to render its
 // blocked state. Merging here keeps one socket and one client.
 const makeRpcClient = RpcClient.make(
-  WsFeatureRpcGroup.merge(WsDeviceRpcGroup).merge(WsComputerRpcGroup).merge(WsProjectAgentRpcGroup),
+  WsFeatureRpcGroup.merge(WsDeviceRpcGroup)
+    .merge(WsComputerRpcGroup)
+    .merge(WsProjectAgentRpcGroup)
+    .merge(WsPeersRpcGroup),
 );
 const makeBootstrapRpcClient = RpcClient.make(WsBootstrapRpcGroup);
 const REQUEST_TIMEOUT_MS = 60_000;
@@ -1236,6 +1248,7 @@ export class WsTransport {
   private shellSnapshotDelivered = false;
   private readonly threadSubscriptions = new Map<string, unknown>();
   private readonly projectFileSubscriptions = new Map<string, ProjectFileChangeSubscription>();
+  private peerStateSubscription: PeerStateSubscription | null = null;
   private readonly projectAgentSubscriptions = new Map<string, unknown>();
   private compatibility: WsBootstrapNegotiateResult | null = null;
   private compatibilityIssue: WsCompatibilityError | null = null;
@@ -1748,6 +1761,27 @@ export class WsTransport {
     };
   }
 
+  /** Shares one `peers.subscribe` stream; `null` tells listeners it is down. */
+  subscribePeerState(listener: (event: PeersStreamEvent | null) => void): () => void {
+    let subscription = this.peerStateSubscription;
+    if (!subscription) {
+      subscription = { listeners: new Set(), cursor: undefined };
+      this.peerStateSubscription = subscription;
+      const started = subscription;
+      void this.getClient()
+        .then((client) => this.startPeerStateStream(client, started))
+        .catch(() => undefined);
+    }
+    subscription.listeners.add(listener);
+    const desired = subscription;
+    return () => {
+      desired.listeners.delete(listener);
+      if (desired.listeners.size > 0 || this.peerStateSubscription !== desired) return;
+      this.peerStateSubscription = null;
+      void this.stopStream(PEER_STATE_STREAM_KEY);
+    };
+  }
+
   getLatestPush<C extends WsPushChannel>(channel: C): WsPushMessage<C> | null {
     const latest = this.latestPushByChannel.get(channel);
     return latest ? (latest as WsPushMessage<C>) : null;
@@ -1854,6 +1888,7 @@ export class WsTransport {
     this.streamCleanups.clear();
     this.activeThreadStreamInputs.clear();
     this.projectFileSubscriptions.clear();
+    this.peerStateSubscription = null;
     this.projectAgentSubscriptions.clear();
     this.threadStreamFailureListeners.clear();
     this.shellStreamFailureListeners.clear();
@@ -2560,6 +2595,9 @@ export class WsTransport {
         for (const [key, subscription] of this.projectFileSubscriptions) {
           this.startProjectFileChangeStream(client, key, subscription);
         }
+        if (this.peerStateSubscription) {
+          this.startPeerStateStream(client, this.peerStateSubscription);
+        }
         for (const [projectId, params] of this.projectAgentSubscriptions) {
           this.startProjectAgentEventStream(client, projectId, params);
         }
@@ -2945,6 +2983,36 @@ export class WsTransport {
         }
       },
       restart,
+    );
+  }
+
+  private startPeerStateStream(client: RpcClientInstance, subscription: PeerStateSubscription) {
+    if (this.disposed || this.peerStateSubscription !== subscription) return;
+    const notify = (event: PeersStreamEvent | null) => {
+      for (const listener of subscription.listeners) {
+        try {
+          listener(event);
+        } catch {
+          // One listener must not stop another from falling back to polling.
+        }
+      }
+    };
+    this.startStream<PeersStreamEvent>(
+      client,
+      PEER_STATE_STREAM_KEY,
+      client[WS_METHODS.subscribePeers](
+        subscription.cursor ? { cursor: subscription.cursor } : {},
+      ).pipe(Stream.ensuring(Effect.sync(() => notify(null)))),
+      (event) => {
+        subscription.cursor = event.cursor;
+        notify(event);
+      },
+      () => {
+        if (this.peerStateSubscription !== subscription) return;
+        void this.getClient()
+          .then((nextClient) => this.startPeerStateStream(nextClient, subscription))
+          .catch(() => undefined);
+      },
     );
   }
 

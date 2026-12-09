@@ -1,5 +1,5 @@
 import "../../index.css";
-import type { RemoteComputerDirectory } from "@synara/contracts";
+import type { PeersStreamEvent, RemoteComputerDirectory } from "@synara/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { page, userEvent } from "vitest/browser";
 import { render } from "vitest-browser-react";
@@ -11,6 +11,18 @@ const fixture = vi.hoisted(() => ({
   open: vi.fn(),
   prepare: vi.fn(),
   toast: vi.fn(),
+  peerListeners: new Set<(event: PeersStreamEvent | null) => void>(),
+}));
+vi.mock("~/nativeApi", async (original) => ({
+  ...(await original<typeof import("~/nativeApi")>()),
+  readNativeApi: () => ({
+    peers: {
+      onStateChange: (listener: (event: PeersStreamEvent | null) => void) => {
+        fixture.peerListeners.add(listener);
+        return () => fixture.peerListeners.delete(listener);
+      },
+    },
+  }),
 }));
 vi.mock("~/lib/hosts/remoteComputers", async (original) => ({
   ...(await original<typeof import("~/lib/hosts/remoteComputers")>()),
@@ -40,6 +52,7 @@ let queryClient: QueryClient;
 beforeEach(() => {
   vi.resetAllMocks();
   fixture.proxied = false;
+  fixture.peerListeners.clear();
   fixture.list.mockResolvedValue(directory);
   fixture.open.mockResolvedValue(undefined);
   fixture.prepare.mockResolvedValue(true);
@@ -153,4 +166,28 @@ it("renders the computer menu in a narrow sidebar with sanitized fixtures", asyn
   await page.getByRole("button", { name: "Computer: Work Mac" }).click();
   await expect.element(page.getByRole("menuitem", { name: /Build Linux/ })).toBeVisible();
   await page.screenshot({ path: "./__screenshots__/remote-computer-picker.png" });
+});
+
+it("polling runs only while the stream is down", async () => {
+  await renderPicker();
+  await expect.element(page.getByRole("button", { name: "Computer: Work Mac" })).toBeVisible();
+  const pollInterval = () =>
+    queryClient.getQueryCache().find({ queryKey: ["remote-computers", "desktop"] })?.observers[0]
+      ?.options.refetchInterval;
+  expect(pollInterval()).toBe(10_000);
+  expect(fixture.peerListeners.size).toBe(1);
+
+  const emit = (event: PeersStreamEvent | null) => {
+    for (const listener of fixture.peerListeners) listener(event);
+  };
+  const callsBefore = fixture.list.mock.calls.length;
+  emit({ type: "snapshot", cursor: "epoch:1", peers: [] });
+  await expect.poll(pollInterval).toBe(false);
+  await expect.poll(() => fixture.list.mock.calls.length).toBe(callsBefore + 1);
+
+  emit({ type: "resumed", cursor: "epoch:1" });
+  expect(fixture.list.mock.calls.length).toBe(callsBefore + 1);
+
+  emit(null);
+  await expect.poll(pollInterval).toBe(10_000);
 });

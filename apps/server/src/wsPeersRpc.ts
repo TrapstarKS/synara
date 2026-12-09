@@ -19,10 +19,12 @@ import {
   type PeersAddInput,
   type PeersListResult,
   type PeersRemoveInput,
+  type PeersStreamEvent,
+  type PeersSubscribeInput,
   WS_METHODS,
   WsRpcError,
 } from "@synara/contracts";
-import { Effect, Schema } from "effect";
+import { Effect, Queue, Schema, Stream } from "effect";
 
 import { requireOwnerRole } from "./wsOwnerOnly";
 
@@ -179,6 +181,82 @@ async function listPeers(admin: CompanionAdmin): Promise<PeerSummary[]> {
   });
 }
 
+async function readPeersList(admin: CompanionAdmin): Promise<PeersListResult> {
+  try {
+    return { peers: await listPeers(admin) };
+  } catch (error) {
+    if (error instanceof CompanionUnavailable)
+      return { peers: [], unavailableReason: "companion-unavailable" };
+    throw error;
+  }
+}
+
+const PEER_STATE_POLL_MS = 3_000;
+
+export interface PeerStateFeed {
+  /** Delivers the current state (or `resumed` for a current cursor), then every change. */
+  readonly subscribe: (
+    cursor: string | undefined,
+    listener: (event: PeersStreamEvent) => void,
+  ) => () => void;
+}
+
+/**
+ * One shared watcher for every `peers.subscribe` stream. It runs only while
+ * someone listens and publishes a snapshot with a fresh cursor on change.
+ */
+export function makePeerStateFeed(
+  admin: CompanionAdmin,
+  intervalMs: number = PEER_STATE_POLL_MS,
+): PeerStateFeed {
+  // A per-process epoch keeps a cursor from a previous server run from matching.
+  const epoch = Crypto.randomUUID();
+  let sequence = 0;
+  let latest: { readonly key: string; readonly event: PeersStreamEvent } | null = null;
+  let inFlight: Promise<void> | null = null;
+  let timer: ReturnType<typeof setInterval> | undefined;
+  const listeners = new Set<(event: PeersStreamEvent) => void>();
+
+  const publish = (event: PeersStreamEvent) => {
+    for (const listener of listeners) listener(event);
+  };
+  // ponytail: polls the local admin socket because the companion does not push
+  // peer state yet; switch the source to the DEV-30 state events when they land.
+  const refresh = () =>
+    (inFlight ??= readPeersList(admin)
+      .then((result) => {
+        const key = JSON.stringify(result);
+        if (key === latest?.key) return;
+        latest = { key, event: { type: "snapshot", cursor: `${epoch}:${++sequence}`, ...result } };
+        publish(latest.event);
+      })
+      // A malformed companion answer keeps the last known state.
+      .catch(() => undefined)
+      .finally(() => {
+        inFlight = null;
+      }));
+
+  return {
+    subscribe: (cursor, listener) => {
+      listeners.add(listener);
+      if (latest)
+        listener(cursor === latest.event.cursor ? { type: "resumed", cursor } : latest.event);
+      if (!timer) {
+        timer = setInterval(() => void refresh(), intervalMs);
+        timer.unref?.();
+        // The cached state may be old after an idle stretch.
+        void refresh();
+      }
+      return () => {
+        listeners.delete(listener);
+        if (listeners.size > 0 || !timer) return;
+        clearInterval(timer);
+        timer = undefined;
+      };
+    },
+  };
+}
+
 const toPeersWsRpcError = (cause: unknown, fallbackMessage: string) =>
   cause instanceof WsRpcError
     ? cause
@@ -197,18 +275,32 @@ const ownerPeersRpc = <A>(run: () => Promise<A>, fallbackMessage: string) =>
     ),
   );
 
-export function makePeersRpcHandlers({ admin }: { readonly admin: CompanionAdmin }) {
+export function makePeersRpcHandlers({
+  admin,
+  feed = makePeerStateFeed(admin),
+}: {
+  readonly admin: CompanionAdmin;
+  readonly feed?: PeerStateFeed;
+}) {
   return {
     [WS_METHODS.peersList]: () =>
-      ownerPeersRpc(async (): Promise<PeersListResult> => {
-        try {
-          return { peers: await listPeers(admin) };
-        } catch (error) {
-          if (error instanceof CompanionUnavailable)
-            return { peers: [], unavailableReason: "companion-unavailable" };
-          throw error;
-        }
-      }, "Failed to list computers"),
+      ownerPeersRpc(() => readPeersList(admin), "Failed to list computers"),
+    [WS_METHODS.subscribePeers]: (input: PeersSubscribeInput) =>
+      Stream.unwrap(
+        Effect.as(
+          requireOwnerRole,
+          Stream.callback<PeersStreamEvent>((queue) =>
+            Effect.acquireRelease(
+              Effect.sync(() =>
+                feed.subscribe(input.cursor, (event) => {
+                  Queue.offerUnsafe(queue, event);
+                }),
+              ),
+              (unsubscribe) => Effect.sync(unsubscribe),
+            ),
+          ),
+        ),
+      ),
     [WS_METHODS.peersAdd]: (input: PeersAddInput) =>
       ownerPeersRpc(async (): Promise<PeerSummary> => {
         // The companion needs the peer's origin, which only the link carries.

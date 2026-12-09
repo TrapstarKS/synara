@@ -101,6 +101,7 @@ describe("WS RPC contracts", () => {
       "peers.add",
       "peers.list",
       "peers.remove",
+      "peers.subscribe",
     ]);
     expect(WsFeatureRpcGroup.requests.has(WS_METHODS.peersList)).toBe(false);
 
