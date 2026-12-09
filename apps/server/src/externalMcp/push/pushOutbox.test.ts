@@ -279,6 +279,54 @@ describe("push outbox", () => {
     }).pipe(Effect.provide(NodeSqliteClient.layerMemory())),
   );
 
+  it.effect("ackDeliveries is idempotent and scoped to the calling integration", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const { outbox, rows } = yield* setup();
+      yield* sql`INSERT INTO external_mcp_push_destinations (destination_id, integration_id,
+          project_ids_json, origin_filter, status, created_at, updated_at, secret_ref)
+        VALUES ('d3', 'i2', '["p1"]', 'own-threads', 'active', 'c', 'u', 'external-mcp-push:d3')`;
+      yield* outbox.enqueue({ destinationId: "d1", dedupeKey: "k1", envelope: envelope("t1") });
+      yield* outbox.enqueue({ destinationId: "d1", dedupeKey: "k2", envelope: envelope("t2") });
+      yield* outbox.enqueue({ destinationId: "d3", dedupeKey: "k3", envelope: envelope("t3") });
+      yield* outbox.enqueue({
+        destinationId: "d2",
+        dedupeKey: "k4",
+        envelope: envelope("t4", "p9"),
+      });
+      const [own] = yield* outbox.claimBatch("d1", 1);
+      assert.isTrue(yield* outbox.markReceived(own!.deliveryId, own!.claimToken));
+      const [foreign] = yield* outbox.claimBatch("d3", 1);
+      assert.isTrue(yield* outbox.markReceived(foreign!.deliveryId, foreign!.claimToken));
+
+      const ids = ["del-1", "del-2", "del-3", "del-4", "missing", "del-1"];
+      assert.deepEqual(yield* outbox.ackDeliveries({ integrationId: "i1", deliveryIds: ids }), {
+        acked: 2,
+        alreadyDone: 0,
+        unknown: 3,
+      });
+      assert.deepEqual(yield* outbox.ackDeliveries({ integrationId: "i1", deliveryIds: ids }), {
+        acked: 0,
+        alreadyDone: 2,
+        unknown: 3,
+      });
+      // Another integration learns nothing about i1's rows and cannot change them.
+      assert.deepEqual(
+        yield* outbox.ackDeliveries({ integrationId: "i2", deliveryIds: ["del-1", "del-2"] }),
+        { acked: 0, alreadyDone: 0, unknown: 2 },
+      );
+      assert.deepEqual(
+        (yield* rows).map((row) => [row.deliveryId, row.state]),
+        [
+          ["del-1", "done"],
+          ["del-2", "done"],
+          ["del-3", "received"],
+          ["del-4", "canceled"],
+        ],
+      );
+    }).pipe(Effect.provide(NodeSqliteClient.layerMemory())),
+  );
+
   it.effect("skips rows that are not yet due or already past their TTL", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { Effect, Option } from "effect";
+import { Effect, Option, Stream } from "effect";
 import {
   ProjectId,
   ThreadId,
@@ -16,6 +16,7 @@ import { makeExternalControlTools } from "./controlTools";
 import type { OrchestrationCommandReceipt } from "../persistence/Services/OrchestrationCommandReceipts";
 import { ExternalMcpError, type ExternalMcpVerifiedClient } from "./Services/ExternalMcpService";
 import type { AutomationServiceShape } from "../automation/Services/AutomationService";
+import type { DiagnosticThreadActivity } from "../diagnostics/Services/ThreadDiagnosticsQuery";
 
 const projectId = ProjectId.makeUnsafe("allowed");
 const target: OrchestrationThreadShell = {
@@ -67,6 +68,8 @@ function harness(
     definitions?: AutomationDefinition[];
     revoked?: boolean;
     activeRuns?: ReadonlyArray<AutomationRun>;
+    pushOutbox?: boolean;
+    integrationId?: string;
   } = {},
 ) {
   const thread = { ...target, ...options.target };
@@ -90,6 +93,27 @@ function harness(
   );
   const remove = vi.fn(() => Effect.void);
   const resolveTarget = vi.fn((selection) => Effect.succeed(selection));
+  // Delivery owner + state; the SQL semantics live in pushOutbox.test.ts.
+  const deliveries = new Map([
+    ["del-own", { integrationId: "one", state: "received" }],
+    ["del-other", { integrationId: "two", state: "received" }],
+  ]);
+  const ackDeliveries = vi.fn(
+    (input: { readonly integrationId: string; readonly deliveryIds: ReadonlyArray<string> }) =>
+      Effect.sync(() => {
+        const result = { acked: 0, alreadyDone: 0, unknown: 0 };
+        for (const id of new Set(input.deliveryIds)) {
+          const row = deliveries.get(id);
+          if (row?.integrationId !== input.integrationId) result.unknown += 1;
+          else if (row.state === "done") result.alreadyDone += 1;
+          else {
+            row.state = "done";
+            result.acked += 1;
+          }
+        }
+        return result;
+      }),
+  );
   const service = {
     list: () => Effect.succeed({ definitions, runs: [] }),
     create,
@@ -100,7 +124,7 @@ function harness(
   } as unknown as AutomationServiceShape;
   const context = {
     client: {
-      integration: { integrationId: "one" },
+      integration: { integrationId: options.integrationId ?? "one" },
       capabilities: new Set(options.capabilities ?? capabilities),
       allowedProjectIds: new Set([projectId]),
     } as unknown as ExternalMcpVerifiedClient,
@@ -115,9 +139,34 @@ function harness(
           : Effect.fail(
               new ExternalMcpError({ code: "project_denied", message: "Denied project" }),
             ),
+      assertTaskRead: (_client, id) =>
+        id === thread.id
+          ? Effect.void
+          : Effect.fail(new ExternalMcpError({ code: "task_denied", message: "Denied task" })),
+    },
+    diagnostics: {
+      getActivityCoverage: () =>
+        Effect.succeed({ highWaterSequence: activities.length, unsequencedCount: 0 }),
+      listActivities: (page) =>
+        Effect.succeed(
+          activities
+            .filter(
+              (row) =>
+                row.sequence <= (page.throughSequenceInclusive ?? Infinity) &&
+                row.sequence < (page.beforeSequenceExclusive ?? Infinity),
+            )
+            .toReversed()
+            .slice(0, page.limit),
+        ),
+    },
+    cursorKey: Effect.succeed(new Uint8Array(32).fill(7)),
+    events: {
+      getHighWaterSequence: () => Effect.succeed(0),
+      readFromSequence: () => Stream.empty,
     },
     snapshot: {
       getThreadShellById: () => Effect.succeed(Option.some(thread)),
+      getThreadShellsByIds: () => Effect.succeed([thread]),
       getShellSnapshot: () =>
         Effect.succeed({
           threads: [
@@ -159,6 +208,7 @@ function harness(
     },
     automations: service,
     activeAutomationRuns: () => Effect.succeed(options.activeRuns ?? []),
+    ...(options.pushOutbox === false ? {} : { pushOutbox: { ackDeliveries } }),
     resolveTarget,
   });
   const call = async (name: string, args: Record<string, unknown> = {}) => {
@@ -166,10 +216,75 @@ function harness(
     const result = await Effect.runPromise(entry.handler(args, context));
     return { ...result, value: JSON.parse((result.content[0] as { text: string }).text) };
   };
-  return { call, tools, commands, create, update, runNow, remove, resolveTarget, context };
+  return {
+    call,
+    tools,
+    commands,
+    create,
+    update,
+    runNow,
+    remove,
+    resolveTarget,
+    context,
+    deliveries,
+    ackDeliveries,
+  };
 }
 
+const activities: DiagnosticThreadActivity[] = Array.from({ length: 3 }, (_, index) => ({
+  activityId: `activity-${index + 1}`,
+  threadId: "existing",
+  turnId: null,
+  tone: "tool",
+  kind: "tool.completed",
+  summary: `Ran step ${index + 1} in /Users/someone/secret-repo ${"x".repeat(400)}`,
+  payload: { command: "cat /Users/someone/secret-repo/.env", output: "RAW_PAYLOAD" },
+  sequence: index + 1,
+  createdAt: `2026-11-15T00:00:0${index}.000Z`,
+}));
+
 describe("external Synara control", () => {
+  it("read_thread_activity requires activity:read", async () => {
+    const denied = await harness().call("synara_read_thread_activity", { threadId: "existing" });
+    expect(denied.value.error.code).toBe("capability_denied");
+    const h = harness({ capabilities: [...capabilities, "activity:read"] });
+    expect(
+      (await h.call("synara_read_thread_activity", { threadId: "denied" })).value.error.code,
+    ).toBe("task_denied");
+
+    const first = await h.call("synara_read_thread_activity", { threadId: "existing", limit: 2 });
+    expect(first.isError).toBeFalsy();
+    expect(first.value.untrusted).toBe(true);
+    expect(first.value.items.map((item: { kind: string }) => item.kind)).toEqual([
+      "tool.completed",
+      "tool.completed",
+    ]);
+    for (const item of first.value.items) expect(item.summary.length).toBeLessThanOrEqual(200);
+    const json = JSON.stringify(first.value);
+    expect(json).not.toContain("RAW_PAYLOAD");
+    expect(json).not.toContain("payload");
+    expect(json).not.toContain("/Users/someone");
+
+    const second = await h.call("synara_read_thread_activity", {
+      threadId: "existing",
+      cursor: first.value.nextCursor,
+      limit: 2,
+    });
+    expect(second.value.items).toHaveLength(1);
+    expect(second.value.items[0].summary).toContain("step 1");
+    expect(second.value.nextCursor).toBeNull();
+
+    const foreign = harness({
+      capabilities: [...capabilities, "activity:read"],
+      integrationId: "two",
+    });
+    const replay = await foreign.call("synara_read_thread_activity", {
+      threadId: "existing",
+      cursor: first.value.nextCursor,
+    });
+    expect(replay.isError).toBe(true);
+  });
+
   it("lists only allowed thread metadata", async () => {
     const h = harness();
     const result = await h.call("synara_list_threads");
@@ -402,5 +517,46 @@ describe("external Synara control", () => {
       );
     }
     expect(h.update).not.toHaveBeenCalled();
+  });
+  it("ack idempotente: a repeated ack succeeds without changing anything", async () => {
+    const h = harness({ capabilities: ["events:ack"] });
+    const first = await h.call("synara_ack_events", { deliveryIds: ["del-own"] });
+    expect(first.isError).toBeFalsy();
+    expect(first.value).toEqual({ acked: 1, alreadyDone: 0, unknown: 0 });
+    const again = await h.call("synara_ack_events", { deliveryIds: ["del-own"] });
+    expect(again.value).toEqual({ acked: 0, alreadyDone: 1, unknown: 0 });
+    expect(h.ackDeliveries).toHaveBeenLastCalledWith({
+      integrationId: "one",
+      deliveryIds: ["del-own"],
+    });
+    const definition = h.tools.find((entry) => entry.definition.name === "synara_ack_events")!;
+    expect(definition.requiredCapability).toBe("events:ack");
+    expect(definition.definition.annotations).toMatchObject({
+      readOnlyHint: false,
+      idempotentHint: true,
+    });
+  });
+  it("outro destino recusado: another integration's delivery counts as unknown", async () => {
+    const h = harness({ capabilities: ["events:ack"] });
+    const result = await h.call("synara_ack_events", {
+      deliveryIds: ["del-other", "missing"],
+    });
+    expect(result.value).toEqual({ acked: 0, alreadyDone: 0, unknown: 2 });
+    expect(h.deliveries.get("del-other")?.state).toBe("received");
+  });
+  it("sem events:ack recusa, and the input is bounded", async () => {
+    const denied = harness();
+    const result = await denied.call("synara_ack_events", { deliveryIds: ["del-own"] });
+    expect(result.value.error.code).toBe("capability_denied");
+    expect(denied.ackDeliveries).not.toHaveBeenCalled();
+    const h = harness({ capabilities: ["events:ack"] });
+    const tooMany = Array.from({ length: 101 }, (_, index) => `del-${index}`);
+    expect((await h.call("synara_ack_events", { deliveryIds: tooMany })).isError).toBe(true);
+    expect((await h.call("synara_ack_events", { deliveryIds: [] })).isError).toBe(true);
+    expect(h.ackDeliveries).not.toHaveBeenCalled();
+    const unavailable = harness({ capabilities: ["events:ack"], pushOutbox: false });
+    expect(
+      (await unavailable.call("synara_ack_events", { deliveryIds: ["del-own"] })).value.error.code,
+    ).toBe("service_unavailable");
   });
 });

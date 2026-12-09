@@ -27,6 +27,13 @@
  * `startMaintenance` runs both now and then periodically. Every time read goes through the
  * injected `now` option or, by default, Effect's `Clock` (so `TestClock` drives it).
  *
+ * Ack (BOT-47): `ackDeliveries` is the `synara_ack_events` path. It moves rows to `done` only
+ * when their destination belongs to the calling integration, and reports `{acked, alreadyDone,
+ * unknown}`; a row of another integration counts as `unknown`, so the result never reveals
+ * whether an ID exists elsewhere. It accepts the same non-terminal states as `markDone`: a bot
+ * may ack inside its webhook handler before the sender records `received` (row still
+ * `sending`), or after a lease reclaim returned a delivered row to `pending`.
+ *
  * `envelope_json` holds only the content-free `synara.event.v1` envelope.
  */
 import * as Crypto from "node:crypto";
@@ -91,6 +98,15 @@ export interface PushOutboxClaimedItem {
   readonly leaseUntil: string;
 }
 
+export interface PushOutboxAckResult {
+  /** Rows moved to `done` by this call. */
+  readonly acked: number;
+  /** Rows of the integration that were already `done`; nothing changed. */
+  readonly alreadyDone: number;
+  /** Not found, of another integration, or already terminal in another state. */
+  readonly unknown: number;
+}
+
 export interface PushOutboxShape {
   readonly enqueue: (
     input: PushOutboxEnqueueInput,
@@ -135,6 +151,13 @@ export interface PushOutboxShape {
    * Deletes terminal rows whose `updated_at < before` (default: now − 7 days); the count.
    */
   readonly purgeTerminal: (before?: Date) => Effect.Effect<number, ExternalMcpError>;
+  /**
+   * Integration-scoped, idempotent ack (`synara_ack_events`). Duplicate IDs count once.
+   */
+  readonly ackDeliveries: (input: {
+    readonly integrationId: string;
+    readonly deliveryIds: ReadonlyArray<string>;
+  }) => Effect.Effect<PushOutboxAckResult, ExternalMcpError>;
   /** Runs `reclaimExpiredLeases` now and then every interval, in a fiber owned by the scope. */
   readonly startLeaseReclaimer: Effect.Effect<void, never, Scope.Scope>;
   /** Runs `expireStale` + `purgeTerminal` now and then every interval, in a scoped fiber. */
@@ -456,6 +479,41 @@ export const makePushOutbox = (options: PushOutboxOptions = {}) =>
         Effect.repeat(Schedule.spaced(Duration.millis(maintenanceIntervalMs))),
       ),
     ).pipe(Effect.asVoid);
+    const ackDeliveries: PushOutboxShape["ackDeliveries"] = (input) =>
+      Effect.gen(function* () {
+        const ids = [...new Set(input.deliveryIds)];
+        if (ids.length === 0) return { acked: 0, alreadyDone: 0, unknown: 0 };
+        const timestamp = (yield* currentTime).toISOString();
+        return yield* sql.withTransaction(
+          Effect.gen(function* () {
+            const acked = yield* sql<{ readonly deliveryId: string }>`
+              UPDATE external_mcp_push_outbox
+              SET state = 'done', claim_owner = NULL, lease_until = NULL,
+                updated_at = ${timestamp}
+              WHERE delivery_id IN ${sql.in(ids)}
+                AND state IN ('pending', 'sending', 'received')
+                AND destination_id IN (
+                  SELECT destination_id FROM external_mcp_push_destinations
+                  WHERE integration_id = ${input.integrationId}
+                )
+              RETURNING delivery_id AS "deliveryId"`;
+            const ackedIds = new Set(acked.map((row) => row.deliveryId));
+            const done = yield* sql<{ readonly deliveryId: string }>`
+              SELECT delivery_id AS "deliveryId" FROM external_mcp_push_outbox
+              WHERE delivery_id IN ${sql.in(ids)} AND state = 'done'
+                AND destination_id IN (
+                  SELECT destination_id FROM external_mcp_push_destinations
+                  WHERE integration_id = ${input.integrationId}
+                )`;
+            const alreadyDone = done.filter((row) => !ackedIds.has(row.deliveryId)).length;
+            return {
+              acked: ackedIds.size,
+              alreadyDone,
+              unknown: ids.length - ackedIds.size - alreadyDone,
+            };
+          }),
+        );
+      }).pipe(Effect.mapError(storageError));
 
     const startLeaseReclaimer: PushOutboxShape["startLeaseReclaimer"] = Effect.forkScoped(
       reclaimExpiredLeases.pipe(
@@ -477,6 +535,7 @@ export const makePushOutbox = (options: PushOutboxOptions = {}) =>
       markAttemptFailed,
       expireStale,
       purgeTerminal,
+      ackDeliveries,
       startLeaseReclaimer,
       startMaintenance,
       expiredByCapCount: Effect.sync(() => expiredByCap),
