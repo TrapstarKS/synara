@@ -9,9 +9,10 @@ import {
   type ProjectId,
   WS_METHODS,
 } from "@synara/contracts";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import { appHistory } from "~/appNavigation";
+import { usePeerStateStream } from "~/hooks/usePeerStateStream";
 import { useTranslation } from "~/i18n";
 import { getConnectionClients } from "~/lib/hosts/connectionClients";
 import {
@@ -48,6 +49,8 @@ export interface PeerThreadSourceProject {
   readonly defaultModelSelection: ModelSelection | null;
 }
 
+const PEERS_QUERY_KEY = ["peer-thread-picker", "peers"] as const;
+
 const listPeersFromWindowServer = (): Promise<PeersListResult> =>
   getConnectionClients().execution.request<PeersListResult>(WS_METHODS.peersList, {});
 
@@ -75,6 +78,7 @@ export function PeerThreadPicker({
   navigate?: (path: string) => void;
 }) {
   const { t } = useTranslation();
+  const queryClient = useQueryClient();
   const peers = useEnvironmentRegistry((state) => state.peers);
   const localId = useEnvironmentRegistry((state) => state.local?.environmentId ?? null);
   const [targetId, setTargetId] = useState<EnvironmentId | null>(null);
@@ -90,10 +94,15 @@ export function PeerThreadPicker({
   useEffect(() => {
     registerLocalEnvironmentFromExecutionContext();
   }, []);
+  // DEV-68: each peer snapshot refreshes the list; polling is only the fallback while the
+  // `peers.subscribe` stream is down.
+  const peersStreaming = usePeerStateStream(true, () => {
+    void queryClient.invalidateQueries({ queryKey: PEERS_QUERY_KEY });
+  });
   useQuery({
-    queryKey: ["peer-thread-picker", "peers"],
+    queryKey: PEERS_QUERY_KEY,
     staleTime: 5_000,
-    refetchInterval: 10_000,
+    refetchInterval: peersStreaming ? false : 10_000,
     refetchOnWindowFocus: true,
     retry: 1,
     queryFn: async () => {

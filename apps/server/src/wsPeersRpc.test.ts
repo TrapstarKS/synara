@@ -6,12 +6,18 @@ import os from "node:os";
 import path from "node:path";
 
 import { WS_METHODS } from "@synara/contracts";
-import { Effect } from "effect";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { Effect, Stream } from "effect";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { makeCompanionPeerAgentPermission } from "./agentGateway/peerAgentTools";
 import { provideWsConnectionSession } from "./wsConnectionSessions";
-import { companionDirectory, makeCompanionAdmin, makePeersRpcHandlers } from "./wsPeersRpc";
+import {
+  type CompanionAdmin,
+  companionDirectory,
+  makeCompanionAdmin,
+  makePeerStateFeed,
+  makePeersRpcHandlers,
+} from "./wsPeersRpc";
 
 const OWNER_SESSION = {
   role: "owner" as const,
@@ -415,6 +421,75 @@ describe("peers RPCs over the companion admin socket", () => {
       expect(error.message).toMatch(/owner authorization/i);
     }
     expect(requests).toEqual([]);
+  });
+});
+
+describe("peers.subscribe", () => {
+  let online: boolean;
+  let reads: number;
+  const fakeAdmin: CompanionAdmin = {
+    request: async () => {
+      reads += 1;
+      return { status: 200, data: { peers: [{ id: "peer-1", name: "Studio Mac", online }] } };
+    },
+  };
+  const subscribe = (
+    all: ReturnType<typeof makePeersRpcHandlers>,
+    count: number,
+    cursor?: string,
+    session: typeof OWNER_SESSION | typeof CLIENT_SESSION = OWNER_SESSION,
+  ) =>
+    run(
+      Stream.runCollect(
+        all[WS_METHODS.subscribePeers](cursor ? { cursor } : {}).pipe(Stream.take(count)),
+      ),
+      session,
+    ).then((events) => Array.from(events));
+
+  beforeEach(() => {
+    online = true;
+    reads = 0;
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("peer state stream resumes from cursor", async () => {
+    // A long interval leaves only the refresh each first subscriber triggers.
+    const all = makePeersRpcHandlers({
+      admin: fakeAdmin,
+      feed: makePeerStateFeed(fakeAdmin, 3_600_000),
+    });
+    const [first] = await subscribe(all, 1);
+    expect(first).toMatchObject({ type: "snapshot", peers: [{ id: "peer-1", state: "online" }] });
+    const cursor = first!.cursor;
+
+    expect(await subscribe(all, 1, cursor)).toEqual([{ type: "resumed", cursor }]);
+    expect(await subscribe(all, 1, "previous-run:1")).toEqual([first]);
+
+    online = false;
+    const [resumed, changed] = await subscribe(all, 2, cursor);
+    expect(resumed).toEqual({ type: "resumed", cursor });
+    expect(changed).toMatchObject({ type: "snapshot", peers: [{ state: "offline" }] });
+    expect(changed!.cursor).not.toBe(cursor);
+  });
+
+  it("watches the companion only while a stream is open", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const all = makePeersRpcHandlers({ admin: fakeAdmin, feed: makePeerStateFeed(fakeAdmin) });
+    await subscribe(all, 1);
+    expect(vi.getTimerCount()).toBe(0);
+    const readsAfterClose = reads;
+    vi.advanceTimersByTime(60_000);
+    expect(reads).toBe(readsAfterClose);
+  });
+
+  it("refuses a client-role session before reaching the companion", async () => {
+    const all = makePeersRpcHandlers({ admin: fakeAdmin });
+    await expect(subscribe(all, 1, undefined, CLIENT_SESSION)).rejects.toThrow(
+      /owner authorization/i,
+    );
+    expect(reads).toBe(0);
   });
 });
 

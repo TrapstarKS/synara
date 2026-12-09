@@ -18,6 +18,7 @@ import { useSecretRequestStore } from "./secretRequestStore";
 // Exports: createWsNativeApi and event subscription helpers for server push channels.
 
 import {
+  type PeersStreamEvent,
   type AuthBearerBootstrapResult,
   type AuthBootstrapInput,
   type AuthBootstrapResult,
@@ -1074,6 +1075,13 @@ export function createWsNativeApi(): NativeApi {
       setMaintenanceGrant: (input) => transport.request(WS_METHODS.peersSetMaintenanceGrant, input),
       setAgentsAllowed: (input) => transport.request(WS_METHODS.peersSetAgentsAllowed, input),
       setHubBridge: (input) => transport.request(WS_METHODS.peersSetHubBridge, input),
+      // Remote hosts serve peers only to their own owner.
+      ...(remoteExecution
+        ? {}
+        : {
+            onStateChange: (callback: (event: PeersStreamEvent | null) => void) =>
+              transport.subscribePeerState(callback),
+          }),
     },
     coordination: {
       list: (input = {}) => transport.request(COORDINATION_WS_METHODS.list, input),

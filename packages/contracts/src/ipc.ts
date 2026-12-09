@@ -41,6 +41,7 @@ import type {
   PeerSummary,
 } from "./ws";
 import { Schema } from "effect";
+import type { PeersStreamEvent } from "./ws";
 import type {
   ThreadCoordinationListInput,
   ThreadCoordinationListResult,
@@ -1899,6 +1900,11 @@ export interface NativeApi {
     setMaintenanceGrant: (input: PeersSetMaintenanceGrantInput) => Promise<void>;
     setAgentsAllowed: (input: PeersSetAgentsAllowedInput) => Promise<void>;
     setHubBridge: (input: PeersSetHubBridgeInput) => Promise<void>;
+    /**
+     * Streams peer state changes (DEV-68); `null` means the stream is down and callers
+     * should poll. Absent where the connected server serves peers only to its own owner.
+     */
+    onStateChange?: (callback: (event: PeersStreamEvent | null) => void) => () => void;
   };
   coordination?: {
     list: (input?: ThreadCoordinationListInput) => Promise<ThreadCoordinationListResult>;

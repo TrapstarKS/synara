@@ -483,6 +483,26 @@ export type PeersSetAgentsAllowedInput = typeof PeersSetAgentsAllowedInput.Type;
 /** Owner-only opt-in to reach a computer through this computer's hub (DEV-35). */
 export const PeersSetHubBridgeInput = Schema.Struct({ peerId: PeerId, enabled: Schema.Boolean });
 export type PeersSetHubBridgeInput = typeof PeersSetHubBridgeInput.Type;
+/** Resume `peers.subscribe` from the cursor of the last event the client applied. */
+export const PeersSubscribeInput = Schema.Struct({
+  cursor: Schema.optional(boundedTrimmedNonEmptyString(128)),
+});
+export type PeersSubscribeInput = typeof PeersSubscribeInput.Type;
+
+/**
+ * `snapshot` carries the whole (small) peer list whenever it changes, and is
+ * the first event unless the client resumes from the current cursor, in
+ * which case `resumed` confirms the stream is live without a replay.
+ */
+export const PeersStreamEvent = Schema.Union([
+  Schema.Struct({
+    type: Schema.Literal("snapshot"),
+    cursor: Schema.String,
+    ...PeersListResult.fields,
+  }),
+  Schema.Struct({ type: Schema.Literal("resumed"), cursor: Schema.String }),
+]);
+export type PeersStreamEvent = typeof PeersStreamEvent.Type;
 
 // ── Peer Session Scope ───────────────────────────────────────────────
 
@@ -727,6 +747,7 @@ export const WS_METHODS = {
   peersSetMaintenanceGrant: "peers.setMaintenanceGrant",
   peersSetAgentsAllowed: "peers.setAgentsAllowed",
   peersSetHubBridge: "peers.setHubBridge",
+  subscribePeers: "peers.subscribe",
 
   // Automation methods
   automationList: "automation.list",

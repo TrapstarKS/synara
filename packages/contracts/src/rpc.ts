@@ -554,6 +554,8 @@ import {
   PeersSetMaintenanceGrantInput,
   PeersSetAgentsAllowedInput,
   PeersSetHubBridgeInput,
+  PeersStreamEvent,
+  PeersSubscribeInput,
   PeerSummary,
   WS_METHODS,
 } from "./ws";
@@ -2625,6 +2627,13 @@ export const WsPeersRenameRpc = Rpc.make(WS_METHODS.peersRename, {
   error: WsRpcError,
 });
 
+export const WsSubscribePeersRpc = Rpc.make(WS_METHODS.subscribePeers, {
+  payload: PeersSubscribeInput,
+  success: PeersStreamEvent,
+  error: WsRpcError,
+  stream: true,
+});
+
 export const WsPeersSetHubBridgeRpc = Rpc.make(WS_METHODS.peersSetHubBridge, {
   payload: PeersSetHubBridgeInput,
   success: Schema.Void,
@@ -2680,6 +2689,7 @@ export const WsPeersRpcGroup = RpcGroup.make(
   WsPeersSetMaintenanceGrantRpc,
   WsPeersSetAgentsAllowedRpc,
   WsPeersSetHubBridgeRpc,
+  WsSubscribePeersRpc,
 );
 
 // Served beside WsFeatureRpcGroup through the admitted group in apps/server/src/wsRpc.ts.

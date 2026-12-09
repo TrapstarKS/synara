@@ -1864,6 +1864,9 @@ const makeWsRpcHandlersLayer = () =>
         secretRequests: Option.getOrUndefined(yield* Effect.serviceOption(SecretRequestService)),
         secretValues: Option.getOrUndefined(yield* Effect.serviceOption(SecretValueRegistry)),
       });
+      const peersRpcHandlers = makePeersRpcHandlers({
+        admin: makeCompanionAdmin(companionDirectory(SERVER_DESKTOP_FLAVOR, config.baseDir)),
+      });
       const hostsRpcHandlers = makeHostsRpcHandlers({
         remoteAccess: makeRemoteAccessManagement({
           config,
@@ -3822,9 +3825,13 @@ const makeWsRpcHandlersLayer = () =>
         ...decisionRpcHandlers,
         ...externalMcpPushRpcHandlers,
         ...secretRequestRpcHandlers,
-        ...makePeersRpcHandlers({
-          admin: makeCompanionAdmin(companionDirectory(SERVER_DESKTOP_FLAVOR, config.baseDir)),
-        }),
+        ...peersRpcHandlers,
+        [WS_METHODS.subscribePeers]: (input, { clientId }) =>
+          streamAdmission.guard(
+            clientId,
+            { key: "peers.state" },
+            peersRpcHandlers[WS_METHODS.subscribePeers](input),
+          ),
         [WS_METHODS.automationList]: (input) =>
           rpcEffect(automationService.list(input), "Failed to list automations"),
         [WS_METHODS.automationGetMemory]: ({ automationId }) =>
