@@ -24,6 +24,7 @@ import AgentGatewayNoticesMigration from "./Migrations/149_AgentGatewayNotices.t
 import ProjectAgentDeliveryAttemptsMigration from "./Migrations/150_ProjectAgentDeliveryAttempts.ts";
 import ProjectionThreadsOrchestraMigration from "./Migrations/158_ProjectionThreadsOrchestra.ts";
 import DecisionResolversMigration from "./Migrations/160_DecisionResolvers.ts";
+import ThreadRestartContinuationsMigration from "./Migrations/164_ThreadRestartContinuations.ts";
 import { SqlitePersistenceMemory } from "./Layers/Sqlite.ts";
 
 const layer = it.layer(Layer.mergeAll(NodeSqliteClient.layerMemory()));
@@ -879,6 +880,7 @@ managedAttachmentsLegacyLayer("managed attachment migration after private migrat
         [178, "ProjectAgentProposals"],
         [179, "DecisionResolvers"],
         [182, "ExternalMcpPushOutbox"],
+        [183, "ThreadRestartContinuations"],
       ]);
 
       const tracker = yield* trackerRows(sql);
@@ -1009,6 +1011,7 @@ managedAttachmentsLegacyLayer("managed attachment migration after private migrat
           { migration_id: 178, name: "ProjectAgentProposals" },
           { migration_id: 179, name: "DecisionResolvers" },
           { migration_id: 182, name: "ExternalMcpPushOutbox" },
+          { migration_id: 183, name: "ThreadRestartContinuations" },
         ],
       );
       const groupConfigColumns = yield* sql<{ readonly name: string }>`
@@ -1223,6 +1226,7 @@ agentGatewayRetentionLegacyLayer(
           [178, "ProjectAgentProposals"],
           [179, "DecisionResolvers"],
           [182, "ExternalMcpPushOutbox"],
+          [183, "ThreadRestartContinuations"],
         ]);
 
         const columns = yield* sql<{ readonly name: string }>`
@@ -1396,6 +1400,7 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
         [178, "ProjectAgentProposals"],
         [179, "DecisionResolvers"],
         [182, "ExternalMcpPushOutbox"],
+        [183, "ThreadRestartContinuations"],
       ]);
 
       const tracker = yield* trackerRows(sql);
@@ -1510,6 +1515,7 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
           [178, "ProjectAgentProposals"],
           [179, "DecisionResolvers"],
           [182, "ExternalMcpPushOutbox"],
+          [183, "ThreadRestartContinuations"],
         ],
       );
 
@@ -1678,6 +1684,7 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
         [178, "ProjectAgentProposals"],
         [179, "DecisionResolvers"],
         [182, "ExternalMcpPushOutbox"],
+        [183, "ThreadRestartContinuations"],
       ]);
 
       const tracker = yield* trackerRows(sql);
@@ -1788,6 +1795,7 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
           [178, "ProjectAgentProposals"],
           [179, "DecisionResolvers"],
           [182, "ExternalMcpPushOutbox"],
+          [183, "ThreadRestartContinuations"],
         ],
       );
       const preservedSpaces = yield* sql<{ readonly spaceId: string }>`
@@ -2748,4 +2756,62 @@ it.effect(
         [{ cost_nano_usd: 0, input_tokens: 0, output_tokens: 0 }],
       );
     }).pipe(Effect.provide(NodeSqliteClient.layerMemory())),
+);
+
+it.effect("orchestra migration replays without touching written orchestra values", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    // Bounded at 177: a full run would replay 182 and 183 too, which reconcileMigrationLineage does after a gap.
+    // Restored backup on the new build: schema already has the columns, tracker is behind.
+    yield* runMigrations({ toMigrationInclusive: 177 });
+    yield* sql`INSERT INTO projection_threads
+        (thread_id, project_id, title, created_at, updated_at, orchestra_worker_json, orchestra_role)
+        VALUES ('t1', 'project-1', 'Coordinator', '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z',
+                '{"provider":"codex","model":"m"}', NULL),
+               ('t2', 'project-1', 'Worker', '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z',
+                NULL, 'worker')`;
+    const full = sql`SELECT thread_id, title, orchestra_worker_json, orchestra_role
+        FROM projection_threads ORDER BY thread_id`;
+    const before = yield* full;
+    yield* sql`DELETE FROM effect_sql_migrations WHERE migration_id = 177`;
+
+    yield* runMigrations({ toMigrationInclusive: 177 });
+
+    assert.deepStrictEqual(yield* full, before);
+    assert.deepStrictEqual((yield* trackerRows(sql)).at(-1), {
+      migration_id: 177,
+      name: "ProjectionThreadsOrchestra",
+    });
+  }).pipe(Effect.provide(NodeSqliteClient.layerMemory())),
+);
+
+it.effect("adds restart continuation table idempotently", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* runMigrations({ toMigrationInclusive: 169 });
+    const threadsBefore = yield* sql`SELECT * FROM projection_threads`;
+
+    yield* runMigrations({ toMigrationInclusive: 183 });
+    yield* ThreadRestartContinuationsMigration;
+
+    assert.deepStrictEqual(yield* sql`SELECT * FROM projection_threads`, threadsBefore);
+    assert.deepStrictEqual(yield* tableColumnNames(sql, "thread_restart_continuations"), [
+      "thread_id",
+      "turn_id",
+      "attempts",
+      "last_boot_id",
+      "updated_at",
+    ]);
+    yield* sql`INSERT INTO thread_restart_continuations (thread_id, turn_id, updated_at)
+        VALUES ('t1', 'turn1', '2026-12-09T00:00:00.000Z')`;
+    assert.deepStrictEqual(
+      yield* sql`SELECT attempts, last_boot_id FROM thread_restart_continuations`,
+      [{ attempts: 0, last_boot_id: null }],
+    );
+    const duplicate = yield* Effect.exit(
+      sql`INSERT INTO thread_restart_continuations (thread_id, turn_id, updated_at)
+          VALUES ('t1', 'turn1', '2026-12-09T00:00:01.000Z')`,
+    );
+    assert.strictEqual(duplicate._tag, "Failure");
+  }).pipe(Effect.provide(NodeSqliteClient.layerMemory())),
 );
