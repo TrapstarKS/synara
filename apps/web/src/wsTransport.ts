@@ -46,8 +46,10 @@ import {
   WsCompatibilityError,
   WsFeatureRpcGroup,
   WsProjectAgentRpcGroup,
+  WsSecretRequestRpcGroup,
   type AutomationStreamEvent,
   type TodoStreamEvent,
+  type SecretRequestStreamEvent,
   type GitActionProgressEvent,
   type GitCreateDetachedWorktreeResult,
   type GitRunStackedActionResult,
@@ -301,7 +303,10 @@ function awaitWithAbort<A>(promise: Promise<A>, signal: AbortSignal | undefined)
 // real RPC error (or an `unsupported-platform` availability) to render its
 // blocked state. Merging here keeps one socket and one client.
 const makeRpcClient = RpcClient.make(
-  WsFeatureRpcGroup.merge(WsDeviceRpcGroup).merge(WsComputerRpcGroup).merge(WsProjectAgentRpcGroup),
+  WsFeatureRpcGroup.merge(WsDeviceRpcGroup)
+    .merge(WsComputerRpcGroup)
+    .merge(WsProjectAgentRpcGroup)
+    .merge(WsSecretRequestRpcGroup),
 );
 const makeBootstrapRpcClient = RpcClient.make(WsBootstrapRpcGroup);
 const REQUEST_TIMEOUT_MS = 60_000;
@@ -2729,6 +2734,15 @@ export class WsTransport {
             (event: TodoStreamEvent) => this.emit(WS_CHANNELS.todoEvent, event),
             restartChannel,
           );
+        } else if (channel === WS_CHANNELS.secretRequestEvent) {
+          // No restart: the server refuses non-owner sessions (D4), and a restart
+          // would turn that refusal into a reconnect loop. Reconnects restart it.
+          this.startStream(
+            client,
+            "secretRequest.events",
+            client[WS_METHODS.subscribeSecretRequestEvents]({}),
+            (event: SecretRequestStreamEvent) => this.emit(WS_CHANNELS.secretRequestEvent, event),
+          );
         } else if (channel === DEVICE_WS_CHANNELS.event) {
           this.startStream(
             client,
@@ -2781,6 +2795,7 @@ export class WsTransport {
     else if (channel === WS_CHANNELS.projectDevServerEvent) this.stopStream("project.devServers");
     else if (channel === WS_CHANNELS.automationEvent) this.stopStream("automation.events");
     else if (channel === WS_CHANNELS.todoEvent) this.stopStream("todo.events");
+    else if (channel === WS_CHANNELS.secretRequestEvent) this.stopStream("secretRequest.events");
     else if (channel === DEVICE_WS_CHANNELS.event) this.stopStream("device.events");
     else if (channel === COMPUTER_WS_CHANNELS.event) this.stopStream("computer.events");
     else if (channel === ORCHESTRATION_WS_CHANNELS.domainEvent)

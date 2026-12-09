@@ -62,7 +62,11 @@ import {
   AutomationUpdateInput,
 } from "./automation";
 import { TodoCreateInput, TodoDeleteInput, TodoStreamEvent, TodoUpdateInput } from "./todo";
-import { SecretRequestCancelInput, SecretRequestFulfillInput } from "./secretRequest";
+import {
+  SecretRequestCancelInput,
+  SecretRequestFulfillInput,
+  SecretRequestStreamEvent,
+} from "./secretRequest";
 import {
   ProjectAgentConfigureInput,
   ProjectAgentLinkProjectInput,
@@ -610,6 +614,7 @@ export const WS_METHODS = {
 export const WS_CHANNELS = {
   automationEvent: "automation.event",
   todoEvent: "todo.event",
+  secretRequestEvent: "secretRequest.event",
   gitActionProgress: "git.actionProgress",
   gitWorktreeSetupProgress: "git.worktreeSetupProgress",
   projectProvisionProgress: "project.provisionProgress",
@@ -1018,6 +1023,7 @@ export interface WsPushPayloadByChannel {
   readonly [WS_CHANNELS.serverSettingsUpdated]: typeof ServerSettingsUpdatedPayload.Type;
   readonly [WS_CHANNELS.automationEvent]: typeof AutomationStreamEvent.Type;
   readonly [WS_CHANNELS.todoEvent]: typeof TodoStreamEvent.Type;
+  readonly [WS_CHANNELS.secretRequestEvent]: typeof SecretRequestStreamEvent.Type;
   readonly [WS_CHANNELS.projectAgentEvent]: typeof ProjectAgentStreamEvent.Type;
   readonly [WS_CHANNELS.gitActionProgress]: typeof GitActionProgressEvent.Type;
   readonly [WS_CHANNELS.gitWorktreeSetupProgress]: typeof GitWorktreeSetupProgressEvent.Type;
@@ -1071,6 +1077,10 @@ export const WsPushAutomationEvent = makeWsPushSchema(
   AutomationStreamEvent,
 );
 export const WsPushTodoEvent = makeWsPushSchema(WS_CHANNELS.todoEvent, TodoStreamEvent);
+export const WsPushSecretRequestEvent = makeWsPushSchema(
+  WS_CHANNELS.secretRequestEvent,
+  SecretRequestStreamEvent,
+);
 export const WsPushProjectAgentEvent = makeWsPushSchema(
   WS_CHANNELS.projectAgentEvent,
   ProjectAgentStreamEvent,
@@ -1119,6 +1129,7 @@ export const WsPushChannelSchema = Schema.Literals([
   WS_CHANNELS.serverSettingsUpdated,
   WS_CHANNELS.automationEvent,
   WS_CHANNELS.todoEvent,
+  WS_CHANNELS.secretRequestEvent,
   WS_CHANNELS.projectAgentEvent,
   WS_CHANNELS.terminalEvent,
   WS_CHANNELS.projectDevServerEvent,
@@ -1139,6 +1150,7 @@ export const WsPush = Schema.Union([
   WsPushServerSettingsUpdated,
   WsPushAutomationEvent,
   WsPushTodoEvent,
+  WsPushSecretRequestEvent,
   WsPushProjectAgentEvent,
   WsPushGitActionProgress,
   WsPushGitWorktreeSetupProgress,

@@ -131,6 +131,7 @@ import type {
   TodoStreamEvent,
   TodoUpdateInput,
 } from "./todo";
+import type { SecretRequestCancelInput, SecretRequestFulfillInput } from "./secretRequest";
 import type {
   ProjectAgentConfigureInput,
   ProjectAgentLinkProjectInput,
@@ -1921,6 +1922,11 @@ export interface NativeApi {
     update: (input: TodoUpdateInput) => Promise<Todo>;
     delete: (input: TodoDeleteInput) => Promise<void>;
     onEvent: (callback: (event: TodoStreamEvent) => void) => () => void;
+  };
+  /** Owner-only (#144). The value travels only in `fulfill`; events never carry it. */
+  secretRequest: {
+    fulfill: (input: SecretRequestFulfillInput) => Promise<void>;
+    cancel: (input: SecretRequestCancelInput) => Promise<void>;
   };
   browser: BrowserControlMethods & {
     annotations: BrowserAnnotationMethods;

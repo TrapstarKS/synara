@@ -11,6 +11,7 @@ import {
 import { resetThreadDetailResumeCursors } from "./threadDetailResumeCursors";
 import { useDeviceStateStore } from "./deviceStateStore";
 import { useComputerStateStore } from "./computerStateStore";
+import { useSecretRequestStore } from "./secretRequestStore";
 // FILE: wsNativeApi.ts
 // Purpose: NativeApi implementation backed by the browser WebSocket RPC transport.
 // Layer: Web transport adapter
@@ -528,6 +529,7 @@ export function createWsNativeApi(): NativeApi {
     resetThreadDetailResumeCursors();
     useDeviceStateStore.getState().clear();
     useComputerStateStore.getState().clear();
+    useSecretRequestStore.getState().clear();
   });
   const { execution: transport, controller } = getConnectionClients();
   const remoteExecution = Boolean(readExecutionContext()?.remote);
@@ -594,6 +596,9 @@ export function createWsNativeApi(): NativeApi {
       todoEventListeners.emit(message.data);
     });
   }
+  transport.subscribe(WS_CHANNELS.secretRequestEvent, (message) => {
+    useSecretRequestStore.getState().applyEvent(message.data);
+  });
   transport.subscribe(WS_CHANNELS.projectAgentEvent, (message) => {
     projectAgentEventListeners.emit(message.data);
   });
@@ -1179,6 +1184,10 @@ export function createWsNativeApi(): NativeApi {
       update: (input) => executionRequest(WS_METHODS.todoUpdate, input),
       delete: (input) => executionRequest(WS_METHODS.todoDelete, input),
       onEvent: todoEventListeners.subscribe,
+    },
+    secretRequest: {
+      fulfill: (input) => executionRequest(WS_METHODS.secretRequestFulfill, input),
+      cancel: (input) => executionRequest(WS_METHODS.secretRequestCancel, input),
     },
     device: {
       list: (input) => executionRequest(DEVICE_WS_METHODS.list, input),

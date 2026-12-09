@@ -1134,5 +1134,10 @@
   "usageLimit_alwaysResume": "Always resume after limits",
   "usageLimit_alwaysResumeDescription": "Default for every chat on this computer",
   "usageLimit_pausedAt": "Paused at the {{provider}} usage limit · {{time}}",
-  "usageLimit_pausedAtNoProvider": "Paused at the usage limit · {{time}}"
+  "usageLimit_pausedAtNoProvider": "Paused at the usage limit · {{time}}",
+  "secretRequestFormLabel": "Secret requested: {{value0}}",
+  "secretRequestValue": "Secret value: {{value0}}",
+  "secretRequestHint": "Sent to the agent as a temporary file, never added to the chat",
+  "secretRequestSendFailed": "Could not send the secret. Try again.",
+  "secretRequestCancelFailed": "Could not cancel the request. Try again."
 }
