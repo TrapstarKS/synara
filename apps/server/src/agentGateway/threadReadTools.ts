@@ -34,7 +34,6 @@ import {
   summarizeThreadDetail,
   summarizeThreadShell,
   summarizeWaitThreadText,
-  WAIT_THREAD_SUMMARY_MAX_CHARS,
 } from "./threadSummary.ts";
 import {
   decodeWaitForThreadsInput,
@@ -478,7 +477,8 @@ export function makeThreadReadTools(input: ThreadReadToolsInput): ReadonlyArray<
     requiredCapability: "thread:read",
     definition: {
       name: "synara_wait_for_threads",
-      description: `Wait for the pinned turns of 1–20 Synara threads and return every outcome in input order. This is a bounded status check, not the way to wait: prefer the completion wake (awaitResult:true on creation, or synara_await_threads) and finish your current response. Call again only when this turn must have the result, passing the returned runIds. A timedOut response is not completion; do not report pending work as finished. Assistant summaries are capped at ${WAIT_THREAD_SUMMARY_MAX_CHARS} characters; use each result's readThread call to page the full transcript. Timeouts never retry, replace, cancel, or create work.`,
+      description:
+        "Checks the state of 1–20 Synara threads once. Waits up to timeoutMs (default 30 seconds, maximum 60) for their pinned runs to reach a final state, and returns each outcome in input order. Use it for a quick check; for longer work, register synara_await_threads and end your turn. timedOut true means the work is still running. It is not a failure and not a reason to call again in a loop. A timeout never retries, replaces, cancels, or creates work.",
       inputSchema: {
         type: "object",
         properties: {

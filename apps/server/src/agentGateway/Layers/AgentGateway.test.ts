@@ -1152,6 +1152,11 @@ function makeHarnessLayer(
       claimContext: () => Effect.succeed(""),
       settleContext: (_sequence, _accepted, settle) => settle,
     },
+    notices: {
+      insert: () => Effect.succeed(false),
+      listPending: () => Effect.succeed([]),
+      markConsumed: () => Effect.succeed([]),
+    },
     reserve: (input: {
       operationId: string;
       callerThreadId: string;
@@ -2732,11 +2737,16 @@ describe("AgentGateway", () => {
       });
 
       const waitForThreads = tools.find((tool) => tool.name === "synara_wait_for_threads");
-      assert.notInclude(waitForThreads?.description ?? "", "keep calling until");
+      // Tool descriptions do not invite polling or claim that a new message cancels a wait.
+      for (const tool of tools) {
+        for (const phrase of ["keep calling", "cancels the wait", "only polls"]) {
+          assert.notInclude(tool.description ?? "", phrase, tool.name);
+        }
+      }
       assert.include(waitForThreads?.description ?? "", "synara_await_threads");
       assert.include(
         waitForThreads?.description ?? "",
-        "Timeouts never retry, replace, cancel, or create work",
+        "A timeout never retries, replaces, cancels, or creates work",
       );
 
       const setThreadGoal = tools.find((tool) => tool.name === "synara_set_thread_goal");

@@ -1,5 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import { AUTOMATION_AUTHORING_GUIDANCE } from "./automationAuthoringGuidance.ts";
+import { SYNARA_E2E_REVIEW_GUIDANCE } from "./e2eReviewGuidance.ts";
 
 import {
   renderSynaraHarnessPolicy,
@@ -78,6 +79,9 @@ describe("Synara harness policy", () => {
     assert.include(policy, "Finish your current response");
     assert.include(policy, "continue this thread automatically");
     assert.include(policy, "synara_set_thread_pull_request");
+    for (const phrase of ["keep calling", "cancels the wait", "only polls"]) {
+      assert.notInclude(policy, phrase);
+    }
     assert.include(policy, "for this thread's work");
     assert.include(policy, "links add up");
     assert.include(policy, "only read, review, or mention");
@@ -186,6 +190,16 @@ describe("Synara harness policy", () => {
       renderSynaraHarnessPolicy({ gatewayControlAvailable: false }),
       "Hub roles come from the server",
     );
+  });
+
+  it("defers delegation to the Orchestra block in Orchestra mode", () => {
+    const policy = renderSynaraHarnessPolicy({ gatewayControlAvailable: true });
+    assert.include(
+      policy,
+      "In Orchestra mode, follow the <synara_orchestra> block for delegation.",
+    );
+    assert.include(SYNARA_HARNESS_POLICY_MARKER, "2026-12-09.3");
+    assert.include(SYNARA_E2E_REVIEW_GUIDANCE, "in Orchestra mode, use synara_delegate instead");
   });
 
   it("keeps the gateway policy below its prompt budget", () => {

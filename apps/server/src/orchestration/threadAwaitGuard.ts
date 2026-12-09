@@ -202,6 +202,8 @@ export const makeThreadAwaitGuard = Effect.gen(function* () {
       const ownTurnId = input.acceptedTurnId ?? ownTurns[0]?.turnId ?? null;
       const compactionTurnId =
         messageId !== null && thread.reviewMessageId === messageId ? thread.compactionTurnId : null;
+      // A user message or another queued/started turn only delays the continuation (D1);
+      // the session and queue checks below defer while that work runs.
       const revoked = yield* sql<{ eventType: string }>`
         SELECT event_type AS "eventType" FROM orchestration_events
         WHERE stream_id = ${threadId} AND sequence > ${precondition.registeredSequence}
@@ -211,10 +213,6 @@ export const makeThreadAwaitGuard = Effect.gen(function* () {
               'thread.conversation-rollback-requested', 'thread.conversation-rolled-back',
               'thread.message-edit-resend-requested', 'thread.provider-handoff-requested',
               'thread.revert-requested')
-            OR (event_type = 'thread.message-sent' AND json_extract(payload_json, '$.role') = 'user'
-              AND (${messageId} IS NULL OR json_extract(payload_json, '$.messageId') <> ${messageId}))
-            OR (event_type IN ('thread.turn-start-requested', 'thread.turn-queued')
-              AND (${messageId} IS NULL OR json_extract(payload_json, '$.messageId') <> ${messageId}))
             OR (event_type = 'thread.session-set'
               AND json_extract(payload_json, '$.session.status') IN ('interrupted', 'error'))
             OR (event_type = 'thread.activity-appended'
@@ -370,5 +368,19 @@ export const makeThreadAwaitGuard = Effect.gen(function* () {
       Effect.mapError(toPersistenceSqlError("ThreadAwaitGuard.cancel")),
     );
 
-  return { check, hasPending, cancel };
+  /** True when a user message other than the continuation itself arrived after registration. */
+  const userWroteAfter = (
+    threadId: ThreadId,
+    precondition: ThreadAwaitPrecondition,
+    messageId: string | null,
+  ) =>
+    sql<{ count: number }>`SELECT count(*) AS count FROM orchestration_events
+      WHERE stream_id = ${threadId} AND sequence > ${precondition.registeredSequence}
+        AND event_type = 'thread.message-sent' AND json_extract(payload_json, '$.role') = 'user'
+        AND (${messageId} IS NULL OR json_extract(payload_json, '$.messageId') <> ${messageId})`.pipe(
+      Effect.map((rows) => (rows[0]?.count ?? 0) > 0),
+      Effect.mapError(toPersistenceSqlError("ThreadAwaitGuard.userWroteAfter")),
+    );
+
+  return { check, hasPending, cancel, userWroteAfter };
 });

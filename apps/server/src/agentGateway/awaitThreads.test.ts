@@ -18,14 +18,16 @@ import { THREAD_AWAIT_DEFERRED } from "../orchestration/threadAwaitGuard.ts";
 import { ProjectionTurnRepositoryLive } from "../persistence/Layers/ProjectionTurns.ts";
 import { ProviderRuntimeEventRepositoryLive } from "../persistence/Layers/ProviderRuntimeEvents.ts";
 import { SqlitePersistenceMemory } from "../persistence/Layers/Sqlite.ts";
+import { PROVIDER_COMMAND_REACTOR_CONSUMER } from "../persistence/Services/OrchestrationEventDeliveries.ts";
 import { ProjectionTurnRepository } from "../persistence/Services/ProjectionTurns.ts";
 import {
   PROVIDER_RUNTIME_INGESTION_CONSUMER,
   ProviderRuntimeEventRepository,
 } from "../persistence/Services/ProviderRuntimeEvents.ts";
 import { makeAwaitRepository } from "./awaitRepository.ts";
-import { makeAwaitThreads } from "./awaitThreads.ts";
+import { AUTO_ARM_UNARMED_NOTICE, makeAwaitThreads } from "./awaitThreads.ts";
 import { makeCompletionRepository } from "./completionRepository.ts";
+import { makeNoticeRepository } from "./noticeRepository.ts";
 import type { ToolContext } from "./toolRuntime.ts";
 
 const now = "2026-09-30T22:00:00.000Z";
@@ -220,6 +222,18 @@ const harness = (prefix: string, childCount = 1) =>
     };
   });
 
+const markChildren = (h: Effect.Success<ReturnType<typeof harness>>) => {
+  for (const id of h.children) {
+    h.threads.set(id, {
+      ...h.threads.get(id)!,
+      createdAt: now,
+      deletedAt: null,
+      creationSource: "synara_mcp",
+      sourceThreadId: h.caller,
+    } as OrchestrationThread);
+  }
+};
+
 layer("await and continue", (it) => {
   it.effect(
     "polls twenty running pinned targets with one batch and no shell or transcript reads",
@@ -322,6 +336,42 @@ layer("await and continue", (it) => {
       expect(text).toContain('"state":"pending"');
       yield* h.service.deliverPending();
       expect(h.starts()).toHaveLength(1);
+    }),
+  );
+
+  it.effect("a twenty-first child is reported, not dropped", () =>
+    Effect.gen(function* () {
+      const h = yield* harness("orchestrator-overflow", 21);
+      markChildren(h);
+      yield* h.service.armOrchestratorWaits();
+      yield* h.service.armOrchestratorWaits();
+      const row = (yield* h.repository.getByScope(h.caller, `${h.caller}:run`))!;
+      expect(JSON.parse(row.targetsJson)).toHaveLength(20);
+      const pending = yield* (yield* makeNoticeRepository).listPending(h.caller);
+      expect(pending).toHaveLength(1);
+      expect(pending[0]!.kind).toBe(AUTO_ARM_UNARMED_NOTICE);
+      expect(JSON.parse(pending[0]!.payloadJson)).toEqual({
+        turnId: `${h.caller}:run`,
+        reason: "limit",
+        threadIds: [h.children[20]],
+      });
+    }),
+  );
+
+  it.effect("children outside an explicit wait are reported to the creator", () =>
+    Effect.gen(function* () {
+      const h = yield* harness("orchestrator-explicit", 2);
+      markChildren(h);
+      const explicit = yield* h.service.tool.handler({ threadIds: [h.children[0]!] }, h.context);
+      expect(explicit.isError).not.toBe(true);
+      yield* h.service.armOrchestratorWaits();
+      yield* h.service.armOrchestratorWaits();
+      const row = (yield* h.repository.getByScope(h.caller, `${h.caller}:run`))!;
+      expect(JSON.parse(row.targetsJson)).toHaveLength(1);
+      const pending = yield* (yield* makeNoticeRepository).listPending(h.caller);
+      expect(pending.map((notice) => JSON.parse(notice.payloadJson))).toEqual([
+        { turnId: `${h.caller}:run`, reason: "not-awaited", threadIds: [h.children[1]] },
+      ]);
     }),
   );
 
@@ -491,21 +541,69 @@ layer("await and continue", (it) => {
     }),
   );
 
+  const appendCallerEvent = (
+    h: { readonly sql: SqlClient.SqlClient; readonly caller: ThreadId },
+    type: string,
+    version: number,
+  ) =>
+    h.sql`INSERT INTO orchestration_events
+      (event_id, aggregate_kind, stream_id, stream_version, event_type, occurred_at, command_id, actor_kind, payload_json, metadata_json)
+      VALUES (${`${h.caller}:${type}`}, 'thread', ${h.caller}, ${version}, ${type}, ${now}, 'human-command', 'client',
+        ${JSON.stringify({ threadId: h.caller, role: "user", messageId: "new-human-message" })}, '{}')`;
+
+  it.effect("keeps a wait alive when a user message arrives before the targets finish", () =>
+    Effect.gen(function* () {
+      const h = yield* harness("user-message");
+      yield* h.register();
+      yield* h.finish(h.caller, "waiting");
+      yield* appendCallerEvent(h, "thread.message-sent", 1);
+      yield* appendCallerEvent(h, "thread.turn-start-requested", 2);
+      yield* appendCallerEvent(h, "thread.turn-queued", 3);
+      yield* h.service.deliverPending();
+      expect(h.starts()).toHaveLength(0);
+      expect((yield* h.repository.getByScope(h.caller, `${h.caller}:run`))?.state).toBe("waiting");
+
+      yield* h.sql`UPDATE projection_thread_sessions SET status = 'running', active_turn_id = 'user-turn' WHERE thread_id = ${h.caller}`;
+      yield* h.finish(h.children[0]!, "late result");
+      yield* h.service.deliverPending();
+      expect(h.starts()).toHaveLength(0);
+      expect((yield* h.repository.getByScope(h.caller, `${h.caller}:run`))?.state).toBe("waiting");
+
+      yield* h.service.deliverPending();
+      expect(h.starts()).toHaveLength(0);
+      // The user's turn settles and the reactor acknowledges its queue event.
+      yield* h.sql`UPDATE projection_thread_sessions SET status = 'ready', active_turn_id = NULL WHERE thread_id = ${h.caller}`;
+      yield* h.sql`INSERT OR REPLACE INTO orchestration_consumer_state (consumer_name, last_acked_sequence, created_at, updated_at)
+        SELECT ${PROVIDER_COMMAND_REACTOR_CONSUMER}, MAX(sequence), ${now}, ${now} FROM orchestration_events`;
+      yield* h.service.deliverPending();
+      yield* h.service.deliverPending();
+      expect(h.starts()).toHaveLength(1);
+      expect(h.starts()[0]!.message.text).toContain("late result");
+      expect(h.starts()[0]!.message.text).toContain(
+        "The user wrote after you registered this wait",
+      );
+      expect((yield* h.repository.getByScope(h.caller, `${h.caller}:run`))?.state).toBe(
+        "dispatched",
+      );
+    }),
+  );
+
   for (const type of [
     "thread.turn-interrupt-requested",
-    "thread.message-sent",
+    "thread.session-stop-requested",
     "thread.archived",
+    "thread.deleted",
+    "thread.conversation-rollback-requested",
+    "thread.provider-handoff-requested",
+    "thread.revert-requested",
   ]) {
-    it.effect(`cancels the wait after ${type}`, () =>
+    it.effect(`cancels only for stop, archive, delete, rollback, or handoff: ${type}`, () =>
       Effect.gen(function* () {
         const h = yield* harness(type);
         yield* h.register();
         yield* h.finish(h.caller, "waiting");
         yield* h.finish(h.children[0]!, "late result");
-        yield* h.sql`INSERT INTO orchestration_events
-        (event_id, aggregate_kind, stream_id, stream_version, event_type, occurred_at, command_id, actor_kind, payload_json, metadata_json)
-        VALUES (${type}, 'thread', ${h.caller}, 1, ${type}, ${now}, 'human-command', 'client',
-          ${JSON.stringify({ threadId: h.caller, role: "user", messageId: "new-human-message" })}, '{}')`;
+        yield* appendCallerEvent(h, type, 1);
         yield* h.service.deliverPending();
         expect(h.starts()).toHaveLength(0);
         expect((yield* h.repository.getByScope(h.caller, `${h.caller}:run`))?.state).toBe(

@@ -1,4 +1,5 @@
 import type { CompletionRepository } from "../completionRepository.ts";
+import type { NoticeRepository } from "../noticeRepository.ts";
 import { ServiceMap } from "effect";
 import type { Effect } from "effect";
 
@@ -90,6 +91,7 @@ export interface ReserveAgentGatewayOperationInput {
 
 export interface AgentGatewayOperationRepositoryShape {
   readonly completions: CompletionRepository;
+  readonly notices: NoticeRepository;
   readonly reserve: (
     input: ReserveAgentGatewayOperationInput,
   ) => Effect.Effect<ReserveAgentGatewayOperationResult, Error>;
