@@ -392,10 +392,28 @@ describe("desktop updater RPC authorization", () => {
       unsupportedReason: MAINTENANCE_NO_DESKTOP_APP_REASON,
       desktopUpdate: null,
       activeThreadCount: 0,
+      continuesThreads: false,
       providers: [],
       updating: false,
     });
     expect(requestDesktopUpdate).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { setting: Effect.succeed(true), expected: true },
+    { setting: Effect.succeed(false), expected: false },
+    // A failed settings read falls back to the setting's default.
+    { setting: Effect.fail(new Error("settings unavailable")), expected: true },
+  ])("inventory continuesThreads follows the restart setting ($expected)", async (row) => {
+    const handlers = makeDesktopUpdateRpcHandlers(
+      Effect.succeed({ busy: false, activeThreadCount: 0 }),
+      Effect.succeed([]),
+      row.setting,
+    );
+    const inventory = await Effect.runPromise(
+      provideWsConnectionSession(handlers.inventory, ownerSession),
+    );
+    expect(inventory.continuesThreads).toBe(row.expected);
   });
 
   it("inventory counts active threads", async () => {

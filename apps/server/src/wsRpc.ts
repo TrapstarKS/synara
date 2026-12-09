@@ -696,6 +696,7 @@ const makeWsRpcHandlersLayer = () =>
       const serverEnvironment = yield* ServerEnvironment;
       const queuedTurnPromotions = yield* QueuedTurnPromotionRepository;
       const automationRepository = yield* AutomationRepository;
+      const serverSettings = yield* ServerSettingsService;
       const desktopUpdates = makeDesktopUpdateRpcHandlers(
         Effect.gen(function* () {
           const [sessions, model, queued, servers, automations] = yield* Effect.all(
@@ -722,9 +723,11 @@ const makeWsRpcHandlersLayer = () =>
           });
         }),
         providerHealth.getStatuses.pipe(Effect.flatMap(projectProviderStatusesForWsSession)),
+        serverSettings.getSettings.pipe(
+          Effect.map((settings) => settings.continueThreadsAfterRestart),
+        ),
       );
       const agentGateway = Option.getOrUndefined(yield* Effect.serviceOption(AgentGateway));
-      const serverSettings = yield* ServerSettingsService;
       const providerSessionDirectory = yield* ProviderSessionDirectory;
       const externalCliSessions: ExternalCliSessionsDeps = {
         isEnabled: serverSettings.getSettings.pipe(
