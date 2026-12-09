@@ -175,6 +175,7 @@ import {
 } from "../principal.ts";
 import {
   HUB_CONTEXT_PACKET_PROVENANCE_LEGEND,
+  describeHubThreadModelDefault,
   hubContextPacketRoleIntro,
   hubContextPacketSectionLabel as sectionLabel,
   type HubContextPacketRole,
@@ -5622,10 +5623,9 @@ export const makeProjectAgentService = Effect.gen(function* () {
           // routing; a thread may still override it per instruction.
           {
             label: sectionLabel("Thread model default", "server-state"),
-            text:
-              Option.isSome(config) && config.value.workerRouting?.modelSelection !== undefined
-                ? `${config.value.workerRouting.modelSelection.provider} ${config.value.workerRouting.modelSelection.model}`
-                : "Provider default.",
+            text: describeHubThreadModelDefault(
+              Option.isSome(config) ? config.value.workerRouting : undefined,
+            ),
           },
           { label: sectionLabel("Library root", "server-state"), text: groupLibraryRoot },
           ...(isCoordinator
