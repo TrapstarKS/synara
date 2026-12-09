@@ -226,6 +226,19 @@ export type GatewayCreationContext =
       readonly assertAuthority: () => Effect.Effect<void, GatewayToolError>;
     };
 
+/** Orchestra workers do their own task; refusing creation keeps delegation one level deep. */
+export const assertNotOrchestraWorker = (thread: {
+  readonly orchestraRole?: "worker" | null | undefined;
+}): Effect.Effect<void, GatewayToolError> =>
+  thread.orchestraRole === "worker"
+    ? Effect.fail(
+        new GatewayToolError(
+          "capability_denied",
+          "Orchestra workers cannot create threads or delegate. Do the task yourself and report blockers.",
+        ),
+      )
+    : Effect.void;
+
 type CreationOperationRecord = AgentGatewayOperationRecord | ExternalMcpOperationRecord;
 
 interface CreationOperationStore {
@@ -433,7 +446,9 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
         context.kind === "provider-session" && context.remoteCaller
           ? context.remoteCaller
           : context.kind !== "external-client"
-            ? yield* requireThreadShell(context.callerThreadId)
+            ? yield* requireThreadShell(context.callerThreadId).pipe(
+                Effect.tap(assertNotOrchestraWorker),
+              )
             : null;
       const operationId = `gateway:create:${stableGatewayDigest({
         principalKind: context.kind,
