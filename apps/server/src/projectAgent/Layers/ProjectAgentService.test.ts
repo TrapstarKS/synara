@@ -38,6 +38,7 @@ import { OrchestrationEngineService } from "../../orchestration/Services/Orchest
 import { ProjectionSnapshotQuery } from "../../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { ProjectAgentRepositoryLive } from "../../persistence/Layers/ProjectAgentRepository.ts";
 import { HubWorkRepositoryLive } from "../../persistence/Layers/HubWorkRepository.ts";
+import { ProjectAgentProposalRepositoryLive } from "../../persistence/Layers/ProjectAgentProposalRepository.ts";
 import { HubWorkRepository } from "../../persistence/Services/HubWorkRepository.ts";
 import { SqlitePersistenceMemory } from "../../persistence/Layers/Sqlite.ts";
 import { ProjectAgentRepository } from "../../persistence/Services/ProjectAgentRepository.ts";
@@ -508,6 +509,7 @@ function makeTestLayer(options?: {
       ),
       Layer.provideMerge(ProjectAgentRepositoryLive),
       Layer.provideMerge(HubWorkRepositoryLive),
+      Layer.provideMerge(ProjectAgentProposalRepositoryLive),
       Layer.provideMerge(SqlitePersistenceMemory),
       Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "pa-group-" })),
       Layer.provideMerge(NodeServices.layer),
@@ -916,6 +918,160 @@ it.effect("pickup message is agent-origin", () => {
       ),
     );
     assert.equal(refused._tag, "Failure");
+  }).pipe(Effect.provide(harness.layer));
+});
+
+const proposeGoal = (
+  service: ProjectAgentService["Service"],
+  coordinatorThreadId: ThreadId,
+  expectedRevision: number,
+  requestId: string,
+  extra: { readonly name?: string } = {},
+) =>
+  service.proposeHubChange(
+    {
+      kind: "update",
+      requestId,
+      projectId: groupId,
+      patch: { goal: "Proposed goal", expectedRevision, ...extra },
+    },
+    coordinatorPrincipal(coordinatorThreadId),
+  );
+
+it.effect("an accepted proposal applies once through configure", () => {
+  const harness = makeTestLayer();
+  return Effect.gen(function* () {
+    const service = yield* ProjectAgentService;
+    const repository = yield* ProjectAgentRepository;
+    const overview = yield* configureTestGroup(service, "req-proposal-accept");
+    const config = overview.config!;
+    // The name is cosmetic on the coordinator's own hub and applies now; the goal waits.
+    const proposed = yield* proposeGoal(
+      service,
+      config.coordinatorThreadId,
+      config.revision,
+      "p1",
+      {
+        name: "Renamed Hub",
+      },
+    );
+    assert.deepEqual(proposed.appliedFields, ["name"]);
+    const proposal = proposed.proposal!;
+    assert.equal(proposal.state, "pending");
+    assert.equal(proposal.baseRevision, config.revision + 1);
+    const replayed = yield* proposeGoal(
+      service,
+      config.coordinatorThreadId,
+      config.revision,
+      "p1",
+      {
+        name: "Renamed Hub",
+      },
+    );
+    assert.equal(replayed.proposal?.proposalId, proposal.proposalId);
+    const pending = Option.getOrThrow(yield* repository.getConfig(groupId));
+    assert.equal(pending.coordinatorName, "Renamed Hub");
+    assert.notEqual(pending.goal, "Proposed goal");
+    assert.equal(
+      harness.dispatched.some(
+        (command) =>
+          command.type === "thread.activity.append" &&
+          command.activity.kind === "hub.proposal.created" &&
+          command.threadId === config.coordinatorThreadId,
+      ),
+      true,
+    );
+
+    const first = yield* service.resolveHubProposal(
+      { proposalId: proposal.proposalId, resolution: "accepted" },
+      { kind: "user" },
+    );
+    const second = yield* service.resolveHubProposal(
+      { proposalId: proposal.proposalId, resolution: "accepted" },
+      { kind: "user" },
+    );
+    assert.equal(first.state, "applied");
+    assert.equal(second.state, "applied");
+    const applied = Option.getOrThrow(yield* repository.getConfig(groupId));
+    assert.equal(applied.goal, "Proposed goal");
+    assert.equal(applied.revision, config.revision + 2);
+    const refused = yield* Effect.exit(
+      service.resolveHubProposal(
+        { proposalId: proposal.proposalId, resolution: "accepted" },
+        coordinatorPrincipal(config.coordinatorThreadId),
+      ),
+    );
+    assert.equal(refused._tag, "Failure");
+  }).pipe(Effect.provide(harness.layer));
+});
+
+it.effect("a stale proposal fails without applying", () => {
+  const harness = makeTestLayer();
+  return Effect.gen(function* () {
+    const service = yield* ProjectAgentService;
+    const repository = yield* ProjectAgentRepository;
+    const config = (yield* configureTestGroup(service, "req-proposal-stale")).config!;
+    const { proposal } = yield* proposeGoal(
+      service,
+      config.coordinatorThreadId,
+      config.revision,
+      "p-stale",
+    );
+    yield* configureTestGroup(service, "req-proposal-stale-2", { goal: "Owner goal" });
+    const resolved = yield* service.resolveHubProposal(
+      { proposalId: proposal!.proposalId, resolution: "accepted" },
+      { kind: "user" },
+    );
+    assert.equal(resolved.state, "failed");
+    assert.equal(resolved.failure, "hub changed since the proposal");
+    assert.equal(Option.getOrThrow(yield* repository.getConfig(groupId)).goal, "Owner goal");
+  }).pipe(Effect.provide(harness.layer));
+});
+
+it.effect("a worker proposal is forbidden", () => {
+  const harness = makeTestLayer();
+  return Effect.gen(function* () {
+    const service = yield* ProjectAgentService;
+    const config = (yield* configureTestGroup(service, "req-proposal-worker")).config!;
+    const result = yield* Effect.exit(
+      service.proposeHubChange(
+        {
+          kind: "update",
+          requestId: "p-worker",
+          projectId: groupId,
+          patch: { name: "Mine now", expectedRevision: config.revision },
+        },
+        workerPrincipal(),
+      ),
+    );
+    assert.equal(result._tag, "Failure");
+    if (result._tag === "Failure") {
+      assert.equal(Cause.squash(result.cause) instanceof Error, true);
+      assert.equal((Cause.squash(result.cause) as { code?: string }).code, "forbidden");
+    }
+  }).pipe(Effect.provide(harness.layer));
+});
+
+it.effect("a dismissed proposal leaves config unchanged", () => {
+  const harness = makeTestLayer();
+  return Effect.gen(function* () {
+    const service = yield* ProjectAgentService;
+    const repository = yield* ProjectAgentRepository;
+    const config = (yield* configureTestGroup(service, "req-proposal-dismiss")).config!;
+    const { proposal } = yield* proposeGoal(
+      service,
+      config.coordinatorThreadId,
+      config.revision,
+      "p-dismiss",
+    );
+    const resolved = yield* service.resolveHubProposal(
+      { proposalId: proposal!.proposalId, resolution: "dismissed" },
+      { kind: "user" },
+    );
+    assert.equal(resolved.state, "dismissed");
+    const after = Option.getOrThrow(yield* repository.getConfig(groupId));
+    assert.equal(after.revision, config.revision);
+    assert.notEqual(after.goal, "Proposed goal");
   }).pipe(Effect.provide(harness.layer));
 });
 

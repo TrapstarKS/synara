@@ -52,6 +52,8 @@ export function gateProjectAgentServiceForStable(
     configure: refuse,
     linkProject: refuse,
     createHubFromSpec: refuse,
+    proposeHubChange: refuse,
+    resolveHubProposal: refuse,
     unlinkProject: refuse,
     moveThreadToHub: refuse,
     linkRepository: refuse,
