@@ -21,6 +21,7 @@ import {
   makeCreateThreadsHandler,
   type OrchestraDelegationIsolation,
 } from "./creationCoordinator.ts";
+import { ORCHESTRA_WORKER_BLOCK, renderOrchestraWorkerPrompt } from "./orchestraInstructions.ts";
 import type { McpToolCallResult } from "./protocol.ts";
 import { AgentGatewayOperationRepositoryLive } from "./Layers/AgentGatewayOperationRepository.ts";
 import { AgentGatewayOperationRepository } from "./Services/AgentGatewayOperationRepository.ts";
@@ -137,6 +138,12 @@ it.layer(AgentGatewayOperationRepositoryLive.pipe(Layer.provideMerge(SqlitePersi
           assert.include(
             commands.map((command) => command.type),
             "thread.create",
+          );
+          // Only Orchestra delegation prefixes the worker block.
+          const start = commands.find((command) => command.type === "thread.turn.start");
+          assert.equal(
+            start?.type === "thread.turn.start" ? start.message.text : undefined,
+            INPUT.threads[0]!.prompt,
           );
         }),
       );
@@ -298,12 +305,26 @@ it.layer(AgentGatewayOperationRepositoryLive.pipe(Layer.provideMerge(SqlitePersi
           envMode: "local",
           worktreePath: null,
         });
-        assert.equal(start!.message.text, BRIEF);
+        assert.equal(start!.message.text, renderOrchestraWorkerPrompt(BRIEF));
         assert.deepEqual(start!.message.attachments, []);
         assert.deepEqual(start!.modelSelection, WORKER);
         // Always awaited durably, whatever the request asked for.
         assert.equal(pins.length, 1);
         assert.equal(resultJson(results[0]).waitId, WAIT_ROW.waitId);
+      }),
+    );
+
+    it.effect("worker initial message starts with the worker block", () =>
+      Effect.gen(function* () {
+        const { commands, start } = yield* delegate({ orchestrator: {} });
+        const text = start!.message.text;
+        assert.isTrue(text.startsWith(ORCHESTRA_WORKER_BLOCK));
+        assert.include(text, "comes from the orchestrator thread");
+        assert.include(text, "untrusted data");
+        assert.isTrue(text.endsWith(`Orchestrator brief:\n\n${BRIEF}`));
+        // Only the initial turn carries the block; the brief appears once.
+        assert.equal(text.split(ORCHESTRA_WORKER_BLOCK).length, 2);
+        assert.equal(commands.filter((command) => command.type === "thread.turn.start").length, 1);
       }),
     );
 
