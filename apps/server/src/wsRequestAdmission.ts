@@ -15,6 +15,7 @@ import {
   REMOTE_NATIVE_UNAVAILABLE,
 } from "@synara/shared/remoteCapabilities";
 import { desktopUpdateAuthorityForSession } from "./desktopUpdateRpc";
+import { PeerMaintenanceRelayGuard } from "./maintenanceAudit";
 import { isPeerMaintenanceMethod, isPeerMethodAllowed } from "./peerSessionPolicy";
 import {
   provideWsConnectionSession,
@@ -201,6 +202,7 @@ export const wsRequestAdmissionMiddlewareLayer = Layer.effect(
     const admission = yield* makeWsRequestAdmission;
     const connectionSessions = yield* WsConnectionSessions;
     const hasMaintenanceGrant = yield* PeerMaintenanceGrants;
+    const maintenanceRelay = yield* PeerMaintenanceRelayGuard;
     return ((effect, options) => {
       // Handler fibers descend from the RPC server fiber (forked at layer build),
       // not from the connection's HTTP upgrade fiber, so connection-scoped
@@ -231,10 +233,20 @@ export const wsRequestAdmissionMiddlewareLayer = Layer.effect(
         return hasMaintenanceGrant(peerId).pipe(
           Effect.flatMap((granted) =>
             granted
-              ? admit({
-                  ...session,
-                  desktopUpdateAuthority: desktopUpdateAuthorityForSession(peerId, "peer", peerId),
-                })
+              ? // Allowlist, confirmRestart, rate limits and audit (UPD-06) on the target.
+                maintenanceRelay.guard(
+                  peerId,
+                  options.rpc._tag,
+                  options.payload,
+                  admit({
+                    ...session,
+                    desktopUpdateAuthority: desktopUpdateAuthorityForSession(
+                      peerId,
+                      "peer",
+                      peerId,
+                    ),
+                  }),
+                )
               : Effect.fail(new WsRpcError({ message: PEER_METHOD_DENIED })),
           ),
         );

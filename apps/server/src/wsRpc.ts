@@ -300,6 +300,11 @@ import {
   PeerMaintenanceGrants,
   wsRequestAdmissionMiddlewareLayer,
 } from "./wsRequestAdmission";
+import {
+  makeMaintenanceAuditFileSink,
+  makeMaintenanceRelayGuard,
+  PeerMaintenanceRelayGuard,
+} from "./maintenanceAudit";
 import { voiceUploadAdmissionGate } from "./voiceUploadAdmission";
 import {
   withoutWsConnectionSessionHeaders,
@@ -4173,10 +4178,21 @@ const peerMaintenanceGrantsLayer = Layer.effect(
   }),
 );
 
+// One limiter per server: the install cooldown is per machine, the hourly budget per peer.
+const peerMaintenanceRelayGuardLayer = Layer.effect(
+  PeerMaintenanceRelayGuard,
+  Effect.gen(function* () {
+    const config = yield* ServerConfig;
+    return makeMaintenanceRelayGuard({ audit: makeMaintenanceAuditFileSink(config.logsDir) });
+  }),
+);
+
 export const makeWsRpcLayer = () =>
   Layer.merge(
     makeWsRpcHandlersLayer(),
-    wsRequestAdmissionMiddlewareLayer.pipe(Layer.provide(peerMaintenanceGrantsLayer)),
+    wsRequestAdmissionMiddlewareLayer.pipe(
+      Layer.provide(Layer.merge(peerMaintenanceGrantsLayer, peerMaintenanceRelayGuardLayer)),
+    ),
   );
 
 const makeRpcWebSocketHttpEffect = Effect.gen(function* () {

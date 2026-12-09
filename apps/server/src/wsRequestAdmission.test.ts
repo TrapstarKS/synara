@@ -16,6 +16,7 @@ import {
   wsRequestAdmissionMiddlewareLayer,
 } from "./wsRequestAdmission";
 import { CurrentDesktopUpdateAuthority } from "./desktopUpdateRpc";
+import { makeMaintenanceRelayGuard, PeerMaintenanceRelayGuard } from "./maintenanceAudit";
 import {
   WS_CONNECTION_SESSION_HEADER,
   WsConnectionSessions,
@@ -27,6 +28,7 @@ const runAdmitted = (
   method: string,
   stream: boolean,
   peer: { readonly peerId?: string; readonly grantedPeerIds?: readonly string[] } = {},
+  payload: unknown = {},
 ) =>
   Effect.runPromiseExit(
     Effect.gen(function* () {
@@ -43,7 +45,7 @@ const runAdmitted = (
           clientId: 1,
           requestId: 1n as never,
           rpc,
-          payload: {},
+          payload,
           headers: Headers.fromInput({ [WS_CONNECTION_SESSION_HEADER]: "session" }),
         } as never,
       );
@@ -69,6 +71,10 @@ const runAdmitted = (
       ),
       Effect.provideService(PeerMaintenanceGrants, (peerId) =>
         Effect.succeed(peer.grantedPeerIds?.includes(peerId) === true),
+      ),
+      Effect.provideService(
+        PeerMaintenanceRelayGuard,
+        makeMaintenanceRelayGuard({ audit: () => Effect.void }),
       ),
     ),
   );
@@ -286,6 +292,18 @@ describe("WsRequestAdmission", () => {
         expect(admitted).toEqual(Exit.succeed("handled:maintenance:peer-1"));
       },
     );
+
+    it("applies the maintenance relay guard to a granted peer", async () => {
+      const refused = await runAdmitted(
+        "peer",
+        WS_METHODS.serverDesktopUpdate,
+        false,
+        { peerId: "peer-1", grantedPeerIds: ["peer-1"] },
+        { action: "install", expectedVersion: "1.2.3" },
+      );
+      expect(Exit.isFailure(refused)).toBe(true);
+      expect(JSON.stringify(refused)).toContain("maintenance_confirm_required");
+    });
 
     it("leaves owner sessions unaffected by the peer policy", async () => {
       const admitted = await runAdmitted("owner", WS_METHODS.subscribeProjectDevServerEvents, true);

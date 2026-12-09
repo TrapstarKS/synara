@@ -14,6 +14,10 @@
 // (`server.getEnvironment`) over the same link: a different flavor is refused, the
 // first contact records the remote's `environmentId` in the companion, and a later
 // divergence is refused as `identity-mismatch` (DEV-32).
+//
+// Maintenance calls (update status, install, provider update) cross this link only to
+// a same-flavor computer, which is the authority for them: its admission applies the
+// bridge allowlist, `confirmRestart`, rate limits and audit (maintenanceAudit.ts, UPD-06).
 
 import * as FS from "node:fs/promises";
 

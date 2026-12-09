@@ -10,7 +10,7 @@ import * as OS from "node:os";
 import * as Path from "node:path";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { AuthSessionId } from "@synara/contracts";
+import { AuthSessionId, WS_METHODS } from "@synara/contracts";
 import { Effect, Exit, Layer, Scope } from "effect";
 import { HttpRouter } from "effect/unstable/http";
 import { afterEach, describe, expect, it } from "vitest";
@@ -25,6 +25,7 @@ import {
   type ServerAuthShape,
 } from "./auth/Services/ServerAuth";
 import { ServerConfig } from "./config";
+import { MAINTENANCE_BRIDGE_ALLOWLIST } from "./maintenanceAudit";
 import { makeBoundedNodeHttpServer } from "./nodeHttpServer";
 import {
   bindPeerIdentityInCompanion,
@@ -37,6 +38,7 @@ import {
   relayPeerBridge,
   resolvePeerIdFromCompanion,
 } from "./peerBridgeRoute";
+import { isPeerMaintenanceMethod } from "./peerSessionPolicy";
 import { SqlitePersistenceMemory } from "./persistence/Layers/Sqlite";
 import { RemoteSessionRegistryLive } from "./remoteSessions/sessionRegistry";
 import type { CompanionAdmin } from "./wsPeersRpc";
@@ -470,5 +472,26 @@ describe("peer resolution and secret", () => {
     expect(await readMobileBridgeSecret(file)).toBeNull();
     expect(await readMobileBridgeSecret(Path.join(directory, "missing"))).toBeNull();
     expect(await readMobileBridgeSecret(undefined)).toBeNull();
+  });
+});
+
+describe("maintenance bridge allowlist (UPD-06)", () => {
+  it("names exactly the four maintenance methods, each classified maintenance for peers", () => {
+    expect([...MAINTENANCE_BRIDGE_ALLOWLIST].toSorted()).toEqual(
+      [
+        WS_METHODS.serverGetMaintenanceInventory,
+        WS_METHODS.serverDesktopUpdateStatus,
+        WS_METHODS.serverDesktopUpdate,
+        WS_METHODS.serverUpdateProvider,
+      ].toSorted(),
+    );
+    for (const method of MAINTENANCE_BRIDGE_ALLOWLIST) {
+      expect(isPeerMaintenanceMethod(method)).toBe(true);
+    }
+    // Every maintenance-class method must be listed, so none crosses unreviewed.
+    for (const method of Object.values(WS_METHODS)) {
+      if (isPeerMaintenanceMethod(method))
+        expect(MAINTENANCE_BRIDGE_ALLOWLIST.has(method)).toBe(true);
+    }
   });
 });
