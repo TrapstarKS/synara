@@ -14,7 +14,7 @@ export interface ExternalMcpToolPolicy {
 }
 
 /** Bump whenever an entry's access or capability changes. */
-export const EXTERNAL_MCP_TOOL_POLICY_VERSION = 3;
+export const EXTERNAL_MCP_TOOL_POLICY_VERSION = 4;
 
 export const EXTERNAL_MCP_TOOL_ACCESS = {
   synara_overview: { access: "read", capability: "projects:read" },
@@ -46,6 +46,11 @@ export const EXTERNAL_MCP_TOOL_ACCESS = {
   synara_cancel_automation: { access: "approval", capability: "automations:write" },
   synara_cancel_automation_run: { access: "approval", capability: "automations:write" },
   synara_ack_events: { access: "write", capability: "events:ack" },
+  // DEC-21: a decision spends at most the resolver's capped budget and grants nothing, so it
+  // is a plain write rather than a per-call approval.
+  synara_list_decision_resolvers: { access: "read", capability: "decisions:use" },
+  synara_decide: { access: "write", capability: "decisions:use" },
+  synara_get_decision: { access: "read", capability: "decisions:use" },
 } as const satisfies Readonly<Record<string, ExternalMcpToolPolicy>>;
 
 export type ExternalMcpToolName = keyof typeof EXTERNAL_MCP_TOOL_ACCESS;

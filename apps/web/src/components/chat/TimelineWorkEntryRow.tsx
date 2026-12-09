@@ -64,6 +64,7 @@ import {
 import { AutomationCreatedCard } from "./AutomationCreatedCard";
 import { McpConnectorProposalCard } from "../settings/McpConnectorProposalCard";
 import { HubProposalCard } from "./HubProposalCard";
+import { DecisionRequestCard } from "./DecisionRequestCard";
 import { MCP_CONNECTORS_ON } from "~/betaFeatures";
 import { BackgroundTaskRow } from "./BackgroundTaskRow";
 import { getChatTranscriptTextStyle } from "./chatTypography";
@@ -846,6 +847,9 @@ export const TimelineWorkEntryRow = memo(function TimelineWorkEntryRow(props: {
   }
   if (workEntry.hubProposalId) {
     return <HubProposalCard proposalId={workEntry.hubProposalId} />;
+  }
+  if (workEntry.decisionRequest) {
+    return <DecisionRequestCard decision={workEntry.decisionRequest} />;
   }
   if (automation) {
     return (

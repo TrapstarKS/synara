@@ -1207,6 +1207,7 @@ export function isStandaloneWorkEntry(
     WorkLogEntry,
     | "connectorProposalId"
     | "hubProposalId"
+    | "decisionRequest"
     | "synaraWorkerNotice"
     | "providerHandoff"
     | "turnFailure"
@@ -1219,6 +1220,7 @@ export function isStandaloneWorkEntry(
   return Boolean(
     entry.connectorProposalId ||
     entry.hubProposalId ||
+    entry.decisionRequest ||
     entry.synaraWorkerNotice ||
     entry.providerHandoff ||
     entry.turnFailure ||
@@ -2317,6 +2319,17 @@ function workLogLiveActivitiesEqual(
   );
 }
 
+// The request comes from the per-activity cache; a settlement is decoded on
+// each derivation, so compare it by content.
+function workLogDecisionRequestsEqual(
+  a: WorkLogEntry["decisionRequest"],
+  b: WorkLogEntry["decisionRequest"],
+): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.request !== b.request) return false;
+  return JSON.stringify(a.settlement) === JSON.stringify(b.settlement);
+}
+
 function workLogEntryContentEqual(a: WorkLogEntry, b: WorkLogEntry): boolean {
   return (
     a.id === b.id &&
@@ -2344,6 +2357,7 @@ function workLogEntryContentEqual(a: WorkLogEntry, b: WorkLogEntry): boolean {
     workLogAutomationsEqual(a.automation, b.automation) &&
     a.connectorProposalId === b.connectorProposalId &&
     a.hubProposalId === b.hubProposalId &&
+    workLogDecisionRequestsEqual(a.decisionRequest, b.decisionRequest) &&
     workLogSynaraThreadCreationsEqual(a.synaraThreadCreation, b.synaraThreadCreation) &&
     workLogLiveActivitiesEqual(a.liveActivity, b.liveActivity) &&
     workLogToolDetailsEqual(a.toolDetails, b.toolDetails) &&

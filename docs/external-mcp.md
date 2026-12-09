@@ -193,6 +193,9 @@ The advertised catalog is filtered by the integration's granted scopes. It expos
   means retention purged events after the cursor, so reconcile from current state.
 - `synara_ack_events` — acknowledge handled `synara.event.v1` push deliveries by `deliveryId`
   (`events:ack`). Idempotent; IDs of other integrations count as `unknown`.
+- `synara_list_decision_resolvers`, `synara_decide`, `synara_get_decision` — typed decisions in a
+  named project through the owner's resolvers that are open to bots (`decisions:use`). See
+  [Decisions](decisions.md#bots).
 
 Creation requires a `prompt` and a stable `requestId`. `projectId`, `provider` and `model` may be
 omitted when a bot binding supplies them (see below); otherwise they are required. The default
@@ -221,6 +224,8 @@ binding's write grant Synara checks in the target project.
 | `synara_list_automations`, `synara_read_automation`                                                                                                                     | read     | `automations:read`   | —                                        |
 | `synara_create_automation`, `synara_update_automation`, `synara_run_automation`, `synara_delete_automation`, `synara_cancel_automation`, `synara_cancel_automation_run` | approval | `automations:write`  | `automations`                            |
 | `synara_ack_events`                                                                                                                                                     | write    | `events:ack`         | —                                        |
+| `synara_list_decision_resolvers`, `synara_get_decision`                                                                                                                 | read     | `decisions:use`      | —                                        |
+| `synara_decide`                                                                                                                                                         | write    | `decisions:use`      | `decisions`                              |
 
 The table is `EXTERNAL_MCP_TOOL_ACCESS` in `packages/shared/src/externalMcpToolAccess.ts`; a tool
 missing from it is off for the hosted connector.

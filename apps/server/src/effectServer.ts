@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 import http from "node:http";
 
 import type { ServerSettingsError } from "@synara/contracts";
-import { Effect, Exit, FileSystem, Layer, Path, Schema, Scope, ServiceMap } from "effect";
+import { Effect, Exit, FileSystem, Layer, Option, Path, Schema, Scope, ServiceMap } from "effect";
 import { HttpRouter } from "effect/unstable/http";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
@@ -16,6 +16,7 @@ import { AutomationRunReactor } from "./automation/Services/AutomationRunReactor
 import { AutomationScheduler } from "./automation/Services/AutomationScheduler";
 import { AutomationService } from "./automation/Services/AutomationService";
 import { TodoResultReactor } from "./todo/Services/TodoResultReactor";
+import { DecisionDelivery } from "./decisions/Services/DecisionDelivery";
 import { TodoService } from "./todo/Services/TodoService";
 import {
   clearPersistedServerRuntimeState,
@@ -234,6 +235,7 @@ export const createEffectServer = Effect.fn(function* (
   const agentGatewayCredentials = yield* AgentGatewayCredentials;
   const automationRunReactor = yield* AutomationRunReactor;
   const todoResultReactor = yield* TodoResultReactor;
+  const decisionDelivery = Option.getOrUndefined(yield* Effect.serviceOption(DecisionDelivery));
   const automationScheduler = yield* AutomationScheduler;
   const keybindings = yield* Keybindings;
   const managedAttachmentCleanup = yield* ManagedAttachmentCleanup;
@@ -373,6 +375,7 @@ export const createEffectServer = Effect.fn(function* (
       automationScheduler,
       automationRunReactor,
       todoResultReactor,
+      ...(decisionDelivery ? [decisionDelivery] : []),
       threadDeletionReactor,
       threadSnoozeReactor,
       usageLimitRecoveryReactor,

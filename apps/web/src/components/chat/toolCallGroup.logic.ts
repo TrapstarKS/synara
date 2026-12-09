@@ -90,6 +90,7 @@ export function isSummarizableToolCallEntry(entry: WorkLogEntry): boolean {
     !entry.automation &&
     !entry.connectorProposalId &&
     !entry.hubProposalId &&
+    !entry.decisionRequest &&
     !entry.subagentAction &&
     (entry.subagents?.length ?? 0) === 0
   );

@@ -1,5 +1,7 @@
 import type {
   DecisionCallerKind,
+  DecisionErrorCode,
+  DecisionOnTimeout,
   DecisionResolvedBy,
   DecisionResolver,
   DecisionSpec,
@@ -52,6 +54,14 @@ export interface DecisionRequestRecord {
   readonly deadlineAt: string;
   readonly createdAt: string;
   readonly resolvedAt: string | null;
+  /** Why the decision failed or expired. */
+  readonly errorCode: DecisionErrorCode | null;
+  /** The caller's policy when a human deadline passes; null means "fallback". */
+  readonly onTimeout: DecisionOnTimeout | null;
+  /** The caller's recommended value, the provisional answer after a deadline. */
+  readonly recommendation: DecisionValue | null;
+  /** When the settled outcome reached the caller; null on a settled row = still owed. */
+  readonly deliveredAt: string | null;
 }
 
 export type InsertDecisionRequestInput = Omit<
@@ -64,7 +74,15 @@ export type InsertDecisionRequestInput = Omit<
   | "inputTokens"
   | "outputTokens"
   | "resolvedAt"
-> & { readonly status: "pending" | "provisional" };
+  | "errorCode"
+  | "onTimeout"
+  | "recommendation"
+  | "deliveredAt"
+> & {
+  readonly status: "pending" | "provisional";
+  readonly onTimeout?: DecisionOnTimeout;
+  readonly recommendation?: DecisionValue;
+};
 
 export type InsertDecisionRequestResult =
   | { readonly kind: "inserted" }
@@ -83,6 +101,22 @@ export interface ResolveDecisionRequestInput {
   readonly inputTokens: number;
   readonly outputTokens: number;
   readonly resolvedAt: string;
+  readonly errorCode?: DecisionErrorCode;
+  /**
+   * Set when the outcome is already with the caller (a synchronous tool result).
+   * Absent leaves the row owing a delivery to its caller thread (DEC-15).
+   */
+  readonly deliveredAt?: string;
+}
+
+export interface UpdatePendingDecisionInput {
+  readonly decisionId: string;
+  readonly resolverId: string;
+  readonly deadlineAt: string;
+  // Added to the cost already recorded (failed paid attempts before a human).
+  readonly costNanoUsd: number;
+  readonly inputTokens: number;
+  readonly outputTokens: number;
 }
 
 export type ResolveDecisionRequestResult =
@@ -134,6 +168,24 @@ export interface DecisionRepositoryShape {
   readonly resolveRequest: (
     input: ResolveDecisionRequestInput,
   ) => Effect.Effect<ResolveDecisionRequestResult, DecisionRepositoryError>;
+  /** Re-targets a still-pending request (escalation to a human). False when it settled. */
+  readonly updatePending: (
+    input: UpdatePendingDecisionInput,
+  ) => Effect.Effect<boolean, DecisionRepositoryError>;
+  /** Pending requests whose deadline is at or before `now`, oldest deadline first. */
+  readonly listOverduePending: (
+    now: string,
+    limit?: number,
+  ) => Effect.Effect<ReadonlyArray<DecisionRequestRecord>, DecisionRepositoryError>;
+  /** Settled requests that still owe a delivery to their caller, oldest first. */
+  readonly listOwedDeliveries: (
+    limit?: number,
+  ) => Effect.Effect<ReadonlyArray<DecisionRequestRecord>, DecisionRepositoryError>;
+  /** First delivery wins: false when the row is pending or was already delivered. */
+  readonly markDelivered: (
+    decisionId: string,
+    at: string,
+  ) => Effect.Effect<boolean, DecisionRepositoryError>;
   readonly getRequest: (
     decisionId: string,
   ) => Effect.Effect<DecisionRequestRecord | null, DecisionRepositoryError>;

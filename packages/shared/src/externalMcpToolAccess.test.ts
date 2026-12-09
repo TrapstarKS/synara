@@ -20,11 +20,11 @@ const MUTATIONS = [
   "synara_cancel_automation",
   "synara_cancel_automation_run",
 ];
-const WRITES = ["synara_ack_events"];
+const WRITES = ["synara_ack_events", "synara_decide"];
 
 describe("externalMcpToolAccess", () => {
-  it("covers the 29 external tools with valid capabilities and a positive version", () => {
-    expect(Object.keys(EXTERNAL_MCP_TOOL_ACCESS)).toHaveLength(29);
+  it("covers the 32 external tools with valid capabilities and a positive version", () => {
+    expect(Object.keys(EXTERNAL_MCP_TOOL_ACCESS)).toHaveLength(32);
     for (const entry of Object.values(EXTERNAL_MCP_TOOL_ACCESS)) {
       expect(ExternalMcpCapability.literals).toContain(entry.capability);
     }
@@ -40,7 +40,7 @@ describe("externalMcpToolAccess", () => {
     expect(reads.filter((name) => MUTATIONS.includes(name))).toEqual([]);
     for (const name of WRITES) expect(externalMcpToolAccess(name)).toBe("write");
     expect(reads.filter((name) => WRITES.includes(name))).toEqual([]);
-    expect(reads).toHaveLength(29 - MUTATIONS.length - WRITES.length);
+    expect(reads).toHaveLength(32 - MUTATIONS.length - WRITES.length);
   });
 
   it("lists the memory and library reads and keeps memory:write out (BOT-20, D6)", () => {
@@ -51,7 +51,7 @@ describe("externalMcpToolAccess", () => {
       "synara_project_read_document",
     ]);
     expect(allowedExternalMcpTools(["memory:write"])).toEqual([]);
-    expect(EXTERNAL_MCP_TOOL_POLICY_VERSION).toBe(3);
+    expect(EXTERNAL_MCP_TOOL_POLICY_VERSION).toBe(4);
   });
 
   it("treats unknown tools as off", () => {

@@ -20,6 +20,8 @@ const PROVIDER_SESSION_CAPABILITIES = [
   "browser:control",
   "device:control",
   "memory:use",
+  // Listed only when the project grants a resolver; every call rechecks the grant.
+  "decision:use",
 ] as const;
 
 export function makeAgentGatewaySessionRegistry(options?: {

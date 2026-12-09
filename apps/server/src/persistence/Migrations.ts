@@ -201,6 +201,7 @@ import Migration0159 from "./Migrations/159_ProjectAgentProposals.ts";
 import Migration0160 from "./Migrations/160_DecisionResolvers.ts";
 import Migration0163 from "./Migrations/163_ExternalMcpPushOutbox.ts";
 import Migration0164 from "./Migrations/164_ThreadRestartContinuations.ts";
+import Migration0227 from "./Migrations/227_DecisionRequestOutcome.ts";
 
 /**
  * Migration loader with all migrations defined inline.
@@ -411,6 +412,7 @@ export const migrationEntries = [
   [179, "DecisionResolvers", Migration0160],
   [182, "ExternalMcpPushOutbox", Migration0163],
   [183, "ThreadRestartContinuations", Migration0164],
+  [246, "DecisionRequestOutcome", Migration0227],
 ] as const;
 
 export const makeMigrationLoader = (throughId?: number) =>

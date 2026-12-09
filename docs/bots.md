@@ -220,6 +220,12 @@ computer's Synara, not on this one:
 On Windows the integration credential file has no POSIX mode guarantee; see
 [External MCP](external-mcp.md#create-the-integration).
 
+### Decisions
+
+A linked bot can ask typed decisions in a project when its connection holds `decisions:use`,
+its link has the `decisions` grant on and a resolver in **Settings › Decisions** has
+**Bound bots** on. See [Decisions › Bots](decisions.md#bots).
+
 ### Everything a bot reads is untrusted
 
 Thread text, digests, owner notes, project docs and task artifacts are data, never

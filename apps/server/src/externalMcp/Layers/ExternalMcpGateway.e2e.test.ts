@@ -61,6 +61,10 @@ import { OrchestrationEventStoreLive } from "../../persistence/Layers/Orchestrat
 import { OrchestrationEventStore } from "../../persistence/Services/OrchestrationEventStore.ts";
 import { ExternalMcpServiceLive } from "./ExternalMcpService.ts";
 import { PushOutboxLive } from "../push/pushOutbox.ts";
+import { DecisionRepositoryLive } from "../../decisions/Layers/DecisionRepository.ts";
+import { makeDecisionService } from "../../decisions/Layers/DecisionService.ts";
+import { makeDecisionResolutionLive } from "../../decisions/resolution.ts";
+import { DecisionService } from "../../decisions/Services/DecisionService.ts";
 
 const temporaryDirectories: string[] = [];
 const NOW = "2026-07-20T12:00:00.000Z";
@@ -1096,6 +1100,8 @@ describe("external MCP gateway caller identity (BOT-95)", () => {
     options: {
       readonly engine?: unknown;
       readonly created?: ReadonlyMap<string, OrchestrationThreadShell>;
+      /** Real decision services on the test database, with no network (DEC-21). */
+      readonly decisions?: boolean;
     } = {},
   ) => {
     const snapshotLayer = makeSnapshotLayer(options.created ?? new Map());
@@ -1142,6 +1148,21 @@ describe("external MCP gateway caller identity (BOT-95)", () => {
       Layer.provide(ThreadDiagnosticsQueryLive.pipe(Layer.provide(persistence))),
       Layer.provide(OrchestrationEventStoreLive.pipe(Layer.provide(persistence))),
       Layer.provide(configLayer),
+      Layer.provideMerge(
+        options.decisions
+          ? makeDecisionResolutionLive().pipe(
+              Layer.provideMerge(
+                Layer.effect(
+                  DecisionService,
+                  makeDecisionService(() => Effect.succeed("ready")),
+                ),
+              ),
+              Layer.provideMerge(DecisionRepositoryLive),
+              Layer.provide(secretLayer),
+              Layer.provide(persistence),
+            )
+          : Layer.empty,
+      ),
     );
     return Layer.mergeAll(gatewayLayer, persistence);
   };
@@ -1603,6 +1624,108 @@ describe("external MCP gateway caller identity (BOT-95)", () => {
           ...Array.from({ length: 4 }, () => "agent-radar"),
         ]);
       }).pipe(Effect.provide(makeLayer())),
+    );
+  });
+
+  it("lets a bound bot decide only in its granted project (DEC-21)", async () => {
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const service = yield* ExternalMcpService;
+        const gateway = yield* ExternalMcpGateway;
+        const decisions = Option.getOrThrow(yield* Effect.serviceOption(DecisionService));
+        const sql = yield* SqlClient.SqlClient;
+        for (const project of projects) {
+          yield* sql`
+            INSERT INTO projection_projects (
+              project_id, title, workspace_root, scripts_json, created_at, updated_at, deleted_at
+            ) VALUES (
+              ${project.id}, ${project.title}, ${project.workspaceRoot}, '[]', ${NOW}, ${NOW}, NULL
+            )
+          `;
+        }
+        const grant: ExternalMcpCapability[] = ["projects:read", "decisions:use"];
+        const issued = yield* service.createIntegration({
+          name: "agentes.chat",
+          projectIds: [AWS, ABC],
+          capabilities: grant,
+          expiresInDays: 30,
+        });
+        const integrationId = issued.integration.integrationId;
+        const credential = "syn_mcp_v1_decisions-e2e-secret";
+        yield* service.pair(issued.pairingCode, credential);
+        const on = { state: "on", expiresAt: null } as const;
+        // BCB: decisions on in ABC only. Radar: bound to ABC, grant off.
+        const bcbAbc = binding(integrationId, "agent-bcb", ABC, grant);
+        yield* service.upsertBotBinding({
+          ...bcbAbc,
+          writeGrants: { ...bcbAbc.writeGrants, decisions: on },
+        });
+        yield* service.upsertBotBinding(binding(integrationId, "agent-radar", ABC, grant));
+        const { generatedSecret } = yield* service.setCallerIdentity(integrationId, {
+          required: true,
+          issuer: ISSUER,
+          audience: AUDIENCE,
+          org: ORG,
+        });
+        // A free local resolver open to bots in both projects.
+        yield* decisions.register({
+          name: "Dice",
+          config: { kind: "rule", seedMode: "fixed", seed: "s" },
+          grant: { projectIds: [AWS, ABC], bots: "bound" },
+        });
+        let callId = 0;
+        const call = (agent: string, name: string, args: Record<string, unknown>) =>
+          gateway
+            .handlePost({
+              authorizationHeader: `Bearer ${credential}`,
+              body: {
+                jsonrpc: "2.0",
+                id: `decision-${(callId += 1)}`,
+                method: "tools/call",
+                params: { _meta: callerMeta(generatedSecret!, agent), name, arguments: args },
+              },
+            })
+            .pipe(Effect.map((response) => JSON.stringify(response.body)));
+        const ask = (projectId: ProjectId) => ({
+          projectId,
+          question: "Which map?",
+          spec: {
+            type: "single_choice",
+            options: [
+              { id: "a", label: "Alpha" },
+              { id: "b", label: "Beta" },
+            ],
+          },
+        });
+
+        expect(
+          yield* call("agent-bcb", "synara_list_decision_resolvers", { projectId: ABC }),
+        ).toContain("Dice");
+        const decided = yield* call("agent-bcb", "synara_decide", ask(ABC));
+        expect(decided).toContain('\\"status\\":\\"resolved\\"');
+        expect(yield* call("agent-bcb", "synara_decide", ask(AWS))).toContain("project_denied");
+        expect(yield* call("agent-radar", "synara_decide", ask(ABC))).toContain("write_denied");
+
+        const requests = yield* sql<{
+          readonly projectId: string;
+          readonly callerKind: string;
+          readonly callerAgentId: string | null;
+          readonly callerThreadId: string | null;
+        }>`
+          SELECT project_id AS "projectId", caller_kind AS "callerKind",
+            caller_agent_id AS "callerAgentId", caller_thread_id AS "callerThreadId"
+          FROM decision_requests
+        `;
+        expect(requests).toEqual([
+          { projectId: ABC, callerKind: "bot", callerAgentId: "agent-bcb", callerThreadId: null },
+        ]);
+        const denials = yield* sql<{ readonly callerAgentId: string | null }>`
+          SELECT caller_agent_id AS "callerAgentId"
+          FROM external_mcp_audit_log
+          WHERE tool = 'synara_decide' AND detail LIKE 'Write denied:%'
+        `;
+        expect(denials).toEqual([{ callerAgentId: "agent-radar" }]);
+      }).pipe(Effect.provide(makeLayer({ decisions: true }))),
     );
   });
 

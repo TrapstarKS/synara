@@ -5,6 +5,7 @@ import { Effect, Layer, Schema } from "effect";
 
 import { ServerSecretStore } from "../../auth/Services/ServerSecretStore.ts";
 import type { ProjectAgentPrincipal } from "../../projectAgent/principal.ts";
+import { makeDecisionResolverProbe, makeDefaultDecisionAdapters } from "../resolution.ts";
 import { DecisionRepository } from "../Services/DecisionRepository.ts";
 import {
   DecisionService,
@@ -37,8 +38,8 @@ export const decisionRoleOf = (
   }
 };
 
-// Rule and human resolvers need no key. Other kinds have no adapter wired yet
-// (DEC-08..DEC-10), so their state stays as it is until DEC-13 passes a probe.
+// Rule and human resolvers need no key. Tests use this; the server layer below
+// passes the real adapter probe (DEC-13).
 const defaultProbe: DecisionResolverProbe = (resolver) =>
   Effect.succeed(resolver.kind === "rule" || resolver.kind === "human" ? "ready" : "unreachable");
 
@@ -211,4 +212,7 @@ export const makeDecisionService = (probe: DecisionResolverProbe = defaultProbe)
     } satisfies DecisionServiceShape;
   });
 
-export const DecisionServiceLive = Layer.effect(DecisionService, makeDecisionService());
+export const DecisionServiceLive = Layer.effect(
+  DecisionService,
+  makeDecisionService(makeDecisionResolverProbe(makeDefaultDecisionAdapters())),
+);

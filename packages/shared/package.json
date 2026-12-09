@@ -612,6 +612,10 @@
       "types": "./src/decisions/decisionSchema.ts",
       "import": "./src/decisions/decisionSchema.ts"
     },
+    "./decisions/describe": {
+      "types": "./src/decisions/describe.ts",
+      "import": "./src/decisions/describe.ts"
+    },
     "./decisions/jevQuestions": {
       "types": "./src/decisions/jevQuestions.ts",
       "import": "./src/decisions/jevQuestions.ts"
