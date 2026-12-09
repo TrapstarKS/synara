@@ -146,6 +146,7 @@ import {
 import { isGenericChatThreadTitle } from "@synara/shared/chatThreads";
 import { parseGitHubRepositoryNameWithOwnerFromPullRequestUrl } from "@synara/shared/githubRepository";
 import { getDefaultModel } from "@synara/shared/model";
+import { groupPickupMessageText } from "@synara/shared/projectAgent";
 import { pluralize } from "~/i18n/pluralize";
 import { resolveThreadWorkspaceCwd } from "@synara/shared/threadEnvironment";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -810,11 +811,6 @@ function resolveWorktreeBadgeLabel(
     envMode: thread.envMode,
     worktreePath: thread.worktreePath,
   }).worktreeBadgeLabel;
-}
-
-/** User message the coordinator receives when a thread is handed to a group. */
-function groupPickupMessageText(sourceThread: Pick<Thread, "id" | "title">): string {
-  return `A thread was handed to this hub for you to pick up: "${sourceThread.title ?? "Untitled thread"}" (thread id ${sourceThread.id}). Use synara_read_thread to read it and continue the work it was doing.`;
 }
 
 type ThreadMetaChip = {

@@ -1,4 +1,5 @@
 import type {
+  HubSpec,
   ProjectActivity,
   ProjectAgentBackfillInput,
   ProjectAgentConfigureInput,
@@ -82,6 +83,12 @@ export interface ProjectAgentServiceShape {
   ) => Effect.Effect<ProjectAgentOverview, ProjectAgentServiceError>;
   readonly linkProject: (
     input: ProjectAgentLinkProjectInput,
+    principal: ProjectAgentPrincipal,
+  ) => Effect.Effect<ProjectAgentOverview, ProjectAgentServiceError>;
+  /** Creates, configures and links a hub from a spec; replaying `requestId` returns the same hub. */
+  readonly createHubFromSpec: (
+    spec: HubSpec,
+    options: { readonly requestId: string },
     principal: ProjectAgentPrincipal,
   ) => Effect.Effect<ProjectAgentOverview, ProjectAgentServiceError>;
   readonly unlinkProject: (

@@ -49,6 +49,7 @@ export function gateProjectAgentServiceForStable(
     listSummaries: () => Effect.succeed({ summaries: [] }),
     configure: refuse,
     linkProject: refuse,
+    createHubFromSpec: refuse,
     unlinkProject: refuse,
     linkRepository: refuse,
     remember: refuse,
