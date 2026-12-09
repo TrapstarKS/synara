@@ -10,6 +10,7 @@ import { useTranslation } from "~/i18n";
 import { hostedBotsQueryOptions } from "~/lib/serverReactQuery";
 import { cn } from "~/lib/utils";
 import { useHostedBotsConnector } from "./useHostedBotsConnector";
+import { useHostedBotsRefresh } from "./useHostedBotsRefresh";
 
 type HostedBotsPane = "overview" | "settings";
 
@@ -65,6 +66,8 @@ function HostedBotsOverviewPane({
 }) {
   const { t } = useTranslation();
   const overview = useQuery(hostedBotsQueryOptions.overview(connectorId));
+  // This pane only mounts on /bots with the overview shown, so mounting is the visibility gate.
+  useHostedBotsRefresh(connectorId, true);
 
   // BOT-65 replaces these placeholders with the full empty/error/gate states.
   if (!connectorId) {
