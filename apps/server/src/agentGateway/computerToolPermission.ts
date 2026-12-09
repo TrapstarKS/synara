@@ -198,6 +198,9 @@ const SYNARA_GATEWAY_OWNED_TOOL_NAMES = [
   "synara_create_todo",
   "synara_list_todos",
   "synara_update_todo",
+  "synara_create_mission",
+  "synara_list_missions",
+  "synara_mission_status",
   // Opening conversation (seedConversationTools.ts; hidden from Claude)
   "synara_read_project_seed_conversation",
   "synara_set_project_seed_conversation",
