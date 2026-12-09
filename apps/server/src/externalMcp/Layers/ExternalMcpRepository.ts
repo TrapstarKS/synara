@@ -1,9 +1,9 @@
-import type {
+import {
   ExternalMcpCapability,
-  ExternalMcpClientKind,
-  ExternalMcpProjectScope,
+  type ExternalMcpClientKind,
+  type ExternalMcpProjectScope,
 } from "@synara/contracts";
-import { Effect, Layer } from "effect";
+import { Effect, Layer, Schema } from "effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
 import { recordCreatedWorktreeInPlan } from "../../agentGateway/operationPlan.ts";
@@ -39,9 +39,16 @@ interface OperationRow extends ExternalMcpOperationRecord {}
 const repositoryError = (operation: string) => (cause: unknown) =>
   new Error(`External MCP repository failed during ${operation}.`, { cause });
 
+const isExternalMcpCapability = Schema.is(ExternalMcpCapability);
+
 function parseCapabilities(value: string): ReadonlyArray<ExternalMcpCapability> {
-  const parsed = JSON.parse(value) as unknown;
-  return Array.isArray(parsed) ? (parsed as ReadonlyArray<ExternalMcpCapability>) : [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(value);
+  } catch {
+    return [];
+  }
+  return Array.isArray(parsed) ? parsed.filter(isExternalMcpCapability) : [];
 }
 
 export const makeExternalMcpRepository = Effect.gen(function* () {
