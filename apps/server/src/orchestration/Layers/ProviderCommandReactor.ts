@@ -155,6 +155,9 @@ import {
   withProviderDebugModePrompt,
 } from "../../provider/debugMode.ts";
 import { TRAPFAST_BLOCK_BYTES } from "../../provider/trapFastMode.ts";
+import { REPEATED_FAILURE_NOTE_BLOCK } from "../../provider/repeatedFailureGuard.ts";
+import { RepeatedFailureNotes } from "../Services/RepeatedFailureNotes.ts";
+import { RepeatedFailureNotesLive } from "./RepeatedFailureNotes.ts";
 import {
   activeThreadGoal,
   buildGoalContinuationInput,
@@ -936,6 +939,24 @@ const TRAPFAST_PROMPT_OVERHEAD_CHARS =
   TRAPFAST_BLOCK_BYTES.reminder +
   4;
 
+const REPEATED_FAILURE_NOTE_PROMPT_OVERHEAD_CHARS =
+  Buffer.byteLength(REPEATED_FAILURE_NOTE_BLOCK) + 2;
+const REPEATED_FAILURE_NOTE_PROVIDERS: ReadonlySet<ProviderKind> = new Set<ProviderKind>([
+  "codex",
+  "cursor",
+  "antigravity",
+  "grok",
+  "droid",
+  "devin",
+  "omp",
+  "opencode",
+  "pi",
+]);
+// sendTurn can return before these providers accept the prompt, so the adapter
+// reports acceptance through onRepeatedFailureNoteAccepted instead.
+const REPEATED_FAILURE_NOTE_ACCEPT_CALLBACK_PROVIDERS: ReadonlySet<ProviderKind> =
+  new Set<ProviderKind>(["opencode", "pi"]);
+
 function withProviderThreadStatePrompts(input: {
   readonly text: string;
   readonly interactionMode?: ProviderInteractionMode | undefined;
@@ -1220,6 +1241,7 @@ const make = Effect.gen(function* () {
   const projectionSnapshotQuery = yield* ProjectionSnapshotQuery;
   const providerService = yield* ProviderService;
   const providerDiscovery = yield* ProviderDiscoveryService;
+  const repeatedFailureNotes = yield* RepeatedFailureNotes;
   const computerService = yield* Effect.serviceOption(ComputerService);
   const gatewaySessions = yield* Effect.serviceOption(AgentGatewaySessionRegistry);
   const gatewayCredentials = yield* Effect.serviceOption(AgentGatewayCredentials);
@@ -4277,8 +4299,17 @@ const make = Effect.gen(function* () {
     const trapFastMode = input.trapFastMode ?? thread.trapFastMode ?? false;
     // Composed by the adapter after this reactor, so the guards below add it explicitly.
     const trapFastPromptOverheadChars = trapFastMode ? TRAPFAST_PROMPT_OVERHEAD_CHARS : 0;
+    // Hidden loop note (FAST-13): turn starts only; steers and reviews never carry it (D9).
+    const repeatedFailureNoteSignature =
+      input.dispatchMode !== "steer" && input.reviewTarget === undefined
+        ? yield* repeatedFailureNotes.pending(input.threadId)
+        : null;
+    // Reserved for any provider: the provider may still change below.
+    const adapterBlockOverheadChars =
+      trapFastPromptOverheadChars +
+      (repeatedFailureNoteSignature !== null ? REPEATED_FAILURE_NOTE_PROMPT_OVERHEAD_CHARS : 0);
     const providerPromptOverheadChars =
-      debugPromptOverheadChars + goalPromptOverheadChars + trapFastPromptOverheadChars;
+      debugPromptOverheadChars + goalPromptOverheadChars + adapterBlockOverheadChars;
     const computerInvocation =
       input.dispatchOrigin === "user" ? parseComputerInvocation(input.messageText) : null;
     // Synara owns this command. Keep it in durable user text for provenance,
@@ -4400,7 +4431,7 @@ const make = Effect.gen(function* () {
       });
       if (
         providerPromptOverheadChars > 0 &&
-        composedSteerInput.length + trapFastPromptOverheadChars > PROVIDER_SEND_TURN_MAX_INPUT_CHARS
+        composedSteerInput.length + adapterBlockOverheadChars > PROVIDER_SEND_TURN_MAX_INPUT_CHARS
       ) {
         return yield* new ProviderAdapterValidationError({
           provider: steerProvider,
@@ -4797,8 +4828,7 @@ const make = Effect.gen(function* () {
         : 0;
     if (
       providerPromptOverheadChars > 0 &&
-      bootstrapBudgetComposedChars + trapFastPromptOverheadChars >
-        PROVIDER_SEND_TURN_MAX_INPUT_CHARS
+      bootstrapBudgetComposedChars + adapterBlockOverheadChars > PROVIDER_SEND_TURN_MAX_INPUT_CHARS
     ) {
       return yield* new ProviderAdapterValidationError({
         provider: selectedProvider as ProviderKind,
@@ -5033,7 +5063,7 @@ const make = Effect.gen(function* () {
                 0,
                 PROVIDER_SEND_TURN_MAX_INPUT_CHARS -
                   promptWithoutSkills.length -
-                  trapFastPromptOverheadChars -
+                  adapterBlockOverheadChars -
                   PROVIDER_INPUT_SAFETY_MARGIN_CHARS,
               ),
             })
@@ -5081,6 +5111,11 @@ const make = Effect.gen(function* () {
             }
           : requestedModelSelection
         : requestedModelSelection;
+    // Codex, OpenCode, Pi and the ACP adapters compose the note; Claude has its
+    // own deny hook (FAST-11).
+    const deliversRepeatedFailureNote =
+      repeatedFailureNoteSignature !== null &&
+      REPEATED_FAILURE_NOTE_PROVIDERS.has(selectedProvider as ProviderKind);
     const providerTurnInput = {
       threadId: input.threadId,
       ...(normalizedAttachments.length > 0 ? { attachments: normalizedAttachments } : {}),
@@ -5089,6 +5124,7 @@ const make = Effect.gen(function* () {
       ...(modelForTurn !== undefined && !antigravitySteer ? { modelSelection: modelForTurn } : {}),
       ...(input.interactionMode !== undefined ? { interactionMode: input.interactionMode } : {}),
       ...(trapFastMode ? { trapFastMode: true } : {}),
+      ...(deliversRepeatedFailureNote ? { repeatedFailureNote: true } : {}),
     };
     // Baseline capture may time out, but provider execution must never bypass
     // an Undo that still owns this checkout. Keep the activation wait outside
@@ -5176,11 +5212,44 @@ const make = Effect.gen(function* () {
             ...providerTurnInput,
             ...(messageText ? { input: messageText } : {}),
           };
-          return yield* input.claudeCompactionCancellation
-            ? providerService.sendTurn(turnInput, {
-                claudeCompactionCancellation: input.claudeCompactionCancellation,
-              })
+          // Accepted by the provider: the note is spent. Local server log only.
+          const consumeRepeatedFailureNote =
+            deliversRepeatedFailureNote && repeatedFailureNoteSignature !== null
+              ? repeatedFailureNotes.consume(input.threadId, repeatedFailureNoteSignature).pipe(
+                  Effect.flatMap((consumed) =>
+                    consumed
+                      ? Effect.logInfo("delivered repeated-failure note", {
+                          threadId: input.threadId,
+                          provider: selectedProvider,
+                        })
+                      : Effect.void,
+                  ),
+                )
+              : null;
+          const noteAcceptedByCallback =
+            consumeRepeatedFailureNote !== null &&
+            REPEATED_FAILURE_NOTE_ACCEPT_CALLBACK_PROVIDERS.has(selectedProvider as ProviderKind);
+          const runWithReactorServices = noteAcceptedByCallback
+            ? Effect.runForkWith(yield* Effect.services<never>())
+            : null;
+          const dispatchOptions = {
+            ...(input.claudeCompactionCancellation
+              ? { claudeCompactionCancellation: input.claudeCompactionCancellation }
+              : {}),
+            ...(runWithReactorServices !== null && consumeRepeatedFailureNote !== null
+              ? {
+                  onRepeatedFailureNoteAccepted: () =>
+                    void runWithReactorServices(consumeRepeatedFailureNote),
+                }
+              : {}),
+          };
+          const sent = yield* Object.keys(dispatchOptions).length > 0
+            ? providerService.sendTurn(turnInput, dispatchOptions)
             : providerService.sendTurn(turnInput);
+          if (consumeRepeatedFailureNote !== null && !noteAcceptedByCallback) {
+            yield* consumeRepeatedFailureNote;
+          }
+          return sent;
         }),
       );
 
@@ -12983,6 +13052,8 @@ export const makeProviderCommandReactorLive = (options?: ProviderCommandReactorL
     }
   }
   return Layer.effect(ProviderCommandReactor, make).pipe(
+    // Same value as ingestion provides, so one server build shares the store.
+    Layer.provide(RepeatedFailureNotesLive),
     Layer.provide(ProjectionThreadActivityRepositoryLive),
     Layer.provide(ProjectionThreadMessageRepositoryLive),
     Layer.provideMerge(ProjectionTurnRepositoryLive),

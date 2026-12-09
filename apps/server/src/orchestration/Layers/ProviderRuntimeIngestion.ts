@@ -127,6 +127,8 @@ import {
   type ProviderRuntimeIngestionShape,
   type RepeatedFailureSuspicion,
 } from "../Services/ProviderRuntimeIngestion.ts";
+import { RepeatedFailureNotesLive } from "./RepeatedFailureNotes.ts";
+import { RepeatedFailureNotes } from "../Services/RepeatedFailureNotes.ts";
 import {
   RepeatedFailureGuard,
   type RepeatedFailureEvent,
@@ -970,6 +972,7 @@ const make = Effect.gen(function* () {
     }
   >();
   const orchestrationEngine = yield* OrchestrationEngineService;
+  const repeatedFailureNotes = yield* RepeatedFailureNotes;
   const serverConfig = yield* ServerConfig;
   const managedAttachmentRepository = yield* ManagedAttachmentRepository;
   const gitCore = yield* GitCore;
@@ -3121,6 +3124,8 @@ const make = Effect.gen(function* () {
               createdAt: activity.createdAt,
             });
           }
+          // Outlives the turn: the next turn start carries the hidden note (FAST-13).
+          yield* repeatedFailureNotes.latch(thread.id, result.signature);
         }
       }
       if (
@@ -5135,6 +5140,7 @@ export const ProviderRuntimeIngestionLive = Layer.effect(
   ProviderRuntimeIngestionService,
   make,
 ).pipe(
+  Layer.provide(RepeatedFailureNotesLive),
   Layer.provideMerge(QueuedTurnPromotionRepositoryLive),
   Layer.provide(
     Layer.mergeAll(

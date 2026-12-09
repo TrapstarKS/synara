@@ -28,6 +28,11 @@ import { ProviderAdapterProcessError } from "../Errors.ts";
 import { ServerConfig } from "../../config.ts";
 import * as AcpErrors from "../acp/AcpErrors.ts";
 import type { AcpSessionRuntimeShape } from "../acp/AcpSessionRuntime.ts";
+import {
+  TRAPFAST_MAIN_WITHOUT_WAKE_BLOCK,
+  TRAPFAST_OFF_BLOCK,
+  TRAPFAST_REMINDER_BLOCK,
+} from "../trapFastMode.ts";
 import { AcpSessionRuntime } from "../acp/AcpSessionRuntime.ts";
 import { makeFakeAcpSessionRuntime } from "../acp/testing/fakeAcpSessionRuntime.ts";
 import type { DevinAcpRuntimeInput } from "../acp/DevinAcpSupport.ts";
@@ -570,6 +575,76 @@ describe("Devin wedge auto-recovery", () => {
         expect(factory.promptInputs.map(stripHarnessPrefix)).toEqual(["run it"]);
         yield* advanceThroughRecovery();
         expect(factory.promptInputs.map(stripHarnessPrefix)).toEqual(["run it", "continue"]);
+      }).pipe(Effect.provide(makeWedgeTestLayer(factory))),
+    );
+  });
+
+  it("prefixes TrapFast blocks per turn and skips native commands", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000);
+    const factory = makeWedgeRuntimeFactory({
+      prompts: [() => Effect.succeed({ stopReason: "end_turn" } as Acp.PromptResponse)],
+    });
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const adapter = yield* DevinAdapter;
+        const threadId = ThreadId.makeUnsafe("thread-devin-trapfast");
+        yield* adapter.startSession({
+          provider: "devin",
+          threadId,
+          runtimeMode: "full-access",
+          cwd: process.cwd(),
+        });
+        const turns = [
+          { input: "one", trapFastMode: true },
+          { input: "/compact", trapFastMode: true },
+          { input: "two", trapFastMode: true },
+          { input: "three", trapFastMode: false },
+          { input: "four" },
+        ];
+        for (const turn of turns) {
+          yield* adapter.sendTurn({ threadId, attachments: [], ...turn });
+          yield* flushTimers();
+        }
+        expect(factory.promptInputs.map(stripHarnessPrefix)).toEqual([
+          `${TRAPFAST_MAIN_WITHOUT_WAKE_BLOCK}\n\n${TRAPFAST_REMINDER_BLOCK}one`,
+          "/compact",
+          `${TRAPFAST_REMINDER_BLOCK}two`,
+          `${TRAPFAST_OFF_BLOCK}three`,
+          "four",
+        ]);
+      }).pipe(Effect.provide(makeWedgeTestLayer(factory))),
+    );
+  });
+
+  it("resends TrapFast block (a) on the recovery continuation", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000);
+    const factory = makeWedgeRuntimeFactory({
+      prompts: [
+        () => Effect.never,
+        () => Effect.succeed({ stopReason: "end_turn" } as Acp.PromptResponse),
+      ],
+    });
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const adapter = yield* DevinAdapter;
+        const threadId = ThreadId.makeUnsafe("thread-devin-trapfast-recovery");
+        yield* adapter.startSession({
+          provider: "devin",
+          threadId,
+          runtimeMode: "full-access",
+          cwd: process.cwd(),
+        });
+        yield* adapter.sendTurn({ threadId, input: "run it", attachments: [], trapFastMode: true });
+        yield* flushTimers();
+        factory.stderrTaps[0]!(STALL_WATCH_LINE);
+        yield* advanceThroughRecovery();
+        const main = `${TRAPFAST_MAIN_WITHOUT_WAKE_BLOCK}\n\n${TRAPFAST_REMINDER_BLOCK}`;
+        expect(factory.promptInputs.map(stripHarnessPrefix)).toEqual([
+          `${main}run it`,
+          `${main}continue`,
+        ]);
       }).pipe(Effect.provide(makeWedgeTestLayer(factory))),
     );
   });
