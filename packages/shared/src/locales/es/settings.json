@@ -1443,5 +1443,19 @@
   "devicesRemoveAction": "Quitar",
   "devicesRemoveConfirm": "¿Quitar {{name}}?\nEsta computadora deja de conectarse a ella y su acceso se revoca. Empareja de nuevo para volver a agregarla.",
   "devicesRemoved": "{{name}} quitada",
-  "devicesRemoveFailed": "No se pudo quitar la computadora"
+  "devicesRemoveFailed": "No se pudo quitar la computadora",
+  "devicesThreadsSection": "Hilos",
+  "devicesThreadsTotals": "Hilos en todos los ordenadores",
+  "devicesThreadsFilter": "Filtrar",
+  "devicesThreadsFilterComputer": "Ordenador",
+  "devicesThreadsFilterProject": "Proyecto",
+  "devicesThreadsAllComputers": "Todos los ordenadores",
+  "devicesThreadsAllProjects": "Todos los proyectos",
+  "devicesThreadsEmpty": "Aún no hay hilos.",
+  "devicesThreadsNoMatch": "Ningún hilo coincide con estos filtros.",
+  "devicesThreadState_needsYou": "Te necesita",
+  "devicesThreadState_working": "Trabajando",
+  "devicesThreadState_waiting": "Esperando",
+  "devicesThreadState_unseenCompleted": "Terminado, sin ver",
+  "devicesThreadState_idle": "Inactivo"
 }

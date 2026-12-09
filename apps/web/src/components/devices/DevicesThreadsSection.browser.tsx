@@ -1,0 +1,211 @@
+import "../../index.css";
+
+import { EnvironmentId, ProjectId, ThreadId } from "@synara/contracts";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { page } from "vitest/browser";
+import { render } from "vitest-browser-react";
+
+import {
+  applyPeersList,
+  registerLocalEnvironment,
+  resetEnvironmentRegistry,
+} from "~/lib/peers/environmentRegistry";
+import { EMPTY_ENVIRONMENT_STATE, useStore } from "~/store";
+import type { Project, SidebarThreadSummary } from "~/types";
+import { DevicesThreadsSection, type DevicesThreadOpenTarget } from "./DevicesThreadsSection";
+
+const LOCAL_ENV = EnvironmentId.makeUnsafe("env-local");
+const STUDIO_ENV = EnvironmentId.makeUnsafe("env-studio");
+const WEB = ProjectId.makeUnsafe("project-web");
+const API = ProjectId.makeUnsafe("project-api");
+const DONE_AT = "2026-08-01T10:00:00.000Z";
+
+type Kind = "needsYou" | "working" | "unseenCompleted" | "idle";
+
+function makeProject(id: ProjectId, name: string): Project {
+  return {
+    id,
+    kind: "project",
+    name,
+    remoteName: name,
+    folderName: name,
+    localName: null,
+    cwd: `/fake/${name}`,
+    defaultModelSelection: null,
+    expanded: true,
+    scripts: [],
+  };
+}
+
+function makeThread(id: string, kind: Kind, projectId: ProjectId): SidebarThreadSummary {
+  return {
+    id: ThreadId.makeUnsafe(id),
+    projectId,
+    title: `Thread ${id}`,
+    modelSelection: { provider: "codex", model: "gpt-5" },
+    interactionMode: "default",
+    branch: null,
+    worktreePath: null,
+    session: null,
+    createdAt: "2026-08-01T09:00:00.000Z",
+    updatedAt: DONE_AT,
+    archivedAt: null,
+    settledAt: null,
+    isPinned: false,
+    latestTurn: {
+      turnId: `turn-${id}`,
+      state: "completed",
+      requestedAt: DONE_AT,
+      startedAt: DONE_AT,
+      completedAt: DONE_AT,
+    } as SidebarThreadSummary["latestTurn"],
+    lastVisitedAt: kind === "unseenCompleted" ? undefined : "2026-08-01T11:00:00.000Z",
+    parentThreadId: null,
+    latestUserMessageAt: null,
+    latestHumanMessageAt: null,
+    hasPendingApprovals: kind === "needsYou",
+    hasPendingUserInput: false,
+    hasActionableProposedPlan: false,
+    hasLiveTailWork: kind === "working",
+    pendingBackgroundWorkCount: 0,
+  } satisfies SidebarThreadSummary;
+}
+
+function byId(threads: SidebarThreadSummary[]) {
+  return Object.fromEntries(threads.map((thread) => [thread.id, thread]));
+}
+
+// This computer: one waiting on the user, one idle in web, one idle in api.
+// Studio (a peer): one working in web, one unseen completion in api.
+function seedTwoComputers() {
+  registerLocalEnvironment(LOCAL_ENV);
+  applyPeersList({
+    peers: [
+      {
+        id: "peer-studio",
+        name: "Studio",
+        os: "Windows",
+        route: "hub",
+        environmentId: STUDIO_ENV,
+        state: "online",
+        lastSeenAt: null,
+      },
+    ],
+  });
+  useStore.setState({
+    projects: [makeProject(WEB, "web"), makeProject(API, "api")],
+    sidebarThreadSummaryById: byId([
+      makeThread("local-ask", "needsYou", WEB),
+      makeThread("local-idle-web", "idle", WEB),
+      makeThread("local-idle-api", "idle", API),
+    ]),
+    peerStateByEnvironmentId: {
+      [STUDIO_ENV]: {
+        ...EMPTY_ENVIRONMENT_STATE,
+        projects: [makeProject(WEB, "web"), makeProject(API, "api")],
+        sidebarThreadSummaryById: byId([
+          makeThread("studio-run", "working", WEB),
+          makeThread("studio-done", "unseenCompleted", API),
+        ]),
+      },
+    },
+  });
+}
+
+const openThread = vi.fn<(target: DevicesThreadOpenTarget) => void>();
+let mounted: Awaited<ReturnType<typeof render>> | null = null;
+
+async function mount() {
+  mounted = await render(<DevicesThreadsSection onOpenThread={openThread} />);
+  return mounted;
+}
+
+async function expectTotals(expected: Record<Kind | "waiting", number>) {
+  for (const [state, count] of Object.entries(expected)) {
+    await expect
+      .element(page.getByTestId(`devices-total-${state}`).getByText(String(count), { exact: true }))
+      .toBeVisible();
+  }
+}
+
+async function chooseFilter(submenu: "Computer" | "Project", option: string) {
+  await page.getByRole("button", { name: "Filter" }).click();
+  await page.getByRole("menuitem", { name: new RegExp(`^${submenu}`) }).hover();
+  await page.getByRole("menuitemradio", { name: new RegExp(`^${option}`) }).click();
+}
+
+describe("DevicesThreadsSection", () => {
+  beforeEach(() => {
+    useStore.setState(useStore.getInitialState(), true);
+    resetEnvironmentRegistry();
+    openThread.mockReset();
+  });
+  afterEach(async () => {
+    await mounted?.unmount();
+    mounted = null;
+    useStore.setState(useStore.getInitialState(), true);
+    resetEnvironmentRegistry();
+    vi.restoreAllMocks();
+  });
+
+  it("shows one block per computer with state groups and totals", async () => {
+    seedTwoComputers();
+    await mount();
+
+    const local = page.getByTestId("devices-computer-computer:local");
+    const studio = page.getByTestId("devices-computer-computer:Studio");
+    await expect.element(local.getByRole("heading")).toHaveTextContent("This computer3");
+    await expect.element(studio.getByRole("heading")).toHaveTextContent("Studio2");
+    await expectTotals({ needsYou: 1, working: 1, waiting: 0, unseenCompleted: 1, idle: 2 });
+
+    await expect.element(local.getByText("Thread local-ask")).toBeVisible();
+    await expect.element(studio.getByText("Thread studio-run")).toBeVisible();
+    await expect.element(studio.getByText("Thread studio-done")).toBeVisible();
+
+    // Idle threads start folded and open with the section toggle.
+    const idleToggle = local.getByRole("button", { name: /^Idle/ });
+    await expect.element(idleToggle).toHaveAttribute("aria-expanded", "false");
+    await idleToggle.click();
+    await expect.element(idleToggle).toHaveAttribute("aria-expanded", "true");
+    await expect.element(local.getByText("Thread local-idle-web")).toBeVisible();
+  });
+
+  it("filters by computer and by project", async () => {
+    seedTwoComputers();
+    await mount();
+
+    await chooseFilter("Computer", "Studio");
+    await expect
+      .element(page.getByTestId("devices-computer-computer:local"))
+      .not.toBeInTheDocument();
+    await expectTotals({ needsYou: 0, working: 1, waiting: 0, unseenCompleted: 1, idle: 0 });
+
+    await chooseFilter("Project", "api");
+    await expect.element(page.getByText("Thread studio-done")).toBeVisible();
+    await expect.element(page.getByText("Thread studio-run")).not.toBeInTheDocument();
+    await expectTotals({ needsYou: 0, working: 0, waiting: 0, unseenCompleted: 1, idle: 0 });
+
+    await chooseFilter("Computer", "All computers");
+    await expect
+      .element(page.getByTestId("devices-computer-computer:local").getByRole("heading"))
+      .toHaveTextContent("This computer1");
+    await expectTotals({ needsYou: 0, working: 0, waiting: 0, unseenCompleted: 1, idle: 1 });
+  });
+
+  it("opens a local thread locally and a peer thread through its environment", async () => {
+    seedTwoComputers();
+    await mount();
+
+    await page.getByRole("button", { name: "Thread local-ask" }).click();
+    await page.getByRole("button", { name: /^Thread studio-run, Studio/ }).click();
+    expect(openThread.mock.calls).toEqual([
+      [{ environmentId: null, threadId: ThreadId.makeUnsafe("local-ask") }],
+      [{ environmentId: STUDIO_ENV, threadId: ThreadId.makeUnsafe("studio-run") }],
+    ]);
+  });
+
+  it("says when there are no threads", async () => {
+    await mount();
+    await expect.element(page.getByText("No threads yet.")).toBeVisible();
+  });
+});

@@ -3,6 +3,7 @@
 //          with their state, adding a peer by pairing code or link, and removing one (the
 //          server revokes the peer's access and keeps a tombstone).
 // Layer: Route UI component
+//          Below the computers, their threads by state (DEV-60, `DevicesThreadsSection`).
 // Exports: DevicesPage, peersAddInputFromText, PEERS_LIST_QUERY_KEY
 
 import type { PeersAddInput, PeerSummary } from "@synara/contracts";
@@ -21,6 +22,7 @@ import { ensureNativeApi } from "~/nativeApi";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { toastManager } from "../ui/toast";
+import { DevicesThreadsSection, type DevicesThreadOpenTarget } from "./DevicesThreadsSection";
 import {
   SettingsEmptyState,
   SettingsListRow,
@@ -45,7 +47,11 @@ function peersApi() {
   return peers;
 }
 
-export function DevicesPage() {
+export function DevicesPage({
+  onOpenThread,
+}: {
+  onOpenThread: (target: DevicesThreadOpenTarget) => void;
+}) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const peersQuery = useQuery({
@@ -150,6 +156,7 @@ export function DevicesPage() {
             ) : peersQuery.isSuccess && peers.length === 0 ? (
               <SettingsEmptyState layout="status">{t("settings:devicesEmpty")}</SettingsEmptyState>
             ) : null}
+            <DevicesThreadsSection onOpenThread={onOpenThread} />
             <SettingsSection title="settings:devicesAddSection">
               <SettingsListRow
                 title={t("settings:devicesAddPlaceholder")}

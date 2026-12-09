@@ -1443,5 +1443,19 @@
   "devicesRemoveAction": "移除",
   "devicesRemoveConfirm": "移除 {{name}}？\n这台电脑将不再连接它，并撤销它的访问权限。重新配对即可再次添加。",
   "devicesRemoved": "已移除 {{name}}",
-  "devicesRemoveFailed": "无法移除电脑"
+  "devicesRemoveFailed": "无法移除电脑",
+  "devicesThreadsSection": "对话",
+  "devicesThreadsTotals": "所有电脑上的对话",
+  "devicesThreadsFilter": "筛选",
+  "devicesThreadsFilterComputer": "电脑",
+  "devicesThreadsFilterProject": "项目",
+  "devicesThreadsAllComputers": "所有电脑",
+  "devicesThreadsAllProjects": "所有项目",
+  "devicesThreadsEmpty": "还没有对话。",
+  "devicesThreadsNoMatch": "没有符合筛选条件的对话。",
+  "devicesThreadState_needsYou": "需要你处理",
+  "devicesThreadState_working": "进行中",
+  "devicesThreadState_waiting": "等待中",
+  "devicesThreadState_unseenCompleted": "已完成，未查看",
+  "devicesThreadState_idle": "空闲"
 }

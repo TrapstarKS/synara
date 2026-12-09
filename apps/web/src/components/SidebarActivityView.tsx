@@ -189,6 +189,8 @@ interface ActivityRowChildThreads {
 
 interface ExternalActivityRow {
   hostName: string;
+  /** A row of this computer shown by another surface (Devices): no remote marker. */
+  isLocal?: boolean;
   onOpen: () => void;
   status: ThreadStatusPill | null;
   entry?: WorkspaceThreadEntry;
@@ -445,7 +447,7 @@ export function ActivityThreadRow({
           >
             {thread.title}
           </span>
-          {external ? (
+          {external && !external.isLocal ? (
             <span
               data-slot="remote-thread-marker"
               className={cn(
