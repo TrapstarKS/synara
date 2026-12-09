@@ -862,6 +862,7 @@ managedAttachmentsLegacyLayer("managed attachment migration after private migrat
         [174, "ExternalMcpBotBindings"],
         [175, "TodoMissions"],
         [177, "ProjectionThreadsOrchestra"],
+        [178, "ProjectAgentProposals"],
       ]);
 
       const tracker = yield* trackerRows(sql);
@@ -989,6 +990,7 @@ managedAttachmentsLegacyLayer("managed attachment migration after private migrat
           { migration_id: 174, name: "ExternalMcpBotBindings" },
           { migration_id: 175, name: "TodoMissions" },
           { migration_id: 177, name: "ProjectionThreadsOrchestra" },
+          { migration_id: 178, name: "ProjectAgentProposals" },
         ],
       );
       const groupConfigColumns = yield* sql<{ readonly name: string }>`
@@ -1200,6 +1202,7 @@ agentGatewayRetentionLegacyLayer(
           [174, "ExternalMcpBotBindings"],
           [175, "TodoMissions"],
           [177, "ProjectionThreadsOrchestra"],
+          [178, "ProjectAgentProposals"],
         ]);
 
         const columns = yield* sql<{ readonly name: string }>`
@@ -1370,6 +1373,7 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
         [174, "ExternalMcpBotBindings"],
         [175, "TodoMissions"],
         [177, "ProjectionThreadsOrchestra"],
+        [178, "ProjectAgentProposals"],
       ]);
 
       const tracker = yield* trackerRows(sql);
@@ -1481,6 +1485,7 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
           [174, "ExternalMcpBotBindings"],
           [175, "TodoMissions"],
           [177, "ProjectionThreadsOrchestra"],
+          [178, "ProjectAgentProposals"],
         ],
       );
 
@@ -1646,6 +1651,7 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
         [174, "ExternalMcpBotBindings"],
         [175, "TodoMissions"],
         [177, "ProjectionThreadsOrchestra"],
+        [178, "ProjectAgentProposals"],
       ]);
 
       const tracker = yield* trackerRows(sql);
@@ -1753,6 +1759,7 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
           [174, "ExternalMcpBotBindings"],
           [175, "TodoMissions"],
           [177, "ProjectionThreadsOrchestra"],
+          [178, "ProjectAgentProposals"],
         ],
       );
       const preservedSpaces = yield* sql<{ readonly spaceId: string }>`

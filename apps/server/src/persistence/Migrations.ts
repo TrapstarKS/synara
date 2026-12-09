@@ -197,6 +197,7 @@ import Migration0154 from "./Migrations/154_ExternalMcpPushDestinations.ts";
 import Migration0155 from "./Migrations/155_ExternalMcpBotBindings.ts";
 import Migration0156 from "./Migrations/156_TodoMissions.ts";
 import Migration0158 from "./Migrations/158_ProjectionThreadsOrchestra.ts";
+import Migration0159 from "./Migrations/159_ProjectAgentProposals.ts";
 
 /**
  * Migration loader with all migrations defined inline.
@@ -400,6 +401,7 @@ export const migrationEntries = [
   [174, "ExternalMcpBotBindings", Migration0155],
   [175, "TodoMissions", Migration0156],
   [177, "ProjectionThreadsOrchestra", Migration0158],
+  [178, "ProjectAgentProposals", Migration0159],
 ] as const;
 
 export const makeMigrationLoader = (throughId?: number) =>
