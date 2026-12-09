@@ -59,7 +59,7 @@ describe("project agent tool surface", () => {
       expect(tool?.requiredCapability).toBe(capability);
       expect(tool?.requiresActiveTurn).toBe(activeTurn);
     }
-    expect(tools.length).toBe(14);
+    expect(tools.length).toBe(15);
   });
 
   it("declares the documented inputs for each new tool", () => {

@@ -1077,6 +1077,70 @@ it.effect("a dismissed proposal leaves config unchanged", () => {
   }).pipe(Effect.provide(harness.layer));
 });
 
+it.effect("hub proposal audit trail records proposer and resolver", () => {
+  const harness = makeTestLayer();
+  return Effect.gen(function* () {
+    const service = yield* ProjectAgentService;
+    const repository = yield* ProjectAgentRepository;
+    const config = (yield* configureTestGroup(service, "req-proposal-audit")).config!;
+    const coordinatorThreadId = config.coordinatorThreadId;
+    const auditRows = () =>
+      repository.listActivity({ projectId: groupId, limit: 100 }).pipe(
+        Effect.map((rows) =>
+          rows
+            .filter((row) => row.kind === "config-updated" || row.kind.startsWith("proposal-"))
+            .map((row) => ({
+              id: row.id,
+              kind: row.kind,
+              actorKind: row.actorKind,
+              actorThreadId: row.actorThreadId,
+            })),
+        ),
+      );
+    const seen = new Set<string>();
+    // Audit rows added since the previous call, without ids and in kind order.
+    const newAuditRows = () =>
+      auditRows().pipe(
+        Effect.map((rows) => {
+          const fresh = rows.filter((row) => !seen.has(row.id));
+          for (const row of fresh) seen.add(row.id);
+          return fresh
+            .map(({ id: _id, ...row }) => row)
+            .toSorted((a, b) => a.kind.localeCompare(b.kind));
+        }),
+      );
+    yield* newAuditRows();
+
+    // The name applies now (as the coordinator); the goal becomes a proposal.
+    const proposed = yield* proposeGoal(service, coordinatorThreadId, config.revision, "p-audit", {
+      name: "Audited Hub",
+    });
+    assert.deepEqual(yield* newAuditRows(), [
+      { kind: "config-updated", actorKind: "coordinator", actorThreadId: coordinatorThreadId },
+      { kind: "proposal-created", actorKind: "coordinator", actorThreadId: coordinatorThreadId },
+    ]);
+
+    // A replay returns the same proposal and records nothing.
+    const replayed = yield* proposeGoal(service, coordinatorThreadId, config.revision, "p-audit", {
+      name: "Audited Hub",
+    });
+    assert.equal(replayed.proposal?.proposalId, proposed.proposal?.proposalId);
+    assert.deepEqual(yield* newAuditRows(), []);
+
+    // Resolving records the owner once; a second accept adds nothing.
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      yield* service.resolveHubProposal(
+        { proposalId: proposed.proposal!.proposalId, resolution: "accepted" },
+        { kind: "user" },
+      );
+    }
+    assert.deepEqual(yield* newAuditRows(), [
+      { kind: "config-updated", actorKind: "user", actorThreadId: null },
+      { kind: "proposal-resolved", actorKind: "user", actorThreadId: null },
+    ]);
+  }).pipe(Effect.provide(harness.layer));
+});
+
 const runProposeCreateTool = (
   service: ProjectAgentService["Service"],
   callerThreadId: string,

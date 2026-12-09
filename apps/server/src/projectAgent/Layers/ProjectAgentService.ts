@@ -2824,11 +2824,24 @@ export const makeProjectAgentService = Effect.gen(function* () {
 
   const HUB_CHANGED_MESSAGE = "hub changed since the proposal";
 
+  type HubActivityActor = {
+    readonly actorKind: "user" | "coordinator";
+    readonly actorThreadId: ThreadId | null;
+  };
+  const USER_ACTIVITY_ACTOR: HubActivityActor = { actorKind: "user", actorThreadId: null };
+
   // Applies a hub patch as the user, reusing configure, writeDocument, the link
   // helper and the lifecycle methods. Every step derives its own requestId, and
   // the whole application stores a receipt, so a replay never applies twice.
-  // Returns the config revision after the change.
-  const applyHubPatch = (projectId: ProjectId, patch: HubConfigPatch, requestId: string) =>
+  // Returns the config revision after the change. `actor` is who the
+  // config-updated activity names: the coordinator for a direct change, the
+  // user for an accepted proposal.
+  const applyHubPatch = (
+    projectId: ProjectId,
+    patch: HubConfigPatch,
+    requestId: string,
+    actor: HubActivityActor = USER_ACTIVITY_ACTOR,
+  ) =>
     Effect.gen(function* () {
       const replayed = yield* replayReceipt(requestId, projectId, (json) =>
         Number(JSON.parse(json)),
@@ -2877,6 +2890,7 @@ export const makeProjectAgentService = Effect.gen(function* () {
               : {}),
           },
           user,
+          actor,
         );
       }
       if (patch.instructions !== undefined) {
@@ -2898,8 +2912,7 @@ export const makeProjectAgentService = Effect.gen(function* () {
           requestId: `${requestId}:link:${linkedProjectId}`,
           projectId,
           linkedProjectId,
-          actorKind: "user",
-          actorThreadId: null,
+          ...actor,
         });
       }
       if (patch.lifecycle !== undefined) {
@@ -2941,7 +2954,15 @@ export const makeProjectAgentService = Effect.gen(function* () {
       strict,
     });
 
-  const impl: ProjectAgentServiceShape = {
+  // `configure` also takes the actor its config-updated activity names; the
+  // public shape keeps the user-only two-argument form.
+  const impl: Omit<ProjectAgentServiceShape, "configure"> & {
+    readonly configure: (
+      input: Parameters<ProjectAgentServiceShape["configure"]>[0],
+      principal: ProjectAgentPrincipal,
+      actor?: HubActivityActor,
+    ) => ReturnType<ProjectAgentServiceShape["configure"]>;
+  } = {
     notifyWorkItemChanged: (input) =>
       Effect.gen(function* () {
         if (Option.isNone(hubWorkRepository)) return;
@@ -3158,7 +3179,7 @@ export const makeProjectAgentService = Effect.gen(function* () {
         ),
       ),
 
-    configure: (input, principal) =>
+    configure: (input, principal, actor = USER_ACTIVITY_ACTOR) =>
       // Serialized per project: two concurrent first configures would otherwise
       // each create an orphan coordinator thread, and a retry after a partial
       // failure must reuse what the first attempt already made.
@@ -3518,8 +3539,7 @@ export const makeProjectAgentService = Effect.gen(function* () {
           yield* appendActivity({
             projectId: input.projectId,
             kind: "config-updated",
-            actorKind: "user",
-            actorThreadId: null,
+            ...actor,
             goalId: null,
             taskId: null,
             source: null,
@@ -3826,6 +3846,9 @@ export const makeProjectAgentService = Effect.gen(function* () {
             input.projectId,
             directPatch,
             `hub-direct:${requestKey}`,
+            principal.kind === "coordinator"
+              ? { actorKind: "coordinator", actorThreadId: principal.threadId }
+              : USER_ACTIVITY_ACTOR,
           );
         }
         if (pendingKeys.length === 0) return { appliedFields: directKeys, proposal: null };
