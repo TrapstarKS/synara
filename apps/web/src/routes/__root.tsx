@@ -2474,6 +2474,7 @@ function EventRouter() {
         // Another client read this thread. Applied to the store directly (not through the
         // store action) so it is not published back out.
         useStore.setState((state) => markThreadVisited(state, item.threadId, item.seenAt));
+        window.desktopBridge?.notifications.dismissThread?.(item.threadId);
         return;
       }
       if (item.kind === "snapshot") {
