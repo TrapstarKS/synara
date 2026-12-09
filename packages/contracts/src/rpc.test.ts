@@ -108,8 +108,10 @@ describe("WS RPC contracts", () => {
       "peers.declineRequest",
       "peers.list",
       "peers.listRequests",
+      "peers.maintenanceList",
       "peers.remove",
       "peers.rename",
+      "peers.setMaintenanceGrant",
     ]);
     expect(WsFeatureRpcGroup.requests.has(WS_METHODS.peersList)).toBe(false);
 

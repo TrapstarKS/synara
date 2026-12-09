@@ -29,6 +29,8 @@ import type {
   PeersRenameInput,
   PeersDecideRequestInput,
   PeersListRequestsResult,
+  PeersMaintenanceListResult,
+  PeersSetMaintenanceGrantInput,
   PeerSummary,
 } from "./ws";
 import { Schema } from "effect";
@@ -1795,6 +1797,9 @@ export interface NativeApi {
     listRequests: () => Promise<PeersListRequestsResult>;
     acceptRequest: (input: PeersDecideRequestInput) => Promise<void>;
     declineRequest: (input: PeersDecideRequestInput) => Promise<void>;
+    /** Computers with a bridge session into this one and their "may update" grant (UPD-31). */
+    maintenanceList: () => Promise<PeersMaintenanceListResult>;
+    setMaintenanceGrant: (input: PeersSetMaintenanceGrantInput) => Promise<void>;
   };
   coordination?: {
     list: (input?: ThreadCoordinationListInput) => Promise<ThreadCoordinationListResult>;

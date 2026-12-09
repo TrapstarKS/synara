@@ -1514,5 +1514,12 @@
   "devicesRequestDeclineConfirm": "Decline {{name}}?\nIt won't be paired, and its later requests are refused until you add it with its pairing link.",
   "devicesRequestAccepted": "{{name}} accepted",
   "devicesRequestDeclined": "{{name}} declined",
-  "devicesRequestFailed": "Couldn't answer the pairing request"
+  "devicesRequestFailed": "Couldn't answer the pairing request",
+  "devicesMaintenanceSection": "Can update this computer",
+  "devicesMaintenanceAllowedUntil": "Allowed until {{date}}",
+  "devicesMaintenanceNotAllowed": "Not allowed. Turn on to let it update Synara here for 30 days.",
+  "devicesMaintenanceToggle": "Let {{name}} update this computer",
+  "devicesMaintenanceGranted": "{{name}} can update this computer for 30 days",
+  "devicesMaintenanceRevoked": "{{name}} can no longer update this computer",
+  "devicesMaintenanceFailed": "Couldn't change the update permission"
 }

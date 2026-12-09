@@ -25,6 +25,7 @@ let directory: string;
 let server: http.Server | undefined;
 let requests: Array<{ method: string; url: string; body: unknown }>;
 let peers: Array<Record<string, unknown>>;
+let devices: Array<Record<string, unknown>>;
 
 beforeEach(async () => {
   directory = await fs.mkdtemp(path.join(os.tmpdir(), "peers-rpc-"));
@@ -42,6 +43,31 @@ beforeEach(async () => {
       bridgeToken: "fake-bridge-token",
     },
     { id: "", name: "broken" },
+  ];
+  const future = Date.now() + 86_400_000;
+  devices = [
+    { id: "phone-1", kind: "phone", name: "Phone", expiresAt: future, push: true },
+    {
+      id: "bridge-1",
+      kind: "peer",
+      name: "Studio Mac",
+      expiresAt: future,
+      push: false,
+      maintenanceGrant: {
+        grantedAt: Date.UTC(2026, 11, 1),
+        expiresAt: Date.UTC(2026, 11, 31),
+        grantedBy: "local",
+      },
+    },
+    { id: "bridge-2", kind: "peer", name: "Laptop", expiresAt: future, maintenanceGrant: null },
+    { id: "bridge-old", kind: "peer", name: "Old", expiresAt: Date.now() - 1 },
+    {
+      id: "bridge-3",
+      kind: "peer",
+      name: "Odd",
+      expiresAt: future,
+      maintenanceGrant: { grantedAt: "x", expiresAt: 1, grantedBy: "peer" },
+    },
   ];
 });
 
@@ -79,6 +105,11 @@ async function startFakeAdmin() {
         peer.name = body.name;
         return reply(200, { id: body.id, name: body.name });
       }
+      if (req.method === "GET" && req.url === "/devices") return reply(200, { devices });
+      if (req.method === "POST" && req.url?.startsWith("/maintenance-grant/"))
+        return body.id === "missing"
+          ? reply(404, { error: "Unknown computer session" })
+          : reply(200, { ok: true, grant: null });
       if (req.method === "POST" && req.url === "/peers/remove")
         return reply(200, { ok: true, revoked: true });
       if (req.method === "GET" && req.url === "/peer-requests")
@@ -243,6 +274,56 @@ describe("peers RPCs over the companion admin socket", () => {
     expect(error.code).toBe("companion-unavailable");
   });
 
+  it("lists the computers that hold a bridge session here with their update grant", async () => {
+    await startFakeAdmin();
+    const result = await run(handlers()[WS_METHODS.peersMaintenanceList]());
+    expect(result).toEqual({
+      computers: [
+        {
+          sessionId: "bridge-1",
+          name: "Studio Mac",
+          grant: {
+            grantedAt: "2026-12-01T00:00:00.000Z",
+            expiresAt: "2026-12-31T00:00:00.000Z",
+            grantedBy: "local",
+          },
+        },
+        { sessionId: "bridge-2", name: "Laptop", grant: null },
+        // A malformed grant reads as none.
+        { sessionId: "bridge-3", name: "Odd", grant: null },
+      ],
+    });
+  });
+
+  it("reports a missing companion as no computers with a reason", async () => {
+    const result = await run(handlers()[WS_METHODS.peersMaintenanceList]());
+    expect(result).toEqual({ computers: [], unavailableReason: "companion-unavailable" });
+  });
+
+  it("grants as the local owner and revokes through the admin socket", async () => {
+    await startFakeAdmin();
+    await run(
+      handlers()[WS_METHODS.peersSetMaintenanceGrant]({ sessionId: "bridge-2", granted: true }),
+    );
+    await run(
+      handlers()[WS_METHODS.peersSetMaintenanceGrant]({ sessionId: "bridge-2", granted: false }),
+    );
+    expect(requests).toEqual([
+      {
+        method: "POST",
+        url: "/maintenance-grant/grant",
+        body: { id: "bridge-2", grantedBy: "local" },
+      },
+      { method: "POST", url: "/maintenance-grant/revoke", body: { id: "bridge-2" } },
+    ]);
+    const error = await run(
+      handlers()
+        [WS_METHODS.peersSetMaintenanceGrant]({ sessionId: "missing", granted: true })
+        .pipe(Effect.flip),
+    );
+    expect(error.message).toBe("Unknown computer session");
+  });
+
   it("refuses a client-role session before reaching the companion", async () => {
     await startFakeAdmin();
     const all = handlers();
@@ -254,6 +335,8 @@ describe("peers RPCs over the companion admin socket", () => {
       all[WS_METHODS.peersListRequests](),
       all[WS_METHODS.peersAcceptRequest]({ requestId: "request-1" }),
       all[WS_METHODS.peersDeclineRequest]({ requestId: "request-1" }),
+      all[WS_METHODS.peersMaintenanceList](),
+      all[WS_METHODS.peersSetMaintenanceGrant]({ sessionId: "bridge-1", granted: true }),
     ]) {
       const error = await run(
         Effect.flip(effect as Effect.Effect<unknown, { message: string }>),

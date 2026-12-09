@@ -17,13 +17,16 @@ import {
   ACCOUNT_NAME_MAX_LENGTH,
   EnvironmentId,
   PeerPairingRequest,
+  PeerMaintenanceAccess,
   PeerSummary,
   type PeersAddInput,
   type PeersDecideRequestInput,
   type PeersListRequestsResult,
   type PeersListResult,
+  type PeersMaintenanceListResult,
   type PeersRemoveInput,
   type PeersRenameInput,
+  type PeersSetMaintenanceGrantInput,
   WS_METHODS,
   WsRpcError,
 } from "@synara/contracts";
@@ -143,6 +146,7 @@ export function makeCompanionAdmin(
 
 const isPeerSummary = Schema.is(PeerSummary);
 const isPeerPairingRequest = Schema.is(PeerPairingRequest);
+const isPeerMaintenanceAccess = Schema.is(PeerMaintenanceAccess);
 const isEnvironmentId = Schema.is(EnvironmentId);
 
 const text = (value: unknown, max: number) =>
@@ -166,6 +170,38 @@ function toPeerSummary(raw: unknown): PeerSummary | null {
         : null,
   };
   return isPeerSummary(candidate) ? candidate : null;
+}
+
+const isoFromMs = (value: unknown) =>
+  typeof value === "number" && Number.isFinite(value) ? new Date(value).toISOString() : null;
+
+/**
+ * A computer's live bridge session (`kind: peer`) from the companion's `/devices`, with its
+ * "may update this machine" grant (UPD-05). Untrusted: malformed entries and grants drop.
+ */
+function toPeerMaintenanceAccess(raw: unknown, now: number): PeerMaintenanceAccess | null {
+  if (!raw || typeof raw !== "object") return null;
+  const device = raw as Record<string, unknown>;
+  if (device.kind !== "peer") return null;
+  if (typeof device.expiresAt === "number" && device.expiresAt <= now) return null;
+  const rawGrant = device.maintenanceGrant as Record<string, unknown> | null | undefined;
+  const grant =
+    rawGrant && typeof rawGrant === "object"
+      ? {
+          grantedAt: isoFromMs(rawGrant.grantedAt),
+          expiresAt: isoFromMs(rawGrant.expiresAt),
+          grantedBy: rawGrant.grantedBy,
+        }
+      : null;
+  const candidate = {
+    sessionId: device.id,
+    name: text(device.name, ACCOUNT_NAME_MAX_LENGTH) ?? text(device.id, ACCOUNT_NAME_MAX_LENGTH),
+    grant,
+  };
+  if (isPeerMaintenanceAccess(candidate)) return candidate;
+  // A malformed grant reads as none; the computer itself stays listed.
+  const withoutGrant = { ...candidate, grant: null };
+  return isPeerMaintenanceAccess(withoutGrant) ? withoutGrant : null;
 }
 
 function expectOk(response: AdminResponse): Record<string, unknown> {
@@ -302,5 +338,34 @@ export function makePeersRpcHandlers({ admin }: { readonly admin: CompanionAdmin
         // The companion drops the request and tombstones the computer.
         expectOk(await admin.request("POST", "/peer-requests/decline", { id: input.requestId }));
       }, "Failed to decline the pairing request"),
+    [WS_METHODS.peersMaintenanceList]: () =>
+      ownerPeersRpc(async (): Promise<PeersMaintenanceListResult> => {
+        let data: Record<string, unknown>;
+        try {
+          data = expectOk(await admin.request("GET", "/devices"));
+        } catch (error) {
+          if (error instanceof CompanionUnavailable)
+            return { computers: [], unavailableReason: "companion-unavailable" };
+          throw error;
+        }
+        const now = Date.now();
+        return {
+          computers: (Array.isArray(data.devices) ? data.devices : []).flatMap((device) => {
+            const access = toPeerMaintenanceAccess(device, now);
+            return access ? [access] : [];
+          }),
+        };
+      }, "Failed to list computers"),
+    // Granted on this computer (the target) by its owner, never through the peer scope.
+    [WS_METHODS.peersSetMaintenanceGrant]: (input: PeersSetMaintenanceGrantInput) =>
+      ownerPeersRpc(async (): Promise<void> => {
+        await expectOk(
+          await admin.request(
+            "POST",
+            input.granted ? "/maintenance-grant/grant" : "/maintenance-grant/revoke",
+            input.granted ? { id: input.sessionId, grantedBy: "local" } : { id: input.sessionId },
+          ),
+        );
+      }, "Failed to change the update permission"),
   };
 }

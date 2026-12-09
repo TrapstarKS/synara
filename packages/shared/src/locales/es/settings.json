@@ -1458,5 +1458,12 @@
   "devicesRequestDeclineConfirm": "¿Rechazar {{name}}?\nNo se vinculará y sus próximas solicitudes se rechazarán hasta que lo añadas con su enlace de vinculación.",
   "devicesRequestAccepted": "{{name}} aceptado",
   "devicesRequestDeclined": "{{name}} rechazado",
-  "devicesRequestFailed": "No se pudo responder a la solicitud de vinculación"
+  "devicesRequestFailed": "No se pudo responder a la solicitud de vinculación",
+  "devicesMaintenanceSection": "Pueden actualizar esta computadora",
+  "devicesMaintenanceAllowedUntil": "Permitido hasta el {{date}}",
+  "devicesMaintenanceNotAllowed": "No permitido. Actívalo para que actualice Synara aquí durante 30 días.",
+  "devicesMaintenanceToggle": "Permitir que {{name}} actualice esta computadora",
+  "devicesMaintenanceGranted": "{{name}} puede actualizar esta computadora durante 30 días",
+  "devicesMaintenanceRevoked": "{{name}} ya no puede actualizar esta computadora",
+  "devicesMaintenanceFailed": "No se pudo cambiar el permiso de actualización"
 }
