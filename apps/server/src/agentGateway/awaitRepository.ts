@@ -35,6 +35,9 @@ export interface PinnedWaitScope {
   // row when appending to an existing wait for this caller turn.
   readonly waitId?: string;
   readonly requestJson?: string;
+  // D6: an explicit until=all call joined to an existing until=any wait
+  // promotes the saved row to all instead of being silently narrowed.
+  readonly promoteUntilAll?: boolean;
 }
 
 export interface RegisterPinnedWaitInput extends PinnedWaitScope {
@@ -138,6 +141,11 @@ export const makeAwaitRepository = Effect.gen(function* () {
           ? [...(yield* decodeStoredTargets(existing.targetsJson))]
           : [];
         const originalCount = targets.length;
+        let requestJson = existing?.requestJson;
+        if (existing && input.promoteUntilAll) {
+          const { until, ...rest } = JSON.parse(existing.requestJson) as Record<string, unknown>;
+          if (until === "any") requestJson = canonicalJson(rest);
+        }
         const keys = new Set(targets.map((target) => pinKey(target.pin)));
         for (const target of incoming) {
           const key = pinKey(target.pin);
@@ -155,7 +163,8 @@ export const makeAwaitRepository = Effect.gen(function* () {
         }
         // Exact replays never reopen settled rows or refresh frozen results,
         // metadata, or the watermark used to detect revocation.
-        if (existing && targets.length === originalCount) return existing;
+        if (existing && targets.length === originalCount && requestJson === existing.requestJson)
+          return existing;
         if (existing && existing.state !== "waiting") {
           return yield* Effect.fail(
             new GatewayToolError(
@@ -189,7 +198,8 @@ export const makeAwaitRepository = Effect.gen(function* () {
         yield* assertAcyclic(input.callerThreadId, targetsJson);
         // Preserve explicit request bytes so its exact replay remains valid
         // after automatic delegations join the same eventual continuation.
-        yield* sql`UPDATE agent_gateway_waits SET targets_json = ${targetsJson}
+        yield* sql`UPDATE agent_gateway_waits SET targets_json = ${targetsJson},
+            request_json = ${requestJson}
           WHERE wait_id = ${existing.waitId} AND state = 'waiting'
             AND targets_json = ${existing.targetsJson}`;
         return (yield* getById(existing.waitId))!;

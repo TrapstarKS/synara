@@ -338,7 +338,16 @@ export const makeAwaitThreads = (input: {
           let row = yield* repository.getByScope(context.callerThreadId, callerTurnId);
           if (row && row.requestJson !== requestJson && awaitIsAuto(row.requestJson)) {
             // Synara already armed an implicit wait for this turn's children; join it
-            // instead of conflicting so the orchestrator is woken once.
+            // instead of conflicting so the orchestrator is woken once (D6).
+            const autoAny = awaitUntilAny(row.requestJson);
+            if (request.until === "any" && !autoAny) {
+              return yield* Effect.fail(
+                new GatewayToolError(
+                  "idempotency_conflict",
+                  "This turn already waits for all of these threads; omit until or use until=all.",
+                ),
+              );
+            }
             const pins = yield* Effect.forEach(request.threadIds, (threadId, index) =>
               pinTarget({ threadId, runId: request.runIds?.[index] ?? null }),
             );
@@ -348,6 +357,7 @@ export const makeAwaitThreads = (input: {
               registeredSequence: row.registeredSequence,
               createdAt: row.createdAt,
               pins,
+              promoteUntilAll: request.until !== "any" && autoAny,
             });
           }
           if (row && row.requestJson !== requestJson && !awaitIsAuto(row.requestJson)) {
