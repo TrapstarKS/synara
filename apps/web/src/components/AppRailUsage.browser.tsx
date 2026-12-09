@@ -29,6 +29,7 @@ vi.mock("~/nativeApi", async (importOriginal) => ({
 }));
 
 import { serverQueryKeys, setProviderUsageQueryData } from "~/lib/serverReactQuery";
+import { USAGE_RESERVE_MEMORY_STORAGE_KEY } from "~/lib/usageReserveMemory";
 
 import { AppRailUsage } from "./AppRailUsage";
 import { ProviderUsageSettingsPanel } from "./settings/ProviderUsageSettingsPanel";
@@ -116,6 +117,7 @@ describe("AppRailUsage", () => {
     settings.railUsageProviders = ["codex"];
     settings.railUsageInstanceIds = null;
     updateSettings.mockReset().mockImplementation((patch) => Object.assign(settings, patch));
+    localStorage.removeItem(USAGE_RESERVE_MEMORY_STORAGE_KEY);
   });
 
   afterEach(() => vi.unstubAllGlobals());
@@ -370,6 +372,32 @@ describe("AppRailUsage", () => {
     const fills = button.element().querySelectorAll("circle[stroke-dasharray]");
     expect(fills).toHaveLength(1);
     expect(fills[0]?.getAttribute("stroke-dasharray")).toBe("65 100");
+  });
+
+  it("keeps the reserve the ring saw and shows it beside a later deficit", async () => {
+    settings.railUsageWindow = "weekly";
+    // 21h left of a week: 87.5% elapsed, so 84% used is a 3.5% reserve and 95% a 7.5% deficit.
+    const resetsAt = new Date(Date.now() + 21 * 60 * 60 * 1000).toISOString();
+    const snapshotAt = (usedPercent: number): ServerProviderUsageSnapshot => ({
+      provider: "codex",
+      updatedAt: "2026-10-02T12:00:00.000Z",
+      status: "ok",
+      source: "test",
+      limits: [{ window: "Weekly", usedPercent, windowDurationMins: 10_080, resetsAt }],
+      usageLines: [],
+    });
+    const { client } = await renderAccounts([snapshotAt(84)]);
+    const button = page.getByRole("button", { name: /^Codex usage:/ });
+    await expect.element(button).toBeVisible();
+    // Recorded by the ring alone, before any card opens.
+    await expect
+      .poll(() => localStorage.getItem(USAGE_RESERVE_MEMORY_STORAGE_KEY))
+      .toContain('"peakPercent":3.5');
+
+    setProviderUsageQueryData(client, [snapshotAt(95)]);
+    await userEvent.hover(button);
+    await expect.element(page.getByText("7.5% in deficit")).toBeVisible();
+    await expect.element(page.getByText("reached 3.5% in reserve")).toBeVisible();
   });
 
   it("keeps an empty track for an exhausted window without drawing a remaining arc", async () => {

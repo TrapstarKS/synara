@@ -1155,6 +1155,7 @@
   "usageDurationUnderMinute": "<1 min",
   "usageDeficit": "{{percent}}% de déficit",
   "usageReserve": "{{percent}}% de reserva",
+  "usagePeakReserve": "llegó a {{percent}}% de reserva",
   "usageRunsOut": "Se agota en {{duration}}",
   "usageLastsUntilReset": "Dura hasta el restablecimiento",
   "usageLimitReached": "Límite alcanzado",
