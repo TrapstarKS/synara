@@ -6,7 +6,7 @@ import { vi } from "vitest";
 import { AuthError } from "./auth/Services/ServerAuth";
 import { RemoteSessionRegistry } from "./remoteSessions/sessionRegistry";
 import { CurrentWsSessionRole } from "./wsConnectionSessions";
-import { projectProviderStatusesForWsSession } from "./wsOwnerOnly";
+import { projectProviderStatusesForWsSession, requireOwnerForProviderUpdate } from "./wsOwnerOnly";
 import {
   authenticateRpcWebSocketUpgrade,
   authorizeDeviceFrameWebSocketUpgrade,
@@ -17,6 +17,23 @@ it("reserves external MCP management for owner sessions", () => {
   assert.isTrue(canManageExternalMcp("owner"));
   assert.isFalse(canManageExternalMcp("client"));
 });
+
+it.effect("reserves provider updates for owner sessions", () =>
+  Effect.gen(function* () {
+    const guard = requireOwnerForProviderUpdate({ provider: "codex" });
+    yield* guard.pipe(Effect.provideService(CurrentWsSessionRole, "owner"));
+    for (const role of ["peer", "client"] as const) {
+      const error = yield* Effect.flip(
+        guard.pipe(Effect.provideService(CurrentWsSessionRole, role)),
+      );
+      assert.strictEqual(error._tag, "ServerProviderUpdateError");
+      assert.strictEqual(error.provider, "codex");
+      assert.include(error.reason, "Owner authorization");
+    }
+    // A connection without a registered session keeps the default `client` role.
+    assert.strictEqual((yield* Effect.flip(guard))._tag, "ServerProviderUpdateError");
+  }),
+);
 
 it.effect("reserves provider account labels for owner sessions", () =>
   Effect.gen(function* () {
