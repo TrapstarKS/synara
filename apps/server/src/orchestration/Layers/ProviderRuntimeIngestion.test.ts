@@ -607,6 +607,8 @@ describe("ProviderRuntimeIngestion", () => {
       queuedTurnPromotions,
       serverSettings,
       readProjectedThread,
+      repeatedFailureSuspicion: (threadId = ThreadId.makeUnsafe("thread-1")) =>
+        Effect.runPromise(ingestion.repeatedFailureSuspicion(threadId)),
     };
   }
 
@@ -12603,6 +12605,87 @@ describe("ProviderRuntimeIngestion", () => {
       await harness.drain();
       expect(await projectedMessage(harness, "assistant:empty-item")).toBeUndefined();
       expect(await engineMessage(harness, "assistant:empty-item")).toBeUndefined();
+    });
+  });
+
+  describe("repeated failure tracking", () => {
+    const threadId = asThreadId("thread-1");
+
+    async function emitFailures(
+      harness: Awaited<ReturnType<typeof createHarness>>,
+      provider: "codex" | "claudeAgent",
+      turnId: TurnId,
+      count: number,
+    ) {
+      const base = { provider, threadId, turnId, createdAt: new Date().toISOString() } as const;
+      harness.emit({ ...base, type: "turn.started", eventId: asEventId(`${turnId}-start`) });
+      for (let attempt = 0; attempt < count; attempt += 1) {
+        harness.emit({
+          ...base,
+          type: "item.completed",
+          eventId: asEventId(`${turnId}-fail-${attempt}`),
+          itemId: asItemId(`${turnId}-cmd-${attempt}`),
+          payload: {
+            itemType: "command_execution",
+            status: "failed",
+            title: "Ran command",
+            detail: "bun run test",
+            data: { item: { aggregatedOutput: `FAIL after ${attempt + 12}ms` } },
+          },
+        });
+      }
+      await harness.drain();
+    }
+
+    it("marks suspicion after 3 identical failures", async () => {
+      const harness = await createHarness();
+      const turnId = asTurnId("repeat-turn");
+      await emitFailures(harness, "codex", turnId, 2);
+      expect(await harness.repeatedFailureSuspicion(threadId)).toBeNull();
+      harness.emit({
+        provider: "codex",
+        threadId,
+        turnId,
+        createdAt: new Date().toISOString(),
+        type: "item.completed",
+        eventId: asEventId("repeat-turn-fail-third"),
+        itemId: asItemId("repeat-turn-cmd-third"),
+        payload: {
+          itemType: "command_execution",
+          status: "failed",
+          title: "Ran command",
+          detail: "bun run test",
+          data: { item: { aggregatedOutput: "FAIL after 99ms" } },
+        },
+      });
+      await harness.drain();
+      expect(await harness.repeatedFailureSuspicion(threadId)).toMatchObject({ turnId, count: 3 });
+    });
+
+    it("clears at turn end", async () => {
+      const harness = await createHarness();
+      const turnId = asTurnId("repeat-end-turn");
+      await emitFailures(harness, "codex", turnId, 3);
+      expect(await harness.repeatedFailureSuspicion(threadId)).not.toBeNull();
+      harness.emit({
+        provider: "codex",
+        threadId,
+        turnId,
+        createdAt: new Date().toISOString(),
+        type: "turn.completed",
+        eventId: asEventId("repeat-end-turn-done"),
+        payload: { state: "completed" },
+      });
+      await harness.drain();
+      expect(await harness.repeatedFailureSuspicion(threadId)).toBeNull();
+    });
+
+    it("ignores claude", async () => {
+      const harness = await createHarness({
+        parentModelSelection: { provider: "claudeAgent", model: "claude-sonnet-4-5" },
+      });
+      await emitFailures(harness, "claudeAgent", asTurnId("repeat-claude-turn"), 3);
+      expect(await harness.repeatedFailureSuspicion(threadId)).toBeNull();
     });
   });
 });
