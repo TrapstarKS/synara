@@ -2840,6 +2840,14 @@ export const makeProjectAgentService = Effect.gen(function* () {
           fail("Hub settings changed. Reload the hub config and retry.", "conflict"),
         );
       }
+      // A coordinator target goes through configure's coordinatorModelChanged
+      // block, the same rebind-with-transcript path as Settings; with a turn in
+      // flight it takes effect on the next turn. Check the provider before the
+      // rename so a disabled or missing provider fails the proposal with
+      // nothing applied and the old model kept.
+      if (patch.coordinatorTarget !== undefined) {
+        yield* assertCoordinatorProviderUsable(patch.coordinatorTarget.provider);
+      }
       const user = { kind: "user" } as const;
       if (patch.name !== undefined) {
         yield* orchestrationEngine
