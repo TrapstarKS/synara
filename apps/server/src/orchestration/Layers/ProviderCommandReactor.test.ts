@@ -13470,6 +13470,79 @@ describe("ProviderCommandReactor", () => {
     );
   });
 
+  it("forwards trapFastMode to the provider turn, explicit or from the thread", async () => {
+    const harness = await createHarness();
+    const now = new Date().toISOString();
+    const startTurn = (id: string, trapFastMode?: boolean) =>
+      Effect.runPromise(
+        harness.engine.dispatch({
+          type: "thread.turn.start",
+          commandId: CommandId.makeUnsafe(`cmd-${id}`),
+          threadId: ThreadId.makeUnsafe("thread-1"),
+          message: { messageId: asMessageId(id), role: "user", text: id, attachments: [] },
+          ...(trapFastMode !== undefined ? { trapFastMode } : {}),
+          runtimeMode: "approval-required",
+          interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+          createdAt: now,
+        }),
+      );
+    const sentTrapFastMode = (index: number) =>
+      (harness.sendTurn.mock.calls[index]?.[0] as { trapFastMode?: boolean } | undefined)
+        ?.trapFastMode;
+
+    await startTurn("trapfast-off");
+    await waitFor(() => harness.sendTurn.mock.calls.length === 1);
+    expect(sentTrapFastMode(0)).toBeUndefined();
+
+    await harness.drain();
+    await startTurn("trapfast-explicit", true);
+    await waitFor(() => harness.sendTurn.mock.calls.length === 2);
+    expect(sentTrapFastMode(1)).toBe(true);
+
+    await harness.drain();
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.meta.update",
+        commandId: CommandId.makeUnsafe("cmd-trapfast-thread-on"),
+        threadId: ThreadId.makeUnsafe("thread-1"),
+        trapFastMode: true,
+      }),
+    );
+    await startTurn("trapfast-thread");
+    await waitFor(() => harness.sendTurn.mock.calls.length === 3);
+    expect(sentTrapFastMode(2)).toBe(true);
+  });
+
+  it("rejects an input near the provider max when the TrapFast block cannot fit", async () => {
+    const harness = await createHarness();
+    const now = new Date().toISOString();
+    const text = "x".repeat(PROVIDER_SEND_TURN_MAX_INPUT_CHARS - 1_000);
+    const startTurn = (id: string, trapFastMode: boolean) =>
+      Effect.runPromise(
+        harness.engine.dispatch({
+          type: "thread.turn.start",
+          commandId: CommandId.makeUnsafe(`cmd-${id}`),
+          threadId: ThreadId.makeUnsafe("thread-1"),
+          message: { messageId: asMessageId(id), role: "user", text, attachments: [] },
+          trapFastMode,
+          runtimeMode: "approval-required",
+          interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+          createdAt: now,
+        }),
+      );
+
+    await startTurn("near-max-trapfast-on", true);
+    await waitFor(async () => (await readHarnessThread(harness))?.session?.status === "error");
+    expect(harness.sendTurn).not.toHaveBeenCalled();
+    expect((await readHarnessThread(harness))?.session?.lastError).toContain("too long");
+
+    await startTurn("near-max-trapfast-off", false);
+    await waitFor(() => harness.sendTurn.mock.calls.length === 1);
+    expect((harness.sendTurn.mock.calls[0]?.[0] as { input?: string } | undefined)?.input).toBe(
+      text,
+    );
+  });
+
   it.each([
     { startBehavior: undefined, objective: "Finish the complete implementation", visible: false },
     { startBehavior: "start-with-message" as const, objective: "clear", visible: true },
