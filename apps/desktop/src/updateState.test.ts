@@ -1,6 +1,7 @@
 // Verifies updater version-lane admission and progress/recovery behavior.
 import { describe, expect, it } from "vitest";
 import type { DesktopUpdateState } from "@synara/contracts";
+import { desktopUpdateChannel } from "@synara/shared/desktopIdentity";
 
 import {
   canCheckForDesktopUpdates,
@@ -243,6 +244,20 @@ describe("isUpdateVersionAllowedForFlavor", () => {
       expect(isUpdateVersionAllowedForFlavor("nightly-build", "canary")).toBe(true);
     },
   );
+});
+
+describe("Stable/Beta update feed isolation", () => {
+  it.each(["production", "canary", "development"] as const)(
+    "%s never subscribes to the beta*.yml or remote*.yml feed",
+    (flavor) => {
+      expect(desktopUpdateChannel(flavor)).not.toMatch(/^(beta|remote)/);
+    },
+  );
+
+  it.each(["beta", "remote"] as const)("%s reads only its own feed", (flavor) => {
+    expect(desktopUpdateChannel(flavor)).toBe(flavor);
+    expect(isUpdateVersionAllowedForFlavor(`0.9.0-${flavor}.1`, "production")).toBe(false);
+  });
 });
 
 describe("getAutoUpdateDisabledReason", () => {

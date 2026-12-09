@@ -2,6 +2,7 @@
 // Layer: Server RPC admission tests, including busy and failed idleness reads.
 import { Effect } from "effect";
 import {
+  type DesktopUpdateState,
   ThreadId,
   TurnId,
   type ProviderSession,
@@ -481,6 +482,36 @@ describe("desktop updater RPC authorization", () => {
       ),
     );
     expect(same).toMatchObject({ accepted: true });
+  });
+
+  it("refuses a Stable caller on a Beta host using the host's reported flavor", async () => {
+    vi.mocked(requestDesktopUpdate).mockResolvedValueOnce({
+      accepted: true,
+      status: {
+        supported: true,
+        state: { flavor: "beta" } as DesktopUpdateState,
+        busy: false,
+        message: null,
+      },
+    });
+    const handlers = makeDesktopUpdateRpcHandlers(Effect.succeed({ busy: false }));
+    const error = await Effect.runPromise(
+      Effect.flip(
+        provideWsConnectionSession(
+          handlers.action({
+            action: "install",
+            confirmRestart: true,
+            expectedVersion: "1.0.1",
+            callerFlavor: "production",
+          }),
+          ownerSession,
+        ),
+      ),
+    );
+    expect(error).toMatchObject({ _tag: "WsRpcError", code: "flavor_mismatch" });
+    expect(vi.mocked(requestDesktopUpdate).mock.calls.map(([request]) => request.action)).toEqual([
+      "status",
+    ]);
   });
 
   it.each(["not_newer", "already_updating"] as const)(
