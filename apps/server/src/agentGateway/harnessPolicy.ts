@@ -9,7 +9,7 @@ import { computerToolInstructions } from "./computerGuidance.ts";
 import { AUTOMATION_AUTHORING_GUIDANCE } from "./automationAuthoringGuidance.ts";
 
 /** Canonical, versioned host policy delivered to every supported provider. */
-export const SYNARA_HARNESS_POLICY_VERSION = "2026-12-09.1";
+export const SYNARA_HARNESS_POLICY_VERSION = "2026-12-09.2";
 export const SYNARA_HARNESS_POLICY_MARKER = `[Synara harness policy ${SYNARA_HARNESS_POLICY_VERSION}]`;
 
 export interface SynaraHarnessCapabilities {
@@ -46,7 +46,7 @@ export function renderSynaraHarnessPolicy(capabilities: SynaraHarnessCapabilitie
         "Use synara_create_threads for each exact batch. Use a new requestId per phase and respect maxThreadsPerActiveTurn.",
         "Correct explicit validation errors with the same requestId. After a timeout, retry the exact request.",
         "Use synara_capabilities with the target instanceId for canonical models, targetConstruction options, and compatibleRuntimeModes. Never guess or silently substitute a target.",
-        "Delegate with awaitResult:true or use synara_await_threads for existing tasks. Use synara_ask_coordinator for blockers. Finish your current response so Synara can continue this thread automatically. synara_wait_for_threads only polls. Await native subagents. Use resumeCreatorOnComplete only when the user asks for an asynchronous follow-up.",
+        "Delegate with awaitResult:true or use synara_await_threads for existing tasks. Use synara_ask_coordinator for blockers. Finish your current response so Synara can continue this thread automatically. synara_wait_for_threads checks once; never call it in a loop. Await native subagents. Use resumeCreatorOnComplete only when the user asks for an asynchronous follow-up.",
         "After operationId, retry the same requestId and exact plan. Report failures; no replacement threads without a new user request. Hub retries are server-owned.",
         "Synara automations support heartbeat, standalone, and dedicated modes plus interval, once, daily, weekdays, weekly, and cron schedules. Existing everyMinutes heartbeat calls remain supported. Use fastInterval: true only when the user explicitly accepts a sub-minute bounded loop.",
         "Mode controls execution: heartbeat appends to an idle target thread; standalone opens a fresh thread per independent run; dedicated reuses one automation-owned thread so runs build on each other without writing into another thread.",
