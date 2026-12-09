@@ -1156,6 +1156,8 @@ function makeHarnessLayer(
       insert: () => Effect.succeed(false),
       listPending: () => Effect.succeed([]),
       markConsumed: () => Effect.succeed([]),
+      claim: () => Effect.succeed(""),
+      settle: () => Effect.void,
     },
     reserve: (input: {
       operationId: string;
