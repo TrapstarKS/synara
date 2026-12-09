@@ -1076,5 +1076,9 @@
   "childThreadsWorking_one": "{{count}} en curso",
   "childThreadsWorking_other": "{{count}} en curso",
   "childThreadsDoneCount_one": "+{{count}} terminada",
-  "childThreadsDoneCount_other": "+{{count}} terminadas"
+  "childThreadsDoneCount_other": "+{{count}} terminadas",
+  "desktopUpdate_waitingForAgents_one": "La actualización espera a que termine {{count}} agente",
+  "desktopUpdate_waitingForAgents_other": "La actualización espera a que terminen {{count}} agentes",
+  "desktopUpdate_waitingForAgentsUnknown": "La actualización espera a que terminen los agentes en curso",
+  "desktopUpdate_restartNow": "Reiniciar ahora"
 }

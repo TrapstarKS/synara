@@ -406,6 +406,7 @@ import {
   shouldShowDesktopInterfaceUpdate,
   shouldToastDesktopUpdateActionResult,
 } from "./desktopUpdate.logic";
+import { useDesktopUpdateInstallWhenIdle } from "../hooks/useDesktopUpdateInstallWhenIdle";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "./ui/alert";
 import { Button } from "./ui/button";
 import { Popover, PopoverPopup } from "./ui/popover";
@@ -7900,6 +7901,65 @@ export default function Sidebar() {
     ],
   );
 
+  const installDesktopUpdateNow = useCallback(() => {
+    const bridge = window.desktopBridge;
+    if (!bridge) return;
+    setInstallingDesktopUpdate(true);
+    persistAppStateNow();
+    const preparationToastId = isMacNavigatorPlatform()
+      ? toastManager.add({
+          type: "loading",
+          title: `${t("workspace:desktopUpdate_preparingUpdate")}…`,
+          timeout: 0,
+        })
+      : null;
+    void bridge
+      .installUpdate()
+      .then((result) => {
+        setDesktopUpdateState(result.state);
+        if (!isDesktopUpdateInstallInFlight(result)) {
+          setInstallingDesktopUpdate(false);
+        }
+        const alreadyCurrentNotice = getDesktopUpdateAlreadyCurrentNotice(result);
+        if (alreadyCurrentNotice) {
+          toastManager.add({
+            type: "info",
+            title: t("git:providerUpdates_unchanged"),
+            description: alreadyCurrentNotice,
+          });
+          return;
+        }
+        if (!shouldToastDesktopUpdateActionResult(result)) return;
+        const actionError = getDesktopUpdateActionError(result);
+        if (!actionError) return;
+        surfaceDesktopUpdateError({
+          title: t("workspace:desktopUpdate_couldNotInstallUpdate"),
+          description: actionError,
+          state: result.state,
+        });
+      })
+      .catch((error) => {
+        setInstallingDesktopUpdate(false);
+        surfaceDesktopUpdateError({
+          title: t("workspace:desktopUpdate_couldNotInstallUpdate"),
+          description:
+            error instanceof Error ? error.message : t("workspace:desktopUpdate_unexpectedError"),
+          state: desktopUpdateState,
+        });
+      })
+      .finally(() => {
+        if (preparationToastId !== null) toastManager.close(preparationToastId);
+      });
+  }, [desktopUpdateState, setDesktopUpdateState, surfaceDesktopUpdateError, t]);
+  const desktopUpdateInstallWhenIdle = useDesktopUpdateInstallWhenIdle(installDesktopUpdateNow);
+  const {
+    cancel: cancelDesktopUpdateInstallWhenIdle,
+    requestInstall: requestDesktopUpdateInstall,
+  } = desktopUpdateInstallWhenIdle;
+  useEffect(() => {
+    if (desktopUpdateButtonAction !== "install") cancelDesktopUpdateInstallWhenIdle();
+  }, [cancelDesktopUpdateInstallWhenIdle, desktopUpdateButtonAction]);
+
   const handleDesktopUpdateButtonClick = useCallback(() => {
     const bridge = window.desktopBridge;
     if (!bridge || !desktopUpdateState) return;
@@ -8014,57 +8074,17 @@ export default function Sidebar() {
     }
 
     if (desktopUpdateButtonAction === "install") {
+      // Hold the latch while the server answers; busy work defers the restart until idle.
       setInstallingDesktopUpdate(true);
-      persistAppStateNow();
-      const preparationToastId = isMacNavigatorPlatform()
-        ? toastManager.add({
-            type: "loading",
-            title: `${t("workspace:desktopUpdate_preparingUpdate")}…`,
-            timeout: 0,
-          })
-        : null;
-      void bridge
-        .installUpdate()
-        .then((result) => {
-          setDesktopUpdateState(result.state);
-          if (!isDesktopUpdateInstallInFlight(result)) {
-            setInstallingDesktopUpdate(false);
-          }
-          const alreadyCurrentNotice = getDesktopUpdateAlreadyCurrentNotice(result);
-          if (alreadyCurrentNotice) {
-            toastManager.add({
-              type: "info",
-              title: t("git:providerUpdates_unchanged"),
-              description: alreadyCurrentNotice,
-            });
-            return;
-          }
-          if (!shouldToastDesktopUpdateActionResult(result)) return;
-          const actionError = getDesktopUpdateActionError(result);
-          if (!actionError) return;
-          surfaceDesktopUpdateError({
-            title: t("workspace:desktopUpdate_couldNotInstallUpdate"),
-            description: actionError,
-            state: result.state,
-          });
-        })
-        .catch((error) => {
-          setInstallingDesktopUpdate(false);
-          surfaceDesktopUpdateError({
-            title: t("workspace:desktopUpdate_couldNotInstallUpdate"),
-            description:
-              error instanceof Error ? error.message : t("workspace:desktopUpdate_unexpectedError"),
-            state: desktopUpdateState,
-          });
-        })
-        .finally(() => {
-          if (preparationToastId !== null) toastManager.close(preparationToastId);
-        });
+      void requestDesktopUpdateInstall().then((waiting) => {
+        if (waiting) setInstallingDesktopUpdate(false);
+      });
     }
   }, [
     desktopUpdateButtonAction,
     desktopUpdateButtonDisabled,
     desktopUpdateState,
+    requestDesktopUpdateInstall,
     setDesktopUpdateState,
     surfaceDesktopUpdateError,
     t,
@@ -8448,6 +8468,8 @@ export default function Sidebar() {
             state={desktopUpdateState}
             installing={installingDesktopUpdate}
             onClick={handleDesktopUpdateButtonClick}
+            waitingForAgents={desktopUpdateInstallWhenIdle.waitingForAgents}
+            onRestartNow={desktopUpdateInstallWhenIdle.restartNow}
           />
         ) : null}
         {showInterfaceUpdate && desktopUpdateState ? (
