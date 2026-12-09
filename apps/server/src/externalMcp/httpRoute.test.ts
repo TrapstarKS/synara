@@ -462,6 +462,54 @@ describe("externalMcpRouteLayer", () => {
     });
   });
 
+  // The runtime identity challenge stays reachable on purpose; see the first test.
+  const gatedRoutes = [
+    ["POST", "/mcp/external"],
+    ["GET", "/mcp/external"],
+    ["DELETE", "/mcp/external"],
+    ["GET", "/api/mcp/external/integrations"],
+    ["POST", "/api/mcp/external/integrations"],
+    ["POST", "/api/mcp/external/integrations/revoke"],
+    ["POST", "/api/mcp/external/integrations/pairing"],
+    ["POST", "/api/mcp/external/pair"],
+  ] as const;
+
+  it.each([
+    ["a public URL is configured", { publicUrl: new URL("https://synara.example.test") }],
+    ["the host is not loopback", { host: "192.168.1.20" }],
+  ])("returns 404 on every external route when %s", async (_label, config) => {
+    await withExternalMcpServer(config, async ({ origin, handledBodies }) => {
+      for (const [method, path] of gatedRoutes) {
+        const response = await fetch(`${origin}${path}`, {
+          method,
+          headers: {
+            Authorization: `Bearer ${EXTERNAL_TOKEN}`,
+            "Content-Type": "application/json",
+            Origin: origin,
+          },
+          ...(method === "POST" ? { body: "{}" } : {}),
+        });
+        expect({ method, path, status: response.status }).toEqual({ method, path, status: 404 });
+      }
+      expect(handledBodies).toHaveLength(0);
+    });
+  });
+
+  it.each(["GET", "DELETE"])(
+    "answers %s on the MCP endpoint with 405 and Allow: POST",
+    async (method) => {
+      await withExternalMcpServer({}, async ({ origin, handledBodies }) => {
+        const response = await fetch(`${origin}/mcp/external`, {
+          method,
+          headers: { Authorization: `Bearer ${EXTERNAL_TOKEN}` },
+        });
+        expect(response.status).toBe(405);
+        expect(response.headers.get("allow")).toBe("POST");
+        expect(handledBodies).toHaveLength(0);
+      });
+    },
+  );
+
   it("requires a trusted origin for cookie-authenticated owner mutations", async () => {
     await withExternalMcpServer({}, async ({ origin }) => {
       const body = JSON.stringify({ integrationId: "integration-route-test" });
