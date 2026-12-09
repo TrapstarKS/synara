@@ -3,7 +3,8 @@
 //          with their state, adding a peer by pairing code or link, and removing one (the
 //          server revokes the peer's access and keeps a tombstone).
 // Layer: Route UI component
-//          Below the computers, their threads by state (DEV-60, `DevicesThreadsSection`).
+//          Below the computers, their threads by state (DEV-60, `DevicesThreadsSection`),
+//          each block headed by its computer with the same remove handler (DEV-61).
 // Exports: DevicesPage, peersAddInputFromText, PEERS_LIST_QUERY_KEY
 
 import type { PeersAddInput, PeerSummary } from "@synara/contracts";
@@ -17,11 +18,12 @@ import {
   applyPeersList,
   registerLocalEnvironmentFromExecutionContext,
 } from "~/lib/peers/environmentRegistry";
-import { formatRelativeTimeAgo } from "~/lib/relativeTime";
+import { usePeerConnectionState } from "~/lib/peers/PeerEnvironmentSubscriptions";
 import { ensureNativeApi } from "~/nativeApi";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { toastManager } from "../ui/toast";
+import { PeerStatusText } from "./DevicesComputerHeader";
 import { DevicesThreadsSection, type DevicesThreadOpenTarget } from "./DevicesThreadsSection";
 import {
   SettingsEmptyState,
@@ -114,6 +116,7 @@ export function DevicesPage({
   };
 
   const peers = peersQuery.data?.peers ?? [];
+  const removingPeerId = removePeer.isPending ? (removePeer.variables?.id ?? null) : null;
   return (
     <RouteInsetSurface>
       <RouteSurface>
@@ -136,7 +139,7 @@ export function DevicesPage({
                     <Button
                       size="sm"
                       variant="outline"
-                      disabled={removePeer.isPending && removePeer.variables?.id === peer.id}
+                      disabled={removingPeerId === peer.id}
                       onClick={() => void confirmRemove(peer)}
                     >
                       {t("settings:devicesRemoveAction")}
@@ -156,7 +159,14 @@ export function DevicesPage({
             ) : peersQuery.isSuccess && peers.length === 0 ? (
               <SettingsEmptyState layout="status">{t("settings:devicesEmpty")}</SettingsEmptyState>
             ) : null}
-            <DevicesThreadsSection onOpenThread={onOpenThread} />
+            <DevicesThreadsSection
+              onOpenThread={onOpenThread}
+              removingPeerId={removingPeerId}
+              onRemovePeer={(environment) => {
+                const peer = peers.find((candidate) => candidate.id === environment.peerId);
+                if (peer) void confirmRemove(peer);
+              }}
+            />
             <SettingsSection title="settings:devicesAddSection">
               <SettingsListRow
                 title={t("settings:devicesAddPlaceholder")}
@@ -190,15 +200,16 @@ export function DevicesPage({
 }
 
 function PeerDescription({ peer }: { peer: PeerSummary }) {
-  const { t } = useTranslation();
-  const parts = [
-    t(peer.state === "online" ? "settings:devicesStateOnline" : "settings:devicesStateOffline"),
-    t(peer.route === "hub" ? "settings:devicesRouteHub" : "settings:devicesRouteTailnet"),
-  ];
-  if (peer.os) parts.push(peer.os);
-  if (!peer.environmentId) parts.push(t("settings:devicesNotConnectedYet"));
-  else if (peer.state === "offline" && peer.lastSeenAt) {
-    parts.push(t("settings:devicesLastSeen", { value: formatRelativeTimeAgo(peer.lastSeenAt) }));
-  }
-  return <span data-peer-state={peer.state}>{parts.join(" · ")}</span>;
+  const trackedState = usePeerConnectionState(peer.environmentId);
+  return (
+    <PeerStatusText
+      peer={{
+        os: peer.os,
+        route: peer.route,
+        state: trackedState ?? peer.state,
+        lastSeenAt: peer.lastSeenAt,
+        connected: peer.environmentId !== null,
+      }}
+    />
+  );
 }

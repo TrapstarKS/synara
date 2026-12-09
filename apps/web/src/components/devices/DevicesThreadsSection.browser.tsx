@@ -9,7 +9,9 @@ import {
   applyPeersList,
   registerLocalEnvironment,
   resetEnvironmentRegistry,
+  type PeerEnvironment,
 } from "~/lib/peers/environmentRegistry";
+import { usePeerConnectionStates } from "~/lib/peers/PeerEnvironmentSubscriptions";
 import { EMPTY_ENVIRONMENT_STATE, useStore } from "~/store";
 import type { Project, SidebarThreadSummary } from "~/types";
 import { DevicesThreadsSection, type DevicesThreadOpenTarget } from "./DevicesThreadsSection";
@@ -113,10 +115,13 @@ function seedTwoComputers() {
 }
 
 const openThread = vi.fn<(target: DevicesThreadOpenTarget) => void>();
+const removePeer = vi.fn<(peer: PeerEnvironment) => void>();
 let mounted: Awaited<ReturnType<typeof render>> | null = null;
 
 async function mount() {
-  mounted = await render(<DevicesThreadsSection onOpenThread={openThread} />);
+  mounted = await render(
+    <DevicesThreadsSection onOpenThread={openThread} onRemovePeer={removePeer} />,
+  );
   return mounted;
 }
 
@@ -139,12 +144,15 @@ describe("DevicesThreadsSection", () => {
     useStore.setState(useStore.getInitialState(), true);
     resetEnvironmentRegistry();
     openThread.mockReset();
+    removePeer.mockReset();
+    usePeerConnectionStates.setState(usePeerConnectionStates.getInitialState(), true);
   });
   afterEach(async () => {
     await mounted?.unmount();
     mounted = null;
     useStore.setState(useStore.getInitialState(), true);
     resetEnvironmentRegistry();
+    usePeerConnectionStates.setState(usePeerConnectionStates.getInitialState(), true);
     vi.restoreAllMocks();
   });
 
@@ -168,6 +176,63 @@ describe("DevicesThreadsSection", () => {
     await idleToggle.click();
     await expect.element(idleToggle).toHaveAttribute("aria-expanded", "true");
     await expect.element(local.getByText("Thread local-idle-web")).toBeVisible();
+  });
+
+  it("heads each computer with its status, counters and actions", async () => {
+    seedTwoComputers();
+    await mount();
+
+    const local = page.getByTestId("devices-computer-computer:local");
+    const studio = page.getByTestId("devices-computer-computer:Studio");
+    await expect.element(local.getByText("Online", { exact: true })).toBeVisible();
+    await expect.element(studio.getByText("Online · Hub · Windows")).toBeVisible();
+    // Counters match the shell: one working, one unseen completion on Studio.
+    await expect
+      .element(studio.getByTestId("devices-computer-count-working"))
+      .toHaveTextContent("Working 1");
+    await expect
+      .element(studio.getByTestId("devices-computer-count-unseenCompleted"))
+      .toHaveTextContent("Done, not seen 1");
+    await expect.element(studio.getByTestId("devices-computer-count-idle")).not.toBeInTheDocument();
+    await expect
+      .element(local.getByTestId("devices-computer-count-idle"))
+      .toHaveTextContent("Idle 2");
+    // This computer has no actions.
+    await expect
+      .element(local.getByRole("button", { name: /^More actions for/ }))
+      .not.toBeInTheDocument();
+
+    const writeText = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+    await page.getByRole("button", { name: "More actions for Studio" }).click();
+    await page.getByRole("menuitem", { name: "Copy ID" }).click();
+    await expect.poll(() => writeText.mock.calls).toEqual([["peer-studio"]]);
+
+    await page.getByRole("button", { name: "More actions for Studio" }).click();
+    await page.getByRole("menuitem", { name: "Remove" }).click();
+    expect(removePeer.mock.calls.map(([peer]) => peer.peerId)).toEqual(["peer-studio"]);
+  });
+
+  it("shows the tracked connection state and when the peer was last seen", async () => {
+    seedTwoComputers();
+    applyPeersList({
+      peers: [
+        {
+          id: "peer-studio",
+          name: "Studio",
+          os: null,
+          route: "tailnet",
+          environmentId: STUDIO_ENV,
+          state: "offline",
+          lastSeenAt: new Date(Date.now() - 5 * 60_000).toISOString(),
+        },
+      ],
+    });
+    usePeerConnectionStates.setState({ byEnvironmentId: { [STUDIO_ENV]: "reconnecting" } });
+    await mount();
+
+    await expect
+      .element(page.getByTestId("devices-computer-computer:Studio").getByText(/^Reconnecting…/))
+      .toHaveTextContent(/^Reconnecting… · Tailnet · Seen .+/);
   });
 
   it("filters by computer and by project", async () => {

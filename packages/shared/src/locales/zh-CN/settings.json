@@ -1457,5 +1457,9 @@
   "devicesThreadState_working": "进行中",
   "devicesThreadState_waiting": "等待中",
   "devicesThreadState_unseenCompleted": "已完成，未查看",
-  "devicesThreadState_idle": "空闲"
+  "devicesThreadState_idle": "空闲",
+  "devicesComputerCounts": "{{name}} 上的对话",
+  "devicesComputerActions": "{{name}} 的更多操作",
+  "devicesCopyId": "复制 ID",
+  "devicesIdCopied": "已复制电脑 ID"
 }

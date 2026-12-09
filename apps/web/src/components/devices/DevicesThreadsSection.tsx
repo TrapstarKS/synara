@@ -1,7 +1,8 @@
 // FILE: DevicesThreadsSection.tsx
 // Purpose: The Devices page's thread overview (#10, DEV-60): one block per computer with its
 //          threads grouped by state, totals across computers, and computer/project filters.
-//          Rows reuse the Activity row; idle threads start folded.
+//          Rows reuse the Activity row; idle threads start folded. Each block opens with
+//          the computer's header (DEV-61, `DevicesComputerHeader`).
 // Layer: Route UI component
 // Exports: DevicesThreadsSection, DevicesThreadOpenTarget
 
@@ -19,7 +20,7 @@ import {
   type DevicesThreadState,
 } from "~/lib/devices/devicesThreads";
 import { FilterIcon } from "~/lib/icons";
-import { useEnvironmentRegistry } from "~/lib/peers/environmentRegistry";
+import { type PeerEnvironment, useEnvironmentRegistry } from "~/lib/peers/environmentRegistry";
 import { cn } from "~/lib/utils";
 import { useStore } from "~/store";
 import {
@@ -50,6 +51,7 @@ import {
   MenuTrigger,
 } from "../ui/menu";
 import type { SidebarThreadSummary } from "../../types";
+import { DevicesComputerHeader } from "./DevicesComputerHeader";
 
 /** Where a row opens: a local thread, or a peer's thread through its environment. */
 export interface DevicesThreadOpenTarget {
@@ -69,8 +71,13 @@ function isStateOpenByDefault(state: DevicesThreadState) {
 
 export function DevicesThreadsSection({
   onOpenThread,
+  onRemovePeer,
+  removingPeerId = null,
 }: {
   onOpenThread: (target: DevicesThreadOpenTarget) => void;
+  /** The page's remove handler, offered in each peer's header. */
+  onRemovePeer?: (peer: PeerEnvironment) => void;
+  removingPeerId?: string | null;
 }) {
   const { t } = useTranslation();
   const localThreadById = useStore((state) => state.sidebarThreadSummaryById);
@@ -162,6 +169,13 @@ export function DevicesThreadsSection({
       : selection === "chats"
         ? "Synara"
         : resolveThreadProjectLabel(pool.projectById.get(selection));
+  // A block's computer is its rows' owner; every row in it shares the same one.
+  const peerOfComputer = (computer: (typeof model.computers)[number]) => {
+    const firstThread = computer.states[0]?.threads[0];
+    const environmentId = firstThread ? pool.ownerOf(firstThread).environmentId : null;
+    if (environmentId === null) return null;
+    return peers.find((peer) => peer.ref.environmentId === environmentId) ?? null;
+  };
   const filtering = effectiveComputerFilter !== null || projectScope.scope !== null;
 
   const filterMenu = (
@@ -279,78 +293,82 @@ export function DevicesThreadsSection({
           {t(filtering ? "settings:devicesThreadsNoMatch" : "settings:devicesThreadsEmpty")}
         </SettingsEmptyState>
       ) : (
-        model.computers.map((computer) => (
-          <section
-            key={computer.key}
-            aria-label={computerLabel(computer.hostName)}
-            data-testid={`devices-computer-${computer.key}`}
-          >
-            <SettingsCard divided={false} className="flex flex-col gap-1 p-2">
-              <h3 className="flex items-center gap-2 px-2 pt-1 text-ui font-medium">
-                <span className="min-w-0 truncate">{computerLabel(computer.hostName)}</span>
-                <span className="shrink-0 tabular-nums text-ui-sm font-normal text-muted-foreground">
-                  {computer.counts.total}
-                </span>
-              </h3>
-              {computer.states.map(({ state, threads }) => {
-                const stateKey = `${computer.key}:${state}`;
-                const open = openByStateKey[stateKey] ?? isStateOpenByDefault(state);
-                return (
-                  <SidebarCollapsibleSection
-                    key={state}
-                    label={t(`settings:devicesThreadState_${state}`)}
-                    count={threads.length}
-                    open={open}
-                    onToggle={() =>
-                      setOpenByStateKey((current) => ({ ...current, [stateKey]: !open }))
-                    }
-                  >
-                    {threads.map((thread) => {
-                      const owner = pool.ownerOf(thread);
-                      const openRow = () =>
-                        onOpenThread({ environmentId: owner.environmentId, threadId: thread.id });
-                      const status = resolveThreadStatusPill({
-                        thread,
-                        hasPendingApprovals: thread.hasPendingApprovals,
-                        hasPendingUserInput: thread.hasPendingUserInput,
-                      });
-                      return (
-                        <ActivityThreadRow
-                          key={thread.id}
-                          thread={thread}
-                          project={pool.projectById.get(thread.projectId)}
-                          external={{
-                            hostName: computerLabel(owner.hostName),
-                            isLocal: owner.environmentId === null,
-                            onOpen: openRow,
-                            status,
-                          }}
-                          isActive={false}
-                          isSettled={false}
-                          isPinned={false}
-                          hasPendingDraft={false}
-                          pr={null}
-                          status={status}
-                          threadJumpLabel={null}
-                          onOpen={openRow}
-                          onOpenPullRequest={openRow}
-                          onSetSettled={noop}
-                          onReturnSnoozed={noop}
-                          onTogglePinned={noop}
-                          onArchive={noop}
-                          onRename={noop}
-                          onRenamePointerUp={noop}
-                          onContextMenu={noop}
-                          renderHoverCard={renderNoHoverCard}
-                        />
-                      );
-                    })}
-                  </SidebarCollapsibleSection>
-                );
-              })}
-            </SettingsCard>
-          </section>
-        ))
+        model.computers.map((computer) => {
+          const peer = peerOfComputer(computer);
+          return (
+            <section
+              key={computer.key}
+              aria-label={computerLabel(computer.hostName)}
+              data-testid={`devices-computer-${computer.key}`}
+            >
+              <SettingsCard divided={false} className="flex flex-col gap-1 p-2">
+                <DevicesComputerHeader
+                  title={computerLabel(computer.hostName)}
+                  peer={peer}
+                  counts={computer.counts}
+                  removing={peer !== null && removingPeerId === peer.peerId}
+                  {...(peer && onRemovePeer ? { onRemove: () => onRemovePeer(peer) } : {})}
+                />
+                {computer.states.map(({ state, threads }) => {
+                  const stateKey = `${computer.key}:${state}`;
+                  const open = openByStateKey[stateKey] ?? isStateOpenByDefault(state);
+                  return (
+                    <SidebarCollapsibleSection
+                      key={state}
+                      label={t(`settings:devicesThreadState_${state}`)}
+                      count={threads.length}
+                      open={open}
+                      onToggle={() =>
+                        setOpenByStateKey((current) => ({ ...current, [stateKey]: !open }))
+                      }
+                    >
+                      {threads.map((thread) => {
+                        const owner = pool.ownerOf(thread);
+                        const openRow = () =>
+                          onOpenThread({ environmentId: owner.environmentId, threadId: thread.id });
+                        const status = resolveThreadStatusPill({
+                          thread,
+                          hasPendingApprovals: thread.hasPendingApprovals,
+                          hasPendingUserInput: thread.hasPendingUserInput,
+                        });
+                        return (
+                          <ActivityThreadRow
+                            key={thread.id}
+                            thread={thread}
+                            project={pool.projectById.get(thread.projectId)}
+                            external={{
+                              hostName: computerLabel(owner.hostName),
+                              isLocal: owner.environmentId === null,
+                              onOpen: openRow,
+                              status,
+                            }}
+                            isActive={false}
+                            isSettled={false}
+                            isPinned={false}
+                            hasPendingDraft={false}
+                            pr={null}
+                            status={status}
+                            threadJumpLabel={null}
+                            onOpen={openRow}
+                            onOpenPullRequest={openRow}
+                            onSetSettled={noop}
+                            onReturnSnoozed={noop}
+                            onTogglePinned={noop}
+                            onArchive={noop}
+                            onRename={noop}
+                            onRenamePointerUp={noop}
+                            onContextMenu={noop}
+                            renderHoverCard={renderNoHoverCard}
+                          />
+                        );
+                      })}
+                    </SidebarCollapsibleSection>
+                  );
+                })}
+              </SettingsCard>
+            </section>
+          );
+        })
       )}
     </SettingsSectionShell>
   );

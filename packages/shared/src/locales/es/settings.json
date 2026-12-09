@@ -1457,5 +1457,9 @@
   "devicesThreadState_working": "Trabajando",
   "devicesThreadState_waiting": "Esperando",
   "devicesThreadState_unseenCompleted": "Terminado, sin ver",
-  "devicesThreadState_idle": "Inactivo"
+  "devicesThreadState_idle": "Inactivo",
+  "devicesComputerCounts": "Hilos en {{name}}",
+  "devicesComputerActions": "Más acciones para {{name}}",
+  "devicesCopyId": "Copiar ID",
+  "devicesIdCopied": "ID del ordenador copiado"
 }

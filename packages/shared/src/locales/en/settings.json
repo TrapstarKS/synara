@@ -1513,5 +1513,9 @@
   "devicesThreadState_working": "Working",
   "devicesThreadState_waiting": "Waiting",
   "devicesThreadState_unseenCompleted": "Done, not seen",
-  "devicesThreadState_idle": "Idle"
+  "devicesThreadState_idle": "Idle",
+  "devicesComputerCounts": "Threads on {{name}}",
+  "devicesComputerActions": "More actions for {{name}}",
+  "devicesCopyId": "Copy ID",
+  "devicesIdCopied": "Computer ID copied"
 }
