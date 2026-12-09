@@ -728,6 +728,16 @@ export const makeExternalMcpService = Effect.gen(function* () {
       return stored;
     });
 
+  const listBotBindings: ExternalMcpServiceShape["listBotBindings"] = (integrationId) =>
+    repository
+      .listBotBindings(integrationId)
+      .pipe(Effect.mapError(repositoryFailure("Could not list bot bindings.")));
+
+  const removeBotBinding: ExternalMcpServiceShape["removeBotBinding"] = (bindingId) =>
+    repository
+      .removeBotBinding(bindingId)
+      .pipe(Effect.mapError(repositoryFailure("Could not remove the bot binding.")));
+
   // HMAC keys use the UTF-8 bytes of this string (as agentes.chat's signer does), never a
   // decoded form, so a pasted secret must survive MCP_CALLER_IDENTITY's `,`-separated syntax.
   const resolveCallerSecret = (secret: string | undefined) =>
@@ -892,7 +902,9 @@ export const makeExternalMcpService = Effect.gen(function* () {
     assertProject,
     assertTaskRead,
     beginAudit,
+    listBotBindings,
     upsertBotBinding,
+    removeBotBinding,
     setCallerIdentity,
     rotateCallerSecret,
     disableCallerIdentity,

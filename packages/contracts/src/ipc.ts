@@ -69,11 +69,22 @@ import type {
   AuthWebSocketTokenResult,
 } from "./auth";
 import type {
+  ExternalMcpBotBinding,
   ExternalMcpCreateIntegrationInput,
   ExternalMcpCreateIntegrationResult,
+  ExternalMcpDisableCallerIdentityInput,
+  ExternalMcpDisableCallerIdentityResult,
   ExternalMcpIntegration,
+  ExternalMcpListBotBindingsInput,
   ExternalMcpRefreshPairingInput,
+  ExternalMcpRemoveBotBindingInput,
+  ExternalMcpRemoveBotBindingResult,
   ExternalMcpRevokeIntegrationInput,
+  ExternalMcpRotateCallerSecretInput,
+  ExternalMcpRotateCallerSecretResult,
+  ExternalMcpSetCallerIdentityInput,
+  ExternalMcpSetCallerIdentityResult,
+  ExternalMcpUpsertBotBindingInput,
 } from "./externalMcp";
 import type {
   McpConnector,
@@ -1607,6 +1618,24 @@ export interface NativeApi {
     refreshExternalMcpPairing: (
       input: ExternalMcpRefreshPairingInput,
     ) => Promise<ExternalMcpCreateIntegrationResult>;
+    listExternalMcpBotBindings: (
+      input: ExternalMcpListBotBindingsInput,
+    ) => Promise<ReadonlyArray<ExternalMcpBotBinding>>;
+    upsertExternalMcpBotBinding: (
+      input: ExternalMcpUpsertBotBindingInput,
+    ) => Promise<ExternalMcpBotBinding>;
+    removeExternalMcpBotBinding: (
+      input: ExternalMcpRemoveBotBindingInput,
+    ) => Promise<ExternalMcpRemoveBotBindingResult>;
+    setExternalMcpCallerIdentity: (
+      input: ExternalMcpSetCallerIdentityInput,
+    ) => Promise<ExternalMcpSetCallerIdentityResult>;
+    rotateExternalMcpCallerSecret: (
+      input: ExternalMcpRotateCallerSecretInput,
+    ) => Promise<ExternalMcpRotateCallerSecretResult>;
+    disableExternalMcpCallerIdentity: (
+      input: ExternalMcpDisableCallerIdentityInput,
+    ) => Promise<ExternalMcpDisableCallerIdentityResult>;
     readHostedWorkspace: (input: HostedWorkspaceReadInput) => Promise<HostedWorkspaceOverview>;
     listMcpConnectors: () => Promise<ReadonlyArray<McpConnector>>;
     listMcpConnectorProposals: () => Promise<ReadonlyArray<McpConnectorProposal>>;

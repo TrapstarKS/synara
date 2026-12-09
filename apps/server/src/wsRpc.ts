@@ -293,6 +293,7 @@ import {
   WsConnectionSessionsLive,
   type WsConnectionSession,
 } from "./wsConnectionSessions";
+import { makeExternalMcpBotRpcHandlers } from "./wsExternalMcpBotRpc";
 import { makeAccountRpcHandlers } from "./wsAccountRpc";
 import { makeHostsRpcHandlers } from "./wsHostsRpc";
 import {
@@ -1660,6 +1661,10 @@ const makeWsRpcHandlersLayer = () =>
       const requireOwner = requireLoopbackOwner(
         "External MCP management is available only on a loopback-only instance.",
       );
+      const externalMcpBotRpcHandlers = makeExternalMcpBotRpcHandlers({
+        externalMcp,
+        requireOwner,
+      });
       // Connectors: available in Stable and Beta. Sign-in redirects to this
       // machine's loopback port, so only a loopback-only instance can finish it.
       const requireConnectorsEnabled = Effect.gen(function* () {
@@ -2950,6 +2955,7 @@ const makeWsRpcHandlersLayer = () =>
             requireOwner.pipe(Effect.andThen(externalMcp.refreshPairing(input))),
             "Failed to refresh external MCP pairing",
           ),
+        ...externalMcpBotRpcHandlers,
         [WS_METHODS.serverReadHostedWorkspace]: (input) =>
           rpcEffect(
             requireConnectorsEnabled.pipe(

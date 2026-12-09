@@ -39,7 +39,7 @@ export interface ExternalMcpSetCallerIdentityInput {
   readonly audience: string;
   readonly org: string;
   /** The secret already in the host's MCP_CALLER_IDENTITY; omit to generate one. */
-  readonly secret?: string;
+  readonly secret?: string | undefined;
 }
 
 export interface ExternalMcpAuditMetadata {
@@ -82,6 +82,11 @@ export interface ExternalMcpServiceShape {
     client: ExternalMcpVerifiedClient,
     metadata: ExternalMcpAuditMetadata,
   ) => Effect.Effect<string, ExternalMcpError>;
+  // Owner UI: all bindings, or one integration's. Bindings carry no secret material.
+  readonly listBotBindings: (
+    integrationId?: string,
+  ) => Effect.Effect<ReadonlyArray<ExternalMcpBotBinding>, ExternalMcpError>;
+  readonly removeBotBinding: (bindingId: string) => Effect.Effect<boolean, ExternalMcpError>;
   // Rejects a binding that reaches past the integration's projects, the binding capability
   // ceiling, its own runtime/env ceilings, the provider catalog, or the project root.
   readonly upsertBotBinding: (
