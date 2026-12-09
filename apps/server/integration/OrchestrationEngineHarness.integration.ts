@@ -13,6 +13,7 @@ import {
   Exit,
   FileSystem,
   Layer,
+  Logger,
   ManagedRuntime,
   Option,
   Path,
@@ -30,6 +31,8 @@ import { GitCore, type GitCoreShape } from "../src/git/Services/GitCore.ts";
 import { TextGeneration, type TextGenerationShape } from "../src/git/Services/TextGeneration.ts";
 import { OrchestrationCommandReceiptRepositoryLive } from "../src/persistence/Layers/OrchestrationCommandReceipts.ts";
 import { OrchestrationEventStoreLive } from "../src/persistence/Layers/OrchestrationEventStore.ts";
+import { OrchestrationEventStore } from "../src/persistence/Services/OrchestrationEventStore.ts";
+import { ProviderRuntimeEventRepository } from "../src/persistence/Services/ProviderRuntimeEvents.ts";
 import { ProjectionCheckpointRepositoryLive } from "../src/persistence/Layers/ProjectionCheckpoints.ts";
 import { ProjectionPendingInteractionRepositoryLive } from "../src/persistence/Layers/ProjectionPendingInteractions.ts";
 import { ProviderSessionRuntimeRepositoryLive } from "../src/persistence/Layers/ProviderSessionRuntime.ts";
@@ -44,7 +47,14 @@ import {
 } from "../src/provider/Services/ProviderHealth.ts";
 import { ProviderDiscoveryServiceLive } from "../src/provider/Layers/ProviderDiscoveryService.ts";
 import { ProviderSessionDirectoryLive } from "../src/provider/Layers/ProviderSessionDirectory.ts";
-import { makeProviderServiceLive } from "../src/provider/Layers/ProviderService.ts";
+import {
+  makeDurableProviderServiceLive,
+  makeProviderServiceLive,
+} from "../src/provider/Layers/ProviderService.ts";
+import {
+  SecretValueRegistry,
+  type SecretValueRegistryShape,
+} from "../src/secrets/secretValueRegistry.ts";
 import { makeCodexAdapterLive } from "../src/provider/Layers/CodexAdapter.ts";
 import { CodexAdapter } from "../src/provider/Services/CodexAdapter.ts";
 import { ProviderService } from "../src/provider/Services/ProviderService.ts";
@@ -181,6 +191,8 @@ export interface OrchestrationIntegrationHarness {
   readonly engine: OrchestrationEngineShape;
   readonly snapshotQuery: ProjectionSnapshotQuery["Service"];
   readonly providerService: ProviderService["Service"];
+  readonly eventStore: OrchestrationEventStore["Service"];
+  readonly providerRuntimeEvents: ProviderRuntimeEventRepository["Service"];
   readonly runtimeReconciler: ProviderRuntimeReconciler["Service"];
   readonly checkpointStore: CheckpointStore["Service"];
   readonly checkpointRepository: ProjectionCheckpointRepository["Service"];
@@ -230,6 +242,10 @@ interface MakeOrchestrationIntegrationHarnessOptions {
   readonly realCodex?: boolean;
   readonly serverSettings?: Parameters<typeof ServerSettingsService.layerTest>[0];
   readonly runtimeReconcilerOptions?: Parameters<typeof makeProviderRuntimeReconcilerLive>[0];
+  /** Production provider service: journals runtime events and scrubs these secrets. */
+  readonly secretValues?: SecretValueRegistryShape;
+  /** Replaces the runtime's loggers, e.g. to capture every log line. */
+  readonly logger?: Logger.Logger<unknown, unknown>;
 }
 
 export const makeOrchestrationIntegrationHarness = (
@@ -297,7 +313,12 @@ export const makeOrchestrationIntegrationHarness = (
     );
     const providerRegistryLayer = fakeRegistry ?? realCodexRegistry;
     const settingsLayer = ServerSettingsService.layerTest(options?.serverSettings);
-    const providerLayer = makeProviderServiceLive().pipe(
+    const providerServiceLayer = options?.secretValues
+      ? makeDurableProviderServiceLive().pipe(
+          Layer.provide(Layer.succeed(SecretValueRegistry, options.secretValues)),
+        )
+      : makeProviderServiceLive();
+    const providerLayer = providerServiceLayer.pipe(
       Layer.provide(providerSessionDirectoryLayer),
       Layer.provide(providerRegistryLayer),
       Layer.provide(settingsLayer),
@@ -379,11 +400,17 @@ export const makeOrchestrationIntegrationHarness = (
     const layer = makeProviderRuntimeReconcilerLive(options?.runtimeReconcilerOptions).pipe(
       Layer.provideMerge(orchestrationReactorLayer),
       Layer.provide(providerSessionDirectoryLayer),
-      Layer.provide(ProviderRuntimeEventRepositoryLive),
+      Layer.provideMerge(ProviderRuntimeEventRepositoryLive),
+      Layer.provideMerge(OrchestrationEventStoreLive),
       Layer.provide(persistenceLayer),
       Layer.provideMerge(ServerConfig.layerTest(workspaceDir, rootDir)),
       Layer.provideMerge(settingsLayer),
       Layer.provideMerge(NodeServices.layer),
+      Layer.provideMerge(
+        options?.logger
+          ? Logger.layer([options.logger], { mergeWithExisting: false })
+          : Layer.empty,
+      ),
     );
 
     const runtime = ManagedRuntime.make(
@@ -400,6 +427,13 @@ export const makeOrchestrationIntegrationHarness = (
     ).pipe(Effect.orDie);
     const providerService = yield* tryRuntimePromise("load ProviderService service", () =>
       runtime.runPromise(Effect.service(ProviderService)),
+    ).pipe(Effect.orDie);
+    const eventStore = yield* tryRuntimePromise("load OrchestrationEventStore service", () =>
+      runtime.runPromise(Effect.service(OrchestrationEventStore)),
+    ).pipe(Effect.orDie);
+    const providerRuntimeEvents = yield* tryRuntimePromise(
+      "load ProviderRuntimeEventRepository service",
+      () => runtime.runPromise(Effect.service(ProviderRuntimeEventRepository)),
     ).pipe(Effect.orDie);
     const runtimeReconciler = yield* tryRuntimePromise(
       "load ProviderRuntimeReconciler service",
@@ -566,6 +600,8 @@ export const makeOrchestrationIntegrationHarness = (
       engine,
       snapshotQuery,
       providerService,
+      eventStore,
+      providerRuntimeEvents,
       runtimeReconciler,
       checkpointStore,
       checkpointRepository,

@@ -138,6 +138,7 @@ import {
   SECRET_REQUESTS_DIRECTORY,
   SecretRequestService,
 } from "../../secrets/SecretRequestService.ts";
+import { SecretValueRegistry } from "../../secrets/secretValueRegistry.ts";
 import { hasOpenOwnerSession } from "../../wsConnectionSessions.ts";
 import { makeConnectorTools } from "../connectorTools.ts";
 import { projectAgentConnectorIds } from "../../projectAgent/connectorAccess.ts";
@@ -1551,6 +1552,7 @@ export const makeAgentGateway = Effect.gen(function* () {
   });
   const memoryTools = makeAgentGatewayMemoryTools({ mindService, requireThreadShell });
   const secretRequests = Option.getOrUndefined(yield* Effect.serviceOption(SecretRequestService));
+  const secretValues = Option.getOrUndefined(yield* Effect.serviceOption(SecretValueRegistry));
   const secretRequestTools = secretRequests
     ? makeAgentGatewaySecretRequestTools({
         secretRequests,
@@ -2260,6 +2262,7 @@ export const makeAgentGateway = Effect.gen(function* () {
             })
           : tools,
       onCapabilityDenied: surfaceCapabilityDenial,
+      ...(secretValues ? { scrubSecrets: secretValues.scrubKnownSecrets } : {}),
       // Namespace-insensitive: a session that never saw the catalog reaches
       // for prefixed spellings (synara_computer_click,
       // mcp__synara__computer_click). Those must deny with the card, never die

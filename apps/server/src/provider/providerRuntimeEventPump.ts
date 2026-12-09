@@ -11,7 +11,7 @@ import type { ProviderKind, ProviderRuntimeEvent, ThreadId } from "@synara/contr
 import { Cause, Effect, Stream } from "effect";
 import * as Semaphore from "effect/Semaphore";
 import { reportReliabilityIssue } from "../reliability";
-import type { SecretValueRegistryShape } from "../secrets/secretValueRegistry";
+import { scrubSecretsInJson, type SecretValueRegistryShape } from "../secrets/secretValueRegistry";
 
 import type {
   ProviderRuntimeEventPumpHealth,
@@ -71,37 +71,13 @@ function canAppendDelta(target: ContentDeltaEvent, next: ContentDeltaEvent): boo
 
 type SecretScrubber = Pick<SecretValueRegistryShape, "scrubKnownSecrets" | "endsWithSecretPrefix">;
 
-function scrubJson(value: unknown, scrub: (text: string) => string): unknown {
-  if (typeof value === "string") return scrub(value);
-  if (Array.isArray(value)) {
-    let changed = false;
-    const next = value.map((item) => {
-      const scrubbed = scrubJson(item, scrub);
-      if (scrubbed !== item) changed = true;
-      return scrubbed;
-    });
-    return changed ? next : value;
-  }
-  if (value !== null && typeof value === "object") {
-    const prototype = Object.getPrototypeOf(value);
-    if (prototype !== Object.prototype && prototype !== null) return value;
-    let next: Record<string, unknown> | undefined;
-    for (const [key, item] of Object.entries(value)) {
-      const scrubbed = scrubJson(item, scrub);
-      if (scrubbed !== item) (next ??= { ...value })[key] = scrubbed;
-    }
-    return next ?? value;
-  }
-  return value;
-}
-
 /** Masks known secret values in the provider-authored parts of an event (#267). */
 export function scrubRuntimeEventSecrets(
   event: ProviderRuntimeEvent,
   scrub: (text: string) => string,
 ): ProviderRuntimeEvent {
-  const payload = scrubJson(event.payload, scrub);
-  const raw = event.raw === undefined ? undefined : scrubJson(event.raw, scrub);
+  const payload = scrubSecretsInJson(event.payload, scrub);
+  const raw = event.raw === undefined ? undefined : scrubSecretsInJson(event.raw, scrub);
   if (payload === event.payload && raw === event.raw) return event;
   return { ...event, payload, ...(raw === undefined ? {} : { raw }) } as ProviderRuntimeEvent;
 }

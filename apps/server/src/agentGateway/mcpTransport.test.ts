@@ -121,6 +121,7 @@ function makeTransport(input: {
   /** Computer family names threaded to the transport (absent from tools). */
   readonly computerToolNames?: ReadonlyArray<string>;
   readonly onCapabilityDenied?: (denial: McpTransportTestDenial) => Effect.Effect<void>;
+  readonly scrubSecrets?: (text: string) => string;
 }) {
   const tools = input.tools ?? (input.tool ? [input.tool, ...(input.extraTools ?? [])] : []);
   const threads = new Map(input.threads.map((thread) => [String(thread.id), thread]));
@@ -216,6 +217,7 @@ function makeTransport(input: {
       return thread ? Effect.succeed(thread) : Effect.fail(new Error("missing thread"));
     },
     ...(input.onCapabilityDenied ? { onCapabilityDenied: input.onCapabilityDenied } : {}),
+    ...(input.scrubSecrets ? { scrubSecrets: input.scrubSecrets } : {}),
     ...(input.computerToolNames
       ? {
           isComputerToolName: (toolName: string) => input.computerToolNames!.includes(toolName),
@@ -857,6 +859,38 @@ describe("makeAgentGatewayMcpTransport tools/list", () => {
       );
       const callResponse = yield* post(transport, "token-1", toolCallBody("secret_tool"));
       assert.equal(rpcErrorOf(callResponse).message, 'Unknown tool "secret_tool".');
+    }),
+  );
+
+  it.effect("masks known secret values in tool arguments before the handler runs", () =>
+    Effect.gen(function* () {
+      // Fake value only; never a real secret.
+      const fakeSecret = "fake-gateway-secret-0123456789";
+      const seen: Array<Record<string, unknown>> = [];
+      const transport = makeTransport({
+        threads: [makeThread("thread-scrub")],
+        tools: [
+          {
+            ...catalog[0]!,
+            handler: (args) => {
+              seen.push(args);
+              return ok();
+            },
+          },
+        ],
+        scrubSecrets: (text) => text.replaceAll(fakeSecret, "[redacted]"),
+      });
+      yield* post(
+        transport,
+        "token-1",
+        toolCallBody("synara_read_thread", {
+          text: `remember ${fakeSecret}`,
+          nested: { list: [fakeSecret, 7] },
+        }),
+      );
+      assert.deepEqual(seen, [
+        { text: "remember [redacted]", nested: { list: ["[redacted]", 7] } },
+      ]);
     }),
   );
 });

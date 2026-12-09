@@ -351,6 +351,10 @@ export function makeServerRuntimeServicesLayer(
     Layer.provideMerge(OrchestrationEventDeliveryRepositoryLive),
     Layer.provideMerge(ProviderRuntimeEventRepositoryLive),
     Layer.provideMerge(ThreadDiagnosticsQueryLive),
+    // A sibling layer cannot satisfy the gateway's optional services. Same layer
+    // values as runtimeIngestionLayer, so Effect shares one instance of each.
+    Layer.provideMerge(SecretRequestServiceLive),
+    Layer.provideMerge(SecretValueRegistryLive),
   ).pipe(
     Layer.provideMerge(serverSettingsLayer),
     Layer.provideMerge(providerHealthLayer),
