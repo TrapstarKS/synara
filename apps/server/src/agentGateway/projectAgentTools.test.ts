@@ -1,9 +1,14 @@
-import { describe, expect, it } from "vitest";
+import { ProjectId, ThreadId, type HubConfigPatch, type HubProposal } from "@synara/contracts";
+import { beforeEach, describe, expect, it } from "vitest";
 import { Effect } from "effect";
-import { ProjectId, ThreadId } from "@synara/contracts";
 
-import { classifyHubChange } from "../projectAgent/hubAdminPolicy.ts";
-import type { ProjectAgentServiceShape } from "../projectAgent/Services/ProjectAgentService.ts";
+import { ProjectAgentServiceError } from "../projectAgent/Errors.ts";
+import { classifyHubChange, hubPatchChanges } from "../projectAgent/hubAdminPolicy.ts";
+import type { ProjectAgentPrincipal } from "../projectAgent/principal.ts";
+import type {
+  ProjectAgentServiceShape,
+  ProposeHubChangeInput,
+} from "../projectAgent/Services/ProjectAgentService.ts";
 import { makeProjectAgentTools } from "./projectAgentTools.ts";
 import type { ToolContext } from "./toolRuntime.ts";
 
@@ -54,7 +59,7 @@ describe("project agent tool surface", () => {
       expect(tool?.requiredCapability).toBe(capability);
       expect(tool?.requiresActiveTurn).toBe(activeTurn);
     }
-    expect(tools.length).toBe(14);
+    expect(tools.length).toBe(16);
   });
 
   it("declares the documented inputs for each new tool", () => {
@@ -283,5 +288,167 @@ describe("project agent tool surface", () => {
     expect(calls).toEqual([
       expect.objectContaining({ kind: "create", requestId: "r", remoteCaller: true }),
     ]);
+  });
+});
+
+describe("synara_hub_propose_update", () => {
+  const coordinator = {
+    kind: "coordinator" as const,
+    threadId: ThreadId.makeUnsafe("coord-thread"),
+    projectId: ProjectId.makeUnsafe("hub-1"),
+  };
+  const currentRevision = 4;
+  const calls: ProposeHubChangeInput[] = [];
+
+  // Splits the patch with the real policy, like the service, so the tool's
+  // input and output mapping is checked against real decisions.
+  const proposeService = {
+    resolvePrincipalForThread: () => Effect.succeed(coordinator),
+    proposeHubChange: (input: ProposeHubChangeInput, principal: ProjectAgentPrincipal) =>
+      Effect.gen(function* () {
+        calls.push(input);
+        if (input.kind !== "update") return yield* Effect.die("unexpected create");
+        if (input.patch.expectedRevision !== currentRevision) {
+          return yield* Effect.fail(
+            new ProjectAgentServiceError({
+              message: "Hub settings changed. Reload the hub config and retry.",
+              code: "conflict",
+            }),
+          );
+        }
+        const decided = hubPatchChanges(input.patch).map(({ key, change }) => ({
+          key,
+          decision: classifyHubChange({
+            principal,
+            targetProjectId: input.projectId,
+            change,
+            remoteCaller: input.remoteCaller === true,
+          }),
+        }));
+        const pending = decided.filter((unit) => unit.decision === "needs-approval");
+        const payload = {
+          ...Object.fromEntries(pending.map(({ key }) => [key, input.patch[key]])),
+          expectedRevision: currentRevision,
+        } as HubConfigPatch;
+        return {
+          appliedFields: decided.filter((unit) => unit.decision === "direct").map((u) => u.key),
+          proposal:
+            pending.length === 0
+              ? null
+              : ({
+                  proposalId: "hub-proposal-1",
+                  state: "pending",
+                  kind: "update",
+                  callerThreadId: coordinator.threadId,
+                  targetProjectId: input.projectId,
+                  createdAt: "2026-12-09T00:00:00.000Z",
+                  payload,
+                } as HubProposal),
+        };
+      }),
+  } as unknown as ProjectAgentServiceShape;
+  const tool = makeProjectAgentTools({ projectAgent: proposeService }).find(
+    (entry) => entry.definition.name === "synara_hub_propose_update",
+  )!;
+  const context = { callerThreadId: "coord-thread" } as unknown as ToolContext;
+  const run = async (args: Record<string, unknown>) =>
+    JSON.parse(
+      (
+        (await Effect.runPromise(tool.handler(args, context))) as {
+          content: ReadonlyArray<{ readonly text?: string }>;
+        }
+      ).content[0]!.text ?? "",
+    ) as Record<string, unknown>;
+
+  beforeEach(() => {
+    calls.length = 0;
+  });
+
+  it("is a write tool that needs an active turn", () => {
+    expect(tool.requiredCapability).toBe("thread:write");
+    expect(tool.requiresActiveTurn).toBe(true);
+    expect(tool.definition.description.length).toBeLessThanOrEqual(500);
+    expect(tool.definition.description).toContain("Deleting a hub is not supported");
+  });
+
+  it("applies a cosmetic name change on the coordinator's own hub", async () => {
+    const result = await run({
+      requestId: "r1",
+      projectId: "hub-1",
+      expectedRevision: currentRevision,
+      name: "Renamed",
+    });
+    expect(result).toMatchObject({ appliedFields: ["name"], pendingProposalId: null });
+  });
+
+  it("full-access worker default becomes a proposal", async () => {
+    const result = await run({
+      requestId: "r2",
+      projectId: "hub-1",
+      expectedRevision: currentRevision,
+      name: "Renamed",
+      workerDefaults: { runtimeMode: "full-access" },
+    });
+    expect(result).toMatchObject({
+      appliedFields: ["name"],
+      pendingProposalId: "hub-proposal-1",
+      pendingFields: ["workerDefaults"],
+      state: "pending",
+    });
+    expect(calls[0]).toMatchObject({
+      kind: "update",
+      requestId: "r2",
+      projectId: "hub-1",
+      remoteCaller: false,
+      patch: { workerDefaults: { runtimeMode: "full-access" } },
+    });
+  });
+
+  it("archive becomes a proposal", async () => {
+    const result = await run({
+      requestId: "r3",
+      projectId: "hub-1",
+      expectedRevision: currentRevision,
+      lifecycle: "archive",
+    });
+    expect(result).toMatchObject({
+      appliedFields: [],
+      pendingProposalId: "hub-proposal-1",
+      pendingFields: ["lifecycle"],
+    });
+  });
+
+  it("stale expectedRevision is rejected", async () => {
+    const result = await Effect.runPromise(
+      tool.handler(
+        { requestId: "r4", projectId: "hub-1", expectedRevision: 3, name: "Renamed" },
+        context,
+      ),
+    );
+    expect(JSON.stringify(result)).toContain("Reload the hub config");
+    expect((result as { isError?: boolean }).isError).toBe(true);
+  });
+
+  it("refuses delete and unknown keys before reaching the service", async () => {
+    const result = await Effect.runPromise(
+      tool.handler(
+        { requestId: "r5", projectId: "hub-1", expectedRevision: currentRevision, delete: true },
+        context,
+      ),
+    );
+    expect(JSON.stringify(result)).toContain("Invalid tool input");
+    expect(calls).toHaveLength(0);
+  });
+
+  it("marks remote callers so nothing applies directly", async () => {
+    const remote = { ...context, remoteCaller: {} } as unknown as ToolContext;
+    const result = await Effect.runPromise(
+      tool.handler(
+        { requestId: "r6", projectId: "hub-1", expectedRevision: currentRevision, name: "N" },
+        remote,
+      ),
+    );
+    expect(calls[0]?.remoteCaller).toBe(true);
+    expect(JSON.stringify(result)).toContain("hub-proposal-1");
   });
 });
