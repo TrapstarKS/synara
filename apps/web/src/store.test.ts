@@ -35,6 +35,7 @@ import {
   makeFakeWindow,
   threadsOf,
 } from "./storeTestFixtures";
+import { setThreadSeenPublisher } from "./threadVisitedPersistence";
 
 const makeProjectsReadModel = (
   projects: OrchestrationReadModel["projects"],
@@ -1032,4 +1033,21 @@ describe("store facade", () => {
       }
     },
   );
+});
+
+describe("cross-client thread seen signal", () => {
+  it("publishes a local read once and not again when nothing advanced", () => {
+    const publish = vi.fn();
+    setThreadSeenPublisher(publish);
+    useStore.setState(makeState(makeThread({ lastVisitedAt: "2026-12-09T09:00:00.000Z" })));
+    try {
+      const threadId = ThreadId.makeUnsafe("thread-1");
+      useStore.getState().markThreadVisited(threadId, "2026-12-09T10:00:00.000Z");
+      useStore.getState().markThreadVisited(threadId, "2026-12-09T09:30:00.000Z");
+      expect(publish).toHaveBeenCalledExactlyOnceWith(threadId, "2026-12-09T10:00:00.000Z");
+    } finally {
+      setThreadSeenPublisher(null);
+      useStore.setState(useStore.getInitialState(), true);
+    }
+  });
 });

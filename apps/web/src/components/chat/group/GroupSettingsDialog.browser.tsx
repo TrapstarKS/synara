@@ -406,6 +406,43 @@ describe("GroupSettingsDialog", () => {
     expect(api.orchestration.dispatchCommand).not.toHaveBeenCalled();
   });
 
+  it("saves per-role auto-compact windows", async () => {
+    const base = overview();
+    const claude = { provider: "claudeAgent", model: "claude-opus-4-7" } as const;
+    api.projectAgent.getOverview.mockResolvedValue(
+      overview({
+        config: {
+          ...base.config!,
+          coordinatorModelSelection: claude,
+          workerRouting: { modelSelection: claude, autoCompactWindow: "400k" },
+        },
+      }),
+    );
+    await renderDialog();
+
+    const workerWindow = page.getByRole("combobox", { name: "Thread auto-compact window" });
+    await expect.element(workerWindow).toHaveTextContent("400k");
+    await page.getByRole("combobox", { name: "Coordinator auto-compact window" }).click();
+    await page.getByRole("option", { name: "1M", exact: true }).click();
+    await workerWindow.click();
+    await page.getByRole("option", { name: "Default (global)", exact: true }).click();
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+
+    await vi.waitFor(() => expect(api.projectAgent.configure).toHaveBeenCalledOnce());
+    const payload = api.projectAgent.configure.mock.calls[0]?.[0] as {
+      coordinatorModelSelection: { options?: unknown };
+      workerRouting: Record<string, unknown>;
+    };
+    expect(payload.coordinatorModelSelection.options).toEqual({ autoCompactWindow: "1m" });
+    expect(payload.workerRouting).not.toHaveProperty("autoCompactWindow");
+  });
+
+  it("hides the auto-compact window for non-Claude models", async () => {
+    await renderDialog();
+    await expect.element(page.getByText("Thread model", { exact: true })).toBeVisible();
+    expect(page.getByRole("combobox", { name: "Thread auto-compact window" }).query()).toBeNull();
+  });
+
   it("shows the effective ceiling for a legacy limit while preserving the saved value until explicitly changed", async () => {
     const existing = overview();
     const legacy = overview({

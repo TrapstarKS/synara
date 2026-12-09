@@ -50,6 +50,185 @@ async function api(path, value, signal) {
   if (!response.ok) throw new Error(result.error || "Não foi possível salvar. Tente novamente.");
   return result;
 }
+// Offline follow-ups (#316). Text only (D17): attachments never wait on the device.
+// IndexedDB is per origin, so the Stable and Beta companions keep separate queues;
+// each entry also records its computer and only leaves through that computer.
+const replyThread = /^[\w-]{1,128}$/.exec(
+  new URLSearchParams(location.search).get("reply") ?? "",
+)?.[0];
+const outboxRequest = (mode, operation) =>
+  new Promise((resolve, reject) => {
+    const open = indexedDB.open("synara-mobile-outbox", 1);
+    open.onupgradeneeded = () =>
+      open.result.createObjectStore("followups", { keyPath: "commandId" });
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const db = open.result;
+      const transaction = db.transaction("followups", mode);
+      const request = operation(transaction.objectStore("followups"));
+      transaction.oncomplete = () => {
+        db.close();
+        resolve(request.result);
+      };
+      transaction.onerror = transaction.onabort = () => {
+        db.close();
+        reject(transaction.error);
+      };
+    };
+  });
+const outbox = {
+  all: () => outboxRequest("readonly", (store) => store.getAll()),
+  put: (item) => outboxRequest("readwrite", (store) => store.put(item)),
+  remove: (commandId) => outboxRequest("readwrite", (store) => store.delete(commandId)),
+  clear: () => outboxRequest("readwrite", (store) => store.clear()),
+};
+const outboxAvailable = typeof indexedDB !== "undefined";
+const currentHost = () => status?.host ?? lastHost ?? "local";
+let lastHost;
+try {
+  lastHost = localStorage.getItem("synara-mobile-host-v1") ?? undefined;
+} catch {}
+class Rejected extends Error {}
+// The phone talks to the selected computer through the same proxied /ws the app uses.
+// The commandId is fixed at enqueue time, so a resend after a lost reply applies once (DEV-78).
+async function dispatchFollowUp(item) {
+  const negotiate = new URLSearchParams({
+    "x-synara-client-build": "mobile-remote-1",
+    "x-synara-protocol-epoch": "1",
+    "x-synara-protocol-min-revision": "1",
+    "x-synara-protocol-max-revision": "3",
+  });
+  const response = await fetch("/ws/negotiate?" + negotiate, { cache: "no-store" });
+  if (!response.ok) throw new Error("Computador indisponível.");
+  const body = await response.json();
+  const url = new URL("/ws", location.origin);
+  url.protocol = location.protocol === "http:" ? "ws:" : "wss:";
+  for (const [key, value] of Object.entries({
+    "client-build": "mobile-remote-1",
+    "protocol-epoch": "1",
+    "protocol-revision": String(body.negotiatedRevision),
+    "server-instance": String(body.serverInstanceId),
+  }))
+    url.searchParams.set("x-synara-" + key, value);
+  await new Promise((resolve, reject) => {
+    const ws = new WebSocket(url);
+    let sent = false;
+    const finish = (error) => {
+      clearTimeout(timer);
+      ws.onclose = ws.onerror = ws.onmessage = null;
+      ws.close();
+      if (error) reject(error);
+      else resolve();
+    };
+    const timer = setTimeout(() => finish(new Error("O computador não respondeu.")), 15000);
+    ws.onerror = ws.onclose = () => finish(new Error("Conexão interrompida."));
+    ws.onopen = () =>
+      ws.send(
+        JSON.stringify({
+          _tag: "Request",
+          id: "1",
+          tag: "orchestration.subscribeShell",
+          payload: {},
+          headers: [],
+        }),
+      );
+    ws.onmessage = ({ data }) => {
+      let frame;
+      try {
+        frame = JSON.parse(data);
+      } catch {
+        return finish(new Error("Resposta inválida do computador."));
+      }
+      if (frame?._tag === "Exit" && frame.requestId === "2")
+        return finish(
+          frame.exit?._tag === "Success"
+            ? undefined
+            : new Rejected("O computador recusou a mensagem."),
+        );
+      if (frame?._tag === "Exit") return finish(new Error("Conexão interrompida."));
+      if (frame?._tag !== "Chunk" || frame.requestId !== "1" || sent) return;
+      const snapshot = frame.values?.find((value) => value?.kind === "snapshot")?.snapshot;
+      if (!snapshot) return;
+      // Keep the thread's own modes: a queued reply must not change its permissions.
+      const thread = snapshot.threads?.find((entry) => entry.id === item.threadId);
+      if (!thread) return finish(new Rejected("Conversa não encontrada neste computador."));
+      sent = true;
+      ws.send(
+        JSON.stringify({
+          _tag: "Request",
+          id: "2",
+          tag: "orchestration.dispatchCommand",
+          payload: {
+            type: "thread.turn.start",
+            commandId: item.commandId,
+            threadId: item.threadId,
+            message: {
+              messageId: item.messageId,
+              role: "user",
+              text: item.text,
+              attachments: [],
+            },
+            runtimeMode: thread.runtimeMode,
+            interactionMode: thread.interactionMode,
+            createdAt: item.createdAt,
+          },
+          headers: [],
+        }),
+      );
+    };
+  });
+}
+let flushing;
+function flushOutbox({ retryFailed = false } = {}) {
+  if (!outboxAvailable) return Promise.resolve();
+  flushing ??= (async () => {
+    try {
+      for (const item of await outbox.all()) {
+        if (item.host !== currentHost() || (item.failed && !retryFailed)) continue;
+        try {
+          await dispatchFollowUp(item);
+          await outbox.remove(item.commandId);
+        } catch (error) {
+          // Only a refusal stops automatic retries; transport errors wait for the next reconnect.
+          if (error instanceof Rejected) await outbox.put({ ...item, failed: error.message });
+          else break;
+        }
+      }
+    } finally {
+      flushing = undefined;
+      await renderOutbox();
+    }
+  })();
+  return flushing;
+}
+async function renderOutbox() {
+  if (!outboxAvailable) return;
+  const items = (await outbox.all()).filter((item) => item.host === currentHost());
+  $("outbox-section").hidden = !replyThread && !items.length;
+  $("reply-form").hidden = !replyThread;
+  $("outbox-actions").hidden = !items.length;
+  $("outbox-state").textContent = items.length
+    ? items.length === 1
+      ? "1 pendente"
+      : items.length + " pendentes"
+    : "";
+  $("outbox").replaceChildren(
+    ...items.map((item) => {
+      const row = document.createElement("li");
+      const label = document.createElement("span");
+      label.textContent = item.text + (item.failed ? " · " + item.failed : " · Aguardando envio");
+      const discard = document.createElement("button");
+      discard.className = "text-button";
+      discard.textContent = "Descartar";
+      discard.addEventListener("click", async () => {
+        await outbox.remove(item.commandId);
+        await renderOutbox();
+      });
+      row.append(label, discard);
+      return row;
+    }),
+  );
+}
 function renderHosts() {
   const host = status.hosts.find((entry) => entry.id === status.host);
   $("connection").textContent = host
@@ -110,8 +289,18 @@ async function refresh({ availabilityOnly = false } = {}) {
     if (!status.paired) {
       initialized = false;
       refreshGeneration += 1;
+      // A disconnected or revoked device must not keep messages for a computer it lost.
+      if (outboxAvailable) await outbox.clear().then(renderOutbox);
       return;
     }
+    if (status.host && status.host !== lastHost) {
+      lastHost = status.host;
+      try {
+        localStorage.setItem("synara-mobile-host-v1", status.host);
+      } catch {}
+    }
+    const host = status.hosts?.find((entry) => entry.id === status.host);
+    if (host?.online ?? status.monitor.state === "connected") void flushOutbox();
     if (status.hub || status.hosts?.length > 1) renderHosts();
     // Availability polling must not reset unsaved preferences or renew push endpoints.
     if (availabilityOnly && initialized) return;
@@ -279,9 +468,41 @@ action("disable", async () => {
 });
 action("logout", async () => {
   await api("logout", {});
+  if (outboxAvailable) await outbox.clear();
   message("Aparelho desconectado.");
   await refresh();
 });
+action(
+  "reply-form",
+  async () => {
+    const text = $("reply-text").value.trim();
+    if (!text || !replyThread) return;
+    if (!outboxAvailable) throw new Error("Este navegador não guarda mensagens offline.");
+    const commandId = crypto.randomUUID();
+    await outbox.put({
+      commandId,
+      messageId: crypto.randomUUID(),
+      threadId: replyThread,
+      host: currentHost(),
+      text,
+      createdAt: new Date().toISOString(),
+    });
+    $("reply-text").value = "";
+    await renderOutbox();
+    // A flush already in flight may have read the queue before this entry.
+    await flushing;
+    await flushOutbox();
+    const queued = (await outbox.all()).find((item) => item.commandId === commandId);
+    message(
+      !queued
+        ? "Mensagem enviada."
+        : (queued.failed ?? "Sem conexão. A mensagem sai quando o aparelho reconectar."),
+    );
+  },
+  "submit",
+);
+action("outbox-retry", () => flushOutbox({ retryFailed: true }));
+void renderOutbox().catch(() => {});
 if ("serviceWorker" in navigator)
   navigator.serviceWorker.register("/mobile/sw.js", { scope: "/" }).catch(() => {});
 document.addEventListener("visibilitychange", () => {

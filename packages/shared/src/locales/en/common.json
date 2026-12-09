@@ -524,6 +524,7 @@
   "backgroundTaskFailed": "Background task failed",
   "branchTagOrCommit": "Branch, tag, or commit",
   "compactIsUnavailable": "Compact is unavailable",
+  "cannotCompactYet": "Can't compact yet",
   "computerTaskApproved": "Computer task approved",
   "computerTaskDeclined": "Computer task declined",
   "couldNotStartReview": "Could not start review",

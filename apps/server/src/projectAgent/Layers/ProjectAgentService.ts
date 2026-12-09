@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -37,6 +37,7 @@ import {
   type ProjectThreadIndexEntry,
   type ProjectAgentDeleteGroupResult,
   type ProjectAgentGroupThreadEntry,
+  type ProjectAgentMoveThreadToHubResult,
   type ProjectAgentOverview,
   type ProjectAgentResolveWorkerInput,
   type ProjectAgentSummary,
@@ -79,6 +80,7 @@ import {
   decodeProjectAgentListCursor,
   detectProjectTaskDependencyCycle,
   encodeProjectAgentListCursor,
+  hubPickupMessageText,
   INITIAL_PROJECT_DIGEST_SUMMARY,
   isCoordinatorCuratedDocumentPath,
   isGeneratedDocumentPath,
@@ -92,6 +94,7 @@ import {
   sanitizeProjectDigestSummary,
   truncateToContextBudget,
 } from "@synara/shared/projectAgent";
+import { slugifyGroupTitle } from "@synara/shared/groupSlug";
 import {
   Cause,
   Clock,
@@ -165,12 +168,14 @@ import {
   canWriteUserOwnedDocuments,
   coordinatorStatusFromGoal,
   isCoordinatorPrincipal,
+  principalProjectId,
   isUserPrincipal,
   projectAgentSummariesForPrincipal,
   type ProjectAgentPrincipal,
 } from "../principal.ts";
 import {
   HUB_CONTEXT_PACKET_PROVENANCE_LEGEND,
+  describeHubThreadModelDefault,
   hubContextPacketRoleIntro,
   hubContextPacketSectionLabel as sectionLabel,
   type HubContextPacketRole,
@@ -1520,6 +1525,30 @@ export const makeProjectAgentService = Effect.gen(function* () {
       ),
     );
 
+  const assertCoordinatorProviderUsable = (
+    provider: ProjectAgentConfig["coordinatorModelSelection"]["provider"],
+  ) =>
+    Effect.gen(function* () {
+      const providerSettings = yield* serverSettingsService.getSettings.pipe(
+        Effect.mapError(toServiceError("Failed to read provider settings.")),
+      );
+      if (!providerSettings.providers[provider].enabled) {
+        return yield* Effect.fail(fail(providerDisabledSettingsMessage(provider), "invalid"));
+      }
+      const providerStatus = (yield* providerHealth.getStatuses.pipe(
+        Effect.mapError(toServiceError("Failed to read provider status.")),
+      )).find((entry) => entry.provider === provider);
+      if (providerStatus !== undefined && !providerStatus.available) {
+        return yield* Effect.fail(
+          fail(
+            providerStatus.message ??
+              `${PROVIDER_DISPLAY_NAMES[provider]} is not installed or not on PATH.`,
+            "invalid",
+          ),
+        );
+      }
+    });
+
   const assertAbsoluteLibraryPath = (value: string) => {
     if (!path.isAbsolute(value) || value.split(/[\\/]/).includes("..")) {
       return Effect.fail(
@@ -2823,6 +2852,104 @@ export const makeProjectAgentService = Effect.gen(function* () {
         Effect.andThen(buildOverview(input.projectId, principal)),
       ),
 
+    getConfigView: (input, principal) =>
+      Effect.gen(function* () {
+        yield* requireProjectAccess(principal, input.projectId);
+        const config = yield* requireConfig(input.projectId);
+        const linkedProjectIds = yield* repository
+          .listLinkedProjectIds(input.projectId)
+          .pipe(Effect.mapError(toServiceError("Failed to load linked projects.")));
+        const coordinatorShell = yield* snapshotQuery
+          .getThreadShellById(config.coordinatorThreadId)
+          .pipe(Effect.catch(() => Effect.succeed(Option.none())));
+        // Same membership as the web Routines section (collectGroupAutomations
+        // in groupOverview.logic.ts + GroupSettingsDialog memberThreadIds):
+        // the hub project, or a target/source thread that belongs to the hub.
+        const { automations, tasks, threadIndex } = yield* Effect.all({
+          automations: automationService.list({ includeArchived: false }),
+          tasks: repository.listTasks({
+            projectId: input.projectId,
+            includeArchived: false,
+            limit: 500,
+          }),
+          threadIndex: repository.listThreadIndex(input.projectId),
+        }).pipe(Effect.mapError(toServiceError("Failed to load hub routines.")));
+        const memberThreadIds = new Set<ThreadId>([config.coordinatorThreadId]);
+        for (const task of tasks) {
+          if (task.assignedThreadId !== null) memberThreadIds.add(task.assignedThreadId);
+        }
+        for (const entry of threadIndex) {
+          if (!entry.excluded && !entry.archived) memberThreadIds.add(entry.threadId);
+        }
+        const routines = automations.definitions
+          .filter(
+            (definition) =>
+              definition.archivedAt === null &&
+              (definition.projectId === input.projectId ||
+                (definition.targetThreadId !== null &&
+                  memberThreadIds.has(definition.targetThreadId)) ||
+                (definition.sourceThreadId !== null &&
+                  memberThreadIds.has(definition.sourceThreadId))),
+          )
+          .map(({ id, name, schedule, enabled }) => ({ id, name, schedule, enabled }));
+        // No disk paths (D-101), and the library remote URL may carry
+        // credentials: only report that one exists.
+        return {
+          projectId: config.projectId,
+          name: config.coordinatorName,
+          meta: {
+            icon: config.icon ?? null,
+            coordinatorIcon: config.coordinatorIcon ?? null,
+            coordinatorColor: config.coordinatorColor ?? null,
+            enabled: config.enabled,
+            pausedAt: config.pausedAt ?? null,
+            archivedAt: config.archivedAt ?? null,
+          },
+          coordinator: {
+            threadId: config.coordinatorThreadId,
+            modelSelection: config.coordinatorModelSelection,
+            providerOptions: config.coordinatorProviderOptions ?? null,
+            runtimeMode: Option.getOrNull(coordinatorShell)?.runtimeMode ?? null,
+          },
+          workers: config.workerRouting ?? null,
+          limits: config.limits,
+          linkedProjectIds,
+          memory: {
+            captureEnabled: config.captureEnabled,
+            autoMemoryEnabled: config.autoMemoryEnabled === true,
+          },
+          library: {
+            managed: config.libraryPath === undefined,
+            remoteConfigured: config.libraryRemoteUrl !== undefined,
+            pushOnChange: config.libraryPushOnChange ?? false,
+          },
+          routines,
+          revision: config.revision,
+        };
+      }),
+
+    listHubs: (principal) =>
+      Effect.gen(function* () {
+        if (principal.kind !== "coordinator" && principal.kind !== "user") {
+          return yield* Effect.fail(fail("Only a hub's coordinator can list hubs.", "forbidden"));
+        }
+        // D-HMCP-8: a coordinator sees id, name and status of every non-archived
+        // hub (to pick a move target); configs stay behind getConfigView.
+        const { summaries } = yield* impl.listSummaries({}, { kind: "user" });
+        const ownProjectId = principalProjectId(principal);
+        return {
+          hubs: summaries
+            .filter((summary) => !summary.archivedAt)
+            .map((summary) => ({
+              projectId: summary.projectId,
+              name: summary.coordinatorName,
+              status: summary.coordinatorStatus,
+              paused: Boolean(summary.pausedAt),
+              current: summary.projectId === ownProjectId,
+            })),
+        };
+      }),
+
     listSummaries: (_input, principal) =>
       repository.listSummaries().pipe(
         Effect.mapError(toServiceError("Failed to list project agents.")),
@@ -2919,27 +3046,7 @@ export const makeProjectAgentService = Effect.gen(function* () {
           // tear the working session down and wedge every heartbeat check-in
           // behind a failed dispatch. Reject the whole save instead — the old
           // session keeps running and the settings form surfaces the error.
-          const requestedProvider = input.coordinatorModelSelection.provider;
-          const providerSettings = yield* serverSettingsService.getSettings.pipe(
-            Effect.mapError(toServiceError("Failed to read provider settings.")),
-          );
-          if (!providerSettings.providers[requestedProvider].enabled) {
-            return yield* Effect.fail(
-              fail(providerDisabledSettingsMessage(requestedProvider), "invalid"),
-            );
-          }
-          const providerStatus = (yield* providerHealth.getStatuses.pipe(
-            Effect.mapError(toServiceError("Failed to read provider status.")),
-          )).find((entry) => entry.provider === requestedProvider);
-          if (providerStatus !== undefined && !providerStatus.available) {
-            return yield* Effect.fail(
-              fail(
-                providerStatus.message ??
-                  `${PROVIDER_DISPLAY_NAMES[requestedProvider]} is not installed or not on PATH.`,
-                "invalid",
-              ),
-            );
-          }
+          yield* assertCoordinatorProviderUsable(input.coordinatorModelSelection.provider);
           const now = isoNow();
           const coordinatorName = input.coordinatorName ?? project.title;
           let coordinatorThreadId: ThreadId;
@@ -3300,6 +3407,232 @@ export const makeProjectAgentService = Effect.gen(function* () {
           actorKind: "user",
           actorThreadId: null,
         });
+      }),
+
+    // "Move to hub": link the thread's repository (no-op when already linked),
+    // then hand the thread to the hub's coordinator. A failed pickup turn keeps
+    // the link and is reported in `pickupError`.
+    moveThreadToHub: (input, principal) =>
+      Effect.gen(function* () {
+        if (!isUserPrincipal(principal)) {
+          return yield* Effect.fail(
+            fail("Moving a thread to a hub is a user action.", "forbidden"),
+          );
+        }
+        const existingReceipt = yield* replayReceipt(
+          input.requestId,
+          input.toProjectId,
+          (json) => JSON.parse(json) as ProjectAgentMoveThreadToHubResult,
+        );
+        if (existingReceipt) return existingReceipt;
+        const thread = yield* snapshotQuery.getThreadShellById(input.threadId).pipe(
+          Effect.mapError(toServiceError("Failed to load thread.")),
+          Effect.flatMap(
+            Option.match({
+              onNone: () =>
+                Effect.fail(fail(`Thread "${input.threadId}" was not found.`, "not-found")),
+              onSome: Effect.succeed,
+            }),
+          ),
+        );
+        const coordinatorOf = yield* repository
+          .getConfigByCoordinatorThread(input.threadId)
+          .pipe(Effect.mapError(toServiceError("Failed to load project coordinator.")));
+        const workerOf = yield* repository
+          .findManagedWorkerByThread(input.threadId)
+          .pipe(Effect.mapError(toServiceError("Failed to load managed worker.")));
+        if (Option.isSome(coordinatorOf) || Option.isSome(workerOf)) {
+          return yield* Effect.fail(fail("This thread already belongs to a hub.", "forbidden"));
+        }
+        const targetConfig = yield* repository
+          .getConfig(input.toProjectId)
+          .pipe(Effect.mapError(toServiceError("Failed to load project coordinator.")))
+          .pipe(Effect.map(Option.getOrNull));
+        if (targetConfig?.pausedAt != null || targetConfig?.archivedAt != null) {
+          return yield* Effect.fail(
+            fail("Paused or archived hubs cannot take a thread.", "conflict"),
+          );
+        }
+        // Threads of a hub project are refused here: only ordinary repositories link.
+        const overview = yield* linkProjectIntoGroup({
+          requestId: `${input.requestId}:link`,
+          projectId: input.toProjectId,
+          linkedProjectId: thread.projectId,
+          actorKind: "user",
+          actorThreadId: null,
+        });
+        let pickupError: string | null = null;
+        const coordinatorThreadId = overview.config?.coordinatorThreadId;
+        if (coordinatorThreadId) {
+          // Run the coordinator under its configured runtime mode — never a
+          // blanket full-access turn.
+          const coordinator = yield* snapshotQuery.getThreadShellById(coordinatorThreadId).pipe(
+            Effect.map(Option.getOrNull),
+            Effect.catch(() => Effect.succeed(null)),
+          );
+          const commandId = `move-thread-to-hub:${input.requestId}`;
+          pickupError = yield* orchestrationEngine
+            .dispatch({
+              type: "thread.turn.start",
+              commandId: CommandId.makeUnsafe(commandId),
+              threadId: coordinatorThreadId,
+              message: {
+                messageId: MessageId.makeUnsafe(`${commandId}:message`),
+                role: "user",
+                text: hubPickupMessageText(thread),
+                attachments: [],
+              },
+              dispatchOrigin: "agent",
+              runtimeMode: coordinator?.runtimeMode ?? "approval-required",
+              interactionMode: "default",
+              createdAt: isoNow(),
+            })
+            .pipe(
+              Effect.as(null),
+              Effect.catch((error) =>
+                Effect.succeed(error instanceof Error ? error.message : String(error)),
+              ),
+            );
+        }
+        const result: ProjectAgentMoveThreadToHubResult = { overview, pickupError };
+        yield* storeReceipt(input.requestId, input.toProjectId, "moveThreadToHub", result);
+        return result;
+      }),
+
+    // Server port of the web's createGroupProject + continueThreadAsGroup. Every
+    // step is keyed off `requestId`: the hub id is derived from it, a begin
+    // receipt pins the createdAt the deterministic commands replay with, and the
+    // sub-steps keep their own receipts — so a replay after a partial failure
+    // finishes the same hub instead of creating a second one.
+    createHubFromSpec: (spec, options, principal) =>
+      Effect.gen(function* () {
+        if (!canConfigureProject(principal)) {
+          return yield* Effect.fail(fail("Only the user can create a hub.", "forbidden"));
+        }
+        const requestId = options.requestId;
+        const projectId = ProjectId.makeUnsafe(
+          `hub-${createHash("sha256").update(requestId).digest("hex").slice(0, 32)}`,
+        );
+        const finished = yield* replayReceipt(
+          requestId,
+          projectId,
+          (json) => JSON.parse(json) as ProjectAgentOverview,
+        );
+        if (finished) return finished;
+
+        // Validate everything checkable up front so a predictable refusal never
+        // leaves an empty hub behind.
+        yield* assertCoordinatorProviderUsable(spec.coordinatorTarget.provider);
+        const linkedProjectIds = [...new Set(spec.linkedProjectIds ?? [])];
+        for (const linkedProjectId of linkedProjectIds) {
+          yield* requireOrdinaryRepoProject(linkedProjectId);
+        }
+        const pickupThread =
+          spec.pickupThreadId === undefined
+            ? null
+            : yield* snapshotQuery.getThreadShellById(spec.pickupThreadId).pipe(
+                Effect.mapError(toServiceError("Failed to load the thread to pick up.")),
+                Effect.flatMap(
+                  Option.match({
+                    onNone: () =>
+                      Effect.fail(
+                        fail(`Thread "${spec.pickupThreadId}" was not found.`, "not-found"),
+                      ),
+                    onSome: Effect.succeed,
+                  }),
+                ),
+              );
+
+        const beginRequestId = `${requestId}:begin`;
+        yield* storeReceipt(beginRequestId, projectId, "createHubFromSpec:begin", null);
+        const begin = yield* repository
+          .getReceipt({ requestId: beginRequestId, projectId })
+          .pipe(Effect.mapError(toServiceError("Failed to load request receipt.")));
+        if (Option.isNone(begin)) {
+          return yield* Effect.fail(fail("Failed to record the hub creation.", "invalid"));
+        }
+        const startedAt = begin.value.createdAt;
+
+        const existingProject = yield* snapshotQuery
+          .getProjectShellById(projectId)
+          .pipe(Effect.mapError(toServiceError("Failed to load project.")));
+        if (Option.isNone(existingProject)) {
+          yield* orchestrationEngine
+            .dispatch({
+              type: "project.create",
+              commandId: CommandId.makeUnsafe(`hub-create:${requestId}:project`),
+              projectId,
+              kind: "group",
+              title: spec.name,
+              workspaceRoot: path.join(
+                serverConfig.groupsWorkspaceRoot,
+                slugifyGroupTitle(spec.name),
+              ),
+              createWorkspaceRootIfMissing: true,
+              createdAt: startedAt,
+            })
+            .pipe(Effect.mapError(toServiceError("Failed to create the hub project.")));
+        }
+
+        let overview = yield* impl.configure(
+          {
+            requestId: `${requestId}:configure`,
+            projectId,
+            coordinatorModelSelection: spec.coordinatorTarget,
+            ...(spec.workerDefaults ? { workerRouting: spec.workerDefaults } : {}),
+            limits: {
+              ...DEFAULT_PROJECT_AGENT_LIMITS,
+              maxConcurrentWorkers: spec.maxConcurrentWorkers ?? NEW_HUB_MAX_CONCURRENT_WORKERS,
+            },
+            captureEnabled: true,
+            ...(spec.instructions !== undefined ? { importedInstructions: spec.instructions } : {}),
+            ...(spec.goal !== undefined ? { goal: spec.goal } : {}),
+            ...(spec.autoMemoryEnabled !== undefined
+              ? { autoMemoryEnabled: spec.autoMemoryEnabled }
+              : {}),
+          },
+          principal,
+        );
+        for (const linkedProjectId of linkedProjectIds) {
+          overview = yield* linkProjectIntoGroup({
+            requestId: `${requestId}:link:${linkedProjectId}`,
+            projectId,
+            linkedProjectId,
+            actorKind: "user",
+            actorThreadId: null,
+          });
+        }
+
+        const coordinatorThreadId = overview.config?.coordinatorThreadId;
+        if (pickupThread !== null && coordinatorThreadId) {
+          const coordinator = yield* snapshotQuery
+            .getThreadShellById(coordinatorThreadId)
+            .pipe(Effect.mapError(toServiceError("Failed to load the coordinator thread.")));
+          const commandId = `hub-create:${requestId}:pickup`;
+          // Agent origin, never user: the hand-off is Synara's, not the owner's words.
+          yield* orchestrationEngine
+            .dispatch({
+              type: "thread.turn.start",
+              commandId: CommandId.makeUnsafe(commandId),
+              threadId: coordinatorThreadId,
+              message: {
+                messageId: MessageId.makeUnsafe(`${commandId}:message`),
+                role: "user",
+                text: hubPickupMessageText(pickupThread),
+                attachments: [],
+              },
+              dispatchOrigin: "agent",
+              runtimeMode: Option.isSome(coordinator)
+                ? coordinator.value.runtimeMode
+                : "approval-required",
+              interactionMode: "default",
+              createdAt: startedAt,
+            })
+            .pipe(Effect.mapError(toServiceError("Failed to notify the hub coordinator.")));
+        }
+
+        yield* storeReceipt(requestId, projectId, "createHubFromSpec", overview);
+        return overview;
       }),
 
     linkRepository: (input, principal) =>
@@ -5290,10 +5623,9 @@ export const makeProjectAgentService = Effect.gen(function* () {
           // routing; a thread may still override it per instruction.
           {
             label: sectionLabel("Thread model default", "server-state"),
-            text:
-              Option.isSome(config) && config.value.workerRouting?.modelSelection !== undefined
-                ? `${config.value.workerRouting.modelSelection.provider} ${config.value.workerRouting.modelSelection.model}`
-                : "Provider default.",
+            text: describeHubThreadModelDefault(
+              Option.isSome(config) ? config.value.workerRouting : undefined,
+            ),
           },
           { label: sectionLabel("Library root", "server-state"), text: groupLibraryRoot },
           ...(isCoordinator

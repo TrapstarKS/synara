@@ -825,6 +825,7 @@ export function projectEvent(
               ...(payload.orchestraWorker !== undefined
                 ? { orchestraWorker: payload.orchestraWorker }
                 : {}),
+              ...(payload.trapFastMode !== undefined ? { trapFastMode: payload.trapFastMode } : {}),
               ...(payload.usageLimitRecoverySource !== undefined
                 ? { usageLimitRecoverySource: payload.usageLimitRecoverySource }
                 : {}),

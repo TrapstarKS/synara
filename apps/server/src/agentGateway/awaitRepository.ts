@@ -1,11 +1,13 @@
 import {
   SYNARA_GATEWAY_MAX_THREADS_PER_OPERATION,
   SynaraWaitedThreadResult,
+  TurnId,
 } from "@synara/contracts";
 import { Effect, Schema } from "effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
 import { canonicalJson, stableGatewayDigest } from "./creationUtils.ts";
+import { makeNoticeRepository } from "./noticeRepository.ts";
 import type { PinnedThreadTarget } from "./pinnedThreadResult.ts";
 import { GatewayToolError } from "./toolRuntime.ts";
 
@@ -19,7 +21,17 @@ export interface GatewayWaitRow {
   readonly createdAt: string;
   readonly state: "waiting" | "dispatching" | "dispatched" | "cancelled";
   readonly dispatchJson: string | null;
+  /** D16: the later completed turn this wait resumes after; null until re-anchored. */
+  readonly anchorTurnId?: string | null;
 }
+
+/** The awaitPrecondition a wait's continuation carries, including any D16 re-anchor. */
+export const waitPrecondition = (row: GatewayWaitRow) => ({
+  waitId: row.waitId,
+  sourceTurnId: TurnId.makeUnsafe(row.callerTurnId),
+  registeredSequence: row.registeredSequence,
+  ...(row.anchorTurnId ? { anchorTurnId: TurnId.makeUnsafe(row.anchorTurnId) } : {}),
+});
 
 export interface GatewayWaitTarget {
   readonly pin: PinnedThreadTarget;
@@ -61,14 +73,33 @@ const PinnedWaitTargets = Schema.Array(PinnedWaitTarget).check(
 );
 const decodePinnedTargets = Schema.decodeUnknownEffect(PinnedWaitTargets);
 const decodeStoredTargets = Schema.decodeUnknownEffect(Schema.fromJsonString(PinnedWaitTargets));
+/** Wait rows store the canonical request; "any" waits resume on the first finished target. */
+export const awaitUntilAny = (requestJson: string): boolean => {
+  try {
+    return (JSON.parse(requestJson) as { until?: unknown }).until === "any";
+  } catch {
+    return false;
+  }
+};
+
+/** Implicit orchestrator waits armed by Synara for the children a thread created. */
+export const awaitIsAuto = (requestJson: string): boolean => {
+  try {
+    return (JSON.parse(requestJson) as { auto?: unknown }).auto === true;
+  } catch {
+    return false;
+  }
+};
+
 const pinKey = (pin: PinnedThreadTarget) => canonicalJson([pin.threadId, pin.runId, pin.messageId]);
 
 export const makeAwaitRepository = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
+  const notices = yield* makeNoticeRepository;
   const columns = sql.literal(`wait_id AS "waitId", caller_thread_id AS "callerThreadId",
     caller_turn_id AS "callerTurnId", request_json AS "requestJson", targets_json AS "targetsJson",
     registered_sequence AS "registeredSequence", created_at AS "createdAt", state,
-    dispatch_json AS "dispatchJson"`);
+    dispatch_json AS "dispatchJson", anchor_turn_id AS "anchorTurnId"`);
   const getById = (waitId: string) =>
     sql<GatewayWaitRow>`SELECT ${columns} FROM agent_gateway_waits WHERE wait_id = ${waitId}`.pipe(
       Effect.map((rows) => rows[0] ?? null),
@@ -106,7 +137,7 @@ export const makeAwaitRepository = Effect.gen(function* () {
         );
       }
     });
-  const reserve = (input: Omit<GatewayWaitRow, "state" | "dispatchJson">) =>
+  const reserve = (input: Omit<GatewayWaitRow, "state" | "dispatchJson" | "anchorTurnId">) =>
     sql.withTransaction(
       Effect.gen(function* () {
         const existing = yield* getByScope(input.callerThreadId, input.callerTurnId);
@@ -126,7 +157,65 @@ export const makeAwaitRepository = Effect.gen(function* () {
           (wait_id, caller_thread_id, caller_turn_id, request_json, targets_json, registered_sequence, created_at)
           VALUES (${input.waitId}, ${input.callerThreadId}, ${input.callerTurnId}, ${input.requestJson},
             ${input.targetsJson}, ${input.registeredSequence}, ${input.createdAt})`;
-        return { ...input, state: "waiting" as const, dispatchJson: null };
+        return { ...input, state: "waiting" as const, dispatchJson: null, anchorTurnId: null };
+      }),
+    );
+  /** D6: one active wait per caller thread. When this turn has no wait yet but an
+   * earlier turn's plain wait is still waiting, merge the targets into it and move
+   * it to this turn (the guard judges a wait by its source turn), keeping waitId.
+   * until must match, except an until=all call promotes an automatic until=any wait. */
+  const reserveOrJoinActive = (input: Omit<GatewayWaitRow, "state" | "dispatchJson">) =>
+    sql.withTransaction(
+      Effect.gen(function* () {
+        if (yield* getByScope(input.callerThreadId, input.callerTurnId))
+          return yield* reserve(input);
+        const active = (yield* sql<GatewayWaitRow>`SELECT ${columns} FROM agent_gateway_waits
+          WHERE caller_thread_id = ${input.callerThreadId} AND caller_turn_id <> ${input.callerTurnId}
+            AND state = 'waiting' AND dispatch_json IS NULL
+            AND json_extract(request_json, '$.kind') IS NULL
+            AND json_extract(request_json, '$.coordinationRootWaitId') IS NULL
+            AND NOT EXISTS (SELECT 1 FROM agent_gateway_awaited_dispatches AS dispatch
+              WHERE dispatch.wait_id = agent_gateway_waits.wait_id AND dispatch.state = 'reserved')
+          ORDER BY created_at DESC, wait_id DESC LIMIT 1`)[0];
+        if (!active) return yield* reserve(input);
+        const incomingAny = awaitUntilAny(input.requestJson);
+        if (
+          incomingAny !== awaitUntilAny(active.requestJson) &&
+          !(awaitIsAuto(active.requestJson) && !incomingAny)
+        ) {
+          return yield* Effect.fail(
+            new GatewayToolError(
+              "idempotency_conflict",
+              "This thread already has an active wait with a different until; reuse its until.",
+            ),
+          );
+        }
+        const targets = [...(yield* decodeStoredTargets(active.targetsJson))];
+        const keys = new Set(targets.map((target) => pinKey(target.pin)));
+        for (const target of yield* decodeStoredTargets(input.targetsJson)) {
+          if (keys.has(pinKey(target.pin))) continue;
+          keys.add(pinKey(target.pin));
+          targets.push(target);
+        }
+        if (targets.length > SYNARA_GATEWAY_MAX_THREADS_PER_OPERATION) {
+          return yield* Effect.fail(
+            new GatewayToolError(
+              "creation_limit_exceeded",
+              "This thread's active wait can await at most 20 exact targets.",
+            ),
+          );
+        }
+        const targetsJson = JSON.stringify(targets);
+        yield* assertAcyclic(input.callerThreadId, targetsJson);
+        // The new turn's request bytes make its exact replays idempotent.
+        const moved = yield* sql<{ waitId: string }>`UPDATE agent_gateway_waits
+          SET caller_turn_id = ${input.callerTurnId}, registered_sequence = ${input.registeredSequence},
+            created_at = ${input.createdAt}, request_json = ${input.requestJson},
+            targets_json = ${targetsJson}
+          WHERE wait_id = ${active.waitId} AND state = 'waiting'
+            AND caller_turn_id = ${active.callerTurnId} AND targets_json = ${active.targetsJson}
+          RETURNING wait_id AS "waitId"`;
+        return moved.length > 0 ? (yield* getById(active.waitId))! : yield* reserve(input);
       }),
     );
   /** Persistence only; callers establish authority and may compose this with
@@ -234,6 +323,42 @@ export const makeAwaitRepository = Effect.gen(function* () {
   const settle = (waitId: string, state: "dispatched" | "cancelled", now: string) =>
     sql`UPDATE agent_gateway_waits SET state = ${state}, settled_at = ${now}
       WHERE wait_id = ${waitId} AND state IN ('waiting', 'dispatching')`.pipe(Effect.asVoid);
+  /** Counts one failed decode of the row and returns the new total (0 when the row is gone). */
+  const recordDeliveryFailure = (waitId: string) =>
+    sql<{ attempts: number }>`UPDATE agent_gateway_waits
+      SET delivery_attempts = delivery_attempts + 1
+      WHERE wait_id = ${waitId} RETURNING delivery_attempts AS attempts`.pipe(
+      Effect.map((rows) => rows[0]?.attempts ?? 0),
+    );
+  /**
+   * Cancels a wait that has not been delivered and leaves the caller one notice
+   * (`wait:<waitId>:cancelled`) in the same transaction. A `dispatching` row whose
+   * continuation was already accepted is left alone, so a cancel racing the dispatch
+   * loses silently instead of resuming the caller twice.
+   */
+  const cancel = (waitId: string, reason: string, now: string) =>
+    sql.withTransaction(
+      Effect.gen(function* () {
+        const cancelled = yield* sql<{ callerThreadId: string }>`UPDATE agent_gateway_waits
+          SET state = 'cancelled', settled_at = ${now}
+          WHERE wait_id = ${waitId} AND (state = 'waiting' OR (state = 'dispatching'
+            AND NOT EXISTS (SELECT 1 FROM orchestration_command_receipts AS receipt
+              WHERE receipt.command_id = json_extract(agent_gateway_waits.dispatch_json, '$.commandId')
+                AND receipt.status = 'accepted')))
+          RETURNING caller_thread_id AS "callerThreadId"`;
+        const row = cancelled[0];
+        if (!row) return false;
+        yield* notices.insert({
+          scope: "wait",
+          scopeId: waitId,
+          threadId: row.callerThreadId,
+          kind: "wait.cancelled",
+          dedupeKey: `wait:${waitId}:cancelled`,
+          payload: { waitId, reason },
+        });
+        return true;
+      }),
+    );
   const listByCaller = (callerThreadId: string) =>
     sql<GatewayWaitRow>`SELECT ${columns} FROM agent_gateway_waits
       WHERE caller_thread_id = ${callerThreadId} ORDER BY created_at, wait_id`;
@@ -244,11 +369,14 @@ export const makeAwaitRepository = Effect.gen(function* () {
     pending,
     dispatchReceipt,
     reserve,
+    reserveOrJoinActive,
     registerPinned,
     appendTargets,
     saveTargets,
     prepareDispatch,
     settle,
+    recordDeliveryFailure,
+    cancel,
   };
 });
 

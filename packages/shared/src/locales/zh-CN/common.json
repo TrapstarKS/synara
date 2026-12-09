@@ -570,6 +570,7 @@
   "backgroundTaskFailed": "后台任务失败",
   "branchTagOrCommit": "分支、标签或提交",
   "compactIsUnavailable": "无法压缩上下文",
+  "cannotCompactYet": "暂时无法压缩",
   "computerTaskApproved": "Computer 任务已获批准",
   "computerTaskDeclined": "已拒绝计算机任务",
   "couldNotStartReview": "无法开始审查",

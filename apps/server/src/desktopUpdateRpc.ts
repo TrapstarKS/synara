@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 import {
   WsRpcError,
   type DesktopUpdateIpcRequest,
+  type MaintenanceInventory,
   type OrchestrationLatestTurn,
   type OrchestrationPendingInteraction,
   type OrchestrationSession,
@@ -13,12 +14,18 @@ import {
   type ProviderSession,
   type ServerDesktopUpdateInput,
   type ServerDesktopUpdateStatus,
+  type ServerProviderStatus,
   type ThreadId,
 } from "@synara/contracts";
-import { Effect, ServiceMap } from "effect";
+import { desktopFlavorFromBundleId } from "@synara/shared/betaFeatures";
+import { Duration, Effect, Fiber, ServiceMap } from "effect";
+
+import packageJson from "../package.json" with { type: "json" };
 
 import { desktopUpdateBridgeAvailable, requestDesktopUpdate } from "./desktopUpdateBridge";
 import { isUnsettledPendingInteraction } from "./orchestration/stalePendingInteractions";
+import { InsufficientMigrationBackupSpaceError } from "./persistence/MigrationBackup";
+import { buildProviderMaintenanceCandidates } from "./provider/providerMaintenanceInventory";
 import type { ProviderServiceShape } from "./provider/Services/ProviderService";
 
 type DesktopUpdateThreadWork = Pick<
@@ -85,6 +92,8 @@ export interface DesktopUpdateActiveWork {
   readonly busy: boolean;
   // Absent when the read failed; busy is then true without a trustworthy count.
   readonly activeThreadCount?: number;
+  // Chats to record for resume when an install interrupts running work.
+  readonly activeThreadIds?: ReadonlyArray<ThreadId>;
 }
 
 // Counts chats with projected work or a queued turn; non-thread work only affects busy.
@@ -95,13 +104,13 @@ export function readDesktopUpdateActiveWork(input: {
   readonly providerWork: Effect.Effect<boolean>;
 }): Effect.Effect<DesktopUpdateActiveWork> {
   return Effect.gen(function* () {
-    const active = new Set<string>(input.queuedThreadIds);
+    const active = new Set<ThreadId>(input.queuedThreadIds as ReadonlyArray<ThreadId>);
     for (const thread of input.threads) {
       if (hasDesktopUpdateThreadWork(thread)) active.add(thread.id);
     }
     const activeThreadCount = active.size;
     const busy = activeThreadCount > 0 || input.hasOtherWork || (yield* input.providerWork);
-    return { busy, activeThreadCount };
+    return { busy, activeThreadCount, activeThreadIds: [...active] };
   });
 }
 
@@ -129,8 +138,81 @@ export function desktopUpdateAuthorityForSession(
 }
 
 // Busy reads fail closed, including a provider/session read that cannot establish idleness.
-export function makeDesktopUpdateRpcHandlers<E, R>(
+export const MAINTENANCE_NO_DESKTOP_APP_REASON =
+  "No Synara desktop app is attached to this server (headless or dev).";
+
+export const MAINTENANCE_UPDATER_DISABLED_REASON =
+  "The desktop updater is disabled in this Synara app. Update it manually.";
+
+function serverFlavor(): MaintenanceInventory["flavor"] {
+  const flavor = desktopFlavorFromBundleId(process.env.SYNARA_DESKTOP_BUNDLE_ID);
+  // Development and unknown builds report production, as the desktop updater does.
+  return flavor === "development" || flavor === "unknown" ? "production" : flavor;
+}
+
+// Same bound as the web quit wait (QUIT_RESUME_PREPARE_TIMEOUT_MS), which the server cannot import.
+export const DESKTOP_UPDATE_RESUME_PREPARE_TIMEOUT_MS = 1500;
+export const DESKTOP_UPDATE_RESUME_PROMPT =
+  "Synara restarted to install an update while this chat was still running. Continue where you left off.";
+
+// Records the chats for resume (and interrupts them); resolves with the recorded ids.
+export type DesktopUpdateResumePreparer = (input: {
+  readonly threadIds: ReadonlyArray<ThreadId>;
+  readonly continuationPrompt: string;
+}) => Effect.Effect<{ readonly recordedThreadIds: ReadonlyArray<ThreadId> }, unknown>;
+
+function serverPlatform(): MaintenanceInventory["platform"] {
+  return process.platform === "darwin" || process.platform === "win32" ? process.platform : "linux";
+}
+
+// Detached so a timeout leaves a late write to the abandon sweep instead of interrupting it mid-write.
+function prepareResumeBounded(
+  prepareResume: DesktopUpdateResumePreparer,
+  threadIds: ReadonlyArray<ThreadId>,
+) {
+  return Effect.gen(function* () {
+    if (threadIds.length === 0) return { recordedThreadIds: [] };
+    const fiber = yield* Effect.forkDetach(
+      prepareResume({ threadIds, continuationPrompt: DESKTOP_UPDATE_RESUME_PROMPT }),
+    );
+    return yield* Fiber.join(fiber).pipe(
+      Effect.timeout(Duration.millis(DESKTOP_UPDATE_RESUME_PREPARE_TIMEOUT_MS)),
+    );
+  }).pipe(Effect.catchCause(() => Effect.succeed(undefined)));
+}
+
+// Snapshot of this server's own database before the install IPC (D-115).
+export type DesktopUpdatePreUpdateBackup = {
+  // Space check only; runs before anything is interrupted.
+  readonly preflight: Effect.Effect<void, unknown>;
+  readonly create: (targetVersion: string) => Effect.Effect<unknown, unknown>;
+};
+
+// The backup runs before anything is interrupted (UPD-16 B1), so a failure never stopped a chat.
+function preUpdateBackupError(cause: unknown): WsRpcError {
+  const outcome = "Nothing was stopped.";
+  return cause instanceof InsufficientMigrationBackupSpaceError
+    ? new WsRpcError({
+        code: "insufficient_backup_space",
+        message: `Not enough free disk space to back up Synara's data before updating. ${outcome}`,
+      })
+    : new WsRpcError({
+        code: "pre_update_backup_failed",
+        message: `Synara could not back up its data before updating. ${outcome}`,
+      });
+}
+
+export function makeDesktopUpdateRpcHandlers<E, R, PR = never>(
   readActiveWork: Effect.Effect<DesktopUpdateActiveWork, E, R>,
+  readProviderStatuses: Effect.Effect<
+    ReadonlyArray<ServerProviderStatus>,
+    never,
+    PR
+  > = Effect.succeed([]),
+  prepareResume?: DesktopUpdateResumePreparer,
+  preUpdateBackup?: DesktopUpdatePreUpdateBackup,
+  // HUB-84 setting; read failures fall back to its default (true).
+  readContinueThreadsAfterRestart: Effect.Effect<boolean, unknown, never> = Effect.succeed(true),
 ) {
   const activeWork = readActiveWork.pipe(
     Effect.catch(() => Effect.succeed<DesktopUpdateActiveWork>({ busy: true })),
@@ -195,10 +277,53 @@ export function makeDesktopUpdateRpcHandlers<E, R>(
         );
       }
       const current = yield* status;
-      if (!current.supported || (input.action === "install" && current.busy))
+      // Remote callers declare their flavor; Stable and Beta never update each other.
+      if (input.callerFlavor && input.callerFlavor !== (current.state?.flavor ?? serverFlavor())) {
+        return yield* Effect.fail(
+          new WsRpcError({
+            code: "flavor_mismatch",
+            message: "This computer runs a different Synara channel and was skipped.",
+          }),
+        );
+      }
+      const interrupt = input.action === "install" && input.interruptRunning === true;
+      if (!current.supported || (input.action === "install" && current.busy && !interrupt))
         return { accepted: false, status: current };
-      // The parent status round trip may overlap a turn start; re-read immediately before commit.
-      if (input.action === "install" && (yield* busy)) {
+      const backup = input.action === "install" ? preUpdateBackup : undefined;
+      if (backup) {
+        yield* backup.preflight.pipe(Effect.mapError((cause) => preUpdateBackupError(cause)));
+        // UPD-16 B1: snapshot before the resume record. A long backup must not outlive
+        // QUIT_RESUME_ABANDON_AFTER_MS between the record and the install IPC.
+        if (input.expectedVersion) {
+          yield* backup
+            .create(input.expectedVersion)
+            .pipe(Effect.mapError((cause) => preUpdateBackupError(cause)));
+        }
+      }
+      let resume: { interrupted: boolean; resumable: number } | undefined;
+      if (interrupt) {
+        // Fresh read: the record must cover work that started during the status round trip.
+        const work = yield* activeWork;
+        resume = { interrupted: work.busy, resumable: 0 };
+        if (work.busy) {
+          const threadIds = work.activeThreadIds ?? [];
+          // A failed read has no ids to record; never interrupt chats that cannot resume.
+          const prepared =
+            prepareResume && (threadIds.length > 0 || work.activeThreadCount === 0)
+              ? yield* prepareResumeBounded(prepareResume, threadIds)
+              : undefined;
+          if (!prepared) {
+            return yield* Effect.fail(
+              new WsRpcError({
+                code: "resume_prepare_failed",
+                message: "Synara could not save running chats for resume, so it did not restart.",
+              }),
+            );
+          }
+          resume.resumable = prepared.recordedThreadIds.length;
+        }
+      } else if (input.action === "install" && (yield* busy)) {
+        // The parent status round trip may overlap a turn start; re-read immediately before commit.
         return {
           accepted: false,
           status: {
@@ -214,7 +339,50 @@ export function makeDesktopUpdateRpcHandlers<E, R>(
         ...(input.expectedVersion ? { expectedVersion: input.expectedVersion } : {}),
         ...(input.restartToken ? { restartToken: input.restartToken } : {}),
       });
-      return { ...result, status: { ...result.status, busy: current.busy || result.status.busy } };
+      if (result.refusal) {
+        return yield* Effect.fail(
+          new WsRpcError({
+            code: result.refusal,
+            message: result.status.message ?? "The desktop updater refused this update.",
+          }),
+        );
+      }
+      return {
+        ...result,
+        ...resume,
+        status: { ...result.status, busy: current.busy || result.status.busy },
+      };
     });
-  return { status, action };
+  // Same authority and busy read as status; a failed count read reports one active thread.
+  const inventory = Effect.gen(function* () {
+    const current = yield* status;
+    const providers = buildProviderMaintenanceCandidates(yield* readProviderStatuses);
+    const state = current.state;
+    const continueAfterRestart = yield* readContinueThreadsAfterRestart.pipe(
+      Effect.catch(() => Effect.succeed(true)),
+    );
+    const capability: Pick<MaintenanceInventory, "updateCapability" | "unsupportedReason"> =
+      !desktopUpdateBridgeAvailable()
+        ? { updateCapability: "none", unsupportedReason: MAINTENANCE_NO_DESKTOP_APP_REASON }
+        : current.supported && state?.enabled
+          ? { updateCapability: "desktop-ipc" }
+          : {
+              updateCapability: "manual",
+              unsupportedReason: state?.message ?? MAINTENANCE_UPDATER_DISABLED_REASON,
+            };
+    return {
+      flavor: state?.flavor ?? serverFlavor(),
+      appVersion: state?.currentVersion ?? packageJson.version,
+      platform: serverPlatform(),
+      ...capability,
+      desktopUpdate: state,
+      activeThreadCount: current.activeThreadCount ?? 1,
+      ...(current.notAppliedVersion ? { notAppliedVersion: current.notAppliedVersion } : {}),
+      // Quit-resume runs in the desktop shell's quit coordinator, so it needs the bridge.
+      continuesThreads: desktopUpdateBridgeAvailable() && continueAfterRestart,
+      providers,
+      updating: state?.status === "downloading",
+    } satisfies MaintenanceInventory;
+  });
+  return { status, action, inventory };
 }
