@@ -277,14 +277,20 @@ function MindListRow({
                     </button>
                   </span>
                 ) : (
-                  <span className="whitespace-pre-line">
-                    {(historyQuery.data?.entries ?? [])
-                      .map(
-                        (entry) =>
-                          `${formatMindHistoryOpLabel(entry.op)} · ${formatMindHistoryActorLabel(entry.actor)} · ${formatRelativeTime(entry.createdAt)}`,
-                      )
-                      .join("\n")}
-                  </span>
+                  (historyQuery.data?.entries ?? []).map((entry) => (
+                    <span key={`${entry.createdAt}:${entry.op}`}>
+                      {formatMindHistoryOpLabel(entry.op)} ·{" "}
+                      {entry.actor.kind === "external" ? (
+                        // A bot wrote this through an external MCP integration.
+                        <span className="rounded border border-border px-1 text-ui-xs">
+                          {formatMindHistoryActorLabel(entry.actor)}
+                        </span>
+                      ) : (
+                        formatMindHistoryActorLabel(entry.actor)
+                      )}{" "}
+                      · {formatRelativeTime(entry.createdAt)}
+                    </span>
+                  ))
                 )}
               </span>
             </DisclosureRegion>
