@@ -1,4 +1,6 @@
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import * as fs from "node:fs/promises";
+import * as os from "node:os";
 import * as path from "node:path";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -23,7 +25,7 @@ import {
   type ServerSettings,
 } from "@synara/contracts";
 import { MEMORY_AUTO_DOCUMENT_PATH, memoryThreadDocumentPath } from "@synara/shared/projectAgent";
-import { vi } from "vitest";
+import { afterAll, vi } from "vitest";
 import { PersistenceSqlError } from "../../persistence/Errors.ts";
 import { Cause, Deferred, Effect, Fiber, Layer, Option, Stream } from "effect";
 import { TestClock } from "effect/testing";
@@ -103,6 +105,11 @@ const sectionHeading = (label: string, provenance: HubContextPacketProvenance) =
 const lineTargetsPath = (line: string, logicalPath: string) =>
   (line.split(" — ", 1)[0] ?? line).endsWith(`](${logicalPath})`);
 const foreignThreadId = ThreadId.makeUnsafe("thread-foreign-project");
+
+// Accepted hub proposals create the hub folder on disk; keep it out of the
+// real home (layerTest derives the workspace roots from os.homedir()).
+const groupsWorkspaceRoot = realpathSync(mkdtempSync(path.join(os.tmpdir(), "pa-groups-")));
+afterAll(() => rmSync(groupsWorkspaceRoot, { recursive: true, force: true }));
 
 function makeTestLayer(options?: {
   readonly failFirstImport?: boolean;
@@ -535,7 +542,9 @@ function makeTestLayer(options?: {
       Layer.provideMerge(HubWorkRepositoryLive),
       Layer.provideMerge(ProjectAgentProposalRepositoryLive),
       Layer.provideMerge(SqlitePersistenceMemory),
-      Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "pa-group-" })),
+      Layer.provideMerge(
+        ServerConfig.layerTest(process.cwd(), { prefix: "pa-group-" }, { groupsWorkspaceRoot }),
+      ),
       Layer.provideMerge(NodeServices.layer),
     ),
   };
@@ -907,6 +916,10 @@ it.effect("creating a hub twice with one requestId yields one hub", () => {
     if (creates[0]?.type === "project.create") {
       assert.equal(creates[0].kind, "group");
       assert.equal(creates[0].workspaceRoot.endsWith(`${path.sep}launch-hub`), true);
+      // The coordinator starts in this folder, so it must exist with the hub scaffold.
+      const agentsFile = path.join(creates[0].workspaceRoot, "AGENTS.md");
+      const scaffold = yield* Effect.promise(() => fs.readFile(agentsFile, "utf8"));
+      assert.equal(scaffold.startsWith("# Hub workspace"), true);
     }
     assert.equal(
       harness.dispatched.filter((command) => command.type === "thread.create").length,

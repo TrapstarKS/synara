@@ -3,6 +3,8 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 
+import * as NodeServices from "@effect/platform-node/NodeServices";
+
 import {
   AutomationId,
   CommandId,
@@ -165,7 +167,10 @@ import {
 } from "../hubAdminPolicy.ts";
 import { gateProjectAgentServiceForStable, isServerGroupsEnabled } from "../groupsBetaGate.ts";
 import { makeHubWorkService } from "../hubWorkService.ts";
-import { cleanupGroupWorkspaceRoot } from "../../groupWorkspaceScaffold.ts";
+import {
+  cleanupGroupWorkspaceRoot,
+  prepareGroupWorkspaceRoot,
+} from "../../groupWorkspaceScaffold.ts";
 import {
   hashDocumentContent,
   materializeDocumentPath,
@@ -3978,6 +3983,16 @@ export const makeProjectAgentService = Effect.gen(function* () {
           .getProjectShellById(projectId)
           .pipe(Effect.mapError(toServiceError("Failed to load project.")));
         if (Option.isNone(existingProject)) {
+          const workspaceRoot = path.join(
+            serverConfig.groupsWorkspaceRoot,
+            slugifyGroupTitle(spec.name),
+          );
+          // An internal dispatch skips the client normalizer that creates the
+          // folder, and the coordinator cannot start in a missing directory.
+          yield* prepareGroupWorkspaceRoot(workspaceRoot).pipe(
+            Effect.provide(NodeServices.layer),
+            Effect.mapError(toServiceError("Failed to create the hub workspace.")),
+          );
           yield* orchestrationEngine
             .dispatch({
               type: "project.create",
@@ -3985,10 +4000,7 @@ export const makeProjectAgentService = Effect.gen(function* () {
               projectId,
               kind: "group",
               title: spec.name,
-              workspaceRoot: path.join(
-                serverConfig.groupsWorkspaceRoot,
-                slugifyGroupTitle(spec.name),
-              ),
+              workspaceRoot,
               createWorkspaceRootIfMissing: true,
               createdAt: startedAt,
             })
