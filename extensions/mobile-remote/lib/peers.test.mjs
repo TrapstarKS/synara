@@ -8,7 +8,10 @@ import { createPrivateFixtureDirectory } from "./test-private-directory.mjs";
 import {
   addTombstone,
   clearTombstone,
+  dropMaintenanceGrants,
   findTombstone,
+  grantMaintenance,
+  maintenanceGrantFor,
   hostUrl,
   mayAutoPair,
   openSecret,
@@ -184,4 +187,35 @@ test("sealed state.json still opens in the previous version and after a rollback
   delete onDisk.peers[0].token;
   writeFileSync(path, JSON.stringify(onDisk));
   assert.equal(openStore(directory, { key }).state.peers[0].token, "fake-a");
+});
+
+test("maintenance grant lasts 30 days, only for a computer's bridge session", () => {
+  const now = 1_000;
+  const day = 86400_000;
+  const bridge = {
+    id: "b",
+    kind: "peer",
+    hubOrigin: "https://pc.tail.ts.net",
+    expiresAt: now + 90 * day,
+  };
+  const phone = { id: "p", kind: "phone", expiresAt: now + 90 * day };
+  const devices = [bridge, phone];
+  assert.equal(maintenanceGrantFor(devices, "b", now), null);
+  assert.throws(() => grantMaintenance(phone, "local", now));
+  assert.throws(() => grantMaintenance(bridge, "peer", now), "a peer is never a grantor");
+  assert.deepEqual(grantMaintenance(bridge, "owner-device", now), {
+    grantedAt: now,
+    expiresAt: now + 30 * day,
+    grantedBy: "owner-device",
+  });
+  assert.equal(maintenanceGrantFor(devices, "b", now + 30 * day - 1).grantedBy, "owner-device");
+  // Expired counts as absent.
+  assert.equal(maintenanceGrantFor(devices, "b", now + 30 * day), null);
+  grantMaintenance(bridge, undefined, now);
+  assert.equal(bridge.maintenanceGrant.grantedBy, "local");
+  // An expired bridge session keeps no grant.
+  assert.equal(maintenanceGrantFor(devices, "b", now + 90 * day), null);
+  // Tombstoning the computer drops it.
+  dropMaintenanceGrants(devices, "https://pc.tail.ts.net:443");
+  assert.equal(maintenanceGrantFor(devices, "b", now), null);
 });
