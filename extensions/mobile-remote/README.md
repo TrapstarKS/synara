@@ -152,6 +152,28 @@ peers. Tailscale availability does not block the VPS connection. Hub mode
 requires an explicit HTTPS origin. Use [the operator guide](VPS.md) for its
 trusted proxy and endpoint mapping rules.
 
+## Updating this computer from another one
+
+A paired computer can read this computer's update state, but it can install a Synara or provider update here only with a **may update this machine** grant. Grant it on the computer that will be updated, to the bridge session of the computer that runs the [fleet update](../../docs/core-concepts.md#updating-several-computers):
+
+```sh
+node extensions/mobile-remote/cli.mjs devices            # find the computer's session (kind: peer) and its grant
+node extensions/mobile-remote/cli.mjs peers grant-maintenance DEVICE_ID
+node extensions/mobile-remote/cli.mjs peers revoke-maintenance DEVICE_ID
+```
+
+- Only the owner's admin socket grants, revokes or reads a grant; a computer cannot grant itself. Only computer sessions (`kind: peer`) can hold one.
+- A grant lasts 30 days. An expired grant counts as none. Revoking the session, removing or declining the computer, or the computer revoking itself also drops it.
+- Without a live grant, every update call from that computer is denied and the fleet update shows this computer as **No update permission**.
+
+With a grant, this computer still checks every relayed update call itself:
+
+- Only four methods cross the bridge: the maintenance inventory, desktop update status, desktop update (download or install) and provider update. Classifying a new server method as maintenance does not expose it.
+- An install must carry `confirmRestart` and the expected version. The caller's flavor must match this computer's (`flavor_mismatch` otherwise), the version must be newer and on this flavor's release lane (`not_newer`), and a second download or install while one runs is refused (`already_updating`).
+- One install per computer every two minutes, whichever computer asks, and six update actions per calling computer per hour. These refusals carry the time to wait. Status and inventory reads are not limited.
+- Every update action and refusal is appended to `maintenance-audit.jsonl` in this flavor's server logs directory, with only the time, caller kind, calling computer id, method, action, expected version and result: never payloads, error messages, prompts, paths or project names. The file rotates by size at 1 MiB. A failed audit write does not block the call.
+- Before installing, the server writes a [pre-update database backup](../../docs/disk-retention.md#pre-update-backups) and refuses without enough disk space.
+
 ## Devices and recovery
 
 ```sh

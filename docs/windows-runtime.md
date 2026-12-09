@@ -68,6 +68,15 @@ On Windows every supervised teardown therefore depends on `powershell.exe` and `
 
 The current boundary deliberately fails closed but does not yet establish creation-time Windows Job Object ownership. A Job Object backend can be added behind the same controller without changing provider code.
 
+### Teardown during updates
+
+Provider updates, including those started by the [fleet update](core-concepts.md#updating-several-computers), run the provider's own update command through the same process runtime:
+
+- Updates that share one npm global prefix run one at a time; different prefixes do not wait for each other. Inside the lock, an update whose provider is already current skips the command, and a waiting update checks again after the previous one finishes.
+- The update timeout only marks the update as slow. It never kills a running installer. Disabling the provider is the only way to stop it.
+
+A desktop update on packaged Windows hands off to the NSIS installer after the app quits. If that handoff fails, the app refuses further installs until it is relaunched, because a detached installer may still be running. Remote control of a Windows desktop update also requires the embedded update signing key; see [desktop auto-update notes](release.md#desktop-auto-update-notes).
+
 ## Terminal and ConPTY
 
 Terminal sessions continue to use the PTY service. On Windows, runtime selection intentionally loads node-pty's ConPTY implementation even when the backend runs under Bun. ConPTY details stay inside the terminal runtime; providers and generic process callers must not depend on them.

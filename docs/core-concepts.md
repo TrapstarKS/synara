@@ -792,3 +792,34 @@ sessions whose activity cannot be checked remain pending for the next mount.
 Project actions use the same server check, including after reloading the app.
 Opening a workspace path verifies on the server that the shell is idle before sending navigation input.
 A failed explicit close keeps the terminal visible and usable. Reopening after close or shell exit uses a new session identity so delayed cleanup cannot terminate the new shell.
+
+## Updating several computers
+
+When this app has paired computers (see the [companion's peer setup](../extensions/mobile-remote/README.md#one-app-for-several-computers)) or a one-click provider update, the rail's update button opens an **Update N computers?** dialog instead of installing only this app. Without either, it keeps the single-app update.
+
+The dialog reads this app, every online paired computer through its relay, and the hub's hosts, with an eight-second limit per source; slower sources show **Checking more…**. Everything another computer reports is treated as data: it can remove a computer from the plan, never add an action.
+
+| Skip reason                  | When                                                                                                                                                                                                                 |
+| ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Offline**                  | The computer did not answer or its inventory was unreadable.                                                                                                                                                         |
+| **No update permission**     | The computer has not granted this one [may update this machine](../extensions/mobile-remote/README.md#updating-this-computer-from-another-one).                                                                      |
+| **Other channel**            | It runs another flavor (Stable vs Beta), or its pending version is outside this app's release lane. Stable never updates Beta or the reverse, and the target refuses a mismatched caller with `flavor_mismatch` too. |
+| **Already updating**         | An update is already in progress there.                                                                                                                                                                              |
+| **Last update didn't apply** | The last install of that exact version did not take, and no newer release replaced it.                                                                                                                               |
+| **Can't update from here**   | It cannot be updated remotely, for example a packaged Windows build without the [update signing key](release.md#desktop-auto-update-notes).                                                                          |
+| **No Synara, hub only**      | A hub host that runs no Synara.                                                                                                                                                                                      |
+
+Computers that are already current are not listed. Each target installs the version it resolved in its own feed; the caller never chooses a version.
+
+The run follows a fixed order:
+
+1. In parallel: this app's download, every remote computer's download (`prepare`) and the provider updates of every computer.
+2. Then each remote computer installs, one at a time. A failed download never installs, and one computer's failure does not stop the others.
+3. Each remote install waits up to 32 minutes for that computer to restart and report the new version.
+4. This app installs last, after a five-second countdown that **Later** cancels (the download is kept), and only when no remote computer is still installing.
+
+**Update** waits on each computer until no thread is running there, re-reading it with backoff up to once a minute and without a time limit. **Update now** sends `interruptRunning`: running threads are recorded for resume, with a short continuation prompt, before the restart. The button counts the threads it interrupts and how many of them run on computers with **Continue threads after restart** on. If a computer cannot save its running threads, it does not restart. The dialog offers **Update now** only when the caller is the owner; the rail entry does not offer it. Each row can be left out of the run.
+
+While the run lasts, a progress capsule shows **Updating X of N**, a computer that has stayed on one step for more than three minutes, and failures with **Retry**. The run is saved in this browser's storage just before this app restarts; the new app keeps following computers that were still installing and then shows a summary toast with the updated, failed, not applied and unconfirmed counts. A retry plans again from each computer's current state. The saved run holds only machine ids, versions, phases, provider instance ids and short reason codes.
+
+Before each desktop install, the target checks free disk space and writes a [pre-update database backup](disk-retention.md#pre-update-backups); without space it refuses before anything is interrupted. Each target also enforces its own [rate limits and audit](../extensions/mobile-remote/README.md#updating-this-computer-from-another-one).
