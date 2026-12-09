@@ -1187,6 +1187,7 @@
   "task_priority_low": "Low",
   "task_priority_none": "No priority",
   "task_agentWorking": "{{agent}} is working on it",
+  "task_recordedResult": "Result",
   "task_approval_command": "{{agent}} wants to run a command",
   "task_approval_fileRead": "{{agent}} wants to read a file",
   "task_approval_fileChange": "{{agent}} wants to change a file",

@@ -14,7 +14,7 @@ import { IconButton } from "~/components/ui/icon-button";
 import { XIcon } from "~/lib/icons";
 import { cn } from "~/lib/utils";
 import { RAISED_SURFACE_CHROME_CLASS_NAME } from "../chat/composerPickerStyles";
-import { TaskAgentPanel } from "./TaskAgentPanel";
+import { TaskAgentPanel, TaskRecordedResult } from "./TaskAgentPanel";
 import { TaskCardProperties } from "./TaskCardProperties";
 import { TaskActionRow, TaskPillButton, TaskWell } from "./TaskCardPrimitives";
 import { TaskHandOff } from "./TaskHandOff";
@@ -121,14 +121,17 @@ export function TaskCard({
 
       {/* Done first: a finished delegated to-do still has its chat, and needs the way back. */}
       {status.kind === "done" ? (
-        <TaskActionRow>
-          {thread ? (
-            <TaskPillButton onClick={openChat}>{t("common:openChat")}</TaskPillButton>
-          ) : null}
-          <TaskPillButton onClick={() => onUpdate({ id: todo.id, completed: false })}>
-            {t("common:markAsNotDone")}
-          </TaskPillButton>
-        </TaskActionRow>
+        <>
+          <TaskRecordedResult result={todo.result} />
+          <TaskActionRow>
+            {thread ? (
+              <TaskPillButton onClick={openChat}>{t("common:openChat")}</TaskPillButton>
+            ) : null}
+            <TaskPillButton onClick={() => onUpdate({ id: todo.id, completed: false })}>
+              {t("common:markAsNotDone")}
+            </TaskPillButton>
+          </TaskActionRow>
+        </>
       ) : thread ? (
         <TaskAgentPanel
           key={thread.id}

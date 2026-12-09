@@ -1188,6 +1188,7 @@
   "task_priority_low": "低",
   "task_priority_none": "无优先级",
   "task_agentWorking": "{{agent}} 正在处理",
+  "task_recordedResult": "结果",
   "task_approval_command": "{{agent}} 想要运行命令",
   "task_approval_fileRead": "{{agent}} 想要读取文件",
   "task_approval_fileChange": "{{agent}} 想要修改文件",
