@@ -221,6 +221,7 @@ export function getComposerTraitSelection(
   const descriptors = getProviderOptionDescriptors({
     provider,
     caps,
+    model: model ?? null,
     selections: modelOptions as Record<string, unknown> | undefined,
   }).map((descriptor) => presentTraitDescriptor(descriptor, provider, runtimeModel, translate));
   const primarySelectDescriptor = primaryTraitSelectDescriptor(descriptors);
