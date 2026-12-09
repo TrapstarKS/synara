@@ -1,4 +1,10 @@
 import { assert, describe, it } from "@effect/vitest";
+import {
+  COORDINATOR_CHECKIN_SILENT_SENTINEL,
+  isSilentCoordinatorCheckinReply,
+} from "@synara/shared/coordinatorCheckin";
+
+import { PROJECT_BOT_HEARTBEAT_PROMPT } from "../projectAgent/projectBotPlaybook.ts";
 import { AUTOMATION_AUTHORING_GUIDANCE } from "./automationAuthoringGuidance.ts";
 
 import {
@@ -10,6 +16,16 @@ import {
 } from "./harnessPolicy.ts";
 
 describe("Synara harness policy", () => {
+  it("an automation with nothing to report stays silent and still records its run", () => {
+    const policy = renderSynaraHarnessPolicy({ gatewayControlAvailable: true });
+    const sentinelReply = `reply with exactly "${COORDINATOR_CHECKIN_SILENT_SENTINEL}"`;
+    assert.include(policy, "must finish by calling synara_report_automation_result");
+    assert.include(policy, sentinelReply);
+    assert.include(PROJECT_BOT_HEARTBEAT_PROMPT, sentinelReply);
+    assert.notInclude(PROJECT_BOT_HEARTBEAT_PROMPT.replace(sentinelReply, ""), '"SILENT"');
+    assert.isTrue(isSilentCoordinatorCheckinReply(COORDINATOR_CHECKIN_SILENT_SENTINEL));
+  });
+
   it("points to batched reads without exceeding the shared prompt budget", () => {
     const policy = renderSynaraHarnessPolicy({ gatewayControlAvailable: true });
     assert.include(policy, "in one synara_execute call, not sequential Read/Grep");
