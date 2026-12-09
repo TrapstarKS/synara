@@ -228,7 +228,8 @@ import {
 } from "./orchestration/Errors";
 import {
   makeDispatchCommandNormalizer,
-  sanitizePeerDispatchCommand,
+  // DEV-26 strips fields; DEV-27's same-named guard (peerSessionPolicy) refuses them.
+  sanitizePeerDispatchCommand as stripPeerDispatchCommandFields,
   withoutRemoteResumeComputerGrant,
 } from "./orchestration/dispatchCommandNormalization";
 import { sanitizeOrchestrationEventProviderOptions } from "./orchestration/providerOptionsSecurity";
@@ -1934,7 +1935,7 @@ const makeWsRpcHandlersLayer = () =>
                 yield* normalizeDispatchCommand({
                   command:
                     (yield* CurrentWsSessionRole) === "peer"
-                      ? sanitizePeerDispatchCommand(command)
+                      ? stripPeerDispatchCommandFields(command)
                       : withoutRemoteResumeComputerGrant(command, principal.ownerId),
                 });
               // A paused/archived group's coordinator must not run turns —
