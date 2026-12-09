@@ -437,8 +437,8 @@ export const makeAwaitThreads = (input: {
 
     const cancel = (row: GatewayWaitRow, reason: string) =>
       repository
-        .settle(row.waitId, "cancelled", gatewayIsoNow())
-        .pipe(Effect.andThen(activity(row, reason)));
+        .cancel(row.waitId, reason, gatewayIsoNow())
+        .pipe(Effect.flatMap((cancelled) => (cancelled ? activity(row, reason) : Effect.void)));
 
     /** Counts a decode failure; at the limit the row stops being delivered and the caller gets a notice. */
     const recordMalformed = (row: GatewayWaitRow) =>

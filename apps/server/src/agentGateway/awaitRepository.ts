@@ -7,6 +7,7 @@ import { Effect, Schema } from "effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
 import { canonicalJson, stableGatewayDigest } from "./creationUtils.ts";
+import { makeNoticeRepository } from "./noticeRepository.ts";
 import type { PinnedThreadTarget } from "./pinnedThreadResult.ts";
 import { GatewayToolError } from "./toolRuntime.ts";
 
@@ -94,6 +95,7 @@ const pinKey = (pin: PinnedThreadTarget) => canonicalJson([pin.threadId, pin.run
 
 export const makeAwaitRepository = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
+  const notices = yield* makeNoticeRepository;
   const columns = sql.literal(`wait_id AS "waitId", caller_thread_id AS "callerThreadId",
     caller_turn_id AS "callerTurnId", request_json AS "requestJson", targets_json AS "targetsJson",
     registered_sequence AS "registeredSequence", created_at AS "createdAt", state,
@@ -328,6 +330,35 @@ export const makeAwaitRepository = Effect.gen(function* () {
       WHERE wait_id = ${waitId} RETURNING delivery_attempts AS attempts`.pipe(
       Effect.map((rows) => rows[0]?.attempts ?? 0),
     );
+  /**
+   * Cancels a wait that has not been delivered and leaves the caller one notice
+   * (`wait:<waitId>:cancelled`) in the same transaction. A `dispatching` row whose
+   * continuation was already accepted is left alone, so a cancel racing the dispatch
+   * loses silently instead of resuming the caller twice.
+   */
+  const cancel = (waitId: string, reason: string, now: string) =>
+    sql.withTransaction(
+      Effect.gen(function* () {
+        const cancelled = yield* sql<{ callerThreadId: string }>`UPDATE agent_gateway_waits
+          SET state = 'cancelled', settled_at = ${now}
+          WHERE wait_id = ${waitId} AND (state = 'waiting' OR (state = 'dispatching'
+            AND NOT EXISTS (SELECT 1 FROM orchestration_command_receipts AS receipt
+              WHERE receipt.command_id = json_extract(agent_gateway_waits.dispatch_json, '$.commandId')
+                AND receipt.status = 'accepted')))
+          RETURNING caller_thread_id AS "callerThreadId"`;
+        const row = cancelled[0];
+        if (!row) return false;
+        yield* notices.insert({
+          scope: "wait",
+          scopeId: waitId,
+          threadId: row.callerThreadId,
+          kind: "wait.cancelled",
+          dedupeKey: `wait:${waitId}:cancelled`,
+          payload: { waitId, reason },
+        });
+        return true;
+      }),
+    );
   const listByCaller = (callerThreadId: string) =>
     sql<GatewayWaitRow>`SELECT ${columns} FROM agent_gateway_waits
       WHERE caller_thread_id = ${callerThreadId} ORDER BY created_at, wait_id`;
@@ -345,6 +376,7 @@ export const makeAwaitRepository = Effect.gen(function* () {
     prepareDispatch,
     settle,
     recordDeliveryFailure,
+    cancel,
   };
 });
 
