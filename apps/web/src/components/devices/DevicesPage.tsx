@@ -1,0 +1,197 @@
+// FILE: DevicesPage.tsx
+// Purpose: The Devices route (#10, DEV-59): this computer plus the companion's paired peers
+//          with their state, adding a peer by pairing code or link, and removing one (the
+//          server revokes the peer's access and keeps a tombstone).
+// Layer: Route UI component
+// Exports: DevicesPage, peersAddInputFromText, PEERS_LIST_QUERY_KEY
+
+import type { PeersAddInput, PeerSummary } from "@synara/contracts";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { type FormEvent, useEffect, useState } from "react";
+
+import { RouteInsetSurface } from "~/components/RouteInsetSurface";
+import { RouteSurface, RouteSurfaceHeader } from "~/components/RouteSurface";
+import { useTranslation } from "~/i18n";
+import {
+  applyPeersList,
+  registerLocalEnvironmentFromExecutionContext,
+} from "~/lib/peers/environmentRegistry";
+import { formatRelativeTimeAgo } from "~/lib/relativeTime";
+import { ensureNativeApi } from "~/nativeApi";
+import { Button } from "../ui/button";
+import { Input } from "../ui/input";
+import { toastManager } from "../ui/toast";
+import {
+  SettingsEmptyState,
+  SettingsListRow,
+  SettingsSection,
+} from "../settings/SettingsPanelPrimitives";
+
+export const PEERS_LIST_QUERY_KEY = ["peers", "list"] as const;
+
+// ponytail: polls `peers.list`; a peer event stream would drop the interval.
+const PEERS_LIST_REFETCH_MS = 10_000;
+
+/** A pasted link is sent as `link`; anything else is a one-time pairing code. */
+export function peersAddInputFromText(text: string): PeersAddInput | null {
+  const value = text.trim();
+  if (!value) return null;
+  return /^[a-z][a-z0-9+.-]*:\/\//i.test(value) ? { link: value } : { code: value };
+}
+
+function peersApi() {
+  const peers = ensureNativeApi().peers;
+  if (!peers) throw new Error("Peers are unavailable.");
+  return peers;
+}
+
+export function DevicesPage() {
+  const { t } = useTranslation();
+  const queryClient = useQueryClient();
+  const peersQuery = useQuery({
+    queryKey: PEERS_LIST_QUERY_KEY,
+    queryFn: () => peersApi().list(),
+    refetchInterval: PEERS_LIST_REFETCH_MS,
+  });
+
+  useEffect(() => {
+    registerLocalEnvironmentFromExecutionContext();
+  }, []);
+  useEffect(() => {
+    if (peersQuery.data) applyPeersList(peersQuery.data);
+  }, [peersQuery.data]);
+
+  const [pairingText, setPairingText] = useState("");
+  const addPeer = useMutation({
+    mutationFn: (input: PeersAddInput) => peersApi().add(input),
+    onSuccess: (peer) => {
+      setPairingText("");
+      toastManager.add({ type: "success", title: t("settings:devicesAdded", { name: peer.name }) });
+    },
+    onError: (error) => {
+      toastManager.add({
+        type: "error",
+        title: t("settings:devicesAddFailed"),
+        ...(error instanceof Error ? { description: error.message } : {}),
+      });
+    },
+    onSettled: () => queryClient.invalidateQueries({ queryKey: PEERS_LIST_QUERY_KEY }),
+  });
+  const removePeer = useMutation({
+    mutationFn: (peer: PeerSummary) => peersApi().remove({ peerId: peer.id }),
+    onSuccess: (_result, peer) => {
+      toastManager.add({
+        type: "success",
+        title: t("settings:devicesRemoved", { name: peer.name }),
+      });
+    },
+    onError: (error) => {
+      toastManager.add({
+        type: "error",
+        title: t("settings:devicesRemoveFailed"),
+        ...(error instanceof Error ? { description: error.message } : {}),
+      });
+    },
+    onSettled: () => queryClient.invalidateQueries({ queryKey: PEERS_LIST_QUERY_KEY }),
+  });
+
+  const submitPairing = (event: FormEvent) => {
+    event.preventDefault();
+    const input = peersAddInputFromText(pairingText);
+    if (input && !addPeer.isPending) addPeer.mutate(input);
+  };
+  const confirmRemove = async (peer: PeerSummary) => {
+    const confirmed = await ensureNativeApi().dialogs.confirm(
+      t("settings:devicesRemoveConfirm", { name: peer.name }),
+    );
+    if (confirmed) removePeer.mutate(peer);
+  };
+
+  const peers = peersQuery.data?.peers ?? [];
+  return (
+    <RouteInsetSurface>
+      <RouteSurface>
+        <RouteSurfaceHeader>
+          <h1 className="text-ui-lg font-semibold">{t("settings:devicesTitle")}</h1>
+        </RouteSurfaceHeader>
+        <main className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+          <div className="mx-auto flex w-full max-w-3xl flex-col gap-6 p-4 sm:p-6">
+            <SettingsSection title="settings:devicesComputersSection">
+              <SettingsListRow
+                title={t("settings:devicesThisComputer")}
+                description={t("settings:devicesStateOnline")}
+              />
+              {peers.map((peer) => (
+                <SettingsListRow
+                  key={peer.id}
+                  title={peer.name}
+                  description={<PeerDescription peer={peer} />}
+                  actions={
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={removePeer.isPending && removePeer.variables?.id === peer.id}
+                      onClick={() => void confirmRemove(peer)}
+                    >
+                      {t("settings:devicesRemoveAction")}
+                    </Button>
+                  }
+                />
+              ))}
+            </SettingsSection>
+            {peersQuery.isError ? (
+              <SettingsEmptyState layout="status" tone="destructive">
+                {t("settings:devicesLoadFailed")}
+              </SettingsEmptyState>
+            ) : peersQuery.data?.unavailableReason === "companion-unavailable" ? (
+              <SettingsEmptyState layout="status">
+                {t("settings:devicesCompanionUnavailable")}
+              </SettingsEmptyState>
+            ) : peersQuery.isSuccess && peers.length === 0 ? (
+              <SettingsEmptyState layout="status">{t("settings:devicesEmpty")}</SettingsEmptyState>
+            ) : null}
+            <SettingsSection title="settings:devicesAddSection">
+              <SettingsListRow
+                title={t("settings:devicesAddPlaceholder")}
+                description={t("settings:devicesAddDescription")}
+                actions={
+                  <form className="flex w-full items-center gap-2" onSubmit={submitPairing}>
+                    <Input
+                      aria-label={t("settings:devicesAddPlaceholder")}
+                      placeholder={t("settings:devicesAddPlaceholder")}
+                      value={pairingText}
+                      autoComplete="off"
+                      spellCheck={false}
+                      onChange={(event) => setPairingText(event.currentTarget.value)}
+                    />
+                    <Button
+                      type="submit"
+                      size="sm"
+                      disabled={!peersAddInputFromText(pairingText) || addPeer.isPending}
+                    >
+                      {t("settings:devicesAddAction")}
+                    </Button>
+                  </form>
+                }
+              />
+            </SettingsSection>
+          </div>
+        </main>
+      </RouteSurface>
+    </RouteInsetSurface>
+  );
+}
+
+function PeerDescription({ peer }: { peer: PeerSummary }) {
+  const { t } = useTranslation();
+  const parts = [
+    t(peer.state === "online" ? "settings:devicesStateOnline" : "settings:devicesStateOffline"),
+    t(peer.route === "hub" ? "settings:devicesRouteHub" : "settings:devicesRouteTailnet"),
+  ];
+  if (peer.os) parts.push(peer.os);
+  if (!peer.environmentId) parts.push(t("settings:devicesNotConnectedYet"));
+  else if (peer.state === "offline" && peer.lastSeenAt) {
+    parts.push(t("settings:devicesLastSeen", { value: formatRelativeTimeAgo(peer.lastSeenAt) }));
+  }
+  return <span data-peer-state={peer.state}>{parts.join(" · ")}</span>;
+}
