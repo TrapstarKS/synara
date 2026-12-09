@@ -47,8 +47,6 @@ const ROW_PLAN = "extras:mode:plan";
 const ROW_DEBUG = "extras:mode:debug";
 const ROW_FAST = "extras:fast";
 const ROW_TRAP_FAST = "extras:trap-fast";
-// Product name (D1): kept apart from the paid "Fast mode" tier so the two rows never read alike.
-const TRAP_FAST_LABEL = "TrapFast";
 const ROW_BACK = "extras:back";
 const WINDOW_ROW_PREFIX = "extras:window:";
 
@@ -212,8 +210,11 @@ export function ComposerExtrasPanel(props: {
                     {
                       id: ROW_TRAP_FAST,
                       icon: <DelegateIcon className={GLYPH} />,
-                      title: TRAP_FAST_LABEL,
-                      secondary: toggleSecondary(TRAP_FAST_LABEL, props.trapFastMode.enabled),
+                      // Product name (D1): kept apart from the paid "Fast mode" tier.
+                      title: t("chat:composerExtras_trapFast"),
+                      secondary: props.trapFastMode.enabled
+                        ? t("chat:composerExtras_trapFastTurnOff")
+                        : t("chat:composerExtras_trapFastTurnOn"),
                       trailing: props.trapFastMode.enabled ? CHECK : null,
                     },
                   ]
