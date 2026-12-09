@@ -12,6 +12,7 @@ import {
   providerHasSynaraGatewayControl,
   renderSynaraHarnessPolicy,
   SYNARA_HARNESS_POLICY_MARKER,
+  SYNARA_HARNESS_POLICY_VERSION,
   takeSynaraHarnessPolicyForProviderSession,
   takeSynaraHarnessPolicyTextPartForProviderSession,
   takeSynaraHarnessPolicyForSession,
@@ -38,6 +39,27 @@ describe("Synara harness policy", () => {
     assert.include(PROJECT_BOT_HEARTBEAT_PROMPT, sentinelReply);
     assert.notInclude(PROJECT_BOT_HEARTBEAT_PROMPT.replace(sentinelReply, ""), '"SILENT"');
     assert.isTrue(isSilentCoordinatorCheckinReply(COORDINATOR_CHECKIN_SILENT_SENTINEL));
+  });
+
+  it("includes never-print-secrets rule for every provider", () => {
+    for (const gatewayControlAvailable of [true, false]) {
+      const policy = renderSynaraHarnessPolicy({ gatewayControlAvailable });
+      assert.include(policy, "Never print or log values of environment variables");
+      assert.include(policy, "refer to them by name only");
+    }
+    assert.include(
+      renderSynaraHarnessPolicy({ gatewayControlAvailable: true }),
+      "synara_request_secret if available",
+    );
+    assert.notInclude(
+      renderSynaraHarnessPolicy({ gatewayControlAvailable: false }),
+      "synara_request_secret",
+    );
+  });
+
+  it("marks the current policy version", () => {
+    assert.equal(SYNARA_HARNESS_POLICY_VERSION, "2026-12-09.1");
+    assert.equal(SYNARA_HARNESS_POLICY_MARKER, "[Synara harness policy 2026-12-09.1]");
   });
 
   it("points to batched reads without exceeding the shared prompt budget", () => {
@@ -219,11 +241,11 @@ describe("Synara harness policy", () => {
   });
 
   it("keeps the gateway policy below its prompt budget", () => {
-    // Role, waiting and batched-read guidance add one line each; keep the optional visual guidance in its own budget.
-    assert.isAtMost(renderSynaraHarnessPolicy({ gatewayControlAvailable: true }).length, 6_500);
+    // Role, waiting, batched-read and secrets guidance add one line each; keep the optional visual guidance in its own budget.
+    assert.isAtMost(renderSynaraHarnessPolicy({ gatewayControlAvailable: true }).length, 6_700);
     assert.isAtMost(
       renderSynaraHarnessPolicy({ gatewayControlAvailable: true, inlineVisuals: true }).length,
-      6_630,
+      6_830,
     );
   });
 
