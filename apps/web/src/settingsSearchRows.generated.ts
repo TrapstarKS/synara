@@ -391,6 +391,12 @@ export const GENERATED_SETTINGS_SEARCH_ROWS: readonly GeneratedSettingsSearchRow
     description: "settings:general_newChatAccountDescription",
   },
   {
+    target: "setting-default-orchestra-worker",
+    section: "general",
+    title: "settings:general_orchestraWorker",
+    description: "settings:general_orchestraWorkerDescription",
+  },
+  {
     target: "setting-keep-computer-awake",
     section: "general",
     title: "settings:keepAwakeTitle",

@@ -71,6 +71,10 @@ export const SETTINGS_ROW_SOURCES: ReadonlyArray<{
     owners: { DefaultNewChatAccountRow: "general" },
   },
   {
+    file: "src/components/settings/DefaultOrchestraWorkerRow.tsx",
+    owners: { DefaultOrchestraWorkerRow: "general" },
+  },
+  {
     file: "src/components/KeepAwakeControls.tsx",
     owners: { KeepAwakeSettingsSection: "general", RemoteAccessKeepAwakeRow: "general" },
   },
