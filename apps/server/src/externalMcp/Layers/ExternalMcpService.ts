@@ -612,6 +612,9 @@ export const makeExternalMcpService = Effect.gen(function* () {
         // durable task failed. If cleanup is incomplete, the issuing integration
         // must retain read/wait authority over its stranded thread.
         if (task !== null) {
+          // Ownership never outlives the project grant: a project the owner removed from the
+          // integration (or this caller's bindings) is closed to its old tasks too.
+          if (!client.allowedProjectIds.has(task.projectId)) return taskDenied(threadId);
           // A legacy task (no creating agent) and a call without caller identity keep the
           // integration-wide ownership; otherwise only the creating agent owns the task.
           const owner = task.callerAgentId;
