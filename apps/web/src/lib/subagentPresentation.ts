@@ -604,7 +604,7 @@ export interface SubagentTooltipModel {
   latestActivity?: string;
 }
 
-type SubagentTooltipSource = Pick<
+export type SubagentTooltipSource = Pick<
   ComposerSubagentStripItem,
   "provider" | "model" | "effortLabel" | "speed" | "statusLabel" | "cwd" | "branch" | "latestUpdate"
 >;
