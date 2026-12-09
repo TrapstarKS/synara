@@ -45,7 +45,7 @@ const PEER_STRIPPED_COMMAND_FIELDS = [
  * provider options or computer-control grants, and its threads and turns run
  * approval-required. Owner sessions never reach this.
  */
-export function sanitizePeerDispatchCommand(
+export function stripPeerDispatchCommandPrivileges(
   command: ClientOrchestrationCommand,
 ): ClientOrchestrationCommand {
   const sanitized: Record<string, unknown> = { ...command };

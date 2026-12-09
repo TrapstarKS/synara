@@ -228,7 +228,7 @@ import {
 } from "./orchestration/Errors";
 import {
   makeDispatchCommandNormalizer,
-  sanitizePeerDispatchCommand,
+  stripPeerDispatchCommandPrivileges,
   withoutRemoteResumeComputerGrant,
 } from "./orchestration/dispatchCommandNormalization";
 import { sanitizeOrchestrationEventProviderOptions } from "./orchestration/providerOptionsSecurity";
@@ -1934,7 +1934,7 @@ const makeWsRpcHandlersLayer = () =>
                 yield* normalizeDispatchCommand({
                   command:
                     (yield* CurrentWsSessionRole) === "peer"
-                      ? sanitizePeerDispatchCommand(command)
+                      ? stripPeerDispatchCommandPrivileges(command)
                       : withoutRemoteResumeComputerGrant(command, principal.ownerId),
                 });
               // A paused/archived group's coordinator must not run turns —

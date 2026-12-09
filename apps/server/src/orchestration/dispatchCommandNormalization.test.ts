@@ -17,7 +17,7 @@ import type { FileSystem, Path } from "effect";
 import { describe, expect, it } from "vitest";
 
 import {
-  sanitizePeerDispatchCommand,
+  stripPeerDispatchCommandPrivileges,
   withoutRemoteResumeComputerGrant,
   makeDispatchCommandNormalizer,
   type DispatchCommandNormalizerResult,
@@ -458,7 +458,7 @@ describe("withoutRemoteResumeComputerGrant", () => {
   });
 });
 
-describe("sanitizePeerDispatchCommand", () => {
+describe("stripPeerDispatchCommandPrivileges", () => {
   // Fake values only; these stand in for what a hostile peer could send.
   const providerOptions = {
     claudeAgent: {
@@ -510,11 +510,11 @@ describe("sanitizePeerDispatchCommand", () => {
     "computerControlGeneration",
   ])("drops %s from a peer turn", (field) => {
     expect(field in turnStart).toBe(true);
-    expect(field in sanitizePeerDispatchCommand(turnStart)).toBe(false);
+    expect(field in stripPeerDispatchCommandPrivileges(turnStart)).toBe(false);
   });
 
   it("forces approval-required on a peer turn", () => {
-    expect(sanitizePeerDispatchCommand(turnStart)).toMatchObject({
+    expect(stripPeerDispatchCommandPrivileges(turnStart)).toMatchObject({
       runtimeMode: "approval-required",
       message: { text: "hello" },
     });
@@ -523,7 +523,7 @@ describe("sanitizePeerDispatchCommand", () => {
   it.each(["full-access", "auto"])(
     "forces approval-required on a peer %s thread.create",
     (mode) => {
-      const sanitized = sanitizePeerDispatchCommand({
+      const sanitized = stripPeerDispatchCommandPrivileges({
         ...threadCreate,
         runtimeMode: mode,
       } as ClientOrchestrationCommand);
@@ -532,7 +532,7 @@ describe("sanitizePeerDispatchCommand", () => {
   );
 
   it("drops a smuggled providerOptions on thread.create", () => {
-    const sanitized = sanitizePeerDispatchCommand({
+    const sanitized = stripPeerDispatchCommandPrivileges({
       ...threadCreate,
       providerOptions,
     } as ClientOrchestrationCommand);
@@ -546,8 +546,8 @@ describe("sanitizePeerDispatchCommand", () => {
       threadId: ThreadId.makeUnsafe("thread-peer"),
       createdAt: "2026-12-09T00:00:00.000Z",
     } as unknown as ClientOrchestrationCommand;
-    sanitizePeerDispatchCommand(turnStart);
+    stripPeerDispatchCommandPrivileges(turnStart);
     expect(turnStart).toMatchObject({ runtimeMode: "full-access", enableComputerControl: true });
-    expect(sanitizePeerDispatchCommand(interrupt)).toEqual(interrupt);
+    expect(stripPeerDispatchCommandPrivileges(interrupt)).toEqual(interrupt);
   });
 });

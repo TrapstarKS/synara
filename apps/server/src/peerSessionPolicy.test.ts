@@ -24,6 +24,7 @@ import {
   requirePeerCommandTypeAllowed,
   sanitizePeerDispatchCommand,
 } from "./peerSessionPolicy";
+import { stripPeerDispatchCommandPrivileges } from "./orchestration/dispatchCommandNormalization";
 import type { ProjectionPendingInteraction } from "./persistence/Services/ProjectionPendingInteractions";
 import { CurrentWsSessionRole, type WsSessionRole } from "./wsConnectionSessions";
 
@@ -315,6 +316,25 @@ describe("peerSessionPolicy", () => {
       });
       const exit = run("peer", command);
       expect(Exit.isSuccess(exit) && exit.value).toBe(command);
+    });
+
+    // wsRpc dispatchCommand runs the DEV-27 policy, then the DEV-26 strip for peers.
+    it("composes with the DEV-26 strip: both guarantees hold for a peer", () => {
+      const withPrivileges = {
+        ...threadCreate,
+        runtimeMode: "full-access",
+        providerOptions: { claudeAgent: { permissionMode: "bypassPermissions" } },
+      } as ClientOrchestrationCommand;
+      const exit = run("peer", withPrivileges);
+      expect(Exit.isSuccess(exit)).toBe(true);
+      const stripped = stripPeerDispatchCommandPrivileges(
+        Exit.isSuccess(exit) ? exit.value : threadCreate,
+      );
+      expect("providerOptions" in stripped).toBe(false);
+      expect(stripped).toMatchObject({ type: "thread.create", runtimeMode: "approval-required" });
+
+      const withWorkspace = { ...withPrivileges, workingDirectory: "/tmp/elsewhere" };
+      expectDenied(run("peer", withWorkspace), PEER_WORKSPACE_DENIED_MESSAGE, "workspace");
     });
   });
 });
