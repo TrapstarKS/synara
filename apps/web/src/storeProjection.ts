@@ -1338,14 +1338,25 @@ export function applyThreadUpdate(
   });
 }
 
+export interface SyncShellSnapshotOptions {
+  /**
+   * Whether the snapshot may update window-wide local state: remembered project UI
+   * (expansion, order, names) and thread-detail resume cursors. Only the local
+   * environment owns that state; a peer computer's snapshot passes `false`.
+   */
+  readonly updateLocalState?: boolean;
+}
+
 export function syncServerShellSnapshot(
   state: AppState,
   snapshot: OrchestrationShellSnapshot,
+  options: SyncShellSnapshotOptions = {},
 ): AppState {
   if (isStaleSnapshot(state, snapshot.snapshotSequence)) {
     return state;
   }
-  rememberProjectState(state.projects);
+  const updateLocalState = options.updateLocalState ?? true;
+  if (updateLocalState) rememberProjectState(state.projects);
   const deletedProjectIdsById = state.deletedProjectIdsById ?? {};
   const deletedThreadIdsById = state.deletedThreadIdsById ?? {};
   const snapshotThreads = snapshot.threads.filter(
@@ -1358,16 +1369,19 @@ export function syncServerShellSnapshot(
   );
   // The snapshot is the authoritative project set; drop remembered UI state that
   // cannot match it before the new projects are normalized and remembered.
-  resetStaleRememberedProjectState(
-    new Set(snapshotProjects.map((project) => projectCwdKey(project.workspaceRoot))),
-  );
+  if (updateLocalState) {
+    resetStaleRememberedProjectState(
+      new Set(snapshotProjects.map((project) => projectCwdKey(project.workspaceRoot))),
+    );
+  }
   const spaces = mapSpaces(snapshot.spaces ?? [], state.spaces ?? []);
   const projects = mapProjects(snapshotProjects, state.projects);
-  rememberProjectState(projects);
+  if (updateLocalState) rememberProjectState(projects);
   const nextThreadIds = new Set(snapshotThreads.map((thread) => thread.id));
   // The retains below prune detail slices down to the snapshot's threads; any
-  // resume cursor for a pruned thread must fall with its detail.
-  retainThreadDetailResumeCursors(nextThreadIds);
+  // resume cursor for a pruned thread must fall with its detail. Cursors are keyed by
+  // thread id only, so a peer snapshot must not prune the local ones.
+  if (updateLocalState) retainThreadDetailResumeCursors(nextThreadIds);
 
   const normalizedState: AppState = {
     ...state,

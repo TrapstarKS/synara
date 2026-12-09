@@ -31,13 +31,20 @@ import {
   useStore,
 } from "./store";
 import type { AppState } from "./storeState";
-import { PERSISTED_STATE_KEY } from "./storePersistence";
+import {
+  PERSISTED_STATE_KEY,
+  getRememberedProjectUiState,
+  projectCwdKey,
+  rememberProjectState,
+  resetStaleRememberedProjectState,
+} from "./storePersistence";
 import {
   makeThread,
   makeState,
   makeProject,
   makeReadModelThread,
   makeReadModel,
+  makeShellSnapshot,
   makeReadModelProject,
   makeDomainEvent,
   makeFakeWindow,
@@ -1127,5 +1134,86 @@ describe("store partitions by ThreadRef", () => {
     expect(state.peerStateByEnvironmentId).toEqual({});
     expect(state.threadShellById).toBe(localShells);
     expect(createThreadRefSelector({ environmentId: PEER, threadId })(state)).toBeUndefined();
+  });
+});
+
+describe("offline peer shell cache", () => {
+  const LOCAL = EnvironmentId.makeUnsafe("env-local");
+  const PEER = EnvironmentId.makeUnsafe("env-peer");
+  const threadId = ThreadId.makeUnsafe("thread-1");
+  const initialStoreState = useStore.getState();
+  let storage: Map<string, string>;
+
+  function stubStorage() {
+    const localStorage = {
+      get length() {
+        return storage.size;
+      },
+      key: (index: number) => [...storage.keys()][index] ?? null,
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => void storage.set(key, value),
+      removeItem: (key: string) => void storage.delete(key),
+      clear: () => storage.clear(),
+    };
+    vi.stubGlobal("localStorage", localStorage);
+    vi.stubGlobal("window", { localStorage, addEventListener: vi.fn() });
+  }
+
+  afterEach(() => {
+    useStore.setState(initialStoreState, true);
+    resetEnvironmentRegistry();
+    vi.unstubAllGlobals();
+  });
+
+  it("shows an offline peer's last shell after a reload", () => {
+    storage = new Map();
+    stubStorage();
+    registerLocalEnvironment(LOCAL);
+    useStore
+      .getState()
+      .syncEnvironmentShellSnapshot(
+        PEER,
+        makeShellSnapshot(makeReadModelThread({ id: threadId, title: "Peer thread" })),
+      );
+
+    // Reload: the store starts empty and the peer is offline.
+    useStore.setState(initialStoreState, true);
+    useStore.getState().restoreCachedPeerEnvironments();
+
+    const restored = createThreadRefSelector({ environmentId: PEER, threadId })(
+      useStore.getState(),
+    );
+    expect(restored?.title).toBe("Peer thread");
+    expect(useStore.getState().threadIds).toEqual(initialStoreState.threadIds);
+  });
+
+  it("removing a computer clears its cached shell", () => {
+    storage = new Map();
+    stubStorage();
+    registerLocalEnvironment(LOCAL);
+    const store = useStore.getState();
+    store.syncEnvironmentShellSnapshot(
+      PEER,
+      makeShellSnapshot(makeReadModelThread({ id: threadId })),
+    );
+    store.removePeerEnvironment(PEER);
+
+    useStore.getState().restoreCachedPeerEnvironments();
+    expect(useStore.getState().peerStateByEnvironmentId?.[PEER]).toBeUndefined();
+  });
+
+  it("a peer snapshot leaves the local remembered project state alone", () => {
+    storage = new Map();
+    stubStorage();
+    registerLocalEnvironment(LOCAL);
+    rememberProjectState([{ cwd: "/tmp/local-project", expanded: true, localName: null }]);
+    useStore
+      .getState()
+      .syncEnvironmentShellSnapshot(PEER, makeShellSnapshot(makeReadModelThread({ id: threadId })));
+
+    expect(
+      getRememberedProjectUiState().isProjectExpanded(projectCwdKey("/tmp/local-project")),
+    ).toBe(true);
+    resetStaleRememberedProjectState(new Set());
   });
 });
