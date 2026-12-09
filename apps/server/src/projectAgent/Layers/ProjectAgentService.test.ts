@@ -62,7 +62,10 @@ import { ProviderService } from "../../provider/Services/ProviderService.ts";
 import { ProjectionThreadSessionRepository } from "../../persistence/Services/ProjectionThreadSessions.ts";
 import type { ProviderSession } from "@synara/contracts";
 import { ProjectAgentService } from "../Services/ProjectAgentService.ts";
-import { ProjectAgentServiceLive } from "./ProjectAgentService.ts";
+import {
+  HUB_DELIVERY_QUARANTINE_ATTEMPTS,
+  ProjectAgentServiceLive,
+} from "./ProjectAgentService.ts";
 
 const groupId = ProjectId.makeUnsafe("project-group-1");
 const groupId2 = ProjectId.makeUnsafe("project-group-2");
@@ -6261,6 +6264,115 @@ it.effect("does not report a settlement after both real monitor CAS writes lose"
       assert.equal(activityRows(harness, "synara.worker.settled").length, 0);
     } finally {
       competing.mockRestore();
+    }
+  }).pipe(Effect.provide(harness.layer));
+});
+
+// HUB-62: a completion whose delivery always fails is quarantined after a
+// bounded number of attempts instead of blocking the Hub inbox forever.
+const seedNonGitCompletion = (repository: RepositoryService, threadId: ThreadId, id: string) =>
+  seedInbox(
+    repository,
+    `inbox-${id}`,
+    `worker-non-git-completed:${id}`,
+    "2026-09-20T02:00:00.000Z",
+    {
+      sourceThreadId: threadId,
+      eventType: "worker.completed",
+    },
+  );
+
+const deliveryAttempts = (inboxId: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ readonly attempts: number }>`
+      SELECT delivery_attempts AS attempts FROM project_agent_event_inbox WHERE inbox_id = ${inboxId}
+    `;
+    return rows[0]?.attempts ?? -1;
+  });
+
+it.effect("a permanently failing hub completion does not block later wakes", () => {
+  const harness = makeTestLayer();
+  return Effect.gen(function* () {
+    const service = yield* ProjectAgentService;
+    const repository = yield* ProjectAgentRepository;
+    const overview = yield* configureTestGroup(service, "req-quarantine-setup");
+    const workerId = ThreadId.makeUnsafe("quarantine-worker");
+    yield* service.recordManagedWorkerThreads({
+      requestId: "quarantine-worker",
+      callerThreadId: overview.config!.coordinatorThreadId,
+      threadIds: [workerId],
+      titles: ["Broken worker"],
+    });
+    yield* seedNonGitCompletion(repository, workerId, "broken");
+    // A corrupt admission receipt fails every delivery attempt.
+    yield* repository.saveReceipt({
+      requestId: "worker-non-git-completed:broken",
+      projectId: groupId,
+      operation: "worker-completion",
+      resultJson: "{not json",
+      createdAt: now,
+    });
+    yield* seedInbox(repository, "inbox-after", "after", "2026-09-20T02:00:01.000Z");
+    harness.runNowCalls.length = 0;
+    harness.dispatched.length = 0;
+    for (let i = 1; i < HUB_DELIVERY_QUARANTINE_ATTEMPTS; i += 1) {
+      yield* service.processPendingWakes(groupId);
+      assert.equal(yield* deliveryAttempts("inbox-broken"), i);
+      assert.equal(harness.runNowCalls.length, 0);
+    }
+    yield* service.processPendingWakes(groupId);
+    assert.equal(harness.runNowCalls.length, 1);
+    const cursor = yield* repository.getCursor(groupId);
+    assert.equal(cursor.processedThroughInboxId, "inbox-after");
+    const notices = activityRows(harness, "synara.worker.stuck");
+    assert.equal(notices.length, 1);
+    const notice = notices[0];
+    assert.ok(notice?.type === "thread.activity.append");
+    assert.equal(notice.threadId, overview.config!.coordinatorThreadId);
+    assert.match(notice.activity.summary, /Broken worker completion could not be delivered/);
+    // Quarantined rows are skipped from then on: no more attempts, no new notice.
+    yield* seedInbox(repository, "inbox-later", "later", "2026-09-20T02:00:02.000Z");
+    yield* service.processPendingWakes(groupId);
+    assert.equal(yield* deliveryAttempts("inbox-broken"), HUB_DELIVERY_QUARANTINE_ATTEMPTS);
+    assert.equal(activityRows(harness, "synara.worker.stuck").length, 1);
+  }).pipe(Effect.provide(harness.layer));
+});
+
+it.effect("a transient failure retries the same row", () => {
+  const harness = makeTestLayer();
+  return Effect.gen(function* () {
+    const service = yield* ProjectAgentService;
+    const repository = yield* ProjectAgentRepository;
+    yield* configureTestGroup(service, "req-transient-setup");
+    yield* seedNonGitCompletion(repository, groupMemberThreadId, "flaky");
+    yield* seedInbox(repository, "inbox-flaky-after", "flaky-after", "2026-09-20T02:00:01.000Z");
+    const getReceipt = repository.getReceipt;
+    const requested: string[] = [];
+    let failures = 1;
+    const fault = vi.spyOn(repository, "getReceipt").mockImplementation((input) => {
+      requested.push(input.requestId);
+      return failures-- > 0
+        ? Effect.fail(new PersistenceSqlError({ operation: "fixture", detail: "busy" }))
+        : getReceipt(input);
+    });
+    try {
+      harness.runNowCalls.length = 0;
+      yield* service.processPendingWakes(groupId);
+      assert.equal(harness.runNowCalls.length, 0);
+      assert.equal(yield* deliveryAttempts("inbox-flaky"), 1);
+      assert.equal((yield* repository.getCursor(groupId)).processedThroughInboxId, null);
+      requested.length = 0;
+      yield* service.processPendingWakes(groupId);
+      assert.equal(requested[0], "worker-non-git-completed:flaky:delivered");
+      assert.equal(harness.runNowCalls.length, 1);
+      assert.equal(
+        (yield* repository.getCursor(groupId)).processedThroughInboxId,
+        "inbox-flaky-after",
+      );
+      assert.equal(activityRows(harness, "synara.worker.stuck").length, 0);
+    } finally {
+      fault.mockRestore();
     }
   }).pipe(Effect.provide(harness.layer));
 });

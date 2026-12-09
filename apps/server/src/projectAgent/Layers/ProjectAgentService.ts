@@ -240,6 +240,10 @@ const wakeClaimRequestId = (receiptId: string) => `${receiptId}:claim`;
 // index, thread-scoped memories, and user notes are off limits.
 const GROUP_MEMORY_NOTE_PATTERN = /^memory\/\d{4}-\d{2}-\d{2}-[a-z0-9][a-z0-9-]*\.md$/;
 const MEMORY_INDEX_MAX_ENTRIES = 256;
+// HUB-62: a Hub completion that fails this many deliveries is quarantined so
+// it stops blocking every later wake (head-of-queue blocking, D13).
+export const HUB_DELIVERY_QUARANTINE_ATTEMPTS = 5;
+const quarantineReceiptId = (sourceEventId: string) => `${sourceEventId}:quarantined`;
 
 const normalizeMemoryNote = (value: string) =>
   value
@@ -1993,6 +1997,12 @@ export const makeProjectAgentService = Effect.gen(function* () {
       if (
         Option.isSome(
           yield* repository.getReceipt({ projectId: event.projectId, requestId: doneId }),
+        ) ||
+        Option.isSome(
+          yield* repository.getReceipt({
+            projectId: event.projectId,
+            requestId: quarantineReceiptId(event.sourceEventId),
+          }),
         )
       )
         return;
@@ -2102,6 +2112,80 @@ export const makeProjectAgentService = Effect.gen(function* () {
         )
         .pipe(Effect.mapError(toServiceError("Failed to finish worker completion delivery.")));
     }).pipe(Effect.mapError(toServiceError("Failed to deliver worker completion.")));
+
+  // A failed delivery keeps its row at the head so the next wake retries the
+  // same row; after HUB_DELIVERY_QUARANTINE_ATTEMPTS failures the row is
+  // quarantined (skipped from then on) and the coordinator gets one notice.
+  // Returns whether the scan may move past the row.
+  const deliverOrQuarantine = (event: ProjectInboxEvent, config: ProjectAgentConfig) =>
+    finishNonGitDelivery(event, config).pipe(
+      Effect.as(true),
+      Effect.catch((error) =>
+        Effect.gen(function* () {
+          const attempts = yield* repository.recordInboxDeliveryFailure({
+            projectId: event.projectId,
+            inboxId: event.id,
+          });
+          if (attempts < HUB_DELIVERY_QUARANTINE_ATTEMPTS) {
+            yield* Effect.logWarning("failed to deliver Hub worker completion", {
+              projectId: event.projectId,
+              inboxId: event.id,
+              attempts,
+              error: String(error),
+            });
+            return false;
+          }
+          yield* storeReceipt(
+            quarantineReceiptId(event.sourceEventId),
+            event.projectId,
+            "worker-completion-quarantined",
+            { inboxId: event.id, attempts },
+          );
+          yield* Effect.logError("quarantined Hub worker completion", {
+            projectId: event.projectId,
+            inboxId: event.id,
+            attempts,
+            error: String(error),
+          });
+          if (config.pausedAt !== null || config.archivedAt !== null) return true;
+          const worker = yield* repository
+            .findManagedWorkerByThread(event.sourceThreadId)
+            .pipe(Effect.catch(() => Effect.succeed(Option.none())));
+          const title = Option.isSome(worker) ? worker.value.title : "A worker";
+          const phrase = `completion could not be delivered after ${attempts} attempts and was set aside; later Hub events continue`;
+          yield* postWorkerMonitorRow({
+            coordinatorThreadId: config.coordinatorThreadId,
+            sourceKey: `quarantine:${event.sourceEventId}`,
+            tone: "error",
+            kind: "synara.worker.stuck",
+            summary: formatWorkerMonitorRow({ title, marker: "\u2717", phrase }),
+            payload: {
+              source: "worker_monitor",
+              eventType: "worker.delivery-quarantined",
+              marker: "\u2717",
+              phrase,
+              thread: {
+                threadId: event.sourceThreadId,
+                title,
+                outcome: "failed",
+                projectId: event.projectId,
+              },
+            },
+            createdAt: isoNow(),
+          });
+          return true;
+        }).pipe(
+          // Without a durable count or quarantine mark the row stays blocking.
+          Effect.catch((countError) =>
+            Effect.logWarning("failed to record Hub delivery failure", {
+              projectId: event.projectId,
+              inboxId: event.id,
+              error: String(countError),
+            }).pipe(Effect.as(false)),
+          ),
+        ),
+      ),
+    );
 
   interface WakeReceiptResult {
     readonly runId?: string;
@@ -6501,18 +6585,9 @@ export const makeProjectAgentService = Effect.gen(function* () {
             if (pending.length === 0) break;
             const readyPrefix: ProjectInboxEvent[] = [];
             for (const event of pending) {
-              const delivered = yield* finishNonGitDelivery(event, config).pipe(
-                Effect.as(true),
-                // Keep the durable hole pending and materialize other ready
-                // completions without clearing an unrelated frozen continuation.
-                Effect.catch((error) =>
-                  Effect.logWarning("failed to deliver Hub worker completion", {
-                    projectId,
-                    inboxId: event.id,
-                    error: String(error),
-                  }).pipe(Effect.as(false)),
-                ),
-              );
+              // Keep the durable hole pending and materialize other ready
+              // completions without clearing an unrelated frozen continuation.
+              const delivered = yield* deliverOrQuarantine(event, config);
               if (!delivered) deliveryBlocked = true;
               if (!deliveryBlocked) readyPrefix.push(event);
             }
