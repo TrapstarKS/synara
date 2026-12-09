@@ -18,6 +18,7 @@ async function harness(
     savedOrigin?: string;
     ambiguous?: boolean;
     tools?: unknown[];
+    projects?: Array<{ id: string; title: string }>;
   } = {},
 ) {
   const root = await FS.mkdtemp(Path.join(OS.tmpdir(), "synara-hosted-link-"));
@@ -33,6 +34,7 @@ async function harness(
       return { revoked: true };
     }
     if (path.endsWith("/pair")) return { integrationId: "mcp_int_test", expiresAt };
+    if (path.endsWith("/projects")) return options.projects ?? [{ id: "project-a", title: "A" }];
     if (input) {
       const integrationId = integrations.length
         ? `mcp_int_test_${integrations.length}`
@@ -161,6 +163,27 @@ describe("HostedSynaraConnection", () => {
     expect(JSON.parse(String(classification[1]!.body)).tools.map((tool: any) => tool.name)).toEqual(
       ["synara_overview"],
     );
+  });
+
+  it("never requests all projects and grants the current ids for 30 days", async () => {
+    const projects = Array.from({ length: 120 }, (_, index) => ({
+      id: `project-${index}`,
+      title: `P${index}`,
+    }));
+    const h = await harness({ projects });
+    await h.connection.connect({ url: origin });
+    const integration = h.local.mock.calls.find(([path]) => path.endsWith("/integrations"))![1];
+    expect(integration).toMatchObject({ projectScope: "selected", expiresInDays: 30 });
+    expect(integration.projectIds).toEqual(projects.slice(0, 100).map((project) => project.id));
+  });
+
+  it("fails without projects before creating the integration", async () => {
+    const h = await harness({ projects: [] });
+    await expect(h.connection.connect({ url: origin })).rejects.toThrow("Add a project");
+    expect(h.local.mock.calls.some(([path, body]) => path.endsWith("/integrations") && body)).toBe(
+      false,
+    );
+    expect(h.hosted.mock.calls.some(([, init]) => init?.method === "POST")).toBe(false);
   });
 
   it("refuses an unconfigured origin before sending any request", async () => {

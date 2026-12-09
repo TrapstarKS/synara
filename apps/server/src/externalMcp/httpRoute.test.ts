@@ -25,6 +25,7 @@ async function withExternalMcpServer(
   input: {
     readonly host?: string;
     readonly publicUrl?: URL;
+    readonly role?: "owner" | "client";
     readonly verifyCredentialFailure?: {
       readonly code: string;
       readonly message: string;
@@ -77,6 +78,7 @@ async function withExternalMcpServer(
               )
             : Effect.fail({ code: "external_credential_invalid", message: "invalid", status: 401 }),
       listIntegrations: () => Effect.succeed([]),
+      listProjects: () => Effect.succeed([{ id: "project-route-test", title: "Route test" }]),
       createIntegration: () => Effect.die("not used"),
       revokeIntegration: () => Effect.succeed(false),
       pair: () => Effect.die("not used"),
@@ -106,7 +108,7 @@ async function withExternalMcpServer(
           sessionId: "owner-session",
           subject: "owner",
           method: "bootstrap",
-          role: "owner",
+          role: input.role ?? "owner",
           credentialSource: "cookie",
         }),
     } as never;
@@ -527,5 +529,24 @@ describe("externalMcpRouteLayer", () => {
       });
       expect(trustedOrigin.status).toBe(200);
     });
+  });
+
+  it("lists active projects only for the owner of a loopback instance", async () => {
+    await withExternalMcpServer({}, async ({ origin }) => {
+      const response = await fetch(`${origin}/api/mcp/external/projects`);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual([{ id: "project-route-test", title: "Route test" }]);
+    });
+    await withExternalMcpServer({ role: "client" }, async ({ origin }) => {
+      const response = await fetch(`${origin}/api/mcp/external/projects`);
+      expect(response.status).toBe(403);
+    });
+    await withExternalMcpServer(
+      { publicUrl: new URL("https://synara.example") },
+      async ({ origin }) => {
+        const response = await fetch(`${origin}/api/mcp/external/projects`);
+        expect(response.status).toBe(404);
+      },
+    );
   });
 });

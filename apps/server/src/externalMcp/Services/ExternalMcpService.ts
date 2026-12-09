@@ -39,6 +39,10 @@ export interface ExternalMcpServiceShape {
     ReadonlyArray<ExternalMcpIntegration>,
     ExternalMcpError
   >;
+  readonly listProjects: () => Effect.Effect<
+    ReadonlyArray<{ readonly id: string; readonly title: string }>,
+    ExternalMcpError
+  >;
   readonly revokeIntegration: (integrationId: string) => Effect.Effect<boolean, ExternalMcpError>;
   readonly refreshPairing: (
     input: ExternalMcpRefreshPairingInput,

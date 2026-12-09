@@ -242,12 +242,24 @@ export class HostedSynaraConnection {
         (await this.active(existing))
       )
         return this.connectedState(existing);
+      // D2/D3: explicit current projects (never "all", which also grants future
+      // ones) and a 30-day grant. The server accepts at most 100 project ids.
+      const projects = await this.options.localRequest("/api/mcp/external/projects");
+      const projectIds = Array.isArray(projects)
+        ? projects
+            .map((project: { id?: unknown }) => project?.id)
+            .filter((id): id is string => typeof id === "string" && id.length > 0)
+            .slice(0, 100)
+        : [];
+      if (projectIds.length === 0)
+        throw new Error("Add a project in Synara before connecting the workspace.");
       const label = `Synara · ${OS.hostname()}`.slice(0, 80);
       const created = (await this.options.localRequest("/api/mcp/external/integrations", {
         name: label,
-        projectScope: "all",
+        projectScope: "selected",
+        projectIds,
         capabilities: CAPABILITIES,
-        expiresInDays: 365,
+        expiresInDays: 30,
         clientKind: "other",
       })) as { integration: { integrationId: string; expiresAt: string }; pairingCode: string };
       if (!created.integration?.integrationId || !created.pairingCode)
