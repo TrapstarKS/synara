@@ -52,6 +52,7 @@ import {
   makeAgentCreationIds,
   stableGatewayDigest,
 } from "./creationUtils.ts";
+import { renderOrchestraWorkerPrompt } from "./orchestraInstructions.ts";
 import { mcpToolResultError, mcpToolResultJson, type McpToolCallResult } from "./protocol.ts";
 import {
   AgentGatewayTargetError,
@@ -1555,7 +1556,9 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
                     message: {
                       messageId: entry.ids.messageId,
                       role: "user",
-                      text: entry.spec.prompt,
+                      text: isOrchestra
+                        ? renderOrchestraWorkerPrompt(entry.spec.prompt)
+                        : entry.spec.prompt,
                       attachments,
                     },
                     modelSelection: entry.target,
