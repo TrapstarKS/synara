@@ -340,6 +340,7 @@ import { makeAccountRpcHandlers } from "./wsAccountRpc";
 import { makeDecisionRpcHandlers } from "./decisions/rpc";
 import { DecisionRepository } from "./decisions/Services/DecisionRepository";
 import { DecisionService } from "./decisions/Services/DecisionService";
+import { DecisionDelivery } from "./decisions/Services/DecisionDelivery";
 import { makeHostsRpcHandlers } from "./wsHostsRpc";
 import { PushDestinations } from "./externalMcp/push/destinations";
 import { PushOutbox } from "./externalMcp/push/pushOutbox";
@@ -1740,6 +1741,7 @@ const makeWsRpcHandlersLayer = () =>
       const decisionRpcHandlers = makeDecisionRpcHandlers({
         service: yield* DecisionService,
         repository: yield* DecisionRepository,
+        delivery: Option.getOrUndefined(yield* Effect.serviceOption(DecisionDelivery)),
       });
       const accountRpcHandlers = makeAccountRpcHandlers({
         accountSession,

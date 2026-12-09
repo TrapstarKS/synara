@@ -66,6 +66,7 @@ import { ProjectFaviconResolverLive } from "./project/Layers/ProjectFaviconResol
 import { ExternalMcpRepositoryLive } from "./externalMcp/Layers/ExternalMcpRepository";
 import { DecisionRepositoryLive } from "./decisions/Layers/DecisionRepository";
 import { DecisionServiceLive } from "./decisions/Layers/DecisionService";
+import { DecisionDeliveryLive } from "./decisions/delivery";
 import { DecisionResolutionLive } from "./decisions/resolution";
 import { ExternalMcpServiceLive } from "./externalMcp/Layers/ExternalMcpService";
 import { ExternalMcpGatewayLive } from "./externalMcp/Layers/ExternalMcpGateway";
@@ -301,6 +302,11 @@ export function makeServerRuntimeServicesLayer(
     Layer.provideMerge(DecisionRepositoryLive),
     Layer.provide(ServerSecretStoreLive),
   );
+  // Delivers settled human decisions to their caller threads (DEC-15).
+  const decisionDeliveryLayer = DecisionDeliveryLive.pipe(
+    Layer.provideMerge(decisionServiceLayer),
+    Layer.provideMerge(runtimeServicesLayer),
+  );
   const todoResultReactorLayer = TodoResultReactorLive.pipe(
     Layer.provideMerge(todoServiceLayer),
     Layer.provideMerge(runtimeServicesLayer),
@@ -464,6 +470,7 @@ export function makeServerRuntimeServicesLayer(
     mindServiceLayer,
     todoServiceLayer,
     decisionServiceLayer,
+    decisionDeliveryLayer,
     todoResultReactorLayer,
     ProjectAgentRepositoryLive,
     projectAgentServiceLayer,

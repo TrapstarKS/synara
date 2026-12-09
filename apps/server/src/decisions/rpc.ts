@@ -34,6 +34,7 @@ import type {
   DecisionRequestRecord,
   DecisionResolverRecord,
 } from "./Services/DecisionRepository.ts";
+import type { DecisionDeliveryShape } from "./Services/DecisionDelivery.ts";
 import { DecisionServiceError, type DecisionServiceShape } from "./Services/DecisionService.ts";
 
 export const DECISION_RPC_WRITE_LIMIT = 10;
@@ -42,6 +43,8 @@ export const DECISION_RPC_WRITE_WINDOW_MS = 60_000;
 export interface DecisionRpcHandlerDeps {
   readonly service: DecisionServiceShape;
   readonly repository: DecisionRepositoryShape;
+  /** Sends the owner's answer to the asking thread (DEC-15); the sweep retries a failure. */
+  readonly delivery?: Pick<DecisionDeliveryShape, "deliver"> | undefined;
   readonly now?: () => number;
 }
 
@@ -144,6 +147,7 @@ const toAuditRecord = (record: DecisionRequestRecord) =>
 export function makeDecisionRpcHandlers({
   service,
   repository,
+  delivery,
   now = Date.now,
 }: DecisionRpcHandlerDeps) {
   const limitWrite = makeWriteLimiter(now);
@@ -252,6 +256,7 @@ export function makeDecisionRpcHandlers({
       if (outcome.kind === "already_resolved") {
         return yield* rpcError("already_resolved", "This decision is already settled.");
       }
+      if (delivery) yield* delivery.deliver(decisionId).pipe(Effect.ignore);
       const stored = yield* repository.getRequest(decisionId);
       if (stored === null) {
         return yield* rpcError("not_found", `Decision ${decisionId} not found.`);
