@@ -190,6 +190,7 @@ import Migration0146 from "./Migrations/146_AgentGatewayOperationWaves.ts";
 import Migration0147 from "./Migrations/147_DropRedundantThreadMessageCreatedIndex.ts";
 import Migration0148 from "./Migrations/148_PullRequestWatchAutoArchive.ts";
 import Migration0149 from "./Migrations/149_AgentGatewayNotices.ts";
+import Migration0160 from "./Migrations/160_DecisionResolvers.ts";
 
 /**
  * Migration loader with all migrations defined inline.
@@ -386,6 +387,7 @@ export const migrationEntries = [
   [166, "DropRedundantThreadMessageCreatedIndex", Migration0147],
   [167, "PullRequestWatchAutoArchive", Migration0148],
   [168, "AgentGatewayNotices", Migration0149],
+  [179, "DecisionResolvers", Migration0160],
 ] as const;
 
 export const makeMigrationLoader = (throughId?: number) =>
