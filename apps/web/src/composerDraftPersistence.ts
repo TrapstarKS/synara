@@ -378,6 +378,7 @@ const PersistedDraftThreadState = Schema.Struct({
   lastKnownPr: Schema.optionalKey(Schema.NullOr(OrchestrationThreadPullRequest)),
   envMode: DraftThreadEnvModeSchema,
   goal: Schema.optionalKey(Schema.String),
+  orchestraWorker: Schema.optionalKey(Schema.NullOr(ModelSelection)),
   isTemporary: Schema.optionalKey(Schema.Boolean),
   promotedTo: Schema.optionalKey(ThreadId),
 });
@@ -896,6 +897,17 @@ function normalizePersistedDraftThreads(
         typeof candidateDraftThread.goal === "string" && candidateDraftThread.goal.trim().length > 0
           ? candidateDraftThread.goal
           : undefined;
+      // Absent stays absent (not chosen); a malformed worker reads as not chosen.
+      let orchestraWorker: ModelSelection | null | undefined;
+      if (candidateDraftThread.orchestraWorker !== undefined) {
+        try {
+          orchestraWorker = Schema.decodeUnknownSync(Schema.NullOr(ModelSelection))(
+            candidateDraftThread.orchestraWorker,
+          );
+        } catch {
+          orchestraWorker = undefined;
+        }
+      }
       const isTemporary = candidateDraftThread.isTemporary === true ? true : undefined;
       const promotedTo =
         typeof candidateDraftThread.promotedTo === "string" &&
@@ -924,6 +936,7 @@ function normalizePersistedDraftThreads(
         ...(lastKnownPr ? { lastKnownPr } : {}),
         envMode: normalizeDraftThreadEnvMode(candidateDraftThread.envMode, normalizedWorktreePath),
         ...(goal ? { goal } : {}),
+        ...(orchestraWorker !== undefined ? { orchestraWorker } : {}),
         ...(isTemporary ? { isTemporary: true } : {}),
         ...(promotedTo ? { promotedTo } : {}),
       };

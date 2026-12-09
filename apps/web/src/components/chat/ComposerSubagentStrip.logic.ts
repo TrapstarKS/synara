@@ -24,6 +24,7 @@ import {
 import { inferLegacyProviderKindFromModel } from "@synara/shared/providerInstances";
 import { getComposerTraitSelection } from "./composerTraits";
 import { runtimeEffortLabel } from "./runtimeModelCapabilities";
+import { resolvePromptEffortFromModelSelection } from "../../lib/composerSend";
 
 export interface ComposerSubagentStripItem {
   kind: "subagent";
@@ -37,6 +38,8 @@ export interface ComposerSubagentStripItem {
   modelLabel: string | undefined;
   // Tooltip parts, each from the child alone (see buildSubagentTooltipModel).
   provider?: ProviderKind | undefined;
+  // Orchestra workers can run on any provider, so their row leads with its icon.
+  showProviderIcon?: boolean | undefined;
   model?: string | undefined;
   effortLabel?: string | undefined;
   speed?: "fast" | "ultrafast" | undefined;
@@ -115,6 +118,32 @@ function anonymousSubagentLabel(
   }
 }
 
+/**
+ * Catalog label for a child's effort, as the composer picker shows it.
+ * Ultracode/ultrathink are parent-session modes, never a child's effort.
+ */
+export function subagentEffortLabel(
+  provider: ProviderKind,
+  model: string | null | undefined,
+  rawEffort: string | null | undefined,
+  translate: typeof t = t,
+): string | undefined {
+  const effort = rawEffort === "ultracode" || rawEffort === "ultrathink" ? undefined : rawEffort;
+  if (!effort) return undefined;
+  return (
+    getComposerTraitSelection(provider, model, "", null, undefined, translate).effortLevels.find(
+      (level) => level.value === effort,
+    )?.label ?? runtimeEffortLabel(effort)
+  );
+}
+
+function joinModelAndEffortLabels(
+  modelLabel: string | undefined,
+  effortLabel: string | undefined,
+): string | undefined {
+  return modelLabel && effortLabel ? `${modelLabel} · ${effortLabel}` : (modelLabel ?? effortLabel);
+}
+
 export function toSubagentStripItem(
   key: string,
   subagent: WorkLogSubagent,
@@ -154,22 +183,12 @@ export function toSubagentStripItem(
     placeholderLabel: anonymousSubagentLabel(statusKind, translate),
   });
   const modelLabel = formatSubagentModelLabel(subagent.model);
-  // Ultracode/ultrathink are parent-session modes, never a child's effort. Read
-  // the label from the child model's catalog, as the composer picker does.
-  const effort =
-    subagent.effort === "ultracode" || subagent.effort === "ultrathink"
-      ? undefined
-      : subagent.effort;
-  const effortLabel = effort
-    ? (getComposerTraitSelection(
-        inferLegacyProviderKindFromModel(subagent.model),
-        subagent.model,
-        "",
-        null,
-        undefined,
-        translate,
-      ).effortLevels.find((level) => level.value === effort)?.label ?? runtimeEffortLabel(effort))
-    : undefined;
+  const effortLabel = subagentEffortLabel(
+    inferLegacyProviderKindFromModel(subagent.model),
+    subagent.model,
+    subagent.effort,
+    translate,
+  );
   const threadId = ThreadId.makeUnsafe(subagent.resolvedThreadId ?? subagent.threadId);
 
   return {
@@ -180,8 +199,7 @@ export function toSubagentStripItem(
     primaryLabel: presentation.nickname ?? presentation.primaryLabel,
     fullLabel: presentation.fullLabel,
     role: presentation.role,
-    modelLabel:
-      modelLabel && effortLabel ? `${modelLabel} · ${effortLabel}` : (modelLabel ?? effortLabel),
+    modelLabel: joinModelAndEffortLabels(modelLabel, effortLabel),
     provider: subagent.provider,
     model: modelLabel,
     effortLabel,
@@ -318,13 +336,26 @@ export function deriveComposerSubagentStripItems(input: {
     : NO_STRIP_ROWS;
 }
 
-/** Strip rows for threads an orchestrator created; settled children stay listed with their outcome. */
+/**
+ * Strip rows for threads an orchestrator created; settled children stay listed
+ * with their outcome. Each row carries the worker's provider, catalog model
+ * label and effort, so the row and its tooltip read like a subagent's.
+ */
 export function deriveOrchestratorChildStripItems(
   threads: ReadonlyArray<SidebarThreadSummary>,
+  translate: typeof t = t,
 ): ComposerSubagentStripItem[] {
   return threads.map((thread) => {
     const isActive = isThreadActivelyWorking(thread);
     const rawStatus = thread.latestTurn?.state ?? thread.session?.status ?? null;
+    const { provider, model } = thread.modelSelection;
+    const modelLabel = formatSubagentModelLabel(model);
+    const effortLabel = subagentEffortLabel(
+      provider,
+      model,
+      resolvePromptEffortFromModelSelection(thread.modelSelection),
+      translate,
+    );
     return {
       kind: "subagent",
       key: `orchestrated:${thread.id}`,
@@ -333,7 +364,11 @@ export function deriveOrchestratorChildStripItems(
       primaryLabel: thread.title,
       fullLabel: thread.title,
       role: null,
-      modelLabel: thread.modelSelection.model,
+      modelLabel: joinModelAndEffortLabels(modelLabel, effortLabel),
+      provider,
+      showProviderIcon: true,
+      model: modelLabel,
+      effortLabel,
       statusLabel: humanizeSubagentStatus(rawStatus, isActive) ?? "Idle",
       statusKind: normalizeSubagentStatusKind(rawStatus, isActive),
       isActive,

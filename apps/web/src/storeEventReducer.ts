@@ -1116,6 +1116,11 @@ function applyOrchestrationEvent(
             (event.payload.autoArchiveDisabledAt === undefined ||
               (event.payload.autoArchiveDisabledAt ?? null) ===
                 (thread.autoArchiveDisabledAt ?? null)) &&
+            (event.payload.orchestraWorker === undefined ||
+              deepEqualJson(
+                event.payload.orchestraWorker ?? null,
+                thread.orchestraWorker ?? null,
+              )) &&
             (event.payload.usageLimitRecovery === undefined ||
               event.sequence < (thread.usageLimitRecoverySequence ?? 0) ||
               (deepEqualJson(event.payload.usageLimitRecovery, thread.usageLimitRecovery ?? null) &&
@@ -1174,6 +1179,9 @@ function applyOrchestrationEvent(
               : {}),
             ...(event.payload.autoArchiveDisabledAt !== undefined
               ? { autoArchiveDisabledAt: event.payload.autoArchiveDisabledAt }
+              : {}),
+            ...(event.payload.orchestraWorker !== undefined
+              ? { orchestraWorker: event.payload.orchestraWorker }
               : {}),
             ...(event.payload.usageLimitRecovery !== undefined &&
             event.sequence >= (thread.usageLimitRecoverySequence ?? 0)

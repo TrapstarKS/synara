@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 
-import { ThreadId } from "@synara/contracts";
+import { type ModelSelection, ProjectId, ThreadId } from "@synara/contracts";
 
 import {
   COMPOSER_DRAFT_PREVIEW_MAX_CHARS,
+  buildDraftThreadState,
+  draftThreadStatesEqual,
   composerDraftHasUnsentContent,
   composerThreadDraftIsPending,
   composerThreadDraftPreviewText,
@@ -11,6 +13,7 @@ import {
   selectThreadIdsWithPendingDraft,
   type ComposerThreadDraftState,
 } from "./composerDraftDomain";
+import { normalizeCurrentPersistedComposerDraftStoreState } from "./composerDraftPersistence";
 
 describe("composerDraftHasUnsentContent", () => {
   it("counts collapsed pasted text and pull-request cards, which dispatch does not carry", () => {
@@ -85,5 +88,48 @@ describe("composerThreadDraftPreviewText", () => {
         promptHistorySavedDraft: { ...savedFields, prompt: "my real draft" },
       }),
     ).toBe("my real draft");
+  });
+});
+
+describe("draft orchestra worker", () => {
+  const projectId = ProjectId.makeUnsafe("project-1");
+  const worker = { provider: "codex", instanceId: "codex", model: "gpt-5.4" } as ModelSelection;
+
+  it("draft keeps the orchestra worker until the thread is created", () => {
+    const staged = buildDraftThreadState({
+      projectId,
+      existingThread: undefined,
+      options: { orchestraWorker: worker, createdAt: "2026-12-09T00:00:00.000Z" },
+      createdAtMode: "accept-empty",
+    });
+    expect(staged.orchestraWorker).toEqual(worker);
+
+    // Unrelated edits leave the staged worker alone.
+    const edited = buildDraftThreadState({
+      projectId,
+      existingThread: staged,
+      options: { goal: "ship it", runtimeMode: "approval-required" },
+      createdAtMode: "preserve-existing-on-empty",
+    });
+    expect(edited.orchestraWorker).toEqual(worker);
+
+    // It survives a reload through the persisted store.
+    const threadId = ThreadId.makeUnsafe("thread-1");
+    const reloaded = normalizeCurrentPersistedComposerDraftStoreState({
+      draftsByThreadId: {},
+      draftThreadsByThreadId: { [threadId]: edited },
+      projectDraftThreadIdByProjectId: { [projectId]: threadId },
+    });
+    expect(reloaded.draftThreadsByThreadId[threadId]?.orchestraWorker).toEqual(worker);
+
+    // null turns it off and counts as a change.
+    const cleared = buildDraftThreadState({
+      projectId,
+      existingThread: edited,
+      options: { orchestraWorker: null },
+      createdAtMode: "preserve-existing-on-empty",
+    });
+    expect(cleared.orchestraWorker).toBeNull();
+    expect(draftThreadStatesEqual(edited, cleared)).toBe(false);
   });
 });

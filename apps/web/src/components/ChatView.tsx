@@ -364,6 +364,7 @@ import {
   ComposerModelPicker,
   type ComposerModelSelectionOptions,
 } from "./chat/ComposerModelPicker";
+import { ComposerOrchestraWorkerPicker } from "./chat/ComposerOrchestraWorkerPicker";
 import { deriveLastAutoRoutedModel } from "./chat/ComposerModelPicker.logic";
 import { ProviderInstancePicker } from "./chat/ProviderInstancePicker";
 import { ComposerPendingApprovalPanel } from "./chat/ComposerPendingApprovalPanel";
@@ -5363,6 +5364,28 @@ export default function ChatView({
         )
       ) : null}
       {composerModelAndTraitsControls}
+      {showComposerModelBootstrapSkeleton ? null : (
+        <ComposerOrchestraWorkerPicker
+          threadId={threadId}
+          parentRuntimeMode={runtimeMode}
+          fallbackProvider={selectedProvider}
+          fallbackModel={selectedModelForPickerWithCustomFallback}
+          hideModelLabel={!composerFooterControlsPlan.showModelLabel}
+          hideStatusLabel={!composerFooterControlsPlan.showTraitsLabel}
+          providers={providerStatuses}
+          modelOptionsByProvider={modelOptionsByProvider}
+          modelOptionsByProviderInstance={modelOptionsByProviderInstance}
+          loadingModelProviders={loadingModelProviders}
+          onRefreshModels={refreshModels}
+          discoveryErrorsByProvider={discoveryErrorsByProvider}
+          hiddenProviders={settings.hiddenProviders}
+          providerOrder={settings.providerOrder}
+          providerInstances={providerInstances}
+          runtimeModelsByProvider={runtimeModelsByProvider}
+          runtimeModelsByProviderInstance={runtimeModelsByProviderInstance}
+          onSelectionCommitted={scheduleComposerFocus}
+        />
+      )}
     </>
   );
   const toggleFastMode = useCallback(() => {
