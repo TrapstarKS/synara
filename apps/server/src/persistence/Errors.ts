@@ -196,3 +196,5 @@ export type AuthSessionRepositoryError = PersistenceSqlError | PersistenceDecode
 export type AutomationRepositoryError = PersistenceSqlError | PersistenceDecodeError;
 
 export type TodoRepositoryError = PersistenceSqlError | PersistenceDecodeError;
+
+export type ProjectAgentProposalRepositoryError = PersistenceSqlError | PersistenceDecodeError;

@@ -13,7 +13,12 @@ import { cn } from "~/lib/utils";
 
 import { CharacterCountTextarea } from "./CharacterCountTextarea";
 import { COORDINATOR_COLOR_OPTIONS, COORDINATOR_ICON_OPTIONS } from "./coordinatorAppearance";
-import { GroupEffortRow, GroupModelRow } from "./GroupModelEffortRow";
+import {
+  GroupAutoCompactRow,
+  GroupEffortRow,
+  GroupModelRow,
+  withAutoCompactWindow,
+} from "./GroupModelEffortRow";
 import {
   GROUP_GOAL_MAX_CHARS,
   GROUP_NAME_MAX_CHARS,
@@ -187,6 +192,27 @@ export function GroupGeneralSection(props: {
             projectCwd={props.projectCwd}
             onChange={(next) => onChange({ coordinatorModelSelection: next })}
           />
+          <GroupAutoCompactRow
+            title={t("workspace:coordinatorAutoCompactWindow")}
+            description={t("workspace:autoCompactWindowForCoordinator")}
+            selection={draft.coordinatorModelSelection}
+            projectCwd={props.projectCwd}
+            value={
+              (
+                draft.coordinatorModelSelection.options as
+                  | { autoCompactWindow?: string }
+                  | undefined
+              )?.autoCompactWindow
+            }
+            onChange={(next) =>
+              onChange({
+                coordinatorModelSelection: withAutoCompactWindow(
+                  draft.coordinatorModelSelection,
+                  next,
+                ),
+              })
+            }
+          />
           <GroupModelRow
             title={t("workspace:threadModel")}
             description={t("workspace:defaultModelForNewThreads")}
@@ -201,6 +227,14 @@ export function GroupGeneralSection(props: {
             selection={draft.workerModelSelection}
             projectCwd={props.projectCwd}
             onChange={(next) => onChange({ workerModelSelection: next })}
+          />
+          <GroupAutoCompactRow
+            title={t("workspace:threadAutoCompactWindow")}
+            description={t("workspace:defaultAutoCompactWindowForNewThreads")}
+            selection={draft.workerModelSelection}
+            projectCwd={props.projectCwd}
+            value={draft.workerAutoCompactWindow}
+            onChange={(next) => onChange({ workerAutoCompactWindow: next })}
           />
         </SettingsCard>
       </SettingsSectionShell>

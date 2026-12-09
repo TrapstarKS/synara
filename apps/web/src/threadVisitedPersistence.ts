@@ -1,7 +1,10 @@
 // FILE: threadVisitedPersistence.ts
 // Purpose: Persists which threads have an unseen completion, plus a watermark, so unread
 //          state survives reloads.
-// Exports: Initial lastVisitedAt resolution for hydration plus the store's writer.
+// Exports: Initial lastVisitedAt resolution for hydration, the store's writer, and the
+//          cross-client "thread seen" publisher (#294).
+
+import type { ThreadId } from "@synara/contracts";
 
 import { hasUnseenCompletion, hasUnseenSnoozeReturn } from "./components/Sidebar.logic";
 import { isPlainObject, sanitizeStringKeyedRecord } from "./persistedRecord";
@@ -159,4 +162,20 @@ export function persistThreadVisitedState(
     // Quota/private-mode failures only cost unread state after a reload.
     console.debug("Failed to persist thread visits", error);
   }
+}
+
+type ThreadSeenPublisher = (threadId: ThreadId, seenAt: string) => void;
+let threadSeenPublisher: ThreadSeenPublisher | null = null;
+
+/**
+ * Registers who tells the other clients that this one read a thread. Only local reads
+ * go through `publishThreadSeen`; a signal received from another client is applied
+ * straight to the store so it is never sent back out.
+ */
+export function setThreadSeenPublisher(publisher: ThreadSeenPublisher | null): void {
+  threadSeenPublisher = publisher;
+}
+
+export function publishThreadSeen(threadId: ThreadId, seenAt: string): void {
+  threadSeenPublisher?.(threadId, seenAt);
 }

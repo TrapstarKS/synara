@@ -537,6 +537,52 @@ layer("MindRepository", (it) => {
     }),
   );
 
+  it.effect("round-trips the external actor and still parses legacy actor strings", () =>
+    Effect.gen(function* () {
+      const repository = yield* MindRepository;
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations();
+      const projectId = ProjectId.makeUnsafe(PROJECTS.journal);
+      const inserted = yield* repository.insert(
+        memoryInput({ projectId, textHash: "external-actor-hash" }),
+      );
+      const append = (
+        turnId: string,
+        actor: Parameters<typeof repository.appendJournal>[0]["actor"],
+      ) =>
+        repository.appendJournal({
+          projectId,
+          memoryId: inserted.memoryId,
+          op: "remember",
+          actor,
+          threadId: null,
+          turnId,
+          createdAt: "2026-09-01T00:00:00.000Z",
+        });
+      const read = (turnId: string) =>
+        repository
+          .findJournalOp({ memoryId: inserted.memoryId, op: "remember", turnId })
+          .pipe(Effect.map((row) => Option.getOrThrow(row).actor));
+
+      yield* append("turn-external", { kind: "external", integrationId: "bot:alpha" });
+      const stored = yield* sql<{ actor: string }>`
+        SELECT actor FROM mind_journal WHERE turn_id = 'turn-external'
+      `;
+      assert.strictEqual(stored[0]?.actor, "external:bot:alpha");
+      assert.deepStrictEqual(yield* read("turn-external"), {
+        kind: "external",
+        integrationId: "bot:alpha",
+      });
+
+      // Legacy encodings keep parsing; an empty integration id degrades to user.
+      yield* append("turn-agent", agentProvenance);
+      yield* append("turn-user", { kind: "user" });
+      yield* sql`UPDATE mind_journal SET actor = 'external:' WHERE turn_id = 'turn-user'`;
+      assert.deepStrictEqual(yield* read("turn-agent"), { kind: "agent", provider: "codex" });
+      assert.deepStrictEqual(yield* read("turn-user"), { kind: "user" });
+    }),
+  );
+
   it.effect("counts memories per project", () =>
     Effect.gen(function* () {
       const repository = yield* MindRepository;

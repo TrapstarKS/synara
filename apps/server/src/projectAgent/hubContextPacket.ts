@@ -21,7 +21,10 @@
  * @module projectAgent/hubContextPacket
  */
 
-import { PROJECT_AGENT_CONTEXT_BUDGET_CHARS } from "@synara/contracts";
+import {
+  PROJECT_AGENT_CONTEXT_BUDGET_CHARS,
+  type ProjectAgentWorkerRouting,
+} from "@synara/contracts";
 import { truncateToContextBudget } from "@synara/shared/projectAgent";
 
 /**
@@ -82,6 +85,21 @@ const ROLE_INTRO: Readonly<Record<HubContextPacketRole, string>> = {
 
 export function hubContextPacketRoleIntro(role: HubContextPacketRole): string {
   return ROLE_INTRO[role];
+}
+
+/**
+ * Text of the "Thread model default" section: the worker model the server
+ * applies, plus the worker auto-compact window when the hub sets one.
+ */
+export function describeHubThreadModelDefault(
+  workerRouting: ProjectAgentWorkerRouting | undefined,
+): string {
+  const model = workerRouting?.modelSelection;
+  const window = workerRouting?.autoCompactWindow;
+  const suffix = window === undefined ? "" : `, auto-compact ${window}`;
+  return model === undefined
+    ? `Provider default${suffix}.`
+    : `${model.provider} ${model.model}${suffix}`;
 }
 
 /**

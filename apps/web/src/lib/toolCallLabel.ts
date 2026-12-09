@@ -78,7 +78,7 @@ export function extractWebFetchUrl(input: {
 }
 
 // Turns internal MCP identifiers into readable inline labels for timeline rows.
-function humanizeMcpToolIdentifier(value: string): string | null {
+export function humanizeMcpToolIdentifier(value: string): string | null {
   const trimmed = value.trim();
   if (!trimmed.startsWith("mcp__")) {
     return null;

@@ -3754,7 +3754,7 @@ describe("ProviderCommandReactor", () => {
       expect(h.sendTurn).toHaveBeenCalledTimes(1);
     });
 
-    it.each(["stop", "archive-unarchive", "new-message"] as const)(
+    it.each(["stop", "archive-unarchive"] as const)(
       "rejects a stale admitted plan after %s commits",
       async (change) => {
         const h = await createHarness({ startReactor: false });
@@ -3794,12 +3794,6 @@ describe("ProviderCommandReactor", () => {
               threadId: a.command.threadId,
             }),
           );
-        } else {
-          await dispatchHarnessUserTurn(h, {
-            messageId: "new-user-work",
-            text: "Change the task",
-            createdAt: new Date().toISOString(),
-          });
         }
         await expect(Effect.runPromise(h.engine.dispatch(a.command))).rejects.toThrow(
           /superseded|unavailable/,
@@ -3810,6 +3804,24 @@ describe("ProviderCommandReactor", () => {
         ).toHaveLength(0);
       },
     );
+
+    it("defers an admitted plan while a newer user turn runs (D1)", async () => {
+      const h = await createHarness({ startReactor: false });
+      const a = await seedAwait(h);
+      await a.finish();
+      await dispatchHarnessUserTurn(h, {
+        messageId: "new-user-work",
+        text: "Change the task",
+        createdAt: new Date().toISOString(),
+      });
+      await expect(Effect.runPromise(h.engine.dispatch(a.command))).rejects.toThrow(
+        THREAD_AWAIT_DEFERRED,
+      );
+      expect(
+        await Effect.runPromise(h.sql`SELECT state FROM agent_gateway_waits
+          WHERE wait_id = ${a.command.awaitPrecondition.waitId}`),
+      ).not.toContainEqual({ state: "cancelled" });
+    });
 
     it("recovers an old unclaimed wake once and keeps its receipt idempotent", async () => {
       const h = await createHarness({ startReactor: false });
@@ -3868,7 +3880,59 @@ describe("ProviderCommandReactor", () => {
       expect(h.sendTurn).toHaveBeenCalledTimes(1);
     });
 
-    it("does not send the wake when a user message arrives during provider startup", async () => {
+    it("a reactor-side cancellation leaves one notice", async () => {
+      const h = await createHarness({ startReactor: false });
+      const a = await seedAwait(h);
+      await a.finish();
+      await Effect.runPromise(h.engine.dispatch(a.command));
+      await Effect.runPromise(
+        h.engine.dispatch({
+          type: "thread.turn.interrupt",
+          commandId: CommandId.makeUnsafe("await-stop-before-delivery"),
+          threadId: a.command.threadId,
+          createdAt: new Date().toISOString(),
+        }),
+      );
+      await h.startReactor();
+      await h.drain();
+      expect(h.sendTurn).not.toHaveBeenCalled();
+      // A second final cancellation of the same wait must not add another notice.
+      await Effect.runPromise(
+        a.guard.cancel({
+          threadId: a.command.threadId,
+          precondition: a.command.awaitPrecondition,
+          reason: "repeat",
+        }),
+      );
+      const notices = await Effect.runPromise(h.sql<{
+        dedupeKey: string;
+        threadId: string;
+        payloadJson: string;
+      }>`SELECT dedupe_key AS "dedupeKey", thread_id AS "threadId", payload_json AS "payloadJson"
+        FROM agent_gateway_notices`);
+      expect(notices).toHaveLength(1);
+      expect(notices[0]).toMatchObject({
+        dedupeKey: "wait:await-test-wait:cancelled",
+        threadId: a.command.threadId,
+      });
+      expect(JSON.parse(notices[0]!.payloadJson)).toMatchObject({ waitId: "await-test-wait" });
+      expect(
+        (
+          await Effect.runPromise(
+            h.sql<{
+              state: string;
+            }>`SELECT state FROM agent_gateway_waits WHERE wait_id = 'await-test-wait'`,
+          )
+        )[0]?.state,
+      ).toBe("cancelled");
+      expect(
+        (await readHarnessThread(h, a.command.threadId))?.activities.some(
+          (activity) => activity.summary === "Automatic continuation cancelled",
+        ),
+      ).toBe(true);
+    });
+
+    it("defers the wake behind a user message that arrives during provider startup", async () => {
       const h = await createHarness({ startReactor: false });
       const a = await seedAwait(h);
       await a.finish();
@@ -3900,7 +3964,10 @@ describe("ProviderCommandReactor", () => {
           }>`SELECT state FROM agent_gateway_waits
         WHERE wait_id = 'await-test-wait'`)
         )[0]?.state,
-      ).toBe("cancelled");
+      ).toBe("dispatching");
+      expect(
+        h.sendTurn.mock.calls.some(([input]) => input.input?.includes("New human instruction")),
+      ).toBe(true);
     });
 
     it("does not abandon an uncertain older delivery for an automatic wake", async () => {
@@ -23784,6 +23851,56 @@ describe("ProviderCommandReactor", () => {
         options: { autoCompactWindow: "1m" },
       },
     });
+  });
+
+  it("window-only change restarts with transcript carry", async () => {
+    const harness = await createHarness({
+      threadModelSelection: { provider: "claudeAgent", model: "claude-opus-4-7" },
+    });
+    const threadId = ThreadId.makeUnsafe("thread-1");
+    await dispatchHarnessUserTurn(harness, {
+      messageId: "window-only-first",
+      text: "first",
+      createdAt: new Date().toISOString(),
+    });
+    await waitFor(() => harness.sendTurn.mock.calls.length === 1);
+    expect(harness.startSession).toHaveBeenCalledTimes(1);
+
+    // Coordinator settings change only the auto-compact window.
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.meta.update",
+        commandId: CommandId.makeUnsafe("cmd-window-only-meta"),
+        threadId,
+        modelSelection: {
+          provider: "claudeAgent",
+          model: "claude-opus-4-7",
+          options: { autoCompactWindow: "1m" },
+        },
+      }),
+    );
+    await harness.drain();
+
+    await dispatchHarnessUserTurn(harness, {
+      messageId: "window-only-next",
+      text: "next",
+      createdAt: new Date().toISOString(),
+    });
+    await waitFor(() => harness.sendTurn.mock.calls.length === 2);
+
+    expect(harness.startSession).toHaveBeenCalledTimes(2);
+    // Same conversation resumed natively (cursor kept) on the new window.
+    expect(harness.startSession.mock.calls[1]?.[1]).toMatchObject({
+      modelSelection: {
+        provider: "claudeAgent",
+        model: "claude-opus-4-7",
+        options: { autoCompactWindow: "1m" },
+      },
+      resumeCursor: { opaque: "resume-1" },
+    });
+    expect(harness.stopSession).not.toHaveBeenCalled();
+    expect(harness.clearSessionResumeCursor).not.toHaveBeenCalled();
+    expect(harness.sendTurn.mock.calls[1]?.[0].input).toBe("next");
   });
 
   it.each([

@@ -3,6 +3,7 @@ import {
   DEFAULT_PROJECT_AGENT_LIMITS,
   HubWorkProgress,
   HubWorkRecord,
+  ProjectInboxEventId,
   hubWorkItem,
   type HubWorkItem,
   type HubWorkProgressStep,
@@ -15,6 +16,8 @@ import {
 import { Effect, Option, Schema } from "effect";
 
 import { stableGatewayDigest } from "../agentGateway/creationUtils";
+import { randomUUID } from "node:crypto";
+
 import {
   hubWorkLogicalTaskKey,
   hubWorkPositionalTaskKey,
@@ -43,7 +46,8 @@ type HubWorkDependencies = {
   readonly projectAgentService: Pick<
     ProjectAgentServiceShape,
     "resolvePrincipalForThread" | "assertCallerMayCreateThreadInProject" | "notifyWorkItemChanged"
-  >;
+  > &
+    Partial<Pick<ProjectAgentServiceShape, "processPendingWakes">>;
   readonly projectAgentRepository: ProjectAgentRepositoryShape;
   readonly messages?: Pick<ProjectionThreadMessageRepositoryShape, "getByThreadAndMessageId">;
   readonly commandReceipts?: Pick<OrchestrationCommandReceiptRepositoryShape, "getByCommandId">;
@@ -111,6 +115,16 @@ export interface HubWorkService {
     projectId: ProjectId,
     principal: ProjectAgentPrincipal,
   ) => Effect.Effect<readonly HubWorkItem[], ProjectAgentServiceError>;
+  /** Move a still-queued item to another hub, keeping its human sources and taskKey. */
+  readonly moveQueuedWorkItem: (
+    input: {
+      readonly workItemId: string;
+      readonly fromProjectId: ProjectId;
+      readonly toProjectId: ProjectId;
+      readonly requestId: string;
+    },
+    principal: ProjectAgentPrincipal,
+  ) => Effect.Effect<HubWorkRecord, ProjectAgentServiceError>;
 }
 
 const fail = (message: string, code: ProjectAgentServiceError["code"] = "forbidden") =>
@@ -651,6 +665,89 @@ export function makeHubWorkService(dependencies: HubWorkDependencies): HubWorkSe
         return (yield* repository.list(projectId).pipe(Effect.mapError(serviceError))).map(
           hubWorkItem,
         );
+      }),
+
+    moveQueuedWorkItem: (input, principal) =>
+      Effect.gen(function* () {
+        // Moving work between hubs is an owner decision (D-HMCP-1); agents propose it.
+        if (principal.kind !== "user")
+          return yield* Effect.fail(fail("Only the user can move hub work between hubs."));
+        if (input.fromProjectId === input.toProjectId)
+          return yield* Effect.fail(
+            fail("Choose a different hub to move this work to.", "invalid"),
+          );
+        const record = yield* requireRecord(input.workItemId);
+        if (record.projectId !== input.fromProjectId)
+          return yield* Effect.fail(fail("Hub work was not found.", "not-found"));
+        const destinationConfig = yield* requireConfig(input.toProjectId);
+        const taskKey = hubWorkLogicalTaskKey(record);
+        const id = hubWorkWorkItemId({
+          projectId: input.toProjectId,
+          scopeKey: record.scopeKey,
+          taskKey,
+        });
+        const previous = yield* repository.get(id).pipe(Effect.mapError(serviceError));
+        if (previous?.requestId === input.requestId) return previous;
+        if (record.state !== "queued" || record.workerThreadId !== null)
+          return yield* Effect.fail(fail("Only queued work can move.", "conflict"));
+        const now = new Date().toISOString();
+        const { delegationTurnId: _turn, ...rest } = record;
+        const destination: HubWorkRecord = {
+          ...rest,
+          id,
+          projectId: input.toProjectId,
+          // The origin hub's own workspace is never linked to the destination hub.
+          targetProjectId:
+            record.targetProjectId === input.fromProjectId
+              ? input.toProjectId
+              : record.targetProjectId,
+          requestId: input.requestId,
+          taskKey,
+          // The destination coordinator owns the start; the human sources stay unchanged.
+          sourceThreadId: destinationConfig.coordinatorThreadId,
+          state: "queued",
+          queueReason: "Waiting for an available worker slot",
+          resultSummary: null,
+          progress: null,
+          workerThreadId: null,
+          slotHeld: false,
+          admittedAt: null,
+          admissionCommandId: null,
+          admissionMessageId: null,
+          admissionPreviousState: null,
+          admissionPreviousSlotHeld: false,
+          revision: 0,
+          createdAt: now,
+          updatedAt: now,
+        };
+        const moved = yield* repository
+          .moveQueued({ source: record, destination })
+          .pipe(Effect.mapError(serviceError));
+        if (moved.replayed) return moved.item;
+        yield* notify({ ...record, state: "cancelled" });
+        yield* notify(moved.item);
+        // Wake the destination coordinator through its durable inbox.
+        yield* projectAgentRepository
+          .insertInboxEvent({
+            id: ProjectInboxEventId.makeUnsafe(randomUUID()),
+            projectId: input.toProjectId,
+            sourceThreadId: destinationConfig.coordinatorThreadId,
+            sourceEventId: `hub-work-moved:${moved.item.id}`,
+            eventType: "work.moved",
+            taskId: null,
+            eligibleWake: true,
+            createdAt: now,
+          })
+          .pipe(Effect.mapError(serviceError));
+        yield* (projectAgentService.processPendingWakes?.(input.toProjectId) ?? Effect.void).pipe(
+          Effect.catch((error) =>
+            Effect.logWarning("Hub wake after a work move failed; reconcile retries it", {
+              projectId: input.toProjectId,
+              error,
+            }),
+          ),
+        );
+        return moved.item;
       }),
   };
 }

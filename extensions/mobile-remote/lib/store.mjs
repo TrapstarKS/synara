@@ -2,12 +2,14 @@ import { mkdirSync, readFileSync, writeFileSync, renameSync, chmodSync, existsSy
 import { join } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import { ensurePrivateWindowsPath } from "./windows.mjs";
+import { revealPeerSecrets, sealPeerSecrets } from "./peers.mjs";
 
 export const hash = (value) => createHash("sha256").update(value).digest("hex");
 export const secret = () => randomBytes(32).toString("base64url");
 export const defaults = { completed: true, failed: true, approval: true, input: true };
 
-export function openStore(directory) {
+/** `key` (32 bytes, optional) seals peer credentials at rest; see peers.mjs. */
+export function openStore(directory, { key } = {}) {
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   chmodSync(directory, 0o700);
   if (process.platform === "win32") ensurePrivateWindowsPath(directory);
@@ -23,9 +25,10 @@ export function openStore(directory) {
   if (state.version !== 1 || !Array.isArray(state.devices) || !Array.isArray(state.outbox)) {
     throw new Error("Unsupported mobile state format");
   }
+  revealPeerSecrets(state, key);
   const save = () => {
     const temp = path + ".tmp";
-    writeFileSync(temp, JSON.stringify(state), { mode: 0o600 });
+    writeFileSync(temp, JSON.stringify(sealPeerSecrets(state, key)), { mode: 0o600 });
     chmodSync(temp, 0o600);
     renameSync(temp, path);
   };

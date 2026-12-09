@@ -1,0 +1,34 @@
+import { assert, it } from "@effect/vitest";
+import { ThreadId } from "@synara/contracts";
+import { Effect, Fiber, Stream } from "effect";
+
+import { makeThreadSeenHub } from "./threadSeenSignal";
+
+const seen = (threadId: string, seenAt: string) => ({
+  threadId: ThreadId.makeUnsafe(threadId),
+  seenAt,
+});
+
+it.effect("fans a thread-seen signal out to the other clients but not back to the sender", () =>
+  Effect.gen(function* () {
+    const hub = makeThreadSeenHub();
+    const firstOf = (clientId: number) =>
+      hub.subscribe(clientId).pipe(Stream.take(1), Stream.runCollect, Effect.forkChild);
+    const clientOne = yield* firstOf(1);
+    const clientTwo = yield* firstOf(2);
+    const sender = yield* firstOf(3);
+    // Let the forked subscribers attach before anything is published.
+    yield* Effect.yieldNow;
+    yield* Effect.yieldNow;
+
+    yield* hub.publish(3, seen("thread-a", "2026-12-09T10:00:00.000Z"));
+    // The sender only sees what another client publishes after its own signal.
+    yield* hub.publish(1, seen("thread-b", "2026-12-09T10:01:00.000Z"));
+
+    const expectedA = { kind: "thread-seen", ...seen("thread-a", "2026-12-09T10:00:00.000Z") };
+    const expectedB = { kind: "thread-seen", ...seen("thread-b", "2026-12-09T10:01:00.000Z") };
+    assert.deepStrictEqual(yield* Fiber.join(clientOne), [expectedA]);
+    assert.deepStrictEqual(yield* Fiber.join(clientTwo), [expectedA]);
+    assert.deepStrictEqual(yield* Fiber.join(sender), [expectedB]);
+  }),
+);

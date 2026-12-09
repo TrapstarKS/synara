@@ -23,12 +23,15 @@ import {
   ProviderInstanceId,
   GitHubInboxSort,
   KeepAwakeMode,
+  DesktopBackgroundUpdateMode,
   TrimmedNonEmptyString,
   ProviderKind,
   SidechatExpiry,
   ThreadAutoArchiveDays,
   ArchivedThreadDeleteDays,
   ClaudeDefaultAutoCompactWindow,
+  ClaudeModelSettings,
+  ClaudeAutoRoutingSettings,
   SourceControlWritingStyle,
   SourceControlCustomInstructions,
   type ProviderStartOptions,
@@ -42,6 +45,7 @@ import {
   normalizeModelSlug,
   resolveSelectableModel,
   setAutoCompactWindowDefaultOverride,
+  setAutoCompactWindowModelDefaults,
 } from "@synara/shared/model";
 import {
   APP_SNAP_SHORTCUT_KEYS,
@@ -299,6 +303,11 @@ const BUILT_IN_MODEL_SLUGS_BY_PROVIDER: Record<ProviderKind, ReadonlySet<string>
   omp: new Set(getModelOptions("omp").map((option) => option.slug)),
 };
 
+// D-163 slot defaults, decoded from the contract so the web and server agree.
+export const DEFAULT_CLAUDE_AUTO_ROUTING: ClaudeAutoRoutingSettings = Schema.decodeSync(
+  ClaudeAutoRoutingSettings,
+)({});
+
 const withDefaults =
   <
     S extends Schema.Top & Schema.WithoutConstructorDefault,
@@ -493,6 +502,8 @@ export const AppSettingsSchema = Schema.Struct({
   ).pipe(withDefaults(() => ["authored", "reviewRequested"] as const)),
   // Server-backed: the inbox also reads each project's other GitHub remotes (fork upstreams).
   githubInboxIncludeUpstreams: Schema.Boolean.pipe(withDefaults(() => false)),
+  // Server-backed, owner-only: list live Claude/Codex CLI sessions on this computer.
+  externalCliSessionsEnabled: Schema.Boolean.pipe(withDefaults(() => false)),
   // Server-backed: how long an idle side chat stays usable before it expires.
   sidechatExpiry: SidechatExpiry.pipe(withDefaults(() => "1h" as const satisfies SidechatExpiry)),
   // Server-backed: inactive days before a chat is archived, and archived days
@@ -506,6 +517,14 @@ export const AppSettingsSchema = Schema.Struct({
   // Server-backed: auto-compact window for Claude chats that haven't picked one.
   claudeDefaultAutoCompactWindow: ClaudeDefaultAutoCompactWindow.pipe(
     withDefaults(() => "200k" as const satisfies ClaudeDefaultAutoCompactWindow),
+  ),
+  // Server-backed: per-model Claude settings keyed by canonical slug (auto-compact window).
+  claudeModelSettings: Schema.Record(Schema.String, ClaudeModelSettings).pipe(
+    withDefaults((): Record<string, ClaudeModelSettings> => ({})),
+  ),
+  // Server-backed: slots, usage reserve and classifier for the Claude "Auto" model.
+  claudeAutoRouting: ClaudeAutoRoutingSettings.pipe(
+    withDefaults(() => DEFAULT_CLAUDE_AUTO_ROUTING),
   ),
   // Server-backed: archive a chat once all of its linked PRs are merged or closed.
   threadAutoArchiveOnPullRequestClose: Schema.Boolean.pipe(withDefaults(() => false)),
@@ -602,6 +621,7 @@ export const AppSettingsSchema = Schema.Struct({
   autoOpenDevicePane: Schema.Boolean.pipe(withDefaults(() => true)),
   enableProviderUpdateChecks: Schema.Boolean.pipe(withDefaults(() => true)),
   keepAwakeMode: KeepAwakeMode.pipe(withDefaults(() => "off" as const satisfies KeepAwakeMode)),
+  desktopBackgroundUpdate: DesktopBackgroundUpdateMode.pipe(withDefaults(() => "off" as const)),
   lowerProviderProcessPriority: Schema.Boolean.pipe(withDefaults(() => true)),
   enableNativeFontSmoothing: Schema.Boolean.pipe(withDefaults(getDefaultNativeFontSmoothing)),
   desktopAppIcon: DesktopAppIcon.pipe(withDefaults(() => "default" as const)),
@@ -1745,6 +1765,8 @@ export function serverSettingsToAppSettings(settings: ServerSettingsView): Parti
     claudeEnableChrome: settings.providers.claudeAgent.enableChrome,
     claudeConfirmColdCacheResume: settings.providers.claudeAgent.confirmColdCacheResume,
     claudeHomePath: settings.providers.claudeAgent.homePath,
+    claudeModelSettings: settings.providers.claudeAgent.modelSettings,
+    claudeAutoRouting: settings.providers.claudeAgent.autoRouting,
     codexBinaryPath: settings.providers.codex.binaryPath,
     codexHomePath: settings.providers.codex.homePath,
     codexAccounts: settings.providers.codex.accounts,
@@ -1754,6 +1776,7 @@ export function serverSettingsToAppSettings(settings: ServerSettingsView): Parti
     devinBinaryPath: settings.providers.devin.binaryPath,
     defaultThreadEnvMode: settings.defaultThreadEnvMode,
     githubInboxIncludeUpstreams: settings.githubInboxIncludeUpstreams,
+    externalCliSessionsEnabled: settings.externalCliSessionsEnabled,
     sidechatExpiry: settings.sidechatExpiry,
     threadAutoArchiveDays: settings.threadAutoArchiveDays,
     archivedThreadDeleteDays: settings.archivedThreadDeleteDays,
@@ -1762,6 +1785,7 @@ export function serverSettingsToAppSettings(settings: ServerSettingsView): Parti
     enableAssistantStreaming: settings.enableAssistantStreaming,
     enableProviderUpdateChecks: settings.enableProviderUpdateChecks,
     keepAwakeMode: settings.keepAwakeMode,
+    desktopBackgroundUpdate: settings.desktopBackgroundUpdate,
     lowerProviderProcessPriority: settings.lowerProviderProcessPriority,
     antigravityBinaryPath: settings.providers.antigravity.binaryPath,
     grokBinaryPath: settings.providers.grok.binaryPath,
@@ -1893,6 +1917,21 @@ function pruneProviderPatchAgainstCurrentSettings(
   }
 }
 
+// The server merges this map per model, so models dropped from the full map go as `null`.
+function claudeModelSettingsPatch(
+  next: Readonly<Record<string, ClaudeModelSettings>>,
+  current: Readonly<Record<string, ClaudeModelSettings>>,
+): Record<string, ClaudeModelSettings | null> {
+  return {
+    ...Object.fromEntries(
+      Object.keys(current)
+        .filter((slug) => !Object.hasOwn(next, slug))
+        .map((slug) => [slug, null]),
+    ),
+    ...next,
+  };
+}
+
 export function appSettingsPatchToServerSettingsPatch(
   patch: Partial<AppSettings>,
   currentSettings?: Pick<ServerSettingsView, "providers" | "hostedWorkspaceUrl">,
@@ -1921,6 +1960,13 @@ export function appSettingsPatchToServerSettingsPatch(
   ) {
     serverPatch.keepAwakeMode = patch.keepAwakeMode;
   }
+  if (
+    patch.desktopBackgroundUpdate === "off" ||
+    patch.desktopBackgroundUpdate === "download" ||
+    patch.desktopBackgroundUpdate === "download-and-install-on-quit"
+  ) {
+    serverPatch.desktopBackgroundUpdate = patch.desktopBackgroundUpdate;
+  }
   if (hasOwn(patch, "lowerProviderProcessPriority")) {
     serverPatch.lowerProviderProcessPriority = Boolean(patch.lowerProviderProcessPriority);
   }
@@ -1929,6 +1975,9 @@ export function appSettingsPatchToServerSettingsPatch(
   }
   if (hasOwn(patch, "githubInboxIncludeUpstreams")) {
     serverPatch.githubInboxIncludeUpstreams = Boolean(patch.githubInboxIncludeUpstreams);
+  }
+  if (hasOwn(patch, "externalCliSessionsEnabled")) {
+    serverPatch.externalCliSessionsEnabled = Boolean(patch.externalCliSessionsEnabled);
   }
   if (
     patch.sidechatExpiry === "1h" ||
@@ -2009,6 +2058,8 @@ export function appSettingsPatchToServerSettingsPatch(
     hasOwn(patch, "claudeEnableChrome") ||
     hasOwn(patch, "claudeConfirmColdCacheResume") ||
     hasOwn(patch, "claudeHomePath") ||
+    hasOwn(patch, "claudeModelSettings") ||
+    hasOwn(patch, "claudeAutoRouting") ||
     hasOwn(patch, "customClaudeModels")
   ) {
     providers.claudeAgent = {
@@ -2023,6 +2074,17 @@ export function appSettingsPatchToServerSettingsPatch(
         ? { confirmColdCacheResume: Boolean(patch.claudeConfirmColdCacheResume) }
         : {}),
       ...(hasOwn(patch, "claudeHomePath") ? { homePath: patch.claudeHomePath ?? "" } : {}),
+      ...(hasOwn(patch, "claudeModelSettings")
+        ? {
+            modelSettings: claudeModelSettingsPatch(
+              patch.claudeModelSettings ?? {},
+              currentSettings?.providers.claudeAgent.modelSettings ?? {},
+            ),
+          }
+        : {}),
+      ...(hasOwn(patch, "claudeAutoRouting") && patch.claudeAutoRouting
+        ? { autoRouting: patch.claudeAutoRouting }
+        : {}),
       ...(hasOwn(patch, "customClaudeModels")
         ? { customModels: patch.customClaudeModels ?? [] }
         : {}),
@@ -2971,7 +3033,7 @@ let resolvedAppSettings:
   | { local: AppSettings; server: ServerSettingsView | undefined; settings: AppSettings }
   | undefined;
 
-function resolveAppSettings(
+export function resolveAppSettings(
   local: AppSettings,
   server: ServerSettingsView | undefined,
 ): AppSettings {
@@ -2984,6 +3046,7 @@ function resolveAppSettings(
   });
   resolvedAppSettings = { local, server, settings };
   setAutoCompactWindowDefaultOverride(settings.claudeDefaultAutoCompactWindow);
+  setAutoCompactWindowModelDefaults(server?.providers.claudeAgent.modelSettings);
   return settings;
 }
 

@@ -184,7 +184,56 @@ describe("applyServerSettingsPatch newThreadDefaults", () => {
       modelSelectionByProvider: {},
       activeProvider: null,
       runtimeMode: null,
+      orchestraWorker: null,
     });
+  });
+
+  it("new thread defaults decode without orchestraWorker", () => {
+    const settings = decodeSettings({
+      newThreadDefaults: { activeProvider: "codex", runtimeMode: "auto" },
+    });
+
+    expect(settings.newThreadDefaults.orchestraWorker).toBeNull();
+    expect(settings.newThreadDefaults.activeProvider).toBe("codex");
+  });
+
+  it("replaces the orchestra worker whole and clears it with null", () => {
+    const current = decodeSettings({
+      newThreadDefaults: {
+        orchestraWorker: {
+          provider: "codex",
+          model: "gpt-5.5",
+          options: { reasoningEffort: "high", fastMode: true },
+        },
+      },
+    });
+
+    const replaced = decodeSettings(
+      applyServerSettingsPatch(
+        current,
+        decodePatch({
+          newThreadDefaults: {
+            orchestraWorker: {
+              provider: "codex",
+              model: "gpt-5.5",
+              options: { reasoningEffort: "low" },
+            },
+          },
+        }),
+      ),
+    );
+    expect(replaced.newThreadDefaults.orchestraWorker).toEqual({
+      provider: "codex",
+      instanceId: "codex",
+      model: "gpt-5.5",
+      options: { reasoningEffort: "low" },
+    });
+
+    const cleared = applyServerSettingsPatch(
+      replaced,
+      decodePatch({ newThreadDefaults: { orchestraWorker: null } }),
+    );
+    expect(cleared.newThreadDefaults.orchestraWorker).toBeNull();
   });
 
   it("replaces a patched provider's selection whole and keeps the others", () => {

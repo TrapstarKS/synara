@@ -48,6 +48,7 @@ describe("OrchestrationReactor", () => {
               () => Effect.sync(() => stopped.push("provider-runtime-ingestion")),
             ),
             drain: Effect.void,
+            repeatedFailureSuspicion: () => Effect.succeed(null),
             reconcileSettledOpenTurns: Effect.sync(() => {
               reconciledOpenTurns += 1;
             }),

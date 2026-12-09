@@ -594,6 +594,10 @@ export function applyTodoEvent(
     case "todo-deleted":
       markTodoDeleted(event.todoId, true);
       return { todos: base.todos.filter((todo) => todo.id !== event.todoId) };
+    // ponytail: missions aren't kept client-side yet; FEAT-21 stores them.
+    case "mission-upserted":
+    case "mission-deleted":
+      return base;
   }
 }
 

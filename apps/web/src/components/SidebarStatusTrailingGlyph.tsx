@@ -8,6 +8,8 @@ import { cn } from "~/lib/utils";
 import { THREAD_STATUS_LABEL_KEYS, type ThreadStatusPill } from "./Sidebar.logic";
 import { ThreadBackgroundWorkSpinner, ThreadRunningSpinner } from "./ThreadRunningSpinner";
 import { useTranslation } from "~/i18n";
+import { useAppSettings } from "~/appSettings";
+import { formatShortTimestamp } from "~/timestampFormat";
 
 export function SidebarUnreadCompletionGlyph({ className }: { className?: string }) {
   const { t } = useTranslation();
@@ -54,6 +56,9 @@ export function SidebarStatusTrailingGlyph({ status }: { status: ThreadStatusPil
       </span>
     );
   }
+  if (status.label === "Usage Limit") {
+    return <SidebarUsageLimitGlyph resetAt={status.resetAt} />;
+  }
   if (status.label === "In Background") {
     const count = status.backgroundTaskCount ?? 0;
     const title =
@@ -98,5 +103,26 @@ export function SidebarStatusTrailingGlyph({ status }: { status: ThreadStatusPil
       aria-label={t(THREAD_STATUS_LABEL_KEYS[status.label])}
       className={status.dotClass}
     />
+  );
+}
+
+/** A thread paused at a usage limit; the label names when it resumes. */
+function SidebarUsageLimitGlyph({ resetAt }: { resetAt: string | undefined }) {
+  const { t, formatLocale } = useTranslation();
+  const { settings } = useAppSettings();
+  const label = resetAt
+    ? t("chat:usageLimitResumeAt", {
+        time: formatShortTimestamp(resetAt, settings.timestampFormat, formatLocale),
+      })
+    : t("workspace:threadStatusUsageLimit");
+  return (
+    <span
+      role="img"
+      aria-label={label}
+      title={label}
+      className="inline-flex shrink-0 text-amber-600 dark:text-amber-300/90"
+    >
+      <ClockIcon className="size-3" aria-hidden />
+    </span>
   );
 }
