@@ -281,7 +281,7 @@ describe("desktop updater control", () => {
     const f = fixture();
     f.setState({ status: "idle", downloadedVersion: null });
     f.check.mockImplementationOnce(async () => {
-      f.setState({ status: "available", availableVersion: "1.0.1-remote.1" });
+      f.setState({ status: "available", availableVersion: "1.0.1-remote.1", checkedAt: "t1" });
     });
     f.download.mockImplementationOnce(async () => {
       f.setState({ status: "downloaded", downloadedVersion: "1.0.1-remote.1" });
@@ -300,10 +300,29 @@ describe("desktop updater control", () => {
     expect(f.install).not.toHaveBeenCalled();
   });
 
-  it("prepare skips the download when nothing is available and refuses while downloading", async () => {
+  it("prepare stops after two checks that never report their own result", async () => {
     const f = fixture();
     expect(f.request({ action: "prepare" })?.accepted).toBe(true);
+    await vi.waitFor(() => expect(f.check).toHaveBeenCalledTimes(2));
+    await Promise.resolve();
+    expect(f.check).toHaveBeenCalledTimes(2);
+    expect(f.download).not.toHaveBeenCalled();
+  });
+
+  it("refuses to install the version that did not apply on the last restart", () => {
+    const f = fixture({ notAppliedVersion: "1.0.1-remote.1" });
+    expect(f.request({})).toMatchObject({ accepted: false });
+    expect(f.request({})?.restartToken).toBeUndefined();
+  });
+
+  it("prepare skips the download when nothing is available and refuses while downloading", async () => {
+    const f = fixture();
+    f.check.mockImplementationOnce(async () => {
+      f.setState({ status: "up-to-date", downloadedVersion: null, checkedAt: "t1" });
+    });
+    expect(f.request({ action: "prepare" })?.accepted).toBe(true);
     await vi.waitFor(() => expect(f.check).toHaveBeenCalledTimes(1));
+    await Promise.resolve();
     expect(f.download).not.toHaveBeenCalled();
     f.resumeDownload();
     expect(f.request({ action: "prepare" })).toMatchObject({

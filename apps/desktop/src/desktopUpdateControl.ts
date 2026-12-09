@@ -12,7 +12,10 @@ import {
 import { Schema } from "effect";
 
 import { hasEmbeddedUpdateSigningPublicKey } from "./electronUpdaterSecurity";
+import { planRemoteUpdateStep, type RemoteUpdateProgress } from "./remoteUpdateFlow";
 import { isUpdateVersionAllowedForFlavor, isUpdateVersionNewer } from "./updateState";
+
+type Mutable<T> = { -readonly [K in keyof T]: T[K] };
 
 export const DESKTOP_UPDATE_IPC_ENV = "SYNARA_DESKTOP_UPDATE_IPC";
 
@@ -42,6 +45,7 @@ export function attachDesktopUpdateControl(
     readonly check: () => Promise<void>;
     readonly download: () => Promise<unknown>;
     readonly install: () => Promise<unknown>;
+    readonly getNotAppliedVersion?: () => string | null;
   },
 ): void {
   let ticket: {
@@ -51,6 +55,30 @@ export function attachDesktopUpdateControl(
     readonly expiresAt: number;
   } | null = null;
   let committed = false;
+  // Runs check/download steps until the pure plan stops; the canonical updater publishes failures.
+  const prepare = async (): Promise<void> => {
+    const progress: Mutable<RemoteUpdateProgress> = { checks: 0, downloads: 0, ownCheckedAt: null };
+    for (;;) {
+      const step = planRemoteUpdateStep(input.getState(), {
+        goal: "prepare",
+        notAppliedVersion: input.getNotAppliedVersion?.(),
+        progress,
+      });
+      if (step.type === "check") {
+        const before = input.getState().checkedAt;
+        await input.check().catch(() => {});
+        const after = input.getState();
+        const settled = after.checkedAt !== before && after.status !== "checking";
+        progress.checks += 1;
+        progress.ownCheckedAt = settled ? after.checkedAt : null;
+      } else if (step.type === "download") {
+        progress.downloads += 1;
+        await input.download().catch(() => {});
+      } else {
+        return;
+      }
+    }
+  };
   const supported = () =>
     supportsDesktopUpdateControl(input.isPackaged, input.platform, input.updateSigningPublicKey) &&
     input.supported();
@@ -118,11 +146,7 @@ export function attachDesktopUpdateControl(
           ? input.check()
           : request.action === "download"
             ? input.download()
-            : input
-                .check()
-                .then(() =>
-                  input.getState().status === "available" ? input.download() : undefined,
-                );
+            : prepare();
       void operation.catch(() => {}); // The canonical updater publishes the failure state.
       send(request.id, { accepted: true, status: status() });
       return;
@@ -145,13 +169,18 @@ export function attachDesktopUpdateControl(
       refuse("This update is not newer than the installed Synara on its channel.", "not_newer");
       return;
     }
-    if (
-      !request.expectedVersion ||
-      state.status !== "downloaded" ||
-      state.downloadedVersion !== request.expectedVersion
-    ) {
+    const plan = planRemoteUpdateStep(state, {
+      goal: "install",
+      expectedVersion: request.expectedVersion,
+      notAppliedVersion: input.getNotAppliedVersion?.(),
+    });
+    if (plan.type !== "install" || !request.expectedVersion) {
       ticket = null;
-      refuse("The downloaded update changed. Refresh its status and confirm again.");
+      refuse(
+        plan.type === "stop" && plan.reason === "not_applied"
+          ? "This update did not apply on the last restart. Wait for a newer release."
+          : "The downloaded update changed. Refresh its status and confirm again.",
+      );
       return;
     }
     if (!request.restartToken) {
