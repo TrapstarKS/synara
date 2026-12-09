@@ -14,6 +14,7 @@ import {
   ThreadId,
   type AutomationDefinition,
   type EditorId,
+  type EnvironmentId,
   type ModelSelection,
   type ModelSlug,
   type PinnedMessage,
@@ -456,6 +457,8 @@ import { hubWorkItemsBySourceMessage } from "./chat/project/hubWorkItems";
 import { useProjectAgentSummaries } from "./chat/project/useProjectAgentSummaries";
 import { useProjectAgentSummariesStore } from "./chat/project/useProjectAgentSummaries";
 import { GroupPausedBanner } from "./chat/group/GroupPausedBanner";
+import { PausedNoticeBanner } from "./chat/PausedNoticeBanner";
+import { usePeerThreadPaused } from "~/lib/peers/PeerEnvironmentSubscriptions";
 import { useProjectInstructionsSource } from "./chat/project/useProjectInstructionsSource";
 import { resolveProjectPanelEnabled } from "./chat/auxiliary/auxiliaryPanel.logic";
 import { useAuxiliarySurface } from "./chat/auxiliary/useAuxiliarySurface";
@@ -669,6 +672,11 @@ interface ChatViewProps {
   } | null;
   onCloseThreadPane?: () => void;
   /**
+   * Computer that owns the thread. A paired computer's id shows the paused notice
+   * while that computer is offline (#431); absent or local means this computer.
+   */
+  environmentId?: EnvironmentId | null;
+  /**
    * Enables the ambient computer preview rail for this chat: when provided,
    * a live computer session renders below the Environment card and the chat
    * reserves gutter space for it so it never covers the transcript. Absent
@@ -697,6 +705,7 @@ export default function ChatView({
   onSplitSurface,
   viewModeAction: viewModeActionProp,
   onCloseThreadPane,
+  environmentId,
 }: ChatViewProps) {
   const { t } = useTranslation();
 
@@ -1087,6 +1096,9 @@ export default function ChatView({
     [draftThread, draftFallbackModelSelection, localDraftError, threadId],
   );
   const activeThread = serverThread ?? localDraftThread;
+  // Derived from the peer's heartbeat state only; nothing is resent on return (D20).
+  // The peer route mounts ChatView inside the peer's API provider (DEV-50), so its id comes from there.
+  const peerThreadPaused = usePeerThreadPaused(environmentId ?? peerEnvironmentId, threadId);
   // Invocation needs the current revocation generation before the preview appears.
   useThreadComputerStateSeed(threadId);
   const computerAvailability = useThreadComputerAvailability(threadId);
@@ -7796,6 +7808,15 @@ export default function ChatView({
                           }
                         }}
                       />
+                    </div>
+                  ) : peerThreadPaused ? (
+                    <div
+                      className={cn(
+                        CHAT_COLUMN_GUTTER_CLASS_NAME,
+                        showCoordinatorSuggestions ? "pb-2" : "pb-28",
+                      )}
+                    >
+                      <PausedNoticeBanner message={t("workspace:peerThreadPaused")} />
                     </div>
                   ) : null}
                   {showCoordinatorSuggestions ? (

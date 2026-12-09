@@ -1102,5 +1102,6 @@
   "peerState_expired": "Emparejamiento caducado",
   "peerState_incompatible": "Necesita actualizarse",
   "peerState_identityMismatch": "La identidad cambió",
-  "peerState_removed": "Eliminado"
+  "peerState_removed": "Eliminado",
+  "peerThreadPaused": "En pausa (equipo suspendido o apagado)"
 }

@@ -1107,5 +1107,6 @@
   "peerState_expired": "Pairing expired",
   "peerState_incompatible": "Needs an update",
   "peerState_identityMismatch": "Identity changed",
-  "peerState_removed": "Removed"
+  "peerState_removed": "Removed",
+  "peerThreadPaused": "Paused (computer asleep or turned off)"
 }
