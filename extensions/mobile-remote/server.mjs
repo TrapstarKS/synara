@@ -103,9 +103,11 @@ const localName = (process.env.SYNARA_MOBILE_NAME || startupTailnet?.name || hos
 );
 const localOs = { darwin: "macOS", win32: "windows", linux: "linux" }[process.platform];
 if (process.platform === "win32") state.adminToken ??= secret();
-function newPairing() {
+// A device's role comes from the code its issuer minted or from the route, never
+// from the request body. A device without `kind` is a legacy owner.
+function newPairing(kind = "phone") {
   const code = secret();
-  state.pairing = { hash: hash(code), expiresAt: Date.now() + 15 * 60_000 };
+  state.pairing = { hash: hash(code), expiresAt: Date.now() + 15 * 60_000, kind };
   save();
   return `${publicUrl.origin}/mobile#pair=${code}`;
 }
@@ -699,6 +701,7 @@ const server = http.createServer(async (req, res) => {
       const device = {
         id: randomUUID(),
         tokenHash: hash(token),
+        kind: (!desktopTicket && state.pairing.kind) || "phone",
         name: String(input.name || "Meu iPhone").slice(0, 80),
         expiresAt: Date.now() + 90 * 86400_000,
         preferences: { ...defaults },
@@ -743,6 +746,7 @@ const server = http.createServer(async (req, res) => {
       state.devices.push({
         id: randomUUID(),
         tokenHash: hash(token),
+        kind: "peer",
         name: String(input.name || "Hub").slice(0, 80),
         hubOrigin: requestingHub.origin,
         expiresAt: Date.now() + 90 * 86400_000,
