@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import {
   HubSpec,
+  HubConfigPatch,
   ProjectAgentForgetInput,
   ProjectAgentGetOverviewInput,
   ProjectAgentLibraryAddInput,
@@ -14,6 +15,7 @@ import {
   ProjectAgentReportResultInput,
   ProjectAgentRequestId,
   ProjectAgentWriteDocumentInput,
+  ProjectId,
   ThreadId,
 } from "@synara/contracts";
 import { Effect, Schema } from "effect";
@@ -31,6 +33,14 @@ import {
 const HubProposeCreateInput = Schema.Struct({
   requestId: ProjectAgentRequestId,
   spec: HubSpec,
+});
+
+// Flat on purpose: the patch fields sit next to requestId and projectId.
+// Unknown keys (a `delete` flag, for one) are refused instead of dropped.
+const HubProposeUpdateInput = Schema.Struct({
+  requestId: ProjectAgentRequestId,
+  projectId: ProjectId,
+  ...HubConfigPatch.fields,
 });
 
 interface ProjectAgentToolDependencies {
@@ -493,6 +503,71 @@ export function makeProjectAgentTools(
       }).pipe(Effect.catch((error) => Effect.succeed(mcpToolResultError(errorText(error))))),
   };
 
+  const hubProposeUpdate: ToolEntry = {
+    requiredCapability: "thread:write",
+    requiresActiveTurn: true,
+    definition: {
+      name: "synara_hub_propose_update",
+      description:
+        "Change a hub's settings or lifecycle (pause, resume, archive, unarchive). Only name on your own hub applies now; every other field becomes a proposal the owner accepts in Synara. A stale expectedRevision fails without saving: reload the config and retry. Deleting a hub is not supported.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          requestId: { type: "string" },
+          projectId: { type: "string" },
+          expectedRevision: { type: "number" },
+          name: { type: "string" },
+          goal: { type: "string" },
+          instructions: { type: "string" },
+          linkedProjectIds: { type: "array", items: { type: "string" } },
+          coordinatorTarget: { type: "object" },
+          workerDefaults: { type: "object" },
+          maxConcurrentWorkers: { type: "number" },
+          autoMemoryEnabled: { type: "boolean" },
+          lifecycle: { type: "string", enum: ["pause", "resume", "archive", "unarchive"] },
+        },
+        required: ["requestId", "projectId", "expectedRevision"],
+      },
+      annotations: { title: "Propose hub update", ...WRITE_TOOL_ANNOTATIONS },
+    },
+    handler: (args, context) =>
+      Effect.gen(function* () {
+        const principal = yield* resolvePrincipal(context.callerThreadId);
+        const { requestId, projectId, ...patch } = yield* Effect.try({
+          try: () =>
+            Schema.decodeUnknownSync(HubProposeUpdateInput)(args, { onExcessProperty: "error" }),
+          catch: (error) => new ToolInputError(`Invalid tool input: ${errorText(error)}`),
+        });
+        const result = yield* projectAgent
+          .proposeHubChange(
+            {
+              kind: "update",
+              requestId,
+              projectId,
+              patch,
+              callerThreadId: ThreadId.makeUnsafe(context.callerThreadId),
+              remoteCaller: context.remoteCaller !== undefined,
+            },
+            principal,
+          )
+          .pipe(Effect.mapError((error) => new ToolInputError(error.message)));
+        const proposal = result.proposal;
+        return mcpToolResultJson({
+          appliedFields: result.appliedFields,
+          pendingProposalId: proposal?.proposalId ?? null,
+          pendingFields:
+            proposal?.kind === "update"
+              ? Object.keys(proposal.payload).filter((key) => key !== "expectedRevision")
+              : [],
+          ...(proposal ? { state: proposal.state } : {}),
+          message:
+            proposal === null
+              ? "Applied."
+              : "The pending fields wait for the owner. Review the hub proposal card in Synara.",
+        });
+      }).pipe(Effect.catch((error) => Effect.succeed(mcpToolResultError(errorText(error))))),
+  };
+
   return [
     getOverview,
     listTasks,
@@ -508,5 +583,6 @@ export function makeProjectAgentTools(
     listThreads,
     hubList,
     hubProposeCreate,
+    hubProposeUpdate,
   ];
 }
