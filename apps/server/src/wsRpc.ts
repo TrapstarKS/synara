@@ -112,7 +112,7 @@ import {
 } from "effect";
 import * as Arr from "effect/Array";
 import { Headers, HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/unstable/http";
-import { RpcSerialization, RpcServer } from "effect/unstable/rpc";
+import { type Rpc, type RpcGroup, RpcSerialization, RpcServer } from "effect/unstable/rpc";
 
 import { createAccountSession } from "./accountSession";
 import { AutomationService } from "./automation/Services/AutomationService";
@@ -824,8 +824,47 @@ function isShellRelevantEvent(event: OrchestrationEvent): boolean {
   );
 }
 
+type WsRpcs = RpcGroup.Rpcs<typeof AdmittedWsFeatureRpcGroup>;
+
+// Services one handler's result still needs, with RpcGroup.HandlerServices'
+// rules: stream results (Stream, or Effect of a Dequeue) drop Scope.
+type WsRpcHandlerResultServices<Out> =
+  Out extends Rpc.Wrapper<infer Inner>
+    ? WsRpcHandlerResultServices<Inner>
+    : Out extends Stream.Stream<infer _A, infer _E, infer R>
+      ? Exclude<R, Scope.Scope>
+      : Out extends Effect.Effect<Queue.Dequeue<infer _A, infer _E>, infer _EX, infer R>
+        ? Exclude<R, Scope.Scope>
+        : Out extends Effect.Effect<infer _A, infer _E, infer R>
+          ? R
+          : never;
+
+type WsRpcHandlersServices<Handlers> = {
+  [K in keyof Handlers]: Handlers[K] extends (...args: never) => infer Out
+    ? WsRpcHandlerResultServices<Out>
+    : never;
+}[keyof Handlers];
+
+// Same runtime call as AdmittedWsFeatureRpcGroup.toLayer. Its inferred
+// RpcGroup.HandlersServices scans the whole RPC union once per tag, which is
+// quadratic and exceeds TypeScript's instantiation limit (TS2589) for this
+// group. The admission middleware provides and requires no services, so the
+// per-handler result services above are the same requirement, computed linearly.
+const toWsRpcHandlersLayer = <Handlers extends RpcGroup.HandlersFrom<WsRpcs>, EX, RX>(
+  build: Effect.Effect<Handlers, EX, RX>,
+): Layer.Layer<
+  Rpc.ToHandler<WsRpcs>,
+  EX,
+  Exclude<RX, Scope.Scope> | WsRpcHandlersServices<Handlers>
+> =>
+  AdmittedWsFeatureRpcGroup.toLayer(build) as unknown as Layer.Layer<
+    Rpc.ToHandler<WsRpcs>,
+    EX,
+    Exclude<RX, Scope.Scope> | WsRpcHandlersServices<Handlers>
+  >;
+
 const makeWsRpcHandlersLayer = () =>
-  AdmittedWsFeatureRpcGroup.toLayer(
+  toWsRpcHandlersLayer(
     Effect.gen(function* () {
       const checkpointDiffQuery = yield* CheckpointDiffQuery;
       const automationService = yield* AutomationService;
