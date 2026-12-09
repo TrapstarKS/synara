@@ -775,6 +775,7 @@
   "reminder": "Reminder",
   "needsAnswer": "Needs Answer",
   "threadStatusError": "Error",
+  "threadStatusUsageLimit": "Usage limit",
   "railMind": "Mind",
   "matchingFilesEmpty": "No matching files",
   "fileSearchFailed": "File search failed. Try again.",

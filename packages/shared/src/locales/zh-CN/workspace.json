@@ -773,6 +773,7 @@
   "reminder": "提醒",
   "needsAnswer": "需要回答",
   "threadStatusError": "错误",
+  "threadStatusUsageLimit": "用量已达限额",
   "railMind": "思维",
   "matchingFilesEmpty": "没有匹配的文件",
   "fileSearchFailed": "文件搜索失败，请重试。",
