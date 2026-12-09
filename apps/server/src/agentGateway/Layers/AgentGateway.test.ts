@@ -73,6 +73,7 @@ import { OrchestrationCommandReceiptRepository } from "../../persistence/Service
 import { OrchestrationEventStoreLive } from "../../persistence/Layers/OrchestrationEventStore.ts";
 import { HubWorkRepositoryLive } from "../../persistence/Layers/HubWorkRepository.ts";
 import { ProjectAgentRepositoryLive } from "../../persistence/Layers/ProjectAgentRepository.ts";
+import { ProjectAgentRepository } from "../../persistence/Services/ProjectAgentRepository.ts";
 import { ManagedAttachmentRepositoryLive } from "../../persistence/Layers/ManagedAttachments.ts";
 import { OrchestrationEventStore } from "../../persistence/Services/OrchestrationEventStore.ts";
 import { OrchestrationEventDeliveryRepository } from "../../persistence/Services/OrchestrationEventDeliveries.ts";
@@ -407,6 +408,7 @@ function makeHarnessLayer(
     readonly listModels?: (typeof ProviderDiscoveryService)["Service"]["listModels"];
     readonly threadDetails?: ReadonlyMap<string, OrchestrationThread>;
     readonly hubCoordinator?: boolean;
+    readonly hubWorkerModelSelection?: ModelSelection;
     readonly dispatch?: (typeof OrchestrationEngineService)["Service"]["dispatch"];
     readonly commandReceipts?: (typeof OrchestrationCommandReceiptRepository)["Service"];
     readonly failDispatch?: (command: OrchestrationCommand) => boolean;
@@ -1526,6 +1528,16 @@ function makeHarnessLayer(
           : Layer.empty,
         options.commandReceipts
           ? Layer.succeed(OrchestrationCommandReceiptRepository, options.commandReceipts)
+          : Layer.empty,
+        options.hubWorkerModelSelection
+          ? Layer.succeed(ProjectAgentRepository, {
+              getConfig: () =>
+                Effect.succeed(
+                  Option.some({
+                    workerRouting: { modelSelection: options.hubWorkerModelSelection },
+                  }),
+                ),
+            } as unknown as (typeof ProjectAgentRepository)["Service"])
           : Layer.empty,
       ),
     ),
@@ -3670,6 +3682,44 @@ describe("AgentGateway", () => {
         assert.equal(turn.dispatchOrigin, "agent");
         assert.equal(turn.message.text, "analyze the feature");
       }
+    }).pipe(Effect.provide(gatewayLayer));
+  });
+
+  it.effect("coordinator create_thread without target uses hub worker default", () => {
+    const hubDefault = { provider: "grok", model: "grok-4.6" } as ModelSelection;
+    const { gatewayLayer, makeHarness } = makeHarnessLayer(baseThreads, [], {
+      threadPrincipal: "coordinator",
+      hubWorkerModelSelection: hubDefault,
+    });
+    return Effect.gen(function* () {
+      const harness = yield* makeHarness;
+      const response = yield* harness.callTool({
+        token: "token-parent",
+        name: "synara_create_thread",
+        args: { requestId: "hub-default", prompt: "worker task" },
+      });
+      assert.isFalse(isToolError(response.result), toolErrorText(response.result));
+      const create = harness.dispatched[0]!;
+      if (create.type !== "thread.create") throw new Error("Expected thread.create");
+      assert.equal(create.modelSelection.provider, "grok");
+      assert.equal(create.modelSelection.model, "grok-4.6");
+    }).pipe(Effect.provide(gatewayLayer));
+  });
+
+  it.effect("non-coordinator create_thread without target still requires provider", () => {
+    const { gatewayLayer, makeHarness } = makeHarnessLayer(baseThreads, [], {
+      hubWorkerModelSelection: { provider: "grok", model: "grok-hub-default" } as ModelSelection,
+    });
+    return Effect.gen(function* () {
+      const harness = yield* makeHarness;
+      const response = yield* harness.callTool({
+        token: "token-parent",
+        name: "synara_create_thread",
+        args: { requestId: "no-target", prompt: "task" },
+      });
+      assert.isTrue(isToolError(response.result));
+      assert.include(toolErrorText(response.result), 'Missing required argument "provider"');
+      assert.equal(harness.dispatched.length, 0);
     }).pipe(Effect.provide(gatewayLayer));
   });
 
