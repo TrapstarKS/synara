@@ -18,6 +18,9 @@
  *   a binding for the task's project, and that binding has a destination, goes only to the
  *   binding's destinations. Every other owned thread, legacy ones without a caller agent
  *   included, goes to the integration destinations (no `binding_id`).
+ * - Owner intervention (BOT-108): in a bot-created thread (`caller_agent_id` set), a user
+ *   message, Stop or approval/user-input answer the integration did not send raises
+ *   `owner-intervened` once per message, stop event or request, on the same route.
  * - Pause (BOT-43): a destination in `needs-reconfigure` is consumed too, so reconfiguring
  *   loses no events (the outbox pending cap still bounds it) and its cursor never holds back
  *   event pruning. Only the send pauses: the sender takes `sendableDestinationIds`, which
@@ -47,6 +50,7 @@ import {
   deriveExternalPushKinds,
   EXTERNAL_PUSH_BLOCKING_ACTIVITY_KINDS,
   EXTERNAL_PUSH_EVENT_TYPES,
+  type ExternalPushEvent,
   type ExternalPushThreadProjection,
 } from "./eventKinds";
 import { PushOutbox } from "./pushOutbox";
@@ -151,7 +155,12 @@ interface ThreadProjectionRow {
   readonly turnState: string | null;
   readonly completedAt: string | null;
   readonly routedBindingId: string | null;
+  readonly createdByAgent: number;
 }
+
+const PUSH_EVENT_TYPES: ReadonlySet<string> = new Set(EXTERNAL_PUSH_EVENT_TYPES);
+const isExternalPushEvent = (event: OrchestrationEvent): event is ExternalPushEvent =>
+  PUSH_EVENT_TYPES.has(event.type);
 
 // Same mapping as `toProjectedLatestTurn` in ProjectionSnapshotQuery.
 const toLatestTurnState = (state: string): OrchestrationLatestTurn["state"] =>
@@ -192,7 +201,8 @@ export const makePushConsumer = (options: PushConsumerOptions = {}) =>
                 AND bindings.project_id = tasks.project_id
                 AND EXISTS (SELECT 1 FROM external_mcp_push_destinations AS routed
                   WHERE routed.integration_id = tasks.integration_id
-                    AND routed.binding_id = bindings.binding_id)) AS "routedBindingId"
+                    AND routed.binding_id = bindings.binding_id)) AS "routedBindingId",
+            tasks.caller_agent_id IS NOT NULL AS "createdByAgent"
           FROM projection_threads AS threads
           INNER JOIN external_mcp_tasks AS tasks
             ON tasks.thread_id = threads.thread_id AND tasks.integration_id = ${integrationId}
@@ -224,6 +234,7 @@ export const makePushConsumer = (options: PushConsumerOptions = {}) =>
               )
               .map((interaction) => interaction.requestId),
           ),
+          createdByAgent: row.createdByAgent === 1,
         };
       });
 
@@ -274,12 +285,7 @@ export const makePushConsumer = (options: PushConsumerOptions = {}) =>
             const projections = new Map<string, ExternalPushThreadProjection | null>();
             let enqueued = 0;
             for (const event of events as Iterable<OrchestrationEvent>) {
-              if (
-                event.type !== "thread.session-set" &&
-                event.type !== "thread.activity-appended"
-              ) {
-                continue;
-              }
+              if (!isExternalPushEvent(event)) continue;
               const threadId = event.payload.threadId;
               let projection = projections.get(threadId);
               if (projection === undefined) {

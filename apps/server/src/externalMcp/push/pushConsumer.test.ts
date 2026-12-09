@@ -79,6 +79,32 @@ const approvalRequested = (threadId: string, requestId: string) =>
     },
   }) as unknown as Omit<OrchestrationEvent, "sequence">;
 
+const userMessage = (threadId: string, messageId: string) =>
+  ({
+    type: "thread.message-sent",
+    eventId: EventId.makeUnsafe(`event-${++eventIds}`),
+    aggregateKind: "thread",
+    aggregateId: ThreadId.makeUnsafe(threadId),
+    occurredAt: AT,
+    commandId: CommandId.makeUnsafe(
+      messageId.startsWith("external:") ? messageId : `command-${eventIds}`,
+    ),
+    causationEventId: null,
+    correlationId: null,
+    metadata: {},
+    payload: {
+      threadId: ThreadId.makeUnsafe(threadId),
+      messageId,
+      role: "user",
+      text: "W25 is Serena's",
+      turnId: null,
+      streaming: false,
+      source: "native",
+      createdAt: AT,
+      updatedAt: AT,
+    },
+  }) as unknown as Omit<OrchestrationEvent, "sequence">;
+
 const thread = (threadId: string, owner: string | null, callerAgentId: string | null = null) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
@@ -296,6 +322,58 @@ describe("push consumer", () => {
       yield* sql`UPDATE orchestration_consumer_state SET last_acked_sequence = 0
         WHERE consumer_name = ${CURSOR}`;
       assert.strictEqual(yield* push.drain("d1"), 1);
+    }).pipe(Effect.provide(layer())),
+  );
+
+  it.effect("pushes an owner message in a bot thread once, to the bot's destination", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* setup;
+      yield* sql`INSERT INTO external_mcp_push_destinations (destination_id, integration_id,
+          project_ids_json, origin_filter, status, created_at, updated_at, secret_ref, binding_id)
+        VALUES ('d2', 'i1', '["p1"]', 'own-threads', 'active', ${AT}, ${AT},
+          'external-mcp-push:d2', 'b-bcb')`;
+      yield* sql`INSERT INTO orchestration_consumer_state (consumer_name, last_acked_sequence,
+          created_at, updated_at)
+        VALUES (${pushCursorConsumerName("d2")}, 0, ${AT}, ${AT})`;
+      yield* sql`INSERT INTO external_mcp_bot_bindings (binding_id, integration_id, caller_org,
+          caller_agent_id, agent_label, project_id, capabilities_json, write_grants_json,
+          runtime_ceiling, env_ceiling, created_at, updated_at)
+        VALUES ('b-bcb', 'i1', 'org-fake', 'agent-bcb', 'Bot', 'p1', '[]', '{}',
+          'full-access', 'local', ${AT}, ${AT})`;
+      yield* thread("bcb", "i1", "agent-bcb");
+      const ownerMessage = userMessage("bcb", "message-owner");
+      yield* append([
+        userMessage("bcb", "external:op-1:message"),
+        ownerMessage,
+        // A replayed or re-projected message keeps its id and stays one push.
+        { ...ownerMessage, eventId: EventId.makeUnsafe("event-replayed") },
+        // Legacy thread without a creator agent: no owner-intervened.
+        userMessage("own", "message-legacy"),
+      ]);
+
+      const push = yield* consumer();
+      assert.strictEqual(yield* push.drainAll, 1);
+      const delivered = yield* sql<{
+        readonly destinationId: string;
+        readonly dedupeKey: string;
+        readonly envelopeJson: string;
+      }>`
+        SELECT destination_id AS "destinationId", dedupe_key AS "dedupeKey",
+          envelope_json AS "envelopeJson"
+        FROM external_mcp_push_outbox`;
+      assert.deepEqual(
+        delivered.map(({ destinationId, dedupeKey }) => ({ destinationId, dedupeKey })),
+        [{ destinationId: "d2", dedupeKey: "bcb:message-owner:owner-intervened" }],
+      );
+      assert.deepEqual(JSON.parse(delivered[0]!.envelopeJson), {
+        type: EXTERNAL_MCP_PUSH_EVENT_TYPE,
+        kind: "owner-intervened",
+        threadId: "bcb",
+        projectId: "p1",
+        occurredAt: AT,
+        deliveryId: "del-1",
+      });
     }).pipe(Effect.provide(layer())),
   );
 

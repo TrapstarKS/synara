@@ -21,6 +21,8 @@ export const ExternalMcpPushKind = Schema.Literals([
   "turn-failed",
   "turn-interrupted",
   "blocked",
+  // BOT-108: the owner messaged, stopped or answered directly in a bot-created thread.
+  "owner-intervened",
 ]);
 export type ExternalMcpPushKind = typeof ExternalMcpPushKind.Type;
 
