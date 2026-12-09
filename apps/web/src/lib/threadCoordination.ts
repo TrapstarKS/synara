@@ -5,6 +5,8 @@ import {
   type ThreadCoordinationWait,
 } from "@synara/contracts";
 
+import { t } from "~/i18n";
+
 export const coordinationTargetLabels: Record<ThreadCoordinationTarget["state"], string> = {
   pending: "Preparing or saving result",
   queued: "Queued",
@@ -24,8 +26,33 @@ export function coordinationFinishedCount(wait: ThreadCoordinationWait): number 
   ).length;
 }
 
-export function coordinationWaitLabel(wait: ThreadCoordinationWait): string {
+/** True when a waited-on thread is stopped on the user (pending approval or answer). */
+export function coordinationTargetBlocked(target: ThreadCoordinationTarget): boolean {
+  return target.state === "approval" || target.state === "input";
+}
+
+/** The first waited-on thread of an active wait that is blocked on the user, if any. */
+export function coordinationBlockedTarget(
+  wait: ThreadCoordinationWait,
+): ThreadCoordinationTarget | null {
+  if (wait.state !== "waiting") return null;
+  return wait.targets.find(coordinationTargetBlocked) ?? null;
+}
+
+export function coordinationWaitLabel(
+  wait: ThreadCoordinationWait,
+  translate: typeof t = t,
+): string {
   if (wait.state !== "waiting") return "Continuing with thread results";
+  const blocked = coordinationBlockedTarget(wait);
+  if (blocked) {
+    return translate(
+      blocked.state === "approval"
+        ? "chat:coordinationChildNeedsApproval"
+        : "chat:coordinationChildNeedsAnswer",
+      { title: blocked.title },
+    );
+  }
   const unfinished = wait.targets.filter(
     (target) => !["completed", "error", "interrupted", "unavailable"].includes(target.state),
   );
@@ -41,16 +68,22 @@ export interface ThreadCoordinationBadge {
 
 export function coordinationBadges(
   data: ThreadCoordinationListResult | undefined,
+  translate: typeof t = t,
 ): Map<string, ThreadCoordinationBadge> {
   const badges = new Map<string, ThreadCoordinationBadge>();
   if (!data) return badges;
   for (const wait of data.waits) {
-    if (!badges.has(wait.threadId)) {
+    if (coordinationBlockedTarget(wait) && !badges.get(wait.threadId)?.needsInput) {
+      badges.set(wait.threadId, {
+        label: translate("chat:coordinationChildBlockedBadge"),
+        needsInput: true,
+      });
+    } else if (!badges.has(wait.threadId)) {
       badges.set(wait.threadId, {
         label:
           wait.targets.length > 1
             ? `Waiting · ${coordinationFinishedCount(wait)}/${wait.targets.length}`
-            : coordinationWaitLabel(wait),
+            : coordinationWaitLabel(wait, translate),
         needsInput: false,
       });
     }

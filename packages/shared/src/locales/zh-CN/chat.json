@@ -1129,5 +1129,8 @@
   "autoRoutedReason_R9": "本轮提高了推理强度",
   "autoRoutedReason_sticky": "沿用上一个模型",
   "autoRoutedReason_fallback": "路由失败，已使用默认档位",
-  "autoRoutedReason_classifier": "由分类器选择"
+  "autoRoutedReason_classifier": "由分类器选择",
+  "coordinationChildBlockedBadge": "子线程受阻",
+  "coordinationChildNeedsApproval": "子线程受阻：{{title}} 需要批准",
+  "coordinationChildNeedsAnswer": "子线程受阻：{{title}} 需要回答"
 }

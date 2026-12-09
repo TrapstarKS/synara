@@ -59,4 +59,24 @@ describe("coordination presentation", () => {
     expect(badges.get(threadId)).toEqual({ label: "Needs your answer", needsInput: true });
     expect(badges.get("child")?.label).toBe("Waiting for coordinator");
   });
+
+  it("reports a waited-on child blocked on the user in the wait label and badge", () => {
+    const blocked: ThreadCoordinationWait = {
+      ...wait,
+      targets: [{ ...wait.targets[0]!, state: "approval" }, wait.targets[1]!],
+    };
+    expect(coordinationWaitLabel(blocked)).toBe("Child blocked: Review needs approval");
+    expect(
+      coordinationWaitLabel({
+        ...blocked,
+        targets: [{ ...wait.targets[0]!, state: "input" }],
+      }),
+    ).toBe("Child blocked: Review needs an answer");
+    expect(
+      coordinationBadges({ waits: [blocked], questions: [], hasMore: false }).get(threadId),
+    ).toEqual({ label: "Child blocked", needsInput: true });
+    expect(coordinationWaitLabel({ ...blocked, state: "dispatching" })).toBe(
+      "Continuing with thread results",
+    );
+  });
 });
