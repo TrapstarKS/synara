@@ -29,6 +29,7 @@ import {
 } from "./HostedBotsState";
 import { useHostedBotsConnector } from "./useHostedBotsConnector";
 import { useHostedBotsSelectedAgent } from "./useHostedBotsSelectedAgent";
+import { useHostedBotsRefresh } from "./useHostedBotsRefresh";
 
 type HostedBotsPane = "overview" | "settings";
 
@@ -96,6 +97,8 @@ function HostedBotsOverviewPane({
 }) {
   const overview = useQuery(hostedBotsQueryOptions.overview(connectorId));
   const notices = useHostedBotsNotices(savedUrl);
+  // This pane only mounts on /bots with the overview shown, so mounting is the visibility gate.
+  useHostedBotsRefresh(connectorId, true);
 
   if (!connectorId && connectorsPending) return <HostedBotsLoading />;
   if (connectorId && overview.isPending) return <HostedBotsLoading />;
