@@ -53,6 +53,7 @@ import {
 import { ServerConfig } from "../../config.ts";
 import { MINIMUM_CLAUDE_AUTO_MODE_CLI_VERSION } from "../claudeCliVersion.ts";
 import { claudeCacheForModel } from "../claudeCacheObservation.ts";
+import { TRAPFAST_OFF_BLOCK, TRAPFAST_REMINDER_BLOCK, trapFastMainBlock } from "../trapFastMode.ts";
 import { ProviderAdapterRequestError, ProviderAdapterValidationError } from "../Errors.ts";
 import {
   makeProviderModelDiscoveryCache,
@@ -18260,3 +18261,214 @@ it.effect(
     }).pipe(Effect.provide(harness.layer), Effect.scoped);
   },
 );
+
+describe("Claude TrapFast prompt blocks", () => {
+  const promptTexts = (
+    iterator: AsyncIterator<SDKUserMessage>,
+    count: number,
+  ): Effect.Effect<ReadonlyArray<string>> =>
+    Effect.promise(async () => {
+      const texts: Array<string> = [];
+      for (let index = 0; index < count; index += 1) {
+        const next = await iterator.next();
+        const content = next.done ? undefined : next.value.message.content[0];
+        texts.push(
+          typeof content === "string" ? content : content?.type === "text" ? content.text : "",
+        );
+      }
+      return texts;
+    });
+
+  it.effect("delivers the main block once, the reminder every turn and the off block once", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+      yield* adapter.startSession({ threadId: THREAD_ID, runtimeMode: "full-access" });
+      const iterator = harness.getLastCreateQueryInput()!.prompt[Symbol.asyncIterator]();
+      const send = (input: string, trapFastMode: boolean) =>
+        adapter.sendTurn({ threadId: THREAD_ID, input, attachments: [], trapFastMode });
+
+      yield* send("one", true);
+      yield* send("two", true);
+      yield* send("three", false);
+      yield* send("four", false);
+      yield* send("five", true);
+      const [one, two, three, four, five] = yield* promptTexts(iterator, 5);
+
+      const main = trapFastMainBlock({ gatewayControlAvailable: false });
+      assert.equal(one, `${main}\n\n${TRAPFAST_REMINDER_BLOCK}\n\none`);
+      assert.equal(two, `${TRAPFAST_REMINDER_BLOCK}\n\ntwo`);
+      assert.equal(three, `${TRAPFAST_OFF_BLOCK}\n\nthree`);
+      assert.equal(four, "four");
+      // Re-enabling resends the main block.
+      assert.equal(five, `${main}\n\n${TRAPFAST_REMINDER_BLOCK}\n\nfive`);
+    }).pipe(
+      Effect.provideService(Random.Random, makeDeterministicRandomService()),
+      Effect.provide(harness.layer),
+    );
+  });
+
+  it.effect("resends the main block after a compaction boundary", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+      yield* adapter.startSession({ threadId: THREAD_ID, runtimeMode: "full-access" });
+      const iterator = harness.getLastCreateQueryInput()!.prompt[Symbol.asyncIterator]();
+      const compacted = yield* adapter.streamEvents.pipe(
+        Stream.filter(
+          (event) => event.type === "thread.state.changed" && event.payload.state === "compacted",
+        ),
+        Stream.take(1),
+        Stream.runDrain,
+        Effect.forkChild,
+      );
+
+      yield* adapter.sendTurn({
+        threadId: THREAD_ID,
+        input: "before",
+        attachments: [],
+        trapFastMode: true,
+      });
+      emitCompactionBoundary(harness.query, "sdk-session-trapfast", "compact-trapfast");
+      yield* Fiber.join(compacted);
+      yield* adapter.sendTurn({
+        threadId: THREAD_ID,
+        input: "after",
+        attachments: [],
+        trapFastMode: true,
+      });
+
+      const [, after] = yield* promptTexts(iterator, 2);
+      assert.isTrue(after!.startsWith(trapFastMainBlock({ gatewayControlAvailable: false })));
+    }).pipe(
+      Effect.provideService(Random.Random, makeDeterministicRandomService()),
+      Effect.provide(harness.layer),
+    );
+  });
+
+  it.effect("owes the off block after resuming a session whose history had the mode on", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+      yield* adapter.startSession({
+        threadId: RESUME_THREAD_ID,
+        resumeCursor: {
+          threadId: "resume-thread-1",
+          resume: "550e8400-e29b-41d4-a716-446655440000",
+          turnCount: 3,
+          trapFastActive: true,
+        },
+        runtimeMode: "full-access",
+      });
+      const turn = yield* adapter.sendTurn({
+        threadId: RESUME_THREAD_ID,
+        input: "continue",
+        attachments: [],
+        trapFastMode: false,
+      });
+      const [text] = yield* promptTexts(
+        harness.getLastCreateQueryInput()!.prompt[Symbol.asyncIterator](),
+        1,
+      );
+      assert.equal(text, `${TRAPFAST_OFF_BLOCK}\n\ncontinue`);
+      assert.notProperty(turn.resumeCursor as object, "trapFastActive");
+    }).pipe(
+      Effect.provideService(Random.Random, makeDeterministicRandomService()),
+      Effect.provide(harness.layer),
+    );
+  });
+
+  it.effect("keeps the Ultrathink prefix and the plan-mode wrapper after the blocks", () => {
+    const harness = makeHarness();
+    const modelSelection = {
+      provider: "claudeAgent",
+      model: "claude-sonnet-4-6",
+      options: { effort: "ultrathink" },
+    } as const;
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+      yield* adapter.startSession({
+        threadId: THREAD_ID,
+        modelSelection,
+        runtimeMode: "full-access",
+      });
+      yield* adapter.sendTurn({
+        threadId: THREAD_ID,
+        input: "Investigate the edge cases",
+        attachments: [],
+        modelSelection,
+        trapFastMode: true,
+      });
+      const [text] = yield* promptTexts(
+        harness.getLastCreateQueryInput()!.prompt[Symbol.asyncIterator](),
+        1,
+      );
+      assert.isTrue(text!.startsWith(trapFastMainBlock({ gatewayControlAvailable: false })));
+      assert.isTrue(
+        text!.endsWith(`${TRAPFAST_REMINDER_BLOCK}\n\nUltrathink:\nInvestigate the edge cases`),
+      );
+    }).pipe(
+      Effect.provideService(Random.Random, makeDeterministicRandomService()),
+      Effect.provide(harness.layer),
+    );
+  });
+
+  for (const { input, known } of [
+    { input: "/compact", known: ["compact"] },
+    { input: "/design a settings screen", known: ["design"] },
+    { input: "/frontend-design:frontend-design hero", known: [] },
+  ]) {
+    it.effect(`keeps native command ${input} intact with the mode on`, () => {
+      const harness = makeHarness();
+      harness.query.supportedCommandList = known.map(fakeSlashCommand);
+      return Effect.gen(function* () {
+        const adapter = yield* ClaudeAdapter;
+        yield* adapter.startSession({
+          threadId: THREAD_ID,
+          runtimeMode: "full-access",
+          // Native compaction needs a known native session.
+          resumeCursor: { resume: "550e8400-e29b-41d4-a716-446655440000" },
+        });
+        const iterator = harness.getLastCreateQueryInput()!.prompt[Symbol.asyncIterator]();
+        yield* adapter.sendTurn({
+          threadId: THREAD_ID,
+          input,
+          attachments: [],
+          interactionMode: "plan",
+          trapFastMode: true,
+        });
+        const [commandText] = yield* promptTexts(iterator, 1);
+        assert.equal(commandText, input);
+      }).pipe(
+        Effect.provideService(Random.Random, makeDeterministicRandomService()),
+        Effect.provide(harness.layer),
+      );
+    });
+  }
+
+  it.effect("sends steers without mode blocks", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+      yield* adapter.startSession({ threadId: THREAD_ID, runtimeMode: "full-access" });
+      const iterator = harness.getLastCreateQueryInput()!.prompt[Symbol.asyncIterator]();
+      yield* adapter.sendTurn({
+        threadId: THREAD_ID,
+        input: "Start the work",
+        attachments: [],
+        trapFastMode: true,
+      });
+      yield* adapter.steerTurn({
+        threadId: THREAD_ID,
+        input: "Actually, focus on the tests",
+        attachments: [],
+        trapFastMode: true,
+      });
+      const [, steer] = yield* promptTexts(iterator, 2);
+      assert.equal(steer, "Actually, focus on the tests");
+    }).pipe(
+      Effect.provideService(Random.Random, makeDeterministicRandomService()),
+      Effect.provide(harness.layer),
+    );
+  });
+});
