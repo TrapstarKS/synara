@@ -36,6 +36,7 @@ import { ExternalMcpService } from "../Services/ExternalMcpService.ts";
 import { ExternalMcpRepositoryLive } from "./ExternalMcpRepository.ts";
 import { ExternalMcpGatewayLive } from "./ExternalMcpGateway.ts";
 import { ExternalMcpServiceLive } from "./ExternalMcpService.ts";
+import { ServerSecretStore } from "../../auth/Services/ServerSecretStore.ts";
 
 const temporaryDirectories: string[] = [];
 const NOW = "2026-07-20T12:00:00.000Z";
@@ -348,6 +349,8 @@ describe("external MCP gateway stdio flow", () => {
     );
     const serviceLayer = ExternalMcpServiceLive.pipe(
       Layer.provideMerge(repositoryLayer),
+      // No push destinations exist here; the revocation cascade only needs `remove`.
+      Layer.provide(Layer.succeed(ServerSecretStore, { remove: () => Effect.void } as never)),
       Layer.provide(snapshotLayer),
       Layer.provide(configLayer),
     );
