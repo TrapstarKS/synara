@@ -493,6 +493,12 @@ export const GENERATED_SETTINGS_SEARCH_ROWS: readonly GeneratedSettingsSearchRow
     description: "settings:resumeAfterUsageLimitsDescription",
   },
   {
+    target: "setting-continue-threads-after-restart",
+    section: "usage",
+    title: "settings:continueThreadsAfterRestart",
+    description: "settings:continueThreadsAfterRestartDescription",
+  },
+  {
     target: "setting-source-control-writing-style",
     section: "models",
     title: "settings:sourceControlWritingStyle",
