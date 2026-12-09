@@ -5,6 +5,7 @@ import {
   ApprovalRequestId,
   CheckpointRef,
   CommandId,
+  EnvironmentId,
   EventId,
   MessageId,
   OrchestrationProposedPlanId,
@@ -17,14 +18,18 @@ import {
 } from "@synara/contracts";
 import { describe, expect, it, vi } from "vitest";
 
-import { applyOrchestrationEvents, applyOrchestrationEventsHotPath } from "./storeEventReducer";
+import {
+  applyEnvironmentOrchestrationEvents,
+  applyOrchestrationEvents,
+  applyOrchestrationEventsHotPath,
+} from "./storeEventReducer";
 import {
   applyShellEvent,
   syncServerShellSnapshot,
   syncServerReadModel,
   syncServerThreadDetailHotPath,
 } from "./storeProjection";
-import type { AppState } from "./storeState";
+import { selectEnvironmentState, updateEnvironmentState, type AppState } from "./storeState";
 import {
   makeThread,
   makeDomainEvent,
@@ -2943,4 +2948,82 @@ describe("usage-limit recovery metadata", () => {
       expect(cancelled.threadShellById?.[threadId]?.usageLimitRecoverySequence).toBe(11);
     },
   );
+});
+
+describe("per-environment event reduction", () => {
+  const PEER_A = EnvironmentId.makeUnsafe("env-peer-a");
+  const PEER_B = EnvironmentId.makeUnsafe("env-peer-b");
+  const threadId = ThreadId.makeUnsafe("thread-1");
+  const messageSent = (messageId: string, text: string) =>
+    makeDomainEvent("thread.message-sent", {
+      threadId,
+      messageId: MessageId.makeUnsafe(messageId),
+      role: "user",
+      text,
+      attachments: [],
+      startsNewTurn: true,
+      turnId: null,
+      streaming: false,
+      source: "native",
+      createdAt: "2026-02-27T00:00:00.000Z",
+      updatedAt: "2026-02-27T00:00:00.000Z",
+    });
+  // Local and both peers hold a thread with the same id.
+  const makeEnvironments = (): AppState => {
+    const local = makeState(makeThread());
+    return [PEER_A, PEER_B].reduce(
+      (state, peer) => updateEnvironmentState(state, peer, () => makeState(makeThread())),
+      local,
+    );
+  };
+
+  it("keeps events of one environment out of the others with colliding thread ids", () => {
+    const before = makeEnvironments();
+    const next = applyEnvironmentOrchestrationEvents(before, PEER_A, [
+      messageSent("message-peer-a", "from A"),
+    ]);
+
+    const peerA = selectEnvironmentState(next, PEER_A);
+    expect(threadsOf(peerA)[0]?.messages.map((message) => message.text)).toEqual(["from A"]);
+    // Local slices and peer B keep their exact references.
+    expect(next.threadShellById).toBe(before.threadShellById);
+    expect(next.messageByThreadId).toBe(before.messageByThreadId);
+    expect(selectEnvironmentState(next, PEER_B)).toBe(selectEnvironmentState(before, PEER_B));
+    expect(threadsOf(next)[0]?.messages).toEqual([]);
+  });
+
+  it("reduces local events exactly like the environment-free reducer", () => {
+    const before = makeEnvironments();
+    const events = [messageSent("message-local", "local")];
+    const viaEnvironment = applyEnvironmentOrchestrationEvents(before, null, events);
+    const direct = applyOrchestrationEvents(before, events);
+
+    expect(threadsOf(viaEnvironment)).toEqual(threadsOf(direct));
+    expect(viaEnvironment.peerStateByEnvironmentId).toBe(before.peerStateByEnvironmentId);
+  });
+
+  it("creates a peer partition lazily without touching local state", () => {
+    const local = makeState(makeThread());
+    const next = applyEnvironmentOrchestrationEvents(local, PEER_A, [
+      makeDomainEvent(
+        "project.created",
+        {
+          projectId: ProjectId.makeUnsafe("project-peer"),
+          title: "Peer project",
+          workspaceRoot: "/peer",
+          defaultModelSelection: null,
+          scripts: [],
+          createdAt: "2026-02-27T00:00:00.000Z",
+          updatedAt: "2026-02-27T00:00:00.000Z",
+        },
+        { aggregateKind: "project" },
+      ),
+    ]);
+
+    expect(next.projects).toBe(local.projects);
+    expect(selectEnvironmentState(next, PEER_A).projects.map((project) => project.id)).toEqual([
+      "project-peer",
+    ]);
+    expect("peerStateByEnvironmentId" in selectEnvironmentState(next, PEER_A)).toBe(false);
+  });
 });
