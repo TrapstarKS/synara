@@ -30,7 +30,13 @@ const TRIGGER_TRAIT_LABEL_CLASS_NAME = cn("shrink-0", COMPOSER_MUTED_ACCENT_TEXT
 // Must render inside a `Menu`. `hideModelLabel` / `hideStatusLabel` are the narrow-composer
 // degradation steps: the text moves to title/sr-only so assistive tech keeps it.
 export function ComposerModelMenuTrigger(props: {
-  provider: ProviderKind;
+  /** Null shows no provider icon (the Orchestra worker picker's "Off"). */
+  provider: ProviderKind | null;
+  /** Muted name of what the trigger picks, written first ("Worker"); stays visible when
+   *  the model label is hidden so the trigger still tells which picker it is. */
+  leadingLabel?: string | null | undefined;
+  /** Accessible name; defaults to the composer model picker's. */
+  ariaLabel?: string | undefined;
   /** Set while the provider has several accounts, to tell which one the composer runs in. */
   accountLabel?: string | null | undefined;
   /** The account's own name, written before the model while the provider has several. */
@@ -76,7 +82,8 @@ export function ComposerModelMenuTrigger(props: {
   // The label only plays its entry once it has actually been covered, never on mount.
   const [hasShownPlaceholder, setHasShownPlaceholder] = useState(false);
   if (showsPlaceholder && !hasShownPlaceholder) setHasShownPlaceholder(true);
-  const ProviderIcon = PROVIDER_ICON_COMPONENT_BY_PROVIDER[props.provider];
+  const ProviderIcon =
+    props.provider === null ? null : PROVIDER_ICON_COMPONENT_BY_PROVIDER[props.provider];
   const hiddenTriggerTitle = [
     props.accountLabel,
     props.hideModelLabel ? props.modelLabel : null,
@@ -95,7 +102,7 @@ export function ComposerModelMenuTrigger(props: {
         "min-w-0 max-w-full shrink justify-start gap-1.5 whitespace-nowrap px-2 sm:px-2.5 [&_svg]:mx-0",
         COMPOSER_PICKER_TRIGGER_TEXT_CLASS_NAME,
       )}
-      aria-label={t("chat:modelEffort_changeModelAndReasoning")}
+      aria-label={props.ariaLabel ?? t("chat:modelEffort_changeModelAndReasoning")}
       {...(hiddenTriggerTitle.length > 0 ? { title: hiddenTriggerTitle } : {})}
     />
   );
@@ -109,14 +116,19 @@ export function ComposerModelMenuTrigger(props: {
             showsPlaceholder ? "invisible" : hasShownPlaceholder && "composer-trigger-label-enter",
           )}
         >
-          <ProviderIcon
-            aria-hidden="true"
-            className={cn(
-              // opacity-100 opts out of the Button base's [&_svg]:opacity-80 dimming.
-              "size-3.5 shrink-0 opacity-100",
-              getProviderIconClassName(props.provider, "text-[var(--color-text-foreground)]"),
-            )}
-          />
+          {props.leadingLabel ? (
+            <span className={TRIGGER_TRAIT_LABEL_CLASS_NAME}>{props.leadingLabel}</span>
+          ) : null}
+          {ProviderIcon && props.provider !== null ? (
+            <ProviderIcon
+              aria-hidden="true"
+              className={cn(
+                // opacity-100 opts out of the Button base's [&_svg]:opacity-80 dimming.
+                "size-3.5 shrink-0 opacity-100",
+                getProviderIconClassName(props.provider, "text-[var(--color-text-foreground)]"),
+              )}
+            />
+          ) : null}
           <ProviderAccountDot
             accentColor={props.accountAccentColor}
             className="-ms-1 size-1.5 shrink-0 self-start ring-0"

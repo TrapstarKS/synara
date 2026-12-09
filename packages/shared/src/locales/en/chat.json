@@ -1168,5 +1168,11 @@
   "autoRoutedReason_R9": "Effort raised for this turn",
   "autoRoutedReason_sticky": "Kept the previous model",
   "autoRoutedReason_fallback": "Router failed, so the default slot was used",
-  "autoRoutedReason_classifier": "Picked by the classifier"
+  "autoRoutedReason_classifier": "Picked by the classifier",
+  "orchestraWorker_label": "Worker",
+  "orchestraWorker_off": "Off",
+  "orchestraWorker_offDescription": "No worker: this thread does not delegate",
+  "orchestraWorker_change": "Change Orchestra worker",
+  "orchestraWorker_needsFullAccess": "Needs Full access",
+  "orchestraWorker_unavailableInMode": "Not available in this access mode"
 }

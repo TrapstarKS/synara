@@ -244,6 +244,9 @@ export interface DraftThreadState {
   // Goal staged before the thread exists server-side; persisted via
   // `thread.meta.update` when the first send promotes the draft.
   goal?: string;
+  // Orchestra worker staged before the thread exists; sent via
+  // `thread.meta.update` on promotion. Absent = not chosen, null = off.
+  orchestraWorker?: ModelSelection | null;
   isTemporary?: boolean;
   promotedTo?: ThreadId;
 }
@@ -264,6 +267,8 @@ export interface DraftThreadMutationOptions {
   isTemporary?: boolean;
   // Empty string clears the staged goal; undefined leaves it unchanged.
   goal?: string;
+  // undefined leaves the staged worker unchanged; null turns it off.
+  orchestraWorker?: ModelSelection | null;
 }
 
 type DraftThreadCreatedAtMode = "accept-empty" | "preserve-existing-on-empty";
@@ -535,6 +540,10 @@ export function buildDraftThreadState(input: {
   const nextPromotedTo = existingThread?.promotedTo;
   const nextGoal =
     options?.goal === undefined ? existingThread?.goal : options.goal.trim() || undefined;
+  const nextOrchestraWorker =
+    options?.orchestraWorker === undefined
+      ? existingThread?.orchestraWorker
+      : options.orchestraWorker;
 
   return {
     projectId: input.projectId,
@@ -561,6 +570,7 @@ export function buildDraftThreadState(input: {
     envMode:
       options?.envMode ?? (nextWorktreePath ? "worktree" : (existingThread?.envMode ?? "local")),
     ...(nextGoal ? { goal: nextGoal } : {}),
+    ...(nextOrchestraWorker !== undefined ? { orchestraWorker: nextOrchestraWorker } : {}),
     ...(nextIsTemporary ? { isTemporary: true } : {}),
     ...(nextPromotedTo ? { promotedTo: nextPromotedTo } : {}),
   };
@@ -586,6 +596,7 @@ export function draftThreadStatesEqual(
     Equal.equals(left.lastKnownPr ?? null, right.lastKnownPr ?? null) &&
     left.envMode === right.envMode &&
     (left.goal ?? "") === (right.goal ?? "") &&
+    Equal.equals(left.orchestraWorker, right.orchestraWorker) &&
     (left.isTemporary === true) === (right.isTemporary === true) &&
     left.promotedTo === right.promotedTo
   );

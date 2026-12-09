@@ -43,7 +43,7 @@ import { ProviderGuidedSignIn } from "../settings/accounts/ProviderGuidedSignIn"
 import type { ProviderSignInAccount } from "../settings/accounts/providerAccountShared";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
-import { Menu, MenuGroup, MenuGroupLabel } from "../ui/menu";
+import { Menu, MenuGroup, MenuGroupLabel, MenuItem } from "../ui/menu";
 import { Skeleton } from "../ui/skeleton";
 import { ComposerModelMenuTrigger } from "./ComposerModelMenuTrigger";
 import { ModelCatalogRefresh } from "./ModelCatalogRefresh";
@@ -55,6 +55,7 @@ import {
   type ComposerModelPickerTab,
   composerAutoRoutedModelLabel,
   composerModelDisplayName,
+  disableIncompatibleWorkerRows,
   MODEL_PICKER_POPUP_ATTRIBUTE,
   MODEL_PICKER_SHORTCUT_ROW_LIMIT,
   modelPickerShortcutRowIndex,
@@ -71,7 +72,10 @@ import {
   ComposerModelPickerTraitRows,
 } from "./ComposerModelPickerTraitRows";
 import { ComposerPickerMenuPopup } from "./ComposerPickerMenuPopup";
-import { COMPOSER_PICKER_MODEL_LIST_SCROLL_CLASS_NAME } from "./composerPickerStyles";
+import {
+  COMPOSER_MUTED_ACCENT_TEXT_CLASS_NAME,
+  COMPOSER_PICKER_MODEL_LIST_SCROLL_CLASS_NAME,
+} from "./composerPickerStyles";
 import {
   getComposerTraitSelection,
   planComposerEffortChange,
@@ -82,6 +86,7 @@ import type { FastModeNotice } from "~/lib/fastModeState";
 import { MENU_NAVIGATION_KEYS } from "./PickerPanelShell";
 import {
   PICKER_PANEL_GROUP_LABEL_CLASS_NAME,
+  PICKER_PANEL_ROW_SELECTED_CLASS_NAME,
   PICKER_PANEL_PLAIN_SEARCH_ICON_CLASS_NAME,
   PICKER_PANEL_PLAIN_SEARCH_INPUT_CLASS_NAME,
 } from "./pickerPanelStyles";
@@ -153,6 +158,17 @@ type ComposerModelPickerProps = {
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
   shortcutLabel?: string | null;
+
+  /** "worker" picks the Orchestra worker instead of the thread's model: a "Worker"
+   *  trigger, an "Off" row, effort picked on the rows only (the footer trait rows and
+   *  the prompt belong to the thread's own model), and no thread draft options. */
+  variant?: "thread" | "worker";
+  /** Worker variant: no worker is chosen, so the trigger reads "Off" and no row is selected. */
+  workerOff?: boolean;
+  /** Worker variant: commits "Off" (the thread stops delegating). */
+  onWorkerOff?: () => void;
+  /** Worker variant: short reason `provider` cannot be the worker, or null. */
+  workerTargetIssue?: (provider: ProviderKind) => string | null;
 };
 
 // Rows arrive ordered by group; wrap each run of equal labels in one labelled menu group.
@@ -189,7 +205,10 @@ export function ComposerModelPicker(props: ComposerModelPickerProps) {
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
   const isMenuOpen = open ?? uncontrolledOpen;
   const activeProvider = lockedProvider ?? props.provider;
-  const effortControl = props.effortControl ?? "menu";
+  const isWorker = props.variant === "worker";
+  const workerOff = isWorker && props.workerOff === true;
+  // The footer slider tunes the thread's own model, so the worker picks effort on its rows.
+  const effortControl = isWorker ? "menu" : (props.effortControl ?? "menu");
   const usesEffortSlider = effortControl === "slider";
 
   const { starredModels, toggleStarredModel, unstarModel } = useStarredModels();
@@ -269,12 +288,16 @@ export function ComposerModelPicker(props: ComposerModelPickerProps) {
   const stickySelectionByProvider = useComposerDraftStore(
     (store) => store.stickyModelSelectionByProvider,
   );
+  // The worker never borrows the thread's draft options or prompt (Ultrathink lives there).
   const providerOptionsFor = (provider: ProviderKind): ProviderOptions | undefined =>
     provider === props.provider
       ? props.modelOptions
-      : (draftSelectionByProvider?.[provider]?.options ??
-        stickySelectionByProvider[provider]?.options);
-  const promptFor = (provider: ProviderKind) => (provider === props.provider ? props.prompt : "");
+      : isWorker
+        ? undefined
+        : (draftSelectionByProvider?.[provider]?.options ??
+          stickySelectionByProvider[provider]?.options);
+  const promptFor = (provider: ProviderKind) =>
+    !isWorker && provider === props.provider ? props.prompt : "";
   const runtimeModelsFor = (provider: ProviderKind, instanceId: string) =>
     provider === "codex"
       ? (props.runtimeModelsByProviderInstance?.[instanceId as ProviderInstanceId] ??
@@ -313,7 +336,7 @@ export function ComposerModelPicker(props: ComposerModelPickerProps) {
   const currentTraitSelection = getComposerTraitSelection(
     props.provider,
     props.model,
-    props.prompt,
+    promptFor(props.provider),
     props.modelOptions,
     props.runtimeModel,
     t,
@@ -420,7 +443,7 @@ export function ComposerModelPicker(props: ComposerModelPickerProps) {
     return hasSiblingAccounts || !account.isDefault ? account.label : undefined;
   };
 
-  const rows =
+  const pickerRows =
     setupMessage !== null
       ? []
       : tabAccount === null
@@ -451,6 +474,15 @@ export function ComposerModelPicker(props: ComposerModelPickerProps) {
             query: normalizedQuery,
             selectedModel: tabAccount.instanceId === activeInstanceId ? props.model : null,
           });
+  // "Off" has no current model to mark; incompatible worker targets stay unselectable.
+  const workerTargetIssue = props.workerTargetIssue;
+  const unmarkedRows = workerOff
+    ? pickerRows.map((row) => (row.selected ? { ...row, selected: false } : row))
+    : pickerRows;
+  const rows =
+    isWorker && workerTargetIssue
+      ? disableIncompatibleWorkerRows(unmarkedRows, workerTargetIssue)
+      : unmarkedRows;
   const starredModelSlots = new Set(starredModels.map(starredModelSlotKey));
 
   // Commit a row: `patch` carries the traits to apply on top of the provider's options.
@@ -523,7 +555,7 @@ export function ComposerModelPicker(props: ComposerModelPickerProps) {
       return;
     }
     // Prompt-injected levels (Ultrathink) only make sense for the composer's own prompt.
-    if (row.provider !== props.provider) return;
+    if (isWorker || row.provider !== props.provider) return;
     props.onPromptChange(plan.prompt);
     commitRow(row, model, {});
   };
@@ -570,22 +602,34 @@ export function ComposerModelPicker(props: ComposerModelPickerProps) {
       onOpenChange={(nextOpen) => setMenuOpen(props.disabled ? false : nextOpen)}
     >
       <ComposerModelMenuTrigger
-        provider={activeProvider}
-        accountLabel={activeProviderTab?.name ? activeProviderTab.label : null}
+        provider={workerOff ? null : activeProvider}
+        {...(isWorker
+          ? {
+              leadingLabel: t("chat:orchestraWorker_label"),
+              ariaLabel: t("chat:orchestraWorker_change"),
+            }
+          : {})}
+        accountLabel={!workerOff && activeProviderTab?.name ? activeProviderTab.label : null}
         // The default account is implied; only another one is worth the room.
-        accountName={activeProviderTab?.dotted ? activeProviderTab.name : null}
-        accountAccentColor={activeProviderTab?.accentColor}
-        modelLabel={composerAutoRoutedModelLabel({
-          provider: activeProvider,
-          model: props.model,
-          label: composerModelDisplayName(activeProvider, modelLabel),
-          autoRoutedModel: props.autoRoutedModel,
-        })}
-        statusLabel={resolveComposerTraitStatusLabel(currentTraitSelection, t)}
-        contextWindowLabel={activeProvider === "claudeAgent" ? props.contextWindowLabel : null}
-        showsFastBadge={showsComposerFastModeBadge(currentTraitSelection)}
-        showsUltrafastBadge={currentTraitSelection.ultrafastModeEnabled}
-        fastModeNotice={activeProvider === "claudeAgent" ? props.fastModeNotice : null}
+        accountName={!workerOff && activeProviderTab?.dotted ? activeProviderTab.name : null}
+        accountAccentColor={workerOff ? undefined : activeProviderTab?.accentColor}
+        modelLabel={
+          workerOff
+            ? t("chat:orchestraWorker_off")
+            : composerAutoRoutedModelLabel({
+                provider: activeProvider,
+                model: props.model,
+                label: composerModelDisplayName(activeProvider, modelLabel),
+                autoRoutedModel: props.autoRoutedModel,
+              })
+        }
+        statusLabel={workerOff ? null : resolveComposerTraitStatusLabel(currentTraitSelection, t)}
+        contextWindowLabel={
+          !isWorker && activeProvider === "claudeAgent" ? props.contextWindowLabel : null
+        }
+        showsFastBadge={!workerOff && showsComposerFastModeBadge(currentTraitSelection)}
+        showsUltrafastBadge={!workerOff && currentTraitSelection.ultrafastModeEnabled}
+        fastModeNotice={!isWorker && activeProvider === "claudeAgent" ? props.fastModeNotice : null}
         hideModelLabel={props.hideModelLabel}
         hideStatusLabel={props.hideStatusLabel}
         disabled={props.disabled}
@@ -609,6 +653,28 @@ export function ComposerModelPicker(props: ComposerModelPickerProps) {
       >
         {/* -m-1 bleeds over the popup body padding so headers/dividers run edge to edge. */}
         <div className="-m-1 flex flex-col">
+          {isWorker ? (
+            <div className="border-b border-border p-1">
+              <MenuItem
+                aria-current={workerOff ? "true" : undefined}
+                className={cn("pe-1", workerOff && PICKER_PANEL_ROW_SELECTED_CLASS_NAME)}
+                closeOnClick={false}
+                onClick={() => {
+                  if (props.disabled) return;
+                  props.onWorkerOff?.();
+                  setMenuOpen(false);
+                  props.onSelectionCommitted?.();
+                }}
+              >
+                <span className="shrink-0">{t("chat:orchestraWorker_off")}</span>
+                <span
+                  className={cn("min-w-0 flex-1 truncate", COMPOSER_MUTED_ACCENT_TEXT_CLASS_NAME)}
+                >
+                  {t("chat:orchestraWorker_offDescription")}
+                </span>
+              </MenuItem>
+            </div>
+          ) : null}
           <ComposerModelPickerTabs
             tab={tab === STARRED_TAB ? STARRED_TAB : (tabAccount?.instanceId ?? STARRED_TAB)}
             providerTabs={providerTabs}
@@ -760,19 +826,21 @@ export function ComposerModelPicker(props: ComposerModelPickerProps) {
                 silent
               />
             ))}
-          <ComposerModelPickerTraitRows
-            provider={props.provider}
-            providerInstanceId={props.selectedProviderInstanceId}
-            threadId={threadId}
-            model={props.model}
-            runtimeModel={props.runtimeModel}
-            runtimeAgents={props.runtimeAgents}
-            modelOptions={props.modelOptions}
-            prompt={props.prompt}
-            onPromptChange={props.onPromptChange}
-            effortControl={effortControl}
-            fastModeNotice={props.provider === "claudeAgent" ? props.fastModeNotice : null}
-          />
+          {isWorker ? null : (
+            <ComposerModelPickerTraitRows
+              provider={props.provider}
+              providerInstanceId={props.selectedProviderInstanceId}
+              threadId={threadId}
+              model={props.model}
+              runtimeModel={props.runtimeModel}
+              runtimeAgents={props.runtimeAgents}
+              modelOptions={props.modelOptions}
+              prompt={props.prompt}
+              onPromptChange={props.onPromptChange}
+              effortControl={effortControl}
+              fastModeNotice={props.provider === "claudeAgent" ? props.fastModeNotice : null}
+            />
+          )}
         </div>
       </ComposerPickerMenuPopup>
       {/* Rendered by the menu root, so it survives the popup closing. */}

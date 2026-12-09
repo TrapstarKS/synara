@@ -190,6 +190,7 @@ export function threadShellsEqual(left: ThreadShell | undefined, right: ThreadSh
     (left.archivedAt ?? null) === (right.archivedAt ?? null) &&
     (left.settledAt ?? null) === (right.settledAt ?? null) &&
     (left.autoArchiveDisabledAt ?? null) === (right.autoArchiveDisabledAt ?? null) &&
+    deepEqualJson(left.orchestraWorker ?? null, right.orchestraWorker ?? null) &&
     (left.snoozedUntil ?? null) === (right.snoozedUntil ?? null) &&
     (left.snoozeReminderAt ?? null) === (right.snoozeReminderAt ?? null) &&
     left.updatedAt === right.updatedAt &&
@@ -2038,6 +2039,7 @@ export function normalizeThreadFromReadModel(
     (previous.archivedAt ?? null) === (incoming.archivedAt ?? null) &&
     (previous.settledAt ?? null) === (incoming.settledAt ?? null) &&
     (previous.autoArchiveDisabledAt ?? null) === (incoming.autoArchiveDisabledAt ?? null) &&
+    deepEqualJson(previous.orchestraWorker ?? null, incoming.orchestraWorker ?? null) &&
     (previous.snoozedUntil ?? null) === snoozedUntil &&
     (previous.snoozeReminderAt ?? null) === snoozeReminderAt &&
     previous.snoozeSequence === snoozeSequence &&
@@ -2108,6 +2110,7 @@ export function normalizeThreadFromReadModel(
     archivedAt: incoming.archivedAt ?? null,
     settledAt: incoming.settledAt ?? null,
     autoArchiveDisabledAt: incoming.autoArchiveDisabledAt ?? null,
+    orchestraWorker: incoming.orchestraWorker ?? null,
     snoozedUntil,
     snoozeReminderAt,
     ...(snoozeSequence !== undefined ? { snoozeSequence } : {}),
@@ -2282,6 +2285,7 @@ export function normalizeThreadShellSnapshot(
     archivedAt: incoming.archivedAt ?? null,
     settledAt: incoming.settledAt ?? null,
     autoArchiveDisabledAt: incoming.autoArchiveDisabledAt ?? null,
+    orchestraWorker: incoming.orchestraWorker ?? null,
     snoozedUntil,
     snoozeReminderAt,
     ...(snoozeSequence !== undefined ? { snoozeSequence } : {}),
