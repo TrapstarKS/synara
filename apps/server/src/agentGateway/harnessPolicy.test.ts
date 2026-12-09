@@ -58,8 +58,8 @@ describe("Synara harness policy", () => {
   });
 
   it("marks the current policy version", () => {
-    assert.equal(SYNARA_HARNESS_POLICY_VERSION, "2026-12-09.1");
-    assert.equal(SYNARA_HARNESS_POLICY_MARKER, "[Synara harness policy 2026-12-09.1]");
+    assert.equal(SYNARA_HARNESS_POLICY_VERSION, "2026-12-09.2");
+    assert.equal(SYNARA_HARNESS_POLICY_MARKER, "[Synara harness policy 2026-12-09.2]");
   });
 
   it("points to batched reads without exceeding the shared prompt budget", () => {
