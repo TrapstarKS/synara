@@ -12,6 +12,7 @@ import type { ThreadId } from "@synara/contracts";
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { createDeferredPersistStorage, flushStorageBeforePageHide } from "./lib/storage";
+import { threadRefKey, type ThreadRef } from "./store";
 import {
   DEFAULT_THREAD_TERMINAL_ID,
   type ThreadPrimarySurface,
@@ -797,6 +798,22 @@ export function selectThreadTerminalState(
     return getDefaultThreadTerminalState();
   }
   return terminalStateByThreadId[threadId] ?? getDefaultThreadTerminalState();
+}
+
+/**
+ * Terminal-state key of a thread on any computer: the bare id for local threads (the
+ * persisted key is unchanged), an environment-prefixed key for peer threads. Pass it
+ * wherever the terminal store takes a `threadId`.
+ */
+export function terminalStateKeyForThreadRef(ref: ThreadRef): ThreadId {
+  return threadRefKey(ref);
+}
+
+export function selectThreadTerminalStateForRef(
+  terminalStateByThreadId: Record<ThreadId, ThreadTerminalState>,
+  ref: ThreadRef,
+): ThreadTerminalState {
+  return selectThreadTerminalState(terminalStateByThreadId, terminalStateKeyForThreadRef(ref));
 }
 
 function updateTerminalStateByThreadId(

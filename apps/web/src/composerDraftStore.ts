@@ -43,6 +43,7 @@ import {
   flushStorageBeforePageHide,
   type StateStorage,
 } from "./lib/storage";
+import { threadRefKey, type ThreadRef } from "./store";
 import { DEFAULT_RUNTIME_MODE } from "./types";
 
 export {
@@ -151,6 +152,20 @@ export function resolveNewThreadRuntimeMode(): RuntimeMode {
 
 export function useComposerThreadDraft(threadId: ThreadId): ComposerThreadDraftState {
   return useComposerDraftStore((state) => selectComposerThreadDraft(state, threadId));
+}
+
+/**
+ * Draft key of a thread on any computer. Local threads keep their bare id (the same key
+ * as before, so persisted drafts need no migration); peer threads get an
+ * environment-prefixed key, so a remote draft never lands on a local thread with the
+ * same id. Pass it wherever the draft API takes a `threadId`.
+ */
+export function composerDraftKeyForThreadRef(ref: ThreadRef): ThreadId {
+  return threadRefKey(ref);
+}
+
+export function useComposerThreadDraftForRef(ref: ThreadRef): ComposerThreadDraftState {
+  return useComposerThreadDraft(composerDraftKeyForThreadRef(ref));
 }
 
 export function useThreadHasPendingDraft(threadId: ThreadId): boolean {

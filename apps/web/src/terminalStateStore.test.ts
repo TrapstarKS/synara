@@ -1,9 +1,15 @@
-import { ThreadId } from "@synara/contracts";
-import { beforeEach, describe, expect, it } from "vitest";
+import { EnvironmentId, ThreadId } from "@synara/contracts";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
+import {
+  registerLocalEnvironment,
+  resetEnvironmentRegistry,
+} from "./lib/peers/environmentRegistry";
 import {
   sanitizePersistedTerminalStateByThreadId,
   selectThreadTerminalState,
+  selectThreadTerminalStateForRef,
+  terminalStateKeyForThreadRef,
   useTerminalStateStore,
 } from "./terminalStateStore";
 
@@ -404,5 +410,38 @@ describe("dock terminal sessions", () => {
     expect(store.closeExitedTerminal(scopeId, first)).toBe("ignored");
     expect(store.closeExitedTerminal(scopeId, second)).toBe("final");
     expect(state().terminalOpen).toBe(false);
+  });
+});
+
+describe("terminalStateStore per environment", () => {
+  const LOCAL = EnvironmentId.makeUnsafe("env-local");
+  const PEER = EnvironmentId.makeUnsafe("env-peer");
+
+  beforeEach(() => {
+    useTerminalStateStore.setState({ terminalStateByThreadId: {} });
+    resetEnvironmentRegistry();
+    registerLocalEnvironment(LOCAL);
+  });
+
+  afterEach(() => {
+    resetEnvironmentRegistry();
+  });
+
+  it("keeps terminal state of the same thread id on two computers apart", () => {
+    const localRef = { environmentId: LOCAL, threadId: THREAD_ID };
+    const peerRef = { environmentId: PEER, threadId: THREAD_ID };
+    expect(terminalStateKeyForThreadRef(localRef)).toBe(THREAD_ID);
+    expect(terminalStateKeyForThreadRef(peerRef)).not.toBe(THREAD_ID);
+
+    useTerminalStateStore
+      .getState()
+      .openTerminalThreadPage(terminalStateKeyForThreadRef(peerRef), { terminalOnly: true });
+
+    const map = useTerminalStateStore.getState().terminalStateByThreadId;
+    expect(selectThreadTerminalStateForRef(map, peerRef).entryPoint).toBe("terminal");
+    expect(selectThreadTerminalStateForRef(map, localRef).entryPoint).toBe("chat");
+    expect(Object.keys(sanitizePersistedTerminalStateByThreadId(map))).toEqual([
+      terminalStateKeyForThreadRef(peerRef),
+    ]);
   });
 });

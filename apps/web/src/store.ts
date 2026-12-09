@@ -49,6 +49,7 @@ import {
   initialState,
   removeEnvironmentState,
   selectEnvironmentState,
+  threadRefStorageKey,
   updateEnvironmentState,
   type AppState,
   type EnvironmentState,
@@ -65,7 +66,9 @@ export {
   EMPTY_ENVIRONMENT_STATE,
   EMPTY_THREAD_IDS,
   removeEnvironmentState,
+  PEER_THREAD_KEY_PREFIX,
   selectEnvironmentState,
+  threadRefStorageKey,
   updateEnvironmentState,
 } from "./storeState";
 export {
@@ -103,6 +106,15 @@ export function resolvePeerEnvironmentId(
     useEnvironmentRegistry.getState().local?.environmentId ??
     readExecutionContext()?.execution.environmentId;
   return environmentId === localEnvironmentId ? null : environmentId;
+}
+
+/**
+ * Key of `ref` in client-side records indexed by thread id (composer drafts, terminal
+ * state, prewarm). Local threads keep their bare id; peer threads get an
+ * environment-prefixed key. See `threadRefStorageKey`.
+ */
+export function threadRefKey(ref: ThreadRef): ThreadId {
+  return threadRefStorageKey(resolvePeerEnvironmentId(ref.environmentId), ref.threadId);
 }
 
 /** The state of the environment that owns `ref`. Local refs read the top-level slices. */
