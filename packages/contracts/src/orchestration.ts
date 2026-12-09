@@ -1888,6 +1888,8 @@ export const ThreadAwaitPrecondition = Schema.Struct({
   waitId: TrimmedNonEmptyString,
   sourceTurnId: TurnId,
   registeredSequence: NonNegativeInt,
+  // D16: the later completed turn the wait was re-anchored to; identity stays on sourceTurnId.
+  anchorTurnId: Schema.optional(TurnId),
 });
 export type ThreadAwaitPrecondition = typeof ThreadAwaitPrecondition.Type;
 

@@ -122,6 +122,7 @@ const preconditionFor = (row: GatewayWaitRow, sourceTurnId: TurnId) => ({
   waitId: row.waitId,
   sourceTurnId,
   registeredSequence: row.registeredSequence,
+  ...(row.anchorTurnId ? { anchorTurnId: TurnId.makeUnsafe(row.anchorTurnId) } : {}),
 });
 
 export const makeAwaitRegistration = (input: {

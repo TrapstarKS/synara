@@ -2550,7 +2550,8 @@ const decideCommand = Effect.fn("decideOrchestrationCommand")(function* ({
           });
         }
         if (
-          targetThread.latestTurn?.turnId !== command.awaitPrecondition.sourceTurnId ||
+          targetThread.latestTurn?.turnId !==
+            (command.awaitPrecondition.anchorTurnId ?? command.awaitPrecondition.sourceTurnId) ||
           targetThread.latestTurn.state !== "completed"
         ) {
           return yield* new OrchestrationCommandInvariantError({

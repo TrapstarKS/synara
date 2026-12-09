@@ -164,6 +164,36 @@ it("admits a delegated continuation only from the original completed turn and mo
   }
 });
 
+it("accepts a saved wait re-anchored on a later completed turn", async () => {
+  const base = resumeTurnStart();
+  if (base.type !== "thread.turn.start") throw new Error("Expected a turn start");
+  const { resumePrecondition: _resumePrecondition, ...command } = base;
+  const laterTurnId = TurnId.makeUnsafe("later-turn");
+  const decideWait = (anchorTurnId?: TurnId) =>
+    Effect.runPromise(
+      Effect.result(
+        decideOrchestrationCommand({
+          command: {
+            ...command,
+            dispatchOrigin: "agent",
+            awaitPrecondition: {
+              waitId: "wait-anchor",
+              sourceTurnId: RECORDED_TURN_ID,
+              registeredSequence: 1,
+              ...(anchorTurnId ? { anchorTurnId } : {}),
+            },
+          },
+          readModel: makeReadModel({ latestTurn: makeLatestTurn("completed", laterTurnId) }),
+        }),
+      ),
+    );
+  expect(await decideWait()).toMatchObject({
+    _tag: "Failure",
+    failure: { detail: "The requesting turn did not finish or was superseded." },
+  });
+  expect(await decideWait(laterTurnId)).toMatchObject({ _tag: "Success" });
+});
+
 it("a usage-limit recovery defers the wave", async () => {
   const base = resumeTurnStart();
   if (base.type !== "thread.turn.start") throw new Error("Expected a turn start");

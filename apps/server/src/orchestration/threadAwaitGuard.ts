@@ -42,7 +42,8 @@ export const makeThreadAwaitGuard = Effect.gen(function* () {
         requestJson: string;
         messageId: string | null;
         commandId: string | null;
-      }>`SELECT state, request_json AS "requestJson", json_extract(dispatch_json, '$.message.messageId') AS "messageId",
+        anchorTurnId: TurnId | null;
+      }>`SELECT state, request_json AS "requestJson", anchor_turn_id AS "anchorTurnId", json_extract(dispatch_json, '$.message.messageId') AS "messageId",
         json_extract(dispatch_json, '$.commandId') AS "commandId"
         FROM agent_gateway_waits
         WHERE wait_id = ${precondition.waitId} AND caller_thread_id = ${threadId}
@@ -59,6 +60,8 @@ export const makeThreadAwaitGuard = Effect.gen(function* () {
         return { status: "cancelled", reason: "The saved wait no longer owns this continuation." };
       }
       const messageId = wait.messageId;
+      // D16: a later completed turn the wait re-anchored to; the wait's identity stays on sourceTurnId.
+      const anchorTurnId = wait.anchorTurnId ?? precondition.sourceTurnId;
       const metadata = yield* sql<{
         kind: string | null;
         questionId: string | null;
@@ -232,7 +235,7 @@ export const makeThreadAwaitGuard = Effect.gen(function* () {
       }
 
       const sourceTurns = yield* sql<{ state: string }>`SELECT state FROM projection_turns
-        WHERE thread_id = ${threadId} AND turn_id = ${precondition.sourceTurnId}`;
+        WHERE thread_id = ${threadId} AND turn_id = ${anchorTurnId}`;
       const source = sourceTurns[0];
       if (!source) {
         return { status: "cancelled", reason: "The requesting turn is no longer available." };
@@ -247,16 +250,34 @@ export const makeThreadAwaitGuard = Effect.gen(function* () {
         };
       }
       if (
-        thread.latestTurnId !== precondition.sourceTurnId &&
+        thread.latestTurnId !== null &&
+        thread.latestTurnId !== anchorTurnId &&
         !(
           stage === "delivery" &&
           ((ownTurnId !== null && thread.latestTurnId === ownTurnId) ||
             (compactionTurnId !== null && thread.latestTurnId === compactionTurnId))
         )
       ) {
-        return { status: "cancelled", reason: "Another turn superseded the requesting turn." };
+        // A newer turn (for example the user's, D1) only delays the continuation: once it
+        // completes, the wait re-anchors on it and resumes after it (D16).
+        const newer = yield* sql<{ state: string }>`SELECT state FROM projection_turns
+          WHERE thread_id = ${threadId} AND turn_id = ${thread.latestTurnId}`;
+        if (newer[0]?.state !== "completed") {
+          return { status: "defer", reason: "A newer turn has not finished." };
+        }
+        const anchored = yield* sql<{ waitId: string }>`UPDATE agent_gateway_waits
+          SET anchor_turn_id = ${thread.latestTurnId}
+          WHERE wait_id = ${precondition.waitId} AND caller_thread_id = ${threadId}
+            AND caller_turn_id = ${precondition.sourceTurnId}
+            AND registered_sequence = ${precondition.registeredSequence}
+            AND state <> 'cancelled' AND anchor_turn_id IS ${wait.anchorTurnId}
+          RETURNING wait_id AS "waitId"`;
+        if (anchored.length === 0) {
+          return { status: "defer", reason: "The wait was re-anchored concurrently." };
+        }
+        return yield* check(input, linkDepth);
       }
-      const terminal = yield* readNativeCompletion(threadId, precondition.sourceTurnId);
+      const terminal = yield* readNativeCompletion(threadId, anchorTurnId);
       if (terminal && terminal.state !== "completed") {
         return {
           status: "cancelled",
@@ -265,7 +286,7 @@ export const makeThreadAwaitGuard = Effect.gen(function* () {
       }
       if (
         terminal?.state !== "completed" &&
-        !(yield* completions.hasCompletedRun(threadId, precondition.sourceTurnId))
+        !(yield* completions.hasCompletedRun(threadId, anchorTurnId))
       ) {
         return {
           status: "defer",

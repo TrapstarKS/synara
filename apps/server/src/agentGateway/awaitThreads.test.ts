@@ -654,6 +654,54 @@ layer("await and continue", (it) => {
     }),
   );
 
+  it.effect("resumes once after a newer turn completes", () =>
+    Effect.gen(function* () {
+      const h = yield* harness("re-anchor");
+      yield* h.register();
+      yield* h.finish(h.caller, "waiting");
+      // The user's turn starts after the requesting turn finished (D1).
+      const later = new Date(Date.parse(now) + 1_000).toISOString();
+      yield* h.sql`INSERT INTO projection_turns
+        (thread_id, turn_id, pending_message_id, state, requested_at, started_at, checkpoint_files_json)
+        VALUES (${h.caller}, 'user-turn', 'user-message', 'running', ${later}, ${later}, '[]')`;
+      yield* h.sql`UPDATE projection_thread_sessions SET status = 'running', active_turn_id = 'user-turn'
+        WHERE thread_id = ${h.caller}`;
+      yield* h.finish(h.children[0]!, "late result");
+      yield* h.service.deliverPending();
+      expect(h.starts()).toHaveLength(0);
+      expect((yield* h.repository.getByScope(h.caller, `${h.caller}:run`))?.state).toBe("waiting");
+
+      yield* h.sql`UPDATE projection_turns SET state = 'completed', completed_at = ${later}
+        WHERE thread_id = ${h.caller} AND turn_id = 'user-turn'`;
+      yield* h.sql`UPDATE projection_thread_sessions SET status = 'ready', active_turn_id = NULL
+        WHERE thread_id = ${h.caller}`;
+      yield* h.runtime.append({
+        type: "turn.completed",
+        eventId: EventId.makeUnsafe("user-turn:finished"),
+        provider: "codex",
+        threadId: h.caller,
+        turnId: TurnId.makeUnsafe("user-turn"),
+        createdAt: later,
+        payload: { state: "completed" },
+      });
+      yield* h.runtime.advanceConsumerCursorThrough({
+        consumerName: PROVIDER_RUNTIME_INGESTION_CONSUMER,
+        throughSequence: yield* h.runtime.getHighWaterSequence,
+        updatedAt: later,
+      });
+      yield* h.service.deliverPending();
+      yield* h.service.deliverPending();
+      expect(h.starts()).toHaveLength(1);
+      expect(h.starts()[0]!.awaitPrecondition).toMatchObject({
+        sourceTurnId: `${h.caller}:run`,
+        anchorTurnId: "user-turn",
+      });
+      const saved = yield* h.repository.getByScope(h.caller, `${h.caller}:run`);
+      expect(saved?.state).toBe("dispatched");
+      expect(saved?.anchorTurnId).toBe("user-turn");
+    }),
+  );
+
   it.effect("a usage-limit recovery defers the wait", () =>
     Effect.gen(function* () {
       const h = yield* harness("usage-limit");
