@@ -16,7 +16,12 @@ import type { OrchestrationEngineShape } from "../orchestration/Services/Orchest
 import type { ProjectionSnapshotQueryShape } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { makeThreadAwaitGuard, THREAD_AWAIT_DEFERRED } from "../orchestration/threadAwaitGuard.ts";
 import type { ProjectionTurnRepositoryShape } from "../persistence/Services/ProjectionTurns.ts";
-import { makeAwaitRepository, type GatewayWaitRow } from "./awaitRepository.ts";
+import {
+  awaitIsAuto,
+  awaitUntilAny,
+  makeAwaitRepository,
+  type GatewayWaitRow,
+} from "./awaitRepository.ts";
 import type { CompletionRepository } from "./completionRepository.ts";
 import { canonicalJson, gatewayIsoNow, stableGatewayDigest } from "./creationUtils.ts";
 import {
@@ -56,23 +61,7 @@ const decodeTargets = Schema.decodeUnknownEffect(
   ),
 );
 
-/** Wait rows store the canonical request; "any" waits resume on the first finished target. */
-export const awaitUntilAny = (requestJson: string): boolean => {
-  try {
-    return (JSON.parse(requestJson) as { until?: unknown }).until === "any";
-  } catch {
-    return false;
-  }
-};
-
-/** Implicit orchestrator waits armed by Synara for the children a thread created. */
-export const awaitIsAuto = (requestJson: string): boolean => {
-  try {
-    return (JSON.parse(requestJson) as { auto?: unknown }).auto === true;
-  } catch {
-    return false;
-  }
-};
+export { awaitIsAuto, awaitUntilAny };
 
 interface OrchestratorChildCandidate {
   readonly id: string;
@@ -393,7 +382,8 @@ export const makeAwaitThreads = (input: {
               pinTarget({ threadId, runId: request.runIds?.[index] ?? null }),
             );
             yield* context.assertCallerTurnActive();
-            row = yield* repository.reserve({
+            // D6: a call in a new turn joins the thread's active wait instead of adding a second one.
+            row = yield* repository.reserveOrJoinActive({
               waitId: `gateway-await:${stableGatewayDigest({ threadId: caller.id, callerTurnId })}`,
               callerThreadId: caller.id,
               callerTurnId,
