@@ -26,6 +26,9 @@ import {
   addTombstone,
   clearTombstone,
   findTombstone,
+  dropMaintenanceGrants,
+  grantMaintenance,
+  maintenanceGrantFor,
   mayAutoPair,
   pairWithPeer,
   parseStateKey,
@@ -1583,11 +1586,14 @@ const admin = http.createServer(async (req, res) => {
     }
     if (req.method === "GET" && req.url === "/devices")
       return json(res, 200, {
-        devices: state.devices.map(({ id, name, expiresAt, subscription }) => ({
+        devices: state.devices.map(({ id, kind, name, phoneId, expiresAt, subscription }) => ({
           id,
-          name,
+          kind: kind ?? "phone",
+          // A bridge session is named after the computer's phone session.
+          name: (phoneId && state.devices.find((entry) => entry.id === phoneId)?.name) || name,
           expiresAt,
           push: Boolean(subscription),
+          ...(kind === "peer" ? { maintenanceGrant: maintenanceGrantFor(state.devices, id) } : {}),
         })),
       });
     if (req.method === "POST" && req.url === "/revoke") {
@@ -1608,6 +1614,28 @@ const admin = http.createServer(async (req, res) => {
       entry.name = label;
       save();
       return json(res, 200, { id, name: label });
+    }
+    // "May update this machine" (D-110): granted only here, on the target, by
+    // the owner (CLI, or the local backend for the owner's phone). The public
+    // server has no route to it, so a peer never grants itself.
+    if (req.method === "GET" && req.url.startsWith("/maintenance-grant?")) {
+      const id = new URL(req.url, "http://admin").searchParams.get("id");
+      const grant = maintenanceGrantFor(state.devices, id);
+      return json(res, 200, { granted: Boolean(grant), grant });
+    }
+    if (
+      req.method === "POST" &&
+      (req.url === "/maintenance-grant/grant" || req.url === "/maintenance-grant/revoke")
+    ) {
+      const { id, grantedBy } = await body(req);
+      const device = state.devices.find(
+        (entry) => entry.id === id && entry.kind === "peer" && entry.expiresAt > Date.now(),
+      );
+      if (!device) return json(res, 404, { error: "Unknown computer session" });
+      if (req.url.endsWith("/revoke")) delete device.maintenanceGrant;
+      else grantMaintenance(device, grantedBy);
+      save();
+      return json(res, 200, { ok: true, grant: device.maintenanceGrant ?? null });
     }
     if (req.method === "GET" && req.url === "/peers")
       return json(res, 200, {
@@ -1674,6 +1702,7 @@ const admin = http.createServer(async (req, res) => {
         state.tombstones = addTombstone(state.tombstones, request.hubOrigin, {
           reason: "declined",
         });
+        dropMaintenanceGrants(state.devices, request.hubOrigin);
       } else {
         state.tombstones = clearTombstone(state.tombstones, request.hubOrigin);
         // The computer collects its credentials on its next verified request,
@@ -1690,13 +1719,15 @@ const admin = http.createServer(async (req, res) => {
       stopPeer(id);
       const revoked = Boolean(peer?.bridgeToken) && (await selfRevoke(peer)) === 200;
       state.peers = state.peers.filter((entry) => entry.id !== id);
-      if (peer)
+      if (peer) {
         // An unreachable computer keeps the bridge credential here until
         // retryRevocations reaches it.
         state.tombstones = addTombstone(state.tombstones, peer.origin, {
           reason: "removed",
           ...(peer.bridgeToken && !revoked ? { bridgeToken: peer.bridgeToken } : {}),
         });
+        dropMaintenanceGrants(state.devices, peer.origin);
+      }
       save();
       return json(res, 200, { ok: true, revoked });
     }
