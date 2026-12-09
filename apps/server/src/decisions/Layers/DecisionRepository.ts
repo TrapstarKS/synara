@@ -1,6 +1,8 @@
 import {
   DecisionCallerKind,
   DecisionConfidence,
+  DecisionErrorCode,
+  DecisionOnTimeout,
   DecisionResolvedBy,
   DecisionResolver,
   DecisionSpec,
@@ -56,6 +58,10 @@ interface RequestRow {
   readonly deadlineAt: string;
   readonly createdAt: string;
   readonly resolvedAt: string | null;
+  readonly errorCode: string | null;
+  readonly onTimeout: string | null;
+  readonly recommendationJson: string | null;
+  readonly deliveredAt: string | null;
 }
 
 // Typed parts of a request row; decoding rejects a corrupt or foreign value.
@@ -68,9 +74,13 @@ const RequestColumns = Schema.Struct({
   probabilities: Schema.NullOr(Schema.Record(Schema.String, DecisionConfidence)),
   confidence: Schema.NullOr(DecisionConfidence),
   resolvedBy: Schema.NullOr(DecisionResolvedBy),
+  errorCode: Schema.NullOr(DecisionErrorCode),
+  onTimeout: Schema.NullOr(DecisionOnTimeout),
+  recommendation: Schema.NullOr(DecisionValue),
 });
 
 const DEFAULT_PAGE_SIZE = 50;
+const DEFAULT_SWEEP_SIZE = 100;
 const MAX_PAGE_SIZE = 200;
 const USD_MICROS = 1_000_000;
 
@@ -128,6 +138,9 @@ const toRequestRecord = (row: RequestRow) =>
       probabilities: yield* parseJson("probabilities_json", row.probabilitiesJson),
       confidence: row.confidence,
       resolvedBy: yield* parseJson("resolved_by_json", row.resolvedByJson),
+      errorCode: row.errorCode,
+      onTimeout: row.onTimeout,
+      recommendation: yield* parseJson("recommendation_json", row.recommendationJson),
     }).pipe(Effect.mapError(corrupt(`decision request ${row.decisionId}`)));
     return {
       decisionId: row.decisionId,
@@ -144,6 +157,7 @@ const toRequestRecord = (row: RequestRow) =>
       deadlineAt: row.deadlineAt,
       createdAt: row.createdAt,
       resolvedAt: row.resolvedAt,
+      deliveredAt: row.deliveredAt,
       ...columns,
     } satisfies DecisionRequestRecord;
   });
@@ -169,7 +183,9 @@ export const makeDecisionRepository = Effect.gen(function* () {
     resolved_by_json AS "resolvedByJson", cost_nano_usd AS "costNanoUsd",
     input_tokens AS "inputTokens", output_tokens AS "outputTokens",
     idempotency_key AS "idempotencyKey", deadline_at AS "deadlineAt",
-    created_at AS "createdAt", resolved_at AS "resolvedAt"
+    created_at AS "createdAt", resolved_at AS "resolvedAt", error_code AS "errorCode",
+    on_timeout AS "onTimeout", recommendation_json AS "recommendationJson",
+    delivered_at AS "deliveredAt"
   `;
 
   const list: DecisionRepositoryShape["list"] = () =>
@@ -288,12 +304,13 @@ export const makeDecisionRepository = Effect.gen(function* () {
         INSERT INTO decision_requests (
           decision_id, project_id, caller_thread_id, caller_kind, caller_agent_id,
           resolver_id, type, question, spec_json, context_digest, status,
-          idempotency_key, deadline_at, created_at
+          idempotency_key, deadline_at, created_at, on_timeout, recommendation_json
         ) VALUES (
           ${input.decisionId}, ${input.projectId}, ${input.callerThreadId}, ${input.callerKind},
           ${input.callerAgentId}, ${input.resolverId}, ${input.type}, ${input.question},
           ${JSON.stringify(input.spec)}, ${input.contextDigest}, ${input.status},
-          ${input.idempotencyKey}, ${input.deadlineAt}, ${input.createdAt}
+          ${input.idempotencyKey}, ${input.deadlineAt}, ${input.createdAt},
+          ${input.onTimeout ?? null}, ${jsonOrNull(input.recommendation)}
         )
         ON CONFLICT (project_id, idempotency_key) DO NOTHING
         RETURNING decision_id AS "decisionId"
@@ -320,7 +337,9 @@ export const makeDecisionRepository = Effect.gen(function* () {
         cost_nano_usd = cost_nano_usd + ${input.costNanoUsd},
         input_tokens = input_tokens + ${input.inputTokens},
         output_tokens = output_tokens + ${input.outputTokens},
-        resolved_at = ${input.resolvedAt}
+        resolved_at = ${input.resolvedAt},
+        error_code = ${input.errorCode ?? null},
+        delivered_at = ${input.deliveredAt ?? null}
       WHERE decision_id = ${input.decisionId} AND status IN ('pending', 'provisional')
       RETURNING decision_id AS "decisionId"
     `.pipe(
@@ -328,6 +347,58 @@ export const makeDecisionRepository = Effect.gen(function* () {
         rows.length > 0 ? ({ kind: "resolved" } as const) : ({ kind: "already_resolved" } as const),
       ),
       Effect.mapError(repositoryError("resolveRequest")),
+    );
+
+  const updatePending: DecisionRepositoryShape["updatePending"] = (input) =>
+    sql<{ readonly decisionId: string }>`
+      UPDATE decision_requests SET
+        resolver_id = ${input.resolverId},
+        deadline_at = ${input.deadlineAt},
+        cost_nano_usd = cost_nano_usd + ${input.costNanoUsd},
+        input_tokens = input_tokens + ${input.inputTokens},
+        output_tokens = output_tokens + ${input.outputTokens}
+      WHERE decision_id = ${input.decisionId} AND status = 'pending'
+      RETURNING decision_id AS "decisionId"
+    `.pipe(
+      Effect.map((rows) => rows.length > 0),
+      Effect.mapError(repositoryError("updatePending")),
+    );
+
+  const listOverduePending: DecisionRepositoryShape["listOverduePending"] = (
+    now,
+    limit = DEFAULT_SWEEP_SIZE,
+  ) =>
+    sql<RequestRow>`
+      SELECT ${requestColumns} FROM decision_requests
+      WHERE status = 'pending' AND delivered_at IS NULL AND deadline_at <= ${now}
+      ORDER BY deadline_at ASC, decision_id ASC
+      LIMIT ${limit}
+    `.pipe(
+      Effect.mapError(repositoryError("listOverduePending")),
+      Effect.flatMap((rows) => Effect.forEach(rows, toRequestRecord)),
+    );
+
+  const listOwedDeliveries: DecisionRepositoryShape["listOwedDeliveries"] = (
+    limit = DEFAULT_SWEEP_SIZE,
+  ) =>
+    sql<RequestRow>`
+      SELECT ${requestColumns} FROM decision_requests
+      WHERE status <> 'pending' AND delivered_at IS NULL
+      ORDER BY resolved_at ASC, decision_id ASC
+      LIMIT ${limit}
+    `.pipe(
+      Effect.mapError(repositoryError("listOwedDeliveries")),
+      Effect.flatMap((rows) => Effect.forEach(rows, toRequestRecord)),
+    );
+
+  const markDelivered: DecisionRepositoryShape["markDelivered"] = (decisionId, at) =>
+    sql<{ readonly decisionId: string }>`
+      UPDATE decision_requests SET delivered_at = ${at}
+      WHERE decision_id = ${decisionId} AND status <> 'pending' AND delivered_at IS NULL
+      RETURNING decision_id AS "decisionId"
+    `.pipe(
+      Effect.map((rows) => rows.length > 0),
+      Effect.mapError(repositoryError("markDelivered")),
     );
 
   const monthCost: DecisionRepositoryShape["monthCost"] = (resolverId, monthStart) =>
@@ -403,6 +474,10 @@ export const makeDecisionRepository = Effect.gen(function* () {
     softDelete,
     insertRequest,
     resolveRequest,
+    updatePending,
+    listOverduePending,
+    listOwedDeliveries,
+    markDelivered,
     getRequest,
     findByIdempotency,
     monthCost,

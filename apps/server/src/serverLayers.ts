@@ -66,6 +66,7 @@ import { ProjectFaviconResolverLive } from "./project/Layers/ProjectFaviconResol
 import { ExternalMcpRepositoryLive } from "./externalMcp/Layers/ExternalMcpRepository";
 import { DecisionRepositoryLive } from "./decisions/Layers/DecisionRepository";
 import { DecisionServiceLive } from "./decisions/Layers/DecisionService";
+import { DecisionResolutionLive } from "./decisions/resolution";
 import { ExternalMcpServiceLive } from "./externalMcp/Layers/ExternalMcpService";
 import { ExternalMcpGatewayLive } from "./externalMcp/Layers/ExternalMcpGateway";
 import { PushConsumerLive } from "./externalMcp/push/pushConsumer";
@@ -293,8 +294,10 @@ export function makeServerRuntimeServicesLayer(
   // Mind domain service over its repository; the SQL client is provided upstream.
   const mindServiceLayer = MindServiceLive.pipe(Layer.provideMerge(MindRepositoryLive));
   const todoServiceLayer = TodoServiceLive.pipe(Layer.provideMerge(TodoRepositoryLive));
-  // Owner-registered decision resolvers; secrets live only in the secret store.
-  const decisionServiceLayer = DecisionServiceLive.pipe(
+  // Owner-registered decision resolvers and the resolution engine; secrets live
+  // only in the secret store.
+  const decisionServiceLayer = DecisionResolutionLive.pipe(
+    Layer.provideMerge(DecisionServiceLive),
     Layer.provideMerge(DecisionRepositoryLive),
     Layer.provide(ServerSecretStoreLive),
   );

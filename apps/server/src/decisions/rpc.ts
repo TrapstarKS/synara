@@ -136,6 +136,7 @@ const toAuditRecord = (record: DecisionRequestRecord) =>
     deadlineAt: record.deadlineAt,
     createdAt: record.createdAt,
     ...(record.resolvedAt === null ? {} : { resolvedAt: record.resolvedAt }),
+    ...(record.errorCode === null ? {} : { errorCode: record.errorCode }),
   }).pipe(
     Effect.mapError(() => new WsRpcError({ message: "A stored decision could not be read." })),
   );

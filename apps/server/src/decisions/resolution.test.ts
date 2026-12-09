@@ -1,0 +1,334 @@
+import type { DecisionRequestInput, DecisionResolverConfig, ProjectId } from "@synara/contracts";
+import { assert, it } from "@effect/vitest";
+import { Effect, Fiber, Layer } from "effect";
+import { beforeEach, vi } from "vitest";
+
+import { ServerSecretStore } from "../auth/Services/ServerSecretStore.ts";
+import { SqlitePersistenceMemory } from "../persistence/Layers/Sqlite.ts";
+import type { DecisionFetch } from "./adapters/http.ts";
+import { DecisionRepositoryLive } from "./Layers/DecisionRepository.ts";
+import { decisionSecretName, makeDecisionService } from "./Layers/DecisionService.ts";
+import {
+  RECOMMENDATION_MODEL,
+  makeDecisionResolutionLive,
+  redactKeyPatterns,
+} from "./resolution.ts";
+import { DecisionRepository } from "./Services/DecisionRepository.ts";
+import { DecisionResolution, type DecisionRequester } from "./Services/DecisionResolution.ts";
+import { DecisionService } from "./Services/DecisionService.ts";
+
+// Fake keys only; every request goes to the fake fetch below.
+const JEV_KEY = "ts-fake-key-0001";
+const OPENAI_KEY = "sk-fake-openai-0002";
+
+const store = new Map<string, Uint8Array>();
+const memorySecretStore = Layer.succeed(ServerSecretStore, {
+  get: (name) => Effect.sync(() => store.get(name) ?? null),
+  set: (name, value) => Effect.sync(() => void store.set(name, value)),
+  getOrCreateRandom: (name, bytes) =>
+    Effect.sync(() => {
+      const value = store.get(name) ?? crypto.getRandomValues(new Uint8Array(bytes));
+      store.set(name, value);
+      return value;
+    }),
+  remove: (name) => Effect.sync(() => void store.delete(name)),
+});
+
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+
+type Route = (url: string, init: RequestInit) => Promise<Response>;
+const routes: { jev: Route; openai: Route } = {
+  jev: async () => json({}, 503),
+  openai: async () => json({}, 503),
+};
+const fetchSpy = vi.fn<DecisionFetch>((url, init) =>
+  url.endsWith("/responses") ? routes.openai(url, init) : routes.jev(url, init),
+);
+
+beforeEach(() => {
+  store.clear();
+  fetchSpy.mockClear();
+  routes.jev = async () => json({}, 503);
+  routes.openai = async () => json({}, 503);
+});
+
+const layer = it.layer(
+  makeDecisionResolutionLive({ fetch: fetchSpy }).pipe(
+    Layer.provideMerge(
+      Layer.effect(
+        DecisionService,
+        makeDecisionService(() => Effect.succeed("ready")),
+      ),
+    ),
+    Layer.provideMerge(DecisionRepositoryLive),
+    Layer.provideMerge(memorySecretStore),
+    Layer.provideMerge(SqlitePersistenceMemory),
+  ),
+);
+
+const options = [
+  { id: "a", label: "A" },
+  { id: "b", label: "B" },
+];
+const choice: DecisionRequestInput = {
+  question: "Which map?",
+  spec: { type: "single_choice", options },
+};
+
+const jevConfig: DecisionResolverConfig = { kind: "jev", via: "typesafe", model: "jev-1" };
+const openAiConfig: DecisionResolverConfig = {
+  kind: "openai",
+  model: "gpt-test",
+  pricePerMInput: 1,
+  pricePerMOutput: 1,
+};
+
+const agent = (projectId: string, threadId = `thread-${projectId}`, humanReachable = true) =>
+  ({
+    kind: "agent",
+    projectId,
+    role: "solo",
+    threadId,
+    humanReachable,
+  }) satisfies DecisionRequester;
+
+const register = (
+  projectId: string,
+  name: string,
+  config: DecisionResolverConfig,
+  secret?: string,
+  extra: { monthlyCapUsd?: number; roles?: ReadonlyArray<"coordinator" | "worker" | "solo"> } = {},
+) =>
+  Effect.gen(function* () {
+    const service = yield* DecisionService;
+    const { resolver } = yield* service.register(
+      {
+        name,
+        config,
+        grant: {
+          projectIds: [projectId] as unknown as ReadonlyArray<ProjectId>,
+          ...(extra.roles === undefined ? {} : { roles: extra.roles }),
+        },
+        ...(extra.monthlyCapUsd === undefined ? {} : { monthlyCapUsd: extra.monthlyCapUsd }),
+      },
+      secret,
+    );
+    return resolver;
+  });
+
+const openAiAnswer = (value: unknown) =>
+  json({
+    model: "gpt-test",
+    output_text: JSON.stringify({ value, rationale: null }),
+    usage: { input_tokens: 1_000, output_tokens: 1_000 },
+  });
+
+layer("DecisionResolution", (it) => {
+  it.effect("falls back from a Jev outage to OpenAI and records both attempts", () =>
+    Effect.gen(function* () {
+      const jev = yield* register("p-chain", "Jev", jevConfig, JEV_KEY);
+      const openai = yield* register("p-chain", "OpenAI", openAiConfig, OPENAI_KEY, {
+        monthlyCapUsd: 5,
+      });
+      routes.openai = async () => openAiAnswer("b");
+      const engine = yield* DecisionResolution;
+      const decided = yield* engine.decide(agent("p-chain"), choice);
+      assert.strictEqual(decided.result.status, "resolved");
+      assert.deepStrictEqual(decided.result.value, { type: "single_choice", optionId: "b" });
+      assert.strictEqual(decided.result.resolvedBy.resolverId, openai.resolverId);
+      assert.deepStrictEqual(
+        decided.attempts.map(({ resolverId, outcome }) => [resolverId, outcome]),
+        [
+          [jev.resolverId, "resolver_down"],
+          [openai.resolverId, "ok"],
+        ],
+      );
+      // 2,000 tokens at US$ 1/M, recorded and already returned to the caller.
+      assert.strictEqual(decided.record.costNanoUsd, 2_000_000);
+      assert.isNotNull(decided.record.deliveredAt);
+    }),
+  );
+
+  it.effect("hands the decision to a person when both API resolvers fail", () =>
+    Effect.gen(function* () {
+      yield* register("p-human", "Jev", jevConfig, JEV_KEY);
+      yield* register("p-human", "OpenAI", openAiConfig, OPENAI_KEY, { monthlyCapUsd: 5 });
+      const human = yield* register("p-human", "Me", { kind: "human" });
+      const engine = yield* DecisionResolution;
+      const surfaced: string[] = [];
+      const decided = yield* engine.decide(agent("p-human"), choice, {
+        onHumanPending: (record) => Effect.sync(() => void surfaced.push(record.decisionId)),
+      });
+      assert.strictEqual(decided.result.status, "pending");
+      assert.strictEqual(decided.result.resolvedBy.kind, "human");
+      assert.strictEqual(decided.record.resolverId, human.resolverId);
+      assert.isNull(decided.record.deliveredAt);
+      assert.deepStrictEqual(surfaced, [decided.result.decisionId]);
+      const hours =
+        (Date.parse(decided.record.deadlineAt) - Date.parse(decided.record.createdAt)) / 3_600_000;
+      assert.isAtLeast(hours, 23.9);
+    }),
+  );
+
+  it.effect("returns the agent's recommendation as provisional without a human", () =>
+    Effect.gen(function* () {
+      const jev = yield* register("p-prov", "Jev", jevConfig, JEV_KEY);
+      yield* register("p-prov", "Me", { kind: "human" });
+      const engine = yield* DecisionResolution;
+      // The thread has no person to answer, so the human resolver is skipped.
+      const decided = yield* engine.decide(agent("p-prov", "thread-p-prov", false), {
+        ...choice,
+        recommendation: { type: "single_choice", optionId: "a" },
+      });
+      assert.strictEqual(decided.result.status, "provisional");
+      assert.deepStrictEqual(decided.result.value, { type: "single_choice", optionId: "a" });
+      assert.deepStrictEqual(decided.result.resolvedBy, {
+        kind: "jev",
+        resolverId: jev.resolverId,
+        model: RECOMMENDATION_MODEL,
+      });
+    }),
+  );
+
+  it.effect("fails without a recommendation and never invents a value", () =>
+    Effect.gen(function* () {
+      yield* register("p-fail", "Jev", jevConfig, JEV_KEY);
+      const engine = yield* DecisionResolution;
+      const decided = yield* engine.decide(agent("p-fail"), {
+        ...choice,
+        recommendation: { type: "single_choice", optionId: "a" },
+        onTimeout: "fail",
+      });
+      assert.strictEqual(decided.result.status, "failed");
+      assert.isUndefined(decided.result.value);
+      assert.deepStrictEqual(decided.result.error, { code: "resolver_down" });
+    }),
+  );
+
+  it.effect("reports a missing key clearly and skips the resolver without a fetch", () =>
+    Effect.gen(function* () {
+      const jev = yield* register("p-nokey", "Jev", jevConfig, JEV_KEY);
+      store.delete(decisionSecretName(jev.resolverId));
+      const engine = yield* DecisionResolution;
+      const decided = yield* engine.decide(agent("p-nokey"), choice);
+      assert.deepStrictEqual(decided.attempts, [
+        {
+          resolverId: jev.resolverId,
+          kind: "jev",
+          outcome: "resolver_down",
+          reason: "missing_key",
+        },
+      ]);
+      assert.strictEqual(fetchSpy.mock.calls.length, 0);
+    }),
+  );
+
+  it.effect("blocks a capped resolver before the fetch", () =>
+    Effect.gen(function* () {
+      yield* register("p-cap", "OpenAI", openAiConfig, OPENAI_KEY, { monthlyCapUsd: 0 });
+      const engine = yield* DecisionResolution;
+      const decided = yield* engine.decide(agent("p-cap"), choice);
+      assert.strictEqual(decided.attempts[0]?.outcome, "budget_exceeded");
+      assert.strictEqual(fetchSpy.mock.calls.length, 0);
+    }),
+  );
+
+  it.effect("escalates below minConfidence", () =>
+    Effect.gen(function* () {
+      const rule = yield* register("p-conf", "Dice", {
+        kind: "rule",
+        seedMode: "fixed",
+        seed: "s",
+      });
+      const openai = yield* register("p-conf", "OpenAI", openAiConfig, OPENAI_KEY, {
+        monthlyCapUsd: 5,
+      });
+      routes.openai = async () => openAiAnswer("a");
+      const engine = yield* DecisionResolution;
+      const decided = yield* engine.decide(agent("p-conf"), { ...choice, minConfidence: 0.9 });
+      // Neither resolver reports a confidence, so both escalate.
+      assert.deepStrictEqual(
+        decided.attempts.map(({ resolverId, outcome }) => [resolverId, outcome]),
+        [
+          [rule.resolverId, "low_confidence"],
+          [openai.resolverId, "low_confidence"],
+        ],
+      );
+      assert.strictEqual(decided.result.status, "failed");
+    }),
+  );
+
+  it.effect("returns the earlier request for the same idempotency key", () =>
+    Effect.gen(function* () {
+      yield* register("p-idem", "Dice", { kind: "rule", seedMode: "random" });
+      const engine = yield* DecisionResolution;
+      const first = yield* engine.decide(agent("p-idem"), { ...choice, idempotencyKey: "k1" });
+      const second = yield* engine.decide(agent("p-idem"), { ...choice, idempotencyKey: "k1" });
+      assert.isFalse(first.duplicate);
+      assert.isTrue(second.duplicate);
+      assert.deepStrictEqual(second.result, first.result);
+    }),
+  );
+
+  it.effect("refuses without a resolver and without a grant for the role", () =>
+    Effect.gen(function* () {
+      const engine = yield* DecisionResolution;
+      const none = yield* Effect.flip(engine.decide(agent("p-none"), choice));
+      assert.strictEqual(none.code, "no_resolver");
+      yield* register("p-role", "Dice", { kind: "rule", seedMode: "random" }, undefined, {
+        roles: ["coordinator"],
+      });
+      const worker = { ...agent("p-role"), role: "worker" } as const;
+      const denied = yield* Effect.flip(engine.decide(worker, choice));
+      assert.strictEqual(denied.code, "not_granted");
+    }),
+  );
+
+  it.effect("redacts key shapes from what it sends", () =>
+    Effect.gen(function* () {
+      yield* register("p-redact", "Jev", jevConfig, JEV_KEY);
+      const engine = yield* DecisionResolution;
+      yield* engine.decide(agent("p-redact"), {
+        ...choice,
+        context: "token ghp_abcdefghijklmnopqrstuvwxyz0123 here",
+      });
+      const body = fetchSpy.mock.calls[0]![1].body as string;
+      assert.include(body, "[redacted]");
+      assert.notInclude(body, "ghp_abcdefghijklmnopqrstuvwxyz0123");
+      assert.strictEqual(redactKeyPatterns("a sk-or-v1-0123456789abcdef0123 b"), "a [redacted] b");
+    }),
+  );
+
+  it.effect("aborts the in-flight fetch when the caller is interrupted", () =>
+    Effect.gen(function* () {
+      yield* register("p-cancel", "Jev", jevConfig, JEV_KEY);
+      let aborted = false;
+      let started!: () => void;
+      const fetching = new Promise<void>((resolve) => {
+        started = resolve;
+      });
+      routes.jev = (_url, init) =>
+        new Promise((_resolve, reject) => {
+          started();
+          init.signal?.addEventListener("abort", () => {
+            aborted = true;
+            reject(new Error("aborted"));
+          });
+        });
+      const engine = yield* DecisionResolution;
+      const fiber = yield* Effect.forkChild(
+        engine.decide(agent("p-cancel"), { ...choice, timeoutMs: 60_000 }),
+      );
+      yield* Effect.promise(() => fetching);
+      yield* Fiber.interrupt(fiber);
+      assert.isTrue(aborted);
+      const repo = yield* DecisionRepository;
+      const page = yield* repo.listRequests("p-cancel", null);
+      // The row closes as an already-delivered timeout: no late message to the thread.
+      assert.strictEqual(page.items[0]?.status, "failed");
+      assert.strictEqual(page.items[0]?.errorCode, "timeout");
+      assert.isNotNull(page.items[0]?.deliveredAt);
+    }),
+  );
+});
