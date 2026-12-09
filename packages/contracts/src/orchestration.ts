@@ -1257,6 +1257,14 @@ export const OrchestrationThread = Schema.Struct({
   autoArchiveDisabledAt: Schema.optional(Schema.NullOr(IsoDateTime)).pipe(
     Schema.withDecodingDefault(() => null),
   ),
+  /** Orchestra worker target chosen for this thread; null leaves Orchestra off. */
+  orchestraWorker: Schema.optional(Schema.NullOr(ModelSelection)).pipe(
+    Schema.withDecodingDefault(() => null),
+  ),
+  /** Server-assigned role; "worker" marks a child created by an orchestrator. */
+  orchestraRole: Schema.optional(Schema.NullOr(Schema.Literal("worker"))).pipe(
+    Schema.withDecodingDefault(() => null),
+  ),
   snoozedUntil: Schema.optional(Schema.NullOr(IsoDateTime)).pipe(
     Schema.withDecodingDefault(() => null),
   ),
@@ -1372,6 +1380,14 @@ export const OrchestrationThreadShell = Schema.Struct({
   ),
   /** Set when the user exempted the chat from every automatic archive. */
   autoArchiveDisabledAt: Schema.optional(Schema.NullOr(IsoDateTime)).pipe(
+    Schema.withDecodingDefault(() => null),
+  ),
+  /** Orchestra worker target chosen for this thread; null leaves Orchestra off. */
+  orchestraWorker: Schema.optional(Schema.NullOr(ModelSelection)).pipe(
+    Schema.withDecodingDefault(() => null),
+  ),
+  /** Server-assigned role; "worker" marks a child created by an orchestrator. */
+  orchestraRole: Schema.optional(Schema.NullOr(Schema.Literal("worker"))).pipe(
     Schema.withDecodingDefault(() => null),
   ),
   snoozedUntil: Schema.optional(Schema.NullOr(IsoDateTime)).pipe(
@@ -1742,6 +1758,8 @@ const ThreadMetaUpdateClientFields = {
   isSettled: Schema.optional(Schema.Boolean),
   // Desired "Never auto-archive" state; the decider stamps autoArchiveDisabledAt.
   isAutoArchiveDisabled: Schema.optional(Schema.Boolean),
+  // Desired Orchestra worker target; null turns Orchestra off. orchestraRole is server-only.
+  orchestraWorker: Schema.optional(Schema.NullOr(ModelSelection)),
   snoozedUntil: Schema.optional(Schema.NullOr(IsoDateTime)),
   /** A matching due deadline authorizes the server to deliver the reminder. */
   expectedSnoozedUntil: Schema.optional(Schema.NullOr(IsoDateTime)),
@@ -2717,6 +2735,7 @@ export const ThreadMetaUpdatedPayload = Schema.Struct({
   isPinned: Schema.optional(Schema.Boolean),
   settledAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   autoArchiveDisabledAt: Schema.optional(Schema.NullOr(IsoDateTime)),
+  orchestraWorker: Schema.optional(Schema.NullOr(ModelSelection)),
   snoozedUntil: Schema.optional(Schema.NullOr(IsoDateTime)),
   snoozeReminderAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   parentThreadId: Schema.optional(Schema.NullOr(ThreadId)),

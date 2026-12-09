@@ -261,6 +261,8 @@ describe("orchestration projector", () => {
         archivedAt: null,
         settledAt: null,
         autoArchiveDisabledAt: null,
+        orchestraWorker: null,
+        orchestraRole: null,
         snoozedUntil: null,
         snoozeReminderAt: null,
         deletedAt: null,
