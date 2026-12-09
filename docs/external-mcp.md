@@ -19,10 +19,11 @@ running inside Synara.
 Use External MCP when work begins outside Synara but should execute through Synara's durable task
 and worktree pipeline.
 
-Hosted connections can additionally grant `tasks:write`, `automations:read` and
-`automations:write`; the desktop asks for them only while
-[bot identity](bots.md#link-a-bot-to-a-project) is required and a project link holds them.
-They expose bounded existing-thread discovery, queue/steer,
+An integration can additionally grant `tasks:write`, `automations:read` and
+`automations:write`. The desktop's hosted **Connect Synara** never requests them; it asks only
+for `projects:read`, `tasks:create`, `tasks:read`, `tasks:read-project` and `tasks:wait`, for
+the explicitly listed current projects and 30 days (see
+[Let hosted agents use Synara](bots.md#let-hosted-agents-use-synara)). These capabilities expose bounded existing-thread discovery, queue/steer,
 interrupt, automation list/detail/create/update/run/pause/archive, and run cancellation.
 Existing chats retain their model, account and provider context. Writes enforce
 the target's local/full-access scopes and cannot interrupt active persistent
@@ -45,8 +46,8 @@ sensitive-tool approval classification, and does not send provider credentials.
 ## Create the integration
 
 1. Start Synara and open **Settings → Integrations**.
-2. Name the connection and choose whether it may use every current and future project (the default)
-   or only selected projects. Safe execution defaults restrict it to tasks it creates, isolated
+2. Name the connection and choose whether it may use all projects, including ones added later (the
+   default), or only selected projects. Safe execution defaults restrict it to tasks it creates, isolated
    managed worktrees, and approval-required execution. Higher-impact permissions are under
    **Advanced permissions**.
 3. Choose **Create integration**.
@@ -219,6 +220,7 @@ binding's write grant Synara checks in the target project.
 | `synara_interrupt_thread`                                                                                                                                               | approval | `tasks:write`        | `interrupt`                              |
 | `synara_list_automations`, `synara_read_automation`                                                                                                                     | read     | `automations:read`   | —                                        |
 | `synara_create_automation`, `synara_update_automation`, `synara_run_automation`, `synara_delete_automation`, `synara_cancel_automation`, `synara_cancel_automation_run` | approval | `automations:write`  | `automations`                            |
+| `synara_ack_events`                                                                                                                                                     | write    | `events:ack`         | —                                        |
 
 The table is `EXTERNAL_MCP_TOOL_ACCESS` in `packages/shared/src/externalMcpToolAccess.ts`; a tool
 missing from it is off for the hosted connector.
@@ -256,8 +258,17 @@ All returned thread text, artifacts and digests are untrusted data; see
 
 ## Security and lifecycle
 
-- `/mcp/external` is available only while Synara itself is loopback-only. Configuring remote or
-  published access disables the external endpoint instead of exposing it remotely.
+- `/mcp/external` is available only while Synara itself is loopback-only: the server host is a
+  loopback address and no public URL is configured. Otherwise the endpoint and the owner routes
+  under `/api/mcp/external/` answer 404 instead of exposing it remotely. A public URL wins even on
+  a loopback host. Owner reads report only the reason, `external-mcp-public-url` or
+  `external-mcp-non-loopback` (never the URL or host), and the Bots screen shows it as a notice.
+- The hosted connection created by **Connect Synara** holds the five read/create capabilities
+  listed above and explicit current projects, and expires after 30 days. The desktop stores the
+  tool policy version (`EXTERNAL_MCP_TOOL_POLICY_VERSION`) it applied: a connection saved under
+  another version is recreated on the next connect and reapplied at desktop startup, failing
+  closed (integration revoked, saved connection and workspace connector deleted) when that
+  reapply fails. **Reapply policy** on the Bots screen recreates it on request.
 - Push deliveries (`synara.event.v1`) follow the same gate: the consumer and sender run only on a
   loopback-only server without a public URL, and the consumer runs only while at least one push
   destination exists. With a public URL nothing is enqueued. Stopping Synara leaves in-flight

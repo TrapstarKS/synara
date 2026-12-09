@@ -1,31 +1,74 @@
 # Bots and connected services
 
-The **Bots** icon opens the configured agentes.chat workspace directly on desktop.
-Synara’s former native Bots dashboard is retired. Existing Hub projects, coordinator
-threads, files and schedules remain available through Hubs; opening Bots never deletes
-or restarts them.
+The **Bots** icon opens Synara's native Bots screen (`/bots`) for the configured
+agentes.chat workspace. It reads the workspace through its MCP connector, so the
+workspace's MCP must be connected (with **Settings** on that screen) before bots appear.
+Synara no longer embeds the agentes.chat page: **Open agentes.chat**, task links and
+channel links open the workspace in the external browser, and workspace deep links and
+notification actions open `/bots`. Notifications that only the embedded page's header
+showed are no longer shown. Existing Hub projects, coordinator threads, files and
+schedules remain available through Hubs; opening Bots never deletes or restarts them.
 
-The hosted page keeps its session and current conversation when switching routes.
-Web and Remote Control open the workspace in the browser. **Workspace settings**
-contains the workspace address, MCP connection, computer runner, and reverse Synara
-connection. Notifications remain available from the embedded header.
+The screen shows:
+
+- **Board** — workspace tasks grouped into **Needs you**, **Running**, **Waiting** and
+  **Done**. A row opens its task in agentes.chat when the workspace provides a link.
+- **Agents** and channels — each agent's state (**Needs you**, **Working**, **Idle**)
+  comes from its tasks. Selecting an agent opens its detail: needs-you links, work in
+  progress, recent work, **Conversations** (plain-text messages, older pages on demand)
+  and **Memory and wiki** (the workspace wiki, read as data). Approvals stay in
+  agentes.chat; the screen has no approve control.
+- **Synara threads** — up to 50 live threads that integrations created or continued
+  through `synara_send_message`, within each active integration's current project grant.
+- [Events for bots](#receive-events-from-synara) and [project links](#link-a-bot-to-a-project).
+- **Permissions** — the Synara connection's capabilities, granted projects, validity,
+  tool policy version and each tool's access (**Read**, **Needs approval**, **Write**,
+  **Off**). On desktop it also offers **Reapply policy** (see below).
+
+All workspace text is shown as plain text. Reads are read-only, bounded and cached for
+a few seconds per caller; the overview refreshes every 30 seconds only while the screen
+is visible, and when the window regains focus. **Settings** holds the workspace address,
+MCP connection, computer runner and the reverse Synara connection. Web and Remote
+Control show the same screen; a paired device reads only the connector of the
+configured workspace (its `/mcp` endpoint at the saved address).
 
 ## Let hosted agents use Synara
 
-After signing in to agentes.chat inside Synara, open **Workspace settings → Connect
-Synara** on each execution computer. The computer must already be connected to the
-configured Synara remote service. This installs an HTTPS MCP connection in the current
-hosted organization, using a private, revocable integration credential.
+On each execution computer, open **Bots → Settings → Connect Synara** in the desktop
+app. The computer must already be connected to the configured Synara remote service,
+and the desktop must hold an agentes.chat sign-in for the saved workspace address;
+otherwise Connect Synara fails with “Sign in to agentes.chat inside Synara first.” It
+installs an HTTPS MCP connection in the current hosted organization, using a private,
+revocable integration credential.
 
-The connection covers this computer’s current and future projects. By default it asks
-only for reading projects and threads, creating tasks and waiting on them
-(`projects:read`, `tasks:create`, `tasks:read`, `tasks:read-project`, `tasks:wait`).
-Continuing threads, interrupting and automations need capabilities that the connection
-asks for only when bot identity is required and a [project link](#link-a-bot-to-a-project)
-grants them. Requests preserve the target thread’s context and execution permissions.
-Sensitive hosted tools still request approval in agentes.chat; Synara’s provider
-approvals are unchanged. Project-managed automations remain read-only to this
-integration. Active persistent goals cannot be interrupted by an external agent.
+The grant is deliberately small:
+
+- **Projects:** the projects that exist on this computer when you connect, listed
+  explicitly (at most 100). Projects added later are not included until the policy is
+  reapplied. Connecting with no projects fails.
+- **Capabilities:** only `projects:read`, `tasks:create`, `tasks:read`,
+  `tasks:read-project` and `tasks:wait`. Connect Synara never requests `tasks:write`,
+  `automations:*`, `runtime:*` or `computer:control`, so hosted agents cannot continue
+  or interrupt threads or manage automations through it.
+- **Approval for mutations:** the connector's tool list comes from the shared tool
+  table (see [External tools](external-mcp.md#tools-for-linked-bots)); creating a task
+  is an approval-class tool, so agentes.chat shows an approval card before it runs.
+  Synara's provider approvals are unchanged.
+- **30 days:** the integration expires 30 days after it is created. An expired
+  connection shows a notice on the Bots screen and must be reconnected.
+
+The desktop records the tool policy version it applied. When the shared tool table
+changes, the next connect recreates the connection instead of reusing it, and the desktop
+reapplies the policy once at startup. If that startup reapply fails, Synara revokes the
+local integration, deletes the saved connection and removes the connector from the
+workspace instead of keeping the old grant. **Reapply policy** under Permissions does
+the same on request with the current projects, capabilities and a new 30-day term,
+then revokes the previous integration and connector; with a current policy a failed
+reapply keeps the previous connection.
+
+Inbound access needs a loopback-only Synara. When the server listens beyond this
+computer or has a public URL, the external MCP endpoint is disabled and the Bots screen
+says which of the two blocks it (see [Security and lifecycle](external-mcp.md#security-and-lifecycle)).
 
 No provider login, desktop owner token, or full transcript is copied during setup. Transcript
 reads are bounded and on demand; neither application uses a model to keep the connection
