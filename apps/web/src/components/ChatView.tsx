@@ -5250,6 +5250,7 @@ export default function ChatView({
             hasLiveTurn,
           }),
           failureMessage: t("chat:remoteFollowUpSendFailed"),
+          uncertainMessage: t("chat:remoteFollowUpUncertain"),
         });
         if (accepted) clearComposerInput(threadIdForSend);
         return accepted;

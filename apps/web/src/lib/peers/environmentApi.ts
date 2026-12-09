@@ -7,7 +7,9 @@ import {
   type ClientOrchestrationCommand,
   type EnvironmentId,
   type NativeApi,
+  type OrchestrationSettleTurnDispatchResult,
 } from "@synara/contracts";
+import type { ComposerTurnApi } from "../composerTurnSettlement";
 import { readNativeApi } from "../../nativeApi";
 import { WsTransport, rawSocketUrl } from "../../wsTransport";
 import { getConnectionClients } from "../hosts/connectionClients";
@@ -83,6 +85,27 @@ export function readEnvironmentDispatchCommand(
   }
   return (command) =>
     api.request<{ sequence: number }>(ORCHESTRATION_WS_METHODS.dispatchCommand, { command });
+}
+
+/**
+ * The composer-turn calls for the environment (DEV-51): the window's NativeApi for local, the
+ * peer relay socket for a peer. A peer's transport settles a send whose acknowledgement was
+ * lost when that computer offers settlement; `settleTurnDispatch` only resolves the original
+ * command and never starts a turn. Null while the local API is not ready.
+ */
+export function readEnvironmentComposerTurnApi(api: EnvironmentApi): ComposerTurnApi | null {
+  if (api.kind === "local") return api.readNativeApi() ?? null;
+  return {
+    orchestration: {
+      dispatchCommand: (command) =>
+        api.request<{ sequence: number }>(ORCHESTRATION_WS_METHODS.dispatchCommand, { command }),
+      settleTurnDispatch: (input) =>
+        api.request<OrchestrationSettleTurnDispatchResult>(
+          ORCHESTRATION_WS_METHODS.settleTurnDispatch,
+          input,
+        ),
+    },
+  };
 }
 
 /**

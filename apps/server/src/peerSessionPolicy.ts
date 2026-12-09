@@ -7,6 +7,7 @@ import {
 } from "@synara/contracts";
 import { Effect, Option } from "effect";
 
+import { sanitizePeerDispatchCommand as limitPeerCommandPayload } from "./orchestration/dispatchCommandNormalization";
 import type { ProjectionPendingInteractionRepositoryShape } from "./persistence/Services/ProjectionPendingInteractions";
 import { CurrentWsSessionRole } from "./wsConnectionSessions";
 
@@ -492,5 +493,22 @@ export function sanitizePeerDispatchCommand<C extends ClientOrchestrationCommand
       default:
         return command;
     }
+  });
+}
+
+/**
+ * settleTurnDispatch guard (DEV-51). Settlement finds the original send by its command
+ * fingerprint, and a peer's send was fingerprinted after the D5 payload limits (no provider
+ * or computer-control fields, approval-required runtime mode). A peer settles that same
+ * limited command, so a message its computer already accepted resolves as accepted instead
+ * of an identity mismatch. Settlement never starts a turn. Owner and client pass unchanged.
+ */
+export function limitPeerSettleCommand<C extends ClientOrchestrationCommand>(
+  command: C,
+): Effect.Effect<C, WsRpcError> {
+  return Effect.gen(function* () {
+    if ((yield* CurrentWsSessionRole) !== "peer") return command;
+    yield* requirePeerCommandTypeAllowed(command);
+    return limitPeerCommandPayload(command) as C;
   });
 }

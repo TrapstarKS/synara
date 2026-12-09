@@ -328,7 +328,11 @@ import {
   streamExternalCliSessions,
   type ExternalCliSessionsDeps,
 } from "./wsOwnerOnly";
-import { requirePeerCommandTypeAllowed, sanitizePeerDispatchCommand } from "./peerSessionPolicy";
+import {
+  limitPeerSettleCommand,
+  requirePeerCommandTypeAllowed,
+  sanitizePeerDispatchCommand,
+} from "./peerSessionPolicy";
 import {
   makeExternalCliSessionScanner,
   ownedSessionIdsFromBindings,
@@ -1886,7 +1890,11 @@ const makeWsRpcHandlersLayer = () =>
         [ORCHESTRATION_WS_METHODS.settleTurnDispatch]: ({ command }) =>
           rpcEffect(
             Effect.gen(function* () {
-              const { command: normalizedCommand } = yield* normalizeDispatchCommand({ command });
+              // A peer settles the command its dispatch produced (DEV-51); reconcileProviderDelivery
+              // stays denied to it.
+              const { command: normalizedCommand } = yield* normalizeDispatchCommand({
+                command: yield* limitPeerSettleCommand(command),
+              });
               const attachmentPrincipal = yield* CurrentManagedAttachmentPrincipal;
               return yield* runtimeStartup
                 .enqueueCommand(

@@ -10,8 +10,10 @@ import {
 import { Effect, Exit, Option, Schema } from "effect";
 import { describe, expect, it } from "vitest";
 
+import { sanitizePeerDispatchCommand as limitPeerCommandPayload } from "./orchestration/dispatchCommandNormalization";
 import {
   isPeerCommandTypeAllowed,
+  limitPeerSettleCommand,
   isPeerMethodAllowed,
   PEER_COMMAND_DENIED_MESSAGE,
   PEER_COMMAND_TYPE_ACCESS,
@@ -316,6 +318,33 @@ describe("peerSessionPolicy", () => {
       const exit = run("peer", command);
       expect(Exit.isSuccess(exit) && exit.value).toBe(command);
     });
+  });
+});
+
+describe("settleTurnDispatch guard (DEV-51)", () => {
+  const turnStart = Schema.decodeUnknownSync(ClientOrchestrationCommand)({
+    type: "thread.turn.start",
+    commandId: "cmd-settle",
+    threadId: "thread-1",
+    message: { messageId: "msg-settle", role: "user", text: "hello", attachments: [] },
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    createdAt: "2026-12-09T00:00:00.000Z",
+  });
+  const run = (role: WsSessionRole) =>
+    Effect.runSync(
+      limitPeerSettleCommand(turnStart).pipe(Effect.provideService(CurrentWsSessionRole, role)),
+    );
+
+  it("a peer settles the same limited command its dispatch fingerprinted", () => {
+    const settled = run("peer");
+    expect(settled).toEqual(limitPeerCommandPayload(turnStart));
+    expect(settled).toMatchObject({ runtimeMode: "approval-required" });
+  });
+
+  it("owner and client settle the command unchanged", () => {
+    expect(run("owner")).toBe(turnStart);
+    expect(run("client")).toBe(turnStart);
   });
 });
 

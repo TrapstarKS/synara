@@ -1170,5 +1170,6 @@
   "autoRoutedReason_fallback": "Router failed, so the default slot was used",
   "autoRoutedReason_classifier": "Picked by the classifier",
   "remoteFollowUpSendFailed": "Couldn't send the message to the other computer. Check the conversation before sending again.",
-  "remoteFollowUpAttachmentsUnsupported": "Attachments can't be sent to another computer yet. Remove them to send."
+  "remoteFollowUpAttachmentsUnsupported": "Attachments can't be sent to another computer yet. Remove them to send.",
+  "remoteFollowUpUncertain": "Couldn't confirm that the other computer received the message. Press Send once it reconnects to check; the message won't be sent twice."
 }
