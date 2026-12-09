@@ -297,7 +297,7 @@ export const makeExternalMcpService = Effect.gen(function* () {
       ),
     );
 
-  const revokeIntegration: ExternalMcpServiceShape["revokeIntegration"] = (integrationId) =>
+  const revokeOnly = (integrationId: string) =>
     repository
       .revokeIntegration({ integrationId, revokedAt: new Date().toISOString() })
       .pipe(
@@ -310,6 +310,75 @@ export const makeExternalMcpService = Effect.gen(function* () {
           ),
         ),
       );
+
+  const secretStoreFailure = (message: string) => (cause: unknown) =>
+    toExternalMcpError("secret_store_error", message, 500, cause);
+
+  // Copies the caller secret first, so the moved caller identity never points at a missing
+  // secret; the old copy is removed only after the old integration is revoked.
+  const replaceIntegration = (fromIntegrationId: string, toIntegrationId: string) =>
+    Effect.gen(function* () {
+      const target = yield* requireActiveIntegration(toIntegrationId);
+      if (target.credentialHash === null || fromIntegrationId === toIntegrationId) {
+        return yield* toExternalMcpError(
+          "invalid_replacement",
+          "The replacement integration must be a different, paired integration.",
+          409,
+        );
+      }
+      const oldSecret = yield* secretStore
+        .get(externalMcpCallerSecretName(fromIntegrationId))
+        .pipe(Effect.mapError(secretStoreFailure("Could not read the caller secret.")));
+      if (oldSecret !== null) {
+        yield* secretStore
+          .set(externalMcpCallerSecretName(toIntegrationId), oldSecret)
+          .pipe(Effect.mapError(secretStoreFailure("Could not store the caller secret.")));
+      }
+      const moved = yield* repository
+        .transferIntegrationState({ fromIntegrationId, toIntegrationId })
+        .pipe(Effect.mapError(repositoryFailure("Could not move the integration state.")));
+      if (!moved) {
+        return yield* toExternalMcpError(
+          "integration_not_found",
+          `Integration "${toIntegrationId}" is not active.`,
+          404,
+        );
+      }
+      const revoked = yield* revokeOnly(fromIntegrationId);
+      yield* secretStore
+        .remove(externalMcpCallerSecretName(fromIntegrationId))
+        .pipe(Effect.mapError(secretStoreFailure("Could not remove the caller secret.")));
+      return revoked;
+    });
+
+  const revokeIntegration: ExternalMcpServiceShape["revokeIntegration"] = (
+    integrationId,
+    options,
+  ) =>
+    options?.replacedByIntegrationId === undefined
+      ? revokeOnly(integrationId)
+      : replaceIntegration(integrationId, options.replacedByIntegrationId);
+
+  const getBotCapabilities: ExternalMcpServiceShape["getBotCapabilities"] = (integrationId) =>
+    Effect.gen(function* () {
+      yield* requireActiveIntegration(integrationId);
+      const callerConfig = yield* repository
+        .getCallerIdentityConfig(integrationId)
+        .pipe(Effect.mapError(repositoryFailure("Could not read the caller identity.")));
+      const bindings = yield* repository
+        .listBotBindings(integrationId)
+        .pipe(Effect.mapError(repositoryFailure("Could not read bot bindings.")));
+      const union = new Set<ExternalMcpCapability>();
+      for (const binding of bindings) {
+        for (const capability of binding.capabilities) {
+          if (BOT_BINDING_CAPABILITY_CEILING.has(capability)) union.add(capability);
+        }
+      }
+      return {
+        callerRequired: callerConfig?.required === true,
+        unionCapabilities: [...union].toSorted(),
+      };
+    });
 
   const refreshPairing: ExternalMcpServiceShape["refreshPairing"] = ({ integrationId }) =>
     Effect.gen(function* () {
@@ -897,6 +966,7 @@ export const makeExternalMcpService = Effect.gen(function* () {
     listIntegrations,
     listProjects,
     revokeIntegration,
+    getBotCapabilities,
     refreshPairing,
     pair,
     verifyCredential,

@@ -446,5 +446,99 @@ describe("ExternalMcpService", () => {
         }),
       );
     });
+    it("reports the binding capability union only with the identity state (BOT-115)", async () => {
+      await run(
+        Effect.gen(function* () {
+          const { service, integrationId } = yield* pairedClient(["projects:read"]);
+          expect(yield* service.getBotCapabilities(integrationId)).toEqual({
+            callerRequired: false,
+            unionCapabilities: [],
+          });
+          yield* service.upsertBotBinding(
+            bindingInput(integrationId, {
+              capabilities: ["projects:read", "tasks:write", "runtime:local"],
+              runtimeCeiling: "approval-required",
+            }),
+          );
+          yield* service.setCallerIdentity(integrationId, {
+            required: true,
+            issuer: ISSUER,
+            audience: AUDIENCE,
+            org: ORG,
+          });
+          expect(yield* service.getBotCapabilities(integrationId)).toEqual({
+            callerRequired: true,
+            unionCapabilities: ["projects:read", "runtime:local", "tasks:write"],
+          });
+          expect(yield* failureCode(service.getBotCapabilities("mcp_int_missing"))).toBe(
+            "integration_not_found",
+          );
+        }),
+      );
+    });
+
+    it("moves bindings, identity and the caller secret when an integration is replaced", async () => {
+      await run(
+        Effect.gen(function* () {
+          const old = yield* pairedClient(["projects:read"]);
+          const secrets = yield* ServerSecretStore;
+          yield* old.service.upsertBotBinding(bindingInput(old.integrationId));
+          const set = yield* old.service.setCallerIdentity(old.integrationId, {
+            required: true,
+            issuer: ISSUER,
+            audience: AUDIENCE,
+            org: ORG,
+          });
+          const secret = set.generatedSecret!;
+
+          // An unpaired replacement is refused and nothing moves.
+          const unpaired = yield* old.service.createIntegration({
+            name: "agentes.chat",
+            projectIds: [ProjectId.makeUnsafe(project.id)],
+            capabilities: ["projects:read"],
+          });
+          expect(
+            yield* failureCode(
+              old.service.revokeIntegration(old.integrationId, {
+                replacedByIntegrationId: unpaired.integration.integrationId,
+              }),
+            ),
+          ).toBe("invalid_replacement");
+          expect(
+            (yield* old.service.verifyCaller(old.client, statement(secret)))?.claims.agent,
+          ).toBe("agent-bcb");
+
+          const created = yield* old.service.createIntegration({
+            name: "agentes.chat",
+            projectIds: [ProjectId.makeUnsafe(project.id)],
+            capabilities: ["projects:read", "tasks:write"],
+          });
+          const paired = yield* old.service.pair(created.pairingCode, "syn_mcp_v1_replacement");
+          const next = {
+            service: old.service,
+            integrationId: created.integration.integrationId,
+            client: yield* old.service.verifyCredential(paired.credential),
+          };
+          expect(
+            yield* old.service.revokeIntegration(old.integrationId, {
+              replacedByIntegrationId: next.integrationId,
+            }),
+          ).toBe(true);
+          expect(yield* secrets.get(`external-mcp-caller:${old.integrationId}`)).toBeNull();
+          expect(
+            yield* failureCode(old.service.verifyCredential(`syn_mcp_v1_${old.integrationId}`)),
+          ).toBe("external_credential_invalid");
+
+          const verified = yield* next.service.verifyCaller(next.client, statement(secret));
+          expect(verified?.claims.agent).toBe("agent-bcb");
+          expect(verified?.bindings.map((binding) => binding.integrationId)).toEqual([
+            next.integrationId,
+          ]);
+          expect(yield* failureCode(next.service.verifyCaller(next.client, undefined))).toBe(
+            "caller_required",
+          );
+        }),
+      );
+    });
   });
 });

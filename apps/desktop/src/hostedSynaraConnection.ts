@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import * as FS from "node:fs/promises";
 import * as Path from "node:path";
 import * as OS from "node:os";
-import type { DesktopHostedSynaraConnectionState, ExternalMcpCapability } from "@synara/contracts";
+import { ExternalMcpCapability, type DesktopHostedSynaraConnectionState } from "@synara/contracts";
 import {
   allowedExternalMcpTools,
   EXTERNAL_MCP_TOOL_POLICY_VERSION,
@@ -11,6 +11,7 @@ import {
 import { normalizeHostedWorkspaceOrigin } from "@synara/shared/hostedWorkspace";
 
 // D1: least privilege. No tasks:write, automations:*, runtime:* or computer:control.
+// BOT-115 widens it only with the bindings' union, and only while caller identity is required.
 const CAPABILITIES = [
   "projects:read",
   "tasks:create",
@@ -19,7 +20,7 @@ const CAPABILITIES = [
   "tasks:wait",
 ] as const satisfies readonly ExternalMcpCapability[];
 const ID = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
-const ALLOWED_TOOLS = new Set<string>(allowedExternalMcpTools(CAPABILITIES));
+const KNOWN_CAPABILITIES = new Set<string>(ExternalMcpCapability.literals);
 type SavedConnection = {
   origin: string;
   endpoint: string;
@@ -29,6 +30,8 @@ type SavedConnection = {
   expiresAt: string;
   /** EXTERNAL_MCP_TOOL_POLICY_VERSION applied at connect; files written before it count as 0. */
   policyVersion: number;
+  /** Capabilities granted at connect; files written before BOT-115 count as D1. */
+  capabilities: ExternalMcpCapability[];
 };
 const emptyState = (): DesktopHostedSynaraConnectionState => ({
   status: "disconnected",
@@ -81,6 +84,9 @@ export class HostedSynaraConnection {
       return {
         ...value,
         policyVersion: Number.isInteger(value.policyVersion) ? value.policyVersion : 0,
+        capabilities: Array.isArray(value.capabilities)
+          ? value.capabilities.filter((entry: unknown) => KNOWN_CAPABILITIES.has(String(entry)))
+          : [...CAPABILITIES],
       };
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
@@ -188,6 +194,29 @@ export class HostedSynaraConnection {
     );
   }
 
+  /**
+   * D1 ∪ (callerRequired ? the bindings' union : ∅). Bindings belong to the saved
+   * integration, so a first connection, or one the server cannot describe, gets D1 only.
+   */
+  private async capabilities(saved: SavedConnection | null): Promise<ExternalMcpCapability[]> {
+    const granted = new Set<ExternalMcpCapability>(CAPABILITIES);
+    if (!saved) return [...granted];
+    try {
+      const value = (await this.options.localRequest(
+        `/api/mcp/external/integrations/bot-capabilities?integrationId=${encodeURIComponent(saved.integrationId)}`,
+      )) as { callerRequired?: unknown; unionCapabilities?: unknown } | null;
+      if (value?.callerRequired === true && Array.isArray(value.unionCapabilities)) {
+        for (const capability of value.unionCapabilities) {
+          if (KNOWN_CAPABILITIES.has(String(capability)))
+            granted.add(capability as ExternalMcpCapability);
+        }
+      }
+    } catch {
+      // Fail closed to D1.
+    }
+    return [...granted];
+  }
+
   private connectedState(
     saved: Pick<SavedConnection, "origin" | "endpoint" | "integrationId" | "expiresAt">,
   ): DesktopHostedSynaraConnectionState {
@@ -239,17 +268,19 @@ export class HostedSynaraConnection {
       if (!organization || !ID.test(organization.id))
         throw new Error("Open the intended workspace inside Synara before connecting.");
       const orgId = organization.id;
+      const capabilities = await this.capabilities(existing);
       if (
         existing &&
         existing.origin === origin &&
         existing.orgId === orgId &&
         existing.endpoint === endpoint &&
         existing.policyVersion === EXTERNAL_MCP_TOOL_POLICY_VERSION &&
+        sameCapabilities(existing.capabilities, capabilities) &&
         Date.parse(existing.expiresAt) > Date.now() &&
         (await this.active(existing))
       )
         return this.connectedState(existing);
-      return this.recreate(origin, orgId, endpoint, existing);
+      return this.recreate(origin, orgId, endpoint, existing, capabilities);
     });
   }
 
@@ -269,7 +300,13 @@ export class HostedSynaraConnection {
           !this.validEndpoint(endpoint)
         )
           throw new Error("The saved workspace connection no longer matches this Synara.");
-        return await this.recreate(existing.origin, existing.orgId, endpoint, existing);
+        return await this.recreate(
+          existing.origin,
+          existing.orgId,
+          endpoint,
+          existing,
+          await this.capabilities(existing),
+        );
       } catch {
         await this.options
           .localRequest("/api/mcp/external/integrations/revoke", {
@@ -292,6 +329,7 @@ export class HostedSynaraConnection {
     orgId: string,
     endpoint: string,
     existing: SavedConnection | null,
+    capabilities: ExternalMcpCapability[],
   ): Promise<DesktopHostedSynaraConnectionState> {
     // D2/D3: explicit current projects (never "all", which also grants future
     // ones) and a 30-day grant. The server accepts at most 100 project ids.
@@ -309,7 +347,7 @@ export class HostedSynaraConnection {
       name: label,
       projectScope: "selected",
       projectIds,
-      capabilities: CAPABILITIES,
+      capabilities,
       expiresInDays: 30,
       clientKind: "other",
     })) as { integration: { integrationId: string; expiresAt: string }; pairingCode: string };
@@ -341,8 +379,9 @@ export class HostedSynaraConnection {
           "The workspace cannot reach Synara yet. Update both computers and try again.",
         );
       // Access comes from the shared table, never from the server's self-reported hints.
+      const allowedTools = new Set<string>(allowedExternalMcpTools(capabilities));
       const tools = server.tools.filter(
-        (tool: any) => ALLOWED_TOOLS.has(tool.name) && externalMcpToolAccess(tool.name) !== "off",
+        (tool: any) => allowedTools.has(tool.name) && externalMcpToolAccess(tool.name) !== "off",
       );
       await this.hosted(origin, `${base}/${connectorId}/tools`, "PUT", {
         label,
@@ -361,6 +400,7 @@ export class HostedSynaraConnection {
         orgId,
         expiresAt: created.integration.expiresAt,
         policyVersion: EXTERNAL_MCP_TOOL_POLICY_VERSION,
+        capabilities,
       });
     } catch (error) {
       await this.options
@@ -375,10 +415,15 @@ export class HostedSynaraConnection {
       throw error;
     }
     if (existing) {
-      await this.options
-        .localRequest("/api/mcp/external/integrations/revoke", {
+      // The server moves bindings, caller identity and its secret to the new integration
+      // before revoking the old one. If that fails, revoke anyway: never keep the old grant.
+      const revoke = (body: object) =>
+        this.options.localRequest("/api/mcp/external/integrations/revoke", {
           integrationId: existing.integrationId,
-        })
+          ...body,
+        });
+      await revoke({ replacedByIntegrationId: integrationId })
+        .catch(() => revoke({}))
         .catch(() => undefined);
       await this.hosted(
         existing.origin,
@@ -410,4 +455,12 @@ export class HostedSynaraConnection {
       return emptyState();
     });
   }
+}
+
+function sameCapabilities(
+  left: readonly ExternalMcpCapability[],
+  right: readonly ExternalMcpCapability[],
+): boolean {
+  const set = new Set(left);
+  return set.size === new Set(right).size && right.every((entry) => set.has(entry));
 }
