@@ -200,6 +200,11 @@ function makeTestLayer(options?: {
     readonly enabled: boolean;
     readonly archivedAt: string | null;
     readonly prompt: string;
+    readonly projectId?: string;
+    readonly name?: string;
+    readonly schedule?: unknown;
+    readonly targetThreadId?: string | null;
+    readonly sourceThreadId?: string | null;
   }> = [];
   const automationUpdates: Array<{
     readonly id: string;
@@ -1026,6 +1031,62 @@ it.effect("config view includes revision and per-role windows", () => {
     assert.equal(JSON.stringify(view).includes("libraryRemoteUrl"), false);
     assert.equal(view.library.managed, true);
     assert.equal("path" in view.library, false);
+  }).pipe(Effect.provide(harness.layer));
+});
+
+it.effect("config view lists hub routines without prompts", () => {
+  const harness = makeTestLayer();
+  return Effect.gen(function* () {
+    const service = yield* ProjectAgentService;
+    const overview = yield* configureTestGroup(service, "req-config-routines");
+    const coordinatorThreadId = overview.config!.coordinatorThreadId;
+    const schedule = { type: "interval", everySeconds: 300 };
+    const base = { enabled: true, archivedAt: null, prompt: "secret prompt", schedule };
+    harness.automationDefinitions.length = 0;
+    harness.automationDefinitions.push(
+      // What synara_create_automation makes by default: a heartbeat on the caller.
+      {
+        ...base,
+        id: "auto-heartbeat",
+        name: "Coordinator heartbeat",
+        projectId: "project-elsewhere",
+        targetThreadId: coordinatorThreadId,
+        sourceThreadId: coordinatorThreadId,
+      },
+      {
+        ...base,
+        id: "auto-project",
+        name: "Hub digest",
+        enabled: false,
+        projectId: groupId,
+        targetThreadId: null,
+        sourceThreadId: null,
+      },
+      {
+        ...base,
+        id: "auto-archived",
+        name: "Old",
+        projectId: groupId,
+        archivedAt: "2026-01-01T00:00:00.000Z",
+      },
+      {
+        ...base,
+        id: "auto-foreign",
+        name: "Other hub",
+        projectId: "project-elsewhere",
+        targetThreadId: "thread-elsewhere",
+        sourceThreadId: null,
+      },
+    );
+    const view = yield* service.getConfigView(
+      { projectId: groupId, view: "config" },
+      coordinatorPrincipal(coordinatorThreadId),
+    );
+    assert.deepEqual(view.routines as unknown, [
+      { id: "auto-heartbeat", name: "Coordinator heartbeat", schedule, enabled: true },
+      { id: "auto-project", name: "Hub digest", schedule, enabled: false },
+    ]);
+    assert.equal(JSON.stringify(view).includes("secret prompt"), false);
   }).pipe(Effect.provide(harness.layer));
 });
 

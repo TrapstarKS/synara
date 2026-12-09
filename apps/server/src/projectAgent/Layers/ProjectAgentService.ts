@@ -2831,6 +2831,36 @@ export const makeProjectAgentService = Effect.gen(function* () {
         const coordinatorShell = yield* snapshotQuery
           .getThreadShellById(config.coordinatorThreadId)
           .pipe(Effect.catch(() => Effect.succeed(Option.none())));
+        // Same membership as the web Routines section (collectGroupAutomations
+        // in groupOverview.logic.ts + GroupSettingsDialog memberThreadIds):
+        // the hub project, or a target/source thread that belongs to the hub.
+        const { automations, tasks, threadIndex } = yield* Effect.all({
+          automations: automationService.list({ includeArchived: false }),
+          tasks: repository.listTasks({
+            projectId: input.projectId,
+            includeArchived: false,
+            limit: 500,
+          }),
+          threadIndex: repository.listThreadIndex(input.projectId),
+        }).pipe(Effect.mapError(toServiceError("Failed to load hub routines.")));
+        const memberThreadIds = new Set<ThreadId>([config.coordinatorThreadId]);
+        for (const task of tasks) {
+          if (task.assignedThreadId !== null) memberThreadIds.add(task.assignedThreadId);
+        }
+        for (const entry of threadIndex) {
+          if (!entry.excluded && !entry.archived) memberThreadIds.add(entry.threadId);
+        }
+        const routines = automations.definitions
+          .filter(
+            (definition) =>
+              definition.archivedAt === null &&
+              (definition.projectId === input.projectId ||
+                (definition.targetThreadId !== null &&
+                  memberThreadIds.has(definition.targetThreadId)) ||
+                (definition.sourceThreadId !== null &&
+                  memberThreadIds.has(definition.sourceThreadId))),
+          )
+          .map(({ id, name, schedule, enabled }) => ({ id, name, schedule, enabled }));
         // No disk paths (D-101), and the library remote URL may carry
         // credentials: only report that one exists.
         return {
@@ -2862,6 +2892,7 @@ export const makeProjectAgentService = Effect.gen(function* () {
             remoteConfigured: config.libraryRemoteUrl !== undefined,
             pushOnChange: config.libraryPushOnChange ?? false,
           },
+          routines,
           revision: config.revision,
         };
       }),

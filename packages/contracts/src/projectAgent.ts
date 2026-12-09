@@ -18,6 +18,7 @@ import {
   TrimmedNonEmptyString,
   TurnId,
 } from "./baseSchemas";
+import { AutomationSchedule } from "./automation";
 import { ModelSelection, ProviderStartOptions } from "./orchestration";
 import { HubWorkItem } from "./hubWork";
 
@@ -503,6 +504,15 @@ export const ProjectAgentHubConfigView = Schema.Struct({
     remoteConfigured: Schema.Boolean,
     pushOnChange: Schema.Boolean,
   }),
+  /** Hub routines (automations), same set as the hub settings Routines section. No prompts. */
+  routines: Schema.Array(
+    Schema.Struct({
+      id: AutomationId,
+      name: TrimmedNonEmptyString,
+      schedule: AutomationSchedule,
+      enabled: Schema.Boolean,
+    }),
+  ),
   revision: ProjectAgentRevision,
 });
 export type ProjectAgentHubConfigView = typeof ProjectAgentHubConfigView.Type;

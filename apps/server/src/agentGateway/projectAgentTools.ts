@@ -56,7 +56,7 @@ export function makeProjectAgentTools(
     definition: {
       name: "synara_project_get_overview",
       description:
-        'Read the current hub\'s overview: goal, focus, blockers, last summary, and linked repositories (the coordinator may create threads in any of them). No document bodies. Pass view "config" for the compact hub config instead: models and windows per role, limits, runtime mode, links, memory, library and revision.',
+        'Read the current hub\'s overview: goal, focus, blockers, last summary, and linked repositories (the coordinator may create threads in any of them). No document bodies. Pass view "config" for the compact hub config instead: models and windows per role, limits, runtime mode, links, memory, library, routines (no prompts) and revision.',
       inputSchema: {
         type: "object",
         properties: {
