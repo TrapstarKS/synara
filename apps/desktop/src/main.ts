@@ -131,6 +131,7 @@ import {
   resolveSynaraDesktopRuntimeFlavor,
   synaraDesktopIdentity,
   synaraSourceDesktopIdentity,
+  synaraMobileCompanionLocation,
 } from "@synara/shared/desktopIdentity";
 import { NetService } from "@synara/shared/Net";
 import { applyShellEnvironmentHydrationMarker } from "@synara/shared/shell";
@@ -494,16 +495,18 @@ const BASE_DIR =
       : process.env.SYNARA_HOME?.trim()) ||
   Path.join(OS.homedir(), desktopIdentity.defaultHomeDirectoryName);
 const STATE_DIR = Path.join(BASE_DIR, "userdata");
+const MOBILE_COMPANION_LOCATION = synaraMobileCompanionLocation({
+  flavor: desktopFlavor,
+  stableOverrides: {
+    home: process.env.SYNARA_MOBILE_HOME,
+    port: process.env.SYNARA_MOBILE_PORT,
+  },
+});
 const MOBILE_COMPANION_DIRECTORY =
-  desktopFlavor === "beta" || desktopFlavor === "remote"
-    ? Path.join(BASE_DIR, "mobile")
-    : process.env.SYNARA_MOBILE_HOME || Path.join(OS.homedir(), ".synara-mobile");
-const MOBILE_COMPANION_PORT =
-  desktopFlavor === "beta"
-    ? 58092
-    : desktopFlavor === "remote"
-      ? 58093
-      : Number(process.env.SYNARA_MOBILE_PORT ?? 58091);
+  MOBILE_COMPANION_LOCATION.kind === "stable"
+    ? (MOBILE_COMPANION_LOCATION.home ?? Path.join(OS.homedir(), ".synara-mobile"))
+    : Path.join(BASE_DIR, "mobile");
+const MOBILE_COMPANION_PORT = MOBILE_COMPANION_LOCATION.port;
 const BACKEND_PORT_PATH = Path.join(STATE_DIR, "backend-port");
 const DESKTOP_WINDOW_STATE_PATH = Path.join(STATE_DIR, "desktop-window-state.json");
 const DESKTOP_APP_ICON_PATH = Path.join(STATE_DIR, "desktop-app-icon");
