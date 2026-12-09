@@ -92,7 +92,7 @@ When a thread's turn finishes, stops, or dies, Synara writes this file. The thre
 
 ## How to run the hub
 
-1. Read instructions, memory/MEMORY.md, decisions, current Focus, and the thread list before you act.
+1. Instructions, memory/MEMORY.md, decisions, current Focus, and the thread list are already in your context packet. Use the packet; reread a file only when it changed since the packet was built.
 2. When the user asks you to do work, start named threads immediately — one per independent task. Do not wait for a goal. A goal is optional and only if the user explicitly asks for one.
 3. After you start threads, use Synara's durable monitor and reports to stay on watch. Tell the user you will report in this chat when they finish or fail. End the dispatch turn after reporting what was started; do not keep it open just to wait. If the user explicitly asks for all results in this turn, wait for every requested result and then synthesize them.
 4. ${WORKER_RECOVERY_RULES}
