@@ -11,6 +11,10 @@ import {
   orchestraModeActive,
   providerHasSynaraGatewayControl,
 } from "../../agentGateway/harnessPolicy.ts";
+import {
+  buildOrchestraOrchestratorBlock,
+  orchestraWorkerLabel,
+} from "../../agentGateway/orchestraInstructions.ts";
 import { ComputerService } from "../../computer/Services/ComputerService";
 import { providerWorkspaceChanged } from "../projectRelocationPaths.ts";
 import { resolveForkSourceCutoff } from "../forkSourceCutoff.ts";
@@ -936,23 +940,56 @@ const TRAPFAST_PROMPT_OVERHEAD_CHARS =
   TRAPFAST_BLOCK_BYTES.reminder +
   4;
 
+interface ProviderOrchestraPrompt {
+  readonly workerLabel: string;
+}
+
+function orchestraPromptOverheadChars(orchestra: ProviderOrchestraPrompt | undefined): number {
+  return orchestra === undefined
+    ? 0
+    : buildOrchestraOrchestratorBlock(orchestra.workerLabel).length + 2;
+}
+
+function withProviderOrchestraPrompt(input: {
+  readonly text: string;
+  readonly orchestra?: ProviderOrchestraPrompt | undefined;
+}): string {
+  if (input.orchestra === undefined) return input.text;
+  const block = buildOrchestraOrchestratorBlock(input.orchestra.workerLabel);
+  if (input.text.startsWith(block)) return input.text;
+  return input.text.length > 0 ? `${block}\n\n${input.text}` : block;
+}
+
+// Shape-only, like the Claude adapter without a session command list: a native
+// slash command must stay the first token, so no Synara block may precede it.
+function isNativeSlashCommandShape(text: string): boolean {
+  return /^\/[a-z][\w:-]*(?:\s|$)/i.test(text.trim());
+}
+
 function withProviderThreadStatePrompts(input: {
   readonly text: string;
   readonly interactionMode?: ProviderInteractionMode | undefined;
   readonly goal?: string | undefined;
+  readonly orchestra?: ProviderOrchestraPrompt | undefined;
 }): string {
   return withProviderGoalPrompt({
     goal: input.goal,
     text: withProviderDebugModePrompt({
       interactionMode: input.interactionMode,
-      text: input.text,
+      text: withProviderOrchestraPrompt({ orchestra: input.orchestra, text: input.text }),
     }),
   });
 }
 
-function providerPromptOverflowIssue(goalPromptOverheadChars: number): string {
-  return goalPromptOverheadChars > 0
-    ? "The latest message is too long to include the persistent thread goal. Shorten the message and retry."
+function providerPromptOverflowIssue(
+  goalPromptOverheadChars: number,
+  orchestraPromptChars = 0,
+): string {
+  if (goalPromptOverheadChars > 0) {
+    return "The latest message is too long to include the persistent thread goal. Shorten the message and retry.";
+  }
+  return orchestraPromptChars > 0
+    ? "The latest message is too long to include Synara Orchestra mode instructions. Shorten the message and retry."
     : "The latest message is too long to include Synara Debug mode instructions. Shorten the message and retry.";
 }
 
@@ -4264,8 +4301,21 @@ const make = Effect.gen(function* () {
     const trapFastMode = input.trapFastMode ?? thread.trapFastMode ?? false;
     // Composed by the adapter after this reactor, so the guards below add it explicitly.
     const trapFastPromptOverheadChars = trapFastMode ? TRAPFAST_PROMPT_OVERHEAD_CHARS : 0;
+    // Orchestra block: reserved before the session (and so the gateway) is known,
+    // delivered below only when the mode is active. Workers and native slash
+    // commands never carry it.
+    const orchestraPromptCandidate: ProviderOrchestraPrompt | undefined =
+      thread.orchestraWorker != null &&
+      thread.orchestraRole !== "worker" &&
+      !isNativeSlashCommandShape(input.messageText)
+        ? { workerLabel: orchestraWorkerLabel(thread.orchestraWorker) }
+        : undefined;
+    const orchestraPromptChars = orchestraPromptOverheadChars(orchestraPromptCandidate);
     const providerPromptOverheadChars =
-      debugPromptOverheadChars + goalPromptOverheadChars + trapFastPromptOverheadChars;
+      debugPromptOverheadChars +
+      goalPromptOverheadChars +
+      trapFastPromptOverheadChars +
+      orchestraPromptChars;
     const computerInvocation =
       input.dispatchOrigin === "user" ? parseComputerInvocation(input.messageText) : null;
     // Synara owns this command. Keep it in durable user text for provenance,
@@ -4537,16 +4587,18 @@ const make = Effect.gen(function* () {
     // stopped projected session can still name the old provider after a model
     // switch until the projection catches up with the newly started session.
     selectedProvider = activeSession.provider;
+    const orchestraActive = orchestraModeActive(
+      thread,
+      providerHasSynaraGatewayControl({
+        provider: selectedProvider as ProviderKind,
+        scopedGatewayConnectionAvailable: Option.isSome(gatewayCredentials),
+      }),
+    );
+    const orchestraPrompt = orchestraActive ? orchestraPromptCandidate : undefined;
     if (
       thread.orchestraWorker != null &&
       !orchestraNoticeThreads.has(input.threadId) &&
-      !orchestraModeActive(
-        thread,
-        providerHasSynaraGatewayControl({
-          provider: selectedProvider as ProviderKind,
-          scopedGatewayConnectionAvailable: Option.isSome(gatewayCredentials),
-        }),
-      )
+      !orchestraActive
     ) {
       // The set dedupes within a process; across restarts the fixed command id
       // keeps the stored notice single (a repeat fails its receipt check).
@@ -4775,6 +4827,7 @@ const make = Effect.gen(function* () {
       withProviderThreadStatePrompts({
         interactionMode: input.interactionMode,
         goal: activeThreadGoal(thread),
+        orchestra: orchestraPrompt,
         text: bootstrapBudgetMessageText,
       }).length +
         trapFastPromptOverheadChars >
@@ -4783,7 +4836,10 @@ const make = Effect.gen(function* () {
       return yield* new ProviderAdapterValidationError({
         provider: selectedProvider as ProviderKind,
         operation: "thread.turn.start",
-        issue: providerPromptOverflowIssue(goalPromptOverheadChars),
+        issue: providerPromptOverflowIssue(
+          goalPromptOverheadChars,
+          orchestraPrompt === undefined ? 0 : orchestraPromptChars,
+        ),
       });
     }
     const interruptEscalation = pendingInterruptEscalations.get(input.threadId);
@@ -4991,6 +5047,7 @@ const make = Effect.gen(function* () {
       const promptWithoutSkills = withProviderThreadStatePrompts({
         interactionMode: input.interactionMode,
         goal: activeThreadGoal(thread),
+        orchestra: orchestraPrompt,
         text: withMentionContext,
       });
       const skillInlineText =
@@ -5021,6 +5078,7 @@ const make = Effect.gen(function* () {
         withProviderThreadStatePrompts({
           interactionMode: input.interactionMode,
           goal: activeThreadGoal(thread),
+          orchestra: orchestraPrompt,
           text: normalizeSkillMentionTextForProvider({
             provider: selectedProvider as ProviderKind,
             messageText: appendAppSnapPromptContext(
