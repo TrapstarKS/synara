@@ -147,3 +147,53 @@ describe("planFleetUpdate rows", () => {
     expect(plan.resumableThreads).toBe(2);
   });
 });
+
+describe("planFleetUpdate Stable/Beta isolation (D-111)", () => {
+  const pending = {
+    provider: "codex",
+    instanceId: "codex",
+    currentVersion: "0.1.0",
+    latestVersion: "0.2.0",
+    oneClick: true,
+  } as MaintenanceInventory["providers"][number];
+  const onLane = (flavor: "beta" | "remote") =>
+    machine(flavor, {
+      flavor,
+      activeThreadCount: 4,
+      providers: [pending],
+      desktopUpdate: update({ flavor, availableVersion: `1.0.1-${flavor}.1` }),
+    });
+
+  it("skips every other-flavor machine as other-channel, providers and threads included", () => {
+    const plan = planFleetUpdate({ local, machines: [onLane("beta"), onLane("remote")] });
+    expect(plan.rows).toEqual([]);
+    expect(plan.skipped.map((entry) => [entry.machine.id, entry.reason])).toEqual([
+      ["beta", "other-channel"],
+      ["remote", "other-channel"],
+    ]);
+    expect(plan).toMatchObject({
+      restartingMachines: 0,
+      runningThreads: 0,
+      providerUpdateCount: 0,
+    });
+  });
+
+  it("never offers a Stable payload to a Beta machine on the Beta lane", () => {
+    const betaLocal = machine("local", { flavor: "beta", ...current });
+    // A Beta feed that fell back to latest-*.yml reports a stable version.
+    const fellBack = machine("m", {
+      flavor: "beta",
+      desktopUpdate: update({ flavor: "beta", availableVersion: "1.0.1" }),
+    });
+    expect(skipReason(fellBack, betaLocal)).toBe("other-channel");
+    expect(skipReason(machine("m", { activeThreadCount: 2 }), betaLocal)).toBe("other-channel");
+    expect(skipReason(onLane("remote"), betaLocal)).toBe("other-channel");
+  });
+
+  it("plans nothing when the caller's own flavor is unknown", () => {
+    const unknownLocal = { id: "local", label: "local", reachability: "online" } as FleetMachine;
+    const plan = planFleetUpdate({ local: unknownLocal, machines: [machine("m")] });
+    expect(plan.rows).toEqual([]);
+    expect(plan.skipped.map((entry) => entry.reason)).toEqual(["unsupported", "unsupported"]);
+  });
+});
