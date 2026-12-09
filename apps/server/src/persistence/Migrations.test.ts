@@ -21,6 +21,7 @@ import WorkspaceInitializationMigration from "./Migrations/133_ProjectionTurnsWo
 import SpacesMigration from "./Migrations/079_Spaces.ts";
 import AgentGatewayNoticesMigration from "./Migrations/149_AgentGatewayNotices.ts";
 import ProjectAgentDeliveryAttemptsMigration from "./Migrations/150_ProjectAgentDeliveryAttempts.ts";
+import ThreadRestartContinuationsMigration from "./Migrations/164_ThreadRestartContinuations.ts";
 import { SqlitePersistenceMemory } from "./Layers/Sqlite.ts";
 
 const layer = it.layer(Layer.mergeAll(NodeSqliteClient.layerMemory()));
@@ -855,6 +856,7 @@ managedAttachmentsLegacyLayer("managed attachment migration after private migrat
         [167, "PullRequestWatchAutoArchive"],
         [168, "AgentGatewayNotices"],
         [169, "ProjectAgentDeliveryAttempts"],
+        [183, "ThreadRestartContinuations"],
       ]);
 
       const tracker = yield* trackerRows(sql);
@@ -976,6 +978,7 @@ managedAttachmentsLegacyLayer("managed attachment migration after private migrat
           { migration_id: 167, name: "PullRequestWatchAutoArchive" },
           { migration_id: 168, name: "AgentGatewayNotices" },
           { migration_id: 169, name: "ProjectAgentDeliveryAttempts" },
+          { migration_id: 183, name: "ThreadRestartContinuations" },
         ],
       );
       const groupConfigColumns = yield* sql<{ readonly name: string }>`
@@ -1181,6 +1184,7 @@ agentGatewayRetentionLegacyLayer(
           [167, "PullRequestWatchAutoArchive"],
           [168, "AgentGatewayNotices"],
           [169, "ProjectAgentDeliveryAttempts"],
+          [183, "ThreadRestartContinuations"],
         ]);
 
         const columns = yield* sql<{ readonly name: string }>`
@@ -1345,6 +1349,7 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
         [167, "PullRequestWatchAutoArchive"],
         [168, "AgentGatewayNotices"],
         [169, "ProjectAgentDeliveryAttempts"],
+        [183, "ThreadRestartContinuations"],
       ]);
 
       const tracker = yield* trackerRows(sql);
@@ -1450,6 +1455,7 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
           [167, "PullRequestWatchAutoArchive"],
           [168, "AgentGatewayNotices"],
           [169, "ProjectAgentDeliveryAttempts"],
+          [183, "ThreadRestartContinuations"],
         ],
       );
 
@@ -1609,6 +1615,7 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
         [167, "PullRequestWatchAutoArchive"],
         [168, "AgentGatewayNotices"],
         [169, "ProjectAgentDeliveryAttempts"],
+        [183, "ThreadRestartContinuations"],
       ]);
 
       const tracker = yield* trackerRows(sql);
@@ -1710,6 +1717,7 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
           [167, "PullRequestWatchAutoArchive"],
           [168, "AgentGatewayNotices"],
           [169, "ProjectAgentDeliveryAttempts"],
+          [183, "ThreadRestartContinuations"],
         ],
       );
       const preservedSpaces = yield* sql<{ readonly spaceId: string }>`
@@ -2575,5 +2583,36 @@ it.effect("adds hub delivery attempt columns idempotently", () =>
       yield* sql`SELECT delivery_attempts FROM project_agent_event_inbox WHERE inbox_id = 'i1'`,
       [{ delivery_attempts: 0 }],
     );
+  }).pipe(Effect.provide(NodeSqliteClient.layerMemory())),
+);
+
+it.effect("adds restart continuation table idempotently", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* runMigrations({ toMigrationInclusive: 169 });
+    const threadsBefore = yield* sql`SELECT * FROM projection_threads`;
+
+    yield* runMigrations({ toMigrationInclusive: 183 });
+    yield* ThreadRestartContinuationsMigration;
+
+    assert.deepStrictEqual(yield* sql`SELECT * FROM projection_threads`, threadsBefore);
+    assert.deepStrictEqual(yield* tableColumnNames(sql, "thread_restart_continuations"), [
+      "thread_id",
+      "turn_id",
+      "attempts",
+      "last_boot_id",
+      "updated_at",
+    ]);
+    yield* sql`INSERT INTO thread_restart_continuations (thread_id, turn_id, updated_at)
+        VALUES ('t1', 'turn1', '2026-12-09T00:00:00.000Z')`;
+    assert.deepStrictEqual(
+      yield* sql`SELECT attempts, last_boot_id FROM thread_restart_continuations`,
+      [{ attempts: 0, last_boot_id: null }],
+    );
+    const duplicate = yield* Effect.exit(
+      sql`INSERT INTO thread_restart_continuations (thread_id, turn_id, updated_at)
+          VALUES ('t1', 'turn1', '2026-12-09T00:00:01.000Z')`,
+    );
+    assert.strictEqual(duplicate._tag, "Failure");
   }).pipe(Effect.provide(NodeSqliteClient.layerMemory())),
 );
