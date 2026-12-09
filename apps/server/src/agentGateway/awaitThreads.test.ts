@@ -24,8 +24,9 @@ import {
   ProviderRuntimeEventRepository,
 } from "../persistence/Services/ProviderRuntimeEvents.ts";
 import { makeAwaitRepository } from "./awaitRepository.ts";
-import { makeAwaitThreads } from "./awaitThreads.ts";
+import { AUTO_ARM_UNARMED_NOTICE, makeAwaitThreads } from "./awaitThreads.ts";
 import { makeCompletionRepository } from "./completionRepository.ts";
+import { makeNoticeRepository } from "./noticeRepository.ts";
 import type { ToolContext } from "./toolRuntime.ts";
 
 const now = "2026-09-30T22:00:00.000Z";
@@ -220,6 +221,18 @@ const harness = (prefix: string, childCount = 1) =>
     };
   });
 
+const markChildren = (h: Effect.Success<ReturnType<typeof harness>>) => {
+  for (const id of h.children) {
+    h.threads.set(id, {
+      ...h.threads.get(id)!,
+      createdAt: now,
+      deletedAt: null,
+      creationSource: "synara_mcp",
+      sourceThreadId: h.caller,
+    } as OrchestrationThread);
+  }
+};
+
 layer("await and continue", (it) => {
   it.effect(
     "polls twenty running pinned targets with one batch and no shell or transcript reads",
@@ -322,6 +335,42 @@ layer("await and continue", (it) => {
       expect(text).toContain('"state":"pending"');
       yield* h.service.deliverPending();
       expect(h.starts()).toHaveLength(1);
+    }),
+  );
+
+  it.effect("a twenty-first child is reported, not dropped", () =>
+    Effect.gen(function* () {
+      const h = yield* harness("orchestrator-overflow", 21);
+      markChildren(h);
+      yield* h.service.armOrchestratorWaits();
+      yield* h.service.armOrchestratorWaits();
+      const row = (yield* h.repository.getByScope(h.caller, `${h.caller}:run`))!;
+      expect(JSON.parse(row.targetsJson)).toHaveLength(20);
+      const pending = yield* (yield* makeNoticeRepository).listPending(h.caller);
+      expect(pending).toHaveLength(1);
+      expect(pending[0]!.kind).toBe(AUTO_ARM_UNARMED_NOTICE);
+      expect(JSON.parse(pending[0]!.payloadJson)).toEqual({
+        turnId: `${h.caller}:run`,
+        reason: "limit",
+        threadIds: [h.children[20]],
+      });
+    }),
+  );
+
+  it.effect("children outside an explicit wait are reported to the creator", () =>
+    Effect.gen(function* () {
+      const h = yield* harness("orchestrator-explicit", 2);
+      markChildren(h);
+      const explicit = yield* h.service.tool.handler({ threadIds: [h.children[0]!] }, h.context);
+      expect(explicit.isError).not.toBe(true);
+      yield* h.service.armOrchestratorWaits();
+      yield* h.service.armOrchestratorWaits();
+      const row = (yield* h.repository.getByScope(h.caller, `${h.caller}:run`))!;
+      expect(JSON.parse(row.targetsJson)).toHaveLength(1);
+      const pending = yield* (yield* makeNoticeRepository).listPending(h.caller);
+      expect(pending.map((notice) => JSON.parse(notice.payloadJson))).toEqual([
+        { turnId: `${h.caller}:run`, reason: "not-awaited", threadIds: [h.children[1]] },
+      ]);
     }),
   );
 
