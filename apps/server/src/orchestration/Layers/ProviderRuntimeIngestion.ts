@@ -125,7 +125,12 @@ import {
 import {
   ProviderRuntimeIngestionService,
   type ProviderRuntimeIngestionShape,
+  type RepeatedFailureSuspicion,
 } from "../Services/ProviderRuntimeIngestion.ts";
+import {
+  RepeatedFailureGuard,
+  type RepeatedFailureEvent,
+} from "../../provider/repeatedFailureGuard.ts";
 import {
   projectProviderRuntimeActivities,
   providerActivityUpdateDedupeKey,
@@ -905,7 +910,46 @@ export function selectProviderRuntimeJournalStream(input: {
   );
 }
 
+// Repeated-failure tracking (FAST-12) for providers without a native hook;
+// Claude denies repeats in its own PreToolUse hook (FAST-11).
+const FAILURE_OUTPUT_KEYS = ["error", "aggregatedOutput", "stderr", "output"] as const;
+
+function itemFailureOutput(data: unknown): string {
+  const records = [data, (data as { item?: unknown } | null | undefined)?.item];
+  for (const record of records) {
+    if (!record || typeof record !== "object") continue;
+    for (const key of FAILURE_OUTPUT_KEYS) {
+      const value = (record as Record<string, unknown>)[key];
+      if (typeof value === "string" && value.trim()) return value;
+      const message = (value as { message?: unknown } | null | undefined)?.message;
+      if (typeof message === "string" && message.trim()) return message;
+    }
+  }
+  return "";
+}
+
+function repeatedFailureEventFor(event: ProviderRuntimeEvent): RepeatedFailureEvent | null {
+  if (event.type !== "item.completed" || event.provider === "claudeAgent") return null;
+  const { itemType, status, title, detail, data } = event.payload;
+  if (!isToolLifecycleItemType(itemType) || status === "declined" || status === "inProgress") {
+    return null;
+  }
+  const target = `${title ?? ""}\n${detail ?? ""}`;
+  // A completed edit is progress (a red test with an edit between attempts must not fire).
+  if (status !== "failed")
+    return { kind: itemType, target, ok: true, mutating: itemType === "file_change" };
+  return { kind: itemType, target, ok: false, error: itemFailureOutput(data) };
+}
+
 const make = Effect.gen(function* () {
+  const repeatedFailureByThread = new Map<
+    ThreadId,
+    {
+      readonly turnId: TurnId;
+      readonly guard: RepeatedFailureGuard;
+      suspicion: RepeatedFailureSuspicion | null;
+    }
+  >();
   const orchestrationEngine = yield* OrchestrationEngineService;
   const serverConfig = yield* ServerConfig;
   const managedAttachmentRepository = yield* ManagedAttachmentRepository;
@@ -3017,6 +3061,30 @@ const make = Effect.gen(function* () {
       // proves no particular turn ended. It must not fall back to the active
       // turn for any turn-scoped cleanup (messages, reasoning, tool rows).
       const isAmbiguousTerminal = terminalApplicability?.reason === "ambiguous-missing-turn-id";
+      const repeatedFailureEvent = rawEventTurnId ? repeatedFailureEventFor(event) : null;
+      if (repeatedFailureEvent && rawEventTurnId) {
+        let tracked = repeatedFailureByThread.get(thread.id);
+        if (tracked?.turnId !== rawEventTurnId) {
+          tracked = { turnId: rawEventTurnId, guard: new RepeatedFailureGuard(), suspicion: null };
+          repeatedFailureByThread.set(thread.id, tracked);
+        }
+        const result = tracked.guard.record(repeatedFailureEvent);
+        if (result.suspicious && result.signature) {
+          tracked.suspicion = {
+            turnId: rawEventTurnId,
+            signature: result.signature,
+            count: result.count,
+          };
+        }
+      }
+      if (
+        isTerminalTurnEvent &&
+        !isAmbiguousTerminal &&
+        (eventTurnId === undefined ||
+          repeatedFailureByThread.get(thread.id)?.turnId === eventTurnId)
+      ) {
+        repeatedFailureByThread.delete(thread.id);
+      }
       if (event.type === "turn.started" && rawEventTurnId) {
         yield* Cache.set(finalizedTurnKeys, providerTurnKey(thread.id, rawEventTurnId), false);
       }
@@ -5012,6 +5080,8 @@ const make = Effect.gen(function* () {
     start,
     reconcileSettledOpenTurns,
     drain: drainThroughCurrentHighWater,
+    repeatedFailureSuspicion: (threadId) =>
+      Effect.sync(() => repeatedFailureByThread.get(threadId)?.suspicion ?? null),
   } satisfies ProviderRuntimeIngestionShape;
 });
 
