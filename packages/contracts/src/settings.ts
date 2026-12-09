@@ -250,6 +250,16 @@ export const KeepAwakeMode = Schema.Literals(["always", "agent", "off"]);
 export type KeepAwakeMode = typeof KeepAwakeMode.Type;
 export const DEFAULT_KEEP_AWAKE_MODE: KeepAwakeMode = "off";
 
+// Desktop app updates in the background on this machine. "download" fetches a new
+// release on its own; "download-and-install-on-quit" also installs it when the user
+// quits with no chat running. Never restarts the app on its own. Off by default.
+export const DesktopBackgroundUpdateMode = Schema.Literals([
+  "off",
+  "download",
+  "download-and-install-on-quit",
+]);
+export type DesktopBackgroundUpdateMode = typeof DesktopBackgroundUpdateMode.Type;
+
 // What a new chat's composer starts from on every client of this server. Clients
 // write it when the user changes a new chat's model, effort, speed or access mode,
 // and follow other clients' changes live through settings updates.
@@ -328,6 +338,9 @@ export const ServerSettings = Schema.Struct({
   // When the first-run welcome tour was completed or skipped. Server-backed so a
   // browser-storage reset does not replay setup on an already configured install.
   onboardingCompletedAt: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
+  desktopBackgroundUpdate: DesktopBackgroundUpdateMode.pipe(
+    Schema.withDecodingDefault(() => "off"),
+  ),
 });
 export type ServerSettings = typeof ServerSettings.Type;
 
@@ -479,6 +492,7 @@ export const ServerSettingsPatch = Schema.Struct({
     }),
   ),
   onboardingCompletedAt: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
+  desktopBackgroundUpdate: Schema.optionalKey(DesktopBackgroundUpdateMode),
 });
 export type ServerSettingsPatch = typeof ServerSettingsPatch.Type;
 

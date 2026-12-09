@@ -89,6 +89,7 @@ describe("running chats quit guard", () => {
     guard.receiveResponse({ requestId: "q1", phase: "decision", allow: true });
     await expect(decision).resolves.toBe(true);
     expect(guard.hasAllowedQuit()).toBe(true);
+    expect(guard.readyRunningCount()).toBe(0);
   });
 
   it("stays when the user declines, then can prompt again", async () => {
@@ -101,6 +102,7 @@ describe("running chats quit guard", () => {
     guard.receiveResponse({ requestId: "q1", phase: "decision", allow: false });
     await expect(first).resolves.toBe(false);
     expect(guard.hasAllowedQuit()).toBe(false);
+    expect(guard.readyRunningCount()).toBe(2);
 
     const second = guard.askRenderer({
       send: vi.fn(),
@@ -108,6 +110,8 @@ describe("running chats quit guard", () => {
     });
     guard.receiveResponse({ requestId: "q1", phase: "decision", allow: true });
     await expect(second).resolves.toBe(true);
+    // No ready answer for this ask: the count is unknown again.
+    expect(guard.readyRunningCount()).toBeNull();
   });
 
   it("coalesces overlapping quit asks onto one renderer request", async () => {

@@ -55,6 +55,7 @@ export const DESKTOP_IPC_CHANNELS = {
   customTitleBarGetState: "desktop:custom-title-bar-get-state",
   customTitleBarSetPreference: "desktop:custom-title-bar-set-preference",
   customTitleBarRelaunch: "desktop:custom-title-bar-relaunch",
+  setBackgroundUpdateMode: "desktop:set-background-update-mode",
   keepAwake: {
     getState: "desktop:keep-awake-get-state",
     setEnabled: "desktop:keep-awake-set-enabled",

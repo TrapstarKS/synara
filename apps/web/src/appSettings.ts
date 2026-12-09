@@ -23,6 +23,7 @@ import {
   ProviderInstanceId,
   GitHubInboxSort,
   KeepAwakeMode,
+  DesktopBackgroundUpdateMode,
   TrimmedNonEmptyString,
   ProviderKind,
   SidechatExpiry,
@@ -620,6 +621,7 @@ export const AppSettingsSchema = Schema.Struct({
   autoOpenDevicePane: Schema.Boolean.pipe(withDefaults(() => true)),
   enableProviderUpdateChecks: Schema.Boolean.pipe(withDefaults(() => true)),
   keepAwakeMode: KeepAwakeMode.pipe(withDefaults(() => "off" as const satisfies KeepAwakeMode)),
+  desktopBackgroundUpdate: DesktopBackgroundUpdateMode.pipe(withDefaults(() => "off" as const)),
   lowerProviderProcessPriority: Schema.Boolean.pipe(withDefaults(() => true)),
   enableNativeFontSmoothing: Schema.Boolean.pipe(withDefaults(getDefaultNativeFontSmoothing)),
   desktopAppIcon: DesktopAppIcon.pipe(withDefaults(() => "default" as const)),
@@ -1783,6 +1785,7 @@ export function serverSettingsToAppSettings(settings: ServerSettingsView): Parti
     enableAssistantStreaming: settings.enableAssistantStreaming,
     enableProviderUpdateChecks: settings.enableProviderUpdateChecks,
     keepAwakeMode: settings.keepAwakeMode,
+    desktopBackgroundUpdate: settings.desktopBackgroundUpdate,
     lowerProviderProcessPriority: settings.lowerProviderProcessPriority,
     antigravityBinaryPath: settings.providers.antigravity.binaryPath,
     grokBinaryPath: settings.providers.grok.binaryPath,
@@ -1956,6 +1959,13 @@ export function appSettingsPatchToServerSettingsPatch(
     patch.keepAwakeMode === "off"
   ) {
     serverPatch.keepAwakeMode = patch.keepAwakeMode;
+  }
+  if (
+    patch.desktopBackgroundUpdate === "off" ||
+    patch.desktopBackgroundUpdate === "download" ||
+    patch.desktopBackgroundUpdate === "download-and-install-on-quit"
+  ) {
+    serverPatch.desktopBackgroundUpdate = patch.desktopBackgroundUpdate;
   }
   if (hasOwn(patch, "lowerProviderProcessPriority")) {
     serverPatch.lowerProviderProcessPriority = Boolean(patch.lowerProviderProcessPriority);

@@ -473,6 +473,7 @@ describe("wsNativeApi", () => {
         enableContinuousProviderHandoff: false,
         enableProviderUpdateChecks: true,
         keepAwakeMode: "off",
+        desktopBackgroundUpdate: "off",
         lowerProviderProcessPriority: true,
         defaultThreadEnvMode: "local",
         addProjectBaseDirectory: "",

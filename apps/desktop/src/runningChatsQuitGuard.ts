@@ -99,6 +99,8 @@ export function parseQuitConfirmationResponse(
 export interface RunningChatsQuitGuard {
   readonly hasAllowedQuit: () => boolean;
   readonly hasPendingAsk: () => boolean;
+  /** Running chats the renderer reported for the latest ask; null when it never answered. */
+  readonly readyRunningCount: () => number | null;
   readonly cancelPending: () => void;
   /**
    * Resolve the pending ask as allowed WITHOUT latching `allowed` — a dead
@@ -135,6 +137,7 @@ export function makeRunningChatsQuitGuard(
   let allowed = false;
   let inFlight: Promise<boolean> | null = null;
   let pending: PendingQuitConfirmation | null = null;
+  let lastReadyRunningCount: number | null = null;
 
   const finish = (allow: boolean): void => {
     const current = pending;
@@ -177,6 +180,7 @@ export function makeRunningChatsQuitGuard(
   return {
     hasAllowedQuit: () => allowed,
     hasPendingAsk: () => pending !== null,
+    readyRunningCount: () => lastReadyRunningCount,
     cancelPending(): void {
       finish(false);
     },
@@ -197,6 +201,7 @@ export function makeRunningChatsQuitGuard(
         finish(response.allow);
         return;
       }
+      lastReadyRunningCount = response.runningCount;
       if (pending.readyTimer) {
         clearTimeout(pending.readyTimer);
         pending.readyTimer = null;
@@ -211,6 +216,7 @@ export function makeRunningChatsQuitGuard(
       }
     },
     askRenderer(input): Promise<boolean> {
+      if (!inFlight) lastReadyRunningCount = null;
       if (allowed) {
         return Promise.resolve(true);
       }

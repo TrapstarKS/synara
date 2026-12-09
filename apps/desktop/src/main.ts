@@ -104,6 +104,7 @@ import type {
 import * as Effect from "effect/Effect";
 import type {
   DesktopAppIcon,
+  DesktopBackgroundUpdateMode,
   DesktopInterfaceUpdateApplyInput,
   DesktopInterfaceUpdateConfirmInput,
   DesktopPowerIpcMessage,
@@ -278,6 +279,8 @@ import {
 import {
   type DownloadProgressSample,
   canCheckForDesktopUpdates,
+  parseDesktopBackgroundUpdateMode,
+  shouldInstallUpdateOnQuit,
   getAutoUpdateDisabledReason,
   getDownloadStallTimeoutMessage,
   hasDownloadProgressAdvanced,
@@ -1217,6 +1220,8 @@ let settleActiveUpdateCheck: (() => void) | null = null;
 let activeUpdatePreparation: Promise<void> | null = null;
 let updaterConfigured = false;
 let updateState: DesktopUpdateState = initialUpdateState();
+// UPD-32: mirrored from the server setting by the renderer; "off" until it reports.
+let desktopBackgroundUpdateMode: DesktopBackgroundUpdateMode = "off";
 let liveUiUpdates: LiveUiUpdateController | null = null;
 const liveUiStartupAbort = new AbortController();
 let updateBackgroundedAtMs: number | null = null;
@@ -5816,6 +5821,18 @@ async function confirmRunningChatsThenQuit(reason: string): Promise<void> {
     writeDesktopLogHeader(`${reason} stayed because chats are still running`);
     return;
   }
+  if (
+    shouldInstallUpdateOnQuit({
+      mode: desktopBackgroundUpdateMode,
+      status: updateState.status,
+      runningCount: runningChatsQuitGuard.readyRunningCount(),
+    })
+  ) {
+    // Same handoff as "Restart now". While it prepares, the quit below is deferred
+    // and replayed as a plain quit if the install is refused or fails.
+    writeDesktopLogHeader(`${reason} installing downloaded update on idle quit`);
+    void installDownloadedUpdate("desktop");
+  }
   requestGracefulAppQuit(reason);
 }
 
@@ -6317,6 +6334,11 @@ function registerIpcHandlers(): void {
     }
     writeCustomTitleBarPreference(DESKTOP_CUSTOM_TITLE_BAR_PATH, rawEnabled);
     return getDesktopCustomTitleBarState();
+  });
+
+  ipcMain.removeHandler(IPC.setBackgroundUpdateMode);
+  ipcMain.handle(IPC.setBackgroundUpdateMode, async (_event, rawMode: unknown) => {
+    desktopBackgroundUpdateMode = parseDesktopBackgroundUpdateMode(rawMode);
   });
 
   ipcMain.removeHandler(IPC.keepAwake.getState);

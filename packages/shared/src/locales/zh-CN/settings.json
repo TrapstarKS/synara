@@ -1418,5 +1418,8 @@
   "externalCliSessionImport": "导入为对话",
   "externalCliSessionImported": "已导入为对话",
   "externalCliSessionAlreadyImported": "已导入过",
-  "externalCliSessionImportFailed": "无法导入该会话"
+  "externalCliSessionImportFailed": "无法导入该会话",
+  "general_updates": "更新",
+  "installUpdateOnQuit_title": "退出时安装更新",
+  "installUpdateOnQuit_description": "退出时如果没有正在运行的聊天，Synara 会安装已下载的更新并以新版本打开。使用期间绝不会自行重启。"
 }

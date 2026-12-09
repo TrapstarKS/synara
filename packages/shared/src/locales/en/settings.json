@@ -1474,5 +1474,8 @@
   "externalCliSessionImport": "Import as thread",
   "externalCliSessionImported": "Imported as a thread",
   "externalCliSessionAlreadyImported": "Already imported",
-  "externalCliSessionImportFailed": "Couldn't import the session"
+  "externalCliSessionImportFailed": "Couldn't import the session",
+  "general_updates": "Updates",
+  "installUpdateOnQuit_title": "Install updates when I quit",
+  "installUpdateOnQuit_description": "When you quit with no chat running, Synara installs the update it already downloaded and opens on the new version. It never restarts while you use it."
 }
