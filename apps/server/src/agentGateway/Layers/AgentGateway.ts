@@ -642,6 +642,12 @@ export const makeAgentGateway = Effect.gen(function* () {
       "One short sentence explaining to the user why this task is routed to a worker. Recorded with the task card; it grants no permission.",
   };
 
+  const trapFastModeSchema = {
+    type: "boolean",
+    description:
+      "Trap fast mode for the created thread. Omit to copy the creating thread's current value once; later changes to the creator do not propagate.",
+  };
+
   const createThreads: ToolEntry = {
     requiredCapability: "thread:write",
     requiresActiveTurn: true,
@@ -704,6 +710,7 @@ export const makeAgentGateway = Effect.gen(function* () {
                   description:
                     "Omit to inherit the creating Hub coordinator's approval mode, including Approve for me. An explicit mode takes precedence.",
                 },
+                trapFastMode: trapFastModeSchema,
               },
               required: ["prompt", "target"],
               additionalProperties: false,
@@ -777,6 +784,7 @@ export const makeAgentGateway = Effect.gen(function* () {
             description:
               "Omit to inherit the creating Hub coordinator's approval mode, including Approve for me. An explicit mode takes precedence.",
           },
+          trapFastMode: trapFastModeSchema,
         },
         required: ["requestId", "prompt"],
         additionalProperties: false,
@@ -819,6 +827,7 @@ export const makeAgentGateway = Effect.gen(function* () {
           "baseBranch",
           "branchName",
           "runtimeMode",
+          "trapFastMode",
           "notifyCreatorOnComplete",
           "awaitResult",
         ]) {

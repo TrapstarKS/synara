@@ -3720,6 +3720,46 @@ describe("AgentGateway", () => {
       }
     }).pipe(Effect.provide(gatewayLayer));
   });
+  for (const [parentMode, explicit, expected] of [
+    [true, undefined, true],
+    [false, undefined, false],
+    [true, false, false],
+    [false, true, true],
+  ] as const) {
+    it.effect(
+      `child trapFastMode: parent ${parentMode}, explicit ${explicit} -> ${expected}`,
+      () => {
+        const { gatewayLayer, makeHarness } = makeHarnessLayer([
+          makeThreadShell("thread-parent", { trapFastMode: parentMode }),
+        ]);
+        return Effect.gen(function* () {
+          const harness = yield* makeHarness;
+          const response = yield* harness.callTool({
+            token: "token-parent",
+            name: "synara_create_thread",
+            args: {
+              requestId: `fast-${parentMode}-${explicit}`,
+              prompt: "child",
+              provider: "codex",
+              ...(explicit !== undefined ? { trapFastMode: explicit } : {}),
+            },
+          });
+          assert.isFalse(isToolError(response.result), toolErrorText(response.result));
+          const create = harness.dispatched.find((command) => command.type === "thread.create");
+          const meta = harness.dispatched.find(
+            (command) =>
+              command.type === "thread.meta.update" &&
+              create?.type === "thread.create" &&
+              command.threadId === create.threadId,
+          );
+          // The child's own flag is set once; nothing targets the parent.
+          assert.equal(meta?.type === "thread.meta.update" ? meta.trapFastMode : false, expected);
+          const turn = harness.dispatched.find((command) => command.type === "thread.turn.start");
+          assert.equal(turn?.type === "thread.turn.start" ? turn.trapFastMode : null, expected);
+        }).pipe(Effect.provide(gatewayLayer));
+      },
+    );
+  }
   for (const batch of [false, true]) {
     it.effect(
       `persists creator-only completion opt-in for ${batch ? "batch" : "single"} creation`,
