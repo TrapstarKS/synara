@@ -2,6 +2,7 @@ import { useTranslation } from "~/i18n";
 import { HostedWorkspaceCard } from "./HostedWorkspaceCard";
 import { HostedWorkspaceComputer } from "./HostedWorkspaceComputer";
 import { HostedWorkspaceSynaraConnection } from "./HostedWorkspaceSynaraConnection";
+import { HostedBotsCallerIdentity } from "./bots/HostedBotsCallerIdentity";
 import {
   Dialog,
   DialogDescription,
@@ -16,6 +17,7 @@ export function HostedWorkspaceSettingsContent() {
     <div className="space-y-4">
       <HostedWorkspaceCard />
       <HostedWorkspaceSynaraConnection />
+      <HostedBotsCallerIdentity />
       <HostedWorkspaceComputer />
     </div>
   );
