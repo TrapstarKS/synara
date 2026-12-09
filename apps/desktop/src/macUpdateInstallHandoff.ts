@@ -8,7 +8,7 @@ type NativeMacUpdater = {
   quitAndInstall(): void;
 };
 
-const RELAUNCH_REQUIRED_MESSAGE =
+export const RELAUNCH_REQUIRED_MESSAGE =
   "Restart Synara before trying to install another update. The previous installer handoff did not finish.";
 
 export class MacUpdateInstallHandoff {

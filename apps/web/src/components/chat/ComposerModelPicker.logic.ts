@@ -3,9 +3,18 @@
 // Layer: Chat composer state helpers
 // Depends on: composer trait resolution and the starred model storage shape.
 
-import type { ModelSlug, ProviderInstanceId, ProviderKind, RuntimeMode } from "@synara/contracts";
-import { resolveSelectableModel } from "@synara/shared/model";
+import {
+  CLAUDE_AUTO_MODEL_SLUG,
+  ModelAutoRoutedPayload,
+  type ModelSlug,
+  type OrchestrationThreadActivity,
+  type ProviderInstanceId,
+  type ProviderKind,
+  type RuntimeMode,
+} from "@synara/contracts";
+import { formatModelDisplayName, resolveSelectableModel } from "@synara/shared/model";
 import { orchestraWorkerRuntimeIssue } from "@synara/shared/runtimeMode";
+import { Option, Schema } from "effect";
 
 import { t } from "~/i18n";
 import { type StarredModel, starredModelInstanceId, starredModelKey } from "~/lib/starredModels";
@@ -45,6 +54,39 @@ const COMPOSER_MODEL_FAMILY_PREFIX_BY_PROVIDER: Partial<Record<ProviderKind, Reg
 export function composerModelDisplayName(provider: ProviderKind, name: string): string {
   const prefix = COMPOSER_MODEL_FAMILY_PREFIX_BY_PROVIDER[provider];
   return prefix ? name.replace(prefix, "") : name;
+}
+
+const decodeAutoRoutedPayload = Schema.decodeUnknownOption(ModelAutoRoutedPayload);
+
+/** The model Claude Auto last routed this thread's own turn to; subagent routes are skipped. */
+export function deriveLastAutoRoutedModel(
+  activities: ReadonlyArray<OrchestrationThreadActivity>,
+): string | null {
+  for (let index = activities.length - 1; index >= 0; index -= 1) {
+    const activity = activities[index];
+    if (activity?.kind !== "model.auto-routed") continue;
+    const decoded = decodeAutoRoutedPayload(activity.payload);
+    if (Option.isSome(decoded) && decoded.value.role !== "subagent") return decoded.value.model;
+  }
+  return null;
+}
+
+/** "Auto · Sonnet 5" while Claude Auto has routed a turn; the plain label otherwise. */
+export function composerAutoRoutedModelLabel(input: {
+  provider: ProviderKind;
+  model: string;
+  label: string;
+  autoRoutedModel: string | null | undefined;
+}): string {
+  if (
+    input.provider !== "claudeAgent" ||
+    input.model !== CLAUDE_AUTO_MODEL_SLUG ||
+    !input.autoRoutedModel
+  ) {
+    return input.label;
+  }
+  const routed = formatModelDisplayName(input.autoRoutedModel) ?? input.autoRoutedModel;
+  return `${input.label} · ${composerModelDisplayName(input.provider, routed)}`;
 }
 
 /** Marks the open picker so global mod+digit handlers (thread jump) yield to its rows. */

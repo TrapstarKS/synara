@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { type ModelSlug, type ProviderKind } from "@synara/contracts";
+import {
+  MODEL_OPTIONS_BY_PROVIDER,
+  type ModelSlug,
+  type OrchestrationThreadActivity,
+  type ProviderKind,
+} from "@synara/contracts";
 
 import {
   normalizeStarredModels,
@@ -12,15 +17,17 @@ import {
   buildProviderTabRows,
   buildStarredModelOptionsPatch,
   buildStarredTabRows,
+  composerAutoRoutedModelLabel,
   composerModelDisplayName,
   disableIncompatibleWorkerRows,
+  deriveLastAutoRoutedModel,
   formatStarredTraitsLabel,
   modelPickerShortcutRowIndex,
   orchestraWorkerTargetIssue,
   resolveStarredTraits,
 } from "./ComposerModelPicker.logic";
 import { getComposerTraitSelection } from "./composerTraits";
-import { type ProviderModelOption } from "../../providerModelOptions";
+import { type ProviderModelOption, withoutUnavailableClaudeAuto } from "../../providerModelOptions";
 
 const CODEX_HIGH_FAST: StarredModel = {
   provider: "codex",
@@ -197,6 +204,27 @@ describe("OMP picker rows", () => {
     });
   });
 
+  it("lists the catalog Claude Auto row first only when the pool is available", () => {
+    const rowsFor = (autoAvailable: boolean | undefined) =>
+      buildProviderTabRows({
+        provider: "claudeAgent",
+        options: withoutUnavailableClaudeAuto(
+          "claudeAgent",
+          MODEL_OPTIONS_BY_PROVIDER.claudeAgent,
+          autoAvailable === undefined ? undefined : { autoAvailable },
+        ),
+        query: "",
+        selectedModel: null,
+      });
+    expect(rowsFor(true)[0]).toMatchObject({
+      model: "auto",
+      selectableModel: "auto",
+      name: "Auto",
+    });
+    expect(rowsFor(false).some((row) => row.model === "auto")).toBe(false);
+    expect(rowsFor(undefined).some((row) => row.model === "auto")).toBe(false);
+  });
+
   it("selects the concrete catalog model on its own account without carrying role metadata", () => {
     const legacyOption = {
       slug: "upstream/catalog-model",
@@ -326,5 +354,55 @@ describe("Orchestra worker targets", () => {
   it("accepts every target under a full-access orchestrator", () => {
     expect(orchestraWorkerTargetIssue("full-access", "antigravity")).toBeNull();
     expect(orchestraWorkerTargetIssue("auto", "cursor")).toBe("Not available in this access mode");
+  });
+});
+
+describe("Claude Auto trigger label", () => {
+  const routed = (id: string, model: string, role = "main") =>
+    ({
+      id,
+      kind: "model.auto-routed",
+      tone: "info",
+      summary: "Auto",
+      turnId: null,
+      createdAt: "2026-12-09T00:00:00.000Z",
+      payload: {
+        slot: "standard",
+        model,
+        effort: "medium",
+        autoCompactWindow: "auto",
+        reasons: ["R1"],
+        source: "rules",
+        confidence: 1,
+        role,
+        usage: { fresh: true },
+      },
+    }) as unknown as OrchestrationThreadActivity;
+
+  it("reads the last route of the thread's own turn, skipping subagent routes", () => {
+    expect(deriveLastAutoRoutedModel([])).toBeNull();
+    expect(
+      deriveLastAutoRoutedModel([
+        routed("a", "claude-sonnet-5"),
+        routed("b", "claude-opus-5-5"),
+        routed("c", "claude-haiku-5-5", "subagent"),
+      ]),
+    ).toBe("claude-opus-5-5");
+  });
+
+  it("appends the routed model only while Claude Auto is selected", () => {
+    const base = { provider: "claudeAgent", model: "auto", label: "Auto" } as const;
+    expect(composerAutoRoutedModelLabel({ ...base, autoRoutedModel: "claude-opus-4-7" })).toBe(
+      "Auto · Opus 4.7",
+    );
+    expect(composerAutoRoutedModelLabel({ ...base, autoRoutedModel: null })).toBe("Auto");
+    expect(
+      composerAutoRoutedModelLabel({
+        ...base,
+        model: "claude-opus-4-7",
+        label: "Opus 4.7",
+        autoRoutedModel: "claude-sonnet-5",
+      }),
+    ).toBe("Opus 4.7");
   });
 });

@@ -1,11 +1,19 @@
 import { assert, describe, it } from "@effect/vitest";
+import {
+  COORDINATOR_CHECKIN_SILENT_SENTINEL,
+  isSilentCoordinatorCheckinReply,
+} from "@synara/shared/coordinatorCheckin";
+
+import { PROJECT_BOT_HEARTBEAT_PROMPT } from "../projectAgent/projectBotPlaybook.ts";
 import { AUTOMATION_AUTHORING_GUIDANCE } from "./automationAuthoringGuidance.ts";
+import { SYNARA_E2E_REVIEW_GUIDANCE } from "./e2eReviewGuidance.ts";
 
 import {
   orchestraModeActive,
   providerHasSynaraGatewayControl,
   renderSynaraHarnessPolicy,
   SYNARA_HARNESS_POLICY_MARKER,
+  SYNARA_HARNESS_POLICY_VERSION,
   takeSynaraHarnessPolicyForProviderSession,
   takeSynaraHarnessPolicyTextPartForProviderSession,
   takeSynaraHarnessPolicyForSession,
@@ -22,6 +30,37 @@ describe("Synara harness policy", () => {
     assert.isFalse(orchestraModeActive(thread, gateway("codex", false)));
     assert.isTrue(orchestraModeActive(thread, gateway("codex", true)));
     assert.isFalse(orchestraModeActive({ orchestraWorker: null }, gateway("codex", true)));
+  });
+
+  it("an automation with nothing to report stays silent and still records its run", () => {
+    const policy = renderSynaraHarnessPolicy({ gatewayControlAvailable: true });
+    const sentinelReply = `reply with exactly "${COORDINATOR_CHECKIN_SILENT_SENTINEL}"`;
+    assert.include(policy, "must finish by calling synara_report_automation_result");
+    assert.include(policy, sentinelReply);
+    assert.include(PROJECT_BOT_HEARTBEAT_PROMPT, sentinelReply);
+    assert.notInclude(PROJECT_BOT_HEARTBEAT_PROMPT.replace(sentinelReply, ""), '"SILENT"');
+    assert.isTrue(isSilentCoordinatorCheckinReply(COORDINATOR_CHECKIN_SILENT_SENTINEL));
+  });
+
+  it("includes never-print-secrets rule for every provider", () => {
+    for (const gatewayControlAvailable of [true, false]) {
+      const policy = renderSynaraHarnessPolicy({ gatewayControlAvailable });
+      assert.include(policy, "Never print or log values of environment variables");
+      assert.include(policy, "refer to them by name only");
+    }
+    assert.include(
+      renderSynaraHarnessPolicy({ gatewayControlAvailable: true }),
+      "synara_request_secret if available",
+    );
+    assert.notInclude(
+      renderSynaraHarnessPolicy({ gatewayControlAvailable: false }),
+      "synara_request_secret",
+    );
+  });
+
+  it("marks the current policy version", () => {
+    assert.equal(SYNARA_HARNESS_POLICY_VERSION, "2026-12-09.3");
+    assert.equal(SYNARA_HARNESS_POLICY_MARKER, "[Synara harness policy 2026-12-09.3]");
   });
 
   it("points to batched reads without exceeding the shared prompt budget", () => {
@@ -92,6 +131,9 @@ describe("Synara harness policy", () => {
     assert.include(policy, "Finish your current response");
     assert.include(policy, "continue this thread automatically");
     assert.include(policy, "synara_set_thread_pull_request");
+    for (const phrase of ["keep calling", "cancels the wait", "only polls"]) {
+      assert.notInclude(policy, phrase);
+    }
     assert.include(policy, "for this thread's work");
     assert.include(policy, "links add up");
     assert.include(policy, "only read, review, or mention");
@@ -202,12 +244,22 @@ describe("Synara harness policy", () => {
     );
   });
 
+  it("defers delegation to the Orchestra block in Orchestra mode", () => {
+    const policy = renderSynaraHarnessPolicy({ gatewayControlAvailable: true });
+    assert.include(
+      policy,
+      "In Orchestra mode, follow the <synara_orchestra> block for delegation.",
+    );
+    assert.include(SYNARA_HARNESS_POLICY_MARKER, "2026-12-09.3");
+    assert.include(SYNARA_E2E_REVIEW_GUIDANCE, "in Orchestra mode, use synara_delegate instead");
+  });
+
   it("keeps the gateway policy below its prompt budget", () => {
-    // Role, waiting and batched-read guidance add one line each; keep the optional visual guidance in its own budget.
-    assert.isAtMost(renderSynaraHarnessPolicy({ gatewayControlAvailable: true }).length, 6_500);
+    // Role, waiting, batched-read and secrets guidance add one line each; keep the optional visual guidance in its own budget.
+    assert.isAtMost(renderSynaraHarnessPolicy({ gatewayControlAvailable: true }).length, 6_700);
     assert.isAtMost(
       renderSynaraHarnessPolicy({ gatewayControlAvailable: true, inlineVisuals: true }).length,
-      6_630,
+      6_830,
     );
   });
 

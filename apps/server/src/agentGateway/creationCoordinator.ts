@@ -57,6 +57,7 @@ import {
   AgentGatewayTargetError,
   resolveAgentGatewayTarget,
   resolveOrchestraWorkerTarget,
+  type ClaudeAutoPoolProbe,
   type AgentGatewayProviderAvailability,
 } from "./targetResolver.ts";
 import { ToolInputError, errorText } from "./toolInput.ts";
@@ -211,6 +212,8 @@ interface CreationCoordinatorDependencies {
     ReadonlyMap<ProviderKind, AgentGatewayProviderAvailability>,
     unknown
   >;
+  /** Without it, Claude Auto targets fail closed. */
+  readonly claudeAutoPool?: ClaudeAutoPoolProbe;
   readonly requireThreadShell: (
     threadId: string,
   ) => Effect.Effect<OrchestrationThreadShell, ToolInputError>;
@@ -230,6 +233,10 @@ interface CreationCoordinatorDependencies {
     readonly callerThreadId: string;
     readonly targetProjectId: ProjectId;
   }) => Effect.Effect<void, ToolInputError>;
+  /** The hub's worker auto-compact window when the caller coordinates a hub. */
+  readonly resolveHubWorkerAutoCompactWindow?: (
+    callerThreadId: string,
+  ) => Effect.Effect<string | undefined>;
 }
 
 export type GatewayCreationContext =
@@ -244,6 +251,8 @@ export type GatewayCreationContext =
   | {
       readonly kind: "hub-work";
       readonly inheritedRuntimeMode?: RuntimeMode | undefined;
+      // The Hub's workerRouting.runtimeMode, read when the worker is created.
+      readonly workerRuntimeMode?: RuntimeMode | undefined;
       readonly callerThreadId: string;
       readonly workItemId: string;
       readonly batchId: string;
@@ -360,10 +369,12 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
     announceWait,
     serverConfig,
     loadProviderAvailabilities,
+    claudeAutoPool,
     requireThreadShell,
     authorizeManagedGoalCreation,
     recordManagedWorkerThreads,
     assertCreateTargetProject,
+    resolveHubWorkerAutoCompactWindow,
   } = dependencies;
   const lockIndex = yield* Semaphore.make(1);
   const locks = new Map<string, { readonly lock: Semaphore.Semaphore; users: number }>();
@@ -733,6 +744,32 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
           const orchestrator = isOrchestra && caller && "id" in caller ? caller : null;
           const requestedTarget = orchestrator?.orchestraWorker ?? spec.target;
           const providerAvailability = providerAvailabilities.get(requestedTarget.provider);
+          const resolveTarget = (requested: ModelSelection) =>
+            resolveAgentGatewayTarget({
+              target: inheritCodexInstance({
+                target: requested,
+                ...(caller && "modelSelection" in caller
+                  ? { parentModelSelection: caller.modelSelection }
+                  : {}),
+              }),
+              discovery: providerDiscovery,
+              ...(providerAvailability !== undefined ? { availability: providerAvailability } : {}),
+              cwd: project.workspaceRoot,
+              ...(claudeAutoPool ? { claudeAutoPool } : {}),
+            });
+          // Precedence: explicit window > hub worker window > model default > global
+          // default > catalog (the last three pinned at spawn). A hub window the
+          // resolved model does not advertise is dropped silently. A child never
+          // copies its parent's window: only the Codex instance is inherited.
+          const hubWindow =
+            !orchestrator &&
+            spec.target.provider === "claudeAgent" &&
+            spec.target.options?.autoCompactWindow === undefined &&
+            context.kind !== "external-client" &&
+            !(context.kind === "provider-session" && context.remoteCaller) &&
+            resolveHubWorkerAutoCompactWindow
+              ? yield* resolveHubWorkerAutoCompactWindow(context.callerThreadId)
+              : undefined;
           const target = orchestrator
             ? yield* resolveOrchestraWorkerTarget({
                 thread: {
@@ -745,19 +782,12 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
                   : {}),
                 cwd: project.workspaceRoot,
               })
-            : yield* resolveAgentGatewayTarget({
-                target: inheritCodexInstance({
-                  target: spec.target,
-                  ...(caller && "modelSelection" in caller
-                    ? { parentModelSelection: caller.modelSelection }
-                    : {}),
-                }),
-                discovery: providerDiscovery,
-                ...(providerAvailability !== undefined
-                  ? { availability: providerAvailability }
-                  : {}),
-                cwd: project.workspaceRoot,
-              });
+            : hubWindow !== undefined && spec.target.provider === "claudeAgent"
+              ? yield* resolveTarget({
+                  ...spec.target,
+                  options: { ...spec.target.options, autoCompactWindow: hubWindow },
+                }).pipe(Effect.catch(() => resolveTarget(spec.target)))
+              : yield* resolveTarget(spec.target);
           const externalPolicy =
             context.kind === "external-client"
               ? resolveExternalMcpRuntimePolicy({
@@ -797,10 +827,16 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
             }) !== null
               ? "approval-required"
               : inheritedRuntimeMode;
+          // Order: explicit > Hub worker default > inherited coordinator mode.
+          const hubWorkerRuntimeMode =
+            context.kind === "hub-work" && spec.runtimeMode === undefined
+              ? context.workerRuntimeMode
+              : undefined;
           const runtimeMode =
             externalPolicy?.runtimeMode ??
             (orchestrator ? orchestraWorkerRuntimeMode(orchestrator.runtimeMode) : undefined) ??
             spec.runtimeMode ??
+            hubWorkerRuntimeMode ??
             compatibleInheritedRuntimeMode ??
             (context.kind === "external-client" || caller!.runtimeMode === "auto"
               ? "approval-required"
@@ -811,7 +847,9 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
           ) {
             return yield* Effect.fail(
               new ToolInputError(
-                `Your thread runs in "${caller!.runtimeMode}" mode, so created threads cannot use higher-privileged "${runtimeMode}".`,
+                hubWorkerRuntimeMode === runtimeMode
+                  ? `The Hub's worker default runtime mode "${runtimeMode}" exceeds the coordinator's "${caller!.runtimeMode}" mode. Lower workerRouting.runtimeMode in the Hub settings or raise the coordinator's mode.`
+                  : `Your thread runs in "${caller!.runtimeMode}" mode, so created threads cannot use higher-privileged "${runtimeMode}".`,
               ),
             );
           }

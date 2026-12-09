@@ -107,6 +107,37 @@ it.layer(SqlitePersistenceMemory)("automatic pinned wait registration", (it) => 
       expect(targets(widened)).toHaveLength(2);
     }),
   );
+  it.effect("a second call in a new turn joins the active wait", () =>
+    Effect.gen(function* () {
+      const repository = yield* makeAwaitRepository;
+      const explicit = (turn: string, children: string[], until?: "any") => ({
+        waitId: `join-turn:${turn}`,
+        callerThreadId: "join-turn",
+        callerTurnId: turn,
+        registeredSequence: turn === "turn-1" ? 1 : 50,
+        createdAt: now,
+        requestJson: JSON.stringify({ threadIds: children, ...(until ? { until } : {}) }),
+        targetsJson: JSON.stringify(children.map((id) => ({ pin: pin(id), result: null }))),
+      });
+      const first = yield* repository.reserveOrJoinActive(explicit("turn-1", ["child-a"]));
+      const conflict = yield* repository
+        .reserveOrJoinActive(explicit("turn-2", ["child-b"], "any"))
+        .pipe(Effect.flip);
+      expect(conflict.message).toContain("different until");
+      const second = explicit("turn-2", ["child-b", "child-a"]);
+      const joined = yield* repository.reserveOrJoinActive(second);
+      expect(joined.waitId).toBe(first.waitId);
+      expect(joined.callerTurnId).toBe("turn-2");
+      expect(joined.registeredSequence).toBe(50);
+      expect(targets(joined).map((target) => target.pin.threadId)).toEqual(["child-a", "child-b"]);
+      expect(yield* repository.getByScope("join-turn", "turn-1")).toBeNull();
+      // Exact replay in the new turn is idempotent.
+      expect((yield* repository.reserveOrJoinActive(second)).waitId).toBe(first.waitId);
+      expect(
+        (yield* repository.listByCaller("join-turn")).filter((row) => row.state === "waiting"),
+      ).toHaveLength(1);
+    }),
+  );
   it.effect("preserves frozen results and coordination metadata during rearm merges", () =>
     Effect.gen(function* () {
       const repository = yield* makeAwaitRepository;

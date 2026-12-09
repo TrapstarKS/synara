@@ -1,0 +1,239 @@
+// FILE: wsPeersRpc.ts
+// Purpose: The owner-only peers registry RPCs, brokered through the mobile
+// companion's local admin socket.
+// Layer: server RPC handlers
+//
+// The server is the only process that talks to the companion admin socket;
+// the renderer never does. Every handler runs behind `requireOwnerRole`, and
+// responses carry display fields only: the companion keeps peer credentials.
+
+import * as Crypto from "node:crypto";
+import * as FS from "node:fs/promises";
+import * as Http from "node:http";
+import * as OS from "node:os";
+import * as Path from "node:path";
+
+import {
+  ACCOUNT_NAME_MAX_LENGTH,
+  PeerSummary,
+  type PeersAddInput,
+  type PeersListResult,
+  type PeersRemoveInput,
+  WS_METHODS,
+  WsRpcError,
+} from "@synara/contracts";
+import { Effect, Schema } from "effect";
+
+import { requireOwnerRole } from "./wsOwnerOnly";
+
+const ADMIN_TIMEOUT_MS = 15_000;
+const ADMIN_RESPONSE_LIMIT_BYTES = 65_536;
+
+/** Mirrors the desktop's MOBILE_COMPANION_DIRECTORY so each flavor reaches only its own companion. */
+export function companionDirectory(
+  flavor: string,
+  baseDir: string,
+  env: NodeJS.ProcessEnv = process.env,
+  home: string = OS.homedir(),
+): string {
+  return flavor === "beta" || flavor === "remote"
+    ? Path.join(baseDir, "mobile")
+    : Path.resolve(env.SYNARA_MOBILE_HOME || Path.join(home, ".synara-mobile"));
+}
+
+// Same address as extensions/mobile-remote/lib/admin.mjs `adminAddress`.
+function adminAddress(directory: string, platform: NodeJS.Platform): string {
+  if (platform !== "win32") return Path.join(directory, "admin.sock");
+  const identity = Crypto.createHash("sha256")
+    .update(Path.win32.resolve(directory).toLowerCase())
+    .digest("hex")
+    .slice(0, 32);
+  return `\\\\.\\pipe\\synara-mobile-${identity}`;
+}
+
+class CompanionUnavailable extends Error {
+  constructor() {
+    super("The mobile companion is not running on this computer.");
+  }
+}
+
+interface AdminResponse {
+  readonly status: number;
+  readonly data: Record<string, unknown>;
+}
+
+export interface CompanionAdmin {
+  readonly request: (
+    method: "GET" | "POST",
+    path: string,
+    payload?: unknown,
+  ) => Promise<AdminResponse>;
+}
+
+export function makeCompanionAdmin(
+  directory: string,
+  platform: NodeJS.Platform = process.platform,
+): CompanionAdmin {
+  return {
+    request: async (method, path, payload) => {
+      // Windows named pipes also require the credential held in the private store.
+      let adminToken: string | undefined;
+      if (platform === "win32") {
+        try {
+          const state = JSON.parse(
+            await FS.readFile(Path.join(directory, "state.json"), "utf8"),
+          ) as { adminToken?: unknown };
+          if (typeof state.adminToken === "string") adminToken = state.adminToken;
+        } catch {
+          throw new CompanionUnavailable();
+        }
+        if (!adminToken) throw new CompanionUnavailable();
+      }
+      return new Promise<AdminResponse>((resolve, reject) => {
+        let connected = false;
+        const request = Http.request(
+          {
+            socketPath: adminAddress(directory, platform),
+            path,
+            method,
+            headers: {
+              "Content-Type": "application/json",
+              ...(adminToken ? { Authorization: `Bearer ${adminToken}` } : {}),
+            },
+          },
+          (response) => {
+            let raw = "";
+            response.setEncoding("utf8");
+            response.on("data", (chunk: string) => {
+              raw += chunk;
+              if (Buffer.byteLength(raw) > ADMIN_RESPONSE_LIMIT_BYTES)
+                response.destroy(new Error("The mobile companion response exceeds its limit."));
+            });
+            response.on("error", reject);
+            response.on("end", () => {
+              try {
+                const data: unknown = JSON.parse(raw);
+                if (!data || typeof data !== "object") throw new Error();
+                resolve({
+                  status: response.statusCode ?? 0,
+                  data: data as Record<string, unknown>,
+                });
+              } catch {
+                reject(new Error("The mobile companion returned an invalid response."));
+              }
+            });
+          },
+        );
+        request.on("socket", (socket) => socket.on("connect", () => (connected = true)));
+        // A missing or closed socket means no companion, not a failed command.
+        request.on("error", (error) => reject(connected ? error : new CompanionUnavailable()));
+        request.setTimeout(ADMIN_TIMEOUT_MS, () =>
+          request.destroy(new Error("The mobile companion did not answer in time.")),
+        );
+        request.end(payload === undefined ? undefined : JSON.stringify(payload));
+      });
+    },
+  };
+}
+
+const isPeerSummary = Schema.is(PeerSummary);
+
+const text = (value: unknown, max: number) =>
+  typeof value === "string" && value.trim() ? value.trim().slice(0, max) : null;
+
+/** Companion output is untrusted: keep only well-formed display fields. */
+function toPeerSummary(raw: unknown): PeerSummary | null {
+  if (!raw || typeof raw !== "object") return null;
+  const peer = raw as Record<string, unknown>;
+  const candidate = {
+    id: peer.id,
+    name: text(peer.name, ACCOUNT_NAME_MAX_LENGTH) ?? text(peer.id, ACCOUNT_NAME_MAX_LENGTH),
+    os: text(peer.os, 64),
+    route: peer.route === "hub" ? "hub" : "tailnet",
+    // ponytail: the companion does not learn a peer's environment yet; DEV-29/31 fills it.
+    environmentId: null,
+    state: peer.online === true ? "online" : "offline",
+    lastSeenAt:
+      typeof peer.lastSeenAt === "number" && Number.isFinite(peer.lastSeenAt)
+        ? new Date(peer.lastSeenAt).toISOString()
+        : null,
+  };
+  return isPeerSummary(candidate) ? candidate : null;
+}
+
+function expectOk(response: AdminResponse): Record<string, unknown> {
+  if (response.status === 200) return response.data;
+  const message = response.data.error;
+  throw new Error(
+    typeof message === "string" && message
+      ? message.slice(0, 300)
+      : `The mobile companion refused the command (${response.status}).`,
+  );
+}
+
+async function listPeers(admin: CompanionAdmin): Promise<PeerSummary[]> {
+  const data = await expectOk(await admin.request("GET", "/peers"));
+  return (Array.isArray(data.peers) ? data.peers : []).flatMap((peer) => {
+    const summary = toPeerSummary(peer);
+    return summary ? [summary] : [];
+  });
+}
+
+const toPeersWsRpcError = (cause: unknown, fallbackMessage: string) =>
+  cause instanceof WsRpcError
+    ? cause
+    : new WsRpcError({
+        message: cause instanceof Error && cause.message ? cause.message : fallbackMessage,
+        ...(cause instanceof CompanionUnavailable ? { code: "companion-unavailable" } : {}),
+      });
+
+const ownerPeersRpc = <A>(run: () => Promise<A>, fallbackMessage: string) =>
+  requireOwnerRole.pipe(
+    Effect.flatMap(() =>
+      Effect.tryPromise({
+        try: run,
+        catch: (cause) => toPeersWsRpcError(cause, fallbackMessage),
+      }),
+    ),
+  );
+
+export function makePeersRpcHandlers({ admin }: { readonly admin: CompanionAdmin }) {
+  return {
+    [WS_METHODS.peersList]: () =>
+      ownerPeersRpc(async (): Promise<PeersListResult> => {
+        try {
+          return { peers: await listPeers(admin) };
+        } catch (error) {
+          if (error instanceof CompanionUnavailable)
+            return { peers: [], unavailableReason: "companion-unavailable" };
+          throw error;
+        }
+      }, "Failed to list computers"),
+    [WS_METHODS.peersAdd]: (input: PeersAddInput) =>
+      ownerPeersRpc(async (): Promise<PeerSummary> => {
+        // The companion needs the peer's origin, which only the link carries.
+        if (!("link" in input))
+          throw new Error("Paste the computer's full pairing link, not only its code.");
+        let host: string;
+        try {
+          host = new URL(input.link).hostname;
+        } catch {
+          throw new Error("Use the computer's https://…/mobile#pair=… link.");
+        }
+        const added = await expectOk(
+          await admin.request("POST", "/peers", {
+            link: input.link,
+            name: input.name ?? host.split(".")[0] ?? host,
+          }),
+        );
+        const peer = (await listPeers(admin)).find((entry) => entry.id === added.id);
+        if (!peer) throw new Error("The computer did not finish pairing.");
+        return peer;
+      }, "Failed to add the computer"),
+    [WS_METHODS.peersRemove]: (input: PeersRemoveInput) =>
+      ownerPeersRpc(async (): Promise<void> => {
+        // The companion revokes the remote sessions first and tombstones the peer.
+        await expectOk(await admin.request("POST", "/peers/remove", { id: input.peerId }));
+      }, "Failed to remove the computer"),
+  };
+}

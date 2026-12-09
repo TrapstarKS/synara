@@ -497,7 +497,7 @@ function UsageLimitWindows({
   if (model.rows.length === 0) return null;
   return (
     <div className="mt-3 pl-[26px]">
-      <ProviderUsageLimitRows rows={model.rows} surface="popover" />
+      <ProviderUsageLimitRows rows={model.rows} surface="popover" instanceId={usageInstanceId} />
     </div>
   );
 }

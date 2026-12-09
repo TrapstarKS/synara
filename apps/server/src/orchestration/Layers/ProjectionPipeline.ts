@@ -738,6 +738,9 @@ const makeOrchestrationProjectionPipeline = Effect.gen(function* () {
               ...(event.payload.orchestraWorker !== undefined
                 ? { orchestraWorker: event.payload.orchestraWorker }
                 : {}),
+              ...(event.payload.trapFastMode !== undefined
+                ? { trapFastMode: event.payload.trapFastMode }
+                : {}),
               ...(event.payload.usageLimitRecoverySource !== undefined
                 ? { usageLimitRecoverySource: event.payload.usageLimitRecoverySource }
                 : {}),

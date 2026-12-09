@@ -33,6 +33,7 @@ import {
   getOmpModelSelectionIssue,
   type ProviderModelOption,
   type ProviderOptions,
+  withoutUnavailableClaudeAuto,
 } from "../../providerModelOptions";
 import { SearchIcon } from "~/lib/icons";
 import { starredModelInstanceId, starredModelSlotKey } from "~/lib/starredModels";
@@ -52,6 +53,7 @@ import {
   buildStarredTabRows,
   type ComposerModelPickerRow as PickerRow,
   type ComposerModelPickerTab,
+  composerAutoRoutedModelLabel,
   composerModelDisplayName,
   disableIncompatibleWorkerRows,
   MODEL_PICKER_POPUP_ATTRIBUTE,
@@ -125,6 +127,8 @@ type ComposerModelPickerProps = {
   hideModelLabel?: boolean;
   hideStatusLabel?: boolean;
   contextWindowLabel?: string | null;
+  /** Model Claude Auto last routed this thread to; shown next to "Auto" on the trigger. */
+  autoRoutedModel?: string | null;
   // Set when the thread's provider reported that the requested fast mode is not serving.
   fastModeNotice?: FastModeNotice | null;
   disabled?: boolean;
@@ -416,8 +420,16 @@ export function ComposerModelPicker(props: ComposerModelPickerProps) {
     provider: ProviderKind,
     instanceId: string,
   ): ReadonlyArray<ProviderModelOption> =>
-    props.modelOptionsByProviderInstance?.[instanceId as ProviderInstanceId] ??
-    props.modelOptionsByProvider[provider];
+    withoutUnavailableClaudeAuto(
+      provider,
+      props.modelOptionsByProviderInstance?.[instanceId as ProviderInstanceId] ??
+        props.modelOptionsByProvider[provider],
+      findProviderStatusForInstance({
+        providers: props.providers,
+        provider,
+        instanceId: instanceId as ProviderInstanceId,
+      }),
+    );
 
   // Starred presets mix accounts, so each names its own once a provider has several.
   const accountLabelFor = (instanceId: string) => {
@@ -604,7 +616,12 @@ export function ComposerModelPicker(props: ComposerModelPickerProps) {
         modelLabel={
           workerOff
             ? t("chat:orchestraWorker_off")
-            : composerModelDisplayName(activeProvider, modelLabel)
+            : composerAutoRoutedModelLabel({
+                provider: activeProvider,
+                model: props.model,
+                label: composerModelDisplayName(activeProvider, modelLabel),
+                autoRoutedModel: isWorker ? null : props.autoRoutedModel,
+              })
         }
         statusLabel={workerOff ? null : resolveComposerTraitStatusLabel(currentTraitSelection, t)}
         contextWindowLabel={

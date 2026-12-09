@@ -417,6 +417,8 @@ export interface SidebarThreadSummary {
   pullRequests?: ReadonlyArray<OrchestrationThreadPullRequestLink>;
   /** Plain-text head of the newest assistant reply, for list rows. */
   latestReplyPreview?: string;
+  /** Armed wait for a usage-limit reset; the row shows when the thread resumes. */
+  usageLimitRecovery?: OrchestrationThread["usageLimitRecovery"];
 }
 
 /** Lightweight composer identity that ignores live turn/status churn. */
