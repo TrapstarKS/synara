@@ -25,10 +25,34 @@ export const WAIT_BLOCKED_NOTICE = "wait.blocked";
 /** Marker kind recording the single wake sent for one blocked interaction. */
 export const WAIT_BLOCKED_WAKE_MARKER = "wait.blocked-wake";
 
+/** Dedupe key of the one blocked notice per wait and interaction (HUB-50, ORQ-29). */
+export const blockedNoticeKey = (
+  waitId: string,
+  interaction: Pick<PendingTargetInteraction, "threadId" | "interactionKind" | "requestId">,
+) =>
+  `wait:${waitId}:blocked:${interaction.threadId}:${interaction.interactionKind}:${interaction.requestId}`;
+
+/** Notice payload for one blocked interaction; `request` is clamped untrusted data. */
+export const blockedNoticePayload = (
+  waitId: string,
+  interaction: PendingTargetInteraction,
+  otherCount: number,
+) => ({
+  waitId,
+  threadId: interaction.threadId,
+  title: interaction.title,
+  interactionKind: interaction.interactionKind,
+  request: interaction.request.slice(0, 300),
+  otherCount,
+  ...(interaction.orchestraWorker ? { orchestraWorker: true } : {}),
+});
+
 /** A pending approval or question on a thread, with its untrusted request text. */
 export interface PendingTargetInteraction {
   readonly threadId: string;
   readonly title: string;
+  /** ORQ-29: the thread is an Orchestra worker; its notice names only the link. */
+  readonly orchestraWorker: boolean;
   readonly interactionKind: string;
   readonly requestId: string;
   readonly createdAt: string;
@@ -79,6 +103,7 @@ export const makeNoticeRepository = Effect.gen(function* () {
       : sql<{
           threadId: string;
           title: string;
+          orchestraRole: string | null;
           interactionKind: string;
           requestId: string;
           createdAt: string;
@@ -86,6 +111,7 @@ export const makeNoticeRepository = Effect.gen(function* () {
           activitySummary: string | null;
         }>`
         SELECT interaction.thread_id AS "threadId", thread.title,
+          thread.orchestra_role AS "orchestraRole",
           interaction.interaction_kind AS "interactionKind",
           interaction.request_id AS "requestId", interaction.created_at AS "createdAt",
           activity.payload_json AS "activityJson", activity.summary AS "activitySummary"
@@ -110,6 +136,7 @@ export const makeNoticeRepository = Effect.gen(function* () {
               rows.map((row) => ({
                 threadId: row.threadId,
                 title: row.title,
+                orchestraWorker: row.orchestraRole === "worker",
                 interactionKind: row.interactionKind,
                 requestId: row.requestId,
                 createdAt: row.createdAt,
@@ -170,6 +197,13 @@ export const makeNoticeRepository = Effect.gen(function* () {
       if (row.kind === WAIT_BLOCKED_NOTICE) {
         const blocked = (parseJson(row.payloadJson) ?? {}) as Record<string, unknown>;
         const text = (key: string) => (typeof blocked[key] === "string" ? blocked[key] : "");
+        if (blocked.orchestraWorker === true) {
+          // ORQ-29: the orchestrator relays, never approves; the request text stays out.
+          const link = `thread://${text("threadId")}`;
+          return text("interactionKind") === "approval"
+            ? `Synara notice: Worker ${link} is waiting for the user's approval. Tell the user; do not approve or work around it.`
+            : `Synara notice: Worker ${link} is waiting for the user's answer. Tell the user; do not answer for the user or work around it.`;
+        }
         const request =
           clamp(text("request").replace(/\s+/g, " ").trim(), 300).replace(/\.$/, "") ||
           "(no request text)";

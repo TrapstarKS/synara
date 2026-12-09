@@ -28,6 +28,8 @@ import { canonicalJson, gatewayIsoNow, stableGatewayDigest } from "./creationUti
 import {
   makeNoticeRepository,
   WAIT_BLOCKED_NOTICE,
+  blockedNoticeKey,
+  blockedNoticePayload,
   WAIT_BLOCKED_WAKE_MARKER,
 } from "./noticeRepository.ts";
 import {
@@ -499,10 +501,10 @@ export const makeAwaitThreads = (input: {
         const blocked = yield* notices.pendingInteractions(unresolved);
         if (blocked.length === 0) return;
         const { callerThreadId, callerTurnId } = yield* decodeWaitCaller(row);
-        const keyed = blocked.map((interaction) => {
-          const interactionId = `${interaction.threadId}:${interaction.interactionKind}:${interaction.requestId}`;
-          return { interaction, key: `wait:${row.waitId}:blocked:${interactionId}` };
-        });
+        const keyed = blocked.map((interaction) => ({
+          interaction,
+          key: blockedNoticeKey(row.waitId, interaction),
+        }));
         for (const { interaction, key } of keyed) {
           yield* notices.insert({
             scope: "wait",
@@ -510,14 +512,11 @@ export const makeAwaitThreads = (input: {
             threadId: callerThreadId,
             kind: WAIT_BLOCKED_NOTICE,
             dedupeKey: key,
-            payload: {
-              waitId: row.waitId,
-              threadId: interaction.threadId,
-              title: interaction.title,
-              interactionKind: interaction.interactionKind,
-              request: interaction.request.slice(0, 300),
-              otherCount: Math.max(0, targetIds.length - 1),
-            },
+            payload: blockedNoticePayload(
+              row.waitId,
+              interaction,
+              Math.max(0, targetIds.length - 1),
+            ),
           });
         }
         if (!callerReady) return;
