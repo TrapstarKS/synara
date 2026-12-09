@@ -722,6 +722,7 @@ const makeWsRpcHandlersLayer = () =>
             ),
           });
         }),
+        providerHealth.getStatuses.pipe(Effect.flatMap(projectProviderStatusesForWsSession)),
       );
       const agentGateway = Option.getOrUndefined(yield* Effect.serviceOption(AgentGateway));
       const serverSettings = yield* ServerSettingsService;
@@ -2991,14 +2992,7 @@ const makeWsRpcHandlersLayer = () =>
           rpcEffect(serverEnvironment.getDescriptor, "Failed to load server environment"),
         [WS_METHODS.serverDesktopUpdateStatus]: () => desktopUpdates.status,
         [WS_METHODS.serverDesktopUpdate]: (input) => desktopUpdates.action(input),
-        // ponytail: fail-closed placeholder until UPD-02 builds the inventory.
-        [WS_METHODS.serverGetMaintenanceInventory]: () =>
-          Effect.fail(
-            new WsRpcError({
-              message: "Maintenance inventory is not available on this server yet.",
-              retryable: false,
-            }),
-          ),
+        [WS_METHODS.serverGetMaintenanceInventory]: () => desktopUpdates.inventory,
         [WS_METHODS.serverGetSettings]: () =>
           rpcEffect(serverSettings.getSettingsView, "Failed to load server settings"),
         [WS_METHODS.serverUpdateSettings]: (input) =>
