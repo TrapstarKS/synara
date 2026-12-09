@@ -16,8 +16,6 @@ const backend = vi.hoisted(() => ({
   added: [] as PeersAddInput[],
   removed: [] as string[],
   renamed: [] as Array<{ peerId: string; name: string }>,
-  });
-
   requests: [] as PeerPairingRequest[],
   decisions: [] as string[],
 }));
@@ -214,6 +212,8 @@ describe("DevicesPage", () => {
     expect(copy.all()).toHaveLength(1);
     await copy.click();
     await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith("env-desktop"));
+  });
+
   it("hides the pairing requests section when nothing is pending", async () => {
     await mount();
     await expect.element(page.getByText("Studio desktop")).toBeVisible();
