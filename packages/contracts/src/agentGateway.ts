@@ -90,6 +90,8 @@ export const SynaraCreateThreadSpec = Schema.Struct({
   // External integrations need the "computer:control" scope; provider sessions
   // cannot delegate computer control to created threads.
   enableComputerControl: Schema.optional(Schema.Boolean),
+  // Initial Trap fast mode for the created thread; absent keeps the server default.
+  trapFastMode: Schema.optional(Schema.Boolean),
   // Proposed identity of one task inside a Hub request. The coordinator may
   // propose it; the Hub routing service freezes the normalized key at the first
   // persisted decision, so a retry reuses the same worker instead of creating a
