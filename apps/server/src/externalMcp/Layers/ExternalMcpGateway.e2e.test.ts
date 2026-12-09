@@ -1276,6 +1276,9 @@ describe("external MCP tool annotations", () => {
       Layer.provideMerge(repositoryLayer),
       Layer.provide(snapshotLayer),
       Layer.provide(configLayer),
+      Layer.provide(Layer.succeed(ProviderDiscoveryService, {} as never)),
+      Layer.provide(Layer.succeed(ProviderHealth, {} as never)),
+      Layer.provide(ServerSettingsService.layerTest({})),
       Layer.provide(Layer.succeed(ServerSecretStore, {} as never)),
     );
     const gatewayLayer = ExternalMcpGatewayLive.pipe(
