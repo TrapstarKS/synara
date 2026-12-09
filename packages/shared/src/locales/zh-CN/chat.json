@@ -1097,5 +1097,19 @@
   "antigravityTimeout_unlimitedWarning": "不设限制时，卡住的运行会一直持续到你手动停止。仅对新运行生效。",
   "attachmentReference_insert": "将 {{value0}} 插入消息",
   "attachmentReference_copy": "复制 {{value0}}",
-  "attachmentReference_copied": "已复制"
+  "attachmentReference_copied": "已复制",
+  "autoRouted": "Auto → {{model}} · {{effort}}",
+  "autoRoutedWindow": "Auto → {{model}} · {{effort}} · 自动压缩 {{window}}",
+  "autoRoutedReason_R1": "你指定了此模型档位",
+  "autoRoutedReason_R2": "计划模式使用重型档位",
+  "autoRoutedReason_R3": "多次失败后升档",
+  "autoRoutedReason_R4": "任务较重",
+  "autoRoutedReason_R5": "简短的轻量请求",
+  "autoRoutedReason_R6": "默认档位",
+  "autoRoutedReason_R7": "用量低于保留额度",
+  "autoRoutedReason_R8": "上下文接近模型上限",
+  "autoRoutedReason_R9": "本轮提高了推理强度",
+  "autoRoutedReason_sticky": "沿用上一个模型",
+  "autoRoutedReason_fallback": "路由失败，已使用默认档位",
+  "autoRoutedReason_classifier": "由分类器选择"
 }

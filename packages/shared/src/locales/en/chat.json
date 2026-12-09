@@ -1136,5 +1136,19 @@
   "usageLimit_alwaysResume": "Always resume after limits",
   "usageLimit_alwaysResumeDescription": "Default for every chat on this computer",
   "usageLimit_pausedAt": "Paused at the {{provider}} usage limit · {{time}}",
-  "usageLimit_pausedAtNoProvider": "Paused at the usage limit · {{time}}"
+  "usageLimit_pausedAtNoProvider": "Paused at the usage limit · {{time}}",
+  "autoRouted": "Auto → {{model}} · {{effort}}",
+  "autoRoutedWindow": "Auto → {{model}} · {{effort}} · auto-compact {{window}}",
+  "autoRoutedReason_R1": "You asked for this model tier",
+  "autoRoutedReason_R2": "Plan mode uses the heavy slot",
+  "autoRoutedReason_R3": "Stepped up after repeated failures",
+  "autoRoutedReason_R4": "Heavy task signals",
+  "autoRoutedReason_R5": "Short, light request",
+  "autoRoutedReason_R6": "Default slot",
+  "autoRoutedReason_R7": "Usage below the reserve",
+  "autoRoutedReason_R8": "Context near the model's limit",
+  "autoRoutedReason_R9": "Effort raised for this turn",
+  "autoRoutedReason_sticky": "Kept the previous model",
+  "autoRoutedReason_fallback": "Router failed, so the default slot was used",
+  "autoRoutedReason_classifier": "Picked by the classifier"
 }
