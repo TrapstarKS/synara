@@ -25,6 +25,7 @@ import { makeReadModelThread, makeState, makeThread } from "../storeTestFixtures
 import {
   resolveChatPeerEnvironmentId,
   isChatPeerComputerOffline,
+  resolveChatThreadControls,
   scopeChatStoreSelector,
   selectChatEnvironmentState,
   resolveClaudeCompactDisabledReason,
@@ -3646,5 +3647,26 @@ describe("chat environment scope", () => {
     const unknown = EnvironmentId.makeUnsafe("env-unknown");
     expect(scopeChatStoreSelector(createThreadSelector(threadId), unknown)(state)).toBeUndefined();
     expect(selectChatEnvironmentState(state, unknown).projects).toEqual([]);
+  });
+});
+
+describe("chat thread controls (D8)", () => {
+  it("keeps every control on a local chat", () => {
+    const controls = resolveChatThreadControls(null);
+    expect(Object.values(controls).every(Boolean)).toBe(true);
+  });
+
+  it("hides the local-only and denied controls on a peer thread", () => {
+    expect(resolveChatThreadControls(EnvironmentId.makeUnsafe("env-peer"))).toEqual({
+      terminal: false,
+      files: false,
+      editor: false,
+      browserPanel: false,
+      gitWrite: false,
+      pullRequest: false,
+      handoff: false,
+      fork: false,
+      pins: false,
+    });
   });
 });
