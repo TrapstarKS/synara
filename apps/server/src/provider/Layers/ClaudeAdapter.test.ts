@@ -9889,6 +9889,11 @@ await agent("Draft the spec", { label: "delta-agent", phase: "Two" });
       for (const tier of ["low", "medium", "high", "xhigh"]) {
         const prompt = createInput?.options.agents?.[`worker-${tier}`]?.prompt ?? "";
         assert.include(prompt, "first 400 characters state the result");
+        // Result-first is asked before any other rule.
+        assert.isBelow(
+          prompt.indexOf("begins with the outcome"),
+          prompt.indexOf("do not start other agents"),
+        );
         assert.include(prompt, "do not start other agents");
         assert.include(prompt, "fails twice with the same error");
       }
