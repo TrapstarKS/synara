@@ -41,7 +41,6 @@ import {
   CommandId,
   COORDINATION_WS_METHODS,
   COMPUTER_WS_METHODS,
-  TASKS_UNAVAILABLE_ERROR_CODE,
   DEFAULT_TERMINAL_ID,
   DEVICE_WS_METHODS,
   ORCHESTRATION_WS_METHODS,
@@ -110,6 +109,7 @@ import { RpcSerialization, RpcServer } from "effect/unstable/rpc";
 import { createAccountSession } from "./accountSession";
 import { AutomationService } from "./automation/Services/AutomationService";
 import { TodoService } from "./todo/Services/TodoService";
+import { makeTodoRpcHandlers } from "./wsTodoRpc";
 import { isServerBetaFeatureEnabled, SERVER_DESKTOP_FLAVOR } from "./betaFeatureGate";
 import { readInlineVisual } from "./inlineVisualStore";
 import { INLINE_VISUALS_BETA_FEATURE } from "@synara/shared/betaFeatures";
@@ -1657,14 +1657,12 @@ const makeWsRpcHandlersLayer = () =>
         hostConnections,
       });
       const tasksEnabled = isServerBetaFeatureEnabled("tasks");
-      const tasksUnavailableError = () =>
-        new WsRpcError({
-          message: "Tasks is unavailable on this server.",
-          code: TASKS_UNAVAILABLE_ERROR_CODE,
-          retryable: false,
-        });
-      const whenTasksEnabled = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-        tasksEnabled ? effect : Effect.fail(tasksUnavailableError());
+      const todoRpcHandlers = makeTodoRpcHandlers({
+        todoService,
+        tasksEnabled,
+        toRpcError: toWsRpcError,
+        guardStream: streamAdmission.guard,
+      });
       // Beta only, like the gateway tool that publishes them: a Stable server
       // serves no visual documents even if one is somehow on disk.
       const inlineVisualsEnabled = isServerBetaFeatureEnabled(INLINE_VISUALS_BETA_FEATURE);
@@ -3954,25 +3952,7 @@ const makeWsRpcHandlersLayer = () =>
               Stream.mapError((cause) => toWsRpcError(cause, "Automation event stream failed")),
             ),
           ),
-        // Keep refusal handling for hosts that do not offer Tasks.
-        [WS_METHODS.todoList]: () =>
-          whenTasksEnabled(rpcEffect(todoService.list(), "Failed to list tasks")),
-        [WS_METHODS.todoCreate]: (input) =>
-          whenTasksEnabled(rpcEffect(todoService.create(input), "Failed to create task")),
-        [WS_METHODS.todoUpdate]: (input) =>
-          whenTasksEnabled(rpcEffect(todoService.update(input), "Failed to update task")),
-        [WS_METHODS.todoDelete]: (input) =>
-          whenTasksEnabled(rpcEffect(todoService.delete(input), "Failed to delete task")),
-        [WS_METHODS.subscribeTodoEvents]: (_, { clientId }) =>
-          tasksEnabled
-            ? streamAdmission.guard(
-                clientId,
-                { key: "todo.events" },
-                todoService.streamChanges.pipe(
-                  Stream.mapError((cause) => toWsRpcError(cause, "Task event stream failed")),
-                ),
-              )
-            : Stream.fail(tasksUnavailableError()),
+        ...todoRpcHandlers,
 
         [WS_METHODS.externalCliSessionsList]: () => listExternalCliSessions(externalCliSessions),
         [WS_METHODS.externalCliSessionsImport]: ({ sessionId }) =>
