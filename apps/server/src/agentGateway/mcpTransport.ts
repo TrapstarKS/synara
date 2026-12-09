@@ -26,6 +26,7 @@ import {
   type ToolContext,
   type ToolEntry,
 } from "./toolRuntime.ts";
+import { scrubSecretsInJson } from "../secrets/secretValueRegistry.ts";
 import { errorText } from "./toolInput.ts";
 
 const MCP_MAX_BATCH_MESSAGES = 50;
@@ -120,6 +121,11 @@ export function makeAgentGatewayMcpTransport(input: {
    */
   readonly isComputerToolName?: (toolName: string) => boolean;
   readonly computerControlCapability?: AgentGatewayCapability;
+  /**
+   * Masks known secret values (#144/#267) in tool arguments before any handler
+   * runs, so an agent echoing a secret into a Synara tool cannot persist it.
+   */
+  readonly scrubSecrets?: (text: string) => string;
 }): AgentGatewayShape["handleMcpPost"] {
   const toolsByName = new Map(input.tools.map((tool) => [tool.definition.name, tool]));
   // The catalog is immutable after construction, so the sanitized `tools/list`
@@ -233,7 +239,10 @@ export function makeAgentGatewayMcpTransport(input: {
             return capabilityDeniedResult(computerControlCapability);
           }
           const rawArgs = request.params.arguments;
-          const args = asRecord(rawArgs) ?? {};
+          const parsedArgs = asRecord(rawArgs) ?? {};
+          const args = input.scrubSecrets
+            ? (scrubSecretsInJson(parsedArgs, input.scrubSecrets) as Record<string, unknown>)
+            : parsedArgs;
           // Turn-active first: an inactive turn reports the authority error
           // and never fires the denial hook, even for a tool whose capability
           // the caller also lacks.

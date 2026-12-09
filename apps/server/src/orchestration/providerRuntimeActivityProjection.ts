@@ -674,6 +674,37 @@ function requestedMcpToolCallPresentation(
   };
 }
 
+export const REPEATED_FAILURE_NATIVE_EVENT_TYPE = "repeated_failure";
+
+/** Visible "possible loop" notice for the failure that fired the repeated-failure guard (FAST-14). */
+export function projectRepeatedFailureActivity(
+  event: ProviderRuntimeEvent,
+  suspicion: { readonly turnId: TurnId; readonly signature: string; readonly count: number },
+  sessionSequence?: number,
+): OrchestrationThreadActivity {
+  const signature = suspicion.signature.slice(0, 12);
+  const message = `Possible loop: the same action failed ${suspicion.count} times with the same error (${signature}).`;
+  return {
+    id: EventId.makeUnsafe(`${event.eventId}:repeated-failure`),
+    createdAt: event.createdAt,
+    tone: "info",
+    kind: "runtime.warning",
+    summary: "Possible loop",
+    payload: {
+      message,
+      detail: message,
+      nativeEventType: REPEATED_FAILURE_NATIVE_EVENT_TYPE,
+      data: { count: suspicion.count, signature },
+    },
+    turnId: suspicion.turnId,
+    ...(typeof sessionSequence === "number" &&
+    Number.isInteger(sessionSequence) &&
+    sessionSequence >= 0
+      ? { sequence: sessionSequence }
+      : {}),
+  };
+}
+
 export function projectProviderRuntimeActivities(
   event: ProviderRuntimeEvent,
   sessionSequence?: number,

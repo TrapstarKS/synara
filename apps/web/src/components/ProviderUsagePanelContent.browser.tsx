@@ -1,12 +1,17 @@
 import "../index.css";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { page } from "vitest/browser";
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { render } from "vitest-browser-react";
 import type { ServerCodexResetCredits } from "@synara/contracts";
 
 import type { OpenUsageUsageLine } from "~/lib/openUsageRateLimits";
 import type { ProviderRateLimit } from "~/lib/rateLimits";
+import {
+  recordUsageReserve,
+  USAGE_RESERVE_MEMORY_STORAGE_KEY,
+  usageReserveKey,
+} from "~/lib/usageReserveMemory";
 import { ProviderUsagePanelContent } from "./ProviderUsagePanelContent";
 
 const APP_SETTINGS_STORAGE_KEY = "synara:app-settings:v1";
@@ -31,10 +36,10 @@ const usageLines: OpenUsageUsageLine[] = [
   { label: "24h", value: "942M tokens", subtitle: "191 recent sessions" },
 ];
 
-const mount = (props: { rateLimits?: ProviderRateLimit[] } = {}) =>
+const mount = (props: { rateLimits?: ProviderRateLimit[]; widthClassName?: string } = {}) =>
   render(
     <QueryClientProvider client={new QueryClient()}>
-      <div className="w-72 p-3">
+      <div className={`${props.widthClassName ?? "w-72"} p-3`}>
         <ProviderUsagePanelContent
           provider="codex"
           rateLimits={props.rateLimits ?? rateLimits}
@@ -48,6 +53,55 @@ const mount = (props: { rateLimits?: ProviderRateLimit[] } = {}) =>
 
 beforeEach(() => {
   localStorage.removeItem(APP_SETTINGS_STORAGE_KEY);
+  localStorage.removeItem(USAGE_RESERVE_MEMORY_STORAGE_KEY);
+});
+
+const LARGE_FONT_VARIABLES = ["--app-font-size-chat-meta", "--app-font-size-ui-sm"] as const;
+afterEach(() => {
+  for (const variable of LARGE_FONT_VARIABLES) {
+    document.documentElement.style.removeProperty(variable);
+  }
+});
+
+// Weekly window with 21h left: 87.5% of it has elapsed, so 87.5% used is on pace.
+const resetsAt = new Date(now + 21 * 60 * 60 * 1000).toISOString();
+const weeklyAt = (usedPercent: number): ProviderRateLimit[] => [
+  {
+    provider: "codex",
+    updatedAt: new Date(now).toISOString(),
+    usedPercent,
+    windowDurationMins: 7 * 24 * 60,
+    resetsAt,
+  },
+];
+
+describe("ProviderUsagePanelContent pace line", () => {
+  it("shows the deficit together with the reserve the window reached", async () => {
+    recordUsageReserve(usageReserveKey("codex", "Weekly", resetsAt), -3.2);
+    await mount({ rateLimits: weeklyAt(95) });
+    await expect.element(page.getByText("7.5% in deficit")).toBeVisible();
+    await expect.element(page.getByText("reached 3.2% in reserve")).toBeVisible();
+  });
+
+  it("shows only the reserve while the window is in reserve", async () => {
+    await mount({ rateLimits: weeklyAt(84) });
+    await expect.element(page.getByText("3.5% in reserve")).toBeVisible();
+    expect(page.getByText(/in deficit|reached/).elements()).toHaveLength(0);
+  });
+
+  it("never cuts the pace value with a large UI font on the 16rem card", async () => {
+    for (const variable of LARGE_FONT_VARIABLES) {
+      document.documentElement.style.setProperty(variable, "18px");
+    }
+    recordUsageReserve(usageReserveKey("codex", "Weekly", resetsAt), -12.3);
+    await mount({ rateLimits: weeklyAt(95), widthClassName: "w-[16rem]" });
+    await expect.element(page.getByText("reached 12.3% in reserve")).toBeVisible();
+    const value = document.querySelector<HTMLElement>("[data-usage-pace-value]");
+    expect(value).not.toBeNull();
+    for (const element of [value!, ...value!.querySelectorAll<HTMLElement>("span")]) {
+      expect(element.scrollWidth).toBeLessThanOrEqual(element.clientWidth);
+    }
+  });
 });
 
 describe("ProviderUsagePanelContent details", () => {

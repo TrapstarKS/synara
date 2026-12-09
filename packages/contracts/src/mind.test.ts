@@ -10,6 +10,7 @@ import {
   MIND_RECALL_QUERY_MAX_CHARS,
   MIND_RECALL_REQUEST_MAX_ITEMS,
   MindAffirmInput,
+  MindCreateInput,
   MindForgetInput,
   MindHistoryInput,
   MindHistoryResult,
@@ -274,6 +275,30 @@ describe("Mind contracts", () => {
         body: { _tag: "mind.profileSet", projectId: "project-1", text: "fact" },
       }),
     ).toBe(false);
+  });
+
+  it("routes the owner create method with bounded text and an optional type", () => {
+    expect(WS_METHODS.mindCreate).toBe("mind.create");
+    expect(
+      decodes(WebSocketRequest, {
+        id: "request-1",
+        body: { _tag: "mind.create", projectId: "project-1", text: "fact" },
+      }),
+    ).toBe(true);
+    expect(
+      decodes(MindCreateInput, { projectId: "project-1", text: "fact", type: "decision" }),
+    ).toBe(true);
+    expect(decodes(MindCreateInput, { projectId: "project-1", text: "" })).toBe(false);
+    expect(
+      decodes(MindCreateInput, {
+        projectId: "project-1",
+        text: "x".repeat(MIND_MEMORY_TEXT_MAX_CHARS + 1),
+      }),
+    ).toBe(false);
+    expect(decodes(MindCreateInput, { projectId: "project-1", text: "fact", type: "note" })).toBe(
+      false,
+    );
+    expect(decodes(MindCreateInput, { text: "fact" })).toBe(false);
   });
 
   it("bounds update text and history entries, with an optional type change", () => {

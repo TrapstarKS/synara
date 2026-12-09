@@ -225,7 +225,7 @@ test(
           },
         );
         request.on("error", reject);
-        request.end(JSON.stringify(data));
+        request.end(method === "GET" ? undefined : JSON.stringify(data));
       });
     const post = (path, data, cookie, headers = {}) =>
       fetch(base + path, {
@@ -245,6 +245,38 @@ test(
     assert.equal(paired.status, 200, output);
     assert.match(paired.headers.get("set-cookie"), /HttpOnly; Secure; SameSite=Strict/);
     const cookie = paired.headers.get("set-cookie").split(";")[0];
+    // A computer's bridge session gets "may update this machine" only through
+    // the admin socket; revoking the computer drops it.
+    const bridgePair = await admin("/pair");
+    const bridgePaired = await post("/mobile/api/pair", {
+      code: new URLSearchParams(new URL(bridgePair.url).hash.slice(1)).get("pair"),
+      name: "Hub PC",
+      bridge: true,
+    });
+    const bridgeCookie = bridgePaired.headers
+      .getSetCookie()
+      .find((entry) => entry.startsWith("synara-bridge="))
+      .split(";")[0];
+    const bridgeDevice = (await admin("/devices", {}, "GET")).devices.find(
+      (entry) => entry.kind === "peer",
+    );
+    assert.equal(bridgeDevice.name, "Hub PC");
+    assert.equal(bridgeDevice.maintenanceGrant, null);
+    const grantQuery = `/maintenance-grant?id=${bridgeDevice.id}`;
+    assert.equal((await admin(grantQuery, {}, "GET")).granted, false);
+    for (const path of ["/maintenance-grant/grant", "/mobile/api/maintenance-grant/grant"])
+      assert.notEqual((await post(path, { id: bridgeDevice.id }, bridgeCookie)).status, 200);
+    assert.equal((await admin(grantQuery, {}, "GET")).granted, false);
+    const unknownGrant = await admin("/maintenance-grant/grant", { id: "missing" });
+    assert.equal(unknownGrant.status, 404);
+    const granted = await admin("/maintenance-grant/grant", { id: bridgeDevice.id });
+    assert.equal(granted.grant.grantedBy, "local");
+    assert.equal((await admin(grantQuery, {}, "GET")).granted, true);
+    await admin("/maintenance-grant/revoke", { id: bridgeDevice.id });
+    assert.equal((await admin(grantQuery, {}, "GET")).granted, false);
+    await admin("/maintenance-grant/grant", { id: bridgeDevice.id, grantedBy: "owner-device" });
+    assert.equal((await post("/mobile/api/peer/self-revoke", {}, bridgeCookie)).status, 200);
+    assert.equal((await admin(grantQuery, {}, "GET")).granted, false);
     const readStatus = (value = cookie) =>
       fetch(base + "/mobile/api/status", { headers: { Cookie: value } }).then((response) =>
         response.json(),

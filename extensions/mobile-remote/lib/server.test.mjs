@@ -4,9 +4,10 @@ import http from "node:http";
 import net from "node:net";
 import { once } from "node:events";
 import { spawn } from "node:child_process";
-import { rm, stat, readFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { rm, stat, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { WebSocketServer, WebSocket } from "ws";
 import { validatePreferences, validateSubscription } from "./store.mjs";
 import { adminAddress } from "./admin.mjs";
@@ -230,6 +231,24 @@ test(
     const saved = JSON.parse(await readFile(join(directory, "state.json"), "utf8"));
     assert.deepEqual(saved.devices[0].preferences, preferences);
     assert.equal(saved.devices[0].kind, "phone");
+    // peer pairing issues a bridge credential: a second, `kind: peer` session.
+    const bridgeLink = await admin("/pair");
+    const bridgeCode = new URLSearchParams(new URL(bridgeLink.url).hash.slice(1)).get("pair");
+    const computer = await post("/mobile/api/pair", { code: bridgeCode, bridge: true });
+    assert.equal(computer.status, 200);
+    const issued = computer.headers.getSetCookie();
+    assert.match(issued[0], /^synara-mobile=/);
+    assert.match(issued[1], /^synara-bridge=[^;]+; Path=\/mobile\/peer; HttpOnly; Secure/);
+    const withBridge = JSON.parse(await readFile(join(directory, "state.json"), "utf8"));
+    assert.deepEqual(
+      withBridge.devices.slice(-2).map((device) => device.kind),
+      ["phone", "peer"],
+    );
+    const bridgeCookieValue = issued[1].split(";")[0];
+    const bridgeStatus = await (
+      await fetch(base + "/mobile/api/status", { headers: { Cookie: bridgeCookieValue } })
+    ).json();
+    assert.notEqual(bridgeStatus.paired, true);
     if (process.platform !== "win32") {
       assert.equal((await stat(join(directory, "state.json"))).mode & 0o777, 0o600);
       assert.equal((await stat(join(directory, "admin.sock"))).mode & 0o777, 0o600);
@@ -402,7 +421,8 @@ test(
         .paired,
       false,
     );
-    assert.equal((await admin("/devices", "GET")).devices.length, 0);
+    // Only the computer's phone and bridge sessions remain.
+    assert.equal((await admin("/devices", "GET")).devices.length, 2);
     const nextPair = await admin("/pair");
     const nextCode = new URLSearchParams(new URL(nextPair.url).hash.slice(1)).get("pair");
     const nextResponse = await post("/mobile/api/pair", {
@@ -425,9 +445,542 @@ test(
       }),
     );
     await enteredHandshake;
-    const [{ id: nextId }] = (await admin("/devices", "GET")).devices;
+    const { id: nextId } = (await admin("/devices", "GET")).devices.find(
+      (device) => device.name === "Pending handshake",
+    );
     await admin("/revoke", "POST", { id: nextId });
     releaseUpgrade();
     assert.equal(await rejected, 403, "revocation wins over an in-flight upstream handshake");
+  },
+);
+
+// A companion whose tailnet holds one hub computer that confirms every nonce.
+async function startTailnetCompanion(t, seed) {
+  const directory = createPrivateFixtureDirectory("synara-mobile-tailnet-pair-");
+  if (seed)
+    await writeFile(
+      join(directory, "state.json"),
+      JSON.stringify({ version: 1, devices: [], outbox: [], checkpoint: null, ...seed }),
+    );
+  const hubName = "hub.example.ts.net";
+  let verifications = 0;
+  const verifier = http.createServer((req, res) => {
+    verifications += 1;
+    res.writeHead(req.url === "/mobile/api/peer-verify" ? 200 : 404).end("{}");
+  });
+  verifier.listen(0, "127.0.0.1");
+  await once(verifier, "listening");
+  // Fake `tailscale status` and route the hub's HTTPS name to the local verifier.
+  const hook = join(directory, "tailnet-hook.mjs");
+  await writeFile(
+    hook,
+    `
+import childProcess from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
+const original = childProcess.execFile;
+childProcess.execFile = function (command, args, options, callback) {
+  if (!String(command).toLowerCase().includes("tailscale")) return original(command, args, options, callback);
+  callback(null, JSON.stringify({
+    BackendState: "Running",
+    Self: { DNSName: "pc.example.ts.net.", Online: true, UserID: 1 },
+    User: { 1: { LoginName: "owner@example.test" } },
+    Peer: { a: { DNSName: "${hubName}.", HostName: "hub", Online: true, UserID: 1, OS: "macOS" } },
+  }));
+  return { kill() {} };
+};
+syncBuiltinESMExports();
+const realFetch = globalThis.fetch;
+globalThis.fetch = (input, init) => {
+  const url = new URL(input);
+  if (url.hostname === "${hubName}") url.href = "http://127.0.0.1:${verifier.address().port}" + url.pathname;
+  return realFetch(url, { ...init, redirect: "manual" });
+};
+`,
+  );
+  const reservation = http.createServer();
+  reservation.listen(0, "127.0.0.1");
+  await once(reservation, "listening");
+  const port = reservation.address().port;
+  await new Promise((r) => reservation.close(r));
+  const origin = "https://mobile.test:8443";
+  const child = spawn(
+    process.execPath,
+    [
+      "--import",
+      pathToFileURL(hook).href,
+      fileURLToPath(new URL("../server.mjs", import.meta.url)),
+    ],
+    {
+      env: {
+        ...process.env,
+        SYNARA_MOBILE_HOME: directory,
+        SYNARA_MOBILE_ORIGIN: origin,
+        SYNARA_MOBILE_UPSTREAM: "http://127.0.0.1:9",
+        SYNARA_MOBILE_UPSTREAM_TOKEN: "desktop-secret",
+        SYNARA_MOBILE_PORT: String(port),
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    },
+  );
+  let output = "";
+  child.stdout.on("data", (data) => (output += data));
+  child.stderr.on("data", (data) => (output += data));
+  t.after(async () => {
+    child.kill("SIGTERM");
+    if (child.exitCode === null) await once(child, "exit");
+    await new Promise((r) => verifier.close(r));
+    await rm(directory, { recursive: true, force: true });
+  });
+  const base = `http://127.0.0.1:${port}`;
+  let ready = false;
+  for (let i = 0; i < 400 && !ready; i++) {
+    if (child.exitCode !== null) assert.fail(output);
+    try {
+      ready = (await fetch(base + "/mobile/api/status")).ok;
+    } catch {}
+    if (!ready) await new Promise((r) => setTimeout(r, 25));
+  }
+  assert.equal(ready, true, output);
+  const pair = (login, body) =>
+    fetch(base + "/mobile/api/peer-pair", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: origin,
+        "Tailscale-User-Login": login,
+      },
+      body: JSON.stringify({ origin: `https://${hubName}:8443`, nonce: "n", name: "Hub", ...body }),
+    });
+  const readState = async () => JSON.parse(await readFile(join(directory, "state.json"), "utf8"));
+  function admin(path, method = "POST", data = {}) {
+    return new Promise((resolve, reject) => {
+      const req = http.request({ socketPath: adminAddress(directory), path, method }, (res) => {
+        let raw = "";
+        res.on("data", (chunk) => (raw += chunk));
+        res.on("end", () => resolve({ status: res.statusCode, body: JSON.parse(raw) }));
+      });
+      req.on("error", reject);
+      req.end(method === "GET" ? undefined : JSON.stringify(data));
+    });
+  }
+  return {
+    base,
+    origin,
+    hubName,
+    output: () => output,
+    child,
+    pair,
+    readState,
+    admin,
+    verifications: () => verifications,
+  };
+}
+
+test("tailnet peer-pair records a pending request", { timeout: 20_000 }, async (t) => {
+  const { hubName, output, pair, readState, verifications } = await startTailnetCompanion(t);
+
+  assert.equal((await pair("someone@example.test")).status, 403);
+  assert.equal(verifications(), 0);
+  const pending = await pair("owner@example.test", { kind: "owner" });
+  assert.equal(pending.status, 202, output());
+  assert.deepEqual(await pending.json(), { pending: true });
+  assert.equal(pending.headers.getSetCookie().length, 0, "a pending request carries no token");
+  // Asking again refreshes the one request instead of piling them up.
+  assert.equal((await pair("owner@example.test")).status, 202);
+  const state = await readState();
+  assert.equal(state.devices.length, 0, "no device without the owner's action");
+  assert.equal(state.pendingPeers.length, 1);
+  const [request] = state.pendingPeers;
+  assert.equal(request.hubOrigin, `https://${hubName}:8443`);
+  assert.ok(request.expiresAt > Date.now() && request.expiresAt <= Date.now() + 10 * 60_000);
+  assert.equal(JSON.stringify(request).includes("token"), false);
+});
+
+test(
+  "admin accepts pending peer",
+  { timeout: 20_000, skip: process.platform === "win32" && "admin pipe needs the token" },
+  async (t) => {
+    const { hubName, pair, readState, admin, verifications } = await startTailnetCompanion(t);
+    const hubOrigin = `https://${hubName}:8443`;
+    assert.equal((await pair("owner@example.test")).status, 202);
+    const listed = await admin("/peer-requests", "GET");
+    assert.equal(listed.status, 200);
+    assert.equal(listed.body.requests.length, 1);
+    const [request] = listed.body.requests;
+    assert.equal(request.origin, hubOrigin);
+    assert.equal(request.accepted, false);
+
+    assert.equal((await admin("/peer-requests/accept", "POST", { id: "nope" })).status, 404);
+    assert.equal((await admin("/peer-requests/accept", "POST", { id: request.id })).status, 200);
+    assert.equal((await readState()).devices.length, 0, "credentials wait for the verified retry");
+    const accepted = await pair("owner@example.test");
+    assert.equal(accepted.status, 200);
+    const cookies = accepted.headers.getSetCookie().map((entry) => entry.split("=")[0]);
+    assert.deepEqual(cookies.toSorted(), ["synara-bridge", "synara-mobile"]);
+    let state = await readState();
+    assert.deepEqual(state.devices.map((device) => device.kind).toSorted(), ["peer", "phone"]);
+    assert.ok(state.devices.every((device) => device.hubOrigin === hubOrigin));
+    assert.equal(state.pendingPeers.length, 0, "an acceptance is redeemed once");
+    assert.equal(JSON.stringify(state.pendingPeers).includes("token"), false);
+
+    // Declining tombstones the computer: its next attempt is refused, not re-queued.
+    assert.equal((await pair("owner@example.test")).status, 202);
+    const [next] = (await admin("/peer-requests", "GET")).body.requests;
+    assert.notEqual(next.id, request.id);
+    assert.equal((await admin("/peer-requests/decline", "POST", { id: next.id })).status, 200);
+    assert.equal((await admin("/peer-requests/accept", "POST", { id: next.id })).status, 404);
+    state = await readState();
+    assert.equal(state.pendingPeers.length, 0);
+    assert.equal(state.devices.length, 2, "declining leaves existing sessions alone");
+    assert.deepEqual(
+      state.tombstones.map(({ origin, reason }) => ({ origin, reason })),
+      [{ origin: hubOrigin, reason: "declined" }],
+    );
+    const before = verifications();
+    assert.equal((await pair("owner@example.test")).status, 403);
+    assert.equal(verifications(), before, "a tombstoned computer is refused before any callback");
+    assert.equal((await readState()).pendingPeers.length, 0);
+  },
+);
+
+test(
+  "self-revoke closes peer sessions",
+  { timeout: 30_000, skip: process.platform === "win32" && "admin pipe needs the token" },
+  async (t) => {
+    const remote = await startTailnetCompanion(t);
+    const local = await startTailnetCompanion(t);
+    const code = async () =>
+      new URLSearchParams(new URL((await remote.admin("/pair")).body.url).hash.slice(1)).get(
+        "pair",
+      );
+    const post = (path, cookie, data = {}) =>
+      fetch(remote.base + path, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: remote.origin, Cookie: cookie },
+        body: JSON.stringify(data),
+      });
+    // An unrelated phone keeps its session through the computer's removal.
+    const phone = await post("/mobile/api/pair", "", { code: await code() });
+    const phoneCookie = phone.headers.getSetCookie()[0].split(";")[0];
+    const added = await local.admin("/peers", "POST", {
+      name: "Remote",
+      link: `${remote.base}/mobile#pair=${await code()}`,
+    });
+    assert.equal(added.status, 200, local.output());
+    const [peer] = (await local.readState()).peers;
+    assert.ok(peer.token && peer.bridgeToken);
+    const sessions = (await remote.readState()).devices.slice(1);
+    assert.deepEqual(
+      sessions.map((device) => device.kind),
+      ["phone", "peer"],
+    );
+    assert.equal(sessions[1].phoneId, sessions[0].id);
+    // Only the bridge credential may ask.
+    assert.equal(
+      (await post("/mobile/api/peer/self-revoke", `synara-bridge=${peer.token}`)).status,
+      401,
+    );
+    const ws = new WebSocket(remote.base.replace("http:", "ws:") + "/mobile/events", {
+      headers: { Cookie: `synara-mobile=${peer.token}`, Origin: remote.origin },
+    });
+    await once(ws, "open");
+    const closed = once(ws, "close");
+
+    const removed = await local.admin("/peers/remove", "POST", { id: peer.id });
+    assert.deepEqual(removed.body, { ok: true, revoked: true });
+    assert.equal((await closed)[0], 1008);
+    const localState = await local.readState();
+    assert.equal(localState.peers.length, 0);
+    assert.deepEqual(
+      localState.tombstones.map(({ origin, reason, bridgeToken }) => ({
+        origin,
+        reason,
+        bridgeToken,
+      })),
+      [{ origin: remote.base, reason: "removed", bridgeToken: undefined }],
+      "a revoked removal owes nothing",
+    );
+    const left = (await remote.readState()).devices;
+    assert.deepEqual(
+      left.map((device) => device.kind),
+      ["phone"],
+    );
+    assert.equal(
+      (await post("/mobile/api/unsubscribe", `synara-mobile=${peer.token}`)).status,
+      401,
+    );
+    assert.equal(
+      (await post("/mobile/api/peer/self-revoke", `synara-bridge=${peer.bridgeToken}`)).status,
+      401,
+    );
+    assert.equal((await post("/mobile/api/unsubscribe", phoneCookie)).status, 200);
+  },
+);
+
+test(
+  "removing an offline computer keeps its revoke owed in the tombstone",
+  { timeout: 30_000, skip: process.platform === "win32" && "admin pipe needs the token" },
+  async (t) => {
+    const remote = await startTailnetCompanion(t);
+    const local = await startTailnetCompanion(t);
+    const code = new URLSearchParams(
+      new URL((await remote.admin("/pair")).body.url).hash.slice(1),
+    ).get("pair");
+    const added = await local.admin("/peers", "POST", {
+      name: "Remote",
+      link: `${remote.base}/mobile#pair=${code}`,
+    });
+    assert.equal(added.status, 200, local.output());
+    const [peer] = (await local.readState()).peers;
+    remote.child.kill("SIGTERM");
+    await once(remote.child, "exit");
+
+    const removed = await local.admin("/peers/remove", "POST", { id: peer.id });
+    assert.deepEqual(removed.body, { ok: true, revoked: false });
+    const state = await local.readState();
+    assert.equal(state.peers.length, 0);
+    assert.equal(state.tombstones.length, 1);
+    assert.equal(state.tombstones[0].origin, remote.base);
+    assert.equal(state.tombstones[0].bridgeToken, peer.bridgeToken, "retried once it is back");
+  },
+);
+
+test("threads endpoint aggregates peers", { timeout: 20_000 }, async (t) => {
+  const directory = createPrivateFixtureDirectory("synara-mobile-threads-");
+  const peerToken = "peer-device-fixture";
+  const peerRequests = [];
+  const peerServer = http.createServer((req, res) => {
+    peerRequests.push({ url: req.url, cookie: req.headers.cookie });
+    if (
+      !req.url.startsWith("/mobile/api/threads") ||
+      req.headers.cookie !== `synara-mobile=${peerToken}`
+    ) {
+      res.writeHead(401).end();
+      return;
+    }
+    res.setHeader("Content-Type", "application/json");
+    res.end(
+      JSON.stringify({
+        threads: [
+          {
+            id: "t-peer",
+            title: "Peer task",
+            projectId: "p-peer",
+            project: "Peer project",
+            state: "running",
+            approval: true,
+            input: false,
+            updatedAt: "2026-12-08T12:00:00.000Z",
+            transcript: "must not be relayed",
+          },
+          { id: 42, updatedAt: "2026-12-08T12:00:00.000Z" },
+        ],
+      }),
+    );
+  });
+  const peerSockets = new WebSocketServer({ noServer: true });
+  peerServer.on("upgrade", (req, socket, head) => {
+    if (req.url !== "/mobile/events" || req.headers.cookie !== `synara-mobile=${peerToken}`)
+      return socket.destroy();
+    peerSockets.handleUpgrade(req, socket, head, () => {});
+  });
+  peerServer.listen(0, "127.0.0.1");
+  await once(peerServer, "listening");
+  const peerOrigin = `http://127.0.0.1:${peerServer.address().port}`;
+  const reservation = http.createServer().listen(0, "127.0.0.1");
+  await once(reservation, "listening");
+  const port = reservation.address().port;
+  await new Promise((r) => reservation.close(r));
+  const token = "phone-device-fixture";
+  const { writeFileSync } = await import("node:fs");
+  const { hash } = await import("./store.mjs");
+  writeFileSync(
+    join(directory, "state.json"),
+    JSON.stringify({
+      version: 1,
+      devices: [
+        {
+          id: "phone",
+          tokenHash: hash(token),
+          name: "Phone",
+          expiresAt: Date.now() + 86400_000,
+          preferences: { completed: true, failed: true, approval: true, input: true },
+        },
+      ],
+      outbox: [],
+      peers: [{ id: "peer-1", name: "Windows fixture", origin: peerOrigin, token: peerToken }],
+      checkpoint: {
+        version: 1,
+        scope: peerOrigin,
+        initialized: true,
+        startedAt: "2026-12-08T00:00:00.000Z",
+        seen: [],
+        threads: ["t-local", "t-archived"].map((id) => ({
+          id,
+          title: "Local task",
+          projectId: "p-local",
+          turn: "turn-1",
+          state: "completed",
+          approval: false,
+          input: false,
+          archived: id === "t-archived",
+          updatedAt: "2026-12-08T13:00:00.000Z",
+        })),
+      },
+    }),
+    { mode: 0o600 },
+  );
+  const origin = "https://mobile.test:8443";
+  const child = spawn(
+    process.execPath,
+    [fileURLToPath(new URL("../server.mjs", import.meta.url))],
+    {
+      env: {
+        ...process.env,
+        SYNARA_MOBILE_HOME: directory,
+        SYNARA_MOBILE_ORIGIN: origin,
+        SYNARA_MOBILE_NAME: "Mac fixture",
+        // The peer fixture refuses the shell socket, so local threads come from the checkpoint.
+        SYNARA_MOBILE_UPSTREAM: peerOrigin,
+        SYNARA_MOBILE_PORT: String(port),
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    },
+  );
+  let output = "";
+  child.stdout.on("data", (data) => (output += data));
+  child.stderr.on("data", (data) => (output += data));
+  t.after(async () => {
+    child.kill("SIGTERM");
+    if (child.exitCode === null) await once(child, "exit");
+    for (const ws of peerSockets.clients) ws.terminate();
+    peerSockets.close();
+    peerServer.closeAllConnections();
+    await new Promise((r) => peerServer.close(r));
+    await rm(directory, { recursive: true, force: true });
+  });
+  const url = `http://127.0.0.1:${port}/mobile/api/threads`;
+  let response;
+  for (let i = 0; i < 400; i++) {
+    if (child.exitCode !== null) assert.fail(output);
+    try {
+      response = await fetch(url, { headers: { Cookie: `synara-mobile=${token}` } });
+      const { threads } = await response.clone().json();
+      if (threads.some((thread) => thread.computerId === "peer-1")) break;
+    } catch {}
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  assert.equal((await fetch(url)).status, 401, "requires an authenticated device");
+  assert.deepEqual((await response.json()).threads, [
+    {
+      id: "t-local",
+      title: "Local task",
+      projectId: "p-local",
+      project: null,
+      state: "completed",
+      approval: false,
+      input: false,
+      updatedAt: "2026-12-08T13:00:00.000Z",
+      computerId: "local",
+      computer: "Mac fixture",
+      url: "/mobile/host/local?to=%2Ft-local",
+    },
+    {
+      id: "t-peer",
+      title: "Peer task",
+      projectId: "p-peer",
+      project: "Peer project",
+      state: "running",
+      approval: true,
+      input: false,
+      updatedAt: "2026-12-08T12:00:00.000Z",
+      computerId: "peer-1",
+      computer: "Windows fixture",
+      url: "/mobile/host/peer-1?to=%2Ft-peer",
+    },
+  ]);
+  const peerCall = peerRequests.find((request) => request.url.startsWith("/mobile/api/threads"));
+  assert.equal(peerCall.url, "/mobile/api/threads?scope=local", "peers answer for themselves only");
+  assert.equal(peerCall.cookie, `synara-mobile=${peerToken}`, "uses the hub's device session");
+  const scoped = await fetch(`${url}?scope=local`, {
+    headers: { Cookie: `synara-mobile=${token}` },
+  });
+  assert.deepEqual(
+    (await scoped.json()).threads.map((thread) => thread.id),
+    ["t-local"],
+  );
+});
+test(
+  "expired peer is not renewed silently",
+  { timeout: 30_000, skip: process.platform === "win32" && "admin pipe needs the token" },
+  async (t) => {
+    const token = "fixture-expiring-session";
+    const remote = await startTailnetCompanion(t, {
+      devices: [
+        {
+          id: "hub-phone",
+          tokenHash: createHash("sha256").update(token).digest("hex"),
+          kind: "phone",
+          name: "Hub",
+          expiresAt: Date.now() + 1500,
+          preferences: { completed: true, failed: true, approval: true, input: true },
+        },
+      ],
+    });
+    const handshake = (cookie) =>
+      new Promise((resolve, reject) => {
+        const ws = new WebSocket(remote.base.replace("http:", "ws:") + "/mobile/events", {
+          headers: { Cookie: `synara-mobile=${cookie}`, Origin: remote.origin },
+        });
+        ws.on("open", () => {
+          ws.terminate();
+          resolve({ status: 101 });
+        });
+        ws.on("unexpected-response", (request, response) => {
+          let raw = "";
+          response.on("data", (chunk) => (raw += chunk));
+          response.on("end", () => {
+            request.destroy();
+            resolve({ status: response.statusCode, body: raw });
+          });
+        });
+        ws.on("error", reject);
+      });
+    let expired;
+    for (let i = 0; i < 100; i++) {
+      expired = await handshake(token);
+      if (expired.status !== 101) break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    // The issuer tells an expired session (401) from an unknown one (403).
+    assert.deepEqual(expired, { status: 401, body: '{"reason":"expired"}' });
+    assert.equal((await handshake("never-issued")).status, 403);
+
+    // The computer holding that session marks it expired and stops there.
+    const local = await startTailnetCompanion(t, {
+      peers: [
+        {
+          id: "remote",
+          name: "Remote",
+          origin: remote.base,
+          token,
+          expiresAt: Date.now() + 86400_000,
+        },
+      ],
+    });
+    let listed;
+    for (let i = 0; i < 100; i++) {
+      listed = (await local.admin("/peers", "GET")).body.peers[0];
+      if (listed.expired) break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    assert.equal(listed.expired, true, local.output());
+    assert.equal(listed.online, false);
+    const [peer] = (await local.readState()).peers;
+    assert.equal(peer.token, token, "no new session without the owner");
+    assert.equal((await remote.readState()).pendingPeers, undefined, "no renewal request sent");
+    // Off the tailnet, renewing means a new owner code.
+    assert.equal((await local.admin("/peers/renew", "POST", { id: "remote" })).status, 409);
+    assert.equal((await local.admin("/peers/renew", "POST", { id: "nope" })).status, 404);
   },
 );

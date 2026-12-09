@@ -724,5 +724,23 @@ export function makeProjectImportHandlers(options: ProjectImportRouteOptions) {
         } satisfies ImportProjectResult;
       }),
     );
-  return { listProjectImports, importProject, loadProjectImportHistory };
+  // One native session by its provider id, through the same catalog, origin bookkeeping
+  // and dedupe as importProject (live CLI sessions, D9). The catalog decides the project.
+  const importNativeSession = (input: {
+    readonly provider: ProjectImportProvider;
+    readonly externalId: string;
+  }) =>
+    Effect.gen(function* () {
+      yield* listProjectImports({ providers: [input.provider] });
+      const match = [...sessions.values()].find(
+        ({ session }) => session.provider === input.provider && session.id === input.externalId,
+      );
+      if (!match)
+        return yield* new ProjectImportError({
+          message: "This conversation is not in the provider's history yet. Try again shortly.",
+        });
+      return yield* importProject({ projectKey: match.projectKey, threadKey: match.session.key });
+    });
+
+  return { listProjectImports, importProject, importNativeSession, loadProjectImportHistory };
 }

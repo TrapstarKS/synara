@@ -733,6 +733,9 @@ const makeOrchestrationProjectionPipeline = Effect.gen(function* () {
               ...(event.payload.autoArchiveDisabledAt !== undefined
                 ? { autoArchiveDisabledAt: event.payload.autoArchiveDisabledAt }
                 : {}),
+              ...(event.payload.trapFastMode !== undefined
+                ? { trapFastMode: event.payload.trapFastMode }
+                : {}),
               ...(event.payload.usageLimitRecoverySource !== undefined
                 ? { usageLimitRecoverySource: event.payload.usageLimitRecoverySource }
                 : {}),

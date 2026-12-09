@@ -11,14 +11,21 @@ import {
   type SynaraAwaitThreadsResult,
 } from "@synara/contracts";
 import { Effect, Option, Schema } from "effect";
+import * as SqlClient from "effect/unstable/sql/SqlClient";
 
 import type { OrchestrationEngineShape } from "../orchestration/Services/OrchestrationEngine.ts";
 import type { ProjectionSnapshotQueryShape } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { makeThreadAwaitGuard, THREAD_AWAIT_DEFERRED } from "../orchestration/threadAwaitGuard.ts";
 import type { ProjectionTurnRepositoryShape } from "../persistence/Services/ProjectionTurns.ts";
-import { makeAwaitRepository, type GatewayWaitRow } from "./awaitRepository.ts";
+import {
+  awaitIsAuto,
+  awaitUntilAny,
+  makeAwaitRepository,
+  type GatewayWaitRow,
+} from "./awaitRepository.ts";
 import type { CompletionRepository } from "./completionRepository.ts";
 import { canonicalJson, gatewayIsoNow, stableGatewayDigest } from "./creationUtils.ts";
+import { makeNoticeRepository } from "./noticeRepository.ts";
 import {
   makePinnedThreadResultReader,
   makeThreadTargetPinner,
@@ -36,6 +43,9 @@ import {
   type ToolEntry,
 } from "./toolRuntime.ts";
 
+const USER_WROTE_AFTER_NOTICE =
+  "The user wrote after you registered this wait, so check whether these results still fit the user's latest message.";
+
 interface WaitTarget {
   readonly pin: PinnedThreadTarget;
   readonly result: SynaraWaitedThreadResult | null;
@@ -46,8 +56,8 @@ const decodeTargets = Schema.decodeUnknownEffect(
     Schema.Array(
       Schema.Struct({
         pin: Schema.Struct({
-          threadId: Schema.String,
-          runId: Schema.NullOr(Schema.String),
+          threadId: ThreadId,
+          runId: Schema.NullOr(TurnId),
           messageId: Schema.NullOr(Schema.String),
         }),
         result: Schema.NullOr(SynaraWaitedThreadResult),
@@ -56,23 +66,10 @@ const decodeTargets = Schema.decodeUnknownEffect(
   ),
 );
 
-/** Wait rows store the canonical request; "any" waits resume on the first finished target. */
-export const awaitUntilAny = (requestJson: string): boolean => {
-  try {
-    return (JSON.parse(requestJson) as { until?: unknown }).until === "any";
-  } catch {
-    return false;
-  }
-};
+export { awaitIsAuto, awaitUntilAny };
 
-/** Implicit orchestrator waits armed by Synara for the children a thread created. */
-export const awaitIsAuto = (requestJson: string): boolean => {
-  try {
-    return (JSON.parse(requestJson) as { auto?: unknown }).auto === true;
-  } catch {
-    return false;
-  }
-};
+/** Notice kind for children the turn's wait could not hold (over 20, or an explicit wait, D21). */
+export const AUTO_ARM_UNARMED_NOTICE = "auto-arm-unarmed";
 
 interface OrchestratorChildCandidate {
   readonly id: string;
@@ -113,10 +110,19 @@ export const awaitTargetsReady = (
     ? targets.some((target) => target.result !== null)
     : targets.every((target) => target.result !== null);
 
-const preconditionFor = (row: GatewayWaitRow) => ({
+/** Row ids are decoded, never branded unchecked: a malformed row fails instead of throwing. */
+const decodeWaitCaller = Schema.decodeUnknownEffect(
+  Schema.Struct({ callerThreadId: ThreadId, callerTurnId: TurnId }),
+);
+
+/** Decode failures a wait row may accumulate before it is quarantined. */
+export const MAX_WAIT_DELIVERY_ATTEMPTS = 5;
+
+const preconditionFor = (row: GatewayWaitRow, sourceTurnId: TurnId) => ({
   waitId: row.waitId,
-  sourceTurnId: TurnId.makeUnsafe(row.callerTurnId),
+  sourceTurnId,
   registeredSequence: row.registeredSequence,
+  ...(row.anchorTurnId ? { anchorTurnId: TurnId.makeUnsafe(row.anchorTurnId) } : {}),
 });
 
 export const makeAwaitRegistration = (input: {
@@ -126,13 +132,15 @@ export const makeAwaitRegistration = (input: {
   Effect.gen(function* () {
     const repository = yield* makeAwaitRepository;
     const activity = (row: GatewayWaitRow, cancelledReason?: string) =>
-      input.orchestrationEngine
-        .dispatch({
+      Effect.gen(function* () {
+        const { callerThreadId, callerTurnId } = yield* decodeWaitCaller(row);
+        const targets = yield* decodeTargets(row.targetsJson);
+        return yield* input.orchestrationEngine.dispatch({
           type: "thread.activity.append",
           commandId: CommandId.makeUnsafe(
             `${row.waitId}:${cancelledReason ? "cancelled" : `registered:${stableGatewayDigest(row.targetsJson)}`}`,
           ),
-          threadId: ThreadId.makeUnsafe(row.callerThreadId),
+          threadId: callerThreadId,
           requireUnarchived: true,
           activity: {
             id: EventId.makeUnsafe(
@@ -143,26 +151,20 @@ export const makeAwaitRegistration = (input: {
             summary: cancelledReason ? "Thread wait cancelled" : "Waiting for thread results",
             payload: {
               waitId: row.waitId,
-              threadIds: [
-                ...new Set(
-                  (JSON.parse(row.targetsJson) as WaitTarget[]).map(
-                    (target) => target.pin.threadId,
-                  ),
-                ),
-              ],
+              threadIds: [...new Set(targets.map((target) => target.pin.threadId))],
               detail:
                 cancelledReason ??
                 "This thread will continue automatically with the results after its current response finishes.",
             },
-            turnId: TurnId.makeUnsafe(row.callerTurnId),
+            turnId: callerTurnId,
             createdAt: row.createdAt,
           },
           createdAt: row.createdAt,
-        })
-        .pipe(
-          Effect.catch(() => Effect.void),
-          Effect.asVoid,
-        );
+        });
+      }).pipe(
+        Effect.catch(() => Effect.void),
+        Effect.asVoid,
+      );
 
     const prepareRegistration = (context: ToolContext) =>
       Effect.gen(function* () {
@@ -243,7 +245,9 @@ export const makeAwaitThreads = (input: {
   };
 }) =>
   Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
     const repository = yield* makeAwaitRepository;
+    const notices = yield* makeNoticeRepository;
     const { activity } = yield* makeAwaitRegistration(input);
     const guard = yield* makeThreadAwaitGuard;
     const readResult = yield* makePinnedThreadResultReader({
@@ -259,7 +263,7 @@ export const makeAwaitThreads = (input: {
       definition: {
         name: "synara_await_threads",
         description:
-          "Wait durably for 1–20 Synara thread results and automatically continue this calling thread once every pinned run finishes. Returns immediately; finish your current response when independent work is done. Synara sends one follow-up here with the results, so the user does not need to say continue. Prefer this after delegating work when you will need its results. Pins each current run or queued message; optional runIds select exact runs. Set until=any when orchestrating many threads: Synara continues this thread as soon as the first target finishes (the results list the rest as pending), so you can react and register a new wait for the remaining ones. Repeating the same call in this turn reuses its wait; different targets require a new turn. Stop, archive, deletion, or a new message here cancels the wait. This does not interrupt the target threads or authorize new work. For a short read-only status check use synara_wait_for_threads.",
+          "Waits durably for the results of 1–20 Synara threads and resumes this thread with them once they finish. Returns at once: end your response when independent work is done. A new message here does not cancel the wait. Stopping, archiving, or deleting this thread cancels it, and Synara then tells you once. Pins each current run or queued message; runIds select exact runs. The call neither interrupts the targets nor authorizes new work. Repeating the same call in this turn returns the same wait.",
         inputSchema: {
           type: "object",
           properties: {
@@ -393,7 +397,8 @@ export const makeAwaitThreads = (input: {
               pinTarget({ threadId, runId: request.runIds?.[index] ?? null }),
             );
             yield* context.assertCallerTurnActive();
-            row = yield* repository.reserve({
+            // D6: a call in a new turn joins the thread's active wait instead of adding a second one.
+            row = yield* repository.reserveOrJoinActive({
               waitId: `gateway-await:${stableGatewayDigest({ threadId: caller.id, callerTurnId })}`,
               callerThreadId: caller.id,
               callerTurnId,
@@ -414,7 +419,7 @@ export const makeAwaitThreads = (input: {
             threadIds: request.threadIds,
             instruction:
               row.state === "waiting"
-                ? "Wait registered. Finish your current response when independent work is done. Synara will continue this thread once with every result. Do not poll or ask the user to resume you."
+                ? "Wait registered. End your response when independent work is done. Synara resumes this thread with the results and will tell you if a thread is blocked on the user. Do not poll the targets or ask the user to resume you."
                 : `This wait is ${row.state}; do not register a replacement for the same work.`,
           } satisfies SynaraAwaitThreadsResult);
         }).pipe(
@@ -432,8 +437,40 @@ export const makeAwaitThreads = (input: {
 
     const cancel = (row: GatewayWaitRow, reason: string) =>
       repository
-        .settle(row.waitId, "cancelled", gatewayIsoNow())
-        .pipe(Effect.andThen(activity(row, reason)));
+        .cancel(row.waitId, reason, gatewayIsoNow())
+        .pipe(Effect.flatMap((cancelled) => (cancelled ? activity(row, reason) : Effect.void)));
+
+    /** Counts a decode failure; at the limit the row stops being delivered and the caller gets a notice. */
+    const recordMalformed = (row: GatewayWaitRow) =>
+      sql
+        .withTransaction(
+          Effect.gen(function* () {
+            const attempts = yield* repository.recordDeliveryFailure(row.waitId);
+            // Row content is untrusted and may hold chat text: log ids and counts only.
+            yield* Effect.logWarning("gateway thread wait row failed to decode", {
+              waitId: row.waitId,
+              deliveryAttempts: attempts,
+            });
+            if (attempts < MAX_WAIT_DELIVERY_ATTEMPTS) return;
+            yield* repository.settle(row.waitId, "cancelled", gatewayIsoNow());
+            yield* notices.insert({
+              scope: "wait",
+              scopeId: row.waitId,
+              threadId: row.callerThreadId,
+              kind: "quarantined",
+              dedupeKey: `wait:${row.waitId}:quarantined`,
+              payload: { waitId: row.waitId, deliveryAttempts: attempts },
+            });
+          }),
+        )
+        .pipe(
+          Effect.catch((error) =>
+            Effect.logWarning("gateway thread wait quarantine deferred", {
+              waitId: row.waitId,
+              error,
+            }),
+          ),
+        );
 
     const deliver = (initial: GatewayWaitRow) =>
       Effect.gen(function* () {
@@ -449,11 +486,11 @@ export const makeAwaitThreads = (input: {
           yield* cancel(row, "The continuation was rejected by the thread's current state.");
           return;
         }
-        const threadId = ThreadId.makeUnsafe(row.callerThreadId);
+        const { callerThreadId: threadId, callerTurnId } = yield* decodeWaitCaller(row);
         const messageId = MessageId.makeUnsafe(`${row.waitId}:message`);
         const check = yield* guard.check({
           threadId,
-          precondition: preconditionFor(row),
+          precondition: preconditionFor(row, callerTurnId),
           ...(row.dispatchJson === null ? {} : { messageId }),
           stage: "admission",
         });
@@ -468,8 +505,8 @@ export const makeAwaitThreads = (input: {
             target.result === null && target.pin.runId !== null
               ? [
                   {
-                    threadId: ThreadId.makeUnsafe(target.pin.threadId),
-                    turnId: TurnId.makeUnsafe(target.pin.runId),
+                    threadId: target.pin.threadId,
+                    turnId: target.pin.runId,
                   },
                 ]
               : [],
@@ -506,6 +543,13 @@ export const makeAwaitThreads = (input: {
           const caller = Option.getOrNull(yield* input.snapshotQuery.getThreadShellById(threadId));
           if (!caller) return;
           const auto = awaitIsAuto(row.requestJson);
+          const userWroteAfter = (yield* guard.userWroteAfter(
+            threadId,
+            preconditionFor(row, callerTurnId),
+            messageId,
+          ))
+            ? [USER_WROTE_AFTER_NOTICE]
+            : [];
           const titles = auto
             ? new Map(
                 (yield* input.orchestrationEngine.getReadModel()).threads.map(
@@ -516,6 +560,7 @@ export const makeAwaitThreads = (input: {
           const text = titles
             ? [
                 "Synara child thread update: one or more threads you created finished. Review the outcomes below and continue the existing user-authorized task. Synara keeps notifying you as the remaining children finish; do not poll or register waits for them. Use synara_orchestrator_status or synara_read_thread for more detail.",
+                ...userWroteAfter,
                 renderThreadResultData(
                   JSON.stringify(
                     savedTargets.map((target) =>
@@ -553,6 +598,7 @@ export const makeAwaitThreads = (input: {
                         "This was an until=any wait: targets listed as pending are still running. Register a new synara_await_threads wait for them if you still need their results.",
                       ]
                     : []),
+                  ...userWroteAfter,
                   renderThreadResultData(
                     JSON.stringify(
                       savedTargets.map(
@@ -568,7 +614,7 @@ export const makeAwaitThreads = (input: {
             dispatchOrigin: "agent",
             runtimeMode: caller.runtimeMode,
             interactionMode: caller.interactionMode,
-            awaitPrecondition: preconditionFor(row),
+            awaitPrecondition: preconditionFor(row, callerTurnId),
             createdAt: gatewayIsoNow(),
           } satisfies typeof ThreadTurnStartCommand.Type;
           const prepared = yield* input.coordination?.prepareFinalDispatch
@@ -581,7 +627,11 @@ export const makeAwaitThreads = (input: {
         const command = yield* Schema.decodeUnknownEffect(
           Schema.fromJsonString(ThreadTurnStartCommand),
         )(row.dispatchJson);
-        yield* input.orchestrationEngine.dispatch(command);
+        // The frozen command keeps the anchor it was built with; a later re-anchor must reach the decider.
+        yield* input.orchestrationEngine.dispatch({
+          ...command,
+          awaitPrecondition: preconditionFor(row, callerTurnId),
+        });
         yield* repository.settle(row.waitId, "dispatched", gatewayIsoNow());
       }).pipe(
         Effect.catch((error) =>
@@ -597,10 +647,12 @@ export const makeAwaitThreads = (input: {
               )) ||
             error._tag === "OrchestrationCommandIdentityCollisionError")
             ? cancel(initial, errorText(error))
-            : Effect.logWarning("gateway thread wait delivery deferred", {
-                waitId: initial.waitId,
-                error,
-              }),
+            : Schema.isSchemaError(error)
+              ? recordMalformed(initial)
+              : Effect.logWarning("gateway thread wait delivery deferred", {
+                  waitId: initial.waitId,
+                  error,
+                }),
         ),
       );
     const deliverPending = () =>
@@ -620,6 +672,42 @@ export const makeAwaitThreads = (input: {
               ),
             { discard: true },
           ),
+        ),
+      );
+    /**
+     * Children the turn's wait cannot hold go to the creator as a durable notice with the
+     * list, once per child per turn, instead of disappearing.
+     */
+    const noticeUnarmedChildren = (
+      orchestratorId: string,
+      turnId: string,
+      threadIds: ReadonlyArray<string>,
+      overLimit: boolean,
+    ) =>
+      Effect.gen(function* () {
+        const noticed = new Set<string>();
+        for (const notice of yield* notices.listPending(orchestratorId)) {
+          if (notice.kind !== AUTO_ARM_UNARMED_NOTICE || notice.scopeId !== turnId) continue;
+          for (const id of (JSON.parse(notice.payloadJson) as { threadIds: string[] }).threadIds)
+            noticed.add(id);
+        }
+        const fresh = threadIds.filter((id) => !noticed.has(id));
+        if (fresh.length === 0) return;
+        yield* notices.insert({
+          scope: "turn",
+          scopeId: turnId,
+          threadId: orchestratorId,
+          kind: AUTO_ARM_UNARMED_NOTICE,
+          dedupeKey: `turn:${turnId}:overflow:${stableGatewayDigest(fresh)}`,
+          payload: { turnId, reason: overLimit ? "limit" : "not-awaited", threadIds: fresh },
+        });
+      }).pipe(
+        // A notice failure (including a malformed stored payload) must not stop the arm sweep.
+        Effect.catchCause((cause) =>
+          Effect.logWarning("orchestrator unarmed-children notice skipped", {
+            orchestratorId,
+            cause,
+          }),
         ),
       );
     /** Arm one implicit until=any wait per orchestrator turn for its unfinished children. */
@@ -653,12 +741,22 @@ export const makeAwaitThreads = (input: {
             orchestrator.sidechatSourceThreadId
           )
             continue;
-          // One wait per caller turn: an explicit wait or an earlier arm wins (dedupe).
-          if (yield* repository.getByScope(orchestratorId, turn.turnId)) continue;
+          // One wait per caller turn (UNIQUE, D15): skip only the children it already covers.
+          const existing = yield* repository.getByScope(orchestratorId, turn.turnId);
+          const covered = new Set<string>();
+          let rowTargets = 0;
           const delivered = new Set<string>();
           const tracked = new Set<string>();
           for (const previous of yield* repository.listByCaller(orchestratorId)) {
-            for (const target of yield* decodeTargets(previous.targetsJson)) {
+            // A malformed earlier row is quarantined by delivery; it must not stop arming.
+            const previousTargets = yield* decodeTargets(previous.targetsJson).pipe(
+              Effect.orElseSucceed(() => []),
+            );
+            for (const target of previousTargets) {
+              if (previous.callerTurnId === turn.turnId) {
+                covered.add(target.pin.threadId);
+                rowTargets += 1;
+              }
               if (previous.state === "dispatched" && target.result) {
                 // A message-pinned target gains its runId later; remember both identities.
                 delivered.add(canonicalJson([target.pin.threadId, target.result.runId]));
@@ -683,6 +781,7 @@ export const makeAwaitThreads = (input: {
           });
           const pins: PinnedThreadTarget[] = [];
           for (const threadId of candidates) {
+            if (covered.has(threadId)) continue;
             const pin = yield* pinTarget({ threadId }).pipe(Effect.orElseSucceed(() => null));
             if (
               pin &&
@@ -692,26 +791,40 @@ export const makeAwaitThreads = (input: {
               pins.push(pin);
           }
           if (pins.length === 0) continue;
-          // ponytail: caps at 20 children per wake-up; the rest arm on the next turn.
-          const armed = pins.slice(0, SYNARA_GATEWAY_MAX_THREADS_PER_OPERATION);
-          yield* repository
-            .registerPinned({
-              callerThreadId: orchestratorId,
-              callerTurnId: turn.turnId,
-              registeredSequence: yield* input.orchestrationEngine.getEventHighWaterSequence,
-              createdAt: gatewayIsoNow(),
-              requestJson: canonicalJson({
-                auto: true,
-                threadIds: armed.map((pin) => pin.threadId),
-                until: "any",
-              }),
-              pins: armed,
-            })
-            .pipe(
-              Effect.catch((error) =>
-                Effect.logWarning("orchestrator auto-wait arm skipped", { orchestratorId, error }),
-              ),
-            );
+          // Only an implicit wait still waiting can take more children; an explicit wait keeps
+          // its own targets (D21), and no row holds more than 20 (D15).
+          const joinable =
+            !existing || (existing.state === "waiting" && awaitIsAuto(existing.requestJson));
+          const armed = joinable
+            ? pins.slice(0, Math.max(0, SYNARA_GATEWAY_MAX_THREADS_PER_OPERATION - rowTargets))
+            : [];
+          const registered =
+            armed.length === 0 ||
+            (yield* repository
+              .registerPinned({
+                callerThreadId: orchestratorId,
+                callerTurnId: turn.turnId,
+                registeredSequence: yield* input.orchestrationEngine.getEventHighWaterSequence,
+                createdAt: gatewayIsoNow(),
+                requestJson: canonicalJson({
+                  auto: true,
+                  threadIds: armed.map((pin) => pin.threadId),
+                  until: "any",
+                }),
+                pins: armed,
+              })
+              .pipe(
+                Effect.as(true),
+                Effect.catch((error) =>
+                  Effect.logWarning("orchestrator auto-wait arm skipped", {
+                    orchestratorId,
+                    error,
+                  }).pipe(Effect.as(false)),
+                ),
+              ));
+          const unarmed = (registered ? pins.slice(armed.length) : pins).map((pin) => pin.threadId);
+          if (unarmed.length > 0)
+            yield* noticeUnarmedChildren(orchestratorId, turn.turnId, unarmed, joinable);
         }
       });
     return { tool, deliverPending, armOrchestratorWaits };

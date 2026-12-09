@@ -14,6 +14,7 @@ import {
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
   ThreadId,
 } from "@synara/contracts";
+import { setAutoCompactWindowModelDefaults } from "@synara/shared/model";
 import { Duration, Deferred, Effect, Option, Stream } from "effect";
 import { describe, expect, it, vi } from "vitest";
 import { ComputerManager } from "../../computer/ComputerManager.ts";
@@ -5590,5 +5591,45 @@ describe("ProviderCommandReactor", () => {
     expect(harness.startSession.mock.calls.length).toBe(0);
     expect((await readHarnessThread(harness))?.runtimeMode).toBe("approval-required");
     expect((await readHarnessThread(harness))?.session?.runtimeMode).toBe("full-access");
+  });
+
+  it("per-model default is pinned at spawn", async () => {
+    const model = "claude-opus-5-5";
+    setAutoCompactWindowModelDefaults({ [model]: { autoCompactWindow: "400k" } });
+    try {
+      const harness = await createHarness({
+        threadModelSelection: { provider: "claudeAgent", model },
+      });
+      const threadId = ThreadId.makeUnsafe("thread-1");
+      const createdAt = new Date().toISOString();
+      const send = (id: string) =>
+        harness.engine.dispatch({
+          type: "thread.turn.start",
+          commandId: CommandId.makeUnsafe(id),
+          threadId,
+          message: { messageId: asMessageId(id), role: "user", text: "continue", attachments: [] },
+          interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+          runtimeMode: "approval-required",
+          createdAt,
+          modelSelection: { provider: "claudeAgent" as const, model },
+        });
+      await Effect.runPromise(send("spawn-400k"));
+      await waitFor(() => harness.sendTurn.mock.calls.length === 1);
+      await harness.drain();
+      harness.startSession.mockClear();
+      await Effect.runPromise(send("same-default"));
+      await waitFor(() => harness.sendTurn.mock.calls.length === 2);
+      await harness.drain();
+      expect(harness.startSession).not.toHaveBeenCalled();
+      // The session was spawned at the model's 400k: a new model default is a
+      // spawn-fixed change, so the next turn restarts.
+      setAutoCompactWindowModelDefaults({ [model]: { autoCompactWindow: "1m" } });
+      await Effect.runPromise(send("new-default"));
+      await waitFor(() => harness.sendTurn.mock.calls.length === 3);
+      await harness.drain();
+      expect(harness.startSession).toHaveBeenCalledTimes(1);
+    } finally {
+      setAutoCompactWindowModelDefaults(null);
+    }
   });
 });

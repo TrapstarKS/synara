@@ -92,6 +92,14 @@ describe("mobile companion recovery", () => {
     expect(children).toHaveLength(7);
   });
 
+  it("hands the state key over stdin, never the environment", () => {
+    stop = startMobileCompanion({ entry: "/app/mobile-remote/server.mjs", stateKey: "fake", log });
+    const env = mocks.spawn.mock.calls[0]![2].env as NodeJS.ProcessEnv;
+    expect(env.SYNARA_MOBILE_STATE_KEY_STDIN).toBe("1");
+    expect(Object.values(env)).not.toContain("fake");
+    expect(children[0]!.stdin.read()?.toString()).toBe("fake\n");
+  });
+
   it("recovers when spawn emits error and close without exit", () => {
     stop = startMobileCompanion({ entry: "/app/mobile-remote/server.mjs", log });
     children[0]!.emit("error", new Error("temporary spawn failure"));

@@ -9,8 +9,14 @@ import {
   DEFAULT_SERVER_SETTINGS_VIEW,
   ProviderInstanceId,
 } from "@synara/contracts";
+import {
+  getDefaultAutoCompactWindow,
+  getModelCapabilities,
+  setAutoCompactWindowDefaultOverride,
+  setAutoCompactWindowModelDefaults,
+} from "@synara/shared/model";
 import { codexAccountInstanceId } from "@synara/shared/providerInstances";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 
 import {
   AppSettingsSchema,
@@ -62,6 +68,7 @@ import {
   resolveSelectableProviderInstanceId,
   resolveTerminalFontFamilyStack,
   revealHubsRailItemOnce,
+  resolveAppSettings,
   serverSettingsToAppSettings,
 } from "./appSettings";
 
@@ -157,6 +164,49 @@ describe("provider process priority settings", () => {
     expect(appSettingsPatchToServerSettingsPatch({ lowerProviderProcessPriority: true })).toEqual({
       lowerProviderProcessPriority: true,
     });
+  });
+});
+
+describe("claude per-model settings", () => {
+  it("sends the full map and drops removed models as null", () => {
+    const current = {
+      providers: {
+        claudeAgent: {
+          modelSettings: {
+            "claude-opus-5-5": { autoCompactWindow: "400k" },
+            "claude-haiku-4-5": { autoCompactWindow: "200k" },
+          },
+        },
+      },
+    } as unknown as Parameters<typeof appSettingsPatchToServerSettingsPatch>[1];
+    expect(Schema.decodeSync(AppSettingsSchema)({}).claudeModelSettings).toEqual({});
+    expect(
+      appSettingsPatchToServerSettingsPatch(
+        { claudeModelSettings: { "claude-opus-5-5": { autoCompactWindow: "300k" } } },
+        current,
+      ).providers?.claudeAgent?.modelSettings,
+    ).toEqual({
+      "claude-opus-5-5": { autoCompactWindow: "300k" },
+      "claude-haiku-4-5": null,
+    });
+  });
+});
+
+describe("claude auto routing settings", () => {
+  it("auto routing defaults and patch round-trip", () => {
+    const routing = Schema.decodeSync(AppSettingsSchema)({}).claudeAutoRouting;
+    expect(routing.slots.heavy).toEqual({
+      model: "claude-opus-5-5",
+      effort: "high",
+      maxEffort: "xhigh",
+    });
+    expect(routing.reservePercent).toBe(20);
+    expect(routing.classifier).toBe(false);
+    const next = { ...routing, reservePercent: 30, classifier: true };
+    expect(
+      appSettingsPatchToServerSettingsPatch({ claudeAutoRouting: next }).providers?.claudeAgent
+        ?.autoRouting,
+    ).toEqual(next);
   });
 });
 
@@ -2305,5 +2355,36 @@ describe("keepAwakeMode mapping", () => {
     expect(
       appSettingsPatchToServerSettingsPatch({ enableAssistantStreaming: true }),
     ).not.toHaveProperty("keepAwakeMode");
+  });
+});
+
+describe("claude auto-compact defaults", () => {
+  afterEach(() => {
+    setAutoCompactWindowDefaultOverride(null);
+    setAutoCompactWindowModelDefaults(null);
+  });
+
+  const opusDefault = () =>
+    getDefaultAutoCompactWindow(
+      getModelCapabilities("claudeAgent", "claude-opus-5-5"),
+      "claude-opus-5-5",
+    );
+  const withOpusWindow = (autoCompactWindow: string) => ({
+    ...DEFAULT_SERVER_SETTINGS_VIEW,
+    providers: {
+      ...DEFAULT_SERVER_SETTINGS_VIEW.providers,
+      claudeAgent: {
+        ...DEFAULT_SERVER_SETTINGS_VIEW.providers.claudeAgent,
+        modelSettings: { "claude-opus-5-5": { autoCompactWindow } },
+      },
+    },
+  });
+
+  it("publishes the server's per-model map and follows changes", () => {
+    const local = Schema.decodeUnknownSync(AppSettingsSchema)({});
+    resolveAppSettings(local, withOpusWindow("400k"));
+    expect(opusDefault()).toBe("400k");
+    resolveAppSettings(local, withOpusWindow("300k"));
+    expect(opusDefault()).toBe("300k");
   });
 });

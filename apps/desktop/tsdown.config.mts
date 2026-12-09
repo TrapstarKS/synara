@@ -15,6 +15,8 @@ import pkg from "./package.json" with { type: "json" };
 const sourcemapEnv = process.env.SYNARA_DESKTOP_SOURCEMAP?.trim().toLowerCase();
 const buildSourcemap = sourcemapEnv === "1" || sourcemapEnv === "true";
 const windowsUpdaterPublisher = process.env.AZURE_TRUSTED_SIGNING_SUBJECT_DN?.trim() ?? "";
+// Base64 raw ed25519 public key; unsigned Windows builds verify installers with it (D-108).
+const updateSigningPublicKey = process.env.SYNARA_UPDATE_SIGNING_PUBLIC_KEY?.trim() ?? "";
 const configuredStableAccountUrl = process.env.SYNARA_STABLE_ACCOUNT_URL?.trim();
 const stableAccountUrl = configuredStableAccountUrl ? URL.parse(configuredStableAccountUrl) : null;
 if (
@@ -67,6 +69,7 @@ export default defineConfig([
     external: ["original-fs"],
     define: {
       __SYNARA_WINDOWS_UPDATER_PUBLISHER__: JSON.stringify(windowsUpdaterPublisher),
+      __SYNARA_UPDATE_SIGNING_PUBLIC_KEY__: JSON.stringify(updateSigningPublicKey),
       __SYNARA_STABLE_ACCOUNT_URL__: JSON.stringify(stableAccountUrl?.origin ?? ""),
       __SYNARA_MIGRATION_RUNTIME_SOURCE_DIGEST__: JSON.stringify(migrationRuntimeSourceDigest),
     },
