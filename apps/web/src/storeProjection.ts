@@ -89,6 +89,7 @@ function toThreadShell(thread: Thread): ThreadShell {
     archivedAt: thread.archivedAt ?? null,
     settledAt: thread.settledAt ?? null,
     autoArchiveDisabledAt: thread.autoArchiveDisabledAt ?? null,
+    orchestraWorker: thread.orchestraWorker ?? null,
     snoozedUntil: thread.snoozedUntil ?? null,
     snoozeReminderAt: thread.snoozeReminderAt ?? null,
     updatedAt: thread.updatedAt,
