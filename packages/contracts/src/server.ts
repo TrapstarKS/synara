@@ -241,6 +241,9 @@ export const ServerConfig = Schema.Struct({
   issues: ServerConfigIssues,
   providers: ServerProviderStatuses,
   availableEditors: Schema.Array(EditorId),
+  // Capability: the server accepts `trapFastMode` on threads. Older servers omit it, so a
+  // newer client decodes false and hides the control.
+  trapFastMode: Schema.optional(Schema.Boolean).pipe(Schema.withDecodingDefault(() => false)),
 });
 export type ServerConfig = typeof ServerConfig.Type;
 
