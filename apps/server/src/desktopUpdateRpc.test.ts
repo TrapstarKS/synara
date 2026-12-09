@@ -20,6 +20,7 @@ import {
   makeDesktopUpdateRpcHandlers,
   readDesktopUpdateActiveWork,
 } from "./desktopUpdateRpc";
+import { InsufficientMigrationBackupSpaceError } from "./persistence/MigrationBackup";
 import { provideWsConnectionSession } from "./wsConnectionSessions";
 
 vi.mock("./desktopUpdateBridge", () => ({
@@ -422,6 +423,7 @@ describe("desktop updater RPC authorization", () => {
       Effect.succeed({ busy: false, activeThreadCount: 0 }),
       Effect.succeed([]),
       undefined,
+      undefined,
       row.setting,
     );
     const inventory = await Effect.runPromise(
@@ -680,6 +682,102 @@ describe("desktop updater RPC authorization", () => {
       expect(
         vi.mocked(requestDesktopUpdate).mock.calls.map(([request]) => request.action),
       ).not.toContain("install");
+    });
+
+    describe("pre-update backup", () => {
+      const record = (order: string[]) => {
+        vi.mocked(requestDesktopUpdate).mockImplementation(async (request) => {
+          order.push(request.action);
+          return {
+            accepted: true,
+            status: { supported: true, state: null, busy: false, message: null },
+          };
+        });
+        return vi.fn((input: { readonly threadIds: ReadonlyArray<ThreadId> }) =>
+          Effect.sync(() => {
+            order.push("resume");
+            return { recordedThreadIds: input.threadIds };
+          }),
+        );
+      };
+
+      it("checks space first and writes the snapshot after the resume record, before the install IPC", async () => {
+        const order: string[] = [];
+        const prepare = record(order);
+        const create = vi.fn((version: string) =>
+          Effect.sync(() => order.push(`backup:${version}`)),
+        );
+        const handlers = makeDesktopUpdateRpcHandlers(busyWork, undefined, prepare, {
+          preflight: Effect.sync(() => order.push("preflight")),
+          create,
+        });
+        await Effect.runPromise(
+          provideWsConnectionSession(
+            handlers.action({ ...install, interruptRunning: true }),
+            ownerSession,
+          ),
+        );
+        expect(order).toEqual([
+          "status",
+          "preflight",
+          "resume",
+          `backup:${install.expectedVersion}`,
+          "install",
+        ]);
+      });
+
+      it("refuses without space before anything is stopped", async () => {
+        const order: string[] = [];
+        const prepare = record(order);
+        const create = vi.fn(() => Effect.void);
+        const handlers = makeDesktopUpdateRpcHandlers(busyWork, undefined, prepare, {
+          preflight: Effect.fail(new InsufficientMigrationBackupSpaceError(2048, 1024, "/backups")),
+          create,
+        });
+        const error = await Effect.runPromise(
+          Effect.flip(
+            provideWsConnectionSession(
+              handlers.action({ ...install, interruptRunning: true }),
+              ownerSession,
+            ),
+          ),
+        );
+        expect(error).toMatchObject({ code: "insufficient_backup_space" });
+        expect(error.message).toContain("Nothing was stopped.");
+        expect(prepare).not.toHaveBeenCalled();
+        expect(create).not.toHaveBeenCalled();
+        expect(order).toEqual(["status"]);
+      });
+
+      it("does not install when the snapshot fails", async () => {
+        const order: string[] = [];
+        const handlers = makeDesktopUpdateRpcHandlers(
+          Effect.succeed({ busy: false, activeThreadCount: 0, activeThreadIds: [] }),
+          undefined,
+          record(order),
+          { preflight: Effect.void, create: () => Effect.fail(new Error("EIO")) },
+        );
+        const error = await Effect.runPromise(
+          Effect.flip(provideWsConnectionSession(handlers.action(install), ownerSession)),
+        );
+        expect(error).toMatchObject({ code: "pre_update_backup_failed" });
+        expect(error.message).toContain("Nothing was stopped.");
+        expect(order).not.toContain("install");
+      });
+
+      it("never snapshots for prepare", async () => {
+        const preflight = vi.fn(() => Effect.void);
+        const create = vi.fn(() => Effect.void);
+        const handlers = makeDesktopUpdateRpcHandlers(busyWork, undefined, undefined, {
+          preflight: Effect.suspend(preflight),
+          create,
+        });
+        await Effect.runPromise(
+          provideWsConnectionSession(handlers.action({ action: "prepare" }), ownerSession),
+        );
+        expect(preflight).not.toHaveBeenCalled();
+        expect(create).not.toHaveBeenCalled();
+      });
     });
 
     it("installs without interrupting when idle", async () => {

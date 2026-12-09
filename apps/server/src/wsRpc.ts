@@ -7,6 +7,8 @@ import {
 } from "./desktopUpdateRpc";
 import { QueuedTurnPromotionRepository } from "./persistence/Services/QueuedTurnPromotions";
 import { AutomationRepository } from "./persistence/Services/AutomationRepository";
+import { assertPreUpdateBackupSpace, createPreUpdateBackup } from "./persistence/MigrationBackup";
+import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { RemoteAgentResult } from "@synara/contracts";
 import { parseComputerInvocation } from "@synara/shared/computerInvocation";
 import { normalizeHostedWorkspaceOrigin } from "@synara/shared/hostedWorkspace";
@@ -701,6 +703,7 @@ const makeWsRpcHandlersLayer = () =>
       const queuedTurnPromotions = yield* QueuedTurnPromotionRepository;
       const automationRepository = yield* AutomationRepository;
       const serverSettings = yield* ServerSettingsService;
+      const sqlClient = yield* SqlClient.SqlClient;
       const desktopUpdates = makeDesktopUpdateRpcHandlers(
         Effect.gen(function* () {
           const [sessions, model, queued, servers, automations] = yield* Effect.all(
@@ -740,6 +743,16 @@ const makeWsRpcHandlersLayer = () =>
               dispatch: dispatchOrchestrationCommand,
             }).pipe(Effect.provideService(FileSystem.FileSystem, fileSystem)),
           ),
+        // config.dbPath is this flavor's own database; no other data home is touched.
+        {
+          preflight: assertPreUpdateBackupSpace(config.dbPath).pipe(
+            Effect.provideService(SqlClient.SqlClient, sqlClient),
+          ),
+          create: (targetVersion) =>
+            createPreUpdateBackup(config.dbPath, targetVersion).pipe(
+              Effect.provideService(SqlClient.SqlClient, sqlClient),
+            ),
+        },
         serverSettings.getSettings.pipe(
           Effect.map((settings) => settings.continueThreadsAfterRestart),
         ),

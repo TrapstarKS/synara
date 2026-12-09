@@ -24,6 +24,7 @@ import packageJson from "../package.json" with { type: "json" };
 
 import { desktopUpdateBridgeAvailable, requestDesktopUpdate } from "./desktopUpdateBridge";
 import { isUnsettledPendingInteraction } from "./orchestration/stalePendingInteractions";
+import { InsufficientMigrationBackupSpaceError } from "./persistence/MigrationBackup";
 import { buildProviderMaintenanceCandidates } from "./provider/providerMaintenanceInventory";
 import type { ProviderServiceShape } from "./provider/Services/ProviderService";
 
@@ -180,6 +181,28 @@ function prepareResumeBounded(
   }).pipe(Effect.catchCause(() => Effect.succeed(undefined)));
 }
 
+// Snapshot of this server's own database before the install IPC (D-115).
+export type DesktopUpdatePreUpdateBackup = {
+  // Space check only; runs before anything is interrupted.
+  readonly preflight: Effect.Effect<void, unknown>;
+  readonly create: (targetVersion: string) => Effect.Effect<unknown, unknown>;
+};
+
+function preUpdateBackupError(cause: unknown, chatsInterrupted: boolean): WsRpcError {
+  const outcome = chatsInterrupted
+    ? "Running chats were saved for resume, but Synara did not restart."
+    : "Nothing was stopped.";
+  return cause instanceof InsufficientMigrationBackupSpaceError
+    ? new WsRpcError({
+        code: "insufficient_backup_space",
+        message: `Not enough free disk space to back up Synara's data before updating. ${outcome}`,
+      })
+    : new WsRpcError({
+        code: "pre_update_backup_failed",
+        message: `Synara could not back up its data before updating. ${outcome}`,
+      });
+}
+
 export function makeDesktopUpdateRpcHandlers<E, R, PR = never>(
   readActiveWork: Effect.Effect<DesktopUpdateActiveWork, E, R>,
   readProviderStatuses: Effect.Effect<
@@ -188,6 +211,7 @@ export function makeDesktopUpdateRpcHandlers<E, R, PR = never>(
     PR
   > = Effect.succeed([]),
   prepareResume?: DesktopUpdateResumePreparer,
+  preUpdateBackup?: DesktopUpdatePreUpdateBackup,
   // HUB-84 setting; read failures fall back to its default (true).
   readContinueThreadsAfterRestart: Effect.Effect<boolean, unknown, never> = Effect.succeed(true),
 ) {
@@ -266,6 +290,12 @@ export function makeDesktopUpdateRpcHandlers<E, R, PR = never>(
       const interrupt = input.action === "install" && input.interruptRunning === true;
       if (!current.supported || (input.action === "install" && current.busy && !interrupt))
         return { accepted: false, status: current };
+      const backup = input.action === "install" ? preUpdateBackup : undefined;
+      if (backup) {
+        yield* backup.preflight.pipe(
+          Effect.mapError((cause) => preUpdateBackupError(cause, false)),
+        );
+      }
       let resume: { interrupted: boolean; resumable: number } | undefined;
       if (interrupt) {
         // Fresh read: the record must cover work that started during the status round trip.
@@ -288,7 +318,6 @@ export function makeDesktopUpdateRpcHandlers<E, R, PR = never>(
           }
           resume.resumable = prepared.recordedThreadIds.length;
         }
-        // UPD-15 inserts its backup here, after the record and before the install IPC.
       } else if (input.action === "install" && (yield* busy)) {
         // The parent status round trip may overlap a turn start; re-read immediately before commit.
         return {
@@ -299,6 +328,14 @@ export function makeDesktopUpdateRpcHandlers<E, R, PR = never>(
             message: "Finish running chats and tasks before restarting Synara.",
           },
         };
+      }
+      if (backup && input.expectedVersion) {
+        // After the resume record and before the install IPC.
+        yield* backup
+          .create(input.expectedVersion)
+          .pipe(
+            Effect.mapError((cause) => preUpdateBackupError(cause, resume?.interrupted === true)),
+          );
       }
       const result = yield* request({
         action: input.action,

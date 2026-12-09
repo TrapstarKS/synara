@@ -20,9 +20,12 @@ import {
   FAILED_MIGRATION_BUNDLE_RETENTION,
   MIGRATION_BACKUP_RETENTION,
   MigrationDivergenceConsentRequiredError,
+  InsufficientMigrationBackupSpaceError,
   MigrationRecoveryRequiredError,
   TRACKER_REPAIR_SNAPSHOT_RETENTION,
+  assertPreUpdateBackupSpace,
   createMigrationBackup,
+  createPreUpdateBackup,
   estimateMigrationBackupRequiredBytes,
   inspectCompletedMigrationBackupForSchemaTooNew,
   inspectPendingMigrationRecovery,
@@ -32,6 +35,7 @@ import {
   reclaimOrphanedMigrationArtifacts,
   requireNoPendingMigrationRecovery,
   restoreMarkedMigrationBackup,
+  restorePreUpdateBackup,
   resumeMarkedMigration,
   runWithPreMigrationBackup,
 } from "./MigrationBackup.ts";
@@ -1745,5 +1749,83 @@ describe("migration backups", () => {
       ),
     );
     expect(await backupPaths(dbPath)).toEqual([]);
+  });
+});
+
+describe("pre-update backups", () => {
+  async function seedDatabase(dbPath: string, value: string) {
+    const database = new DatabaseSync(dbPath);
+    database.exec("CREATE TABLE IF NOT EXISTS notes (value TEXT NOT NULL)");
+    database.exec("DELETE FROM notes");
+    database.prepare("INSERT INTO notes (value) VALUES (?)").run(value);
+    database.close();
+  }
+
+  const preUpdateNames = async (dbPath: string) =>
+    (await backupPaths(dbPath))
+      .map((file) => path.basename(file))
+      .filter((name) => name.includes(".pre-update-"));
+
+  it("writes one snapshot per target version, reuses it on retry and keeps one", async () => {
+    const dbPath = await makeDbPath();
+    await seedDatabase(dbPath, "before");
+
+    const first = await runWithDatabase(dbPath, createPreUpdateBackup(dbPath, "1.2.3"));
+    expect(first.reused).toBe(false);
+    expect(path.basename(first.backupPath)).toMatch(
+      /^state\.sqlite\.pre-update-1-2-3-.*\.sqlite\.gz$/u,
+    );
+    const snapshot = await openBackupFixture(first.backupPath);
+    expect(snapshot.prepare("SELECT value FROM notes").get()).toEqual({ value: "before" });
+    snapshot.close();
+
+    const retry = await runWithDatabase(dbPath, createPreUpdateBackup(dbPath, "1.2.3"));
+    expect(retry).toEqual({ backupPath: first.backupPath, reused: true });
+
+    const next = await runWithDatabase(dbPath, createPreUpdateBackup(dbPath, "1.2.4"));
+    expect(await preUpdateNames(dbPath)).toEqual([path.basename(next.backupPath)]);
+    expect(await fs.readFile(migrationRecoveryMarkerPath(dbPath)).catch(() => null)).toBeNull();
+  });
+
+  it("refuses before writing anything when the disk cannot hold the snapshot", async () => {
+    const dbPath = await makeDbPath();
+    await seedDatabase(dbPath, "before");
+    const statfs = vi.spyOn(fs, "statfs").mockResolvedValue({ bavail: 0, bsize: 4096 } as never);
+    try {
+      await expect(
+        runWithDatabase(dbPath, assertPreUpdateBackupSpace(dbPath)),
+      ).rejects.toBeInstanceOf(InsufficientMigrationBackupSpaceError);
+      await expect(
+        runWithDatabase(dbPath, createPreUpdateBackup(dbPath, "1.2.3")),
+      ).rejects.toBeInstanceOf(InsufficientMigrationBackupSpaceError);
+    } finally {
+      statfs.mockRestore();
+    }
+    expect(await preUpdateNames(dbPath)).toEqual([]);
+  });
+
+  it("restores a pre-update snapshot and keeps the replaced database aside", async () => {
+    const dbPath = await makeDbPath();
+    await seedDatabase(dbPath, "before");
+    const { backupPath } = await runWithDatabase(dbPath, createPreUpdateBackup(dbPath, "1.2.3"));
+    await seedDatabase(dbPath, "after");
+
+    await Effect.runPromise(restorePreUpdateBackup(dbPath, backupPath));
+
+    const restored = new DatabaseSync(dbPath, { readOnly: true });
+    expect(restored.prepare("SELECT value FROM notes").get()).toEqual({ value: "before" });
+    restored.close();
+    const siblings = await fs.readdir(path.dirname(dbPath));
+    expect(siblings.some((name) => name.startsWith("state.sqlite.failed-migration-"))).toBe(true);
+  });
+
+  it("refuses files that are not this database's pre-update snapshots", async () => {
+    const dbPath = await makeDbPath();
+    await seedDatabase(dbPath, "before");
+    const outside = path.join(path.dirname(dbPath), "state.sqlite.pre-update-1-2-3.sqlite.gz");
+    await fs.writeFile(outside, "x");
+    await expect(Effect.runPromise(restorePreUpdateBackup(dbPath, outside))).rejects.toThrow(
+      "Not a pre-update backup",
+    );
   });
 });

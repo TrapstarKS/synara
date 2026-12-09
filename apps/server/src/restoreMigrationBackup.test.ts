@@ -69,4 +69,23 @@ describe("migration backup recovery CLI", () => {
     ).resolves.toBe(2);
     expect(relative.errors.join("\n")).toContain("must be absolute");
   });
+
+  it("requires one absolute path for the pre-update mode", async () => {
+    const relative = captureOutput();
+    const extra = captureOutput();
+
+    await expect(
+      runRestoreMigrationBackupCli(
+        ["/data/state.sqlite", "--pre-update-backup", "backup.sqlite.gz"],
+        relative.output,
+      ),
+    ).resolves.toBe(2);
+    await expect(
+      runRestoreMigrationBackupCli(
+        ["/data/state.sqlite", "--pre-update-backup", "/data/a.sqlite.gz", "/data/b"],
+        extra.output,
+      ),
+    ).resolves.toBe(2);
+    expect(relative.errors.join("\n")).toContain("--pre-update-backup");
+  });
 });
