@@ -1438,6 +1438,7 @@ describe("withoutNewThreadDefaultsOnlyChanges", () => {
       },
       activeProvider: "codex",
       runtimeMode: "approval-required",
+      orchestraWorker: null,
     });
   });
 });

@@ -17,7 +17,7 @@ import type { OrchestrationEngineShape } from "../orchestration/Services/Orchest
 import type { ProjectionSnapshotQueryShape } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { makeThreadAwaitGuard, THREAD_AWAIT_DEFERRED } from "../orchestration/threadAwaitGuard.ts";
 import type { ProjectionTurnRepositoryShape } from "../persistence/Services/ProjectionTurns.ts";
-import { makeAwaitRepository, type GatewayWaitRow } from "./awaitRepository.ts";
+import { makeAwaitRepository, waitPrecondition, type GatewayWaitRow } from "./awaitRepository.ts";
 import type { CompletionRepository } from "./completionRepository.ts";
 import { makeCoordinatorAnswerAuthority } from "./coordinatorAnswerAuthority.ts";
 import {
@@ -43,11 +43,6 @@ const MAX_QUESTIONS_PER_DELEGATION = 20;
 const MAX_QUESTION_HISTORY_PER_WAIT = 400;
 const MAX_PENDING_QUESTIONS = 200;
 const MAX_QUESTION_BATCH_CHARS = 40_000;
-const waitPrecondition = (row: GatewayWaitRow) => ({
-  waitId: row.waitId,
-  sourceTurnId: TurnId.makeUnsafe(row.callerTurnId),
-  registeredSequence: row.registeredSequence,
-});
 const questionError = (message: string) => new GatewayToolError("operation_failed", message);
 const permanentDispatchFailure = (error: unknown) => {
   if (error === null || typeof error !== "object" || !("_tag" in error)) return false;
@@ -646,7 +641,11 @@ export const makeCoordinatorQuestions = (input: CoordinatorQuestionsDependencies
         const command = yield* Schema.decodeUnknownEffect(
           Schema.fromJsonString(ThreadTurnStartCommand),
         )(wait.dispatchJson);
-        yield* input.orchestrationEngine.dispatch(command);
+        // The frozen command keeps the anchor it was built with; a later re-anchor must reach the decider.
+        yield* input.orchestrationEngine.dispatch({
+          ...command,
+          awaitPrecondition: waitPrecondition(wait),
+        });
         yield* waits.settle(wait.waitId, "dispatched", gatewayIsoNow());
         return true;
       });

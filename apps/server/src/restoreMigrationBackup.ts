@@ -4,12 +4,14 @@ import { Effect } from "effect";
 
 import {
   restoreMarkedMigrationBackup,
+  restorePreUpdateBackup,
   type RestoreMarkedMigrationBackupOptions,
 } from "./persistence/MigrationBackup.ts";
 
 const USAGE =
   "Usage: synara-restore-migration-backup <absolute-database-path> " +
-  "[--backup-path <absolute-backup-path> --provenance-path <absolute-provenance-path>]";
+  "[--backup-path <absolute-backup-path> --provenance-path <absolute-provenance-path> | " +
+  "--pre-update-backup <absolute-pre-update-backup-path>]";
 const STOP_PROCESSES_WARNING =
   "WARNING: Stop every Synara process before restoring a migration backup.";
 
@@ -33,6 +35,22 @@ export async function runRestoreMigrationBackupCli(
   if (!path.isAbsolute(dbPath)) {
     output.error(`Database path must be absolute: ${dbPath}\n${USAGE}`);
     return 2;
+  }
+
+  if (args[1] === "--pre-update-backup") {
+    const backupPath = args[2];
+    if (args.length !== 3 || !backupPath || !path.isAbsolute(backupPath)) {
+      output.error(USAGE);
+      return 2;
+    }
+    try {
+      await Effect.runPromise(restorePreUpdateBackup(dbPath, backupPath));
+      output.log(`Restored pre-update backup for ${dbPath}`);
+      return 0;
+    } catch (cause) {
+      output.error(`Failed to restore pre-update backup for ${dbPath}: ${errorMessage(cause)}`);
+      return 1;
+    }
   }
 
   let options: RestoreMarkedMigrationBackupOptions = {};

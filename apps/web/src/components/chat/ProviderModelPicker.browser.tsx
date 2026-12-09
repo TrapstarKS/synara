@@ -567,6 +567,64 @@ describe("ProviderModelPicker", () => {
     }
   });
 
+  const CLAUDE_WITH_AUTO = {
+    ...MODEL_OPTIONS_BY_PROVIDER,
+    claudeAgent: [{ slug: "auto", name: "Auto" }, ...MODEL_OPTIONS_BY_PROVIDER.claudeAgent],
+  };
+
+  it("claude lists Auto first when the pool is available", async () => {
+    const mounted = await mountPicker({
+      provider: "claudeAgent",
+      model: "claude-opus-4-6",
+      lockedProvider: "claudeAgent",
+      providers: [providerStatus("claudeAgent", { autoAvailable: true })],
+      modelOptionsByProvider: CLAUDE_WITH_AUTO,
+    });
+    try {
+      await page.getByRole("button").click();
+      await vi.waitFor(() => {
+        const names = page
+          .getByRole("menuitemradio")
+          .elements()
+          .map((element) => element.textContent?.trim() ?? "");
+        expect(names[0]).toContain("Auto");
+      });
+      await page.getByRole("menuitemradio", { name: "Auto", exact: true }).click();
+      expect(mounted.onProviderModelChange).toHaveBeenCalledWith(
+        "claudeAgent",
+        "auto",
+        "claudeAgent",
+      );
+    } finally {
+      await mounted.cleanup();
+    }
+  });
+
+  it("Auto hidden with empty pool", async () => {
+    for (const autoAvailable of [false, undefined]) {
+      const mounted = await mountPicker({
+        provider: "claudeAgent",
+        model: "claude-opus-4-6",
+        lockedProvider: "claudeAgent",
+        providers: [
+          providerStatus("claudeAgent", autoAvailable === undefined ? {} : { autoAvailable }),
+        ],
+        modelOptionsByProvider: CLAUDE_WITH_AUTO,
+      });
+      try {
+        await page.getByRole("button").click();
+        await expect
+          .element(page.getByRole("menuitemradio", { name: "Claude Opus 4.6" }))
+          .toBeVisible();
+        expect(
+          page.getByRole("menuitemradio", { name: "Auto", exact: true }).elements(),
+        ).toHaveLength(0);
+      } finally {
+        await mounted.cleanup();
+      }
+    }
+  });
+
   it("dispatches the canonical slug when a model is selected", async () => {
     const mounted = await mountPicker({
       provider: "claudeAgent",

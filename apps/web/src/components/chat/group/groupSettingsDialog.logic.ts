@@ -1,6 +1,7 @@
 import {
   DEFAULT_PROJECT_AGENT_LIMITS,
   NEW_HUB_MAX_CONCURRENT_WORKERS,
+  type ClaudeDefaultAutoCompactWindow,
   type ModelSelection,
   PROJECT_AGENT_RESERVED_PATHS,
   type ProviderKind,
@@ -72,6 +73,8 @@ export interface GroupSettingsDraft {
   readonly coordinatorColor: string;
   readonly coordinatorModelSelection: ModelSelection;
   readonly workerModelSelection: ModelSelection;
+  /** Worker auto-compact window (`workerRouting.autoCompactWindow`); undefined follows the global default. */
+  readonly workerAutoCompactWindow: ClaudeDefaultAutoCompactWindow | undefined;
   readonly workerEnvironment: "local" | "worktree";
   readonly maxConcurrentWorkers: number;
   readonly autoMemoryEnabled: boolean;
@@ -129,6 +132,7 @@ export function buildGroupSettingsDraft(input: {
     coordinatorColor: config?.coordinatorColor ?? "",
     coordinatorModelSelection: config?.coordinatorModelSelection ?? fallbackSelection,
     workerModelSelection: config?.workerRouting?.modelSelection ?? fallbackSelection,
+    workerAutoCompactWindow: config?.workerRouting?.autoCompactWindow,
     workerEnvironment: config?.workerRouting?.environment ?? "local",
     maxConcurrentWorkers: config?.limits.maxConcurrentWorkers ?? NEW_HUB_MAX_CONCURRENT_WORKERS,
     autoMemoryEnabled: config?.autoMemoryEnabled ?? true,
@@ -206,6 +210,7 @@ export function groupSettingsDirtySections(
     draft.coordinatorColor !== baseline.coordinatorColor ||
     !modelSelectionsEqual(draft.coordinatorModelSelection, baseline.coordinatorModelSelection) ||
     !modelSelectionsEqual(draft.workerModelSelection, baseline.workerModelSelection) ||
+    draft.workerAutoCompactWindow !== baseline.workerAutoCompactWindow ||
     draft.maxConcurrentWorkers !== baseline.maxConcurrentWorkers
   ) {
     dirty.add("general");
@@ -258,10 +263,12 @@ export function buildGroupConfigureInput(input: {
   const generalDirty = groupSettingsDirtySections(draft, baselineDraft).has("general");
 
   // Preserve fields the dialog does not edit so a save never drops them server-side.
+  const { autoCompactWindow: _storedWindow, ...preservedRouting } = config?.workerRouting ?? {};
   const workerRouting: ProjectAgentConfigureInput["workerRouting"] = {
-    ...config?.workerRouting,
+    ...preservedRouting,
     modelSelection: draft.workerModelSelection,
     environment: draft.workerEnvironment,
+    ...(draft.workerAutoCompactWindow ? { autoCompactWindow: draft.workerAutoCompactWindow } : {}),
   };
 
   // Cleared fields are sent as `null` (the server nulls the column); a field is

@@ -6,6 +6,7 @@ import {
   resolveNewestKnownClaudeFamilyModel,
 } from "@synara/shared/model";
 import {
+  CLAUDE_AUTO_MODEL_SLUG,
   MODEL_OPTIONS_BY_PROVIDER,
   PROVIDER_DISPLAY_NAMES,
   type AntigravityModelOptions,
@@ -34,6 +35,7 @@ import {
   type ProviderInstanceId,
   type ProviderKind,
   type ProviderModelOptions,
+  type ServerProviderStatus,
 } from "@synara/contracts";
 import { normalizeCursorModelVariantBaseId } from "./cursorModelVariants";
 
@@ -49,6 +51,25 @@ export interface ProviderModelOption {
   description?: string;
   upstreamProviderId?: string;
   upstreamProviderName?: string;
+}
+
+/** Claude Auto: the server routes each turn to a configured slot model. */
+export function isClaudeAutoModel(
+  provider: ProviderKind,
+  model: string | null | undefined,
+): boolean {
+  return provider === "claudeAgent" && model === CLAUDE_AUTO_MODEL_SLUG;
+}
+
+/** Auto is listed only once the server confirmed a usable slot pool on the account. */
+export function withoutUnavailableClaudeAuto<T extends { slug: string }>(
+  provider: ProviderKind,
+  options: ReadonlyArray<T>,
+  status: Pick<ServerProviderStatus, "autoAvailable"> | undefined,
+): ReadonlyArray<T> {
+  return provider !== "claudeAgent" || status?.autoAvailable === true
+    ? options
+    : options.filter((option) => option.slug !== CLAUDE_AUTO_MODEL_SLUG);
 }
 
 /** Old picker-only role keys are not model selectors. An exact, non-custom

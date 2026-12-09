@@ -58,6 +58,7 @@ describe("createNewThreadDefaultsSync", () => {
         activeProvider:
           patch.activeProvider !== undefined ? patch.activeProvider : stored.activeProvider,
         runtimeMode: patch.runtimeMode !== undefined ? patch.runtimeMode : stored.runtimeMode,
+        orchestraWorker: stored.orchestraWorker,
       };
       return stored;
     };

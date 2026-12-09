@@ -213,6 +213,9 @@ export function useSettingsRestoreDefaults({
     ...(settings.githubInboxIncludeUpstreams !== defaults.githubInboxIncludeUpstreams
       ? ["settings:includeForkUpstreams"]
       : []),
+    ...(settings.externalCliSessionsEnabled !== defaults.externalCliSessionsEnabled
+      ? ["settings:externalCliSessions"]
+      : []),
     ...(settings.confirmThreadDelete !== defaults.confirmThreadDelete
       ? ["settings:changed_deleteConfirmation"]
       : []),

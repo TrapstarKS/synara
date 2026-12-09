@@ -90,6 +90,8 @@ export const SynaraCreateThreadSpec = Schema.Struct({
   // External integrations need the "computer:control" scope; provider sessions
   // cannot delegate computer control to created threads.
   enableComputerControl: Schema.optional(Schema.Boolean),
+  // Initial Trap fast mode for the created thread; absent keeps the server default.
+  trapFastMode: Schema.optional(Schema.Boolean),
   // Proposed identity of one task inside a Hub request. The coordinator may
   // propose it; the Hub routing service freezes the normalized key at the first
   // persisted decision, so a retry reuses the same worker instead of creating a
@@ -273,7 +275,17 @@ export const SynaraWaitedThreadResult = Schema.Struct({
   environmentId: Schema.optional(EnvironmentId),
   threadId: ThreadId,
   runId: Schema.NullOr(TurnId),
-  state: Schema.Literals(["idle", "pending", "running", "completed", "error", "interrupted"]),
+  // waiting-for-* means the run is blocked on the owner: neither terminal nor live.
+  state: Schema.Literals([
+    "idle",
+    "pending",
+    "running",
+    "waiting-for-approval",
+    "waiting-for-user-input",
+    "completed",
+    "error",
+    "interrupted",
+  ]),
   terminal: Schema.Boolean,
   timedOut: Schema.Boolean,
   summary: Schema.NullOr(Schema.String),
