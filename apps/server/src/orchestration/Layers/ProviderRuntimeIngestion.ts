@@ -130,6 +130,8 @@ import {
 import { RepeatedFailureNotesLive } from "./RepeatedFailureNotes.ts";
 import { RepeatedFailureNotes } from "../Services/RepeatedFailureNotes.ts";
 import {
+  REPEATED_FAILURE_STOP_MESSAGE,
+  REPEATED_FAILURE_STOP_NATIVE_EVENT_TYPE,
   RepeatedFailureGuard,
   type RepeatedFailureEvent,
 } from "../../provider/repeatedFailureGuard.ts";
@@ -950,10 +952,60 @@ const make = Effect.gen(function* () {
       readonly turnId: TurnId;
       readonly guard: RepeatedFailureGuard;
       suspicion: RepeatedFailureSuspicion | null;
+      /** Level 2 already stopped this turn (FAST-16). */
+      stopped: boolean;
     }
   >();
   const orchestrationEngine = yield* OrchestrationEngineService;
   const repeatedFailureNotes = yield* RepeatedFailureNotes;
+  // Level 2 of the loop guard (FAST-16): the hidden note was delivered and the
+  // same failure repeated anyway, so record a visible warning and interrupt the
+  // turn. Ingestion keeps running when either dispatch fails.
+  const stopRepeatedFailureTurn = (input: {
+    readonly event: ProviderRuntimeEvent;
+    readonly threadId: ThreadId;
+    readonly turnId: TurnId;
+    readonly now: string;
+  }) =>
+    Effect.gen(function* () {
+      yield* orchestrationEngine.dispatch({
+        type: "thread.activity.append",
+        commandId: providerCommandId(input.event, "repeated-failure-stop-activity"),
+        threadId: input.threadId,
+        activity: {
+          id: EventId.makeUnsafe(`repeated-failure-stop:${input.event.eventId}`),
+          tone: "error",
+          kind: "runtime.warning",
+          summary: "Loop stopped",
+          payload: {
+            message: REPEATED_FAILURE_STOP_MESSAGE,
+            nativeEventType: REPEATED_FAILURE_STOP_NATIVE_EVENT_TYPE,
+          },
+          turnId: input.turnId,
+          createdAt: input.now,
+        },
+        createdAt: input.now,
+      });
+      yield* orchestrationEngine.dispatch({
+        type: "thread.turn.interrupt",
+        commandId: providerCommandId(input.event, "repeated-failure-stop-interrupt"),
+        threadId: input.threadId,
+        turnId: input.turnId,
+        requestedBy: "system",
+        createdAt: input.now,
+      });
+      yield* Effect.logInfo("stopped turn after ignored repeated-failure note", {
+        threadId: input.threadId,
+        turnId: input.turnId,
+      });
+    }).pipe(
+      Effect.catch((error) =>
+        Effect.logWarning("repeated-failure stop failed", {
+          threadId: input.threadId,
+          error: String(error),
+        }),
+      ),
+    );
   const serverConfig = yield* ServerConfig;
   const managedAttachmentRepository = yield* ManagedAttachmentRepository;
   const gitCore = yield* GitCore;
@@ -3068,7 +3120,12 @@ const make = Effect.gen(function* () {
       if (repeatedFailureEvent && rawEventTurnId) {
         let tracked = repeatedFailureByThread.get(thread.id);
         if (tracked?.turnId !== rawEventTurnId) {
-          tracked = { turnId: rawEventTurnId, guard: new RepeatedFailureGuard(), suspicion: null };
+          tracked = {
+            turnId: rawEventTurnId,
+            guard: new RepeatedFailureGuard(),
+            suspicion: null,
+            stopped: false,
+          };
           repeatedFailureByThread.set(thread.id, tracked);
         }
         const result = tracked.guard.record(repeatedFailureEvent);
@@ -3078,17 +3135,36 @@ const make = Effect.gen(function* () {
             signature: result.signature,
             count: result.count,
           };
-          // Outlives the turn: the next turn start carries the hidden note (FAST-13).
-          yield* repeatedFailureNotes.latch(thread.id, result.signature);
+          if (!tracked.stopped) {
+            // Outlives the turn: the next turn start carries the hidden note (FAST-13).
+            // A note already delivered and ignored stops the turn instead (FAST-16).
+            const escalation = yield* repeatedFailureNotes.recordSuspicion(
+              thread.id,
+              result.signature,
+            );
+            if (escalation === "stop") {
+              tracked.stopped = true;
+              yield* stopRepeatedFailureTurn({
+                event,
+                threadId: thread.id,
+                turnId: rawEventTurnId,
+                now,
+              });
+            }
+          }
         }
       }
-      if (
-        isTerminalTurnEvent &&
-        !isAmbiguousTerminal &&
-        (eventTurnId === undefined ||
-          repeatedFailureByThread.get(thread.id)?.turnId === eventTurnId)
-      ) {
-        repeatedFailureByThread.delete(thread.id);
+      if (isTerminalTurnEvent && !isAmbiguousTerminal) {
+        const tracked = repeatedFailureByThread.get(thread.id);
+        const endedTracked =
+          tracked !== undefined && (eventTurnId === undefined || tracked.turnId === eventTurnId);
+        // A turn that ends without a new suspicion settles a delivered note (FAST-16).
+        if (!endedTracked || tracked.suspicion === null) {
+          yield* repeatedFailureNotes.settle(thread.id);
+        }
+        if (endedTracked) {
+          repeatedFailureByThread.delete(thread.id);
+        }
       }
       if (event.type === "turn.started" && rawEventTurnId) {
         yield* Cache.set(finalizedTurnKeys, providerTurnKey(thread.id, rawEventTurnId), false);

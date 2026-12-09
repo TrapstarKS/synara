@@ -31,6 +31,26 @@ describe("RepeatedFailureNotes", () => {
     expect(Effect.runSync(notes.pending(threadId))).toBe("sig-b");
   });
 
+  it("stops after an ignored note and settles after a clean turn", () => {
+    const notes = makeRepeatedFailureNotes();
+    expect(Effect.runSync(notes.recordSuspicion(threadId, "sig-a"))).toBe("note");
+    expect(Effect.runSync(notes.consume(threadId, "sig-a"))).toBe(true);
+    expect(Effect.runSync(notes.recordSuspicion(threadId, "sig-a"))).toBe("stop");
+    expect(Effect.runSync(notes.pending(threadId))).toBeNull();
+    // The stop spent the record: the next suspicion owes a fresh note.
+    expect(Effect.runSync(notes.recordSuspicion(threadId, "sig-b"))).toBe("note");
+    expect(Effect.runSync(notes.consume(threadId, "sig-b"))).toBe(true);
+    Effect.runSync(notes.settle(threadId));
+    expect(Effect.runSync(notes.recordSuspicion(threadId, "sig-b"))).toBe("note");
+  });
+
+  it("does not stop without a delivered note", () => {
+    const notes = makeRepeatedFailureNotes();
+    expect(Effect.runSync(notes.recordSuspicion(threadId, "sig-a"))).toBe("note");
+    expect(Effect.runSync(notes.recordSuspicion(threadId, "sig-a"))).toBe("note");
+    expect(Effect.runSync(notes.pending(threadId))).toBe("sig-a");
+  });
+
   it("shares one store between layers that each provide the live layer", async () => {
     class Writer extends ServiceMap.Service<Writer, { readonly latch: Effect.Effect<void> }>()(
       "test/RepeatedFailureNotes/Writer",

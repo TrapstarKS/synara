@@ -8,6 +8,8 @@ import {
 
 export const makeRepeatedFailureNotes = (): RepeatedFailureNotesShape => {
   const pendingByThread = new Map<ThreadId, string>();
+  // Threads whose note reached the provider and has not been settled yet.
+  const deliveredThreads = new Set<ThreadId>();
   return {
     latch: (threadId, signature) =>
       Effect.sync(() => void pendingByThread.set(threadId, signature)),
@@ -16,8 +18,16 @@ export const makeRepeatedFailureNotes = (): RepeatedFailureNotesShape => {
       Effect.sync(() => {
         if (pendingByThread.get(threadId) !== signature) return false;
         pendingByThread.delete(threadId);
+        deliveredThreads.add(threadId);
         return true;
       }),
+    recordSuspicion: (threadId, signature) =>
+      Effect.sync(() => {
+        if (deliveredThreads.delete(threadId)) return "stop" as const;
+        pendingByThread.set(threadId, signature);
+        return "note" as const;
+      }),
+    settle: (threadId) => Effect.sync(() => void deliveredThreads.delete(threadId)),
   };
 };
 
