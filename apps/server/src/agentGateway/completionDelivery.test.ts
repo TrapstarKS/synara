@@ -227,7 +227,92 @@ layer("gateway completion outbox", (it) => {
         },
         message: { text: expect.stringContaining(children.join(", ")) },
       });
-      expect(JSON.stringify(commands[0])).not.toContain("untrusted output");
+      const text = (commands[0] as { message: { text: string } }).message.text;
+      expect(text.match(/<\/thread-results>/g)).toHaveLength(1);
+      expect(text.trimEnd().endsWith("</thread-results>")).toBe(true);
+      expect(text.indexOf("untrusted output")).toBeGreaterThan(text.indexOf("<thread-results>"));
+    }),
+  );
+
+  it.effect("wave wake carries bounded summaries", () =>
+    Effect.gen(function* () {
+      const operations = yield* AgentGatewayOperationRepository;
+      const operationId = "outbox-bounded-wave";
+      const children = Array.from({ length: 3 }, (_, index) => `outbox-bounded-${index}`);
+      const creator = ThreadId.makeUnsafe("outbox-bounded-parent");
+      const sourceTurn = "outbox-bounded-source";
+      yield* operations.reserve({
+        operationId,
+        callerThreadId: creator,
+        callerTurnId: sourceTurn,
+        operationKind: "create_threads",
+        requestId: operationId,
+        fingerprint: operationId,
+        requestedCount: children.length,
+        planJson: JSON.stringify(
+          children.map((id) => ({ ids: { threadId: id, messageId: `${id}:initial` } })),
+        ),
+        resumeContextJson: JSON.stringify({
+          provider: "codex",
+          runtimeMode: "approval-required",
+          latestUserMessageAt: now,
+        }),
+        now,
+      });
+      yield* operations.complete({ operationId, resultJson: "{}", now });
+      for (const [index, id] of children.entries()) {
+        yield* operations.completions.saveResult(
+          id,
+          JSON.stringify({
+            completedAt: now,
+            runId: `${id}:run`,
+            status: index === 2 ? "error" : "completed",
+            summary: index === 1 ? "short result" : `${id} `.padEnd(3_000, "y"),
+            summaryTruncated: false,
+            error: index === 2 ? "provider failed" : null,
+          }),
+        );
+        yield* operations.completions.delivered(id, true);
+      }
+      const commands: OrchestrationCommand[] = [];
+      yield* deliverGatewayCompletions({
+        repository: operations.completions,
+        snapshotQuery: {
+          getThreadShellById: () =>
+            Effect.sync(() =>
+              Option.some({
+                id: creator,
+                latestTurn: { turnId: sourceTurn, state: "completed" },
+                session: null,
+                modelSelection: { provider: "codex", model: "test-model" },
+                runtimeMode: "approval-required",
+                latestUserMessageAt: now,
+              }),
+            ),
+        } as unknown as ProjectionSnapshotQueryShape,
+        projectionTurns: {} as ProjectionTurnRepositoryShape,
+        orchestrationEngine: {
+          dispatch: (command: OrchestrationCommand) =>
+            Effect.sync(() => {
+              commands.push(command);
+              return { sequence: commands.length };
+            }),
+        } as unknown as OrchestrationEngineShape,
+      });
+      expect(commands).toHaveLength(1);
+      const text = (commands[0] as { message: { text: string } }).message.text;
+      const block = text.slice(text.indexOf("<thread-results>"));
+      const lines = block.split("\n").filter((line) => line.startsWith("- "));
+      expect(lines).toHaveLength(3);
+      expect(lines[0]).toMatch(
+        /^- outbox-bounded-0, state completed, run outbox-bounded-0:run: outbox-bounded-0 y+ \(cut; full text with synara_read_thread\(\{"threadId":"outbox-bounded-0"\}\)\)$/,
+      );
+      expect(lines[0]!.match(/y/g)!.length).toBeLessThan(400);
+      expect(lines[1]).toBe(
+        "- outbox-bounded-1, state completed, run outbox-bounded-1:run: short result",
+      );
+      expect(lines[2]).toContain("state error, run outbox-bounded-2:run: outbox-bounded-2 y");
+      expect(text.length).toBeLessThan(2_000);
     }),
   );
 

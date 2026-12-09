@@ -6,7 +6,12 @@ import type { ProjectionSnapshotQueryShape } from "../orchestration/Services/Pro
 import { THREAD_AWAIT_DEFERRED } from "../orchestration/threadAwaitGuard.ts";
 import type { ProjectionTurnRepositoryShape } from "../persistence/Services/ProjectionTurns.ts";
 import type { CompletionRepository } from "./completionRepository.ts";
-import { summarizeWaitThreadText } from "./threadSummary.ts";
+import {
+  renderThreadResultData,
+  renderThreadResultLines,
+  summarizeWaitThreadText,
+  type ThreadResultLine,
+} from "./threadSummary.ts";
 
 interface CompletionDeliveryDependencies {
   readonly repository: CompletionRepository;
@@ -14,6 +19,35 @@ interface CompletionDeliveryDependencies {
   readonly projectionTurns: ProjectionTurnRepositoryShape;
   readonly orchestrationEngine: OrchestrationEngineShape;
 }
+
+/** HUB-53: one wave child's frozen result as a budgeted resume line. */
+const waveResultLine = (
+  childThreadId: string,
+  resultJson: string | undefined,
+): ThreadResultLine => {
+  let result: {
+    status?: unknown;
+    runId?: unknown;
+    summary?: unknown;
+    summaryTruncated?: unknown;
+    error?: unknown;
+  } = {};
+  try {
+    const parsed: unknown = JSON.parse(resultJson ?? "null");
+    if (parsed !== null && typeof parsed === "object") result = parsed;
+  } catch {
+    // A malformed row still wakes the creator; it can read the child in full.
+  }
+  const text = (value: unknown) => (typeof value === "string" ? value : null);
+  return {
+    threadId: childThreadId,
+    state: text(result.status) ?? "unknown",
+    runId: text(result.runId),
+    summary: text(result.summary),
+    summaryTruncated: result.summaryTruncated === true,
+    error: text(result.error),
+  };
+};
 
 /** Re-read durable state on every pass; no in-memory terminal-event ownership. */
 export const deliverGatewayCompletions = (dependencies: CompletionDeliveryDependencies) =>
@@ -188,10 +222,15 @@ export const deliverGatewayCompletions = (dependencies: CompletionDeliveryDepend
           threadHasInFlightTurn(parent)
         )
           return;
-        const childThreadIds = (JSON.parse(wake.childThreadIdsJson) as string[]).toSorted();
+        const childThreadIds = JSON.parse(wake.childThreadIdsJson) as string[];
+        const resultsJson = JSON.parse(wake.resultsJson) as string[];
+        const lines = childThreadIds
+          .map((childThreadId, index) => waveResultLine(childThreadId, resultsJson[index]))
+          .toSorted((left, right) => left.threadId.localeCompare(right.threadId));
         const commandId = CommandId.makeUnsafe(`gateway-wake:${wake.operationId}`);
         // The durable command is admitted before provider work starts, with a CAS
-        // against the original parent turn. Only IDs enter the follow-up prompt.
+        // against the original parent turn. The prompt is built only from frozen
+        // result rows, so every replay carries the same text (HUB-53).
         const settled = yield* orchestrationEngine
           .dispatch({
             type: "thread.turn.start",
@@ -211,7 +250,10 @@ export const deliverGatewayCompletions = (dependencies: CompletionDeliveryDepend
             message: {
               messageId: MessageId.makeUnsafe(`${commandId}:message`),
               role: "user",
-              text: `The delegated wave reached a terminal state. Read these initial results with synara_read_thread and continue the original task: ${childThreadIds.join(", ")}.`,
+              text: [
+                `The delegated wave reached a terminal state. Its initial results are below; read any thread in full with synara_read_thread and continue the original task: ${lines.map((line) => line.threadId).join(", ")}.`,
+                renderThreadResultData(renderThreadResultLines(lines)),
+              ].join("\n\n"),
               attachments: [],
             },
             createdAt: wake.createdAt,
@@ -222,6 +264,8 @@ export const deliverGatewayCompletions = (dependencies: CompletionDeliveryDepend
               OrchestrationCommandInvariantError: (error) =>
                 Effect.succeed(!error.detail.startsWith(THREAD_AWAIT_DEFERRED)),
               OrchestrationCommandPreviouslyRejectedError: () => Effect.succeed(true),
+              // A receipt bound to other text (a wake sent before an upgrade) already admitted this wave.
+              OrchestrationCommandIdentityCollisionError: () => Effect.succeed(true),
             }),
           );
         if (settled) yield* repository.finishWake(wake.operationId);
