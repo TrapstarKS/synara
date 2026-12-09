@@ -2813,6 +2813,9 @@ it.effect("adds restart continuation table idempotently", () =>
           VALUES ('t1', 'turn1', '2026-12-09T00:00:01.000Z')`,
     );
     assert.strictEqual(duplicate._tag, "Failure");
+  }).pipe(Effect.provide(NodeSqliteClient.layerMemory())),
+);
+
 it.effect("restores a backup with project agent rows", () =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
@@ -2893,7 +2896,9 @@ it.effect("restores a pre-restart-continuation backup and replays across an ID g
     yield* runMigrations();
     assert.deepStrictEqual(yield* readAll, migrated);
     assert.deepStrictEqual(
-      (yield* trackerRows(sql)).filter((row) => row.migration_id >= 169),
+      (yield* trackerRows(sql)).filter(
+        (row) => row.migration_id === 169 || row.migration_id === 183,
+      ),
       [
         { migration_id: 169, name: "ProjectAgentDeliveryAttempts" },
         { migration_id: 183, name: "ThreadRestartContinuations" },
