@@ -155,6 +155,87 @@ function harness(name: string) {
 }
 
 tests("Hub work provenance, ownership and lifecycle", (it) => {
+  it.effect("moves a queued item once and keeps its taskKey", () =>
+    Effect.gen(function* () {
+      const from = yield* harness("move-from");
+      const to = yield* harness("move-to");
+      const projectAgentRepository = yield* ProjectAgentRepository;
+      const [item] = (yield* from.service.submit(from.input)).items;
+      const input = {
+        workItemId: item!.id,
+        fromProjectId: from.projectId,
+        toProjectId: to.projectId,
+        requestId: "move",
+      };
+      const user = { kind: "user" } as const;
+      assert.equal(
+        Exit.isFailure(
+          yield* Effect.exit(
+            from.service.moveQueuedWorkItem(input, {
+              kind: "coordinator",
+              threadId: from.coordinator,
+              projectId: from.projectId,
+            }),
+          ),
+        ),
+        true,
+      );
+      const moved = yield* from.service.moveQueuedWorkItem(input, user);
+      const replayed = yield* from.service.moveQueuedWorkItem(input, user);
+      assert.equal(replayed.id, moved.id);
+      assert.equal(moved.projectId, to.projectId);
+      assert.equal(moved.targetProjectId, to.projectId);
+      assert.equal(moved.sourceThreadId, to.coordinator);
+      assert.equal(moved.state, "queued");
+      assert.equal(moved.taskKey, item!.taskKey);
+      assert.deepEqual(moved.sourceMessages, item!.sourceMessages);
+      const source = yield* from.repository.get(item!.id);
+      assert.equal(source?.state, "cancelled");
+      assert.equal(source?.queueReason, "moved");
+      assert.deepEqual(
+        (yield* to.repository.list(to.projectId)).map((record) => record.id),
+        [moved.id],
+      );
+      assert.equal(
+        (yield* from.repository.list(from.projectId)).filter((record) => record.state === "queued")
+          .length,
+        1,
+      );
+      const inbox = yield* projectAgentRepository.listInboxAfter({
+        projectId: to.projectId,
+        limit: 10,
+      });
+      assert.deepEqual(
+        inbox.map((event) => [event.eventType, event.eligibleWake]),
+        [["work.moved", true]],
+      );
+    }),
+  );
+
+  it.effect("refuses to move running work", () =>
+    Effect.gen(function* () {
+      const from = yield* harness("move-running-from");
+      const to = yield* harness("move-running-to");
+      yield* from.service.submit(from.input);
+      const claimed = yield* from.service.claimNext(from.projectId);
+      yield* from.service.attachWorker({ workItemId: claimed!.id, workerThreadId: from.workerId });
+      const error = yield* Effect.flip(
+        from.service.moveQueuedWorkItem(
+          {
+            workItemId: claimed!.id,
+            fromProjectId: from.projectId,
+            toProjectId: to.projectId,
+            requestId: "move-running",
+          },
+          { kind: "user" },
+        ),
+      );
+      assert.equal(error.message, "Only queued work can move.");
+      assert.deepEqual(yield* to.repository.list(to.projectId), []);
+      assert.equal((yield* from.repository.get(claimed!.id))?.state, "working");
+    }),
+  );
+
   it.effect(
     "freezes the original per-task messages and rejects changed plans and foreign progress writers",
     () =>
