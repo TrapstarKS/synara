@@ -21,6 +21,8 @@ import {
   resolveSubagentPresentation,
   type SubagentStatusKind,
 } from "../../lib/subagentPresentation";
+import { inferLegacyProviderKindFromModel } from "@synara/shared/providerInstances";
+import { getComposerTraitSelection } from "./composerTraits";
 import { runtimeEffortLabel } from "./runtimeModelCapabilities";
 
 export interface ComposerSubagentStripItem {
@@ -140,7 +142,22 @@ export function toSubagentStripItem(
     placeholderLabel: anonymousSubagentLabel(statusKind, translate),
   });
   const modelLabel = formatSubagentModelLabel(subagent.model);
-  const effortLabel = subagent.effort ? runtimeEffortLabel(subagent.effort) : undefined;
+  // Ultracode/ultrathink are parent-session modes, never a child's effort. Read
+  // the label from the child model's catalog, as the composer picker does.
+  const effort =
+    subagent.effort === "ultracode" || subagent.effort === "ultrathink"
+      ? undefined
+      : subagent.effort;
+  const effortLabel = effort
+    ? (getComposerTraitSelection(
+        inferLegacyProviderKindFromModel(subagent.model),
+        subagent.model,
+        "",
+        null,
+        undefined,
+        translate,
+      ).effortLevels.find((level) => level.value === effort)?.label ?? runtimeEffortLabel(effort))
+    : undefined;
   const threadId = ThreadId.makeUnsafe(subagent.resolvedThreadId ?? subagent.threadId);
 
   return {

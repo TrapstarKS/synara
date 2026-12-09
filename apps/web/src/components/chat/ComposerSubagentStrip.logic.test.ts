@@ -288,6 +288,38 @@ describe("deriveComposerSubagentStripItems", () => {
     expect(items[1]?.modelLabel).toBe("Low");
   });
 
+  function effortRow(model: string, effort: string): ComposerSubagentStripItem | undefined {
+    return subagentRows(
+      deriveComposerSubagentStripItems({
+        workEntries: [
+          workEntry({
+            id: "entry-1",
+            turnId: "turn-1",
+            subagents: [
+              subagent({ threadId: "sub-1", model, effort, rawStatus: "running", isActive: true }),
+            ],
+          }),
+        ],
+        liveTurnId: TurnId.makeUnsafe("turn-1"),
+      }),
+    )[0];
+  }
+
+  it("drops ultracode effort", () => {
+    expect(effortRow("sonnet", "ultracode")?.modelLabel).toBe("Sonnet");
+    expect(effortRow("sonnet", "ultrathink")?.modelLabel).toBe("Sonnet");
+  });
+
+  it("uses catalog label for max", () => {
+    try {
+      // The catalog label is localized; the runtime fallback would read "Max".
+      setLanguagePreference("es");
+      expect(effortRow("opus", "max")?.modelLabel).toBe("Opus · Máximo");
+    } finally {
+      setLanguagePreference("en");
+    }
+  });
+
   it("marks rows background from spawn hints and confirmed backgrounded tool use ids", () => {
     const items = subagentRows(
       deriveComposerSubagentStripItems({
