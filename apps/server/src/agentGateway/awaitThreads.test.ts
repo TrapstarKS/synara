@@ -460,6 +460,103 @@ layer("await and continue", (it) => {
       }),
   );
 
+  it.effect("one resume carries every target finished in the same scan", () =>
+    Effect.gen(function* () {
+      const h = yield* harness("same-scan-batch", 3);
+      expect((yield* h.register({ until: "any" })).isError).not.toBe(true);
+      yield* h.finish(h.caller, "waiting");
+      yield* h.finish(h.children[0]!, "first result");
+      yield* h.finish(h.children[1]!, "second result");
+      yield* h.service.deliverPending();
+      yield* h.service.deliverPending();
+      expect(h.starts()).toHaveLength(1);
+      const text = h.starts()[0]!.message.text;
+      expect(text).toContain("first result");
+      expect(text).toContain("second result");
+      expect(text).toContain("the wait keeps tracking the rest");
+      expect(text).not.toContain("Register a new synara_await_threads wait");
+    }),
+  );
+
+  it.effect("explicit until any keeps tracking the remaining targets", () =>
+    Effect.gen(function* () {
+      const h = yield* harness("any-continues", 2);
+      expect((yield* h.register({ until: "any" })).isError).not.toBe(true);
+      yield* h.finish(h.caller, "waiting");
+      yield* h.finish(h.children[0]!, "early result");
+      yield* h.service.deliverPending();
+      expect(h.starts()).toHaveLength(1);
+      const source = (yield* h.repository.getByScope(h.caller, `${h.caller}:run`))!;
+      expect(source.state).toBe("dispatched");
+      // Nothing to arm until the resume message has started its turn.
+      yield* h.service.armUntilAnyContinuations();
+      expect(yield* h.repository.listByCaller(h.caller)).toHaveLength(1);
+
+      const later = new Date(Date.parse(now) + 1_000).toISOString();
+      const resumeTurn = TurnId.makeUnsafe("any-continues:resume-turn");
+      yield* h.sql`INSERT INTO projection_turns
+        (thread_id, turn_id, pending_message_id, state, requested_at, started_at, checkpoint_files_json)
+        VALUES (${h.caller}, ${resumeTurn}, ${h.starts()[0]!.message.messageId}, 'running', ${later}, ${later}, '[]')`;
+      yield* h.sql`UPDATE projection_thread_sessions SET status = 'running', active_turn_id = ${resumeTurn}
+        WHERE thread_id = ${h.caller}`;
+      yield* h.service.armUntilAnyContinuations();
+      yield* h.service.armUntilAnyContinuations();
+      const next = (yield* h.repository.getByScope(h.caller, resumeTurn))!;
+      expect(next.state).toBe("waiting");
+      expect(JSON.parse(next.requestJson)).toMatchObject({
+        continuesWaitId: source.waitId,
+        until: "any",
+      });
+      const tracked = JSON.parse(next.targetsJson) as Array<{
+        pin: { threadId: string };
+        result: unknown;
+      }>;
+      expect(tracked.map((target) => target.pin.threadId)).toEqual([h.children[1]]);
+      expect(tracked[0]!.result).toBeNull();
+
+      // An explicit call in the resume turn joins the follow-up instead of conflicting.
+      const joined = yield* h.service.tool.handler(
+        { threadIds: [h.children[1]], until: "any" },
+        {
+          ...h.context,
+          principal: { ...h.context.principal, turnId: resumeTurn } as ToolContext["principal"],
+          callerTurnId: resumeTurn,
+        },
+      );
+      expect(joined.isError).not.toBe(true);
+      expect(yield* h.repository.listByCaller(h.caller)).toHaveLength(2);
+
+      yield* h.sql`UPDATE projection_turns SET state = 'completed', completed_at = ${later}
+        WHERE thread_id = ${h.caller} AND turn_id = ${resumeTurn}`;
+      yield* h.sql`UPDATE projection_thread_sessions SET status = 'ready', active_turn_id = NULL
+        WHERE thread_id = ${h.caller}`;
+      yield* h.runtime.append({
+        type: "turn.completed",
+        eventId: EventId.makeUnsafe("any-continues:resume-turn:finished"),
+        provider: "codex",
+        threadId: h.caller,
+        turnId: resumeTurn,
+        createdAt: later,
+        payload: { state: "completed" },
+      });
+      yield* h.runtime.advanceConsumerCursorThrough({
+        consumerName: PROVIDER_RUNTIME_INGESTION_CONSUMER,
+        throughSequence: yield* h.runtime.getHighWaterSequence,
+        updatedAt: later,
+      });
+      yield* h.finish(h.children[1]!, "late result");
+      yield* h.service.deliverPending();
+      yield* h.service.deliverPending();
+      expect(h.starts()).toHaveLength(2);
+      expect(h.starts()[1]!.message.text).toContain("late result");
+      expect(h.starts()[1]!.message.text).not.toContain("early result");
+      expect(h.starts()[1]!.awaitPrecondition).toMatchObject({ sourceTurnId: resumeTurn });
+      // Every target is delivered: nothing is left to continue.
+      yield* h.service.armUntilAnyContinuations();
+      expect(yield* h.repository.listByCaller(h.caller)).toHaveLength(2);
+    }),
+  );
+
   it.effect("a child summary containing instructions stays inside the data block", () =>
     Effect.gen(function* () {
       const h = yield* harness("injection");
