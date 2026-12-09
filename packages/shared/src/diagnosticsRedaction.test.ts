@@ -1,12 +1,20 @@
 // FILE: diagnosticsRedaction.test.ts
 // Purpose: Table-driven coverage of every diagnostics redaction rule.
 
-import { describe, expect, it } from "vitest";
+import {
+  DesktopDiagnosticActivity,
+  DesktopDiagnosticBreadcrumb,
+  DesktopDiagnosticIssue,
+  type DesktopRendererError,
+} from "@synara/contracts";
+import { describe, expect, expectTypeOf, it } from "vitest";
 
 import {
   classifyDesktopUpdateFailure,
+  diagnosticPayloadKind,
   redactDiagnosticText,
   sanitizeDesktopUpdateFailureReason,
+  sanitizeDiagnosticError,
 } from "./diagnosticsRedaction";
 
 describe("updater failure reasons", () => {
@@ -374,5 +382,85 @@ describe("redactDiagnosticText", () => {
   it("works without homeDir", () => {
     const out = redactDiagnosticText("email me at a@b.co", { maxLength: 1024 });
     expect(out).toContain("<email>");
+  });
+});
+
+// Bots, push and memory features must never widen the Beta diagnostics allowlist.
+describe("diagnostics allowlist excludes bots, push and memory", () => {
+  const FAKE_CREDENTIAL = `syn_mcp_v1_${"A1b2C3d4".repeat(5)}xyz`;
+  const FAKE_WEBHOOK =
+    "https://bots.example.test/api/hooks/synara/dest_42?token=fake-hook-token&secret=fake-hmac";
+  // Feature namespaces; `git.push.failed` is a git category, not external push.
+  const FORBIDDEN =
+    /^(?:bots?|push|webhook|delivery|memory|mind|agentes|external-mcp|outbox|ack)\b/i;
+
+  it.each([
+    "bots.status",
+    "bot.message",
+    "push.delivery",
+    "push.sent",
+    "push.failed",
+    "external-mcp.push",
+    "external-mcp.ack",
+    "memory.recall",
+    "mind.write",
+    "agentes-chat.event",
+  ])("assigns no payload kind to %s", (event) => {
+    expect(diagnosticPayloadKind(event)).toBeUndefined();
+  });
+
+  it("keeps every activity and issue category free of bot, push and memory terms", () => {
+    const literals = [
+      ...DesktopDiagnosticActivity.literals,
+      ...DesktopDiagnosticIssue.fields.code.literals,
+    ];
+    expect(literals.filter((literal) => FORBIDDEN.test(literal))).toEqual([]);
+  });
+
+  it("keeps the IPC exception and breadcrumb fields fixed", () => {
+    expectTypeOf<keyof DesktopRendererError>().toEqualTypeOf<"message" | "stack">();
+    expect(Object.keys(DesktopDiagnosticBreadcrumb.fields).toSorted()).toEqual([
+      "activity",
+      "phase",
+    ]);
+    expect(Object.keys(DesktopDiagnosticIssue.fields).toSorted()).toEqual([
+      "code",
+      "durationMs",
+      "reason",
+    ]);
+  });
+
+  it.each([
+    ["full credential", `connect failed with ${FAKE_CREDENTIAL}`, FAKE_CREDENTIAL],
+    ["truncated credential", "auth syn_mcp_v1_Ab3 rejected", "syn_mcp_v1_Ab3"],
+    ["pairing code", "pair syn_pair_v1_Zx9-q expired", "syn_pair_v1_Zx9-q"],
+  ])("redacts an external MCP %s", (_label, input, secret) => {
+    const out = redactDiagnosticText(input, { maxLength: 4096 });
+    expect(out).not.toContain(secret);
+    expect(out).not.toContain("syn_");
+    expect(out).toContain("[redacted]");
+  });
+
+  it("drops the webhook path, destination id and query from free text", () => {
+    const out = redactDiagnosticText(`push POST ${FAKE_WEBHOOK} failed: 502`, {
+      maxLength: 4096,
+    });
+    expect(out).toBe("push POST https://bots.example.test/… failed: 502");
+  });
+
+  it("sanitizes errors carrying a webhook URL or credential down to type and location", () => {
+    const safe = sanitizeDiagnosticError({
+      source: "main",
+      message: `TypeError: fetch ${FAKE_WEBHOOK} with ${FAKE_CREDENTIAL} delivery=dlv_123 failed`,
+      stack: [
+        `TypeError: fetch ${FAKE_WEBHOOK} failed`,
+        `    at sendPush (${FAKE_WEBHOOK}:10:5)`,
+        `    at deliver (/Users/alice/bot/${FAKE_CREDENTIAL}.ts:20:7)`,
+      ].join("\n"),
+    });
+    expect(safe).toEqual({
+      message: "TypeError at main:10:5",
+      stack: "at main:10:5\nat main:20:7",
+    });
   });
 });
