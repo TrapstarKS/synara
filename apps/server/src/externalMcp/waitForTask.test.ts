@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 
 import { GatewayToolError } from "../agentGateway/toolRuntime.ts";
 import {
+  gatedExternalMcpWaitState,
   latestExternalMcpWaitState,
   requestedExternalMcpRunId,
   terminalExternalMcpSessionStateForRun,
@@ -55,6 +56,88 @@ describe("waitForExternalMcpTaskState", () => {
         session: { status: "error" },
       }),
     ).toEqual({ runId: null, state: "error" });
+  });
+
+  it("returns waiting-for-approval immediately", async () => {
+    const started = Date.now();
+    const result = await Effect.runPromise(
+      waitForExternalMcpTaskState({
+        threadId: "thread-blocked",
+        runId: "turn-blocked",
+        initialState: gatedExternalMcpWaitState(
+          { hasPendingApprovals: true, hasPendingUserInput: true },
+          "running",
+        ),
+        timeoutMs: 60_000,
+        assertActive: () => Effect.void,
+        projectionTurns: {
+          getManyWaitSnapshot: () => Effect.die("a blocked wait must not poll"),
+        } as never,
+      }),
+    );
+    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(result).toEqual({
+      runId: "turn-blocked",
+      state: "waiting-for-approval",
+      terminal: false,
+      timedOut: false,
+    });
+  });
+
+  it("stops a pinned poll when the running turn reaches an owner gate", async () => {
+    const result = await Effect.runPromise(
+      waitForExternalMcpTaskState({
+        threadId: "thread-gated-later",
+        runId: "turn-gated-later",
+        initialState: "running",
+        timeoutMs: 60_000,
+        assertActive: () => Effect.void,
+        projectionTurns: {
+          getManyWaitSnapshot: () =>
+            Effect.succeed({
+              existingThreadIds: ["thread-gated-later"],
+              turns: [
+                { threadId: "thread-gated-later", turnId: "turn-gated-later", state: "running" },
+              ],
+            }),
+        } as never,
+        readPendingGates: () => Effect.succeed({ hasPendingUserInput: true }),
+      }),
+    );
+    expect(result).toMatchObject({ state: "waiting-for-user-input", timedOut: false });
+  });
+
+  it("derives the gate only for a live latest turn and keeps terminal states unchanged", () => {
+    const gates = { hasPendingApprovals: true, session: null };
+    expect(
+      latestExternalMcpWaitState({ ...gates, latestTurn: { turnId: "t", state: "running" } }),
+    ).toEqual({ runId: "t", state: "waiting-for-approval" });
+    expect(
+      latestExternalMcpWaitState({ ...gates, latestTurn: { turnId: "t", state: "completed" } }),
+    ).toEqual({ runId: "t", state: "completed" });
+    expect(gatedExternalMcpWaitState({ hasPendingApprovals: true }, "error")).toBe("error");
+  });
+
+  it("terminal unchanged", async () => {
+    const result = await Effect.runPromise(
+      waitForExternalMcpTaskState({
+        threadId: "thread-terminal",
+        runId: "turn-terminal",
+        initialState: "completed",
+        timeoutMs: 60_000,
+        assertActive: () => Effect.void,
+        projectionTurns: {
+          getManyWaitSnapshot: () => Effect.die("terminal waits must not poll"),
+        } as never,
+        readPendingGates: () => Effect.die("terminal waits must not read gates"),
+      }),
+    );
+    expect(result).toEqual({
+      runId: "turn-terminal",
+      state: "completed",
+      terminal: true,
+      timedOut: false,
+    });
   });
 
   it("waits for a latest turn that appears after the thread projection", async () => {

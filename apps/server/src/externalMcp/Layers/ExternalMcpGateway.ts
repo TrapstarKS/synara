@@ -83,7 +83,9 @@ import {
 } from "../../agentGateway/threadSummary.ts";
 import { buildExternalThreadDigest } from "../../agentGateway/threadDigest.ts";
 import {
+  type ExternalMcpWaitState,
   externalMcpMessageWaitCall,
+  gatedExternalMcpWaitState,
   latestExternalMcpWaitState,
   requestedExternalMcpRunId,
   terminalExternalMcpSessionStateForRun,
@@ -750,13 +752,13 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
         const initial = yield* requireThreadShell(input.threadId);
         const runId = requestedExternalMcpRunId(input, initial.latestTurn?.turnId ?? null);
         const terminalSessionState = terminalExternalMcpSessionStateForRun(initial, runId);
-        const initialState: "idle" | "pending" | "running" | "completed" | "error" | "interrupted" =
+        const initialState: ExternalMcpWaitState =
           terminalSessionState !== null
             ? terminalSessionState
             : runId === null
               ? "pending"
               : initial.latestTurn?.turnId === runId
-                ? initial.latestTurn.state
+                ? gatedExternalMcpWaitState(initial, initial.latestTurn.state)
                 : "pending";
         const waited = yield* waitForExternalMcpTaskState({
           threadId: input.threadId,
@@ -767,6 +769,7 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
           projectionTurns,
           resolveLatestTurn: () =>
             requireThreadShell(input.threadId).pipe(Effect.map(latestExternalMcpWaitState)),
+          readPendingGates: () => requireThreadShell(input.threadId),
         });
         let summary: string | null = null;
         let summaryTruncated = false;
