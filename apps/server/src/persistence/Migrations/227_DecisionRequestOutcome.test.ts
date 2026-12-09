@@ -22,13 +22,17 @@ it.effect("adds outcome and delivery columns without touching stored requests", 
           'z', 'c0', ${resolvedAt})`;
     yield* insert("settled", "resolved", "r0");
     yield* insert("pending", "pending", null);
+    // A provisional row counts as delivered (a later settle rewrites delivered_at), and a
+    // settled row without resolved_at falls back to created_at.
+    yield* insert("provisional", "provisional", null);
+    yield* insert("settled-no-time", "expired", null);
     const original = sql`SELECT decision_id, project_id, caller_kind, resolver_id, type,
         question, spec_json, context_digest, status, deadline_at, created_at, resolved_at
       FROM decision_requests ORDER BY decision_id`;
     const before = yield* original;
 
-    assert.deepEqual(yield* runMigrations({ toMigrationInclusive: 246 }), [
-      [246, "DecisionRequestOutcome"],
+    assert.deepEqual(yield* runMigrations({ toMigrationInclusive: 184 }), [
+      [184, "DecisionRequestOutcome"],
     ]);
     assert.deepEqual(yield* original, before);
     const added = sql`SELECT decision_id, error_code, on_timeout, recommendation_json, delivered_at
@@ -43,11 +47,25 @@ it.effect("adds outcome and delivery columns without touching stored requests", 
         delivered_at: null,
       },
       {
+        decision_id: "provisional",
+        error_code: null,
+        on_timeout: null,
+        recommendation_json: null,
+        delivered_at: "c0",
+      },
+      {
         decision_id: "settled",
         error_code: null,
         on_timeout: null,
         recommendation_json: null,
         delivered_at: "r0",
+      },
+      {
+        decision_id: "settled-no-time",
+        error_code: null,
+        on_timeout: null,
+        recommendation_json: null,
+        delivered_at: "c0",
       },
     ]);
 
@@ -60,7 +78,7 @@ it.effect("adds outcome and delivery columns without touching stored requests", 
     yield* sql`DELETE FROM effect_sql_migrations WHERE migration_id = 179`;
     const rerun = yield* runMigrations();
     assert.deepEqual(rerun[0], [179, "DecisionResolvers"]);
-    assert.deepInclude(rerun, [246, "DecisionRequestOutcome"]);
+    assert.deepInclude(rerun, [184, "DecisionRequestOutcome"]);
     assert.deepEqual(yield* added, settledLater);
     assert.deepEqual(yield* sql`PRAGMA integrity_check`, [{ integrity_check: "ok" }]);
   }).pipe(Effect.provide(NodeSqliteClient.layerMemory())),

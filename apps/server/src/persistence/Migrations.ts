@@ -412,7 +412,7 @@ export const migrationEntries = [
   [179, "DecisionResolvers", Migration0160],
   [182, "ExternalMcpPushOutbox", Migration0163],
   [183, "ThreadRestartContinuations", Migration0164],
-  [246, "DecisionRequestOutcome", Migration0227],
+  [184, "DecisionRequestOutcome", Migration0227],
 ] as const;
 
 export const makeMigrationLoader = (throughId?: number) =>
