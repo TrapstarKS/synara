@@ -1377,5 +1377,10 @@
   "claudeAutoCompact_auto": "自动",
   "claudeAutoCompact_200k": "200k",
   "claudeAutoCompact_400k": "400k",
-  "claudeAutoCompact_1m": "1M"
+  "claudeAutoCompact_1m": "1M",
+  "onThisComputer": "此电脑",
+  "externalCliSessions": "Claude Code 和 Codex 会话",
+  "externalCliSessionsDescription": "显示此电脑上在 Synara 之外运行的 Claude Code 和 Codex CLI 会话。Synara 只读取每个会话最新事件的时间和类型及其文件夹名称，从不读取提示词或回复。只有你能看到，已配对的设备看不到。默认关闭。",
+  "externalCliSessions2": "Claude Code 和 Codex 会话",
+  "showExternalCliSessions": "显示在 Synara 之外运行的 Claude Code 和 Codex 会话"
 }

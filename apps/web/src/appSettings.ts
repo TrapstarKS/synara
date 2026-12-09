@@ -493,6 +493,8 @@ export const AppSettingsSchema = Schema.Struct({
   ).pipe(withDefaults(() => ["authored", "reviewRequested"] as const)),
   // Server-backed: the inbox also reads each project's other GitHub remotes (fork upstreams).
   githubInboxIncludeUpstreams: Schema.Boolean.pipe(withDefaults(() => false)),
+  // Server-backed, owner-only: list live Claude/Codex CLI sessions on this computer.
+  externalCliSessionsEnabled: Schema.Boolean.pipe(withDefaults(() => false)),
   // Server-backed: how long an idle side chat stays usable before it expires.
   sidechatExpiry: SidechatExpiry.pipe(withDefaults(() => "1h" as const satisfies SidechatExpiry)),
   // Server-backed: inactive days before a chat is archived, and archived days
@@ -1754,6 +1756,7 @@ export function serverSettingsToAppSettings(settings: ServerSettingsView): Parti
     devinBinaryPath: settings.providers.devin.binaryPath,
     defaultThreadEnvMode: settings.defaultThreadEnvMode,
     githubInboxIncludeUpstreams: settings.githubInboxIncludeUpstreams,
+    externalCliSessionsEnabled: settings.externalCliSessionsEnabled,
     sidechatExpiry: settings.sidechatExpiry,
     threadAutoArchiveDays: settings.threadAutoArchiveDays,
     archivedThreadDeleteDays: settings.archivedThreadDeleteDays,
@@ -1929,6 +1932,9 @@ export function appSettingsPatchToServerSettingsPatch(
   }
   if (hasOwn(patch, "githubInboxIncludeUpstreams")) {
     serverPatch.githubInboxIncludeUpstreams = Boolean(patch.githubInboxIncludeUpstreams);
+  }
+  if (hasOwn(patch, "externalCliSessionsEnabled")) {
+    serverPatch.externalCliSessionsEnabled = Boolean(patch.externalCliSessionsEnabled);
   }
   if (
     patch.sidechatExpiry === "1h" ||

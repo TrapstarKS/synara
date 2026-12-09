@@ -1433,5 +1433,10 @@
   "claudeAutoCompact_auto": "Auto",
   "claudeAutoCompact_200k": "200k",
   "claudeAutoCompact_400k": "400k",
-  "claudeAutoCompact_1m": "1M"
+  "claudeAutoCompact_1m": "1M",
+  "onThisComputer": "On this computer",
+  "externalCliSessions": "Claude Code and Codex sessions",
+  "externalCliSessionsDescription": "Show Claude Code and Codex CLI sessions running outside Synara on this computer. Synara reads only the time and kind of each session's latest event and its folder name, never prompts or replies. Only you see them; paired devices cannot. Off by default.",
+  "externalCliSessions2": "Claude Code and Codex sessions",
+  "showExternalCliSessions": "Show Claude Code and Codex sessions running outside Synara"
 }

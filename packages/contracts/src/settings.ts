@@ -208,6 +208,9 @@ export const ServerSettings = Schema.Struct({
   // The GitHub inbox reads one repository per project (the preferred remote). When true it also
   // reads the project's other GitHub remotes, such as the upstream of a fork.
   githubInboxIncludeUpstreams: Schema.Boolean.pipe(Schema.withDecodingDefault(() => false)),
+  // Owner-only, off by default: list live Claude/Codex CLI sessions found in their
+  // transcripts on this computer (metadata only, #101 D1).
+  externalCliSessionsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(() => false)),
   sidechatExpiry: SidechatExpiry.pipe(Schema.withDecodingDefault(() => "1h")),
   threadAutoArchiveDays: ThreadAutoArchiveDays.pipe(Schema.withDecodingDefault(() => 7)),
   archivedThreadDeleteDays: ArchivedThreadDeleteDays.pipe(Schema.withDecodingDefault(() => 0)),
@@ -286,6 +289,7 @@ export const ServerSettingsPatch = Schema.Struct({
   addProjectBaseDirectory: Schema.optionalKey(StringSetting),
   hostedWorkspaceUrl: Schema.optionalKey(StringSetting),
   githubInboxIncludeUpstreams: Schema.optionalKey(Schema.Boolean),
+  externalCliSessionsEnabled: Schema.optionalKey(Schema.Boolean),
   sidechatExpiry: Schema.optionalKey(SidechatExpiry),
   threadAutoArchiveDays: Schema.optionalKey(ThreadAutoArchiveDays),
   archivedThreadDeleteDays: Schema.optionalKey(ArchivedThreadDeleteDays),
