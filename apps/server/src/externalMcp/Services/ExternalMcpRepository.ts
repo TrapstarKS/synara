@@ -244,6 +244,12 @@ export interface ExternalMcpRepositoryShape {
     binding: ExternalMcpBotBinding,
   ) => Effect.Effect<ExternalMcpBotBinding | null, Error>;
   readonly removeBotBinding: (bindingId: string) => Effect.Effect<boolean, Error>;
+  // True when a push destination exists for the integration, integration-wide or routed to one
+  // of the given bindings (BOT-107). Metadata only; never reads the delivery URL or secret.
+  readonly hasPushDestination: (input: {
+    readonly integrationId: string;
+    readonly bindingIds: ReadonlyArray<string>;
+  }) => Effect.Effect<boolean, Error>;
   // Only issuer/audience/org/required; the signing secret lives in the secret store.
   readonly getCallerIdentityConfig: (
     integrationId: string,

@@ -495,6 +495,7 @@ describe("external MCP gateway stdio flow", () => {
           "synara_overview",
           "synara_capabilities",
           "synara_list_allowed_projects",
+          "synara_bot_profile",
           "synara_create_task",
           "synara_wait_for_task",
           "synara_read_task",
@@ -1249,6 +1250,136 @@ describe("external MCP gateway caller identity (BOT-95)", () => {
         expect(agents).toContain("agent-unbound");
         expect(audit.filter((row) => row.detail?.includes("caller_required"))).toHaveLength(2);
         expect(JSON.stringify(audit)).not.toContain(secret);
+      }).pipe(Effect.provide(makeLayer())),
+    );
+  });
+
+  it("synara_bot_profile tells each verified agent its own binding (BOT-97)", async () => {
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const service = yield* ExternalMcpService;
+        const gateway = yield* ExternalMcpGateway;
+        const sql = yield* SqlClient.SqlClient;
+        for (const project of projects) {
+          yield* sql`
+            INSERT INTO projection_projects (
+              project_id, title, workspace_root, scripts_json, created_at, updated_at, deleted_at
+            ) VALUES (
+              ${project.id}, ${project.title}, ${project.workspaceRoot}, '[]', ${NOW}, ${NOW}, NULL
+            )
+          `;
+        }
+        const grant: ExternalMcpCapability[] = ["projects:read", "tasks:create", "tasks:read"];
+        const issued = yield* service.createIntegration({
+          name: "agentes.chat",
+          projectIds: [AWS, ABC],
+          capabilities: grant,
+          expiresInDays: 30,
+        });
+        const integrationId = issued.integration.integrationId;
+        const credential = "syn_mcp_v1_profile-e2e-secret";
+        yield* service.pair(issued.pairingCode, credential);
+        const bcb = yield* service.upsertBotBinding({
+          ...binding(integrationId, "agent-bcb", ABC, grant),
+          agentLabel: "BCB",
+          writeGrants: {
+            tasks: { state: "on", expiresAt: "2999-01-01T00:00:00.000Z" },
+            interrupt: { state: "on", expiresAt: "2000-01-01T00:00:00.000Z" },
+            automations: { state: "off", expiresAt: null },
+            memory: { state: "off", expiresAt: null },
+          },
+          defaults: { provider: "codex", model: "gpt-5.5" },
+          threadTitleTemplate: "Brainrot {key}",
+          docPaths: ["AGENTS.md", "docs/rules.md"],
+          ownerNotes: "Never send yet.",
+        });
+        yield* service.upsertBotBinding({
+          ...binding(integrationId, "agent-radar", AWS, ["projects:read"]),
+          agentLabel: "Radar",
+        });
+        yield* sql`
+          INSERT INTO external_mcp_push_destinations (
+            destination_id, integration_id, project_ids_json, origin_filter, status,
+            created_at, updated_at, secret_ref, binding_id
+          ) VALUES (
+            'dest-bcb', ${integrationId}, '[]', 'all', 'active', ${NOW}, ${NOW},
+            'external-mcp-push:dest-bcb', ${bcb.bindingId}
+          )
+        `;
+        const profile = (id: string, meta?: Record<string, unknown>) =>
+          gateway
+            .handlePost({
+              authorizationHeader: `Bearer ${credential}`,
+              body: {
+                jsonrpc: "2.0",
+                id,
+                method: "tools/call",
+                params: {
+                  ...(meta ? { _meta: meta } : {}),
+                  name: "synara_bot_profile",
+                  arguments: {},
+                },
+              },
+            })
+            .pipe(Effect.map((response) => toolPayload(response.body as Record<string, unknown>)));
+
+        // Without caller identity there is no binding to describe.
+        expect(yield* profile("no-identity")).toEqual({ linked: false });
+
+        const { generatedSecret } = yield* service.setCallerIdentity(integrationId, {
+          required: true,
+          issuer: ISSUER,
+          audience: AUDIENCE,
+          org: ORG,
+        });
+        const secret = generatedSecret!;
+
+        const bcbProfile = yield* profile("bcb", callerMeta(secret, "agent-bcb"));
+        expect(bcbProfile).toMatchObject({
+          linked: true,
+          agentLabel: "BCB",
+          computerLabel: expect.any(String),
+          pushConfigured: true,
+          projects: [
+            {
+              projectId: ABC,
+              title: "AnimeBrainrotCard",
+              defaults: { provider: "codex", model: "gpt-5.5" },
+              writeGrants: {
+                tasks: { state: "on", active: true },
+                interrupt: { state: "on", active: false },
+                automations: { state: "off", active: false },
+              },
+              runtimeCeiling: "approval-required",
+              envCeiling: "worktree",
+              threadTitleTemplate: "Brainrot {key}",
+              docPaths: ["AGENTS.md", "docs/rules.md"],
+              ownerNotes: { source: "owner", text: "Never send yet." },
+            },
+          ],
+        });
+        const bcbJson = JSON.stringify(bcbProfile);
+        expect(bcbJson).not.toContain("/Users/");
+        expect(bcbJson).not.toContain("/tmp/");
+        expect(bcbJson).not.toContain(secret);
+        expect(bcbJson).not.toContain("external-mcp-push:");
+
+        const radarProfile = yield* profile("radar", callerMeta(secret, "agent-radar"));
+        expect(radarProfile).toMatchObject({
+          linked: true,
+          agentLabel: "Radar",
+          pushConfigured: false,
+          projects: [{ projectId: AWS, title: "AWS" }],
+        });
+        const radarGrants = (
+          radarProfile.projects as Array<{ writeGrants: Record<string, { active: boolean }> }>
+        )[0]!.writeGrants;
+        expect(Object.values(radarGrants).every((grant) => !grant.active)).toBe(true);
+
+        // D-94: the unbound agent may call the profile and learns it is not linked.
+        expect(yield* profile("unbound", callerMeta(secret, "agent-unbound"))).toEqual({
+          linked: false,
+        });
       }).pipe(Effect.provide(makeLayer())),
     );
   });

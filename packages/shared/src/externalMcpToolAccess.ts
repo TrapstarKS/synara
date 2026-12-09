@@ -20,6 +20,7 @@ export const EXTERNAL_MCP_TOOL_ACCESS = {
   synara_overview: { access: "read", capability: "projects:read" },
   synara_capabilities: { access: "read", capability: "projects:read" },
   synara_list_allowed_projects: { access: "read", capability: "projects:read" },
+  synara_bot_profile: { access: "read", capability: "projects:read" },
   synara_create_task: { access: "approval", capability: "tasks:create" },
   synara_wait_for_task: { access: "read", capability: "tasks:wait" },
   synara_read_task: { access: "read", capability: "tasks:read" },
