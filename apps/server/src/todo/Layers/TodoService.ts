@@ -1,4 +1,4 @@
-import type { Todo, TodoStreamEvent } from "@synara/contracts";
+import type { Todo, TodoMission, TodoMissionId, TodoStreamEvent } from "@synara/contracts";
 import { applyTodoPatch } from "@synara/shared/todo";
 import { Effect, Layer, Option, PubSub, Stream } from "effect";
 
@@ -22,6 +22,8 @@ export function nextTodoUpdatedAt(previousUpdatedAt: string): string {
     : candidate;
 }
 
+const MISSION_MISSING_MESSAGE = "That mission no longer exists.";
+
 const CHAT_OWNED_ELSEWHERE_MESSAGE = "That chat is already working on another task.";
 
 // The unique index on open to-dos' thread_id rejected a save: a concurrent claim won.
@@ -43,6 +45,11 @@ function toServiceError(message: string) {
   return (cause: unknown) => new TodoServiceError({ message, cause });
 }
 
+function keepOrWrap(message: string) {
+  return (cause: unknown) =>
+    cause instanceof TodoServiceError ? cause : new TodoServiceError({ message, cause });
+}
+
 export const TodoServiceLive = Layer.effect(
   TodoService,
   Effect.gen(function* () {
@@ -51,13 +58,27 @@ export const TodoServiceLive = Layer.effect(
     const publish = (event: TodoStreamEvent) => PubSub.publish(events, event).pipe(Effect.asVoid);
 
     const list: TodoServiceShape["list"] = () =>
-      repository.list().pipe(
-        Effect.map((todos) => ({ todos })),
+      Effect.all({ todos: repository.list(), missions: repository.listMissions() }).pipe(
         Effect.mapError(toServiceError("Failed to list tasks.")),
       );
 
+    // Only a mission that exists can take to-dos; null (detach) always passes.
+    const requireMission = (missionId: TodoMissionId | null | undefined) =>
+      missionId == null
+        ? Effect.void
+        : repository
+            .getMissionById({ id: missionId })
+            .pipe(
+              Effect.flatMap((mission) =>
+                Option.isSome(mission)
+                  ? Effect.void
+                  : Effect.fail(new TodoServiceError({ message: MISSION_MISSING_MESSAGE })),
+              ),
+            );
+
     const create: TodoServiceShape["create"] = (input) =>
       Effect.gen(function* () {
+        yield* requireMission(input.missionId);
         const now = isoNow();
         const todo: Todo = {
           id: input.id,
@@ -72,6 +93,8 @@ export const TodoServiceLive = Layer.effect(
           completedAt: null,
           createdAt: now,
           updatedAt: now,
+          missionId: input.missionId ?? null,
+          result: null,
         };
         const inserted = yield* repository.insert(todo);
         if (Option.isSome(inserted)) {
@@ -106,6 +129,9 @@ export const TodoServiceLive = Layer.effect(
             return yield* new TodoServiceError({
               message: "This task was delegated somewhere else in the meantime.",
             });
+          }
+          if (input.missionId !== current.value.missionId) {
+            yield* requireMission(input.missionId);
           }
           const patched = applyTodoPatch(
             current.value,
@@ -165,6 +191,36 @@ export const TodoServiceLive = Layer.effect(
         ),
       );
 
+    const recordResult: TodoServiceShape["recordResult"] = (input) =>
+      Effect.gen(function* () {
+        for (let attempt = 0; attempt < TODO_UPDATE_MAX_ATTEMPTS; attempt += 1) {
+          const current = yield* repository.getById({ id: input.id });
+          if (
+            Option.isNone(current) ||
+            current.value.threadId !== input.threadId ||
+            current.value.completedAt !== null ||
+            (current.value.result != null && current.value.result.turnId === input.result.turnId)
+          ) {
+            return Option.none<Todo>();
+          }
+          const saved = yield* repository.save({
+            todo: {
+              ...current.value,
+              result: input.result,
+              updatedAt: nextTodoUpdatedAt(current.value.updatedAt),
+            },
+            expectedUpdatedAt: current.value.updatedAt,
+          });
+          if (Option.isSome(saved)) {
+            yield* publish({ type: "todo-upserted", todo: saved.value });
+            return saved;
+          }
+        }
+        return yield* new TodoServiceError({
+          message: "The task changed while its result was being saved.",
+        });
+      }).pipe(Effect.mapError(keepOrWrap("Failed to record the task result.")));
+
     const deleteTodo: TodoServiceShape["delete"] = (input) =>
       repository
         .delete(input)
@@ -173,12 +229,87 @@ export const TodoServiceLive = Layer.effect(
           Effect.mapError(toServiceError("Failed to delete the task.")),
         );
 
+    const createMission: TodoServiceShape["createMission"] = (input) =>
+      Effect.gen(function* () {
+        const now = isoNow();
+        const inserted = yield* repository.insertMission({
+          id: input.id,
+          title: input.title,
+          notes: input.notes ?? "",
+          projectId: input.projectId ?? null,
+          completedAt: null,
+          createdAt: now,
+          updatedAt: now,
+        });
+        if (Option.isSome(inserted)) {
+          yield* publish({ type: "mission-upserted", mission: inserted.value });
+          return inserted.value;
+        }
+        // A retried create: return the stored mission unchanged.
+        const existing = yield* repository.getMissionById({ id: input.id });
+        if (Option.isNone(existing)) {
+          return yield* new TodoServiceError({ message: "The mission was not saved." });
+        }
+        return existing.value;
+      }).pipe(Effect.mapError(keepOrWrap("Failed to create the mission.")));
+
+    const updateMission: TodoServiceShape["updateMission"] = (input) =>
+      Effect.gen(function* () {
+        for (let attempt = 0; attempt < TODO_UPDATE_MAX_ATTEMPTS; attempt += 1) {
+          const current = yield* repository.getMissionById({ id: input.id });
+          if (Option.isNone(current)) {
+            return yield* new TodoServiceError({ message: MISSION_MISSING_MESSAGE });
+          }
+          const updatedAt = nextTodoUpdatedAt(current.value.updatedAt);
+          const next: TodoMission = {
+            ...current.value,
+            ...(input.title !== undefined ? { title: input.title } : {}),
+            ...(input.notes !== undefined ? { notes: input.notes } : {}),
+            ...(input.projectId !== undefined ? { projectId: input.projectId } : {}),
+            // Same rule as to-dos: completing again keeps the first instant.
+            completedAt:
+              input.completed === undefined
+                ? current.value.completedAt
+                : input.completed
+                  ? (current.value.completedAt ?? updatedAt)
+                  : null,
+            updatedAt,
+          };
+          const saved = yield* repository.saveMission({
+            mission: next,
+            expectedUpdatedAt: current.value.updatedAt,
+          });
+          if (Option.isSome(saved)) {
+            yield* publish({ type: "mission-upserted", mission: saved.value });
+            return saved.value;
+          }
+        }
+        return yield* new TodoServiceError({
+          message: "The mission changed while it was being saved. Try again.",
+        });
+      }).pipe(Effect.mapError(keepOrWrap("Failed to update the mission.")));
+
+    const deleteMission: TodoServiceShape["deleteMission"] = (input) =>
+      Effect.gen(function* () {
+        // Row first, so no new to-do can join it; then detach. A retried delete
+        // finishes a detach that failed halfway.
+        // ponytail: a to-do assigned between the mission check and this delete can keep a
+        // dangling missionId; clients treat an unknown mission as none. Use a transaction if that matters.
+        yield* repository.deleteMission(input);
+        yield* publish({ type: "mission-deleted", missionId: input.id });
+        const todos = yield* repository.list();
+        for (const todo of todos) {
+          if (todo.missionId === input.id) {
+            yield* update({ id: todo.id, missionId: null });
+          }
+        }
+      }).pipe(Effect.mapError(keepOrWrap("Failed to delete the mission.")));
+
     const streamChanges: TodoServiceShape["streamChanges"] = Stream.unwrap(
       Effect.gen(function* () {
         // Subscribe before reading, so no change can land between the snapshot and the feed.
         const subscription = yield* PubSub.subscribe(events);
-        const { todos } = yield* list();
-        const snapshot: TodoStreamEvent = { type: "snapshot", todos };
+        const snapshot: TodoStreamEvent = { type: "snapshot", ...(yield* list()) };
         return Stream.concat(Stream.make(snapshot), Stream.fromSubscription(subscription));
       }),
     );
@@ -187,7 +318,11 @@ export const TodoServiceLive = Layer.effect(
       list,
       create,
       update,
+      recordResult,
       delete: deleteTodo,
+      createMission,
+      updateMission,
+      deleteMission,
       streamChanges,
     } satisfies TodoServiceShape;
   }),
