@@ -413,6 +413,20 @@ describe("ACP TrapFast prompt helper", () => {
     });
   });
 
+  it("plans the repeated-failure note without the mode and leaves the marks as they were", () => {
+    const state: AcpTrapFastDeliveryState = { trapFastMainDelivered: true };
+    const input = { ...baseInput, trapFastMode: false, repeatedFailureNote: true };
+    expect(planAcpTrapFastPrompt(state, input)).toEqual({
+      text: REPEATED_FAILURE_NOTE_BLOCK,
+      includesMain: false,
+      next: { trapFastActive: false, trapFastMainDelivered: true },
+    });
+    expect(planAcpTrapFastPrompt(state, { ...input, repeatedFailureNote: false })).toBeNull();
+    expect(planAcpTrapFastPrompt({}, { ...baseInput, repeatedFailureNote: true })?.text).toBe(
+      `${TRAPFAST_MAIN_WITHOUT_WAKE_BLOCK}\n\n${TRAPFAST_REMINDER_BLOCK}\n\n${REPEATED_FAILURE_NOTE_BLOCK}`,
+    );
+  });
+
   it("returns an ACP text part", () => {
     expect(takeAcpTrapFastTextPart({}, { ...baseInput, trapFastMode: false })).toBeNull();
     expect(takeAcpTrapFastTextPart({ trapFastMainDelivered: true }, baseInput)).toEqual({

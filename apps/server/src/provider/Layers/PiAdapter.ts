@@ -91,6 +91,7 @@ import {
   PROVIDER_ADAPTER_RUNTIME_EVENT_BUFFER_CAPACITY,
   resolveProviderSessionInstanceId,
   type ProviderThreadSnapshot,
+  type ProviderTurnDispatchOptions,
 } from "../Services/ProviderAdapter.ts";
 import { appendFileAttachmentsPromptBlock } from "../attachmentProjection.ts";
 import { makeBoundedCallbackIngress } from "../boundedCallbackIngress.ts";
@@ -2746,8 +2747,28 @@ const makePiAdapter = (options?: PiAdapterLiveOptions) =>
         provider: PROVIDER,
         scopedGatewayConnectionAvailable: context.gatewayControlAvailable,
         trapFastMode: input.trapFastMode,
+        repeatedFailureNote: input.repeatedFailureNote,
         text: input.input,
       });
+
+    // Runs once Pi accepts a turn whose plan carries the hidden repeated-failure
+    // note (FAST-13), the same signal that stores the TrapFast marks.
+    const piTurnAcceptedCallback = (
+      context: PiSessionContext,
+      trapFast: AcpTrapFastPromptPlan | null,
+      input: ProviderSendTurnInput,
+      options: ProviderTurnDispatchOptions | undefined,
+    ): (() => void) | undefined => {
+      const onNoteAccepted =
+        trapFast !== null && input.repeatedFailureNote === true
+          ? options?.onRepeatedFailureNoteAccepted
+          : undefined;
+      if (trapFast === null && onNoteAccepted === undefined) return undefined;
+      return () => {
+        if (trapFast) applyAcpTrapFastDelivery(context, trapFast.next);
+        onNoteAccepted?.();
+      };
+    };
 
     const sendTurnBusyError = () =>
       new ProviderAdapterValidationError({
@@ -2790,6 +2811,7 @@ const makePiAdapter = (options?: PiAdapterLiveOptions) =>
       context: PiSessionContext,
       payload: { text: string; images: ImageContent[] },
       trapFast: AcpTrapFastPromptPlan | null,
+      onAccepted: (() => void) | undefined,
     ) =>
       Effect.tryPromise({
         try: async () => {
@@ -2797,7 +2819,7 @@ const makePiAdapter = (options?: PiAdapterLiveOptions) =>
             buildProviderText(context, payload.text, trapFast),
             payload.images,
           );
-          if (trapFast) applyAcpTrapFastDelivery(context, trapFast.next);
+          onAccepted?.();
         },
         catch: (cause) =>
           new ProviderAdapterRequestError({
@@ -3752,7 +3774,7 @@ const makePiAdapter = (options?: PiAdapterLiveOptions) =>
         };
       });
 
-    const sendTurn: PiAdapterShape["sendTurn"] = (input) =>
+    const sendTurn: PiAdapterShape["sendTurn"] = (input, options) =>
       dispatchLock.withLock(
         input.threadId,
         Effect.gen(function* () {
@@ -3790,7 +3812,13 @@ const makePiAdapter = (options?: PiAdapterLiveOptions) =>
             if (context.pendingAbortTurnId === liveTurnId || isPiReloadPayload(payload)) {
               return yield* sendTurnBusyError();
             }
-            yield* queuePiFollowUp(context, payload, planPiTrapFast(context, input));
+            const followUpTrapFast = planPiTrapFast(context, input);
+            yield* queuePiFollowUp(
+              context,
+              payload,
+              followUpTrapFast,
+              piTurnAcceptedCallback(context, followUpTrapFast, input, options),
+            );
             return dispatchResult(context, liveTurnId);
           }
           if (context.runtime.session.isStreaming) {
@@ -3811,7 +3839,7 @@ const makePiAdapter = (options?: PiAdapterLiveOptions) =>
             turnId,
             buildProviderText(context, payload.text, trapFast),
             payload.images,
-            trapFast ? () => applyAcpTrapFastDelivery(context, trapFast.next) : undefined,
+            piTurnAcceptedCallback(context, trapFast, input, options),
           );
           return dispatchResult(context, turnId);
         }),

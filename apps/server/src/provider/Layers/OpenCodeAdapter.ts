@@ -90,6 +90,7 @@ import {
 import { OpenCodeAdapter, type OpenCodeAdapterShape } from "../Services/OpenCodeAdapter.ts";
 import {
   PROVIDER_ADAPTER_RUNTIME_EVENT_BUFFER_CAPACITY,
+  type ProviderTurnDispatchOptions,
   resolveProviderSessionInstanceId,
 } from "../Services/ProviderAdapter.ts";
 import {
@@ -248,6 +249,10 @@ interface OpenCodeSessionContext extends OpenCodeMessageState<Part>, AcpTrapFast
   /** TrapFast marks owed by a submitted turn, stored once OpenCode accepts it. */
   pendingTrapFastDelivery:
     | { readonly turnId: TurnId; readonly next: AcpTrapFastDeliveryMarks }
+    | undefined;
+  /** Reports the hidden repeated-failure note once OpenCode accepts its turn (FAST-13). */
+  pendingRepeatedFailureNoteAccepted:
+    | { readonly turnId: TurnId; readonly onAccepted: () => void }
     | undefined;
   readonly gatewayControlAvailable: boolean;
   readonly enableComputerControl?: boolean;
@@ -953,6 +958,9 @@ const clearActiveTurnState = Effect.fn("clearOpenCodeActiveTurnState")(function*
   if (context.pendingTrapFastDelivery?.turnId === context.activeTurnId) {
     context.pendingTrapFastDelivery = undefined;
   }
+  if (context.pendingRepeatedFailureNoteAccepted?.turnId === context.activeTurnId) {
+    context.pendingRepeatedFailureNoteAccepted = undefined;
+  }
   if (context.activeTurnId) {
     forgetOpenCodePart(context, openCodeNextTextItemId(context.activeTurnId));
   }
@@ -1254,6 +1262,11 @@ function markOpenCodeHarnessPolicyDelivered(context: OpenCodeSessionContext, tur
   if (trapFast?.turnId === turnId) {
     context.pendingTrapFastDelivery = undefined;
     applyAcpTrapFastDelivery(context, trapFast.next);
+  }
+  const repeatedFailureNote = context.pendingRepeatedFailureNoteAccepted;
+  if (repeatedFailureNote?.turnId === turnId) {
+    context.pendingRepeatedFailureNoteAccepted = undefined;
+    repeatedFailureNote.onAccepted();
   }
   if (context.pendingHarnessPolicyTurnId !== turnId) {
     return;
@@ -4740,6 +4753,7 @@ export function makeOpenCodeAdapterLive(options?: OpenCodeAdapterLiveOptions) {
                   ...(harnessPolicyDelivered ? { harnessPolicyDelivered: true } : {}),
                   pendingHarnessPolicyTurnId: undefined,
                   pendingTrapFastDelivery: undefined,
+                  pendingRepeatedFailureNoteAccepted: undefined,
                   session,
                   gatewayControlAvailable: started.gatewayControlAvailable,
                   enableComputerControl: input.enableComputerControl === true,
@@ -4851,6 +4865,7 @@ export function makeOpenCodeAdapterLive(options?: OpenCodeAdapterLiveOptions) {
       const sendTurnImpl = Effect.fn("sendTurn")(function* (
         input: Parameters<OpenCodeAdapterShape["sendTurn"]>[0],
         turnId: TurnId,
+        options?: ProviderTurnDispatchOptions,
       ) {
         const context = ensureAdapterSessionContext(input.threadId);
         if (isOpenCodeV2Client(context.client)) {
@@ -4924,8 +4939,13 @@ export function makeOpenCodeAdapterLive(options?: OpenCodeAdapterLiveOptions) {
           provider,
           scopedGatewayConnectionAvailable: context.gatewayControlAvailable,
           trapFastMode: input.trapFastMode,
+          repeatedFailureNote: input.repeatedFailureNote,
           text: input.input,
         });
+        const onRepeatedFailureNoteAccepted =
+          trapFast !== null && input.repeatedFailureNote === true
+            ? options?.onRepeatedFailureNoteAccepted
+            : undefined;
         const nativeV2 = isOpenCodeV2Client(context.client);
         const providerText = [nativeV2 ? null : harnessPolicy, trapFast?.text, text]
           .filter(Boolean)
@@ -4948,6 +4968,9 @@ export function makeOpenCodeAdapterLive(options?: OpenCodeAdapterLiveOptions) {
         context.allowNativeContinuation = true;
         context.pendingHarnessPolicyTurnId = harnessPolicy === null ? undefined : turnId;
         context.pendingTrapFastDelivery = trapFast ? { turnId, next: trapFast.next } : undefined;
+        context.pendingRepeatedFailureNoteAccepted = onRepeatedFailureNoteAccepted
+          ? { turnId, onAccepted: onRepeatedFailureNoteAccepted }
+          : undefined;
         context.activeTurnEventSerial = 0;
         context.activeTurnProviderActivitySerial = 0;
         context.activeTurnCompletionActivitySerial = 0;
@@ -5040,9 +5063,9 @@ export function makeOpenCodeAdapterLive(options?: OpenCodeAdapterLiveOptions) {
         };
       });
 
-      const sendTurn: OpenCodeAdapterShape["sendTurn"] = (input) => {
+      const sendTurn: OpenCodeAdapterShape["sendTurn"] = (input, options) => {
         const turnId = TurnId.makeUnsafe(`${adapterConfig.turnIdPrefix}-${randomUUID()}`);
-        return sendTurnImpl(input, turnId).pipe(
+        return sendTurnImpl(input, turnId, options).pipe(
           Effect.onError(() => {
             const context = sessions.get(input.threadId);
             if (!context) {

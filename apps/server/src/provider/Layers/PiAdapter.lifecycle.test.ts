@@ -32,6 +32,7 @@ import {
   TRAPFAST_OFF_BLOCK,
   TRAPFAST_REMINDER_BLOCK,
 } from "../trapFastMode.ts";
+import { REPEATED_FAILURE_NOTE_BLOCK } from "../repeatedFailureGuard.ts";
 
 // Lifecycle tests replace the selected CLI's transport here, while retaining the real SDK.
 vi.mock("../piSdkImports.ts", async (importOriginal) => {
@@ -815,6 +816,35 @@ it("sends only the TrapFast reminder on a follow-up queued after an accepted pro
     );
     expect(session.getFollowUpMessages().map(trapFastBlocksIn)).toEqual([["reminder"]]);
     await waitFor(() => expect(completions(events)).toHaveLength(1));
+  });
+});
+
+it("delivers the repeated-failure note once Pi accepts the turn, never without suspicion", async () => {
+  responses("success", "success");
+  await withAdapter(async (adapter, events) => {
+    const accepted: string[] = [];
+    const turns = [
+      ["Pi flagged", true],
+      ["Pi plain", false],
+    ] as const;
+    for (const [index, [input, repeatedFailureNote]] of turns.entries()) {
+      await Effect.runPromise(
+        adapter.sendTurn(
+          { threadId, input, ...(repeatedFailureNote ? { repeatedFailureNote: true } : {}) },
+          { onRepeatedFailureNoteAccepted: () => accepted.push(input) },
+        ),
+      );
+      await waitFor(() => expect(completions(events)).toHaveLength(index + 1));
+    }
+    const session = captured.sessions[0]!;
+    expect(
+      piUserTexts(session).map(
+        (text) =>
+          text.includes(REPEATED_FAILURE_NOTE_BLOCK) ||
+          text.includes(JSON.stringify(REPEATED_FAILURE_NOTE_BLOCK).slice(1, -1)),
+      ),
+    ).toEqual([true, false]);
+    expect(accepted).toEqual(["Pi flagged"]);
   });
 });
 

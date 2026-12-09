@@ -927,7 +927,13 @@ const REPEATED_FAILURE_NOTE_PROVIDERS: ReadonlySet<ProviderKind> = new Set<Provi
   "droid",
   "devin",
   "omp",
+  "opencode",
+  "pi",
 ]);
+// sendTurn can return before these providers accept the prompt, so the adapter
+// reports acceptance through onRepeatedFailureNoteAccepted instead.
+const REPEATED_FAILURE_NOTE_ACCEPT_CALLBACK_PROVIDERS: ReadonlySet<ProviderKind> =
+  new Set<ProviderKind>(["opencode", "pi"]);
 
 function withProviderThreadStatePrompts(input: {
   readonly text: string;
@@ -4760,8 +4766,8 @@ const make = Effect.gen(function* () {
             }
           : requestedModelSelection
         : requestedModelSelection;
-    // Codex and the ACP adapters compose the note; Claude has its own deny hook
-    // (FAST-11) and OpenCode/Pi keep it pending until their prompt composer lands.
+    // Codex, OpenCode, Pi and the ACP adapters compose the note; Claude has its
+    // own deny hook (FAST-11).
     const deliversRepeatedFailureNote =
       repeatedFailureNoteSignature !== null &&
       REPEATED_FAILURE_NOTE_PROVIDERS.has(selectedProvider as ProviderKind);
@@ -4861,19 +4867,42 @@ const make = Effect.gen(function* () {
             ...providerTurnInput,
             ...(messageText ? { input: messageText } : {}),
           };
-          const sent = yield* input.claudeCompactionCancellation
-            ? providerService.sendTurn(turnInput, {
-                claudeCompactionCancellation: input.claudeCompactionCancellation,
-              })
+          // Accepted by the provider: the note is spent. Local server log only.
+          const consumeRepeatedFailureNote =
+            deliversRepeatedFailureNote && repeatedFailureNoteSignature !== null
+              ? repeatedFailureNotes.consume(input.threadId, repeatedFailureNoteSignature).pipe(
+                  Effect.flatMap((consumed) =>
+                    consumed
+                      ? Effect.logInfo("delivered repeated-failure note", {
+                          threadId: input.threadId,
+                          provider: selectedProvider,
+                        })
+                      : Effect.void,
+                  ),
+                )
+              : null;
+          const noteAcceptedByCallback =
+            consumeRepeatedFailureNote !== null &&
+            REPEATED_FAILURE_NOTE_ACCEPT_CALLBACK_PROVIDERS.has(selectedProvider as ProviderKind);
+          const runWithReactorServices = noteAcceptedByCallback
+            ? Effect.runForkWith(yield* Effect.services<never>())
+            : null;
+          const dispatchOptions = {
+            ...(input.claudeCompactionCancellation
+              ? { claudeCompactionCancellation: input.claudeCompactionCancellation }
+              : {}),
+            ...(runWithReactorServices !== null && consumeRepeatedFailureNote !== null
+              ? {
+                  onRepeatedFailureNoteAccepted: () =>
+                    void runWithReactorServices(consumeRepeatedFailureNote),
+                }
+              : {}),
+          };
+          const sent = yield* Object.keys(dispatchOptions).length > 0
+            ? providerService.sendTurn(turnInput, dispatchOptions)
             : providerService.sendTurn(turnInput);
-          if (deliversRepeatedFailureNote && repeatedFailureNoteSignature !== null) {
-            // Accepted by the provider: the note is spent. Local server log only.
-            if (yield* repeatedFailureNotes.consume(input.threadId, repeatedFailureNoteSignature)) {
-              yield* Effect.logInfo("delivered repeated-failure note", {
-                threadId: input.threadId,
-                provider: selectedProvider,
-              });
-            }
+          if (consumeRepeatedFailureNote !== null && !noteAcceptedByCallback) {
+            yield* consumeRepeatedFailureNote;
           }
           return sent;
         }),
