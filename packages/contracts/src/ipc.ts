@@ -81,6 +81,18 @@ import type {
   ExternalMcpRevokeIntegrationInput,
 } from "./externalMcp";
 import type {
+  DecisionsCheckResolverResult,
+  DecisionsListRequestsInput,
+  DecisionsListRequestsResult,
+  DecisionsListResolversResult,
+  DecisionsRemoveResolverResult,
+  DecisionsResolveInput,
+  DecisionsResolveResult,
+  DecisionsResolverIdInput,
+  DecisionsSaveResolverInput,
+  DecisionsSaveResolverResult,
+} from "./decision";
+import type {
   McpConnector,
   McpConnectorConnectInput,
   McpConnectorConnectResult,
@@ -1854,6 +1866,15 @@ export interface NativeApi {
     signOut: () => Promise<void>;
     /** Opens an SSO authorize page this server issued in the system browser. */
     openVerificationUrl: (input: AccountOpenVerificationUrlInput) => Promise<void>;
+  };
+  /** Owner-only decision resolvers, audit and human answers. Secrets go in, never out. */
+  decisions: {
+    listResolvers: () => Promise<DecisionsListResolversResult>;
+    saveResolver: (input: DecisionsSaveResolverInput) => Promise<DecisionsSaveResolverResult>;
+    checkResolver: (input: DecisionsResolverIdInput) => Promise<DecisionsCheckResolverResult>;
+    removeResolver: (input: DecisionsResolverIdInput) => Promise<DecisionsRemoveResolverResult>;
+    listRequests: (input: DecisionsListRequestsInput) => Promise<DecisionsListRequestsResult>;
+    resolve: (input: DecisionsResolveInput) => Promise<DecisionsResolveResult>;
   };
   projectAgent: {
     getOverview: (input: ProjectAgentGetOverviewInput) => Promise<ProjectAgentOverview>;

@@ -55,6 +55,7 @@ import {
   WsBootstrapRpcGroup,
   WsCompatibilityError,
   WsComputerRpcGroup,
+  WsDecisionRpcGroup,
   WsDeviceRpcGroup,
   WsExternalCliSessionRpcGroup,
   WsFeatureRpcGroup,
@@ -308,6 +309,9 @@ import {
   type WsSessionRole,
 } from "./wsConnectionSessions";
 import { makeAccountRpcHandlers } from "./wsAccountRpc";
+import { makeDecisionRpcHandlers } from "./decisions/rpc";
+import { DecisionRepository } from "./decisions/Services/DecisionRepository";
+import { DecisionService } from "./decisions/Services/DecisionService";
 import { makeHostsRpcHandlers } from "./wsHostsRpc";
 import { companionDirectory, makeCompanionAdmin, makePeersRpcHandlers } from "./wsPeersRpc";
 import {
@@ -460,12 +464,13 @@ const MAX_DIAGNOSTIC_ARGS_CHARS = 500;
 const THREAD_DETAIL_SNAPSHOT_BOOTSTRAP_TIMEOUT_MS = 5_000;
 const THREAD_DETAIL_SNAPSHOT_BOOTSTRAP_POLL_MS = 100;
 
-// Optional device, computer, and project-agent link groups are served on the
+// Optional device, computer, project-agent and decision groups are served on the
 // same socket: one connection, one admission middleware, one exhaustive
 // handler map.
 const AdmittedWsFeatureRpcGroup = WsFeatureRpcGroup.merge(WsDeviceRpcGroup)
   .merge(WsComputerRpcGroup)
   .merge(WsProjectAgentRpcGroup)
+  .merge(WsDecisionRpcGroup)
   .merge(WsExternalCliSessionRpcGroup)
   .merge(WsSecretRequestRpcGroup)
   .merge(WsPeersRpcGroup)
@@ -1560,6 +1565,11 @@ const makeWsRpcHandlersLayer = () =>
        * wsAccountRpc.ts, which owns the guard, the error mappings, and the
        * handler bodies.
        */
+      // Owner-only decision resolver registry, audit and human answers (DEC-17).
+      const decisionRpcHandlers = makeDecisionRpcHandlers({
+        service: yield* DecisionService,
+        repository: yield* DecisionRepository,
+      });
       const accountRpcHandlers = makeAccountRpcHandlers({
         accountSession,
         openBrowser: (url) => open.openBrowser(url),
@@ -3517,6 +3527,7 @@ const makeWsRpcHandlersLayer = () =>
           rpcEffect(providerService.addMcpServer(input), "Failed to add MCP server"),
         ...accountRpcHandlers,
         ...hostsRpcHandlers,
+        ...decisionRpcHandlers,
         ...secretRequestRpcHandlers,
         ...makePeersRpcHandlers({
           admin: makeCompanionAdmin(companionDirectory(SERVER_DESKTOP_FLAVOR, config.baseDir)),

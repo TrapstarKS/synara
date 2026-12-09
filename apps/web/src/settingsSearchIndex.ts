@@ -366,6 +366,13 @@ export const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     applies: () => isSettingsSectionAvailable("connectors"),
   },
   {
+    id: "decisions:resolvers",
+    section: "decisions",
+    title: "settings:nav_decisions",
+    keywords: ["settings:decisions_search"],
+    target: null,
+  },
+  {
     target: "setting-external-mcp-integrations",
     id: "integrations:external-mcp",
     section: "integrations",
