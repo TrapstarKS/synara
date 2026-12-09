@@ -1,9 +1,10 @@
 import type { ProviderKind, RuntimeMode } from "@synara/contracts";
-import { Effect } from "effect";
+import { Clock, Effect } from "effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
 import { PROVIDER_RUNTIME_INGESTION_CONSUMER } from "../persistence/Services/ProviderRuntimeEvents.ts";
-import { makeNoticeRepository } from "./noticeRepository.ts";
+import { BLOCKED_TARGET_WAKE_AFTER_MS, WAIT_DEFAULT_DEADLINE_MINUTES } from "./awaitThreads.ts";
+import { makeNoticeRepository, WAVE_PARTIAL_WAKE_MARKER } from "./noticeRepository.ts";
 import { renderThreadResultData } from "./threadSummary.ts";
 
 export interface GatewayCompletionRow {
@@ -22,9 +23,14 @@ export interface GatewayCompletionWake {
   readonly instanceId: string | null;
   readonly runtimeMode: RuntimeMode;
   readonly latestUserMessageAt: string | null;
+  /** Children whose initial run finished and was delivered. */
   readonly childThreadIdsJson: string;
   /** JSON array of each child's frozen result_json string (HUB-53). */
   readonly resultsJson: string;
+  /** HUB-54: children still open; non-empty only for a partial wake. */
+  readonly pendingChildThreadIdsJson: string;
+  /** HUB-54: open children waiting on the user for at least five minutes. */
+  readonly blockedChildThreadIdsJson: string;
   readonly createdAt: string;
   /** When the wave was registered; later creator events can revoke it. */
   readonly registeredAt: string;
@@ -42,6 +48,10 @@ export type WaveDiscardReason = (typeof WAVE_DISCARD_REASONS)[keyof typeof WAVE_
 
 /** The wake's durable command id; its receipt proves whether a resume was admitted. */
 export const gatewayWakeCommandId = (operationId: string) => `gateway-wake:${operationId}`;
+/** HUB-54: the single partial wake of a wave held by a blocked or overdue child. */
+export const gatewayPartialWakeCommandId = (operationId: string) =>
+  `${gatewayWakeCommandId(operationId)}:partial`;
+const partialWakeMarkerKey = (operationId: string) => `wave:${operationId}:partial-wake`;
 
 /** Durable outbox and provider-send assignments, sharing the command ledger's transaction. */
 export const makeCompletionRepository = Effect.gen(function* () {
@@ -106,28 +116,60 @@ export const makeCompletionRepository = Effect.gen(function* () {
     WHERE child_thread_id = ${childThreadId}`.pipe(Effect.asVoid);
 
   // Only waves whose initial runs all have durable receipts can resume the creator.
+  // HUB-54: a wave held by one child also wakes once with partial results when an open
+  // child has waited on the user for five minutes, or the wave passed its D4 deadline
+  // with at least one result to read. The wave stays armed for the full wake.
   const pendingWakes = () =>
-    sql<GatewayCompletionWake>`
-    SELECT op.operation_id AS "operationId", op.caller_thread_id AS "threadId",
-      op.caller_turn_id AS "sourceTurnId",
-      json_extract(op.resume_context_json, '$.provider') AS provider,
-      json_extract(op.resume_context_json, '$.instanceId') AS "instanceId",
-      json_extract(op.resume_context_json, '$.runtimeMode') AS "runtimeMode",
-      json_extract(op.resume_context_json, '$.latestUserMessageAt') AS "latestUserMessageAt",
-      json_group_array(completion.child_thread_id) AS "childThreadIdsJson",
-      json_group_array(completion.result_json) AS "resultsJson",
-      COALESCE(MAX(json_extract(completion.result_json, '$.completedAt')), op.updated_at) AS "createdAt",
-      op.created_at AS "registeredAt"
-    FROM agent_gateway_operations AS op
-    JOIN json_each(op.plan_json) AS entry
-    JOIN agent_gateway_completions AS completion
-      ON completion.child_thread_id = json_extract(entry.value, '$.ids.threadId')
-    WHERE op.status = 'completed' AND op.resume_context_json IS NOT NULL
-      AND completion.delivery_state <> 'pending' AND completion.result_json IS NOT NULL
-    GROUP BY op.operation_id
-    HAVING COUNT(*) = op.requested_count
-    ORDER BY op.created_at, op.operation_id
-  `.pipe(Effect.map((rows) => rows));
+    Effect.gen(function* () {
+      const nowMs = yield* Clock.currentTimeMillis;
+      const deadlineCutoff = new Date(nowMs - WAIT_DEFAULT_DEADLINE_MINUTES * 60_000).toISOString();
+      const blockedCutoff = new Date(nowMs - BLOCKED_TARGET_WAKE_AFTER_MS).toISOString();
+      return yield* sql<GatewayCompletionWake>`
+      SELECT wave.operation_id AS "operationId", wave.caller_thread_id AS "threadId",
+        wave.caller_turn_id AS "sourceTurnId",
+        json_extract(wave.resume_context_json, '$.provider') AS provider,
+        json_extract(wave.resume_context_json, '$.instanceId') AS "instanceId",
+        json_extract(wave.resume_context_json, '$.runtimeMode') AS "runtimeMode",
+        json_extract(wave.resume_context_json, '$.latestUserMessageAt') AS "latestUserMessageAt",
+        json_group_array(wave.child_thread_id) FILTER (WHERE wave.finished = 1)
+          AS "childThreadIdsJson",
+        json_group_array(wave.result_json) FILTER (WHERE wave.finished = 1) AS "resultsJson",
+        json_group_array(wave.child_thread_id) FILTER (WHERE wave.finished = 0)
+          AS "pendingChildThreadIdsJson",
+        json_group_array(wave.child_thread_id) FILTER (WHERE wave.finished = 0 AND wave.blocked = 1)
+          AS "blockedChildThreadIdsJson",
+        COALESCE(MAX(wave.completed_at) FILTER (WHERE wave.finished = 1), wave.updated_at)
+          AS "createdAt",
+        wave.created_at AS "registeredAt"
+      FROM (
+        SELECT op.operation_id, op.caller_thread_id, op.caller_turn_id, op.resume_context_json,
+          op.requested_count, op.created_at, op.updated_at, completion.child_thread_id,
+          completion.result_json,
+          json_extract(completion.result_json, '$.completedAt') AS completed_at,
+          CASE WHEN completion.delivery_state <> 'pending' AND completion.result_json IS NOT NULL
+            THEN 1 ELSE 0 END AS finished,
+          CASE WHEN EXISTS (
+            SELECT 1 FROM projection_pending_interactions AS interaction
+            JOIN projection_threads AS thread ON thread.thread_id = interaction.thread_id
+            WHERE interaction.thread_id = completion.child_thread_id
+              AND interaction.status = 'pending' AND interaction.created_at <= ${blockedCutoff}
+              AND thread.deleted_at IS NULL AND thread.archived_at IS NULL
+          ) THEN 1 ELSE 0 END AS blocked
+        FROM agent_gateway_operations AS op
+        JOIN json_each(op.plan_json) AS entry
+        JOIN agent_gateway_completions AS completion
+          ON completion.child_thread_id = json_extract(entry.value, '$.ids.threadId')
+        WHERE op.status = 'completed' AND op.resume_context_json IS NOT NULL
+      ) AS wave
+      GROUP BY wave.operation_id
+      HAVING SUM(wave.finished) = wave.requested_count
+        OR (NOT EXISTS (SELECT 1 FROM agent_gateway_notices
+              WHERE dedupe_key = 'wave:' || wave.operation_id || ':partial-wake')
+          AND (SUM(wave.blocked * (1 - wave.finished)) > 0
+            OR (SUM(wave.finished) > 0 AND wave.created_at <= ${deadlineCutoff})))
+      ORDER BY wave.created_at, wave.operation_id
+    `;
+    }).pipe(Effect.map((rows) => rows));
   const finishWake = (operationId: string) =>
     sql`UPDATE agent_gateway_operations SET resume_context_json = NULL
       WHERE operation_id = ${operationId}`.pipe(Effect.asVoid);
@@ -157,11 +199,11 @@ export const makeCompletionRepository = Effect.gen(function* () {
         return WAVE_DISCARD_REASONS.rolledBack;
       }),
     );
-  const wakeReceiptStatus = (operationId: string) =>
+  const wakeReceiptStatus = (operationId: string, partial = false) =>
     sql<{ status: string }>`SELECT status FROM orchestration_command_receipts
-      WHERE command_id = ${gatewayWakeCommandId(operationId)}`.pipe(
-      Effect.map((rows) => rows[0]?.status ?? null),
-    );
+      WHERE command_id = ${
+        partial ? gatewayPartialWakeCommandId(operationId) : gatewayWakeCommandId(operationId)
+      }`.pipe(Effect.map((rows) => rows[0]?.status ?? null));
   // The final notice and the end of the wake commit together, so the notice is written once.
   const discardWake = (wake: GatewayCompletionWake, reason: WaveDiscardReason) =>
     sql.withTransaction(
@@ -177,6 +219,19 @@ export const makeCompletionRepository = Effect.gen(function* () {
         yield* finishWake(wake.operationId);
       }),
     );
+  // The durable marker that ends the single partial wake; the wave itself stays armed.
+  const finishPartialWake = (wake: GatewayCompletionWake) =>
+    notices
+      .insert({
+        scope: "wave",
+        scopeId: wake.operationId,
+        threadId: wake.threadId,
+        kind: WAVE_PARTIAL_WAKE_MARKER,
+        dedupeKey: partialWakeMarkerKey(wake.operationId),
+        payload: { operationId: wake.operationId },
+        consumedTurnId: gatewayPartialWakeCommandId(wake.operationId),
+      })
+      .pipe(Effect.asVoid);
 
   const claimContext = (creatorThreadId: string, eventSequence: number, maxChars: number) =>
     sql.withTransaction(
@@ -239,6 +294,7 @@ export const makeCompletionRepository = Effect.gen(function* () {
     delivered,
     pendingWakes,
     finishWake,
+    finishPartialWake,
     wakeRevocation,
     wakeReceiptStatus,
     discardWake,
