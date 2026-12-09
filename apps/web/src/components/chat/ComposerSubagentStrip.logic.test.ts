@@ -15,6 +15,7 @@ import {
   type WorkLogSubagent,
 } from "../../session-logic";
 import type { Thread } from "../../types";
+import { buildSubagentTooltipModel } from "../../lib/subagentPresentation";
 import { resolveThreadModelSummary } from "../../lib/threadModelSummary";
 import { enrichSubagentWorkEntries } from "../ChatView.logic";
 import { localSubagentThreadId } from "../ChatView.selectors";
@@ -1135,5 +1136,118 @@ describe("composer subagent strip labels", () => {
 
     expect(row?.primaryLabel).toBe("Subagent");
     expect(row?.fullLabel).toBe("Subagent");
+  });
+});
+
+describe("buildSubagentTooltipModel", () => {
+  const parentThreadId = ThreadId.makeUnsafe("thread-main");
+
+  function thread(overrides: Partial<Thread> & Pick<Thread, "id" | "modelSelection">): Thread {
+    return {
+      codexThreadId: null,
+      projectId: "project-1" as Thread["projectId"],
+      title: "Thread",
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      session: null,
+      messages: [],
+      proposedPlans: [],
+      error: null,
+      createdAt: "2026-07-14T00:00:01.000Z",
+      latestTurn: null,
+      turnDiffSummaries: [],
+      activities: [],
+      branch: null,
+      worktreePath: null,
+      ...overrides,
+    };
+  }
+
+  const parent = thread({
+    id: parentThreadId,
+    modelSelection: {
+      provider: "claudeAgent",
+      model: "opus",
+      options: { effort: "max", fastMode: true },
+    },
+  });
+
+  function tooltipFor(child: Thread, hint: Partial<WorkLogSubagent> = {}) {
+    const enriched = enrichSubagentWorkEntries(
+      [
+        workEntry({
+          id: "spawn",
+          turnId: "turn-1",
+          itemType: "collab_agent_tool_call",
+          subagents: [
+            subagent({ threadId: "toolu_x", rawStatus: "running", isActive: true, ...hint }),
+          ],
+        }),
+      ],
+      [parent, child],
+      parentThreadId,
+    );
+    const [item] = subagentRows(
+      deriveComposerSubagentStripItems({
+        workEntries: enriched,
+        liveTurnId: TurnId.makeUnsafe("turn-1"),
+      }),
+    );
+    return buildSubagentTooltipModel(item!);
+  }
+
+  it("shows every field the child itself provides", () => {
+    const child = thread({
+      id: localSubagentThreadId(parentThreadId, "toolu_x"),
+      parentThreadId,
+      modelSelection: {
+        provider: "claudeAgent",
+        model: "sonnet",
+        options: { effort: "high", fastMode: true },
+      },
+      worktreePath: "/repo/.worktrees/child",
+      branch: "feature/child",
+    });
+
+    expect(
+      tooltipFor(child, {
+        latestUpdate: "**Edited** [`index.ts`](https://x.test) and `ran tests`",
+      }),
+    ).toEqual({
+      provider: "Claude",
+      model: "Sonnet",
+      effort: "High",
+      speed: "fast",
+      status: "Running",
+      cwd: "/repo/.worktrees/child",
+      branch: "feature/child",
+      latestActivity: "Edited index.ts and ran tests",
+    });
+  });
+
+  it("never takes effort or speed from the parent's projected selection", () => {
+    // Until the child's own model is observed it projects the parent's selection.
+    const child = thread({
+      id: localSubagentThreadId(parentThreadId, "toolu_x"),
+      parentThreadId,
+      modelSelection: { provider: "claudeAgent", model: "opus" },
+    });
+
+    const model = tooltipFor(child);
+    expect(model).toEqual({ provider: "Claude", status: "Running" });
+    expect(model).not.toHaveProperty("effort");
+    expect(model).not.toHaveProperty("speed");
+  });
+
+  it("omits absent fields and caps the activity as one plain line", () => {
+    const model = buildSubagentTooltipModel({
+      statusLabel: undefined,
+      latestUpdate: `# Heading\n\n${"word ".repeat(80)}`,
+    });
+
+    expect(Object.keys(model)).toEqual(["latestActivity"]);
+    expect(model.latestActivity).not.toMatch(/[#\n]/);
+    expect(model.latestActivity!.length).toBeLessThanOrEqual(160);
+    expect(model.latestActivity!.endsWith("…")).toBe(true);
   });
 });
