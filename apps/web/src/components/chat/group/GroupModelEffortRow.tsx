@@ -388,7 +388,19 @@ export function GroupEffortRow(props: {
 // Sentinel select value for "no hub override": the global Claude default applies.
 const AUTO_COMPACT_DEFAULT_VALUE = "default";
 
-/** Per-role auto-compact window; renders only for models that expose the window (Claude). */
+// Labels for every stored window, used when the selected model exposes no window of its own.
+const AUTO_COMPACT_FALLBACK_OPTIONS = [
+  { value: "auto", label: "settings:claudeAutoCompact_auto" },
+  { value: "200k", label: "settings:claudeAutoCompact_200k" },
+  { value: "400k", label: "settings:claudeAutoCompact_400k" },
+  { value: "1m", label: "settings:claudeAutoCompact_1m" },
+] as const satisfies ReadonlyArray<{ value: ClaudeDefaultAutoCompactWindow; label: string }>;
+
+/**
+ * Per-role auto-compact window. Without `nonClaudeNote` it renders only for models that expose
+ * the window (Claude). With it, the row always renders: for other models it lists every window
+ * and appends the note, so a saved window stays visible and editable.
+ */
 export function GroupAutoCompactRow(props: {
   readonly title: string;
   readonly description: string;
@@ -396,6 +408,7 @@ export function GroupAutoCompactRow(props: {
   readonly projectCwd: string;
   readonly value: string | undefined;
   readonly onChange: (next: ClaudeDefaultAutoCompactWindow | undefined) => void;
+  readonly nonClaudeNote?: string;
 }) {
   const { t } = useTranslation();
   const { settings } = useAppSettings();
@@ -418,12 +431,18 @@ export function GroupAutoCompactRow(props: {
     }),
     t,
   );
-  if (traits.contextWindowDescriptor?.id !== "autoCompactWindow") return null;
+  const exposesWindow = traits.contextWindowDescriptor?.id === "autoCompactWindow";
+  if (!exposesWindow && props.nonClaudeNote === undefined) return null;
   const options = [
     { value: AUTO_COMPACT_DEFAULT_VALUE, label: t("workspace:autoCompactWindowDefaultGlobal") },
-    ...traits.contextWindowOptions.filter((option) =>
-      Schema.is(ClaudeDefaultAutoCompactWindow)(option.value),
-    ),
+    ...(exposesWindow
+      ? traits.contextWindowOptions.filter((option) =>
+          Schema.is(ClaudeDefaultAutoCompactWindow)(option.value),
+        )
+      : AUTO_COMPACT_FALLBACK_OPTIONS.map((option) => ({
+          value: option.value,
+          label: t(option.label),
+        }))),
   ];
   const current = options.some((option) => option.value === props.value)
     ? props.value!
@@ -432,7 +451,9 @@ export function GroupAutoCompactRow(props: {
   return (
     <SettingsRow
       title={props.title}
-      description={props.description}
+      description={
+        exposesWindow ? props.description : `${props.description} ${props.nonClaudeNote}`
+      }
       control={
         <SettingsSelectControl
           value={current}

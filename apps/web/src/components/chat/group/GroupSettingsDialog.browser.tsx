@@ -437,10 +437,40 @@ describe("GroupSettingsDialog", () => {
     expect(payload.workerRouting).not.toHaveProperty("autoCompactWindow");
   });
 
-  it("hides the auto-compact window for non-Claude models", async () => {
+  it("keeps the thread auto-compact window visible and editable for non-Claude models", async () => {
+    const base = overview();
+    api.projectAgent.getOverview.mockResolvedValue(
+      overview({
+        config: {
+          ...base.config!,
+          workerRouting: { ...base.config!.workerRouting!, autoCompactWindow: "400k" },
+        },
+      }),
+    );
     await renderDialog();
     await expect.element(page.getByText("Thread model", { exact: true })).toBeVisible();
-    expect(page.getByRole("combobox", { name: "Thread auto-compact window" }).query()).toBeNull();
+    // The coordinator row stays Claude-only; the thread row always renders.
+    expect(
+      page.getByRole("combobox", { name: "Coordinator auto-compact window" }).query(),
+    ).toBeNull();
+    const workerWindow = page.getByRole("combobox", { name: "Thread auto-compact window" });
+    await expect.element(workerWindow).toHaveTextContent("400k");
+    await expect
+      .element(page.getByText("Applies only when threads run on Claude.", { exact: false }))
+      .toBeVisible();
+
+    await workerWindow.click();
+    await page.getByRole("option", { name: "1M", exact: true }).click();
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+
+    await vi.waitFor(() => expect(api.projectAgent.configure).toHaveBeenCalledOnce());
+    const payload = api.projectAgent.configure.mock.calls[0]?.[0] as {
+      workerRouting: Record<string, unknown>;
+    };
+    expect(payload.workerRouting).toMatchObject({
+      modelSelection: { provider: "codex", model: "gpt-5-codex" },
+      autoCompactWindow: "1m",
+    });
   });
 
   it("shows the effective ceiling for a legacy limit while preserving the saved value until explicitly changed", async () => {
