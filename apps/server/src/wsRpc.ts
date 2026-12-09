@@ -228,6 +228,7 @@ import {
 } from "./orchestration/Errors";
 import {
   makeDispatchCommandNormalizer,
+  sanitizePeerDispatchCommand,
   withoutRemoteResumeComputerGrant,
 } from "./orchestration/dispatchCommandNormalization";
 import { sanitizeOrchestrationEventProviderOptions } from "./orchestration/providerOptionsSecurity";
@@ -236,6 +237,7 @@ import { makeImportThreadHandler } from "./orchestration/importThreadRoute";
 import { makeProjectImportHandlers } from "./orchestration/projectImportRoute";
 import { makeProjectImportRepository } from "./persistence/projectImportRepository";
 import { OrchestrationEngineService } from "./orchestration/Services/OrchestrationEngine";
+import { ProjectionPendingInteractionRepository } from "./persistence/Services/ProjectionPendingInteractions";
 import { ProviderCommandReactor } from "./orchestration/Services/ProviderCommandReactor";
 import { SidechatExpiryReactor } from "./orchestration/Services/SidechatExpiryReactor";
 import { ProjectionStateIncompleteError } from "./persistence/Errors";
@@ -300,6 +302,7 @@ import {
 } from "./wsRequestAdmission";
 import { voiceUploadAdmissionGate } from "./voiceUploadAdmission";
 import {
+  CurrentWsSessionRole,
   withoutWsConnectionSessionHeaders,
   WS_CONNECTION_SESSION_HEADER,
   WsConnectionSessions,
@@ -325,6 +328,7 @@ import {
   streamExternalCliSessions,
   type ExternalCliSessionsDeps,
 } from "./wsOwnerOnly";
+import { requirePeerCommandTypeAllowed, sanitizePeerDispatchCommand } from "./peerSessionPolicy";
 import {
   makeExternalCliSessionScanner,
   ownedSessionIdsFromBindings,
@@ -681,6 +685,10 @@ const makeWsRpcHandlersLayer = () =>
       const open = yield* Open;
       const orchestrationEngine = yield* OrchestrationEngineService;
       const gateway = Option.getOrUndefined(yield* Effect.serviceOption(AgentGateway));
+      // Peer approval answers are checked against the durable row (DEV-27); absent → refused.
+      const pendingInteractions = Option.getOrUndefined(
+        yield* Effect.serviceOption(ProjectionPendingInteractionRepository),
+      );
       const providerCommandReactor = yield* ProviderCommandReactor;
       const sidechatExpiryReactor = yield* SidechatExpiryReactor;
       const path = yield* Path.Path;
@@ -1896,9 +1904,14 @@ const makeWsRpcHandlersLayer = () =>
             }),
             "Failed to resolve the original message delivery.",
           ),
-        [ORCHESTRATION_WS_METHODS.dispatchCommand]: (command) =>
+        [ORCHESTRATION_WS_METHODS.dispatchCommand]: (requestedCommand) =>
           rpcEffect(
             Effect.gen(function* () {
+              yield* requirePeerCommandTypeAllowed(requestedCommand);
+              const command = yield* sanitizePeerDispatchCommand(
+                requestedCommand,
+                pendingInteractions?.getByIdentity,
+              );
               const principal = yield* CurrentManagedAttachmentPrincipal;
               if (
                 principal.ownerId.startsWith("remote-device:") &&
@@ -1919,7 +1932,10 @@ const makeWsRpcHandlersLayer = () =>
               }
               const { command: normalizedCommand, prepareWorkspaceRoot } =
                 yield* normalizeDispatchCommand({
-                  command: withoutRemoteResumeComputerGrant(command, principal.ownerId),
+                  command:
+                    (yield* CurrentWsSessionRole) === "peer"
+                      ? sanitizePeerDispatchCommand(command)
+                      : withoutRemoteResumeComputerGrant(command, principal.ownerId),
                 });
               // A paused/archived group's coordinator must not run turns —
               // the picker filters them out, but the server enforces it.
