@@ -1,5 +1,12 @@
 # Changelog
 
+## [Unreleased]
+
+- TrapFast mode, a per-thread option in the composer's + panel, off by default. When on, the agent is asked for the cheapest check per change, one final pass on the final tree, expensive checks only when the change needs them, and a report of every check it did not run. The model, effort and service tier stay unchanged. No speed gain is claimed.
+- With TrapFast on, Claude runs at most two subagents at once, gives each subagent the worker instructions, and is refused watch mode and reruns of a check that already passed on an unchanged tree.
+- Loop guard for every thread: Claude is refused a tool call that already failed 3 times the same way. Other providers show a "Possible loop" notice, get a hidden note on the next turn, and have the turn stopped if the loop continues after that note.
+- `synara_wait_for_threads` no longer asks agents to keep polling; it points to the completion wake.
+
 ## [1.0.51] — 2026-11-29
 
 - Picking the auto-compact window that matches your Settings default (for example 400k) no longer snaps back to 200k in the composer, and new messages use it.
