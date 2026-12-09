@@ -501,3 +501,108 @@ export const DecisionAuditRecord = Schema.Struct({
   resolvedAt: Schema.optional(IsoDateTime),
 });
 export type DecisionAuditRecord = typeof DecisionAuditRecord.Type;
+
+// --- Owner RPCs (DEC-17) ---------------------------------------------------
+// Owner-only. No payload or result here carries a stored secret: a secret only
+// goes in (`saveResolver.secret`), and the one generated custom-http HMAC
+// secret comes back once, in the `saveResolver` result that created it.
+
+export const DECISION_RPC_ERROR_CODES = [
+  "not_found",
+  "invalid_input",
+  "invalid_answer",
+  "already_resolved",
+  "expired",
+  "rate_limited",
+] as const;
+export const DecisionRpcErrorCode = Schema.Literals(DECISION_RPC_ERROR_CODES);
+export type DecisionRpcErrorCode = typeof DecisionRpcErrorCode.Type;
+
+/** A resolver as the owner sees it: no secret, only `secretHint`. */
+export const DecisionResolverView = Schema.Struct({
+  ...DecisionResolver.fields,
+  createdAt: IsoDateTime,
+  updatedAt: IsoDateTime,
+})
+  .check(Schema.makeFilter(({ kind, config }) => kind === config.kind))
+  .annotate(closed);
+export type DecisionResolverView = typeof DecisionResolverView.Type;
+
+export const DecisionsListResolversResult = Schema.Struct({
+  resolvers: Schema.Array(DecisionResolverView),
+});
+export type DecisionsListResolversResult = typeof DecisionsListResolversResult.Type;
+
+export const DecisionsSaveResolverInput = Schema.Struct({
+  // Absent creates a resolver; present updates it (its kind cannot change).
+  resolverId: Schema.optional(DecisionResolverId),
+  name: Schema.optional(boundedTrimmedNonEmptyString(80)),
+  config: Schema.optional(DecisionResolverConfig),
+  // On create, absent roles and bots default to every agent role and no bots.
+  grant: Schema.optional(
+    Schema.Struct({
+      projectIds: DecisionResolverGrant.fields.projectIds,
+      roles: Schema.optional(DecisionResolverGrant.fields.roles),
+      bots: Schema.optional(DecisionResolverGrant.fields.bots),
+    }).annotate(closed),
+  ),
+  enabled: Schema.optional(Schema.Boolean),
+  // null clears the cap on update.
+  monthlyCapUsd: Schema.optional(
+    Schema.NullOr(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))),
+  ),
+  // Write-only. Left unchecked here so a decode error never quotes it; the
+  // server validates its shape and never echoes it.
+  secret: Schema.optional(Schema.String),
+}).annotate(closed);
+export type DecisionsSaveResolverInput = typeof DecisionsSaveResolverInput.Type;
+
+export const DecisionsSaveResolverResult = Schema.Struct({
+  resolver: DecisionResolverView,
+  // Generated custom-http HMAC secret, present only on the create that made it.
+  generatedSecret: Schema.optional(Schema.String),
+});
+export type DecisionsSaveResolverResult = typeof DecisionsSaveResolverResult.Type;
+
+export const DecisionsResolverIdInput = Schema.Struct({
+  resolverId: DecisionResolverId,
+}).annotate(closed);
+export type DecisionsResolverIdInput = typeof DecisionsResolverIdInput.Type;
+
+export const DecisionsCheckResolverResult = Schema.Struct({
+  outcome: Schema.Literals(["ready", "invalid", "unreachable"]),
+  resolver: DecisionResolverView,
+});
+export type DecisionsCheckResolverResult = typeof DecisionsCheckResolverResult.Type;
+
+export const DecisionsRemoveResolverResult = Schema.Struct({ removed: Schema.Boolean });
+export type DecisionsRemoveResolverResult = typeof DecisionsRemoveResolverResult.Type;
+
+export const DecisionRequestCursor = Schema.Struct({
+  createdAt: IsoDateTime,
+  decisionId: DecisionId,
+}).annotate(closed);
+export type DecisionRequestCursor = typeof DecisionRequestCursor.Type;
+
+export const DecisionsListRequestsInput = Schema.Struct({
+  projectId: ProjectId,
+  cursor: Schema.optional(DecisionRequestCursor),
+  limit: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 200 }))),
+}).annotate(closed);
+export type DecisionsListRequestsInput = typeof DecisionsListRequestsInput.Type;
+
+export const DecisionsListRequestsResult = Schema.Struct({
+  items: Schema.Array(DecisionAuditRecord),
+  nextCursor: Schema.NullOr(DecisionRequestCursor),
+});
+export type DecisionsListRequestsResult = typeof DecisionsListRequestsResult.Type;
+
+/** The owner's answer to a pending (or provisional) decision, checked against its spec. */
+export const DecisionsResolveInput = Schema.Struct({
+  decisionId: DecisionId,
+  value: DecisionValue,
+}).annotate(closed);
+export type DecisionsResolveInput = typeof DecisionsResolveInput.Type;
+
+export const DecisionsResolveResult = Schema.Struct({ decision: DecisionAuditRecord });
+export type DecisionsResolveResult = typeof DecisionsResolveResult.Type;

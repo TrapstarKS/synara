@@ -1,5 +1,9 @@
 import type {
   ComputerProvisionResult,
+  DecisionsListRequestsInput,
+  DecisionsResolveInput,
+  DecisionsResolverIdInput,
+  DecisionsSaveResolverInput,
   ProviderKind,
   ServerConfig,
   ServerConsumeCodexResetCreditInput,
@@ -62,10 +66,26 @@ export const serverQueryKeys = {
     ["server", "studioThreadOutputs", threadId] as const,
   computerStatus: () => ["server", "computerStatus"] as const,
   computerAuditHistory: () => ["server", "computerAuditHistory"] as const,
+  decisionResolvers: () => ["server", "decisions", "resolvers"] as const,
+  decisionRequestsRoot: () => ["server", "decisions", "requests"] as const,
+  decisionRequests: (input: DecisionsListRequestsInput) =>
+    [
+      "server",
+      "decisions",
+      "requests",
+      input.projectId,
+      input.cursor?.createdAt ?? null,
+      input.cursor?.decisionId ?? null,
+      input.limit ?? null,
+    ] as const,
 };
 
 export const serverMutationKeys = {
   stopLocalServer: () => ["server", "mutation", "stopLocalServer"] as const,
+  saveDecisionResolver: () => ["server", "mutation", "decisions", "saveResolver"] as const,
+  checkDecisionResolver: () => ["server", "mutation", "decisions", "checkResolver"] as const,
+  removeDecisionResolver: () => ["server", "mutation", "decisions", "removeResolver"] as const,
+  resolveDecision: () => ["server", "mutation", "decisions", "resolve"] as const,
 };
 
 type NativeApiInstance = ReturnType<typeof ensureNativeApi>;
@@ -520,6 +540,66 @@ export function serverStopLocalServerMutationOptions(input: { queryClient: Query
     onSettled: () => {
       void input.queryClient.invalidateQueries({ queryKey: serverQueryKeys.localServers() });
     },
+  });
+}
+
+// Decisions (owner-only). Resolver results carry only `secretHint`; the one
+// generated custom-http secret is in the create mutation's result and is not cached.
+export function decisionResolversQueryOptions(input: { enabled?: boolean } = {}) {
+  return queryOptions({
+    queryKey: serverQueryKeys.decisionResolvers(),
+    queryFn: async () => (await ensureNativeApi().decisions.listResolvers()).resolvers,
+    enabled: input.enabled ?? true,
+  });
+}
+
+export function decisionRequestsQueryOptions(
+  input: DecisionsListRequestsInput & { enabled?: boolean },
+) {
+  const { enabled = true, ...request } = input;
+  return queryOptions({
+    queryKey: serverQueryKeys.decisionRequests(request),
+    queryFn: () => ensureNativeApi().decisions.listRequests(request),
+    enabled,
+  });
+}
+
+const invalidateDecisionResolvers = (queryClient: QueryClient) =>
+  queryClient.invalidateQueries({ queryKey: serverQueryKeys.decisionResolvers() });
+
+export function saveDecisionResolverMutationOptions(input: { queryClient: QueryClient }) {
+  return mutationOptions({
+    mutationKey: serverMutationKeys.saveDecisionResolver(),
+    mutationFn: (resolver: DecisionsSaveResolverInput) =>
+      ensureNativeApi().decisions.saveResolver(resolver),
+    onSettled: () => invalidateDecisionResolvers(input.queryClient),
+  });
+}
+
+export function checkDecisionResolverMutationOptions(input: { queryClient: QueryClient }) {
+  return mutationOptions({
+    mutationKey: serverMutationKeys.checkDecisionResolver(),
+    mutationFn: (resolver: DecisionsResolverIdInput) =>
+      ensureNativeApi().decisions.checkResolver(resolver),
+    onSettled: () => invalidateDecisionResolvers(input.queryClient),
+  });
+}
+
+export function removeDecisionResolverMutationOptions(input: { queryClient: QueryClient }) {
+  return mutationOptions({
+    mutationKey: serverMutationKeys.removeDecisionResolver(),
+    mutationFn: (resolver: DecisionsResolverIdInput) =>
+      ensureNativeApi().decisions.removeResolver(resolver),
+    onSettled: () => invalidateDecisionResolvers(input.queryClient),
+  });
+}
+
+export function resolveDecisionMutationOptions(input: { queryClient: QueryClient }) {
+  return mutationOptions({
+    mutationKey: serverMutationKeys.resolveDecision(),
+    mutationFn: (answer: DecisionsResolveInput) => ensureNativeApi().decisions.resolve(answer),
+    onSettled: () =>
+      input.queryClient.invalidateQueries({ queryKey: serverQueryKeys.decisionRequestsRoot() }),
   });
 }
 

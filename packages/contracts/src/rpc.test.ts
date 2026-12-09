@@ -5,6 +5,7 @@ import {
   WsAutomationGetMemoryRpc,
   WsAutomationResolveProposalRpc,
   WsBootstrapRpcGroup,
+  WsDecisionRpcGroup,
   WsDeviceRpcGroup,
   WsExternalCliSessionRpcGroup,
   WsFeatureRpcGroup,
@@ -77,6 +78,7 @@ describe("WS RPC contracts", () => {
       ...WsDeviceRpcGroup.requests.keys(),
       ...WsExternalCliSessionRpcGroup.requests.keys(),
       ...WsProjectAgentRpcGroup.requests.keys(),
+      ...WsDecisionRpcGroup.requests.keys(),
     ]);
     const missing = Object.entries(WS_METHODS)
       .filter(([, method]) => !registered.has(method))

@@ -1,5 +1,11 @@
 import { HostedWorkspaceReadInput } from "./hostedWorkspace";
 import {
+  DecisionsListRequestsInput,
+  DecisionsResolveInput,
+  DecisionsResolverIdInput,
+  DecisionsSaveResolverInput,
+} from "./decision";
+import {
   AccountSaveInboxRecapInput,
   ListSavedInboxRecapsInput,
   SavedInboxRecapIdInput,
@@ -601,6 +607,14 @@ export const WS_METHODS = {
   projectAgentLibraryStatus: "projectAgent.library.status",
   projectAgentResolveWorker: "projectAgent.resolveWorker",
   subscribeProjectAgentEvents: "projectAgent.subscribe",
+
+  // Decisions (owner-only resolver registry, audit and human answers)
+  decisionsListResolvers: "decisions.listResolvers",
+  decisionsSaveResolver: "decisions.saveResolver",
+  decisionsCheckResolver: "decisions.checkResolver",
+  decisionsRemoveResolver: "decisions.removeResolver",
+  decisionsListRequests: "decisions.listRequests",
+  decisionsResolve: "decisions.resolve",
 } as const;
 
 // ── Push Event Channels ──────────────────────────────────────────────
@@ -971,6 +985,14 @@ const WebSocketRequestBody = Schema.Union([
   tagRequestBody(WS_METHODS.projectAgentLibraryStatus, ProjectAgentLibraryStatusInput),
   tagRequestBody(WS_METHODS.projectAgentResolveWorker, ProjectAgentResolveWorkerInput),
   tagRequestBody(WS_METHODS.subscribeProjectAgentEvents, ProjectAgentSubscribeInput),
+
+  // Decisions
+  tagRequestBody(WS_METHODS.decisionsListResolvers, Schema.Struct({})),
+  tagRequestBody(WS_METHODS.decisionsSaveResolver, DecisionsSaveResolverInput),
+  tagRequestBody(WS_METHODS.decisionsCheckResolver, DecisionsResolverIdInput),
+  tagRequestBody(WS_METHODS.decisionsRemoveResolver, DecisionsResolverIdInput),
+  tagRequestBody(WS_METHODS.decisionsListRequests, DecisionsListRequestsInput),
+  tagRequestBody(WS_METHODS.decisionsResolve, DecisionsResolveInput),
 ]);
 
 export const WebSocketRequest = Schema.Struct({
