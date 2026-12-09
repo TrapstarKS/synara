@@ -191,6 +191,36 @@ export const TodoServiceLive = Layer.effect(
         ),
       );
 
+    const recordResult: TodoServiceShape["recordResult"] = (input) =>
+      Effect.gen(function* () {
+        for (let attempt = 0; attempt < TODO_UPDATE_MAX_ATTEMPTS; attempt += 1) {
+          const current = yield* repository.getById({ id: input.id });
+          if (
+            Option.isNone(current) ||
+            current.value.threadId !== input.threadId ||
+            current.value.completedAt !== null ||
+            (current.value.result != null && current.value.result.turnId === input.result.turnId)
+          ) {
+            return Option.none<Todo>();
+          }
+          const saved = yield* repository.save({
+            todo: {
+              ...current.value,
+              result: input.result,
+              updatedAt: nextTodoUpdatedAt(current.value.updatedAt),
+            },
+            expectedUpdatedAt: current.value.updatedAt,
+          });
+          if (Option.isSome(saved)) {
+            yield* publish({ type: "todo-upserted", todo: saved.value });
+            return saved;
+          }
+        }
+        return yield* new TodoServiceError({
+          message: "The task changed while its result was being saved.",
+        });
+      }).pipe(Effect.mapError(keepOrWrap("Failed to record the task result.")));
+
     const deleteTodo: TodoServiceShape["delete"] = (input) =>
       repository
         .delete(input)
@@ -288,6 +318,7 @@ export const TodoServiceLive = Layer.effect(
       list,
       create,
       update,
+      recordResult,
       delete: deleteTodo,
       createMission,
       updateMission,
