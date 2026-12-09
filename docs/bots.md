@@ -135,8 +135,9 @@ The verified agent ID is recorded on the audit row and on the tasks it creates.
    (**Agent decides** leaves them to the call). A local environment or full-access
    permissions need the matching capability on the link.
 3. Under **Write access**, turn on only what the agent needs: **Tasks** (create, send),
-   **Interrupt**, **Automations**. Each grant stays on for 1, 7 or 30 days and then
-   counts as off. **Memory** is stored but no external tool writes memory yet.
+   **Interrupt**, **Automations**, **Decisions**. Each grant stays on for 1, 7 or 30 days
+   and then counts as off. **Memory** is stored, but the external memory writes are gated
+   by `memory:write` and an approval card, not by this grant.
 4. Under **Advanced**, set **Thread title** (must contain `{key}`, at most 120
    characters), **Project docs** (up to 20 paths relative to the project root; absolute
    paths and `..` are refused) and **Owner notes** (up to 4,096 characters, which the
@@ -222,9 +223,11 @@ On Windows the integration credential file has no POSIX mode guarantee; see
 
 ### Decisions
 
-A linked bot can ask typed decisions in a project when its connection holds `decisions:use`,
-its link has the `decisions` grant on and a resolver in **Settings › Decisions** has
-**Bound bots** on. See [Decisions › Bots](decisions.md#bots).
+A linked bot can ask typed decisions in a project when its connection holds `decisions:use`
+(**Ask and answer decisions** under **Advanced permissions** in Settings → Integrations), its
+link has the **Decisions** switch on under **Write access** and a resolver in
+**Settings › Decisions** has **Bound bots** on. The same grant lets the bot read and answer
+human decisions forwarded to agentes.chat. See [Decisions › Bots](decisions.md#bots).
 
 ### Everything a bot reads is untrusted
 

@@ -216,6 +216,9 @@ export function describeExternalMcpPermissions(
   } else if (capabilities.includes("automations:read")) {
     descriptions.push(translate("settings:externalPermission_readAutomations"));
   }
+  if (capabilities.includes("decisions:use")) {
+    descriptions.push(translate("settings:externalPermission_decisions"));
+  }
   if (capabilities.includes("runtime:local")) {
     descriptions.push(translate("settings:externalPermission_local"));
   }

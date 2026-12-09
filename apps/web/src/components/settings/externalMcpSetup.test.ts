@@ -111,6 +111,12 @@ describe("external MCP guided setup", () => {
     expect(description).not.toContain("runtime:local");
   });
 
+  it("names the decisions permission (DEC-21)", () => {
+    expect(describeExternalMcpPermissions(["projects:read", "decisions:use"])).toBe(
+      "Create and follow its own tasks · Ask and answer decisions",
+    );
+  });
+
   it("describes existing chat and automation scopes", () => {
     expect(
       describeExternalMcpPermissions(["tasks:write", "automations:read", "automations:write"]),

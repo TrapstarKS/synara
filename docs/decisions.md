@@ -188,6 +188,20 @@ A bot has no thread, so every call names a `projectId`. A call goes through when
 
 The request is audited with the calling agent's id. No person sees a card for a bot's
 decision, so the chain skips the human step and `onTimeout` settles it; poll
-`synara_get_decision` for a stored decision. The `decisions:use` box in the external MCP
-settings and the `decisions` switch on a bot link are not in the app yet, so the owner cannot
-turn them on from the UI.
+`synara_get_decision` with the `decisionId` (and optionally the `projectId`) for a decision
+the bot asked. A bot never reads another caller's decision this way.
+
+The owner turns this on in two places: **Ask and answer decisions** under **Advanced
+permissions** in **Settings → Integrations** (`decisions:use`), and the **Decisions** switch
+under **Write access** on the bot's link (the `decisions` grant).
+
+### Answer in agentes.chat
+
+A human resolver with **Also ask in agentes.chat** on also sends each decision it receives to
+the bots bound to the project that hold `decisions:use` and an unexpired `decisions` grant.
+The push (`decision-requested`) carries only the `decisionId`; the bot reads the question with
+`synara_get_decision` (returned as untrusted quoted data) and answers with
+`synara_resolve_decision`. The first answer, on the card in Synara or in agentes.chat, wins;
+a later one gets `already_resolved`. An answer from agentes.chat reaches the asking thread like
+one from the card. Turning the switch off, or disabling the resolver, hides its decisions from
+bots.

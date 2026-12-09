@@ -73,6 +73,7 @@ export function ExternalMcpSettingsPanel(props: { active: boolean }) {
   const [allowTaskWrite, setAllowTaskWrite] = useState(false);
   const [allowAutomationRead, setAllowAutomationRead] = useState(false);
   const [allowAutomationWrite, setAllowAutomationWrite] = useState(false);
+  const [allowDecisions, setAllowDecisions] = useState(false);
   const [allowLocal, setAllowLocal] = useState(false);
   const [allowFullAccess, setAllowFullAccess] = useState(false);
   const [allowComputerControl, setAllowComputerControl] = useState(false);
@@ -105,6 +106,7 @@ export function ExternalMcpSettingsPanel(props: { active: boolean }) {
     if (allowTaskWrite) next.push("tasks:write");
     if (allowAutomationRead || allowAutomationWrite) next.push("automations:read");
     if (allowAutomationWrite) next.push("automations:write");
+    if (allowDecisions) next.push("decisions:use");
     if (allowLocal) next.push("runtime:local");
     if (allowFullAccess) next.push("runtime:full-access");
     if (allowComputerControl) next.push("computer:control");
@@ -113,6 +115,7 @@ export function ExternalMcpSettingsPanel(props: { active: boolean }) {
     allowAutomationRead,
     allowAutomationWrite,
     allowComputerControl,
+    allowDecisions,
     allowFullAccess,
     allowLocal,
     allowProjectRead,
@@ -399,6 +402,21 @@ export function ExternalMcpSettingsPanel(props: { active: boolean }) {
                   </div>
                 </div>
                 <Switch checked={allowAutomationWrite} onCheckedChange={setAllowAutomationWrite} />
+              </div>
+              <div className="flex items-start justify-between gap-4">
+                <div>
+                  <div className="text-ui leading-snug font-medium">
+                    {t("settings:useDecisions")}
+                  </div>
+                  <div className="mt-0.5 text-ui-sm leading-relaxed text-muted-foreground">
+                    {t("settings:useDecisionsDescription")}
+                  </div>
+                </div>
+                <Switch
+                  checked={allowDecisions}
+                  onCheckedChange={setAllowDecisions}
+                  aria-label={t("settings:useDecisions")}
+                />
               </div>
               <div className="flex items-start justify-between gap-4">
                 <div>

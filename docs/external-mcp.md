@@ -49,7 +49,8 @@ sensitive-tool approval classification, and does not send provider credentials.
 2. Name the connection and choose whether it may use all projects, including ones added later (the
    default), or only selected projects. Safe execution defaults restrict it to tasks it creates, isolated
    managed worktrees, and approval-required execution. Higher-impact permissions are under
-   **Advanced permissions**.
+   **Advanced permissions**, including **Ask and answer decisions** (`decisions:use`; see
+   [Decisions › Bots](decisions.md#bots)).
 3. Choose **Create integration**.
 4. For Codex, Claude Code, or another agentic MCP client, copy the generated setup prompt into the
    client. The prompt guides that agent through the one-time pairing, installs the correct local
@@ -196,6 +197,10 @@ The advertised catalog is filtered by the integration's granted scopes. It expos
 - `synara_list_decision_resolvers`, `synara_decide`, `synara_get_decision` — typed decisions in a
   named project through the owner's resolvers that are open to bots (`decisions:use`). See
   [Decisions](decisions.md#bots).
+- `synara_get_decision`, `synara_resolve_decision` — read and answer a human decision Synara
+  forwarded to agentes.chat (push kind `decision-requested`, `decisions:use`). `synara_get_decision`
+  shows a decision only when the calling bot asked it or when it was forwarded; anything else reads
+  as `not_found`. See [Decisions › agentes.chat](decisions.md#answer-in-agenteschat).
 
 Creation requires a `prompt` and a stable `requestId`. `projectId`, `provider` and `model` may be
 omitted when a bot binding supplies them (see below); otherwise they are required. The default
@@ -224,8 +229,12 @@ binding's write grant Synara checks in the target project.
 | `synara_list_automations`, `synara_read_automation`                                                                                                                     | read     | `automations:read`   | —                                        |
 | `synara_create_automation`, `synara_update_automation`, `synara_run_automation`, `synara_delete_automation`, `synara_cancel_automation`, `synara_cancel_automation_run` | approval | `automations:write`  | `automations`                            |
 | `synara_ack_events`                                                                                                                                                     | write    | `events:ack`         | —                                        |
-| `synara_list_decision_resolvers`, `synara_get_decision`                                                                                                                 | read     | `decisions:use`      | —                                        |
-| `synara_decide`                                                                                                                                                         | write    | `decisions:use`      | `decisions`                              |
+| `synara_recall_memories`, `synara_memory_status`                                                                                                                        | read     | `memory:read`        | —                                        |
+| `synara_project_library_list`, `synara_project_read_document`                                                                                                           | read     | `library:read`       | —                                        |
+| `synara_remember`, `synara_confirm_memory`, `synara_forget_memory`                                                                                                      | approval | `memory:write`       | —                                        |
+| `synara_list_decision_resolvers`                                                                                                                                        | read     | `decisions:use`      | —                                        |
+| `synara_get_decision`                                                                                                                                                   | read     | `decisions:use`      | `decisions` when forwarded               |
+| `synara_decide`, `synara_resolve_decision`                                                                                                                              | write    | `decisions:use`      | `decisions`                              |
 
 The table is `EXTERNAL_MCP_TOOL_ACCESS` in `packages/shared/src/externalMcpToolAccess.ts`; a tool
 missing from it is off for the hosted connector.
