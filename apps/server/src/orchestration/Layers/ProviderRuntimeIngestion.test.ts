@@ -10723,6 +10723,80 @@ describe("ProviderRuntimeIngestion", () => {
     expect(parentThread.modelSelection.model).toBe("claude-opus-5-5");
   });
 
+  it.each([
+    {
+      label: "with its own effort",
+      own: { effort: "high", fastMode: true },
+      kept: { effort: "high" },
+    },
+    { label: "without its own effort", own: undefined, kept: undefined },
+  ] as const)(
+    "switches only the model on a native child model update $label",
+    async ({ own, kept }) => {
+      const parentSelection = {
+        provider: "claudeAgent",
+        model: "claude-opus-5-5",
+        options: { effort: "max", fastMode: true },
+      } as const;
+      const harness = await createHarness({ parentModelSelection: parentSelection });
+      const childId = asThreadId("subagent:thread-1:model-update-options");
+      const refs = {
+        providerThreadId: "model-update-options",
+        providerParentThreadId: "parent-provider-1",
+      };
+      harness.emit({
+        type: "turn.started",
+        eventId: asEventId("model-update-options-turn"),
+        provider: "claudeAgent",
+        createdAt: new Date().toISOString(),
+        threadId: asThreadId("thread-1"),
+        turnId: asTurnId("turn-model-update-options"),
+        providerRefs: refs,
+        payload: {},
+      });
+      await harness.drain();
+      await waitForThread(harness.engine, () => true, 2000, childId);
+      if (own) {
+        // The child's own effort, plus a model-specific option an older
+        // selection may still carry.
+        await Effect.runPromise(
+          harness.engine.dispatch({
+            type: "thread.meta.update",
+            commandId: CommandId.makeUnsafe("cmd-model-update-options-own"),
+            threadId: childId,
+            modelSelection: {
+              provider: "claudeAgent",
+              model: parentSelection.model,
+              options: own,
+            },
+          }),
+        );
+      }
+      harness.emit({
+        type: "thread.metadata.updated",
+        eventId: asEventId("model-update-options-model"),
+        provider: "claudeAgent",
+        createdAt: new Date().toISOString(),
+        threadId: asThreadId("thread-1"),
+        providerRefs: refs,
+        payload: { metadata: { model: "claude-haiku-5-5" } },
+      });
+      await harness.drain();
+      await waitForThread(
+        harness.engine,
+        (thread) => thread.modelSelection.model === "claude-haiku-5-5",
+        2000,
+        childId,
+      );
+      expect((await harness.readProjectedThread(childId))?.modelSelection).toEqual({
+        instanceId: "claudeAgent",
+        provider: "claudeAgent",
+        model: "claude-haiku-5-5",
+        ...(kept ? { options: kept } : {}),
+      });
+    },
+  );
+
   it("handles collab receiver and child provider refs on the same event without duplicate thread creation", async () => {
     const harness = await createHarness();
     const now = new Date().toISOString();

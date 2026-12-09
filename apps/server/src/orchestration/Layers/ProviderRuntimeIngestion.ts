@@ -362,6 +362,24 @@ function withParentInstanceId(
   return { ...selection, instanceId } as ModelSelection;
 }
 
+// A native child's resolved model replaces its model only. Options are
+// model-specific (fastMode, context window, ...) and may have been inherited,
+// so only the child's own effort survives the switch.
+function subagentModelUpdateSelection(selection: ModelSelection, model: string): ModelSelection {
+  const instanceId = readModelSelectionProviderInstanceId(selection);
+  // Only the Claude adapter reports a resolved child model.
+  const options =
+    selection.provider === "claudeAgent" && selection.options?.effort
+      ? { effort: selection.options.effort }
+      : undefined;
+  return {
+    provider: selection.provider,
+    ...(instanceId !== undefined ? { instanceId } : {}),
+    model,
+    ...(options ? { options } : {}),
+  } as ModelSelection;
+}
+
 /**
  * PERF: ingesting one runtime event used to load the full thread detail, which
  * decodes every message's text. For a long turn that streams a large output
@@ -4213,7 +4231,7 @@ const make = Effect.gen(function* () {
             type: "thread.meta.update",
             commandId: providerCommandId(event, "subagent-thread-model-update", thread.id),
             threadId: thread.id,
-            modelSelection: { ...thread.modelSelection, model: resolvedModel },
+            modelSelection: subagentModelUpdateSelection(thread.modelSelection, resolvedModel),
           });
         }
       }
