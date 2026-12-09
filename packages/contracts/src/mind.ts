@@ -6,6 +6,7 @@ import {
   ThreadId,
   TrimmedNonEmptyString,
 } from "./baseSchemas";
+import { ExternalMcpIntegrationId } from "./externalMcp";
 import { ProviderKind } from "./orchestration";
 
 export const MIND_MEMORY_TEXT_MAX_CHARS = 500;
@@ -153,6 +154,27 @@ export const MindUpdateInput = Schema.Struct({
 });
 export type MindUpdateInput = typeof MindUpdateInput.Type;
 
+/**
+ * Owner-only save from the Mind UI: trimmed 1–500 chars; type defaults to
+ * `semantic`. Goes through the same remember path as agents (secret filter,
+ * per-project cap, hash dedupe that reinforces an existing row).
+ */
+export const MindCreateInput = Schema.Struct({
+  projectId: ProjectId,
+  text: Schema.String.check(Schema.isNonEmpty()).check(
+    Schema.isMaxLength(MIND_MEMORY_TEXT_MAX_CHARS),
+  ),
+  type: Schema.optional(MindMemoryType),
+});
+export type MindCreateInput = typeof MindCreateInput.Type;
+
+export const MindCreateResult = Schema.Struct({
+  memoryId: MindMemoryId,
+  /** False when the text already existed and was reinforced instead. */
+  created: Schema.Boolean,
+});
+export type MindCreateResult = typeof MindCreateResult.Type;
+
 export const MindJournalOp = Schema.Literals([
   "remember",
   "confirm",
@@ -170,6 +192,8 @@ export const MindJournalEntry = Schema.Struct({
   actor: Schema.Union([
     Schema.Struct({ kind: Schema.Literal("agent"), provider: ProviderKind }),
     Schema.Struct({ kind: Schema.Literal("user") }),
+    // A bot writing through an external MCP integration (auditable authorship).
+    Schema.Struct({ kind: Schema.Literal("external"), integrationId: ExternalMcpIntegrationId }),
   ]),
   threadId: Schema.NullOr(ThreadId),
   turnId: Schema.NullOr(TrimmedNonEmptyString),

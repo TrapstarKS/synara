@@ -3,6 +3,7 @@ import { Effect } from "effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
 import { PROVIDER_RUNTIME_INGESTION_CONSUMER } from "../persistence/Services/ProviderRuntimeEvents.ts";
+import { makeNoticeRepository } from "./noticeRepository.ts";
 import { renderThreadResultData } from "./threadSummary.ts";
 
 export interface GatewayCompletionRow {
@@ -23,11 +24,27 @@ export interface GatewayCompletionWake {
   readonly latestUserMessageAt: string | null;
   readonly childThreadIdsJson: string;
   readonly createdAt: string;
+  /** When the wave was registered; later creator events can revoke it. */
+  readonly registeredAt: string;
 }
+
+/** Why a wave wake was dropped; each reason completes appendix A.4 "Onda descartada". */
+export const WAVE_DISCARD_REASONS = {
+  stopped: "this thread was stopped",
+  unavailable: "this thread was archived or deleted",
+  rolledBack: "the conversation was rolled back",
+  handedOff: "the thread was handed to another provider",
+  rejected: "the creator thread could not accept a new turn",
+} as const;
+export type WaveDiscardReason = (typeof WAVE_DISCARD_REASONS)[keyof typeof WAVE_DISCARD_REASONS];
+
+/** The wake's durable command id; its receipt proves whether a resume was admitted. */
+export const gatewayWakeCommandId = (operationId: string) => `gateway-wake:${operationId}`;
 
 /** Durable outbox and provider-send assignments, sharing the command ledger's transaction. */
 export const makeCompletionRepository = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
+  const notices = yield* makeNoticeRepository;
   const isOutputSettled = (childThreadId: string) =>
     sql<{ count: number }>`
     SELECT count(*) AS count FROM provider_runtime_events
@@ -96,7 +113,8 @@ export const makeCompletionRepository = Effect.gen(function* () {
       json_extract(op.resume_context_json, '$.runtimeMode') AS "runtimeMode",
       json_extract(op.resume_context_json, '$.latestUserMessageAt') AS "latestUserMessageAt",
       json_group_array(completion.child_thread_id) AS "childThreadIdsJson",
-      COALESCE(MAX(json_extract(completion.result_json, '$.completedAt')), op.updated_at) AS "createdAt"
+      COALESCE(MAX(json_extract(completion.result_json, '$.completedAt')), op.updated_at) AS "createdAt",
+      op.created_at AS "registeredAt"
     FROM agent_gateway_operations AS op
     JOIN json_each(op.plan_json) AS entry
     JOIN agent_gateway_completions AS completion
@@ -110,6 +128,52 @@ export const makeCompletionRepository = Effect.gen(function* () {
   const finishWake = (operationId: string) =>
     sql`UPDATE agent_gateway_operations SET resume_context_json = NULL
       WHERE operation_id = ${operationId}`.pipe(Effect.asVoid);
+  // Only explicit user intent ends a wave (D1): a later user message or turn just delays it.
+  const wakeRevocation = (wake: GatewayCompletionWake) =>
+    sql<{ eventType: string }>`
+    SELECT event_type AS "eventType" FROM orchestration_events
+    WHERE stream_id = ${wake.threadId} AND occurred_at >= ${wake.registeredAt}
+      AND (
+        event_type IN ('thread.turn-interrupt-requested', 'thread.session-stop-requested',
+          'thread.archived', 'thread.deleted', 'thread.conversation-rollback-requested',
+          'thread.conversation-rolled-back', 'thread.message-edit-resend-requested',
+          'thread.provider-handoff-requested', 'thread.revert-requested')
+        OR (event_type = 'thread.activity-appended'
+          AND json_extract(payload_json, '$.activity.kind') = 'checkpoint.revert.started')
+      )
+    ORDER BY sequence LIMIT 1`.pipe(
+      Effect.map((rows): WaveDiscardReason | null => {
+        const eventType = rows[0]?.eventType;
+        if (eventType === undefined) return null;
+        if (eventType === "thread.turn-interrupt-requested") return WAVE_DISCARD_REASONS.stopped;
+        if (eventType === "thread.session-stop-requested") return WAVE_DISCARD_REASONS.stopped;
+        if (eventType === "thread.archived" || eventType === "thread.deleted")
+          return WAVE_DISCARD_REASONS.unavailable;
+        if (eventType === "thread.provider-handoff-requested")
+          return WAVE_DISCARD_REASONS.handedOff;
+        return WAVE_DISCARD_REASONS.rolledBack;
+      }),
+    );
+  const wakeReceiptStatus = (operationId: string) =>
+    sql<{ status: string }>`SELECT status FROM orchestration_command_receipts
+      WHERE command_id = ${gatewayWakeCommandId(operationId)}`.pipe(
+      Effect.map((rows) => rows[0]?.status ?? null),
+    );
+  // The final notice and the end of the wake commit together, so the notice is written once.
+  const discardWake = (wake: GatewayCompletionWake, reason: WaveDiscardReason) =>
+    sql.withTransaction(
+      Effect.gen(function* () {
+        yield* notices.insert({
+          scope: "wave",
+          scopeId: wake.operationId,
+          threadId: wake.threadId,
+          kind: "wave.discarded",
+          dedupeKey: `wave:${wake.operationId}:discarded`,
+          payload: { operationId: wake.operationId, reason },
+        });
+        yield* finishWake(wake.operationId);
+      }),
+    );
 
   const claimContext = (creatorThreadId: string, eventSequence: number, maxChars: number) =>
     sql.withTransaction(
@@ -153,6 +217,7 @@ export const makeCompletionRepository = Effect.gen(function* () {
       Effect.gen(function* () {
         const completed = yield* settle;
         if (completed) {
+          yield* notices.settle(eventSequence, accepted);
           yield* sql`UPDATE agent_gateway_completions
           SET context_consumed = ${accepted ? 1 : 0},
               context_event_sequence = ${accepted ? eventSequence : null}
@@ -171,6 +236,9 @@ export const makeCompletionRepository = Effect.gen(function* () {
     delivered,
     pendingWakes,
     finishWake,
+    wakeRevocation,
+    wakeReceiptStatus,
+    discardWake,
     claimContext,
     settleContext,
   };

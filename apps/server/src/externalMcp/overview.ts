@@ -3,7 +3,6 @@ import type { ExternalMcpCapability } from "@synara/contracts";
 interface OverviewProjectInput {
   readonly id: string;
   readonly title: string;
-  readonly workspaceRoot: string;
 }
 
 interface OverviewThreadInput {
@@ -50,7 +49,6 @@ export function buildExternalMcpOverviewProjects(input: {
       return {
         projectId: project.id,
         title: project.title,
-        path: project.workspaceRoot,
         threads: { total: summary?.total ?? 0, active: summary?.active ?? 0 },
         ...(input.includeThreadMetadata
           ? {

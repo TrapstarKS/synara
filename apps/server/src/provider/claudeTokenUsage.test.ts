@@ -2,6 +2,7 @@ import type { ModelUsage, SDKControlGetContextUsageResponse } from "@anthropic-a
 import {
   normalizeClaudeModelOptions,
   setAutoCompactWindowDefaultOverride,
+  setAutoCompactWindowModelDefaults,
 } from "@synara/shared/model";
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -192,6 +193,16 @@ describe("Claude context selection", () => {
       );
       setAutoCompactWindowDefaultOverride("auto");
       expect(resolveSelectedClaudeAutoCompactWindow("claude-fable-5-1", undefined)).toBeUndefined();
+    });
+  });
+
+  describe("with per-model defaults", () => {
+    afterEach(() => setAutoCompactWindowModelDefaults(null));
+
+    it("resolves the model's own default and custom windows", () => {
+      setAutoCompactWindowModelDefaults({ "claude-opus-5-5": { autoCompactWindow: "400k" } });
+      expect(resolveSelectedClaudeAutoCompactWindow("claude-opus-5-5", undefined)).toBe(400_000);
+      expect(resolveSelectedClaudeAutoCompactWindow("claude-sonnet-5", "300k")).toBe(300_000);
     });
   });
 

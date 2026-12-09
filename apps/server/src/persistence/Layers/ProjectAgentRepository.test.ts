@@ -121,6 +121,38 @@ layer("ProjectAgentRepository", (it) => {
     }),
   );
 
+  it.effect("old worker routing rows decode without a window", () =>
+    Effect.gen(function* () {
+      const repository = yield* ProjectAgentRepository;
+      const sql = yield* SqlClient.SqlClient;
+      const windowProjectId = ProjectId.makeUnsafe("project-coord-window");
+      const config = {
+        projectId: windowProjectId,
+        coordinatorThreadId: ThreadId.makeUnsafe("thread-coordinator-window"),
+        coordinatorName: "Window Coordinator",
+        coordinatorModelSelection: { provider: "codex" as const, model: "gpt-5-codex" },
+        workerRouting: { runtimeMode: "full-access" as const, autoCompactWindow: "400k" as const },
+        limits,
+        captureEnabled: true,
+        enabled: true,
+        automationId: null,
+        revision: 1,
+        createdAt: now,
+        updatedAt: now,
+        disabledAt: null,
+      };
+      yield* repository.saveConfig(config, null);
+      const saved = Option.getOrThrow(yield* repository.getConfig(windowProjectId));
+      assert.deepEqual(saved.workerRouting, config.workerRouting);
+
+      const legacy = JSON.stringify({ runtimeMode: "full-access" });
+      yield* sql`UPDATE project_agent_configs SET worker_routing_json = ${legacy} WHERE project_id = ${windowProjectId}`;
+      const loaded = Option.getOrThrow(yield* repository.getConfig(windowProjectId));
+      assert.deepEqual(loaded.workerRouting, { runtimeMode: "full-access" });
+      assert.equal(loaded.workerRouting?.autoCompactWindow, undefined);
+    }),
+  );
+
   it.effect("document writes require the expected revision", () =>
     Effect.gen(function* () {
       const repository = yield* ProjectAgentRepository;

@@ -67,10 +67,12 @@ function serverSettings(overrides: Partial<ServerSettings["providers"]> = {}): S
     enableAssistantStreaming: false,
     enableProviderUpdateChecks: true,
     keepAwakeMode: "off",
+    desktopBackgroundUpdate: "off",
     lowerProviderProcessPriority: true,
     defaultThreadEnvMode: "local",
     addProjectBaseDirectory: "",
     githubInboxIncludeUpstreams: false,
+    externalCliSessionsEnabled: false,
     sidechatExpiry: "1h",
     threadAutoArchiveDays: 7,
     archivedThreadDeleteDays: 0,
@@ -125,7 +127,12 @@ function serverSettings(overrides: Partial<ServerSettings["providers"]> = {}): S
     },
     providerInstances: {},
     skills: { disabled: [] },
-    newThreadDefaults: { modelSelectionByProvider: {}, activeProvider: null, runtimeMode: null },
+    newThreadDefaults: {
+      modelSelectionByProvider: {},
+      activeProvider: null,
+      runtimeMode: null,
+      orchestraWorker: null,
+    },
   };
 }
 

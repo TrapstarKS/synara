@@ -73,6 +73,7 @@ import { OrchestrationCommandReceiptRepository } from "../../persistence/Service
 import { OrchestrationEventStoreLive } from "../../persistence/Layers/OrchestrationEventStore.ts";
 import { HubWorkRepositoryLive } from "../../persistence/Layers/HubWorkRepository.ts";
 import { ProjectAgentRepositoryLive } from "../../persistence/Layers/ProjectAgentRepository.ts";
+import { ProjectAgentRepository } from "../../persistence/Services/ProjectAgentRepository.ts";
 import { ManagedAttachmentRepositoryLive } from "../../persistence/Layers/ManagedAttachments.ts";
 import { OrchestrationEventStore } from "../../persistence/Services/OrchestrationEventStore.ts";
 import { OrchestrationEventDeliveryRepository } from "../../persistence/Services/OrchestrationEventDeliveries.ts";
@@ -407,6 +408,7 @@ function makeHarnessLayer(
     readonly listModels?: (typeof ProviderDiscoveryService)["Service"]["listModels"];
     readonly threadDetails?: ReadonlyMap<string, OrchestrationThread>;
     readonly hubCoordinator?: boolean;
+    readonly hubWorkerModelSelection?: ModelSelection;
     readonly dispatch?: (typeof OrchestrationEngineService)["Service"]["dispatch"];
     readonly commandReceipts?: (typeof OrchestrationCommandReceiptRepository)["Service"];
     readonly failDispatch?: (command: OrchestrationCommand) => boolean;
@@ -1149,8 +1151,18 @@ function makeHarnessLayer(
       delivered: () => Effect.void,
       pendingWakes: () => Effect.succeed([]),
       finishWake: () => Effect.void,
+      wakeRevocation: () => Effect.succeed(null),
+      wakeReceiptStatus: () => Effect.succeed(null),
+      discardWake: () => Effect.void,
       claimContext: () => Effect.succeed(""),
       settleContext: (_sequence, _accepted, settle) => settle,
+    },
+    notices: {
+      insert: () => Effect.succeed(false),
+      listPending: () => Effect.succeed([]),
+      markConsumed: () => Effect.succeed([]),
+      claim: () => Effect.succeed(""),
+      settle: () => Effect.void,
     },
     reserve: (input: {
       operationId: string;
@@ -1526,6 +1538,16 @@ function makeHarnessLayer(
           : Layer.empty,
         options.commandReceipts
           ? Layer.succeed(OrchestrationCommandReceiptRepository, options.commandReceipts)
+          : Layer.empty,
+        options.hubWorkerModelSelection
+          ? Layer.succeed(ProjectAgentRepository, {
+              getConfig: () =>
+                Effect.succeed(
+                  Option.some({
+                    workerRouting: { modelSelection: options.hubWorkerModelSelection },
+                  }),
+                ),
+            } as unknown as (typeof ProjectAgentRepository)["Service"])
           : Layer.empty,
       ),
     ),
@@ -2017,10 +2039,14 @@ describe("AgentGateway", () => {
               >
             ).claudeAgent!;
             assert.property(construction.optionsByModel, model.value);
-            assert.notInclude(
-              construction.optionsByModel[model.value]!.map((rule) => rule.key),
-              "autoCompactWindow",
-            );
+            // MOD-03 gives 200k models auto-compact presets; a 1m window is never advertised.
+            const autoCompact = (
+              construction.optionsByModel[model.value] as Array<{
+                key: string;
+                allowedValues?: ReadonlyArray<unknown>;
+              }>
+            ).find((rule) => rule.key === "autoCompactWindow");
+            assert.notInclude(autoCompact?.allowedValues ?? [], "1m");
             for (const key of ["autoCompactWindow", "contextWindow"]) {
               const response = yield* harness.callTool({
                 token: "token-parent",
@@ -2732,11 +2758,16 @@ describe("AgentGateway", () => {
       });
 
       const waitForThreads = tools.find((tool) => tool.name === "synara_wait_for_threads");
-      assert.notInclude(waitForThreads?.description ?? "", "keep calling until");
+      // Tool descriptions do not invite polling or claim that a new message cancels a wait.
+      for (const tool of tools) {
+        for (const phrase of ["keep calling", "cancels the wait", "only polls"]) {
+          assert.notInclude(tool.description ?? "", phrase, tool.name);
+        }
+      }
       assert.include(waitForThreads?.description ?? "", "synara_await_threads");
       assert.include(
         waitForThreads?.description ?? "",
-        "Timeouts never retry, replace, cancel, or create work",
+        "A timeout never retries, replaces, cancels, or creates work",
       );
 
       const setThreadGoal = tools.find((tool) => tool.name === "synara_set_thread_goal");
@@ -3678,6 +3709,44 @@ describe("AgentGateway", () => {
         assert.equal(turn.dispatchOrigin, "agent");
         assert.equal(turn.message.text, "analyze the feature");
       }
+    }).pipe(Effect.provide(gatewayLayer));
+  });
+
+  it.effect("coordinator create_thread without target uses hub worker default", () => {
+    const hubDefault = { provider: "grok", model: "grok-4.6" } as ModelSelection;
+    const { gatewayLayer, makeHarness } = makeHarnessLayer(baseThreads, [], {
+      threadPrincipal: "coordinator",
+      hubWorkerModelSelection: hubDefault,
+    });
+    return Effect.gen(function* () {
+      const harness = yield* makeHarness;
+      const response = yield* harness.callTool({
+        token: "token-parent",
+        name: "synara_create_thread",
+        args: { requestId: "hub-default", prompt: "worker task" },
+      });
+      assert.isFalse(isToolError(response.result), toolErrorText(response.result));
+      const create = harness.dispatched[0]!;
+      if (create.type !== "thread.create") throw new Error("Expected thread.create");
+      assert.equal(create.modelSelection.provider, "grok");
+      assert.equal(create.modelSelection.model, "grok-4.6");
+    }).pipe(Effect.provide(gatewayLayer));
+  });
+
+  it.effect("non-coordinator create_thread without target still requires provider", () => {
+    const { gatewayLayer, makeHarness } = makeHarnessLayer(baseThreads, [], {
+      hubWorkerModelSelection: { provider: "grok", model: "grok-hub-default" } as ModelSelection,
+    });
+    return Effect.gen(function* () {
+      const harness = yield* makeHarness;
+      const response = yield* harness.callTool({
+        token: "token-parent",
+        name: "synara_create_thread",
+        args: { requestId: "no-target", prompt: "task" },
+      });
+      assert.isTrue(isToolError(response.result));
+      assert.include(toolErrorText(response.result), 'Missing required argument "provider"');
+      assert.equal(harness.dispatched.length, 0);
     }).pipe(Effect.provide(gatewayLayer));
   });
 
@@ -6107,6 +6176,82 @@ describe("AgentGateway", () => {
       },
     );
   }
+
+  it.effect("create_thread with model auto persists auto", () => {
+    const { gatewayLayer, makeHarness } = makeHarnessLayer(baseThreads);
+    return Effect.gen(function* () {
+      const harness = yield* makeHarness;
+      const capabilities = toolResultJson(
+        (yield* harness.callTool({ token: "token-parent", name: "synara_capabilities", args: {} }))
+          .result,
+      );
+      const claude = (
+        capabilities.providers as Array<{ provider: string; models: Array<{ slug: string }> }>
+      ).find((provider) => provider.provider === "claudeAgent")!;
+      assert.include(
+        claude.models.map((model) => model.slug),
+        "auto",
+      );
+
+      const effort = yield* harness.callTool({
+        token: "token-parent",
+        name: "synara_create_thread",
+        args: {
+          requestId: "auto-effort",
+          prompt: "work",
+          target: { provider: "claudeAgent", model: "auto", options: { effort: "high" } },
+        },
+      });
+      assert.isTrue(isToolError(effort.result));
+      assert.include(toolErrorText(effort.result), "Auto chooses effort");
+      assert.lengthOf(harness.dispatched, 0);
+
+      const response = yield* harness.callTool({
+        token: "token-parent",
+        name: "synara_create_thread",
+        args: {
+          requestId: "auto-thread",
+          prompt: "work",
+          target: { provider: "claudeAgent", model: "auto" },
+        },
+      });
+      assert.isFalse(isToolError(response.result), toolErrorText(response.result));
+      const create = harness.dispatched.find((command) => command.type === "thread.create")!;
+      const turn = harness.dispatched.find((command) => command.type === "thread.turn.start")!;
+      // The child stores Auto; the reactor routes its first turn (MOD-13).
+      assert.deepEqual(create.modelSelection, {
+        provider: "claudeAgent",
+        instanceId: "claudeAgent",
+        model: "auto",
+      });
+      assert.deepEqual(turn.modelSelection, create.modelSelection);
+    }).pipe(Effect.provide(gatewayLayer));
+  });
+
+  it.effect("create_thread with model auto fails when the Auto pool is empty", () => {
+    const { gatewayLayer, makeHarness } = makeHarnessLayer(baseThreads, [], {
+      listModels: ({ provider }) =>
+        Effect.succeed({
+          source: "test",
+          models: provider === "claudeAgent" ? [{ slug: "claude-other", name: "Other" }] : [],
+        }),
+    });
+    return Effect.gen(function* () {
+      const harness = yield* makeHarness;
+      const response = yield* harness.callTool({
+        token: "token-parent",
+        name: "synara_create_thread",
+        args: {
+          requestId: "auto-empty",
+          prompt: "work",
+          target: { provider: "claudeAgent", model: "auto" },
+        },
+      });
+      assert.isTrue(isToolError(response.result));
+      assert.include(toolErrorText(response.result), "slot-unavailable:standard");
+      assert.lengthOf(harness.dispatched, 0);
+    }).pipe(Effect.provide(gatewayLayer));
+  });
 
   it.effect("creates a heartbeat automation on the caller thread by default", () => {
     const { gatewayLayer, makeHarness } = makeHarnessLayer(baseThreads);

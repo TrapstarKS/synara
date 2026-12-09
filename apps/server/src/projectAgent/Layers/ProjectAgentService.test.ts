@@ -13,6 +13,7 @@ import {
   ProjectInboxEventId,
   ProjectTaskId,
   ThreadId,
+  type HubSpec,
   type HubWorkRecord,
   type OrchestrationCommand,
   type ProviderKind,
@@ -198,11 +199,18 @@ function makeTestLayer(options?: {
     }
   > = {};
   const dispatched: OrchestrationCommand[] = [];
+  // Projects the service creates through `project.create` (createHubFromSpec).
+  const createdProjects = new Map<string, { title: string; workspaceRoot: string }>();
   const automationDefinitions: Array<{
     readonly id: string;
     readonly enabled: boolean;
     readonly archivedAt: string | null;
     readonly prompt: string;
+    readonly projectId?: string;
+    readonly name?: string;
+    readonly schedule?: unknown;
+    readonly targetThreadId?: string | null;
+    readonly sourceThreadId?: string | null;
   }> = [];
   const automationUpdates: Array<{
     readonly id: string;
@@ -306,6 +314,23 @@ function makeTestLayer(options?: {
             }),
           );
         }
+        const created = createdProjects.get(projectId);
+        if (created) {
+          return Effect.succeed(
+            Option.some({
+              id: projectId,
+              kind: "group" as const,
+              title: created.title,
+              workspaceRoot: created.workspaceRoot,
+              defaultModelSelection: null,
+              scripts: [],
+              isPinned: false,
+              spaceId: null,
+              createdAt: now,
+              updatedAt: now,
+            }),
+          );
+        }
         return Effect.succeed(Option.none());
       };
       return {
@@ -354,6 +379,12 @@ function makeTestLayer(options?: {
         }
         if (options?.failCommandTypes?.includes(command.type)) {
           return yield* Effect.fail(new Error(`refusing ${command.type}`));
+        }
+        if (command.type === "project.create") {
+          createdProjects.set(command.projectId, {
+            title: command.title,
+            workspaceRoot: command.workspaceRoot,
+          });
         }
       }),
   } as unknown as OrchestrationEngineService["Service"]);
@@ -816,6 +847,81 @@ it.effect("retries first setup after a crash with one thread and one greeting", 
   }).pipe(Effect.provide(harness.layer));
 });
 
+const hubSpec = (overrides: Partial<HubSpec> = {}): HubSpec => ({
+  name: "Launch Hub",
+  coordinatorTarget: modelSelection,
+  maxConcurrentWorkers: 4,
+  ...overrides,
+});
+
+it.effect("creating a hub twice with one requestId yields one hub", () => {
+  const harness = makeTestLayer({ failFirstImport: true });
+  return Effect.gen(function* () {
+    const service = yield* ProjectAgentService;
+    const spec = hubSpec({ goal: "Ship it", linkedProjectIds: [ordinaryId, ordinaryId] });
+    // The first attempt dies inside configure after the project exists.
+    const failed = yield* Effect.exit(
+      service.createHubFromSpec(spec, { requestId: "req-hub" }, { kind: "user" }),
+    );
+    assert.equal(failed._tag, "Failure");
+    const first = yield* service.createHubFromSpec(
+      spec,
+      { requestId: "req-hub" },
+      { kind: "user" },
+    );
+    const second = yield* service.createHubFromSpec(
+      spec,
+      { requestId: "req-hub" },
+      { kind: "user" },
+    );
+    assert.equal(first.projectId, second.projectId);
+    assert.equal(first.configured, true);
+    assert.equal(first.config?.limits.maxConcurrentWorkers, 4);
+    assert.equal(first.config?.goal, "Ship it");
+    assert.deepEqual(first.config?.linkedProjectIds, [ordinaryId]);
+    const creates = harness.dispatched.filter((command) => command.type === "project.create");
+    assert.equal(creates.length, 1);
+    if (creates[0]?.type === "project.create") {
+      assert.equal(creates[0].kind, "group");
+      assert.equal(creates[0].workspaceRoot.endsWith(`${path.sep}launch-hub`), true);
+    }
+    assert.equal(
+      harness.dispatched.filter((command) => command.type === "thread.create").length,
+      1,
+    );
+  }).pipe(Effect.provide(harness.layer));
+});
+
+it.effect("pickup message is agent-origin", () => {
+  const harness = makeTestLayer();
+  return Effect.gen(function* () {
+    const service = yield* ProjectAgentService;
+    const overview = yield* service.createHubFromSpec(
+      hubSpec({ pickupThreadId: foreignThreadId }),
+      { requestId: "req-hub-pickup" },
+      { kind: "user" },
+    );
+    const pickups = harness.dispatched.filter(
+      (command) =>
+        command.type === "thread.turn.start" &&
+        command.threadId === overview.config?.coordinatorThreadId,
+    );
+    assert.equal(pickups.length, 1);
+    if (pickups[0]?.type === "thread.turn.start") {
+      assert.equal(pickups[0].dispatchOrigin, "agent");
+      assert.equal(pickups[0].message.text.includes(`thread id ${foreignThreadId}`), true);
+    }
+    const refused = yield* Effect.exit(
+      service.createHubFromSpec(
+        hubSpec(),
+        { requestId: "req-hub-worker" },
+        coordinatorPrincipal(overview.config!.coordinatorThreadId),
+      ),
+    );
+    assert.equal(refused._tag, "Failure");
+  }).pipe(Effect.provide(harness.layer));
+});
+
 it.effect("forbids configuring an ordinary project", () => {
   const harness = makeTestLayer();
   return Effect.gen(function* () {
@@ -955,6 +1061,139 @@ it.effect("fetches shells for listSummaries in one query", () => {
   }).pipe(Effect.provide(harness.layer));
 });
 
+it.effect("hub list hides config of other hubs", () => {
+  const harness = makeTestLayer();
+  return Effect.gen(function* () {
+    const service = yield* ProjectAgentService;
+    const own = yield* configureTestGroup(service, "req-hubs-a");
+    yield* configureTestGroup(service, "req-hubs-b", { projectId: groupId2 });
+    const principal = coordinatorPrincipal(own.config!.coordinatorThreadId);
+    const { hubs } = yield* service.listHubs(principal);
+    assert.deepEqual(hubs.map((hub) => hub.projectId).toSorted(), [groupId, groupId2]);
+    for (const hub of hubs) {
+      assert.deepEqual(Object.keys(hub).toSorted(), [
+        "current",
+        "name",
+        "paused",
+        "projectId",
+        "status",
+      ]);
+      assert.equal(hub.current, hub.projectId === groupId);
+    }
+    const foreign = yield* Effect.exit(
+      service.getConfigView({ projectId: groupId2, view: "config" }, principal),
+    );
+    assert.equal(foreign._tag, "Failure");
+  }).pipe(Effect.provide(harness.layer));
+});
+
+it.effect("workers cannot list hubs", () => {
+  const harness = makeTestLayer();
+  return Effect.gen(function* () {
+    const service = yield* ProjectAgentService;
+    yield* configureTestGroup(service, "req-hubs-worker");
+    const result = yield* Effect.exit(
+      service.listHubs({
+        kind: "worker",
+        threadId: ThreadId.makeUnsafe("thread-hubs-worker"),
+        projectId: groupId,
+        taskId: null,
+      }),
+    );
+    assert.equal(result._tag, "Failure");
+  }).pipe(Effect.provide(harness.layer));
+});
+
+it.effect("config view includes revision and per-role windows", () => {
+  const harness = makeTestLayer();
+  return Effect.gen(function* () {
+    const service = yield* ProjectAgentService;
+    const coordinatorModel = {
+      provider: "claudeAgent" as const,
+      model: "claude-opus-4-6",
+      options: { autoCompactWindow: "400k" },
+    };
+    const workerModel = { ...coordinatorModel, options: { autoCompactWindow: "1m" } };
+    const overview = yield* service.configure(
+      {
+        requestId: "req-config-view",
+        projectId: groupId,
+        coordinatorModelSelection: coordinatorModel,
+        workerRouting: { modelSelection: workerModel, runtimeMode: "full-access" },
+      },
+      { kind: "user" },
+    );
+    const view = yield* service.getConfigView(
+      { projectId: groupId, view: "config" },
+      coordinatorPrincipal(overview.config!.coordinatorThreadId),
+    );
+    assert.equal(view.revision, overview.config!.revision);
+    assert.deepEqual(view.coordinator.modelSelection.options, { autoCompactWindow: "400k" });
+    assert.deepEqual(view.workers?.modelSelection?.options, { autoCompactWindow: "1m" });
+    assert.equal(view.workers?.runtimeMode, "full-access");
+    assert.deepEqual(view.limits, overview.config!.limits);
+    assert.equal(JSON.stringify(view).includes("libraryRemoteUrl"), false);
+    assert.equal(view.library.managed, true);
+    assert.equal("path" in view.library, false);
+  }).pipe(Effect.provide(harness.layer));
+});
+
+it.effect("config view lists hub routines without prompts", () => {
+  const harness = makeTestLayer();
+  return Effect.gen(function* () {
+    const service = yield* ProjectAgentService;
+    const overview = yield* configureTestGroup(service, "req-config-routines");
+    const coordinatorThreadId = overview.config!.coordinatorThreadId;
+    const schedule = { type: "interval", everySeconds: 300 };
+    const base = { enabled: true, archivedAt: null, prompt: "secret prompt", schedule };
+    harness.automationDefinitions.length = 0;
+    harness.automationDefinitions.push(
+      // What synara_create_automation makes by default: a heartbeat on the caller.
+      {
+        ...base,
+        id: "auto-heartbeat",
+        name: "Coordinator heartbeat",
+        projectId: "project-elsewhere",
+        targetThreadId: coordinatorThreadId,
+        sourceThreadId: coordinatorThreadId,
+      },
+      {
+        ...base,
+        id: "auto-project",
+        name: "Hub digest",
+        enabled: false,
+        projectId: groupId,
+        targetThreadId: null,
+        sourceThreadId: null,
+      },
+      {
+        ...base,
+        id: "auto-archived",
+        name: "Old",
+        projectId: groupId,
+        archivedAt: "2026-01-01T00:00:00.000Z",
+      },
+      {
+        ...base,
+        id: "auto-foreign",
+        name: "Other hub",
+        projectId: "project-elsewhere",
+        targetThreadId: "thread-elsewhere",
+        sourceThreadId: null,
+      },
+    );
+    const view = yield* service.getConfigView(
+      { projectId: groupId, view: "config" },
+      coordinatorPrincipal(coordinatorThreadId),
+    );
+    assert.deepEqual(view.routines as unknown, [
+      { id: "auto-heartbeat", name: "Coordinator heartbeat", schedule, enabled: true },
+      { id: "auto-project", name: "Hub digest", schedule, enabled: false },
+    ]);
+    assert.equal(JSON.stringify(view).includes("secret prompt"), false);
+  }).pipe(Effect.provide(harness.layer));
+});
+
 it.effect("scopes memory writes to MEMORY.md and per-thread files", () => {
   const harness = makeTestLayer();
   return Effect.gen(function* () {
@@ -1052,6 +1291,71 @@ it.effect("scopes memory writes to MEMORY.md and per-thread files", () => {
       ),
     );
     assert.equal(instructions._tag, "Failure");
+  }).pipe(Effect.provide(harness.layer));
+});
+
+it.effect("move thread to hub links once and wakes the target coordinator", () => {
+  const harness = makeTestLayer();
+  return Effect.gen(function* () {
+    const service = yield* ProjectAgentService;
+    const configured = yield* configureTestGroup(service, "req-move-setup");
+    const coordinatorThreadId = configured.config!.coordinatorThreadId;
+    harness.threadShells[coordinatorThreadId] = {
+      projectId: groupId,
+      title: "Coordinator",
+      session: null,
+    };
+    harness.dispatched.length = 0;
+    const pickups = () =>
+      harness.dispatched.filter(
+        (command) =>
+          command.type === "thread.turn.start" && command.threadId === coordinatorThreadId,
+      );
+    const move = { requestId: "req-move-1", threadId: foreignThreadId, toProjectId: groupId };
+    const first = yield* service.moveThreadToHub(move, { kind: "user" });
+    assert.deepEqual(first.overview.config?.linkedProjectIds, [ordinaryId]);
+    assert.isNull(first.pickupError);
+    const [pickup] = pickups();
+    assert.equal(pickups().length, 1);
+    assert.equal(pickup?.type, "thread.turn.start");
+    if (pickup?.type !== "thread.turn.start") return;
+    assert.equal(pickup.dispatchOrigin, "agent");
+    assert.equal(pickup.runtimeMode, "full-access");
+    assert.include(pickup.message.text, `thread id ${foreignThreadId}`);
+
+    // Replaying the request returns the receipt without a second pickup turn.
+    const replay = yield* service.moveThreadToHub(move, { kind: "user" });
+    assert.deepEqual(replay, first);
+    assert.equal(pickups().length, 1);
+    // A new move of an already-linked repository keeps a single link.
+    const again = yield* service.moveThreadToHub(
+      { ...move, requestId: "req-move-2" },
+      { kind: "user" },
+    );
+    assert.deepEqual(again.overview.config?.linkedProjectIds, [ordinaryId]);
+
+    // Coordinator threads and threads of another hub are refused.
+    const fromCoordinator = yield* Effect.exit(
+      service.moveThreadToHub(
+        { requestId: "req-move-coord", threadId: coordinatorThreadId, toProjectId: groupId },
+        { kind: "user" },
+      ),
+    );
+    assert.equal(fromCoordinator._tag, "Failure");
+    const fromOtherHub = yield* Effect.exit(
+      service.moveThreadToHub(
+        { requestId: "req-move-other", threadId: group2MemberThreadId, toProjectId: groupId },
+        { kind: "user" },
+      ),
+    );
+    assert.equal(fromOtherHub._tag, "Failure");
+    const byCoordinator = yield* Effect.exit(
+      service.moveThreadToHub(
+        { requestId: "req-move-agent", threadId: foreignThreadId, toProjectId: groupId },
+        coordinatorPrincipal(coordinatorThreadId),
+      ),
+    );
+    assert.equal(byCoordinator._tag, "Failure");
   }).pipe(Effect.provide(harness.layer));
 });
 
@@ -1294,6 +1598,42 @@ it.effect("applies a saved coordinator model to the live thread and heartbeat", 
     assert.deepEqual(harness.automationUpdates, [
       { id: "automation-1", modelSelection: nextModel },
     ]);
+  }).pipe(Effect.provide(harness.layer));
+});
+
+it.effect("changing only the coordinator window rebinds the session", () => {
+  const harness = makeTestLayer();
+  return Effect.gen(function* () {
+    const service = yield* ProjectAgentService;
+    yield* configureTestGroup(service, "req-window-1");
+    const claudeModel = { provider: "claudeAgent" as const, model: "claude-opus-4-7" };
+    yield* service.configure(
+      { requestId: "req-window-2", projectId: groupId, coordinatorModelSelection: claudeModel },
+      { kind: "user" },
+    );
+    harness.dispatched.length = 0;
+    harness.runNowCalls.length = 0;
+    harness.automationUpdates.length = 0;
+
+    const windowed = { ...claudeModel, options: { autoCompactWindow: "1m" as const } };
+    yield* service.configure(
+      { requestId: "req-window-3", projectId: groupId, coordinatorModelSelection: windowed },
+      { kind: "user" },
+    );
+
+    const metaUpdate = harness.dispatched.find(
+      (command) => command.type === "thread.meta.update" && command.modelSelection !== undefined,
+    );
+    if (metaUpdate?.type !== "thread.meta.update") {
+      assert.fail("expected a thread.meta.update dispatch");
+    }
+    assert.deepEqual(metaUpdate.modelSelection, windowed);
+    assert.equal(
+      harness.dispatched.some((command) => command.type === "thread.session.stop"),
+      false,
+    );
+    assert.deepEqual(harness.automationUpdates, [{ id: "automation-1", modelSelection: windowed }]);
+    assert.deepEqual(harness.runNowCalls, ["automation-1"]);
   }).pipe(Effect.provide(harness.layer));
 });
 

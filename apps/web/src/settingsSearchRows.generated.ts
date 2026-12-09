@@ -25,6 +25,12 @@ export const GENERATED_SETTINGS_SEARCH_ROWS: readonly GeneratedSettingsSearchRow
     description: "settings:pickTheDefaultWorkspaceModeForNewlyCreatedDraft",
   },
   {
+    target: "setting-install-update-on-quit",
+    section: "general",
+    title: "settings:installUpdateOnQuit_title",
+    description: "settings:installUpdateOnQuit_description",
+  },
+  {
     target: "setting-time-format",
     section: "general",
     title: "settings:changed_timeFormat",
@@ -361,6 +367,12 @@ export const GENERATED_SETTINGS_SEARCH_ROWS: readonly GeneratedSettingsSearchRow
     description: "settings:askBeforeClosingATerminalTabAndClearingIts",
   },
   {
+    target: "setting-external-cli-sessions",
+    section: "privacy",
+    title: "settings:externalCliSessions",
+    description: "settings:externalCliSessionsDescription",
+  },
+  {
     target: "setting-delete-worktree-on-archive",
     section: "worktrees",
     title: "settings:deleteWorktreeOnArchive",
@@ -491,6 +503,12 @@ export const GENERATED_SETTINGS_SEARCH_ROWS: readonly GeneratedSettingsSearchRow
     section: "usage",
     title: "settings:resumeAfterUsageLimits",
     description: "settings:resumeAfterUsageLimitsDescription",
+  },
+  {
+    target: "setting-continue-threads-after-restart",
+    section: "usage",
+    title: "settings:continueThreadsAfterRestart",
+    description: "settings:continueThreadsAfterRestartDescription",
   },
   {
     target: "setting-source-control-writing-style",

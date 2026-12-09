@@ -14,6 +14,7 @@ import { readWorkspaceFrame } from "./lib/hosts/workspaceFrame";
 import { readExecutionContext } from "./lib/hosts/executionContext";
 import { readDesktopWindowTranslucency } from "./lib/desktopWindowTranslucency";
 import { installGlassOverlayCutout } from "./lib/glassOverlayCutout";
+import { installMobileViewportRecovery } from "./lib/mobileViewportRecovery";
 import { trackProductNavigation } from "./lib/productAnalytics";
 import { installRendererErrorDiagnostics } from "./lib/rendererErrorDiagnostics";
 import { initializeI18n } from "./i18n";
@@ -23,6 +24,10 @@ if (import.meta.hot) import.meta.hot.dispose(disposeI18n);
 
 const disposeRendererDiagnostics = installRendererErrorDiagnostics();
 if (import.meta.hot) import.meta.hot.dispose(() => disposeRendererDiagnostics?.());
+
+// Outside the desktop branch: the guard inside skips desktop, and this covers the companion PWA.
+const disposeMobileViewportRecovery = installMobileViewportRecovery();
+if (import.meta.hot) import.meta.hot.dispose(disposeMobileViewportRecovery);
 
 // Before the first render: settings hooks read the stored rail on mount.
 revealHubsRailItemOnce();

@@ -146,6 +146,7 @@ import {
 import { isGenericChatThreadTitle } from "@synara/shared/chatThreads";
 import { parseGitHubRepositoryNameWithOwnerFromPullRequestUrl } from "@synara/shared/githubRepository";
 import { getDefaultModel } from "@synara/shared/model";
+import { hubPickupMessageText } from "@synara/shared/projectAgent";
 import { pluralize } from "~/i18n/pluralize";
 import { resolveThreadWorkspaceCwd } from "@synara/shared/threadEnvironment";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -405,6 +406,8 @@ import {
   shouldShowDesktopInterfaceUpdate,
   shouldToastDesktopUpdateActionResult,
 } from "./desktopUpdate.logic";
+import { useDesktopUpdateInstallWhenIdle } from "../hooks/useDesktopUpdateInstallWhenIdle";
+import { restartWithRunningChatsResume } from "./RunningChatsQuitCoordinator";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "./ui/alert";
 import { Button } from "./ui/button";
 import { Popover, PopoverPopup } from "./ui/popover";
@@ -668,6 +671,7 @@ const DebugFeatureFlagsMenu = import.meta.env.DEV
 type ProjectContextMenuId =
   | "open-in-finder"
   | "open-in-kanban"
+  | "open-in-mind"
   | "copy-path"
   | "relocate"
   | "start-dev"
@@ -810,11 +814,6 @@ function resolveWorktreeBadgeLabel(
     envMode: thread.envMode,
     worktreePath: thread.worktreePath,
   }).worktreeBadgeLabel;
-}
-
-/** User message the coordinator receives when a thread is handed to a group. */
-function groupPickupMessageText(sourceThread: Pick<Thread, "id" | "title">): string {
-  return `A thread was handed to this hub for you to pick up: "${sourceThread.title ?? "Untitled thread"}" (thread id ${sourceThread.id}). Use synara_read_thread to read it and continue the work it was doing.`;
 }
 
 type ThreadMetaChip = {
@@ -1557,6 +1556,12 @@ export default function Sidebar() {
     void queryClient.invalidateQueries({ queryKey: pullRequestQueryKeys.all });
   }, [pullRequestRepositoryConfig, queryClient]);
   const { settings: appSettings, serverSettings, updateSettings } = useAppSettings();
+  // UPD-32: the desktop main process installs on quit only from this mirrored server value.
+  const desktopBackgroundUpdate = serverSettings?.desktopBackgroundUpdate;
+  useEffect(() => {
+    if (!desktopBackgroundUpdate) return;
+    void window.desktopBridge?.setBackgroundUpdateMode?.(desktopBackgroundUpdate).catch(() => {});
+  }, [desktopBackgroundUpdate]);
   // The badge observes the open inbox list and shares its server snapshot, so an open inbox makes
   // it free; with the inbox closed it refreshes every 15 minutes.
   const pullRequestsReviewingQuery = useQuery({
@@ -3681,7 +3686,7 @@ export default function Sidebar() {
       setProjectAgentDialogState({
         projectId: groupId,
         mode: "onboarding",
-        firstMessage: groupPickupMessageText(thread),
+        firstMessage: hubPickupMessageText(thread),
         discardable: true,
       });
     },
@@ -3691,14 +3696,15 @@ export default function Sidebar() {
     async (thread: Thread, targetGroupProjectId: ProjectId) => {
       const api = readNativeApi();
       if (!api?.projectAgent) return;
-      const overview = await api.projectAgent
-        .linkProject({
+      // The server links the repository and starts the coordinator's pickup turn.
+      const moved = await api.projectAgent
+        .moveThreadToHub({
           requestId: randomUUID(),
-          projectId: targetGroupProjectId,
-          linkedProjectId: thread.projectId,
+          threadId: thread.id,
+          toProjectId: targetGroupProjectId,
         })
         .catch(() => null);
-      if (!overview) {
+      if (!moved) {
         toastManager.add({
           type: "error",
           title: t("workspace:couldNotMoveTheThreadToTheHub"),
@@ -3706,18 +3712,21 @@ export default function Sidebar() {
         });
         return;
       }
-      const coordinatorThreadId = overview.config?.coordinatorThreadId;
-      if (coordinatorThreadId) {
-        await postGroupPickupMessage(coordinatorThreadId, groupPickupMessageText(thread));
-      } else {
+      if (!moved.overview.config?.coordinatorThreadId) {
         toastManager.add({
           type: "info",
           title: t("workspace:projectLinked"),
           description: t("workspace:setUpTheHubSCoordinatorToHandThe"),
         });
+      } else if (moved.pickupError !== null) {
+        toastManager.add({
+          type: "error",
+          title: t("workspace:couldNotNotifyTheCoordinator"),
+          description: moved.pickupError,
+        });
       }
     },
-    [postGroupPickupMessage, t],
+    [t],
   );
 
   const handleThreadContextMenu = useCallback(
@@ -4627,6 +4636,10 @@ export default function Sidebar() {
       }
       if (clicked === "open-in-kanban") {
         void navigate({ to: "/kanban/$projectId", params: { projectId } });
+        return;
+      }
+      if (clicked === "open-in-mind") {
+        void navigate({ to: "/mind", search: { project: projectId } });
         return;
       }
       if (clicked === "copy-path") {
@@ -7900,6 +7913,71 @@ export default function Sidebar() {
     ],
   );
 
+  const installDesktopUpdateNow = useCallback(() => {
+    const bridge = window.desktopBridge;
+    if (!bridge) return;
+    setInstallingDesktopUpdate(true);
+    persistAppStateNow();
+    const preparationToastId = isMacNavigatorPlatform()
+      ? toastManager.add({
+          type: "loading",
+          title: `${t("workspace:desktopUpdate_preparingUpdate")}…`,
+          timeout: 0,
+        })
+      : null;
+    void bridge
+      .installUpdate()
+      .then((result) => {
+        setDesktopUpdateState(result.state);
+        if (!isDesktopUpdateInstallInFlight(result)) {
+          setInstallingDesktopUpdate(false);
+        }
+        const alreadyCurrentNotice = getDesktopUpdateAlreadyCurrentNotice(result);
+        if (alreadyCurrentNotice) {
+          toastManager.add({
+            type: "info",
+            title: t("git:providerUpdates_unchanged"),
+            description: alreadyCurrentNotice,
+          });
+          return;
+        }
+        if (!shouldToastDesktopUpdateActionResult(result)) return;
+        const actionError = getDesktopUpdateActionError(result);
+        if (!actionError) return;
+        surfaceDesktopUpdateError({
+          title: t("workspace:desktopUpdate_couldNotInstallUpdate"),
+          description: actionError,
+          state: result.state,
+        });
+      })
+      .catch((error) => {
+        setInstallingDesktopUpdate(false);
+        surfaceDesktopUpdateError({
+          title: t("workspace:desktopUpdate_couldNotInstallUpdate"),
+          description:
+            error instanceof Error ? error.message : t("workspace:desktopUpdate_unexpectedError"),
+          state: desktopUpdateState,
+        });
+      })
+      .finally(() => {
+        if (preparationToastId !== null) toastManager.close(preparationToastId);
+      });
+  }, [desktopUpdateState, setDesktopUpdateState, surfaceDesktopUpdateError, t]);
+  const desktopUpdateInstallWhenIdle = useDesktopUpdateInstallWhenIdle(installDesktopUpdateNow);
+  const {
+    cancel: cancelDesktopUpdateInstallWhenIdle,
+    requestInstall: requestDesktopUpdateInstall,
+  } = desktopUpdateInstallWhenIdle;
+  const { restartNow: restartDesktopUpdateNow } = desktopUpdateInstallWhenIdle;
+  const handleDesktopUpdateRestartNow = useCallback(() => {
+    // Latch first so the waiting control cannot fire twice during the bounded resume prepare.
+    setInstallingDesktopUpdate(true);
+    void restartWithRunningChatsResume(restartDesktopUpdateNow);
+  }, [restartDesktopUpdateNow]);
+  useEffect(() => {
+    if (desktopUpdateButtonAction !== "install") cancelDesktopUpdateInstallWhenIdle();
+  }, [cancelDesktopUpdateInstallWhenIdle, desktopUpdateButtonAction]);
+
   const handleDesktopUpdateButtonClick = useCallback(() => {
     const bridge = window.desktopBridge;
     if (!bridge || !desktopUpdateState) return;
@@ -8014,57 +8092,17 @@ export default function Sidebar() {
     }
 
     if (desktopUpdateButtonAction === "install") {
+      // Hold the latch while the server answers; busy work defers the restart until idle.
       setInstallingDesktopUpdate(true);
-      persistAppStateNow();
-      const preparationToastId = isMacNavigatorPlatform()
-        ? toastManager.add({
-            type: "loading",
-            title: `${t("workspace:desktopUpdate_preparingUpdate")}…`,
-            timeout: 0,
-          })
-        : null;
-      void bridge
-        .installUpdate()
-        .then((result) => {
-          setDesktopUpdateState(result.state);
-          if (!isDesktopUpdateInstallInFlight(result)) {
-            setInstallingDesktopUpdate(false);
-          }
-          const alreadyCurrentNotice = getDesktopUpdateAlreadyCurrentNotice(result);
-          if (alreadyCurrentNotice) {
-            toastManager.add({
-              type: "info",
-              title: t("git:providerUpdates_unchanged"),
-              description: alreadyCurrentNotice,
-            });
-            return;
-          }
-          if (!shouldToastDesktopUpdateActionResult(result)) return;
-          const actionError = getDesktopUpdateActionError(result);
-          if (!actionError) return;
-          surfaceDesktopUpdateError({
-            title: t("workspace:desktopUpdate_couldNotInstallUpdate"),
-            description: actionError,
-            state: result.state,
-          });
-        })
-        .catch((error) => {
-          setInstallingDesktopUpdate(false);
-          surfaceDesktopUpdateError({
-            title: t("workspace:desktopUpdate_couldNotInstallUpdate"),
-            description:
-              error instanceof Error ? error.message : t("workspace:desktopUpdate_unexpectedError"),
-            state: desktopUpdateState,
-          });
-        })
-        .finally(() => {
-          if (preparationToastId !== null) toastManager.close(preparationToastId);
-        });
+      void requestDesktopUpdateInstall().then((waiting) => {
+        if (waiting) setInstallingDesktopUpdate(false);
+      });
     }
   }, [
     desktopUpdateButtonAction,
     desktopUpdateButtonDisabled,
     desktopUpdateState,
+    requestDesktopUpdateInstall,
     setDesktopUpdateState,
     surfaceDesktopUpdateError,
     t,
@@ -8448,6 +8486,8 @@ export default function Sidebar() {
             state={desktopUpdateState}
             installing={installingDesktopUpdate}
             onClick={handleDesktopUpdateButtonClick}
+            waitingForAgents={desktopUpdateInstallWhenIdle.waitingForAgents}
+            onRestartNow={handleDesktopUpdateRestartNow}
           />
         ) : null}
         {showInterfaceUpdate && desktopUpdateState ? (
@@ -9149,6 +9189,20 @@ export default function Sidebar() {
               >
                 <ProjectContextMenuIcon icon={KanbanIcon} />
                 <span>{t("workspace:project_openInKanban")}</span>
+              </MenuItem>
+              <MenuItem
+                className={PROJECT_CONTEXT_MENU_ITEM_CLASS_NAME}
+                onClick={() =>
+                  void handleProjectContextMenuAction(
+                    projectContextMenuState.projectId,
+                    "open-in-mind",
+                  )
+                }
+              >
+                <span className={PROJECT_CONTEXT_MENU_ICON_CLASS_NAME}>
+                  <MindIcon />
+                </span>
+                <span>{t("workspace:project_openInMind")}</span>
               </MenuItem>
               <MenuItem
                 className={PROJECT_CONTEXT_MENU_ITEM_CLASS_NAME}
