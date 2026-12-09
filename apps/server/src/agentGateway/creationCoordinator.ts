@@ -854,6 +854,10 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
             target,
             environment,
             runtimeMode,
+            // Copied once at creation: explicit wins, later parent changes do not propagate.
+            trapFastMode:
+              spec.trapFastMode ??
+              (caller && "trapFastMode" in caller ? caller.trapFastMode === true : false),
             title,
             projectScripts: project.scripts,
             worktreeRef,
@@ -1408,6 +1412,14 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
                       Effect.uninterruptible,
                     );
 
+                  if (entry.trapFastMode) {
+                    yield* orchestrationEngine.dispatch({
+                      type: "thread.meta.update",
+                      commandId: entry.ids.trapFastModeCommandId,
+                      threadId: entry.ids.threadId,
+                      trapFastMode: true,
+                    });
+                  }
                   yield* context.assertAuthority();
                   const attachments =
                     context.kind === "hub-work"
@@ -1429,6 +1441,7 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
                     dispatchOrigin: "agent",
                     runtimeMode: entry.runtimeMode,
                     interactionMode,
+                    trapFastMode: entry.trapFastMode,
                     ...(entry.spec.enableComputerControl === true
                       ? {
                           enableComputerControl: true,
