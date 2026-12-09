@@ -387,6 +387,7 @@ export function makeServerRuntimeServicesLayer(
       ),
     ),
     Layer.provideMerge(agentGatewayCredentialsLayer),
+  ).pipe(
     // ORQ-34: same layer value as the Claude adapter's, so one shared registry.
     Layer.provideMerge(TrapFastWorkerSlotsLive),
     Layer.provideMerge(automationServiceLayer),

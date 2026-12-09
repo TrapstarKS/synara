@@ -5590,7 +5590,7 @@ export default function ChatView({
   // thread.meta.update and the row reflects the value once thread.meta-updated lands.
   const serverThreadId = serverThread?.id;
   const toggleTrapFastMode = useCallback(() => {
-    const api = readNativeApi();
+    const api = environmentApi.readNativeApi();
     if (!api || serverThreadId === undefined || trapFastMode === undefined) return;
     void api.orchestration
       .dispatchCommand({
@@ -5606,7 +5606,7 @@ export default function ChatView({
           description: error instanceof Error ? error.message : t("common:somethingWentWrong"),
         });
       });
-  }, [serverThreadId, t, trapFastMode]);
+  }, [environmentApi, serverThreadId, t, trapFastMode]);
   const {
     onEnvModeChange,
     handleResetWorkspaceToHome,

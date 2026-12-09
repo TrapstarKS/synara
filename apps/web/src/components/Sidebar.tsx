@@ -418,7 +418,6 @@ import {
 } from "./desktopUpdate.logic";
 import { useDesktopUpdateInstallWhenIdle } from "../hooks/useDesktopUpdateInstallWhenIdle";
 import { useUpdateFleetEntry } from "../hooks/useUpdateFleetEntry";
-import { useEnvironmentRegistry } from "../lib/peers/environmentRegistry";
 import { getVisibleProviderUpdateStatuses } from "../providerUpdates";
 import { UpdateFleetDialog } from "./UpdateFleetDialog";
 import { restartWithRunningChatsResume } from "./RunningChatsQuitCoordinator";
