@@ -19,6 +19,7 @@ import { makeThreadAwaitGuard, THREAD_AWAIT_DEFERRED } from "../orchestration/th
 import type { ProjectionTurnRepositoryShape } from "../persistence/Services/ProjectionTurns.ts";
 import {
   awaitIsAuto,
+  awaitIsImplicit,
   awaitUntilAny,
   makeAwaitRepository,
   type GatewayWaitRow,
@@ -341,9 +342,9 @@ export const makeAwaitThreads = (input: {
             ...(request.until === "any" ? { until: "any" } : {}),
           });
           let row = yield* repository.getByScope(context.callerThreadId, callerTurnId);
-          if (row && row.requestJson !== requestJson && awaitIsAuto(row.requestJson)) {
-            // Synara already armed an implicit wait for this turn's children; join it
-            // instead of conflicting so the orchestrator is woken once (D6).
+          if (row && row.requestJson !== requestJson && awaitIsImplicit(row.requestJson)) {
+            // Synara already armed an implicit wait for this turn (its children, or the rest of
+            // an until=any wait); join it instead of conflicting so the thread is woken once (D6).
             const autoAny = awaitUntilAny(row.requestJson);
             if (request.until === "any" && !autoAny) {
               return yield* Effect.fail(
@@ -365,7 +366,7 @@ export const makeAwaitThreads = (input: {
               promoteUntilAll: request.until !== "any" && autoAny,
             });
           }
-          if (row && row.requestJson !== requestJson && !awaitIsAuto(row.requestJson)) {
+          if (row && row.requestJson !== requestJson && !awaitIsImplicit(row.requestJson)) {
             return yield* Effect.fail(
               new GatewayToolError(
                 "idempotency_conflict",
@@ -595,7 +596,7 @@ export const makeAwaitThreads = (input: {
                   "Synara thread wait completed. Continue the existing user-authorized task using the requested results below. Check all outcomes and report failures or missing work honestly. Do not create replacement work or repeat this wait merely because a target failed. Use each readThread reference when a summary is truncated.",
                   ...(untilAny
                     ? [
-                        "This was an until=any wait: targets listed as pending are still running. Register a new synara_await_threads wait for them if you still need their results.",
+                        'This was an until="any" wait: the first finished target resumed this thread and the wait keeps tracking the rest. Targets listed as pending are still running; Synara resumes this thread again when the next one finishes, so do not poll them or register a new wait for them.',
                       ]
                     : []),
                   ...userWroteAfter,
@@ -794,7 +795,7 @@ export const makeAwaitThreads = (input: {
           // Only an implicit wait still waiting can take more children; an explicit wait keeps
           // its own targets (D21), and no row holds more than 20 (D15).
           const joinable =
-            !existing || (existing.state === "waiting" && awaitIsAuto(existing.requestJson));
+            !existing || (existing.state === "waiting" && awaitIsImplicit(existing.requestJson));
           const armed = joinable
             ? pins.slice(0, Math.max(0, SYNARA_GATEWAY_MAX_THREADS_PER_OPERATION - rowTargets))
             : [];
@@ -827,5 +828,77 @@ export const makeAwaitThreads = (input: {
             yield* noticeUnarmedChildren(orchestratorId, turn.turnId, unarmed, joinable);
         }
       });
-    return { tool, deliverPending, armOrchestratorWaits };
+    /**
+     * HUB-52 (D3): once an explicit until=any resume starts its turn, the targets that were
+     * still pending move to a follow-up wait on that turn, so the wait keeps tracking them
+     * without a new call. If the turn already has a waiting row (the model's own call or an
+     * auto wait), they join it; when they cannot, the caller gets one notice with the list.
+     */
+    const armUntilAnyContinuations = () =>
+      repository.untilAnyContinuations().pipe(
+        Effect.flatMap((sources) =>
+          Effect.forEach(
+            sources,
+            (source) =>
+              Effect.gen(function* () {
+                const pins = (yield* decodeTargets(source.targetsJson))
+                  .filter((target) => target.result === null)
+                  .map((target) => target.pin);
+                if (pins.length === 0) return;
+                const existing = yield* repository.getByScope(
+                  source.callerThreadId,
+                  source.resumeTurnId,
+                );
+                const row = yield* repository
+                  .registerPinned({
+                    callerThreadId: source.callerThreadId,
+                    callerTurnId: source.resumeTurnId,
+                    registeredSequence:
+                      existing?.registeredSequence ??
+                      (yield* input.orchestrationEngine.getEventHighWaterSequence),
+                    createdAt: existing?.createdAt ?? gatewayIsoNow(),
+                    requestJson: canonicalJson({
+                      continuesWaitId: source.waitId,
+                      threadIds: pins.map((pin) => pin.threadId),
+                      runIds: pins.map((pin) => pin.runId),
+                      until: "any",
+                    }),
+                    pins,
+                  })
+                  .pipe(
+                    Effect.catch((error) =>
+                      error instanceof GatewayToolError &&
+                      (error.code === "creation_limit_exceeded" ||
+                        error.code === "operation_failed")
+                        ? notices
+                            .insert({
+                              scope: "wait",
+                              scopeId: source.waitId,
+                              threadId: source.callerThreadId,
+                              kind: "continuation-unarmed",
+                              dedupeKey: `wait:${source.waitId}:continuation-unarmed`,
+                              payload: {
+                                waitId: source.waitId,
+                                threadIds: pins.map((pin) => pin.threadId),
+                              },
+                            })
+                            .pipe(Effect.as(null))
+                        : Effect.fail(error),
+                    ),
+                  );
+                if (row && !existing) yield* activity(row);
+              }).pipe(
+                // One source must not stop the others; ids only, row content is untrusted.
+                Effect.catchCause((cause) =>
+                  Effect.logWarning("gateway until=any continuation deferred", {
+                    waitId: source.waitId,
+                    cause,
+                  }),
+                ),
+              ),
+            { discard: true },
+          ),
+        ),
+      );
+    return { tool, deliverPending, armOrchestratorWaits, armUntilAnyContinuations };
   });

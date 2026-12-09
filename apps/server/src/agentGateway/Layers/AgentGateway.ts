@@ -444,6 +444,10 @@ export const makeAgentGateway = Effect.gen(function* () {
             "orchestrator auto-wait scan failed",
             awaitThreads.armOrchestratorWaits(),
           ),
+          superviseScanStep(
+            "until=any continuation scan failed",
+            awaitThreads.armUntilAnyContinuations(),
+          ),
           superviseScanStep("gateway wait scan failed", awaitThreads.deliverPending()),
         ],
         { discard: true },
