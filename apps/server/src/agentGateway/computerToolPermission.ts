@@ -242,6 +242,7 @@ const SYNARA_GATEWAY_OWNED_TOOL_NAMES = [
   "synara_project_report_result",
   "synara_project_write_document",
   "synara_hub_list",
+  "synara_hub_propose_create",
   "synara_hub_propose_update",
   // Browser review tool (browserTools.ts)
   "synara_e2e_review",
