@@ -699,12 +699,14 @@ describe("context window helpers", () => {
 });
 
 describe("per-model auto-compact defaults", () => {
-  const effective = (model: string, options?: ClaudeModelOptions) =>
-    pinClaudeAutoCompactWindow({
+  const effective = (model: string, options?: ClaudeModelOptions) => {
+    const pinned = pinClaudeAutoCompactWindow({
       provider: "claudeAgent",
       model,
       ...(options ? { options } : {}),
-    }).options?.autoCompactWindow;
+    });
+    return pinned.provider === "claudeAgent" ? pinned.options?.autoCompactWindow : undefined;
+  };
 
   afterEach(() => {
     setAutoCompactWindowModelDefaults(null);
