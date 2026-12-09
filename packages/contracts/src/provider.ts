@@ -126,6 +126,8 @@ export const ProviderSendTurnInput = Schema.Struct({
   modelSelection: Schema.optional(ModelSelection),
   interactionMode: Schema.optional(ProviderInteractionMode),
   trapFastMode: Schema.optional(Schema.Boolean),
+  /** Server-set: attach the hidden repeated-failure note to this turn start (FAST-13). */
+  repeatedFailureNote: Schema.optional(Schema.Boolean),
 });
 export type ProviderSendTurnInput = typeof ProviderSendTurnInput.Type;
 export const ProviderSteerTurnInput = ProviderSendTurnInput;

@@ -1653,6 +1653,7 @@ export function makeAntigravityAdapter(dependencies: AntigravityAdapterDependenc
           provider: PROVIDER,
           scopedGatewayConnectionAvailable: ctx.gatewaySessionLease !== undefined,
           trapFastMode: input.trapFastMode,
+          repeatedFailureNote: input.repeatedFailureNote,
           text: input.input,
         });
         if (trapFast) {

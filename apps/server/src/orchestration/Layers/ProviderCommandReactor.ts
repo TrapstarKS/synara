@@ -144,6 +144,9 @@ import {
   withProviderDebugModePrompt,
 } from "../../provider/debugMode.ts";
 import { TRAPFAST_BLOCK_BYTES } from "../../provider/trapFastMode.ts";
+import { REPEATED_FAILURE_NOTE_BLOCK } from "../../provider/repeatedFailureGuard.ts";
+import { RepeatedFailureNotes } from "../Services/RepeatedFailureNotes.ts";
+import { RepeatedFailureNotesLive } from "./RepeatedFailureNotes.ts";
 import {
   activeThreadGoal,
   buildGoalContinuationInput,
@@ -914,6 +917,18 @@ const TRAPFAST_PROMPT_OVERHEAD_CHARS =
   TRAPFAST_BLOCK_BYTES.reminder +
   4;
 
+const REPEATED_FAILURE_NOTE_PROMPT_OVERHEAD_CHARS =
+  Buffer.byteLength(REPEATED_FAILURE_NOTE_BLOCK) + 2;
+const REPEATED_FAILURE_NOTE_PROVIDERS: ReadonlySet<ProviderKind> = new Set<ProviderKind>([
+  "codex",
+  "cursor",
+  "antigravity",
+  "grok",
+  "droid",
+  "devin",
+  "omp",
+]);
+
 function withProviderThreadStatePrompts(input: {
   readonly text: string;
   readonly interactionMode?: ProviderInteractionMode | undefined;
@@ -1190,6 +1205,7 @@ const make = Effect.gen(function* () {
   const projectionSnapshotQuery = yield* ProjectionSnapshotQuery;
   const providerService = yield* ProviderService;
   const providerDiscovery = yield* ProviderDiscoveryService;
+  const repeatedFailureNotes = yield* RepeatedFailureNotes;
   const computerService = yield* Effect.serviceOption(ComputerService);
   const gatewaySessions = yield* Effect.serviceOption(AgentGatewaySessionRegistry);
   // Resolved at make time: fibers that run turn dispatch do not inherit the
@@ -4041,8 +4057,17 @@ const make = Effect.gen(function* () {
     const trapFastMode = input.trapFastMode ?? thread.trapFastMode ?? false;
     // Composed by the adapter after this reactor, so the guards below add it explicitly.
     const trapFastPromptOverheadChars = trapFastMode ? TRAPFAST_PROMPT_OVERHEAD_CHARS : 0;
+    // Hidden loop note (FAST-13): turn starts only; steers and reviews never carry it (D9).
+    const repeatedFailureNoteSignature =
+      input.dispatchMode !== "steer" && input.reviewTarget === undefined
+        ? yield* repeatedFailureNotes.pending(input.threadId)
+        : null;
+    // Reserved for any provider: the provider may still change below.
+    const adapterBlockOverheadChars =
+      trapFastPromptOverheadChars +
+      (repeatedFailureNoteSignature !== null ? REPEATED_FAILURE_NOTE_PROMPT_OVERHEAD_CHARS : 0);
     const providerPromptOverheadChars =
-      debugPromptOverheadChars + goalPromptOverheadChars + trapFastPromptOverheadChars;
+      debugPromptOverheadChars + goalPromptOverheadChars + adapterBlockOverheadChars;
     const computerInvocation =
       input.dispatchOrigin === "user" ? parseComputerInvocation(input.messageText) : null;
     // Synara owns this command. Keep it in durable user text for provenance,
@@ -4164,7 +4189,7 @@ const make = Effect.gen(function* () {
       });
       if (
         providerPromptOverheadChars > 0 &&
-        composedSteerInput.length + trapFastPromptOverheadChars > PROVIDER_SEND_TURN_MAX_INPUT_CHARS
+        composedSteerInput.length + adapterBlockOverheadChars > PROVIDER_SEND_TURN_MAX_INPUT_CHARS
       ) {
         return yield* new ProviderAdapterValidationError({
           provider: steerProvider,
@@ -4452,8 +4477,7 @@ const make = Effect.gen(function* () {
         : 0;
     if (
       providerPromptOverheadChars > 0 &&
-      bootstrapBudgetComposedChars + trapFastPromptOverheadChars >
-        PROVIDER_SEND_TURN_MAX_INPUT_CHARS
+      bootstrapBudgetComposedChars + adapterBlockOverheadChars > PROVIDER_SEND_TURN_MAX_INPUT_CHARS
     ) {
       return yield* new ProviderAdapterValidationError({
         provider: selectedProvider as ProviderKind,
@@ -4688,7 +4712,7 @@ const make = Effect.gen(function* () {
                 0,
                 PROVIDER_SEND_TURN_MAX_INPUT_CHARS -
                   promptWithoutSkills.length -
-                  trapFastPromptOverheadChars -
+                  adapterBlockOverheadChars -
                   PROVIDER_INPUT_SAFETY_MARGIN_CHARS,
               ),
             })
@@ -4736,6 +4760,11 @@ const make = Effect.gen(function* () {
             }
           : requestedModelSelection
         : requestedModelSelection;
+    // Codex and the ACP adapters compose the note; Claude has its own deny hook
+    // (FAST-11) and OpenCode/Pi keep it pending until their prompt composer lands.
+    const deliversRepeatedFailureNote =
+      repeatedFailureNoteSignature !== null &&
+      REPEATED_FAILURE_NOTE_PROVIDERS.has(selectedProvider as ProviderKind);
     const providerTurnInput = {
       threadId: input.threadId,
       ...(normalizedAttachments.length > 0 ? { attachments: normalizedAttachments } : {}),
@@ -4744,6 +4773,7 @@ const make = Effect.gen(function* () {
       ...(modelForTurn !== undefined && !antigravitySteer ? { modelSelection: modelForTurn } : {}),
       ...(input.interactionMode !== undefined ? { interactionMode: input.interactionMode } : {}),
       ...(trapFastMode ? { trapFastMode: true } : {}),
+      ...(deliversRepeatedFailureNote ? { repeatedFailureNote: true } : {}),
     };
     // Baseline capture may time out, but provider execution must never bypass
     // an Undo that still owns this checkout. Keep the activation wait outside
@@ -4831,11 +4861,21 @@ const make = Effect.gen(function* () {
             ...providerTurnInput,
             ...(messageText ? { input: messageText } : {}),
           };
-          return yield* input.claudeCompactionCancellation
+          const sent = yield* input.claudeCompactionCancellation
             ? providerService.sendTurn(turnInput, {
                 claudeCompactionCancellation: input.claudeCompactionCancellation,
               })
             : providerService.sendTurn(turnInput);
+          if (deliversRepeatedFailureNote && repeatedFailureNoteSignature !== null) {
+            // Accepted by the provider: the note is spent. Local server log only.
+            if (yield* repeatedFailureNotes.consume(input.threadId, repeatedFailureNoteSignature)) {
+              yield* Effect.logInfo("delivered repeated-failure note", {
+                threadId: input.threadId,
+                provider: selectedProvider,
+              });
+            }
+          }
+          return sent;
         }),
       );
 
@@ -12633,6 +12673,8 @@ export const makeProviderCommandReactorLive = (options?: ProviderCommandReactorL
     }
   }
   return Layer.effect(ProviderCommandReactor, make).pipe(
+    // Same value as ingestion provides, so one server build shares the store.
+    Layer.provide(RepeatedFailureNotesLive),
     Layer.provide(ProjectionThreadActivityRepositoryLive),
     Layer.provide(ProjectionThreadMessageRepositoryLive),
     Layer.provideMerge(ProjectionTurnRepositoryLive),

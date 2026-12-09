@@ -24,6 +24,7 @@ import {
   trapFastMainBlock,
   withPromptBlocks,
 } from "../trapFastMode.ts";
+import { REPEATED_FAILURE_NOTE_BLOCK } from "../repeatedFailureGuard.ts";
 import type { AcpSessionMode, AcpSessionModeState, AcpToolCallState } from "./AcpRuntimeModel.ts";
 import { forkAcpTurnIdleWatchdog } from "./AcpTurnIdleWatchdog.ts";
 
@@ -303,7 +304,8 @@ export function readAcpNativeCommandNames(runtime: {
  * Mode on: block (a) once per provider session, then reminder (d) every turn.
  * Mode off after an on turn: block (e) once. Native commands get no block and
  * leave the marks untouched. Marks are taken when the prompt is composed,
- * like the harness policy in the same adapters.
+ * like the harness policy in the same adapters. A requested repeated-failure
+ * note is appended after the TrapFast blocks, once per flagged turn.
  */
 export function takeAcpTrapFastPromptText(
   state: AcpTrapFastDeliveryState,
@@ -313,14 +315,20 @@ export function takeAcpTrapFastPromptText(
     readonly trapFastMode: boolean | undefined;
     readonly text: string | undefined;
     readonly nativeCommandNames?: ReadonlySet<string> | undefined;
+    /** The reactor owes this turn the hidden repeated-failure note. */
+    readonly repeatedFailureNote?: boolean | undefined;
   },
 ): string | null {
   if (isAcpNativeSlashCommand(input.text, input.nativeCommandNames)) return null;
+  // The hidden loop note (FAST-13) rides the same part, with or without the mode.
+  const noteBlocks = input.repeatedFailureNote === true ? [REPEATED_FAILURE_NOTE_BLOCK] : [];
   if (input.trapFastMode !== true) {
-    if (state.trapFastActive !== true) return null;
+    if (state.trapFastActive !== true) {
+      return noteBlocks.length > 0 ? withPromptBlocks({ text: "", blocks: noteBlocks }) : null;
+    }
     state.trapFastActive = false;
     state.trapFastMainDelivered = false;
-    return TRAPFAST_OFF_BLOCK;
+    return withPromptBlocks({ text: "", blocks: [TRAPFAST_OFF_BLOCK, ...noteBlocks] });
   }
   const blocks =
     state.trapFastMainDelivered === true
@@ -333,7 +341,7 @@ export function takeAcpTrapFastPromptText(
         ];
   state.trapFastMainDelivered = true;
   state.trapFastActive = true;
-  return withPromptBlocks({ text: "", blocks });
+  return withPromptBlocks({ text: "", blocks: [...blocks, ...noteBlocks] });
 }
 
 /** Same as {@link takeAcpTrapFastPromptText}, as an ACP text content block. */

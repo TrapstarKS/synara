@@ -4062,6 +4062,7 @@ export function makeDevinAdapter(
           provider: PROVIDER,
           scopedGatewayConnectionAvailable: ctx.gatewaySessionLease !== undefined,
           trapFastMode: input.trapFastMode,
+          repeatedFailureNote: input.repeatedFailureNote,
           text: input.input,
           nativeCommandNames: isAcpNativeSlashCommand(input.input)
             ? yield* readAcpNativeCommandNames(ctx.acp)

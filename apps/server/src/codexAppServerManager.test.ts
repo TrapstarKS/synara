@@ -72,6 +72,7 @@ import {
   MINIMUM_CODEX_EXCLUDE_TURNS_CLI_VERSION,
   CODEX_CLI_UNPARSEABLE_VERSION_MESSAGE,
 } from "./provider/codexCliVersion.ts";
+import { REPEATED_FAILURE_NOTE_BLOCK } from "./provider/repeatedFailureGuard.ts";
 
 let testCodexRoot: string;
 beforeEach(() => {
@@ -3447,6 +3448,51 @@ describe("sendTurn", () => {
         summary: "none",
       }),
     );
+  });
+
+  it("note delivered once: only the flagged turn/start carries the repeated-failure note", async () => {
+    const { manager, sendRequest } = createSendTurnHarness();
+    const threadId = asThreadId("thread_1");
+    await manager.sendTurn({
+      threadId,
+      input: "Try again",
+      interactionMode: "default",
+      repeatedFailureNote: true,
+    });
+    await manager.sendTurn({ threadId, input: "Next", interactionMode: "default" });
+
+    const turnStarts = sendRequest.mock.calls
+      .filter((call) => call[1] === "turn/start")
+      .map(
+        (call) =>
+          call[2] as { collaborationMode?: { settings: { developer_instructions: string } } },
+      );
+    expect(turnStarts).toHaveLength(2);
+    expect(turnStarts[0]!.collaborationMode!.settings.developer_instructions).toBe(
+      `${codexDefaultModeDeveloperInstructions(false)}\n\n${REPEATED_FAILURE_NOTE_BLOCK}`,
+    );
+    expect(turnStarts[1]!.collaborationMode!.settings.developer_instructions).toBe(
+      codexDefaultModeDeveloperInstructions(false),
+    );
+  });
+
+  it("no note without suspicion, and the text carries it when no collaboration mode exists", async () => {
+    const { manager, sendRequest } = createSendTurnHarness();
+    const threadId = asThreadId("thread_1");
+    await manager.sendTurn({ threadId, input: "Plain turn" });
+    await manager.sendTurn({ threadId, input: "Flagged turn", repeatedFailureNote: true });
+
+    const turnStarts = sendRequest.mock.calls
+      .filter((call) => call[1] === "turn/start")
+      .map((call) => call[2] as { collaborationMode?: unknown; input: unknown });
+    expect(JSON.stringify(turnStarts[0])).not.toContain("synara_loop_guard");
+    expect(turnStarts[1]!.collaborationMode).toBeUndefined();
+    expect(turnStarts[1]!.input).toEqual([
+      expect.objectContaining({
+        type: "text",
+        text: `${REPEATED_FAILURE_NOTE_BLOCK}\n\nFlagged turn`,
+      }),
+    ]);
   });
 });
 

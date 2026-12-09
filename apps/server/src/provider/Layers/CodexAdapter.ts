@@ -2410,6 +2410,10 @@ const makeCodexAdapter = (options?: CodexAdapterLiveOptions) =>
             ? { interactionMode: input.interactionMode }
             : {}),
           ...(nativeCodexAttachments.length > 0 ? { attachments: nativeCodexAttachments } : {}),
+          // Steering never carries the note (D9); only turn/start delivers it.
+          ...(method === "turn/start" && input.repeatedFailureNote === true
+            ? { repeatedFailureNote: true }
+            : {}),
         } satisfies CodexAppServerSendTurnInput;
       });
 

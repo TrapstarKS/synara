@@ -26,6 +26,7 @@ import {
   TRAPFAST_OFF_BLOCK,
   TRAPFAST_REMINDER_BLOCK,
 } from "../trapFastMode.ts";
+import { REPEATED_FAILURE_NOTE_BLOCK } from "../repeatedFailureGuard.ts";
 
 describe("ACP adapter session support", () => {
   it("resolves plan, approval, full-access, and fallback ACP modes in policy order", () => {
@@ -409,6 +410,39 @@ describe("ACP TrapFast prompt helper", () => {
       readAcpNativeCommandNames({ getAvailableCommands: Effect.fail(new Error("boom")) }),
     );
     expect(failed.size).toBe(0);
+  });
+
+  it("note delivered once: only the flagged turn carries the repeated-failure note", () => {
+    const state: AcpTrapFastDeliveryState = {};
+    const flagged = takeAcpTrapFastPromptText(state, {
+      provider: "grok",
+      scopedGatewayConnectionAvailable: false,
+      trapFastMode: undefined,
+      text: "try again",
+      repeatedFailureNote: true,
+    });
+    expect(flagged).toBe(REPEATED_FAILURE_NOTE_BLOCK);
+    expect(state).toEqual({});
+    expect(take(state, undefined)).toBeNull();
+
+    const withMode = takeAcpTrapFastPromptText(state, {
+      provider: "grok",
+      scopedGatewayConnectionAvailable: false,
+      trapFastMode: true,
+      text: "try again",
+      repeatedFailureNote: true,
+    });
+    expect(withMode).toBe(
+      `${TRAPFAST_MAIN_WITHOUT_WAKE_BLOCK}\n\n${TRAPFAST_REMINDER_BLOCK}\n\n${REPEATED_FAILURE_NOTE_BLOCK}`,
+    );
+    expect(take(state, true)).toBe(TRAPFAST_REMINDER_BLOCK);
+  });
+
+  it("no note without suspicion", () => {
+    const state: AcpTrapFastDeliveryState = {};
+    for (const mode of [undefined, false, true, false]) {
+      expect(take(state, mode) ?? "").not.toContain("synara_loop_guard");
+    }
   });
 });
 
