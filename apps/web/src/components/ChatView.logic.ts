@@ -1058,6 +1058,35 @@ export function revokeBlobPreviewUrl(previewUrl: string | undefined): void {
   URL.revokeObjectURL(previewUrl);
 }
 
+/**
+ * A peer thread's images point at this computer's bridge read (`/peers/<id>/attachments/<id>`)
+ * instead of the local `/attachments` route, which would look them up on this computer.
+ * Returns the same message when nothing changes, so unchanged rows keep their identity.
+ */
+export function withPeerAttachmentPreviews(
+  message: ChatMessage,
+  toPreviewUrl: (attachmentId: string) => string,
+): ChatMessage {
+  if (!message.attachments?.some((attachment) => attachment.type === "image")) return message;
+  let changed = false;
+  const attachments = message.attachments.map((attachment) => {
+    if (attachment.type !== "image") return attachment;
+    // A blob preview is this window's own (an optimistic send); keep it.
+    if (attachment.previewUrl?.startsWith("blob:")) return attachment;
+    let previewUrl: string | undefined;
+    try {
+      previewUrl = toPreviewUrl(attachment.id);
+    } catch {
+      previewUrl = undefined;
+    }
+    if (attachment.previewUrl === previewUrl) return attachment;
+    changed = true;
+    const { previewUrl: _localPreviewUrl, ...rest } = attachment;
+    return previewUrl === undefined ? rest : { ...rest, previewUrl };
+  });
+  return changed ? { ...message, attachments } : message;
+}
+
 export function revokeUserMessagePreviewUrls(message: ChatMessage): void {
   if (message.role !== "user" || !message.attachments) {
     return;

@@ -10,7 +10,6 @@ import {
 import { Effect, Exit, Option, Schema } from "effect";
 import { describe, expect, it } from "vitest";
 
-import { sanitizePeerDispatchCommand as limitPeerCommandPayload } from "./orchestration/dispatchCommandNormalization";
 import {
   isPeerCommandTypeAllowed,
   limitPeerSettleCommand,
@@ -48,6 +47,7 @@ describe("peerSessionPolicy", () => {
     expect(allowed.toSorted()).toEqual(
       [
         WS_METHODS.serverGetEnvironment,
+        WS_METHODS.serverReadAttachment,
         WS_METHODS.serverGetRuntimeStatus,
         WS_METHODS.providerListModels,
         WS_METHODS.providerGetComposerCapabilities,
@@ -358,7 +358,7 @@ describe("settleTurnDispatch guard (DEV-51)", () => {
 
   it("a peer settles the same limited command its dispatch fingerprinted", () => {
     const settled = run("peer");
-    expect(settled).toEqual(limitPeerCommandPayload(turnStart));
+    expect(settled).toEqual(stripPeerDispatchCommandPrivileges(turnStart));
     expect(settled).toMatchObject({ runtimeMode: "approval-required" });
   });
 

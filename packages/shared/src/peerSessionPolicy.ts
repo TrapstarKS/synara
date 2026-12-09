@@ -86,6 +86,8 @@ export const PEER_WS_METHOD_ACCESS = {
   serverGetRuntimeStatus: "allow",
   serverGetConfig: "deny",
   serverGetEnvironment: "allow",
+  // Images of a thread the peer already reads, bounded and raster-only (DEV-54).
+  serverReadAttachment: "allow",
   serverDesktopUpdateStatus: "deny",
   serverDesktopUpdate: "deny",
   serverGetSettings: "deny",

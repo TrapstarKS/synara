@@ -7,7 +7,9 @@ import {
   filterSidechatTranscriptMessages,
   revokeBlobPreviewUrl,
   revokeUserMessagePreviewUrls,
+  withPeerAttachmentPreviews,
 } from "../ChatView.logic";
+import { toPeerAttachmentPreviewUrl } from "~/lib/wsHttpUrl";
 import type { PendingAutomationConversation } from "./useChatAutomationSetup";
 const ATTACHMENT_PREVIEW_HANDOFF_TTL_MS = 5000;
 function revokeBlobPreviewUrlsAfterPaint(previewUrls: readonly string[]): void {
@@ -26,12 +28,15 @@ interface ChatTimelineMessagesInput {
   threadId: ThreadId;
   activeThread: Thread | undefined;
   pendingAutomationConversation: PendingAutomationConversation | null;
+  /** Set inside a peer chat: its images are read through this computer's bridge (DEV-54). */
+  peerEnvironmentId?: string | null;
 }
 
 export function useChatTimelineMessages({
   threadId,
   activeThread,
   pendingAutomationConversation,
+  peerEnvironmentId = null,
 }: ChatTimelineMessagesInput) {
   const [optimisticUserMessages, setOptimisticUserMessages] = useState<ChatMessage[]>([]);
   const optimisticUserMessagesRef = useRef(optimisticUserMessages);
@@ -123,11 +128,31 @@ export function useChatTimelineMessages({
     }, ATTACHMENT_PREVIEW_HANDOFF_TTL_MS);
   }, []);
   const serverMessages = activeThread?.messages;
+  // Rewritten peer messages, by source message, so unchanged rows keep their identity.
+  const peerPreviewCache = useMemo(
+    () => ({
+      environmentId: peerEnvironmentId,
+      byMessage: new WeakMap<ChatMessage, ChatMessage>(),
+    }),
+    [peerEnvironmentId],
+  );
   const timelineMessages = useMemo(() => {
-    const messages = filterSidechatTranscriptMessages(
+    const filteredMessages = filterSidechatTranscriptMessages(
       serverMessages ?? [],
       Boolean(activeThread?.sidechatSourceThreadId),
     );
+    const peerId = peerPreviewCache.environmentId;
+    const messages = peerId
+      ? filteredMessages.map((message) => {
+          const cached = peerPreviewCache.byMessage.get(message);
+          if (cached) return cached;
+          const next = withPeerAttachmentPreviews(message, (attachmentId) =>
+            toPeerAttachmentPreviewUrl(peerId, attachmentId),
+          );
+          peerPreviewCache.byMessage.set(message, next);
+          return next;
+        })
+      : filteredMessages;
     const serverMessagesWithPreviewHandoff =
       Object.keys(attachmentPreviewHandoffByMessageId).length === 0
         ? messages
@@ -192,6 +217,7 @@ export function useChatTimelineMessages({
   }, [
     activeThread?.sidechatSourceThreadId,
     serverMessages,
+    peerPreviewCache,
     attachmentPreviewHandoffByMessageId,
     optimisticUserMessages,
     pendingAutomationConversation,

@@ -6,7 +6,7 @@ import {
 import type { PeerMethodAccess } from "@synara/shared/peerSessionPolicy";
 import { Effect, Option } from "effect";
 
-import { sanitizePeerDispatchCommand as limitPeerCommandPayload } from "./orchestration/dispatchCommandNormalization";
+import { stripPeerDispatchCommandPrivileges as limitPeerCommandPayload } from "./orchestration/dispatchCommandNormalization";
 import type { ProjectionPendingInteractionRepositoryShape } from "./persistence/Services/ProjectionPendingInteractions";
 import { CurrentWsSessionRole } from "./wsConnectionSessions";
 

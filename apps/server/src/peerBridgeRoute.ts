@@ -26,9 +26,14 @@ import * as FS from "node:fs/promises";
 import {
   type AuthSessionId,
   ExecutionEnvironmentDescriptor,
+  SERVER_READ_ATTACHMENT_MAX_BYTES,
+  ServerReadAttachmentResult,
   WS_BOOTSTRAP_METHOD,
   WS_COMPATIBILITY_QUERY,
   WS_METHODS,
+  WS_PROTOCOL_EPOCH,
+  WS_PROTOCOL_MAX_REVISION,
+  WS_PROTOCOL_MIN_REVISION,
   type WsBootstrapNegotiateInput,
   WsBootstrapNegotiateResult,
   WsCompatibilityError,
@@ -42,6 +47,7 @@ import { Effect, Layer, Option, Schema } from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/unstable/http";
 import { WebSocket } from "ws";
 
+import { sniffRasterImageMimeType } from "./attachmentRead";
 import { makeEffectAuthRequest } from "./auth/effectHttp";
 import { ServerAuth } from "./auth/Services/ServerAuth";
 import {
@@ -61,9 +67,12 @@ import {
 import { parseWsNegotiateSearchParams } from "./wsCompatibility";
 import { type CompanionAdmin, companionDirectory, makeCompanionAdmin } from "./wsPeersRpc";
 import { authenticateRpcWebSocketUpgrade } from "./wsRpc";
+import { version as serverBuild } from "../package.json" with { type: "json" };
 
 export const PEER_BRIDGE_WS_PATH = "/peers/:environmentId/ws";
 export const PEER_BRIDGE_NEGOTIATE_PATH = "/peers/:environmentId/ws/negotiate";
+/** The bridge's only HTTP read (DEV-54): a conversation image, fetched over the WS link. */
+export const PEER_BRIDGE_ATTACHMENT_PATH = "/peers/:environmentId/attachments/:attachmentId";
 /** Same env name and header as extensions/mobile-remote/lib/bridge.mjs. */
 export const MOBILE_BRIDGE_SECRET_FILE_ENV = "SYNARA_MOBILE_BRIDGE_SECRET_FILE";
 export const MOBILE_BRIDGE_SECRET_HEADER = "x-synara-bridge-secret";
@@ -71,6 +80,11 @@ export const MOBILE_BRIDGE_SECRET_HEADER = "x-synara-bridge-secret";
 export const PEER_BRIDGE_MAX_PAYLOAD = 16 * 1024 * 1024;
 
 const environmentIdPattern = /^[\w.:-]{1,256}$/;
+/** Same shape as the contract's `ServerReadAttachmentInput`: no dot, slash or separator. */
+const attachmentIdPattern = /^[A-Za-z0-9_-]{1,256}$/;
+const ATTACHMENT_READ_TIMEOUT_MS = 30_000;
+/** A second fixed id below the probe's, also far above any renderer request id. */
+const ATTACHMENT_READ_REQUEST_ID = "9007199254740990";
 const BRIDGE_HANDSHAKE_TIMEOUT_MS = 10_000;
 const IDENTITY_PROBE_TIMEOUT_MS = 10_000;
 const NEGOTIATE_TIMEOUT_MS = 10_000;
@@ -187,6 +201,7 @@ function requestOverPeerLink(
   tag: string,
   payload: unknown,
   timeoutMs: number,
+  requestId: string = IDENTITY_PROBE_REQUEST_ID,
 ): Promise<PeerLinkExit | null> {
   return new Promise((resolve) => {
     const finish = (value: PeerLinkExit | null) => {
@@ -207,7 +222,7 @@ function requestOverPeerLink(
       for (const frame of Array.isArray(parsed) ? parsed : [parsed]) {
         if (!frame || typeof frame !== "object") continue;
         const message = frame as Record<string, unknown>;
-        if (message._tag !== "Exit" || String(message.requestId) !== IDENTITY_PROBE_REQUEST_ID)
+        if (message._tag !== "Exit" || String(message.requestId) !== requestId)
           continue;
         const exit = message.exit;
         finish(exit && typeof exit === "object" ? (exit as PeerLinkExit) : null);
@@ -218,9 +233,27 @@ function requestOverPeerLink(
     target.on("message", onMessage);
     target.once("close", onClose);
     target.send(
-      JSON.stringify({ _tag: "Request", id: IDENTITY_PROBE_REQUEST_ID, tag, payload, headers: [] }),
+      JSON.stringify({ _tag: "Request", id: requestId, tag, payload, headers: [] }),
     );
   });
+}
+
+const decodeReadAttachmentResult = Schema.decodeUnknownOption(ServerReadAttachmentResult);
+
+/** One request over the opened link; its successful value, untrusted and undecoded, or `null`. */
+export async function requestPeerOnce(
+  target: WebSocket,
+  request: { readonly id: string; readonly tag: string; readonly payload: unknown },
+  timeoutMs: number,
+): Promise<unknown> {
+  const exit = await requestOverPeerLink(
+    target,
+    request.tag,
+    request.payload,
+    timeoutMs,
+    request.id,
+  );
+  return exit?._tag === "Success" ? (exit.value ?? null) : null;
 }
 
 /**
@@ -289,6 +322,54 @@ export function peerBridgeLinkUrl(
   }
   return url.toString();
 }
+
+/**
+ * The only HTTP read a renderer may make through the bridge (DEV-54): one conversation
+ * image by attachment id. Any other path is not routed at all. `null` refuses the id.
+ */
+export function peerAttachmentIdParam(
+  params: Readonly<Record<string, string | undefined>>,
+): string | null {
+  const raw = params.attachmentId;
+  if (!raw) return null;
+  let id: string;
+  try {
+    id = decodeURIComponent(raw);
+  } catch {
+    return null;
+  }
+  return attachmentIdPattern.test(id) ? id : null;
+}
+
+export interface PeerAttachmentImage {
+  readonly mimeType: ServerReadAttachmentResult["mimeType"];
+  readonly bytes: Uint8Array;
+}
+
+/**
+ * Checks the remote's answer as untrusted data: the declared type must be what the bytes
+ * really are (a raster image) and the decoded size must stay under the ceiling.
+ */
+export function decodePeerAttachmentImage(value: unknown): PeerAttachmentImage | null {
+  const result = Option.getOrNull(decodeReadAttachmentResult(value));
+  if (!result) return null;
+  // base64 grows by 4/3; refuse before decoding anything clearly over the ceiling.
+  if (result.dataBase64.length > Math.ceil(SERVER_READ_ATTACHMENT_MAX_BYTES / 3) * 4) return null;
+  if (!/^[A-Za-z0-9+/]*={0,2}$/.test(result.dataBase64)) return null;
+  const bytes = new Uint8Array(Buffer.from(result.dataBase64, "base64"));
+  if (bytes.byteLength === 0 || bytes.byteLength > SERVER_READ_ATTACHMENT_MAX_BYTES) return null;
+  const sniffed = sniffRasterImageMimeType(bytes);
+  return sniffed && sniffed === result.mimeType ? { mimeType: sniffed, bytes } : null;
+}
+
+/** Headers of a peer image served from this origin: never cached, never sniffed, never run. */
+export const PEER_ATTACHMENT_RESPONSE_HEADERS = {
+  "Cache-Control": "private, no-store",
+  Pragma: "no-cache",
+  "X-Content-Type-Options": "nosniff",
+  "Content-Security-Policy": "default-src 'none'; sandbox",
+  "Cross-Origin-Resource-Policy": "same-origin",
+} as const;
 
 export type PeerIdentityRefusal =
   | { readonly status: 403; readonly reason: "flavor-mismatch" }
@@ -433,6 +514,36 @@ const acquireBridgeLink = (url: string, secret: string) =>
           ? HttpServerResponse.text("Unknown computer", { status: 404 })
           : HttpServerResponse.text("The computer is unreachable", { status: 502 }),
       );
+    }),
+  );
+
+/**
+ * The feature-socket query for a link this backend opens on its own (the DEV-54 read). The
+ * remote `/ws` admits only a negotiated session, so it first negotiates with the remote's
+ * bootstrap socket as this server's build; a refusal or silence is an HTTP status.
+ */
+const negotiatedFeatureQuery = (bridgeUrl: string, secret: string) =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const link = yield* acquireBridgeLink(peerBridgeLinkUrl(bridgeUrl, "bootstrap"), secret);
+      if (!(link instanceof WebSocket)) return link;
+      const answer = yield* Effect.promise(() =>
+        negotiateOverPeerLink(link, {
+          protocolEpoch: WS_PROTOCOL_EPOCH,
+          minRevision: WS_PROTOCOL_MIN_REVISION,
+          maxRevision: WS_PROTOCOL_MAX_REVISION,
+          clientBuild: serverBuild,
+          requiredCapabilities: [],
+        }),
+      );
+      if (answer?.status !== 200)
+        return HttpServerResponse.text("The computer is unreachable", { status: 502 });
+      return new URLSearchParams({
+        [WS_COMPATIBILITY_QUERY.clientBuild]: serverBuild,
+        [WS_COMPATIBILITY_QUERY.protocolEpoch]: String(answer.body.protocolEpoch),
+        [WS_COMPATIBILITY_QUERY.protocolRevision]: String(answer.body.negotiatedRevision),
+        [WS_COMPATIBILITY_QUERY.serverInstanceId]: answer.body.serverInstanceId,
+      });
     }),
   );
 
@@ -590,6 +701,71 @@ export const makePeerBridgeRouteLayer = (
                 : HttpServerResponse.text("The computer is unreachable", { status: 502, headers });
             }),
           );
+        }).pipe(Effect.catch(sessionFailureResponse)),
+      );
+      // The bridge's only HTTP read (DEV-54). The bytes cross as one `server.readAttachment`
+      // response over a fresh link and reach the renderer from this origin, so no URL or
+      // credential of the other computer reaches the DOM.
+      yield* router.add(
+        "GET",
+        PEER_BRIDGE_ATTACHMENT_PATH,
+        Effect.gen(function* () {
+          const attachmentId = peerAttachmentIdParam(yield* HttpRouter.params);
+          if (!attachmentId) return HttpServerResponse.text("Not Found", { status: 404 });
+          const admission = yield* admitPeer;
+          if (admission._tag === "Refused") return admission.response;
+          const { authenticated, peerId, secret } = admission;
+          const read = Effect.scoped(
+            Effect.gen(function* () {
+              const featureQuery = yield* negotiatedFeatureQuery(
+                bridgeTarget.bridgeUrl(peerId),
+                secret,
+              );
+              if (!(featureQuery instanceof URLSearchParams)) return featureQuery;
+              const target = yield* acquireBridgeLink(
+                peerBridgeLinkUrl(bridgeTarget.bridgeUrl(peerId), "feature", featureQuery),
+                secret,
+              );
+              if (!(target instanceof WebSocket)) return target;
+              const refusal = yield* Effect.promise(async () =>
+                checkPeerIdentity(bridgeTarget, peerId, await probePeerEnvironment(target)),
+              );
+              if (refusal)
+                return HttpServerResponse.text(refusal.reason, {
+                  status: refusal.status,
+                  headers: { "Cache-Control": "no-store" },
+                });
+              const image = yield* Effect.promise(async () =>
+                decodePeerAttachmentImage(
+                  await requestPeerOnce(
+                    target,
+                    {
+                      id: ATTACHMENT_READ_REQUEST_ID,
+                      tag: WS_METHODS.serverReadAttachment,
+                      payload: { attachmentId },
+                    },
+                    ATTACHMENT_READ_TIMEOUT_MS,
+                  ),
+                ),
+              );
+              return image
+                ? HttpServerResponse.uint8Array(image.bytes, {
+                    status: 200,
+                    contentType: image.mimeType,
+                    headers: PEER_ATTACHMENT_RESPONSE_HEADERS,
+                  })
+                : HttpServerResponse.text("Not Found", {
+                    status: 404,
+                    headers: { "Cache-Control": "no-store" },
+                  });
+            }),
+          );
+          return authenticated
+            ? yield* (yield* SessionCredentialService).runAuthenticatedConnection(
+                authenticated.sessionId,
+                read,
+              )
+            : yield* read;
         }).pipe(Effect.catch(sessionFailureResponse)),
       );
     }),

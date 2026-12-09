@@ -2165,6 +2165,7 @@ export default function ChatView({
       threadId,
       activeThread,
       pendingAutomationConversation,
+      peerEnvironmentId,
     });
   const promptHistory = useMemo(() => {
     const activeMessages = activeThread?.messages ?? EMPTY_MESSAGES;

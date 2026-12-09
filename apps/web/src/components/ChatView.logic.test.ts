@@ -16,7 +16,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { QueuedComposerChatTurn } from "../composerDraftStore";
 import type { WorkLogEntry } from "../session-logic";
 import { AppSettingsSchema } from "../appSettings";
-import type { Thread } from "../types";
+import type { ChatMessage, Thread } from "../types";
 import { LOCAL_ENVIRONMENT_API, createPeerEnvironmentApi } from "../lib/peers/environmentApi";
 import { createThreadSelector } from "../storeSelectors";
 import { syncServerThreadDetail } from "../storeProjection";
@@ -25,6 +25,7 @@ import { makeReadModelThread, makeState, makeThread } from "../storeTestFixtures
 
 import {
   buildRemoteFollowUpTurnStart,
+  withPeerAttachmentPreviews,
   resolveChatPeerEnvironmentId,
   isChatPeerComputerOffline,
   resolveChatThreadControls,
@@ -107,6 +108,73 @@ import {
   modelSelectionsEqual,
   worktreeSetupHasError,
 } from "./ChatView.logic";
+
+const toPeer = (id: string) => `http://127.0.0.1:4111/peers/env-1/attachments/${id}`;
+
+describe("peer attachment previews (DEV-54)", () => {
+  it("points a peer thread's images at the bridge read and keeps other rows untouched", () => {
+    const text = {
+      id: MessageId.makeUnsafe("m-text"),
+      role: "user",
+      text: "hi",
+      createdAt: "2026-12-09T00:00:00.000Z",
+      streaming: false,
+    } as ChatMessage;
+    expect(withPeerAttachmentPreviews(text, toPeer)).toBe(text);
+    const withImages = {
+      ...text,
+      id: MessageId.makeUnsafe("m-img"),
+      attachments: [
+        {
+          type: "image",
+          id: "att-1",
+          name: "a.png",
+          mimeType: "image/png",
+          sizeBytes: 3,
+          previewUrl: "http://127.0.0.1:4111/attachments/att-1",
+        },
+        {
+          type: "image",
+          id: "att-2",
+          name: "b.png",
+          mimeType: "image/png",
+          sizeBytes: 3,
+          previewUrl: "blob:local",
+        },
+        { type: "file", id: "f-1", name: "c.pdf", mimeType: "application/pdf", sizeBytes: 3 },
+      ],
+    } as ChatMessage;
+    const rewritten = withPeerAttachmentPreviews(withImages, toPeer);
+    expect(rewritten.attachments?.map((a) => (a.type === "image" ? a.previewUrl : a.type))).toEqual(
+      [toPeer("att-1"), "blob:local", "file"],
+    );
+    expect(withPeerAttachmentPreviews(rewritten, toPeer)).toBe(rewritten);
+  });
+
+  it("drops the local preview when the bridge URL cannot be built", () => {
+    const message = {
+      id: MessageId.makeUnsafe("m-img"),
+      role: "user",
+      text: "",
+      createdAt: "2026-12-09T00:00:00.000Z",
+      streaming: false,
+      attachments: [
+        {
+          type: "image",
+          id: "att-1",
+          name: "a.png",
+          mimeType: "image/png",
+          sizeBytes: 3,
+          previewUrl: "/attachments/att-1",
+        },
+      ],
+    } as ChatMessage;
+    const rewritten = withPeerAttachmentPreviews(message, () => {
+      throw new Error("no backend");
+    });
+    expect(rewritten.attachments?.[0]).not.toHaveProperty("previewUrl");
+  });
+});
 
 describe("model selection equality", () => {
   it("treats the provider instance as part of the durable selection", () => {
