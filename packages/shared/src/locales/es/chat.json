@@ -1087,6 +1087,8 @@
   "contextWindowWarning70": "El contexto está al 70 %. Considera abrir un hilo nuevo pronto.",
   "contextWindowWarning85": "El contexto está al 85 %. Pueden perderse detalles antiguos.",
   "contextWindowWarning95": "El contexto está casi lleno. Abre un hilo nuevo o compacta si el proveedor lo permite.",
+  "contextWindowWarning70AutoCompact": "El contexto está al 70 %. Se compactará automáticamente cerca de {{limit}} tokens.",
+  "contextWindowWarning95AutoCompact": "El contexto está casi lleno. Se compactará automáticamente cerca de {{limit}} tokens.",
   "antigravityTimeout_label": "Tiempo límite",
   "antigravityTimeout_unlimited": "Sin límite",
   "antigravityTimeout_custom": "Personalizado",

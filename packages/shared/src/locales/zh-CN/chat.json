@@ -1087,6 +1087,8 @@
   "contextWindowWarning70": "上下文已用 70%。建议尽快开启新会话。",
   "contextWindowWarning85": "上下文已用 85%。较早的细节可能会被丢弃。",
   "contextWindowWarning95": "上下文即将用尽。请开启新会话，或在提供方支持时进行压缩。",
+  "contextWindowWarning70AutoCompact": "上下文已用 70%。将在接近 {{limit}} 个 token 时自动压缩。",
+  "contextWindowWarning95AutoCompact": "上下文即将用尽。将在接近 {{limit}} 个 token 时自动压缩。",
   "antigravityTimeout_label": "超时",
   "antigravityTimeout_unlimited": "无限制",
   "antigravityTimeout_custom": "自定义",

@@ -1087,6 +1087,8 @@
   "contextWindowWarning70": "Context is 70% full. Consider starting a fresh thread soon.",
   "contextWindowWarning85": "Context is 85% full. Older details may be dropped.",
   "contextWindowWarning95": "Context is almost full. Start a new thread or compact if the provider supports it.",
+  "contextWindowWarning70AutoCompact": "Context is 70% full. It will compact automatically near {{limit}} tokens.",
+  "contextWindowWarning95AutoCompact": "Context is almost full. It will compact automatically near {{limit}} tokens.",
   "antigravityTimeout_label": "Timeout",
   "antigravityTimeout_unlimited": "Unlimited",
   "antigravityTimeout_custom": "Custom",
