@@ -10,6 +10,8 @@ import type {
   TodoCreateInput,
   TodoId,
   TodoListResult,
+  TodoMission,
+  TodoMissionCreateInput,
   TodoUpdateInput,
 } from "@synara/contracts";
 import { useTranslation } from "~/i18n";
@@ -35,7 +37,9 @@ import {
   todoQueryKey,
   UNSAVED_TODO_UPDATED_AT,
   unmarkTodoDeleted,
+  upsertMission,
   upsertTodo,
+  withMissions,
   withTodos,
 } from "./tasks.logic";
 
@@ -155,6 +159,8 @@ export function useTodoList(enabled = true) {
     todos: data.todos,
     /** Empty on a server without missions. */
     missions: data.missions ?? EMPTY_MISSION_LIST,
+    /** The server's list carries missions, so new ones can be made there. */
+    missionsSupported: data.missions !== undefined,
     isLoading: query.isLoading,
     isError: query.isError,
     refetch: query.refetch,
@@ -197,6 +203,11 @@ export function useTodoMutations() {
     queryClient.setQueryData<TodoListResult>(todoQueryKey, (prev) => {
       const base = prev ?? EMPTY_TODO_LIST;
       return withTodos(base, update(base.todos));
+    });
+  const setMissions = (update: (missions: readonly TodoMission[]) => TodoMission[]) =>
+    queryClient.setQueryData<TodoListResult>(todoQueryKey, (prev) => {
+      const base = prev ?? EMPTY_TODO_LIST;
+      return withMissions(base, update(base.missions ?? EMPTY_MISSION_LIST));
     });
   const readTodo = (id: TodoId) =>
     queryClient.getQueryData<TodoListResult>(todoQueryKey)?.todos.find((todo) => todo.id === id);
@@ -335,8 +346,38 @@ export function useTodoMutations() {
     onSettled: reconcileList,
   });
 
+  const createMissionMutation = useMutation({
+    // Idempotent per id on the server, like to-do creates.
+    retry: (failureCount, error) => isRequestOutcomeUnknown(error) && failureCount < 3,
+    retryDelay: (attempt) => 1_000 * 2 ** attempt,
+    mutationFn: (input: TodoMissionCreateInput) => ensureNativeApi().todo.missionCreate(input),
+    onMutate: async (input) => {
+      await cancelListFetch();
+      const now = new Date().toISOString();
+      // Seeded with the epoch so the server's row always replaces it.
+      setMissions((missions) =>
+        upsertMission(missions, {
+          id: input.id,
+          title: input.title,
+          notes: input.notes ?? "",
+          projectId: input.projectId ?? null,
+          completedAt: null,
+          createdAt: now,
+          updatedAt: UNSAVED_TODO_UPDATED_AT,
+        }),
+      );
+    },
+    onSuccess: (mission) => setMissions((missions) => upsertMission(missions, mission)),
+    onError: (error, input) => {
+      setMissions((missions) => missions.filter((mission) => mission.id !== input.id));
+      showMutationError(t("common:task_couldNotAddMission"))(error);
+    },
+    onSettled: reconcileList,
+  });
+
   return {
     createTodo: createMutation.mutate,
+    createMission: createMissionMutation.mutate,
     updateTodo: updateMutation.mutate,
     /** Resolves once the server stored the patch; rejects (after the toast) on failure. */
     updateTodoAsync: updateMutation.mutateAsync,

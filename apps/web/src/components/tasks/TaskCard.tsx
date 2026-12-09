@@ -7,7 +7,7 @@
 // Exports: TaskCard
 
 import { GLASS_RAISED_SURFACE_CLASS_NAME } from "~/surfaceStyles";
-import type { ProjectId, Todo, TodoUpdateInput } from "@synara/contracts";
+import type { ProjectId, Todo, TodoMission, TodoUpdateInput } from "@synara/contracts";
 import { useEffect, useRef } from "react";
 
 import { IconButton } from "~/components/ui/icon-button";
@@ -43,6 +43,7 @@ export function TaskCard({
   onClose,
   autoFocusNotes = false,
   className,
+  missions,
 }: {
   row: TaskRowModel;
   projectNameById: ReadonlyMap<string, string>;
@@ -55,6 +56,8 @@ export function TaskCard({
   /** Opens with the cursor in the note (a task just added with Tab). */
   autoFocusNotes?: boolean;
   className?: string;
+  /** Where the card can move the to-do; omitted where missions aren't shown. */
+  missions?: readonly TodoMission[] | undefined;
 }) {
   const { t } = useTranslation();
 
@@ -115,6 +118,7 @@ export function TaskCard({
         todo={todo}
         projectNameById={projectNameById}
         projectOptions={projectOptions}
+        missions={missions}
         now={now}
         onUpdate={onUpdate}
       />

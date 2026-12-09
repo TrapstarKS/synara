@@ -1,17 +1,39 @@
 // FILE: TaskPropertyMenus.tsx
-// Purpose: The to-do property pickers (priority, project, due date) shared by the task
-//          row and the task inspector — each surface supplies its own trigger chrome.
+// Purpose: The to-do property pickers (priority, project, due date, mission) shared by the
+//          task row and the task inspector — each surface supplies its own trigger chrome.
 // Layer: Tasks UI component
-// Exports: TaskPriorityMenu, TaskProjectMenu, TaskDueMenu
+// Exports: TaskPriorityMenu, TaskProjectMenu, TaskDueMenu, TaskMissionMenu
 
-import type { ProjectId, TodoDueDate, TodoPriority } from "@synara/contracts";
+import type {
+  ProjectId,
+  TodoDueDate,
+  TodoMission,
+  TodoMissionId,
+  TodoPriority,
+} from "@synara/contracts";
 import type { ReactElement, ReactNode } from "react";
 
 import { ProjectMenuPicker } from "~/components/ProjectMenuPicker";
-import { ComposerPickerMenuPopup } from "~/components/chat/ComposerPickerMenuPopup";
-import { Menu, MenuItem, MenuRadioGroup, MenuRadioItem, MenuTrigger } from "~/components/ui/menu";
+import {
+  ComposerPickerMenuPopup,
+  ComposerPickerMenuSubPopup,
+} from "~/components/chat/ComposerPickerMenuPopup";
+import {
+  Menu,
+  MenuItem,
+  MenuRadioGroup,
+  MenuRadioItem,
+  MenuSub,
+  MenuSubTrigger,
+  MenuTrigger,
+} from "~/components/ui/menu";
 import { TaskPriorityGlyph } from "./TaskGlyphs";
-import { DUE_PRESET_OPTIONS, resolveDuePreset, TODO_PRIORITY_OPTIONS } from "./tasks.logic";
+import {
+  DUE_PRESET_OPTIONS,
+  missionMoveTargets,
+  resolveDuePreset,
+  TODO_PRIORITY_OPTIONS,
+} from "./tasks.logic";
 import { useTranslation } from "~/i18n";
 
 /** What every property picker takes besides its own value: the trigger it opens from. */
@@ -133,6 +155,58 @@ export function TaskDueMenu({
         </MenuItem>
       ))}
       {dueDate ? <MenuItem onClick={() => onChange(null)}>{t("common:noDueDate")}</MenuItem> : null}
+    </TaskPropertyMenu>
+  );
+}
+
+/**
+ * Moves the to-do into another open mission or out of its own. Several destinations share
+ * one "Move to mission" submenu; a lone one stays a plain row, like the row's context menu.
+ */
+export function TaskMissionMenu({
+  missionId,
+  missions,
+  onChange,
+  trigger,
+  children,
+  align,
+}: TaskPropertyMenuProps & {
+  missionId: TodoMissionId | null;
+  missions: readonly TodoMission[];
+  onChange: (missionId: TodoMissionId | null) => void;
+}) {
+  const { t } = useTranslation();
+  const { destinations, canRemove } = missionMoveTargets(missions, missionId);
+  const [onlyDestination] = destinations;
+
+  return (
+    <TaskPropertyMenu
+      trigger={trigger}
+      triggerContent={children}
+      align={align}
+      popupClassName="min-w-44"
+    >
+      {destinations.length > 1 ? (
+        <MenuSub>
+          <MenuSubTrigger>{t("common:task_moveToMission")}</MenuSubTrigger>
+          <ComposerPickerMenuSubPopup className="min-w-44">
+            {destinations.map((mission) => (
+              <MenuItem key={mission.id} onClick={() => onChange(mission.id)}>
+                <span className="min-w-0 truncate">{mission.title}</span>
+              </MenuItem>
+            ))}
+          </ComposerPickerMenuSubPopup>
+        </MenuSub>
+      ) : onlyDestination ? (
+        <MenuItem onClick={() => onChange(onlyDestination.id)}>
+          <span className="min-w-0 truncate">
+            {t("common:task_moveToMissionNamed", { value0: onlyDestination.title })}
+          </span>
+        </MenuItem>
+      ) : null}
+      {canRemove ? (
+        <MenuItem onClick={() => onChange(null)}>{t("common:task_removeFromMission")}</MenuItem>
+      ) : null}
     </TaskPropertyMenu>
   );
 }

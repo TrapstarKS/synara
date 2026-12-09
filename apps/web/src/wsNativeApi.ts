@@ -1192,6 +1192,7 @@ export function createWsNativeApi(): NativeApi {
       create: (input) => executionRequest(WS_METHODS.todoCreate, input),
       update: (input) => executionRequest(WS_METHODS.todoUpdate, input),
       delete: (input) => executionRequest(WS_METHODS.todoDelete, input),
+      missionCreate: (input) => executionRequest(WS_METHODS.todoMissionCreate, input),
       onEvent: todoEventListeners.subscribe,
     },
     secretRequest: {
