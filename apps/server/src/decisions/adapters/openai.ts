@@ -201,7 +201,8 @@ export const resolveWithOpenAi = async ({
   const costNanoUsd = decisionCostNanoUsd(config, { inputTokens, outputTokens });
 
   // A truncated answer (max_output_tokens, content filter) is never a decision.
-  if (parsed.status === "incomplete") return fail("invalid_answer", "invalid_answer", { costNanoUsd });
+  if (parsed.status === "incomplete")
+    return fail("invalid_answer", "invalid_answer", { costNanoUsd });
   const output = outputOf(parsed);
   if (output.refusal) return fail("invalid_answer", "refusal", { costNanoUsd });
   if (output.text === undefined) return fail("invalid_answer", "invalid_answer", { costNanoUsd });

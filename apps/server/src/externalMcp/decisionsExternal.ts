@@ -83,7 +83,10 @@ interface DecisionToolContext extends BotWriteGrantContext {
 export interface ExternalDecisionDependencies {
   readonly externalMcp: Pick<ExternalMcpServiceShape, "assertProject">;
   /** Null when the server runs without decisions; every call then reports `unavailable`. */
-  readonly repository: Pick<DecisionRepositoryShape, "get" | "getRequest" | "resolveRequest"> | null;
+  readonly repository: Pick<
+    DecisionRepositoryShape,
+    "get" | "getRequest" | "resolveRequest"
+  > | null;
   /** Asking (DEC-21); null leaves list/decide `unavailable`. */
   readonly resolution?: Pick<DecisionResolutionShape, "decide"> | null | undefined;
   readonly service?: Pick<DecisionServiceShape, "resolversFor"> | null | undefined;

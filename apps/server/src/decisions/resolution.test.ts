@@ -374,7 +374,11 @@ layer("DecisionResolution", (it) => {
   // Ported from the parallel DEC-13 (synara/db85f93d@0355ec07d).
   it.effect("auto skips resolvers that cannot answer the type; an explicit one is refused", () =>
     Effect.gen(function* () {
-      const rule = yield* register("p-type", "Rule", { kind: "rule", seedMode: "fixed", seed: "s" });
+      const rule = yield* register("p-type", "Rule", {
+        kind: "rule",
+        seedMode: "fixed",
+        seed: "s",
+      });
       yield* register("p-type", "OpenAI", openAiConfig, OPENAI_KEY, { monthlyCapUsd: 5 });
       routes.openai = async () => openAiAnswer(40);
       const engine = yield* DecisionResolution;

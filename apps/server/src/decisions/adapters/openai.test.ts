@@ -218,9 +218,7 @@ describe("resolveWithOpenAi", () => {
       Response.json({
         status: "incomplete",
         incomplete_details: { reason: "max_output_tokens" },
-        output: [
-          { type: "message", content: [{ type: "output_text", text: '{"value":4' }] },
-        ],
+        output: [{ type: "message", content: [{ type: "output_text", text: '{"value":4' }] }],
         usage: { input_tokens: 1_000, output_tokens: 500 },
       }),
     );

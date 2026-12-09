@@ -181,7 +181,13 @@ export const resolveWithCustomHttp = async ({
       };
     }
     try {
-      return { kind: "done", outcome: parseAnswer(request.spec, await readCappedText(response, CUSTOM_HTTP_MAX_RESPONSE_BYTES)) };
+      return {
+        kind: "done",
+        outcome: parseAnswer(
+          request.spec,
+          await readCappedText(response, CUSTOM_HTTP_MAX_RESPONSE_BYTES),
+        ),
+      };
     } catch (error) {
       if (error instanceof ResponseTooLargeError)
         return { kind: "done", outcome: decisionFail("invalid_answer") };
