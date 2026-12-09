@@ -55,6 +55,10 @@ export const SETTINGS_ROW_SOURCES: ReadonlyArray<{
     owners: { ChatsSettingsView: "behavior" },
   },
   {
+    file: "src/components/settings/views/PrivacySettingsView.tsx",
+    owners: { PrivacySettingsView: "privacy" },
+  },
+  {
     file: "src/components/settings/views/WorktreeDefaultsSection.tsx",
     owners: { WorktreeDefaultsSection: "worktrees" },
   },
@@ -92,7 +96,7 @@ export const SETTINGS_ROW_SOURCES: ReadonlyArray<{
   },
   {
     file: "src/components/settings/UsageLimitRecoverySetting.tsx",
-    owners: { UsageLimitRecoverySetting: "usage" },
+    owners: { UsageLimitRecoverySetting: "usage", ContinueThreadsAfterRestartSetting: "usage" },
   },
   {
     file: "src/components/settings/ModelsSettingsPanel.tsx",
@@ -128,6 +132,7 @@ const ROW_COMPONENTS = new Set([
   "SettingsToggleItem",
   "BooleanSettingRow",
   "BooleanSettingToggle",
+  "ServerBooleanSettingRow",
 ]);
 
 /**

@@ -35,6 +35,22 @@
       </p>
       <p id="message" role="status" aria-live="polite"></p>
       <ul id="computers" class="computer-grid" aria-label="Computadores"></ul>
+      <section id="threads-section" hidden>
+        <h2>Conversas</h2>
+        <div
+          id="computer-filters"
+          class="actions chips"
+          role="group"
+          aria-label="Filtrar por computador"
+        ></div>
+        <div
+          id="project-filters"
+          class="actions chips"
+          role="group"
+          aria-label="Filtrar por projeto"
+        ></div>
+        <ul id="threads" class="computer-grid" aria-label="Conversas"></ul>
+      </section>
       <section id="empty" class="empty" hidden>
         <span class="computer-icon" aria-hidden="true"
           ><svg

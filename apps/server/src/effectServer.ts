@@ -55,9 +55,11 @@ import {
   resumeRestartContinuations,
 } from "./orchestration/quitResume";
 import {
+  reconcileOrphanedTurns,
   reconcileRestartStuckTurns,
   type RestartContinuation,
 } from "./orchestration/startupTurnReconciliation";
+import { desktopPowerNotices, reconcileOnDesktopWake } from "./desktopPowerBridge";
 import { ProviderSessionReaper } from "./provider/Services/ProviderSessionReaper";
 import { ProviderRuntimeReconciler } from "./provider/Services/ProviderRuntimeReconciler";
 import { ProviderService, type ProviderServiceShape } from "./provider/Services/ProviderService";
@@ -404,6 +406,18 @@ export const createEffectServer = Effect.fn(function* (
     continueThreadsAfterRestart,
     bootId,
     restartReconciledAt,
+  }).pipe(Effect.forkIn(subscriptionsScope));
+  // After sleep the same restart flow settles turns whose runtime died meanwhile
+  // (#431). It never resumes or resends a turn.
+  yield* reconcileOnDesktopWake({
+    notices: desktopPowerNotices(),
+    reconcile: (touchedBefore) =>
+      reconcileOrphanedTurns({ touchedBefore }).pipe(
+        Effect.andThen(orchestrationReactor.reconcileSettledOpenTurns),
+        Effect.provide(ProjectionPendingInteractionRepositoryLive),
+        Effect.provide(ProjectionTurnRepositoryLive),
+        Effect.provide(ProviderSessionRuntimeRepositoryLive),
+      ),
   }).pipe(Effect.forkIn(subscriptionsScope));
 
   yield* lifecycleEvents.publish({

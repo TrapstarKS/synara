@@ -52,6 +52,17 @@ export interface HubWorkRepositoryShape {
     readonly record: HubWorkRecord;
     readonly expectedRevision: number;
   }) => Effect.Effect<HubWorkRecord, HubWorkRepositoryError>;
+  /**
+   * Atomically cancel a still-queued source item and insert its copy in another
+   * hub. Replaying the same destination request returns the stored copy.
+   */
+  readonly moveQueued: (input: {
+    readonly source: HubWorkRecord;
+    readonly destination: HubWorkRecord;
+  }) => Effect.Effect<
+    { readonly item: HubWorkRecord; readonly replayed: boolean },
+    HubWorkRepositoryError
+  >;
   readonly deleteProject: (projectId: ProjectId) => Effect.Effect<void, HubWorkRepositoryError>;
 }
 

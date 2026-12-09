@@ -37,3 +37,23 @@ export type RemoteAgentCallerPolicy = {
   readonly projectId?: ProjectId;
   readonly worktreePath?: string | null;
 };
+
+/**
+ * Agent tools that may run on a paired companion computer (#121, D16): create, send, read, list.
+ * Separate from the built-in `environmentId` target above; a call sets at most one of the two.
+ */
+export const PEER_AGENT_TOOLS = [
+  "synara_create_thread",
+  "synara_send_message",
+  "synara_read_thread",
+  "synara_list_threads",
+] as const;
+export const PeerAgentTool = Schema.Literals(PEER_AGENT_TOOLS);
+export type PeerAgentTool = typeof PeerAgentTool.Type;
+
+/**
+ * Optional target of a peer agent tool: the `environmentId` of a peer from `peers.list`.
+ * Omitted keeps the call on this computer. Never carries a peer credential.
+ */
+export const PeerAgentToolTarget = Schema.Struct({ computerId: Schema.optional(EnvironmentId) });
+export type PeerAgentToolTarget = typeof PeerAgentToolTarget.Type;

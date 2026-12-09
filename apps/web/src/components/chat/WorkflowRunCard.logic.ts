@@ -549,50 +549,6 @@ export function deriveWorkflowRunState(input: {
     return workflow.phases?.find((entry) => entry.title.toLowerCase() === lower)?.title ?? phase;
   };
 
-  // Member-task rows: plain background tasks tagged onto the run. Workflow
-  // agents themselves emit no task events, so these are usually empty.
-  // Ambient shell tasks (every Bash call surfaces as a local_bash task) are
-  // not agents, and Task-tool subagents already render in the subagent strip;
-  // drop both here too so already-persisted runs render clean.
-  const memberSnapshots = [...snapshots.values()].filter(
-    (snapshot) =>
-      snapshot.workflowTaskId === workflow.taskId &&
-      snapshot.taskType !== "local_bash" &&
-      !(snapshot.toolUseId !== null && snapshot.subagentType !== null),
-  );
-  let lastMatchedPhase: string | null = null;
-  const memberRows = memberSnapshots.map((snapshot): WorkflowAgentRow => {
-    const matched = canonicalPhase(phaseForLabel(snapshot.description));
-    if (matched !== null) {
-      lastMatchedPhase = matched;
-    }
-    const threadRef = snapshot.toolUseId
-      ? input.subagentThreadsByToolUseId?.get(snapshot.toolUseId)
-      : undefined;
-    const { statusKind, statusLabel } = agentStatusPresentation(snapshot.status);
-    const plan = planForLabel(snapshot.description);
-    const model = threadRef?.model ?? plan?.model ?? null;
-    return {
-      taskId: snapshot.taskId,
-      description: snapshot.description,
-      subagentType: snapshot.subagentType,
-      phase: matched ?? lastMatchedPhase,
-      statusKind,
-      statusLabel,
-      totalTokens: snapshot.totalTokens,
-      toolCalls: null,
-      durationMs: snapshot.durationMs,
-      startedAt: snapshot.startedAt,
-      threadId: threadRef ? ThreadId.makeUnsafe(threadRef.threadId) : null,
-      model,
-      modelLabel: formatSubagentModelLabel(model),
-      effortLabel: threadRef?.effort ?? plan?.effort ?? null,
-      promptPreview: null,
-      recentToolNames: [],
-      lastToolName: null,
-    };
-  });
-
   // Progress rows: one per distinct label from the workflow's own progress
   // events; the latest entry decides the run's current phase.
   const progressByLabel = new Map<string, { phase: string | null; firstAt: string }>();
@@ -637,6 +593,51 @@ export function deriveWorkflowRunState(input: {
     }
     return undefined;
   };
+  // Member-task rows: plain background tasks tagged onto the run. Workflow
+  // agents themselves emit no task events, so these are usually empty.
+  // Ambient shell tasks (every Bash call surfaces as a local_bash task) are
+  // not agents, and Task-tool subagents already render in the subagent strip;
+  // drop both here too so already-persisted runs render clean.
+  const memberSnapshots = [...snapshots.values()].filter(
+    (snapshot) =>
+      snapshot.workflowTaskId === workflow.taskId &&
+      snapshot.taskType !== "local_bash" &&
+      !(snapshot.toolUseId !== null && snapshot.subagentType !== null),
+  );
+  let lastMatchedPhase: string | null = null;
+  const memberRows = memberSnapshots.map((snapshot): WorkflowAgentRow => {
+    const matched = canonicalPhase(phaseForLabel(snapshot.description));
+    if (matched !== null) {
+      lastMatchedPhase = matched;
+    }
+    const threadRef = snapshot.toolUseId
+      ? input.subagentThreadsByToolUseId?.get(snapshot.toolUseId)
+      : undefined;
+    const { statusKind, statusLabel } = agentStatusPresentation(snapshot.status);
+    const plan = planForLabel(snapshot.description);
+    const live = liveForLabel(snapshot.description);
+    const model = threadRef?.model ?? plan?.model ?? null;
+    return {
+      taskId: snapshot.taskId,
+      description: snapshot.description,
+      subagentType: snapshot.subagentType,
+      phase: matched ?? lastMatchedPhase,
+      statusKind,
+      statusLabel,
+      totalTokens: snapshot.totalTokens,
+      toolCalls: null,
+      durationMs: snapshot.durationMs,
+      startedAt: snapshot.startedAt,
+      threadId: threadRef ? ThreadId.makeUnsafe(threadRef.threadId) : null,
+      model,
+      modelLabel: formatSubagentModelLabel(model),
+      effortLabel: live?.effort ?? threadRef?.effort ?? plan?.effort ?? null,
+      promptPreview: null,
+      recentToolNames: [],
+      lastToolName: null,
+    };
+  });
+
   const memberDescriptions = new Set(memberRows.map((row) => row.description.toLowerCase()));
   const progressRows = [...progressByLabel.entries()]
     .filter(([label]) => !memberDescriptions.has(label.toLowerCase()))

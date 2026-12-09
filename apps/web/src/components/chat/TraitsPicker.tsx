@@ -25,7 +25,7 @@ import {
   MenuSeparator as MenuDivider,
   MenuTrigger,
 } from "../ui/menu";
-import { type ProviderOptions } from "../../providerModelOptions";
+import { isClaudeAutoModel, type ProviderOptions } from "../../providerModelOptions";
 import { COMPOSER_PICKER_TRIGGER_TEXT_CLASS_NAME } from "./composerPickerStyles";
 import { ComposerPickerMenuPopup } from "./ComposerPickerMenuPopup";
 import {
@@ -146,7 +146,11 @@ export function resolveTraitsTriggerSummary(
   const agentLabel = findAgentLabel(agentOptions, selectedAgent);
   // Agent name stands in as the primary label for agent-driven providers
   // (opencode) that expose no effort/thinking controls.
-  const resolvedPrimaryLabel = primaryLabel ?? agentLabel;
+  const resolvedPrimaryLabel =
+    primaryLabel ??
+    (isClaudeAutoModel(options.provider, options.model)
+      ? translate("chat:traitsPicker_effortAuto")
+      : agentLabel);
   const showsFastBadge = showsComposerFastModeBadge(selection) && !isFastOnlyControl;
   const summaryText = [
     resolvedPrimaryLabel,
@@ -491,6 +495,19 @@ export const TraitsMenuContent = memo(function TraitsMenuContentImpl({
             }))}
             onValueChange={handleEffortChange}
             onSelectionComplete={onSelectionComplete}
+          />
+        </>
+      ) : null}
+      {effortLevels.length === 0 && !excludeEffort && isClaudeAutoModel(provider, model) ? (
+        <>
+          {hasPriorEffortSection ? <MenuDivider /> : null}
+          {/* Auto routes effort per turn, so the section only reports it. */}
+          <TraitRadioSection
+            label={t("chat:traitsPicker_effort")}
+            value="auto"
+            disabled
+            options={[{ value: "auto", label: t("chat:traitsPicker_effortAuto") }]}
+            onValueChange={() => {}}
           />
         </>
       ) : null}

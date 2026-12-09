@@ -1,6 +1,6 @@
 // FILE: ConnectionsSettingsPanel.tsx
 // Purpose: The Connections pane — three tabs: devices that control this computer,
-//          computers this one controls, and SSH.
+//          computers this one controls, and SSH — plus this computer's CLI sessions.
 // Layer: Settings UI components
 // Exports: ConnectionsSettingsPanel
 
@@ -18,11 +18,33 @@ import { Button } from "../ui/button";
 import { ConnectionsOtherComputers } from "./ConnectionsOtherComputers";
 import { SYNARA_PLAN_SECTION_ID } from "./BillingSettingsPanel";
 import { ConnectionsThisComputer } from "./ConnectionsThisComputer";
+import { ExternalCliSessionsSection } from "./ExternalCliSessionsSection";
 import { SettingsListRow, SettingsSection } from "./SettingsPanelPrimitives";
 
 type ConnectionsTab = "this" | "others" | "ssh";
 
 export function ConnectionsSettingsPanel({
+  active,
+  billingEnabled,
+}: {
+  active: boolean;
+  billingEnabled: boolean;
+}) {
+  // Stays mounted while hidden so the tab survives section switches. The CLI sessions
+  // are local, so they show even where remote access is unavailable.
+  return (
+    <>
+      <ConnectionsRemoteAccess active={active} billingEnabled={billingEnabled} />
+      {active ? (
+        <div className="mt-6">
+          <ExternalCliSessionsSection />
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+function ConnectionsRemoteAccess({
   active,
   billingEnabled,
 }: {
