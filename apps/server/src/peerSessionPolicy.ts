@@ -287,6 +287,8 @@ export const PEER_ORCHESTRATION_METHOD_ACCESS = {
   listProviderDeliveryBlockers: "allow",
   reconcileProviderDelivery: "deny",
   prepareQuitResume: "deny",
+  // DEV-80: seen state is the owner's; outside the D5 allowlist.
+  markThreadSeen: "deny",
   subscribeShell: "allow",
   unsubscribeShell: "allow",
   subscribeThread: "allow",
