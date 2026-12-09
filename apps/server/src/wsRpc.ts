@@ -228,6 +228,7 @@ import {
 } from "./orchestration/Errors";
 import {
   makeDispatchCommandNormalizer,
+  sanitizePeerDispatchCommand,
   withoutRemoteResumeComputerGrant,
 } from "./orchestration/dispatchCommandNormalization";
 import { sanitizeOrchestrationEventProviderOptions } from "./orchestration/providerOptionsSecurity";
@@ -300,6 +301,7 @@ import {
 } from "./wsRequestAdmission";
 import { voiceUploadAdmissionGate } from "./voiceUploadAdmission";
 import {
+  CurrentWsSessionRole,
   withoutWsConnectionSessionHeaders,
   WS_CONNECTION_SESSION_HEADER,
   WsConnectionSessions,
@@ -325,6 +327,7 @@ import {
   streamExternalCliSessions,
   type ExternalCliSessionsDeps,
 } from "./wsOwnerOnly";
+import { requirePeerCommandTypeAllowed } from "./peerSessionPolicy";
 import {
   makeExternalCliSessionScanner,
   ownedSessionIdsFromBindings,
@@ -1899,6 +1902,7 @@ const makeWsRpcHandlersLayer = () =>
         [ORCHESTRATION_WS_METHODS.dispatchCommand]: (command) =>
           rpcEffect(
             Effect.gen(function* () {
+              yield* requirePeerCommandTypeAllowed(command);
               const principal = yield* CurrentManagedAttachmentPrincipal;
               if (
                 principal.ownerId.startsWith("remote-device:") &&
@@ -1919,7 +1923,10 @@ const makeWsRpcHandlersLayer = () =>
               }
               const { command: normalizedCommand, prepareWorkspaceRoot } =
                 yield* normalizeDispatchCommand({
-                  command: withoutRemoteResumeComputerGrant(command, principal.ownerId),
+                  command:
+                    (yield* CurrentWsSessionRole) === "peer"
+                      ? sanitizePeerDispatchCommand(command)
+                      : withoutRemoteResumeComputerGrant(command, principal.ownerId),
                 });
               // A paused/archived group's coordinator must not run turns —
               // the picker filters them out, but the server enforces it.

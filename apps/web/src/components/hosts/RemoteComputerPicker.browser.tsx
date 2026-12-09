@@ -29,6 +29,8 @@ vi.mock("@tanstack/react-router", async (original) => ({
   useNavigate: () => fixture.navigate,
 }));
 vi.mock("~/hooks/useHandleNewChat", () => ({ useHandleNewChat: () => ({}) }));
+// The native peer variant has its own test (PeerThreadPicker.browser.tsx).
+vi.mock("./PeerThreadPicker", () => ({ PeerThreadPicker: () => null }));
 
 import { RemoteComputerPicker } from "./RemoteComputerPicker";
 
