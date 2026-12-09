@@ -855,6 +855,30 @@ describe("ClaudeAdapterLive", () => {
     );
   });
 
+  it.effect("auto model is rejected before spawn", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+      const auto = { provider: "claudeAgent", model: "auto" } as const;
+      const start = yield* adapter
+        .startSession({ threadId: THREAD_ID, runtimeMode: "full-access", modelSelection: auto })
+        .pipe(Effect.result);
+      assert.equal(start._tag, "Failure");
+      assert.isUndefined(harness.getLastCreateQueryInput());
+
+      yield* adapter.startSession({ threadId: THREAD_ID, runtimeMode: "full-access" });
+      const turn = yield* adapter
+        .sendTurn({ threadId: THREAD_ID, input: "x", attachments: [], modelSelection: auto })
+        .pipe(Effect.result);
+      assert.equal(turn._tag, "Failure");
+      assert.deepEqual(harness.query.setModelCalls, []);
+      assert.isUndefined((yield* adapter.listSessions())[0]?.activeTurnId);
+    }).pipe(
+      Effect.provideService(Random.Random, makeDeterministicRandomService()),
+      Effect.provide(harness.layer),
+    );
+  });
+
   it.effect("passes provider instance environment to temporary command discovery", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {
