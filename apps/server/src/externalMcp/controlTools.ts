@@ -22,6 +22,7 @@ import {
   type ModelSelection,
   type OrchestrationCommand,
   type OrchestrationThreadShell,
+  type RuntimeMode,
 } from "@synara/contracts";
 import { Effect, Option, Schema } from "effect";
 import { redactDiagnosticText } from "@synara/shared/diagnosticsRedaction";
@@ -65,6 +66,7 @@ import {
   EXTERNAL_PUBLISH_INTENT_DESCRIPTION,
   externalWriteText,
 } from "./botGrants";
+import { bindingCeilingError } from "./createTaskDefaults";
 
 interface ControlContext extends BotWriteGrantContext {
   readonly client: ExternalMcpVerifiedClient;
@@ -264,7 +266,12 @@ export function makeExternalControlTools(
         Effect.catchDefect((error) => Effect.succeed(failure(error))),
       ),
   });
-  const assertRuntime = (context: ControlContext, runtime: string, local: boolean) =>
+  const assertRuntime = (
+    context: ControlContext,
+    projectId: string,
+    runtime: RuntimeMode,
+    local: boolean,
+  ) =>
     Effect.gen(function* () {
       if (runtime === "auto")
         return yield* Effect.fail(
@@ -274,6 +281,17 @@ export function makeExternalControlTools(
         return yield* Effect.fail(denied("Full-access execution requires runtime:full-access."));
       if (local && !context.client.capabilities.has("runtime:local"))
         return yield* Effect.fail(denied("Local-checkout execution requires runtime:local."));
+      // A bound bot stays within the project's binding ceilings, whatever another binding allows.
+      const bindings = context.client.caller?.bindings ?? [];
+      if (bindings.length === 0) return;
+      const binding = bindings.find((entry) => entry.projectId === projectId);
+      const ceilingError = binding
+        ? bindingCeilingError(binding, {
+            environment: local ? "local" : "worktree",
+            runtimeMode: runtime,
+          })
+        : denied("This agent has no bot binding for this project.");
+      if (ceilingError !== null) return yield* Effect.fail(ceilingError);
     });
   const thread = (id: ThreadId, context: ControlContext) =>
     Effect.gen(function* () {
@@ -286,7 +304,7 @@ export function makeExternalControlTools(
   const writableThread = (value: OrchestrationThreadShell, context: ControlContext) =>
     Effect.gen(function* () {
       if (value.archivedAt) return yield* Effect.fail(denied("Archived threads cannot be driven."));
-      yield* assertRuntime(context, value.runtimeMode, !value.worktreePath);
+      yield* assertRuntime(context, value.projectId, value.runtimeMode, !value.worktreePath);
     });
   const automationService = () =>
     deps.automations
@@ -324,6 +342,7 @@ export function makeExternalControlTools(
       yield* deps.externalMcp.assertProject(context.client, value.projectId);
       yield* assertRuntime(
         context,
+        value.projectId,
         value.runtimeMode ?? "approval-required",
         value.worktreeMode !== "worktree",
       );
