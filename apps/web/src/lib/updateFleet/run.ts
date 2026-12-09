@@ -3,6 +3,9 @@
 //   2. After a machine's own prepare and providers, its remote `install`, one machine at a time.
 //   3. Each remote install waits for the handoff: the transport drops and comes back on the target.
 //   4. This app last (UPD-21), only when no remote was left `installing`.
+// Mode per machine (UPD-26, D-109/D-113): "when-idle" (default) re-reads the target until no thread
+// runs, with backoff and no automatic limit; "now" sends `interruptRunning`. The wait start is on
+// the row (`waiting-idle.since`) so the UI can say "waiting for N for X min".
 // Layer: Web logic. `buildFleetRunSequence` is pure; `runFleetUpdate` takes every effect injected.
 // Everything read back from another machine is untrusted data: it only moves that machine's row.
 import {
@@ -15,8 +18,10 @@ import {
 } from "@synara/contracts";
 import { Schema } from "effect";
 
+import { resolveInstallAction } from "~/components/desktopUpdate.logic";
+
 import type { EnvironmentApi } from "../peers/environmentApi";
-import type { LocalUpdateMode, LocalUpdateStepResult } from "./localStep";
+import type { LocalUpdateMode, LocalUpdateStepResult, LocalUpdateStepState } from "./localStep";
 import type { FleetPlan, FleetPlanRow } from "./plan";
 
 /** How long a remote may stay away on its restart before the run stops waiting (D-109). */
@@ -25,6 +30,8 @@ export const FLEET_HANDOFF_TIMEOUT_MS = 32 * 60_000;
 export const FLEET_PREPARE_TIMEOUT_MS = 30 * 60_000;
 /** Status and inventory reads are free on the target (UPD-06 read methods). */
 export const FLEET_POLL_MS = 5_000;
+/** Cap of the idle re-read backoff; a busy machine (PC-4060) is re-read at most this often. */
+export const FLEET_IDLE_POLL_MAX_MS = 60_000;
 // Mirrors MAINTENANCE_INSTALL_COOLDOWN_MS (apps/server/src/maintenanceAudit.ts, not importable):
 // every install attempt counts, so a busy refusal is never retried sooner.
 export const FLEET_INSTALL_RETRY_MS = 2 * 60_000;
@@ -33,6 +40,26 @@ const REQUEST_TIMEOUT_MS = 15_000;
 const PROVIDER_UPDATE_TIMEOUT_MS = 20 * 60_000;
 
 export type FleetRunMode = LocalUpdateMode;
+/** The default per machine (D-109): never interrupt unless the owner asked for "now". */
+export const DEFAULT_FLEET_RUN_MODE: FleetRunMode = "when-idle";
+
+/** Per-machine mode, keyed by machine id; a machine without an entry uses `fallback`. */
+export type FleetMachineModes = Readonly<Record<string, FleetRunMode>>;
+
+export function fleetModeFor(
+  row: FleetPlanRow,
+  machineModes: FleetMachineModes | undefined,
+  fallback: FleetRunMode = DEFAULT_FLEET_RUN_MODE,
+): FleetRunMode {
+  const mode = machineModes?.[row.machine.id];
+  return mode === "now" || mode === "when-idle" ? mode : fallback;
+}
+
+/** Delay before idle re-read `attempt` (0-based): doubles from FLEET_POLL_MS up to the cap. */
+export function fleetIdlePollDelayMs(attempt: number): number {
+  const steps = Math.max(0, Math.min(attempt, 16));
+  return Math.min(FLEET_POLL_MS * 2 ** steps, FLEET_IDLE_POLL_MAX_MS);
+}
 
 // ── Pure sequence ───────────────────────────────────────────────────────────
 
@@ -110,6 +137,22 @@ export interface FleetRunState {
   readonly machines: readonly FleetMachineRunState[];
 }
 
+export interface FleetIdleWait {
+  /** Threads still running on the machine; null when the count could not be read. */
+  readonly count: number | null;
+  /** Whole minutes since the wait started. */
+  readonly minutes: number;
+}
+
+/** "Waiting for N for X min" for a row, or null when the row is not waiting for idle. */
+export function describeFleetIdleWait(
+  app: FleetAppRunStatus | null | undefined,
+  now: number,
+): FleetIdleWait | null {
+  if (app?.phase !== "waiting-idle") return null;
+  return { count: app.count, minutes: Math.max(0, Math.floor((now - app.since) / 60_000)) };
+}
+
 // ── Effects ─────────────────────────────────────────────────────────────────
 
 export type FleetRemoteInstallResult =
@@ -142,8 +185,12 @@ export interface FleetRunEffects {
     expectedVersion: string,
     signal: AbortSignal,
   ): Promise<FleetHandoffResult>;
-  /** UPD-21 `runLocalUpdateLast`. */
-  installLocal(mode: FleetRunMode, signal: AbortSignal): Promise<LocalUpdateStepResult>;
+  /** UPD-21 `runLocalUpdateLast`; `onState` relays its waiting/countdown states to the row. */
+  installLocal(
+    mode: FleetRunMode,
+    signal: AbortSignal,
+    onState?: (state: LocalUpdateStepState) => void,
+  ): Promise<LocalUpdateStepResult>;
   wait(ms: number, signal: AbortSignal): Promise<void>;
   now(): number;
 }
@@ -164,12 +211,21 @@ function errorReason(error: unknown): string {
  */
 export async function runFleetUpdate(input: {
   readonly plan: FleetPlan;
-  readonly mode: FleetRunMode;
+  /** Mode for every machine without its own entry in `machineModes`. */
+  readonly mode?: FleetRunMode;
+  readonly machineModes?: FleetMachineModes;
   readonly signal: AbortSignal;
   readonly effects: FleetRunEffects;
   readonly onState?: (state: FleetRunState) => void;
+  /**
+   * UPD-25: writes the run's result before this app installs, so it survives the relaunch, and
+   * again with the final result when this app did not restart. A failed write never blocks.
+   */
+  readonly persist?: (state: FleetRunState) => void;
 }): Promise<FleetRunState> {
-  const { plan, mode, signal, effects } = input;
+  const { plan, signal, effects } = input;
+  const modeOf = (row: FleetPlanRow) =>
+    fleetModeFor(row, input.machineModes, input.mode ?? DEFAULT_FLEET_RUN_MODE);
   const sequence = buildFleetRunSequence(plan);
 
   const machines = new Map<string, FleetMachineRunState>();
@@ -233,21 +289,35 @@ export async function runFleetUpdate(input: {
   // Step 2 + 3: one remote at a time, each after its own prepare and providers.
   const installOne = async (step: FleetRunSequence["remoteInstalls"][number]): Promise<void> => {
     const { row, expectedVersion } = step;
+    const mode = modeOf(row);
     await machineReady(row);
     if (appOf(row)?.phase !== "prepared") return;
     let lastAttemptAt: number | null = null;
     let since: number | null = null;
+    let idleReads = 0;
     for (;;) {
       if (signal.aborted) return setApp(row, { phase: "cancelled" });
       if (mode === "when-idle") {
         // Wait on free status reads; an install attempt counts against the target's cooldown.
+        // No automatic limit (D-113): the owner decides when to stop or switch to "now".
         const status = await effects.readRemoteBusy(row, signal).catch(() => null);
         if (signal.aborted) return setApp(row, { phase: "cancelled" });
+        // Same fail-closed gate as this app's install-when-idle (FEAT-12): unknown is busy.
+        const idle =
+          resolveInstallAction({
+            busy: status?.busy ?? null,
+            count: status?.count ?? null,
+            installWhenIdle: true,
+          }) === "install";
         const retryAt = lastAttemptAt === null ? 0 : lastAttemptAt + FLEET_INSTALL_RETRY_MS;
-        if (status === null || status.busy || effects.now() < retryAt) {
+        if (!idle || effects.now() < retryAt) {
           since ??= effects.now();
           setApp(row, { phase: "waiting-idle", count: status?.count ?? null, since });
-          await effects.wait(FLEET_POLL_MS, signal);
+          // Idle but in cooldown: wait out the cooldown; busy: back off.
+          const delay = idle
+            ? Math.max(retryAt - effects.now(), 1)
+            : fleetIdlePollDelayMs(idleReads++);
+          await effects.wait(delay, signal);
           continue;
         }
       }
@@ -283,6 +353,15 @@ export async function runFleetUpdate(input: {
 
   await Promise.all([...[...perMachine.values()].flat(), remotes]);
 
+  let persisted = false;
+  const persist = (state: FleetRunState) => {
+    try {
+      input.persist?.(state);
+    } catch {
+      // Storage full or unavailable: the run itself goes on.
+    }
+  };
+
   // Step 4: this app last, and only if no remote is still on its way back.
   const local = sequence.localInstall;
   if (local && appOf(local.row)?.phase === "prepared") {
@@ -293,8 +372,20 @@ export async function runFleetUpdate(input: {
       setApp(local.row, { phase: "cancelled" });
     } else {
       setApp(local.row, { phase: "installing" });
+      persisted = true;
+      persist(snapshot());
+      let since: number | null = null;
+      // The local step waits for idle itself (FEAT-13); mirror its wait on this app's row.
+      const onLocalState = (state: LocalUpdateStepState) => {
+        if (state.phase === "waiting") {
+          since ??= effects.now();
+          setApp(local.row, { phase: "waiting-idle", count: state.count, since });
+        } else if (appOf(local.row)?.phase !== "installing") {
+          setApp(local.row, { phase: "installing" });
+        }
+      };
       try {
-        const result = await effects.installLocal(mode, signal);
+        const result = await effects.installLocal(modeOf(local.row), signal, onLocalState);
         setApp(local.row, result === "later" ? { phase: "later" } : { phase: "installing" });
       } catch (error) {
         setApp(local.row, { phase: "failed", reason: errorReason(error) });
@@ -315,6 +406,7 @@ export async function runFleetUpdate(input: {
   }
   const final = snapshot();
   input.onState?.(final);
+  if (persisted) persist(final);
   return final;
 }
 

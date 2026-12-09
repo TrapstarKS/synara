@@ -1226,5 +1226,21 @@
   "image_retryPreview": "Reintentar la vista previa de la imagen",
   "appSnapHeroAddedToChat": "Añadido al chat",
   "account_viewPublicProfile": "Ver perfil público",
-  "account_makeYourProfilePublic": "Hacer público tu perfil"
+  "account_makeYourProfilePublic": "Hacer público tu perfil",
+  "updateFleet_resultTitleDone": "Actualizaciones completadas",
+  "updateFleet_resultTitlePartial": "Algunas actualizaciones no terminaron",
+  "updateFleet_resultTitleFailed": "Las actualizaciones no terminaron",
+  "updateFleet_resultUpdated_one": "{{count}} actualizada",
+  "updateFleet_resultUpdated_other": "{{count}} actualizadas",
+  "updateFleet_resultFailed_one": "{{count}} falló",
+  "updateFleet_resultFailed_other": "{{count}} fallaron",
+  "updateFleet_resultNotApplied_one": "{{count}} no se aplicó",
+  "updateFleet_resultNotApplied_other": "{{count}} no se aplicaron",
+  "updateFleet_resultUnconfirmed_one": "{{count}} sin confirmar",
+  "updateFleet_resultUnconfirmed_other": "{{count}} sin confirmar",
+  "updateFleet_resultStopped_one": "{{count}} detenida",
+  "updateFleet_resultStopped_other": "{{count}} detenidas",
+  "updateFleet_resultMachineNotApplied": "{{machine}}: la actualización no se aplicó",
+  "updateFleet_resultThisComputer": "Este equipo",
+  "updateFleet_resultUnknownMachine": "Un equipo"
 }

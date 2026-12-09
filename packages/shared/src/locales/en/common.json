@@ -1233,5 +1233,21 @@
   "video_downloadVideo": "Download video",
   "video_couldNotDownload": "Could not download video",
   "video_downloadTooLarge": "This connection supports video downloads up to {{maxMiB}} MiB.",
-  "video_retryPreview": "Retry video preview"
+  "video_retryPreview": "Retry video preview",
+  "updateFleet_resultTitleDone": "Updates finished",
+  "updateFleet_resultTitlePartial": "Some updates did not finish",
+  "updateFleet_resultTitleFailed": "Updates did not finish",
+  "updateFleet_resultUpdated_one": "{{count}} updated",
+  "updateFleet_resultUpdated_other": "{{count}} updated",
+  "updateFleet_resultFailed_one": "{{count}} failed",
+  "updateFleet_resultFailed_other": "{{count}} failed",
+  "updateFleet_resultNotApplied_one": "{{count}} did not apply",
+  "updateFleet_resultNotApplied_other": "{{count}} did not apply",
+  "updateFleet_resultUnconfirmed_one": "{{count}} not confirmed",
+  "updateFleet_resultUnconfirmed_other": "{{count}} not confirmed",
+  "updateFleet_resultStopped_one": "{{count}} stopped",
+  "updateFleet_resultStopped_other": "{{count}} stopped",
+  "updateFleet_resultMachineNotApplied": "{{machine}}: the update did not apply",
+  "updateFleet_resultThisComputer": "This computer",
+  "updateFleet_resultUnknownMachine": "A machine"
 }

@@ -142,7 +142,12 @@ export function planFleetUpdate(input: {
     }
   }
   if (localRow) rows.push(localRow);
+  return { rows, skipped, ...summarizeFleetRows(rows) };
+}
 
+type FleetPlanTotals = Omit<FleetPlan, "rows" | "skipped">;
+
+function summarizeFleetRows(rows: readonly FleetPlanRow[]): FleetPlanTotals {
   let restartingMachines = 0;
   let runningThreads = 0;
   let resumableThreads = 0;
@@ -155,13 +160,15 @@ export function planFleetUpdate(input: {
     runningThreads += active;
     if (row.machine.inventory?.continuesThreads) resumableThreads += active;
   }
+  return { restartingMachines, runningThreads, resumableThreads, providerUpdateCount };
+}
 
-  return {
-    rows,
-    skipped,
-    restartingMachines,
-    runningThreads,
-    resumableThreads,
-    providerUpdateCount,
-  };
+/**
+ * The plan without the rows the owner left out in the dialog (UPD-36, D-113), with its totals
+ * recomputed. The order is kept, so this app still restarts last.
+ */
+export function excludeFleetMachines(plan: FleetPlan, excluded: ReadonlySet<string>): FleetPlan {
+  if (excluded.size === 0) return plan;
+  const rows = plan.rows.filter((row) => !excluded.has(row.machine.id));
+  return { rows, skipped: plan.skipped, ...summarizeFleetRows(rows) };
 }

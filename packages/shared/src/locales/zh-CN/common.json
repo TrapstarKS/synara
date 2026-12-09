@@ -1226,5 +1226,21 @@
   "image_retryPreview": "重试图片预览",
   "appSnapHeroAddedToChat": "已添加到聊天",
   "account_viewPublicProfile": "查看公开个人资料",
-  "account_makeYourProfilePublic": "公开你的个人资料"
+  "account_makeYourProfilePublic": "公开你的个人资料",
+  "updateFleet_resultTitleDone": "更新已完成",
+  "updateFleet_resultTitlePartial": "部分更新未完成",
+  "updateFleet_resultTitleFailed": "更新未完成",
+  "updateFleet_resultUpdated_one": "{{count}} 台已更新",
+  "updateFleet_resultUpdated_other": "{{count}} 台已更新",
+  "updateFleet_resultFailed_one": "{{count}} 台失败",
+  "updateFleet_resultFailed_other": "{{count}} 台失败",
+  "updateFleet_resultNotApplied_one": "{{count}} 台未生效",
+  "updateFleet_resultNotApplied_other": "{{count}} 台未生效",
+  "updateFleet_resultUnconfirmed_one": "{{count}} 台未确认",
+  "updateFleet_resultUnconfirmed_other": "{{count}} 台未确认",
+  "updateFleet_resultStopped_one": "{{count}} 台已停止",
+  "updateFleet_resultStopped_other": "{{count}} 台已停止",
+  "updateFleet_resultMachineNotApplied": "{{machine}}：更新未生效",
+  "updateFleet_resultThisComputer": "这台电脑",
+  "updateFleet_resultUnknownMachine": "某台电脑"
 }
