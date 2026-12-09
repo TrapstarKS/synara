@@ -5,9 +5,11 @@ import { groupActivityThreadsByComputer } from "../../components/SidebarActivity
 import { EMPTY_ENVIRONMENT_STATE, type EnvironmentState } from "../../storeState";
 import type { Project, SidebarThreadSummary } from "../../types";
 import type { PeerEnvironment } from "./environmentRegistry";
+import { PEER_CONNECTION_STATES } from "./peerConnectionState";
 import {
   parsePeerThreadRoutePath,
   peerActivityRows,
+  peerConnectionStateTone,
   peerScopedThreadId,
   peerThreadRoutePath,
 } from "./peerSidebar";
@@ -194,5 +196,17 @@ describe("peer thread route path", () => {
     expect(parsePeerThreadRoutePath("/t-1")).toBeNull();
     expect(parsePeerThreadRoutePath("/computers/env-a")).toBeNull();
     expect(parsePeerThreadRoutePath("/computers/%E0%A4%A/t")).toBeNull();
+  });
+});
+
+describe("peerConnectionStateTone", () => {
+  it("shows nothing while online and a tone for every other state", () => {
+    expect(peerConnectionStateTone("online")).toBeNull();
+    for (const state of PEER_CONNECTION_STATES.filter((state) => state !== "online")) {
+      expect(peerConnectionStateTone(state)).not.toBeNull();
+    }
+    expect(peerConnectionStateTone("reconnecting")?.pulse).toBe(true);
+    expect(peerConnectionStateTone("offline")?.pulse).toBe(false);
+    expect(peerConnectionStateTone("unauthorized")?.colorClass).toContain("text-red-600");
   });
 });

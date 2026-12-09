@@ -7,6 +7,7 @@ import { type EnvironmentId, ProjectId, ThreadId } from "@synara/contracts";
 import type { AppState } from "../../storeState";
 import type { Project, SidebarThreadSummary } from "../../types";
 import type { PeerEnvironment } from "./environmentRegistry";
+import type { PeerConnectionState } from "./peerConnectionState";
 
 /** Where a scoped peer row points: the owning computer and its own thread id. */
 export interface PeerActivityRow {
@@ -94,4 +95,45 @@ export function peerActivityRows(input: {
     }
   }
   return { threads, projectById, peerById };
+}
+
+/** Colours of a paired computer's connection state, in the thread status pills' palette. */
+export interface PeerConnectionTone {
+  readonly colorClass: string;
+  readonly dotClass: string;
+  readonly pulse: boolean;
+}
+
+/**
+ * How a computer group shows its peer's state. Online shows nothing; a link in progress
+ * pulses like "Connecting"; a refusal reads as an error; offline and removed stay muted.
+ */
+export function peerConnectionStateTone(state: PeerConnectionState): PeerConnectionTone | null {
+  switch (state) {
+    case "online":
+      return null;
+    case "connecting":
+    case "reconnecting":
+      return {
+        colorClass: "text-sky-600 dark:text-sky-300/80",
+        dotClass: "bg-sky-500 dark:bg-sky-300/80",
+        pulse: true,
+      };
+    case "unauthorized":
+    case "expired":
+    case "incompatible":
+    case "identity-mismatch":
+      return {
+        colorClass: "text-red-600 dark:text-red-300/90",
+        dotClass: "bg-red-500 dark:bg-red-300/90",
+        pulse: false,
+      };
+    case "offline":
+    case "removed":
+      return {
+        colorClass: "text-muted-foreground",
+        dotClass: "bg-muted-foreground/60",
+        pulse: false,
+      };
+  }
 }
