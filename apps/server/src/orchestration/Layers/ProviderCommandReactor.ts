@@ -65,6 +65,7 @@ import {
   TurnId,
   CLAUDE_AUTO_MODEL_SLUG,
   ClaudeDefaultAutoCompactWindow,
+  type ClaudeAutoSubagentRouting,
   ModelAutoRoutedPayload,
   type ServerProviderUsageSnapshot,
 } from "@synara/contracts";
@@ -218,7 +219,7 @@ import { diagnosticIssueReason } from "@synara/shared/diagnosticIssue";
 import { reportBetaOperationalIssue } from "../../betaOperationalIssue.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
 import { listProviderUsage, providerUsageRecoveryBindingKey } from "../../providerUsage/index.ts";
-import { resolveClaudeAutoPool } from "../../provider/claudeAutoPool.ts";
+import { resolveClaudeAutoPool, type ClaudeAutoPool } from "../../provider/claudeAutoPool.ts";
 import {
   classifyClaudeAutoDecision,
   type ClaudeAutoClassifiedDecision,
@@ -1395,6 +1396,8 @@ const make = Effect.gen(function* () {
       const activity = activities[index]!;
       if (activity.kind !== "model.auto-routed") continue;
       const payload = Schema.decodeUnknownOption(ModelAutoRoutedPayload)(activity.payload);
+      // A subagent decision (MOD-20) is not the parent's sticky model.
+      if (Option.isSome(payload) && payload.value.role === "subagent") continue;
       if (Option.isSome(payload)) {
         restored = {
           slot: payload.value.slot,
@@ -1421,6 +1424,64 @@ const make = Effect.gen(function* () {
             : "main",
       ),
       Effect.catch(() => Effect.succeed<ModelAutoRoutedPayload["role"]>("main")),
+    );
+  const claudeAutoCompactWindow = (
+    selection: Extract<ModelSelection, { provider: "claudeAgent" }>,
+    settings: { readonly claudeDefaultAutoCompactWindow: ClaudeDefaultAutoCompactWindow },
+  ): ClaudeDefaultAutoCompactWindow => {
+    const window = selection.options?.autoCompactWindow;
+    return Schema.is(ClaudeDefaultAutoCompactWindow)(window)
+      ? window
+      : settings.claudeDefaultAutoCompactWindow;
+  };
+  // The validated pool a Claude turn hands its adapter so Agent tool launches
+  // (`worker-auto`, or unpinned launches under an Auto parent) route inside it
+  // (MOD-20). An empty pool sends nothing: the adapter then refuses `worker-auto`.
+  const toClaudeAutoSubagentRouting = (input: {
+    readonly pool: ClaudeAutoPool;
+    readonly reservePercent: number;
+    readonly autoCompactWindow: ClaudeDefaultAutoCompactWindow;
+    readonly parentAuto: boolean;
+  }): ClaudeAutoSubagentRouting | undefined =>
+    input.pool.slots.length === 0
+      ? undefined
+      : {
+          parentAuto: input.parentAuto,
+          slots: input.pool.slots.map(({ slot, model, effort, maxEffort }) => ({
+            slot,
+            model,
+            effort,
+            maxEffort,
+          })),
+          usage: input.pool.usage,
+          reservePercent: input.reservePercent,
+          autoCompactWindow: input.autoCompactWindow,
+        };
+  // A Claude turn that is not in Auto still lets `worker-auto` route. Runs
+  // beside session startup; a slow or failed lookup only disables that routing.
+  const resolveClaudeSubagentRouting = (
+    selection: Extract<ModelSelection, { provider: "claudeAgent" }>,
+  ): Effect.Effect<ClaudeAutoSubagentRouting | undefined> =>
+    Effect.gen(function* () {
+      const settings = yield* serverSettings.getSettings;
+      const instanceId = selection.instanceId ?? "claudeAgent";
+      const pool = yield* resolveClaudeAutoPool({
+        instanceId,
+        settings,
+        statuses: yield* providerHealth.getStatuses,
+        discovery: providerDiscovery,
+        usageSnapshot: yield* readClaudeAutoUsage(instanceId),
+      });
+      return toClaudeAutoSubagentRouting({
+        pool,
+        reservePercent: settings.providers.claudeAgent.autoRouting.reservePercent,
+        autoCompactWindow: claudeAutoCompactWindow(selection, settings),
+        parentAuto: false,
+      });
+    }).pipe(
+      Effect.timeoutOption("2 seconds"),
+      Effect.map(Option.getOrUndefined),
+      Effect.catch(() => Effect.succeed(undefined)),
     );
   /**
    * Resolve one Claude Auto turn to a concrete selection from the validated pool
@@ -1529,14 +1590,12 @@ const make = Effect.gen(function* () {
       model: decision.model,
       options: { ...options, effort: decision.effort },
     };
-    const window = input.selection.options?.autoCompactWindow;
+    const autoCompactWindow = claudeAutoCompactWindow(input.selection, settings);
     const payload: ModelAutoRoutedPayload = {
       slot: decision.slot,
       model: decision.model,
       effort: decision.effort,
-      autoCompactWindow: Schema.is(ClaudeDefaultAutoCompactWindow)(window)
-        ? window
-        : settings.claudeDefaultAutoCompactWindow,
+      autoCompactWindow,
       reasons: decision.reasons,
       source: decision.source,
       confidence: decision.confidence,
@@ -1562,7 +1621,15 @@ const make = Effect.gen(function* () {
       },
       createdAt: input.createdAt,
     });
-    return concrete;
+    return {
+      selection: concrete,
+      subagents: toClaudeAutoSubagentRouting({
+        pool,
+        reservePercent: settings.providers.claudeAgent.autoRouting.reservePercent,
+        autoCompactWindow,
+        parentAuto: true,
+      }),
+    };
   });
   const threadSessionComputerControl = new Map<string, boolean>();
   // `--chrome` is spawn-fixed, so a Claude in Chrome toggle restarts (and
@@ -4521,14 +4588,14 @@ const make = Effect.gen(function* () {
     // Claude Auto resolves to a concrete slot model before any session starts. A
     // steer rides the live turn, so it keeps the model that turn already runs.
     const requestedTurnSelection = input.modelSelection ?? thread.modelSelection;
-    const claudeAutoSelection =
+    const claudeAutoRoute =
       requestedTurnSelection.provider === "claudeAgent" &&
       requestedTurnSelection.model === CLAUDE_AUTO_MODEL_SLUG &&
       !antigravitySteer
         ? input.dispatchMode === "steer" &&
           spawnedSelection?.provider === "claudeAgent" &&
           spawnedSelection.model !== CLAUDE_AUTO_MODEL_SLUG
-          ? spawnedSelection
+          ? { selection: spawnedSelection, subagents: undefined }
           : yield* routeClaudeAutoSelection({
               thread,
               selection: requestedTurnSelection,
@@ -4537,6 +4604,16 @@ const make = Effect.gen(function* () {
               planMode: (input.interactionMode ?? thread.interactionMode) === "plan",
               createdAt: input.createdAt,
             })
+        : undefined;
+    const claudeAutoSelection = claudeAutoRoute?.selection;
+    // MOD-20: a Claude turn outside Auto resolves the subagent pool while its
+    // session starts; a steer keeps the context its live turn already has.
+    const claudeSubagentRoutingFiber =
+      claudeAutoRoute === undefined &&
+      requestedTurnSelection.provider === "claudeAgent" &&
+      !antigravitySteer &&
+      input.dispatchMode !== "steer"
+        ? yield* Effect.forkChild(resolveClaudeSubagentRouting(requestedTurnSelection))
         : undefined;
     const turnModelSelection = claudeAutoSelection ?? input.modelSelection;
     const sessionModelSelection =
@@ -5115,6 +5192,11 @@ const make = Effect.gen(function* () {
             }
           : requestedModelSelection
         : requestedModelSelection;
+    const claudeAutoSubagents =
+      selectedProvider === "claudeAgent"
+        ? (claudeAutoRoute?.subagents ??
+          (claudeSubagentRoutingFiber ? yield* Fiber.join(claudeSubagentRoutingFiber) : undefined))
+        : undefined;
     const providerTurnInput = {
       threadId: input.threadId,
       ...(normalizedAttachments.length > 0 ? { attachments: normalizedAttachments } : {}),
@@ -5123,6 +5205,7 @@ const make = Effect.gen(function* () {
       ...(modelForTurn !== undefined && !antigravitySteer ? { modelSelection: modelForTurn } : {}),
       ...(input.interactionMode !== undefined ? { interactionMode: input.interactionMode } : {}),
       ...(trapFastMode ? { trapFastMode: true } : {}),
+      ...(claudeAutoSubagents ? { claudeAutoSubagents } : {}),
     };
     // Baseline capture may time out, but provider execution must never bypass
     // an Undo that still owns this checkout. Keep the activation wait outside

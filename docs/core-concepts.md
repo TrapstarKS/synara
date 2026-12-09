@@ -501,7 +501,10 @@ Synara supplies the shared workspace around it:
 - Handoffs and orchestration
 
 Each task owns a provider session. Available models and controls can differ because Synara discovers
-capabilities from the installed runtime and account.
+capabilities from the installed runtime and account. Claude also offers an **Auto** model that
+picks the model and effort per turn, and a per-model auto-compact window; see
+[Claude Auto model](providers.md#claude-auto-model) and
+[per-model windows](providers.md#claude-auto-compact-window-per-model).
 
 Provider quota warnings live under **Environment → Usage**, on the active account's row. Approaching
 limits update that row and mark the Environment toggle. Editor and embedded chats keep the composer
