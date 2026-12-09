@@ -1472,6 +1472,16 @@ const makeProjectAgentRepository = Effect.gen(function* () {
           ),
         ),
       ),
+    recordInboxDeliveryFailure: (input) =>
+      sql<{ readonly attempts: number }>`
+        UPDATE project_agent_event_inbox
+        SET delivery_attempts = delivery_attempts + 1
+        WHERE project_id = ${input.projectId} AND inbox_id = ${input.inboxId}
+        RETURNING delivery_attempts AS attempts
+      `.pipe(
+        Effect.mapError(toPersistenceSqlError("ProjectAgentRepository.recordInboxDeliveryFailure")),
+        Effect.map((rows) => rows[0]?.attempts ?? 0),
+      ),
     getInboxEvent: (input) =>
       sql<Record<string, unknown>>`
         SELECT
