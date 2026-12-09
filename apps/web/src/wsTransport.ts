@@ -42,6 +42,7 @@ import {
   WsBootstrapRpcGroup,
   WsDeviceRpcGroup,
   WsComputerRpcGroup,
+  WsExternalCliSessionRpcGroup,
   WS_METHODS,
   WsCompatibilityError,
   WsFeatureRpcGroup,
@@ -306,7 +307,8 @@ const makeRpcClient = RpcClient.make(
   WsFeatureRpcGroup.merge(WsDeviceRpcGroup)
     .merge(WsComputerRpcGroup)
     .merge(WsProjectAgentRpcGroup)
-    .merge(WsSecretRequestRpcGroup),
+    .merge(WsSecretRequestRpcGroup)
+    .merge(WsExternalCliSessionRpcGroup),
 );
 const makeBootstrapRpcClient = RpcClient.make(WsBootstrapRpcGroup);
 const REQUEST_TIMEOUT_MS = 60_000;

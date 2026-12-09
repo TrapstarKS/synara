@@ -92,10 +92,12 @@ import {
   TodoUpdateInput,
 } from "./todo";
 import {
+  ExternalCliSessionImportInput,
   ExternalCliSessionListInput,
   ExternalCliSessionListResult,
   ExternalCliSessionStreamEvent,
 } from "./externalCliSession";
+import { ImportProjectResult } from "./projectImport";
 import {
   SecretRequestCancelInput,
   SecretRequestFulfillInput,
@@ -2370,6 +2372,12 @@ export const WsSubscribeExternalCliSessionsRpc = Rpc.make(WS_METHODS.subscribeEx
   stream: true,
 });
 
+export const WsExternalCliSessionsImportRpc = Rpc.make(WS_METHODS.externalCliSessionsImport, {
+  payload: ExternalCliSessionImportInput,
+  success: ImportProjectResult,
+  error: WsRpcError,
+});
+
 // Served via WsSecretRequestRpcGroup (below), owner-only on the server.
 export const WsSecretRequestFulfillRpc = Rpc.make(WS_METHODS.secretRequestFulfill, {
   payload: SecretRequestFulfillInput,
@@ -2394,6 +2402,7 @@ export const WsSubscribeSecretRequestEventsRpc = Rpc.make(WS_METHODS.subscribeSe
 export const WsExternalCliSessionRpcGroup = RpcGroup.make(
   WsExternalCliSessionsListRpc,
   WsSubscribeExternalCliSessionsRpc,
+  WsExternalCliSessionsImportRpc,
 );
 
 export const WsProjectAgentGetOverviewRpc = Rpc.make(WS_METHODS.projectAgentGetOverview, {

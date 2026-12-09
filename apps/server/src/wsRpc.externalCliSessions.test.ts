@@ -10,6 +10,7 @@ import { makeExternalCliSessionScanner } from "./provider/externalCliSessions/sc
 import { CurrentWsSessionRole } from "./wsConnectionSessions";
 import {
   type ExternalCliSessionsDeps,
+  importExternalCliSession,
   listExternalCliSessions,
   streamExternalCliSessions,
 } from "./wsOwnerOnly";
@@ -98,6 +99,28 @@ describe("external CLI sessions RPC", () => {
       Stream.runCollect(Stream.take(streamExternalCliSessions(deps(true)), 1)),
     );
     expect(first).toEqual({ type: "snapshot", sessions });
+  });
+
+  it("import refuses an invalid id and the client role, and resolves a listed id", async () => {
+    const importSession = vi.fn(() =>
+      Effect.succeed({ projectId: "p", threadId: "t", status: "imported" } as never),
+    );
+    const enabled = deps(true);
+    await expect(
+      as("owner")(importExternalCliSession(enabled, "f".repeat(64), importSession)),
+    ).rejects.toThrow("no longer listed");
+    await expect(
+      as("owner")(importExternalCliSession(deps(false), "f".repeat(64), importSession)),
+    ).rejects.toThrow("turned off");
+    const { sessions } = await as("owner")(listExternalCliSessions(enabled));
+    const id = sessions[0]!.id;
+    await expect(
+      as("client")(importExternalCliSession(enabled, id, importSession)),
+    ).rejects.toThrow("Owner authorization is required");
+    expect(importSession).not.toHaveBeenCalled();
+
+    await as("owner")(importExternalCliSession(enabled, id, importSession));
+    expect(importSession).toHaveBeenCalledWith({ provider: "claude", nativeId: "live" });
   });
 
   it("only the owner may turn the setting on", async () => {

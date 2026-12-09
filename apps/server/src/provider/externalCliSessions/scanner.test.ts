@@ -11,6 +11,7 @@ import type { TranscriptRoot } from "../../transcriptUsage";
 import {
   lastEventOfTail,
   makeExternalCliSessionScanner,
+  nativeSessionId,
   ownedSessionIdsFromBindings,
   TAIL_BYTES,
 } from "./scanner";
@@ -160,5 +161,18 @@ describe("lastEventOfTail", () => {
       at: Date.parse(at),
     });
     expect(TAIL_BYTES).toBe(64 * 1024);
+  });
+});
+
+describe("nativeSessionId", () => {
+  it("takes the Claude stem and the Codex thread UUID from the file name", () => {
+    expect(nativeSessionId("claude", "/x/-home-app/abc-123.jsonl")).toBe("abc-123");
+    expect(
+      nativeSessionId(
+        "codex",
+        "/x/2026/12/08/rollout-2026-12-08T10-00-00-0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b.jsonl",
+      ),
+    ).toBe("0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b");
+    expect(nativeSessionId("codex", "/x/rollout-no-id.jsonl")).toBeUndefined();
   });
 });

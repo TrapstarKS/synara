@@ -62,7 +62,7 @@ import {
   AutomationUpdateInput,
 } from "./automation";
 import { TodoCreateInput, TodoDeleteInput, TodoStreamEvent, TodoUpdateInput } from "./todo";
-import { ExternalCliSessionListInput } from "./externalCliSession";
+import { ExternalCliSessionImportInput, ExternalCliSessionListInput } from "./externalCliSession";
 import {
   SecretRequestCancelInput,
   SecretRequestFulfillInput,
@@ -572,6 +572,7 @@ export const WS_METHODS = {
   // External CLI sessions (metadata only, #101)
   externalCliSessionsList: "externalCliSessions.list",
   subscribeExternalCliSessions: "externalCliSessions.subscribe",
+  externalCliSessionsImport: "externalCliSessions.import",
 
   // Secret requests (the value only travels in fulfill, never in events)
   secretRequestFulfill: "secretRequest.fulfill",
@@ -951,6 +952,7 @@ const WebSocketRequestBody = Schema.Union([
   tagRequestBody(WS_METHODS.subscribeTodoEvents, Schema.Struct({})),
   tagRequestBody(WS_METHODS.externalCliSessionsList, ExternalCliSessionListInput),
   tagRequestBody(WS_METHODS.subscribeExternalCliSessions, ExternalCliSessionListInput),
+  tagRequestBody(WS_METHODS.externalCliSessionsImport, ExternalCliSessionImportInput),
   // Secret request methods
   tagRequestBody(WS_METHODS.secretRequestFulfill, SecretRequestFulfillInput),
   tagRequestBody(WS_METHODS.secretRequestCancel, SecretRequestCancelInput),

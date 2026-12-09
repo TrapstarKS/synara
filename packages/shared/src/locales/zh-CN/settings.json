@@ -1385,5 +1385,16 @@
   "externalCliSessions": "Claude Code 和 Codex 会话",
   "externalCliSessionsDescription": "显示此电脑上在 Synara 之外运行的 Claude Code 和 Codex CLI 会话。Synara 只读取每个会话最新事件的时间和类型及其文件夹名称，从不读取提示词或回复。只有你能看到，已配对的设备看不到。默认关闭。",
   "externalCliSessions2": "Claude Code 和 Codex 会话",
-  "showExternalCliSessions": "显示在 Synara 之外运行的 Claude Code 和 Codex 会话"
+  "showExternalCliSessions": "显示在 Synara 之外运行的 Claude Code 和 Codex 会话",
+  "externalCliSessionsOff": "已关闭。在“隐私”中开启 Claude Code 和 Codex 会话后即可在此查看。",
+  "externalCliSessionsOpenPrivacy": "打开隐私设置",
+  "externalCliSessionsEmpty": "没有在 Synara 之外运行的 Claude Code 或 Codex 会话。",
+  "externalCliSessionsLoadFailed": "无法加载会话。",
+  "externalCliSessionWorking": "工作中",
+  "externalCliSessionDone": "已完成",
+  "externalCliSessionNoFolder": "未知文件夹",
+  "externalCliSessionImport": "导入为对话",
+  "externalCliSessionImported": "已导入为对话",
+  "externalCliSessionAlreadyImported": "已导入过",
+  "externalCliSessionImportFailed": "无法导入该会话"
 }
