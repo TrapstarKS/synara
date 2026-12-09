@@ -192,6 +192,7 @@ import Migration0148 from "./Migrations/148_PullRequestWatchAutoArchive.ts";
 import Migration0149 from "./Migrations/149_AgentGatewayNotices.ts";
 import Migration0150 from "./Migrations/150_ProjectAgentDeliveryAttempts.ts";
 import Migration0151 from "./Migrations/151_BackfillClaudeNativeSubagentEffortModelUpdate.ts";
+import ProjectionThreadsTrapFastModeMigration from "./Migrations/152_ProjectionThreadsTrapFastMode.ts";
 
 /**
  * Migration loader with all migrations defined inline.
@@ -390,6 +391,7 @@ export const migrationEntries = [
   [168, "AgentGatewayNotices", Migration0149],
   [169, "ProjectAgentDeliveryAttempts", Migration0150],
   [170, "BackfillClaudeNativeSubagentEffortModelUpdate", Migration0151],
+  [171, "ProjectionThreadsTrapFastMode", ProjectionThreadsTrapFastModeMigration],
 ] as const;
 
 export const makeMigrationLoader = (throughId?: number) =>
