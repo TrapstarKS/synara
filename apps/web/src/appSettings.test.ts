@@ -192,6 +192,24 @@ describe("claude per-model settings", () => {
   });
 });
 
+describe("claude auto routing settings", () => {
+  it("auto routing defaults and patch round-trip", () => {
+    const routing = Schema.decodeSync(AppSettingsSchema)({}).claudeAutoRouting;
+    expect(routing.slots.heavy).toEqual({
+      model: "claude-opus-5-5",
+      effort: "high",
+      maxEffort: "xhigh",
+    });
+    expect(routing.reservePercent).toBe(20);
+    expect(routing.classifier).toBe(false);
+    const next = { ...routing, reservePercent: 30, classifier: true };
+    expect(
+      appSettingsPatchToServerSettingsPatch({ claudeAutoRouting: next }).providers?.claudeAgent
+        ?.autoRouting,
+    ).toEqual(next);
+  });
+});
+
 describe("source control writing settings", () => {
   it("defaults old settings to repository conventions and saves both preferences to the server", () => {
     const settings = Schema.decodeSync(AppSettingsSchema)({});

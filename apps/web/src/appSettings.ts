@@ -30,6 +30,7 @@ import {
   ArchivedThreadDeleteDays,
   ClaudeDefaultAutoCompactWindow,
   ClaudeModelSettings,
+  ClaudeAutoRoutingSettings,
   SourceControlWritingStyle,
   SourceControlCustomInstructions,
   type ProviderStartOptions,
@@ -301,6 +302,11 @@ const BUILT_IN_MODEL_SLUGS_BY_PROVIDER: Record<ProviderKind, ReadonlySet<string>
   omp: new Set(getModelOptions("omp").map((option) => option.slug)),
 };
 
+// D-163 slot defaults, decoded from the contract so the web and server agree.
+export const DEFAULT_CLAUDE_AUTO_ROUTING: ClaudeAutoRoutingSettings = Schema.decodeSync(
+  ClaudeAutoRoutingSettings,
+)({});
+
 const withDefaults =
   <
     S extends Schema.Top & Schema.WithoutConstructorDefault,
@@ -514,6 +520,10 @@ export const AppSettingsSchema = Schema.Struct({
   // Server-backed: per-model Claude settings keyed by canonical slug (auto-compact window).
   claudeModelSettings: Schema.Record(Schema.String, ClaudeModelSettings).pipe(
     withDefaults((): Record<string, ClaudeModelSettings> => ({})),
+  ),
+  // Server-backed: slots, usage reserve and classifier for the Claude "Auto" model.
+  claudeAutoRouting: ClaudeAutoRoutingSettings.pipe(
+    withDefaults(() => DEFAULT_CLAUDE_AUTO_ROUTING),
   ),
   // Server-backed: archive a chat once all of its linked PRs are merged or closed.
   threadAutoArchiveOnPullRequestClose: Schema.Boolean.pipe(withDefaults(() => false)),
@@ -1754,6 +1764,7 @@ export function serverSettingsToAppSettings(settings: ServerSettingsView): Parti
     claudeConfirmColdCacheResume: settings.providers.claudeAgent.confirmColdCacheResume,
     claudeHomePath: settings.providers.claudeAgent.homePath,
     claudeModelSettings: settings.providers.claudeAgent.modelSettings,
+    claudeAutoRouting: settings.providers.claudeAgent.autoRouting,
     codexBinaryPath: settings.providers.codex.binaryPath,
     codexHomePath: settings.providers.codex.homePath,
     codexAccounts: settings.providers.codex.accounts,
@@ -2038,6 +2049,7 @@ export function appSettingsPatchToServerSettingsPatch(
     hasOwn(patch, "claudeConfirmColdCacheResume") ||
     hasOwn(patch, "claudeHomePath") ||
     hasOwn(patch, "claudeModelSettings") ||
+    hasOwn(patch, "claudeAutoRouting") ||
     hasOwn(patch, "customClaudeModels")
   ) {
     providers.claudeAgent = {
@@ -2059,6 +2071,9 @@ export function appSettingsPatchToServerSettingsPatch(
               currentSettings?.providers.claudeAgent.modelSettings ?? {},
             ),
           }
+        : {}),
+      ...(hasOwn(patch, "claudeAutoRouting") && patch.claudeAutoRouting
+        ? { autoRouting: patch.claudeAutoRouting }
         : {}),
       ...(hasOwn(patch, "customClaudeModels")
         ? { customModels: patch.customClaudeModels ?? [] }

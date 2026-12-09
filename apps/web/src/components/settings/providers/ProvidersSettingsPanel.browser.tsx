@@ -503,3 +503,92 @@ describe("per-model auto-compact", () => {
     });
   });
 });
+
+describe("claude auto mode", () => {
+  async function openClaude(settings: Partial<AppSettings> = {}) {
+    const updateSettings = vi.fn();
+    await render(
+      <ProvidersSettingsPanel
+        {...props}
+        settings={{ ...props.settings, ...settings }}
+        updateSettings={updateSettings}
+      />,
+    );
+    await agentOptions("Claude").click();
+    return updateSettings;
+  }
+  const control = (name: string) => page.getByRole("combobox", { name, exact: true });
+
+  it("auto slots save model and effort", async () => {
+    const updateSettings = vi.fn();
+    const routing = defaults.claudeAutoRouting;
+    const view = (claudeAutoRouting: AppSettings["claudeAutoRouting"]) => (
+      <ProvidersSettingsPanel
+        {...props}
+        settings={{ ...props.settings, claudeAutoRouting }}
+        updateSettings={updateSettings}
+      />
+    );
+    const screen = await render(view(routing));
+    await agentOptions("Claude").click();
+    await control("Light slot model").click();
+    await page.getByRole("option", { name: "Opus 5.5", exact: true }).click();
+    const saved = {
+      ...routing,
+      slots: {
+        ...routing.slots,
+        light: { model: "claude-opus-5-5", effort: "low", maxEffort: "medium" },
+      },
+    } as const;
+    expect(updateSettings).toHaveBeenLastCalledWith({ claudeAutoRouting: saved });
+
+    // The saved value comes back; raising the minimum lifts the cap with it.
+    await screen.rerender(view(saved));
+    await expect.element(control("Light slot model")).toHaveTextContent("Opus 5.5");
+    await expect.element(control("Light slot effort cap")).toHaveTextContent("Medium");
+    await control("Light slot minimum effort").click();
+    await page.getByRole("option", { name: "High", exact: true }).click();
+    expect(updateSettings).toHaveBeenLastCalledWith({
+      claudeAutoRouting: {
+        ...saved,
+        slots: {
+          ...saved.slots,
+          light: { model: "claude-opus-5-5", effort: "high", maxEffort: "high" },
+        },
+      },
+    });
+  });
+
+  it("missing slot model shows unavailable", async () => {
+    const updateSettings = await openClaude({
+      claudeAutoRouting: {
+        ...defaults.claudeAutoRouting,
+        slots: {
+          ...defaults.claudeAutoRouting.slots,
+          heavy: { model: "claude-gone-1", effort: "high", maxEffort: "xhigh" },
+        },
+      },
+    });
+    await expect
+      .element(control("Heavy slot model"))
+      .toHaveTextContent("claude-gone-1 (unavailable)");
+    await page.getByRole("button", { name: "Reset Heavy slot model to default" }).click();
+    expect(updateSettings).toHaveBeenLastCalledWith({
+      claudeAutoRouting: defaults.claudeAutoRouting,
+    });
+    // Haiku takes no effort, so its slot shows no effort controls.
+    expect(
+      page.getByRole("combobox", { name: "Light slot minimum effort" }).elements(),
+    ).toHaveLength(0);
+  });
+
+  it("effort cap excludes max", async () => {
+    await openClaude();
+    await control("Heavy slot effort cap").click();
+    await expect
+      .element(page.getByRole("option", { name: "Extra High", exact: true }))
+      .toBeVisible();
+    expect(page.getByRole("option", { name: "Max", exact: true }).elements()).toHaveLength(0);
+    expect(page.getByRole("option", { name: /ultra/iu }).elements()).toHaveLength(0);
+  });
+});

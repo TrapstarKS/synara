@@ -42,6 +42,7 @@ import { DisclosureChevron } from "../../ui/DisclosureChevron";
 import { IconButton } from "../../ui/icon-button";
 import { Switch } from "../../ui/switch";
 import { ChatGptConnectorSetup } from "../ChatGptConnectorSetup";
+import { ClaudeAutoModeSettings } from "./ClaudeAutoModeSettings";
 import { ClaudeModelAutoCompactSettings } from "./ClaudeModelAutoCompactSettings";
 import { ProviderDocsLinks } from "./ProviderDocsLinks";
 import { ProviderInstallFieldControl } from "./ProviderInstallFieldControl";
@@ -311,6 +312,12 @@ export function ProviderAgentRow(props: {
               ))}
             {provider === "claudeAgent" ? (
               <ClaudeModelAutoCompactSettings
+                settings={props.settings}
+                updateSettings={props.updateSettings}
+              />
+            ) : null}
+            {provider === "claudeAgent" ? (
+              <ClaudeAutoModeSettings
                 settings={props.settings}
                 updateSettings={props.updateSettings}
               />
