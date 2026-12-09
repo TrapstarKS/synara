@@ -10,7 +10,8 @@ import {
 } from "@synara/shared/externalMcpToolAccess";
 import { normalizeHostedWorkspaceOrigin } from "@synara/shared/hostedWorkspace";
 
-// D1: least privilege. No tasks:write, automations:*, runtime:* or computer:control.
+// D1: least privilege, reads only. No tasks:write, automations:*, runtime:*, computer:control,
+// memory:write (D6) or events:ack.
 // BOT-115 widens it only with the bindings' union, and only while caller identity is required.
 const CAPABILITIES = [
   "projects:read",
@@ -18,6 +19,11 @@ const CAPABILITIES = [
   "tasks:read",
   "tasks:read-project",
   "tasks:wait",
+  "activity:read",
+  "changes:read",
+  "memory:read",
+  "library:read",
+  "instructions:read",
 ] as const satisfies readonly ExternalMcpCapability[];
 const ID = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
 const KNOWN_CAPABILITIES = new Set<string>(ExternalMcpCapability.literals);

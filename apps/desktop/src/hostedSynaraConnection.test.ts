@@ -5,6 +5,19 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { EXTERNAL_MCP_TOOL_POLICY_VERSION } from "@synara/shared/externalMcpToolAccess";
 import { HostedSynaraConnection } from "./hostedSynaraConnection";
 
+// D1 (BOT-02, BOT-20): reads only; no tasks:write, automations:*, runtime:*, memory:write.
+const D1 = [
+  "projects:read",
+  "tasks:create",
+  "tasks:read",
+  "tasks:read-project",
+  "tasks:wait",
+  "activity:read",
+  "changes:read",
+  "memory:read",
+  "library:read",
+  "instructions:read",
+];
 const origin = "https://workspace.example";
 const orgId = "11111111-2222-4333-8444-555555555555";
 const connectorId = "22222222-2222-4333-8444-555555555555";
@@ -124,13 +137,7 @@ describe("HostedSynaraConnection", () => {
     const state = await h.connection.connect({ url: origin });
     expect(state.status).toBe("connected");
     const integration = h.local.mock.calls.find(([path]) => path.endsWith("/integrations"))![1];
-    expect(integration.capabilities).toEqual([
-      "projects:read",
-      "tasks:create",
-      "tasks:read",
-      "tasks:read-project",
-      "tasks:wait",
-    ]);
+    expect(integration.capabilities).toEqual(D1);
     const paired = h.local.mock.calls.find(([path]) => path.endsWith("/pair"))![1];
     expect(paired.credential).toMatch(/^syn_mcp_v1_[\w-]{43}$/);
     const registration = h.hosted.mock.calls.find(
@@ -309,6 +316,23 @@ describe("HostedSynaraConnection", () => {
     expect(h.servers).toHaveLength(1);
   });
 
+  it("reapplies a connection saved under the previous policy version", async () => {
+    const h = await harness();
+    await h.connection.connect({ url: origin });
+    const saved = JSON.parse(await FS.readFile(h.file, "utf8"));
+    await FS.writeFile(
+      h.file,
+      JSON.stringify({ ...saved, policyVersion: EXTERNAL_MCP_TOOL_POLICY_VERSION - 1 }),
+    );
+    expect(await h.connection.reconcilePolicy()).toMatchObject({
+      status: "connected",
+      integrationId: "mcp_int_test_1",
+      policyVersion: EXTERNAL_MCP_TOOL_POLICY_VERSION,
+    });
+    expect(h.integrations[0].revokedAt).toBeTruthy();
+    expect(h.integrations[1].revokedAt).toBeNull();
+  });
+
   it("recreates an old saved connection on connect", async () => {
     const h = await harness();
     await h.connection.connect({ url: origin });
@@ -334,13 +358,7 @@ describe("HostedSynaraConnection", () => {
     expect(await h.connection.getState()).toMatchObject({
       status: "connected",
       policyVersion: EXTERNAL_MCP_TOOL_POLICY_VERSION,
-      capabilities: [
-        "projects:read",
-        "tasks:create",
-        "tasks:read",
-        "tasks:read-project",
-        "tasks:wait",
-      ],
+      capabilities: D1,
       projects: [{ projectId: "project-a", title: "Title project-a" }],
     });
   });
@@ -401,7 +419,6 @@ describe("HostedSynaraConnection", () => {
   });
 
   describe("capabilities conditioned on required caller identity (BOT-115)", () => {
-    const D1 = ["projects:read", "tasks:create", "tasks:read", "tasks:read-project", "tasks:wait"];
     const bcb = { callerRequired: true, unionCapabilities: ["tasks:write", "runtime:local"] };
     const created = (h: Awaited<ReturnType<typeof harness>>) =>
       h.local.mock.calls
