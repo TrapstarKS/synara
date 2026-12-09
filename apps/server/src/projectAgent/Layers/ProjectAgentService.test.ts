@@ -61,7 +61,7 @@ import { ProviderService } from "../../provider/Services/ProviderService.ts";
 import { ProjectionThreadSessionRepository } from "../../persistence/Services/ProjectionThreadSessions.ts";
 import type { ProviderSession } from "@synara/contracts";
 import { ProjectAgentService } from "../Services/ProjectAgentService.ts";
-import { ProjectAgentServiceLive } from "./ProjectAgentService.ts";
+import { PROJECT_AGENT_BOOT_ID, ProjectAgentServiceLive } from "./ProjectAgentService.ts";
 
 const groupId = ProjectId.makeUnsafe("project-group-1");
 const groupId2 = ProjectId.makeUnsafe("project-group-2");
@@ -208,7 +208,7 @@ function makeTestLayer(options?: {
   }> = [];
   const automationDeletes: string[] = [];
   const runNowCalls: string[] = [];
-  const automationRuns: Array<{ readonly id: string }> = [];
+  const automationRuns: Array<{ readonly id: string; readonly createdAt?: string }> = [];
   const digestGenerationInputs: unknown[] = [];
   let failFirstImport = options?.failFirstImport === true;
   let shellBatchCalls = 0;
@@ -1983,6 +1983,127 @@ it.effect("adopts the run behind a young claim instead of double-dispatching", (
     const stillFrozen = yield* repository.getCursor(groupId);
     assert.equal(stillFrozen.coordinatorBusy, true);
     assert.equal(stillFrozen.frozenToInboxId, "inbox-claim-2");
+  }).pipe(Effect.provide(harness.layer));
+});
+
+it.effect("a crashed wake claim is reclaimed on boot", () => {
+  const harness = makeTestLayer();
+  return Effect.gen(function* () {
+    const service = yield* ProjectAgentService;
+    const repository = yield* ProjectAgentRepository;
+    yield* configureTestGroup(service, "req-bootclaim-setup");
+    yield* seedInbox(repository, "inbox-boot-1", "boot-1", "2026-09-20T00:03:00.000Z");
+    const receiptId = wakeReceiptRequestId({
+      projectId: groupId,
+      fromInboxId: "inbox-boot-1",
+      toInboxId: "inbox-boot-1",
+    });
+    // A previous process claimed the range and crashed before runNow. The
+    // claim is young, but its boot is gone: waiting out the TTL would leave
+    // the coordinator stuck, so the boot reconcile re-dispatches at once.
+    const claimedAt = new Date().toISOString();
+    yield* repository.saveReceipt({
+      requestId: `${receiptId}:claim`,
+      projectId: groupId,
+      operation: "wake-claim",
+      resultJson: JSON.stringify({ claimedAt }),
+      createdAt: claimedAt,
+      bootId: "crashed-boot",
+    });
+    // An older run belongs to an earlier wake, not to this claim.
+    harness.automationRuns.push({ id: "run-older", createdAt: "2026-09-20T00:00:00.000Z" });
+    yield* repository.saveCursor({
+      projectId: groupId,
+      processedThroughInboxId: null,
+      processedThroughCreatedAt: null,
+      frozenFromInboxId: "inbox-boot-1",
+      frozenToInboxId: "inbox-boot-1",
+      coordinatorBusy: true,
+      coordinatorBusySince: "2026-09-20T00:03:01.000Z",
+      updatedAt: "2026-09-20T00:03:01.000Z",
+    });
+    yield* service.reconcilePendingWakes();
+    assert.equal(harness.runNowCalls.length, 1);
+    const cursor = yield* repository.getCursor(groupId);
+    assert.equal(cursor.coordinatorBusy, false);
+    assert.equal(cursor.processedThroughInboxId, "inbox-boot-1");
+
+    // A crashed claim whose run did start is adopted, not dispatched twice.
+    yield* seedInbox(repository, "inbox-boot-2", "boot-2", "2026-09-20T00:04:00.000Z");
+    const adoptedReceiptId = wakeReceiptRequestId({
+      projectId: groupId,
+      fromInboxId: "inbox-boot-2",
+      toInboxId: "inbox-boot-2",
+    });
+    yield* repository.saveReceipt({
+      requestId: `${adoptedReceiptId}:claim`,
+      projectId: groupId,
+      operation: "wake-claim",
+      resultJson: JSON.stringify({ claimedAt }),
+      createdAt: claimedAt,
+      bootId: "crashed-boot",
+    });
+    harness.automationRuns.unshift({ id: "run-from-crash", createdAt: new Date().toISOString() });
+    yield* repository.saveCursor({
+      projectId: groupId,
+      processedThroughInboxId: "inbox-boot-1",
+      processedThroughCreatedAt: "2026-09-20T00:03:00.000Z",
+      frozenFromInboxId: "inbox-boot-2",
+      frozenToInboxId: "inbox-boot-2",
+      coordinatorBusy: true,
+      coordinatorBusySince: "2026-09-20T00:04:01.000Z",
+      updatedAt: "2026-09-20T00:04:01.000Z",
+    });
+    yield* service.reconcilePendingWakes();
+    assert.equal(harness.runNowCalls.length, 1);
+    const adopted = yield* repository.getReceipt({
+      requestId: adoptedReceiptId,
+      projectId: groupId,
+    });
+    assert.equal(Option.isSome(adopted), true);
+    if (Option.isSome(adopted)) {
+      assert.equal(JSON.parse(adopted.value.resultJson).runId, "run-from-crash");
+    }
+  }).pipe(Effect.provide(harness.layer));
+});
+
+it.effect("a stale running coordinator turn does not block wakes forever", () => {
+  const harness = makeTestLayer();
+  return Effect.gen(function* () {
+    const service = yield* ProjectAgentService;
+    const repository = yield* ProjectAgentRepository;
+    yield* configureTestGroup(service, "req-staleturn-setup");
+    const config = yield* repository.getConfig(groupId);
+    assert.equal(Option.isSome(config), true);
+    if (Option.isNone(config)) return;
+    const setRunningSince = (startedAt: string) => {
+      harness.threadShells[config.value.coordinatorThreadId] = {
+        projectId: groupId,
+        title: "Alpha Coordinator",
+        session: { status: "running", updatedAt: now, lastError: null },
+        latestTurn: { state: "running", startedAt },
+      };
+    };
+    // A fresh running turn is live work: the wake waits.
+    setRunningSince(new Date().toISOString());
+    yield* seedInbox(repository, "inbox-stale-1", "stale-1", "2026-09-20T00:03:00.000Z");
+    yield* service.processPendingWakes(groupId);
+    assert.equal(harness.runNowCalls.length, 0);
+    // A turn left "running" by a crash hours ago no longer holds the gate.
+    setRunningSince("1970-01-01T00:00:00.000Z");
+    yield* service.processPendingWakes(groupId);
+    assert.equal(harness.runNowCalls.length, 1);
+    const receiptId = wakeReceiptRequestId({
+      projectId: groupId,
+      fromInboxId: "inbox-stale-1",
+      toInboxId: "inbox-stale-1",
+    });
+    // The fresh claim records this process's boot.
+    const claim = yield* repository.getReceipt({
+      requestId: `${receiptId}:claim`,
+      projectId: groupId,
+    });
+    assert.equal(Option.isSome(claim) && claim.value.bootId, PROJECT_AGENT_BOOT_ID);
   }).pipe(Effect.provide(harness.layer));
 });
 

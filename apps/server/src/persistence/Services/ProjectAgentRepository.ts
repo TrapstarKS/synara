@@ -32,6 +32,8 @@ export const ProjectAgentReceipt = Schema.Struct({
   operation: Schema.String,
   resultJson: Schema.String,
   createdAt: Schema.String,
+  // Server boot that wrote the receipt; null for rows written before M3.
+  bootId: Schema.optional(Schema.NullOr(Schema.String)),
 });
 export type ProjectAgentReceipt = typeof ProjectAgentReceipt.Type;
 
