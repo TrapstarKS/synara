@@ -27,6 +27,7 @@ export const EXTERNAL_MCP_TOOL_ACCESS = {
   synara_thread_digest: { access: "read", capability: "tasks:read" },
   synara_read_task_artifact: { access: "read", capability: "tasks:read" },
   synara_read_thread_activity: { access: "read", capability: "activity:read" },
+  synara_changes_since: { access: "read", capability: "changes:read" },
   synara_list_threads: { access: "read", capability: "tasks:read-project" },
   synara_send_message: { access: "approval", capability: "tasks:write" },
   synara_interrupt_thread: { access: "approval", capability: "tasks:write" },
