@@ -406,6 +406,7 @@ import {
   shouldToastDesktopUpdateActionResult,
 } from "./desktopUpdate.logic";
 import { useDesktopUpdateInstallWhenIdle } from "../hooks/useDesktopUpdateInstallWhenIdle";
+import { restartWithRunningChatsResume } from "./RunningChatsQuitCoordinator";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "./ui/alert";
 import { Button } from "./ui/button";
 import { Popover, PopoverPopup } from "./ui/popover";
@@ -7956,6 +7957,12 @@ export default function Sidebar() {
     cancel: cancelDesktopUpdateInstallWhenIdle,
     requestInstall: requestDesktopUpdateInstall,
   } = desktopUpdateInstallWhenIdle;
+  const { restartNow: restartDesktopUpdateNow } = desktopUpdateInstallWhenIdle;
+  const handleDesktopUpdateRestartNow = useCallback(() => {
+    // Latch first so the waiting control cannot fire twice during the bounded resume prepare.
+    setInstallingDesktopUpdate(true);
+    void restartWithRunningChatsResume(restartDesktopUpdateNow);
+  }, [restartDesktopUpdateNow]);
   useEffect(() => {
     if (desktopUpdateButtonAction !== "install") cancelDesktopUpdateInstallWhenIdle();
   }, [cancelDesktopUpdateInstallWhenIdle, desktopUpdateButtonAction]);
@@ -8469,7 +8476,7 @@ export default function Sidebar() {
             installing={installingDesktopUpdate}
             onClick={handleDesktopUpdateButtonClick}
             waitingForAgents={desktopUpdateInstallWhenIdle.waitingForAgents}
-            onRestartNow={desktopUpdateInstallWhenIdle.restartNow}
+            onRestartNow={handleDesktopUpdateRestartNow}
           />
         ) : null}
         {showInterfaceUpdate && desktopUpdateState ? (
