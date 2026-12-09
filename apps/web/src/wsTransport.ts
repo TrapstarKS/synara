@@ -2839,7 +2839,7 @@ export class WsTransport {
     this.startStream(
       client,
       "orchestration.shell",
-      client[ORCHESTRATION_WS_METHODS.subscribeShell]({}),
+      client[ORCHESTRATION_WS_METHODS.subscribeShell]({ includeThreadSeen: true }),
       (event: OrchestrationShellStreamItem) => {
         if (event.kind === "snapshot") {
           this.shellSnapshotDelivered = true;
