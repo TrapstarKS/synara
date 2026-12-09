@@ -53,6 +53,7 @@ import {
   resolveThreadHoverCardMetadata,
   resolveThreadRowAriaLabel,
   resolveThreadStatusPill,
+  describeWaitingOnThreadStatus,
   resolveThreadStatusTrailingIndicator,
   type ThreadStatusPill,
   shouldShowDebugFeatureFlagsMenu,
@@ -2813,5 +2814,67 @@ describe("collectAgentCreatedDescendants", () => {
       collectAgentCreatedDescendants(tid("p"), childrenByParent).map((thread) => thread.id),
     ).toEqual([tid("c1"), tid("c2"), tid("g")]);
     expect(collectAgentCreatedDescendants(tid("p"), null)).toEqual([]);
+  });
+});
+
+describe("Waiting on Thread status", () => {
+  const child = ThreadId.makeUnsafe("child-1");
+  const sibling = ThreadId.makeUnsafe("child-2");
+  const idleThread = {
+    interactionMode: "default" as const,
+    latestTurn: null,
+    lastVisitedAt: undefined,
+    session: null,
+    updatedAt: "2026-10-01T10:00:00.000Z",
+  };
+  const pill = (
+    thread: Parameters<typeof resolveThreadStatusPill>[0]["thread"],
+    approvals = false,
+  ) =>
+    resolveThreadStatusPill({ thread, hasPendingApprovals: approvals, hasPendingUserInput: false });
+
+  it("shows the wait with the waited-on threads, apart from Working", () => {
+    expect(pill({ ...idleThread, waitingOnChildren: [child, sibling] })).toMatchObject({
+      label: "Waiting on Thread",
+      pulse: false,
+      dismissible: false,
+      waitingOnThreadIds: [child, sibling],
+    });
+    expect(pill({ ...idleThread, waitingOnChildren: [] })).toBeNull();
+    expect(pill({ ...idleThread, waitingOnChildren: [child], hasLiveTailWork: true })?.label).toBe(
+      "Working",
+    );
+  });
+
+  it("never hides a request that waits on the user", () => {
+    const session = {
+      provider: "codex" as const,
+      status: "ready" as const,
+      createdAt: "2026-10-01T10:00:00.000Z",
+      updatedAt: "2026-10-01T10:00:00.000Z",
+      orchestrationStatus: "ready" as const,
+    };
+    expect(pill({ ...idleThread, session, waitingOnChildren: [child] }, true)?.label).toBe(
+      "Pending Approval",
+    );
+  });
+
+  it("names the first waited-on thread and counts the rest", () => {
+    const titles = new Map([[child, "  Fix the login flow "]]);
+    const titleOf = (id: ThreadId) => titles.get(id);
+    expect(describeWaitingOnThreadStatus([child], titleOf)).toEqual({
+      key: "workspace:threadStatusWaitingOnNamedThread",
+      values: { title: "Fix the login flow" },
+    });
+    expect(describeWaitingOnThreadStatus([child, sibling], titleOf)).toEqual({
+      key: "workspace:threadStatusWaitingOnNamedThreads",
+      values: { title: "Fix the login flow", count: 1 },
+    });
+    expect(describeWaitingOnThreadStatus([sibling, child], titleOf)).toEqual({
+      key: "workspace:threadStatusWaitingOnThread",
+    });
+    expect(describeWaitingOnThreadStatus([], titleOf)).toEqual({
+      key: "workspace:threadStatusWaitingOnThread",
+    });
   });
 });

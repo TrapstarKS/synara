@@ -237,6 +237,7 @@ export function threadShellsEqual(left: ThreadShell | undefined, right: ThreadSh
     left.hasActionableProposedPlan === right.hasActionableProposedPlan &&
     left.pendingBackgroundTaskCount === right.pendingBackgroundTaskCount &&
     left.latestReplyPreview === right.latestReplyPreview &&
+    deepEqualJson(left.waitingOnChildren ?? null, right.waitingOnChildren ?? null) &&
     left.pendingInteractions === right.pendingInteractions &&
     left.lastVisitedAt === right.lastVisitedAt
   );
@@ -2175,6 +2176,9 @@ export function normalizeThreadFromReadModel(
     ...(previous?.latestReplyPreview !== undefined
       ? { latestReplyPreview: previous.latestReplyPreview }
       : {}),
+    ...(previous?.waitingOnChildren !== undefined
+      ? { waitingOnChildren: previous.waitingOnChildren }
+      : {}),
     turnDiffSummaries,
     activities,
     ...(pendingInteractions !== undefined ? { pendingInteractions } : {}),
@@ -2348,6 +2352,15 @@ export function normalizeThreadShellSnapshot(
       : {}),
     ...(incoming.latestReplyPreview !== undefined
       ? { latestReplyPreview: incoming.latestReplyPreview }
+      : {}),
+    ...(incoming.waitingOnChildren !== undefined && incoming.waitingOnChildren.length > 0
+      ? {
+          waitingOnChildren:
+            previous?.waitingOnChildren &&
+            deepEqualJson(previous.waitingOnChildren, incoming.waitingOnChildren)
+              ? previous.waitingOnChildren
+              : incoming.waitingOnChildren,
+        }
       : {}),
     ...(previous?.pendingInteractions !== undefined
       ? { pendingInteractions: previous.pendingInteractions }

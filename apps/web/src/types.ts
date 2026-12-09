@@ -284,6 +284,8 @@ export interface Thread extends ThreadWorkspaceState {
   pendingBackgroundTaskCount?: number;
   /** Server-derived head of the newest assistant reply; only thread shells carry it. */
   latestReplyPreview?: string;
+  /** Server-derived (shells only): threads this thread's active gateway wait still waits on. */
+  waitingOnChildren?: ReadonlyArray<ThreadId>;
   pendingInteractions?: OrchestrationPendingInteraction[];
   turnDiffSummaries: TurnDiffSummary[];
   activities: OrchestrationThreadActivity[];
@@ -349,6 +351,8 @@ export interface ThreadShell extends ThreadWorkspaceState {
   pendingBackgroundTaskCount?: number;
   /** Server-derived head of the newest assistant reply; absent when there is none. */
   latestReplyPreview?: string;
+  /** Server-derived: threads this thread's active gateway wait still waits on. */
+  waitingOnChildren?: ReadonlyArray<ThreadId>;
   pendingInteractions?: OrchestrationPendingInteraction[];
   lastVisitedAt?: string | undefined;
 }
@@ -413,6 +417,8 @@ export interface SidebarThreadSummary {
   pullRequests?: ReadonlyArray<OrchestrationThreadPullRequestLink>;
   /** Plain-text head of the newest assistant reply, for list rows. */
   latestReplyPreview?: string;
+  /** Threads this thread's active gateway wait still waits on; absent when it waits on none. */
+  waitingOnChildren?: ReadonlyArray<ThreadId>;
   /** Armed wait for a usage-limit reset; the row shows when the thread resumes. */
   usageLimitRecovery?: OrchestrationThread["usageLimitRecovery"];
 }

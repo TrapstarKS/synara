@@ -199,6 +199,18 @@ describe("buildDevicesThreadsModel", () => {
     ]);
     expect(model.totals.waiting).toBe(1);
   });
+
+  it("reads the wait from the shell's waitingOnChildren by default", () => {
+    const waiting = makeThread("w", "idle", PROJECT_A, {
+      waitingOnChildren: [ThreadId.makeUnsafe("child")],
+    });
+    expect(resolveDevicesThreadState(waiting)).toBe("waiting");
+    expect(resolveDevicesThreadState({ ...waiting, waitingOnChildren: [] })).toBe("idle");
+    const blockedOnUser = makeThread("n", "needsYou", PROJECT_A, {
+      waitingOnChildren: [ThreadId.makeUnsafe("child")],
+    });
+    expect(resolveDevicesThreadState(blockedOnUser)).toBe("needsYou");
+  });
 });
 
 describe("working grace", () => {

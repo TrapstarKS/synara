@@ -521,6 +521,8 @@ const ACTIVITY_PRIORITY_TIER_BY_STATUS: Record<ThreadStatusPill["label"], Activi
   Connecting: "working",
   "Preparing worktree": "working",
   "In Background": "working",
+  // Another thread is doing the work; nothing here waits on the user.
+  "Waiting on Thread": "working",
 };
 
 const ACTIVITY_PRIORITY_TIER_RANK: Record<ActivityPriorityTier, number> = {

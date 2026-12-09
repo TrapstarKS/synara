@@ -299,6 +299,26 @@ describe("store projection", () => {
     expect(state.sidebarThreadSummaryById[thread.id]?.latestReplyPreview).toBeUndefined();
   });
 
+  it("carries the shell's waitingOnChildren into the sidebar and drops it with the wait", () => {
+    const thread = makeReadModelThread({});
+    const shell = makeShellSnapshot(thread).threads[0]!;
+    const child = ThreadId.makeUnsafe("child-1");
+    let state = applyShellEvent(makeState(makeThread()), {
+      kind: "thread-upserted",
+      sequence: 2,
+      thread: { ...shell, waitingOnChildren: [child] },
+    });
+    expect(state.sidebarThreadSummaryById[thread.id]?.waitingOnChildren).toEqual([child]);
+
+    // Thread detail never carries the wait, so a detail sync keeps the shell's.
+    state = syncServerReadModel(state, makeReadModel(thread));
+    expect(state.sidebarThreadSummaryById[thread.id]?.waitingOnChildren).toEqual([child]);
+
+    // A shell without it means the wait ended.
+    state = applyShellEvent(state, { kind: "thread-upserted", sequence: 3, thread: shell });
+    expect(state.sidebarThreadSummaryById[thread.id]?.waitingOnChildren).toBeUndefined();
+  });
+
   it("retains project-import provenance through shell hydration, detail updates, and eviction", () => {
     const thread = makeReadModelThread({ isProjectImport: true });
     let state = syncServerShellSnapshot(makeState(makeThread()), makeShellSnapshot(thread));

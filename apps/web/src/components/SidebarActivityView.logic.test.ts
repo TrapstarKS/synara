@@ -1592,3 +1592,49 @@ describe("agent-created child families", () => {
     ).toEqual([tid("p"), tid("c1"), tid("c2"), tid("solo")]);
   });
 });
+
+describe("threads waiting on another thread", () => {
+  const visited = "2026-08-01T11:00:00.000Z";
+  const waitingOnChild = {
+    ...makeThread({
+      id: "parent",
+      latestTurn: completedTurn("2026-08-01T10:00:00.000Z"),
+      lastVisitedAt: visited,
+    }),
+    waitingOnChildren: [ThreadId.makeUnsafe("child")],
+  };
+  const needsUser = makeThread({
+    id: "approval",
+    hasPendingApprovals: true,
+    session: makeSession("running"),
+  });
+  const idle = makeThread({
+    id: "idle",
+    latestTurn: completedTurn("2026-08-01T10:00:00.000Z"),
+    lastVisitedAt: visited,
+  });
+
+  it("ranks the wait with work in progress, never in the user's waiting tier", () => {
+    expect(resolveActivityPriorityTier({ label: "Waiting on Thread" })).toBe("working");
+    expect(tierOf(waitingOnChild)).toBe("working");
+    expect(tierOf(needsUser)).toBe("waiting");
+  });
+
+  it("leaves the lift and the status sections of the user's waiting rows unchanged", () => {
+    expect(ids(liftWaitingActivityThreads([idle, waitingOnChild, needsUser], tierOf))).toEqual([
+      "approval",
+      "idle",
+      "parent",
+    ]);
+    expect(
+      groupActivityThreadsByStatus([idle, waitingOnChild, needsUser], tierOf).map((group) => [
+        group.key,
+        ids(group.threads),
+      ]),
+    ).toEqual([
+      ["waiting", ["approval"]],
+      ["working", ["parent"]],
+      ["idle", ["idle"]],
+    ]);
+  });
+});
