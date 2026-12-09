@@ -4004,6 +4004,14 @@ export default function ChatView({
     worktreePath: resolvedThreadWorktreePath,
   });
 
+  // The server value always wins: drafts never persist a thread-level copy. Only
+  // sent when the server announces the capability (FAST-25); a local draft thread
+  // sends nothing and the server defaults it.
+  const trapFastMode =
+    serverConfigQuery.data?.trapFastMode && serverThread
+      ? (serverThread.trapFastMode ?? false)
+      : undefined;
+
   // Every turn this view dispatches carries the same settings block. Assemble it
   // once here so each dispatch site spreads a projection of one object instead of
   // re-deriving the fields inline, and so the send callbacks depend on one value
@@ -4019,6 +4027,7 @@ export default function ChatView({
       runtimeMode,
       interactionMode,
       envMode,
+      trapFastMode,
     }),
     [
       assistantDeliveryMode,
@@ -4030,6 +4039,7 @@ export default function ChatView({
       providerOptionsForDispatch,
       runtimeMode,
       selectedModelSelection,
+      trapFastMode,
     ],
   );
 
