@@ -12,6 +12,7 @@ import {
   AgentGatewayTargetError,
   agentGatewayTargetOptionGuidance,
   resolveAgentGatewayTarget,
+  resolveOrchestraWorkerTarget,
 } from "./targetResolver.ts";
 
 const discovery = {
@@ -856,6 +857,85 @@ describe("agent gateway target resolver", () => {
         Effect.catch((error) => Effect.succeed(error)),
       );
       assert.equal(invalidOption.code, "model_option_unavailable");
+    }),
+  );
+});
+
+describe("orchestra worker target", () => {
+  const failure = <A>(effect: Effect.Effect<A, AgentGatewayTargetError>) =>
+    effect.pipe(
+      Effect.map(() => ({ code: "unexpected-success", message: "" })),
+      Effect.catch((error) => Effect.succeed(error)),
+    );
+
+  it.effect("orchestra worker target resolves exactly as selected", () =>
+    Effect.gen(function* () {
+      const worker: ModelSelection = {
+        provider: "codex",
+        model: "gpt-5.6-terra",
+        options: { reasoningEffort: "high" },
+      };
+      const result = yield* resolveOrchestraWorkerTarget({
+        thread: { orchestraWorker: worker, runtimeMode: "approval-required" },
+        discovery,
+      });
+      assert.deepEqual(result, worker);
+
+      const off = yield* failure(
+        resolveOrchestraWorkerTarget({
+          thread: { orchestraWorker: null, runtimeMode: "full-access" },
+          discovery,
+        }),
+      );
+      assert.equal(off.code, "orchestra_off");
+      assert.equal(off.message, "Orchestra mode is off for this thread.");
+    }),
+  );
+
+  it.effect("an unavailable worker model fails without fallback", () =>
+    Effect.gen(function* () {
+      const removed = yield* failure(
+        resolveOrchestraWorkerTarget({
+          thread: {
+            orchestraWorker: { provider: "codex", model: "gpt-removed" },
+            runtimeMode: "full-access",
+          },
+          discovery,
+        }),
+      );
+      assert.equal(removed.code, "model_unavailable");
+      assert.include(removed.message, "do not delegate to a different provider or model");
+
+      const signedOut = yield* failure(
+        resolveOrchestraWorkerTarget({
+          thread: {
+            orchestraWorker: { provider: "codex", model: "gpt-5.6-terra" },
+            runtimeMode: "full-access",
+          },
+          discovery,
+          availability: { enabled: true, authStatus: "unauthenticated" },
+        }),
+      );
+      assert.equal(signedOut.code, "provider_unavailable");
+    }),
+  );
+
+  it.effect("antigravity worker under approval-required is refused", () =>
+    Effect.gen(function* () {
+      const worker: ModelSelection = {
+        provider: "antigravity",
+        model: DEFAULT_MODEL_BY_PROVIDER.antigravity,
+      };
+      for (const runtimeMode of ["approval-required", "auto"] as const) {
+        const refused = yield* failure(
+          resolveOrchestraWorkerTarget({
+            thread: { orchestraWorker: worker, runtimeMode },
+            discovery,
+          }),
+        );
+        assert.equal(refused.code, "orchestra_worker_refused");
+        assert.include(refused.message, "Full access");
+      }
     }),
   );
 });
