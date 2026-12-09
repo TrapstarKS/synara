@@ -273,7 +273,17 @@ export const SynaraWaitedThreadResult = Schema.Struct({
   environmentId: Schema.optional(EnvironmentId),
   threadId: ThreadId,
   runId: Schema.NullOr(TurnId),
-  state: Schema.Literals(["idle", "pending", "running", "completed", "error", "interrupted"]),
+  // waiting-for-* means the run is blocked on the owner: neither terminal nor live.
+  state: Schema.Literals([
+    "idle",
+    "pending",
+    "running",
+    "waiting-for-approval",
+    "waiting-for-user-input",
+    "completed",
+    "error",
+    "interrupted",
+  ]),
   terminal: Schema.Boolean,
   timedOut: Schema.Boolean,
   summary: Schema.NullOr(Schema.String),

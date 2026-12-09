@@ -13,6 +13,10 @@ export type ExternalMcpWaitState =
   | "idle"
   | "pending"
   | "running"
+  // Blocked on the owner. Not terminal (the run resumes) and not live (no progress
+  // until the owner answers), so neither predicate below matches them.
+  | "waiting-for-approval"
+  | "waiting-for-user-input"
   | "completed"
   | "error"
   | "interrupted";

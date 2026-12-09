@@ -1,4 +1,5 @@
-import { Effect } from "effect";
+import { SynaraWaitedThreadResult } from "@synara/contracts";
+import { Effect, Schema } from "effect";
 import { describe, expect, it } from "vitest";
 
 import { GatewayToolError } from "../agentGateway/toolRuntime.ts";
@@ -19,6 +20,23 @@ describe("waitForExternalMcpTaskState", () => {
     expect(requestedExternalMcpRunId({ runId: "turn-explicit" }, "turn-latest")).toBe(
       "turn-explicit",
     );
+  });
+
+  it("parses the blocked wait states as non-terminal results", () => {
+    for (const state of ["waiting-for-approval", "waiting-for-user-input"] as const) {
+      const result = Schema.decodeUnknownSync(SynaraWaitedThreadResult)({
+        threadId: "thread-blocked",
+        runId: "turn-blocked",
+        state,
+        terminal: false,
+        timedOut: false,
+        summary: null,
+        summaryTruncated: false,
+        error: null,
+        readThread: { tool: "synara_read_thread", arguments: { threadId: "thread-blocked" } },
+      });
+      expect(result.state).toBe(state);
+    }
   });
 
   it("prefers a durable latest turn over uncorrelated terminal session state", () => {
