@@ -24,6 +24,7 @@ import {
   makeAwaitRepository,
   type GatewayWaitRow,
 } from "./awaitRepository.ts";
+import { makeAutoContinuationBudget } from "./autoContinuationBudget.ts";
 import type { CompletionRepository } from "./completionRepository.ts";
 import { canonicalJson, gatewayIsoNow, stableGatewayDigest } from "./creationUtils.ts";
 import { makeNoticeRepository } from "./noticeRepository.ts";
@@ -246,6 +247,7 @@ export const makeAwaitThreads = (input: {
     const sql = yield* SqlClient.SqlClient;
     const repository = yield* makeAwaitRepository;
     const notices = yield* makeNoticeRepository;
+    const autoBudget = yield* makeAutoContinuationBudget;
     const { activity } = yield* makeAwaitRegistration(input);
     const guard = yield* makeThreadAwaitGuard;
     const readResult = yield* makePinnedThreadResultReader({
@@ -540,6 +542,12 @@ export const makeAwaitThreads = (input: {
           if (check.status !== "ready" || !awaitTargetsReady(untilAny, savedTargets)) return;
           const caller = Option.getOrNull(yield* input.snapshotQuery.getThreadShellById(threadId));
           if (!caller) return;
+          // D17: over budget, the wait stays pending (not frozen) and the caller gets a notice.
+          const budget = yield* autoBudget.admit({
+            threadId: row.callerThreadId,
+            continuationId: row.waitId,
+          });
+          if (!budget.allowed) return;
           const auto = awaitIsAuto(row.requestJson);
           const userWroteAfter = (yield* guard.userWroteAfter(
             threadId,

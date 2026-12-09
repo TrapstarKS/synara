@@ -5,6 +5,7 @@ import type { OrchestrationEngineShape } from "../orchestration/Services/Orchest
 import type { ProjectionSnapshotQueryShape } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { THREAD_AWAIT_DEFERRED } from "../orchestration/threadAwaitGuard.ts";
 import type { ProjectionTurnRepositoryShape } from "../persistence/Services/ProjectionTurns.ts";
+import type { AutoContinuationBudget } from "./autoContinuationBudget.ts";
 import {
   type CompletionRepository,
   gatewayWakeCommandId,
@@ -17,12 +18,15 @@ interface CompletionDeliveryDependencies {
   readonly snapshotQuery: ProjectionSnapshotQueryShape;
   readonly projectionTurns: ProjectionTurnRepositoryShape;
   readonly orchestrationEngine: OrchestrationEngineShape;
+  /** D17 limits for wave wakes; omitted, wakes are not budgeted. */
+  readonly autoBudget?: AutoContinuationBudget;
 }
 
 /** Re-read durable state on every pass; no in-memory terminal-event ownership. */
 export const deliverGatewayCompletions = (dependencies: CompletionDeliveryDependencies) =>
   Effect.gen(function* () {
-    const { repository, snapshotQuery, projectionTurns, orchestrationEngine } = dependencies;
+    const { repository, snapshotQuery, projectionTurns, orchestrationEngine, autoBudget } =
+      dependencies;
     for (const row of yield* repository.pending()) {
       yield* Effect.gen(function* () {
         const childThreadId = ThreadId.makeUnsafe(row.childThreadId);
@@ -198,6 +202,13 @@ export const deliverGatewayCompletions = (dependencies: CompletionDeliveryDepend
           parent.hasPendingApprovals ||
           parent.hasPendingUserInput ||
           threadHasInFlightTurn(parent)
+        )
+          return;
+        // D17: over budget, the wake stays pending and the creator gets a notice.
+        if (
+          autoBudget &&
+          !(yield* autoBudget.admit({ threadId: wake.threadId, continuationId: wake.operationId }))
+            .allowed
         )
           return;
         const latestUserMessageAt = parent.latestUserMessageAt ?? null;

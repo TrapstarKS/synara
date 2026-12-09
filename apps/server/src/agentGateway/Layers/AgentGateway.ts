@@ -116,6 +116,7 @@ import {
   FOLLOW_UP_DISPATCH_DESCRIPTION,
   FOLLOW_UP_MODE_DESCRIPTION,
 } from "../followUpDispatchPolicy.ts";
+import { makeAutoContinuationBudget } from "../autoContinuationBudget.ts";
 import { deliverGatewayCompletions } from "../completionDelivery.ts";
 import { makeAwaitRegistration, makeAwaitThreads } from "../awaitThreads.ts";
 import { makeAwaitedDispatch } from "../awaitedDispatch.ts";
@@ -419,6 +420,8 @@ export const makeAgentGateway = Effect.gen(function* () {
     questions: coordinatorQuestions,
   });
 
+  const autoBudget = yield* makeAutoContinuationBudget;
+
   // ponytail: last pass time is kept here only; expose it on the service when a diagnostic reads it.
   const lastGatewayScanAt = yield* Ref.make<number | null>(null);
   yield* Effect.forkScoped(
@@ -433,6 +436,7 @@ export const makeAgentGateway = Effect.gen(function* () {
               snapshotQuery,
               projectionTurns,
               orchestrationEngine,
+              autoBudget,
             }),
           ),
           superviseScanStep("awaited dispatch scan failed", awaitedDispatch.repairPending()),
