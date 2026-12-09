@@ -943,11 +943,14 @@ export function getEffectiveClaudeCodeEffort(
 
 interface ClaudeSpawnProfile {
   readonly maxEffort: boolean;
-  readonly autoCompactWindow: string | undefined;
+  readonly autoCompactWindow: number | string | undefined;
 }
 
 // Claude's live flag settings do not refresh the runtime auto-compaction window.
-// Keep this profile aligned with the adapter's normalized spawn settings.
+// Keep this profile aligned with the adapter's resolved spawn window. Compare the
+// effective window, not the normalized option: with per-model defaults an unset
+// window means a different window on each model, and the adapter refuses a send
+// whose window differs from the session's.
 function claudeSpawnProfile(selection: Extract<ModelSelection, { provider: "claudeAgent" }>) {
   // Max is spawn-fixed even for models first discovered by a newer CLI.
   // The adapter/CLI validates support; the static catalog must not hide a restart.
@@ -955,9 +958,13 @@ function claudeSpawnProfile(selection: Extract<ModelSelection, { provider: "clau
   const effort = requestedEffort && isClaudeCodeEffort(requestedEffort) ? requestedEffort : null;
   return {
     maxEffort: getEffectiveClaudeCodeEffort(effort) === "max",
-    autoCompactWindow: normalizeClaudeModelOptions(selection.model, selection.options)
-      ?.autoCompactWindow,
+    autoCompactWindow: claudeAutoCompactWindowKey(effectiveClaudeAutoCompactWindow(selection)),
   } satisfies ClaudeSpawnProfile;
+}
+
+// "1m" and "1000k" name the same window.
+function claudeAutoCompactWindowKey(value: string | undefined): number | string | undefined {
+  return value === undefined ? undefined : (parseClaudeAutoCompactWindowTokens(value) ?? value);
 }
 
 // An unset window means the current default, which the user can change while a

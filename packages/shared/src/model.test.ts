@@ -1060,6 +1060,28 @@ describe("claudeSelectionRequiresRestart", () => {
     ).toBe(false);
   });
 
+  it("restarts a model switch whose per-model default window differs", () => {
+    // The adapter refuses a send whose window differs from the session's, so a
+    // switch between models with different per-model defaults must restart.
+    try {
+      setAutoCompactWindowModelDefaults({
+        "claude-opus-5-5": { autoCompactWindow: "400k" },
+        "claude-sonnet-5": { autoCompactWindow: "600k" },
+      });
+      const spawned = pinClaudeAutoCompactWindow(selection("claude-opus-5-5", {}));
+      expect(claudeSelectionRequiresRestart(spawned, selection("claude-sonnet-5", {}))).toBe(true);
+      expect(claudeSelectionRequiresRestart(spawned, selection("claude-opus-5-5", {}))).toBe(false);
+      // Switching to a model with the same effective window stays live.
+      setAutoCompactWindowModelDefaults({
+        "claude-opus-5-5": { autoCompactWindow: "400k" },
+        "claude-sonnet-5": { autoCompactWindow: "400k" },
+      });
+      expect(claudeSelectionRequiresRestart(spawned, selection("claude-sonnet-5", {}))).toBe(false);
+    } finally {
+      setAutoCompactWindowModelDefaults(null);
+    }
+  });
+
   it("restarts a session spawned under an older default window", () => {
     try {
       const spawned = pinClaudeAutoCompactWindow(selection("claude-opus-4-6", {}));
