@@ -111,6 +111,8 @@ function makeTestLayer(options?: {
   readonly disabledProviders?: ReadonlyArray<ProviderKind>;
   readonly unavailableProviders?: ReadonlyArray<ProviderKind>;
   readonly providerSessions?: ReadonlyArray<ProviderSession>;
+  /** Mirror the engine: one command id may only ever carry one content. */
+  readonly enforceCommandIdentity?: boolean;
 }) {
   const threadShells: Record<
     string,
@@ -207,6 +209,7 @@ function makeTestLayer(options?: {
     }
   > = {};
   const dispatched: OrchestrationCommand[] = [];
+  const commandContents = new Map<string, string>();
   // Projects the service creates through `project.create` (createHubFromSpec).
   const createdProjects = new Map<string, { title: string; workspaceRoot: string }>();
   const automationDefinitions: Array<{
@@ -381,6 +384,16 @@ function makeTestLayer(options?: {
     dispatch: (command: OrchestrationCommand) =>
       Effect.gen(function* () {
         dispatched.push(command);
+        if (options?.enforceCommandIdentity) {
+          const content = JSON.stringify(command);
+          const stored = commandContents.get(command.commandId);
+          if (stored !== undefined && stored !== content) {
+            return yield* Effect.fail(
+              new Error("The command ID is already bound to different command content."),
+            );
+          }
+          commandContents.set(command.commandId, content);
+        }
         if (command.type === "thread.messages.import" && failFirstImport) {
           failFirstImport = false;
           return yield* Effect.fail(new Error("crash after thread"));
@@ -459,6 +472,7 @@ function makeTestLayer(options?: {
   } as unknown as AutomationService["Service"]);
   return {
     dispatched,
+    commandContents,
     automationDefinitions,
     automationUpdates,
     automationDeletes,
@@ -1204,7 +1218,7 @@ it.effect("propose_create creates a pending proposal and no project", () => {
 });
 
 it.effect("propose_create replays by requestId", () => {
-  const harness = makeTestLayer();
+  const harness = makeTestLayer({ enforceCommandIdentity: true });
   return Effect.gen(function* () {
     const service = yield* ProjectAgentService;
     const config = (yield* configureTestGroup(service, "req-propose-replay")).config!;
@@ -1213,8 +1227,12 @@ it.effect("propose_create replays by requestId", () => {
       spec: { name: "Replay Hub", coordinatorTarget: modelSelection },
     };
     const first = yield* runProposeCreateTool(service, config.coordinatorThreadId, args);
+    // Let the wall clock move: a replayed row stamped with a fresh time would
+    // carry different content under the same command id, which the engine refuses.
+    yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 5)));
     const second = yield* runProposeCreateTool(service, config.coordinatorThreadId, args);
     assert.equal(first.isError, false);
+    assert.equal(second.isError, false, second.text);
     assert.equal(
       (JSON.parse(second.text) as { proposalId: string }).proposalId,
       (JSON.parse(first.text) as { proposalId: string }).proposalId,
@@ -1237,6 +1255,25 @@ it.effect("propose_create replays by requestId", () => {
       ),
     );
     assert.equal(proposalRows.size, 2);
+  }).pipe(Effect.provide(harness.layer));
+});
+
+it.effect("propose_create replay succeeds when the stored card row differs", () => {
+  const harness = makeTestLayer({ enforceCommandIdentity: true });
+  return Effect.gen(function* () {
+    const service = yield* ProjectAgentService;
+    const config = (yield* configureTestGroup(service, "req-propose-legacy-row")).config!;
+    const args = {
+      requestId: "propose-create-legacy-row",
+      spec: { name: "Legacy Row Hub", coordinatorTarget: modelSelection },
+    };
+    const first = yield* runProposeCreateTool(service, config.coordinatorThreadId, args);
+    const { proposalId } = JSON.parse(first.text) as { proposalId: string };
+    // A row written by an older build carries other content under the same id.
+    harness.commandContents.set(`agent-monitor:hub-proposal:${proposalId}:created`, "legacy");
+    const replay = yield* runProposeCreateTool(service, config.coordinatorThreadId, args);
+    assert.equal(replay.isError, false, replay.text);
+    assert.equal((JSON.parse(replay.text) as { proposalId: string }).proposalId, proposalId);
   }).pipe(Effect.provide(harness.layer));
 });
 
