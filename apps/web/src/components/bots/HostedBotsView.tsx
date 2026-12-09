@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
-import type { HostedBotsOverview } from "@synara/contracts";
+import type { HostedBotsOverview, McpConnectorStatus } from "@synara/contracts";
 import { BotsDashboard } from "~/components/BotsDashboard";
 import { RouteInsetSurface } from "~/components/RouteInsetSurface";
 import { RouteSurface, RouteSurfaceHeader } from "~/components/RouteSurface";
@@ -9,6 +9,11 @@ import { Spinner } from "~/components/ui/spinner";
 import { useTranslation } from "~/i18n";
 import { hostedBotsQueryOptions } from "~/lib/serverReactQuery";
 import { cn } from "~/lib/utils";
+import {
+  HostedBotsState,
+  resolveHostedBotsScreenState,
+  useHostedBotsNotices,
+} from "./HostedBotsState";
 import { useHostedBotsConnector } from "./useHostedBotsConnector";
 
 type HostedBotsPane = "overview" | "settings";
@@ -16,7 +21,8 @@ type HostedBotsPane = "overview" | "settings";
 /** Native Bots screen: reads the hosted workspace over `server.readHostedBots`, no webview. */
 export function HostedBotsView() {
   const { t } = useTranslation();
-  const { savedUrl, connectorId, connectorsPending } = useHostedBotsConnector();
+  const { savedUrl, connectorId, connectorStatus, connectorsPending, connectorsError } =
+    useHostedBotsConnector();
   const [chosenPane, setPane] = useState<HostedBotsPane | null>(null);
   // Without a saved address there is nothing to read; setup is the only useful pane.
   const pane = chosenPane ?? (savedUrl ? "overview" : "settings");
@@ -42,8 +48,11 @@ export function HostedBotsView() {
           ) : (
             <div className="mx-auto w-full max-w-5xl p-4 sm:p-6">
               <HostedBotsOverviewPane
+                savedUrl={savedUrl}
                 connectorId={connectorId}
+                connectorStatus={connectorStatus}
                 connectorsPending={connectorsPending}
+                connectorsError={connectorsError}
                 onOpenSettings={() => setPane("settings")}
               />
             </div>
@@ -55,48 +64,55 @@ export function HostedBotsView() {
 }
 
 function HostedBotsOverviewPane({
+  savedUrl,
   connectorId,
+  connectorStatus,
   connectorsPending,
+  connectorsError,
   onOpenSettings,
 }: {
+  savedUrl: string | null;
   connectorId: string | null;
+  connectorStatus: McpConnectorStatus | null;
   connectorsPending: boolean;
+  connectorsError: unknown;
   onOpenSettings: () => void;
 }) {
-  const { t } = useTranslation();
   const overview = useQuery(hostedBotsQueryOptions.overview(connectorId));
+  const notices = useHostedBotsNotices(savedUrl);
 
-  // BOT-65 replaces these placeholders with the full empty/error/gate states.
-  if (!connectorId) {
-    if (connectorsPending) return <HostedBotsLoading />;
-    return (
-      <div className="flex flex-col items-start gap-3" data-slot="hosted-bots-state">
-        <p className="text-ui text-muted-foreground">{t("bots:hostedBotsNoConnector")}</p>
-        <Button size="sm" variant="outline" onClick={onOpenSettings}>
-          {t("bots:hostedBotsOpenSettings")}
-        </Button>
-      </div>
-    );
-  }
-  if (overview.isPending) return <HostedBotsLoading />;
-  if (overview.isError) {
-    return (
-      <div className="flex flex-col items-start gap-3" data-slot="hosted-bots-state">
-        <p role="alert" className="text-ui-sm text-destructive">
-          {t("bots:hostedOverviewFailed")}
-        </p>
-        <Button
-          size="sm"
-          variant="outline"
-          disabled={overview.isFetching}
-          onClick={() => void overview.refetch()}
-        >
-          {t("bots:hostedWorkspaceReload")}
-        </Button>
-      </div>
-    );
-  }
-  return <HostedBotsLayout overview={overview.data} />;
+  if (!connectorId && connectorsPending) return <HostedBotsLoading />;
+  if (connectorId && overview.isPending) return <HostedBotsLoading />;
+  const state = resolveHostedBotsScreenState({
+    connectorId,
+    connectorStatus,
+    connectorsError,
+    overviewError: overview.error,
+    overview: overview.data,
+  });
+  return (
+    <div className="flex flex-col gap-4">
+      {notices.map((notice) => (
+        <HostedBotsState
+          key={notice}
+          state={notice}
+          workspaceUrl={savedUrl}
+          onOpenSettings={onOpenSettings}
+        />
+      ))}
+      {state ? (
+        <HostedBotsState
+          state={state}
+          workspaceUrl={savedUrl}
+          retrying={overview.isFetching}
+          onOpenSettings={onOpenSettings}
+          onRetry={() => void overview.refetch()}
+        />
+      ) : overview.data ? (
+        <HostedBotsLayout overview={overview.data} />
+      ) : null}
+    </div>
+  );
 }
 
 function HostedBotsLoading() {

@@ -202,12 +202,15 @@ export class HostedSynaraConnection {
 
   async getState(): Promise<DesktopHostedSynaraConnectionState> {
     const saved = await this.saved();
-    if (
-      !saved ||
-      saved.origin !== (await this.options.configuredOrigin()) ||
-      Date.parse(saved.expiresAt) <= Date.now()
-    )
-      return emptyState();
+    if (!saved || saved.origin !== (await this.options.configuredOrigin())) return emptyState();
+    // D3: a lapsed 30-day integration is reported so the Bots screen can ask to reconnect.
+    if (Date.parse(saved.expiresAt) <= Date.now())
+      return {
+        ...emptyState(),
+        status: "expired",
+        origin: saved.origin,
+        expiresAt: saved.expiresAt,
+      };
     const orgId = this.currentOrg(saved.origin);
     if (orgId && orgId !== saved.orgId) return emptyState();
     try {

@@ -274,7 +274,7 @@ import { SecretValueRegistry } from "./secrets/secretValueRegistry";
 import { ChatGptConnector } from "./provider/chatgptConnector/Services/ChatGptConnector";
 import { openChatGptLogin } from "./provider/chatgptConnector/login";
 import { ChatGptExternalBrowser } from "./provider/chatgptConnector/Services/ChatGptExternalBrowser";
-import { isLoopbackHost } from "./startupAccess";
+import { externalMcpLoopbackGateCode, isLoopbackHost } from "./startupAccess";
 import { TerminalManager } from "./terminal/Services/Manager";
 import { TerminalThreadTitleTracker } from "./terminal/terminalThreadTitleTracker";
 import { resolveOutOfRootFileReference } from "./workspace/outOfRootFileReference";
@@ -1853,9 +1853,8 @@ const makeWsRpcHandlersLayer = () =>
       const requireLoopbackOwner = (message: string) =>
         Effect.gen(function* () {
           yield* requireWsOwnerSession;
-          if (!isLoopbackHost(config.host) || config.publicUrl !== undefined) {
-            return yield* Effect.fail(new WsRpcError({ message }));
-          }
+          const code = externalMcpLoopbackGateCode(config);
+          if (code) return yield* Effect.fail(new WsRpcError({ message, code }));
         });
       const requireOwner = requireLoopbackOwner(
         "External MCP management is available only on a loopback-only instance.",

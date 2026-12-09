@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  externalMcpLoopbackGateCode,
   formatHostForUrl,
   isLoopbackHost,
   isWildcardHost,
@@ -21,6 +22,20 @@ describe("startupAccess", () => {
     expect(isLoopbackHost("[::1]")).toBe(true);
     expect(isLoopbackHost("0.0.0.0")).toBe(false);
     expect(isLoopbackHost("192.168.1.50")).toBe(false);
+  });
+
+  it("names why loopback-only owner features are off without the URL", () => {
+    expect(externalMcpLoopbackGateCode({ host: "127.0.0.1", publicUrl: undefined })).toBeNull();
+    expect(externalMcpLoopbackGateCode({ host: undefined, publicUrl: undefined })).toBeNull();
+    expect(
+      externalMcpLoopbackGateCode({
+        host: "127.0.0.1",
+        publicUrl: new URL("https://synara.example"),
+      }),
+    ).toBe("external-mcp-public-url");
+    expect(externalMcpLoopbackGateCode({ host: "0.0.0.0", publicUrl: undefined })).toBe(
+      "external-mcp-non-loopback",
+    );
   });
 
   it("formats IPv6 hosts for URLs", () => {

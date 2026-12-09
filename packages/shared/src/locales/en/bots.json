@@ -133,5 +133,15 @@
   "hostedSynaraFailed": "Could not update the connection. Sign in to the workspace and check Remote Control, then try again.",
   "hostedBotsSettings": "Settings",
   "hostedBotsNoConnector": "Connect the workspace's MCP in Settings to see your bots here.",
-  "hostedBotsOpenSettings": "Open settings"
+  "hostedBotsOpenSettings": "Open settings",
+  "hostedBotsOauthExpired": "The workspace sign-in expired. Reconnect its MCP in Settings to see your bots again.",
+  "hostedBotsConnectorUnreachable": "The workspace's MCP is not reachable right now. Check its connection in Settings.",
+  "hostedBotsConnectorsUnavailable": "Connectors are turned off on this server, so the Bots screen cannot read the workspace.",
+  "hostedBotsReadTimeout": "The workspace did not answer in time. Try again.",
+  "hostedBotsEmpty": "No agents, channels or tasks yet. Create them in agentes.chat.",
+  "hostedBotsGatePublicUrl": "Bots cannot send work to this Synara: the server is exposed through a public URL. Inbound access works only on a loopback-only instance.",
+  "hostedBotsGateNonLoopback": "Bots cannot send work to this Synara: the server listens beyond this computer. Inbound access works only on a loopback-only instance.",
+  "hostedBotsIntegrationExpired": "The Synara connection for this workspace expired after 30 days. Reconnect it so bots can send work again.",
+  "hostedBotsReconnect": "Reconnect",
+  "hostedBotsOpenWorkspace": "Open agentes.chat"
 }
