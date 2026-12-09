@@ -1747,8 +1747,12 @@ export const buildEmbeddedClaudeSystemPromptAppend = (
   ].join("\n");
 
 const CLAUDE_WORKER_EFFORT_TIERS = ["low", "medium", "high", "xhigh"] as const;
-const CLAUDE_WORKER_PROMPT =
-  "You are a general-purpose worker agent. Complete the assigned task end to end with the available tools, then return a concise report covering what you did, key findings, and any remaining risks.";
+const CLAUDE_WORKER_PROMPT = [
+  "You are a general-purpose worker agent. Complete the assigned task end to end with the available tools.",
+  "Do the work yourself: do not start other agents or subagents.",
+  "If the same step fails twice with the same error, stop retrying and report that exact error.",
+  "Return a concise report. Its first 400 characters state the result, any checks you did not run, and any blockers; key findings and remaining risks follow.",
+].join(" ");
 
 function claudeWorkerEffortFromSubagentType(subagentType: string): string | undefined {
   return (CLAUDE_WORKER_EFFORT_TIERS as readonly string[]).find(

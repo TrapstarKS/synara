@@ -9712,6 +9712,13 @@ await agent("Draft the spec", { label: "delta-agent", phase: "Two" });
       const workerHigh = createInput?.options.agents?.["worker-high"];
       assert.equal(workerHigh?.effort, "high");
       assert.equal(workerHigh?.model, undefined);
+      // Every worker tier shares the result-first, no-delegation prompt.
+      for (const tier of ["low", "medium", "high", "xhigh"]) {
+        const prompt = createInput?.options.agents?.[`worker-${tier}`]?.prompt ?? "";
+        assert.include(prompt, "first 400 characters state the result");
+        assert.include(prompt, "do not start other agents");
+        assert.include(prompt, "fails twice with the same error");
+      }
       assert.equal(createInput?.options.agents?.["opus-5-5"]?.model, "claude-opus-5-5");
       assert.equal(createInput?.options.model, "claude-opus-4-5");
       const systemPrompt = createInput?.options.systemPrompt;
