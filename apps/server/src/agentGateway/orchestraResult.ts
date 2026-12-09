@@ -12,6 +12,18 @@ export const ORCHESTRA_RESULT_BUDGET_BYTES = 16_000;
 
 export type OrchestraChildState = "running" | "completed" | "failed" | "interrupted" | "cancelled";
 
+/**
+ * Token usage and cost of the worker's own turn, as its provider reported it
+ * (ORQ-2A). It belongs to the child thread and its provider, never to the
+ * orchestrator. Fields the provider did not report stay absent.
+ */
+export interface OrchestraWorkerUsage {
+  readonly inputTokens?: number;
+  readonly outputTokens?: number;
+  readonly totalTokens?: number;
+  readonly costUsd?: number;
+}
+
 export interface OrchestraResultEntry {
   readonly threadId: string;
   readonly title: string | null;
@@ -21,6 +33,8 @@ export interface OrchestraResultEntry {
   readonly state: OrchestraChildState;
   readonly resultText: string | null;
   readonly error: string | null;
+  /** Omitted when the provider reported nothing; never estimated. */
+  readonly usage?: OrchestraWorkerUsage;
 }
 
 const OPEN = "<<<child_result";
@@ -47,6 +61,7 @@ function renderEntry(entry: OrchestraResultEntry, bodyBudget: number): string {
       model: entry.model,
       effort: entry.effort,
       state: entry.state,
+      ...(entry.usage ? { usage: entry.usage } : {}),
     }),
   );
   const body = escapeDelimiters(
@@ -59,6 +74,50 @@ function renderEntry(entry: OrchestraResultEntry, bodyBudget: number): string {
   if (bytes(body) <= bodyBudget) return `${open}${body}${close}`;
   const note = `\nResult truncated; read it with synara_read_thread threadId=${entry.threadId}`;
   return `${open}${prefixWithinBytes(body, bodyBudget)}\n${CLOSE}${note}`;
+}
+
+const nonNegative = (value: unknown): number | undefined =>
+  typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
+
+/**
+ * Reads the worker turn's reported usage from its `turn.completed` activity
+ * payload (`modelUsage` per model, `totalCostUsd`). Returns undefined when the
+ * provider reported neither, so callers omit usage instead of estimating it.
+ */
+export function orchestraTurnUsage(
+  activities: ReadonlyArray<{
+    readonly kind: string;
+    readonly turnId: string | null;
+    readonly payload: unknown;
+  }>,
+  turnId: string,
+): OrchestraWorkerUsage | undefined {
+  const activity = activities.findLast(
+    (entry) => entry.kind === "turn.completed" && entry.turnId === turnId,
+  );
+  const payload =
+    activity && typeof activity.payload === "object" && activity.payload !== null
+      ? (activity.payload as Record<string, unknown>)
+      : undefined;
+  if (!payload) return undefined;
+  let tokens: { inputTokens: number; outputTokens: number; totalTokens: number } | undefined;
+  const modelUsage = payload.modelUsage;
+  if (typeof modelUsage === "object" && modelUsage !== null) {
+    for (const value of Object.values(modelUsage)) {
+      if (typeof value !== "object" || value === null) continue;
+      const usage = value as Record<string, unknown>;
+      const input = nonNegative(usage.inputTokens);
+      const output = nonNegative(usage.outputTokens);
+      if (input === undefined || output === undefined) continue;
+      tokens ??= { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
+      tokens.inputTokens += input;
+      tokens.outputTokens += output;
+      tokens.totalTokens += nonNegative(usage.totalTokens) ?? input + output;
+    }
+  }
+  const costUsd = nonNegative(payload.totalCostUsd);
+  if (!tokens && costUsd === undefined) return undefined;
+  return { ...tokens, ...(costUsd !== undefined ? { costUsd } : {}) };
 }
 
 // Bytes an entry needs with an empty body plus the truncation note: its floor.

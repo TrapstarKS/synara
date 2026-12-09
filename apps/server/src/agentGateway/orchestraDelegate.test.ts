@@ -96,6 +96,7 @@ const harness = (prefix: string, childCount = 1) =>
         ...(child ? { creationSource: "synara_mcp", sourceThreadId: caller } : {}),
         session: { status: "running" },
         messages: [],
+        activities: [],
         latestTurn: {
           turnId: run(id),
           state: "running",
