@@ -23,6 +23,7 @@ import { SqlitePersistenceMemory } from "../../persistence/Layers/Sqlite.ts";
 import { ProjectionTurnRepository } from "../../persistence/Services/ProjectionTurns.ts";
 import { ProviderDiscoveryService } from "../../provider/Services/ProviderDiscoveryService.ts";
 import { ProviderHealth } from "../../provider/Services/ProviderHealth.ts";
+import { ServerSecretStore } from "../../auth/Services/ServerSecretStore.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
 import {
   ExternalMcpGateway,
@@ -261,6 +262,10 @@ describe("external MCP computer control scope", () => {
       Layer.provideMerge(repositoryLayer),
       Layer.provide(snapshotLayer),
       Layer.provide(configLayer),
+      Layer.provide(providerDiscoveryLayer),
+      Layer.provide(providerHealthLayer),
+      Layer.provide(ServerSettingsService.layerTest()),
+      Layer.provide(Layer.succeed(ServerSecretStore, {} as never)),
     );
     const gatewayLayer = ExternalMcpGatewayLive.pipe(
       Layer.provideMerge(serviceLayer),

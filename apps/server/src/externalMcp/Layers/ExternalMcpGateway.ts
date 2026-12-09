@@ -10,12 +10,9 @@ import {
   ProjectId,
   ThreadId,
   type ExternalMcpCapability,
-  type ProviderKind,
-  type ServerProviderStatus,
   type SynaraCreateThreadsResult,
 } from "@synara/contracts";
 import { Effect, Layer, Option, Schema } from "effect";
-import { deriveProviderInstances, isProviderKind } from "@synara/shared/providerInstances";
 import { AutomationService } from "../../automation/Services/AutomationService";
 import { OrchestrationCommandReceiptRepository } from "../../persistence/Services/OrchestrationCommandReceipts";
 import { AutomationRepository } from "../../persistence/Services/AutomationRepository";
@@ -37,8 +34,6 @@ import { OrchestrationEngineService } from "../../orchestration/Services/Orchest
 import { ProjectionSnapshotQuery } from "../../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { ProjectionTurnRepository } from "../../persistence/Services/ProjectionTurns.ts";
 import { ProviderDiscoveryService } from "../../provider/Services/ProviderDiscoveryService.ts";
-import { ProviderHealth } from "../../provider/Services/ProviderHealth.ts";
-import { ServerSettingsService } from "../../serverSettings.ts";
 import { AgentGatewayOperationRepository } from "../../agentGateway/Services/AgentGatewayOperationRepository.ts";
 import { makeAgentCreationIds } from "../../agentGateway/creationUtils.ts";
 import { makeCreateThreadsHandler } from "../../agentGateway/creationCoordinator.ts";
@@ -70,11 +65,7 @@ import {
   AGENT_GATEWAY_TARGET_OPTIONS_DESCRIPTION,
   agentGatewayTargetOptionGuidance,
   loadAgentGatewayProviderCatalog,
-  listDriverAccounts,
-  pickDriverStatus,
   resolveAgentGatewayTarget,
-  type AgentGatewayProviderAvailability,
-  type AgentGatewayProviderInstanceAvailability,
 } from "../../agentGateway/targetResolver.ts";
 import {
   decodeCreateThreadsInput,
@@ -104,6 +95,7 @@ import {
   type ExternalMcpVerifiedClient,
 } from "../Services/ExternalMcpService.ts";
 import { makeExternalMcpAuditCompletion } from "../auditCompletion.ts";
+import { makeExternalMcpProviderAvailabilityLoader } from "../providerAvailability.ts";
 import { verifyExternalMcpTransportCredential } from "../credentialVerification.ts";
 import {
   buildExternalMcpOverviewNextSteps,
@@ -117,25 +109,6 @@ import {
 const EXTERNAL_MCP_INSTRUCTIONS =
   "This is Synara's loopback-only external integration. Call synara_overview first to discover the allowed projects, provider availability, and granted scopes. Call synara_capabilities with a projectId to choose an exact provider instanceId and model from the advertised catalog. Tools are restricted to the integration's allowed projects and scopes. Task creation is one task per stable requestId and defaults to a managed worktree with approval-required execution.";
 const MCP_MAX_BATCH_MESSAGES = 50;
-
-const providerInstanceAvailability = (
-  instance: ReturnType<typeof deriveProviderInstances>[number],
-  status: ServerProviderStatus | undefined,
-): AgentGatewayProviderInstanceAvailability => {
-  const result = {
-    instanceId: instance.instanceId,
-    displayName: instance.displayName,
-    isDefault: instance.isDefault,
-    enabled: instance.enabled,
-  };
-  return status === undefined
-    ? result
-    : {
-        ...result,
-        available: status.available,
-        authStatus: status.authStatus,
-      };
-};
 
 interface ExternalToolContext {
   readonly principal: ExternalClientPrincipal;
@@ -203,8 +176,6 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
   const projectionTurns = yield* ProjectionTurnRepository;
   const waitForMessage = yield* makeExternalMcpMessageWaiter;
   const providerDiscovery = yield* ProviderDiscoveryService;
-  const providerHealth = yield* ProviderHealth;
-  const settings = yield* ServerSettingsService;
   const orchestrationEngine = yield* OrchestrationEngineService;
   const git = yield* GitCore;
   const serverConfig = yield* ServerConfig;
@@ -236,47 +207,7 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
     git,
   });
 
-  const loadProviderAvailabilities = Effect.gen(function* () {
-    const [serverSettings, statuses] = yield* Effect.all([
-      settings.getSettings,
-      providerHealth.getStatuses,
-    ]);
-    const statusByInstance = new Map<string, ServerProviderStatus>();
-    for (const status of statuses) {
-      if (isProviderKind(status.driver)) {
-        const instanceId = status.instanceId ?? status.provider;
-        statusByInstance.set(`${status.driver}\u0000${instanceId}`, status);
-      }
-    }
-    const instances = deriveProviderInstances(serverSettings);
-    return new Map<ProviderKind, AgentGatewayProviderAvailability>(
-      PROVIDER_KINDS.map((provider) => {
-        const status = pickDriverStatus(statuses, provider);
-        const accounts = listDriverAccounts(instances, statuses, provider);
-        const providerInstances = instances.filter((instance) => instance.driver === provider);
-        return [
-          provider,
-          {
-            enabled: serverSettings.providers[provider].enabled,
-            ...(accounts.length > 0 ? { accounts } : {}),
-            instances: providerInstances.map((instance) =>
-              providerInstanceAvailability(
-                instance,
-                statusByInstance.get(`${instance.driver}\u0000${instance.instanceId}`),
-              ),
-            ),
-            ...(status
-              ? {
-                  available: status.available,
-                  authStatus: status.authStatus,
-                  ...(status.message ? { message: status.message } : {}),
-                }
-              : {}),
-          },
-        ];
-      }),
-    );
-  });
+  const loadProviderAvailabilities = yield* makeExternalMcpProviderAvailabilityLoader;
 
   const requireThreadShell = (threadId: string) =>
     snapshotQuery.getThreadShellById(ThreadId.makeUnsafe(threadId)).pipe(

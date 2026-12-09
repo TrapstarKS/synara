@@ -293,3 +293,52 @@ export const ExternalMcpListBotBindingsInput = Schema.Struct({
   integrationId: Schema.optional(ExternalMcpIntegrationId),
 }).annotate({ parseOptions: { onExcessProperty: "error" } });
 export type ExternalMcpListBotBindingsInput = typeof ExternalMcpListBotBindingsInput.Type;
+
+export const ExternalMcpRemoveBotBindingResult = Schema.Struct({ removed: Schema.Boolean });
+export type ExternalMcpRemoveBotBindingResult = typeof ExternalMcpRemoveBotBindingResult.Type;
+
+// The caller secret is checked by the server (length, no commas or whitespace) and is never
+// trimmed here: the HMAC key is the exact UTF-8 string the agentes.chat host holds.
+const CallerSecretInput = Schema.String.check(Schema.isMaxLength(512));
+
+export const ExternalMcpSetCallerIdentityInput = Schema.Struct({
+  integrationId: ExternalMcpIntegrationId,
+  required: Schema.Boolean,
+  issuer: TrimmedNonEmptyString.check(Schema.isMaxLength(240)),
+  audience: TrimmedNonEmptyString.check(Schema.isMaxLength(240)),
+  org: TrimmedNonEmptyString.check(Schema.isMaxLength(240)),
+  // The secret already in the host's MCP_CALLER_IDENTITY; omit to have the server generate one.
+  secret: Schema.optional(CallerSecretInput),
+}).annotate({ parseOptions: { onExcessProperty: "error" } });
+export type ExternalMcpSetCallerIdentityInput = typeof ExternalMcpSetCallerIdentityInput.Type;
+
+// `generatedSecret` is present only when the server generated the secret, and only in this
+// one response; nothing else returns it again.
+export const ExternalMcpSetCallerIdentityResult = Schema.Struct({
+  config: ExternalMcpCallerIdentityConfig,
+  generatedSecret: Schema.optional(Schema.String),
+});
+export type ExternalMcpSetCallerIdentityResult = typeof ExternalMcpSetCallerIdentityResult.Type;
+
+export const ExternalMcpRotateCallerSecretInput = Schema.Struct({
+  integrationId: ExternalMcpIntegrationId,
+  secret: Schema.optional(CallerSecretInput),
+}).annotate({ parseOptions: { onExcessProperty: "error" } });
+export type ExternalMcpRotateCallerSecretInput = typeof ExternalMcpRotateCallerSecretInput.Type;
+
+export const ExternalMcpRotateCallerSecretResult = Schema.Struct({
+  generatedSecret: Schema.optional(Schema.String),
+});
+export type ExternalMcpRotateCallerSecretResult = typeof ExternalMcpRotateCallerSecretResult.Type;
+
+export const ExternalMcpDisableCallerIdentityInput = Schema.Struct({
+  integrationId: ExternalMcpIntegrationId,
+}).annotate({ parseOptions: { onExcessProperty: "error" } });
+export type ExternalMcpDisableCallerIdentityInput =
+  typeof ExternalMcpDisableCallerIdentityInput.Type;
+
+export const ExternalMcpDisableCallerIdentityResult = Schema.Struct({
+  disabled: Schema.Boolean,
+});
+export type ExternalMcpDisableCallerIdentityResult =
+  typeof ExternalMcpDisableCallerIdentityResult.Type;

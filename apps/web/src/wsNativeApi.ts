@@ -859,6 +859,18 @@ export function createWsNativeApi(): NativeApi {
         executionRequest(WS_METHODS.serverRevokeExternalMcpIntegration, input),
       refreshExternalMcpPairing: (input: ExternalMcpRefreshPairingInput) =>
         executionRequest(WS_METHODS.serverRefreshExternalMcpPairing, input),
+      listExternalMcpBotBindings: (input) =>
+        executionRequest(WS_METHODS.serverListExternalMcpBotBindings, input),
+      upsertExternalMcpBotBinding: (input) =>
+        executionRequest(WS_METHODS.serverUpsertExternalMcpBotBinding, input),
+      removeExternalMcpBotBinding: (input) =>
+        executionRequest(WS_METHODS.serverRemoveExternalMcpBotBinding, input),
+      setExternalMcpCallerIdentity: (input) =>
+        executionRequest(WS_METHODS.serverSetExternalMcpCallerIdentity, input),
+      rotateExternalMcpCallerSecret: (input) =>
+        executionRequest(WS_METHODS.serverRotateExternalMcpCallerSecret, input),
+      disableExternalMcpCallerIdentity: (input) =>
+        executionRequest(WS_METHODS.serverDisableExternalMcpCallerIdentity, input),
       readHostedWorkspace: (input) => executionRequest(WS_METHODS.serverReadHostedWorkspace, input),
       readHostedBots: (input) => executionRequest(WS_METHODS.serverReadHostedBots, input),
       listMcpConnectors: () => executionRequest(WS_METHODS.serverListMcpConnectors),

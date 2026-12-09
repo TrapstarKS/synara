@@ -298,8 +298,14 @@ import {
 } from "./githubInbox";
 import {
   ExternalMcpCreateIntegrationInput,
+  ExternalMcpDisableCallerIdentityInput,
+  ExternalMcpListBotBindingsInput,
   ExternalMcpRefreshPairingInput,
+  ExternalMcpRemoveBotBindingInput,
   ExternalMcpRevokeIntegrationInput,
+  ExternalMcpRotateCallerSecretInput,
+  ExternalMcpSetCallerIdentityInput,
+  ExternalMcpUpsertBotBindingInput,
 } from "./externalMcp";
 import {
   McpConnectorConnectInput,
@@ -496,6 +502,12 @@ export const WS_METHODS = {
   serverCreateExternalMcpIntegration: "server.createExternalMcpIntegration",
   serverRevokeExternalMcpIntegration: "server.revokeExternalMcpIntegration",
   serverRefreshExternalMcpPairing: "server.refreshExternalMcpPairing",
+  serverListExternalMcpBotBindings: "server.listExternalMcpBotBindings",
+  serverUpsertExternalMcpBotBinding: "server.upsertExternalMcpBotBinding",
+  serverRemoveExternalMcpBotBinding: "server.removeExternalMcpBotBinding",
+  serverSetExternalMcpCallerIdentity: "server.setExternalMcpCallerIdentity",
+  serverRotateExternalMcpCallerSecret: "server.rotateExternalMcpCallerSecret",
+  serverDisableExternalMcpCallerIdentity: "server.disableExternalMcpCallerIdentity",
   serverReadHostedWorkspace: "server.readHostedWorkspace",
   serverReadHostedBots: "server.readHostedBots",
   serverListMcpConnectors: "server.listMcpConnectors",
@@ -887,6 +899,18 @@ const WebSocketRequestBody = Schema.Union([
   tagRequestBody(WS_METHODS.serverCreateExternalMcpIntegration, ExternalMcpCreateIntegrationInput),
   tagRequestBody(WS_METHODS.serverRevokeExternalMcpIntegration, ExternalMcpRevokeIntegrationInput),
   tagRequestBody(WS_METHODS.serverRefreshExternalMcpPairing, ExternalMcpRefreshPairingInput),
+  tagRequestBody(WS_METHODS.serverListExternalMcpBotBindings, ExternalMcpListBotBindingsInput),
+  tagRequestBody(WS_METHODS.serverUpsertExternalMcpBotBinding, ExternalMcpUpsertBotBindingInput),
+  tagRequestBody(WS_METHODS.serverRemoveExternalMcpBotBinding, ExternalMcpRemoveBotBindingInput),
+  tagRequestBody(WS_METHODS.serverSetExternalMcpCallerIdentity, ExternalMcpSetCallerIdentityInput),
+  tagRequestBody(
+    WS_METHODS.serverRotateExternalMcpCallerSecret,
+    ExternalMcpRotateCallerSecretInput,
+  ),
+  tagRequestBody(
+    WS_METHODS.serverDisableExternalMcpCallerIdentity,
+    ExternalMcpDisableCallerIdentityInput,
+  ),
   tagRequestBody(WS_METHODS.serverListMcpConnectors, Schema.Struct({})),
   tagRequestBody(WS_METHODS.serverListMcpConnectorProposals, Schema.Struct({})),
   tagRequestBody(WS_METHODS.serverResolveMcpConnectorProposal, McpConnectorResolveProposalInput),
