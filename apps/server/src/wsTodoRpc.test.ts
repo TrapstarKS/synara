@@ -1,4 +1,10 @@
-import { TASKS_UNAVAILABLE_ERROR_CODE, TodoId, TodoMissionId, WS_METHODS } from "@synara/contracts";
+import {
+  TASKS_UNAVAILABLE_ERROR_CODE,
+  TodoId,
+  TodoMissionId,
+  WS_METHODS,
+  type WsRpcError,
+} from "@synara/contracts";
 import { assert, it } from "@effect/vitest";
 import { Effect, Exit, Layer, Queue, Stream } from "effect";
 
@@ -89,7 +95,7 @@ layer("todo RPC handlers", (it) => {
       });
       const missionId = TodoMissionId.makeUnsafe("ws-mission-refused");
 
-      const refusals = [
+      const refusals: ReadonlyArray<Exit.Exit<unknown, WsRpcError>> = [
         yield* Effect.exit(handlers[WS_METHODS.todoMissionCreate]({ id: missionId, title: "x" })),
         yield* Effect.exit(handlers[WS_METHODS.todoMissionUpdate]({ id: missionId, title: "y" })),
         yield* Effect.exit(handlers[WS_METHODS.todoMissionDelete]({ id: missionId })),
