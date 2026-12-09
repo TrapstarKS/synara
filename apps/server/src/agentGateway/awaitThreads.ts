@@ -1,6 +1,7 @@
 import {
   SYNARA_GATEWAY_MAX_THREADS_PER_OPERATION,
   CommandId,
+  DEFAULT_WAIT_DEADLINE_MINUTES,
   EventId,
   MessageId,
   SynaraAwaitThreadsInput,
@@ -8,6 +9,8 @@ import {
   ThreadId,
   ThreadTurnStartCommand,
   TurnId,
+  WAIT_DEADLINE_MAX_MINUTES,
+  WAIT_DEADLINE_MIN_MINUTES,
   type SynaraAwaitThreadsResult,
 } from "@synara/contracts";
 import { Clock, Effect, Option, Schema } from "effect";
@@ -120,11 +123,11 @@ const decodeWaitCaller = Schema.decodeUnknownEffect(
 /** D14: a target blocked this long on the user wakes the waiting caller once. */
 export const BLOCKED_TARGET_WAKE_AFTER_MS = 5 * 60_000;
 
-/** D4: allowed range for the default wait deadline (HUB-93 makes it configurable). */
-export const WAIT_DEADLINE_MIN_MINUTES = 5;
-export const WAIT_DEADLINE_MAX_MINUTES = 240;
-/** D4: a wait without an explicit `deadline_at` is due this long after `created_at`. */
-export const WAIT_DEFAULT_DEADLINE_MINUTES = 30;
+/**
+ * D4: a wait without an explicit `deadline_at` is due this long after `created_at`
+ * unless Settings (`waitDeadlineMinutes`, HUB-93) picks another value in range.
+ */
+export const WAIT_DEFAULT_DEADLINE_MINUTES = DEFAULT_WAIT_DEADLINE_MINUTES;
 
 /** The wait's deadline in epoch ms: `deadline_at` when readable, else `created_at` + default. */
 export const waitDeadlineMs = (
@@ -261,6 +264,8 @@ export const makeAwaitThreads = (input: {
   readonly projectionTurns: ProjectionTurnRepositoryShape;
   readonly completionRepository: CompletionRepository;
   readonly orchestrationEngine: OrchestrationEngineShape;
+  /** HUB-93: the configured default deadline; failures fall back to D4's 30 minutes. */
+  readonly readDefaultDeadlineMinutes?: Effect.Effect<number, unknown>;
   readonly coordination?: {
     readonly handleWaitDelivery: (row: GatewayWaitRow) => Effect.Effect<boolean, unknown>;
     readonly prepareFinalDispatch?: (
@@ -614,7 +619,12 @@ export const makeAwaitThreads = (input: {
      */
     const noticeDeadline = (row: GatewayWaitRow, targets: ReadonlyArray<WaitTarget>) =>
       Effect.gen(function* () {
-        const deadlineMs = waitDeadlineMs(row);
+        const defaultMinutes = input.readDefaultDeadlineMinutes
+          ? yield* input.readDefaultDeadlineMinutes.pipe(
+              Effect.orElseSucceed(() => WAIT_DEFAULT_DEADLINE_MINUTES),
+            )
+          : WAIT_DEFAULT_DEADLINE_MINUTES;
+        const deadlineMs = waitDeadlineMs(row, defaultMinutes);
         const nowMs = yield* Clock.currentTimeMillis;
         if (!Number.isFinite(deadlineMs) || nowMs < deadlineMs) return;
         const dedupeKey = `wait:${row.waitId}:deadline`;

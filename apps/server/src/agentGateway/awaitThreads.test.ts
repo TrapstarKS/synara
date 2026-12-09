@@ -653,6 +653,30 @@ layer("await and continue", (it) => {
     }),
   );
 
+  it.effect("the configured default deadline replaces the 30-minute default", () =>
+    Effect.gen(function* () {
+      const h = yield* harness("deadline-configured");
+      const notices = yield* makeNoticeRepository;
+      const service = yield* makeAwaitThreads({
+        ...h.dependencies,
+        readDefaultDeadlineMinutes: Effect.succeed(10),
+      });
+      yield* h.register();
+      yield* h.finish(h.caller, "waiting");
+      const wait = (yield* h.repository.getByScope(h.caller, `${h.caller}:run`))!;
+      const dueMs = Date.parse(wait.createdAt) + 10 * 60_000;
+      yield* TestClock.setTime(dueMs - 1_000);
+      yield* service.deliverPending();
+      expect(yield* notices.listPending(h.caller)).toHaveLength(0);
+      yield* TestClock.setTime(dueMs);
+      yield* service.deliverPending();
+      expect((yield* notices.listPending(h.caller)).map((notice) => notice.dedupeKey)).toEqual([
+        `wait:${wait.waitId}:deadline`,
+      ]);
+      expect((yield* h.repository.getById(wait.waitId))?.state).toBe("waiting");
+    }),
+  );
+
   it.effect("does not interrupt targets", () =>
     Effect.gen(function* () {
       const h = yield* harness("deadline-explicit");
