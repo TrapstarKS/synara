@@ -3779,7 +3779,11 @@ describe("AgentGateway", () => {
         assert.equal(create.orchestraRole, "worker");
         const turn = harness.dispatched.find((command) => command.type === "thread.turn.start");
         if (turn?.type !== "thread.turn.start") throw new Error("Expected thread.turn.start");
-        assert.equal(turn.message.text, "Fix the parser and run its tests.");
+        // ORQ-32 prefixes the worker block and authority line to the brief.
+        assert.ok(turn.message.text.startsWith("<synara_orchestra_worker>"));
+        assert.ok(
+          turn.message.text.endsWith("Orchestrator brief:\n\nFix the parser and run its tests."),
+        );
       }).pipe(Effect.provide(gatewayLayer));
     });
 
