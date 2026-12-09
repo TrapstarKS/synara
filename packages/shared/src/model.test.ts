@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import {
   CLAUDE_API_EFFORT_OPTIONS,
   CLAUDE_CODE_MODE_OPTIONS,
@@ -7,6 +7,7 @@ import {
   DEFAULT_MODEL,
   DEFAULT_MODEL_BY_PROVIDER,
   MODEL_OPTIONS_BY_PROVIDER,
+  type ClaudeModelOptions,
 } from "@synara/contracts";
 
 import {
@@ -43,6 +44,8 @@ import {
   getDefaultEffort,
   getProviderOptionDescriptors,
   setAutoCompactWindowDefaultOverride,
+  setAutoCompactWindowModelDefaults,
+  parseClaudeAutoCompactWindowTokens,
   pinClaudeAutoCompactWindow,
   hasEffortLevel,
   resolveGrokEffortFamily,
@@ -692,6 +695,87 @@ describe("context window helpers", () => {
     expect(hasAutoCompactWindowOption(opusCaps, "200k")).toBe(true);
     expect(hasAutoCompactWindowOption(opusCaps, "1m")).toBe(true);
     expect(hasAutoCompactWindowOption(opusCaps, "2m")).toBe(false);
+  });
+});
+
+describe("per-model auto-compact defaults", () => {
+  const effective = (model: string, options?: ClaudeModelOptions) => {
+    const pinned = pinClaudeAutoCompactWindow({
+      provider: "claudeAgent",
+      model,
+      ...(options ? { options } : {}),
+    });
+    return pinned.provider === "claudeAgent" ? pinned.options?.autoCompactWindow : undefined;
+  };
+
+  afterEach(() => {
+    setAutoCompactWindowModelDefaults(null);
+    setAutoCompactWindowDefaultOverride(null);
+  });
+
+  it("parses auto-compact window values", () => {
+    expect(parseClaudeAutoCompactWindowTokens("auto")).toBe("auto");
+    expect(parseClaudeAutoCompactWindowTokens("1m")).toBe(1_000_000);
+    expect(parseClaudeAutoCompactWindowTokens(" 300k ")).toBe(300_000);
+    expect(parseClaudeAutoCompactWindowTokens("1000k")).toBe(1_000_000);
+    for (const value of ["99k", "1001k", "2m", "300", "3e2k", "", null, undefined]) {
+      expect(parseClaudeAutoCompactWindowTokens(value)).toBeNull();
+    }
+  });
+
+  it("unset keeps today's default", () => {
+    expect(effective("claude-opus-5-5")).toBe("200k");
+    expect(effective("claude-haiku-4-5")).toBe("200k");
+    expect(effective("claude-opus-4-5")).toBe("200k");
+  });
+
+  it("resolves the model default before the global one", () => {
+    setAutoCompactWindowDefaultOverride("1m");
+    setAutoCompactWindowModelDefaults({ "claude-opus-5-5": { autoCompactWindow: "400k" } });
+    expect(effective("claude-opus-5-5")).toBe("400k");
+    expect(effective("claude-opus-5-5[1m]")).toBe("400k");
+    expect(effective("claude-sonnet-5")).toBe("1m");
+    // A thread's explicit choice still wins.
+    expect(effective("claude-opus-5-5", { autoCompactWindow: "1m" })).toBe("1m");
+    expect(normalizeClaudeModelOptions("claude-opus-5-5", { autoCompactWindow: "400k" })).toBe(
+      undefined,
+    );
+  });
+
+  it("skips a level above the model ceiling instead of clamping", () => {
+    setAutoCompactWindowDefaultOverride("1m");
+    expect(effective("claude-haiku-4-5")).toBe("200k");
+    setAutoCompactWindowModelDefaults({ "claude-haiku-4-5": { autoCompactWindow: "300k" } });
+    setAutoCompactWindowDefaultOverride("150k");
+    expect(effective("claude-haiku-4-5")).toBe("150k");
+  });
+
+  it("accepts custom windows within the model ceiling only", () => {
+    expect(effective("claude-sonnet-5", { autoCompactWindow: "300k" })).toBe("300k");
+    const haiku = getModelCapabilities("claudeAgent", "claude-haiku-4-5");
+    expect(hasAutoCompactWindowOption(haiku, "1m")).toBe(false);
+    expect(hasAutoCompactWindowOption(haiku, "200k")).toBe(true);
+    expect(hasAutoCompactWindowOption(haiku, "auto")).toBe(true);
+    expect(normalizeClaudeModelOptions("claude-haiku-4-5", { autoCompactWindow: "1m" })).toBe(
+      undefined,
+    );
+    const codex = getModelCapabilities("codex", "gpt-5.4");
+    expect(hasAutoCompactWindowOption(codex, "300k")).toBe(false);
+  });
+
+  it("marks a custom model default in the picker", () => {
+    setAutoCompactWindowModelDefaults({ "claude-sonnet-5": { autoCompactWindow: "300k" } });
+    const descriptor = getProviderOptionDescriptors({
+      provider: "claudeAgent",
+      caps: getModelCapabilities("claudeAgent", "claude-sonnet-5"),
+      model: "claude-sonnet-5",
+    }).find((entry) => entry.id === "autoCompactWindow");
+    expect(descriptor).toMatchObject({ type: "select", currentValue: "300k" });
+    expect(
+      descriptor?.type === "select"
+        ? descriptor.options.filter((option) => option.isDefault).map((option) => option.id)
+        : null,
+    ).toEqual(["300k"]);
   });
 });
 
