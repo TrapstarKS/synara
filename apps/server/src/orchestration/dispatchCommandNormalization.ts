@@ -30,6 +30,34 @@ export function withoutRemoteResumeComputerGrant(
   return withoutGrant;
 }
 
+const PEER_STRIPPED_COMMAND_FIELDS = [
+  "providerOptions",
+  "enableComputerControl",
+  "computerControlMode",
+  "computerControlGeneration",
+] as const;
+
+/**
+ * Payload limits for a `peer` session (a paired computer's bridge), decision D5.
+ * `providerOptions` can override the runtime mode (Claude `permissionMode`) and
+ * change the local provider process (`binaryPath`, environment), and the
+ * contract's default runtime mode is full-access. So a peer never sends
+ * provider options or computer-control grants, and its threads and turns run
+ * approval-required. Owner sessions never reach this.
+ */
+export function stripPeerDispatchCommandPrivileges(
+  command: ClientOrchestrationCommand,
+): ClientOrchestrationCommand {
+  const sanitized: Record<string, unknown> = { ...command };
+  for (const field of PEER_STRIPPED_COMMAND_FIELDS) {
+    delete sanitized[field];
+  }
+  if (command.type === "thread.create" || command.type === "thread.turn.start") {
+    sanitized.runtimeMode = "approval-required";
+  }
+  return sanitized as ClientOrchestrationCommand;
+}
+
 export interface DispatchCommandNormalizerResult<E> {
   readonly command: OrchestrationCommand;
   /**

@@ -1,4 +1,14 @@
-import { ORCHESTRATION_WS_METHODS, WS_METHODS } from "@synara/contracts";
+import {
+  ORCHESTRATION_WS_METHODS,
+  WS_METHODS,
+  WsRpcError,
+  type ClientOrchestrationCommand,
+  type OrchestrationCommand,
+} from "@synara/contracts";
+import { Effect, Option } from "effect";
+
+import type { ProjectionPendingInteractionRepositoryShape } from "./persistence/Services/ProjectionPendingInteractions";
+import { CurrentWsSessionRole } from "./wsConnectionSessions";
 
 /**
  * Method policy for `peer` sessions (a paired computer's bridge), decision D5.
@@ -313,4 +323,174 @@ const peerAllowedMethods: ReadonlySet<string> = new Set([
 /** Default-deny: true only for methods D5 allows a `peer` session to call. */
 export function isPeerMethodAllowed(method: string): boolean {
   return peerAllowedMethods.has(method);
+}
+
+/**
+ * command.type policy for `peer` sessions on orchestration.dispatchCommand
+ * (decision D5). Keyed by every literal of OrchestrationCommand (client and
+ * internal), so a new command type fails typecheck until classified. Internal
+ * types cannot arrive over the wire; they are listed deny so the record stays
+ * exhaustive. Payload limits (approval-required runtime mode on create, no
+ * "always allow" approvals) belong to the dispatch filter (DEV-25/DEV-26).
+ */
+export const PEER_COMMAND_TYPE_ACCESS = {
+  "space.create": "deny",
+  "space.meta.update": "deny",
+  "space.reorder": "deny",
+  "space.delete": "deny",
+  "space.projects.assign": "deny",
+  "project.create": "deny",
+  "project.meta.update": "deny",
+  "project.delete": "deny",
+  "thread.create": "allow",
+  "thread.handoff.create": "deny",
+  "thread.fork.create": "deny",
+  "thread.delete": "deny",
+  "thread.archive": "deny",
+  "thread.unarchive": "deny",
+  "thread.meta.update": "deny",
+  "thread.pull-request.link": "deny",
+  "thread.pull-request.unlink": "deny",
+  "thread.pinned-message.add": "deny",
+  "thread.pinned-message.remove": "deny",
+  "thread.pinned-message.done.set": "deny",
+  "thread.pinned-message.label.set": "deny",
+  "thread.runtime-mode.set": "deny",
+  "thread.interaction-mode.set": "allow",
+  "thread.turn.start": "allow",
+  "thread.turn.resume": "deny",
+  "thread.claude-cache.respond": "deny",
+  "thread.turn.interrupt": "allow",
+  "thread.task.stop": "deny",
+  "thread.task.background": "deny",
+  "thread.approval.respond": "allow",
+  "thread.user-input.respond": "allow",
+  "thread.checkpoint.revert": "deny",
+  "thread.message.edit-and-resend": "deny",
+  "thread.activity.append": "deny",
+  "thread.session.stop": "deny",
+  // Internal-only commands (not in ClientOrchestrationCommand).
+  "thread.usage-limit.admit": "deny",
+  "thread.usage-limit.source": "deny",
+  "thread.usage-limit.schedule": "deny",
+  "thread.usage-limit.defer": "deny",
+  "thread.usage-limit.started": "deny",
+  "thread.usage-limit.finish": "deny",
+  "thread.usage-limit.resume": "deny",
+  "thread.usage-limit.cancel": "deny",
+  "thread.usage-limit.cancel-turn": "deny",
+  "thread.claude-cache.compacted": "deny",
+  "thread.claude-cache.set": "deny",
+  "thread.session.set": "deny",
+  "thread.goal.continue": "deny",
+  "thread.messages.import": "deny",
+  "thread.message.assistant.delta": "deny",
+  "thread.message.assistant.complete": "deny",
+  "thread.message.user.bind-turn": "deny",
+  "thread.message.user.set-turn-boundary": "deny",
+  "thread.proposed-plan.upsert": "deny",
+  "thread.turn.diff.complete": "deny",
+  "thread.revert.complete": "deny",
+  "thread.conversation.rollback": "deny",
+  "thread.conversation.rollback.complete": "deny",
+  "thread.turn.dispatch-queued": "deny",
+  "thread.sidechat.activity.record": "deny",
+  "thread.sidechat.expire": "deny",
+  "thread.pull-request.sync": "deny",
+} as const satisfies Record<OrchestrationCommand["type"], PeerMethodAccess>;
+
+/** Default-deny: true only for the command types D5 allows a `peer` to dispatch. */
+export function isPeerCommandTypeAllowed(type: string): boolean {
+  return Object.hasOwn(PEER_COMMAND_TYPE_ACCESS, type)
+    ? PEER_COMMAND_TYPE_ACCESS[type as keyof typeof PEER_COMMAND_TYPE_ACCESS] === "allow"
+    : false;
+}
+
+export const PEER_COMMAND_DENIED_MESSAGE = "This command is not available to a paired computer.";
+
+/**
+ * dispatchCommand guard (DEV-25): the connection-pinned role decides, never the
+ * payload. Only `peer` sessions are narrowed; owner and client pass unchanged.
+ */
+export function requirePeerCommandTypeAllowed(command: { readonly type: string }) {
+  return Effect.gen(function* () {
+    if ((yield* CurrentWsSessionRole) === "peer" && !isPeerCommandTypeAllowed(command.type)) {
+      return yield* Effect.fail(new WsRpcError({ message: PEER_COMMAND_DENIED_MESSAGE }));
+    }
+  });
+}
+
+export const PEER_WORKSPACE_DENIED_MESSAGE =
+  "A paired computer cannot choose the working directory or worktree of a thread.";
+export const PEER_ACCEPT_FOR_SESSION_DENIED_MESSAGE =
+  "A paired computer cannot approve a request for the whole session.";
+export const PEER_STALE_INTERACTION_MESSAGE =
+  "This request is no longer current on this computer. Refresh and answer it again.";
+
+/** Looks up the durable pending-interaction row; the authority on its current lifecycle generation. */
+export type PeerPendingInteractionLookup =
+  ProjectionPendingInteractionRepositoryShape["getByIdentity"];
+
+const denyPeer = (message: string) => Effect.fail(new WsRpcError({ message }));
+
+/**
+ * dispatchCommand payload guard (DEV-27, decision D5), run after the
+ * command.type guard. Only `peer` sessions are narrowed; owner and client
+ * pass unchanged. Dangerous fields are refused rather than corrected:
+ * a workspace path or non-local env mode on thread.create, an
+ * `acceptForSession` decision, and an approval or user-input answer whose
+ * `lifecycleGeneration` is missing or not the pending row's current one.
+ * The only correction is `requestedBy: "user"` on thread.turn.interrupt, so a
+ * peer cannot pass its interrupt off as agent or system intent. Without a
+ * lookup (or when it fails) answers are refused: fail closed.
+ */
+export function sanitizePeerDispatchCommand<C extends ClientOrchestrationCommand>(
+  command: C,
+  lookupPendingInteraction: PeerPendingInteractionLookup | undefined,
+): Effect.Effect<C, WsRpcError> {
+  return Effect.gen(function* () {
+    if ((yield* CurrentWsSessionRole) !== "peer") return command;
+    const candidate: ClientOrchestrationCommand = command;
+    switch (candidate.type) {
+      case "thread.create": {
+        if (
+          candidate.workingDirectory != null ||
+          candidate.worktreePath != null ||
+          candidate.associatedWorktreePath != null ||
+          candidate.associatedWorktreeBranch != null ||
+          candidate.associatedWorktreeRef != null ||
+          (candidate.envMode ?? "local") !== "local"
+        ) {
+          return yield* denyPeer(PEER_WORKSPACE_DENIED_MESSAGE);
+        }
+        return command;
+      }
+      case "thread.turn.interrupt":
+        return { ...command, requestedBy: "user" };
+      case "thread.approval.respond":
+      case "thread.user-input.respond": {
+        if (
+          candidate.type === "thread.approval.respond" &&
+          candidate.decision === "acceptForSession"
+        ) {
+          return yield* denyPeer(PEER_ACCEPT_FOR_SESSION_DENIED_MESSAGE);
+        }
+        const generation = candidate.lifecycleGeneration;
+        if (generation === undefined || lookupPendingInteraction === undefined) {
+          return yield* denyPeer(PEER_STALE_INTERACTION_MESSAGE);
+        }
+        const row = yield* lookupPendingInteraction({
+          threadId: candidate.threadId,
+          interactionKind: candidate.type === "thread.approval.respond" ? "approval" : "userInput",
+          requestId: candidate.requestId,
+        }).pipe(Effect.orElseSucceed(() => Option.none()));
+        if (Option.isNone(row) || row.value.lifecycleGeneration !== generation) {
+          return yield* denyPeer(PEER_STALE_INTERACTION_MESSAGE);
+        }
+        return command;
+      }
+      default:
+        return command;
+    }
+  });
 }

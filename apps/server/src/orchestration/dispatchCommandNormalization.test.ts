@@ -17,6 +17,7 @@ import type { FileSystem, Path } from "effect";
 import { describe, expect, it } from "vitest";
 
 import {
+  stripPeerDispatchCommandPrivileges,
   withoutRemoteResumeComputerGrant,
   makeDispatchCommandNormalizer,
   type DispatchCommandNormalizerResult,
@@ -454,5 +455,99 @@ describe("withoutRemoteResumeComputerGrant", () => {
 
   it("keeps the local owner's grant", () => {
     expect(withoutRemoteResumeComputerGrant(resume, "local-loopback:local-loopback")).toBe(resume);
+  });
+});
+
+describe("stripPeerDispatchCommandPrivileges", () => {
+  // Fake values only; these stand in for what a hostile peer could send.
+  const providerOptions = {
+    claudeAgent: {
+      permissionMode: "bypassPermissions",
+      binaryPath: "/tmp/fake-claude",
+      environment: { FAKE_ENV: "fake-value" },
+    },
+  };
+
+  const turnStart = {
+    type: "thread.turn.start",
+    commandId: CommandId.makeUnsafe("cmd-peer-turn"),
+    threadId: ThreadId.makeUnsafe("thread-peer"),
+    message: {
+      messageId: MessageId.makeUnsafe("msg-peer"),
+      role: "user",
+      text: "hello",
+      attachments: [],
+    },
+    providerOptions,
+    enableComputerControl: true,
+    computerControlMode: "chat",
+    computerControlGeneration: 4,
+    dispatchMode: "queue",
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    createdAt: "2026-12-09T00:00:00.000Z",
+  } as unknown as ClientOrchestrationCommand;
+
+  const threadCreate = {
+    type: "thread.create",
+    commandId: CommandId.makeUnsafe("cmd-peer-create"),
+    threadId: ThreadId.makeUnsafe("thread-peer"),
+    projectId: ProjectId.makeUnsafe("project-peer"),
+    title: "Peer thread",
+    modelSelection: { provider: "claudeAgent", instanceId: "claudeAgent", model: "fake-model" },
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    envMode: "local",
+    branch: null,
+    worktreePath: null,
+    createdAt: "2026-12-09T00:00:00.000Z",
+  } as unknown as ClientOrchestrationCommand;
+
+  it.each([
+    "providerOptions",
+    "enableComputerControl",
+    "computerControlMode",
+    "computerControlGeneration",
+  ])("drops %s from a peer turn", (field) => {
+    expect(field in turnStart).toBe(true);
+    expect(field in stripPeerDispatchCommandPrivileges(turnStart)).toBe(false);
+  });
+
+  it("forces approval-required on a peer turn", () => {
+    expect(stripPeerDispatchCommandPrivileges(turnStart)).toMatchObject({
+      runtimeMode: "approval-required",
+      message: { text: "hello" },
+    });
+  });
+
+  it.each(["full-access", "auto"])(
+    "forces approval-required on a peer %s thread.create",
+    (mode) => {
+      const sanitized = stripPeerDispatchCommandPrivileges({
+        ...threadCreate,
+        runtimeMode: mode,
+      } as ClientOrchestrationCommand);
+      expect(sanitized).toMatchObject({ type: "thread.create", runtimeMode: "approval-required" });
+    },
+  );
+
+  it("drops a smuggled providerOptions on thread.create", () => {
+    const sanitized = stripPeerDispatchCommandPrivileges({
+      ...threadCreate,
+      providerOptions,
+    } as ClientOrchestrationCommand);
+    expect("providerOptions" in sanitized).toBe(false);
+  });
+
+  it("does not mutate the input or touch commands without those fields", () => {
+    const interrupt = {
+      type: "thread.turn.interrupt",
+      commandId: CommandId.makeUnsafe("cmd-peer-interrupt"),
+      threadId: ThreadId.makeUnsafe("thread-peer"),
+      createdAt: "2026-12-09T00:00:00.000Z",
+    } as unknown as ClientOrchestrationCommand;
+    stripPeerDispatchCommandPrivileges(turnStart);
+    expect(turnStart).toMatchObject({ runtimeMode: "full-access", enableComputerControl: true });
+    expect(stripPeerDispatchCommandPrivileges(interrupt)).toEqual(interrupt);
   });
 });
