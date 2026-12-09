@@ -1204,6 +1204,7 @@ const makeWsRpcHandlersLayer = () =>
           issues: keybindingsConfig.issues,
           providers: providerStatuses,
           availableEditors: resolveAvailableEditors(),
+          orchestraMode: true,
         };
       });
 

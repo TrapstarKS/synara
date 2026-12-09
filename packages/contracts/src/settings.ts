@@ -191,6 +191,8 @@ export const NewThreadDefaults = Schema.Struct({
   activeProvider: Schema.NullOr(ProviderInstanceId).pipe(Schema.withDecodingDefault(() => null)),
   // Null until chosen; new chats then start in DEFAULT_RUNTIME_MODE.
   runtimeMode: Schema.NullOr(RuntimeMode).pipe(Schema.withDecodingDefault(() => null)),
+  // The orchestra worker a new chat starts with; null means orchestra mode is off.
+  orchestraWorker: Schema.NullOr(ModelSelection).pipe(Schema.withDecodingDefault(() => null)),
 });
 export type NewThreadDefaults = typeof NewThreadDefaults.Type;
 
@@ -374,6 +376,8 @@ export const ServerSettingsPatch = Schema.Struct({
       ),
       activeProvider: Schema.optionalKey(Schema.NullOr(ProviderInstanceId)),
       runtimeMode: Schema.optionalKey(Schema.NullOr(RuntimeMode)),
+      // Replaced whole, like each provider's selection above.
+      orchestraWorker: Schema.optionalKey(Schema.NullOr(ModelSelection)),
     }),
   ),
   onboardingCompletedAt: Schema.optionalKey(Schema.NullOr(IsoDateTime)),

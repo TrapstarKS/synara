@@ -38,18 +38,22 @@ export function applyServerSettingsPatch(
       ? { ...merged, providerInstances: patch.providerInstances }
       : merged;
   const newThreadSelections = patch.newThreadDefaults?.modelSelectionByProvider;
+  const orchestraWorker = patch.newThreadDefaults?.orchestraWorker;
   // A deep merge would keep options the client just cleared (fast mode off, an
-  // effort reset), so each patched provider's selection replaces the stored one.
+  // effort reset), so each patched selection replaces the stored one whole.
   const next: ServerSettings =
-    newThreadSelections !== undefined
+    newThreadSelections !== undefined || orchestraWorker !== undefined
       ? {
           ...withInstances,
           newThreadDefaults: {
             ...withInstances.newThreadDefaults,
-            modelSelectionByProvider: {
-              ...current.newThreadDefaults.modelSelectionByProvider,
-              ...newThreadSelections,
-            },
+            ...(newThreadSelections !== undefined && {
+              modelSelectionByProvider: {
+                ...current.newThreadDefaults.modelSelectionByProvider,
+                ...newThreadSelections,
+              },
+            }),
+            ...(orchestraWorker !== undefined && { orchestraWorker }),
           },
         }
       : withInstances;
