@@ -327,6 +327,7 @@ import {
   readInstallMarker,
   recordInstallMarkerFailureSync,
   resolveInstallMarkerOutcome,
+  resolveNotAppliedUpdateVersion,
   writeInstallMarker,
   type UpdateInstallHandoffExpectation,
   type UpdateInstallMarker,
@@ -3627,6 +3628,9 @@ function quarantineInstallMarker(reason: string): void {
   }
 }
 
+// Reported through the backend status IPC so the fleet inventory can show "not applied" (UPD-11).
+let notAppliedUpdateVersion: string | null = null;
+
 function processInstallMarkerOnStartup(): void {
   const filePath = getUpdateInstallMarkerPath();
   const readResult = readInstallMarker(filePath);
@@ -3641,6 +3645,7 @@ function processInstallMarkerOnStartup(): void {
   const marker = readResult.marker;
   const nowIso = new Date().toISOString();
   const outcome = resolveInstallMarkerOutcome(marker, app.getVersion(), nowIso);
+  notAppliedUpdateVersion = resolveNotAppliedUpdateVersion(marker, app.getVersion(), nowIso);
   if (outcome === "success") {
     console.info(
       `[desktop-updater] Update to ${marker.toVersion} installed successfully (from ${marker.fromVersion})`,
@@ -5461,6 +5466,7 @@ function startBackend(trigger: BackendStartTrigger = "lifecycle"): void {
     supported: () => updaterConfigured,
     getState: () => updateState,
     getInstallBlockedReason: getUpdaterInstallBlockedReason,
+    getNotAppliedVersion: () => notAppliedUpdateVersion,
     check: () => checkForUpdates("remote"),
     download: downloadAvailableUpdate,
     install: () => installDownloadedUpdate("backend"),

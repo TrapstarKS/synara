@@ -419,7 +419,7 @@ describe("desktop updater RPC authorization", () => {
     };
     vi.mocked(requestDesktopUpdate).mockResolvedValueOnce({
       accepted: true,
-      status: { supported: true, state, busy: false, message: null },
+      status: { supported: true, state, busy: false, message: null, notAppliedVersion: "1.2.4" },
     });
     const providerStatus = {
       instanceId: "codex",
@@ -446,6 +446,7 @@ describe("desktop updater RPC authorization", () => {
       updateCapability: "desktop-ipc",
       desktopUpdate: state,
       activeThreadCount: 2,
+      notAppliedVersion: "1.2.4",
       providers: [{ provider: "codex", latestVersion: "0.2.0", oneClick: true }],
       updating: true,
     });
@@ -457,6 +458,9 @@ describe("desktop updater RPC authorization", () => {
       (await Effect.runPromise(provideWsConnectionSession(failed.inventory, ownerSession)))
         .activeThreadCount,
     ).toBe(1);
+    expect(
+      await Effect.runPromise(provideWsConnectionSession(failed.inventory, ownerSession)),
+    ).not.toHaveProperty("notAppliedVersion");
   });
 
   it("refuses a caller from another channel before any updater command", async () => {

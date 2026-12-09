@@ -20,6 +20,7 @@ function fixture(
     platform?: NodeJS.Platform;
     updateSigningPublicKey?: string;
     updaterConfigured?: boolean;
+    notAppliedVersion?: string | null;
   } = {},
 ) {
   const flavor = options.flavor ?? "remote";
@@ -61,6 +62,7 @@ function fixture(
     supported: () => options.updaterConfigured ?? true,
     getState: () => state,
     getInstallBlockedReason: () => installBlockedReason,
+    getNotAppliedVersion: () => options.notAppliedVersion ?? null,
     check: async () => {},
     download: async () => {},
     install,
@@ -102,6 +104,13 @@ function fixture(
 }
 
 describe("desktop updater control", () => {
+  it("reports a boot-time not-applied version only when one exists", () => {
+    expect(
+      fixture({ notAppliedVersion: "1.0.2-remote.1" }).request({ action: "status" }),
+    ).toMatchObject({ accepted: true, status: { notAppliedVersion: "1.0.2-remote.1" } });
+    expect(fixture().request({ action: "status" })?.status).not.toHaveProperty("notAppliedVersion");
+  });
+
   it.each(["production", "beta", "remote"] as const)(
     "confirms the %s update and flushes the commit reply before install",
     (flavor) => {
