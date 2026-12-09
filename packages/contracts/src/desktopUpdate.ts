@@ -42,6 +42,8 @@ export const ServerDesktopUpdateStatus = Schema.Struct({
   supported: Schema.Boolean,
   state: Schema.NullOr(DesktopUpdateWireState),
   busy: Schema.Boolean,
+  // Optional so older iOS clients and desktop parents that omit it still decode.
+  activeThreadCount: Schema.optional(NonNegativeInt),
   message: Schema.NullOr(Message),
 });
 export type ServerDesktopUpdateStatus = typeof ServerDesktopUpdateStatus.Type;

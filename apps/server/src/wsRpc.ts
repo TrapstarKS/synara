@@ -1,9 +1,9 @@
 import { AgentGateway } from "./agentGateway/Services/AgentGateway";
 import {
   desktopUpdateAuthorityForSession,
-  hasDesktopUpdateThreadWork,
   hasDesktopUpdateProviderWork,
   makeDesktopUpdateRpcHandlers,
+  readDesktopUpdateActiveWork,
 } from "./desktopUpdateRpc";
 import { QueuedTurnPromotionRepository } from "./persistence/Services/QueuedTurnPromotions";
 import { AutomationRepository } from "./persistence/Services/AutomationRepository";
@@ -654,19 +654,17 @@ const makeWsRpcHandlersLayer = () =>
             ],
             { concurrency: "unbounded" },
           );
-          if (
-            model.threads.some(hasDesktopUpdateThreadWork) ||
-            queued.length > 0 ||
-            servers.servers.length > 0 ||
-            automations.length > 0
-          )
-            return true;
-          return yield* hasDesktopUpdateProviderWork(
-            sessions,
-            model.threads.map((thread) => thread.id),
-            providerService.hasLiveRuntimeTasks,
-            providerService.listRetainedSessions,
-          );
+          return yield* readDesktopUpdateActiveWork({
+            threads: model.threads,
+            queuedThreadIds: queued,
+            hasOtherWork: servers.servers.length > 0 || automations.length > 0,
+            providerWork: hasDesktopUpdateProviderWork(
+              sessions,
+              model.threads.map((thread) => thread.id),
+              providerService.hasLiveRuntimeTasks,
+              providerService.listRetainedSessions,
+            ),
+          });
         }),
       );
       const agentGateway = Option.getOrUndefined(yield* Effect.serviceOption(AgentGateway));
