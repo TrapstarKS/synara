@@ -3266,8 +3266,12 @@ describe("ProviderCommandReactor", () => {
   });
   describe("Claude Auto", () => {
     const AUTO_MODELS = ["claude-haiku-4-5", "claude-sonnet-5", "claude-opus-5-5"];
-    const autoHarness = (models: ReadonlyArray<string> = AUTO_MODELS) =>
+    const autoHarness = (
+      models: ReadonlyArray<string> = AUTO_MODELS,
+      principalKind?: "worker" | "coordinator",
+    ) =>
       createHarness({
+        ...(principalKind ? { principalKind } : {}),
         threadModelSelection: { provider: "claudeAgent", model: "auto" },
         listModels: () =>
           Effect.succeed({
@@ -3339,6 +3343,17 @@ describe("ProviderCommandReactor", () => {
         reasons: ["R3"],
       });
       expect((await readHarnessThread(harness))?.modelSelection.model).toBe("auto");
+    });
+
+    it("hub worker turn is tagged hub-worker", async () => {
+      const harness = await autoHarness(AUTO_MODELS, "worker");
+      await dispatchHarnessUserTurn(harness, {
+        messageId: "auto-hub-worker",
+        text: "hello",
+        createdAt: new Date().toISOString(),
+      });
+      await waitFor(async () => (await autoActivities(harness)).length === 1);
+      expect((await autoActivities(harness))[0]?.payload).toMatchObject({ role: "hub-worker" });
     });
 
     it("empty pool fails the turn visibly", async () => {

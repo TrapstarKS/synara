@@ -1348,6 +1348,21 @@ const make = Effect.gen(function* () {
     claudeAutoDecisions.set(threadId, restored);
     return restored;
   });
+  // Hub threads are tagged by their hub principal (MOD-21); everything else is "main".
+  const claudeAutoRole = (threadId: ThreadId) =>
+    (Option.isSome(projectAgentService)
+      ? projectAgentService.value.resolvePrincipalForThread(threadId)
+      : Effect.succeed({ kind: "user" } as const)
+    ).pipe(
+      Effect.map((principal): ModelAutoRoutedPayload["role"] =>
+        principal.kind === "worker"
+          ? "hub-worker"
+          : principal.kind === "coordinator"
+            ? "coordinator"
+            : "main",
+      ),
+      Effect.catch(() => Effect.succeed<ModelAutoRoutedPayload["role"]>("main")),
+    );
   /**
    * Resolve one Claude Auto turn to a concrete selection from the validated pool
    * and record `model.auto-routed`. The prompt text is untrusted: it only picks
@@ -1430,8 +1445,7 @@ const make = Effect.gen(function* () {
       reasons: decision.reasons,
       source: decision.source,
       confidence: decision.confidence,
-      // ponytail: reactor turns are "main"; MOD-20/21 tag subagent and hub roles.
-      role: "main",
+      role: yield* claudeAutoRole(input.thread.id),
       ...(previous && previous.model !== decision.model ? { fromModel: previous.model } : {}),
       usage: pool.usage,
     };

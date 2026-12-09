@@ -444,6 +444,7 @@ export function useProviderCommandReactorHarness(options?: {
         }
       | undefined;
     readonly formatContextPacket?: string;
+    readonly principalKind?: "user" | "worker" | "coordinator";
     readonly projectAdditionalFolders?: readonly string[];
     readonly getPersistedSessionProfile?: ProviderServiceShape["getPersistedSessionProfile"];
     readonly ingestRuntimeEvents?: boolean;
@@ -861,6 +862,8 @@ export function useProviderCommandReactorHarness(options?: {
 
     const projectAgentLayer = Layer.succeed(ProjectAgentService, {
       formatContextPacketForTurn: () => Effect.succeed(input?.formatContextPacket ?? ""),
+      resolvePrincipalForThread: (threadId: string) =>
+        Effect.succeed({ kind: input?.principalKind ?? "user", threadId, projectId: "project-1" }),
     } as unknown as (typeof ProjectAgentService)["Service"]);
     const orchestrationLayer = OrchestrationEngineLive.pipe(
       Layer.provide(OrchestrationProjectionPipelineLive),
