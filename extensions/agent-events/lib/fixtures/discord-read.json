@@ -1,0 +1,29 @@
+{
+  "messages": [
+    {
+      "id": "1300000000000000002",
+      "text": "Deploy finished on staging",
+      "authorId": "1200000000000000001",
+      "author": "Example Person",
+      "bot": false,
+      "at": "2026-12-09T08:00:00.000Z",
+      "attachments": [{ "filename": "build.log", "url": "https://cdn.example.test/build.log" }]
+    },
+    {
+      "id": "1300000000000000001",
+      "text": "Already seen before the cursor",
+      "authorId": "1200000000000000001",
+      "author": "Example Person",
+      "bot": false,
+      "at": "2026-12-09T07:59:00.000Z"
+    },
+    {
+      "id": "1300000000000000003",
+      "text": "Automated status ping",
+      "authorId": "1200000000000000009",
+      "author": "Example Bot",
+      "bot": true,
+      "at": "2026-12-09T08:01:00.000Z"
+    }
+  ]
+}
