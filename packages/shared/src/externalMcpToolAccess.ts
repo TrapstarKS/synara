@@ -59,6 +59,8 @@ export const EXTERNAL_MCP_TOOL_ACCESS = {
   synara_hub_read: { access: "read", capability: "hubs:read" },
   synara_hub_create: { access: "write", capability: "hubs:write" },
   synara_hub_update: { access: "write", capability: "hubs:write" },
+  // Queue only, framed as a bot's untrusted message; never steers or speaks as the owner.
+  synara_hub_send_message: { access: "write", capability: "hubs:write" },
   synara_remember: { access: "approval", capability: "memory:write" },
   synara_confirm_memory: { access: "approval", capability: "memory:write" },
   synara_forget_memory: { access: "approval", capability: "memory:write" },

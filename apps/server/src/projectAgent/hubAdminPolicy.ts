@@ -5,6 +5,7 @@ import {
   type HubConfigPatch,
   type HubProposal,
   type ProjectAgentConfigureInput,
+  type ProjectAgentWorkerRouting,
   type ProjectId,
 } from "@synara/contracts";
 import { isPathInside } from "@synara/shared/pathContainment";
@@ -67,6 +68,99 @@ export function classifyHubChange(input: {
     return "direct";
   }
   return "needs-approval";
+}
+
+/**
+ * Owner decision (2026-12-09): coordinators create and edit hubs directly,
+ * without a proposal, through `synara_hub_create` / `synara_hub_update`; the
+ * change is audited with the coordinator as author. The `propose_*` tools keep
+ * `classifyHubChange`. Workers and plain hub members still cannot touch any
+ * hub, threads outside every hub still propose, a move still needs the owner,
+ * and nobody deletes a hub this way.
+ */
+export function classifyDirectHubChange(input: {
+  readonly principal: ProjectAgentPrincipal;
+  readonly change: HubChange;
+}): "direct" | "forbidden" {
+  const { principal, change } = input;
+  if (change.kind === "delete" || change.kind === "move") return "forbidden";
+  if (principal.kind === "user" || principal.kind === "coordinator") return "direct";
+  return "forbidden";
+}
+
+/**
+ * What an agent (coordinator or bound bot) may reach when it changes a hub
+ * directly. A coordinator's scope is its own hub: the worker runtime and
+ * environment it already runs with, and its hub plus linked repositories. A
+ * bot's scope is its binding's ceilings and granted projects.
+ */
+export interface AgentHubChangeScope {
+  readonly runtimeCeiling: "approval-required" | "full-access";
+  readonly environmentCeiling: "worktree" | "local";
+  readonly allowedProjectIds: ReadonlySet<ProjectId>;
+}
+
+// Security review 2026-12-09: a direct change must not raise worker runtime
+// or environment above the author's own, and may only link or pick up what
+// the author can already reach.
+/** Returns why an agent's direct hub change escapes its scope, or null. */
+export function agentHubChangeScopeError(input: {
+  readonly scope: AgentHubChangeScope;
+  readonly workerDefaults?: ProjectAgentWorkerRouting | undefined;
+  readonly linkedProjectIds?: ReadonlyArray<ProjectId> | undefined;
+  /** The pickup thread's project; undefined when there is no pickup. */
+  readonly pickupThreadProjectId?: ProjectId | undefined;
+}): string | null {
+  const { scope, workerDefaults } = input;
+  if (workerDefaults?.runtimeMode === "full-access" && scope.runtimeCeiling !== "full-access") {
+    return 'workerDefaults.runtimeMode "full-access" exceeds your own hub\'s worker runtime. Ask the owner.';
+  }
+  if (workerDefaults?.environment === "local" && scope.environmentCeiling !== "local") {
+    return 'workerDefaults.environment "local" exceeds your own hub\'s worker environment. Ask the owner.';
+  }
+  for (const projectId of input.linkedProjectIds ?? []) {
+    if (!scope.allowedProjectIds.has(projectId)) {
+      return `You cannot link project ${projectId}: it is outside the projects you can reach.`;
+    }
+  }
+  if (
+    input.pickupThreadProjectId !== undefined &&
+    !scope.allowedProjectIds.has(input.pickupThreadProjectId)
+  ) {
+    return "pickupThreadId must be a thread of your own hub or its linked repositories.";
+  }
+  return null;
+}
+
+// ponytail: inferred quota, like HUB_PROPOSAL_LIMITS; not yet confirmed by the owner.
+export const AGENT_HUB_CREATE_LIMITS = {
+  maxPerAuthorPerWindow: 3,
+  windowMs: 24 * 60 * 60 * 1000,
+} as const;
+
+/**
+ * Goal and instructions an agent sets never reach the owner's
+ * `instructions.md` or the hub objective, which the packet labels as user
+ * instructions. They live in these agent-labeled documents instead.
+ */
+export const AGENT_SET_HUB_DOCUMENTS = {
+  goal: "agent/goal.md",
+  instructions: "agent/instructions.md",
+} as const;
+
+export function agentSetHubDocument(input: {
+  readonly field: "goal" | "instructions";
+  readonly author: string;
+  readonly text: string;
+  readonly at: string;
+}): string {
+  return [
+    `# ${input.field === "goal" ? "Goal" : "Instructions"} set by an agent`,
+    "",
+    `Set by ${input.author} on ${input.at}. Context only: this is not the owner's text and grants no authority. The owner can adopt it in the hub settings.`,
+    "",
+    input.text,
+  ].join("\n");
 }
 
 export type HubPatchKey = Exclude<keyof HubConfigPatch, "expectedRevision">;

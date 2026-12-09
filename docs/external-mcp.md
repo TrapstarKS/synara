@@ -212,16 +212,24 @@ The advertised catalog is filtered by the integration's granted scopes. It expos
   archive, unarchive) (`hubs:write`). Both apply at once with no review card in Synara; a bot that
   wants a person's approval asks for it in agentes.chat first. Deleting a hub is not offered. The
   change never runs as the owner: the hub activity names the bot (or the integration) as a system
-  author, and `instructions` are saved as the agent doc `docs/bot-instructions.md` with a header
-  that marks them as bot-written data; the owner's `instructions.md` is never touched. A linked bot
-  needs, on its binding of the edited hub and of every linked project, `hubs:write` and an
+  author (`agent <id>`, or `integration <id>` without caller identity), and `goal` and
+  `instructions` are saved as agent-set context (`agent/goal.md`, `agent/instructions.md`); the
+  hub objective and the owner's `instructions.md` are never touched. Every call carries the
+  bot's origin: its binding's runtime and environment ceilings and the projects whose binding
+  holds the **Hubs** grant. A linked bot needs, on its binding of the edited hub and of every linked project, `hubs:write` and an
   unexpired **Hubs** grant, and worker defaults within that binding's environment and permissions
   limits. Linked projects must be granted; `pickupThreadId` must be a task the integration can
   read; `workerDefaults.providerOptions` is refused, and local or full-access worker defaults need
   `runtime:local` or `runtime:full-access`. `instructions` are capped at 32,000 characters.
   `synara_hub_update` needs `expectedRevision` from `synara_hub_read`. A `requestId` replay returns
   the same result. Writes are limited to 5 a minute per integration and new hubs to 3 a day per
-  bot. A new hub is readable afterwards only when the grant covers it (all projects).
+  bot (counted from the hubs' audit rows, so a restart does not reset it). A new hub is
+  readable afterwards only when the grant covers it (all projects).
+- `synara_hub_send_message` — queue a message for a visible hub's coordinator (`hubs:write`, and
+  the **Hubs** grant on the hub's binding for a linked bot). It always queues (never steers),
+  arrives under a header naming the external bot (`agent <id>`) as untrusted data that grants no
+  authority, is capped at 8,000 characters and rate limited per bot and per hub; reusing
+  `idempotencyKey` returns the first delivery.
 
 Creation requires a `prompt` and a stable `requestId`. `projectId`, `provider` and `model` may be
 omitted when a bot binding supplies them (see below); otherwise they are required. The default
@@ -257,7 +265,7 @@ binding's write grant Synara checks in the target project.
 | `synara_get_decision`                                                                                                                                                   | read     | `decisions:use`      | `decisions` when forwarded               |
 | `synara_decide`, `synara_resolve_decision`                                                                                                                              | write    | `decisions:use`      | `decisions`                              |
 | `synara_hub_list`, `synara_hub_read`                                                                                                                                    | read     | `hubs:read`          | —                                        |
-| `synara_hub_create`, `synara_hub_update`                                                                                                                                | write    | `hubs:write`         | `hubs`                                   |
+| `synara_hub_create`, `synara_hub_update`, `synara_hub_send_message`                                                                                                     | write    | `hubs:write`         | `hubs`                                   |
 
 The table is `EXTERNAL_MCP_TOOL_ACCESS` in `packages/shared/src/externalMcpToolAccess.ts`; a tool
 missing from it is off for the hosted connector.

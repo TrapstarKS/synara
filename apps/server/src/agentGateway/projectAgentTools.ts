@@ -22,6 +22,7 @@ import {
 import { Effect, Schema } from "effect";
 
 import type { ProjectAgentServiceShape } from "../projectAgent/Services/ProjectAgentService.ts";
+import type { HubMessageSender } from "../projectAgent/hubCoordinatorMessaging.ts";
 import { listProjectLibrary, readProjectDocument } from "./projectDocs.ts";
 import { mcpToolResultError, mcpToolResultJson } from "./protocol.ts";
 import { ToolInputError, errorText } from "./toolInput.ts";
@@ -43,6 +44,27 @@ const HubProposeUpdateInput = Schema.Struct({
   projectId: ProjectId,
   ...HubConfigPatch.fields,
 });
+
+const HubCreateInput = Schema.Struct({
+  requestId: ProjectAgentRequestId,
+  spec: HubSpec,
+});
+
+const HubSendMessageInput = Schema.Struct({
+  projectId: ProjectId,
+  text: Schema.String,
+  mode: Schema.optional(Schema.Literals(["queue", "steer"])),
+  idempotencyKey: Schema.optional(Schema.String),
+});
+
+const HubReadCoordinatorInput = Schema.Struct({
+  projectId: ProjectId,
+  limit: Schema.optional(Schema.Number),
+});
+
+// Peer delegation reaches these tools as a remote sender: queue only.
+const senderOf = (context: { readonly remoteCaller?: unknown }): HubMessageSender =>
+  context.remoteCaller !== undefined ? { kind: "remote-agent" } : { kind: "agent" };
 
 interface ProjectAgentToolDependencies {
   readonly projectAgent: ProjectAgentServiceShape;
@@ -620,6 +642,162 @@ export function makeProjectAgentTools(
       }).pipe(Effect.catch((error) => Effect.succeed(mcpToolResultError(errorText(error))))),
   };
 
+  const hubCreate: ToolEntry = {
+    requiredCapability: "thread:write",
+    requiresActiveTurn: true,
+    definition: {
+      name: "synara_hub_create",
+      description:
+        "Coordinator only. Create a hub now, no proposal; the log names you. Same spec as synara_hub_propose_create. goal and instructions are saved as agent-set context, not the owner's. Worker runtime and environment, links and pickupThreadId stay within your own hub. Limited to 3 hubs per day. Retrying with the same requestId returns the same hub.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          requestId: { type: "string" },
+          spec: {
+            type: "object",
+            properties: {
+              name: { type: "string" },
+              goal: { type: "string" },
+              instructions: { type: "string" },
+              linkedProjectIds: { type: "array", items: { type: "string" } },
+              coordinatorTarget: { type: "object" },
+              workerDefaults: { type: "object" },
+              maxConcurrentWorkers: { type: "integer", minimum: 1, maximum: 8 },
+              autoMemoryEnabled: { type: "boolean" },
+              pickupThreadId: { type: "string" },
+            },
+            required: ["name", "coordinatorTarget"],
+          },
+        },
+        required: ["requestId", "spec"],
+      },
+      annotations: { title: "Create hub", ...WRITE_TOOL_ANNOTATIONS },
+    },
+    handler: (args, context) =>
+      Effect.gen(function* () {
+        const principal = yield* resolvePrincipal(context.callerThreadId);
+        const input = yield* decodeInput(HubCreateInput, args);
+        const result = yield* projectAgent
+          .applyHubChange(
+            { kind: "create", requestId: input.requestId, spec: input.spec },
+            principal,
+          )
+          .pipe(Effect.mapError((error) => new ToolInputError(error.message)));
+        return mcpToolResultJson(result);
+      }).pipe(Effect.catch((error) => Effect.succeed(mcpToolResultError(errorText(error))))),
+  };
+
+  const hubUpdate: ToolEntry = {
+    requiredCapability: "thread:write",
+    requiresActiveTurn: true,
+    definition: {
+      name: "synara_hub_update",
+      description:
+        "Coordinator only. Change a hub's settings or lifecycle now, no proposal; the log names you. Same fields as synara_hub_propose_update. goal and instructions are saved as agent-set context; worker runtime, environment and links stay within your own hub. A stale expectedRevision fails: reload and retry. Deleting a hub is not supported.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          requestId: { type: "string" },
+          projectId: { type: "string" },
+          expectedRevision: { type: "number" },
+          name: { type: "string" },
+          goal: { type: "string" },
+          instructions: { type: "string" },
+          linkedProjectIds: { type: "array", items: { type: "string" } },
+          coordinatorTarget: { type: "object" },
+          workerDefaults: { type: "object" },
+          maxConcurrentWorkers: { type: "number" },
+          autoMemoryEnabled: { type: "boolean" },
+          lifecycle: { type: "string", enum: ["pause", "resume", "archive", "unarchive"] },
+        },
+        required: ["requestId", "projectId", "expectedRevision"],
+      },
+      annotations: { title: "Update hub", ...WRITE_TOOL_ANNOTATIONS },
+    },
+    handler: (args, context) =>
+      Effect.gen(function* () {
+        const principal = yield* resolvePrincipal(context.callerThreadId);
+        const { requestId, projectId, ...patch } = yield* Effect.try({
+          try: () =>
+            Schema.decodeUnknownSync(HubProposeUpdateInput)(args, { onExcessProperty: "error" }),
+          catch: (error) => new ToolInputError(`Invalid tool input: ${errorText(error)}`),
+        });
+        const result = yield* projectAgent
+          .applyHubChange({ kind: "update", requestId, projectId, patch }, principal)
+          .pipe(Effect.mapError((error) => new ToolInputError(error.message)));
+        return mcpToolResultJson(result);
+      }).pipe(Effect.catch((error) => Effect.succeed(mcpToolResultError(errorText(error))))),
+  };
+
+  const hubSendMessage: ToolEntry = {
+    requiredCapability: "thread:write",
+    requiresActiveTurn: true,
+    definition: {
+      name: "synara_hub_send_message",
+      description:
+        'Send a message to a hub\'s coordinator. It arrives as untrusted data labeled with you as sender, never as the owner. mode "queue" (default) waits for the live turn; "steer" interrupts and works only on your own hub. Workers reach only their own hub. Rate-limited; an idempotencyKey makes retries safe.',
+      inputSchema: {
+        type: "object",
+        properties: {
+          projectId: { type: "string" },
+          text: { type: "string" },
+          mode: { type: "string", enum: ["queue", "steer"] },
+          idempotencyKey: { type: "string" },
+        },
+        required: ["projectId", "text"],
+      },
+      annotations: { title: "Message hub coordinator", ...WRITE_TOOL_ANNOTATIONS },
+    },
+    handler: (args, context) =>
+      Effect.gen(function* () {
+        const principal = yield* resolvePrincipal(context.callerThreadId);
+        const input = yield* decodeInput(HubSendMessageInput, args);
+        const result = yield* projectAgent
+          .sendToCoordinator({
+            projectId: input.projectId,
+            text: input.text,
+            principal,
+            mode: input.mode ?? "queue",
+            ...(input.idempotencyKey !== undefined ? { idempotencyKey: input.idempotencyKey } : {}),
+            sender: senderOf(context),
+          })
+          .pipe(Effect.mapError((error) => new ToolInputError(error.message)));
+        return mcpToolResultJson(result);
+      }).pipe(Effect.catch((error) => Effect.succeed(mcpToolResultError(errorText(error))))),
+  };
+
+  const hubReadCoordinator: ToolEntry = {
+    requiredCapability: "thread:read",
+    definition: {
+      name: "synara_hub_read_coordinator",
+      description:
+        "Read a hub coordinator's state (active, idle, paused, archived) and title. For your own hub also its last messages (limit, default 5, max 20) and queued or running work. Another hub returns state and title only.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          projectId: { type: "string" },
+          limit: { type: "integer", minimum: 0, maximum: 20 },
+        },
+        required: ["projectId"],
+      },
+      annotations: { title: "Read hub coordinator", ...READ_ONLY_TOOL_ANNOTATIONS },
+    },
+    handler: (args, context) =>
+      Effect.gen(function* () {
+        const principal = yield* resolvePrincipal(context.callerThreadId);
+        const input = yield* decodeInput(HubReadCoordinatorInput, args);
+        const result = yield* projectAgent
+          .readCoordinator({
+            projectId: input.projectId,
+            principal,
+            ...(input.limit !== undefined ? { limit: input.limit } : {}),
+            sender: senderOf(context),
+          })
+          .pipe(Effect.mapError((error) => new ToolInputError(error.message)));
+        return mcpToolResultJson(result);
+      }).pipe(Effect.catch((error) => Effect.succeed(mcpToolResultError(errorText(error))))),
+  };
+
   return [
     getOverview,
     listTasks,
@@ -637,5 +815,9 @@ export function makeProjectAgentTools(
     hubProposeCreate,
     hubProposeUpdate,
     hubProposeMove,
+    hubCreate,
+    hubUpdate,
+    hubSendMessage,
+    hubReadCoordinator,
   ];
 }

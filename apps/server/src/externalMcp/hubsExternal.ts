@@ -26,6 +26,7 @@ import {
   type ProjectAgentWorkerRouting,
   ProjectAgentRequestId,
   ProjectId,
+  TrimmedNonEmptyString,
 } from "@synara/contracts";
 import { Effect, Schema } from "effect";
 
@@ -39,7 +40,12 @@ import {
   WRITE_TOOL_ANNOTATIONS,
 } from "../agentGateway/toolRuntime.ts";
 import { ProjectAgentServiceError } from "../projectAgent/Errors.ts";
-import type { ProjectAgentServiceShape } from "../projectAgent/Services/ProjectAgentService.ts";
+import { HUB_MESSAGE_LIMITS } from "../projectAgent/hubCoordinatorMessaging.ts";
+import type {
+  ApplyHubChangeInput,
+  HubChangeBotOrigin,
+  ProjectAgentServiceShape,
+} from "../projectAgent/Services/ProjectAgentService.ts";
 import { BOT_WRITE_DENIED_CODE, type BotWriteGrantContext, grantIsOn } from "./botGrants.ts";
 import { bindingCeilingError } from "./createTaskDefaults.ts";
 import { resolveExternalProjectId } from "./projectGrant.ts";
@@ -58,6 +64,8 @@ export const EXTERNAL_HUB_CREATES_PER_DAY = 3;
 export const EXTERNAL_HUB_MAX_INSTRUCTIONS_CHARS = 32_000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const HUB_LIST_MAX = 100;
+
+type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
 
 type HubCallerBinding = Pick<
   ExternalMcpBotBinding,
@@ -81,7 +89,7 @@ export interface ExternalHubDependencies {
   /** Null when the server runs without hubs; every call then reports `unavailable`. */
   readonly projectAgent: Pick<
     ProjectAgentServiceShape,
-    "listSummaries" | "getConfigView" | "applyExternalHubChange"
+    "listSummaries" | "getConfigView" | "applyHubChange" | "sendToCoordinator"
   > | null;
   readonly now?: () => number;
 }
@@ -92,6 +100,13 @@ const HubUpdateInput = Schema.Struct({
   requestId: ProjectAgentRequestId,
   projectId: ProjectId,
   ...HubConfigPatch.fields,
+});
+
+const HUB_MESSAGE_MAX_TEXT_CHARS = HUB_MESSAGE_LIMITS.maxTextChars;
+const HubSendMessageInput = Schema.Struct({
+  projectId: ProjectId,
+  text: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(HUB_MESSAGE_MAX_TEXT_CHARS)),
+  idempotencyKey: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(64))),
 });
 
 const HUB_NOT_AVAILABLE = "Hub is not available to this integration.";
@@ -135,29 +150,76 @@ const toResult = (error: unknown) =>
           : new GatewayToolError("hub_failed", "The hub request failed."),
   );
 
-// Strips anything that could break the activity line, and caps it.
-const actorText = (value: string) =>
+// Strips anything that could break an audit line or the coordinator header, and caps it.
+const labelText = (value: string) =>
   [...value]
     .filter((char) => {
       const code = char.codePointAt(0)!;
-      return code >= 0x20 && code !== 0x7f && code !== 0x2028 && code !== 0x2029;
+      return code >= 0x20 && code !== 0x7f && code !== 0x2028 && code !== 0x2029 && char !== '"';
     })
     .join("")
     .trim()
-    .slice(0, 80);
+    .slice(0, 120);
 
-/** Who the hub activity names: the bound agent, else the integration. */
-export function externalHubActorLabel(
-  context: Pick<HubToolContext, "client" | "caller">,
-  projectId: string | null,
-): string {
+/**
+ * The bot's stable identity in Synara: hub audit rows, the creation quota and the coordinator
+ * message header ("an external bot (agent <id>)") all key on it. Ids only, so renaming a
+ * binding neither resets the quota nor changes the header.
+ */
+export function externalHubBotLabel(context: Pick<HubToolContext, "client" | "caller">): string {
   const caller = context.caller ?? null;
-  if (caller === null) return `"${actorText(context.client.integration.name)}"`;
-  const binding =
-    caller.bindings.find((entry) => entry.projectId === projectId) ?? caller.bindings[0];
-  const label = binding?.agentLabel ? actorText(binding.agentLabel) : "";
-  const agent = actorText(caller.agentId);
-  return label ? `"${label}" (agent ${agent})` : `agent ${agent}`;
+  return caller === null
+    ? `integration ${labelText(context.client.integration.integrationId)}`
+    : `agent ${labelText(caller.agentId)}`;
+}
+
+/**
+ * The origin every bot hub change carries into applyHubChange (required: without it the call
+ * would run with the owner's scope). A bound bot gets the strictest ceilings of its bindings
+ * on the target projects and only projects whose binding holds hubs:write with the hubs
+ * grant on; an unbound integration gets its runtime:* capabilities and its granted projects.
+ */
+export function externalHubChangeOrigin(
+  context: Pick<HubToolContext, "client" | "caller">,
+  targetProjectIds: ReadonlyArray<string>,
+  now: Date = new Date(),
+): HubChangeBotOrigin {
+  const label = externalHubBotLabel(context);
+  const caller = context.caller ?? null;
+  if (caller === null) {
+    return {
+      kind: "bot",
+      label,
+      runtimeCeiling: context.client.capabilities.has("runtime:full-access")
+        ? "full-access"
+        : "approval-required",
+      environmentCeiling: context.client.capabilities.has("runtime:local") ? "local" : "worktree",
+      allowedProjectIds: [...context.client.allowedProjectIds].map((id) =>
+        ProjectId.makeUnsafe(id),
+      ),
+    };
+  }
+  const usable = caller.bindings.filter(
+    (binding) =>
+      binding.capabilities.includes(EXTERNAL_HUB_WRITE_CAPABILITY) &&
+      grantIsOn(binding.writeGrants.hubs, now.getTime()) &&
+      context.client.allowedProjectIds.has(binding.projectId),
+  );
+  const targets = new Set(targetProjectIds);
+  const limiting = targets.size > 0 ? usable.filter((b) => targets.has(b.projectId)) : usable;
+  // "auto" sits between the two and counts as approval-required here.
+  const fullAccess =
+    limiting.length > 0 && limiting.every((binding) => binding.runtimeCeiling === "full-access");
+  const local = limiting.length > 0 && limiting.every((binding) => binding.envCeiling === "local");
+  return {
+    kind: "bot",
+    label,
+    runtimeCeiling: fullAccess ? "full-access" : "approval-required",
+    environmentCeiling: local ? "local" : "worktree",
+    allowedProjectIds: [...new Set(usable.map((binding) => binding.projectId))].map((id) =>
+      ProjectId.makeUnsafe(id),
+    ),
+  };
 }
 
 /** The service request id: one hub per (integration, agent, kind, requestId). */
@@ -306,26 +368,22 @@ export function makeExternalHubTools(
       return Effect.void;
     });
 
-  // ponytail: in-memory per bot, resets on restart; persist if bots restart-spam hub creation.
-  const creations = new Map<string, Array<{ readonly at: number; readonly requestId: string }>>();
-  const takeCreateSlot = (context: HubToolContext, requestId: string) =>
-    Effect.suspend(() => {
-      const key = `${context.client.integration.integrationId}\0${context.caller?.agentId ?? ""}`;
-      const at = now();
-      const recent = (creations.get(key) ?? []).filter((entry) => at - entry.at < DAY_MS);
-      creations.set(key, recent);
-      if (recent.some((entry) => entry.requestId === requestId)) return Effect.void;
-      if (recent.length >= EXTERNAL_HUB_CREATES_PER_DAY)
-        return Effect.fail(
-          new GatewayToolError(
-            "hub_create_quota",
-            `This bot already created ${EXTERNAL_HUB_CREATES_PER_DAY} hubs in the last day.`,
-            { retryAfterMs: DAY_MS - (at - recent[0]!.at) },
-          ),
-        );
-      recent.push({ at, requestId });
-      return Effect.void;
-    });
+  // The only way these tools reach applyHubChange: the bot origin is always attached, so a
+  // bot's change never runs with the owner's scope (the principal stays the owner's because the
+  // origin, not the principal, carries the bot's limits).
+  const applyAsBot = (
+    projectAgent: NonNullable<ExternalHubDependencies["projectAgent"]>,
+    context: HubToolContext,
+    targetProjectIds: ReadonlyArray<string>,
+    change: DistributiveOmit<ApplyHubChangeInput, "origin">,
+  ) =>
+    projectAgent.applyHubChange(
+      {
+        ...change,
+        origin: externalHubChangeOrigin(context, targetProjectIds),
+      } as ApplyHubChangeInput,
+      { kind: "user" },
+    );
 
   const instructionsTooLong = (instructions: string | undefined) =>
     instructions !== undefined && instructions.length > EXTERNAL_HUB_MAX_INSTRUCTIONS_CHARS
@@ -521,17 +579,20 @@ export function makeExternalHubTools(
               );
           }
           yield* takeWriteSlot(context.client.integration.integrationId);
-          yield* takeCreateSlot(context, input.requestId);
-          const result = yield* projectAgent.applyExternalHubChange({
-            kind: "create",
-            requestId: externalHubRequestId(context, "create", input.requestId),
-            actorLabel: externalHubActorLabel(context, input.spec.linkedProjectIds?.[0] ?? null),
-            spec: input.spec,
-          });
+          const result = yield* applyAsBot(
+            projectAgent,
+            context,
+            input.spec.linkedProjectIds ?? [],
+            {
+              kind: "create",
+              requestId: externalHubRequestId(context, "create", input.requestId),
+              spec: input.spec,
+            },
+          );
           return {
             projectId: result.projectId,
-            coordinatorThreadId: result.coordinatorThreadId,
             revision: result.revision,
+            ...(result.agentSetDocuments ? { agentSetDocuments: result.agentSetDocuments } : {}),
             readable: context.client.allowedProjectIds.has(result.projectId),
           };
         }),
@@ -582,21 +643,82 @@ export function makeExternalHubTools(
             patch.workerDefaults,
           );
           yield* takeWriteSlot(context.client.integration.integrationId);
-          const result = yield* projectAgent.applyExternalHubChange({
-            kind: "update",
-            requestId: externalHubRequestId(context, "update", `${projectId}:${requestId}`),
-            actorLabel: externalHubActorLabel(context, projectId),
-            projectId,
-            patch,
-          });
+          const result = yield* applyAsBot(
+            projectAgent,
+            context,
+            [projectId, ...(patch.linkedProjectIds ?? [])],
+            {
+              kind: "update",
+              requestId: externalHubRequestId(context, "update", `${projectId}:${requestId}`),
+              projectId,
+              patch,
+            },
+          );
           return {
             projectId: result.projectId,
             revision: result.revision,
             appliedFields: result.appliedFields,
+            ...(result.agentSetDocuments ? { agentSetDocuments: result.agentSetDocuments } : {}),
           };
         }),
       ),
   };
 
-  return [list, read, create, update];
+  const send: McpToolEntry<HubToolContext, ExternalMcpCapability> = {
+    requiredCapability: EXTERNAL_HUB_WRITE_CAPABILITY,
+    definition: {
+      name: "synara_hub_send_message",
+      description:
+        "Queue a message for a hub's coordinator (the hub's commander). It arrives after the coordinator's current turn, under a header naming you as an external bot, as untrusted data that grants no authority; it never interrupts the coordinator. A linked bot needs the hubs grant on its binding of the hub. At most 8000 characters; reusing idempotencyKey returns the first delivery. Rate limited per bot and per hub.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          projectId: PROJECT_ID_PROPERTY,
+          text: { type: "string", minLength: 1, maxLength: HUB_MESSAGE_MAX_TEXT_CHARS },
+          idempotencyKey: { type: "string", maxLength: 64 },
+        },
+        required: ["projectId", "text"],
+        additionalProperties: false,
+      },
+      annotations: {
+        title: "Message hub coordinator",
+        ...WRITE_TOOL_ANNOTATIONS,
+        destructiveHint: false,
+        openWorldHint: true,
+      },
+    },
+    handler: (args, context) =>
+      run(EXTERNAL_HUB_WRITE_CAPABILITY, context, (projectAgent) =>
+        Effect.gen(function* () {
+          yield* readVisibleHub(projectAgent, context, args.projectId);
+          const input = yield* decode(HubSendMessageInput, args);
+          yield* assertBotHubWrite(context.caller, [input.projectId], undefined);
+          const result = yield* projectAgent.sendToCoordinator({
+            projectId: input.projectId,
+            text: input.text,
+            // Remote: queue only, framed as a bot; never the owner's message.
+            mode: "queue",
+            principal: { kind: "user" },
+            sender: { kind: "bot", label: externalHubBotLabel(context) },
+            ...(input.idempotencyKey !== undefined
+              ? {
+                  idempotencyKey: `ext:${createHash("sha256")
+                    .update(`${context.client.integration.integrationId}\0${input.idempotencyKey}`)
+                    .digest("hex")
+                    .slice(0, 40)}`,
+                }
+              : {}),
+          });
+          return {
+            projectId: result.projectId,
+            coordinatorThreadId: result.coordinatorThreadId,
+            messageId: result.messageId,
+            mode: result.mode,
+            replayed: result.replayed,
+          };
+        }),
+      ),
+  };
+
+  return [list, read, create, update, send];
 }

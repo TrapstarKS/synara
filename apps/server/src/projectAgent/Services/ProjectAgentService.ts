@@ -72,6 +72,12 @@ import { ServiceMap } from "effect";
 import type { Effect, Stream } from "effect";
 
 import type { ProjectAgentServiceError } from "../Errors.ts";
+import type {
+  ReadCoordinatorInput,
+  ReadCoordinatorResult,
+  SendToCoordinatorInput,
+  SendToCoordinatorResult,
+} from "../hubCoordinatorMessaging.ts";
 import type { ProjectAgentPrincipal } from "../principal.ts";
 
 export type ProposeHubChangeInput = {
@@ -85,31 +91,43 @@ export type ProposeHubChangeInput = {
   | { readonly kind: "move"; readonly move: HubMoveRequest }
 );
 
-export interface ProposeHubChangeResult {
-  /** `HubConfigPatch` keys (or "create") applied without approval. */
-  readonly appliedFields: ReadonlyArray<string>;
-  readonly proposal: HubProposal | null;
+/**
+ * A bot calling through the external MCP server, with its binding's limits.
+ * Required for bots: without it a bot's call would carry the owner's scope.
+ */
+export interface HubChangeBotOrigin {
+  readonly kind: "bot";
+  readonly label: string;
+  readonly runtimeCeiling: "approval-required" | "full-access";
+  readonly environmentCeiling: "worktree" | "local";
+  /** Projects the binding grants; links and the pickup thread must be inside. */
+  readonly allowedProjectIds: ReadonlyArray<ProjectId>;
 }
 
-/**
- * A hub change by an external bot with `hubs:write` (owner decision 2026-12-09: applied
- * directly, no proposal). The caller checks the bot's scope; `requestId` is already
- * namespaced per integration and agent, and `actorLabel` is server-built, never tool text.
- */
-export type ExternalHubChangeInput = {
+/** A direct hub change by a coordinator, a bound bot or the owner (no proposal). */
+export type ApplyHubChangeInput = {
+  /** Replaying the same requestId from the same caller returns the same result. */
   readonly requestId: string;
-  readonly actorLabel: string;
+  readonly origin?: HubChangeBotOrigin;
 } & (
   | { readonly kind: "create"; readonly spec: HubSpec }
   | { readonly kind: "update"; readonly projectId: ProjectId; readonly patch: HubConfigPatch }
 );
 
-export interface ExternalHubChangeResult {
+export interface ApplyHubChangeResult {
   readonly projectId: ProjectId;
-  readonly coordinatorThreadId: ThreadId;
-  readonly revision: number;
-  /** "create", or the applied `HubConfigPatch` keys. */
+  /** `HubConfigPatch` keys applied, or "create". */
   readonly appliedFields: ReadonlyArray<string>;
+  /** Hub config revision after the change. */
+  readonly revision: number;
+  /** Where an agent's goal or instructions were saved instead of the owner's documents. */
+  readonly agentSetDocuments?: ReadonlyArray<string>;
+}
+
+export interface ProposeHubChangeResult {
+  /** `HubConfigPatch` keys (or "create") applied without approval. */
+  readonly appliedFields: ReadonlyArray<string>;
+  readonly proposal: HubProposal | null;
 }
 
 export interface ProjectAgentServiceShape {
@@ -163,12 +181,14 @@ export interface ProjectAgentServiceShape {
     principal: ProjectAgentPrincipal,
   ) => Effect.Effect<ProposeHubChangeResult, ProjectAgentServiceError>;
   /**
-   * Applies an external bot's hub create or update as the owner (the hub activity names the
-   * bot as a system actor). Replaying `requestId` returns the same hub without reapplying.
+   * Coordinator or owner: creates or edits a hub at once (owner decision
+   * 2026-12-09), audited with the caller as author. Workers, members and
+   * threads outside a hub are refused; moves and deletion are never direct.
    */
-  readonly applyExternalHubChange: (
-    input: ExternalHubChangeInput,
-  ) => Effect.Effect<ExternalHubChangeResult, ProjectAgentServiceError>;
+  readonly applyHubChange: (
+    input: ApplyHubChangeInput,
+    principal: ProjectAgentPrincipal,
+  ) => Effect.Effect<ApplyHubChangeResult, ProjectAgentServiceError>;
   /** Owner only. Resolves a pending proposal once; accepting applies it as the user. */
   readonly resolveHubProposal: (
     input: ProjectAgentResolveProposalInput,
@@ -179,6 +199,19 @@ export interface ProjectAgentServiceShape {
     input: ProjectAgentListProposalsInput,
     principal: ProjectAgentPrincipal,
   ) => Effect.Effect<ProjectAgentListProposalsResult, ProjectAgentServiceError>;
+  /**
+   * Queues (or, on the caller's own hub, steers) a message to a hub's
+   * coordinator as untrusted data framed with its sender. Workers stay inside
+   * their own hub; remote senders (`sender.kind` "remote-agent" or "bot")
+   * never steer. Capped and rate-limited per sender and per hub.
+   */
+  readonly sendToCoordinator: (
+    input: SendToCoordinatorInput,
+  ) => Effect.Effect<SendToCoordinatorResult, ProjectAgentServiceError>;
+  /** Coordinator state, title, recent messages and pending work; another hub gets state only. */
+  readonly readCoordinator: (
+    input: ReadCoordinatorInput,
+  ) => Effect.Effect<ReadCoordinatorResult, ProjectAgentServiceError>;
   readonly unlinkProject: (
     input: ProjectAgentUnlinkProjectInput,
     principal: ProjectAgentPrincipal,

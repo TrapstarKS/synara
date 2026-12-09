@@ -11,6 +11,13 @@ const NEW_HUB_TOOL_NAMES = [
   "synara_hub_propose_update",
   "synara_hub_propose_move",
 ] as const;
+// Direct hub admin and coordinator messaging (owner decision 2026-12-09).
+const HUB_DIRECT_AND_MESSAGE_TOOL_NAMES = [
+  "synara_hub_create",
+  "synara_hub_update",
+  "synara_hub_send_message",
+  "synara_hub_read_coordinator",
+] as const;
 const MAX_DESCRIPTION_CHARS = 500;
 const MAX_TOTAL_DESCRIPTION_CHARS = 2_000;
 
@@ -30,6 +37,18 @@ describe("hub admin tool catalog", () => {
     expect(total).toBeLessThanOrEqual(MAX_TOTAL_DESCRIPTION_CHARS);
   });
 
+  it("direct hub and messaging tool descriptions stay within budget", () => {
+    let total = 0;
+    for (const name of HUB_DIRECT_AND_MESSAGE_TOOL_NAMES) {
+      const length = tools.find((tool) => tool.definition.name === name)?.definition.description
+        ?.length;
+      expect(length, `missing ${name}`).toBeGreaterThan(0);
+      expect(length ?? 0, name).toBeLessThanOrEqual(400);
+      total += length ?? 0;
+    }
+    expect(total).toBeLessThanOrEqual(MAX_TOTAL_DESCRIPTION_CHARS);
+  });
+
   it("keeps hub admin guidance out of the harness policy", () => {
     // The guidance belongs in the coordinator playbook, not the always-on policy.
     for (const options of [
@@ -37,7 +56,7 @@ describe("hub admin tool catalog", () => {
       { gatewayControlAvailable: true, inlineVisuals: true },
     ]) {
       const policy = renderSynaraHarnessPolicy(options);
-      for (const name of NEW_HUB_TOOL_NAMES) {
+      for (const name of [...NEW_HUB_TOOL_NAMES, ...HUB_DIRECT_AND_MESSAGE_TOOL_NAMES]) {
         expect(policy).not.toContain(name);
       }
     }

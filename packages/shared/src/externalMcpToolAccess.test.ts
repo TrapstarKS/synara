@@ -29,11 +29,12 @@ const WRITES = [
   "synara_resolve_decision",
   "synara_hub_create",
   "synara_hub_update",
+  "synara_hub_send_message",
 ];
 
 describe("externalMcpToolAccess", () => {
-  it("covers the 40 external tools with valid capabilities and a positive version", () => {
-    expect(Object.keys(EXTERNAL_MCP_TOOL_ACCESS)).toHaveLength(40);
+  it("covers the 41 external tools with valid capabilities and a positive version", () => {
+    expect(Object.keys(EXTERNAL_MCP_TOOL_ACCESS)).toHaveLength(41);
     for (const entry of Object.values(EXTERNAL_MCP_TOOL_ACCESS)) {
       expect(ExternalMcpCapability.literals).toContain(entry.capability);
     }
@@ -49,7 +50,7 @@ describe("externalMcpToolAccess", () => {
     expect(reads.filter((name) => MUTATIONS.includes(name))).toEqual([]);
     for (const name of WRITES) expect(externalMcpToolAccess(name)).toBe("write");
     expect(reads.filter((name) => WRITES.includes(name))).toEqual([]);
-    expect(reads).toHaveLength(40 - MUTATIONS.length - WRITES.length);
+    expect(reads).toHaveLength(41 - MUTATIONS.length - WRITES.length);
   });
 
   it("lists the memory and library reads; memory:write is approval only (BOT-20, BOT-26, D6)", () => {
@@ -96,6 +97,7 @@ describe("externalMcpToolAccess", () => {
     expect(allowedExternalMcpTools(["hubs:write"])).toEqual([
       "synara_hub_create",
       "synara_hub_update",
+      "synara_hub_send_message",
     ]);
     expect(allowedExternalMcpTools(ExternalMcpCapability.literals)).toEqual(
       Object.keys(EXTERNAL_MCP_TOOL_ACCESS),

@@ -3,9 +3,12 @@ import { Effect } from "effect";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { ProjectAgentServiceError } from "../projectAgent/Errors.ts";
-import type { ExternalHubChangeInput } from "../projectAgent/Services/ProjectAgentService.ts";
+import type { SendToCoordinatorInput } from "../projectAgent/hubCoordinatorMessaging.ts";
+import type {
+  ApplyHubChangeInput,
+  ProjectAgentServiceShape,
+} from "../projectAgent/Services/ProjectAgentService.ts";
 import {
-  EXTERNAL_HUB_CREATES_PER_DAY,
   EXTERNAL_HUB_MAX_INSTRUCTIONS_CHARS,
   EXTERNAL_HUB_WRITES_PER_MINUTE,
   type ExternalHubDependencies,
@@ -66,7 +69,13 @@ const configView = (projectId: string): ProjectAgentHubConfigView =>
     revision: 7,
   }) as unknown as ProjectAgentHubConfigView;
 
-const applied: Array<ExternalHubChangeInput> = [];
+const applied: Array<ApplyHubChangeInput> = [];
+// Every applyHubChange call, before any refusal, with the principal it got.
+const applyCalls: Array<{
+  readonly input: ApplyHubChangeInput;
+  readonly principal: Parameters<ProjectAgentServiceShape["applyHubChange"]>[1];
+}> = [];
+const sent: Array<SendToCoordinatorInput> = [];
 let clock = 0;
 let failNext: ProjectAgentServiceError | null = null;
 
@@ -95,7 +104,8 @@ const projectAgent: NonNullable<ExternalHubDependencies["projectAgent"]> = {
     input.projectId === "hub-granted"
       ? Effect.succeed(configView(input.projectId))
       : Effect.fail(new ProjectAgentServiceError({ message: "nope", code: "unconfigured" })),
-  applyExternalHubChange: (input) => {
+  applyHubChange: (input, principal) => {
+    applyCalls.push({ input, principal });
     if (failNext) {
       const error = failNext;
       failNext = null;
@@ -104,14 +114,23 @@ const projectAgent: NonNullable<ExternalHubDependencies["projectAgent"]> = {
     applied.push(input);
     return Effect.succeed({
       projectId: (input.kind === "create" ? "hub-new" : input.projectId) as never,
-      coordinatorThreadId: "thread-new" as never,
       revision: 8,
       appliedFields: input.kind === "create" ? ["create"] : ["name"],
     });
   },
+  sendToCoordinator: (input) => {
+    sent.push(input);
+    return Effect.succeed({
+      projectId: input.projectId,
+      coordinatorThreadId: "thread-coordinator" as never,
+      messageId: "message-1",
+      mode: input.mode,
+      replayed: false,
+    });
+  },
 };
 
-const [list, read, create, update] = makeExternalHubTools({
+const [list, read, create, update, send] = makeExternalHubTools({
   now: () => clock,
   externalMcp: {
     assertProject: (c, projectId) =>
@@ -150,6 +169,8 @@ const spec = {
 describe("external hub tools", () => {
   beforeEach(() => {
     applied.length = 0;
+    applyCalls.length = 0;
+    sent.length = 0;
     // A day apart, so the per-minute and per-day windows start empty.
     clock += 24 * 60 * 60 * 1000 + 1;
     failNext = null;
@@ -198,16 +219,11 @@ describe("external hub tools", () => {
     const caller = botCaller(binding("repo-granted", { agentLabel: "Radar\nX" }));
     const { isError, body } = await call(create, { requestId: "r1", spec }, WRITE, { caller });
     expect(isError).toBe(false);
-    expect(body).toEqual({
-      projectId: "hub-new",
-      coordinatorThreadId: "thread-new",
-      revision: 8,
-      readable: false,
-    });
+    expect(body).toEqual({ projectId: "hub-new", revision: 8, readable: false });
     expect(applied).toHaveLength(1);
     expect(applied[0]).toMatchObject({
       kind: "create",
-      actorLabel: '"RadarX" (agent agent-radar)',
+      origin: { kind: "bot", label: "agent agent-radar" },
     });
     expect(applied[0]!.requestId).toMatch(/^ext-hub-create:[0-9a-f]{40}$/);
 
@@ -284,7 +300,13 @@ describe("external hub tools", () => {
       kind: "update",
       projectId: "hub-granted",
       patch: { name: "New", expectedRevision: 7 },
-      actorLabel: '"Bots"',
+      origin: {
+        kind: "bot",
+        label: "integration integration-1",
+        runtimeCeiling: "approval-required",
+        environmentCeiling: "worktree",
+        allowedProjectIds: ["hub-granted", "repo-granted"],
+      },
     });
 
     failNext = new ProjectAgentServiceError({ message: "Hub settings changed.", code: "conflict" });
@@ -322,18 +344,114 @@ describe("external hub tools", () => {
     expect((await rename("rl-x", "integration-3")).isError).toBe(false);
   });
 
-  it("caps hub creation per bot per day; a replayed requestId does not count", async () => {
-    const caller = botCaller(binding("repo-granted"));
-    for (let index = 0; index < EXTERNAL_HUB_CREATES_PER_DAY; index += 1) {
+  it("always passes the bot origin with the binding's limits, never the owner's scope", async () => {
+    const bound = botCaller(
+      binding("hub-granted", { runtimeCeiling: "full-access", envCeiling: "local" }),
+      binding("repo-granted"),
+      // No hubs grant: neither its project nor its ceilings count.
+      binding("repo-other", { writeGrants: {}, runtimeCeiling: "full-access" }),
+    );
+    const caps = [...WRITE, "runtime:full-access", "runtime:local"];
+    // Every write shape, bound and unbound, through both tools.
+    const writes: Array<[typeof create, Record<string, unknown>, Caller | undefined]> = [
+      [create, { requestId: "o1", spec }, bound],
+      [create, { requestId: "o2", spec: { ...spec, linkedProjectIds: [] } }, bound],
+      [
+        update,
+        { requestId: "o3", projectId: "hub-granted", expectedRevision: 7, name: "A" },
+        bound,
+      ],
+      [
+        update,
+        {
+          requestId: "o4",
+          projectId: "hub-granted",
+          expectedRevision: 7,
+          linkedProjectIds: ["repo-granted"],
+        },
+        bound,
+      ],
+      [create, { requestId: "o5", spec }, undefined],
+      [
+        update,
+        { requestId: "o6", projectId: "hub-granted", expectedRevision: 7, name: "B" },
+        undefined,
+      ],
+    ];
+    for (const [tool, args, caller] of writes) {
       clock += 61_000;
-      const result = await call(create, { requestId: `q-${index}`, spec }, WRITE, { caller });
-      expect(result.isError).toBe(false);
+      const result = await call(tool, args, caps, caller === undefined ? {} : { caller });
+      expect(result.isError, result.text).toBe(false);
     }
-    clock += 61_000;
-    expect((await call(create, { requestId: "q-0", spec }, WRITE, { caller })).isError).toBe(false);
-    clock += 61_000;
-    const over = await call(create, { requestId: "q-new", spec }, WRITE, { caller });
-    expect(over.text).toContain("hub_create_quota");
+    expect(applyCalls).toHaveLength(writes.length);
+    for (const { input, principal } of applyCalls) {
+      expect(input.origin?.kind).toBe("bot");
+      expect(principal).toEqual({ kind: "user" });
+    }
+    const origins = applyCalls.map(({ input }) => input.origin!);
+    // create linked to repo-granted: that binding's (stricter) ceilings.
+    expect(origins[0]).toEqual({
+      kind: "bot",
+      label: "agent agent-radar",
+      runtimeCeiling: "approval-required",
+      environmentCeiling: "worktree",
+      allowedProjectIds: ["hub-granted", "repo-granted"],
+    });
+    // No links: the strictest of every usable binding.
+    expect(origins[1]).toMatchObject({ runtimeCeiling: "approval-required" });
+    // Editing hub-granted alone: its own binding's ceilings.
+    expect(origins[2]).toMatchObject({
+      runtimeCeiling: "full-access",
+      environmentCeiling: "local",
+    });
+    // Adding repo-granted brings in its stricter ceilings.
+    expect(origins[3]).toMatchObject({ runtimeCeiling: "approval-required" });
+    // Unbound: the integration's runtime capabilities and grant.
+    expect(origins[4]).toEqual({
+      kind: "bot",
+      label: "integration integration-1",
+      runtimeCeiling: "full-access",
+      environmentCeiling: "local",
+      allowedProjectIds: ["hub-granted", "repo-granted"],
+    });
+    expect(origins[5]!.label).toBe("integration integration-1");
+  });
+
+  it("queues a bot message with a bot sender, never steering or speaking as the owner", async () => {
+    const caller = botCaller(binding("hub-granted"));
+    const result = await call(
+      send,
+      { projectId: "hub-granted", text: "Ship it", idempotencyKey: "k1" },
+      WRITE,
+      { caller },
+    );
+    expect(result.isError, result.text).toBe(false);
+    expect(result.body).toMatchObject({ mode: "queue", replayed: false });
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({
+      projectId: "hub-granted",
+      text: "Ship it",
+      mode: "queue",
+      sender: { kind: "bot", label: "agent agent-radar" },
+    });
+    expect(sent[0]!.idempotencyKey).toMatch(/^ext:[0-9a-f]{40}$/);
+    // A steer request is not even accepted as input.
+    expect(
+      (await call(send, { projectId: "hub-granted", text: "x", mode: "steer" }, WRITE, { caller }))
+        .text,
+    ).toContain("invalid_arguments");
+    // Needs the hubs grant on the hub's binding, hubs:write, and a visible hub.
+    const off = botCaller(binding("hub-granted", { writeGrants: {} }));
+    expect(
+      (await call(send, { projectId: "hub-granted", text: "x" }, WRITE, { caller: off })).text,
+    ).toContain("write_denied");
+    expect(
+      (await call(send, { projectId: "hub-granted", text: "x" }, ["hubs:read"])).text,
+    ).toContain("capability_denied");
+    expect((await call(send, { projectId: "hub-hidden", text: "x" }, WRITE)).text).toContain(
+      "hub_not_found",
+    );
+    expect(sent).toHaveLength(1);
   });
 
   it("caps bot instructions below the document limit", async () => {
