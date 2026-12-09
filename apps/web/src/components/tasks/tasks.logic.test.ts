@@ -1,6 +1,7 @@
 import { ProjectId, ThreadId, type Todo, TodoId, TurnId } from "@synara/contracts";
 import { afterEach, describe, expect, it } from "vitest";
 import { setLanguagePreference } from "~/i18n";
+import { buildSections } from "~/lib/sections";
 
 import type { SidebarThreadSummary } from "../../types";
 import {
@@ -212,6 +213,68 @@ describe("buildTaskSections", () => {
       ["todo", ["urgent", "due-sooner", "due-later", "low"]],
     ]);
     expect(completed.map((r) => r.todo.id)).toEqual(["finished"]);
+  });
+});
+
+describe("buildSections", () => {
+  type Row = { id: string; kind: "a" | "b" | "c" | "done"; rank: number };
+  const build = (rows: Row[], compareCompleted?: (left: Row, right: Row) => number) =>
+    buildSections<"a" | "b" | "c", Row>({
+      rows,
+      isCompleted: (row) => row.kind === "done",
+      sectionOf: (row) => (row.kind === "done" ? "a" : row.kind),
+      order: ["c", "a", "b"],
+      labelOf: (key) => `label:${key}`,
+      compare: (left, right) => left.rank - right.rank,
+      ...(compareCompleted ? { compareCompleted } : {}),
+    });
+
+  it("groups by section in the given order, sorts each one and drops empty ones", () => {
+    const { sections, completed } = build([
+      { id: "a2", kind: "a", rank: 2 },
+      { id: "c1", kind: "c", rank: 1 },
+      { id: "a1", kind: "a", rank: 1 },
+      { id: "d1", kind: "done", rank: 0 },
+    ]);
+    expect(sections).toEqual([
+      { key: "c", label: "label:c", rows: [{ id: "c1", kind: "c", rank: 1 }] },
+      {
+        key: "a",
+        label: "label:a",
+        rows: [
+          { id: "a1", kind: "a", rank: 1 },
+          { id: "a2", kind: "a", rank: 2 },
+        ],
+      },
+    ]);
+    expect(completed.map((row) => row.id)).toEqual(["d1"]);
+  });
+
+  it("keeps completed rows in input order unless a comparator is given", () => {
+    const rows: Row[] = [
+      { id: "d1", kind: "done", rank: 1 },
+      { id: "d2", kind: "done", rank: 2 },
+    ];
+    expect(build(rows).completed.map((row) => row.id)).toEqual(["d1", "d2"]);
+    expect(
+      build(rows, (left, right) => right.rank - left.rank).completed.map((row) => row.id),
+    ).toEqual(["d2", "d1"]);
+  });
+
+  it("drops rows whose section is not in the order and leaves the input untouched", () => {
+    const rows: Row[] = [
+      { id: "b2", kind: "b", rank: 2 },
+      { id: "b1", kind: "b", rank: 1 },
+    ];
+    const { sections } = buildSections<"a" | "b" | "c", Row>({
+      rows,
+      sectionOf: (row) => (row.kind === "done" ? "a" : row.kind),
+      order: ["a"],
+      labelOf: (key) => key,
+      compare: (left, right) => left.rank - right.rank,
+    });
+    expect(sections).toEqual([]);
+    expect(rows.map((row) => row.id)).toEqual(["b2", "b1"]);
   });
 });
 
