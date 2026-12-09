@@ -1,4 +1,11 @@
-import type { ProjectAgentConfigureInput, ProjectId } from "@synara/contracts";
+import path from "node:path";
+
+import {
+  PROJECT_AGENT_DOCUMENT_MAX_BYTES,
+  type ProjectAgentConfigureInput,
+  type ProjectId,
+} from "@synara/contracts";
+import { isPathInside } from "@synara/shared/pathContainment";
 
 import {
   canConfigureProject,
@@ -55,4 +62,94 @@ export function classifyHubChange(input: {
     return "direct";
   }
   return "needs-approval";
+}
+
+// An approved proposal becomes an owner-authored document, so agent-proposed
+// text is capped, rate-limited and always shown in full with a fixed label.
+
+// ponytail: the 3 / 10 / 24 h values are inferred, not yet confirmed by the owner.
+export const HUB_PROPOSAL_LIMITS = {
+  maxPendingPerCallerThread: 3,
+  maxPendingPerHub: 10,
+  expiresAfterMs: 24 * 60 * 60 * 1000,
+} as const;
+
+export const PROPOSED_BY_AGENT_LABEL = "Proposed by an agent; review before accepting";
+
+/** Returns why one more pending proposal is refused, or null when it fits. */
+export function proposalQuotaError(input: {
+  readonly pendingForCallerThread: number;
+  readonly pendingForHub: number;
+}): string | null {
+  const { maxPendingPerCallerThread, maxPendingPerHub } = HUB_PROPOSAL_LIMITS;
+  if (input.pendingForCallerThread >= maxPendingPerCallerThread) {
+    return `This thread already has ${maxPendingPerCallerThread} pending hub proposals. Wait until the owner accepts or dismisses one before proposing another.`;
+  }
+  if (input.pendingForHub >= maxPendingPerHub) {
+    return `This hub already has ${maxPendingPerHub} pending proposals. Wait until the owner accepts or dismisses one before proposing another.`;
+  }
+  return null;
+}
+
+// Mirrors the limits in packages/contracts/src/projectAgent.ts.
+const NAME_MAX_LENGTH = 160;
+const GOAL_MAX_LENGTH = 8_000;
+
+/**
+ * Returns why proposed values are refused, or null when they are acceptable.
+ * Values are untrusted tool arguments.
+ */
+export function proposedValuesError(
+  values: Readonly<Record<string, unknown>>,
+  groupsWorkspaceRoot: string,
+): string | null {
+  for (const key of ["title", "name", "coordinatorName"]) {
+    const value = values[key];
+    if (typeof value === "string" && value.length > NAME_MAX_LENGTH) {
+      return `${key} exceeds ${NAME_MAX_LENGTH} characters.`;
+    }
+  }
+  if (typeof values.goal === "string" && values.goal.length > GOAL_MAX_LENGTH) {
+    return `goal exceeds ${GOAL_MAX_LENGTH} characters.`;
+  }
+  for (const key of ["instructions", "importedInstructions"]) {
+    const value = values[key];
+    if (
+      typeof value === "string" &&
+      Buffer.byteLength(value, "utf8") > PROJECT_AGENT_DOCUMENT_MAX_BYTES
+    ) {
+      return `${key} exceeds ${PROJECT_AGENT_DOCUMENT_MAX_BYTES} bytes.`;
+    }
+  }
+  const libraryPath = values.libraryPath;
+  if (libraryPath !== undefined && libraryPath !== null) {
+    if (
+      typeof libraryPath !== "string" ||
+      !path.isAbsolute(libraryPath) ||
+      !isPathInside(path.resolve(groupsWorkspaceRoot), path.resolve(libraryPath))
+    ) {
+      return "libraryPath must be an absolute path inside the hubs workspace.";
+    }
+  }
+  return null;
+}
+
+/** A readable diff of a proposal. Never truncates text or paths. */
+export function describeProposedChange(
+  change: HubChange,
+  values: Readonly<Record<string, unknown>> = {},
+): string {
+  const head =
+    change.kind === "lifecycle"
+      ? `Hub change: ${change.action}`
+      : change.kind === "configure"
+        ? `Hub change: configure ${change.fields.join(", ")}`
+        : `Hub change: ${change.kind}`;
+  const lines = [PROPOSED_BY_AGENT_LABEL, head];
+  for (const [key, value] of Object.entries(values)) {
+    if (value === undefined) continue;
+    const text = typeof value === "string" ? value : JSON.stringify(value, null, 2);
+    lines.push(text.includes("\n") ? `${key}:\n${text.replace(/^/gm, "  ")}` : `${key}: ${text}`);
+  }
+  return lines.join("\n");
 }
