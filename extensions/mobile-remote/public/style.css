@@ -421,6 +421,19 @@ a {
   border-color: var(--border);
   color: var(--foreground);
 }
+/* Thread list with filter chips (/mobile/computers). */
+.chips {
+  margin: 0 0 12px;
+}
+.chip[aria-pressed="true"] {
+  background: var(--primary);
+  border-color: transparent;
+  color: var(--primary-foreground);
+}
+a.thread {
+  color: inherit;
+  text-decoration: none;
+}
 /* Desktop opens /mobile/computers in the app window; only phones need a way back to /mobile. */
 .computers-page .back {
   display: none;
