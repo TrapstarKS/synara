@@ -3,6 +3,7 @@ import { Effect } from "effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
 import { makeCompletionRepository } from "../agentGateway/completionRepository.ts";
+import { makeNoticeRepository } from "../agentGateway/noticeRepository.ts";
 import { makeNativeTurnCompletionReader } from "../agentGateway/pinnedThreadResult.ts";
 import { makeCoordinatorAnswerAuthority } from "../agentGateway/coordinatorAnswerAuthority.ts";
 import { toPersistenceSqlError, type PersistenceSqlError } from "../persistence/Errors.ts";
@@ -29,6 +30,7 @@ export const makeThreadAwaitGuard = Effect.gen(function* () {
   const completions = yield* makeCompletionRepository;
   const readNativeCompletion = yield* makeNativeTurnCompletionReader;
   const mayAnswerExecutor = yield* makeCoordinatorAnswerAuthority;
+  const notices = yield* makeNoticeRepository;
 
   const check = (
     input: ThreadAwaitGuardInput,
@@ -396,15 +398,32 @@ export const makeThreadAwaitGuard = Effect.gen(function* () {
       return false;
     }).pipe(Effect.mapError(toPersistenceSqlError("ThreadAwaitGuard.hasPending")));
 
-  const cancel = (input: Pick<ThreadAwaitGuardInput, "threadId" | "precondition">) =>
-    sql`UPDATE agent_gateway_waits SET state = 'cancelled', settled_at = ${new Date().toISOString()}
-      WHERE wait_id = ${input.precondition.waitId} AND caller_thread_id = ${input.threadId}
-        AND caller_turn_id = ${input.precondition.sourceTurnId}
-        AND registered_sequence = ${input.precondition.registeredSequence}
-        AND state <> 'cancelled'`.pipe(
-      Effect.asVoid,
-      Effect.mapError(toPersistenceSqlError("ThreadAwaitGuard.cancel")),
-    );
+  /**
+   * Final cancellation of a wait. The call that actually cancels it also leaves the caller
+   * one notice (`wait:<waitId>:cancelled`) in the same transaction, so it is never lost.
+   */
+  const cancel = (
+    input: Pick<ThreadAwaitGuardInput, "threadId" | "precondition"> & { readonly reason: string },
+  ) =>
+    Effect.gen(function* () {
+      const { waitId } = input.precondition;
+      const cancelled = yield* sql<{ waitId: string }>`UPDATE agent_gateway_waits
+        SET state = 'cancelled', settled_at = ${new Date().toISOString()}
+        WHERE wait_id = ${waitId} AND caller_thread_id = ${input.threadId}
+          AND caller_turn_id = ${input.precondition.sourceTurnId}
+          AND registered_sequence = ${input.precondition.registeredSequence}
+          AND state <> 'cancelled'
+        RETURNING wait_id AS "waitId"`;
+      if (cancelled.length === 0) return;
+      yield* notices.insert({
+        scope: "wait",
+        scopeId: waitId,
+        threadId: input.threadId,
+        kind: "wait.cancelled",
+        dedupeKey: `wait:${waitId}:cancelled`,
+        payload: { waitId, reason: input.reason },
+      });
+    }).pipe(sql.withTransaction, Effect.mapError(toPersistenceSqlError("ThreadAwaitGuard.cancel")));
 
   /** True when a user message other than the continuation itself arrived after registration. */
   const userWroteAfter = (

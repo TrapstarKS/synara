@@ -2714,6 +2714,7 @@ const make = Effect.gen(function* () {
     yield* threadAwaitGuard.cancel({
       threadId: event.payload.threadId,
       precondition,
+      reason: authorization.reason,
     });
     yield* queuedTurnPromotions.cancelMessage({
       threadId: event.payload.threadId,
@@ -6505,6 +6506,7 @@ const make = Effect.gen(function* () {
           yield* threadAwaitGuard.cancel({
             threadId: event.payload.threadId,
             precondition: event.payload.awaitPrecondition,
+            reason: authorization.reason,
           });
         }
       }
@@ -6968,6 +6970,7 @@ const make = Effect.gen(function* () {
               yield* threadAwaitGuard.cancel({
                 threadId,
                 precondition: source.payload.awaitPrecondition,
+                reason: "the user cancelled the saved continuation",
               });
             }
             yield* setClaudeCacheReview(threadId, null, review.reviewId);
@@ -7095,6 +7098,7 @@ const make = Effect.gen(function* () {
                 yield* threadAwaitGuard.cancel({
                   threadId,
                   precondition: source.payload.awaitPrecondition,
+                  reason: authorization.reason,
                 });
                 yield* setClaudeCacheReview(
                   threadId,
@@ -7137,6 +7141,7 @@ const make = Effect.gen(function* () {
                       yield* threadAwaitGuard.cancel({
                         threadId,
                         precondition: source.payload.awaitPrecondition,
+                        reason: authorization.reason,
                       });
                     }
                   }),
@@ -7326,6 +7331,7 @@ const make = Effect.gen(function* () {
               yield* threadAwaitGuard.cancel({
                 threadId,
                 precondition: nextQueuedTurn.awaitPrecondition,
+                reason: authorization.reason,
               });
               yield* queuedTurnPromotions.cancelMessage({
                 threadId,
