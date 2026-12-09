@@ -432,6 +432,47 @@ layer("Hub work creation saga", (it) => {
     );
   }
 
+  it.effect("applies the Hub worker runtime default below an explicit mode", () =>
+    Effect.gen(function* () {
+      const fixture = yield* makeFixture("worker-default", "full-access");
+      const context = {
+        ...fixture.context,
+        inheritedRuntimeMode: "full-access",
+        workerRuntimeMode: "approval-required",
+      } as GatewayCreationContext;
+      const result = yield* fixture.handler(INPUT, context);
+      assert.notEqual(result.isError, true);
+      const create = fixture.commands.find((command) => command.type === "thread.create");
+      assert.equal(create?.runtimeMode, "approval-required");
+
+      const explicitFixture = yield* makeFixture("worker-default-explicit", "full-access");
+      const explicit = yield* explicitFixture.handler(
+        { ...INPUT, threads: [{ ...INPUT.threads[0]!, runtimeMode: "full-access" }] },
+        { ...explicitFixture.context, workerRuntimeMode: "approval-required" },
+      );
+      assert.notEqual(explicit.isError, true);
+      const explicitCreate = explicitFixture.commands.find(
+        (command) => command.type === "thread.create",
+      );
+      assert.equal(explicitCreate?.runtimeMode, "full-access");
+    }),
+  );
+
+  it.effect("worker runtime default cannot exceed the coordinator mode", () =>
+    Effect.gen(function* () {
+      const fixture = yield* makeFixture("worker-default-ceiling");
+      const result = yield* fixture.handler(INPUT, {
+        ...fixture.context,
+        inheritedRuntimeMode: "approval-required",
+        workerRuntimeMode: "full-access",
+      } as GatewayCreationContext);
+      assert.equal(result.isError, true);
+      const content = result.content[0];
+      assert.include(content?.type === "text" ? content.text : "", "workerRouting.runtimeMode");
+      assert.isUndefined(fixture.commands.find((command) => command.type === "thread.create"));
+    }),
+  );
+
   it.effect("keeps approval-required as the default outside Hub work for an Auto caller", () =>
     Effect.gen(function* () {
       const fixture = yield* makeFixture("non-hub-mode", "auto");

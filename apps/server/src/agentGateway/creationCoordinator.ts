@@ -214,6 +214,8 @@ export type GatewayCreationContext =
   | {
       readonly kind: "hub-work";
       readonly inheritedRuntimeMode?: RuntimeMode | undefined;
+      // The Hub's workerRouting.runtimeMode, read when the worker is created.
+      readonly workerRuntimeMode?: RuntimeMode | undefined;
       readonly callerThreadId: string;
       readonly workItemId: string;
       readonly batchId: string;
@@ -709,9 +711,15 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
             }) !== null
               ? "approval-required"
               : inheritedRuntimeMode;
+          // Order: explicit > Hub worker default > inherited coordinator mode.
+          const hubWorkerRuntimeMode =
+            context.kind === "hub-work" && spec.runtimeMode === undefined
+              ? context.workerRuntimeMode
+              : undefined;
           const runtimeMode =
             externalPolicy?.runtimeMode ??
             spec.runtimeMode ??
+            hubWorkerRuntimeMode ??
             compatibleInheritedRuntimeMode ??
             (context.kind === "external-client" || caller!.runtimeMode === "auto"
               ? "approval-required"
@@ -722,7 +730,9 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
           ) {
             return yield* Effect.fail(
               new ToolInputError(
-                `Your thread runs in "${caller!.runtimeMode}" mode, so created threads cannot use higher-privileged "${runtimeMode}".`,
+                hubWorkerRuntimeMode === runtimeMode
+                  ? `The Hub's worker default runtime mode "${runtimeMode}" exceeds the coordinator's "${caller!.runtimeMode}" mode. Lower workerRouting.runtimeMode in the Hub settings or raise the coordinator's mode.`
+                  : `Your thread runs in "${caller!.runtimeMode}" mode, so created threads cannot use higher-privileged "${runtimeMode}".`,
               ),
             );
           }
