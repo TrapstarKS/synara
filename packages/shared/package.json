@@ -76,6 +76,10 @@
       "types": "./src/claudeCache.ts",
       "import": "./src/claudeCache.ts"
     },
+    "./modelAutoRouter": {
+      "types": "./src/modelAutoRouter.ts",
+      "import": "./src/modelAutoRouter.ts"
+    },
     "./model": {
       "types": "./src/model.ts",
       "import": "./src/model.ts"
