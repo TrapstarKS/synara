@@ -147,6 +147,8 @@ import {
   isTrustedLocalServerToken,
   runWithRemoteAdmission,
 } from "./auth/remoteAccess";
+import { readAttachmentImage } from "./attachmentRead";
+import { ManagedAttachmentRepository } from "./persistence/Services/ManagedAttachments";
 import {
   ServerAuth,
   AuthError,
@@ -674,6 +676,7 @@ const makeWsRpcHandlersLayer = () =>
       yield* Effect.addFinalizer(() => Effect.sync(() => editorLanguages.dispose()));
       const devServerManager = yield* DevServerManager;
       const fileSystem = yield* FileSystem.FileSystem;
+      const managedAttachments = yield* ManagedAttachmentRepository;
       const externalMcp = yield* ExternalMcpService;
       const mcpConnectors = yield* McpConnectors;
       const git = yield* GitCore;
@@ -3045,6 +3048,28 @@ const makeWsRpcHandlersLayer = () =>
           rpcEffect(loadServerConfig, "Failed to load server config"),
         [WS_METHODS.serverGetEnvironment]: () =>
           rpcEffect(serverEnvironment.getDescriptor, "Failed to load server environment"),
+        // A paired computer's only way to show this computer's images (DEV-54).
+        [WS_METHODS.serverReadAttachment]: (input) =>
+          readAttachmentImage(input).pipe(
+            Effect.provideService(ServerConfig, config),
+            Effect.provideService(FileSystem.FileSystem, fileSystem),
+            Effect.provideService(ManagedAttachmentRepository, managedAttachments),
+            Effect.flatMap((read) =>
+              "result" in read
+                ? Effect.succeed(read.result)
+                : Effect.fail(
+                    new WsRpcError({
+                      message:
+                        read.refusal === "too-large"
+                          ? "The image is too large to show on another computer."
+                          : read.refusal === "unsupported-type"
+                            ? "Only images can be shown on another computer."
+                            : "Attachment not found.",
+                      retryable: false,
+                    }),
+                  ),
+            ),
+          ),
         [WS_METHODS.serverDesktopUpdateStatus]: () => desktopUpdates.status,
         [WS_METHODS.serverDesktopUpdate]: (input) => desktopUpdates.action(input),
         [WS_METHODS.serverGetMaintenanceInventory]: () => desktopUpdates.inventory,

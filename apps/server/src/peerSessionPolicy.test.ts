@@ -45,6 +45,7 @@ describe("peerSessionPolicy", () => {
     expect(allowed.toSorted()).toEqual(
       [
         WS_METHODS.serverGetEnvironment,
+        WS_METHODS.serverReadAttachment,
         WS_METHODS.serverGetRuntimeStatus,
         WS_METHODS.providerListModels,
         WS_METHODS.providerGetComposerCapabilities,

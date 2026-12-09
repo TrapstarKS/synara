@@ -17,7 +17,13 @@
 
 import * as FS from "node:fs/promises";
 
-import { ExecutionEnvironmentDescriptor, WS_METHODS } from "@synara/contracts";
+import {
+  type AuthSessionId,
+  ExecutionEnvironmentDescriptor,
+  SERVER_READ_ATTACHMENT_MAX_BYTES,
+  ServerReadAttachmentResult,
+  WS_METHODS,
+} from "@synara/contracts";
 import { desktopFlavorFromBundleId } from "@synara/shared/betaFeatures";
 import {
   SYNARA_DESKTOP_BUNDLE_ID_ENV,
@@ -27,6 +33,7 @@ import { Effect, Layer, Option, Schema } from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/unstable/http";
 import { WebSocket } from "ws";
 
+import { sniffRasterImageMimeType } from "./attachmentRead";
 import { makeEffectAuthRequest } from "./auth/effectHttp";
 import { ServerAuth } from "./auth/Services/ServerAuth";
 import {
@@ -43,6 +50,8 @@ import { type CompanionAdmin, companionDirectory, makeCompanionAdmin } from "./w
 import { authenticateRpcWebSocketUpgrade } from "./wsRpc";
 
 export const PEER_BRIDGE_WS_PATH = "/peers/:environmentId/ws";
+/** The bridge's only HTTP read (DEV-54): a conversation image, fetched over the WS link. */
+export const PEER_BRIDGE_ATTACHMENT_PATH = "/peers/:environmentId/attachments/:attachmentId";
 /** Same env name and header as extensions/mobile-remote/lib/bridge.mjs. */
 export const MOBILE_BRIDGE_SECRET_FILE_ENV = "SYNARA_MOBILE_BRIDGE_SECRET_FILE";
 export const MOBILE_BRIDGE_SECRET_HEADER = "x-synara-bridge-secret";
@@ -50,6 +59,11 @@ export const MOBILE_BRIDGE_SECRET_HEADER = "x-synara-bridge-secret";
 export const PEER_BRIDGE_MAX_PAYLOAD = 16 * 1024 * 1024;
 
 const environmentIdPattern = /^[\w.:-]{1,256}$/;
+/** Same shape as the contract's `ServerReadAttachmentInput`: no dot, slash or separator. */
+const attachmentIdPattern = /^[A-Za-z0-9_-]{1,256}$/;
+const ATTACHMENT_READ_TIMEOUT_MS = 30_000;
+/** A second fixed id below the probe's, also far above any renderer request id. */
+const ATTACHMENT_READ_REQUEST_ID = "9007199254740990";
 const BRIDGE_HANDSHAKE_TIMEOUT_MS = 10_000;
 const IDENTITY_PROBE_TIMEOUT_MS = 10_000;
 /** Far above any renderer request id, so the probe never collides with one. */
@@ -149,19 +163,24 @@ export function makeDefaultPeerBridgeTarget(
 }
 
 const decodeEnvironmentDescriptor = Schema.decodeUnknownOption(ExecutionEnvironmentDescriptor);
+const decodeReadAttachmentResult = Schema.decodeUnknownOption(ServerReadAttachmentResult);
 
 /**
- * Sends one `server.getEnvironment` request over the opened link and waits for its
- * exit. Remote output is untrusted: anything but a well-formed descriptor, a closed
- * link or silence past the deadline is `null`. Listeners are removed before the link
- * is handed to the relay, so no frame of the renderer's session is consumed here.
+ * Sends one request over the opened link and waits for its exit. Remote output is
+ * untrusted: anything but a successful exit, a closed link or silence past the deadline
+ * is `null`; the caller decodes the value. Listeners are removed before the link is
+ * handed on, so no frame of a renderer's session is consumed here.
  */
-export function probePeerEnvironment(
+export function requestPeerOnce(
   target: WebSocket,
-  timeoutMs: number = IDENTITY_PROBE_TIMEOUT_MS,
-): Promise<ExecutionEnvironmentDescriptor | null> {
+  request: { readonly id: string; readonly tag: string; readonly payload: unknown },
+  timeoutMs: number,
+): Promise<unknown> {
   return new Promise((resolve) => {
-    const finish = (value: ExecutionEnvironmentDescriptor | null) => {
+    let settled = false;
+    const finish = (value: unknown) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
       target.off("message", onMessage);
       target.off("close", onClose);
@@ -179,14 +198,9 @@ export function probePeerEnvironment(
       for (const frame of Array.isArray(parsed) ? parsed : [parsed]) {
         if (!frame || typeof frame !== "object") continue;
         const message = frame as Record<string, unknown>;
-        if (message._tag !== "Exit" || String(message.requestId) !== IDENTITY_PROBE_REQUEST_ID)
-          continue;
+        if (message._tag !== "Exit" || String(message.requestId) !== request.id) continue;
         const exit = message.exit as Record<string, unknown> | undefined;
-        finish(
-          exit?._tag === "Success"
-            ? Option.getOrNull(decodeEnvironmentDescriptor(exit.value))
-            : null,
-        );
+        finish(exit?._tag === "Success" ? (exit.value ?? null) : null);
         return;
       }
     };
@@ -196,14 +210,75 @@ export function probePeerEnvironment(
     target.send(
       JSON.stringify({
         _tag: "Request",
-        id: IDENTITY_PROBE_REQUEST_ID,
-        tag: WS_METHODS.serverGetEnvironment,
-        payload: {},
+        id: request.id,
+        tag: request.tag,
+        payload: request.payload,
         headers: [],
       }),
     );
   });
 }
+
+/** Asks the remote for its descriptor (`server.getEnvironment`); `null` unless well formed. */
+export async function probePeerEnvironment(
+  target: WebSocket,
+  timeoutMs: number = IDENTITY_PROBE_TIMEOUT_MS,
+): Promise<ExecutionEnvironmentDescriptor | null> {
+  const value = await requestPeerOnce(
+    target,
+    { id: IDENTITY_PROBE_REQUEST_ID, tag: WS_METHODS.serverGetEnvironment, payload: {} },
+    timeoutMs,
+  );
+  return Option.getOrNull(decodeEnvironmentDescriptor(value));
+}
+
+/**
+ * The only HTTP read a renderer may make through the bridge (DEV-54): one conversation
+ * image by attachment id. Any other path is not routed at all. `null` refuses the id.
+ */
+export function peerAttachmentIdParam(
+  params: Readonly<Record<string, string | undefined>>,
+): string | null {
+  const raw = params.attachmentId;
+  if (!raw) return null;
+  let id: string;
+  try {
+    id = decodeURIComponent(raw);
+  } catch {
+    return null;
+  }
+  return attachmentIdPattern.test(id) ? id : null;
+}
+
+export interface PeerAttachmentImage {
+  readonly mimeType: ServerReadAttachmentResult["mimeType"];
+  readonly bytes: Uint8Array;
+}
+
+/**
+ * Checks the remote's answer as untrusted data: the declared type must be what the bytes
+ * really are (a raster image) and the decoded size must stay under the ceiling.
+ */
+export function decodePeerAttachmentImage(value: unknown): PeerAttachmentImage | null {
+  const result = Option.getOrNull(decodeReadAttachmentResult(value));
+  if (!result) return null;
+  // base64 grows by 4/3; refuse before decoding anything clearly over the ceiling.
+  if (result.dataBase64.length > Math.ceil(SERVER_READ_ATTACHMENT_MAX_BYTES / 3) * 4) return null;
+  if (!/^[A-Za-z0-9+/]*={0,2}$/.test(result.dataBase64)) return null;
+  const bytes = new Uint8Array(Buffer.from(result.dataBase64, "base64"));
+  if (bytes.byteLength === 0 || bytes.byteLength > SERVER_READ_ATTACHMENT_MAX_BYTES) return null;
+  const sniffed = sniffRasterImageMimeType(bytes);
+  return sniffed && sniffed === result.mimeType ? { mimeType: sniffed, bytes } : null;
+}
+
+/** Headers of a peer image served from this origin: never cached, never sniffed, never run. */
+export const PEER_ATTACHMENT_RESPONSE_HEADERS = {
+  "Cache-Control": "private, no-store",
+  Pragma: "no-cache",
+  "X-Content-Type-Options": "nosniff",
+  "Content-Security-Policy": "default-src 'none'; sandbox",
+  "Cross-Origin-Resource-Policy": "same-origin",
+} as const;
 
 export type PeerIdentityRefusal =
   | { readonly status: 403; readonly reason: "flavor-mismatch" }
@@ -320,6 +395,125 @@ function environmentIdParam(params: Readonly<Record<string, string | undefined>>
   }
 }
 
+type PeerBridgeAdmission =
+  | { readonly refused: HttpServerResponse.HttpServerResponse }
+  | {
+      readonly refused?: undefined;
+      readonly sessionId: AuthSessionId | null;
+      readonly secret: string;
+      readonly peerId: string;
+    };
+
+/**
+ * The checks both bridge routes share: trusted origin, the same owner admission as the
+ * local `/ws`, a well-formed computer id, this launch's bridge secret and a known peer.
+ */
+const admitPeerBridgeRequest = (bridgeTarget: PeerBridgeTarget) =>
+  Effect.gen(function* () {
+    const request = yield* HttpServerRequest.HttpServerRequest;
+    const config = yield* ServerConfig;
+    const serverAuth = yield* ServerAuth;
+    const refuse = (body: string, status: number): PeerBridgeAdmission => ({
+      refused: HttpServerResponse.text(body, { status }),
+    });
+    const url = HttpServerRequest.toURL(request);
+    if (
+      !url ||
+      shouldRejectUntrustedRequestOrigin({
+        rawOrigin: request.headers.origin,
+        requestOrigin: url.origin,
+        config,
+      })
+    ) {
+      return refuse("Forbidden", 403);
+    }
+    // Same admission as the local `/ws`; only the owner may cross to another computer.
+    const authenticated = yield* authenticateRpcWebSocketUpgrade({
+      config,
+      legacyToken: url.searchParams.get("token"),
+      request: makeEffectAuthRequest(request),
+      serverAuth,
+      remoteSessions: yield* RemoteSessionRegistryService,
+    }).pipe(Effect.catch(() => Effect.succeed("refused" as const)));
+    if (authenticated === "refused") return refuse("Unauthorized", 401);
+    if (authenticated && authenticated.role !== "owner") return refuse("Forbidden", 403);
+
+    const environmentId = environmentIdParam(yield* HttpRouter.params);
+    if (!environmentId) return refuse("Not Found", 404);
+    const secret = yield* Effect.promise(() => bridgeTarget.readSecret());
+    if (!secret) return refuse("The computer bridge is unavailable", 503);
+    const peerId = yield* Effect.promise(() => bridgeTarget.resolvePeerId(environmentId));
+    if (!peerId) return refuse("Unknown computer", 404);
+    return {
+      sessionId: authenticated ? authenticated.sessionId : null,
+      secret,
+      peerId,
+    } satisfies PeerBridgeAdmission;
+  });
+
+/**
+ * Opens the companion link and proves the remote's identity, then hands the link to `use`.
+ * Refusals stay HTTP statuses; the link is terminated when `use` ends.
+ */
+const withVerifiedPeerLink = <R>(
+  bridgeTarget: PeerBridgeTarget,
+  peerId: string,
+  secret: string,
+  use: (target: WebSocket) => Effect.Effect<HttpServerResponse.HttpServerResponse, never, R>,
+) =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const target = yield* Effect.acquireRelease(
+        Effect.tryPromise(() => openBridgeTarget(bridgeTarget.bridgeUrl(peerId), secret)),
+        (socket) => Effect.sync(() => socket.terminate()),
+      ).pipe(Effect.catch((failure) => Effect.succeed(failure.cause)));
+      if (!(target instanceof WebSocket)) {
+        const status = target instanceof BridgeRefused ? target.status : 0;
+        return status === 404
+          ? HttpServerResponse.text("Unknown computer", { status: 404 })
+          : HttpServerResponse.text("The computer is unreachable", { status: 502 });
+      }
+      const refusal = yield* Effect.promise(async () =>
+        checkPeerIdentity(bridgeTarget, peerId, await probePeerEnvironment(target)),
+      );
+      if (refusal)
+        return HttpServerResponse.text(refusal.reason, {
+          status: refusal.status,
+          headers: { "Cache-Control": "no-store" },
+        });
+      return yield* use(target);
+    }),
+  );
+
+/** Durable owner sessions own their bridge work; the trusted-loopback path has no session. */
+const runAsSession = <E, R>(
+  sessionId: AuthSessionId | null,
+  effect: Effect.Effect<HttpServerResponse.HttpServerResponse, E, R>,
+) =>
+  Effect.gen(function* () {
+    return sessionId
+      ? yield* (yield* SessionCredentialService).runAuthenticatedConnection(sessionId, effect)
+      : yield* effect;
+  });
+
+const peerBridgeErrorResponse = (
+  error: unknown,
+): Effect.Effect<HttpServerResponse.HttpServerResponse> => {
+  if (error instanceof SessionCredentialError)
+    return Effect.succeed(HttpServerResponse.text(error.message, { status: 401 }));
+  if (error instanceof SessionCapacityError)
+    return Effect.succeed(
+      HttpServerResponse.text(error.message, {
+        status: 429,
+        headers: {
+          "Cache-Control": "no-store",
+          "Retry-After": String(error.retryAfterSeconds),
+        },
+      }),
+    );
+  return Effect.succeed(HttpServerResponse.empty());
+};
+
 export const makePeerBridgeRouteLayer = (
   makeTarget: (baseDir: string) => PeerBridgeTarget = (baseDir) =>
     makeDefaultPeerBridgeTarget(baseDir),
@@ -333,94 +527,64 @@ export const makePeerBridgeRouteLayer = (
         "GET",
         PEER_BRIDGE_WS_PATH,
         Effect.gen(function* () {
+          const admitted = yield* admitPeerBridgeRequest(bridgeTarget);
+          if (admitted.refused) return admitted.refused;
           const request = yield* HttpServerRequest.HttpServerRequest;
-          const serverAuth = yield* ServerAuth;
-          const url = HttpServerRequest.toURL(request);
-          if (
-            !url ||
-            shouldRejectUntrustedRequestOrigin({
-              rawOrigin: request.headers.origin,
-              requestOrigin: url.origin,
-              config,
-            })
-          ) {
-            return HttpServerResponse.text("Forbidden", { status: 403 });
-          }
-          // Same admission as the local `/ws`; only the owner may cross to another computer.
-          const authenticated = yield* authenticateRpcWebSocketUpgrade({
-            config,
-            legacyToken: url.searchParams.get("token"),
-            request: makeEffectAuthRequest(request),
-            serverAuth,
-            remoteSessions: yield* RemoteSessionRegistryService,
-          }).pipe(Effect.catch(() => Effect.succeed("refused" as const)));
-          if (authenticated === "refused")
-            return HttpServerResponse.text("Unauthorized", { status: 401 });
-          if (authenticated && authenticated.role !== "owner")
-            return HttpServerResponse.text("Forbidden", { status: 403 });
-
-          const environmentId = environmentIdParam(yield* HttpRouter.params);
-          if (!environmentId) return HttpServerResponse.text("Not Found", { status: 404 });
-          const secret = yield* Effect.promise(() => bridgeTarget.readSecret());
-          if (!secret)
-            return HttpServerResponse.text("The computer bridge is unavailable", { status: 503 });
-          const peerId = yield* Effect.promise(() => bridgeTarget.resolvePeerId(environmentId));
-          if (!peerId) return HttpServerResponse.text("Unknown computer", { status: 404 });
-
-          const bridge = Effect.scoped(
-            Effect.gen(function* () {
-              // Opened only after the session check, and before the renderer is
-              // upgraded so a refusal stays an HTTP status.
-              const target = yield* Effect.acquireRelease(
-                Effect.tryPromise(() => openBridgeTarget(bridgeTarget.bridgeUrl(peerId), secret)),
-                (socket) => Effect.sync(() => socket.terminate()),
-              ).pipe(Effect.catch((failure) => Effect.succeed(failure.cause)));
-              if (!(target instanceof WebSocket)) {
-                const status = target instanceof BridgeRefused ? target.status : 0;
-                return status === 404
-                  ? HttpServerResponse.text("Unknown computer", { status: 404 })
-                  : HttpServerResponse.text("The computer is unreachable", { status: 502 });
-              }
-              const refusal = yield* Effect.promise(async () =>
-                checkPeerIdentity(bridgeTarget, peerId, await probePeerEnvironment(target)),
-              );
-              if (refusal)
-                return HttpServerResponse.text(refusal.reason, {
-                  status: refusal.status,
-                  headers: { "Cache-Control": "no-store" },
-                });
-              // Interruption terminates both sockets: the upgrade's finalizer the
-              // renderer side, the release above the companion link.
-              const socket = yield* upgradeNativeWebSocket(request.source);
-              yield* Effect.promise(() => relayPeerBridge(socket, target));
-              return HttpServerResponse.empty();
-            }),
+          // The link opens before the renderer is upgraded, so a refusal stays an HTTP status.
+          // Interruption terminates both sockets: the upgrade's finalizer the renderer side,
+          // the link's release the companion side.
+          return yield* runAsSession(
+            admitted.sessionId,
+            withVerifiedPeerLink(bridgeTarget, admitted.peerId, admitted.secret, (target) =>
+              Effect.gen(function* () {
+                const socket = yield* upgradeNativeWebSocket(request.source);
+                yield* Effect.promise(() => relayPeerBridge(socket, target));
+                return HttpServerResponse.empty();
+              }).pipe(Effect.catch(() => Effect.succeed(HttpServerResponse.empty()))),
+            ),
           );
-          // Match `/ws`: durable owner sessions own their live bridges too. The
-          // trusted-loopback/desktop path has no session to expire.
-          return authenticated
-            ? yield* (yield* SessionCredentialService).runAuthenticatedConnection(
-                authenticated.sessionId,
-                bridge,
-              )
-            : yield* bridge;
-        }).pipe(
-          Effect.catch((error: unknown): Effect.Effect<HttpServerResponse.HttpServerResponse> => {
-            if (error instanceof SessionCredentialError)
-              return Effect.succeed(HttpServerResponse.text(error.message, { status: 401 }));
-            if (error instanceof SessionCapacityError)
-              return Effect.succeed(
-                HttpServerResponse.text(error.message, {
-                  status: 429,
-                  headers: {
-                    "Cache-Control": "no-store",
-                    "Retry-After": String(error.retryAfterSeconds),
-                  },
-                }),
-              );
-            return Effect.succeed(HttpServerResponse.empty());
-          }),
-        ),
+        }).pipe(Effect.catch(peerBridgeErrorResponse)),
+      );
+      // The bridge's only HTTP read (DEV-54). The bytes cross as one `server.readAttachment`
+      // response over a fresh link and reach the renderer from this origin, so no URL or
+      // credential of the other computer reaches the DOM.
+      yield* router.add(
+        "GET",
+        PEER_BRIDGE_ATTACHMENT_PATH,
+        Effect.gen(function* () {
+          const attachmentId = peerAttachmentIdParam(yield* HttpRouter.params);
+          if (!attachmentId) return HttpServerResponse.text("Not Found", { status: 404 });
+          const admitted = yield* admitPeerBridgeRequest(bridgeTarget);
+          if (admitted.refused) return admitted.refused;
+          return yield* runAsSession(
+            admitted.sessionId,
+            withVerifiedPeerLink(bridgeTarget, admitted.peerId, admitted.secret, (target) =>
+              Effect.promise(async () => {
+                const image = decodePeerAttachmentImage(
+                  await requestPeerOnce(
+                    target,
+                    {
+                      id: ATTACHMENT_READ_REQUEST_ID,
+                      tag: WS_METHODS.serverReadAttachment,
+                      payload: { attachmentId },
+                    },
+                    ATTACHMENT_READ_TIMEOUT_MS,
+                  ),
+                );
+                return image
+                  ? HttpServerResponse.uint8Array(image.bytes, {
+                      status: 200,
+                      contentType: image.mimeType,
+                      headers: PEER_ATTACHMENT_RESPONSE_HEADERS,
+                    })
+                  : HttpServerResponse.text("Not Found", {
+                      status: 404,
+                      headers: { "Cache-Control": "no-store" },
+                    });
+              }),
+            ),
+          );
+        }).pipe(Effect.catch(peerBridgeErrorResponse)),
       );
     }),
   );

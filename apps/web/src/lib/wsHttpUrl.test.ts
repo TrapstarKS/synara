@@ -11,6 +11,7 @@ import {
   resolveExecutionResource,
   resolveWsHttpUrl,
   toAttachmentPreviewUrl,
+  toPeerAttachmentPreviewUrl,
 } from "./wsHttpUrl";
 
 vi.mock("./hosts/executionContext", () => ({ readExecutionContext: vi.fn() }));
@@ -41,6 +42,19 @@ describe("resolveWsHttpUrl", () => {
 
     expect(resolveWsHttpUrl("/api/attachment", { requireBackend: true })).toBe(
       "http://127.0.0.1:4111/api/attachment?token=legacy-secret",
+    );
+  });
+
+  it("reads a peer chat's image through this server's bridge route, never the peer's URL", () => {
+    vi.stubGlobal("window", {
+      desktopBridge: {
+        getWsUrl: () => "ws://127.0.0.1:4111/ws?token=legacy-secret",
+      },
+      location: { origin: "http://fallback.test" },
+    });
+
+    expect(toPeerAttachmentPreviewUrl("env:remote/1", "att_v2_abc")).toBe(
+      "http://127.0.0.1:4111/peers/env%3Aremote%2F1/attachments/att_v2_abc?token=legacy-secret",
     );
   });
 

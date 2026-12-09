@@ -240,6 +240,7 @@ import { OpenInEditorInput } from "./editor";
 import {
   ServerConfigUpdatedPayload,
   ServerEditKeybindingsInput,
+  ServerReadAttachmentInput,
   ServerReadThreadDiagnosticsInput,
   ServerGenerateAutomationIntentInput,
   ServerGenerateComposerPredictionInput,
@@ -485,6 +486,7 @@ export const WS_METHODS = {
   serverGetRuntimeStatus: "server.getRuntimeStatus",
   serverGetConfig: "server.getConfig",
   serverGetEnvironment: "server.getEnvironment",
+  serverReadAttachment: "server.readAttachment",
   serverDesktopUpdateStatus: "server.desktopUpdateStatus",
   serverDesktopUpdate: "server.desktopUpdate",
   serverGetMaintenanceInventory: "server.getMaintenanceInventory",
@@ -875,6 +877,7 @@ const WebSocketRequestBody = Schema.Union([
   tagRequestBody(WS_METHODS.serverGetRuntimeStatus, Schema.Struct({})),
   tagRequestBody(WS_METHODS.serverGetConfig, Schema.Struct({})),
   tagRequestBody(WS_METHODS.serverGetEnvironment, Schema.Struct({})),
+  tagRequestBody(WS_METHODS.serverReadAttachment, ServerReadAttachmentInput),
   tagRequestBody(WS_METHODS.serverDesktopUpdateStatus, Schema.Struct({})),
   tagRequestBody(WS_METHODS.serverDesktopUpdate, ServerDesktopUpdateInput),
   tagRequestBody(WS_METHODS.serverGetMaintenanceInventory, Schema.Struct({})),

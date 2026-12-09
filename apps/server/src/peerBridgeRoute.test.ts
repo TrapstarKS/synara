@@ -28,6 +28,8 @@ import { ServerConfig } from "./config";
 import { makeBoundedNodeHttpServer } from "./nodeHttpServer";
 import {
   bindPeerIdentityInCompanion,
+  decodePeerAttachmentImage,
+  peerAttachmentIdParam,
   MOBILE_BRIDGE_SECRET_HEADER,
   makePeerBridgeRouteLayer,
   type PeerBridgeTarget,
@@ -52,6 +54,8 @@ interface FakeBridge {
   readonly links: WebSocket[];
   /** Every `server.getEnvironment` request the remote received. */
   readonly probes: Array<Record<string, unknown>>;
+  /** Every `server.readAttachment` request the remote received. */
+  readonly attachmentReads: Array<Record<string, unknown>>;
 }
 
 /** A remote Synara's descriptor, as `server.getEnvironment` encodes it. */
@@ -75,10 +79,14 @@ afterEach(async () => {
  * with the remote Synara behind it answering `server.getEnvironment` with `descriptor`
  * (`null` stays silent).
  */
-async function startFakeBridge(descriptor: unknown = remoteDescriptor()): Promise<FakeBridge> {
+async function startFakeBridge(
+  descriptor: unknown = remoteDescriptor(),
+  attachment: unknown = null,
+): Promise<FakeBridge> {
   const upgrades: http.IncomingMessage[] = [];
   const links: WebSocket[] = [];
   const probes: Array<Record<string, unknown>> = [];
+  const attachmentReads: Array<Record<string, unknown>> = [];
   const server = new WebSocketServer({
     host: "127.0.0.1",
     port: 0,
@@ -103,6 +111,25 @@ async function startFakeBridge(descriptor: unknown = remoteDescriptor()): Promis
           exit: { _tag: "Success", value: descriptor },
         }),
       );
+      // After the probe, the remote answers only `server.readAttachment` (`null` stays silent).
+      socket.on("message", (next) => {
+        let read: Record<string, unknown>;
+        try {
+          read = JSON.parse(String(next)) as Record<string, unknown>;
+        } catch {
+          return;
+        }
+        if (read.tag !== "server.readAttachment") return;
+        attachmentReads.push(read);
+        if (attachment === null) return;
+        socket.send(
+          JSON.stringify({
+            _tag: "Exit",
+            requestId: read.id,
+            exit: { _tag: "Success", value: attachment },
+          }),
+        );
+      });
     });
   });
   cleanups.push(async () => {
@@ -111,7 +138,7 @@ async function startFakeBridge(descriptor: unknown = remoteDescriptor()): Promis
   });
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("Expected TCP");
-  return { server, port: address.port, upgrades, links, probes };
+  return { server, port: address.port, upgrades, links, probes, attachmentReads };
 }
 
 const auth = {
@@ -254,6 +281,113 @@ describe("peer bridge route admission", () => {
       targetFor(bridge, { bridgeUrl: () => "ws://127.0.0.1:9/mobile/bridge/peer-1/ws" }),
     );
     expect((await handshake(`${down}/peers/env-1/ws`)).status).toBe(502);
+  });
+});
+
+// Real PNG signature plus filler: the remote's bytes are sniffed, never trusted by name.
+const PNG_BYTES = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+const pngAnswer = { mimeType: "image/png", dataBase64: PNG_BYTES.toString("base64") };
+const httpBase = (wsBase: string) => wsBase.replace(/^ws:/, "http:");
+
+describe("peer bridge attachment read (DEV-54)", () => {
+  it("allowlists only a plain attachment id", () => {
+    expect(peerAttachmentIdParam({ attachmentId: "att_v2_abc-123" })).toBe("att_v2_abc-123");
+    for (const refused of [
+      undefined,
+      "",
+      "..",
+      "a.png",
+      "a%2Fb",
+      "..%2F..%2Fstate.sqlite",
+      "%E0%A4%A",
+      "a b",
+      "x".repeat(257),
+    ])
+      expect(peerAttachmentIdParam({ attachmentId: refused })).toBeNull();
+  });
+
+  it("accepts only a raster image whose bytes match its declared type and size", () => {
+    expect(decodePeerAttachmentImage(pngAnswer)).toEqual({
+      mimeType: "image/png",
+      bytes: new Uint8Array(PNG_BYTES),
+    });
+    const html = Buffer.from("<html><script>alert(1)</script></html>").toString("base64");
+    for (const refused of [
+      null,
+      "image",
+      { mimeType: "image/png", dataBase64: html },
+      { mimeType: "image/svg+xml", dataBase64: html },
+      { mimeType: "text/html", dataBase64: html },
+      { mimeType: "image/jpeg", dataBase64: pngAnswer.dataBase64 },
+      { mimeType: "image/png", dataBase64: "" },
+      { mimeType: "image/png", dataBase64: "not base64!" },
+      { mimeType: "image/png", dataBase64: "A".repeat(14 * 1024 * 1024) },
+    ])
+      expect(decodePeerAttachmentImage(refused)).toBeNull();
+  });
+
+  it("serves the remote image from this origin with no-sniff, sandboxed headers", async () => {
+    const bridge = await startFakeBridge(remoteDescriptor(), pngAnswer);
+    const base = httpBase(await startBackend(targetFor(bridge)));
+    const response = await fetch(`${base}/peers/env-1/attachments/att-1`);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toBe("image/png");
+    expect(response.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(response.headers.get("content-security-policy")).toContain("sandbox");
+    expect(response.headers.get("cache-control")).toBe("private, no-store");
+    expect(Buffer.from(await response.arrayBuffer())).toEqual(PNG_BYTES);
+    expect(bridge.attachmentReads).toEqual([
+      {
+        _tag: "Request",
+        id: expect.any(String),
+        tag: "server.readAttachment",
+        payload: { attachmentId: "att-1" },
+        headers: [],
+      },
+    ]);
+    // The identity is proved on every link, the attachment link included.
+    expect(bridge.probes).toHaveLength(1);
+  });
+
+  it("refuses other paths, bad ids and non-owners before contacting the companion", async () => {
+    const bridge = await startFakeBridge(remoteDescriptor(), pngAnswer);
+    const base = httpBase(await startBackend(targetFor(bridge)));
+    for (const path of [
+      "/peers/env-1/attachments/a.png",
+      "/peers/env-1/attachments/..%2F..%2Fstate.sqlite",
+      "/peers/env-1/attachments/att-1/extra",
+      "/peers/env-1/files/att-1",
+      "/peers/env-1/api/attachments/upload",
+      "/peers/env-unknown/attachments/att-1",
+    ])
+      expect((await fetch(`${base}${path}`)).status, path).toBe(404);
+    expect(
+      (
+        await fetch(`${base}/peers/env-1/attachments/att-1`, {
+          headers: { authorization: "Bearer client" },
+        })
+      ).status,
+    ).toBe(403);
+    expect(bridge.upgrades).toHaveLength(0);
+  });
+
+  it("answers 404 when the remote sends something that is not the image it declared", async () => {
+    const html = Buffer.from("<svg onload=alert(1)>").toString("base64");
+    const bridge = await startFakeBridge(remoteDescriptor(), {
+      mimeType: "image/png",
+      dataBase64: html,
+    });
+    const base = httpBase(await startBackend(targetFor(bridge)));
+    const response = await fetch(`${base}/peers/env-1/attachments/att-1`);
+    expect(response.status).toBe(404);
+    expect(response.headers.get("content-type")).not.toContain("image");
+  });
+
+  it("refuses a remote of another flavor before asking for the image", async () => {
+    const bridge = await startFakeBridge(remoteDescriptor({ channel: "beta" }), pngAnswer);
+    const base = httpBase(await startBackend(targetFor(bridge)));
+    expect((await fetch(`${base}/peers/env-1/attachments/att-1`)).status).toBe(403);
+    expect(bridge.attachmentReads).toHaveLength(0);
   });
 });
 

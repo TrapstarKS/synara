@@ -427,6 +427,8 @@ import {
   ServerGenerateThreadRecapInput,
   ServerGenerateThreadRecapResult,
   ServerGetEnvironmentResult,
+  ServerReadAttachmentInput,
+  ServerReadAttachmentResult,
   ServerConsumeCodexResetCreditInput,
   ServerConsumeCodexResetCreditResult,
   ServerGetProviderUsageSnapshotInput,
@@ -1538,6 +1540,12 @@ export const WsServerGetConfigRpc = Rpc.make(WS_METHODS.serverGetConfig, {
 export const WsServerGetEnvironmentRpc = Rpc.make(WS_METHODS.serverGetEnvironment, {
   payload: Schema.Struct({}),
   success: ServerGetEnvironmentResult,
+  error: WsRpcError,
+});
+
+export const WsServerReadAttachmentRpc = Rpc.make(WS_METHODS.serverReadAttachment, {
+  payload: ServerReadAttachmentInput,
+  success: ServerReadAttachmentResult,
   error: WsRpcError,
 });
 
@@ -2803,6 +2811,7 @@ const WsServerProviderFeatureRpcGroup = RpcGroup.make(
   WsServerGetRuntimeStatusRpc,
   WsServerGetConfigRpc,
   WsServerGetEnvironmentRpc,
+  WsServerReadAttachmentRpc,
   WsServerDesktopUpdateStatusRpc,
   WsServerDesktopUpdateRpc,
   WsServerGetMaintenanceInventoryRpc,
