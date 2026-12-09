@@ -1,6 +1,12 @@
 import "../index.css";
 
-import { DEFAULT_SERVER_SETTINGS_VIEW, type DesktopUpdateState } from "@synara/contracts";
+import {
+  DEFAULT_SERVER_SETTINGS_VIEW,
+  WS_METHODS,
+  type DesktopUpdateState,
+  type EnvironmentId,
+  type MaintenanceInventory,
+} from "@synara/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useState } from "react";
 import { page, userEvent } from "vitest/browser";
@@ -57,6 +63,11 @@ import {
 } from "./AppRail";
 import { AppRailUsage } from "./AppRailUsage";
 import { DesktopUpdateRailButton } from "./DesktopUpdateRailButton";
+import { shouldOpenUpdateFleetDialog } from "./desktopUpdate.logic";
+import { UpdateFleetDialog } from "./UpdateFleetDialog";
+import { useUpdateFleetEntry } from "~/hooks/useUpdateFleetEntry";
+import type { PeerEnvironment } from "~/lib/peers/environmentRegistry";
+import type { FleetSourceDeps } from "~/lib/updateFleet/sources";
 import { restartWithRunningChatsResume } from "./RunningChatsQuitCoordinator";
 import { SidebarIconButton } from "./SidebarIconButton";
 
@@ -465,6 +476,148 @@ describe("desktop update rail control", () => {
           timeout: QUIT_RESUME_PREPARE_TIMEOUT_MS + 1000,
         });
         expect(warn).toHaveBeenCalledOnce();
+      } finally {
+        await screen.unmount();
+      }
+    });
+  });
+
+  describe("fleet entry (UPD-28)", () => {
+    const ready = { ...initial, status: "downloaded" as const, downloadedVersion: "0.9.3" };
+
+    function inventory(): MaintenanceInventory {
+      return {
+        flavor: "production",
+        appVersion: "0.9.2",
+        platform: "darwin",
+        updateCapability: "desktop-ipc",
+        desktopUpdate: ready,
+        activeThreadCount: 0,
+        providers: [],
+        updating: false,
+      };
+    }
+
+    const peer: PeerEnvironment = {
+      ref: { environmentId: "env-pc" as EnvironmentId },
+      peerId: "peer-pc",
+      name: "PC-4060",
+      os: "win32",
+      route: "tailnet",
+      state: "online",
+      lastSeenAt: null,
+    };
+
+    function sourceDeps(peers: readonly PeerEnvironment[]) {
+      const request = (async (method: string) =>
+        method === WS_METHODS.serverGetMaintenanceInventory
+          ? inventory()
+          : undefined) as FleetSourceDeps["local"]["api"]["request"];
+      return (localLabel: string): FleetSourceDeps => ({
+        local: { id: "env-local", label: localLabel, api: { request } },
+        peers,
+        peerApi: () => ({ request }),
+      });
+    }
+
+    function Fixture({
+      peers,
+      providerUpdateCount,
+      installNow,
+    }: {
+      peers: readonly PeerEnvironment[];
+      providerUpdateCount: number;
+      installNow: () => void;
+    }) {
+      const [deps] = useState(() => sourceDeps(peers));
+      const fleet = useUpdateFleetEntry({
+        localLabel: "MacBook",
+        installLocal: installNow,
+        sourceDeps: deps,
+      });
+      return (
+        <>
+          <DesktopUpdateRailButton
+            state={ready}
+            installing={false}
+            onClick={() => {
+              if (
+                shouldOpenUpdateFleetDialog({
+                  action: "install",
+                  peerCount: peers.length,
+                  providerUpdateCount,
+                })
+              ) {
+                fleet.openDialog();
+                return;
+              }
+              installNow();
+            }}
+          />
+          <UpdateFleetDialog
+            open={fleet.open}
+            onOpenChange={fleet.onOpenChange}
+            plan={fleet.plan}
+            checkingMore={fleet.checkingMore}
+            onUpdate={fleet.onUpdate}
+          />
+        </>
+      );
+    }
+
+    async function clickInstall() {
+      await page
+        .getByRole("button", {
+          name: "Update 0.9.3 is ready. Click to restart and install.",
+          exact: true,
+        })
+        .click();
+    }
+
+    it("keeps the local install without peers and without provider updates", async () => {
+      const installNow = vi.fn();
+      const screen = await render(
+        <Fixture peers={[]} providerUpdateCount={0} installNow={installNow} />,
+      );
+      try {
+        await clickInstall();
+        expect(installNow).toHaveBeenCalledTimes(1);
+        await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+      } finally {
+        await screen.unmount();
+      }
+    });
+
+    it("opens the fleet dialog instead of installing when a peer is paired", async () => {
+      const installNow = vi.fn();
+      const screen = await render(
+        <Fixture peers={[peer]} providerUpdateCount={0} installNow={installNow} />,
+      );
+      try {
+        await clickInstall();
+        await expect
+          .element(page.getByRole("dialog", { name: "Update 2 computers?" }))
+          .toBeVisible();
+        const table = page.getByRole("table", { name: "Computers that will update" });
+        await expect.element(table.getByRole("rowheader", { name: /PC-4060/ })).toBeVisible();
+        await expect
+          .element(table.getByRole("rowheader", { name: /MacBook/ }))
+          .toHaveTextContent("This computer");
+        expect(installNow).not.toHaveBeenCalled();
+      } finally {
+        await screen.unmount();
+      }
+    });
+
+    it("opens the fleet dialog for a provider update on this computer alone", async () => {
+      const installNow = vi.fn();
+      const screen = await render(
+        <Fixture peers={[]} providerUpdateCount={1} installNow={installNow} />,
+      );
+      try {
+        await clickInstall();
+        await expect.element(page.getByRole("dialog")).toBeVisible();
+        expect(installNow).not.toHaveBeenCalled();
       } finally {
         await screen.unmount();
       }

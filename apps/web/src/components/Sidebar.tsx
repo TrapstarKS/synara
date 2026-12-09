@@ -371,7 +371,7 @@ import { SidebarSearchPalette, type SidebarSearchPaletteMode } from "./SidebarSe
 import { useHandleNewChat } from "../hooks/useHandleNewChat";
 import { useHandleNewGroupChat } from "../hooks/useHandleNewGroupChat";
 import { useHandleNewThread } from "../hooks/useHandleNewThread";
-import { APP_VERSION } from "../branding";
+import { APP_BASE_NAME, APP_VERSION } from "../branding";
 import {
   useDesktopInterfaceUpdateAction,
   useDesktopUpdateState,
@@ -404,9 +404,14 @@ import {
   shouldShowArm64IntelBuildWarning,
   shouldShowDesktopUpdateButton,
   shouldShowDesktopInterfaceUpdate,
+  shouldOpenUpdateFleetDialog,
   shouldToastDesktopUpdateActionResult,
 } from "./desktopUpdate.logic";
 import { useDesktopUpdateInstallWhenIdle } from "../hooks/useDesktopUpdateInstallWhenIdle";
+import { useUpdateFleetEntry } from "../hooks/useUpdateFleetEntry";
+import { useEnvironmentRegistry } from "../lib/peers/environmentRegistry";
+import { getVisibleProviderUpdateStatuses } from "../providerUpdates";
+import { UpdateFleetDialog } from "./UpdateFleetDialog";
 import { restartWithRunningChatsResume } from "./RunningChatsQuitCoordinator";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "./ui/alert";
 import { Button } from "./ui/button";
@@ -7969,6 +7974,19 @@ export default function Sidebar() {
     requestInstall: requestDesktopUpdateInstall,
   } = desktopUpdateInstallWhenIdle;
   const { restartNow: restartDesktopUpdateNow } = desktopUpdateInstallWhenIdle;
+  // UPD-28: with peers or provider updates the rail opens the fleet dialog instead.
+  const updateFleetEntry = useUpdateFleetEntry({
+    localLabel: localHostName ?? APP_BASE_NAME,
+    installLocal: installDesktopUpdateNow,
+  });
+  const { openDialog: openUpdateFleetDialog, running: updateFleetRunning } = updateFleetEntry;
+  const updateFleetPeerCount = useEnvironmentRegistry((state) => state.peers.length);
+  const updateFleetProviderCount = getVisibleProviderUpdateStatuses({
+    providers: providerStatuses,
+    hiddenProviders: appSettings.hiddenProviders,
+    serverSettings: serverSettingsQuery.data ?? null,
+    oneClickOnly: true,
+  }).length;
   const handleDesktopUpdateRestartNow = useCallback(() => {
     // Latch first so the waiting control cannot fire twice during the bounded resume prepare.
     setInstallingDesktopUpdate(true);
@@ -7982,6 +8000,18 @@ export default function Sidebar() {
     const bridge = window.desktopBridge;
     if (!bridge || !desktopUpdateState) return;
     if (desktopUpdateButtonDisabled || desktopUpdateButtonAction === "none") return;
+
+    if (
+      shouldOpenUpdateFleetDialog({
+        action: desktopUpdateButtonAction,
+        peerCount: updateFleetPeerCount,
+        providerUpdateCount: updateFleetProviderCount,
+      })
+    ) {
+      // A fleet run already started owns the update; a second click must not start another.
+      if (!updateFleetRunning) openUpdateFleetDialog();
+      return;
+    }
 
     // Keep the sidebar action as the single visible entry point for manual checks.
     if (desktopUpdateButtonAction === "check") {
@@ -8102,10 +8132,14 @@ export default function Sidebar() {
     desktopUpdateButtonAction,
     desktopUpdateButtonDisabled,
     desktopUpdateState,
+    openUpdateFleetDialog,
     requestDesktopUpdateInstall,
     setDesktopUpdateState,
     surfaceDesktopUpdateError,
     t,
+    updateFleetPeerCount,
+    updateFleetProviderCount,
+    updateFleetRunning,
   ]);
 
   // Both handlers step from the *effective* (clamped) page count reported by the derived
@@ -9489,6 +9523,14 @@ export default function Sidebar() {
           </DialogFooter>
         </DialogPopup>
       </Dialog>
+
+      <UpdateFleetDialog
+        open={updateFleetEntry.open}
+        onOpenChange={updateFleetEntry.onOpenChange}
+        plan={updateFleetEntry.plan}
+        checkingMore={updateFleetEntry.checkingMore}
+        onUpdate={updateFleetEntry.onUpdate}
+      />
 
       <SnoozeUntilDialog
         open={snoozeDialogThreadId !== null}
