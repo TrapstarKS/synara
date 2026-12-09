@@ -1387,7 +1387,7 @@
   "general_newChatAccountResetLabel": "agente y cuenta",
   "general_newChatAccountChoose": "Elige una cuenta habilitada",
   "general_orchestraWorker": "Worker de Orchestra",
-  "general_orchestraWorkerDescription": "Los chats nuevos empiezan con el último worker de Orchestra que elegiste. Bórralo para que los chats nuevos empiecen con Orchestra desactivado.",
+  "general_orchestraWorkerDescription": "Los chats nuevos empiezan con este worker de Orchestra. Elegir un worker en un chat también lo cambia. Elige Desactivado para que los chats nuevos empiecen con Orchestra desactivado.",
   "general_orchestraWorkerResetLabel": "worker de Orchestra",
   "general_orchestraWorkerOff": "Desactivado",
   "autoArchiveInactiveChats": "Archivar chats inactivos",

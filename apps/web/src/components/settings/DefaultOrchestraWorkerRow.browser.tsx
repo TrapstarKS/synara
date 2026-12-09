@@ -28,31 +28,38 @@ afterEach(() => {
   document.body.innerHTML = "";
 });
 
+const resetButton = () => page.getByRole("button", { name: /^Reset Orchestra worker/ });
+const workerTrigger = () => page.getByRole("button", { name: "Change Orchestra worker" });
+
 describe("default Orchestra worker row", () => {
-  it("shows the default worker and clears it to Off", async () => {
+  it("shows the default worker in the worker picker and resets it to Off", async () => {
     useComposerDraftStore
       .getState()
       .setStickyOrchestraWorker({ provider: "codex", model: "gpt-5.4" });
     await mount(true);
-    const value = page.getByTestId("default-orchestra-worker-value");
-    await expect.element(value).toHaveTextContent("GPT-5.4");
+    await expect.element(workerTrigger()).toHaveTextContent(/^Worker5\.4/u);
 
-    await page.getByRole("button", { name: /Orchestra worker/ }).click();
-    await expect.element(value).toHaveTextContent("Off");
+    await resetButton().click();
+    await expect.element(workerTrigger()).toHaveTextContent("WorkerOff");
     expect(useComposerDraftStore.getState().stickyOrchestraWorker).toBeNull();
-    await expect
-      .element(page.getByRole("button", { name: /Orchestra worker/ }))
-      .not.toBeInTheDocument();
+    await expect.element(resetButton()).not.toBeInTheDocument();
+  });
+
+  it("picks Off from the worker picker", async () => {
+    useComposerDraftStore
+      .getState()
+      .setStickyOrchestraWorker({ provider: "codex", model: "gpt-5.4" });
+    await mount(true);
+    await workerTrigger().click();
+    await page.getByRole("menuitem", { name: /^Off/u }).click();
+    expect(useComposerDraftStore.getState().stickyOrchestraWorker).toBeNull();
+    await expect.element(workerTrigger()).toHaveTextContent("WorkerOff");
   });
 
   it("shows Off without a reset when no worker is chosen", async () => {
     await mount(true);
-    await expect
-      .element(page.getByTestId("default-orchestra-worker-value"))
-      .toHaveTextContent("Off");
-    await expect
-      .element(page.getByRole("button", { name: /Orchestra worker/ }))
-      .not.toBeInTheDocument();
+    await expect.element(workerTrigger()).toHaveTextContent("WorkerOff");
+    await expect.element(resetButton()).not.toBeInTheDocument();
   });
 
   it("is hidden when the server does not support Orchestra", async () => {

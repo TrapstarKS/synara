@@ -1,10 +1,12 @@
 // FILE: ComposerOrchestraWorkerPicker.tsx
-// Purpose: The composer's "Worker" picker — the thread's Orchestra worker (provider, model,
-//   effort) or Off — rendered by ComposerModelPicker's worker variant.
+// Purpose: The "Worker" picker — an Orchestra worker (provider, model, effort) or Off —
+//   rendered by ComposerModelPicker's worker variant. OrchestraWorkerPicker takes the value
+//   and setter (the Settings default row uses it); ComposerOrchestraWorkerPicker binds it
+//   to the thread through useOrchestraWorker.
 // Layer: Chat composer presentation
-// Depends on: useOrchestraWorker for the value/setter and the shared worker target rules.
+// Depends on: useOrchestraWorker for the thread value/setter and the shared worker target rules.
 
-import type { ModelSlug, ProviderKind, RuntimeMode } from "@synara/contracts";
+import type { ModelSelection, ModelSlug, ProviderKind, RuntimeMode } from "@synara/contracts";
 import type { ComponentProps } from "react";
 
 import { makeModelSelection } from "../../composerDraftModels";
@@ -31,23 +33,39 @@ type SharedCatalogProps = Pick<
   | "disabled"
   | "onSelectionCommitted"
   | "threadId"
+  | "open"
+  | "onOpenChange"
 >;
 
-export function ComposerOrchestraWorkerPicker(
-  props: SharedCatalogProps & {
-    /** The orchestrator's runtime mode; the worker inherits it and never runs wider. */
-    parentRuntimeMode: RuntimeMode;
-    /** Where the panel opens while no worker is chosen: the thread's own provider/model. */
-    fallbackProvider: ProviderKind;
-    fallbackModel: ModelSlug;
-  },
-) {
-  const { parentRuntimeMode, fallbackProvider, fallbackModel, ...catalog } = props;
+type OrchestraWorkerPickerProps = SharedCatalogProps & {
+  /** The orchestrator's runtime mode; the worker inherits it and never runs wider. */
+  parentRuntimeMode: RuntimeMode;
+  /** Where the panel opens while no worker is chosen: the thread's own provider/model. */
+  fallbackProvider: ProviderKind;
+  fallbackModel: ModelSlug;
+};
+
+export function ComposerOrchestraWorkerPicker(props: OrchestraWorkerPickerProps) {
   const worker = useOrchestraWorker(props.threadId);
   // A server without Orchestra mode has nothing to pick.
   if (worker.status === "unsupported") return null;
+  return (
+    <OrchestraWorkerPicker
+      {...props}
+      value={worker.value}
+      onChange={(next) => void worker.setValue(next)}
+    />
+  );
+}
 
-  const value = worker.value;
+/** The worker picker for any value/setter pair (null = Off). */
+export function OrchestraWorkerPicker(
+  props: OrchestraWorkerPickerProps & {
+    value: ModelSelection | null;
+    onChange: (next: ModelSelection | null) => void;
+  },
+) {
+  const { parentRuntimeMode, fallbackProvider, fallbackModel, value, onChange, ...catalog } = props;
   const provider = value?.provider ?? fallbackProvider;
   const model = (value?.model ?? fallbackModel) as ModelSlug;
   const runtimeModels =
@@ -61,7 +79,7 @@ export function ComposerOrchestraWorkerPicker(
       {...catalog}
       variant="worker"
       workerOff={value === null}
-      onWorkerOff={() => void worker.setValue(null)}
+      onWorkerOff={() => onChange(null)}
       workerTargetIssue={(target) => orchestraWorkerTargetIssue(parentRuntimeMode, target)}
       provider={provider}
       model={model}
@@ -75,7 +93,7 @@ export function ComposerOrchestraWorkerPicker(
       onProviderModelChange={(nextProvider, nextModel, options) => {
         // A model switch within the worker's provider keeps its traits, like the thread picker.
         const keptOptions = value?.provider === nextProvider ? value.options : undefined;
-        void worker.setValue(
+        onChange(
           makeModelSelection(
             nextProvider,
             nextModel,

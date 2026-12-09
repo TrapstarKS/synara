@@ -1409,7 +1409,7 @@
   "general_newChatAccountResetLabel": "agent and account",
   "general_newChatAccountChoose": "Choose an enabled account",
   "general_orchestraWorker": "Orchestra worker",
-  "general_orchestraWorkerDescription": "New chats start with the last Orchestra worker you chose. Clear it to start new chats with Orchestra off.",
+  "general_orchestraWorkerDescription": "New chats start with this Orchestra worker. Choosing a worker in a chat also changes it. Pick Off to start new chats with Orchestra off.",
   "general_orchestraWorkerResetLabel": "Orchestra worker",
   "general_orchestraWorkerOff": "Off",
   "signInFlow_titleBrowser": "Finish signing in to {{provider}} in your browser",

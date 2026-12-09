@@ -1387,7 +1387,7 @@
   "general_newChatAccountResetLabel": "智能体和账户",
   "general_newChatAccountChoose": "选择一个已启用的账户",
   "general_orchestraWorker": "Orchestra 工作者",
-  "general_orchestraWorkerDescription": "新聊天会使用你最近选择的 Orchestra 工作者。清除后，新聊天将在关闭 Orchestra 的状态下开始。",
+  "general_orchestraWorkerDescription": "新聊天会使用此 Orchestra 工作者。在聊天中选择工作者也会更改它。选择“关闭”可让新聊天在关闭 Orchestra 的状态下开始。",
   "general_orchestraWorkerResetLabel": "Orchestra 工作者",
   "general_orchestraWorkerOff": "关闭",
   "autoArchiveInactiveChats": "自动归档不活跃的对话",
