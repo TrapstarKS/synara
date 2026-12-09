@@ -15,6 +15,7 @@ import {
   ThreadId,
   type HubSpec,
   type HubWorkRecord,
+  type ModelSelection,
   type OrchestrationCommand,
   type ProviderKind,
   type ProjectAgentStreamEvent,
@@ -1229,6 +1230,122 @@ it.effect("propose_create replays by requestId", () => {
       ),
     );
     assert.equal(proposalRows.size, 2);
+  }).pipe(Effect.provide(harness.layer));
+});
+
+const proposeCoordinatorTarget = (
+  service: ProjectAgentService["Service"],
+  coordinatorThreadId: ThreadId,
+  expectedRevision: number,
+  requestId: string,
+  coordinatorTarget: ModelSelection,
+) =>
+  service.proposeHubChange(
+    {
+      kind: "update",
+      requestId,
+      projectId: groupId,
+      patch: { coordinatorTarget, expectedRevision },
+    },
+    coordinatorPrincipal(coordinatorThreadId),
+  );
+
+it.effect("accepted coordinator model proposal rebinds with transcript carry", () => {
+  const harness = makeTestLayer();
+  return Effect.gen(function* () {
+    const service = yield* ProjectAgentService;
+    const repository = yield* ProjectAgentRepository;
+    const config = (yield* configureTestGroup(service, "req-proposal-model")).config!;
+    const nextModel = {
+      provider: "claudeAgent" as const,
+      instanceId: "claudeAgent",
+      model: "claude-sonnet-4-6",
+    };
+    const { appliedFields, proposal } = yield* proposeCoordinatorTarget(
+      service,
+      config.coordinatorThreadId,
+      config.revision,
+      "p-model",
+      nextModel,
+    );
+    // A coordinator cannot switch its own model directly: it waits for the owner.
+    assert.deepEqual(appliedFields, []);
+    assert.equal(proposal?.state, "pending");
+    assert.equal(
+      harness.dispatched.some(
+        (command) => command.type === "thread.meta.update" && command.modelSelection !== undefined,
+      ),
+      false,
+    );
+    harness.dispatched.length = 0;
+    harness.runNowCalls.length = 0;
+    harness.automationUpdates.length = 0;
+
+    const resolved = yield* service.resolveHubProposal(
+      { proposalId: proposal!.proposalId, resolution: "accepted" },
+      { kind: "user" },
+    );
+
+    assert.equal(resolved.state, "applied");
+    assert.deepEqual(
+      Option.getOrThrow(yield* repository.getConfig(groupId)).coordinatorModelSelection,
+      nextModel,
+    );
+    // Same block as a Settings save: the stored thread selection is the rebind
+    // signal ProviderCommandReactor turns into a restart with the prior
+    // transcript; no thread.session.stop, which would drop that bootstrap.
+    const metaUpdate = harness.dispatched.find(
+      (command) => command.type === "thread.meta.update" && command.modelSelection !== undefined,
+    );
+    if (metaUpdate?.type !== "thread.meta.update") {
+      assert.fail("expected a thread.meta.update dispatch");
+    }
+    assert.equal(metaUpdate.threadId, config.coordinatorThreadId);
+    assert.deepEqual(metaUpdate.modelSelection, nextModel);
+    assert.equal(
+      harness.dispatched.some((command) => command.type === "thread.session.stop"),
+      false,
+    );
+    assert.deepEqual(harness.automationUpdates, [
+      { id: "automation-1", modelSelection: nextModel },
+    ]);
+    assert.deepEqual(harness.runNowCalls, ["automation-1"]);
+  }).pipe(Effect.provide(harness.layer));
+});
+
+it.effect("disabled provider proposal fails and keeps the old model", () => {
+  const harness = makeTestLayer({ disabledProviders: ["claudeAgent"] });
+  return Effect.gen(function* () {
+    const service = yield* ProjectAgentService;
+    const repository = yield* ProjectAgentRepository;
+    const config = (yield* configureTestGroup(service, "req-proposal-model-off")).config!;
+    const { proposal } = yield* proposeCoordinatorTarget(
+      service,
+      config.coordinatorThreadId,
+      config.revision,
+      "p-model-off",
+      { provider: "claudeAgent" as const, model: "claude-sonnet-4-6" },
+    );
+    harness.dispatched.length = 0;
+    harness.runNowCalls.length = 0;
+    harness.automationUpdates.length = 0;
+
+    const resolved = yield* service.resolveHubProposal(
+      { proposalId: proposal!.proposalId, resolution: "accepted" },
+      { kind: "user" },
+    );
+
+    assert.equal(resolved.state, "failed");
+    assert.match(resolved.failure ?? "", /disabled in Settings > Providers/);
+    const stored = Option.getOrThrow(yield* repository.getConfig(groupId));
+    assert.deepEqual(stored.coordinatorModelSelection, modelSelection);
+    assert.equal(stored.revision, config.revision);
+    assert.equal(
+      harness.dispatched.some((command) => command.type === "thread.meta.update"),
+      false,
+    );
+    assert.deepEqual(harness.automationUpdates, []);
+    assert.deepEqual(harness.runNowCalls, []);
   }).pipe(Effect.provide(harness.layer));
 });
 
