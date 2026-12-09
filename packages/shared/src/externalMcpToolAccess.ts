@@ -14,7 +14,7 @@ export interface ExternalMcpToolPolicy {
 }
 
 /** Bump whenever an entry's access or capability changes. */
-export const EXTERNAL_MCP_TOOL_POLICY_VERSION = 1;
+export const EXTERNAL_MCP_TOOL_POLICY_VERSION = 2;
 
 export const EXTERNAL_MCP_TOOL_ACCESS = {
   synara_overview: { access: "read", capability: "projects:read" },
@@ -23,6 +23,7 @@ export const EXTERNAL_MCP_TOOL_ACCESS = {
   synara_create_task: { access: "approval", capability: "tasks:create" },
   synara_wait_for_task: { access: "read", capability: "tasks:wait" },
   synara_read_task: { access: "read", capability: "tasks:read" },
+  synara_thread_digest: { access: "read", capability: "tasks:read" },
   synara_list_threads: { access: "read", capability: "tasks:read-project" },
   synara_send_message: { access: "approval", capability: "tasks:write" },
   synara_interrupt_thread: { access: "approval", capability: "tasks:write" },
