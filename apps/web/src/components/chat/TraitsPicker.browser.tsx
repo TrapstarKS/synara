@@ -15,6 +15,8 @@ import { page, userEvent } from "vitest/browser";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { render } from "vitest-browser-react";
 
+import { setAutoCompactWindowModelDefaults } from "@synara/shared/model";
+
 import { TraitsPicker } from "./TraitsPicker";
 import { ComposerEffortSliderCard } from "./ComposerEffortSliderCard";
 import {
@@ -353,6 +355,44 @@ describe("TraitsPicker (Claude)", () => {
     expect(sticky?.provider === "claudeAgent" ? sticky.options?.autoCompactWindow : undefined).toBe(
       undefined,
     );
+  });
+
+  it("default marker follows the model's own window", async () => {
+    setAutoCompactWindowModelDefaults({
+      "claude-opus-5-5": { autoCompactWindow: "400k" },
+      "claude-sonnet-5": { autoCompactWindow: "300k" },
+    });
+    try {
+      const opus = await mountClaudePicker({ model: "claude-opus-5-5" });
+      await page.getByRole("button").click();
+      await expect
+        .element(page.getByRole("menuitemradio", { name: "400k (default)" }))
+        .toHaveAttribute("aria-checked", "true");
+      await opus.cleanup();
+
+      const sonnet = await mountClaudePicker({ model: "claude-sonnet-5" });
+      await page.getByRole("button").click();
+      await expect
+        .element(page.getByRole("menuitemradio", { name: "300k (default)" }))
+        .toHaveAttribute("aria-checked", "true");
+      await expect.element(page.getByRole("menuitemradio", { name: "400k" })).toBeVisible();
+      await sonnet.cleanup();
+
+      // The thread's explicit choice still wins over the model default.
+      await using _ = await mountClaudePicker({
+        model: "claude-sonnet-5",
+        options: { autoCompactWindow: "1m" },
+      });
+      await page.getByRole("button").click();
+      await expect
+        .element(page.getByRole("menuitemradio", { name: "1M" }))
+        .toHaveAttribute("aria-checked", "true");
+      await expect
+        .element(page.getByRole("menuitemradio", { name: "300k (default)" }))
+        .toBeVisible();
+    } finally {
+      setAutoCompactWindowModelDefaults(null);
+    }
   });
 });
 
