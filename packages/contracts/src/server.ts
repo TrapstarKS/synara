@@ -241,6 +241,8 @@ export const ServerConfig = Schema.Struct({
   issues: ServerConfigIssues,
   providers: ServerProviderStatuses,
   availableEditors: Schema.Array(EditorId),
+  // Absent on servers without orchestra mode; clients treat that as unsupported.
+  orchestraMode: Schema.optional(Schema.Boolean),
 });
 export type ServerConfig = typeof ServerConfig.Type;
 

@@ -539,6 +539,7 @@ describe("wsNativeApi", () => {
           modelSelectionByProvider: {},
           activeProvider: null,
           runtimeMode: null,
+          orchestraWorker: null,
         },
       },
     } as const;

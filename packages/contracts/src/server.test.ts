@@ -3,6 +3,7 @@ import { Schema } from "effect";
 
 import {
   COMPOSER_PREDICTION_MAX_CHARS,
+  ServerConfig,
   ServerGenerateComposerPredictionResult,
   ServerGetEnvironmentResult,
   ServerProviderStatus,
@@ -42,6 +43,24 @@ describe("ServerProviderStatus", () => {
     expect(parsed.driver).toBe("claudeAgent");
     expect(parsed.instanceId).toBe("claude_work");
     expect(parsed.displayName).toBe("Claude Work");
+  });
+});
+
+describe("ServerConfig", () => {
+  it("reads the orchestra mode capability from older and newer servers", () => {
+    const decodeServerConfig = Schema.decodeUnknownSync(ServerConfig);
+    const config = {
+      cwd: "/repo",
+      worktreesDir: "/repo/.worktrees",
+      keybindingsConfigPath: "/home/.synara/keybindings.json",
+      keybindings: [],
+      issues: [],
+      providers: [],
+      availableEditors: [],
+    };
+
+    expect(decodeServerConfig(config).orchestraMode).toBeUndefined();
+    expect(decodeServerConfig({ ...config, orchestraMode: true }).orchestraMode).toBe(true);
   });
 });
 
