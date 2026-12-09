@@ -4026,6 +4026,24 @@ export const makeProjectAgentService = Effect.gen(function* () {
         return resolved;
       }),
 
+    listHubProposals: (input, principal) =>
+      Effect.gen(function* () {
+        if (!canConfigureProject(principal)) {
+          return yield* Effect.fail(fail("Only the owner can list hub proposals.", "forbidden"));
+        }
+        const proposals = yield* requireProposalRepository;
+        yield* proposals
+          .expireStale(isoNow())
+          .pipe(Effect.mapError(toServiceError("Failed to expire hub proposals.")));
+        const pending = yield* proposals
+          .listPending({
+            ...(input.projectId !== undefined ? { targetProjectId: input.projectId } : {}),
+            ...(input.threadId !== undefined ? { callerThreadId: input.threadId } : {}),
+          })
+          .pipe(Effect.mapError(toServiceError("Failed to list hub proposals.")));
+        return { proposals: pending };
+      }),
+
     linkRepository: (input, principal) =>
       Effect.gen(function* () {
         if (!isCoordinatorPrincipal(principal, input.projectId)) {

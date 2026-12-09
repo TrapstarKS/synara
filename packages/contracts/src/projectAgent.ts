@@ -701,6 +701,18 @@ export const ProjectAgentResolveProposalInput = Schema.Struct({
 });
 export type ProjectAgentResolveProposalInput = typeof ProjectAgentResolveProposalInput.Type;
 
+/** Owner listing of pending hub proposals; every given filter must match. */
+export const ProjectAgentListProposalsInput = Schema.Struct({
+  projectId: Schema.optional(ProjectId),
+  threadId: Schema.optional(ThreadId),
+});
+export type ProjectAgentListProposalsInput = typeof ProjectAgentListProposalsInput.Type;
+
+export const ProjectAgentListProposalsResult = Schema.Struct({
+  proposals: Schema.Array(HubProposal),
+});
+export type ProjectAgentListProposalsResult = typeof ProjectAgentListProposalsResult.Type;
+
 export const ProjectAgentLinkProjectInput = Schema.Struct({
   requestId: ProjectAgentRequestId,
   projectId: ProjectId,
