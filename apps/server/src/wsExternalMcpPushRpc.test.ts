@@ -44,6 +44,10 @@ const SAMPLE_INPUTS: Record<string, unknown> = {
     destinationId: "d1",
     secret: FAKE_SECRET_ROTATED,
   },
+  [WS_METHODS.serverSetExternalMcpPushDestinationBinding]: {
+    destinationId: "d1",
+    bindingId: null,
+  },
   [WS_METHODS.serverRemoveExternalMcpPushDestination]: { destinationId: "d1" },
   [WS_METHODS.serverReadExternalMcpPushDeliveryStatus]: { destinationId: "d1" },
 };
@@ -63,6 +67,7 @@ function spyDeps() {
     list: record("list"),
     get: record("get"),
     rotateSecret: record("rotateSecret"),
+    setBinding: record("setBinding"),
     remove: record("remove"),
   };
   return { destinations, outbox: { deliveryStats: record("deliveryStats") }, touched };
@@ -128,7 +133,7 @@ describe("external MCP push destination RPCs", () => {
     const pushMethods = Object.values(WS_METHODS).filter((method) =>
       /ExternalMcpPush(Destination|DeliveryStatus)/.test(method),
     );
-    expect(pushMethods).toHaveLength(5);
+    expect(pushMethods).toHaveLength(6);
     expect(methodNames.toSorted()).toEqual(pushMethods.toSorted());
     expect(Object.keys(SAMPLE_INPUTS).toSorted()).toEqual(methodNames.toSorted());
   });

@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
-import type { HostedBotsOverview } from "@synara/contracts";
+import type { ExternalMcpBotBinding, HostedBotsOverview } from "@synara/contracts";
 import { BotsDashboard } from "~/components/BotsDashboard";
 import { RouteInsetSurface } from "~/components/RouteInsetSurface";
 import { RouteSurface, RouteSurfaceHeader } from "~/components/RouteSurface";
@@ -12,6 +12,7 @@ import { cn } from "~/lib/utils";
 import { HostedBotsAgentDetail } from "./HostedBotsAgentDetail";
 import { HostedBotsAgents, HostedBotsChannels } from "./HostedBotsAgents";
 import { HostedBotsBoard } from "./HostedBotsBoard";
+import { HostedBotsLinkDialog } from "./HostedBotsLinkDialog";
 import { HostedBotsProjectLinks } from "./HostedBotsProjectLinks";
 import { HostedBotsDestinations } from "./HostedBotsDestinations";
 import { useHostedBotsConnector } from "./useHostedBotsConnector";
@@ -122,6 +123,11 @@ function HostedBotsLayout({ overview }: { overview: HostedBotsOverview }) {
   const { t } = useTranslation();
   const [selectedAgentId, selectAgent] = useHostedBotsSelectedAgent();
   const selectedAgent = overview.agents.find((agent) => agent.id === selectedAgentId) ?? null;
+  // The link dialog (BOT-110): null binding creates a link, a binding edits it.
+  const [linkDialog, setLinkDialog] = useState<{
+    readonly agentId: string;
+    readonly binding: ExternalMcpBotBinding | null;
+  } | null>(null);
   return (
     <div className="grid gap-5 lg:grid-cols-3">
       <HostedBotsBoard tasks={overview.tasks} className="lg:col-span-2" />
@@ -141,8 +147,24 @@ function HostedBotsLayout({ overview }: { overview: HostedBotsOverview }) {
           key={selectedAgent.id}
           agent={selectedAgent}
           tasks={overview.tasks}
-          projectLinks={<HostedBotsProjectLinks agentId={selectedAgent.id} />}
+          projectLinks={
+            <HostedBotsProjectLinks
+              agentId={selectedAgent.id}
+              onLinkProject={() => setLinkDialog({ agentId: selectedAgent.id, binding: null })}
+              onEditLink={(binding) => setLinkDialog({ agentId: selectedAgent.id, binding })}
+            />
+          }
           className="lg:col-span-3"
+        />
+      ) : null}
+      {selectedAgent ? (
+        <HostedBotsLinkDialog
+          open={linkDialog?.agentId === selectedAgent.id}
+          onOpenChange={(open) => {
+            if (!open) setLinkDialog(null);
+          }}
+          agent={{ id: selectedAgent.id, name: selectedAgent.name }}
+          binding={linkDialog?.binding ?? null}
         />
       ) : null}
     </div>

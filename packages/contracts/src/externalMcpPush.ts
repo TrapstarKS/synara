@@ -113,6 +113,15 @@ export const ExternalMcpRotatePushDestinationSecretInput = Schema.Struct({
 export type ExternalMcpRotatePushDestinationSecretInput =
   typeof ExternalMcpRotatePushDestinationSecretInput.Type;
 
+// Routes a destination to a bot binding of its integration, or back to the integration
+// fallback with null (BOT-110). The server checks the binding covers a destination project.
+export const ExternalMcpSetPushDestinationBindingInput = Schema.Struct({
+  destinationId: ExternalMcpPushDestinationId,
+  bindingId: Schema.NullOr(ExternalMcpBotBindingId),
+}).annotate({ parseOptions: { onExcessProperty: "error" } });
+export type ExternalMcpSetPushDestinationBindingInput =
+  typeof ExternalMcpSetPushDestinationBindingInput.Type;
+
 export const ExternalMcpPushDestinationRef = Schema.Struct({
   destinationId: ExternalMcpPushDestinationId,
 }).annotate({ parseOptions: { onExcessProperty: "error" } });

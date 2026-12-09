@@ -312,6 +312,7 @@ import {
   ExternalMcpListPushDestinationsInput,
   ExternalMcpPushDestinationRef,
   ExternalMcpRotatePushDestinationSecretInput,
+  ExternalMcpSetPushDestinationBindingInput,
 } from "./externalMcpPush";
 import {
   McpConnectorConnectInput,
@@ -517,6 +518,7 @@ export const WS_METHODS = {
   serverListExternalMcpPushDestinations: "server.listExternalMcpPushDestinations",
   serverCreateExternalMcpPushDestination: "server.createExternalMcpPushDestination",
   serverRotateExternalMcpPushDestinationSecret: "server.rotateExternalMcpPushDestinationSecret",
+  serverSetExternalMcpPushDestinationBinding: "server.setExternalMcpPushDestinationBinding",
   serverRemoveExternalMcpPushDestination: "server.removeExternalMcpPushDestination",
   serverReadExternalMcpPushDeliveryStatus: "server.readExternalMcpPushDeliveryStatus",
   serverReadHostedWorkspace: "server.readHostedWorkspace",
@@ -933,6 +935,10 @@ const WebSocketRequestBody = Schema.Union([
   tagRequestBody(
     WS_METHODS.serverRotateExternalMcpPushDestinationSecret,
     ExternalMcpRotatePushDestinationSecretInput,
+  ),
+  tagRequestBody(
+    WS_METHODS.serverSetExternalMcpPushDestinationBinding,
+    ExternalMcpSetPushDestinationBindingInput,
   ),
   tagRequestBody(WS_METHODS.serverRemoveExternalMcpPushDestination, ExternalMcpPushDestinationRef),
   tagRequestBody(WS_METHODS.serverReadExternalMcpPushDeliveryStatus, ExternalMcpPushDestinationRef),

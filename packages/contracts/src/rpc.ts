@@ -195,6 +195,7 @@ import {
   ExternalMcpPushDestinationRef,
   ExternalMcpRemovePushDestinationResult,
   ExternalMcpRotatePushDestinationSecretInput,
+  ExternalMcpSetPushDestinationBindingInput,
 } from "./externalMcpPush";
 import {
   McpConnector,
@@ -1710,6 +1711,15 @@ export const WsServerSetExternalMcpCallerIdentityRpc = Rpc.make(
   },
 );
 
+export const WsServerSetExternalMcpPushDestinationBindingRpc = Rpc.make(
+  WS_METHODS.serverSetExternalMcpPushDestinationBinding,
+  {
+    payload: ExternalMcpSetPushDestinationBindingInput,
+    success: ExternalMcpPushDestination,
+    error: WsRpcError,
+  },
+);
+
 export const WsServerRemoveExternalMcpPushDestinationRpc = Rpc.make(
   WS_METHODS.serverRemoveExternalMcpPushDestination,
   {
@@ -2953,6 +2963,7 @@ const WsServerProviderFeatureRpcGroup = RpcGroup.make(
   WsServerListExternalMcpPushDestinationsRpc,
   WsServerCreateExternalMcpPushDestinationRpc,
   WsServerRotateExternalMcpPushDestinationSecretRpc,
+  WsServerSetExternalMcpPushDestinationBindingRpc,
   WsServerRemoveExternalMcpPushDestinationRpc,
   WsServerReadExternalMcpPushDeliveryStatusRpc,
   WsServerReadHostedWorkspaceRpc,

@@ -256,6 +256,34 @@ describe("push destinations", () => {
     }).pipe(Effect.provide(NodeSqliteClient.layerMemory())),
   );
 
+  it.effect("routes an existing destination to a binding it covers, and back", () =>
+    Effect.gen(function* () {
+      const { service } = yield* setup();
+      const created = yield* service.create({ ...baseInput, bindingId: null });
+      for (const bindingId of ["b-unknown", "b-p2"]) {
+        assert.equal(
+          yield* errorCode(service.setBinding({ destinationId: created.destinationId, bindingId })),
+          "invalid_binding",
+        );
+      }
+      assert.equal(
+        yield* errorCode(service.setBinding({ destinationId: "missing", bindingId: null })),
+        "destination_not_found",
+      );
+
+      const routed = yield* service.setBinding({
+        destinationId: created.destinationId,
+        bindingId: " b-bcb ",
+      });
+      assert.equal(routed.bindingId, "b-bcb");
+      const cleared = yield* service.setBinding({
+        destinationId: created.destinationId,
+        bindingId: null,
+      });
+      assert.isNull(cleared.bindingId);
+    }).pipe(Effect.provide(NodeSqliteClient.layerMemory())),
+  );
+
   it.effect("rotation replaces only the secret; remove deletes row, cursor and secrets", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;

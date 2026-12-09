@@ -104,6 +104,7 @@ import type {
   ExternalMcpPushDestinationRef,
   ExternalMcpRemovePushDestinationResult,
   ExternalMcpRotatePushDestinationSecretInput,
+  ExternalMcpSetPushDestinationBindingInput,
 } from "./externalMcpPush";
 import type {
   McpConnector,
@@ -1676,6 +1677,9 @@ export interface NativeApi {
     ) => Promise<ExternalMcpPushDestination>;
     rotateExternalMcpPushDestinationSecret: (
       input: ExternalMcpRotatePushDestinationSecretInput,
+    ) => Promise<ExternalMcpPushDestination>;
+    setExternalMcpPushDestinationBinding: (
+      input: ExternalMcpSetPushDestinationBindingInput,
     ) => Promise<ExternalMcpPushDestination>;
     removeExternalMcpPushDestination: (
       input: ExternalMcpPushDestinationRef,

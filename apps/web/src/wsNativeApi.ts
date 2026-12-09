@@ -877,6 +877,8 @@ export function createWsNativeApi(): NativeApi {
         executionRequest(WS_METHODS.serverCreateExternalMcpPushDestination, input),
       rotateExternalMcpPushDestinationSecret: (input) =>
         executionRequest(WS_METHODS.serverRotateExternalMcpPushDestinationSecret, input),
+      setExternalMcpPushDestinationBinding: (input) =>
+        executionRequest(WS_METHODS.serverSetExternalMcpPushDestinationBinding, input),
       removeExternalMcpPushDestination: (input) =>
         executionRequest(WS_METHODS.serverRemoveExternalMcpPushDestination, input),
       readExternalMcpPushDeliveryStatus: (input) =>

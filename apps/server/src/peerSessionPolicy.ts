@@ -103,6 +103,7 @@ export const PEER_WS_METHOD_ACCESS = {
   serverListExternalMcpPushDestinations: "deny",
   serverCreateExternalMcpPushDestination: "deny",
   serverRotateExternalMcpPushDestinationSecret: "deny",
+  serverSetExternalMcpPushDestinationBinding: "deny",
   serverRemoveExternalMcpPushDestination: "deny",
   serverReadExternalMcpPushDeliveryStatus: "deny",
   serverReadHostedWorkspace: "deny",

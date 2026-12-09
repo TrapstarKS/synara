@@ -99,6 +99,14 @@ export interface PushDestinationsShape {
     readonly destinationId: string;
     readonly secret: string;
   }) => Effect.Effect<ExternalMcpPushDestinationView, ExternalMcpError>;
+  /**
+   * Routes an existing destination to a bot binding of its integration (BOT-110), or back to
+   * the integration fallback with `null`. Same binding checks as `create`.
+   */
+  readonly setBinding: (input: {
+    readonly destinationId: string;
+    readonly bindingId: string | null;
+  }) => Effect.Effect<ExternalMcpPushDestinationView, ExternalMcpError>;
   /** Deletes the row, its cursor and both secrets. Idempotent; true when a row existed. */
   readonly remove: (destinationId: string) => Effect.Effect<boolean, ExternalMcpError>;
 }
@@ -263,6 +271,36 @@ export const makePushDestinations = (deps: PushDestinationsDeps) =>
         { discard: true },
       );
 
+    /** A route must name a binding of the same integration whose project it covers. */
+    const assertBindingRoute = (
+      integrationId: string,
+      projectIds: ReadonlyArray<string>,
+      bindingId: string | null,
+    ) =>
+      Effect.gen(function* () {
+        if (bindingId === null) return;
+        const bindings = yield* deps.repository
+          .listBotBindings(integrationId)
+          .pipe(Effect.mapError(storageError));
+        const binding = bindings.find((candidate) => candidate.bindingId === bindingId);
+        // The binding must belong to this integration and its project must be covered,
+        // otherwise the route could never deliver.
+        if (!binding || binding.integrationId !== integrationId) {
+          return yield* fail(
+            "invalid_binding",
+            "The binding does not belong to this integration.",
+            400,
+          );
+        }
+        if (!projectIds.includes(binding.projectId)) {
+          return yield* fail(
+            "invalid_binding",
+            "The destination must cover the binding's project.",
+            400,
+          );
+        }
+      });
+
     const create: PushDestinationsShape["create"] = (input) =>
       Effect.gen(function* () {
         const originFilter = input.originFilter ?? PUSH_ORIGIN_FILTER_OWN_THREADS;
@@ -312,28 +350,7 @@ export const makePushDestinations = (deps: PushDestinationsDeps) =>
           yield* deps.externalMcp.assertProject(client, projectId);
         }
         const bindingId = input.bindingId?.trim() || null;
-        if (bindingId !== null) {
-          const bindings = yield* deps.repository
-            .listBotBindings(input.integrationId)
-            .pipe(Effect.mapError(storageError));
-          const binding = bindings.find((candidate) => candidate.bindingId === bindingId);
-          // The binding must belong to this integration and its project must be covered,
-          // otherwise the route could never deliver.
-          if (!binding || binding.integrationId !== input.integrationId) {
-            return yield* fail(
-              "invalid_binding",
-              "The binding does not belong to this integration.",
-              400,
-            );
-          }
-          if (!projectIds.includes(binding.projectId)) {
-            return yield* fail(
-              "invalid_binding",
-              "The destination must cover the binding's project.",
-              400,
-            );
-          }
-        }
+        yield* assertBindingRoute(input.integrationId, projectIds, bindingId);
 
         const destinationId = makeId();
         const timestamp = now();
@@ -412,6 +429,25 @@ export const makePushDestinations = (deps: PushDestinationsDeps) =>
         return rotated;
       });
 
+    const setBinding: PushDestinationsShape["setBinding"] = (input) =>
+      Effect.gen(function* () {
+        const existing = yield* get(input.destinationId);
+        if (!existing) {
+          return yield* fail("destination_not_found", "The push destination does not exist.", 404);
+        }
+        const bindingId = input.bindingId?.trim() || null;
+        yield* resolveClient(existing.integrationId);
+        yield* assertBindingRoute(existing.integrationId, existing.projectIds, bindingId);
+        yield* sql`UPDATE external_mcp_push_destinations
+          SET binding_id = ${bindingId}, updated_at = ${now()}
+          WHERE destination_id = ${input.destinationId}`.pipe(Effect.mapError(storageError));
+        const updated = yield* get(input.destinationId);
+        if (!updated) {
+          return yield* fail("destination_not_found", "The push destination does not exist.", 404);
+        }
+        return updated;
+      });
+
     const remove: PushDestinationsShape["remove"] = (destinationId) =>
       Effect.gen(function* () {
         const existed = yield* sql
@@ -442,7 +478,7 @@ export const makePushDestinations = (deps: PushDestinationsDeps) =>
         return existed;
       });
 
-    return { create, list, get, rotateSecret, remove } satisfies PushDestinationsShape;
+    return { create, list, get, rotateSecret, setBinding, remove } satisfies PushDestinationsShape;
   });
 
 export interface PushDestinationCascadeResult {

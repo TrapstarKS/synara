@@ -1885,6 +1885,7 @@ const makeWsRpcHandlersLayer = () =>
           list: () => pushUnavailable,
           get: () => pushUnavailable,
           rotateSecret: () => pushUnavailable,
+          setBinding: () => pushUnavailable,
           remove: () => pushUnavailable,
         },
         outbox: pushOutbox ?? { deliveryStats: () => pushUnavailable },

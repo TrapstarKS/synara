@@ -7,7 +7,9 @@ import { render } from "vitest-browser-react";
 
 const harness = vi.hoisted(() => ({ readHostedBots: vi.fn() }));
 
-vi.mock("~/nativeApi", () => ({
+vi.mock("~/nativeApi", async (importOriginal) => ({
+  // Keep the real exports: the link dialog (BOT-110) pulls in pickers that read them.
+  ...(await importOriginal<typeof import("~/nativeApi")>()),
   ensureNativeApi: () => ({
     server: {
       readHostedBots: harness.readHostedBots,

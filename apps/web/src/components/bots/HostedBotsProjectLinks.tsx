@@ -1,7 +1,8 @@
 // FILE: HostedBotsProjectLinks.tsx
 // Purpose: "Linked projects" in the Bots agent detail: the owner's bindings of one agentes.chat
 //          agent to Synara projects (project, default model/effort, write grants with expiry),
-//          with remove (confirmed) and a "Link project" entry the binding dialog (BOT-110) opens.
+//          with edit and remove (confirmed) and a "Link project" entry; both open the binding
+//          dialog (BOT-110).
 // Layer: Bots UI component
 // Exports: HostedBotsProjectLinks
 
@@ -58,11 +59,14 @@ function bindingEffort(binding: ExternalMcpBotBinding): string | null {
 export function HostedBotsProjectLinks({
   agentId,
   onLinkProject,
+  onEditLink,
 }: {
   /** agentes.chat agent id, matched against `callerAgentId` of each binding. */
   agentId: string;
   /** Opens the binding dialog; the button stays disabled until a dialog is supplied. */
   onLinkProject?: () => void;
+  /** Opens the binding dialog on one link; rows show no edit action without it. */
+  onEditLink?: (binding: ExternalMcpBotBinding) => void;
 }) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
@@ -128,6 +132,7 @@ export function HostedBotsProjectLinks({
             projectName={projectName(binding.projectId)}
             grants={activeGrants(binding.writeGrants, nowMs)}
             removing={removeMutation.isPending && removeMutation.variables === binding.bindingId}
+            {...(onEditLink ? { onEdit: () => onEditLink(binding) } : {})}
             onRemove={() => {
               removeMutation.reset();
               setPendingRemoval(binding);
@@ -197,12 +202,14 @@ function HostedBotsProjectLinkRow({
   projectName,
   grants,
   removing,
+  onEdit,
   onRemove,
 }: {
   binding: ExternalMcpBotBinding;
   projectName: string;
   grants: { key: (typeof GRANT_KEYS)[number]; expiresAt: string | null }[];
   removing: boolean;
+  onEdit?: () => void;
   onRemove: () => void;
 }) {
   const { t, formatLocale } = useTranslation();
@@ -240,6 +247,18 @@ function HostedBotsProjectLinkRow({
           {modelText} · {grantText}
         </p>
       </div>
+      {onEdit ? (
+        <Button
+          size="xs"
+          variant="ghost"
+          className="shrink-0"
+          disabled={removing}
+          aria-label={t("bots:hostedProjectLinkEditNamed", { value0: projectName })}
+          onClick={onEdit}
+        >
+          {t("bots:hostedProjectLinkEdit")}
+        </Button>
+      ) : null}
       <Button
         size="xs"
         variant="ghost"

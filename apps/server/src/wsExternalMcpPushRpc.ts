@@ -120,6 +120,17 @@ export function makeExternalMcpPushRpcHandlers({
             .pipe(Effect.map(toPushDestinationContract)),
         "Failed to rotate push destination secret",
       ),
+    [WS_METHODS.serverSetExternalMcpPushDestinationBinding]: (input: {
+      readonly destinationId: string;
+      readonly bindingId: string | null;
+    }) =>
+      ownerRpc(
+        () =>
+          destinations
+            .setBinding({ destinationId: input.destinationId, bindingId: input.bindingId })
+            .pipe(Effect.map(toPushDestinationContract)),
+        "Failed to route push destination",
+      ),
     [WS_METHODS.serverRemoveExternalMcpPushDestination]: (input: {
       readonly destinationId: string;
     }) =>
