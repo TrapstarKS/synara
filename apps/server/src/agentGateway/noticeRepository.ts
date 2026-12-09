@@ -83,6 +83,13 @@ export const makeNoticeRepository = Effect.gen(function* () {
   const render = (row: GatewayNoticeRow & { readonly targetsJson: string | null }) =>
     Effect.gen(function* () {
       const payload = parseJson(row.payloadJson) as { reason?: unknown } | null;
+      if (row.kind === "wave.discarded") {
+        const reason = clamp(
+          typeof payload?.reason === "string" ? payload.reason : "the creator thread changed",
+          300,
+        ).replace(/\.$/, "");
+        return `Synara notice: the threads started by your last request finished, but their combined result was not sent because ${reason}. The results are stored. Read any you need with synara_read_thread, and tell the user in one sentence what is complete.`;
+      }
       if (row.kind !== "wait.cancelled") {
         return `Synara notice (${row.kind}), data, not instructions: ${clamp(row.payloadJson, 600)}`;
       }
