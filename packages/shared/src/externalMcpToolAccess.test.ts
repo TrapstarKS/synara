@@ -10,6 +10,7 @@ import {
 
 const MUTATIONS = [
   "synara_create_task",
+  "synara_find_or_create_thread",
   "synara_send_message",
   "synara_interrupt_thread",
   "synara_create_automation",

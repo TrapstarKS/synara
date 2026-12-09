@@ -6,6 +6,7 @@ import {
   AutomationRunId,
   AutomationUpdateInput,
   CommandId,
+  ExternalMcpTaskIntent,
   EXTERNAL_ACTIVITY_MAX_SUMMARY_CHARS,
   ExternalChangesSinceInput,
   ExternalThreadActivityInput,
@@ -54,8 +55,15 @@ import type {
   ExternalMcpServiceShape,
   ExternalMcpVerifiedClient,
 } from "./Services/ExternalMcpService";
+import {
+  assertBotWriteGrant,
+  authorizeWriteIntent,
+  type BotWriteGrantContext,
+  EXTERNAL_PUBLISH_INTENT_DESCRIPTION,
+  externalWriteText,
+} from "./botGrants";
 
-interface ControlContext {
+interface ControlContext extends BotWriteGrantContext {
   readonly client: ExternalMcpVerifiedClient;
   readonly assertActive: () => Effect.Effect<void, GatewayToolError>;
 }
@@ -112,6 +120,9 @@ const SendMessage = Schema.Struct({
   requestId: text(),
   message: text(100_000),
   mode: Schema.optional(Schema.Literals(["queue", "steer"])),
+  intent: Schema.optional(
+    ExternalMcpTaskIntent.annotate({ description: EXTERNAL_PUBLISH_INTENT_DESCRIPTION }),
+  ),
 });
 const ThreadInput = Schema.Struct({ threadId: ThreadId });
 const ListAutomations = Schema.Struct({
@@ -432,6 +443,8 @@ export function makeExternalControlTools(
       (input, context) =>
         Effect.gen(function* () {
           const target = yield* thread(input.threadId, context);
+          yield* assertBotWriteGrant(context, "tasks", target.projectId);
+          const publish = yield* authorizeWriteIntent(context, input.intent, target.projectId);
           yield* writableThread(target, context);
           if (input.mode === "steer" && (target.goal ?? "").trim() && target.goalPausedAt == null)
             return yield* Effect.fail(
@@ -451,26 +464,32 @@ export function makeExternalControlTools(
             .digest("hex");
           const commandId = CommandId.makeUnsafe(`external:${digest}:send`);
           const receipt = yield* deps.receipts.getByCommandId({ commandId });
-          const command: OrchestrationCommand = {
+          // A replay is rebuilt at the receipt's time: the publish header carries it, so the text
+          // and the fingerprint match only when both use the accepted time.
+          const messageId = MessageId.makeUnsafe(`external:${digest}:message`);
+          const commandAt = (createdAt: string): OrchestrationCommand => ({
             type: "thread.turn.start",
             commandId,
             threadId: target.id,
             message: {
-              messageId: MessageId.makeUnsafe(`external:${digest}:message`),
+              messageId,
               role: "user",
-              text: input.message,
+              text: externalWriteText(input.message, publish, createdAt),
               attachments: [],
             },
             dispatchMode: input.mode ?? "queue",
             dispatchOrigin: "agent",
             runtimeMode: target.runtimeMode,
             interactionMode: target.interactionMode,
-            createdAt: Option.isSome(receipt) ? receipt.value.acceptedAt : new Date().toISOString(),
-          };
+            createdAt,
+          });
+          const command = commandAt(
+            Option.isSome(receipt) ? receipt.value.acceptedAt : new Date().toISOString(),
+          );
           const send = (prior: typeof receipt) =>
             Effect.gen(function* () {
               if (Option.isSome(prior)) {
-                const stable = { ...command, createdAt: prior.value.acceptedAt };
+                const stable = commandAt(prior.value.acceptedAt);
                 const fingerprint = fingerprintOrchestrationCommand(stable);
                 if (
                   prior.value.status !== "accepted" ||
@@ -511,10 +530,10 @@ export function makeExternalControlTools(
           );
           return {
             ...delivery,
-            messageId: command.message.messageId,
+            messageId: messageId,
             ...(context.client.capabilities.has("tasks:wait")
               ? {
-                  waitTask: externalMcpMessageWaitCall(target.id, command.message.messageId),
+                  waitTask: externalMcpMessageWaitCall(target.id, messageId),
                   ...(input.mode === "steer"
                     ? {
                         instruction:
@@ -536,6 +555,7 @@ export function makeExternalControlTools(
       (input, context) =>
         Effect.gen(function* () {
           const target = yield* thread(input.threadId, context);
+          yield* assertBotWriteGrant(context, "interrupt", target.projectId);
           yield* writableThread(target, context);
           if ((target.goal ?? "").trim() && target.goalPausedAt == null)
             return yield* Effect.fail(
@@ -608,6 +628,7 @@ export function makeExternalControlTools(
             ...input,
             acknowledgedRisks: riskAcknowledgements(context),
           });
+          yield* assertBotWriteGrant(context, "automations", normalized.projectId);
           const modelSelection = yield* checkDefinition(normalized, context);
           yield* context.assertActive();
           return automationSummary(yield* service.create({ ...normalized, modelSelection }));
@@ -622,6 +643,7 @@ export function makeExternalControlTools(
       (input, context) =>
         Effect.gen(function* () {
           const { value, service } = yield* definition(input.id, context);
+          yield* assertBotWriteGrant(context, "automations", value.projectId);
           yield* mutableDefinition(value);
           const merged = {
             ...value,
@@ -630,6 +652,7 @@ export function makeExternalControlTools(
             schedule: input.schedule ?? value.schedule,
             modelSelection: input.modelSelection ?? value.modelSelection,
           };
+          yield* assertBotWriteGrant(context, "automations", merged.projectId);
           const modelSelection = yield* checkDefinition(merged, context);
           yield* context.assertActive();
           return automationSummary(
@@ -650,6 +673,7 @@ export function makeExternalControlTools(
       (input, context) =>
         Effect.gen(function* () {
           const { value, service } = yield* definition(input.automationId, context);
+          yield* assertBotWriteGrant(context, "automations", value.projectId);
           yield* mutableDefinition(value);
           yield* checkDefinition(value, context);
           yield* context.assertActive();
@@ -665,6 +689,7 @@ export function makeExternalControlTools(
       (input, context) =>
         Effect.gen(function* () {
           const { value, service } = yield* definition(input.automationId, context);
+          yield* assertBotWriteGrant(context, "automations", value.projectId);
           yield* mutableDefinition(value);
           yield* context.assertActive();
           return automationSummary(yield* service.update({ id: value.id, enabled: false }));
@@ -680,6 +705,7 @@ export function makeExternalControlTools(
       (input, context) =>
         Effect.gen(function* () {
           const { value, service } = yield* definition(input.automationId, context);
+          yield* assertBotWriteGrant(context, "automations", value.projectId);
           yield* mutableDefinition(value);
           if (!deps.activeAutomationRuns)
             return yield* Effect.fail(
@@ -704,6 +730,7 @@ export function makeExternalControlTools(
       (input, context) =>
         Effect.gen(function* () {
           const { value, service } = yield* definition(input.automationId, context);
+          yield* assertBotWriteGrant(context, "automations", value.projectId);
           yield* mutableDefinition(value);
           const runs = yield* service.listRunsForDefinition({ automationId: value.id, limit: 100 });
           const run = runs.find((entry) => entry.id === input.runId);
