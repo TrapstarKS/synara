@@ -120,6 +120,7 @@ import { ServerSettingsService } from "../../serverSettings.ts";
 import { providerDisabledSettingsMessage } from "../../provider/enabledProviderAdapter.ts";
 import { ProviderHealth } from "../../provider/Services/ProviderHealth.ts";
 import { ProviderService } from "../../provider/Services/ProviderService.ts";
+import { TRAPFAST_COORDINATOR_BLOCK } from "../../provider/trapFastMode.ts";
 import { AgentGatewayCredentials } from "../../agentGateway/Services/AgentGatewayCredentials.ts";
 import { projectAgentConnectorIds } from "../connectorAccess.ts";
 import { ProjectionThreadSessionRepository } from "../../persistence/Services/ProjectionThreadSessions.ts";
@@ -5444,6 +5445,13 @@ export const makeProjectAgentService = Effect.gen(function* () {
               })
               .pipe(Effect.catch(() => Effect.succeed(Option.none())))
           : Option.none();
+        // TrapFast (c) follows the hub coordinator thread's own mode flag (D6).
+        const coordinatorTrapFast = isCoordinator
+          ? yield* snapshotQuery.getThreadShellById(threadId).pipe(
+              Effect.map((shell) => Option.isSome(shell) && shell.value.trapFastMode),
+              Effect.catch(() => Effect.succeed(false)),
+            )
+          : false;
         const coordinatorThreadId = Option.isSome(config) ? config.value.coordinatorThreadId : null;
         // Batched worker context: one read for thread shells and one for all
         // report docs instead of two lookups per worker per turn.
@@ -5584,6 +5592,9 @@ export const makeProjectAgentService = Effect.gen(function* () {
                   text: Option.isSome(playbook) ? playbook.value.content : PROJECT_BOT_PLAYBOOK,
                 },
               ]
+            : []),
+          ...(coordinatorTrapFast
+            ? [{ label: sectionLabel("TrapFast", "host-policy"), text: TRAPFAST_COORDINATOR_BLOCK }]
             : []),
           ...(groupGoal
             ? [{ label: sectionLabel("Objective", "user-instructions"), text: groupGoal }]
