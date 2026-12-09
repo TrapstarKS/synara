@@ -1,6 +1,7 @@
 import {
   SYNARA_GATEWAY_MAX_THREADS_PER_OPERATION,
   SynaraWaitedThreadResult,
+  TurnId,
 } from "@synara/contracts";
 import { Effect, Schema } from "effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
@@ -22,6 +23,14 @@ export interface GatewayWaitRow {
   /** D16: the later completed turn this wait resumes after; null until re-anchored. */
   readonly anchorTurnId?: string | null;
 }
+
+/** The awaitPrecondition a wait's continuation carries, including any D16 re-anchor. */
+export const waitPrecondition = (row: GatewayWaitRow) => ({
+  waitId: row.waitId,
+  sourceTurnId: TurnId.makeUnsafe(row.callerTurnId),
+  registeredSequence: row.registeredSequence,
+  ...(row.anchorTurnId ? { anchorTurnId: TurnId.makeUnsafe(row.anchorTurnId) } : {}),
+});
 
 export interface GatewayWaitTarget {
   readonly pin: PinnedThreadTarget;

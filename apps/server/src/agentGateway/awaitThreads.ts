@@ -627,7 +627,11 @@ export const makeAwaitThreads = (input: {
         const command = yield* Schema.decodeUnknownEffect(
           Schema.fromJsonString(ThreadTurnStartCommand),
         )(row.dispatchJson);
-        yield* input.orchestrationEngine.dispatch(command);
+        // The frozen command keeps the anchor it was built with; a later re-anchor must reach the decider.
+        yield* input.orchestrationEngine.dispatch({
+          ...command,
+          awaitPrecondition: waitPrecondition(row),
+        });
         yield* repository.settle(row.waitId, "dispatched", gatewayIsoNow());
       }).pipe(
         Effect.catch((error) =>
