@@ -106,6 +106,7 @@ import type {
   DesktopAppIcon,
   DesktopInterfaceUpdateApplyInput,
   DesktopInterfaceUpdateConfirmInput,
+  DesktopPowerIpcMessage,
   DesktopTheme,
   DesktopUpdateActionResult,
   DesktopUpdateState,
@@ -7348,6 +7349,17 @@ async function bootstrap(browserNetworkGuardReady: Promise<void>): Promise<void>
     // The local mobile bridge stays closed without its secret; the rest of the app runs.
     writeDesktopLogHeader(`mobile bridge secret unavailable code=${mobileBridgeErrorCode(error)}`);
   }
+
+  // The backend reconciles turns orphaned by sleep on resume; it never resends (#431).
+  const notifyBackendPower = (state: DesktopPowerIpcMessage["state"]) => {
+    if (!backendProcess?.connected) return;
+    const notice: DesktopPowerIpcMessage = { type: "synara:desktop-power", state };
+    backendProcess.send(notice, (error) => {
+      if (error) safeConsoleError("[desktop] power notice to backend failed", error);
+    });
+  };
+  powerMonitor.on("suspend", () => notifyBackendPower("suspend"));
+  powerMonitor.on("resume", () => notifyBackendPower("resume"));
   startBackend();
   writeDesktopLogHeader("bootstrap backend start requested");
   startDesktopMobileCompanion();

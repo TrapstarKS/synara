@@ -650,16 +650,14 @@ export function planRestartContinuations(input: {
  * The command reactor can already have replayed a pending send by this point.
  * Inspect and settle each candidate under its provider admission lease so
  * previous-process work cannot be confused with a runtime started during boot.
+ *
+ * `touchedBefore` reuses the same flow after the host wakes from sleep (#431):
+ * the process survived, so only threads last updated before the wake and with
+ * no live provider (the admission lease below) are settled. Nothing is resent.
  */
-export const reconcileRestartStuckTurns: Effect.Effect<
-  void,
-  never,
-  | OrchestrationEngineService
-  | ProjectionSnapshotQuery
-  | ProjectionPendingInteractionRepository
-  | ProviderSessionRuntimeRepository
-  | ProviderCommandReactor
-> = Effect.gen(function* () {
+export const reconcileOrphanedTurns = Effect.fnUntraced(function* (
+  options: { readonly touchedBefore?: string } = {},
+) {
   let failureReported = false;
   const noteFailure = Effect.sync(() => {
     if (failureReported) return;
@@ -699,7 +697,15 @@ export const reconcileRestartStuckTurns: Effect.Effect<
   const now = new Date().toISOString();
   // Work started by this process is live; everything opened before it is not.
   const processStartedAt = new Date(Date.now() - process.uptime() * 1000).toISOString();
-  const threadsNeedingRestartCleanup = readModel.threads.filter(
+  // After a wake, a thread touched since then belongs to this process's live work.
+  const { touchedBefore } = options;
+  const candidateThreads =
+    touchedBefore === undefined
+      ? readModel.threads
+      : readModel.threads.filter(
+          (thread) => (thread.session?.updatedAt ?? thread.updatedAt) < touchedBefore,
+        );
+  const threadsNeedingRestartCleanup = candidateThreads.filter(
     (thread) =>
       needsRestartReconciliation(thread) ||
       threadHasCheckpointRevertInProgress(thread) ||
@@ -787,3 +793,5 @@ export const reconcileRestartStuckTurns: Effect.Effect<
     });
   }
 });
+
+export const reconcileRestartStuckTurns = reconcileOrphanedTurns();
