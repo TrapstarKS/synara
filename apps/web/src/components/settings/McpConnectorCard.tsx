@@ -1,10 +1,11 @@
 import type { McpConnector } from "@synara/contracts";
 import type { ReactNode } from "react";
 
+import { PROPOSAL_CARD_SURFACE_CLASS_NAME } from "~/components/ui/proposal-card";
+
 import { McpConnectorGlyph } from "./McpConnectorGlyph";
 
-export const MCP_CONNECTOR_CARD_CLASS_NAME =
-  "min-w-0 rounded-xl border border-border bg-[var(--color-background-elevated-primary)] p-4 text-ui";
+export const MCP_CONNECTOR_CARD_CLASS_NAME = PROPOSAL_CARD_SURFACE_CLASS_NAME;
 
 /** Shared identity for saved connectors and chat proposals. */
 export function McpConnectorCardHeader(props: {

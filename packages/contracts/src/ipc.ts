@@ -141,6 +141,10 @@ import type {
 import type { SecretRequestCancelInput, SecretRequestFulfillInput } from "./secretRequest";
 import type {
   ProjectAgentConfigureInput,
+  ProjectAgentListProposalsInput,
+  ProjectAgentListProposalsResult,
+  ProjectAgentResolveProposalInput,
+  HubProposal,
   ProjectAgentLinkProjectInput,
   ProjectAgentUnlinkProjectInput,
   ProjectAgentMoveThreadToHubInput,
@@ -1861,6 +1865,11 @@ export interface NativeApi {
       input?: ProjectAgentListSummariesInput,
     ) => Promise<ProjectAgentListSummariesResult>;
     configure: (input: ProjectAgentConfigureInput) => Promise<ProjectAgentOverview>;
+    /** Owner only: accepting applies the proposal as the user. */
+    resolveProposal: (input: ProjectAgentResolveProposalInput) => Promise<HubProposal>;
+    listProposals: (
+      input?: ProjectAgentListProposalsInput,
+    ) => Promise<ProjectAgentListProposalsResult>;
     linkProject: (input: ProjectAgentLinkProjectInput) => Promise<ProjectAgentOverview>;
     unlinkProject: (input: ProjectAgentUnlinkProjectInput) => Promise<ProjectAgentOverview>;
     moveThreadToHub: (

@@ -1098,5 +1098,19 @@
   "mindNewMemoryPlaceholder": "E.g. Releases are cut from the main branch.",
   "mindSaveMemory": "Save memory",
   "mindMemorySaved": "Memory saved",
-  "mindMemoryReinforced": "Already saved; memory reinforced"
+  "mindMemoryReinforced": "Already saved; memory reinforced",
+  "hubProposal": "Hub proposal",
+  "hubProposalCreate": "Create a hub",
+  "hubProposalUpdate": "Change hub settings",
+  "hubProposalMove": "Move to another hub",
+  "hubProposalSummary": "An agent asked for this hub change. Review the full change before accepting.",
+  "hubProposalLoading": "Loading hub proposal…",
+  "hubProposalUnavailable": "Open Synara on the owning computer to review this proposal.",
+  "hubProposalNotPending": "This hub proposal is no longer pending.",
+  "hubProposalApplied": "Accepted · applied",
+  "hubProposalDismissed": "Dismissed",
+  "hubProposalExpired": "Expired",
+  "hubProposalFailed": "Not applied: {{value0}}",
+  "hubProposalUnknownError": "unknown error",
+  "hubProposalResolveFailed": "Could not resolve this proposal."
 }

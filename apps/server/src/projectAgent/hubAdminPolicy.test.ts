@@ -11,6 +11,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   classifyHubChange,
+  describeHubProposal,
   describeProposedChange,
   HUB_PROPOSAL_LIMITS,
   PROPOSED_BY_AGENT_LABEL,
@@ -170,6 +171,24 @@ describe("hub proposals", () => {
       2_000,
     );
     expect(diff).toContain('"b"');
+  });
+
+  it("describes a stored update proposal with every patch value except the revision", () => {
+    const diff = describeHubProposal({
+      proposalId: "hub-proposal-1",
+      state: "pending",
+      kind: "update",
+      callerThreadId: threadId,
+      targetProjectId: ownHub,
+      baseRevision: 3,
+      createdAt: "2026-12-09T00:00:00.000Z",
+      payload: { goal: "Ship it\nsafely", lifecycle: "pause", expectedRevision: 3 },
+    });
+    expect(diff.startsWith(PROPOSED_BY_AGENT_LABEL)).toBe(true);
+    expect(diff).toContain("Hub change: configure goal");
+    expect(diff).toContain("goal:\n  Ship it\n  safely");
+    expect(diff).toContain("lifecycle: pause");
+    expect(diff).not.toContain("expectedRevision");
   });
 
   it("refuses values above the contract limits and library paths outside the hubs root", () => {

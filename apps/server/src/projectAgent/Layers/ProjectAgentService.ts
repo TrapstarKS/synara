@@ -154,6 +154,7 @@ import { isAllowedGroupCoordinatorCreateTarget } from "../groupCreateAllowlist.t
 import {
   HUB_PROPOSAL_LIMITS,
   classifyHubChange,
+  describeHubProposal,
   hubPatchChanges,
   proposalQuotaError,
   proposedValuesError,
@@ -4047,6 +4048,29 @@ export const makeProjectAgentService = Effect.gen(function* () {
           false,
         );
         return resolved;
+      }),
+
+    listHubProposals: (input, principal) =>
+      Effect.gen(function* () {
+        if (!canConfigureProject(principal)) {
+          return yield* Effect.fail(fail("Only the owner can list hub proposals.", "forbidden"));
+        }
+        const proposals = yield* requireProposalRepository;
+        yield* proposals
+          .expireStale(isoNow())
+          .pipe(Effect.mapError(toServiceError("Failed to expire hub proposals.")));
+        const pending = yield* proposals
+          .listPending({
+            ...(input.projectId !== undefined ? { targetProjectId: input.projectId } : {}),
+            ...(input.threadId !== undefined ? { callerThreadId: input.threadId } : {}),
+          })
+          .pipe(Effect.mapError(toServiceError("Failed to list hub proposals.")));
+        return {
+          proposals: pending,
+          descriptions: Object.fromEntries(
+            pending.map((proposal) => [proposal.proposalId, describeHubProposal(proposal)]),
+          ),
+        };
       }),
 
     linkRepository: (input, principal) =>
