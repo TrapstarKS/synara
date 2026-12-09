@@ -114,7 +114,7 @@ const UpdateAutomation = Schema.Struct(
   >,
 );
 
-function inputSchema<A>(schema: Schema.Codec<A, unknown>): Record<string, unknown> {
+export function inputSchema<A>(schema: Schema.Codec<A, unknown>): Record<string, unknown> {
   const document = Schema.toJsonSchemaDocument(schema);
   return sanitizeToolInputSchema({ ...document.schema, $defs: document.definitions }) as Record<
     string,

@@ -19,6 +19,8 @@ import { AutomationService } from "../../automation/Services/AutomationService";
 import { OrchestrationCommandReceiptRepository } from "../../persistence/Services/OrchestrationCommandReceipts";
 import { AutomationRepository } from "../../persistence/Services/AutomationRepository";
 import { makeExternalControlTools } from "../controlTools";
+import { makeExternalProjectDocsTools } from "../../agentGateway/projectDocs.ts";
+import { ProjectAgentService } from "../../projectAgent/Services/ProjectAgentService.ts";
 
 import { GitCore } from "../../git/Services/GitCore.ts";
 import { ServerConfig } from "../../config.ts";
@@ -201,6 +203,7 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
   const automationRepository = Option.getOrUndefined(
     yield* Effect.serviceOption(AutomationRepository),
   );
+  const projectAgent = Option.getOrUndefined(yield* Effect.serviceOption(ProjectAgentService));
 
   yield* recoverInterruptedAgentGatewayOperations({
     operationRepository: {
@@ -795,6 +798,7 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
           });
         }),
     }),
+    ...(projectAgent ? makeExternalProjectDocsTools({ externalMcp, projectAgent }) : []),
   ];
   const toolsByName = new Map(tools.map((tool) => [tool.definition.name, tool]));
 
