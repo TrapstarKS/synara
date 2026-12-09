@@ -364,6 +364,7 @@ import {
   ComposerModelPicker,
   type ComposerModelSelectionOptions,
 } from "./chat/ComposerModelPicker";
+import { deriveLastAutoRoutedModel } from "./chat/ComposerModelPicker.logic";
 import { ProviderInstancePicker } from "./chat/ProviderInstancePicker";
 import { ComposerPendingApprovalPanel } from "./chat/ComposerPendingApprovalPanel";
 import { HubPendingApprovals } from "./chat/group/HubPendingApprovals";
@@ -5205,6 +5206,10 @@ export default function ChatView({
       appliedContextWindowSelection,
     ],
   );
+  const composerAutoRoutedModel = useMemo(
+    () => deriveLastAutoRoutedModel(threadActivities),
+    [threadActivities],
+  );
   const observedClaudeContextBudget = useMemo(
     () => deriveObservedClaudeContextBudget(threadActivities),
     [threadActivities],
@@ -5304,6 +5309,7 @@ export default function ChatView({
       hideModelLabel={!composerFooterControlsPlan.showModelLabel}
       hideStatusLabel={!composerFooterControlsPlan.showTraitsLabel}
       contextWindowLabel={composerContextWindowLabel}
+      autoRoutedModel={composerAutoRoutedModel}
       fastModeNotice={composerFastModeNotice}
       effortControl={settings.composerEffortSlider ? "slider" : "menu"}
       provider={selectedProvider}
