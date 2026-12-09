@@ -6,8 +6,8 @@ import { createContext, useContext, useEffect, useMemo, type ReactNode } from "r
 import { readExecutionContext } from "../hosts/executionContext";
 import {
   LOCAL_ENVIRONMENT_API,
-  createDefaultPeerTransport,
   createPeerEnvironmentApi,
+  getSharedPeerEnvironmentApi,
   type CreatePeerTransport,
   type EnvironmentApi,
 } from "./environmentApi";
@@ -37,15 +37,19 @@ export function useIsLocalEnvironment(environmentId: EnvironmentId | null | unde
 export function EnvironmentApiProvider(props: {
   readonly environmentId: EnvironmentId | null | undefined;
   readonly children: ReactNode;
-  /** Test seam; defaults to a `WsTransport` on the relay. */
+  /** Test seam; defaults to the window's shared handle (one `WsTransport` on the relay). */
   readonly createTransport?: CreatePeerTransport;
 }) {
   const { environmentId } = props;
-  const createTransport = props.createTransport ?? createDefaultPeerTransport;
+  const createTransport = props.createTransport;
   const isLocal = useIsLocalEnvironment(environmentId);
   const peerApi = useMemo(
     () =>
-      isLocal || !environmentId ? null : createPeerEnvironmentApi(environmentId, createTransport),
+      isLocal || !environmentId
+        ? null
+        : createTransport
+          ? createPeerEnvironmentApi(environmentId, createTransport)
+          : getSharedPeerEnvironmentApi(environmentId),
     [isLocal, environmentId, createTransport],
   );
   // Leaving the thread (or switching environment) disposes the peer transport.

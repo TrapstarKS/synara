@@ -97,3 +97,22 @@ export function createPeerEnvironmentApi(
     },
   });
 }
+
+// One handle per peer for the window, so the open thread's provider and the
+// background subscriptions share a single relay socket. A handle without
+// leases holds no transport, so keeping it cached costs nothing.
+const sharedPeerEnvironmentApis = new Map<EnvironmentId, PeerEnvironmentApi>();
+
+export function getSharedPeerEnvironmentApi(environmentId: EnvironmentId): PeerEnvironmentApi {
+  let api = sharedPeerEnvironmentApis.get(environmentId);
+  if (!api) {
+    api = createPeerEnvironmentApi(environmentId);
+    sharedPeerEnvironmentApis.set(environmentId, api);
+  }
+  return api;
+}
+
+/** Forgets cached handles. Live leases keep their transport until released. */
+export function resetSharedPeerEnvironmentApis(): void {
+  sharedPeerEnvironmentApis.clear();
+}

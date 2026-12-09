@@ -3,6 +3,7 @@ import { subscribeWorkspaceKeybindings } from "../lib/hosts/workspaceKeybindings
 import { onControllerStateChange } from "../lib/hosts/connectionClients";
 import { executionStorage } from "../lib/hosts/executionStorage";
 import { EditorDirtyRouteGuard } from "../components/EditorDirtyRouteGuard";
+import { PeerEnvironmentSubscriptions } from "../lib/peers/PeerEnvironmentSubscriptions";
 import { useDesktopInterfaceUpdateCoordinator } from "../hooks/useDesktopInterfaceUpdate";
 import {
   ORCHESTRATION_STREAM_OVERFLOW_CODE,
@@ -422,6 +423,7 @@ function RootRouteView() {
         <AnchoredToastProvider>
           <GitProgressToastPreviewDev />
           <EventRouter />
+          <PeerEnvironmentSubscriptions />
           <EditorDirtyRouteGuard />
           <ProviderStatusRefreshCoordinator />
           <ProviderModelDiscoveryWarmer />
