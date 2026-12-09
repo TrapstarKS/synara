@@ -5,6 +5,7 @@ import { computerActivationMetadata } from "../../computer/computerActivation.ts
 import { parseComputerInvocation } from "@synara/shared/computerInvocation";
 import { AgentGatewaySessionRegistry } from "../../agentGateway/Services/AgentGatewaySessionRegistry";
 import { AgentGatewayCredentials } from "../../agentGateway/Services/AgentGatewayCredentials";
+import { AgentGatewayScanSignal } from "../../agentGateway/Services/AgentGatewayScanSignal";
 import {
   ORCHESTRA_MODE_UNAVAILABLE_ACTIVITY_KIND,
   ORCHESTRA_MODE_UNAVAILABLE_SUMMARY,
@@ -1202,6 +1203,9 @@ const make = Effect.gen(function* () {
   const computerService = yield* Effect.serviceOption(ComputerService);
   const gatewaySessions = yield* Effect.serviceOption(AgentGatewaySessionRegistry);
   const gatewayCredentials = yield* Effect.serviceOption(AgentGatewayCredentials);
+  const gatewayScanSignal = Option.getOrUndefined(
+    yield* Effect.serviceOption(AgentGatewayScanSignal),
+  );
   // Threads already told this process that Orchestra mode needs gateway control.
   const orchestraNoticeThreads = new Set<string>();
   // Resolved at make time: fibers that run turn dispatch do not inherit the
@@ -10582,6 +10586,19 @@ const make = Effect.gen(function* () {
           ),
         );
       }).pipe(Effect.forkScoped);
+    }
+    if (gatewayScanSignal) {
+      // A settled session can resume gateway waits on it. Wake the gateway scan
+      // from the committed event, on its own subscription, so the signal never
+      // queues behind ordered provider commands; the scan tick stays the net.
+      const settledSessions = yield* orchestrationEngine.subscribeDomainEvents;
+      yield* Stream.runForEach(settledSessions, (event) =>
+        event.type === "thread.session-set" &&
+        event.payload.session.status !== "running" &&
+        event.payload.session.status !== "starting"
+          ? gatewayScanSignal.notify
+          : Effect.void,
+      ).pipe(Effect.forkScoped);
     }
     const liveEventSource = yield* orchestrationEngine.subscribeDomainEvents;
     // Preserve the source/consumer handoff without retaining an unbounded event
