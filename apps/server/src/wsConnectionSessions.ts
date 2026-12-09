@@ -19,7 +19,11 @@ import {
   type ManagedAttachmentPrincipal,
 } from "./managedAttachmentPrincipal";
 
-export type WsSessionRole = "owner" | "client";
+/**
+ * `peer` is a local connection the desktop downgraded for another computer's
+ * companion hop; it is never an owner.
+ */
+export type WsSessionRole = "owner" | "client" | "peer";
 
 export const CurrentWsSessionRole = ServiceMap.Reference<WsSessionRole>(
   "synara/ws/CurrentSessionRole",

@@ -79,6 +79,8 @@ import {
   type ServerSettings,
   type ServerUpdateSettingsInput,
   type HostedWorkspaceOverview,
+  WS_SESSION_SCOPE_HEADER,
+  WS_SESSION_SCOPE_PEER,
 } from "@synara/contracts";
 import { clamp } from "effect/Number";
 import {
@@ -292,6 +294,7 @@ import {
   WsConnectionSessions,
   WsConnectionSessionsLive,
   type WsConnectionSession,
+  type WsSessionRole,
 } from "./wsConnectionSessions";
 import { makeAccountRpcHandlers } from "./wsAccountRpc";
 import { makeHostsRpcHandlers } from "./wsHostsRpc";
@@ -335,7 +338,7 @@ import {
   makeGitHubProjectProvisioner,
 } from "./project/githubProjectProvisioning";
 
-export function canManageExternalMcp(role: "owner" | "client"): boolean {
+export function canManageExternalMcp(role: WsSessionRole): boolean {
   return isOwnerRole(role);
 }
 
@@ -4096,6 +4099,20 @@ export function authenticateRpcWebSocketUpgrade(input: {
 }
 
 /**
+ * Role of an unauthenticated local connection. Only the desktop's private
+ * token can downgrade it to `peer`; the scope header alone has no effect.
+ */
+export function localRpcWebSocketSessionRole(
+  config: Pick<ServerConfigShape, "authToken" | "host" | "publicUrl">,
+  legacyToken: string | null,
+  scopeHeader: string | undefined,
+): WsSessionRole {
+  return scopeHeader === WS_SESSION_SCOPE_PEER && isTrustedLocalServerToken(config, legacyToken)
+    ? "peer"
+    : "owner";
+}
+
+/**
  * Apply the feature socket's authentication policy to the separate device
  * frame socket. The desktop bridge still supplies the loopback-only legacy
  * `?token=` credential, so this path must share the same compatibility rule as
@@ -4185,7 +4202,11 @@ export function makeWebsocketRpcRouteLayer<R>(
 
           if (!authenticatedSession) {
             return yield* runWithConnectionSession(request, {
-              role: "owner",
+              role: localRpcWebSocketSessionRole(
+                config,
+                legacyToken,
+                request.headers[WS_SESSION_SCOPE_HEADER],
+              ),
               attachmentPrincipal: LOCAL_LOOPBACK_ATTACHMENT_PRINCIPAL,
             });
           }
