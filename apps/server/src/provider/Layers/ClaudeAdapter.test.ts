@@ -3589,7 +3589,7 @@ describe("ClaudeAdapterLive", () => {
         childEvents
           .filter((event) => event.type === "thread.token-usage.updated")
           .map((event) => event.payload.usage.totalProcessedTokens),
-        [15, 18, undefined, 18],
+        [15, 18, 18],
       );
       assert.equal(
         childEvents.every((event) => event.providerRefs?.providerParentThreadId === THREAD_ID),
@@ -3629,7 +3629,7 @@ describe("ClaudeAdapterLive", () => {
         true,
       );
 
-      // Subagent usage (assistant per-call + task_progress) feeds only the child meter.
+      // Subagent per-call usage feeds only the child meter; task_progress totals feed none.
       const usageEvents = runtimeEvents.filter(
         (event) => event.type === "thread.token-usage.updated",
       );
@@ -3638,11 +3638,13 @@ describe("ClaudeAdapterLive", () => {
         usageEvents.every((event) => event.providerRefs?.providerThreadId === "tool-task-1"),
         true,
       );
-      const taskUsage = usageEvents.find(
-        (event) =>
-          event.type === "thread.token-usage.updated" && event.payload.usage.usedTokens === 123,
+      assert.equal(
+        usageEvents.some(
+          (event) =>
+            event.type === "thread.token-usage.updated" && event.payload.usage.usedTokens === 123,
+        ),
+        false,
       );
-      assert.equal(taskUsage?.type, "thread.token-usage.updated");
 
       const taskProgress = runtimeEvents.find((event) => event.type === "task.progress");
       assert.equal(taskProgress?.type, "task.progress");
@@ -8751,12 +8753,13 @@ await agent("Draft the spec", { label: "delta-agent", phase: "Two" });
     );
   });
 
-  it.effect("emits thread token usage updates from Claude task progress", () => {
+  it.effect("keeps Claude task progress usage out of the thread token meter", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {
       const adapter = yield* ClaudeAdapter;
 
-      const runtimeEventsFiber = yield* Stream.take(adapter.streamEvents, 6).pipe(
+      const runtimeEventsFiber = yield* adapter.streamEvents.pipe(
+        Stream.takeUntil((event) => event.type === "task.progress"),
         Stream.runCollect,
         Effect.forkChild,
       );
@@ -8783,29 +8786,111 @@ await agent("Draft the spec", { label: "delta-agent", phase: "Two" });
       } as unknown as SDKMessage);
 
       const runtimeEvents = Array.from(yield* Fiber.join(runtimeEventsFiber));
-      const usageEvent = runtimeEvents.find((event) => event.type === "thread.token-usage.updated");
-      const progressEvent = runtimeEvents.find((event) => event.type === "task.progress");
-      assert.equal(usageEvent?.type, "thread.token-usage.updated");
-      if (usageEvent?.type === "thread.token-usage.updated") {
-        assert.deepEqual(usageEvent.payload, {
-          usage: {
-            usedTokens: 321,
-            lastUsedTokens: 321,
-            maxTokens: 200_000,
-            toolUses: 2,
-            durationMs: 654,
-          },
-        });
-      }
+      assert.equal(
+        runtimeEvents.some((event) => event.type === "thread.token-usage.updated"),
+        false,
+      );
+      const progressEvent = runtimeEvents.at(-1);
       assert.equal(progressEvent?.type, "task.progress");
       if (progressEvent?.type === "task.progress") {
         assert.equal(
           progressEvent.payload.summary,
           "Code reviewer checked the migration edge cases.",
         );
+        // Task totals stay on the task event for its other consumers.
+        assert.deepEqual(progressEvent.payload.usage, {
+          total_tokens: 321,
+          tool_uses: 2,
+          duration_ms: 654,
+        });
       }
-      if (usageEvent && progressEvent) {
-        assert.notStrictEqual(usageEvent.eventId, progressEvent.eventId);
+    }).pipe(
+      Effect.provideService(Random.Random, makeDeterministicRandomService()),
+      Effect.provide(harness.layer),
+    );
+  });
+
+  it.effect("keeps the request context size when a background task reports larger totals", () => {
+    const harness = makeHarness();
+    const nativeSessionId = "sdk-session-task-total";
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+      const usageEventsFiber = yield* adapter.streamEvents.pipe(
+        Stream.takeUntil((event) => event.type === "turn.completed"),
+        Stream.filter((event) => event.type === "thread.token-usage.updated"),
+        Stream.runCollect,
+        Effect.forkChild,
+      );
+
+      const session = yield* adapter.startSession({
+        threadId: THREAD_ID,
+        provider: "claudeAgent",
+        runtimeMode: "full-access",
+        modelSelection: {
+          provider: "claudeAgent",
+          model: "claude-opus-4-6",
+          options: { autoCompactWindow: "1m" },
+        },
+      });
+      yield* adapter.sendTurn({ threadId: session.threadId, input: "hello", attachments: [] });
+
+      emitAssistantUsage(harness.query, nativeSessionId, "assistant-150k", "working", {
+        input_tokens: 1,
+        cache_read_input_tokens: 149_999,
+        output_tokens: 0,
+      });
+      for (const taskType of ["local_bash", "local_workflow"]) {
+        harness.query.emit({
+          type: "system",
+          subtype: "task_started",
+          task_id: `task-${taskType}`,
+          task_type: taskType,
+          description: "Background work",
+          is_backgrounded: true,
+          session_id: nativeSessionId,
+          uuid: `task-started-${taskType}`,
+        } as unknown as SDKMessage);
+        harness.query.emit({
+          type: "system",
+          subtype: "task_progress",
+          task_id: `task-${taskType}`,
+          description: "Background work",
+          usage: { total_tokens: 900_000 },
+          session_id: nativeSessionId,
+          uuid: `task-progress-${taskType}`,
+        } as unknown as SDKMessage);
+      }
+      harness.query.emit({
+        type: "system",
+        subtype: "task_notification",
+        task_id: "task-local_bash",
+        status: "completed",
+        usage: { total_tokens: 900_000 },
+        session_id: nativeSessionId,
+        uuid: "task-notification-local_bash",
+      } as unknown as SDKMessage);
+      // The synthetic removal of a background task carries no usage and changes nothing.
+      harness.query.emit({
+        type: "system",
+        subtype: "background_tasks_changed",
+        tasks: [],
+        session_id: nativeSessionId,
+        uuid: "background-tasks-cleared",
+      } as unknown as SDKMessage);
+      harness.query.emit({
+        type: "result",
+        subtype: "success",
+        is_error: false,
+        errors: [],
+        session_id: nativeSessionId,
+        uuid: "result-task-total",
+      } as unknown as SDKMessage);
+
+      const usageEvents = Array.from(yield* Fiber.join(usageEventsFiber));
+      assert.equal(usageEvents.length > 0, true);
+      for (const event of usageEvents) {
+        assertTokenUsageEvent(event);
+        assert.equal(event.payload.usage.usedTokens, 150_000);
       }
     }).pipe(
       Effect.provideService(Random.Random, makeDeterministicRandomService()),
@@ -8946,89 +9031,6 @@ await agent("Draft the spec", { label: "delta-agent", phase: "Two" });
       Effect.provide(harness.layer),
     );
   });
-
-  it.effect(
-    "preserves oversized Claude result totals after task progress snapshots are recorded",
-    () => {
-      const harness = makeHarness();
-      return Effect.gen(function* () {
-        const adapter = yield* ClaudeAdapter;
-
-        const runtimeEventsFiber = yield* Stream.take(adapter.streamEvents, 9).pipe(
-          Stream.runCollect,
-          Effect.forkChild,
-        );
-
-        yield* adapter.startSession({
-          threadId: THREAD_ID,
-          provider: "claudeAgent",
-          runtimeMode: "full-access",
-          modelSelection: { provider: "claudeAgent", model: "claude-opus-4-6" },
-        });
-
-        yield* adapter.sendTurn({
-          threadId: THREAD_ID,
-          input: "hello",
-          attachments: [],
-        });
-
-        harness.query.emit({
-          type: "system",
-          subtype: "task_progress",
-          task_id: "task-usage-clamped",
-          description: "Thinking through the patch",
-          usage: {
-            total_tokens: 190000,
-          },
-          session_id: "sdk-session-task-usage-clamped",
-          uuid: "task-usage-progress-clamped",
-        } as unknown as SDKMessage);
-
-        harness.query.emit({
-          type: "result",
-          subtype: "success",
-          is_error: false,
-          duration_ms: 1234,
-          duration_api_ms: 1200,
-          num_turns: 1,
-          result: "done",
-          stop_reason: "end_turn",
-          session_id: "sdk-session-result-usage-clamped-after-progress",
-          usage: {
-            total_tokens: 535000,
-          },
-          modelUsage: {
-            "claude-opus-4-6": {
-              contextWindow: 200000,
-              maxOutputTokens: 64000,
-            },
-          },
-        } as unknown as SDKMessage);
-        harness.query.finish();
-
-        const runtimeEvents = Array.from(yield* Fiber.join(runtimeEventsFiber));
-        const usageEvents = runtimeEvents.filter(
-          (event) => event.type === "thread.token-usage.updated",
-        );
-        const finalUsageEvent = usageEvents.at(-1);
-        assert.equal(finalUsageEvent?.type, "thread.token-usage.updated");
-        if (finalUsageEvent?.type === "thread.token-usage.updated") {
-          assert.deepEqual(finalUsageEvent.payload, {
-            usage: {
-              tokenAccountingVersion: 1,
-              usedTokens: 190000,
-              lastUsedTokens: 190000,
-              totalProcessedTokens: 535000,
-              maxTokens: 200000,
-            },
-          });
-        }
-      }).pipe(
-        Effect.provideService(Random.Random, makeDeterministicRandomService()),
-        Effect.provide(harness.layer),
-      );
-    },
-  );
 
   it.effect(
     "emits completion only after turn result when assistant frames arrive before deltas",
@@ -12382,7 +12384,7 @@ await agent("Draft the spec", { label: "delta-agent", phase: "Two" });
     );
   });
 
-  it.effect("uses the opted-in 1M capacity for progress usage", () => {
+  it.effect("uses the opted-in 1M capacity for per-call usage", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {
       const adapter = yield* ClaudeAdapter;
@@ -12415,29 +12417,17 @@ await agent("Draft the spec", { label: "delta-agent", phase: "Two" });
         attachments: [],
       });
 
-      harness.query.emit({
-        type: "system",
-        subtype: "task_progress",
-        task_id: "task-usage-1m",
-        description: "Thinking through the larger context",
-        usage: {
-          total_tokens: 23_000,
-        },
-        session_id: "sdk-session-task-usage-1m",
-        uuid: "task-usage-progress-1m",
-      } as unknown as SDKMessage);
+      emitAssistantUsage(harness.query, "sdk-session-usage-1m", "usage-1m", "working", {
+        input_tokens: 23_000,
+        output_tokens: 0,
+      });
 
       const runtimeEvents = Array.from(yield* Fiber.join(runtimeEventsFiber));
       const usageEvent = runtimeEvents.find((event) => event.type === "thread.token-usage.updated");
       assert.equal(usageEvent?.type, "thread.token-usage.updated");
       if (usageEvent?.type === "thread.token-usage.updated") {
-        assert.deepEqual(usageEvent.payload, {
-          usage: {
-            usedTokens: 23_000,
-            lastUsedTokens: 23_000,
-            maxTokens: 1_000_000,
-          },
-        });
+        assert.equal(usageEvent.payload.usage.usedTokens, 23_000);
+        assert.equal(usageEvent.payload.usage.maxTokens, 1_000_000);
       }
     }).pipe(
       Effect.provideService(Random.Random, makeDeterministicRandomService()),
@@ -12566,15 +12556,10 @@ await agent("Draft the spec", { label: "delta-agent", phase: "Two" });
           attachments: [],
           modelSelection: { provider: "claudeAgent", model: nextModel },
         });
-        harness.query.emit({
-          type: "system",
-          subtype: "task_progress",
-          task_id: "context-progress",
-          description: "Working",
-          usage: { total_tokens: 1000 },
-          session_id: "context-switch",
-          uuid: "context-progress",
-        } as unknown as SDKMessage);
+        emitAssistantUsage(harness.query, "context-switch", "context-progress", "Working", {
+          input_tokens: 1000,
+          output_tokens: 0,
+        });
         const usage = yield* Fiber.join(nextUsage);
         assert.equal(usage._tag, "Some");
         if (usage._tag === "Some" && usage.value.type === "thread.token-usage.updated") {
