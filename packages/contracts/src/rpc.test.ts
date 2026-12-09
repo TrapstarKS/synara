@@ -6,6 +6,7 @@ import {
   WsAutomationResolveProposalRpc,
   WsBootstrapRpcGroup,
   WsDeviceRpcGroup,
+  WsExternalCliSessionRpcGroup,
   WsFeatureRpcGroup,
   WsComputerRpcGroup,
   WsProjectAgentRpcGroup,
@@ -74,6 +75,7 @@ describe("WS RPC contracts", () => {
       ...WsBootstrapRpcGroup.requests.keys(),
       ...WsFeatureRpcGroup.requests.keys(),
       ...WsDeviceRpcGroup.requests.keys(),
+      ...WsExternalCliSessionRpcGroup.requests.keys(),
       ...WsProjectAgentRpcGroup.requests.keys(),
     ]);
     const missing = Object.entries(WS_METHODS)
