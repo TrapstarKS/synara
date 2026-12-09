@@ -19,12 +19,15 @@ const MUTATIONS = [
   "synara_delete_automation",
   "synara_cancel_automation",
   "synara_cancel_automation_run",
+  "synara_remember",
+  "synara_confirm_memory",
+  "synara_forget_memory",
 ];
 const WRITES = ["synara_ack_events", "synara_decide", "synara_resolve_decision"];
 
 describe("externalMcpToolAccess", () => {
-  it("covers the 33 external tools with valid capabilities and a positive version", () => {
-    expect(Object.keys(EXTERNAL_MCP_TOOL_ACCESS)).toHaveLength(33);
+  it("covers the 36 external tools with valid capabilities and a positive version", () => {
+    expect(Object.keys(EXTERNAL_MCP_TOOL_ACCESS)).toHaveLength(36);
     for (const entry of Object.values(EXTERNAL_MCP_TOOL_ACCESS)) {
       expect(ExternalMcpCapability.literals).toContain(entry.capability);
     }
@@ -40,17 +43,23 @@ describe("externalMcpToolAccess", () => {
     expect(reads.filter((name) => MUTATIONS.includes(name))).toEqual([]);
     for (const name of WRITES) expect(externalMcpToolAccess(name)).toBe("write");
     expect(reads.filter((name) => WRITES.includes(name))).toEqual([]);
-    expect(reads).toHaveLength(33 - MUTATIONS.length - WRITES.length);
+    expect(reads).toHaveLength(36 - MUTATIONS.length - WRITES.length);
   });
 
-  it("lists the memory and library reads and keeps memory:write out (BOT-20, D6)", () => {
+  it("lists the memory and library reads; memory:write is approval only (BOT-20, BOT-26, D6)", () => {
     expect(allowedExternalMcpTools(["memory:read", "library:read"])).toEqual([
       "synara_recall_memories",
       "synara_memory_status",
       "synara_project_library_list",
       "synara_project_read_document",
     ]);
-    expect(allowedExternalMcpTools(["memory:write"])).toEqual([]);
+    const memoryWrites = allowedExternalMcpTools(["memory:write"]);
+    expect(memoryWrites).toEqual([
+      "synara_remember",
+      "synara_confirm_memory",
+      "synara_forget_memory",
+    ]);
+    for (const name of memoryWrites) expect(externalMcpToolAccess(name)).toBe("approval");
     expect(EXTERNAL_MCP_TOOL_POLICY_VERSION).toBe(4);
   });
 
@@ -72,6 +81,8 @@ describe("externalMcpToolAccess", () => {
     expect(allowedExternalMcpTools(["computer:control", "runtime:full-access"])).toEqual([]);
     expect(allowedExternalMcpTools(["events:ack"])).toEqual(["synara_ack_events"]);
     expect(allowedExternalMcpTools(["decisions:use"])).toEqual([
+      "synara_list_decision_resolvers",
+      "synara_decide",
       "synara_get_decision",
       "synara_resolve_decision",
     ]);

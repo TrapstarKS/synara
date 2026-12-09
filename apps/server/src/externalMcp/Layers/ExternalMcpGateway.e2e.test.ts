@@ -2216,7 +2216,7 @@ describe("external MCP tool annotations", () => {
       expect(tool.annotations?.title, tool.name).toEqual(expect.any(String));
       expect(tool.annotations?.readOnlyHint, tool.name).toBe(access === "read");
       expect(tool.annotations?.destructiveHint, tool.name).toBe(
-        /^synara_(delete|cancel|interrupt)_/.test(tool.name),
+        /^synara_(delete|cancel|interrupt|forget)_/.test(tool.name),
       );
       if (access === "read") expect(tool.annotations).toMatchObject(READ_ONLY_TOOL_ANNOTATIONS);
     }

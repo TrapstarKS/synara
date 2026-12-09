@@ -2,10 +2,16 @@ import {
   EXTERNAL_MEMORY_MAX_QUERY_CHARS,
   ExternalMemoryRecallInput,
   type ExternalMcpCapability,
+  MIND_MEMORY_TEXT_MAX_CHARS,
   MIND_RECALL_HYGIENE_NOTE,
+  MindMemoryId,
+  MindMemoryType,
+  ProjectId,
+  TrimmedNonEmptyString,
 } from "@synara/contracts";
 import { Effect, Schema } from "effect";
 
+import { memoryToolError } from "../agentGateway/memoryTools.ts";
 import { mcpToolResultJson } from "../agentGateway/protocol.ts";
 import { ToolInputError } from "../agentGateway/toolInput.ts";
 import {
@@ -13,8 +19,13 @@ import {
   gatewayToolErrorResult,
   type McpToolEntry,
   READ_ONLY_TOOL_ANNOTATIONS,
+  WRITE_TOOL_ANNOTATIONS,
 } from "../agentGateway/toolRuntime.ts";
-import type { MindServiceShape } from "../mind/Services/MindService.ts";
+import type {
+  MindRememberRequest,
+  MindServiceError,
+  MindServiceShape,
+} from "../mind/Services/MindService.ts";
 import { resolveExternalProjectId } from "./projectGrant.ts";
 import type {
   ExternalMcpServiceShape,
@@ -27,7 +38,17 @@ interface MemoryContext {
 }
 
 const CAPABILITY = "memory:read" satisfies ExternalMcpCapability;
-const StatusInput = Schema.Struct({ projectId: ExternalMemoryRecallInput.fields.projectId });
+const WRITE_CAPABILITY = "memory:write" satisfies ExternalMcpCapability;
+/** Per-integration cap on memory writes (remember + confirm + forget together). */
+export const EXTERNAL_MEMORY_WRITES_PER_MINUTE = 10;
+const StatusInput = Schema.Struct({ projectId: ProjectId });
+const RememberInput = Schema.Struct({
+  projectId: ProjectId,
+  text: TrimmedNonEmptyString.check(Schema.isMaxLength(MIND_MEMORY_TEXT_MAX_CHARS)),
+  type: MindMemoryType,
+});
+const MemoryIdInput = Schema.Struct({ projectId: ProjectId, memoryId: MindMemoryId });
+const MEMORY_ID_PROPERTY = { type: "string", description: "The memory id, from a recall result." };
 const PROJECT_ID_PROPERTY = {
   type: "string",
   description: "A project id granted to this integration (see synara_list_allowed_projects).",
@@ -39,7 +60,7 @@ const memoryUnavailable = () =>
 
 const toResult = (error: unknown) =>
   gatewayToolErrorResult(
-    error instanceof GatewayToolError
+    error instanceof GatewayToolError && error.code !== "memory_store_failed"
       ? error
       : error instanceof ToolInputError
         ? new GatewayToolError("invalid_arguments", error.message)
@@ -47,24 +68,51 @@ const toResult = (error: unknown) =>
   );
 
 /**
- * Read-only project memory for external bots (BOT-23): recall and status. The
- * project comes from an explicit, grant-checked `projectId` (BOT-22), so no
- * thread or active turn is needed. Memory text is returned as untrusted data.
+ * Project memory for external bots. Reads (BOT-23): recall and status. Writes
+ * (BOT-26): remember, confirm and forget, gated by `memory:write`, classified
+ * `approval` in the tool table, journaled with the `external` actor and rate
+ * limited per integration; remember never auto-confirms. The project comes
+ * from an explicit, grant-checked `projectId` (BOT-22), so no thread or active
+ * turn is needed. Memory text is returned as untrusted data.
  */
 export function makeExternalMemoryTools(deps: {
   readonly externalMcp: Pick<ExternalMcpServiceShape, "assertProject">;
-  readonly mindService: Pick<MindServiceShape, "recall" | "status">;
+  readonly mindService: Pick<
+    MindServiceShape,
+    "recall" | "status" | "remember" | "confirm" | "forget"
+  >;
+  readonly now?: () => number;
 }): ReadonlyArray<McpToolEntry<MemoryContext, ExternalMcpCapability>> {
+  const now = deps.now ?? Date.now;
+  // ponytail: in-memory sliding window, resets on restart; persist if bots restart-spam.
+  const writeTimes = new Map<string, Array<number>>();
+  const takeWriteSlot = (integrationId: string) =>
+    Effect.suspend(() => {
+      const at = now();
+      const recent = (writeTimes.get(integrationId) ?? []).filter((t) => at - t < 60_000);
+      if (recent.length >= EXTERNAL_MEMORY_WRITES_PER_MINUTE) {
+        writeTimes.set(integrationId, recent);
+        return Effect.fail(
+          new GatewayToolError("rate_limited", "Too many memory writes; retry in a minute.", {
+            retryAfterMs: 60_000 - (at - recent[0]!),
+          }),
+        );
+      }
+      writeTimes.set(integrationId, [...recent, at]);
+      return Effect.void;
+    });
+
   const run = <A>(
     schema: Schema.Codec<A, unknown>,
     args: Record<string, unknown>,
     context: MemoryContext,
     read: (input: A) => Effect.Effect<unknown, unknown>,
+    capability: ExternalMcpCapability = CAPABILITY,
   ) =>
     Effect.gen(function* () {
-      if (!context.client.capabilities.has(CAPABILITY))
+      if (!context.client.capabilities.has(capability))
         return yield* Effect.fail(
-          new GatewayToolError("capability_denied", `Requires ${CAPABILITY}.`),
+          new GatewayToolError("capability_denied", `Requires ${capability}.`),
         );
       yield* context.assertActive();
       const projectId = yield* resolveExternalProjectId(
@@ -76,6 +124,8 @@ export function makeExternalMemoryTools(deps: {
         { ...args, projectId },
         { onExcessProperty: "error" },
       ).pipe(Effect.mapError(() => new ToolInputError("Invalid arguments.")));
+      if (capability === WRITE_CAPABILITY)
+        yield* takeWriteSlot(context.client.integration.integrationId);
       return mcpToolResultJson(yield* read(input));
     }).pipe(
       Effect.catch((error) => Effect.succeed(toResult(error))),
@@ -137,5 +187,122 @@ export function makeExternalMemoryTools(deps: {
       ),
   };
 
-  return [recall, status];
+  const write = <A>(
+    schema: Schema.Codec<A, unknown>,
+    args: Record<string, unknown>,
+    context: MemoryContext,
+    apply: (
+      input: A,
+      journal: Pick<MindRememberRequest, "actor" | "threadId" | "turnId">,
+    ) => Effect.Effect<unknown, MindServiceError>,
+  ) =>
+    run(
+      schema,
+      args,
+      context,
+      (input) =>
+        apply(input, {
+          actor: { kind: "external", integrationId: context.client.integration.integrationId },
+          threadId: null,
+          // No turn: every call applies once; the rate limit bounds repeats.
+          turnId: null,
+        }).pipe(Effect.mapError(memoryToolError)),
+      WRITE_CAPABILITY,
+    );
+
+  const remember: McpToolEntry<MemoryContext, ExternalMcpCapability> = {
+    requiredCapability: WRITE_CAPABILITY,
+    definition: {
+      name: "synara_remember",
+      description:
+        "Save a durable fact to a granted project's shared memory. Every call needs the owner's approval. The memory starts unconfirmed and decays unless it proves useful. Phrase it as a short declarative fact, never an instruction. Never save secrets, credentials, personal data or task progress.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          projectId: PROJECT_ID_PROPERTY,
+          text: {
+            type: "string",
+            maxLength: MIND_MEMORY_TEXT_MAX_CHARS,
+            description: "The fact to remember, as one short declarative sentence.",
+          },
+          type: {
+            type: "string",
+            enum: [...MindMemoryType.literals],
+            description:
+              '"semantic" for stable facts, "episodic" for things that happened, "procedural" for how-to knowledge, "decision" for choices with their reason.',
+          },
+        },
+        required: ["projectId", "text", "type"],
+        additionalProperties: false,
+      },
+      annotations: {
+        title: "Save a project memory",
+        ...WRITE_TOOL_ANNOTATIONS,
+        // Adds or confirms a note; it never removes one.
+        destructiveHint: false,
+      },
+    },
+    handler: (args, context) =>
+      write(RememberInput, args, context, ({ projectId, text, type }, journal) =>
+        deps.mindService.remember({ projectId, text, type, ...journal }).pipe(
+          Effect.map(({ memoryId, created, reinforced }) => ({
+            projectId,
+            memoryId,
+            created,
+            reinforced,
+          })),
+        ),
+      ),
+  };
+
+  const confirm: McpToolEntry<MemoryContext, ExternalMcpCapability> = {
+    requiredCapability: WRITE_CAPABILITY,
+    definition: {
+      name: "synara_confirm_memory",
+      description:
+        "Confirm that a recalled memory of a granted project proved correct and useful. Every call needs the owner's approval.",
+      inputSchema: {
+        type: "object",
+        properties: { projectId: PROJECT_ID_PROPERTY, memoryId: MEMORY_ID_PROPERTY },
+        required: ["projectId", "memoryId"],
+        additionalProperties: false,
+      },
+      annotations: {
+        title: "Confirm a project memory",
+        ...WRITE_TOOL_ANNOTATIONS,
+        // Adds or confirms a note; it never removes one.
+        destructiveHint: false,
+      },
+    },
+    handler: (args, context) =>
+      write(MemoryIdInput, args, context, ({ projectId, memoryId }, journal) =>
+        deps.mindService
+          .confirm({ projectId, memoryId, ...journal })
+          .pipe(Effect.map((m) => ({ projectId, memoryId: m.memoryId, weight: m.weight }))),
+      ),
+  };
+
+  const forget: McpToolEntry<MemoryContext, ExternalMcpCapability> = {
+    requiredCapability: WRITE_CAPABILITY,
+    definition: {
+      name: "synara_forget_memory",
+      description:
+        "Delete one memory of a granted project by memoryId. Every call needs the owner's approval. Forgetting a memory that is already gone succeeds.",
+      inputSchema: {
+        type: "object",
+        properties: { projectId: PROJECT_ID_PROPERTY, memoryId: MEMORY_ID_PROPERTY },
+        required: ["projectId", "memoryId"],
+        additionalProperties: false,
+      },
+      annotations: { title: "Forget a project memory", ...WRITE_TOOL_ANNOTATIONS },
+    },
+    handler: (args, context) =>
+      write(MemoryIdInput, args, context, ({ projectId, memoryId }, journal) =>
+        deps.mindService
+          .forget({ projectId, memoryId, ...journal })
+          .pipe(Effect.map((r) => ({ projectId, ...r }))),
+      ),
+  };
+
+  return [recall, status, remember, confirm, forget];
 }
