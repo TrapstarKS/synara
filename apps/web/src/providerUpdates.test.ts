@@ -76,6 +76,7 @@ function serverSettings(overrides: Partial<ServerSettings["providers"]> = {}): S
     sidechatExpiry: "1h",
     threadAutoArchiveDays: 7,
     archivedThreadDeleteDays: 0,
+    waitDeadlineMinutes: 30,
     claudeDefaultAutoCompactWindow: "200k",
     threadAutoArchiveOnPullRequestClose: false,
     sourceControlWritingStyle: "repository",

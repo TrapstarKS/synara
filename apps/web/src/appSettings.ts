@@ -29,6 +29,8 @@ import {
   SidechatExpiry,
   ThreadAutoArchiveDays,
   ArchivedThreadDeleteDays,
+  DEFAULT_WAIT_DEADLINE_MINUTES,
+  WaitDeadlineMinutes,
   ClaudeDefaultAutoCompactWindow,
   ClaudeModelSettings,
   ClaudeAutoRoutingSettings,
@@ -514,6 +516,8 @@ export const AppSettingsSchema = Schema.Struct({
   archivedThreadDeleteDays: ArchivedThreadDeleteDays.pipe(
     withDefaults(() => 0 as const satisfies ArchivedThreadDeleteDays),
   ),
+  // Server-backed: minutes before an agent's wait notices it is overdue (D4, HUB-93).
+  waitDeadlineMinutes: WaitDeadlineMinutes.pipe(withDefaults(() => DEFAULT_WAIT_DEADLINE_MINUTES)),
   // Server-backed: auto-compact window for Claude chats that haven't picked one.
   claudeDefaultAutoCompactWindow: ClaudeDefaultAutoCompactWindow.pipe(
     withDefaults(() => "200k" as const satisfies ClaudeDefaultAutoCompactWindow),
@@ -1780,6 +1784,7 @@ export function serverSettingsToAppSettings(settings: ServerSettingsView): Parti
     sidechatExpiry: settings.sidechatExpiry,
     threadAutoArchiveDays: settings.threadAutoArchiveDays,
     archivedThreadDeleteDays: settings.archivedThreadDeleteDays,
+    waitDeadlineMinutes: settings.waitDeadlineMinutes,
     claudeDefaultAutoCompactWindow: settings.claudeDefaultAutoCompactWindow,
     threadAutoArchiveOnPullRequestClose: settings.threadAutoArchiveOnPullRequestClose,
     enableAssistantStreaming: settings.enableAssistantStreaming,
@@ -1991,6 +1996,9 @@ export function appSettingsPatchToServerSettingsPatch(
   }
   if (Schema.is(ArchivedThreadDeleteDays)(patch.archivedThreadDeleteDays)) {
     serverPatch.archivedThreadDeleteDays = patch.archivedThreadDeleteDays;
+  }
+  if (Schema.is(WaitDeadlineMinutes)(patch.waitDeadlineMinutes)) {
+    serverPatch.waitDeadlineMinutes = patch.waitDeadlineMinutes;
   }
   if (Schema.is(ClaudeDefaultAutoCompactWindow)(patch.claudeDefaultAutoCompactWindow)) {
     serverPatch.claudeDefaultAutoCompactWindow = patch.claudeDefaultAutoCompactWindow;

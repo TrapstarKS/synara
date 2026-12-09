@@ -165,6 +165,9 @@ export function useSettingsRestoreDefaults({
     ...(settings.archivedThreadDeleteDays !== defaults.archivedThreadDeleteDays
       ? ["settings:deleteArchivedChats"]
       : []),
+    ...(settings.waitDeadlineMinutes !== defaults.waitDeadlineMinutes
+      ? ["settings:waitDeadline"]
+      : []),
     ...(settings.claudeDefaultAutoCompactWindow !== defaults.claudeDefaultAutoCompactWindow
       ? ["settings:claudeDefaultAutoCompact"]
       : []),

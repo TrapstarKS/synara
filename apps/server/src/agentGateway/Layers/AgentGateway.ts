@@ -415,6 +415,9 @@ export const makeAgentGateway = Effect.gen(function* () {
     projectionTurns,
     completionRepository: operationRepository.completions,
     orchestrationEngine,
+    readDefaultDeadlineMinutes: serverSettings.getSettings.pipe(
+      Effect.map((settings) => settings.waitDeadlineMinutes),
+    ),
     coordination: coordinatorQuestions,
   });
   const coordination = yield* makeThreadCoordination({

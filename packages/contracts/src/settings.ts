@@ -241,6 +241,16 @@ export type ThreadAutoArchiveDays = typeof ThreadAutoArchiveDays.Type;
 export const ArchivedThreadDeleteDays = Schema.Literals([0, 7, 14, 30, 60, 90]);
 export type ArchivedThreadDeleteDays = typeof ArchivedThreadDeleteDays.Type;
 
+// D4/HUB-93: minutes after it starts that an agent's wait without its own deadline
+// is due. A due wait notices the caller once; it never stops or wakes anyone.
+export const WAIT_DEADLINE_MIN_MINUTES = 5;
+export const WAIT_DEADLINE_MAX_MINUTES = 240;
+export const DEFAULT_WAIT_DEADLINE_MINUTES = 30;
+export const WaitDeadlineMinutes = Schema.Int.check(
+  Schema.isBetween({ minimum: WAIT_DEADLINE_MIN_MINUTES, maximum: WAIT_DEADLINE_MAX_MINUTES }),
+);
+export type WaitDeadlineMinutes = typeof WaitDeadlineMinutes.Type;
+
 // Auto-compact window new Claude turns use when the chat hasn't picked one.
 // Values mirror the Claude model capabilities' auto-compact options.
 export const ClaudeDefaultAutoCompactWindow = Schema.Literals(["auto", "200k", "400k", "1m"]);
@@ -300,6 +310,9 @@ export const ServerSettings = Schema.Struct({
   sidechatExpiry: SidechatExpiry.pipe(Schema.withDecodingDefault(() => "1h")),
   threadAutoArchiveDays: ThreadAutoArchiveDays.pipe(Schema.withDecodingDefault(() => 7)),
   archivedThreadDeleteDays: ArchivedThreadDeleteDays.pipe(Schema.withDecodingDefault(() => 0)),
+  waitDeadlineMinutes: WaitDeadlineMinutes.pipe(
+    Schema.withDecodingDefault(() => DEFAULT_WAIT_DEADLINE_MINUTES),
+  ),
   claudeDefaultAutoCompactWindow: ClaudeDefaultAutoCompactWindow.pipe(
     Schema.withDecodingDefault(() => "200k"),
   ),
@@ -383,6 +396,7 @@ export const ServerSettingsPatch = Schema.Struct({
   sidechatExpiry: Schema.optionalKey(SidechatExpiry),
   threadAutoArchiveDays: Schema.optionalKey(ThreadAutoArchiveDays),
   archivedThreadDeleteDays: Schema.optionalKey(ArchivedThreadDeleteDays),
+  waitDeadlineMinutes: Schema.optionalKey(WaitDeadlineMinutes),
   claudeDefaultAutoCompactWindow: Schema.optionalKey(ClaudeDefaultAutoCompactWindow),
   threadAutoArchiveOnPullRequestClose: Schema.optionalKey(Schema.Boolean),
   sourceControlWritingStyle: Schema.optionalKey(SourceControlWritingStyle),
