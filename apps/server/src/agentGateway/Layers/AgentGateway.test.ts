@@ -1391,6 +1391,7 @@ function makeHarnessLayer(
             operation.status === "compensating",
         ),
       ),
+    countActiveOrchestraWorkers: () => Effect.succeed(0),
   });
 
   const readProjectionTurn = (threadId: string, turnId: string) => {
@@ -2823,6 +2824,13 @@ describe("AgentGateway", () => {
         "A timeout never retries, replaces, cancels, or creates work",
       );
 
+      // MOD-22: thread creation teaches the Claude Auto target.
+      for (const name of ["synara_create_thread", "synara_create_threads"]) {
+        const description = tools.find((tool) => tool.name === name)?.description ?? "";
+        assert.include(description, "model `auto` lets Synara pick model and effort", name);
+        assert.include(description, "when synara_capabilities lists it", name);
+      }
+
       const setThreadGoal = tools.find((tool) => tool.name === "synara_set_thread_goal");
       assert.include(
         setThreadGoal?.description ?? "",
@@ -3765,6 +3773,112 @@ describe("AgentGateway", () => {
     }).pipe(Effect.provide(gatewayLayer));
   });
 
+  describe("synara_delegate", () => {
+    const worker = { provider: "codex", model: "gpt-5.5" } as ModelSelection;
+    const listToolNames = (harness: GatewayHarness) =>
+      harness
+        .postRaw({
+          authorizationHeader: "Bearer token-parent",
+          body: { jsonrpc: "2.0", id: 1, method: "tools/list" },
+        })
+        .pipe(
+          Effect.map(
+            (response) =>
+              (
+                response.body as { result?: { tools?: Array<{ name: string }> } } | undefined
+              )?.result?.tools?.map((tool) => tool.name) ?? [],
+          ),
+        );
+    const withParent = (overrides: Partial<OrchestrationThreadShell>) =>
+      baseThreads.map((thread) =>
+        thread.id === "thread-parent" ? { ...thread, ...overrides } : thread,
+      );
+
+    it.effect("synara_delegate is listed only for an orchestra orchestrator", () => {
+      const plain = makeHarnessLayer(baseThreads);
+      const orchestrator = makeHarnessLayer(withParent({ orchestraWorker: worker }));
+      return Effect.gen(function* () {
+        const withoutWorker = yield* Effect.flatMap(plain.makeHarness, listToolNames).pipe(
+          Effect.provide(plain.gatewayLayer),
+        );
+        assert.include(withoutWorker, "synara_create_thread");
+        assert.notInclude(withoutWorker, "synara_delegate");
+        const withWorker = yield* Effect.flatMap(orchestrator.makeHarness, listToolNames).pipe(
+          Effect.provide(orchestrator.gatewayLayer),
+        );
+        assert.include(withWorker, "synara_delegate");
+      });
+    });
+
+    it.effect("synara_delegate creates a worker on the selected target", () => {
+      const { gatewayLayer, makeHarness } = makeHarnessLayer(
+        withParent({ orchestraWorker: worker }),
+      );
+      return Effect.gen(function* () {
+        const harness = yield* makeHarness;
+        const response = yield* harness.callTool({
+          token: "token-parent",
+          name: "synara_delegate",
+          args: { requestId: "delegate-1", task: "Fix the parser and run its tests." },
+        });
+        assert.isFalse(isToolError(response.result), toolErrorText(response.result));
+        const payload = toolResultJson(response.result);
+        assert.equal(payload.state, "running");
+        assert.equal(payload.isolation, "shared");
+        assert.equal(payload.provider, "codex");
+        assert.equal(payload.link, `thread://${String(payload.threadId)}`);
+        const creates = harness.dispatched.filter((command) => command.type === "thread.create");
+        assert.lengthOf(creates, 1);
+        const create = creates[0]!;
+        if (create.type !== "thread.create") throw new Error("Expected thread.create");
+        assert.equal(create.threadId, payload.threadId);
+        assert.equal(create.modelSelection.provider, "codex");
+        assert.equal(create.modelSelection.model, "gpt-5.5");
+        assert.equal(create.orchestraRole, "worker");
+        const turn = harness.dispatched.find((command) => command.type === "thread.turn.start");
+        if (turn?.type !== "thread.turn.start") throw new Error("Expected thread.turn.start");
+        // ORQ-32 prefixes the worker block and authority line to the brief.
+        assert.ok(turn.message.text.startsWith("<synara_orchestra_worker>"));
+        assert.ok(
+          turn.message.text.endsWith("Orchestrator brief:\n\nFix the parser and run its tests."),
+        );
+      }).pipe(Effect.provide(gatewayLayer));
+    });
+
+    it.effect("synara_delegate refuses without a selected worker instead of picking one", () => {
+      const { gatewayLayer, makeHarness } = makeHarnessLayer(baseThreads);
+      return Effect.gen(function* () {
+        const harness = yield* makeHarness;
+        const response = yield* harness.callTool({
+          token: "token-parent",
+          name: "synara_delegate",
+          args: { requestId: "delegate-off", task: "work" },
+        });
+        assert.isTrue(isToolError(response.result));
+        assert.include(toolErrorText(response.result), "Orchestra mode is off");
+        assert.lengthOf(harness.dispatched, 0);
+      }).pipe(Effect.provide(gatewayLayer));
+    });
+
+    it.effect("a worker cannot see synara_delegate", () => {
+      const { gatewayLayer, makeHarness } = makeHarnessLayer(
+        withParent({ orchestraWorker: worker, orchestraRole: "worker" }),
+      );
+      return Effect.gen(function* () {
+        const harness = yield* makeHarness;
+        assert.notInclude(yield* listToolNames(harness), "synara_delegate");
+        const response = yield* harness.callTool({
+          token: "token-parent",
+          name: "synara_delegate",
+          args: { requestId: "worker-delegate", task: "work" },
+        });
+        assert.isTrue(isToolError(response.result));
+        assert.include(toolErrorText(response.result), "Orchestra workers cannot");
+        assert.lengthOf(harness.dispatched, 0);
+      }).pipe(Effect.provide(gatewayLayer));
+    });
+  });
+
   it.effect("coordinator create_thread without target uses hub worker default", () => {
     const hubDefault = { provider: "grok", model: "grok-4.6" } as ModelSelection;
     const { gatewayLayer, makeHarness } = makeHarnessLayer(baseThreads, [], {
@@ -3842,6 +3956,46 @@ describe("AgentGateway", () => {
       }
     }).pipe(Effect.provide(gatewayLayer));
   });
+  for (const [parentMode, explicit, expected] of [
+    [true, undefined, true],
+    [false, undefined, false],
+    [true, false, false],
+    [false, true, true],
+  ] as const) {
+    it.effect(
+      `child trapFastMode: parent ${parentMode}, explicit ${explicit} -> ${expected}`,
+      () => {
+        const { gatewayLayer, makeHarness } = makeHarnessLayer([
+          makeThreadShell("thread-parent", { trapFastMode: parentMode }),
+        ]);
+        return Effect.gen(function* () {
+          const harness = yield* makeHarness;
+          const response = yield* harness.callTool({
+            token: "token-parent",
+            name: "synara_create_thread",
+            args: {
+              requestId: `fast-${parentMode}-${explicit}`,
+              prompt: "child",
+              provider: "codex",
+              ...(explicit !== undefined ? { trapFastMode: explicit } : {}),
+            },
+          });
+          assert.isFalse(isToolError(response.result), toolErrorText(response.result));
+          const create = harness.dispatched.find((command) => command.type === "thread.create");
+          const meta = harness.dispatched.find(
+            (command) =>
+              command.type === "thread.meta.update" &&
+              create?.type === "thread.create" &&
+              command.threadId === create.threadId,
+          );
+          // The child's own flag is set once; nothing targets the parent.
+          assert.equal(meta?.type === "thread.meta.update" ? meta.trapFastMode : false, expected);
+          const turn = harness.dispatched.find((command) => command.type === "thread.turn.start");
+          assert.equal(turn?.type === "thread.turn.start" ? turn.trapFastMode : null, expected);
+        }).pipe(Effect.provide(gatewayLayer));
+      },
+    );
+  }
   for (const batch of [false, true]) {
     it.effect(
       `persists creator-only completion opt-in for ${batch ? "batch" : "single"} creation`,

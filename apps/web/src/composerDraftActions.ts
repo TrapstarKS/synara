@@ -149,6 +149,7 @@ export const createComposerDraftStoreState =
     stickyModelSelectionByProvider: {},
     stickyActiveProvider: null,
     stickyRuntimeMode: null,
+    stickyOrchestraWorker: null,
     getDraftThreadByProjectId: (projectId, entryPoint = "chat") => {
       if (projectId.length === 0) {
         return null;
@@ -588,6 +589,13 @@ export const createComposerDraftStoreState =
         state.stickyRuntimeMode === runtimeMode ? state : { stickyRuntimeMode: runtimeMode },
       );
     },
+    setStickyOrchestraWorker: (worker) => {
+      set((state) =>
+        Equal.equals(state.stickyOrchestraWorker, worker)
+          ? state
+          : { stickyOrchestraWorker: worker },
+      );
+    },
     applySharedNewThreadDefaults: (defaults) => {
       const nextStickyMap = sanitizeStickyModelSelectionMap(defaults.modelSelectionByProvider);
       set((state) => {
@@ -605,7 +613,16 @@ export const createComposerDraftStoreState =
         ) as ProviderInstanceId[];
         const activeProviderChanged = state.stickyActiveProvider !== defaults.activeProvider;
         const runtimeModeChanged = state.stickyRuntimeMode !== defaults.runtimeMode;
-        if (changedKeys.length === 0 && !activeProviderChanged && !runtimeModeChanged) {
+        const orchestraWorkerChanged = !Equal.equals(
+          state.stickyOrchestraWorker,
+          defaults.orchestraWorker,
+        );
+        if (
+          changedKeys.length === 0 &&
+          !activeProviderChanged &&
+          !runtimeModeChanged &&
+          !orchestraWorkerChanged
+        ) {
           return state;
         }
 
@@ -647,15 +664,22 @@ export const createComposerDraftStoreState =
             draftsByThreadId[threadId] = nextDraft;
             draftsChanged = true;
           }
+          let nextDraftThread = draftThread;
           if (
             runtimeModeChanged &&
             defaults.runtimeMode !== null &&
             draftThread.runtimeMode !== defaults.runtimeMode
           ) {
-            draftThreadsByThreadId[threadId] = {
-              ...draftThread,
-              runtimeMode: defaults.runtimeMode,
-            };
+            nextDraftThread = { ...nextDraftThread, runtimeMode: defaults.runtimeMode };
+          }
+          if (
+            orchestraWorkerChanged &&
+            !Equal.equals(draftThread.orchestraWorker ?? null, defaults.orchestraWorker)
+          ) {
+            nextDraftThread = { ...nextDraftThread, orchestraWorker: defaults.orchestraWorker };
+          }
+          if (nextDraftThread !== draftThread) {
+            draftThreadsByThreadId[threadId] = nextDraftThread;
             draftThreadsChanged = true;
           }
         }
@@ -663,6 +687,7 @@ export const createComposerDraftStoreState =
           stickyModelSelectionByProvider: nextStickyMap,
           stickyActiveProvider: defaults.activeProvider,
           stickyRuntimeMode: defaults.runtimeMode,
+          stickyOrchestraWorker: defaults.orchestraWorker,
           ...(draftsChanged ? { draftsByThreadId } : {}),
           ...(draftThreadsChanged ? { draftThreadsByThreadId } : {}),
         };

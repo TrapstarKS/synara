@@ -26,6 +26,7 @@ import {
   deriveSelectedContextWindowSnapshot,
 } from "../../lib/contextWindow";
 import { ComposerModelPicker } from "./ComposerModelPicker";
+import { orchestraWorkerTargetIssue } from "./ComposerModelPicker.logic";
 import { type ProviderModelPickerInstance } from "./ProviderModelPicker";
 
 const THREAD_ID = ThreadId.makeUnsafe("thread-composer-model-picker");
@@ -1041,6 +1042,109 @@ describe("Claude composer budget suffix", () => {
       await screen.unmount();
     },
   );
+
+  describe("worker variant", () => {
+    const AGY_MODEL = "gemini-3-pro" as ModelSlug;
+
+    async function mountWorkerPicker(props: {
+      workerOff?: boolean;
+      onProviderModelChange?: React.ComponentProps<
+        typeof ComposerModelPicker
+      >["onProviderModelChange"];
+      onWorkerOff?: () => void;
+      workerTargetIssue?: (provider: ProviderKind) => string | null;
+    }) {
+      const screen = await render(
+        <ComposerModelPicker
+          variant="worker"
+          workerOff={props.workerOff ?? false}
+          onWorkerOff={props.onWorkerOff ?? vi.fn()}
+          {...(props.workerTargetIssue ? { workerTargetIssue: props.workerTargetIssue } : {})}
+          provider="codex"
+          model={GPT_5_5}
+          lockedProvider={null}
+          providers={[
+            readyProvider("codex"),
+            readyProvider("claudeAgent"),
+            readyProvider("antigravity"),
+          ]}
+          modelOptionsByProvider={{
+            ...MODEL_OPTIONS_BY_PROVIDER,
+            antigravity: [{ slug: AGY_MODEL, name: "Gemini 3 Pro" }],
+          }}
+          onProviderModelChange={props.onProviderModelChange ?? vi.fn()}
+          threadId={THREAD_ID}
+          modelOptions={{ reasoningEffort: "medium" }}
+          prompt=""
+          onPromptChange={vi.fn()}
+        />,
+      );
+      const trigger = page.getByRole("button", { name: "Change Orchestra worker" });
+      await trigger.click();
+      return { screen, trigger };
+    }
+
+    it("worker variant selects provider, model and effort", async () => {
+      const onProviderModelChange = vi.fn();
+      const { screen, trigger } = await mountWorkerPicker({ onProviderModelChange });
+      try {
+        expect(trigger.element().textContent).toMatch(/^Worker/u);
+        // The thread's footer trait rows (effort slider/menu) are not part of the worker panel.
+        expect(page.getByRole("slider").elements()).toHaveLength(0);
+        await page.getByRole("menuitem", { name: /GPT-5\.4/u }).hover();
+        await page.getByRole("menuitemradio", { name: /^High/u }).click();
+        expect(onProviderModelChange).toHaveBeenCalledWith("codex", GPT_5_4, {
+          modelOptions: { reasoningEffort: "high" },
+          instanceId: "codex",
+        });
+
+        await trigger.click();
+        await page.getByRole("tab", { name: "Claude" }).click();
+        await page.getByRole("menuitem", { name: /Claude Sonnet/u }).click();
+        expect(onProviderModelChange).toHaveBeenLastCalledWith("claudeAgent", SONNET, {
+          instanceId: "claudeAgent",
+        });
+      } finally {
+        await screen.unmount();
+      }
+    });
+
+    it("worker variant offers Off", async () => {
+      const onWorkerOff = vi.fn();
+      const { screen, trigger } = await mountWorkerPicker({ workerOff: true, onWorkerOff });
+      try {
+        expect(trigger.element().textContent).toBe("WorkerOff");
+        // "Off" marks no model row as the current worker.
+        await expect
+          .element(page.getByRole("menuitem", { name: /GPT-5\.5/u }))
+          .not.toHaveAttribute("aria-current", "true");
+        const off = page.getByRole("menuitem", { name: /^Off/u });
+        await expect.element(off).toHaveAttribute("aria-current", "true");
+        await off.click();
+        expect(onWorkerOff).toHaveBeenCalledTimes(1);
+      } finally {
+        await screen.unmount();
+      }
+    });
+
+    it("incompatible worker targets are disabled with a reason", async () => {
+      const onProviderModelChange = vi.fn();
+      const { screen } = await mountWorkerPicker({
+        onProviderModelChange,
+        workerTargetIssue: (provider) => orchestraWorkerTargetIssue("approval-required", provider),
+      });
+      try {
+        await page.getByRole("tab", { name: "Antigravity" }).click();
+        const row = page.getByRole("menuitem", { name: /Gemini 3 Pro/u });
+        await expect.element(row).toHaveAttribute("aria-disabled", "true");
+        await expect.element(row).toHaveTextContent(/Needs Full access/u);
+        row.element().dispatchEvent(new MouseEvent("click", { bubbles: true }));
+        expect(onProviderModelChange).not.toHaveBeenCalled();
+      } finally {
+        await screen.unmount();
+      }
+    });
+  });
 });
 
 describe("Claude Auto trigger", () => {

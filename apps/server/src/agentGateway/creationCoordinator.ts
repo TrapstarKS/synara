@@ -5,6 +5,8 @@ import { join } from "node:path";
 import {
   CommandId,
   EventId,
+  ORCHESTRA_MAX_ACTIVE_WORKERS,
+  ORCHESTRA_MAX_DELEGATIONS_PER_USER_TURN,
   ProjectId,
   ThreadId,
   TurnId,
@@ -24,6 +26,7 @@ import { WORKTREE_BRANCH_PREFIX } from "@synara/shared/git";
 import { parseGitHubRepositoryNameWithOwnerFromPullRequestUrl } from "@synara/shared/githubRepository";
 import {
   autoRuntimeModeSelectionIssue,
+  orchestraWorkerRuntimeMode,
   providerSupportsDelegatedRuntimeMode,
   runtimeModeEscalatesPrivilege,
 } from "@synara/shared/runtimeMode";
@@ -38,8 +41,13 @@ import { runWorktreeSetupScript } from "../worktreeSetup.ts";
 import {
   type AgentGatewayOperationRecord,
   type AgentGatewayOperationRepositoryShape,
+  type ReserveAgentGatewayOperationResult,
   isTerminalAgentGatewayOperationStatus,
 } from "./Services/AgentGatewayOperationRepository.ts";
+import {
+  TRAPFAST_MAX_CONCURRENT_WORKERS,
+  type TrapFastWorkerSlotsShape,
+} from "./Services/TrapFastWorkerSlots.ts";
 import type {
   ExternalMcpRepositoryShape,
   ExternalMcpOperationRecord,
@@ -51,11 +59,13 @@ import {
   makeAgentCreationIds,
   stableGatewayDigest,
 } from "./creationUtils.ts";
+import { renderOrchestraWorkerPrompt } from "./orchestraInstructions.ts";
 import { mcpToolResultError, mcpToolResultJson, type McpToolCallResult } from "./protocol.ts";
 import {
   AgentGatewayTargetError,
   resolveAgentGatewayTarget,
   type ClaudeAutoPoolProbe,
+  resolveOrchestraWorkerTarget,
   type AgentGatewayProviderAvailability,
 } from "./targetResolver.ts";
 import { ToolInputError, errorText } from "./toolInput.ts";
@@ -72,6 +82,41 @@ function interactionModeForGatewayTarget(target: ModelSelection): ProviderIntera
     return "plan";
   }
   return "default";
+}
+
+/** An Orchestra worker uses its target's default mode, but never leaves a planning parent. */
+function orchestraWorkerInteractionMode(
+  target: ModelSelection,
+  parentInteractionMode: ProviderInteractionMode,
+): ProviderInteractionMode {
+  return parentInteractionMode === "plan" ? "plan" : interactionModeForGatewayTarget(target);
+}
+
+/** Where an Orchestra worker runs: the orchestrator's own workspace, or a new worktree. */
+export type OrchestraDelegationIsolation = "shared" | "worktree";
+
+/**
+ * Reduce an Orchestra delegation to the brief alone. The worker target, runtime
+ * mode, project and workspace come from the orchestrator thread, so any other
+ * field the caller sent (target, history, attachments, scope) is dropped here,
+ * and completion is always awaited durably.
+ */
+function normalizeOrchestraDelegationInput(
+  input: typeof SynaraCreateThreadsInput.Type,
+  isolation: OrchestraDelegationIsolation,
+): typeof SynaraCreateThreadsInput.Type {
+  return {
+    requestId: input.requestId,
+    awaitResult: true,
+    threads: input.threads.map((spec) => ({
+      prompt: spec.prompt,
+      ...(spec.title !== undefined ? { title: spec.title } : {}),
+      // Placeholder only: the worker target is resolved from the orchestrator.
+      target: spec.target,
+      environment: isolation === "worktree" ? ("worktree" as const) : ("local" as const),
+      awaitResult: true,
+    })),
+  };
 }
 
 interface PullRequestSelector {
@@ -177,6 +222,11 @@ interface CreationCoordinatorDependencies {
   >;
   /** Without it, Claude Auto targets fail closed. */
   readonly claudeAutoPool?: ClaudeAutoPoolProbe;
+  /**
+   * ORQ-34: native subagents of a TrapFast orchestrator. Without it, Orchestra
+   * workers alone fill the shared TrapFast cap.
+   */
+  readonly trapFastWorkerSlots?: Pick<TrapFastWorkerSlotsShape, "nativeSlots">;
   readonly requireThreadShell: (
     threadId: string,
   ) => Effect.Effect<OrchestrationThreadShell, ToolInputError>;
@@ -228,12 +278,39 @@ export type GatewayCreationContext =
       readonly recordWorker: (threadId: ThreadId) => Effect.Effect<void, Error>;
     }
   | {
+      /**
+       * One Orchestra worker for the orchestrator's current turn. The target is
+       * the thread's selected worker (never a caller-provided one), the child
+       * receives only the brief, inherits the parent's runtime mode and is
+       * always awaited.
+       */
+      readonly kind: "orchestra-delegation";
+      readonly callerThreadId: string;
+      readonly callerTurnId: string;
+      readonly isolation: OrchestraDelegationIsolation;
+      readonly assertAuthority: () => Effect.Effect<void, GatewayToolError>;
+      readonly prepareWait: () => Effect.Effect<PinnedWaitScope, unknown>;
+    }
+  | {
       readonly kind: "external-client";
       readonly integrationId: string;
       readonly allowedProjectIds: ReadonlySet<string>;
       readonly capabilities: ReadonlySet<string>;
       readonly assertAuthority: () => Effect.Effect<void, GatewayToolError>;
     };
+
+/** Orchestra workers do their own task; refusing creation keeps delegation one level deep. */
+export const assertNotOrchestraWorker = (thread: {
+  readonly orchestraRole?: "worker" | null | undefined;
+}): Effect.Effect<void, GatewayToolError> =>
+  thread.orchestraRole === "worker"
+    ? Effect.fail(
+        new GatewayToolError(
+          "capability_denied",
+          "Orchestra workers cannot create threads or delegate. Do the task yourself and report blockers.",
+        ),
+      )
+    : Effect.void;
 
 type CreationOperationRecord = AgentGatewayOperationRecord | ExternalMcpOperationRecord;
 
@@ -262,7 +339,8 @@ interface CreationOperationStore {
         readonly kind: "turn_creation_limit";
         readonly usedCount: number;
         readonly limit: number;
-      },
+      }
+    | Extract<ReserveAgentGatewayOperationResult, { readonly kind: "orchestra_limit" }>,
     Error
   >;
   readonly markDispatching: AgentGatewayOperationRepositoryShape["markDispatching"];
@@ -385,8 +463,23 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
       );
     });
 
-  const run = (input: typeof SynaraCreateThreadsInput.Type, context: GatewayCreationContext) => {
+  const run = (
+    requestedInput: typeof SynaraCreateThreadsInput.Type,
+    context: GatewayCreationContext,
+  ) => {
+    const isOrchestra = context.kind === "orchestra-delegation";
+    const input = isOrchestra
+      ? normalizeOrchestraDelegationInput(requestedInput, context.isolation)
+      : requestedInput;
     return Effect.gen(function* () {
+      if (isOrchestra && input.threads.length !== 1) {
+        return yield* Effect.fail(
+          new GatewayToolError(
+            "creation_limit_exceeded",
+            "Orchestra delegation creates exactly one worker per request.",
+          ),
+        );
+      }
       if (context.kind === "provider-session" && context.callerTurnId === null) {
         return yield* Effect.fail(
           new GatewayToolError(
@@ -404,7 +497,8 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
         );
       }
       if (
-        (context.kind !== "provider-session" || context.remoteCaller) &&
+        ((context.kind !== "provider-session" && context.kind !== "orchestra-delegation") ||
+          (context.kind === "provider-session" && context.remoteCaller)) &&
         (input.resumeCreatorOnComplete ||
           input.awaitResult === true ||
           input.threads.some((spec) => spec.notifyCreatorOnComplete || spec.awaitResult))
@@ -421,7 +515,9 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
       const hasAwaitedTargets = input.threads.some(shouldAwait);
       if (
         hasAwaitedTargets &&
-        (context.kind !== "provider-session" || !context.prepareWait || !awaitedDispatch)
+        ((context.kind !== "provider-session" && context.kind !== "orchestra-delegation") ||
+          !context.prepareWait ||
+          !awaitedDispatch)
       ) {
         return yield* Effect.fail(
           new GatewayToolError(
@@ -431,11 +527,12 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
         );
       }
       const waitScope =
-        hasAwaitedTargets && context.kind === "provider-session"
+        hasAwaitedTargets &&
+        (context.kind === "provider-session" || context.kind === "orchestra-delegation")
           ? yield* context.prepareWait!()
           : null;
       const callerTurnId =
-        context.kind === "provider-session"
+        context.kind === "provider-session" || context.kind === "orchestra-delegation"
           ? context.callerTurnId!
           : context.kind === "hub-work"
             ? `hub-work:${context.workItemId}`
@@ -444,7 +541,9 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
         context.kind === "provider-session" && context.remoteCaller
           ? context.remoteCaller
           : context.kind !== "external-client"
-            ? yield* requireThreadShell(context.callerThreadId)
+            ? yield* requireThreadShell(context.callerThreadId).pipe(
+                Effect.tap(assertNotOrchestraWorker),
+              )
             : null;
       const operationId = `gateway:create:${stableGatewayDigest({
         principalKind: context.kind,
@@ -459,11 +558,40 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
         {
           ...input,
           threads: input.threads.map(
-            ({ taskKey: _taskKey, routingReason: _routingReason, ...spec }) => spec,
+            ({ taskKey: _taskKey, routingReason: _routingReason, ...spec }) => {
+              if (!isOrchestra) return spec;
+              // The worker target is the orchestrator's selection, not part of the
+              // request identity: a replay returns the same child either way.
+              const { target: _target, ...orchestraSpec } = spec;
+              return orchestraSpec;
+            },
           ),
         },
         64,
       );
+      // ORQ-34: with TrapFast on, the orchestrator's native subagents and its
+      // Orchestra workers share one cap; read the native half at reservation.
+      const trapFastOrchestratorId =
+        context.kind === "orchestra-delegation" &&
+        caller !== null &&
+        "trapFastMode" in caller &&
+        caller.trapFastMode === true
+          ? context.callerThreadId
+          : null;
+      const trapFastOrchestrator = trapFastOrchestratorId !== null;
+      let reservedNativeSlots = 0;
+      const orchestraMaxActiveWorkers = () => {
+        if (trapFastOrchestratorId === null) return ORCHESTRA_MAX_ACTIVE_WORKERS;
+        reservedNativeSlots =
+          dependencies.trapFastWorkerSlots?.nativeSlots(trapFastOrchestratorId) ?? 0;
+        return Math.max(
+          0,
+          Math.min(
+            ORCHESTRA_MAX_ACTIVE_WORKERS,
+            TRAPFAST_MAX_CONCURRENT_WORKERS - reservedNativeSlots,
+          ),
+        );
+      };
       const externalOperationRepository =
         context.kind === "external-client" ? externalMcpRepository : undefined;
       if (context.kind === "external-client" && externalOperationRepository === undefined) {
@@ -482,7 +610,9 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
                   callerThreadId: context.callerThreadId,
                   callerTurnId: callerTurnId!,
                   operationKind: "create_threads",
-                  ...(context.kind === "provider-session" ? { requestId: input.requestId } : {}),
+                  ...(context.kind === "provider-session" || context.kind === "orchestra-delegation"
+                    ? { requestId: input.requestId }
+                    : {}),
                 }),
               getById: operationRepository.getById,
               reserve: (reservation) =>
@@ -491,7 +621,16 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
                   callerThreadId: context.callerThreadId,
                   callerTurnId: callerTurnId!,
                   operationKind: "create_threads",
-                  allowAdditionalPlans: context.kind === "provider-session",
+                  allowAdditionalPlans:
+                    context.kind === "provider-session" || context.kind === "orchestra-delegation",
+                  ...(isOrchestra
+                    ? {
+                        orchestraLimits: {
+                          maxActiveWorkers: orchestraMaxActiveWorkers(),
+                          maxDelegationsPerUserTurn: ORCHESTRA_MAX_DELEGATIONS_PER_USER_TURN,
+                        },
+                      }
+                    : {}),
                 }),
               markDispatching: operationRepository.markDispatching,
               recordWorktreeCreated: operationRepository.recordWorktreeCreated,
@@ -647,7 +786,9 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
               }),
             ),
           );
-          const providerAvailability = providerAvailabilities.get(spec.target.provider);
+          const orchestrator = isOrchestra && caller && "id" in caller ? caller : null;
+          const requestedTarget = orchestrator?.orchestraWorker ?? spec.target;
+          const providerAvailability = providerAvailabilities.get(requestedTarget.provider);
           const resolveTarget = (requested: ModelSelection) =>
             resolveAgentGatewayTarget({
               target: inheritCodexInstance({
@@ -666,6 +807,7 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
           // resolved model does not advertise is dropped silently. A child never
           // copies its parent's window: only the Codex instance is inherited.
           const hubWindow =
+            !orchestrator &&
             spec.target.provider === "claudeAgent" &&
             spec.target.options?.autoCompactWindow === undefined &&
             context.kind !== "external-client" &&
@@ -673,8 +815,19 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
             resolveHubWorkerAutoCompactWindow
               ? yield* resolveHubWorkerAutoCompactWindow(context.callerThreadId)
               : undefined;
-          const target =
-            hubWindow !== undefined && spec.target.provider === "claudeAgent"
+          const target = orchestrator
+            ? yield* resolveOrchestraWorkerTarget({
+                thread: {
+                  orchestraWorker: orchestrator.orchestraWorker ?? null,
+                  runtimeMode: orchestrator.runtimeMode,
+                },
+                discovery: providerDiscovery,
+                ...(providerAvailability !== undefined
+                  ? { availability: providerAvailability }
+                  : {}),
+                cwd: project.workspaceRoot,
+              })
+            : hubWindow !== undefined && spec.target.provider === "claudeAgent"
               ? yield* resolveTarget({
                   ...spec.target,
                   options: { ...spec.target.options, autoCompactWindow: hubWindow },
@@ -688,8 +841,16 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
                   capabilities: context.capabilities,
                 })
               : null;
+          // A shared Orchestra worker runs in the orchestrator's own checkout. In a
+          // worktree it reuses that worktree without owning it, so neither
+          // compensation nor archiving the worker can remove it.
+          const sharedWorktree =
+            orchestrator && spec.environment !== "worktree" && callerIsolatedInWorktree
+              ? { branch: orchestrator.branch, worktreePath: orchestrator.worktreePath }
+              : null;
           const environment =
             externalPolicy?.environment ??
+            (sharedWorktree ? "worktree" : undefined) ??
             spec.environment ??
             (callerIsolatedInWorktree ? "worktree" : "local");
           if (environment === "local" && callerIsolatedInWorktree) {
@@ -718,6 +879,7 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
               : undefined;
           const runtimeMode =
             externalPolicy?.runtimeMode ??
+            (orchestrator ? orchestraWorkerRuntimeMode(orchestrator.runtimeMode) : undefined) ??
             spec.runtimeMode ??
             hubWorkerRuntimeMode ??
             compatibleInheritedRuntimeMode ??
@@ -745,6 +907,21 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
               ),
             );
           }
+          const orchestraAutoIssue = orchestrator
+            ? autoRuntimeModeSelectionIssue({ runtimeMode, modelSelection: target })
+            : null;
+          if (orchestraAutoIssue !== null) {
+            return yield* Effect.fail(
+              new GatewayToolError(
+                "runtime_mode_unavailable",
+                `${orchestraAutoIssue} Report this to the user; do not delegate to a different provider or model.`,
+                { provider: target.provider, instanceId: target.instanceId, runtimeMode },
+              ),
+            );
+          }
+          const interactionMode = orchestrator
+            ? orchestraWorkerInteractionMode(target, orchestrator.interactionMode)
+            : interactionModeForGatewayTarget(target);
           if (spec.enableComputerControl === true) {
             if (context.kind !== "external-client") {
               return yield* Effect.fail(
@@ -766,7 +943,7 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
           let worktreeRef: string | null = null;
           let copyChangesFrom: string | null = null;
           let plannedWorktreePath: string | null = null;
-          if (environment === "worktree") {
+          if (environment === "worktree" && sharedWorktree === null) {
             if (spec.baseRef && spec.baseBranch && spec.baseRef !== spec.baseBranch) {
               return yield* Effect.fail(
                 new ToolInputError("baseRef and its deprecated baseBranch alias must match."),
@@ -854,6 +1031,12 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
             target,
             environment,
             runtimeMode,
+            // Copied once at creation: explicit wins, later parent changes do not propagate.
+            trapFastMode:
+              spec.trapFastMode ??
+              (caller && "trapFastMode" in caller ? caller.trapFastMode === true : false),
+            interactionMode,
+            sharedWorktree,
             title,
             projectScripts: project.scripts,
             worktreeRef,
@@ -862,7 +1045,7 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
             // resolve to the same branch, and recovery reclaims it by name.
             // The 8-hex-digit token keeps it a temporary synara/* branch.
             newBranch:
-              environment === "worktree"
+              environment === "worktree" && sharedWorktree === null
                 ? `${WORKTREE_BRANCH_PREFIX}/${stableGatewayDigest({ operationId, index, resource: "worktree-branch" }, 8)}`
                 : null,
             plannedWorktreePath,
@@ -1127,10 +1310,15 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
                   index: entry.index,
                   notifyCreatorOnComplete: entry.spec.notifyCreatorOnComplete === true,
                   ...(shouldAwait(entry.spec) ? { awaitResult: true } : {}),
+                  // Marks Orchestra workers for the ceilings counted in reserve.
+                  ...(isOrchestra ? { orchestraRole: "worker" } : {}),
                   projectId: entry.projectId,
                   workspaceRoot: entry.workspaceRoot,
                   environment: entry.environment,
                   runtimeMode: entry.runtimeMode,
+                  ...(entry.sharedWorktree
+                    ? { sharedWorktreePath: entry.sharedWorktree.worktreePath }
+                    : {}),
                   worktreeRef: entry.worktreeRef,
                   newBranch: entry.newBranch,
                   plannedWorktreePath: entry.plannedWorktreePath,
@@ -1185,6 +1373,27 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
               new GatewayToolError(
                 "concurrency_limited",
                 `This integration already has ${reservation.activeCount} active externally created tasks/operations (limit ${reservation.limit}).`,
+              ),
+            );
+          }
+          if (reservation.kind === "orchestra_limit") {
+            return yield* Effect.fail(
+              new GatewayToolError(
+                reservation.reason === "active_workers"
+                  ? "concurrency_limited"
+                  : "creation_limit_exceeded",
+                `Orchestra limit reached (${reservation.activeCount} running / ${reservation.delegatedCount} this request).${
+                  reservation.reason === "active_workers" && reservedNativeSlots > 0
+                    ? ` TrapFast mode counts your ${reservedNativeSlots} running subagent(s) toward the same cap of ${TRAPFAST_MAX_CONCURRENT_WORKERS}.`
+                    : ""
+                } Integrate results or do the work yourself.`,
+                {
+                  activeCount: reservation.activeCount,
+                  ...(trapFastOrchestrator ? { nativeSubagentCount: reservedNativeSlots } : {}),
+                  delegatedCount: reservation.delegatedCount,
+                  maxActiveWorkers: reservation.maxActiveWorkers,
+                  maxDelegationsPerUserTurn: reservation.maxDelegationsPerUserTurn,
+                },
               ),
             );
           }
@@ -1276,10 +1485,10 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
               (entry) =>
                 Effect.gen(function* () {
                   yield* context.assertAuthority();
-                  let branch: string | null = null;
-                  let worktreePath: string | null = null;
+                  let branch: string | null = entry.sharedWorktree?.branch ?? null;
+                  let worktreePath: string | null = entry.sharedWorktree?.worktreePath ?? null;
                   let associatedWorktreeRef: string | null = null;
-                  if (entry.environment === "worktree") {
+                  if (entry.environment === "worktree" && entry.sharedWorktree === null) {
                     const { created, trackedWorktree } = yield* Effect.uninterruptible(
                       Effect.gen(function* () {
                         const created = yield* git.createDetachedWorktree({
@@ -1344,7 +1553,7 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
                     associatedWorktreeRef = created.worktree.ref;
                   }
 
-                  const interactionMode = interactionModeForGatewayTarget(entry.target);
+                  const interactionMode = entry.interactionMode;
                   yield* context.assertAuthority();
                   // Remote caller roles were checked by their owning server. Their replay
                   // identity is not a local thread and must not resolve against this DB.
@@ -1377,24 +1586,21 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
                       !(context.kind === "provider-session" && context.remoteCaller)
                         ? {
                             sourceThreadId: ThreadId.makeUnsafe(context.callerThreadId),
-                            ...((
-                              context.kind === "provider-session"
-                                ? callerTurnId
-                                : context.sourceTurnId
-                            )
+                            ...((context.kind === "hub-work" ? context.sourceTurnId : callerTurnId)
                               ? {
                                   sourceTurnId: TurnId.makeUnsafe(
-                                    (context.kind === "provider-session"
-                                      ? callerTurnId
-                                      : context.sourceTurnId)!,
+                                    (context.kind === "hub-work"
+                                      ? context.sourceTurnId
+                                      : callerTurnId)!,
                                   ),
                                 }
                               : {}),
                           }
                         : {}),
+                      ...(isOrchestra ? { orchestraRole: "worker" as const } : {}),
                       gatewayOperationId: operationId,
                       gatewayOperationIndex: entry.index,
-                      ...(worktreePath !== null
+                      ...(worktreePath !== null && entry.sharedWorktree === null
                         ? {
                             associatedWorktreePath: worktreePath,
                             associatedWorktreeBranch: branch,
@@ -1408,6 +1614,14 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
                       Effect.uninterruptible,
                     );
 
+                  if (entry.trapFastMode) {
+                    yield* orchestrationEngine.dispatch({
+                      type: "thread.meta.update",
+                      commandId: entry.ids.trapFastModeCommandId,
+                      threadId: entry.ids.threadId,
+                      trapFastMode: true,
+                    });
+                  }
                   yield* context.assertAuthority();
                   const attachments =
                     context.kind === "hub-work"
@@ -1421,7 +1635,9 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
                     message: {
                       messageId: entry.ids.messageId,
                       role: "user",
-                      text: entry.spec.prompt,
+                      text: isOrchestra
+                        ? renderOrchestraWorkerPrompt(entry.spec.prompt)
+                        : entry.spec.prompt,
                       attachments,
                     },
                     modelSelection: entry.target,
@@ -1429,6 +1645,7 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
                     dispatchOrigin: "agent",
                     runtimeMode: entry.runtimeMode,
                     interactionMode,
+                    trapFastMode: entry.trapFastMode,
                     ...(entry.spec.enableComputerControl === true
                       ? {
                           enableComputerControl: true,

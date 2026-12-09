@@ -389,6 +389,23 @@ export function summarizeWaitThreadText(text: string | null | undefined): {
   };
 }
 
+const utf8Encoder = new TextEncoder();
+
+/**
+ * ORQ-25 (D-ORQ-3): an Orchestra worker's final response is kept up to `maxBytes`
+ * UTF-8 bytes, never splitting a code point, instead of the 2,000-character wait
+ * summary. No marker is appended: `formatOrchestraResults` cuts the rendered
+ * delivery to the same budget and points at synara_read_thread.
+ */
+export function summarizeOrchestraWorkerText(
+  text: string | null | undefined,
+  maxBytes: number,
+): { readonly summary: string | null; readonly truncated: boolean } {
+  if (text === null || text === undefined) return { summary: null, truncated: false };
+  const { read } = utf8Encoder.encodeInto(text, new Uint8Array(Math.max(0, maxBytes)));
+  return { summary: text.slice(0, read), truncated: read < text.length };
+}
+
 /**
  * Page a thread's messages newest-first. `cursor` is the opaque value returned
  * by the previous page; the first call omits it and gets the tail of the

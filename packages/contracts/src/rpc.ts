@@ -176,6 +176,18 @@ import {
   ExternalMcpRevokeIntegrationInput,
 } from "./externalMcp";
 import {
+  DecisionsCheckResolverResult,
+  DecisionsListRequestsInput,
+  DecisionsListRequestsResult,
+  DecisionsListResolversResult,
+  DecisionsRemoveResolverResult,
+  DecisionsResolveInput,
+  DecisionsResolveResult,
+  DecisionsResolverIdInput,
+  DecisionsSaveResolverInput,
+  DecisionsSaveResolverResult,
+} from "./decision";
+import {
   McpConnector,
   McpConnectorConnectInput,
   McpConnectorConnectResult,
@@ -3028,6 +3040,55 @@ const WsAccountHostsFeatureRpcGroup = RpcGroup.make(
   WsHostsConnectRpc,
   WsHostsDisconnectRpc,
   WsHostsListConnectionsRpc,
+);
+
+export const WsDecisionsListResolversRpc = Rpc.make(WS_METHODS.decisionsListResolvers, {
+  payload: Schema.Struct({}),
+  success: DecisionsListResolversResult,
+  error: WsRpcError,
+});
+
+export const WsDecisionsSaveResolverRpc = Rpc.make(WS_METHODS.decisionsSaveResolver, {
+  payload: DecisionsSaveResolverInput,
+  success: DecisionsSaveResolverResult,
+  error: WsRpcError,
+});
+
+export const WsDecisionsCheckResolverRpc = Rpc.make(WS_METHODS.decisionsCheckResolver, {
+  payload: DecisionsResolverIdInput,
+  success: DecisionsCheckResolverResult,
+  error: WsRpcError,
+});
+
+export const WsDecisionsRemoveResolverRpc = Rpc.make(WS_METHODS.decisionsRemoveResolver, {
+  payload: DecisionsResolverIdInput,
+  success: DecisionsRemoveResolverResult,
+  error: WsRpcError,
+});
+
+export const WsDecisionsListRequestsRpc = Rpc.make(WS_METHODS.decisionsListRequests, {
+  payload: DecisionsListRequestsInput,
+  success: DecisionsListRequestsResult,
+  error: WsRpcError,
+});
+
+// Failures carry a `DecisionRpcErrorCode` in `code` (`invalid_answer` when the
+// value does not fit the decision's spec).
+export const WsDecisionsResolveRpc = Rpc.make(WS_METHODS.decisionsResolve, {
+  payload: DecisionsResolveInput,
+  success: DecisionsResolveResult,
+  error: WsRpcError,
+});
+
+// Decision RPCs live in a satellite group, like the project-agent ones, to keep
+// WsFeatureRpcGroup under the declaration emit limit.
+export const WsDecisionRpcGroup = RpcGroup.make(
+  WsDecisionsListResolversRpc,
+  WsDecisionsSaveResolverRpc,
+  WsDecisionsCheckResolverRpc,
+  WsDecisionsRemoveResolverRpc,
+  WsDecisionsListRequestsRpc,
+  WsDecisionsResolveRpc,
 );
 
 // Project-agent RPCs live in a satellite group: folding them into

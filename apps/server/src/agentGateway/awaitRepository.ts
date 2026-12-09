@@ -38,6 +38,8 @@ export const waitPrecondition = (row: GatewayWaitRow) => ({
 export interface GatewayWaitTarget {
   readonly pin: PinnedThreadTarget;
   readonly result: SynaraWaitedThreadResult | null;
+  /** ORQ-24: the result already reached the caller inline; the continuation skips it. */
+  readonly deliveredInline?: true;
 }
 
 export interface PinnedWaitScope {
@@ -69,6 +71,7 @@ const PinnedWaitTarget = Schema.Struct({
     messageId: Schema.NullOr(Schema.String.check(Schema.isNonEmpty())),
   }).check(Schema.makeFilter((pin) => pin.runId !== null || pin.messageId !== null)),
   result: Schema.NullOr(SynaraWaitedThreadResult),
+  deliveredInline: Schema.optionalKey(Schema.Literal(true)),
 });
 const PinnedWaitTargets = Schema.Array(PinnedWaitTarget).check(
   Schema.isMaxLength(SYNARA_GATEWAY_MAX_THREADS_PER_OPERATION),
@@ -344,6 +347,41 @@ export const makeAwaitRepository = Effect.gen(function* () {
         return { row: yield* getById(waitId), won: updated.length > 0 };
       }),
     );
+  /**
+   * ORQ-24: claims one target's result for inline delivery to the still-active
+   * caller turn. The CAS on the waiting row's exact targets (HUB-33) is the
+   * single owner switch: once this wins, the continuation skips the target; once
+   * the continuation froze the row (dispatching), this loses and returns false.
+   * A replay of an already claimed target returns true again.
+   */
+  const claimInlineDelivery = (input: {
+    readonly callerThreadId: string;
+    readonly callerTurnId: string;
+    readonly threadId: string;
+    readonly result: SynaraWaitedThreadResult;
+  }) =>
+    sql.withTransaction(
+      Effect.gen(function* () {
+        const row = yield* getByScope(input.callerThreadId, input.callerTurnId);
+        if (!row) return false;
+        const targets = yield* decodeStoredTargets(row.targetsJson);
+        const index = targets.findIndex((target) => target.pin.threadId === input.threadId);
+        if (index < 0) return false;
+        if (targets[index]!.deliveredInline) return true;
+        if (row.state !== "waiting" || row.dispatchJson !== null) return false;
+        const next = targets.map((target, position) =>
+          position === index
+            ? { pin: target.pin, result: input.result, deliveredInline: true as const }
+            : target,
+        );
+        const claimed = yield* sql<{ waitId: string }>`UPDATE agent_gateway_waits
+          SET targets_json = ${JSON.stringify(next)}
+          WHERE wait_id = ${row.waitId} AND state = 'waiting' AND dispatch_json IS NULL
+            AND targets_json = ${row.targetsJson}
+          RETURNING wait_id AS "waitId"`;
+        return claimed.length > 0;
+      }),
+    );
   const settle = (waitId: string, state: "dispatched" | "cancelled", now: string) =>
     sql`UPDATE agent_gateway_waits SET state = ${state}, settled_at = ${now}
       WHERE wait_id = ${waitId} AND state IN ('waiting', 'dispatching')`.pipe(Effect.asVoid);
@@ -429,6 +467,7 @@ export const makeAwaitRepository = Effect.gen(function* () {
     appendTargets,
     saveTargets,
     prepareDispatch,
+    claimInlineDelivery,
     settle,
     recordDeliveryFailure,
     cancel,

@@ -1137,5 +1137,12 @@
   "remoteFollowUpUncertain": "无法确认另一台电脑是否已收到这条消息。重新连接后按“发送”进行检查，消息不会重复发送。",
   "coordinationChildBlockedBadge": "子线程受阻",
   "coordinationChildNeedsApproval": "子线程受阻：{{title}} 需要批准",
-  "coordinationChildNeedsAnswer": "子线程受阻：{{title}} 需要回答"
+  "coordinationChildNeedsAnswer": "子线程受阻：{{title}} 需要回答",
+  "orchestraWorker_label": "执行者",
+  "orchestraWorker_off": "关闭",
+  "orchestraWorker_offDescription": "无执行者：此线程不委派任务",
+  "orchestraWorker_change": "更改编排执行者",
+  "orchestraWorker_needsFullAccess": "需要完全访问权限",
+  "orchestraWorker_waitingForApproval": "等待批准",
+  "orchestraWorker_unavailableInMode": "在此访问模式下不可用"
 }

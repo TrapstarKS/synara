@@ -17,6 +17,10 @@ export const SYNARA_GATEWAY_MAX_THREADS_PER_OPERATION = 20;
 export const SYNARA_GATEWAY_MAX_THREADS_PER_TURN = 20;
 export const SYNARA_GATEWAY_MAX_REQUEST_ID_LENGTH = 256;
 export const SYNARA_GATEWAY_MAX_WAIT_MS = 60_000;
+/** Orchestra (D-ORQ-5): workers running at once for one orchestrator thread. */
+export const ORCHESTRA_MAX_ACTIVE_WORKERS = 2;
+/** Orchestra (D-ORQ-5): delegations per user message; automatic continuations count. */
+export const ORCHESTRA_MAX_DELEGATIONS_PER_USER_TURN = 4;
 
 export const SynaraGatewayErrorCode = Schema.Literals([
   "caller_session_inactive",

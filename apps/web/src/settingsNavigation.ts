@@ -27,6 +27,7 @@ export const SETTINGS_SECTION_IDS = [
   "skills",
   "usage",
   "connectors",
+  "decisions",
   "integrations",
   "connections",
   "privacy",
@@ -208,6 +209,14 @@ const ALL_SETTINGS_NAV_ITEMS: readonly SettingsNavItem[] = [
     eyebrow: "Remote MCP servers",
   },
   {
+    id: "decisions",
+    group: "connections",
+    label: "settings:nav_decisions",
+    description: "settings:nav_decisionsDescription",
+    icon: "judge-gavel",
+    eyebrow: "Delegated choices",
+  },
+  {
     id: "integrations",
     group: "connections",
     label: "settings:nav_externalAgents",
@@ -354,6 +363,7 @@ const HOST_SETTINGS_SECTIONS: ReadonlySet<SettingsSectionId> = new Set([
   "skills",
   "usage",
   "connectors",
+  "decisions",
   "integrations",
 ]);
 

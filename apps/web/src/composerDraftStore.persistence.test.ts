@@ -308,6 +308,7 @@ describe("composerDraftStore persisted-state hydration", () => {
       stickyModelSelectionByProvider: {},
       stickyActiveProvider: null,
       stickyRuntimeMode: null,
+      stickyOrchestraWorker: null,
     };
 
     expect(normalizeCurrentPersistedComposerDraftStoreState(null)).toEqual(emptyState);

@@ -608,4 +608,40 @@ projectionRepositoriesLayer("Projection repositories", (it) => {
       ]);
     }),
   );
+
+  it.effect(
+    "meta update stores and clears orchestraWorker; malformed orchestra json projects as null",
+    () =>
+      Effect.gen(function* () {
+        const threads = yield* ProjectionThreadRepository;
+        const sql = yield* SqlClient.SqlClient;
+        const threadId = ThreadId.makeUnsafe("orchestra-thread");
+        const now = "2026-12-09T10:00:00.000Z";
+        yield* sql`INSERT INTO projection_threads
+        (thread_id,project_id,title,model_selection_json,created_at,updated_at)
+        VALUES (${threadId},'orchestra-project','Orchestra','{"provider":"codex","model":"gpt-5"}',${now},${now})`;
+        const original = Option.getOrThrow(yield* threads.getById({ threadId }));
+        assert.isNull(original.orchestraWorker);
+        assert.isNull(original.orchestraRole);
+
+        const worker = { provider: "claudeAgent" as const, model: "claude-opus-4-6" };
+        yield* threads.upsert({ ...original, orchestraWorker: worker, orchestraRole: "worker" });
+        const stored = Option.getOrThrow(yield* threads.getById({ threadId }));
+        assert.deepStrictEqual(stored.orchestraWorker, { ...worker, instanceId: "claudeAgent" });
+        assert.strictEqual(stored.orchestraRole, "worker");
+
+        yield* threads.upsert({ ...stored, orchestraWorker: null });
+        assert.isNull(Option.getOrThrow(yield* threads.getById({ threadId })).orchestraWorker);
+
+        yield* sql`UPDATE projection_threads
+        SET orchestra_worker_json = '{not json', orchestra_role = 'conductor'
+        WHERE thread_id = ${threadId}`;
+        const corrupted = Option.getOrThrow(yield* threads.getById({ threadId }));
+        assert.isNull(corrupted.orchestraWorker);
+        assert.isNull(corrupted.orchestraRole);
+        assert.isNull(
+          (yield* threads.listByProjectId({ projectId: original.projectId }))[0]?.orchestraWorker,
+        );
+      }),
+  );
 });

@@ -52,6 +52,7 @@ const decodeTargets = Schema.decodeUnknownEffect(
       Schema.Struct({
         pin: Pin,
         result: Schema.NullOr(Schema.Unknown),
+        deliveredInline: Schema.optionalKey(Schema.Literal(true)),
       }),
     ),
   ),

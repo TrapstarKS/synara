@@ -1,3 +1,7 @@
+import {
+  buildOrchestraOrchestratorBlock,
+  orchestraWorkerLabel,
+} from "../../agentGateway/orchestraInstructions.ts";
 import { captureCrashResumeRecord } from "../quitResume.ts";
 import { reconcileRestartStuckTurns } from "../startupTurnReconciliation.ts";
 // FILE: ProviderCommandReactor.test.ts
@@ -78,6 +82,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { AgentGatewayOperationRepositoryLive } from "../../agentGateway/Layers/AgentGatewayOperationRepository.ts";
 import { AgentGatewayOperationRepository } from "../../agentGateway/Services/AgentGatewayOperationRepository.ts";
 import { makeAgentGatewaySessionRegistry } from "../../agentGateway/Layers/AgentGatewaySessionRegistry.ts";
+import {
+  AgentGatewayCredentials,
+  type AgentGatewayCredentialsShape,
+} from "../../agentGateway/Services/AgentGatewayCredentials.ts";
 import {
   AgentGatewaySessionRegistry,
   type AgentGatewaySessionRegistryShape,
@@ -601,6 +609,8 @@ describe("ProviderCommandReactor", () => {
     readonly generateThreadTitle?: TextGenerationShape["generateThreadTitle"];
     readonly computerService?: ComputerServiceShape;
     readonly gatewaySessions?: AgentGatewaySessionRegistryShape;
+    /** Presence-only stub: the reactor checks the service exists, never calls it. */
+    readonly gatewayCredentialsAvailable?: boolean;
     readonly getClaudeCacheObservation?: NonNullable<
       ProviderServiceShape["getClaudeCacheObservation"]
     >;
@@ -1084,9 +1094,14 @@ describe("ProviderCommandReactor", () => {
           : Layer.empty,
       ),
       Layer.provideMerge(
-        input?.gatewaySessions
-          ? Layer.succeed(AgentGatewaySessionRegistry, input.gatewaySessions)
-          : Layer.empty,
+        Layer.mergeAll(
+          input?.gatewaySessions
+            ? Layer.succeed(AgentGatewaySessionRegistry, input.gatewaySessions)
+            : Layer.empty,
+          input?.gatewayCredentialsAvailable
+            ? Layer.succeed(AgentGatewayCredentials, {} as AgentGatewayCredentialsShape)
+            : Layer.empty,
+        ),
       ),
       Layer.provideMerge(
         Layer.succeed(ProviderHealth, {
@@ -13475,6 +13490,152 @@ describe("ProviderCommandReactor", () => {
     expect(harness.sendTurn).not.toHaveBeenCalled();
     expect((await readHarnessThread(harness))?.session?.lastError).toContain(
       "too long to include the persistent thread goal",
+    );
+  });
+
+  describe("orchestra block", () => {
+    const ORCHESTRA_WORKER: ModelSelection = {
+      provider: "codex",
+      model: "gpt-5.4",
+      options: { reasoningEffort: "high" },
+    };
+    const ORCHESTRA_BLOCK = buildOrchestraOrchestratorBlock(orchestraWorkerLabel(ORCHESTRA_WORKER));
+    const sentInput = (harness: Awaited<ReturnType<typeof createHarness>>, index: number) =>
+      (harness.sendTurn.mock.calls[index]?.[0] as { input?: string } | undefined)?.input ?? "";
+    const startTurn = (harness: Awaited<ReturnType<typeof createHarness>>, id: string, text = id) =>
+      Effect.runPromise(
+        harness.engine.dispatch({
+          type: "thread.turn.start",
+          commandId: CommandId.makeUnsafe(`cmd-${id}`),
+          threadId: ThreadId.makeUnsafe("thread-1"),
+          message: { messageId: asMessageId(id), role: "user", text, attachments: [] },
+          runtimeMode: "approval-required",
+          interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+          createdAt: new Date().toISOString(),
+        }),
+      );
+    const enableOrchestra = (harness: Awaited<ReturnType<typeof createHarness>>, id: string) =>
+      Effect.runPromise(
+        harness.engine.dispatch({
+          type: "thread.meta.update",
+          commandId: CommandId.makeUnsafe(`cmd-orchestra-on-${id}`),
+          threadId: ThreadId.makeUnsafe("thread-1"),
+          orchestraWorker: ORCHESTRA_WORKER,
+        }),
+      );
+
+    it("orchestrator turns carry the orchestra block", async () => {
+      const harness = await createHarness({ gatewayCredentialsAvailable: true });
+
+      await startTurn(harness, "orchestra-off");
+      await waitFor(() => harness.sendTurn.mock.calls.length === 1);
+      expect(sentInput(harness, 0)).not.toContain("<synara_orchestra>");
+
+      await harness.drain();
+      await enableOrchestra(harness, "carry");
+      await startTurn(harness, "orchestra-on");
+      await waitFor(() => harness.sendTurn.mock.calls.length === 2);
+      expect(sentInput(harness, 1).startsWith(`${ORCHESTRA_BLOCK}\n\n`)).toBe(true);
+      expect(sentInput(harness, 1)).toContain("your worker is Codex · gpt-5.4 · high.");
+      expect(sentInput(harness, 1).endsWith("orchestra-on")).toBe(true);
+    });
+
+    it("native commands and worker turns do not", async () => {
+      const harness = await createHarness({ gatewayCredentialsAvailable: true });
+      await enableOrchestra(harness, "native");
+
+      await startTurn(harness, "native", "/review the diff");
+      await waitFor(() => harness.sendTurn.mock.calls.length === 1);
+      expect(sentInput(harness, 0)).toBe("/review the diff");
+
+      await harness.drain();
+      await Effect.runPromise(
+        harness.sql`UPDATE projection_threads SET orchestra_role = 'worker' WHERE thread_id = 'thread-1'`,
+      );
+      await startTurn(harness, "worker-turn");
+      await waitFor(() => harness.sendTurn.mock.calls.length === 2);
+      expect(sentInput(harness, 1)).not.toContain("<synara_orchestra>");
+    });
+
+    it("leaves turns unchanged without gateway control", async () => {
+      const harness = await createHarness();
+      await enableOrchestra(harness, "no-gateway");
+      await startTurn(harness, "no-gateway");
+      await waitFor(() => harness.sendTurn.mock.calls.length === 1);
+      expect(sentInput(harness, 0)).not.toContain("<synara_orchestra>");
+    });
+  });
+
+  it("forwards trapFastMode to the provider turn, explicit or from the thread", async () => {
+    const harness = await createHarness();
+    const now = new Date().toISOString();
+    const startTurn = (id: string, trapFastMode?: boolean) =>
+      Effect.runPromise(
+        harness.engine.dispatch({
+          type: "thread.turn.start",
+          commandId: CommandId.makeUnsafe(`cmd-${id}`),
+          threadId: ThreadId.makeUnsafe("thread-1"),
+          message: { messageId: asMessageId(id), role: "user", text: id, attachments: [] },
+          ...(trapFastMode !== undefined ? { trapFastMode } : {}),
+          runtimeMode: "approval-required",
+          interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+          createdAt: now,
+        }),
+      );
+    const sentTrapFastMode = (index: number) =>
+      (harness.sendTurn.mock.calls[index]?.[0] as { trapFastMode?: boolean } | undefined)
+        ?.trapFastMode;
+
+    await startTurn("trapfast-off");
+    await waitFor(() => harness.sendTurn.mock.calls.length === 1);
+    expect(sentTrapFastMode(0)).toBeUndefined();
+
+    await harness.drain();
+    await startTurn("trapfast-explicit", true);
+    await waitFor(() => harness.sendTurn.mock.calls.length === 2);
+    expect(sentTrapFastMode(1)).toBe(true);
+
+    await harness.drain();
+    await Effect.runPromise(
+      harness.engine.dispatch({
+        type: "thread.meta.update",
+        commandId: CommandId.makeUnsafe("cmd-trapfast-thread-on"),
+        threadId: ThreadId.makeUnsafe("thread-1"),
+        trapFastMode: true,
+      }),
+    );
+    await startTurn("trapfast-thread");
+    await waitFor(() => harness.sendTurn.mock.calls.length === 3);
+    expect(sentTrapFastMode(2)).toBe(true);
+  });
+
+  it("rejects an input near the provider max when the TrapFast block cannot fit", async () => {
+    const harness = await createHarness();
+    const now = new Date().toISOString();
+    const text = "x".repeat(PROVIDER_SEND_TURN_MAX_INPUT_CHARS - 1_000);
+    const startTurn = (id: string, trapFastMode: boolean) =>
+      Effect.runPromise(
+        harness.engine.dispatch({
+          type: "thread.turn.start",
+          commandId: CommandId.makeUnsafe(`cmd-${id}`),
+          threadId: ThreadId.makeUnsafe("thread-1"),
+          message: { messageId: asMessageId(id), role: "user", text, attachments: [] },
+          trapFastMode,
+          runtimeMode: "approval-required",
+          interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+          createdAt: now,
+        }),
+      );
+
+    await startTurn("near-max-trapfast-on", true);
+    await waitFor(async () => (await readHarnessThread(harness))?.session?.status === "error");
+    expect(harness.sendTurn).not.toHaveBeenCalled();
+    expect((await readHarnessThread(harness))?.session?.lastError).toContain("too long");
+
+    await startTurn("near-max-trapfast-off", false);
+    await waitFor(() => harness.sendTurn.mock.calls.length === 1);
+    expect((harness.sendTurn.mock.calls[0]?.[0] as { input?: string } | undefined)?.input).toBe(
+      text,
     );
   });
 

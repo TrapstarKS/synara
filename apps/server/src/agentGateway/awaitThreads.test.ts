@@ -48,6 +48,7 @@ import {
 } from "./awaitThreads.ts";
 import { makeCompletionRepository } from "./completionRepository.ts";
 import { makeNoticeRepository } from "./noticeRepository.ts";
+import { ORCHESTRA_RESULT_BUDGET_BYTES, UNTRUSTED_CHILD_OUTPUT_HEADER } from "./orchestraResult.ts";
 import { WAIT_TARGET_RESTART_CUT_ERROR } from "./pinnedThreadResult.ts";
 import type { ToolContext } from "./toolRuntime.ts";
 
@@ -572,6 +573,58 @@ layer("await and continue", (it) => {
       // Every target is delivered: nothing is left to continue.
       yield* h.service.armUntilAnyContinuations();
       expect(yield* h.repository.listByCaller(h.caller)).toHaveLength(2);
+    }),
+  );
+
+  it.effect("orchestra worker results use the 16 KB budget", () =>
+    Effect.gen(function* () {
+      const h = yield* harness("orchestra-budget", 2);
+      const [fits, overflows] = h.children as [ThreadId, ThreadId];
+      for (const id of h.children) {
+        h.threads.set(id, {
+          ...h.threads.get(id)!,
+          title: `Worker ${id}`,
+          orchestraRole: "worker",
+        } as OrchestrationThread);
+      }
+      yield* h.register();
+      yield* h.finish(h.caller, "waiting");
+      const fitting = `fits ${"a".repeat(5_000)} end-of-fitting-report`;
+      yield* h.finish(fits, fitting);
+      yield* h.finish(overflows, `overflow ${"é".repeat(12_000)}`);
+      yield* h.service.deliverPending();
+      expect(h.starts()).toHaveLength(1);
+      const text = h.starts()[0]!.message.text;
+      const start = text.indexOf(UNTRUSTED_CHILD_OUTPUT_HEADER);
+      const end = text.indexOf("\n\nContinue the existing user-authorized task.");
+      expect(start).toBeGreaterThan(-1);
+      const block = text.slice(start, end);
+      expect(Buffer.byteLength(block, "utf8")).toBeLessThanOrEqual(ORCHESTRA_RESULT_BUDGET_BYTES);
+      // Far beyond the 2,000-character wait summary, and no non-worker line block.
+      expect(block).toContain(fitting);
+      expect(Buffer.byteLength(block, "utf8")).toBeGreaterThan(ORCHESTRA_RESULT_BUDGET_BYTES - 500);
+      expect(block).toContain(
+        `Result truncated; read it with synara_read_thread threadId=${overflows}`,
+      );
+      expect(block).not.toContain(`synara_read_thread threadId=${fits}`);
+      expect(text).not.toContain("<thread-results>");
+    }),
+  );
+
+  it.effect("non-worker children keep the existing summary limit", () =>
+    Effect.gen(function* () {
+      const h = yield* harness("orchestra-non-worker");
+      yield* h.register();
+      yield* h.finish(h.caller, "waiting");
+      yield* h.finish(h.children[0]!, `plain ${"b".repeat(5_000)} end-of-plain-report`);
+      yield* h.service.deliverPending();
+      const text = h.starts()[0]!.message.text;
+      expect(text).not.toContain(UNTRUSTED_CHILD_OUTPUT_HEADER);
+      expect(text).not.toContain("end-of-plain-report");
+      expect(text).toContain("<thread-results>");
+      expect(text).toContain(
+        `(cut; full text with synara_read_thread({"threadId":"${h.children[0]}"}))`,
+      );
     }),
   );
 

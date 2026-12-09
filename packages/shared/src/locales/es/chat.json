@@ -1137,5 +1137,12 @@
   "remoteFollowUpUncertain": "No se pudo confirmar que el otro equipo recibió el mensaje. Pulsa Enviar cuando vuelva a conectarse para comprobarlo; el mensaje no se enviará dos veces.",
   "coordinationChildBlockedBadge": "Hijo bloqueado",
   "coordinationChildNeedsApproval": "Hijo bloqueado: {{title}} necesita aprobación",
-  "coordinationChildNeedsAnswer": "Hijo bloqueado: {{title}} necesita una respuesta"
+  "coordinationChildNeedsAnswer": "Hijo bloqueado: {{title}} necesita una respuesta",
+  "orchestraWorker_label": "Trabajador",
+  "orchestraWorker_off": "Desactivado",
+  "orchestraWorker_offDescription": "Sin trabajador: este hilo no delega",
+  "orchestraWorker_change": "Cambiar el trabajador de Orquesta",
+  "orchestraWorker_needsFullAccess": "Requiere acceso total",
+  "orchestraWorker_waitingForApproval": "Esperando aprobación",
+  "orchestraWorker_unavailableInMode": "No disponible en este modo de acceso"
 }

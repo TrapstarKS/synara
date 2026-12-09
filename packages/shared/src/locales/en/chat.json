@@ -1176,5 +1176,12 @@
   "remoteFollowUpUncertain": "Couldn't confirm that the other computer received the message. Press Send once it reconnects to check; the message won't be sent twice.",
   "coordinationChildBlockedBadge": "Child blocked",
   "coordinationChildNeedsApproval": "Child blocked: {{title}} needs approval",
-  "coordinationChildNeedsAnswer": "Child blocked: {{title}} needs an answer"
+  "coordinationChildNeedsAnswer": "Child blocked: {{title}} needs an answer",
+  "orchestraWorker_label": "Worker",
+  "orchestraWorker_off": "Off",
+  "orchestraWorker_offDescription": "No worker: this thread does not delegate",
+  "orchestraWorker_change": "Change Orchestra worker",
+  "orchestraWorker_needsFullAccess": "Needs Full access",
+  "orchestraWorker_waitingForApproval": "Waiting for approval",
+  "orchestraWorker_unavailableInMode": "Not available in this access mode"
 }

@@ -9,6 +9,8 @@ import {
   AgentGatewayOperationRepository,
   type AgentGatewayOperationRecord,
   type AgentGatewayOperationRepositoryShape,
+  type OrchestraReservationLimits,
+  type ReserveAgentGatewayOperationInput,
   type ReserveAgentGatewayOperationResult,
 } from "../Services/AgentGatewayOperationRepository.ts";
 import { recordCreatedWorktreeInPlan } from "../operationPlan.ts";
@@ -67,6 +69,94 @@ export const makeAgentGatewayOperationRepository = Effect.gen(function* () {
       LIMIT 1
     `;
 
+  // Orchestra workers are the plan entries an orchestra-delegation operation
+  // marks with orchestraRole "worker". A worker stays active until its
+  // projected thread is deleted or its latest turn ends with no live session;
+  // an unprojected child of a live operation counts as active, so projection
+  // lag never frees a slot early. Projected workers whose operation row was
+  // already pruned still count.
+  const countActiveWorkers = (callerThreadId: string, operationKind: "create_threads") =>
+    Effect.gen(function* () {
+      const [active] = yield* sql<{ readonly activeCount: number }>`
+        WITH worker_threads AS (
+          SELECT json_extract(entry.value, '$.ids.threadId') AS thread_id
+          FROM agent_gateway_operations AS operation, json_each(operation.plan_json) AS entry
+          WHERE operation.caller_thread_id = ${callerThreadId}
+            AND operation.operation_kind = ${operationKind}
+            AND operation.status <> 'failed'
+            AND json_extract(entry.value, '$.orchestraRole') = 'worker'
+          UNION
+          SELECT thread_id
+          FROM projection_threads
+          WHERE source_thread_id = ${callerThreadId}
+            AND orchestra_role = 'worker'
+        )
+        SELECT COUNT(*) AS "activeCount"
+        FROM worker_threads AS worker
+        LEFT JOIN projection_threads AS thread ON thread.thread_id = worker.thread_id
+        WHERE thread.thread_id IS NULL
+          OR (
+            thread.deleted_at IS NULL
+            AND (
+              EXISTS (
+                SELECT 1 FROM projection_thread_sessions AS session
+                WHERE session.thread_id = thread.thread_id
+                  AND session.status IN ('starting', 'running')
+              )
+              OR NOT EXISTS (
+                SELECT 1 FROM projection_turns AS turn
+                WHERE turn.thread_id = thread.thread_id
+                  AND turn.turn_id = thread.latest_turn_id
+                  AND turn.state IN ('completed', 'interrupted', 'error')
+              )
+            )
+          )
+      `;
+      return active?.activeCount ?? 0;
+    });
+
+  const checkOrchestraLimits = (
+    input: ReserveAgentGatewayOperationInput,
+    limits: OrchestraReservationLimits,
+  ) =>
+    Effect.gen(function* () {
+      const activeCount = yield* countActiveWorkers(input.callerThreadId, input.operationKind);
+      const [delegated] = yield* sql<{ readonly delegatedCount: number }>`
+        SELECT COUNT(*) AS "delegatedCount"
+        FROM agent_gateway_operations AS operation, json_each(operation.plan_json) AS entry
+        WHERE operation.caller_thread_id = ${input.callerThreadId}
+          AND operation.operation_kind = ${input.operationKind}
+          AND operation.status <> 'failed'
+          AND json_extract(entry.value, '$.orchestraRole') = 'worker'
+          AND operation.created_at >= COALESCE(
+            (
+              SELECT MAX(message.created_at)
+              FROM projection_thread_messages AS message
+              WHERE message.thread_id = ${input.callerThreadId}
+                AND message.role = 'user'
+                AND COALESCE(message.dispatch_origin, 'user') <> 'agent'
+            ),
+            ''
+          )
+      `;
+      const delegatedCount = delegated?.delegatedCount ?? 0;
+      const reason =
+        activeCount + input.requestedCount > limits.maxActiveWorkers
+          ? "active_workers"
+          : delegatedCount + input.requestedCount > limits.maxDelegationsPerUserTurn
+            ? "user_turn_delegations"
+            : null;
+      if (reason === null) return null;
+      return {
+        kind: "orchestra_limit",
+        reason,
+        activeCount,
+        delegatedCount,
+        maxActiveWorkers: limits.maxActiveWorkers,
+        maxDelegationsPerUserTurn: limits.maxDelegationsPerUserTurn,
+      } satisfies ReserveAgentGatewayOperationResult;
+    });
+
   const reserve: AgentGatewayOperationRepositoryShape["reserve"] = (input) =>
     sql
       .withTransaction(
@@ -106,6 +196,10 @@ export const makeAgentGatewayOperationRepository = Effect.gen(function* () {
                 limit: SYNARA_GATEWAY_MAX_THREADS_PER_TURN,
               } satisfies ReserveAgentGatewayOperationResult;
             }
+          }
+          if (input.orchestraLimits) {
+            const limited = yield* checkOrchestraLimits(input, input.orchestraLimits);
+            if (limited) return limited;
           }
           yield* sql`
             INSERT INTO agent_gateway_operations (
@@ -342,6 +436,10 @@ export const makeAgentGatewayOperationRepository = Effect.gen(function* () {
     getById,
     getByScope,
     listNonTerminal,
+    countActiveOrchestraWorkers: (callerThreadId) =>
+      countActiveWorkers(callerThreadId, "create_threads").pipe(
+        Effect.mapError(mapSqlError("countActiveOrchestraWorkers")),
+      ),
   } satisfies AgentGatewayOperationRepositoryShape;
 });
 

@@ -248,3 +248,55 @@ it.effect("rejects push envelopes when channel payload does not match the channe
     assert.strictEqual(result._tag, "Failure");
   }),
 );
+
+it.effect("accepts decision RPC requests and drops unknown saveResolver fields", () =>
+  Effect.gen(function* () {
+    const parsed = yield* decode(WebSocketRequest, {
+      id: "req-decision-1",
+      body: {
+        _tag: WS_METHODS.decisionsResolve,
+        decisionId: "d-1",
+        value: { type: "scale", level: 3 },
+      },
+    });
+    assert.strictEqual(parsed.body._tag, WS_METHODS.decisionsResolve);
+
+    const saved = yield* decode(WebSocketRequest, {
+      id: "req-decision-2",
+      body: {
+        _tag: WS_METHODS.decisionsSaveResolver,
+        name: "Rule",
+        config: { kind: "rule", seedMode: "random" },
+        grant: { projectIds: ["project-1"] },
+        monthlyCapUsd: null,
+      },
+    });
+    assert.strictEqual(saved.body._tag, WS_METHODS.decisionsSaveResolver);
+
+    const unknownField = yield* decode(WebSocketRequest, {
+      id: "req-decision-3",
+      body: {
+        _tag: WS_METHODS.decisionsSaveResolver,
+        name: "Rule",
+        apiKeyEcho: true,
+      },
+    });
+    assert.notProperty(unknownField.body, "apiKeyEcho");
+  }),
+);
+
+it.effect("rejects a decision answer whose value is malformed", () =>
+  Effect.gen(function* () {
+    const result = yield* Effect.exit(
+      decode(WebSocketRequest, {
+        id: "req-decision-4",
+        body: {
+          _tag: WS_METHODS.decisionsResolve,
+          decisionId: "d-1",
+          value: { type: "weighted_split", weights: { a: 60, b: 30 } },
+        },
+      }),
+    );
+    assert.strictEqual(result._tag, "Failure");
+  }),
+);

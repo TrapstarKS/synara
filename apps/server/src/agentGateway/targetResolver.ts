@@ -509,6 +509,12 @@ function providerPrimaryOptionKey(provider: ProviderKind): string {
   return providerTargetOptionConfig(provider).primaryOptionKey;
 }
 
+/** The selection's primary reasoning option (effort, thinking level, variant), if set. */
+export function modelSelectionEffort(selection: ModelSelection): string | undefined {
+  const options = selection.options as Record<string, unknown> | undefined;
+  return normalizedEffortValue(options?.[providerPrimaryOptionKey(selection.provider)]);
+}
+
 function convertDiscoveredOptionValue(
   value: string,
   valueType: AgentGatewayTargetOptionRule["valueType"],

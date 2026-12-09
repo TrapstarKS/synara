@@ -392,6 +392,9 @@ export function useChatTurnExecution({
             activeThread.goal ??
             ""
           ).trim();
+          const draftOrchestraWorkerForSend =
+            useComposerDraftStore.getState().getDraftThread(activeThread.id)?.orchestraWorker ??
+            null;
           await promoteThreadCreate(
             {
               type: "thread.create",
@@ -428,6 +431,16 @@ export function useChatTurnExecution({
               // Seeding is non-critical; project instructions can still be copied
               // into the notepad manually from the Environment panel.
             }
+          }
+          // `thread.create` does not carry the Orchestra worker either. A failure here
+          // rolls the promotion back so the turn never starts without the chosen worker.
+          if (draftOrchestraWorkerForSend) {
+            await api.orchestration.dispatchCommand({
+              type: "thread.meta.update",
+              commandId: newCommandId(),
+              threadId: threadIdForSend,
+              orchestraWorker: draftOrchestraWorkerForSend,
+            });
           }
           // Same for a goal staged on the draft via /goal: persist it now so the
           // decider stamps goalStartedAt when the thread actually starts working.

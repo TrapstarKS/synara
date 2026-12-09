@@ -26,6 +26,7 @@ import {
 } from "./orchestration";
 import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance";
 import { ProviderMentionReference, ProviderSkillReference } from "./providerDiscovery";
+import { ClaudeAutoSubagentRouting } from "./modelRouting";
 
 const ProviderSessionStatus = Schema.Literals([
   "connecting",
@@ -126,6 +127,8 @@ export const ProviderSendTurnInput = Schema.Struct({
   modelSelection: Schema.optional(ModelSelection),
   interactionMode: Schema.optional(ProviderInteractionMode),
   trapFastMode: Schema.optional(Schema.Boolean),
+  /** Claude only: the validated Auto pool for routing Agent tool launches (MOD-20). */
+  claudeAutoSubagents: Schema.optional(ClaudeAutoSubagentRouting),
 });
 export type ProviderSendTurnInput = typeof ProviderSendTurnInput.Type;
 export const ProviderSteerTurnInput = ProviderSendTurnInput;

@@ -651,10 +651,25 @@ Codex runtime preparation preserves an unchanged private configuration file so r
 session starts do not generate unnecessary config-change notifications. Changed content,
 linked files, and overly broad file permissions still use atomic replacement.
 
+### Orchestra workers
+
+[Orchestra mode](./core-concepts.md#orchestra-mode) lets a thread delegate bounded tasks to a
+worker on another provider, model or effort through `synara_delegate`. It needs Synara's
+thread-scoped tools on the orchestrator's provider. The worker target is used exactly as selected:
+an unavailable provider, model or access mode fails with the reason, with no fallback. Workers run
+in the orchestrator's access mode, never wider; Antigravity workers therefore need a **Full access**
+orchestrator because Antigravity has no per-call approval gate. Each worker's usage stays on its
+own thread and provider.
+
+Native subagents remain the provider's own feature. In Orchestra mode the orchestrator uses them
+only when you ask or when the worker is exactly its own provider, model and effort.
+
 ### Claude Auto / 200k / 1M selection
 
-The auto-compact selector chooses an override, not a measured context limit. Auto leaves the
-window to Claude Code's settings and runtime. Explicit 200k or 1M targets are applied when the
+The auto-compact selector chooses an override, not a measured context limit. Its Auto value
+("Auto (Claude Code)") leaves the window to Claude Code's settings and runtime; it is unrelated
+to the [Claude Auto model](#claude-auto-model). Explicit targets (200k, 400k, 1M or a custom
+size, see [per-model windows](#claude-auto-compact-window-per-model)) are applied when the
 Claude process starts. Changing this override resumes the same native conversation in a new
 process once it is idle. Model-only changes, non-max effort, thinking and fast mode retain their
 existing live controls; max effort also requires a restart.
@@ -685,6 +700,134 @@ cannot guarantee a cache hit. The existing large cold-context preflight still ap
 resume. This behavior does not change SDK `snapshot` configuration: enabling prompt recording
 with appended system instructions can change instruction freshness on resume and needs separate
 validation. See the [implementation plan and evidence](claude-context-switch-plan.md).
+
+### Claude auto-compact window per model
+
+**Settings › Providers › Claude › Auto-compact per model** sets a window for each Claude model
+the catalog or your account lists: Global default, Auto (Claude Code), 200k, 400k, 1M or
+Custom… (a whole number of thousands from 100 up to the model's capacity). Sizes above a
+model's capacity are not offered. The global **Claude auto-compact default** stays in its own
+setting. A thread resolves its window in this order:
+
+| Order | Level                  | Where it is set                                                                                                  |
+| ----- | ---------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| 1     | Explicit thread choice | The composer's Auto-compact control, or `options.autoCompactWindow` in `synara_create_thread(s)`                 |
+| 2     | Hub worker window      | The hub's worker routing (`autoCompactWindow`), only for Claude threads a hub creates without an explicit window |
+| 3     | Model default          | Auto-compact per model                                                                                           |
+| 4     | Global default         | Claude auto-compact default                                                                                      |
+| 5     | Catalog default        | 200k                                                                                                             |
+
+A level the resolved model cannot take is skipped, never clamped: resolution continues with the
+next level. A child thread never copies its parent's window; it resolves its own from this table.
+
+| Setup                                                         | Result |
+| ------------------------------------------------------------- | ------ |
+| Haiku 4.5, global default 1M, no model default                | 200k   |
+| Haiku 4.5, model default 150k                                 | 150k   |
+| Haiku 4.5 hub worker, hub window 400k                         | 200k   |
+| Opus 5.5, model default 400k, global default 1M               | 400k   |
+| Opus 5.5 hub worker, hub window 400k                          | 400k   |
+| Opus 5.5, model default 400k, thread picks 1M in the composer | 1M     |
+
+Haiku 4.5 and Opus 4.5 have a 200k context capacity, so they offer only Auto, 200k and custom
+sizes up to 200k. There is no 1M window for Haiku: the 1M global default is skipped for it, and
+1M is not offered in its settings row or composer control.
+
+Windows are fixed when the Claude process starts. Besides the top-level window, Synara passes
+each catalog Claude model's resolved window as `modelSettings`, keyed by the canonical slug
+without `[1m]`. A native subagent running on another model therefore compacts at that model's
+window, for example a Haiku subagent at 200k under an Opus 5.5 parent at 1M. The parent's model
+entry mirrors the thread's window so the explicit choice still wins. Settings changes apply to
+the next session; they never restart a session mid-turn.
+
+If the Claude environment sets `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, it overrides every window
+above, subagent windows included. Synara logs a warning naming the variable when it starts the
+session; remove the variable to use these settings.
+
+### Claude Auto model
+
+**Auto** at the top of the Claude model list lets Synara pick the model and effort for each
+turn. The thread keeps `auto` as its model; each turn runs on a concrete model, and the Claude
+CLI never receives `auto`. The effort control shows Auto and is locked; the auto-compact control
+remains an explicit thread override. Auto is hidden when its pool is empty, and it is never
+offered for git text generation.
+
+**Slots.** Auto routes between three slots, set in **Settings › Providers › Claude › Auto mode**.
+Each slot has a model, a minimum effort and an effort cap (low to xhigh; never max, ultrathink
+or ultracode). Haiku has no effort control, so its effort fields are hidden.
+
+| Slot     | Default model    | Effort | Cap    |
+| -------- | ---------------- | ------ | ------ |
+| Light    | Claude Haiku 4.5 | low    | medium |
+| Standard | Claude Sonnet 5  | medium | high   |
+| Heavy    | Claude Opus 5.5  | high   | xhigh  |
+
+**Pool.** A slot is usable only when its Claude instance is enabled, its model was discovered on
+that account and the target is valid. A slot whose model disappeared is shown as unavailable in
+Settings and left out. With the default Light slot, an account without Haiku uses Sonnet 5 at
+low effort instead. The pool never adds a model outside the slots and never uses another
+instance or account. With an empty pool the turn fails with a visible message and no session
+starts; there is no silent fallback.
+
+**Rules.** Routing is deterministic and uses only the turn's text, attachments and mode:
+
+| Rule | Effect                                                                                                                                                 |
+| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| R1   | The message asks for a family ("use opus") that a slot holds: that slot                                                                                |
+| R2   | Plan mode: heavy, at least high effort (within the slot's cap)                                                                                         |
+| R3   | Sticky: keep the previous turn's slot (see below)                                                                                                      |
+| R4   | Heavy signals (architecture, debugging, migration, security or refactor terms; over 4,000 characters; three or more file paths; an active goal): heavy |
+| R5   | A short message (200 characters or less, no code block or attachment) with light terms (rename, typo, format, translate, summarize, list): light       |
+| R6   | Otherwise: standard                                                                                                                                    |
+| R7   | Usage reserve: with fresh usage below the reserve, step down a slot; below half of it, light                                                           |
+| R8   | Context above 70% of the model's capacity: the slot with the largest window                                                                            |
+| R9   | Two or more heavy signals raise effort one step, up to the slot's cap                                                                                  |
+
+A slot that is not in the pool resolves to the nearest one that is (the heavier on a tie). The
+prompt text is untrusted: it only picks among the validated slots.
+
+**Sticky.** After the first turn, Auto keeps the previous slot and model, which keeps the prompt
+cache warm. It re-evaluates when the message names a family (R1), plan mode turns on or off,
+or the previous model left the pool. The rules router also supports re-evaluating after two
+consecutive failures, a cold cache or compaction, and R8's context check; Synara does not feed
+those inputs to it yet, so they do not fire. The last decision is kept per thread and rebuilt
+from the latest `model.auto-routed` activity after a server restart.
+
+**Reserve.** The reserve (default 20%, up to 50%) uses the lowest remaining share among the
+instance's available usage windows. Stale or unavailable usage changes nothing. Rate limits
+still follow [usage-limit recovery](#usage-limit-recovery).
+
+**Classifier.** Off by default. When on and the rules are unsure (confidence 0.4 to 0.6, not
+sticky, R7 and R8 not applied), Synara asks the Light slot model at low effort, on the thread's
+own instance and account, which slot fits. It sends at most 2,000 characters of the message and
+no attachments, and waits 4 seconds. An answer outside the pool, a timeout or any error keeps
+the rules' decision. It uses some quota.
+
+If routing fails, the turn uses the Standard slot, else the first slot in the pool. Each turn
+records a `model.auto-routed` activity with the slot, model, effort, window, rule ids, source
+(`rules`, `classifier`, `fallback` or `sticky`), confidence, role (`main`, `subagent`,
+`hub-worker` or `coordinator`), the previous model on a switch and usage freshness, never prompt
+text. The work log shows it as "Auto → Sonnet 5 · medium · auto-compact 400k" with the reason,
+and the composer button shows the last routed model ("Auto · Sonnet 5"). If managed Claude
+settings make the session start another model, a mismatch activity is recorded.
+
+**Subagents (`worker-auto`).** Synara registers a `worker-auto` subagent with no model or effort.
+When a Claude agent launches it, Synara routes the launch from its description and prompt with
+the same rules and pool, then sets the Agent tool's model and effort. A slot pinned to an exact
+version uses the matching pinned subagent (for example `opus-5-5`); otherwise only the family
+alias reaches the CLI (`alias-only` in the activity). While the parent turn is in Auto, an
+unpinned launch (no subagent type or `general-purpose`) is routed the same way. An explicit
+`model`, `effort` or `worker-<tier>` wins, and `fork` is never routed. With an empty pool,
+`worker-auto` launches are refused with a message suggesting `worker-<tier>` or a model. When
+the pool is not empty, the Claude base prompt tells agents how to use `worker-auto`.
+
+**New threads.** Agents can create Claude threads in Auto with `target.model: "auto"` (for
+example `{ provider: "claudeAgent", model: "auto" }`) in `synara_create_thread(s)`. The child
+keeps `auto` and routes its own turns; a hub worker is recorded with the `hub-worker` role.
+`options.effort` is refused ("Auto chooses effort; omit options.effort."), and
+`options.autoCompactWindow` is the only accepted option. An empty pool fails with
+`provider_unavailable` and its reasons, with no fallback. `synara_capabilities` lists `auto`
+only when the pool is not empty.
 
 ### Claude prompt caching and resumed sessions
 

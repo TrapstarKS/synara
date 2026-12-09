@@ -1115,6 +1115,14 @@ export function createWsNativeApi(): NativeApi {
       disconnect: (input) => controller.request(WS_METHODS.hostsDisconnect, input),
       listConnections: () => controller.request(WS_METHODS.hostsListConnections),
     },
+    decisions: {
+      listResolvers: () => executionRequest(WS_METHODS.decisionsListResolvers),
+      saveResolver: (input) => executionRequest(WS_METHODS.decisionsSaveResolver, input),
+      checkResolver: (input) => executionRequest(WS_METHODS.decisionsCheckResolver, input),
+      removeResolver: (input) => executionRequest(WS_METHODS.decisionsRemoveResolver, input),
+      listRequests: (input) => executionRequest(WS_METHODS.decisionsListRequests, input),
+      resolve: (input) => executionRequest(WS_METHODS.decisionsResolve, input),
+    },
     projectAgent: {
       getOverview: (input) => executionRequest(WS_METHODS.projectAgentGetOverview, input),
       listSummaries: (input = {}) => executionRequest(WS_METHODS.projectAgentListSummaries, input),

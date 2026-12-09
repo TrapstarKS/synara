@@ -36,6 +36,7 @@ import {
   AppSnapSettingsPanel,
   NotificationsSettingsPanel,
 } from "../components/settings/DesktopSettingsPanels";
+import { DecisionsSettingsPanel } from "../components/settings/DecisionsSettingsPanel";
 import { ExternalMcpSettingsPanel } from "../components/settings/ExternalMcpSettingsPanel";
 import {
   KeyboardShortcutsResetButton,
@@ -335,6 +336,7 @@ function SettingsRouteView() {
                   onManageAccounts={manageAccounts}
                 />
                 <McpConnectorsSettingsPanel active={activeSection === "connectors"} />
+                <DecisionsSettingsPanel active={activeSection === "decisions"} />
                 <ExternalMcpSettingsPanel active={activeSection === "integrations"} />
                 <ConnectionsSettingsPanel
                   active={activeSection === "connections"}

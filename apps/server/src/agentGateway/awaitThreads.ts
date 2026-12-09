@@ -33,6 +33,8 @@ import { canonicalJson, gatewayIsoNow, stableGatewayDigest } from "./creationUti
 import {
   makeNoticeRepository,
   WAIT_BLOCKED_NOTICE,
+  blockedNoticeKey,
+  blockedNoticePayload,
   WAIT_BLOCKED_WAKE_MARKER,
   WAIT_DEADLINE_NOTICE,
 } from "./noticeRepository.ts";
@@ -43,12 +45,17 @@ import {
   type PinnedThreadTarget,
 } from "./pinnedThreadResult.ts";
 import { mcpToolResultJson } from "./protocol.ts";
-import { compactSummary } from "./threadReadTools.ts";
+import { formatOrchestraResults, type OrchestraChildState } from "./orchestraResult.ts";
 import {
   renderThreadResultData,
   renderThreadResultLines,
   USER_WROTE_AFTER_WAIT,
 } from "./threadSummary.ts";
+import {
+  makeOrchestraChildStateReader,
+  orchestraStateNote,
+  type OrchestraTerminalState,
+} from "./orchestraChildState.ts";
 import { errorText } from "./toolInput.ts";
 import {
   GatewayToolError,
@@ -61,6 +68,7 @@ import {
 interface WaitTarget {
   readonly pin: PinnedThreadTarget;
   readonly result: SynaraWaitedThreadResult | null;
+  readonly deliveredInline?: true;
 }
 
 /** HUB-53: a waited target as one budgeted resume line; no result yet means still running. */
@@ -77,6 +85,73 @@ const waitTargetLine = (target: WaitTarget, title: string | null) =>
       }
     : { threadId: target.pin.threadId, title, state: null };
 
+interface OrchestraWorkerOutcome {
+  readonly state: OrchestraTerminalState;
+  readonly note: string;
+}
+
+interface OrchestraWorkerShell {
+  readonly title: string;
+  readonly modelSelection: { readonly provider: string; readonly model: string };
+}
+
+const orchestraChildState = (state: SynaraWaitedThreadResult["state"]): OrchestraChildState =>
+  state === "completed"
+    ? "completed"
+    : state === "error"
+      ? "failed"
+      : state === "interrupted"
+        ? "interrupted"
+        : "running";
+
+/**
+ * ORQ-25: the result blocks of one resume. Orchestra workers go through
+ * `formatOrchestraResults` and share its 16,000-byte budget; every other child keeps
+ * the HUB-53 budgeted lines. Each block is its own untrusted-data frame.
+ */
+const renderWaitResults = (
+  targets: ReadonlyArray<WaitTarget>,
+  titleOf: (threadId: string) => string | null,
+  workers: ReadonlyMap<string, OrchestraWorkerShell>,
+  outcomes: ReadonlyMap<string, OrchestraWorkerOutcome> = new Map(),
+): string[] => {
+  const others = targets.filter((target) => !workers.has(target.pin.threadId));
+  const workerTargets = targets.filter((target) => workers.has(target.pin.threadId));
+  return [
+    ...(others.length > 0
+      ? [
+          renderThreadResultData(
+            renderThreadResultLines(
+              others.map((target) => waitTargetLine(target, titleOf(target.pin.threadId))),
+            ),
+          ),
+        ]
+      : []),
+    ...(workerTargets.length > 0
+      ? [
+          formatOrchestraResults(
+            workerTargets.map((target) => {
+              const shell = workers.get(target.pin.threadId)!;
+              return {
+                threadId: target.pin.threadId,
+                title: shell.title,
+                provider: shell.modelSelection.provider,
+                model: shell.modelSelection.model,
+                effort: null,
+                // ORQ-27: the typed end state (user interruption vs cancellation) wins.
+                state:
+                  outcomes.get(target.pin.threadId)?.state ??
+                  (target.result ? orchestraChildState(target.result.state) : "running"),
+                resultText: target.result?.summary ?? null,
+                error: target.result?.error ?? null,
+              };
+            }),
+          ),
+        ]
+      : []),
+  ];
+};
+
 const decodeTargets = Schema.decodeUnknownEffect(
   Schema.fromJsonString(
     Schema.Array(
@@ -87,6 +162,7 @@ const decodeTargets = Schema.decodeUnknownEffect(
           messageId: Schema.NullOr(Schema.String),
         }),
         result: Schema.NullOr(SynaraWaitedThreadResult),
+        deliveredInline: Schema.optionalKey(Schema.Literal(true)),
       }),
     ),
   ),
@@ -310,6 +386,7 @@ export const makeAwaitThreads = (input: {
       repository: input.completionRepository,
     });
     const pinTarget = yield* makeThreadTargetPinner(input);
+    const readOrchestraChildState = yield* makeOrchestraChildStateReader;
 
     const tool: ToolEntry = {
       requiredCapability: "thread:write",
@@ -588,10 +665,10 @@ export const makeAwaitThreads = (input: {
         const blocked = yield* notices.pendingInteractions(unresolved);
         if (blocked.length === 0) return;
         const { callerThreadId, callerTurnId } = yield* decodeWaitCaller(row);
-        const keyed = blocked.map((interaction) => {
-          const interactionId = `${interaction.threadId}:${interaction.interactionKind}:${interaction.requestId}`;
-          return { interaction, key: `wait:${row.waitId}:blocked:${interactionId}` };
-        });
+        const keyed = blocked.map((interaction) => ({
+          interaction,
+          key: blockedNoticeKey(row.waitId, interaction),
+        }));
         for (const { interaction, key } of keyed) {
           const written = yield* notices.insert({
             scope: "wait",
@@ -599,14 +676,11 @@ export const makeAwaitThreads = (input: {
             threadId: callerThreadId,
             kind: WAIT_BLOCKED_NOTICE,
             dedupeKey: key,
-            payload: {
-              waitId: row.waitId,
-              threadId: interaction.threadId,
-              title: interaction.title,
-              interactionKind: interaction.interactionKind,
-              request: interaction.request.slice(0, 300),
-              otherCount: Math.max(0, targetIds.length - 1),
-            },
+            payload: blockedNoticePayload(
+              row.waitId,
+              interaction,
+              Math.max(0, targetIds.length - 1),
+            ),
           });
           if (written) {
             yield* noticeActivity({
@@ -837,8 +911,17 @@ export const makeAwaitThreads = (input: {
           const current = yield* repository.getById(row.waitId);
           if (!current || current.state !== "waiting") return;
           row = current;
-          const savedTargets = yield* decodeTargets(row.targetsJson);
+          // ORQ-24: results already returned inline to the caller never resume it again.
+          const savedTargets = (yield* decodeTargets(row.targetsJson)).filter(
+            (target) => !target.deliveredInline,
+          );
           const untilAny = awaitUntilAny(row.requestJson);
+          if (savedTargets.length === 0) {
+            if (check.status !== "ready") return;
+            // Every target went inline and the caller turn is over: nothing left to resume.
+            yield* repository.settle(row.waitId, "dispatched", gatewayIsoNow());
+            return;
+          }
           const targetsReady = awaitTargetsReady(untilAny, savedTargets);
           if (!targetsReady) {
             yield* noticeDeadline(row, savedTargets);
@@ -854,6 +937,24 @@ export const makeAwaitThreads = (input: {
           });
           if (!budget.allowed) return;
           const auto = awaitIsAuto(row.requestJson);
+          // ORQ-27: Orchestra workers report a typed end state and Synara's reason.
+          const workerOutcomes = new Map<string, OrchestraWorkerOutcome>();
+          for (const target of savedTargets) {
+            if (!target.result) continue;
+            const child = Option.getOrNull(
+              yield* input.snapshotQuery.getThreadShellById(target.result.threadId),
+            );
+            if (child?.orchestraRole !== "worker") continue;
+            const state = yield* readOrchestraChildState(target.result);
+            workerOutcomes.set(target.result.threadId, {
+              state,
+              note: orchestraStateNote(state, target.result.summary),
+            });
+          }
+          const workerNotes = [...workerOutcomes].map(
+            ([childId, outcome]) =>
+              `Orchestra worker ${childId} ended ${outcome.state}: ${outcome.note}`,
+          );
           const userWroteAfter = (yield* guard.userWroteAfter(
             threadId,
             preconditionFor(row, callerTurnId),
@@ -861,6 +962,13 @@ export const makeAwaitThreads = (input: {
           ))
             ? [USER_WROTE_AFTER_WAIT]
             : [];
+          const workers = new Map<string, OrchestraWorkerShell>();
+          for (const target of savedTargets) {
+            const shell = Option.getOrNull(
+              yield* input.snapshotQuery.getThreadShellById(target.pin.threadId),
+            );
+            if (shell?.orchestraRole === "worker") workers.set(target.pin.threadId, shell);
+          }
           const titles = auto
             ? new Map(
                 (yield* input.orchestrationEngine.getReadModel()).threads.map(
@@ -871,13 +979,13 @@ export const makeAwaitThreads = (input: {
           const text = titles
             ? [
                 "Synara child thread update: one or more threads you created finished. Review the outcomes below and continue the existing user-authorized task. Synara keeps notifying you as the remaining children finish; do not poll or register waits for them. Use synara_orchestrator_status or synara_read_thread for more detail.",
+                ...workerNotes,
                 ...userWroteAfter,
-                renderThreadResultData(
-                  renderThreadResultLines(
-                    savedTargets.map((target) =>
-                      waitTargetLine(target, titles.get(target.pin.threadId) ?? null),
-                    ),
-                  ),
+                ...renderWaitResults(
+                  savedTargets,
+                  (threadId) => titles.get(threadId) ?? null,
+                  workers,
+                  workerOutcomes,
                 ),
               ].join("\n\n")
             : null;
@@ -897,12 +1005,9 @@ export const makeAwaitThreads = (input: {
                         'This was an until="any" wait: the first finished target resumed this thread and the wait keeps tracking the rest. Targets listed as still running are not finished; Synara resumes this thread again when the next one finishes, so do not poll them or register a new wait for them.',
                       ]
                     : []),
+                  ...workerNotes,
                   ...userWroteAfter,
-                  renderThreadResultData(
-                    renderThreadResultLines(
-                      savedTargets.map((target) => waitTargetLine(target, null)),
-                    ),
-                  ),
+                  ...renderWaitResults(savedTargets, () => null, workers, workerOutcomes),
                   "Continue the existing user-authorized task. Report each outcome in at most five sentences, including failures and missing work. Name any decision the user must make. Do not start replacement work for a failed thread unless the task requires it, and do not repeat this wait merely because a target failed.",
                 ].join("\n\n"),
               attachments: [],
@@ -1054,7 +1159,7 @@ export const makeAwaitThreads = (input: {
                 covered.add(target.pin.threadId);
                 rowTargets += 1;
               }
-              if (previous.state === "dispatched" && target.result) {
+              if ((previous.state === "dispatched" || target.deliveredInline) && target.result) {
                 // A message-pinned target gains its runId later; remember both identities.
                 delivered.add(canonicalJson([target.pin.threadId, target.result.runId]));
                 if (target.pin.messageId)

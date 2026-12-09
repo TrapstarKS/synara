@@ -284,6 +284,13 @@ export const PEER_WS_METHOD_ACCESS = {
   secretRequestFulfill: "deny",
   secretRequestCancel: "deny",
   subscribeSecretRequestEvents: "deny",
+  // Decision resolvers and answers are the owner's (DEC-17); a peer never registers or resolves.
+  decisionsListResolvers: "deny",
+  decisionsSaveResolver: "deny",
+  decisionsCheckResolver: "deny",
+  decisionsRemoveResolver: "deny",
+  decisionsListRequests: "deny",
+  decisionsResolve: "deny",
 } as const satisfies Record<keyof typeof WS_METHODS, PeerMethodAccess>;
 
 export const PEER_ORCHESTRATION_METHOD_ACCESS = {

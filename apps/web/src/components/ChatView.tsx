@@ -129,6 +129,7 @@ import {
   stripComposerTriggerText,
 } from "../composer-logic";
 import {
+  resolveNewThreadOrchestraWorker,
   resolveNewThreadRuntimeMode,
   useComposerDraftStore,
   type ComposerImageAttachment,
@@ -376,6 +377,7 @@ import {
   type ComposerModelSelectionOptions,
 } from "./chat/ComposerModelPicker";
 import { deriveLastAutoRoutedModel } from "./chat/ComposerModelPicker.logic";
+import { ComposerOrchestraWorkerPicker } from "./chat/ComposerOrchestraWorkerPicker";
 import { ProviderInstancePicker } from "./chat/ProviderInstancePicker";
 import { ComposerPendingApprovalPanel } from "./chat/ComposerPendingApprovalPanel";
 import { HubPendingApprovals } from "./chat/group/HubPendingApprovals";
@@ -1552,11 +1554,13 @@ export default function ChatView({
 
       clearProjectDraftThreadId(activeProject.id);
       const nextThreadId = newThreadId();
+      const newThreadOrchestraWorker = resolveNewThreadOrchestraWorker();
       setProjectDraftThreadId(activeProject.id, nextThreadId, {
         ...draftThreadContext,
         createdAt: new Date().toISOString(),
         runtimeMode: resolveNewThreadRuntimeMode(),
         interactionMode: DEFAULT_INTERACTION_MODE,
+        ...(newThreadOrchestraWorker ? { orchestraWorker: newThreadOrchestraWorker } : {}),
       });
       await navigate({
         to: "/$threadId",
@@ -5523,6 +5527,28 @@ export default function ChatView({
         )
       ) : null}
       {composerModelAndTraitsControls}
+      {showComposerModelBootstrapSkeleton ? null : (
+        <ComposerOrchestraWorkerPicker
+          threadId={threadId}
+          parentRuntimeMode={runtimeMode}
+          fallbackProvider={selectedProvider}
+          fallbackModel={selectedModelForPickerWithCustomFallback}
+          hideModelLabel={!composerFooterControlsPlan.showModelLabel}
+          hideStatusLabel={!composerFooterControlsPlan.showTraitsLabel}
+          providers={providerStatuses}
+          modelOptionsByProvider={modelOptionsByProvider}
+          modelOptionsByProviderInstance={modelOptionsByProviderInstance}
+          loadingModelProviders={loadingModelProviders}
+          onRefreshModels={refreshModels}
+          discoveryErrorsByProvider={discoveryErrorsByProvider}
+          hiddenProviders={settings.hiddenProviders}
+          providerOrder={settings.providerOrder}
+          providerInstances={providerInstances}
+          runtimeModelsByProvider={runtimeModelsByProvider}
+          runtimeModelsByProviderInstance={runtimeModelsByProviderInstance}
+          onSelectionCommitted={scheduleComposerFocus}
+        />
+      )}
     </>
   );
   const toggleFastMode = useCallback(() => {
@@ -6903,7 +6929,7 @@ export default function ChatView({
                 items={orchestratorChildStripItems}
                 compact={orchestratorStripCompact}
                 onCompactChange={setOrchestratorStripCompact}
-                onOpenThread={onNavigateToThread}
+                onOpenThread={onOpenSubagentThread}
               />
             ) : null}
             {showComposerBackgroundTasksPanel ? (

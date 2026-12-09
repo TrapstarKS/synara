@@ -26,6 +26,7 @@ import { cn } from "~/lib/utils";
 import { Button } from "../ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { DisclosureRegion } from "../ui/DisclosureRegion";
+import { ProviderIcon } from "../ProviderIcon";
 import type {
   ComposerSubagentStripItem,
   ComposerSubagentStripRow,
@@ -43,6 +44,10 @@ import {
   COMPOSER_STACKED_PANEL_ICON_CLASS_NAME,
   COMPOSER_STACKED_PANEL_SCROLL_REGION_CLASS_NAME,
 } from "./composerStackedPanelStyles";
+
+// A worker blocked on the user's approval takes the amber "needs you" hue.
+const WAITING_FOR_APPROVAL_DOT_CLASS_NAME = "bg-amber-300/85";
+const WAITING_FOR_APPROVAL_TEXT_CLASS_NAME = "text-amber-700 dark:text-amber-300/85";
 
 interface ComposerSubagentStripProps {
   items: ReadonlyArray<ComposerSubagentStripRow>;
@@ -154,6 +159,7 @@ export const ComposerSubagentStrip = function ComposerSubagentStrip({
                 key={item.key}
                 data-testid="composer-subagent-row"
                 data-viewed={item.isViewed || undefined}
+                data-waiting-for-approval={item.isWaitingForApproval || undefined}
                 className={cn(
                   "group -mx-1 flex w-[calc(100%+0.5rem)] min-w-0 items-center gap-1 rounded-md px-1 py-1 transition-colors hover:bg-[var(--color-background-button-secondary-hover)]",
                   item.isViewed && "bg-[var(--color-background-button-secondary)]",
@@ -165,7 +171,16 @@ export const ComposerSubagentStrip = function ComposerSubagentStrip({
                     className="flex min-w-0 flex-1 items-center gap-2 text-left"
                     onClick={() => onOpenThread(item.threadId)}
                   >
-                    <StatusDot className={subagentStatusDotClassName(item.statusKind)} />
+                    <StatusDot
+                      className={
+                        item.isWaitingForApproval
+                          ? WAITING_FOR_APPROVAL_DOT_CLASS_NAME
+                          : subagentStatusDotClassName(item.statusKind)
+                      }
+                    />
+                    {item.showProviderIcon && item.provider ? (
+                      <ProviderIcon provider={item.provider} className="size-3.5 shrink-0" />
+                    ) : null}
                     <span className="min-w-0 flex-1 truncate text-ui font-medium text-foreground/85">
                       <span>{item.primaryLabel}</span>
                       {item.role ? (
@@ -188,7 +203,9 @@ export const ComposerSubagentStrip = function ComposerSubagentStrip({
                       <span
                         className={cn(
                           "shrink-0 text-ui-sm",
-                          subagentStatusTextToneClassName(item.statusKind),
+                          item.isWaitingForApproval
+                            ? WAITING_FOR_APPROVAL_TEXT_CLASS_NAME
+                            : subagentStatusTextToneClassName(item.statusKind),
                         )}
                       >
                         {item.statusLabel}

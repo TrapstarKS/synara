@@ -1657,6 +1657,7 @@ const decideCommand = Effect.fn("decideOrchestrationCommand")(function* ({
           subagentAgentId: command.subagentAgentId,
           subagentNickname: command.subagentNickname,
           subagentRole: command.subagentRole,
+          ...(command.orchestraRole ? { orchestraRole: command.orchestraRole } : {}),
           forkSourceThreadId: null,
           // A standalone sidechat starts its inactivity clock at creation, like a forked one.
           ...(sidechatContext !== null
@@ -2237,6 +2238,9 @@ const decideCommand = Effect.fn("decideOrchestrationCommand")(function* ({
                   ? (thread.autoArchiveDisabledAt ?? occurredAt)
                   : null,
               }
+            : {}),
+          ...(command.orchestraWorker !== undefined
+            ? { orchestraWorker: command.orchestraWorker }
             : {}),
           ...(command.trapFastMode !== undefined ? { trapFastMode: command.trapFastMode } : {}),
           ...(command.snoozedUntil !== undefined

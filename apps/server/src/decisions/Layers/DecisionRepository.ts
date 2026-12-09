@@ -172,6 +172,17 @@ export const makeDecisionRepository = Effect.gen(function* () {
     created_at AS "createdAt", resolved_at AS "resolvedAt"
   `;
 
+  const list: DecisionRepositoryShape["list"] = () =>
+    sql<ResolverRow>`
+      SELECT ${resolverColumns}
+      FROM decision_resolvers r
+      WHERE r.deleted_at IS NULL
+      ORDER BY r.created_at ASC, r.resolver_id ASC
+    `.pipe(
+      Effect.mapError(repositoryError("list")),
+      Effect.flatMap((rows) => Effect.forEach(rows, toResolverRecord)),
+    );
+
   const listForProject: DecisionRepositoryShape["listForProject"] = (projectId) =>
     sql<ResolverRow>`
       SELECT ${resolverColumns}
@@ -329,6 +340,15 @@ export const makeDecisionRepository = Effect.gen(function* () {
       Effect.mapError(repositoryError("monthCost")),
     );
 
+  const monthUsage: DecisionRepositoryShape["monthUsage"] = (monthStart) =>
+    sql<{ readonly resolverId: string; readonly costNanoUsd: number; readonly count: number }>`
+      SELECT resolver_id AS "resolverId", COALESCE(SUM(cost_nano_usd), 0) AS "costNanoUsd",
+        COUNT(*) AS "count"
+      FROM decision_requests
+      WHERE created_at >= ${monthStart}
+      GROUP BY resolver_id
+    `.pipe(Effect.mapError(repositoryError("monthUsage")));
+
   const listRequests: DecisionRepositoryShape["listRequests"] = (
     projectId,
     cursor,
@@ -365,6 +385,7 @@ export const makeDecisionRepository = Effect.gen(function* () {
     });
 
   return {
+    list,
     listForProject,
     get,
     upsert,
@@ -374,6 +395,7 @@ export const makeDecisionRepository = Effect.gen(function* () {
     getRequest,
     findByIdempotency,
     monthCost,
+    monthUsage,
     listRequests,
   } satisfies DecisionRepositoryShape;
 });

@@ -236,6 +236,8 @@ export interface Thread extends ThreadWorkspaceState {
   archivedAt?: string | null;
   settledAt?: string | null;
   autoArchiveDisabledAt?: string | null;
+  /** Worker the thread delegates to in Orchestra mode; null when off. */
+  orchestraWorker?: ModelSelection | null;
   snoozedUntil?: string | null;
   snoozeReminderAt?: string | null;
   updatedAt?: string | undefined;
@@ -305,6 +307,8 @@ export interface ThreadShell extends ThreadWorkspaceState {
   archivedAt?: string | null;
   settledAt?: string | null;
   autoArchiveDisabledAt?: string | null;
+  /** Worker the thread delegates to in Orchestra mode; null when off. */
+  orchestraWorker?: ModelSelection | null;
   snoozedUntil?: string | null;
   snoozeReminderAt?: string | null;
   updatedAt?: string | undefined;

@@ -47,6 +47,7 @@ import {
   WsCompatibilityError,
   WsFeatureRpcGroup,
   WsProjectAgentRpcGroup,
+  WsDecisionRpcGroup,
   WsSecretRequestRpcGroup,
   type AutomationStreamEvent,
   type TodoStreamEvent,
@@ -323,6 +324,7 @@ const makeRpcClient = RpcClient.make(
   WsFeatureRpcGroup.merge(WsDeviceRpcGroup)
     .merge(WsComputerRpcGroup)
     .merge(WsProjectAgentRpcGroup)
+    .merge(WsDecisionRpcGroup)
     .merge(WsSecretRequestRpcGroup)
     .merge(WsExternalCliSessionRpcGroup),
 );

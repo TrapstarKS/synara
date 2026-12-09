@@ -6,6 +6,7 @@ import {
   WsAutomationGetMemoryRpc,
   WsAutomationResolveProposalRpc,
   WsBootstrapRpcGroup,
+  WsDecisionRpcGroup,
   WsDeviceRpcGroup,
   WsExternalCliSessionRpcGroup,
   WsFeatureRpcGroup,
@@ -82,6 +83,7 @@ describe("WS RPC contracts", () => {
       ...WsExternalCliSessionRpcGroup.requests.keys(),
       ...WsPeersRpcGroup.requests.keys(),
       ...WsProjectAgentRpcGroup.requests.keys(),
+      ...WsDecisionRpcGroup.requests.keys(),
       ...WsSecretRequestRpcGroup.requests.keys(),
       ...WsTodoMissionRpcGroup.requests.keys(),
     ]);

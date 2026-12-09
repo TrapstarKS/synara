@@ -84,6 +84,7 @@ import { AgentGatewayScanSignal } from "../Services/AgentGatewayScanSignal.ts";
 import { ProviderDiscoveryService } from "../../provider/Services/ProviderDiscoveryService.ts";
 import { ProviderHealth } from "../../provider/Services/ProviderHealth.ts";
 import { ProviderService } from "../../provider/Services/ProviderService.ts";
+import { TrapFastWorkerSlots } from "../Services/TrapFastWorkerSlots.ts";
 import { readProviderUsageForAgents } from "../../providerUsage/agentReader.ts";
 import { collectProviderUsageSnapshots, listProviderUsage } from "../../providerUsage/index.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
@@ -132,6 +133,8 @@ import { makeThreadCoordination } from "../threadCoordination.ts";
 import { recoverInterruptedAgentGatewayOperations } from "../startupRecovery.ts";
 import { appendThreadCreationRecap, makeCreateThreadsHandler } from "../creationCoordinator.ts";
 import { makeHubWorkGateway } from "../hubWorkGateway";
+import { makeOrchestraDelegateTool } from "../orchestraDelegateTool.ts";
+import { makeOrchestraInlineWait } from "../orchestraInlineWait.ts";
 import { OrchestrationCommandReceiptRepository } from "../../persistence/Services/OrchestrationCommandReceipts";
 import { QueuedTurnPromotionRepository } from "../../persistence/Services/QueuedTurnPromotions";
 import { HubWorkRepository } from "../../persistence/Services/HubWorkRepository";
@@ -426,6 +429,11 @@ export const makeAgentGateway = Effect.gen(function* () {
     ),
     coordination: coordinatorQuestions,
   });
+  const orchestraInlineWait = yield* makeOrchestraInlineWait({
+    snapshotQuery,
+    projectionTurns,
+    completionRepository: operationRepository.completions,
+  });
   const coordination = yield* makeThreadCoordination({
     snapshotQuery,
     orchestrationEngine,
@@ -581,6 +589,10 @@ export const makeAgentGateway = Effect.gen(function* () {
   const projectRepository = Option.getOrUndefined(
     yield* Effect.serviceOption(ProjectAgentRepository),
   );
+  // ORQ-34: optional; the Claude adapter publishes native subagent slots here.
+  const trapFastWorkerSlots = Option.getOrUndefined(
+    yield* Effect.serviceOption(TrapFastWorkerSlots),
+  );
   const runCreateThreads = yield* makeCreateThreadsHandler({
     snapshotQuery,
     orchestrationEngine,
@@ -590,6 +602,7 @@ export const makeAgentGateway = Effect.gen(function* () {
     serverConfig,
     loadProviderAvailabilities,
     claudeAutoPool,
+    ...(trapFastWorkerSlots ? { trapFastWorkerSlots } : {}),
     requireThreadShell,
     awaitedDispatch,
     announceWait: awaitRegistration.announceRegistration,
@@ -727,13 +740,19 @@ export const makeAgentGateway = Effect.gen(function* () {
       "One short sentence explaining to the user why this task is routed to a worker. Recorded with the task card; it grants no permission.",
   };
 
+  const trapFastModeSchema = {
+    type: "boolean",
+    description:
+      "Trap fast mode for the created thread. Omit to copy the creating thread's current value once; later changes to the creator do not propagate.",
+  };
+
   const createThreads: ToolEntry = {
     requiredCapability: "thread:write",
     requiresActiveTurn: true,
     definition: {
       name: "synara_create_threads",
       description:
-        "Create an exact batch of 1–20 standalone Synara threads. Hub coordinators may omit target to use the hub's worker default. Hub coordinators instead submit durable workItems to the Hub queue: accepted does not mean started, and workerThreadId is available after admission. Give each Hub task a stable taskKey: the Hub freezes that key at the first decision, so a retry after a crash or a restart replays the same worker, while a new key from the same original message adds another task. Worktree threads start on a Synara-managed temporary branch pinned at baseRef (or the selected checkout's HEAD) and copy local checkout changes plus .worktreeinclude files when the ref is that checkout's HEAD; on the first turn Synara may rename the branch after the prompt and publish it. Validation/preflight failures create nothing and may be corrected with the same requestId; durable retries replay the exact operation. Each created thread's result includes a ready-to-use link (`thread://<threadId>`); when you mention a thread in a message to the user, write it as a markdown link like [title](thread://<threadId>).",
+        "Create an exact batch of 1–20 standalone Synara threads. Hub coordinators may omit target to use the hub's worker default. For a Claude target, model `auto` lets Synara pick model and effort when synara_capabilities lists it. Hub coordinators instead submit durable workItems to the Hub queue: accepted does not mean started, and workerThreadId is available after admission. Give each Hub task a stable taskKey: the Hub freezes that key at the first decision, so a retry after a crash or a restart replays the same worker, while a new key from the same original message adds another task. Worktree threads start on a Synara-managed temporary branch pinned at baseRef (or the selected checkout's HEAD) and copy local checkout changes plus .worktreeinclude files when the ref is that checkout's HEAD; on the first turn Synara may rename the branch after the prompt and publish it. Validation/preflight failures create nothing and may be corrected with the same requestId; durable retries replay the exact operation. Each created thread's result includes a ready-to-use link (`thread://<threadId>`); when you mention a thread in a message to the user, write it as a markdown link like [title](thread://<threadId>).",
       inputSchema: {
         type: "object",
         properties: {
@@ -789,6 +808,7 @@ export const makeAgentGateway = Effect.gen(function* () {
                   description:
                     "Omit to inherit the creating Hub coordinator's approval mode, including Approve for me. An explicit mode takes precedence.",
                 },
+                trapFastMode: trapFastModeSchema,
               },
               required: ["prompt"],
               additionalProperties: false,
@@ -818,7 +838,7 @@ export const makeAgentGateway = Effect.gen(function* () {
     definition: {
       name: "synara_create_thread",
       description:
-        "Create exactly one standalone Synara thread. Hub coordinators may omit target to use the hub's worker default. Hub coordinators receive a durable workItems entry that can remain queued until a worker slot is available; pass a stable taskKey so a retry after a crash or restart reuses the same worker. Worktree threads start on a Synara-managed temporary branch pinned at baseRef; on the first turn Synara may rename the branch after the prompt and publish it. For two or more threads use one synara_create_threads call instead. The result includes a ready-to-use link (`thread://<threadId>`); when you mention the thread in a message to the user, write it as a markdown link like [title](thread://<threadId>).",
+        "Create exactly one standalone Synara thread. Hub coordinators may omit target to use the hub's worker default. For a Claude target, model `auto` lets Synara pick model and effort when synara_capabilities lists it. Hub coordinators receive a durable workItems entry that can remain queued until a worker slot is available; pass a stable taskKey so a retry after a crash or restart reuses the same worker. Worktree threads start on a Synara-managed temporary branch pinned at baseRef; on the first turn Synara may rename the branch after the prompt and publish it. For two or more threads use one synara_create_threads call instead. The result includes a ready-to-use link (`thread://<threadId>`); when you mention the thread in a message to the user, write it as a markdown link like [title](thread://<threadId>).",
       inputSchema: {
         type: "object",
         properties: {
@@ -865,6 +885,7 @@ export const makeAgentGateway = Effect.gen(function* () {
             description:
               "Omit to inherit the creating Hub coordinator's approval mode, including Approve for me. An explicit mode takes precedence.",
           },
+          trapFastMode: trapFastModeSchema,
         },
         required: ["requestId", "prompt"],
         additionalProperties: false,
@@ -907,6 +928,7 @@ export const makeAgentGateway = Effect.gen(function* () {
           "baseBranch",
           "branchName",
           "runtimeMode",
+          "trapFastMode",
           "notifyCreatorOnComplete",
           "awaitResult",
         ]) {
@@ -2218,6 +2240,12 @@ export const makeAgentGateway = Effect.gen(function* () {
     ...usageTools,
     createThreads,
     createThread,
+    makeOrchestraDelegateTool({
+      requireThreadShell,
+      createThreads: runCreateThreads,
+      prepareWait: awaitRegistration.prepareRegistration,
+      waitInline: orchestraInlineWait,
+    }),
     awaitThreads.tool,
     ...coordinatorQuestions.tools,
     sendMessage,

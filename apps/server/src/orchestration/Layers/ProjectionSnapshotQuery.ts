@@ -59,6 +59,10 @@ import {
 } from "../../persistence/Errors.ts";
 import { normalizePersistedModelSelection } from "../../persistence/modelSelectionCompatibility.ts";
 import {
+  OrchestraRoleColumn,
+  OrchestraWorkerJsonColumn,
+} from "../../persistence/orchestraWorkerColumn.ts";
+import {
   PullRequestLinksJsonColumn,
   resolveStoredPullRequestLinks,
 } from "../../persistence/pullRequestLinksColumn.ts";
@@ -160,6 +164,12 @@ const ProjectionThreadDbRowSchema = ProjectionThread.mapFields(
       Schema.NullOr(Schema.fromJsonString(ThreadGoalAchievements)),
     ).pipe(Schema.withDecodingDefault(() => null)),
     modelSelection: ModelSelectionJsonUnknown,
+    orchestraWorker: Schema.optional(OrchestraWorkerJsonColumn).pipe(
+      Schema.withDecodingDefault(() => null),
+    ),
+    orchestraRole: Schema.optional(OrchestraRoleColumn).pipe(
+      Schema.withDecodingDefault(() => null),
+    ),
   }),
 );
 const {
@@ -187,6 +197,12 @@ const ProjectionThreadShellDbRowSchema = Schema.Struct(ProjectionThreadShellFiel
     pullRequests: Schema.optional(PullRequestLinksJsonColumn),
     sidechatContext: Schema.optional(Schema.NullOr(Schema.fromJsonString(ThreadSidechatContext))),
     modelSelection: ModelSelectionJsonUnknown,
+    orchestraWorker: Schema.optional(OrchestraWorkerJsonColumn).pipe(
+      Schema.withDecodingDefault(() => null),
+    ),
+    orchestraRole: Schema.optional(OrchestraRoleColumn).pipe(
+      Schema.withDecodingDefault(() => null),
+    ),
   }),
 );
 /**
@@ -953,10 +969,9 @@ function toProjectedThreadShellFromStoredSummary(input: {
     archivedAt: threadRow.archivedAt ?? null,
     settledAt: threadRow.settledAt ?? null,
     autoArchiveDisabledAt: threadRow.autoArchiveDisabledAt ?? null,
+    orchestraWorker: threadRow.orchestraWorker ?? null,
+    orchestraRole: threadRow.orchestraRole ?? null,
     trapFastMode: threadRow.trapFastMode > 0,
-    // ORQ-12 adds the columns; until then every read path reports Orchestra off.
-    orchestraWorker: null,
-    orchestraRole: null,
     usageLimitRecoverySource: threadRow.usageLimitRecoverySource ?? null,
     usageLimitRecovery: threadRow.usageLimitRecovery ?? null,
     usageLimitRecoveryCancelledAt: threadRow.usageLimitRecoveryCancelledAt ?? null,
@@ -1043,10 +1058,9 @@ function toProjectedThread(input: {
     archivedAt: threadRow.archivedAt ?? null,
     settledAt: threadRow.settledAt ?? null,
     autoArchiveDisabledAt: threadRow.autoArchiveDisabledAt ?? null,
+    orchestraWorker: threadRow.orchestraWorker ?? null,
+    orchestraRole: threadRow.orchestraRole ?? null,
     trapFastMode: threadRow.trapFastMode > 0,
-    // ORQ-12 adds the columns; until then every read path reports Orchestra off.
-    orchestraWorker: null,
-    orchestraRole: null,
     usageLimitRecoverySource: threadRow.usageLimitRecoverySource ?? null,
     usageLimitRecovery: threadRow.usageLimitRecovery ?? null,
     usageLimitRecoveryCancelledAt: threadRow.usageLimitRecoveryCancelledAt ?? null,
@@ -1307,6 +1321,8 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
           archived_at AS "archivedAt",
           settled_at AS "settledAt",
           auto_archive_disabled_at AS "autoArchiveDisabledAt",
+          orchestra_worker_json AS "orchestraWorker",
+          orchestra_role AS "orchestraRole",
           trap_fast_mode AS "trapFastMode",
           usage_limit_recovery_source_json AS "usageLimitRecoverySource",
           usage_limit_recovery_json AS "usageLimitRecovery",
@@ -1385,6 +1401,8 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
           archived_at AS "archivedAt",
           settled_at AS "settledAt",
           auto_archive_disabled_at AS "autoArchiveDisabledAt",
+          orchestra_worker_json AS "orchestraWorker",
+          orchestra_role AS "orchestraRole",
           trap_fast_mode AS "trapFastMode",
           usage_limit_recovery_source_json AS "usageLimitRecoverySource",
           usage_limit_recovery_json AS "usageLimitRecovery",
@@ -2212,6 +2230,22 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
       `,
   });
 
+  const listOrchestraWorkerIdRows = SqlSchema.findAll({
+    Request: ThreadIdLookupInput,
+    Result: ProjectionThreadIdLookupRowSchema,
+    execute: ({ threadId }) =>
+      sql`
+        SELECT
+          thread_id AS "threadId"
+        FROM projection_threads
+        WHERE source_thread_id = ${threadId}
+          AND orchestra_role = 'worker'
+          AND archived_at IS NULL
+          AND deleted_at IS NULL
+        ORDER BY created_at ASC, thread_id ASC
+      `,
+  });
+
   const getThreadRowById = SqlSchema.findOneOption({
     Request: ThreadIdLookupInput,
     Result: ProjectionThreadDbRowSchema,
@@ -2279,6 +2313,8 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
           archived_at AS "archivedAt",
           settled_at AS "settledAt",
           auto_archive_disabled_at AS "autoArchiveDisabledAt",
+          orchestra_worker_json AS "orchestraWorker",
+          orchestra_role AS "orchestraRole",
           trap_fast_mode AS "trapFastMode",
           usage_limit_recovery_source_json AS "usageLimitRecoverySource",
           usage_limit_recovery_json AS "usageLimitRecovery",
@@ -2362,6 +2398,8 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
           archived_at AS "archivedAt",
           settled_at AS "settledAt",
           auto_archive_disabled_at AS "autoArchiveDisabledAt",
+          orchestra_worker_json AS "orchestraWorker",
+          orchestra_role AS "orchestraRole",
           trap_fast_mode AS "trapFastMode",
           usage_limit_recovery_source_json AS "usageLimitRecoverySource",
           usage_limit_recovery_json AS "usageLimitRecovery",
@@ -2898,6 +2936,8 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
           archived_at AS "archivedAt",
           settled_at AS "settledAt",
           auto_archive_disabled_at AS "autoArchiveDisabledAt",
+          orchestra_worker_json AS "orchestraWorker",
+          orchestra_role AS "orchestraRole",
           trap_fast_mode AS "trapFastMode",
           usage_limit_recovery_source_json AS "usageLimitRecoverySource",
           usage_limit_recovery_json AS "usageLimitRecovery",
@@ -4200,6 +4240,18 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
       });
     });
 
+  const listOrchestraWorkerThreadIds: ProjectionSnapshotQueryShape["listOrchestraWorkerThreadIds"] =
+    (parentThreadId) =>
+      listOrchestraWorkerIdRows({ threadId: parentThreadId }).pipe(
+        Effect.mapError(
+          toPersistenceSqlOrDecodeError(
+            "ProjectionSnapshotQuery.listOrchestraWorkerThreadIds:query",
+            "ProjectionSnapshotQuery.listOrchestraWorkerThreadIds:decodeRow",
+          ),
+        ),
+        Effect.map((rows) => rows.map((row) => row.threadId)),
+      );
+
   const threadIdExistsIncludingDeleted: ProjectionSnapshotQueryShape["threadIdExistsIncludingDeleted"] =
     (threadId) =>
       getAnyThreadIdRowById({ threadId }).pipe(
@@ -4819,6 +4871,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
     getThreadShellById,
     getThreadShellsByIds,
     threadIdExistsIncludingDeleted,
+    listOrchestraWorkerThreadIds,
     findSyntheticSubagentParentThread,
     getThreadDetailById,
     getThreadDetailWithoutActivitiesById,

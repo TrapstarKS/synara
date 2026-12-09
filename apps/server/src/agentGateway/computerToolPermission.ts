@@ -208,6 +208,8 @@ const SYNARA_GATEWAY_OWNED_TOOL_NAMES = [
   // Thread write tools (Layers/AgentGateway.ts)
   "synara_create_threads",
   "synara_create_thread",
+  // Orchestra delegation (orchestraDelegateTool.ts; listed only for orchestrators)
+  "synara_delegate",
   "synara_send_message",
   "synara_interrupt_thread",
   "synara_set_thread_title",

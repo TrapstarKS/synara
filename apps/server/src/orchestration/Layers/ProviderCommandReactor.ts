@@ -12,6 +12,10 @@ import {
   orchestraModeActive,
   providerHasSynaraGatewayControl,
 } from "../../agentGateway/harnessPolicy.ts";
+import {
+  buildOrchestraOrchestratorBlock,
+  orchestraWorkerLabel,
+} from "../../agentGateway/orchestraInstructions.ts";
 import { ComputerService } from "../../computer/Services/ComputerService";
 import { providerWorkspaceChanged } from "../projectRelocationPaths.ts";
 import { resolveForkSourceCutoff } from "../forkSourceCutoff.ts";
@@ -62,6 +66,7 @@ import {
   TurnId,
   CLAUDE_AUTO_MODEL_SLUG,
   ClaudeDefaultAutoCompactWindow,
+  type ClaudeAutoSubagentRouting,
   ModelAutoRoutedPayload,
   type ServerProviderUsageSnapshot,
 } from "@synara/contracts";
@@ -155,6 +160,7 @@ import {
   PROVIDER_DEBUG_MODE_PROMPT_PREFIX,
   withProviderDebugModePrompt,
 } from "../../provider/debugMode.ts";
+import { TRAPFAST_BLOCK_BYTES } from "../../provider/trapFastMode.ts";
 import {
   activeThreadGoal,
   buildGoalContinuationInput,
@@ -214,7 +220,7 @@ import { diagnosticIssueReason } from "@synara/shared/diagnosticIssue";
 import { reportBetaOperationalIssue } from "../../betaOperationalIssue.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
 import { listProviderUsage, providerUsageRecoveryBindingKey } from "../../providerUsage/index.ts";
-import { resolveClaudeAutoPool } from "../../provider/claudeAutoPool.ts";
+import { resolveClaudeAutoPool, type ClaudeAutoPool } from "../../provider/claudeAutoPool.ts";
 import {
   classifyClaudeAutoDecision,
   type ClaudeAutoClassifiedDecision,
@@ -929,23 +935,63 @@ function debugModePromptOverheadChars(
   return interactionMode === "debug" ? PROVIDER_DEBUG_MODE_PROMPT_PREFIX.length + 2 : 0;
 }
 
+// The adapter prefixes the main block (a) once per session and the reminder (d)
+// on every turn, each followed by a blank line. UTF-8 bytes bound the chars.
+const TRAPFAST_PROMPT_OVERHEAD_CHARS =
+  Math.max(TRAPFAST_BLOCK_BYTES.mainWithWake, TRAPFAST_BLOCK_BYTES.mainWithoutWake) +
+  TRAPFAST_BLOCK_BYTES.reminder +
+  4;
+
+interface ProviderOrchestraPrompt {
+  readonly workerLabel: string;
+}
+
+function orchestraPromptOverheadChars(orchestra: ProviderOrchestraPrompt | undefined): number {
+  return orchestra === undefined
+    ? 0
+    : buildOrchestraOrchestratorBlock(orchestra.workerLabel).length + 2;
+}
+
+function withProviderOrchestraPrompt(input: {
+  readonly text: string;
+  readonly orchestra?: ProviderOrchestraPrompt | undefined;
+}): string {
+  if (input.orchestra === undefined) return input.text;
+  const block = buildOrchestraOrchestratorBlock(input.orchestra.workerLabel);
+  if (input.text.startsWith(block)) return input.text;
+  return input.text.length > 0 ? `${block}\n\n${input.text}` : block;
+}
+
+// Shape-only, like the Claude adapter without a session command list: a native
+// slash command must stay the first token, so no Synara block may precede it.
+function isNativeSlashCommandShape(text: string): boolean {
+  return /^\/[a-z][\w:-]*(?:\s|$)/i.test(text.trim());
+}
+
 function withProviderThreadStatePrompts(input: {
   readonly text: string;
   readonly interactionMode?: ProviderInteractionMode | undefined;
   readonly goal?: string | undefined;
+  readonly orchestra?: ProviderOrchestraPrompt | undefined;
 }): string {
   return withProviderGoalPrompt({
     goal: input.goal,
     text: withProviderDebugModePrompt({
       interactionMode: input.interactionMode,
-      text: input.text,
+      text: withProviderOrchestraPrompt({ orchestra: input.orchestra, text: input.text }),
     }),
   });
 }
 
-function providerPromptOverflowIssue(goalPromptOverheadChars: number): string {
-  return goalPromptOverheadChars > 0
-    ? "The latest message is too long to include the persistent thread goal. Shorten the message and retry."
+function providerPromptOverflowIssue(
+  goalPromptOverheadChars: number,
+  orchestraPromptChars = 0,
+): string {
+  if (goalPromptOverheadChars > 0) {
+    return "The latest message is too long to include the persistent thread goal. Shorten the message and retry.";
+  }
+  return orchestraPromptChars > 0
+    ? "The latest message is too long to include Synara Orchestra mode instructions. Shorten the message and retry."
     : "The latest message is too long to include Synara Debug mode instructions. Shorten the message and retry.";
 }
 
@@ -1354,6 +1400,8 @@ const make = Effect.gen(function* () {
       const activity = activities[index]!;
       if (activity.kind !== "model.auto-routed") continue;
       const payload = Schema.decodeUnknownOption(ModelAutoRoutedPayload)(activity.payload);
+      // A subagent decision (MOD-20) is not the parent's sticky model.
+      if (Option.isSome(payload) && payload.value.role === "subagent") continue;
       if (Option.isSome(payload)) {
         restored = {
           slot: payload.value.slot,
@@ -1380,6 +1428,64 @@ const make = Effect.gen(function* () {
             : "main",
       ),
       Effect.catch(() => Effect.succeed<ModelAutoRoutedPayload["role"]>("main")),
+    );
+  const claudeAutoCompactWindow = (
+    selection: Extract<ModelSelection, { provider: "claudeAgent" }>,
+    settings: { readonly claudeDefaultAutoCompactWindow: ClaudeDefaultAutoCompactWindow },
+  ): ClaudeDefaultAutoCompactWindow => {
+    const window = selection.options?.autoCompactWindow;
+    return Schema.is(ClaudeDefaultAutoCompactWindow)(window)
+      ? window
+      : settings.claudeDefaultAutoCompactWindow;
+  };
+  // The validated pool a Claude turn hands its adapter so Agent tool launches
+  // (`worker-auto`, or unpinned launches under an Auto parent) route inside it
+  // (MOD-20). An empty pool sends nothing: the adapter then refuses `worker-auto`.
+  const toClaudeAutoSubagentRouting = (input: {
+    readonly pool: ClaudeAutoPool;
+    readonly reservePercent: number;
+    readonly autoCompactWindow: ClaudeDefaultAutoCompactWindow;
+    readonly parentAuto: boolean;
+  }): ClaudeAutoSubagentRouting | undefined =>
+    input.pool.slots.length === 0
+      ? undefined
+      : {
+          parentAuto: input.parentAuto,
+          slots: input.pool.slots.map(({ slot, model, effort, maxEffort }) => ({
+            slot,
+            model,
+            effort,
+            maxEffort,
+          })),
+          usage: input.pool.usage,
+          reservePercent: input.reservePercent,
+          autoCompactWindow: input.autoCompactWindow,
+        };
+  // A Claude turn that is not in Auto still lets `worker-auto` route. Runs
+  // beside session startup; a slow or failed lookup only disables that routing.
+  const resolveClaudeSubagentRouting = (
+    selection: Extract<ModelSelection, { provider: "claudeAgent" }>,
+  ): Effect.Effect<ClaudeAutoSubagentRouting | undefined> =>
+    Effect.gen(function* () {
+      const settings = yield* serverSettings.getSettings;
+      const instanceId = selection.instanceId ?? "claudeAgent";
+      const pool = yield* resolveClaudeAutoPool({
+        instanceId,
+        settings,
+        statuses: yield* providerHealth.getStatuses,
+        discovery: providerDiscovery,
+        usageSnapshot: yield* readClaudeAutoUsage(instanceId),
+      });
+      return toClaudeAutoSubagentRouting({
+        pool,
+        reservePercent: settings.providers.claudeAgent.autoRouting.reservePercent,
+        autoCompactWindow: claudeAutoCompactWindow(selection, settings),
+        parentAuto: false,
+      });
+    }).pipe(
+      Effect.timeoutOption("2 seconds"),
+      Effect.map(Option.getOrUndefined),
+      Effect.catch(() => Effect.succeed(undefined)),
     );
   /**
    * Resolve one Claude Auto turn to a concrete selection from the validated pool
@@ -1488,14 +1594,12 @@ const make = Effect.gen(function* () {
       model: decision.model,
       options: { ...options, effort: decision.effort },
     };
-    const window = input.selection.options?.autoCompactWindow;
+    const autoCompactWindow = claudeAutoCompactWindow(input.selection, settings);
     const payload: ModelAutoRoutedPayload = {
       slot: decision.slot,
       model: decision.model,
       effort: decision.effort,
-      autoCompactWindow: Schema.is(ClaudeDefaultAutoCompactWindow)(window)
-        ? window
-        : settings.claudeDefaultAutoCompactWindow,
+      autoCompactWindow,
       reasons: decision.reasons,
       source: decision.source,
       confidence: decision.confidence,
@@ -1521,7 +1625,15 @@ const make = Effect.gen(function* () {
       },
       createdAt: input.createdAt,
     });
-    return concrete;
+    return {
+      selection: concrete,
+      subagents: toClaudeAutoSubagentRouting({
+        pool,
+        reservePercent: settings.providers.claudeAgent.autoRouting.reservePercent,
+        autoCompactWindow,
+        parentAuto: true,
+      }),
+    };
   });
   const threadSessionComputerControl = new Map<string, boolean>();
   // `--chrome` is spawn-fixed, so a Claude in Chrome toggle restarts (and
@@ -4151,6 +4263,8 @@ const make = Effect.gen(function* () {
     readonly computerControlGeneration?: number;
     readonly runtimeMode?: RuntimeMode;
     readonly interactionMode?: ProviderInteractionMode;
+    /** Effective value from the turn event; continuations fall back to the thread. */
+    readonly trapFastMode?: boolean;
     readonly dispatchMode?: "queue" | "steer";
     readonly antigravitySteeringSession?: ProviderSession;
     readonly turnKind?: "user" | "goal-continuation";
@@ -4295,7 +4409,24 @@ const make = Effect.gen(function* () {
       .join("\n\n");
     const debugPromptOverheadChars = debugModePromptOverheadChars(input.interactionMode);
     const goalPromptOverheadChars = providerGoalPromptOverheadChars(activeThreadGoal(thread));
-    const providerPromptOverheadChars = debugPromptOverheadChars + goalPromptOverheadChars;
+    const trapFastMode = input.trapFastMode ?? thread.trapFastMode ?? false;
+    // Composed by the adapter after this reactor, so the guards below add it explicitly.
+    const trapFastPromptOverheadChars = trapFastMode ? TRAPFAST_PROMPT_OVERHEAD_CHARS : 0;
+    // Orchestra block: reserved before the session (and so the gateway) is known,
+    // delivered below only when the mode is active. Workers and native slash
+    // commands never carry it.
+    const orchestraPromptCandidate: ProviderOrchestraPrompt | undefined =
+      thread.orchestraWorker != null &&
+      thread.orchestraRole !== "worker" &&
+      !isNativeSlashCommandShape(input.messageText)
+        ? { workerLabel: orchestraWorkerLabel(thread.orchestraWorker) }
+        : undefined;
+    const orchestraPromptChars = orchestraPromptOverheadChars(orchestraPromptCandidate);
+    const providerPromptOverheadChars =
+      debugPromptOverheadChars +
+      goalPromptOverheadChars +
+      trapFastPromptOverheadChars +
+      orchestraPromptChars;
     const computerInvocation =
       input.dispatchOrigin === "user" ? parseComputerInvocation(input.messageText) : null;
     // Synara owns this command. Keep it in durable user text for provenance,
@@ -4417,7 +4548,7 @@ const make = Effect.gen(function* () {
       });
       if (
         providerPromptOverheadChars > 0 &&
-        composedSteerInput.length > PROVIDER_SEND_TURN_MAX_INPUT_CHARS
+        composedSteerInput.length + trapFastPromptOverheadChars > PROVIDER_SEND_TURN_MAX_INPUT_CHARS
       ) {
         return yield* new ProviderAdapterValidationError({
           provider: steerProvider,
@@ -4501,14 +4632,14 @@ const make = Effect.gen(function* () {
     // Claude Auto resolves to a concrete slot model before any session starts. A
     // steer rides the live turn, so it keeps the model that turn already runs.
     const requestedTurnSelection = input.modelSelection ?? thread.modelSelection;
-    const claudeAutoSelection =
+    const claudeAutoRoute =
       requestedTurnSelection.provider === "claudeAgent" &&
       requestedTurnSelection.model === CLAUDE_AUTO_MODEL_SLUG &&
       !antigravitySteer
         ? input.dispatchMode === "steer" &&
           spawnedSelection?.provider === "claudeAgent" &&
           spawnedSelection.model !== CLAUDE_AUTO_MODEL_SLUG
-          ? spawnedSelection
+          ? { selection: spawnedSelection, subagents: undefined }
           : yield* routeClaudeAutoSelection({
               thread,
               selection: requestedTurnSelection,
@@ -4517,6 +4648,16 @@ const make = Effect.gen(function* () {
               planMode: (input.interactionMode ?? thread.interactionMode) === "plan",
               createdAt: input.createdAt,
             })
+        : undefined;
+    const claudeAutoSelection = claudeAutoRoute?.selection;
+    // MOD-20: a Claude turn outside Auto resolves the subagent pool while its
+    // session starts; a steer keeps the context its live turn already has.
+    const claudeSubagentRoutingFiber =
+      claudeAutoRoute === undefined &&
+      requestedTurnSelection.provider === "claudeAgent" &&
+      !antigravitySteer &&
+      input.dispatchMode !== "steer"
+        ? yield* Effect.forkChild(resolveClaudeSubagentRouting(requestedTurnSelection))
         : undefined;
     const turnModelSelection = claudeAutoSelection ?? input.modelSelection;
     const sessionModelSelection =
@@ -4567,16 +4708,18 @@ const make = Effect.gen(function* () {
     // stopped projected session can still name the old provider after a model
     // switch until the projection catches up with the newly started session.
     selectedProvider = activeSession.provider;
+    const orchestraActive = orchestraModeActive(
+      thread,
+      providerHasSynaraGatewayControl({
+        provider: selectedProvider as ProviderKind,
+        scopedGatewayConnectionAvailable: Option.isSome(gatewayCredentials),
+      }),
+    );
+    const orchestraPrompt = orchestraActive ? orchestraPromptCandidate : undefined;
     if (
       thread.orchestraWorker != null &&
       !orchestraNoticeThreads.has(input.threadId) &&
-      !orchestraModeActive(
-        thread,
-        providerHasSynaraGatewayControl({
-          provider: selectedProvider as ProviderKind,
-          scopedGatewayConnectionAvailable: Option.isSome(gatewayCredentials),
-        }),
-      )
+      !orchestraActive
     ) {
       // The set dedupes within a process; across restarts the fixed command id
       // keeps the stored notice single (a repeat fails its receipt check).
@@ -4805,13 +4948,19 @@ const make = Effect.gen(function* () {
       withProviderThreadStatePrompts({
         interactionMode: input.interactionMode,
         goal: activeThreadGoal(thread),
+        orchestra: orchestraPrompt,
         text: bootstrapBudgetMessageText,
-      }).length > PROVIDER_SEND_TURN_MAX_INPUT_CHARS
+      }).length +
+        trapFastPromptOverheadChars >
+        PROVIDER_SEND_TURN_MAX_INPUT_CHARS
     ) {
       return yield* new ProviderAdapterValidationError({
         provider: selectedProvider as ProviderKind,
         operation: "thread.turn.start",
-        issue: providerPromptOverflowIssue(goalPromptOverheadChars),
+        issue: providerPromptOverflowIssue(
+          goalPromptOverheadChars,
+          orchestraPrompt === undefined ? 0 : orchestraPromptChars,
+        ),
       });
     }
     const interruptEscalation = pendingInterruptEscalations.get(input.threadId);
@@ -5019,6 +5168,7 @@ const make = Effect.gen(function* () {
       const promptWithoutSkills = withProviderThreadStatePrompts({
         interactionMode: input.interactionMode,
         goal: activeThreadGoal(thread),
+        orchestra: orchestraPrompt,
         text: withMentionContext,
       });
       const skillInlineText =
@@ -5037,6 +5187,7 @@ const make = Effect.gen(function* () {
                 0,
                 PROVIDER_SEND_TURN_MAX_INPUT_CHARS -
                   promptWithoutSkills.length -
+                  trapFastPromptOverheadChars -
                   PROVIDER_INPUT_SAFETY_MARGIN_CHARS,
               ),
             })
@@ -5048,6 +5199,7 @@ const make = Effect.gen(function* () {
         withProviderThreadStatePrompts({
           interactionMode: input.interactionMode,
           goal: activeThreadGoal(thread),
+          orchestra: orchestraPrompt,
           text: normalizeSkillMentionTextForProvider({
             provider: selectedProvider as ProviderKind,
             messageText: appendAppSnapPromptContext(
@@ -5084,6 +5236,11 @@ const make = Effect.gen(function* () {
             }
           : requestedModelSelection
         : requestedModelSelection;
+    const claudeAutoSubagents =
+      selectedProvider === "claudeAgent"
+        ? (claudeAutoRoute?.subagents ??
+          (claudeSubagentRoutingFiber ? yield* Fiber.join(claudeSubagentRoutingFiber) : undefined))
+        : undefined;
     const providerTurnInput = {
       threadId: input.threadId,
       ...(normalizedAttachments.length > 0 ? { attachments: normalizedAttachments } : {}),
@@ -5091,6 +5248,8 @@ const make = Effect.gen(function* () {
       ...(providerMentions !== undefined ? { mentions: providerMentions } : {}),
       ...(modelForTurn !== undefined && !antigravitySteer ? { modelSelection: modelForTurn } : {}),
       ...(input.interactionMode !== undefined ? { interactionMode: input.interactionMode } : {}),
+      ...(trapFastMode ? { trapFastMode: true } : {}),
+      ...(claudeAutoSubagents ? { claudeAutoSubagents } : {}),
     };
     // Baseline capture may time out, but provider execution must never bypass
     // an Undo that still owns this checkout. Keep the activation wait outside
@@ -6398,6 +6557,9 @@ const make = Effect.gen(function* () {
           ? { reviewTarget: event.payload.reviewTarget }
           : {}),
         interactionMode: event.payload.interactionMode,
+        ...(event.payload.trapFastMode !== undefined
+          ? { trapFastMode: event.payload.trapFastMode }
+          : {}),
         dispatchMode: immediateDispatchMode,
         createdAt: event.payload.createdAt,
       }).pipe(
@@ -8875,6 +9037,63 @@ const make = Effect.gen(function* () {
     return yield* Effect.failCause(result.cause);
   });
 
+  // ORQ-28 (D-ORQ-10): a user Stop or delete of an Orchestra orchestrator
+  // stops the running workers it created. (Archive needs nothing here: the
+  // decider archives the gateway-created subtree with it, and each archived
+  // worker gets its own session stop below.) Interrupting a worker
+  // also ends its native subagents. Only user-originated stops cascade: an
+  // agent stop (`synara_interrupt_thread`) or a system stop reaches its target
+  // alone, and stopping a worker never reaches its orchestrator. The command id
+  // is keyed by the parent event so a replayed event cannot interrupt twice.
+  // The orchestrator's pending waits on these workers are already cancelled
+  // (with one notice each) by the await guard on the same parent event.
+  const interruptOrchestraWorkers = (input: {
+    readonly parentThreadId: ThreadId;
+    readonly parentEventId: EventId;
+    readonly createdAt: string;
+  }) =>
+    Effect.gen(function* () {
+      const workerIds = yield* projectionSnapshotQuery.listOrchestraWorkerThreadIds(
+        input.parentThreadId,
+      );
+      if (workerIds.length === 0) return;
+      const workers = yield* projectionSnapshotQuery.getThreadShellsByIds(workerIds);
+      for (const worker of workers) {
+        const running =
+          worker.session?.status === "starting" ||
+          worker.session?.status === "running" ||
+          (worker.session?.activeTurnId ?? null) !== null ||
+          worker.latestTurn?.state === "running";
+        if (!running) continue;
+        yield* orchestrationEngine
+          .dispatch({
+            type: "thread.turn.interrupt",
+            commandId: CommandId.makeUnsafe(
+              `server:orchestra-stop-cascade:${input.parentEventId}:${worker.id}`,
+            ),
+            threadId: worker.id,
+            requestedBy: "system",
+            createdAt: input.createdAt,
+          })
+          .pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("orchestra worker interrupt failed", {
+                parentThreadId: input.parentThreadId,
+                workerThreadId: worker.id,
+                cause: Cause.pretty(cause),
+              }),
+            ),
+          );
+      }
+    }).pipe(
+      Effect.catchCause((cause) =>
+        Effect.logWarning("orchestra worker cascade failed", {
+          parentThreadId: input.parentThreadId,
+          cause: Cause.pretty(cause),
+        }),
+      ),
+    );
+
   const processTurnInterruptRequested = Effect.fnUntraced(function* (
     event: Extract<ProviderIntentEvent, { type: "thread.turn-interrupt-requested" }>,
   ) {
@@ -8923,6 +9142,13 @@ const make = Effect.gen(function* () {
         : {}),
       intentionalQuit: event.commandId?.startsWith("quit-resume-interrupt:") === true,
     });
+    if (event.payload.requestedBy === "user") {
+      yield* interruptOrchestraWorkers({
+        parentThreadId: event.payload.threadId,
+        parentEventId: event.eventId,
+        createdAt: event.payload.createdAt,
+      });
+    }
   });
 
   const processTaskStopRequested = Effect.fnUntraced(function* (
@@ -10294,6 +10520,11 @@ const make = Effect.gen(function* () {
           rememberSessionModelSelection(event.payload.threadId, event.payload.modelSelection);
           return;
         case "thread.deleted":
+          yield* interruptOrchestraWorkers({
+            parentThreadId: event.payload.threadId,
+            parentEventId: event.eventId,
+            createdAt: event.payload.deletedAt,
+          });
           // Cancel any queued/promoting turns for the deleted thread BEFORE
           // clearing runtime caches so a concurrent drain cannot resurrect them
           // (see cancelThread). Best-effort: the event stays unclaimed either way.

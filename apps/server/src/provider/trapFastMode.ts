@@ -2,6 +2,8 @@
 // Purpose: TrapFast instruction blocks and a generic tag-delimited prompt block composer.
 // Layer: Provider prompt policy
 
+import { ORCHESTRA_PROMPT_BLOCK_TAG } from "../agentGateway/orchestraInstructions.ts";
+
 const PROMPT_BLOCK_TAG = /^[a-z][a-z0-9_]*$/;
 
 /** Wraps a body in `<tag>…</tag>`. Generic so other modes can add their own blocks. */
@@ -12,7 +14,28 @@ export function wrapPromptBlock(tag: string, body: string): string {
   return `<${tag}>\n${body}\n</${tag}>`;
 }
 
-/** Prepends each block the text does not already contain, keeping block order. */
+// ORQ-34: Orchestra decides whether to delegate, TrapFast limits how much, so the
+// orchestrator block always precedes the TrapFast blocks. Only the block the
+// reactor builds matches (fixed tag and first line), wherever wrappers such as
+// the plan-mode prefix or the effort prefix put it.
+const LEADING_ORCHESTRA_BLOCK = new RegExp(
+  `<${ORCHESTRA_PROMPT_BLOCK_TAG}>\\nOrchestra mode: you orchestrate;[\\s\\S]*?\\n</${ORCHESTRA_PROMPT_BLOCK_TAG}>`,
+);
+
+function liftLeadingBlocks(text: string): { readonly leading: string[]; readonly rest: string } {
+  const match = LEADING_ORCHESTRA_BLOCK.exec(text);
+  if (!match) return { leading: [], rest: text };
+  let before = text.slice(0, match.index);
+  let after = text.slice(match.index + match[0].length);
+  if (after.startsWith("\n\n")) after = after.slice(2);
+  else if (before.endsWith("\n\n")) before = before.slice(0, -2);
+  return { leading: [match[0]], rest: before + after };
+}
+
+/**
+ * Prepends each block the text does not already contain, keeping block order.
+ * An Orchestra orchestrator block in the text moves ahead of the added blocks.
+ */
 export function withPromptBlocks(input: {
   readonly text: string;
   readonly blocks: ReadonlyArray<string>;
@@ -21,7 +44,8 @@ export function withPromptBlocks(input: {
     (block) => block.length > 0 && !input.text.includes(block),
   );
   if (missing.length === 0) return input.text;
-  return [...missing, ...(input.text.length > 0 ? [input.text] : [])].join("\n\n");
+  const { leading, rest } = liftLeadingBlocks(input.text);
+  return [...leading, ...missing, ...(rest.length > 0 ? [rest] : [])].join("\n\n");
 }
 
 export const TRAPFAST_PROMPT_BLOCK_TAG = "synara_trapfast";
