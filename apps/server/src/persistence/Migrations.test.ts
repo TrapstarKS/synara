@@ -2563,3 +2563,29 @@ it.effect("orchestra columns are added idempotently", () =>
     );
   }).pipe(Effect.provide(NodeSqliteClient.layerMemory())),
 );
+
+it.effect("orchestra migration replays without touching written orchestra values", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    // Restored backup on the new build: schema already has the columns, tracker is behind.
+    yield* runMigrations();
+    yield* sql`INSERT INTO projection_threads
+        (thread_id, project_id, title, created_at, updated_at, orchestra_worker_json, orchestra_role)
+        VALUES ('t1', 'project-1', 'Coordinator', '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z',
+                '{"provider":"codex","model":"m"}', NULL),
+               ('t2', 'project-1', 'Worker', '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z',
+                NULL, 'worker')`;
+    const full = sql`SELECT thread_id, title, orchestra_worker_json, orchestra_role
+        FROM projection_threads ORDER BY thread_id`;
+    const before = yield* full;
+    yield* sql`DELETE FROM effect_sql_migrations WHERE migration_id = 177`;
+
+    yield* runMigrations();
+
+    assert.deepStrictEqual(yield* full, before);
+    assert.deepStrictEqual((yield* trackerRows(sql)).at(-1), {
+      migration_id: 177,
+      name: "ProjectionThreadsOrchestra",
+    });
+  }).pipe(Effect.provide(NodeSqliteClient.layerMemory())),
+);
