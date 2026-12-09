@@ -330,11 +330,13 @@ export function groupActivityThreadsByStatus(
 
 /**
  * Groups the feed by the computer that runs each chat. `hostName` is null for this
- * computer, which always leads; connected computers follow by name.
+ * computer, which always leads; connected computers follow by name. `computerKeyOf`
+ * separates two computers that share a name (paired peers key by environment).
  */
 export function groupActivityThreadsByComputer(
   threads: readonly SidebarThreadSummary[],
   hostNameOf: (thread: SidebarThreadSummary) => string | null,
+  computerKeyOf?: (thread: SidebarThreadSummary) => string | undefined,
 ): { key: string; hostName: string | null; threads: SidebarThreadSummary[] }[] {
   const byKey = new Map<
     string,
@@ -342,7 +344,8 @@ export function groupActivityThreadsByComputer(
   >();
   for (const thread of threads) {
     const hostName = hostNameOf(thread);
-    const key = hostName === null ? "computer:local" : `computer:${hostName}`;
+    const key =
+      hostName === null ? "computer:local" : `computer:${computerKeyOf?.(thread) ?? hostName}`;
     const group = byKey.get(key);
     if (group) group.threads.push(thread);
     else byKey.set(key, { key, hostName, threads: [thread] });
@@ -352,7 +355,7 @@ export function groupActivityThreadsByComputer(
       ? -1
       : right.hostName === null
         ? 1
-        : left.hostName.localeCompare(right.hostName),
+        : left.hostName.localeCompare(right.hostName) || left.key.localeCompare(right.key),
   );
 }
 
@@ -508,7 +511,12 @@ export type ActivityPriorityTier = "waiting" | "unread" | "working";
 
 // Read off the row's own status pill, so a row's tier and its glyph never disagree
 // and a dismissed pill leaves Priority the same way it leaves the row.
-const ACTIVITY_PRIORITY_TIER_BY_STATUS: Record<ThreadStatusPill["label"], ActivityPriorityTier> = {
+// A paired computer's link state asks nothing of the user, so its rows stay out of
+// Priority while it is away (see resolveActivityPriorityTier).
+const ACTIVITY_PRIORITY_TIER_BY_STATUS: Record<
+  ThreadStatusPill["label"],
+  ActivityPriorityTier | null
+> = {
   "Pending Approval": "waiting",
   "Awaiting Input": "waiting",
   "Plan Ready": "waiting",
@@ -521,6 +529,8 @@ const ACTIVITY_PRIORITY_TIER_BY_STATUS: Record<ThreadStatusPill["label"], Activi
   Connecting: "working",
   "Preparing worktree": "working",
   "In Background": "working",
+  Reconnecting: null,
+  Offline: null,
 };
 
 const ACTIVITY_PRIORITY_TIER_RANK: Record<ActivityPriorityTier, number> = {
@@ -530,9 +540,10 @@ const ACTIVITY_PRIORITY_TIER_RANK: Record<ActivityPriorityTier, number> = {
 };
 
 export function resolveActivityPriorityTier(
-  status: Pick<ThreadStatusPill, "label"> | null,
+  status: Pick<ThreadStatusPill, "label" | "peerState"> | null,
 ): ActivityPriorityTier | null {
-  return status === null ? null : ACTIVITY_PRIORITY_TIER_BY_STATUS[status.label];
+  if (status === null || status.peerState !== undefined) return null;
+  return ACTIVITY_PRIORITY_TIER_BY_STATUS[status.label];
 }
 
 type ActivityPriorityTierResolver = (thread: SidebarThreadSummary) => ActivityPriorityTier | null;

@@ -8,10 +8,11 @@ import {
   type EnvironmentId,
   type NativeApi,
   type OrchestrationSettleTurnDispatchResult,
+  type ThreadId,
 } from "@synara/contracts";
 import type { ComposerTurnApi } from "../composerTurnSettlement";
 import { readNativeApi } from "../../nativeApi";
-import { WsTransport, rawSocketUrl } from "../../wsTransport";
+import { WsTransport, rawSocketUrl, type WsThreadResumeCursors } from "../../wsTransport";
 import { getConnectionClients } from "../hosts/connectionClients";
 
 /** The transport surface an environment handle exposes. */
@@ -51,8 +52,44 @@ export function peerEnvironmentSocketUrl(
   return url.toString();
 }
 
+/**
+ * What a peer transport asks the window about its peer's journal: the resume
+ * cursors of that peer's threads (never the local ones) and a server instance
+ * change, after which those cursors no longer apply.
+ */
+export interface PeerTransportHooks {
+  buildThreadSubscribeInput: (
+    environmentId: EnvironmentId,
+    threadId: ThreadId,
+  ) => ReturnType<WsThreadResumeCursors["build"]>;
+  clearThreadCursor: (environmentId: EnvironmentId, threadId: ThreadId) => void;
+  onGenerationChanged: (environmentId: EnvironmentId) => void;
+}
+
+let peerTransportHooks: PeerTransportHooks | null = null;
+
+/** Installs the window's hooks; returns a cleanup that removes them if still current. */
+export function setPeerTransportHooks(hooks: PeerTransportHooks): () => void {
+  peerTransportHooks = hooks;
+  return () => {
+    if (peerTransportHooks === hooks) peerTransportHooks = null;
+  };
+}
+
+/** Peer cursors for one environment. Without hooks a restart asks for a full snapshot. */
+export function peerThreadResumeCursors(environmentId: EnvironmentId): WsThreadResumeCursors {
+  return {
+    build: (threadId) =>
+      peerTransportHooks?.buildThreadSubscribeInput(environmentId, threadId) ?? { threadId },
+    clear: (threadId) => peerTransportHooks?.clearThreadCursor(environmentId, threadId),
+  };
+}
+
 export const createDefaultPeerTransport: CreatePeerTransport = (environmentId) =>
-  new WsTransport(peerEnvironmentSocketUrl(environmentId));
+  new WsTransport(peerEnvironmentSocketUrl(environmentId), {
+    threadResumeCursors: peerThreadResumeCursors(environmentId),
+    onGenerationChanged: () => peerTransportHooks?.onGenerationChanged(environmentId),
+  });
 
 /** The current API, untouched. Its transport is resolved on each call, never eagerly. */
 export const LOCAL_ENVIRONMENT_API: EnvironmentApi = Object.freeze({

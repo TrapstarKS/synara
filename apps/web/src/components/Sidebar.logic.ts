@@ -20,6 +20,7 @@ import { resolveRestorableThreadRoute, type LastThreadRoute } from "../chatRoute
 import type { ChatMessage, Project, SidebarThreadSummary, Thread } from "../types";
 import { cn } from "../lib/utils";
 import type { GitHubReviewRequestBadgeCount } from "../lib/githubInboxQueryOptions";
+import type { PeerConnectionState } from "../lib/peers/peerConnectionState";
 import {
   derivePinnedIds,
   getPinnedItems,
@@ -576,7 +577,9 @@ export interface ThreadStatusPill {
     | "Plan Ready"
     | "In Background"
     | "Reminder"
-    | "Usage Limit";
+    | "Usage Limit"
+    | "Reconnecting"
+    | "Offline";
   colorClass: string;
   dotClass: string;
   pulse: boolean;
@@ -588,6 +591,8 @@ export interface ThreadStatusPill {
   backgroundTaskCount?: number;
   /** When a "Usage Limit" thread resumes on its own. */
   resetAt?: string;
+  /** Set when the pill reports the owning computer's link (a paired peer), not the thread. */
+  peerState?: PeerConnectionState;
 }
 
 /**
@@ -633,6 +638,8 @@ export const THREAD_STATUS_LABEL_KEYS: Record<ThreadStatusPill["label"], string>
   "Preparing worktree": "workspace:composer_preparingWorktree",
   Completed: "workspace:triageOutcome_completed",
   "Usage Limit": "workspace:threadStatusUsageLimit",
+  Reconnecting: "workspace:peerState_reconnecting",
+  Offline: "workspace:peerState_offline",
 };
 
 const THREAD_STATUS_PRIORITY: Record<ThreadStatusPill["label"], number> = {
@@ -647,7 +654,9 @@ const THREAD_STATUS_PRIORITY: Record<ThreadStatusPill["label"], number> = {
   "Plan Ready": 2,
   "In Background": 2,
   Reminder: 2,
+  Reconnecting: 3,
   Completed: 1,
+  Offline: 1,
 };
 
 type ThreadStatusInput = Pick<
@@ -928,6 +937,58 @@ export function deriveSidebarThreadActivity(
   return threads.map((thread) =>
     workingAncestorIds.has(thread.id) ? { ...thread, hasWorkingSubagents: true } : thread,
   );
+}
+
+/**
+ * The pill a paired peer's thread shows while its computer is not online (#46): the
+ * thread's own status is stale and nothing can reach it, so the link state replaces
+ * it. Refusals (unauthorized, expired, incompatible, identity changed, removed) read
+ * as Offline, with the exact state kept in `peerState`. Null when the peer is online
+ * or the state is unknown (this computer), so the thread's own status shows.
+ */
+export function resolvePeerThreadStatusPill(
+  state: PeerConnectionState | undefined,
+): ThreadStatusPill | null {
+  if (state === undefined || state === "online") return null;
+  if (state === "connecting" || state === "reconnecting") {
+    return {
+      label: state === "connecting" ? "Connecting" : "Reconnecting",
+      colorClass: "text-sky-600 dark:text-sky-300/80",
+      dotClass: "bg-sky-500 dark:bg-sky-300/80",
+      pulse: true,
+      dismissible: false,
+      peerState: state,
+    };
+  }
+  return {
+    label: "Offline",
+    colorClass: "text-muted-foreground",
+    dotClass: "bg-muted-foreground/60",
+    pulse: false,
+    dismissible: false,
+    peerState: state,
+  };
+}
+
+// What a peer's thread still asks of the user outlives the link: these badges stay on
+// the row while the computer is away, so the owner sees it from afar (DEV-46).
+const PEER_ROW_STATUS_KEPT_WHILE_AWAY: ReadonlySet<ThreadStatusPill["label"]> = new Set([
+  "Pending Approval",
+  "Awaiting Input",
+]);
+
+/**
+ * A paired peer's row status: a pending approval or question keeps its badge; otherwise
+ * the link pill replaces the stale thread status while the computer is not online.
+ */
+export function resolvePeerThreadRowStatus(
+  threadStatus: ThreadStatusPill | null,
+  state: PeerConnectionState | undefined,
+): ThreadStatusPill | null {
+  if (threadStatus !== null && PEER_ROW_STATUS_KEPT_WHILE_AWAY.has(threadStatus.label)) {
+    return threadStatus;
+  }
+  return resolvePeerThreadStatusPill(state) ?? threadStatus;
 }
 
 export function resolveThreadStatusPill(input: {

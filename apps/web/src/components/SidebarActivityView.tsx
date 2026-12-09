@@ -50,6 +50,9 @@ import { useThreadIdsWithPendingDraft } from "../composerDraftStore";
 import { useLocalStorage } from "../hooks/useLocalStorage";
 import type { Project, SidebarThreadSummary } from "../types";
 import type { WorkspaceThreadEntry } from "../lib/hosts/workspaceSidebar";
+import type { PeerConnectionState } from "../lib/peers/peerConnectionState";
+import { peerConnectionStateLabel } from "../lib/peers/peerConnectionStateLabel";
+import { peerConnectionStateTone } from "../lib/peers/peerSidebar";
 import { WorkspaceThreadActions } from "./hosts/WorkspaceProjects";
 import { ComposerPickerMenuPopup } from "./chat/ComposerPickerMenuPopup";
 import { ProviderIcon } from "./ProviderIcon";
@@ -115,6 +118,7 @@ import {
 import { SidebarSectionToolbar } from "./SidebarSectionToolbar";
 import { SidebarDraftGlyph, SidebarStatusTrailingGlyph } from "./SidebarStatusTrailingGlyph";
 import { ThreadRowQuickActions } from "./ThreadRowQuickActions";
+import { StatusChip } from "./ui/status-chip";
 import { ShortcutKbd } from "./ui/kbd";
 import { DisclosureChevron } from "./ui/DisclosureChevron";
 import {
@@ -156,6 +160,8 @@ interface ActivityGroupedSection {
   label: string;
   threads: SidebarThreadSummary[];
   onContextMenu?: ((position: SidebarRowContextMenuPosition) => void) | undefined;
+  /** A paired computer's group carries its peer's connection state while not online. */
+  connectionState?: PeerConnectionState | undefined;
 }
 
 // Family child rows sit between their parent and the next row, so focus walks through them too.
@@ -189,9 +195,31 @@ interface ActivityRowChildThreads {
 
 interface ExternalActivityRow {
   hostName: string;
+  /** Separates computers that share a name; paired peers use their environment id. */
+  computerKey?: string;
+  /** Paired peers only: the connection state of the computer that owns the row. */
+  connectionState?: PeerConnectionState;
   onOpen: () => void;
   status: ThreadStatusPill | null;
   entry?: WorkspaceThreadEntry;
+}
+
+/** A paired computer's state beside its group label; nothing while online or for local groups. */
+function PeerConnectionStatusChip({ state }: { state: PeerConnectionState | undefined }) {
+  const tone = state ? peerConnectionStateTone(state) : null;
+  if (!state || !tone) return null;
+  return (
+    <StatusChip
+      variant="inline"
+      dotClassName={tone.dotClass}
+      pulse={tone.pulse}
+      className={cn("ml-1.5 shrink-0", tone.colorClass)}
+    >
+      <span data-slot="section-connection-state" data-state={state}>
+        {peerConnectionStateLabel(state)}
+      </span>
+    </StatusChip>
+  );
 }
 
 export function ActivityThreadRow({
@@ -1260,10 +1288,14 @@ export function SidebarActivityView({
       return groupActivityThreadsByComputer(
         prioritized,
         (thread) => externalRows?.get(thread.id)?.hostName ?? null,
+        (thread) => externalRows?.get(thread.id)?.computerKey,
       ).map((group) => ({
         key: group.key,
         label: group.hostName ?? localComputerLabel,
         threads: group.threads,
+        connectionState: group.threads
+          .map((thread) => externalRows?.get(thread.id)?.connectionState)
+          .find((state) => state !== undefined),
       }));
     }
     return groupActivityThreadsByProject(prioritized, isRealProject).map((group) => ({
@@ -1712,6 +1744,7 @@ export function SidebarActivityView({
             key={section.key}
             label={section.label}
             count={section.threads.length}
+            status={<PeerConnectionStatusChip state={section.connectionState} />}
             open={open}
             onToggle={() => toggleSection(section.key)}
             revealedChildren={rows.revealed.map(renderActiveRow)}

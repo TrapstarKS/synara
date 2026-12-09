@@ -92,11 +92,14 @@ export function SidebarCollapsibleSection({
   headerClassName,
   headingLevel,
   count,
+  status,
   onContextMenu,
 }: {
   label: string;
   /** Row count shown after the label, so a folded section still says how much it holds. */
   count?: number;
+  /** Section-wide state after the label, e.g. a paired computer that is offline. */
+  status?: ReactNode;
   onContextMenu?: ((position: SidebarRowContextMenuPosition) => void) | undefined;
   open: boolean;
   onToggle: () => void;
@@ -126,6 +129,7 @@ export function SidebarCollapsibleSection({
         {label}
         <SidebarSectionCount count={count} />
       </span>
+      {status}
       <DisclosureChevron open={open} className="text-muted-foreground/58" />
     </button>
   );

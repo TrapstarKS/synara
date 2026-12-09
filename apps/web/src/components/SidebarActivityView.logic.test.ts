@@ -808,6 +808,14 @@ describe("resolveActivityPriority", () => {
     expect(resolveActivityPriorityTier({ label: "Preparing worktree" })).toBe("working");
     expect(resolveActivityPriorityTier({ label: "In Background" })).toBe("working");
     expect(resolveActivityPriorityTier(null)).toBeNull();
+    // A paired computer's link state is not work for the user, so it never enters Priority.
+    expect(
+      resolveActivityPriorityTier({ label: "Connecting", peerState: "connecting" }),
+    ).toBeNull();
+    expect(
+      resolveActivityPriorityTier({ label: "Reconnecting", peerState: "reconnecting" }),
+    ).toBeNull();
+    expect(resolveActivityPriorityTier({ label: "Offline", peerState: "expired" })).toBeNull();
 
     const approval = waiting("approval", "2026-08-02T09:00:00.000Z");
     const status = resolveThreadStatusPill({
