@@ -7,6 +7,7 @@ import {
   AutomationUpdateInput,
   CommandId,
   EXTERNAL_ACTIVITY_MAX_SUMMARY_CHARS,
+  ExternalChangesSinceInput,
   ExternalThreadActivityInput,
   MessageId,
   ProjectId,
@@ -40,6 +41,7 @@ import { deriveAgentThreadStatus, summarizeThreadShell } from "../agentGateway/t
 import { readThreadActivityPage } from "../agentGateway/threadDiagnosticTools";
 import type { ThreadDiagnosticsQueryShape } from "../diagnostics/Services/ThreadDiagnosticsQuery";
 import { ToolInputError } from "../agentGateway/toolInput";
+import { readExternalChanges, type ChangesFeedDependencies } from "./changesFeed";
 import {
   gatewayToolErrorResult,
   GatewayToolError,
@@ -59,7 +61,11 @@ interface ControlContext {
 interface Dependencies {
   readonly externalMcp: Pick<ExternalMcpServiceShape, "assertProject" | "assertTaskRead">;
   readonly diagnostics: Pick<ThreadDiagnosticsQueryShape, "getActivityCoverage" | "listActivities">;
-  readonly snapshot: Pick<ProjectionSnapshotQueryShape, "getShellSnapshot" | "getThreadShellById">;
+  readonly events: ChangesFeedDependencies["events"];
+  readonly snapshot: Pick<
+    ProjectionSnapshotQueryShape,
+    "getShellSnapshot" | "getThreadShellById" | "getThreadShellsByIds"
+  >;
   readonly engine: Pick<OrchestrationEngineShape, "dispatch">;
   readonly receipts: Pick<OrchestrationCommandReceiptRepositoryShape, "getByCommandId"> | undefined;
   readonly automations: AutomationServiceShape | undefined;
@@ -762,6 +768,22 @@ export function makeExternalControlTools(
                 : null,
           } satisfies ExternalThreadActivityResult;
         }),
+    ),
+    tool(
+      "synara_changes_since",
+      "Replay metadata-only changes (thread created/updated/blocked, turn terminal) in permitted projects after a cursor, oldest first. Omit cursor to start from the beginning; always pass nextCursor back, with the same kinds, to resume. No content is included.",
+      "changes:read",
+      ExternalChangesSinceInput,
+      false,
+      (input, context) =>
+        readExternalChanges(
+          deps,
+          {
+            integrationId: context.client.integration.integrationId,
+            allowedProjectIds: context.client.allowedProjectIds,
+          },
+          input,
+        ),
     ),
   ];
 }

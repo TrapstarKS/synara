@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { Effect, Option } from "effect";
+import { Effect, Option, Stream } from "effect";
 import {
   ProjectId,
   ThreadId,
@@ -139,8 +139,13 @@ function harness(
             .slice(0, page.limit),
         ),
     },
+    events: {
+      getHighWaterSequence: () => Effect.succeed(0),
+      readFromSequence: () => Stream.empty,
+    },
     snapshot: {
       getThreadShellById: () => Effect.succeed(Option.some(thread)),
+      getThreadShellsByIds: () => Effect.succeed([thread]),
       getShellSnapshot: () =>
         Effect.succeed({
           threads: [

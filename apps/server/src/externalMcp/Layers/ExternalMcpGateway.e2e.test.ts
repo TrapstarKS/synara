@@ -44,6 +44,8 @@ import { ExternalMcpGatewayLive } from "./ExternalMcpGateway.ts";
 import { ServerSecretStore } from "../../auth/Services/ServerSecretStore.ts";
 import { ThreadDiagnosticsQueryLive } from "../../diagnostics/Layers/ThreadDiagnosticsQuery.ts";
 import { ThreadDiagnosticsQuery } from "../../diagnostics/Services/ThreadDiagnosticsQuery.ts";
+import { OrchestrationEventStoreLive } from "../../persistence/Layers/OrchestrationEventStore.ts";
+import { OrchestrationEventStore } from "../../persistence/Services/OrchestrationEventStore.ts";
 import { ExternalMcpServiceLive } from "./ExternalMcpService.ts";
 
 const temporaryDirectories: string[] = [];
@@ -388,6 +390,7 @@ describe("external MCP gateway stdio flow", () => {
         } as never),
       ),
       Layer.provide(ThreadDiagnosticsQueryLive.pipe(Layer.provide(SqlitePersistenceMemory))),
+      Layer.provide(OrchestrationEventStoreLive.pipe(Layer.provide(SqlitePersistenceMemory))),
       Layer.provide(configLayer),
     );
     const testLayer = Layer.mergeAll(gatewayLayer, serviceLayer, SqlitePersistenceMemory);
@@ -941,6 +944,7 @@ describe("external MCP tool annotations", () => {
       Layer.provide(ServerSettingsService.layerTest({})),
       Layer.provide(Layer.succeed(ProjectionTurnRepository, {} as never)),
       Layer.provide(Layer.succeed(ThreadDiagnosticsQuery, {} as never)),
+      Layer.provide(Layer.succeed(OrchestrationEventStore, {} as never)),
       Layer.provide(
         AgentGatewayOperationRepositoryLive.pipe(Layer.provideMerge(SqlitePersistenceMemory)),
       ),
