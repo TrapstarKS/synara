@@ -133,5 +133,19 @@
   "hostedSynaraFailed": "无法更新连接。请登录工作区并检查远程控制，然后重试。",
   "hostedBotsSettings": "设置",
   "hostedBotsNoConnector": "在设置中连接工作区的 MCP，即可在此查看你的机器人。",
-  "hostedBotsOpenSettings": "打开设置"
+  "hostedBotsOpenSettings": "打开设置",
+  "hostedBoardNeedsYou": "需要你处理",
+  "hostedBoardRunning": "进行中",
+  "hostedBoardWaiting": "等待中",
+  "hostedBoardDone": "已结束",
+  "hostedTaskStatus_waiting_approval": "等待批准",
+  "hostedTaskStatus_waiting_input": "等待你的回复",
+  "hostedTaskStatus_still_running": "进行中",
+  "hostedTaskStatus_no_run": "未开始",
+  "hostedTaskStatus_unknown": "未知",
+  "hostedTaskStatus_done": "已完成",
+  "hostedTaskStatus_failed": "失败",
+  "hostedTaskStatus_canceled": "已取消",
+  "hostedTaskOpenExternal": "在 agentes.chat 中打开",
+  "hostedTaskOpenExternalNamed": "在 agentes.chat 中打开 {{value0}}"
 }

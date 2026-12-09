@@ -133,5 +133,19 @@
   "hostedSynaraFailed": "Could not update the connection. Sign in to the workspace and check Remote Control, then try again.",
   "hostedBotsSettings": "Settings",
   "hostedBotsNoConnector": "Connect the workspace's MCP in Settings to see your bots here.",
-  "hostedBotsOpenSettings": "Open settings"
+  "hostedBotsOpenSettings": "Open settings",
+  "hostedBoardNeedsYou": "Needs you",
+  "hostedBoardRunning": "Running",
+  "hostedBoardWaiting": "Waiting",
+  "hostedBoardDone": "Done",
+  "hostedTaskStatus_waiting_approval": "Waiting for approval",
+  "hostedTaskStatus_waiting_input": "Waiting for your reply",
+  "hostedTaskStatus_still_running": "Running",
+  "hostedTaskStatus_no_run": "Not started",
+  "hostedTaskStatus_unknown": "Unknown",
+  "hostedTaskStatus_done": "Done",
+  "hostedTaskStatus_failed": "Failed",
+  "hostedTaskStatus_canceled": "Canceled",
+  "hostedTaskOpenExternal": "Open in agentes.chat",
+  "hostedTaskOpenExternalNamed": "Open {{value0}} in agentes.chat"
 }

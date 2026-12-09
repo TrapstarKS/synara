@@ -133,5 +133,19 @@
   "hostedSynaraFailed": "No se pudo actualizar la conexión. Inicia sesión en el espacio, comprueba Remote Control e inténtalo de nuevo.",
   "hostedBotsSettings": "Configuración",
   "hostedBotsNoConnector": "Conecta el MCP del espacio en Configuración para ver tus bots aquí.",
-  "hostedBotsOpenSettings": "Abrir configuración"
+  "hostedBotsOpenSettings": "Abrir configuración",
+  "hostedBoardNeedsYou": "Te necesita",
+  "hostedBoardRunning": "En curso",
+  "hostedBoardWaiting": "En espera",
+  "hostedBoardDone": "Terminado",
+  "hostedTaskStatus_waiting_approval": "Esperando aprobación",
+  "hostedTaskStatus_waiting_input": "Esperando tu respuesta",
+  "hostedTaskStatus_still_running": "En curso",
+  "hostedTaskStatus_no_run": "Sin iniciar",
+  "hostedTaskStatus_unknown": "Desconocido",
+  "hostedTaskStatus_done": "Terminado",
+  "hostedTaskStatus_failed": "Falló",
+  "hostedTaskStatus_canceled": "Cancelado",
+  "hostedTaskOpenExternal": "Abrir en agentes.chat",
+  "hostedTaskOpenExternalNamed": "Abrir {{value0}} en agentes.chat"
 }

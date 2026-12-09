@@ -9,6 +9,7 @@ import { Spinner } from "~/components/ui/spinner";
 import { useTranslation } from "~/i18n";
 import { hostedBotsQueryOptions } from "~/lib/serverReactQuery";
 import { cn } from "~/lib/utils";
+import { HostedBotsBoard } from "./HostedBotsBoard";
 import { useHostedBotsConnector } from "./useHostedBotsConnector";
 
 type HostedBotsPane = "overview" | "settings";
@@ -114,9 +115,7 @@ function HostedBotsLayout({ overview }: { overview: HostedBotsOverview }) {
   const { t } = useTranslation();
   return (
     <div className="grid gap-5 lg:grid-cols-3">
-      <HostedBotsSlot slot="board" className="lg:col-span-2" title={t("bots:hostedTasks")}>
-        {overview.tasks.length}
-      </HostedBotsSlot>
+      <HostedBotsBoard tasks={overview.tasks} className="lg:col-span-2" />
       <HostedBotsSlot slot="agents" title={t("bots:hostedAgents")}>
         {overview.agents.length}
       </HostedBotsSlot>
