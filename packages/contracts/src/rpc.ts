@@ -484,6 +484,10 @@ import {
   HostsHostInput,
   HostsRevokeDeviceInput,
   HostsUpdateInput,
+  PeersAddInput,
+  PeersListResult,
+  PeersRemoveInput,
+  PeerSummary,
   WS_METHODS,
 } from "./ws";
 import { LinkDeviceApproveRequest } from "./hostAuth";
@@ -2344,6 +2348,27 @@ export const WsSubscribeExternalCliSessionsRpc = Rpc.make(WS_METHODS.subscribeEx
   error: WsRpcError,
   stream: true,
 });
+
+export const WsPeersListRpc = Rpc.make(WS_METHODS.peersList, {
+  payload: Schema.Struct({}),
+  success: PeersListResult,
+  error: WsRpcError,
+});
+
+export const WsPeersAddRpc = Rpc.make(WS_METHODS.peersAdd, {
+  payload: PeersAddInput,
+  success: PeerSummary,
+  error: WsRpcError,
+});
+
+export const WsPeersRemoveRpc = Rpc.make(WS_METHODS.peersRemove, {
+  payload: PeersRemoveInput,
+  success: Schema.Void,
+  error: WsRpcError,
+});
+
+// Kept out of WsFeatureRpcGroup until the server implements the handlers (DEV-34).
+export const WsPeersRpcGroup = RpcGroup.make(WsPeersListRpc, WsPeersAddRpc, WsPeersRemoveRpc);
 
 // Kept out of WsFeatureRpcGroup until the server implements the handlers (FEAT-28).
 export const WsExternalCliSessionRpcGroup = RpcGroup.make(

@@ -24,6 +24,8 @@ import {
 } from "./projectImport";
 import {
   boundedTrimmedNonEmptyString,
+  EnvironmentId,
+  IsoDateTime,
   NonNegativeInt,
   ProjectId,
   ThreadId,
@@ -315,6 +317,55 @@ export const HostsEnrollmentResult = Schema.Struct({
 });
 export type HostsEnrollmentResult = typeof HostsEnrollmentResult.Type;
 
+// ── Peers (owner-only companion registry brokered by the server) ─────
+// Names stay off `hosts.*`, which belongs to the built-in account remote.
+// No schema here carries a peer token: the server keeps credentials with
+// the companion and returns only what the renderer may display.
+
+const PeerId = boundedTrimmedNonEmptyString(256);
+
+/** How the companion reaches the peer. */
+export const PeerRoute = Schema.Literals(["tailnet", "hub"]);
+export type PeerRoute = typeof PeerRoute.Type;
+
+export const PeerState = Schema.Literals(["online", "offline"]);
+export type PeerState = typeof PeerState.Type;
+
+export const PeerSummary = Schema.Struct({
+  id: PeerId,
+  name: boundedTrimmedNonEmptyString(ACCOUNT_NAME_MAX_LENGTH),
+  /** Operating system the peer reported, when known. */
+  os: Schema.NullOr(boundedTrimmedNonEmptyString(64)),
+  route: PeerRoute,
+  environmentId: Schema.NullOr(EnvironmentId),
+  state: PeerState,
+  lastSeenAt: Schema.NullOr(IsoDateTime),
+});
+export type PeerSummary = typeof PeerSummary.Type;
+
+export const PeersListResult = Schema.Struct({
+  peers: Schema.Array(PeerSummary),
+  /** Set when the list is empty because the companion could not be reached. */
+  unavailableReason: Schema.optional(Schema.Literal("companion-unavailable")),
+});
+export type PeersListResult = typeof PeersListResult.Type;
+
+/** Add a peer from its one-time pairing code or its pairing link. */
+export const PeersAddInput = Schema.Union([
+  Schema.Struct({
+    code: boundedTrimmedNonEmptyString(256),
+    name: Schema.optional(boundedTrimmedNonEmptyString(ACCOUNT_NAME_MAX_LENGTH)),
+  }),
+  Schema.Struct({
+    link: boundedTrimmedNonEmptyString(2048),
+    name: Schema.optional(boundedTrimmedNonEmptyString(ACCOUNT_NAME_MAX_LENGTH)),
+  }),
+]);
+export type PeersAddInput = typeof PeersAddInput.Type;
+
+export const PeersRemoveInput = Schema.Struct({ peerId: PeerId });
+export type PeersRemoveInput = typeof PeersRemoveInput.Type;
+
 // ── Peer Session Scope ───────────────────────────────────────────────
 
 /**
@@ -530,6 +581,11 @@ export const WS_METHODS = {
   hostsConnect: "hosts.connect",
   hostsDisconnect: "hosts.disconnect",
   hostsListConnections: "hosts.listConnections",
+
+  // Peers (owner-only companion registry; denied to the `peer` scope)
+  peersList: "peers.list",
+  peersAdd: "peers.add",
+  peersRemove: "peers.remove",
 
   // Automation methods
   automationList: "automation.list",
