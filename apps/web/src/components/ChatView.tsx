@@ -3767,6 +3767,7 @@ export default function ChatView({
     onEmbeddedScrollIntent,
   } = useChatTranscriptScroll({
     activeThreadId,
+    activeEnvironmentId: peerEnvironmentId,
     legendListRef,
     timelineEntries,
     hasStreamingAssistantText,

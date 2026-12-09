@@ -1,3 +1,4 @@
+import { EnvironmentId, ThreadId } from "@synara/contracts";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -7,6 +8,7 @@ import {
   stopTranscriptScrollAtCurrentOffset,
   type TranscriptScrollCancellationTarget,
   type TranscriptScrollTarget,
+  transcriptScrollKey,
 } from "./transcriptScroll";
 
 describe("anchorSlideOffsetPx", () => {
@@ -101,5 +103,47 @@ describe("scrollTranscriptToSettledEnd", () => {
 
     await expect(result).resolves.toBe(false);
     expect(animations).toEqual([true]);
+  });
+});
+
+describe("transcriptScrollKey", () => {
+  const threadId = ThreadId.makeUnsafe("shared-thread");
+  const peer = EnvironmentId.makeUnsafe("peer-computer");
+
+  it("has no key without a thread", () => {
+    expect(transcriptScrollKey(null)).toBeNull();
+  });
+
+  it("separates a local and a remote thread that share an id", () => {
+    const local = transcriptScrollKey({ threadId });
+    const remote = transcriptScrollKey({ environmentId: peer, threadId });
+    expect(local).not.toBeNull();
+    expect(remote).not.toBe(local);
+    expect(
+      transcriptScrollKey({ environmentId: EnvironmentId.makeUnsafe("other"), threadId }),
+    ).not.toBe(remote);
+  });
+
+  it("treats a missing and a null environment as the same local thread", () => {
+    expect(transcriptScrollKey({ threadId })).toBe(
+      transcriptScrollKey({ environmentId: null, threadId }),
+    );
+    expect(transcriptScrollKey({ environmentId: peer, threadId })).toBe(
+      transcriptScrollKey({ environmentId: peer, threadId }),
+    );
+  });
+
+  it("cannot be forged by an environment id that embeds a thread id", () => {
+    expect(
+      transcriptScrollKey({
+        environmentId: EnvironmentId.makeUnsafe("a:b"),
+        threadId: ThreadId.makeUnsafe("c"),
+      }),
+    ).not.toBe(
+      transcriptScrollKey({
+        environmentId: EnvironmentId.makeUnsafe("a"),
+        threadId: ThreadId.makeUnsafe("b:c"),
+      }),
+    );
   });
 });
