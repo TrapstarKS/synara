@@ -175,7 +175,13 @@ export const makeAwaitRepository = Effect.gen(function* () {
           (wait_id, caller_thread_id, caller_turn_id, request_json, targets_json, registered_sequence, created_at)
           VALUES (${input.waitId}, ${input.callerThreadId}, ${input.callerTurnId}, ${input.requestJson},
             ${input.targetsJson}, ${input.registeredSequence}, ${input.createdAt})`;
-        return { ...input, state: "waiting" as const, dispatchJson: null, anchorTurnId: null };
+        return {
+          ...input,
+          state: "waiting" as const,
+          dispatchJson: null,
+          anchorTurnId: null,
+          deadlineAt: null,
+        };
       }),
     );
   /** D6: one active wait per caller thread. When this turn has no wait yet but an
