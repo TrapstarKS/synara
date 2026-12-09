@@ -659,8 +659,10 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
               cwd: project.workspaceRoot,
               ...(claudeAutoPool ? { claudeAutoPool } : {}),
             });
-          // Precedence: explicit window > hub worker window > global default (pinned
-          // at spawn). A hub window the model does not support is dropped silently.
+          // Precedence: explicit window > hub worker window > model default > global
+          // default > catalog (the last three pinned at spawn). A hub window the
+          // resolved model does not advertise is dropped silently. A child never
+          // copies its parent's window: only the Codex instance is inherited.
           const hubWindow =
             spec.target.provider === "claudeAgent" &&
             spec.target.options?.autoCompactWindow === undefined &&
