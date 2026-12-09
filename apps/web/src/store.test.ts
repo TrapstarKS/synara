@@ -2,6 +2,8 @@
 // Purpose: Exercises the public store facade, persistence, and simple UI actions.
 
 import {
+  EnvironmentId,
+  MessageId,
   ProjectId,
   SpaceId,
   ThreadId,
@@ -9,10 +11,15 @@ import {
   type OrchestrationReadModel,
   type OrchestrationShellSnapshot,
 } from "@synara/contracts";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
+  registerLocalEnvironment,
+  resetEnvironmentRegistry,
+} from "./lib/peers/environmentRegistry";
+import {
   applySpaceOrder,
+  createThreadRefSelector,
   collapseProjectsExcept,
   markThreadUnread,
   renameProjectLocally,
@@ -32,6 +39,7 @@ import {
   makeReadModelThread,
   makeReadModel,
   makeReadModelProject,
+  makeDomainEvent,
   makeFakeWindow,
   threadsOf,
 } from "./storeTestFixtures";
@@ -1049,5 +1057,75 @@ describe("cross-client thread seen signal", () => {
       setThreadSeenPublisher(null);
       useStore.setState(useStore.getInitialState(), true);
     }
+  });
+});
+
+describe("store partitions by ThreadRef", () => {
+  const LOCAL = EnvironmentId.makeUnsafe("env-local");
+  const PEER = EnvironmentId.makeUnsafe("env-peer");
+  const threadId = ThreadId.makeUnsafe("thread-1");
+  const messageSent = (messageId: string, text: string) =>
+    makeDomainEvent("thread.message-sent", {
+      threadId,
+      messageId: MessageId.makeUnsafe(messageId),
+      role: "user",
+      text,
+      attachments: [],
+      startsNewTurn: true,
+      turnId: null,
+      streaming: false,
+      source: "native",
+      createdAt: "2026-02-27T00:00:00.000Z",
+      updatedAt: "2026-02-27T00:00:00.000Z",
+    });
+  const initialStoreState = useStore.getState();
+
+  afterEach(() => {
+    useStore.setState(initialStoreState, true);
+    resetEnvironmentRegistry();
+  });
+
+  it("routes a peer thread with a colliding id to its own partition", () => {
+    registerLocalEnvironment(LOCAL);
+    useStore.setState(makeState(makeThread()));
+    const store = useStore.getState();
+    store.syncEnvironmentThreadDetail(PEER, makeReadModelThread({ id: threadId, title: "Peer" }));
+    store.applyEnvironmentOrchestrationEvents(PEER, [messageSent("message-peer", "peer only")]);
+
+    const state = useStore.getState();
+    const peerThread = createThreadRefSelector({ environmentId: PEER, threadId })(state);
+    const localThread = createThreadRefSelector({ environmentId: LOCAL, threadId })(state);
+    expect(peerThread?.title).toBe("Peer");
+    expect(peerThread?.messages.map((message) => message.text)).toEqual(["peer only"]);
+    expect(localThread?.title).toBe("Thread");
+    expect(localThread?.messages).toEqual([]);
+    // A ref without environment is local.
+    expect(createThreadRefSelector({ threadId })(state)).toBe(localThread);
+  });
+
+  it("writes a local environment id to the top-level slices", () => {
+    registerLocalEnvironment(LOCAL);
+    useStore.setState(makeState(makeThread()));
+    useStore
+      .getState()
+      .applyEnvironmentOrchestrationEvents(LOCAL, [messageSent("message-local", "local")]);
+
+    const state = useStore.getState();
+    expect(state.peerStateByEnvironmentId).toBeUndefined();
+    expect(threadsOf(state)[0]?.messages.map((message) => message.text)).toEqual(["local"]);
+  });
+
+  it("drops a peer partition without touching local slices", () => {
+    registerLocalEnvironment(LOCAL);
+    useStore.setState(makeState(makeThread()));
+    const store = useStore.getState();
+    store.syncEnvironmentThreadDetail(PEER, makeReadModelThread({ id: threadId }));
+    const localShells = useStore.getState().threadShellById;
+    store.removePeerEnvironment(PEER);
+
+    const state = useStore.getState();
+    expect(state.peerStateByEnvironmentId).toEqual({});
+    expect(state.threadShellById).toBe(localShells);
+    expect(createThreadRefSelector({ environmentId: PEER, threadId })(state)).toBeUndefined();
   });
 });

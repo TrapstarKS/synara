@@ -1,8 +1,9 @@
 // FILE: storeState.ts
 // Purpose: Defines the normalized web-store state shape and stable empty slice sentinels.
-// Exports: AppState, its initial value, and immutable empty normalized records.
+// Exports: AppState, its initial value, immutable empty normalized records, and the
+// per-environment partition helpers addressed by `ThreadRef`.
 
-import type { MessageId, ThreadId, TurnId } from "@synara/contracts";
+import type { EnvironmentId, MessageId, ThreadId, TurnId } from "@synara/contracts";
 
 import type {
   ChatMessage,
@@ -52,6 +53,26 @@ export interface AppState {
    */
   deletedProjectIdsById?: Record<Project["id"], number>;
   deletedThreadIdsById?: Record<ThreadId, number>;
+  /**
+   * Normalized state of peer computers, one partition per environment. The local
+   * environment never lives here: its slices stay at the top level with the same shape
+   * as before, so local selectors, persistence and tests are unaffected. Partitions are
+   * in-memory only and are never persisted.
+   */
+  peerStateByEnvironmentId?: Record<EnvironmentId, EnvironmentState>;
+}
+
+/** One environment's normalized state. The reducer runs on it unchanged. */
+export type EnvironmentState = Omit<AppState, "peerStateByEnvironmentId">;
+
+/**
+ * Addresses a thread on a specific computer. Thread ids from different computers can
+ * collide, so remote reads and writes carry the environment. A missing (or local)
+ * `environmentId` means the local environment.
+ */
+export interface ThreadRef {
+  readonly environmentId?: EnvironmentId | null;
+  readonly threadId: ThreadId;
 }
 
 // These references are shared by selectors and projection writes. Keep them stable
@@ -102,3 +123,75 @@ export const initialState: AppState = {
   deletedProjectIdsById: {},
   deletedThreadIdsById: {},
 };
+
+/** Empty state of a peer environment that has not received data yet. */
+export const EMPTY_ENVIRONMENT_STATE: EnvironmentState = Object.freeze({ ...initialState });
+
+/**
+ * Returns one environment's state. `null` selects the local environment (the top-level
+ * slices); callers resolve whether an id is local before calling. Unknown peers read as
+ * the frozen empty state so selectors keep a stable reference.
+ */
+export function selectEnvironmentState(
+  state: AppState,
+  peerEnvironmentId: EnvironmentId | null,
+): EnvironmentState {
+  if (peerEnvironmentId === null) return state;
+  return state.peerStateByEnvironmentId?.[peerEnvironmentId] ?? EMPTY_ENVIRONMENT_STATE;
+}
+
+/**
+ * Runs `update` on one environment's state. `null` updates the local slices in place of
+ * the whole state; a peer id updates only that partition. Returns `state` unchanged when
+ * the update is a no-op, so subscribers of other environments do not re-render.
+ */
+export function updateEnvironmentState(
+  state: AppState,
+  peerEnvironmentId: EnvironmentId | null,
+  update: (environmentState: AppState) => AppState,
+): AppState {
+  if (peerEnvironmentId === null) return update(state);
+  const current = state.peerStateByEnvironmentId?.[peerEnvironmentId] ?? EMPTY_ENVIRONMENT_STATE;
+  const next = update(current);
+  if (next === current) return state;
+  // The reducer spreads its input, which never carries partitions; drop one if an
+  // updater added it so partitions cannot nest.
+  const { peerStateByEnvironmentId: _nested, ...nextEnvironmentState } = next;
+  return {
+    ...state,
+    peerStateByEnvironmentId: {
+      ...state.peerStateByEnvironmentId,
+      [peerEnvironmentId]: nextEnvironmentState,
+    },
+  };
+}
+
+/** Drops a peer partition (peer removed or unpaired). */
+export function removeEnvironmentState(
+  state: AppState,
+  peerEnvironmentId: EnvironmentId,
+): AppState {
+  const partitions = state.peerStateByEnvironmentId;
+  if (!partitions || !(peerEnvironmentId in partitions)) return state;
+  const { [peerEnvironmentId]: _removed, ...rest } = partitions;
+  return { ...state, peerStateByEnvironmentId: rest };
+}
+
+/** Prefix of the per-thread keys that belong to a peer environment. */
+export const PEER_THREAD_KEY_PREFIX = "peer:";
+
+/**
+ * Key for client-side per-thread records (composer drafts, terminal state, prewarm
+ * retains) that are indexed by thread id. The local environment (`null`) keeps the bare
+ * thread id, so existing local keys and persisted data stay valid without a migration.
+ * A peer thread is prefixed with its environment, so the same thread id on two
+ * computers never shares a record. Local thread ids are generated ids and never start
+ * with the prefix.
+ */
+export function threadRefStorageKey(
+  peerEnvironmentId: EnvironmentId | null,
+  threadId: ThreadId,
+): ThreadId {
+  if (peerEnvironmentId === null) return threadId;
+  return `${PEER_THREAD_KEY_PREFIX}${peerEnvironmentId}/${threadId}` as ThreadId;
+}

@@ -1,5 +1,6 @@
 // FILE: peerBridgeRoute.test.ts
-// Purpose: Verifies the owner-only `/peers/:environmentId/ws` relay to the companion bridge.
+// Purpose: Verifies the owner-only `/peers/:environmentId/ws` relay to the companion bridge,
+//          and its identity and flavor checks before any renderer frame crosses.
 // Layer: server transport integration tests
 
 import http from "node:http";
@@ -26,9 +27,12 @@ import {
 import { ServerConfig } from "./config";
 import { makeBoundedNodeHttpServer } from "./nodeHttpServer";
 import {
+  bindPeerIdentityInCompanion,
   MOBILE_BRIDGE_SECRET_HEADER,
   makePeerBridgeRouteLayer,
   type PeerBridgeTarget,
+  type PeerIdentityResult,
+  probePeerEnvironment,
   readMobileBridgeSecret,
   relayPeerBridge,
   resolvePeerIdFromCompanion,
@@ -46,17 +50,35 @@ interface FakeBridge {
   readonly upgrades: http.IncomingMessage[];
   /** The companion side of each accepted link. */
   readonly links: WebSocket[];
+  /** Every `server.getEnvironment` request the remote received. */
+  readonly probes: Array<Record<string, unknown>>;
 }
+
+/** A remote Synara's descriptor, as `server.getEnvironment` encodes it. */
+const remoteDescriptor = (overrides: Record<string, unknown> = {}) => ({
+  environmentId: "env-remote",
+  channel: "stable",
+  label: "Fixture computer",
+  platform: { os: "darwin", arch: "arm64" },
+  serverVersion: "0.0.0",
+  capabilities: { repositoryIdentity: true },
+  ...overrides,
+});
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).toReversed()) await cleanup();
 });
 
-/** Stands in for the companion's `/mobile/bridge/<peerId>/ws`, enforcing its secret rule. */
-async function startFakeBridge(): Promise<FakeBridge> {
+/**
+ * Stands in for the companion's `/mobile/bridge/<peerId>/ws`, enforcing its secret rule,
+ * with the remote Synara behind it answering `server.getEnvironment` with `descriptor`
+ * (`null` stays silent).
+ */
+async function startFakeBridge(descriptor: unknown = remoteDescriptor()): Promise<FakeBridge> {
   const upgrades: http.IncomingMessage[] = [];
   const links: WebSocket[] = [];
+  const probes: Array<Record<string, unknown>> = [];
   const server = new WebSocketServer({
     host: "127.0.0.1",
     port: 0,
@@ -68,14 +90,28 @@ async function startFakeBridge(): Promise<FakeBridge> {
     },
   });
   await once(server, "listening");
-  server.on("connection", (socket) => links.push(socket));
+  server.on("connection", (socket) => {
+    links.push(socket);
+    socket.once("message", (data) => {
+      const request = JSON.parse(String(data)) as Record<string, unknown>;
+      probes.push(request);
+      if (descriptor === null) return;
+      socket.send(
+        JSON.stringify({
+          _tag: "Exit",
+          requestId: request.id,
+          exit: { _tag: "Success", value: descriptor },
+        }),
+      );
+    });
+  });
   cleanups.push(async () => {
     for (const client of server.clients) client.terminate();
     await new Promise<void>((resolve) => server.close(() => resolve()));
   });
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("Expected TCP");
-  return { server, port: address.port, upgrades, links };
+  return { server, port: address.port, upgrades, links, probes };
 }
 
 const auth = {
@@ -142,8 +178,22 @@ const targetFor = (
   resolvePeerId: async (environmentId) => (environmentId === "env-1" ? "peer-1" : null),
   readSecret: async () => SECRET,
   bridgeUrl: (peerId) => `ws://127.0.0.1:${bridge.port}/mobile/bridge/${peerId}/ws`,
+  channel: "stable",
+  bindIdentity: async () => "match",
   ...overrides,
 });
+
+/** The companion's compare-and-record rule, kept in memory for one test. */
+function memoryIdentity(recorded: Map<string, string> = new Map()) {
+  return async (peerId: string, environmentId: string): Promise<PeerIdentityResult> => {
+    const current = recorded.get(peerId);
+    if (current === undefined) {
+      recorded.set(peerId, environmentId);
+      return "recorded";
+    }
+    return current === environmentId ? "match" : "mismatch";
+  };
+}
 
 /** The handshake status: 101 when upgraded, otherwise the HTTP refusal. */
 function handshake(
@@ -228,6 +278,16 @@ describe("peer bridge relay", () => {
     expect(upgrade?.headers.authorization).toBeUndefined();
     expect(upgrade?.url).toBe("/mobile/bridge/peer-1/ws");
     const link = bridge.links[0]!;
+    // The identity probe went first and was answered before the renderer was upgraded.
+    expect(bridge.probes).toEqual([
+      {
+        _tag: "Request",
+        id: expect.any(String),
+        tag: "server.getEnvironment",
+        payload: {},
+        headers: [],
+      },
+    ]);
 
     const atLink = nextMessage(link);
     renderer.send('{"_tag":"Ping"}');
@@ -269,6 +329,67 @@ describe("peer bridge relay", () => {
   });
 });
 
+describe("peer bridge identity and flavor", () => {
+  it("records the environmentId on first contact and accepts it afterwards", async () => {
+    const bridge = await startFakeBridge();
+    const recorded = new Map<string, string>();
+    const bindIdentity = memoryIdentity(recorded);
+    const base = await startBackend(targetFor(bridge, { bindIdentity }));
+    expect((await handshake(`${base}/peers/env-1/ws`)).status).toBe(101);
+    expect(recorded.get("peer-1")).toBe("env-remote");
+    expect((await handshake(`${base}/peers/env-1/ws`)).status).toBe(101);
+    expect(bridge.probes).toHaveLength(2);
+  });
+
+  it("refuses a computer whose environmentId diverged as identity-mismatch", async () => {
+    const bridge = await startFakeBridge(remoteDescriptor({ environmentId: "env-reinstalled" }));
+    const bindIdentity = memoryIdentity(new Map([["peer-1", "env-remote"]]));
+    const base = await startBackend(targetFor(bridge, { bindIdentity }));
+    const refused = await handshake(`${base}/peers/env-1/ws`);
+    expect(refused.status).toBe(409);
+    // Only the probe crossed; the link is closed without relaying anything.
+    await expect.poll(() => bridge.server.clients.size).toBe(0);
+    expect(bridge.probes).toHaveLength(1);
+  });
+
+  it("refuses another flavor, or a remote reporting none, before recording anything", async () => {
+    for (const descriptor of [
+      remoteDescriptor({ channel: "beta" }),
+      remoteDescriptor({ channel: undefined }),
+    ]) {
+      const bridge = await startFakeBridge(descriptor);
+      const recorded = new Map<string, string>();
+      const base = await startBackend(
+        targetFor(bridge, { bindIdentity: memoryIdentity(recorded) }),
+      );
+      expect((await handshake(`${base}/peers/env-1/ws`)).status).toBe(403);
+      expect(recorded.size).toBe(0);
+    }
+  });
+
+  it("refuses with 502 when the identity cannot be read or recorded", async () => {
+    const invalid = await startFakeBridge({ environmentId: "env-remote" });
+    expect(
+      (await handshake(`${await startBackend(targetFor(invalid))}/peers/env-1/ws`)).status,
+    ).toBe(502);
+    const companionDown = await startFakeBridge();
+    const base = await startBackend(targetFor(companionDown, { bindIdentity: async () => null }));
+    expect((await handshake(`${base}/peers/env-1/ws`)).status).toBe(502);
+  });
+
+  it("gives up on a silent remote at the probe deadline", async () => {
+    const bridge = await startFakeBridge(null);
+    const client = new WebSocket(`ws://127.0.0.1:${bridge.port}/mobile/bridge/peer-1/ws`, {
+      headers: { [MOBILE_BRIDGE_SECRET_HEADER]: SECRET },
+    });
+    cleanups.push(async () => client.terminate());
+    await once(client, "open");
+    expect(await probePeerEnvironment(client, 20)).toBeNull();
+    // A frame arriving after the deadline is no longer consumed by the probe.
+    expect(client.listenerCount("message")).toBe(0);
+  });
+});
+
 describe("relayPeerBridge buffer limit", () => {
   /** Two connected socket pairs: [near end, far end]. */
   async function pair(): Promise<[WebSocket, WebSocket]> {
@@ -305,6 +426,26 @@ const fakeAdmin = (peers: unknown): CompanionAdmin => ({
 });
 
 describe("peer resolution and secret", () => {
+  it("maps the companion's identity answer and treats anything else as unavailable", async () => {
+    const answer = (status: number, data: Record<string, unknown>): CompanionAdmin => ({
+      request: async (method, path, payload) => {
+        expect([method, path, payload]).toEqual([
+          "POST",
+          "/peers/identity",
+          { id: "peer-1", environmentId: "env-remote" },
+        ]);
+        return { status, data };
+      },
+    });
+    const bind = (admin: CompanionAdmin) =>
+      bindPeerIdentityInCompanion(admin, "peer-1", "env-remote");
+    expect(await bind(answer(200, { result: "recorded" }))).toBe("recorded");
+    expect(await bind(answer(200, { result: "match" }))).toBe("match");
+    expect(await bind(answer(409, { error: "identity-mismatch" }))).toBe("mismatch");
+    expect(await bind(answer(200, { result: "mismatch" }))).toBeNull();
+    expect(await bind(answer(404, { error: "Unknown computer" }))).toBeNull();
+  });
+
   it("prefers the recorded environmentId, then the companion id", async () => {
     const peers = [
       { id: "peer-a", environmentId: "env-x" },

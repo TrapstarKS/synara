@@ -144,6 +144,23 @@ export function mayAutoPair(origin, { peers, tombstones }) {
   return !peers.some((peer) => originKey(peer.origin) === key) && !findTombstone(tombstones, key);
 }
 
+const environmentIdPattern = /^[\w.:-]{1,256}$/;
+
+/**
+ * Binds a paired computer to the environmentId its Synara reported (S16): recorded on
+ * first contact (an optional state.json field, still version 1), compared afterwards.
+ * A different id stays a mismatch until the owner removes and pairs the computer again.
+ * Returns `null` for a malformed id, leaving the peer untouched.
+ */
+export function bindPeerEnvironment(peer, environmentId) {
+  if (typeof environmentId !== "string" || !environmentIdPattern.test(environmentId)) return null;
+  if (typeof peer.environmentId !== "string") {
+    peer.environmentId = environmentId;
+    return "recorded";
+  }
+  return peer.environmentId === environmentId ? "match" : "mismatch";
+}
+
 // Peer credentials at rest (S3). The desktop app hands the companion a 32-byte
 // key protected by the OS keychain/DPAPI; without one, state stays plaintext (0600).
 const secretFields = ["token", "bridgeToken"];

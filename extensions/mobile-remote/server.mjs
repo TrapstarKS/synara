@@ -24,6 +24,7 @@ import {
   bridgeCookieName,
   hostUrl,
   addTombstone,
+  bindPeerEnvironment,
   clearTombstone,
   findTombstone,
   dropMaintenanceGrants,
@@ -1791,17 +1792,30 @@ const admin = http.createServer(async (req, res) => {
     }
     if (req.method === "GET" && req.url === "/peers")
       return json(res, 200, {
-        peers: state.peers.map(({ id, name, origin, os }) => ({
+        peers: state.peers.map(({ id, name, origin, os, environmentId }) => ({
           id,
           name,
           origin,
           os: os ?? null,
+          environmentId: environmentId ?? null,
           route: hub.enabled ? "hub" : "tailnet",
           online: Boolean(peerLinks.get(id)?.online),
           expired: Boolean(peerLinks.get(id)?.expired),
           lastSeenAt: peerLinks.get(id)?.lastSeenAt ?? null,
         })),
       });
+    // The local backend reports the environmentId the computer's Synara answered
+    // over the bridge: recorded on first contact, refused when it later differs.
+    if (req.method === "POST" && req.url === "/peers/identity") {
+      const { id, environmentId } = await body(req);
+      const peer = state.peers.find((entry) => entry.id === id);
+      if (!peer) return json(res, 404, { error: "Unknown computer" });
+      const result = bindPeerEnvironment(peer, environmentId);
+      if (!result) return json(res, 400, { error: "Invalid environment id" });
+      if (result === "mismatch") return json(res, 409, { error: "identity-mismatch" });
+      if (result === "recorded") save();
+      return json(res, 200, { result });
+    }
     // The owner renews an expired computer: discovery asks it again, and that
     // computer's owner must accept the pending request (DEV-04).
     if (req.method === "POST" && req.url === "/peers/renew") {

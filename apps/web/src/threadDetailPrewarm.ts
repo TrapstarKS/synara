@@ -3,8 +3,10 @@
 // Layer: Web subscription utility
 // Exports: Pure controller factory plus a React hook backed by thread-detail retention.
 
-import type { ThreadId } from "@synara/contracts";
+import type { EnvironmentId, ThreadId } from "@synara/contracts";
 import { useEffect, useRef } from "react";
+import { resolvePeerEnvironmentId } from "./store";
+import { threadRefStorageKey, type ThreadRef } from "./storeState";
 import { hasThreadDetailResumeCursor } from "./threadDetailResumeCursors";
 import { retainThreadDetailSubscription } from "./threadDetailSubscriptionRetention";
 
@@ -13,6 +15,13 @@ export const THREAD_DETAIL_PREWARM_LIMIT = 5;
 
 type TimeoutHandle = ReturnType<typeof setTimeout>;
 type RetainThreadDetailSubscription = (threadId: ThreadId) => () => void;
+/** A thread on a peer computer: `environmentId` is always the peer's. */
+export interface PeerThreadRef {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+}
+/** A bare thread id addresses the local environment, as before. */
+export type ThreadDetailPrewarmTarget = ThreadId | ThreadRef;
 
 interface ThreadDetailPrewarmClock {
   setTimeout(callback: () => void, delayMs: number): TimeoutHandle;
@@ -24,22 +33,39 @@ interface RetainedThreadPrewarmEntry {
   timeoutId: TimeoutHandle;
 }
 
+/** A prewarm target resolved to its environment and its per-environment key. */
+interface ResolvedPrewarmTarget {
+  key: ThreadId;
+  threadId: ThreadId;
+  peerEnvironmentId: EnvironmentId | null;
+}
+
 export interface ThreadDetailPrewarmController {
-  prewarmThreadDetail(threadId: ThreadId): void;
+  prewarmThreadDetail(target: ThreadDetailPrewarmTarget): void;
   /**
    * A press that is about to open `threadId` (primary pointerdown on its row). Unlike
    * hover intent, navigation is all but certain, so a thread without cached detail is
    * subscribed now instead of after the route renders. At most one such cold retain is
    * held; it is released by the usual timeout if the press never navigates (a drag).
    */
-  prewarmThreadDetailForActivation(threadId: ThreadId): void;
-  prewarmThreadDetails(threadIds: readonly ThreadId[]): void;
+  prewarmThreadDetailForActivation(target: ThreadDetailPrewarmTarget): void;
+  prewarmThreadDetails(targets: readonly ThreadDetailPrewarmTarget[]): void;
   dispose(): void;
 }
 
 export interface ThreadDetailPrewarmControllerOptions {
   retainThreadDetailSubscription?: RetainThreadDetailSubscription | undefined;
   canPrewarmThreadDetail?: ((threadId: ThreadId) => boolean) | undefined;
+  /**
+   * Peer threads use their own subscription path (the peer relay). Without these
+   * options a peer thread is never prewarmed, and local retains are never used for it.
+   */
+  retainPeerThreadDetailSubscription?: ((ref: PeerThreadRef) => () => void) | undefined;
+  canPrewarmPeerThreadDetail?: ((ref: PeerThreadRef) => boolean) | undefined;
+  /** Maps an environment id to its peer id, or `null` for the local environment. */
+  resolvePeerEnvironmentId?:
+    | ((environmentId: EnvironmentId | null | undefined) => EnvironmentId | null)
+    | undefined;
   releaseMs?: number | undefined;
   maxRetainedThreads?: number | undefined;
   clock?: ThreadDetailPrewarmClock | undefined;
@@ -50,31 +76,31 @@ const DEFAULT_CLOCK: ThreadDetailPrewarmClock = {
   clearTimeout: (timeoutId) => clearTimeout(timeoutId),
 };
 
-function uniqueEligibleThreadIds(
-  threadIds: readonly ThreadId[],
+function uniqueEligibleTargets(
+  targets: readonly ResolvedPrewarmTarget[],
   limit: number,
-  isEligible: (threadId: ThreadId) => boolean,
-): ThreadId[] {
-  const nextThreadIds: ThreadId[] = [];
-  const seenThreadIds = new Set<ThreadId>();
+  isEligible: (target: ResolvedPrewarmTarget) => boolean,
+): ResolvedPrewarmTarget[] {
+  const nextTargets: ResolvedPrewarmTarget[] = [];
+  const seenKeys = new Set<ThreadId>();
 
-  for (const threadId of threadIds) {
-    if (seenThreadIds.has(threadId)) {
+  for (const target of targets) {
+    if (seenKeys.has(target.key)) {
       continue;
     }
-    seenThreadIds.add(threadId);
+    seenKeys.add(target.key);
     // Eligibility filters before the limit: ineligible (cold) threads must not
     // consume prewarm slots that a cached thread later in the list could use.
-    if (!isEligible(threadId)) {
+    if (!isEligible(target)) {
       continue;
     }
-    nextThreadIds.push(threadId);
-    if (nextThreadIds.length >= limit) {
+    nextTargets.push(target);
+    if (nextTargets.length >= limit) {
       break;
     }
   }
 
-  return nextThreadIds;
+  return nextTargets;
 }
 
 export function createThreadDetailPrewarmController(
@@ -89,8 +115,48 @@ export function createThreadDetailPrewarmController(
   const releaseMs = options.releaseMs ?? THREAD_DETAIL_PREWARM_RELEASE_MS;
   const maxRetainedThreads = options.maxRetainedThreads ?? THREAD_DETAIL_PREWARM_LIMIT;
   const clock = options.clock ?? DEFAULT_CLOCK;
+  const resolvePeer = options.resolvePeerEnvironmentId ?? resolvePeerEnvironmentId;
+  const retainPeerThreadDetail = options.retainPeerThreadDetailSubscription;
+  const canPrewarmPeerThreadDetail = options.canPrewarmPeerThreadDetail ?? (() => false);
+  // Keyed by `threadRefStorageKey`: local threads by their bare id, peer threads by an
+  // environment-prefixed key, so equal ids on two computers never share a retain.
   const retainedThreadById = new Map<ThreadId, RetainedThreadPrewarmEntry>();
   let coldActivationThreadId: ThreadId | null = null;
+
+  const resolveTarget = (target: ThreadDetailPrewarmTarget): ResolvedPrewarmTarget => {
+    if (typeof target === "string") {
+      return { key: target, threadId: target, peerEnvironmentId: null };
+    }
+    const peerEnvironmentId = resolvePeer(target.environmentId);
+    return {
+      key: threadRefStorageKey(peerEnvironmentId, target.threadId),
+      threadId: target.threadId,
+      peerEnvironmentId,
+    };
+  };
+
+  const canPrewarm = (target: ResolvedPrewarmTarget): boolean =>
+    target.peerEnvironmentId === null
+      ? canPrewarmThreadDetail(target.threadId)
+      : retainPeerThreadDetail !== undefined &&
+        canPrewarmPeerThreadDetail({
+          environmentId: target.peerEnvironmentId,
+          threadId: target.threadId,
+        });
+
+  // Peer activation needs a peer retain; without one there is nothing to subscribe.
+  const canRetain = (target: ResolvedPrewarmTarget): boolean =>
+    target.peerEnvironmentId === null || retainPeerThreadDetail !== undefined;
+
+  const retainTarget = (target: ResolvedPrewarmTarget): (() => void) => {
+    if (target.peerEnvironmentId === null) return retainThreadDetail(target.threadId);
+    // `canRetain`/`canPrewarm` keep peer targets out when no peer retain exists.
+    if (!retainPeerThreadDetail) return () => {};
+    return retainPeerThreadDetail({
+      environmentId: target.peerEnvironmentId,
+      threadId: target.threadId,
+    });
+  };
 
   const releaseThread = (threadId: ThreadId) => {
     const entry = retainedThreadById.get(threadId);
@@ -103,33 +169,43 @@ export function createThreadDetailPrewarmController(
     if (coldActivationThreadId === threadId) coldActivationThreadId = null;
   };
 
-  const prewarmThreadDetail = (threadId: ThreadId) => {
-    const existing = retainedThreadById.get(threadId);
-    if (!existing && !canPrewarmThreadDetail(threadId)) {
+  const prewarmResolvedTarget = (target: ResolvedPrewarmTarget) => {
+    const existing = retainedThreadById.get(target.key);
+    if (!existing && !canPrewarm(target)) {
       return;
     }
-    retainThread(threadId, existing);
+    retainThread(target, existing);
   };
 
-  const prewarmThreadDetailForActivation = (threadId: ThreadId) => {
-    const existing = retainedThreadById.get(threadId);
-    if (existing || canPrewarmThreadDetail(threadId)) {
-      retainThread(threadId, existing);
+  const prewarmThreadDetail = (target: ThreadDetailPrewarmTarget) => {
+    prewarmResolvedTarget(resolveTarget(target));
+  };
+
+  const prewarmThreadDetailForActivation = (rawTarget: ThreadDetailPrewarmTarget) => {
+    const target = resolveTarget(rawTarget);
+    const existing = retainedThreadById.get(target.key);
+    if (existing || canPrewarm(target)) {
+      retainThread(target, existing);
       return;
     }
+    if (!canRetain(target)) return;
     // Cold: one speculative full-snapshot subscription at a time, so a burst of
     // presses (or presses that turn into drags) cannot fan out snapshot streams.
     if (coldActivationThreadId !== null) releaseThread(coldActivationThreadId);
-    retainThread(threadId, undefined);
-    coldActivationThreadId = threadId;
+    retainThread(target, undefined);
+    coldActivationThreadId = target.key;
   };
 
-  const retainThread = (threadId: ThreadId, existing: RetainedThreadPrewarmEntry | undefined) => {
+  const retainThread = (
+    target: ResolvedPrewarmTarget,
+    existing: RetainedThreadPrewarmEntry | undefined,
+  ) => {
+    const threadId = target.key;
     if (existing) {
       clock.clearTimeout(existing.timeoutId);
     }
 
-    const release = existing?.release ?? retainThreadDetail(threadId);
+    const release = existing?.release ?? retainTarget(target);
     const timeoutId = clock.setTimeout(() => {
       const current = retainedThreadById.get(threadId);
       if (!current || current.release !== release) {
@@ -146,18 +222,18 @@ export function createThreadDetailPrewarmController(
   return {
     prewarmThreadDetail,
     prewarmThreadDetailForActivation,
-    prewarmThreadDetails(threadIds) {
-      const nextThreadIds = uniqueEligibleThreadIds(
-        threadIds,
+    prewarmThreadDetails(targets) {
+      const nextTargets = uniqueEligibleTargets(
+        targets.map(resolveTarget),
         maxRetainedThreads,
         // Already-retained threads stay eligible: their prewarm retain is live
         // even if the cursor moved underneath, matching prewarmThreadDetail.
-        (threadId) => retainedThreadById.has(threadId) || canPrewarmThreadDetail(threadId),
+        (target) => retainedThreadById.has(target.key) || canPrewarm(target),
       );
-      const nextThreadIdSet = new Set(nextThreadIds);
+      const nextThreadIdSet = new Set(nextTargets.map((target) => target.key));
 
-      for (const threadId of nextThreadIds) {
-        prewarmThreadDetail(threadId);
+      for (const target of nextTargets) {
+        prewarmResolvedTarget(target);
       }
       for (const threadId of [...retainedThreadById.keys()]) {
         if (!nextThreadIdSet.has(threadId)) {
@@ -187,16 +263,16 @@ export function useThreadDetailPrewarm(): Omit<ThreadDetailPrewarmController, "d
     [],
   );
 
-  const prewarmThreadDetail = (threadId: ThreadId) => {
-    controllerRef.current?.prewarmThreadDetail(threadId);
+  const prewarmThreadDetail = (target: ThreadDetailPrewarmTarget) => {
+    controllerRef.current?.prewarmThreadDetail(target);
   };
 
-  const prewarmThreadDetailForActivation = (threadId: ThreadId) => {
-    controllerRef.current?.prewarmThreadDetailForActivation(threadId);
+  const prewarmThreadDetailForActivation = (target: ThreadDetailPrewarmTarget) => {
+    controllerRef.current?.prewarmThreadDetailForActivation(target);
   };
 
-  const prewarmThreadDetails = (threadIds: readonly ThreadId[]) => {
-    controllerRef.current?.prewarmThreadDetails(threadIds);
+  const prewarmThreadDetails = (targets: readonly ThreadDetailPrewarmTarget[]) => {
+    controllerRef.current?.prewarmThreadDetails(targets);
   };
 
   return {

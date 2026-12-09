@@ -7,6 +7,7 @@ import { openStore } from "./store.mjs";
 import { createPrivateFixtureDirectory } from "./test-private-directory.mjs";
 import {
   addTombstone,
+  bindPeerEnvironment,
   clearTombstone,
   dropMaintenanceGrants,
   findTombstone,
@@ -218,4 +219,17 @@ test("maintenance grant lasts 30 days, only for a computer's bridge session", ()
   // Tombstoning the computer drops it.
   dropMaintenanceGrants(devices, "https://pc.tail.ts.net:443");
   assert.equal(maintenanceGrantFor(devices, "b", now), null);
+});
+
+test("bindPeerEnvironment records on first contact, then compares", () => {
+  const peer = { id: "peer-1", origin: "https://fixture.example" };
+  assert.equal(bindPeerEnvironment(peer, "env/bad"), null);
+  assert.equal(peer.environmentId, undefined);
+  assert.equal(bindPeerEnvironment(peer, "env-remote"), "recorded");
+  assert.equal(peer.environmentId, "env-remote");
+  assert.equal(bindPeerEnvironment(peer, "env-remote"), "match");
+  assert.equal(bindPeerEnvironment(peer, "env-reinstalled"), "mismatch");
+  // A divergence never overwrites the recorded identity.
+  assert.equal(peer.environmentId, "env-remote");
+  assert.equal(bindPeerEnvironment(peer, 42), null);
 });
