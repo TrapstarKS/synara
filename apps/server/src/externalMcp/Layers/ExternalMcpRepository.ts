@@ -741,6 +741,17 @@ export const makeExternalMcpRepository = Effect.gen(function* () {
       Effect.mapError(repositoryError("getTask")),
     );
 
+  const listTaskThreadIds: ExternalMcpRepositoryShape["listTaskThreadIds"] = (input) =>
+    sql<{ readonly threadId: string }>`
+      SELECT thread_id AS "threadId"
+      FROM external_mcp_tasks
+      WHERE integration_id = ${input.integrationId}
+        AND (${input.callerAgentId ?? null} IS NULL OR caller_agent_id = ${input.callerAgentId ?? null})
+    `.pipe(
+      Effect.map((rows) => rows.map((row) => row.threadId)),
+      Effect.mapError(repositoryError("listTaskThreadIds")),
+    );
+
   const selectBotBindings = (filter: {
     readonly integrationId?: string;
     readonly callerAgentId?: string;
@@ -917,6 +928,7 @@ export const makeExternalMcpRepository = Effect.gen(function* () {
     registerTask,
     markTaskStatus,
     getTask,
+    listTaskThreadIds,
     listBotBindings,
     getBotBindingsForCaller,
     upsertBotBinding,

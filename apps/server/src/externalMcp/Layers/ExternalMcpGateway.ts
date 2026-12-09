@@ -9,13 +9,11 @@ import {
   ExternalThreadDigestInput,
   ProjectId,
   ThreadId,
+  type ExternalMcpBotBinding,
   type ExternalMcpCapability,
-  type ProviderKind,
-  type ServerProviderStatus,
   type SynaraCreateThreadsResult,
 } from "@synara/contracts";
 import { Effect, Layer, Option, Schema } from "effect";
-import { deriveProviderInstances, isProviderKind } from "@synara/shared/providerInstances";
 import { AutomationService } from "../../automation/Services/AutomationService";
 import { OrchestrationCommandReceiptRepository } from "../../persistence/Services/OrchestrationCommandReceipts";
 import { AutomationRepository } from "../../persistence/Services/AutomationRepository";
@@ -37,8 +35,6 @@ import { OrchestrationEngineService } from "../../orchestration/Services/Orchest
 import { ProjectionSnapshotQuery } from "../../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { ProjectionTurnRepository } from "../../persistence/Services/ProjectionTurns.ts";
 import { ProviderDiscoveryService } from "../../provider/Services/ProviderDiscoveryService.ts";
-import { ProviderHealth } from "../../provider/Services/ProviderHealth.ts";
-import { ServerSettingsService } from "../../serverSettings.ts";
 import { AgentGatewayOperationRepository } from "../../agentGateway/Services/AgentGatewayOperationRepository.ts";
 import { makeAgentCreationIds } from "../../agentGateway/creationUtils.ts";
 import { makeCreateThreadsHandler } from "../../agentGateway/creationCoordinator.ts";
@@ -70,11 +66,7 @@ import {
   AGENT_GATEWAY_TARGET_OPTIONS_DESCRIPTION,
   agentGatewayTargetOptionGuidance,
   loadAgentGatewayProviderCatalog,
-  listDriverAccounts,
-  pickDriverStatus,
   resolveAgentGatewayTarget,
-  type AgentGatewayProviderAvailability,
-  type AgentGatewayProviderInstanceAvailability,
 } from "../../agentGateway/targetResolver.ts";
 import {
   decodeCreateThreadsInput,
@@ -101,9 +93,11 @@ import { ExternalMcpRepository } from "../Services/ExternalMcpRepository.ts";
 import {
   ExternalMcpError,
   ExternalMcpService,
+  type ExternalMcpVerifiedCaller,
   type ExternalMcpVerifiedClient,
 } from "../Services/ExternalMcpService.ts";
 import { makeExternalMcpAuditCompletion } from "../auditCompletion.ts";
+import { makeExternalMcpProviderAvailabilityLoader } from "../providerAvailability.ts";
 import { verifyExternalMcpTransportCredential } from "../credentialVerification.ts";
 import {
   buildExternalMcpOverviewNextSteps,
@@ -118,30 +112,85 @@ const EXTERNAL_MCP_INSTRUCTIONS =
   "This is Synara's loopback-only external integration. Call synara_overview first to discover the allowed projects, provider availability, and granted scopes. Call synara_capabilities with a projectId to choose an exact provider instanceId and model from the advertised catalog. Tools are restricted to the integration's allowed projects and scopes. Task creation is one task per stable requestId and defaults to a managed worktree with approval-required execution.";
 const MCP_MAX_BATCH_MESSAGES = 50;
 
-const providerInstanceAvailability = (
-  instance: ReturnType<typeof deriveProviderInstances>[number],
-  status: ServerProviderStatus | undefined,
-): AgentGatewayProviderInstanceAvailability => {
-  const result = {
-    instanceId: instance.instanceId,
-    displayName: instance.displayName,
-    isDefault: instance.isDefault,
-    enabled: instance.enabled,
-  };
-  return status === undefined
-    ? result
-    : {
-        ...result,
-        available: status.available,
-        authStatus: status.authStatus,
-      };
-};
+// The verified `chat.agentes/caller` agent behind a tools/call; null without caller identity.
+interface ExternalToolCaller {
+  readonly agentId: string;
+  readonly conn: string;
+  readonly user?: string;
+  readonly bindings: ReadonlyArray<ExternalMcpBotBinding>;
+}
 
 interface ExternalToolContext {
   readonly principal: ExternalClientPrincipal;
+  // The effective client: the integration narrowed to the caller's bindings when one is verified.
   readonly client: ExternalMcpVerifiedClient;
+  readonly caller: ExternalToolCaller | null;
   readonly jsonRpcRequestId: JsonRpcId;
   readonly assertActive: () => Effect.Effect<void, GatewayToolError>;
+}
+
+// D-94: with required identity, an agent without bindings may only ask who it is.
+const UNBOUND_CALLER_TOOLS: ReadonlySet<string> = new Set(["synara_bot_profile"]);
+const UNBOUND_CALLER_CAPABILITIES: ReadonlySet<ExternalMcpCapability> = new Set(["projects:read"]);
+
+/**
+ * Scope one tools/call runs with. Without a verified caller the integration applies unchanged.
+ * A bound caller gets integration ∩ union(binding capabilities) and the bound projects inside the
+ * grant. An unbound caller is confined (to `synara_bot_profile`, no projects) only when identity
+ * is required; optional identity keeps the integration scope, as an absent statement would.
+ */
+export function resolveExternalMcpCallerScope(
+  client: ExternalMcpVerifiedClient,
+  verified: ExternalMcpVerifiedCaller | null,
+): {
+  readonly client: ExternalMcpVerifiedClient;
+  readonly caller: ExternalToolCaller | null;
+  readonly unbound: boolean;
+} {
+  if (verified === null) return { client, caller: null, unbound: false };
+  const { claims, bindings } = verified;
+  const caller: ExternalToolCaller = {
+    agentId: claims.agent,
+    conn: claims.conn,
+    ...(claims.user ? { user: claims.user } : {}),
+    bindings,
+  };
+  // Task ownership (assertTaskRead, createdByMe) follows the agent, not the integration.
+  const clientCaller = { agentId: claims.agent, bindings };
+  if (bindings.length === 0) {
+    if (!verified.required)
+      return { client: { ...client, caller: clientCaller }, caller, unbound: false };
+    return {
+      client: {
+        integration: client.integration,
+        capabilities: new Set(
+          [...client.capabilities].filter((capability) =>
+            UNBOUND_CALLER_CAPABILITIES.has(capability),
+          ),
+        ),
+        allowedProjectIds: new Set(),
+        caller: clientCaller,
+      },
+      caller,
+      unbound: true,
+    };
+  }
+  const boundCapabilities = new Set(bindings.flatMap((binding) => binding.capabilities));
+  const boundProjectIds = new Set<string>(bindings.map((binding) => binding.projectId));
+  return {
+    client: {
+      integration: client.integration,
+      capabilities: new Set(
+        [...client.capabilities].filter((capability) => boundCapabilities.has(capability)),
+      ),
+      allowedProjectIds: new Set(
+        [...client.allowedProjectIds].filter((projectId) => boundProjectIds.has(projectId)),
+      ),
+      caller: clientCaller,
+    },
+    caller,
+    unbound: false,
+  };
 }
 
 type ExternalTool = McpToolEntry<ExternalToolContext, ExternalMcpCapability>;
@@ -203,8 +252,6 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
   const projectionTurns = yield* ProjectionTurnRepository;
   const waitForMessage = yield* makeExternalMcpMessageWaiter;
   const providerDiscovery = yield* ProviderDiscoveryService;
-  const providerHealth = yield* ProviderHealth;
-  const settings = yield* ServerSettingsService;
   const orchestrationEngine = yield* OrchestrationEngineService;
   const git = yield* GitCore;
   const serverConfig = yield* ServerConfig;
@@ -236,47 +283,7 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
     git,
   });
 
-  const loadProviderAvailabilities = Effect.gen(function* () {
-    const [serverSettings, statuses] = yield* Effect.all([
-      settings.getSettings,
-      providerHealth.getStatuses,
-    ]);
-    const statusByInstance = new Map<string, ServerProviderStatus>();
-    for (const status of statuses) {
-      if (isProviderKind(status.driver)) {
-        const instanceId = status.instanceId ?? status.provider;
-        statusByInstance.set(`${status.driver}\u0000${instanceId}`, status);
-      }
-    }
-    const instances = deriveProviderInstances(serverSettings);
-    return new Map<ProviderKind, AgentGatewayProviderAvailability>(
-      PROVIDER_KINDS.map((provider) => {
-        const status = pickDriverStatus(statuses, provider);
-        const accounts = listDriverAccounts(instances, statuses, provider);
-        const providerInstances = instances.filter((instance) => instance.driver === provider);
-        return [
-          provider,
-          {
-            enabled: serverSettings.providers[provider].enabled,
-            ...(accounts.length > 0 ? { accounts } : {}),
-            instances: providerInstances.map((instance) =>
-              providerInstanceAvailability(
-                instance,
-                statusByInstance.get(`${instance.driver}\u0000${instance.instanceId}`),
-              ),
-            ),
-            ...(status
-              ? {
-                  available: status.available,
-                  authStatus: status.authStatus,
-                  ...(status.message ? { message: status.message } : {}),
-                }
-              : {}),
-          },
-        ];
-      }),
-    );
-  });
+  const loadProviderAvailabilities = yield* makeExternalMcpProviderAvailabilityLoader;
 
   const requireThreadShell = (threadId: string) =>
     snapshotQuery.getThreadShellById(ThreadId.makeUnsafe(threadId)).pipe(
@@ -912,8 +919,18 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
         typeof rawArgs === "object" && rawArgs !== null && !Array.isArray(rawArgs)
           ? (rawArgs as Record<string, unknown>)
           : {};
+      // ADR 0181 §4: only tools/call carries the caller statement; a rejection is a tool
+      // error (audited below), never an HTTP 401.
+      const callerCheck = yield* externalMcp.verifyCaller(client, request.params._meta).pipe(
+        Effect.map((verified) => ({ verified, error: null })),
+        Effect.catch((error) => Effect.succeed({ verified: null, error })),
+      );
+      const scope = resolveExternalMcpCallerScope(client, callerCheck.verified);
       const auditId = yield* externalMcp
-        .beginAudit(client, readAuditMetadata(toolName, args))
+        .beginAudit(client, {
+          ...readAuditMetadata(toolName, args),
+          callerAgentId: scope.caller?.agentId ?? null,
+        })
         .pipe(
           Effect.catch((error) =>
             Effect.succeed(error).pipe(
@@ -934,6 +951,31 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
         outcome: "error",
         detail: "Tool call ended before audit completion.",
       });
+      if (callerCheck.error !== null) {
+        yield* auditCompletion.complete({
+          auditId,
+          outcome: "error",
+          detail: `Caller rejected: ${callerCheck.error.code}.`,
+        });
+        return jsonRpcResult(request.id, externalErrorResult(callerCheck.error));
+      }
+      if (scope.unbound && !UNBOUND_CALLER_TOOLS.has(toolName)) {
+        yield* auditCompletion.complete({
+          auditId,
+          outcome: "error",
+          detail: "Caller has no bot binding.",
+        });
+        return jsonRpcResult(
+          request.id,
+          externalErrorResult(
+            new GatewayToolError(
+              "caller_unbound",
+              "This agent has no Synara bot binding. Ask the owner to bind it to a project.",
+            ),
+          ),
+        );
+      }
+      const effectiveClient = scope.client;
       const tool = toolsByName.get(toolName);
       if (!tool) {
         yield* auditCompletion.complete({
@@ -943,7 +985,7 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
         });
         return jsonRpcError(request.id, JSON_RPC_INVALID_PARAMS, `Unknown tool "${toolName}".`);
       }
-      if (!client.capabilities.has(tool.requiredCapability)) {
+      if (!effectiveClient.capabilities.has(tool.requiredCapability)) {
         yield* auditCompletion.complete({
           auditId,
           outcome: "error",
@@ -954,7 +996,9 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
           externalErrorResult(
             new GatewayToolError(
               "capability_denied",
-              `This integration is not authorized for ${tool.requiredCapability}.`,
+              scope.caller === null
+                ? `This integration is not authorized for ${tool.requiredCapability}.`
+                : `This agent's bot bindings do not grant ${tool.requiredCapability}.`,
             ),
           ),
         );
@@ -969,7 +1013,8 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
           integrationId: client.integration.integrationId,
           name: client.integration.name,
         },
-        client,
+        client: effectiveClient,
+        caller: scope.caller,
         jsonRpcRequestId: request.id,
         assertActive,
       };

@@ -229,6 +229,11 @@ export interface ExternalMcpRepositoryShape {
     readonly integrationId: string;
     readonly threadId: string;
   }) => Effect.Effect<ExternalMcpTaskRecord | null, Error>;
+  // Thread ids of one integration's tasks, narrowed to one creating agent when given.
+  readonly listTaskThreadIds: (input: {
+    readonly integrationId: string;
+    readonly callerAgentId?: string;
+  }) => Effect.Effect<ReadonlyArray<string>, Error>;
   // All bindings when integrationId is omitted (owner UI), else one integration's.
   readonly listBotBindings: (
     integrationId?: string,
