@@ -12,6 +12,7 @@ import { cn } from "~/lib/utils";
 import { HostedBotsAgentDetail } from "./HostedBotsAgentDetail";
 import { HostedBotsAgents, HostedBotsChannels } from "./HostedBotsAgents";
 import { HostedBotsBoard } from "./HostedBotsBoard";
+import { HostedBotsSynaraThreads } from "./HostedBotsSynaraThreads";
 import { useHostedBotsConnector } from "./useHostedBotsConnector";
 import { useHostedBotsSelectedAgent } from "./useHostedBotsSelectedAgent";
 
@@ -100,7 +101,7 @@ function HostedBotsOverviewPane({
       </div>
     );
   }
-  return <HostedBotsLayout overview={overview.data} />;
+  return <HostedBotsLayout overview={overview.data} connectorId={connectorId} />;
 }
 
 function HostedBotsLoading() {
@@ -113,8 +114,14 @@ function HostedBotsLoading() {
   );
 }
 
-/** Slots for the board (BOT-58), agents and channels (BOT-59) and detail (BOT-60). */
-function HostedBotsLayout({ overview }: { overview: HostedBotsOverview }) {
+/** Slots for the board (BOT-58), agents and channels (BOT-59), Synara threads (BOT-63) and detail (BOT-60). */
+function HostedBotsLayout({
+  overview,
+  connectorId,
+}: {
+  overview: HostedBotsOverview;
+  connectorId: string;
+}) {
   const { t } = useTranslation();
   const [selectedAgentId, selectAgent] = useHostedBotsSelectedAgent();
   const selectedAgent = overview.agents.find((agent) => agent.id === selectedAgentId) ?? null;
@@ -131,6 +138,13 @@ function HostedBotsLayout({ overview }: { overview: HostedBotsOverview }) {
       </HostedBotsSlot>
       <HostedBotsSlot slot="channels" title={t("bots:hostedChannels")}>
         <HostedBotsChannels channels={overview.channels} />
+      </HostedBotsSlot>
+      <HostedBotsSlot
+        slot="synara-threads"
+        title={t("bots:hostedSynaraThreads")}
+        className="lg:col-span-3"
+      >
+        <HostedBotsSynaraThreads connectorId={connectorId} />
       </HostedBotsSlot>
       {selectedAgent ? (
         <HostedBotsAgentDetail

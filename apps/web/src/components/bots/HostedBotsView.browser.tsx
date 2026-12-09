@@ -64,7 +64,11 @@ describe("HostedBotsView", () => {
   beforeEach(() => {
     localStorage.setItem("synara:server-settings-migrated:v1", "1");
     harness.readHostedBots.mockReset();
-    harness.readHostedBots.mockResolvedValue({ view: "overview", data: overview });
+    harness.readHostedBots.mockImplementation(async (input: { view: string }) =>
+      input.view === "synaraThreads"
+        ? { view: "synaraThreads", data: { threads: [] } }
+        : { view: "overview", data: overview },
+    );
   });
   afterEach(async () => {
     await mounted?.unmount();

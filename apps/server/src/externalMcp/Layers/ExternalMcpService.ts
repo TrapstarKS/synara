@@ -7,6 +7,8 @@ import {
   type ExternalMcpCreateIntegrationResult,
   type ExternalMcpIntegration,
   type ExternalMcpPairResult,
+  HOSTED_BOTS_MAX_TEXT_LENGTH,
+  type HostedBotsSynaraThread,
   ThreadId,
 } from "@synara/contracts";
 import { Effect, Layer, Option } from "effect";
@@ -555,9 +557,68 @@ export const makeExternalMcpService = Effect.gen(function* () {
         ),
       );
 
+  const listIntegrationThreads: ExternalMcpServiceShape["listIntegrationThreads"] = (input) =>
+    Effect.gen(function* () {
+      const now = new Date().toISOString();
+      const [integrations, projectsById, activity] = yield* Effect.all([
+        repository.listIntegrations(),
+        loadProjectsById(),
+        // Over-read: rows outside a grant or repeated threads are dropped below.
+        repository.listThreadActivity({ limit: input.limit * 4 }),
+      ]).pipe(
+        Effect.mapError((cause) =>
+          cause instanceof ExternalMcpError
+            ? cause
+            : toExternalMcpError(
+                "repository_error",
+                "Could not read integration threads.",
+                500,
+                cause,
+              ),
+        ),
+      );
+      const grants = new Map(
+        integrations
+          .filter((integration) => integration.revokedAt === null && integration.expiresAt > now)
+          .map((integration) => [
+            integration.integrationId,
+            {
+              name: integration.name,
+              projectIds:
+                integration.projectScope === "all"
+                  ? new Set(projectsById.keys())
+                  : new Set(integration.projectIds),
+            },
+          ]),
+      );
+      const threads = new Map<string, HostedBotsSynaraThread>();
+      for (const row of activity) {
+        const grant = grants.get(row.integrationId);
+        if (!grant || !grant.projectIds.has(row.projectId)) continue;
+        const previous = threads.get(row.threadId);
+        if (previous) {
+          // Newest activity wins the timestamp; a thread the integration created stays "created".
+          if (row.origin === "created" && previous.origin !== "created") {
+            threads.set(row.threadId, { ...previous, origin: "created" });
+          }
+          continue;
+        }
+        if (threads.size >= input.limit) continue;
+        threads.set(row.threadId, {
+          threadId: row.threadId,
+          integrationId: row.integrationId,
+          integrationName: grant.name.slice(0, HOSTED_BOTS_MAX_TEXT_LENGTH),
+          origin: row.origin,
+          lastActivityAt: row.at,
+        });
+      }
+      return { threads: [...threads.values()] };
+    });
+
   return {
     createIntegration,
     listIntegrations,
+    listIntegrationThreads,
     listProjects,
     revokeIntegration,
     refreshPairing,

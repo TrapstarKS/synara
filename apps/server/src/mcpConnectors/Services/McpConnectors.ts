@@ -1,5 +1,5 @@
 import type {
-  HostedBotsReadInput,
+  HostedBotsConnectorReadInput,
   HostedBotsReadResult,
   HostedWorkspaceOverview,
 } from "@synara/contracts";
@@ -46,7 +46,7 @@ export interface McpConnectorsShape {
    * Callers authorize the connector first; this never writes to the workspace.
    */
   readonly readHostedBots: (
-    input: HostedBotsReadInput,
+    input: HostedBotsConnectorReadInput,
     principal: HostedBotsCachePrincipal,
   ) => Effect.Effect<HostedBotsReadResult, McpConnectorError>;
   readonly connect: (

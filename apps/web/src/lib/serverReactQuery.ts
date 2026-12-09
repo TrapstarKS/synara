@@ -81,6 +81,8 @@ export const hostedBotsQueryKeys = {
     ["server", "hostedBots", connectorId, "wikiList"] as const,
   wikiPage: (connectorId: string | null, pageId: string) =>
     ["server", "hostedBots", connectorId, "wikiPage", pageId] as const,
+  synaraThreads: (connectorId: string | null) =>
+    ["server", "hostedBots", connectorId, "synaraThreads"] as const,
 };
 
 export const serverMutationKeys = {
@@ -821,6 +823,15 @@ export const hostedBotsQueryOptions = {
           connectorId: requireConnectorId(connectorId),
           pageId,
         }),
+      enabled: connectorId !== null && connectorId !== "",
+      ...HOSTED_BOTS_QUERY_DEFAULTS,
+    }),
+  /** Synara threads that external integrations created or continued (BOT-63). */
+  synaraThreads: (connectorId: string | null) =>
+    queryOptions({
+      queryKey: hostedBotsQueryKeys.synaraThreads(connectorId),
+      queryFn: () =>
+        readHostedBotsView({ view: "synaraThreads", connectorId: requireConnectorId(connectorId) }),
       enabled: connectorId !== null && connectorId !== "",
       ...HOSTED_BOTS_QUERY_DEFAULTS,
     }),
