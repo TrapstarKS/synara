@@ -3,7 +3,10 @@ import * as FS from "node:fs/promises";
 import * as Path from "node:path";
 import * as OS from "node:os";
 import type { DesktopHostedSynaraConnectionState, ExternalMcpCapability } from "@synara/contracts";
-import { allowedExternalMcpTools } from "@synara/shared/externalMcpToolAccess";
+import {
+  allowedExternalMcpTools,
+  externalMcpToolAccess,
+} from "@synara/shared/externalMcpToolAccess";
 import { normalizeHostedWorkspaceOrigin } from "@synara/shared/hostedWorkspace";
 
 // D1: least privilege. No tasks:write, automations:*, runtime:* or computer:control.
@@ -274,13 +277,16 @@ export class HostedSynaraConnection {
           throw new Error(
             "The workspace cannot reach Synara yet. Update both computers and try again.",
           );
-        const tools = server.tools.filter((tool: any) => ALLOWED_TOOLS.has(tool.name));
+        // Access comes from the shared table, never from the server's self-reported hints.
+        const tools = server.tools.filter(
+          (tool: any) => ALLOWED_TOOLS.has(tool.name) && externalMcpToolAccess(tool.name) !== "off",
+        );
         await this.hosted(origin, `${base}/${connectorId}/tools`, "PUT", {
           label,
           tools: tools.map((tool: any) => ({
             name: tool.name,
             label: tool.label || tool.name,
-            access: tool.readOnlyHint === true ? "read" : tool.sensitive ? "approval" : "write",
+            access: externalMcpToolAccess(tool.name),
             confirmed: true,
           })),
         });

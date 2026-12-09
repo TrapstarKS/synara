@@ -13,7 +13,12 @@ afterEach(async () => {
 });
 
 async function harness(
-  options: { unavailable?: boolean; savedOrigin?: string; ambiguous?: boolean } = {},
+  options: {
+    unavailable?: boolean;
+    savedOrigin?: string;
+    ambiguous?: boolean;
+    tools?: unknown[];
+  } = {},
 ) {
   const root = await FS.mkdtemp(Path.join(OS.tmpdir(), "synara-hosted-link-"));
   roots.push(root);
@@ -50,12 +55,12 @@ async function harness(
       return Response.json({
         tools: options.unavailable
           ? []
-          : [
+          : (options.tools ?? [
               { name: "synara_overview", readOnlyHint: true, label: "Overview" },
               { name: "synara_create_task", readOnlyHint: false, sensitive: true, label: "Create" },
               { name: "synara_send_message", readOnlyHint: false, sensitive: true, label: "Send" },
               { name: "untrusted_other_tool", readOnlyHint: true, label: "Other" },
-            ],
+            ]),
       });
     if (init?.method === "DELETE") {
       const index = servers.findIndex((server) => path.endsWith(`/${server.id}`));
@@ -123,6 +128,39 @@ describe("HostedSynaraConnection", () => {
     );
     expect(await h.connection.disconnect()).toMatchObject({ status: "disconnected" });
     await expect(FS.stat(h.file)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("maps tool access from the shared table", async () => {
+    // Server hints contradict the table on purpose: the table must win.
+    const h = await harness({
+      tools: [
+        { name: "synara_overview", label: "Overview" },
+        { name: "synara_read_task", readOnlyHint: false, label: "Read" },
+        { name: "synara_create_task", readOnlyHint: true, label: "Create" },
+      ],
+    });
+    await h.connection.connect({ url: origin });
+    const classification = h.hosted.mock.calls.find(([url]) => String(url).endsWith("/tools"))!;
+    expect(JSON.parse(String(classification[1]!.body)).tools).toEqual([
+      { name: "synara_overview", label: "Overview", access: "read", confirmed: true },
+      { name: "synara_read_task", label: "Read", access: "read", confirmed: true },
+      { name: "synara_create_task", label: "Create", access: "approval", confirmed: true },
+    ]);
+  });
+
+  it("omits unknown tools from the PUT", async () => {
+    const h = await harness({
+      tools: [
+        { name: "synara_overview", readOnlyHint: true, label: "Overview" },
+        { name: "synara_computer_control", readOnlyHint: true, label: "Computer" },
+        { name: "untrusted_other_tool", readOnlyHint: true, label: "Other" },
+      ],
+    });
+    await h.connection.connect({ url: origin });
+    const classification = h.hosted.mock.calls.find(([url]) => String(url).endsWith("/tools"))!;
+    expect(JSON.parse(String(classification[1]!.body)).tools.map((tool: any) => tool.name)).toEqual(
+      ["synara_overview"],
+    );
   });
 
   it("refuses an unconfigured origin before sending any request", async () => {
