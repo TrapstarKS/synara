@@ -17,6 +17,8 @@ export interface SecretValueRegistryShape {
   readonly unregister: (value: string) => Effect.Effect<void>;
   /** Replaces every known value, longest first, with `[redacted]`. */
   readonly scrubKnownSecrets: (text: string) => string;
+  /** True when `text` ends with the start of a known value (a value split across stream chunks). */
+  readonly endsWithSecretPrefix: (text: string) => boolean;
 }
 
 export class SecretValueRegistry extends ServiceMap.Service<
@@ -78,6 +80,18 @@ export function makeSecretValueRegistry() {
       }
       return result;
     },
+    endsWithSecretPrefix: (text) =>
+      known().some((value) => {
+        // Only suffixes shorter than the value can be an unfinished value.
+        for (
+          let index = text.indexOf(value[0]!, Math.max(0, text.length - value.length + 1));
+          index !== -1;
+          index = text.indexOf(value[0]!, index + 1)
+        ) {
+          if (value.startsWith(text.slice(index))) return true;
+        }
+        return false;
+      }),
   };
 
   const setSettingsValues = (settings: ServerSettings) => {
