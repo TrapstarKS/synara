@@ -27,7 +27,18 @@ const TURN_KIND = {
   interrupted: "turn-interrupted",
 } as const satisfies Record<string, ExternalMcpPushKind>;
 
-const BLOCKING_ACTIVITY_KINDS = new Set(["approval.requested", "user-input.requested"]);
+/** Activity kinds that raise `blocked`; the consumer filters its event reads with them. */
+export const EXTERNAL_PUSH_BLOCKING_ACTIVITY_KINDS = [
+  "approval.requested",
+  "user-input.requested",
+] as const;
+/** The only event types that can derive a push. */
+export const EXTERNAL_PUSH_EVENT_TYPES = [
+  "thread.session-set",
+  "thread.activity-appended",
+] as const satisfies ReadonlyArray<OrchestrationEvent["type"]>;
+
+const BLOCKING_ACTIVITY_KINDS: ReadonlySet<string> = new Set(EXTERNAL_PUSH_BLOCKING_ACTIVITY_KINDS);
 
 /**
  * Pure: maps one orchestration event plus durable state to content-free push events.

@@ -1,0 +1,264 @@
+import { assert, describe, it } from "@effect/vitest";
+import {
+  CommandId,
+  EventId,
+  EXTERNAL_MCP_PUSH_EVENT_TYPE,
+  type OrchestrationEvent,
+  ThreadId,
+  TurnId,
+} from "@synara/contracts";
+import { Effect, Layer } from "effect";
+import * as SqlClient from "effect/unstable/sql/SqlClient";
+
+import { OrchestrationEventStoreLive } from "../../persistence/Layers/OrchestrationEventStore.ts";
+import { SqlitePersistenceMemory } from "../../persistence/Layers/Sqlite.ts";
+import { OrchestrationEventStore } from "../../persistence/Services/OrchestrationEventStore.ts";
+import { pushCursorConsumerName } from "./destinations.ts";
+import { makePushConsumer, type PushConsumerOptions } from "./pushConsumer.ts";
+import { makePushOutbox, PushOutbox } from "./pushOutbox.ts";
+
+const AT = "2026-12-09T00:00:00.000Z";
+const DONE = "2026-12-09T00:01:00.000Z";
+const CURSOR = pushCursorConsumerName("d1");
+
+let eventIds = 0;
+
+const sessionSet = (threadId: string) =>
+  ({
+    type: "thread.session-set",
+    eventId: EventId.makeUnsafe(`event-${++eventIds}`),
+    aggregateKind: "thread",
+    aggregateId: ThreadId.makeUnsafe(threadId),
+    occurredAt: DONE,
+    commandId: CommandId.makeUnsafe(`command-${eventIds}`),
+    causationEventId: null,
+    correlationId: null,
+    metadata: {},
+    payload: {
+      threadId: ThreadId.makeUnsafe(threadId),
+      session: {
+        threadId: ThreadId.makeUnsafe(threadId),
+        status: "ready",
+        providerName: null,
+        runtimeMode: "full-access",
+        activeTurnId: null,
+        lastError: null,
+        updatedAt: DONE,
+      },
+    },
+  }) as unknown as Omit<OrchestrationEvent, "sequence">;
+
+const approvalRequested = (threadId: string, requestId: string) =>
+  ({
+    type: "thread.activity-appended",
+    eventId: EventId.makeUnsafe(`event-${++eventIds}`),
+    aggregateKind: "thread",
+    aggregateId: ThreadId.makeUnsafe(threadId),
+    occurredAt: AT,
+    commandId: CommandId.makeUnsafe(`command-${eventIds}`),
+    causationEventId: null,
+    correlationId: null,
+    metadata: {},
+    payload: {
+      threadId: ThreadId.makeUnsafe(threadId),
+      activity: {
+        id: EventId.makeUnsafe(`activity-${eventIds}`),
+        tone: "approval",
+        kind: "approval.requested",
+        summary: "Run a command",
+        payload: { requestId },
+        turnId: TurnId.makeUnsafe("turn-1"),
+        createdAt: AT,
+      },
+    },
+  }) as unknown as Omit<OrchestrationEvent, "sequence">;
+
+const thread = (threadId: string, owner: string | null) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`INSERT INTO projection_threads (thread_id, project_id, title, model_selection_json,
+        runtime_mode, interaction_mode, env_mode, latest_turn_id, created_at, updated_at,
+        deleted_at)
+      VALUES (${threadId}, 'p1', 'Title', '{"provider":"codex","model":"gpt-5-codex"}',
+        'full-access', 'default', 'local', 'turn-1', ${AT}, ${AT}, NULL)`;
+    yield* sql`INSERT INTO projection_turns (thread_id, turn_id, state, requested_at,
+        completed_at, checkpoint_files_json)
+      VALUES (${threadId}, 'turn-1', 'completed', ${AT}, ${DONE}, '[]')`;
+    if (owner !== null) {
+      yield* sql`INSERT INTO external_mcp_integrations (integration_id, name, client_kind,
+          audience, capabilities_json, created_at, expires_at, rate_limit_per_minute,
+          concurrency_limit)
+        VALUES (${owner}, 'Bot', 'other', 'synara.external-mcp', '[]', ${AT},
+          '2027-12-09T00:00:00.000Z', 60, 1)
+        ON CONFLICT (integration_id) DO NOTHING`;
+      yield* sql`INSERT INTO external_mcp_operations (operation_id, integration_id, request_id,
+          fingerprint, requested_count, plan_json, status, created_at, updated_at)
+        VALUES (${`op-${threadId}`}, ${owner}, ${`req-${threadId}`}, 'fingerprint', 1, '[]',
+          'completed', ${AT}, ${AT})`;
+      yield* sql`INSERT INTO external_mcp_tasks (integration_id, operation_id, request_id,
+          thread_id, project_id, status, created_at, updated_at)
+        VALUES (${owner}, ${`op-${threadId}`}, ${`req-${threadId}`}, ${threadId}, 'p1',
+          'created', ${AT}, ${AT})`;
+    }
+  });
+
+/** Appends events and moves the hot projection cursor to `hot` (default: the last event). */
+const append = (events: ReadonlyArray<Omit<OrchestrationEvent, "sequence">>, hot?: number) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const store = yield* OrchestrationEventStore;
+    let last = 0;
+    for (const event of events) last = (yield* store.append(event)).sequence;
+    yield* sql`INSERT INTO projection_state (projector, last_applied_sequence, updated_at)
+      VALUES ('projection.hot', ${hot ?? last}, ${AT})
+      ON CONFLICT (projector) DO UPDATE SET last_applied_sequence = excluded.last_applied_sequence`;
+    return last;
+  });
+
+const setup = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`INSERT INTO external_mcp_push_destinations (destination_id, integration_id,
+      project_ids_json, origin_filter, status, created_at, updated_at, secret_ref)
+    VALUES ('d1', 'i1', '["p1"]', 'own-threads', 'active', ${AT}, ${AT}, 'external-mcp-push:d1')`;
+  yield* sql`INSERT INTO orchestration_consumer_state (consumer_name, last_acked_sequence,
+      created_at, updated_at)
+    VALUES (${CURSOR}, 0, ${AT}, ${AT})`;
+  yield* sql`INSERT INTO projection_pending_interactions (interaction_kind, request_id,
+      thread_id, turn_id, status, created_at)
+    VALUES ('approval', 'r-open', 'own', 'turn-1', 'pending', ${AT}),
+      ('approval', 'r-answered', 'own', 'turn-1', 'confirmed', ${AT})`;
+  yield* thread("own", "i1");
+  yield* thread("other", "i2");
+  yield* thread("manual", null);
+});
+
+const consumer = (options: PushConsumerOptions = {}) =>
+  makePushConsumer({ now: () => new Date(DONE), ...options });
+
+const cursor = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const rows = yield* sql<{ readonly sequence: number }>`
+    SELECT last_acked_sequence AS sequence FROM orchestration_consumer_state
+    WHERE consumer_name = ${CURSOR}`;
+  return rows[0]?.sequence;
+});
+
+const outboxKeys = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const rows = yield* sql<{ readonly dedupeKey: string; readonly envelopeJson: string }>`
+    SELECT dedupe_key AS "dedupeKey", envelope_json AS "envelopeJson"
+    FROM external_mcp_push_outbox ORDER BY rowid`;
+  return rows;
+});
+
+const layer = () => {
+  let ids = 0;
+  const persistence = OrchestrationEventStoreLive.pipe(Layer.provideMerge(SqlitePersistenceMemory));
+  return Layer.effect(
+    PushOutbox,
+    makePushOutbox({ now: () => new Date(DONE), makeId: () => `del-${++ids}` }),
+  ).pipe(Layer.provideMerge(persistence));
+};
+
+describe("push consumer", () => {
+  it.effect("enqueues from the high-water and advances the cursor in one transaction", () =>
+    Effect.gen(function* () {
+      yield* setup;
+      const last = yield* append([
+        sessionSet("own"),
+        sessionSet("other"),
+        sessionSet("manual"),
+        approvalRequested("own", "r-open"),
+        approvalRequested("own", "r-answered"),
+      ]);
+      const push = yield* consumer();
+      assert.deepEqual(yield* push.consumeBatch("d1"), {
+        outcome: "advanced",
+        fromSequence: 0,
+        throughSequence: last,
+        enqueued: 2,
+        caughtUp: true,
+      });
+      assert.strictEqual(yield* cursor, last);
+
+      const rows = yield* outboxKeys;
+      assert.deepEqual(
+        rows.map((row) => row.dedupeKey),
+        ["own:turn-1:turn-completed", "own:r-open:blocked"],
+      );
+      assert.deepEqual(JSON.parse(rows[0]!.envelopeJson), {
+        type: EXTERNAL_MCP_PUSH_EVENT_TYPE,
+        kind: "turn-completed",
+        threadId: "own",
+        projectId: "p1",
+        turnId: "turn-1",
+        occurredAt: DONE,
+        deliveryId: "del-1",
+      });
+    }).pipe(Effect.provide(layer())),
+  );
+
+  it.effect("resumes from the high-water after a restart and reprocessing does not duplicate", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* setup;
+      yield* append([sessionSet("own")]);
+      assert.strictEqual(yield* (yield* consumer()).drain("d1"), 1);
+
+      // A fresh consumer (restart) starts at the stored high-water.
+      const restarted = yield* consumer();
+      const caughtUpAt = yield* cursor;
+      assert.deepEqual(yield* restarted.consumeBatch("d1"), {
+        outcome: "idle",
+        sequence: caughtUpAt!,
+      });
+
+      const next = yield* append([approvalRequested("own", "r-open")]);
+      assert.strictEqual(yield* restarted.drain("d1"), 1);
+      assert.strictEqual(yield* cursor, next);
+
+      // Rewinding the cursor replays every event; the dedupe keys keep it a no-op.
+      yield* sql`UPDATE orchestration_consumer_state SET last_acked_sequence = 0
+        WHERE consumer_name = ${CURSOR}`;
+      assert.strictEqual(yield* restarted.drain("d1"), 0);
+      assert.strictEqual(yield* cursor, next);
+      assert.strictEqual((yield* outboxKeys).length, 2);
+    }).pipe(Effect.provide(layer())),
+  );
+
+  it.effect("waits for the hot projection cursor and splits work into bounded batches", () =>
+    Effect.gen(function* () {
+      yield* setup;
+      const last = yield* append([sessionSet("other"), sessionSet("manual"), sessionSet("own")], 2);
+      const push = yield* consumer({ batchSize: 1 });
+      assert.deepEqual(yield* push.consumeBatch("d1"), {
+        outcome: "advanced",
+        fromSequence: 0,
+        throughSequence: 1,
+        enqueued: 0,
+        caughtUp: false,
+      });
+      assert.strictEqual(yield* push.drain("d1"), 0);
+      // Not past the fence: the own-thread event is not projected yet.
+      assert.strictEqual(yield* cursor, 2);
+
+      yield* append([], last);
+      assert.strictEqual(yield* push.drain("d1"), 1);
+      assert.strictEqual(yield* cursor, last);
+    }).pipe(Effect.provide(layer())),
+  );
+
+  it.effect("skips destinations without a cursor and drains every destination", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* setup;
+      yield* append([sessionSet("own")]);
+      const push = yield* consumer();
+      assert.deepEqual(yield* push.consumeBatch("gone"), { outcome: "no-cursor" });
+      assert.strictEqual(yield* push.drainAll, 1);
+
+      yield* sql`DELETE FROM external_mcp_push_destinations WHERE destination_id = 'd1'`;
+      assert.deepEqual(yield* push.consumeBatch("d1"), { outcome: "no-cursor" });
+    }).pipe(Effect.provide(layer())),
+  );
+});
