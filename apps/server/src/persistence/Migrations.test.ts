@@ -5,6 +5,7 @@ import * as SqlClient from "effect/unstable/sql/SqlClient";
 import {
   MIGRATION_LINEAGE_ALIASES,
   migrationEntries,
+  RETIRED_MIGRATION_IDS,
   planMigrationLineageAliasRepairs,
   runMigrations,
 } from "./Migrations.ts";
@@ -31,6 +32,18 @@ const trackerRows = (sql: SqlClient.SqlClient) =>
   sql<{ readonly migration_id: number; readonly name: string }>`
     SELECT migration_id, name FROM effect_sql_migrations ORDER BY migration_id ASC
   `;
+
+it("keeps migration ids increasing and never reuses a retired id", () => {
+  const ids = migrationEntries.map(([id]) => id);
+  assert.deepStrictEqual(
+    ids,
+    ids.toSorted((a, b) => a - b),
+  );
+  assert.deepStrictEqual(
+    ids.filter((id) => RETIRED_MIGRATION_IDS.has(id)),
+    [],
+  );
+});
 
 it.effect("gives warmed in-memory clients the migrated schema and independent state", () =>
   Effect.gen(function* () {
