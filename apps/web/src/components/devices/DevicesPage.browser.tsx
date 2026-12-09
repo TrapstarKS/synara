@@ -14,6 +14,7 @@ const backend = vi.hoisted(() => ({
   confirm: true,
   added: [] as PeersAddInput[],
   removed: [] as string[],
+  renamed: [] as Array<{ peerId: string; name: string }>,
 }));
 
 vi.mock("~/nativeApi", () => ({
@@ -37,6 +38,13 @@ vi.mock("~/nativeApi", () => ({
         };
         backend.peers.push(peer);
         return peer;
+      },
+      rename: async (input: { peerId: string; name: string }) => {
+        backend.renamed.push(input);
+        backend.peers = backend.peers.map((entry) =>
+          entry.id === input.peerId ? { ...entry, name: input.name } : entry,
+        );
+        return backend.peers.find((entry) => entry.id === input.peerId)!;
       },
       remove: async ({ peerId }: { peerId: string }) => {
         backend.removed.push(peerId);
@@ -84,6 +92,7 @@ describe("DevicesPage", () => {
     backend.confirm = true;
     backend.added = [];
     backend.removed = [];
+    backend.renamed = [];
     resetEnvironmentRegistry();
   });
   afterEach(async () => {
@@ -138,6 +147,38 @@ describe("DevicesPage", () => {
     await vi.waitFor(() => expect(backend.removed).toEqual(["peer-1"]));
     await expect.element(page.getByText("Studio desktop")).not.toBeInTheDocument();
     await expect.element(page.getByText(/No other computers yet/)).toBeVisible();
+  });
+
+  it("renames a computer and shows the new name in the list", async () => {
+    await mount();
+    await page.getByRole("button", { name: "Rename" }).click();
+    const field = page.getByRole("textbox", { name: "Rename Studio desktop" });
+    await expect.element(field).toHaveValue("Studio desktop");
+    await field.fill("x".repeat(41));
+    await expect
+      .element(page.getByRole("button", { name: "Rename", exact: true }).last())
+      .toBeDisabled();
+    await field.fill("  Render box ");
+    await page.getByRole("button", { name: "Rename", exact: true }).last().click();
+    await vi.waitFor(() =>
+      expect(backend.renamed).toEqual([{ peerId: "peer-1", name: "Render box" }]),
+    );
+    await expect.element(page.getByText("Render box", { exact: true })).toBeVisible();
+  });
+
+  it("copies the full environment ID and offers no copy before the first connection", async () => {
+    const writeText = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+    backend.peers = [
+      { ...DESKTOP },
+      { ...DESKTOP, id: "peer-2", name: "Laptop", environmentId: null },
+    ];
+    await mount();
+    await expect.element(page.getByText("Laptop")).toBeVisible();
+    const copy = page.getByRole("button", { name: "Copy ID" });
+    await expect.element(copy).toBeVisible();
+    expect(copy.all()).toHaveLength(1);
+    await copy.click();
+    await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith("env-desktop"));
   });
 
   it("says when the companion cannot be reached", async () => {

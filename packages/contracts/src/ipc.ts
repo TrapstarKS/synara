@@ -22,7 +22,13 @@ import type {
   ExternalCliSessionImportInput,
   ExternalCliSessionListResult,
 } from "./externalCliSession";
-import type { PeersAddInput, PeersListResult, PeersRemoveInput, PeerSummary } from "./ws";
+import type {
+  PeersAddInput,
+  PeersListResult,
+  PeersRemoveInput,
+  PeersRenameInput,
+  PeerSummary,
+} from "./ws";
 import { Schema } from "effect";
 import type {
   ThreadCoordinationListInput,
@@ -1782,6 +1788,7 @@ export interface NativeApi {
     list: () => Promise<PeersListResult>;
     add: (input: PeersAddInput) => Promise<PeerSummary>;
     remove: (input: PeersRemoveInput) => Promise<void>;
+    rename: (input: PeersRenameInput) => Promise<PeerSummary>;
   };
   coordination?: {
     list: (input?: ThreadCoordinationListInput) => Promise<ThreadCoordinationListResult>;

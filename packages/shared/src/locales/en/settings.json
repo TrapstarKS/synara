@@ -1499,5 +1499,11 @@
   "devicesRemoveAction": "Remove",
   "devicesRemoveConfirm": "Remove {{name}}?\nThis computer stops reaching it and its access is revoked. Pair again to add it back.",
   "devicesRemoved": "{{name}} removed",
-  "devicesRemoveFailed": "Couldn't remove the computer"
+  "devicesRemoveFailed": "Couldn't remove the computer",
+  "devicesIdLabel": "ID",
+  "devicesRenameAction": "Rename",
+  "devicesRenameTitle": "Rename {{name}}",
+  "devicesRenameDescription": "The name is only a label on this computer, up to 40 characters.",
+  "devicesRenamed": "Renamed to {{name}}",
+  "devicesRenameFailed": "Couldn't rename the computer"
 }

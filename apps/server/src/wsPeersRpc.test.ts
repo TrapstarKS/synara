@@ -73,6 +73,12 @@ async function startFakeAdmin() {
         });
         return reply(200, { id: "peer-2", name: body.name, origin: "https://laptop.example" });
       }
+      if (req.method === "POST" && req.url === "/peers/rename") {
+        const peer = peers.find((entry) => entry.id === body.id);
+        if (!peer) return reply(404, { error: "Unknown id" });
+        peer.name = body.name;
+        return reply(200, { id: body.id, name: body.name });
+      }
       if (req.method === "POST" && req.url === "/peers/remove")
         return reply(200, { ok: true, revoked: true });
       return reply(404, { error: "Unknown command" });
@@ -155,6 +161,24 @@ describe("peers RPCs over the companion admin socket", () => {
     expect(requests).toEqual([{ method: "POST", url: "/peers/remove", body: { id: "peer-1" } }]);
   });
 
+  it("renames a peer through the companion and returns the listed summary", async () => {
+    await startFakeAdmin();
+    const peer = await run(
+      handlers()[WS_METHODS.peersRename]({ peerId: "peer-1", name: "Studio" }),
+    );
+    expect(requests[0]).toEqual({
+      method: "POST",
+      url: "/peers/rename",
+      body: { id: "peer-1", name: "Studio" },
+    });
+    expect(peer).toMatchObject({ id: "peer-1", name: "Studio" });
+    expect(JSON.stringify(peer)).not.toContain("fake-");
+    const unknown = await run(
+      handlers()[WS_METHODS.peersRename]({ peerId: "nope", name: "A" }).pipe(Effect.flip),
+    );
+    expect(unknown.message).toBe("Unknown id");
+  });
+
   it("fails add and remove with a coded error when the companion is absent", async () => {
     const error = await run(
       handlers()[WS_METHODS.peersRemove]({ peerId: "peer-1" }).pipe(Effect.flip),
@@ -169,6 +193,7 @@ describe("peers RPCs over the companion admin socket", () => {
       all[WS_METHODS.peersList](),
       all[WS_METHODS.peersAdd]({ link: "https://laptop.example/mobile#pair=fake-code" }),
       all[WS_METHODS.peersRemove]({ peerId: "peer-1" }),
+      all[WS_METHODS.peersRename]({ peerId: "peer-1", name: "Studio" }),
     ]) {
       const error = await run(
         Effect.flip(effect as Effect.Effect<unknown, { message: string }>),

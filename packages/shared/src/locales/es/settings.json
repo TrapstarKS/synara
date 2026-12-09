@@ -1443,5 +1443,11 @@
   "devicesRemoveAction": "Quitar",
   "devicesRemoveConfirm": "¿Quitar {{name}}?\nEsta computadora deja de conectarse a ella y su acceso se revoca. Empareja de nuevo para volver a agregarla.",
   "devicesRemoved": "{{name}} quitada",
-  "devicesRemoveFailed": "No se pudo quitar la computadora"
+  "devicesRemoveFailed": "No se pudo quitar la computadora",
+  "devicesIdLabel": "ID",
+  "devicesRenameAction": "Renombrar",
+  "devicesRenameTitle": "Renombrar {{name}}",
+  "devicesRenameDescription": "El nombre es solo una etiqueta en este equipo, de hasta 40 caracteres.",
+  "devicesRenamed": "Renombrado a {{name}}",
+  "devicesRenameFailed": "No se pudo renombrar el equipo"
 }

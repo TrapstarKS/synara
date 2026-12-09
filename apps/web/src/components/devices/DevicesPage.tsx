@@ -1,24 +1,34 @@
 // FILE: DevicesPage.tsx
 // Purpose: The Devices route (#10, DEV-59): this computer plus the companion's paired peers
 //          with their state, adding a peer by pairing code or link, and removing one (the
-//          server revokes the peer's access and keeps a tombstone).
+//          server revokes the peer's access and keeps a tombstone). Peers can be renamed (a local
+//          label, DEV-67), and each computer's full environment ID can be copied; no key material
+//          ever reaches this page.
 // Layer: Route UI component
 // Exports: DevicesPage, peersAddInputFromText, PEERS_LIST_QUERY_KEY
 
-import type { PeersAddInput, PeerSummary } from "@synara/contracts";
+import {
+  PEER_NAME_MAX_LENGTH,
+  type PeersAddInput,
+  type PeersRenameInput,
+  type PeerSummary,
+} from "@synara/contracts";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useEffect, useState } from "react";
 
+import { RenameDialog } from "~/components/RenameDialog";
 import { RouteInsetSurface } from "~/components/RouteInsetSurface";
 import { RouteSurface, RouteSurfaceHeader } from "~/components/RouteSurface";
 import { useTranslation } from "~/i18n";
 import {
   applyPeersList,
   registerLocalEnvironmentFromExecutionContext,
+  useEnvironmentRegistry,
 } from "~/lib/peers/environmentRegistry";
 import { formatRelativeTimeAgo } from "~/lib/relativeTime";
 import { ensureNativeApi } from "~/nativeApi";
 import { Button } from "../ui/button";
+import { CopyTextButton } from "../ui/copyTextButton";
 import { Input } from "../ui/input";
 import { toastManager } from "../ui/toast";
 import {
@@ -95,6 +105,26 @@ export function DevicesPage() {
     onSettled: () => queryClient.invalidateQueries({ queryKey: PEERS_LIST_QUERY_KEY }),
   });
 
+  const [renaming, setRenaming] = useState<PeerSummary | null>(null);
+  const renamePeer = useMutation({
+    mutationFn: (input: PeersRenameInput) => peersApi().rename(input),
+    onSuccess: (peer) => {
+      toastManager.add({
+        type: "success",
+        title: t("settings:devicesRenamed", { name: peer.name }),
+      });
+    },
+    onError: (error) => {
+      toastManager.add({
+        type: "error",
+        title: t("settings:devicesRenameFailed"),
+        ...(error instanceof Error ? { description: error.message } : {}),
+      });
+    },
+    onSettled: () => queryClient.invalidateQueries({ queryKey: PEERS_LIST_QUERY_KEY }),
+  });
+  const localEnvironmentId = useEnvironmentRegistry((state) => state.local?.environmentId ?? null);
+
   const submitPairing = (event: FormEvent) => {
     event.preventDefault();
     const input = peersAddInputFromText(pairingText);
@@ -120,6 +150,15 @@ export function DevicesPage() {
               <SettingsListRow
                 title={t("settings:devicesThisComputer")}
                 description={t("settings:devicesStateOnline")}
+                actions={
+                  localEnvironmentId ? (
+                    <CopyTextButton
+                      iconOnly
+                      text={localEnvironmentId}
+                      label={t("settings:devicesIdLabel")}
+                    />
+                  ) : undefined
+                }
               />
               {peers.map((peer) => (
                 <SettingsListRow
@@ -127,14 +166,31 @@ export function DevicesPage() {
                   title={peer.name}
                   description={<PeerDescription peer={peer} />}
                   actions={
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={removePeer.isPending && removePeer.variables?.id === peer.id}
-                      onClick={() => void confirmRemove(peer)}
-                    >
-                      {t("settings:devicesRemoveAction")}
-                    </Button>
+                    <div className="flex items-center gap-2">
+                      {peer.environmentId ? (
+                        <CopyTextButton
+                          iconOnly
+                          text={peer.environmentId}
+                          label={t("settings:devicesIdLabel")}
+                        />
+                      ) : null}
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={renamePeer.isPending && renamePeer.variables?.peerId === peer.id}
+                        onClick={() => setRenaming(peer)}
+                      >
+                        {t("settings:devicesRenameAction")}
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={removePeer.isPending && removePeer.variables?.id === peer.id}
+                        onClick={() => void confirmRemove(peer)}
+                      >
+                        {t("settings:devicesRemoveAction")}
+                      </Button>
+                    </div>
                   }
                 />
               ))}
@@ -177,6 +233,21 @@ export function DevicesPage() {
             </SettingsSection>
           </div>
         </main>
+        <RenameDialog
+          open={renaming !== null}
+          title={t("settings:devicesRenameTitle", { name: renaming?.name ?? "" })}
+          description={t("settings:devicesRenameDescription")}
+          initialValue={renaming?.name ?? ""}
+          saveLabel={t("settings:devicesRenameAction")}
+          isValueValid={(value) => value.length <= PEER_NAME_MAX_LENGTH}
+          onOpenChange={(open) => {
+            if (!open) setRenaming(null);
+          }}
+          onSave={async (name) => {
+            if (!renaming) return;
+            await renamePeer.mutateAsync({ peerId: renaming.id, name });
+          }}
+        />
       </RouteSurface>
     </RouteInsetSurface>
   );

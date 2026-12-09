@@ -20,6 +20,7 @@ import {
   type PeersAddInput,
   type PeersListResult,
   type PeersRemoveInput,
+  type PeersRenameInput,
   WS_METHODS,
   WsRpcError,
 } from "@synara/contracts";
@@ -237,5 +238,15 @@ export function makePeersRpcHandlers({ admin }: { readonly admin: CompanionAdmin
         // The companion revokes the remote sessions first and tombstones the peer.
         await expectOk(await admin.request("POST", "/peers/remove", { id: input.peerId }));
       }, "Failed to remove the computer"),
+    [WS_METHODS.peersRename]: (input: PeersRenameInput) =>
+      ownerPeersRpc(async (): Promise<PeerSummary> => {
+        // The name is a local label only: the companion keeps identity on the id.
+        await expectOk(
+          await admin.request("POST", "/peers/rename", { id: input.peerId, name: input.name }),
+        );
+        const peer = (await listPeers(admin)).find((entry) => entry.id === input.peerId);
+        if (!peer) throw new Error("The computer is no longer paired.");
+        return peer;
+      }, "Failed to rename the computer"),
   };
 }

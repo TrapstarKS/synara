@@ -382,6 +382,16 @@ export type PeersAddInput = typeof PeersAddInput.Type;
 export const PeersRemoveInput = Schema.Struct({ peerId: PeerId });
 export type PeersRemoveInput = typeof PeersRemoveInput.Type;
 
+/** Same limit as the companion's `/peers/rename` route. */
+export const PEER_NAME_MAX_LENGTH = 40;
+
+/** Renames a peer's local label; identity stays on `peerId` and `environmentId`. */
+export const PeersRenameInput = Schema.Struct({
+  peerId: PeerId,
+  name: boundedTrimmedNonEmptyString(PEER_NAME_MAX_LENGTH),
+});
+export type PeersRenameInput = typeof PeersRenameInput.Type;
+
 // ── Peer Session Scope ───────────────────────────────────────────────
 
 /**
@@ -603,6 +613,7 @@ export const WS_METHODS = {
   peersList: "peers.list",
   peersAdd: "peers.add",
   peersRemove: "peers.remove",
+  peersRename: "peers.rename",
 
   // Automation methods
   automationList: "automation.list",

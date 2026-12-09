@@ -1443,5 +1443,11 @@
   "devicesRemoveAction": "移除",
   "devicesRemoveConfirm": "移除 {{name}}？\n这台电脑将不再连接它，并撤销它的访问权限。重新配对即可再次添加。",
   "devicesRemoved": "已移除 {{name}}",
-  "devicesRemoveFailed": "无法移除电脑"
+  "devicesRemoveFailed": "无法移除电脑",
+  "devicesIdLabel": "ID",
+  "devicesRenameAction": "重命名",
+  "devicesRenameTitle": "重命名 {{name}}",
+  "devicesRenameDescription": "名称只是这台电脑上的标签，最多 40 个字符。",
+  "devicesRenamed": "已重命名为 {{name}}",
+  "devicesRenameFailed": "无法重命名这台电脑"
 }
