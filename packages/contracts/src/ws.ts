@@ -62,6 +62,7 @@ import {
   AutomationUpdateInput,
 } from "./automation";
 import { TodoCreateInput, TodoDeleteInput, TodoStreamEvent, TodoUpdateInput } from "./todo";
+import { SecretRequestCancelInput, SecretRequestFulfillInput } from "./secretRequest";
 import {
   ProjectAgentConfigureInput,
   ProjectAgentLinkProjectInput,
@@ -559,6 +560,11 @@ export const WS_METHODS = {
   todoUpdate: "todo.update",
   todoDelete: "todo.delete",
   subscribeTodoEvents: "todo.subscribe",
+
+  // Secret requests (the value only travels in fulfill, never in events)
+  secretRequestFulfill: "secretRequest.fulfill",
+  secretRequestCancel: "secretRequest.cancel",
+  subscribeSecretRequestEvents: "secretRequest.subscribe",
   projectAgentGetOverview: "projectAgent.getOverview",
   projectAgentListSummaries: "projectAgent.listSummaries",
   projectAgentConfigure: "projectAgent.configure",
@@ -927,6 +933,10 @@ const WebSocketRequestBody = Schema.Union([
   tagRequestBody(WS_METHODS.todoUpdate, TodoUpdateInput),
   tagRequestBody(WS_METHODS.todoDelete, TodoDeleteInput),
   tagRequestBody(WS_METHODS.subscribeTodoEvents, Schema.Struct({})),
+  // Secret request methods
+  tagRequestBody(WS_METHODS.secretRequestFulfill, SecretRequestFulfillInput),
+  tagRequestBody(WS_METHODS.secretRequestCancel, SecretRequestCancelInput),
+  tagRequestBody(WS_METHODS.subscribeSecretRequestEvents, Schema.Struct({})),
   tagRequestBody(WS_METHODS.projectAgentGetOverview, ProjectAgentGetOverviewInput),
   tagRequestBody(WS_METHODS.projectAgentListSummaries, ProjectAgentListSummariesInput),
   tagRequestBody(WS_METHODS.projectAgentConfigure, ProjectAgentConfigureInput),

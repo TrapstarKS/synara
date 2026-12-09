@@ -91,6 +91,11 @@ import {
   TodoUpdateInput,
 } from "./todo";
 import {
+  SecretRequestCancelInput,
+  SecretRequestFulfillInput,
+  SecretRequestStreamEvent,
+} from "./secretRequest";
+import {
   ProjectAgentConfigureInput,
   ProjectAgentLinkProjectInput,
   ProjectAgentUnlinkProjectInput,
@@ -2323,6 +2328,27 @@ export const WsMindProfileSetRpc = Rpc.make(WS_METHODS.mindProfileSet, {
 export const WsSubscribeTodoEventsRpc = Rpc.make(WS_METHODS.subscribeTodoEvents, {
   payload: Schema.Struct({}),
   success: TodoStreamEvent,
+  error: WsRpcError,
+  stream: true,
+});
+
+// Defined here, joined to a feature group with their handlers (FEAT-08): a group
+// member without a server handler does not typecheck.
+export const WsSecretRequestFulfillRpc = Rpc.make(WS_METHODS.secretRequestFulfill, {
+  payload: SecretRequestFulfillInput,
+  success: Schema.Void,
+  error: WsRpcError,
+});
+
+export const WsSecretRequestCancelRpc = Rpc.make(WS_METHODS.secretRequestCancel, {
+  payload: SecretRequestCancelInput,
+  success: Schema.Void,
+  error: WsRpcError,
+});
+
+export const WsSubscribeSecretRequestEventsRpc = Rpc.make(WS_METHODS.subscribeSecretRequestEvents, {
+  payload: Schema.Struct({}),
+  success: SecretRequestStreamEvent,
   error: WsRpcError,
   stream: true,
 });
