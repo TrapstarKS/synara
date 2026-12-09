@@ -1100,6 +1100,69 @@ describe("deriveOrchestratorChildStripItems", () => {
       ["Done child", false, "completed"],
     ]);
   });
+
+  it("orchestrator children carry provider, model and effort labels", () => {
+    const [item] = deriveOrchestratorChildStripItems([
+      {
+        id: "worker",
+        projectId: "project-1",
+        title: "Worker child",
+        modelSelection: {
+          provider: "claudeAgent",
+          model: "claude-opus-4-6",
+          options: { effort: "high" },
+        },
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdAt: "2026-03-09T10:00:00.000Z",
+        latestUserMessageAt: null,
+        hasPendingApprovals: false,
+        hasPendingUserInput: false,
+        hasActionableProposedPlan: false,
+        hasLiveTailWork: false,
+        pendingBackgroundWorkCount: 0,
+        session: null,
+        latestTurn: null,
+      },
+    ] as never);
+    expect(item).toMatchObject({
+      provider: "claudeAgent",
+      showProviderIcon: true,
+      model: "Opus 4.6",
+      effortLabel: "High",
+      modelLabel: "Opus 4.6 · High",
+    });
+  });
+
+  it("a worker with pending approvals shows the waiting state", () => {
+    const base = {
+      projectId: "project-1",
+      modelSelection: { provider: "codex", model: "gpt-5.4" },
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      createdAt: "2026-03-09T10:00:00.000Z",
+      latestUserMessageAt: null,
+      hasPendingUserInput: false,
+      hasActionableProposedPlan: false,
+      hasLiveTailWork: false,
+      pendingBackgroundWorkCount: 0,
+      session: null,
+      latestTurn: { state: "running" },
+    };
+    const [blocked, free] = deriveOrchestratorChildStripItems([
+      { ...base, id: "blocked", title: "Blocked worker", hasPendingApprovals: true },
+      { ...base, id: "free", title: "Free worker", hasPendingApprovals: false },
+    ] as never);
+    expect(blocked).toMatchObject({
+      threadId: "blocked",
+      isWaitingForApproval: true,
+      statusLabel: "Waiting for approval",
+    });
+    expect(free?.isWaitingForApproval).toBeUndefined();
+    expect(free?.statusLabel).not.toBe("Waiting for approval");
+  });
 });
 
 describe("composer subagent strip labels", () => {

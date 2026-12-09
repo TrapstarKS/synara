@@ -6762,7 +6762,7 @@ export default function ChatView({
                 items={orchestratorChildStripItems}
                 compact={orchestratorStripCompact}
                 onCompactChange={setOrchestratorStripCompact}
-                onOpenThread={onNavigateToThread}
+                onOpenThread={onOpenSubagentThread}
               />
             ) : null}
             {showComposerBackgroundTasksPanel ? (
