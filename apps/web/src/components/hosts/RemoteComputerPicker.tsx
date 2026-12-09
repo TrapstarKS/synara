@@ -1,4 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 import { useTranslation } from "~/i18n";
 import {
@@ -34,6 +35,7 @@ export function RemoteComputerPicker({
 function DirectoryRemoteComputerPicker() {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
+  const navigate = useNavigate();
   const [switching, setSwitching] = useState(false);
   const [switchError, setSwitchError] = useState(false);
   const proxied = isRemoteComputerPage();
@@ -73,7 +75,8 @@ function DirectoryRemoteComputerPicker() {
         }
         window.location.assign(remoteComputerUrl(computerId));
       } else {
-        await bridge!.openRemoteComputers!({ computerId });
+        // DEV-70: the desktop app opens the Devices page instead of the separate window.
+        await navigate({ to: "/devices" });
       }
     } catch {
       setSwitchError(true);

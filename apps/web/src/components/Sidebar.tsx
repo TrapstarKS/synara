@@ -8,6 +8,7 @@ import {
 } from "../lib/hosts/workspaceFrame";
 import { WorkspaceProjectItem, WorkspaceThreadRow } from "./hosts/WorkspaceProjects";
 import { RemoteComputerPicker } from "./hosts/RemoteComputerPicker";
+import { RemoteComputersMenuEntry } from "./hosts/RemoteComputersMenuEntry";
 import { SidebarProjectRowContent } from "./SidebarProjectRowContent";
 import { installLongPressContextMenu } from "./sidebarThreadRowGestures";
 import {
@@ -49,7 +50,6 @@ import {
   CodeReviewIcon,
   CopyIcon,
   CustomizeIcon,
-  DeviceLaptopIcon,
   FeedbackIcon,
   GitBranchIcon,
   ExternalLinkIcon,
@@ -1112,15 +1112,7 @@ function SidebarHelpMenu({
           </MenuGroup>
           <MenuSeparator />
           <MenuGroup>
-            {window.desktopBridge?.openRemoteComputers ? (
-              <MenuItem
-                className={SIDEBAR_CONTEXT_MENU_ITEM_CLASS_NAME}
-                onClick={() => void window.desktopBridge?.openRemoteComputers?.()}
-              >
-                <SidebarContextMenuIcon icon={DeviceLaptopIcon} />
-                <span>Remote computers</span>
-              </MenuItem>
-            ) : null}
+            <RemoteComputersMenuEntry />
             {onCustomizeSidebar ? (
               <MenuItem
                 className={SIDEBAR_CONTEXT_MENU_ITEM_CLASS_NAME}
