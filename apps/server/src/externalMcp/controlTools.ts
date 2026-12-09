@@ -160,6 +160,22 @@ const automationSummary = (value: AutomationDefinition) => ({
   archivedAt: value.archivedAt,
 });
 
+const CONTROL_TOOL_TITLES: Readonly<Record<string, string>> = {
+  synara_list_threads: "List Synara threads",
+  synara_send_message: "Send a message to a Synara thread",
+  synara_interrupt_thread: "Interrupt a Synara thread",
+  synara_list_automations: "List Synara automations",
+  synara_read_automation: "Read a Synara automation",
+  synara_create_automation: "Create a Synara automation",
+  synara_update_automation: "Update a Synara automation",
+  synara_run_automation: "Run a Synara automation",
+  synara_cancel_automation: "Pause a Synara automation",
+  synara_delete_automation: "Delete a Synara automation",
+  synara_cancel_automation_run: "Cancel a Synara automation run",
+};
+/** Mutations that stop or remove something; every other mutation is additive. */
+const DESTRUCTIVE_CONTROL_TOOL = /^synara_(delete|cancel|interrupt)_/;
+
 export function makeExternalControlTools(
   deps: Dependencies,
 ): ReadonlyArray<McpToolEntry<ControlContext, ExternalMcpCapability>> {
@@ -178,8 +194,14 @@ export function makeExternalControlTools(
       description,
       inputSchema: inputSchema(schema),
       annotations: {
-        ...(mutate ? WRITE_TOOL_ANNOTATIONS : READ_ONLY_TOOL_ANNOTATIONS),
-        ...(mutate ? { idempotentHint: idempotent } : {}),
+        title: CONTROL_TOOL_TITLES[name] ?? name,
+        ...(mutate
+          ? {
+              ...WRITE_TOOL_ANNOTATIONS,
+              destructiveHint: DESTRUCTIVE_CONTROL_TOOL.test(name),
+              idempotentHint: idempotent,
+            }
+          : READ_ONLY_TOOL_ANNOTATIONS),
       },
     } satisfies McpToolDefinition,
     handler: (args, context) =>
