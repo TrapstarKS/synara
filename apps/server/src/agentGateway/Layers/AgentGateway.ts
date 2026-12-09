@@ -20,6 +20,7 @@ import { ProjectionThreadMessageRepository } from "../../persistence/Services/Pr
  */
 import { computerSpaceDesignationForMessages } from "../../computer/computerSpaceDesignation.ts";
 import { randomUUID } from "node:crypto";
+import path from "node:path";
 import { WorkspaceEntries } from "../../workspace/Services/WorkspaceEntries";
 import { WorkspaceFileSystem } from "../../workspace/Services/WorkspaceFileSystem";
 import { makeWorkspaceExecutionTools } from "../workspaceExecutionTools";
@@ -132,6 +133,12 @@ import { LOCAL_LOOPBACK_ATTACHMENT_PRINCIPAL } from "../../managedAttachmentPrin
 
 import { makeAgentGatewayAutomationTools } from "../automationTools.ts";
 import { makeAgentGatewayMemoryTools } from "../memoryTools.ts";
+import { makeAgentGatewaySecretRequestTools } from "../secretRequestTools.ts";
+import {
+  SECRET_REQUESTS_DIRECTORY,
+  SecretRequestService,
+} from "../../secrets/SecretRequestService.ts";
+import { hasOpenOwnerSession } from "../../wsConnectionSessions.ts";
 import { makeConnectorTools } from "../connectorTools.ts";
 import { projectAgentConnectorIds } from "../../projectAgent/connectorAccess.ts";
 import { McpConnectors } from "../../mcpConnectors/Services/McpConnectors.ts";
@@ -1481,6 +1488,14 @@ export const makeAgentGateway = Effect.gen(function* () {
     },
   });
   const memoryTools = makeAgentGatewayMemoryTools({ mindService, requireThreadShell });
+  const secretRequests = Option.getOrUndefined(yield* Effect.serviceOption(SecretRequestService));
+  const secretRequestTools = secretRequests
+    ? makeAgentGatewaySecretRequestTools({
+        secretRequests,
+        filePathOf: (id) => path.join(serverConfig.stateDir, SECRET_REQUESTS_DIRECTORY, id),
+        hasOwnerConnection: hasOpenOwnerSession,
+      })
+    : [];
   /**
    * The caller thread's canonical workspace root. Shared by the integrated
    * browser surface and the driver-backed `computer_browser_*` file-transfer
@@ -2102,6 +2117,7 @@ export const makeAgentGateway = Effect.gen(function* () {
     setThreadGoal,
     ...automationTools,
     ...memoryTools,
+    ...secretRequestTools,
     ...connectorTools,
     ...browserTools,
     ...mcpTools,
