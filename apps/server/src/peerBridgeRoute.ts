@@ -135,8 +135,7 @@ function requestOverPeerLink(
       for (const frame of Array.isArray(parsed) ? parsed : [parsed]) {
         if (!frame || typeof frame !== "object") continue;
         const message = frame as Record<string, unknown>;
-        if (message._tag !== "Exit" || String(message.requestId) !== requestId)
-          continue;
+        if (message._tag !== "Exit" || String(message.requestId) !== requestId) continue;
         const exit = message.exit;
         finish(exit && typeof exit === "object" ? (exit as PeerLinkExit) : null);
         return;
@@ -145,9 +144,7 @@ function requestOverPeerLink(
     const timer = setTimeout(() => finish(null), timeoutMs);
     target.on("message", onMessage);
     target.once("close", onClose);
-    target.send(
-      JSON.stringify({ _tag: "Request", id: requestId, tag, payload, headers: [] }),
-    );
+    target.send(JSON.stringify({ _tag: "Request", id: requestId, tag, payload, headers: [] }));
   });
 }
 

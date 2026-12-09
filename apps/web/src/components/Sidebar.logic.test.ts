@@ -2866,7 +2866,6 @@ describe("resolvePeerThreadStatusPill", () => {
 });
 
 describe("resolvePeerThreadRowStatus", () => {
-
   it("keeps an approval or question badge while the computer is away", () => {
     const approval = statusPill("Pending Approval");
     const question = statusPill("Awaiting Input");

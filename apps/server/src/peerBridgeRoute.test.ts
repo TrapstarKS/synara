@@ -411,7 +411,11 @@ describe("peer bridge attachment read (DEV-54)", () => {
   });
 
   it("refuses a remote of another flavor before asking for the image", async () => {
-    const bridge = await startFakeBridge(remoteDescriptor({ channel: "beta" }), undefined, pngAnswer);
+    const bridge = await startFakeBridge(
+      remoteDescriptor({ channel: "beta" }),
+      undefined,
+      pngAnswer,
+    );
     const base = httpBase(await startBackend(targetFor(bridge)));
     expect((await fetch(`${base}/peers/env-1/attachments/att-1`)).status).toBe(403);
     expect(bridge.attachmentReads).toHaveLength(0);
@@ -633,7 +637,6 @@ describe("peer resolution and secret", () => {
     expect(await readMobileBridgeSecret(undefined)).toBeNull();
   });
 });
-
 
 describe("peer negotiation (DEV-51)", () => {
   it("answers with the remote's negotiation over its bootstrap socket", async () => {
