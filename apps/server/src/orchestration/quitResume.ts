@@ -71,6 +71,7 @@ import { ProjectionPendingInteractionRepository } from "../persistence/Services/
 import { ProjectionTurnRepository } from "../persistence/Services/ProjectionTurns.ts";
 import { ProjectionSnapshotQuery } from "./Services/ProjectionSnapshotQuery.ts";
 import { ProviderCommandReactor } from "./Services/ProviderCommandReactor.ts";
+import { releaseRestartContinuations } from "./restartContinuationHolds.ts";
 
 /**
  * A quit normally stops this process within seconds (desktop shutdown timeout is
@@ -876,4 +877,7 @@ export const resumeRestartContinuations = (input: {
     Effect.catchCause((cause) =>
       Effect.logWarning("continuing turns after restart failed", { cause }),
     ),
+    // Decided either way: a wait pinned to a candidate may now follow the
+    // continuation turn or deliver `interrupted` (HUB-8A).
+    Effect.ensuring(releaseRestartContinuations(input.continuations)),
   );
