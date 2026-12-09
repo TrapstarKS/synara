@@ -130,11 +130,24 @@ export function authorizeRemoteDesktopUpdateSession(sessionId: string): () => vo
   };
 }
 
+const MAINTENANCE_AUTHORITY_PREFIX = "maintenance:";
+
+/**
+ * `peer` sessions get `maintenance:<peerId>` only when admission has just
+ * confirmed the companion's live grant for that peer (UPD-04); otherwise none.
+ */
 export function desktopUpdateAuthorityForSession(
   sessionId: string,
-  role: "owner" | "client",
+  role: "owner" | "client" | "peer",
+  grantedPeerId?: string,
 ): string | undefined {
+  if (role === "peer")
+    return grantedPeerId ? `${MAINTENANCE_AUTHORITY_PREFIX}${grantedPeerId}` : undefined;
   return role === "owner" ? `owner:${sessionId}` : approvedRemoteSessions.get(sessionId);
+}
+
+export function isMaintenanceAuthority(authority: string | undefined): boolean {
+  return authority?.startsWith(MAINTENANCE_AUTHORITY_PREFIX) === true;
 }
 
 // Busy reads fail closed, including a provider/session read that cannot establish idleness.
@@ -222,7 +235,9 @@ export function makeDesktopUpdateRpcHandlers<E, R, PR = never>(
     const value = yield* CurrentDesktopUpdateAuthority;
     if (
       !value ||
-      (!value.startsWith("owner:") && !Array.from(approvedRemoteSessions.values()).includes(value))
+      (!value.startsWith("owner:") &&
+        !isMaintenanceAuthority(value) &&
+        !Array.from(approvedRemoteSessions.values()).includes(value))
     ) {
       return yield* Effect.fail(
         new WsRpcError({

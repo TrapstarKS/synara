@@ -7,17 +7,19 @@ import {
   WS_REQUEST_CLASS_LIMITS,
   type WsRequestClass,
 } from "@synara/shared/wsRequestClass";
-import { Clock, Effect, Layer, Ref } from "effect";
+import { Clock, Effect, Layer, Ref, ServiceMap } from "effect";
 import { Headers } from "effect/unstable/http";
 import { RpcMiddleware, RpcSchema } from "effect/unstable/rpc";
 import {
   remoteMethodUnavailable,
   REMOTE_NATIVE_UNAVAILABLE,
 } from "@synara/shared/remoteCapabilities";
-import { isPeerMethodAllowed } from "./peerSessionPolicy";
+import { desktopUpdateAuthorityForSession } from "./desktopUpdateRpc";
+import { isPeerMaintenanceMethod, isPeerMethodAllowed } from "./peerSessionPolicy";
 import {
   provideWsConnectionSession,
   WS_CONNECTION_SESSION_HEADER,
+  type WsConnectionSession,
   WsConnectionSessions,
 } from "./wsConnectionSessions";
 
@@ -36,6 +38,14 @@ export interface WsRequestLease {
 export const WS_REQUEST_REJECTION_LOG_INTERVAL_MS = 10_000;
 
 export const PEER_METHOD_DENIED = "This method is not available to paired computers.";
+
+/**
+ * Reads the local companion's maintenance grant for a peer (UPD-05) on every
+ * maintenance call, so expiry and revocation apply at once. Default: no grant.
+ */
+export const PeerMaintenanceGrants = ServiceMap.Reference<
+  (peerId: string) => Effect.Effect<boolean>
+>("synara/ws/PeerMaintenanceGrants", { defaultValue: () => () => Effect.succeed(false) });
 
 interface RejectionLogState {
   readonly loggedAtMs: number;
@@ -190,6 +200,7 @@ export const wsRequestAdmissionMiddlewareLayer = Layer.effect(
   Effect.gen(function* () {
     const admission = yield* makeWsRequestAdmission;
     const connectionSessions = yield* WsConnectionSessions;
+    const hasMaintenanceGrant = yield* PeerMaintenanceGrants;
     return ((effect, options) => {
       // Handler fibers descend from the RPC server fiber (forked at layer build),
       // not from the connection's HTTP upgrade fiber, so connection-scoped
@@ -207,14 +218,32 @@ export const wsRequestAdmissionMiddlewareLayer = Layer.effect(
       ) {
         return Effect.fail(new WsRpcError({ message: REMOTE_NATIVE_UNAVAILABLE }));
       }
+      const admit = (admitted: WsConnectionSession) => {
+        const scoped = provideWsConnectionSession(effect, admitted);
+        return RpcSchema.isStreamSchema(options.rpc.successSchema)
+          ? scoped
+          : admission.guard(options.clientId, options.rpc._tag, scoped);
+      };
+      if (session.role === "peer" && isPeerMaintenanceMethod(options.rpc._tag)) {
+        // The peerId came from the downgraded upgrade request, never from the RPC payload.
+        const peerId = session.peerId;
+        if (!peerId) return Effect.fail(new WsRpcError({ message: PEER_METHOD_DENIED }));
+        return hasMaintenanceGrant(peerId).pipe(
+          Effect.flatMap((granted) =>
+            granted
+              ? admit({
+                  ...session,
+                  desktopUpdateAuthority: desktopUpdateAuthorityForSession(peerId, "peer", peerId),
+                })
+              : Effect.fail(new WsRpcError({ message: PEER_METHOD_DENIED })),
+          ),
+        );
+      }
       // Checked before the stream branch so subscribe* methods are admitted here too.
       if (session.role === "peer" && !isPeerMethodAllowed(options.rpc._tag)) {
         return Effect.fail(new WsRpcError({ message: PEER_METHOD_DENIED }));
       }
-      const scoped = provideWsConnectionSession(effect, session);
-      return RpcSchema.isStreamSchema(options.rpc.successSchema)
-        ? scoped
-        : admission.guard(options.clientId, options.rpc._tag, scoped);
+      return admit(session);
     }) satisfies RpcMiddleware.RpcMiddleware<never, WsRpcError, never>;
   }),
 );
