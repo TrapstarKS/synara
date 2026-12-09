@@ -7,14 +7,18 @@ import type { DesktopUpdateState, ServerDesktopUpdateResult } from "@synara/cont
 import type { SynaraPackagedDesktopFlavor } from "@synara/shared/desktopIdentity";
 import { describe, expect, it, vi } from "vitest";
 
-import { attachDesktopUpdateControl } from "./desktopUpdateControl";
+import { attachDesktopUpdateControl, supportsDesktopUpdateControl } from "./desktopUpdateControl";
 import { createInitialDesktopUpdateState } from "./updateMachine";
+
+const SIGNING_KEY = Buffer.alloc(32, 7).toString("base64");
+const SHORT_KEY = Buffer.alloc(31, 7).toString("base64");
 
 function fixture(
   options: {
     flavor?: SynaraPackagedDesktopFlavor;
     isPackaged?: boolean;
     platform?: NodeJS.Platform;
+    updateSigningPublicKey?: string;
     updaterConfigured?: boolean;
   } = {},
 ) {
@@ -52,6 +56,7 @@ function fixture(
   attachDesktopUpdateControl(child as unknown as ChildProcess, {
     isPackaged: options.isPackaged ?? true,
     platform: options.platform ?? "darwin",
+    updateSigningPublicKey: options.updateSigningPublicKey ?? "",
     isCurrentChild: () => current,
     supported: () => options.updaterConfigured ?? true,
     getState: () => state,
@@ -113,7 +118,11 @@ describe("desktop updater control", () => {
   it.each([
     { isPackaged: false },
     { platform: "win32" as const },
+    { platform: "win32" as const, updateSigningPublicKey: "not-a-key" },
+    { platform: "win32" as const, updateSigningPublicKey: SHORT_KEY },
+    { platform: "win32" as const, isPackaged: false, updateSigningPublicKey: SIGNING_KEY },
     { platform: "linux" as const },
+    { platform: "linux" as const, updateSigningPublicKey: SIGNING_KEY },
     { updaterConfigured: false },
   ])(
     "refuses checks, downloads and installation when the updater is unavailable: %j",
@@ -128,6 +137,27 @@ describe("desktop updater control", () => {
       expect(f.install).not.toHaveBeenCalled();
     },
   );
+
+  it("supports packaged Windows only with a valid embedded update signing key", () => {
+    expect(supportsDesktopUpdateControl(true, "win32", SIGNING_KEY)).toBe(true);
+    expect(supportsDesktopUpdateControl(true, "win32", ` ${SIGNING_KEY}\n`)).toBe(true);
+    expect(supportsDesktopUpdateControl(true, "win32")).toBe(false);
+    expect(supportsDesktopUpdateControl(true, "win32", SHORT_KEY)).toBe(false);
+    expect(supportsDesktopUpdateControl(false, "win32", SIGNING_KEY)).toBe(false);
+    expect(supportsDesktopUpdateControl(true, "darwin")).toBe(true);
+  });
+
+  it("serves the install handshake on Windows with an embedded signing key", () => {
+    const f = fixture({ platform: "win32", updateSigningPublicKey: SIGNING_KEY });
+    expect(f.request({ action: "status" })).toMatchObject({ status: { supported: true } });
+    f.callbacks.shift()?.();
+    const token = f.request({})?.restartToken;
+    expect(token).toEqual(expect.any(String));
+    f.callbacks.shift()?.();
+    f.request({ restartToken: token });
+    f.callbacks.shift()?.();
+    expect(f.install).toHaveBeenCalledTimes(1);
+  });
 
   it("binds confirmation to the same device and exact downloaded version", () => {
     const f = fixture();
