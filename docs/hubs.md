@@ -51,6 +51,33 @@ The coordinator conversation opens with a welcome message. Until you send your f
 **Suggestions** row offers three shortcuts: **Connect repositories**, **Add a goal**, and **Write
 instructions**. Each one opens the matching settings section, and hides once that setting is filled.
 
+### Hubs an agent proposes
+
+An agent can also ask for a hub, but only you create it. A coordinator or an ordinary thread calls
+`synara_hub_propose_create`, and a **Create a hub** proposal card appears in that thread. Nothing
+is created until you choose **Accept** on the card; **Dismiss** discards it. Hub workers cannot
+propose hubs.
+
+The same card handles every change an agent asks for:
+
+| Tool                        | Card                    | Applies without the card                              |
+| --------------------------- | ----------------------- | ----------------------------------------------------- |
+| `synara_hub_propose_create` | **Create a hub**        | Nothing                                               |
+| `synara_hub_propose_update` | **Change hub settings** | Only a new name, from the coordinator, on its own hub |
+| `synara_hub_propose_move`   | **Move to another hub** | Nothing                                               |
+
+- The card shows the full change, labelled **Proposed by an agent; review before accepting**.
+  Text and paths are never shortened.
+- Accepting applies the change once, as your own action. The card then reads **Accepted ·
+  applied**, **Dismissed**, **Expired**, or **Not applied:** with the reason, for example a turned-off
+  provider.
+- Calls from another computer always become proposals. Agents can never delete a hub.
+- Repeating a call with the same `requestId` returns the same proposal. The hub's activity log
+  records who proposed each change and who resolved it.
+- `synara_hub_propose_update` takes the `expectedRevision` from `synara_project_get_overview`
+  (view `config`). If the hub changed since then, the call fails without saving anything and the
+  agent reloads the config.
+
 ## Hubs in the sidebar
 
 Each hub is a single row: its coordinator. There is no separate folder row.
@@ -376,16 +403,27 @@ When you delete a hub:
 **Change the coordinator's model.** Pick a new **Coordinator model** in settings → **General** →
 **Models** and save. The coordinator moves to that model and keeps its conversation history. If
 that provider is turned off or not installed, the save is refused and the coordinator keeps running
-on its old model.
+on its old model. The same happens when you accept a **Change hub settings** proposal that changes
+the coordinator's provider, model, effort, or auto-compact window: the coordinator keeps its
+history, and a refused change marks the card **Not applied** with the reason. A turn already in
+progress finishes on the old model; the next turn uses the new one.
 
 **Continue as a hub.** Right-click an ordinary thread and choose **Continue as a hub**. Synara
 creates a new hub named after the thread, links the thread's project, and opens hub setup. The
 coordinator is then asked to read the thread and continue its work. **Move to hub…** does the
 same for an existing hub.
 
+**Move work between hubs.** A coordinator can propose moving one of its queued work items, or a
+thread, to another hub with `synara_hub_propose_move`. Nothing moves until you accept the
+**Move to another hub** card. Only work that is still queued can move; a work item that already
+has a worker, or is running, stays where it is. The moved item waits in the destination hub's
+queue under that hub's coordinator, and the original request is kept.
+
 **Hand off.** Hub threads can hand off to another provider, and the new thread stays in the
 hub. Workspace hand off (to a new worktree or to local) is not available for hub threads. The
-coordinator cannot be handed off.
+coordinator is not handed off from the thread menu: change its model in settings, or accept a
+coordinator model proposal, and it keeps its conversation history (see **Change the coordinator's
+model** above).
 
 ## Settings reference
 
@@ -395,10 +433,24 @@ like the composer.
 
 | Section         | Settings                                                                                                                                   |
 | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| **General**     | Hub (Name, Icon and color, Goal); Models (Coordinator and Thread model and effort); Lifecycle                                              |
+| **General**     | Hub (Name, Icon and color, Goal); Models (Coordinator and Thread model, effort, and auto-compact window); Lifecycle                        |
 | **Memory**      | Hub instructions; Auto memory (Write memory notes, MEMORY.md); Memory files; Thread memory                                                 |
 | **Environment** | Linked repositories; Workspace (Hub folder, Worker environment: Local or Worktree); Library hosting (Location, Git remote, Push on change) |
 | **Plugins**     | Plugins discovered from the hub's folder                                                                                                   |
+
+**Auto-compact windows.** For Claude models, **Models** has a **Coordinator auto-compact window**
+and a **Thread auto-compact window**. The selectors are hidden for other providers. Each one picks
+the context size at which that role compacts; **Default (global)** follows **Claude auto-compact
+default** in Synara Settings → **Chats**. When the hub starts a Claude thread, the window is
+chosen in this order:
+
+1. A window the coordinator sets explicitly for that thread.
+2. The hub's **Thread auto-compact window**.
+3. The global **Claude auto-compact default**.
+
+A window the model does not support is ignored. A thread keeps the window it started with, so
+changing the hub setting affects only new threads. Changing the coordinator's window restarts its
+session on the next turn with the conversation history.
 
 ## Where data lives on disk
 
@@ -422,6 +474,8 @@ set `SYNARA_HOME`.
   threads are summarized as a count.
 - A single Library add is limited to 256 MB. The MEMORY.md index keeps the newest 256 entries.
 - Hub name: 160 characters. Goal: 8,000. Instructions: 16,000.
+- Hub proposals: at most 3 pending per thread and 10 per hub. A pending proposal expires after
+  24 hours.
 - Library remotes must be `https://`, `ssh://`, or `git@host:path`.
 - **No Hubs tab**: turn on Settings → **Sidebar sections** → **Hubs**.
 - **Restart is greyed out**: resume or unarchive the hub first.
