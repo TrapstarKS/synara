@@ -78,6 +78,8 @@ export const ProjectAgentConfig = Schema.Struct({
   projectId: ProjectId,
   coordinatorThreadId: ThreadId,
   coordinatorName: TrimmedNonEmptyString.check(Schema.isMaxLength(160)),
+  // Commander auto-compact window lives in `options.autoCompactWindow` (claudeAgent only);
+  // workers use `workerRouting.autoCompactWindow`.
   coordinatorModelSelection: ModelSelection,
   coordinatorProviderOptions: Schema.optional(ProviderStartOptions),
   workerRouting: Schema.optional(ProjectAgentWorkerRouting),

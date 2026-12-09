@@ -9,6 +9,7 @@ import {
   ProjectAgentConfigureInput,
   ProjectAgentListSummariesInput,
   ProjectAgentSummary,
+  ProjectAgentWorkerRouting,
   ProjectTaskStatus,
 } from "./projectAgent";
 
@@ -61,6 +62,19 @@ it.effect("decodes a configured project agent summary", () =>
     assert.strictEqual(parsed.configured, true);
     assert.strictEqual(parsed.coordinatorName, "Synara Coordinator");
     assert.strictEqual(parsed.revision, 1);
+  }),
+);
+
+it.effect("worker routing accepts an auto-compact window", () =>
+  Effect.gen(function* () {
+    const parsed = yield* decode(ProjectAgentWorkerRouting, { autoCompactWindow: "1m" });
+    assert.strictEqual(parsed.autoCompactWindow, "1m");
+    const absent = yield* decode(ProjectAgentWorkerRouting, {});
+    assert.strictEqual(absent.autoCompactWindow, undefined);
+    const invalid = yield* Effect.exit(
+      decode(ProjectAgentWorkerRouting, { autoCompactWindow: "2m" }),
+    );
+    assert.isTrue(Exit.isFailure(invalid));
   }),
 );
 
