@@ -173,6 +173,13 @@ The advertised catalog is filtered by the integration's granted scopes. It expos
 - `synara_cancel_automation` — pause a schedule without interrupting its active run.
 - `synara_delete_automation` — archive a schedule while retaining its run history.
 - `synara_cancel_automation_run` — stop a permitted run without deleting its history.
+- `synara_thread_digest` — a short, bounded digest of one permitted thread (`tasks:read`).
+- `synara_read_thread_activity` — page one permitted thread's activity summaries (`activity:read`).
+- `synara_changes_since` — replay metadata-only changes in permitted projects after a cursor
+  (`changes:read`). Always pass `nextCursor` back with the same `kinds`; `resetRequired: true`
+  means retention purged events after the cursor, so reconcile from current state.
+- `synara_ack_events` — acknowledge handled `synara.event.v1` push deliveries by `deliveryId`
+  (`events:ack`). Idempotent; IDs of other integrations count as `unknown`.
 
 Creation requires an explicit `projectId`, `provider`, `model`, `prompt`, and stable `requestId`.
 The default environment is a managed worktree and the default runtime is approval-required. Local
