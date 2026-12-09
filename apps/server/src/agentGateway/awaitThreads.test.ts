@@ -40,6 +40,8 @@ import {
   BLOCKED_TARGET_WAKE_AFTER_MS,
   makeAwaitThreads,
   MAX_WAIT_DELIVERY_ATTEMPTS,
+  WAIT_DEFAULT_DEADLINE_MINUTES,
+  waitDeadlineMs,
 } from "./awaitThreads.ts";
 import { makeCompletionRepository } from "./completionRepository.ts";
 import { makeNoticeRepository } from "./noticeRepository.ts";
@@ -730,6 +732,66 @@ layer("await and continue", (it) => {
       expect((yield* notices.listPending(h.caller)).map((notice) => notice.kind)).toEqual([
         "wait.blocked",
       ]);
+    }),
+  );
+
+  it.effect("a deadline notifies once and leaves the wait active", () =>
+    Effect.gen(function* () {
+      const h = yield* harness("deadline-once", 2);
+      const notices = yield* makeNoticeRepository;
+      yield* h.register();
+      yield* h.finish(h.caller, "waiting");
+      yield* h.finish(h.children[1]!, "second done");
+      const wait = (yield* h.repository.getByScope(h.caller, `${h.caller}:run`))!;
+      const deadlineMs = waitDeadlineMs(wait);
+      expect(deadlineMs).toBe(Date.parse(wait.createdAt) + WAIT_DEFAULT_DEADLINE_MINUTES * 60_000);
+
+      yield* TestClock.setTime(deadlineMs - 1_000);
+      yield* h.service.deliverPending();
+      expect(yield* notices.listPending(h.caller)).toHaveLength(0);
+
+      yield* TestClock.setTime(deadlineMs);
+      for (let sweep = 0; sweep < 3; sweep += 1) yield* h.service.deliverPending();
+      const pending = yield* notices.listPending(h.caller);
+      expect(pending.map((notice) => notice.dedupeKey)).toEqual([`wait:${wait.waitId}:deadline`]);
+      expect((yield* h.repository.getById(wait.waitId))?.state).toBe("waiting");
+      const text = yield* notices.claim(h.caller, 3, 4_000);
+      expect(text).toContain(
+        `Synara notice: 1 thread(s) you are waiting on have not reached a final state after ${WAIT_DEFAULT_DEADLINE_MINUTES} minutes: ${h.children[0]} (${h.children[0]}): running, last activity`,
+      );
+      expect(text).toContain("Nothing was stopped, and the wait stays active.");
+      // Consumed once, the deadline is never noticed again for this wait.
+      for (let sweep = 0; sweep < 3; sweep += 1) yield* h.service.deliverPending();
+      expect(yield* notices.listPending(h.caller)).toHaveLength(0);
+
+      // The wait still resumes when the remaining target finishes.
+      yield* h.finish(h.children[0]!, "first done");
+      yield* h.service.deliverPending();
+      expect(h.starts().map((command) => command.commandId)).toEqual([`${wait.waitId}:resume`]);
+    }),
+  );
+
+  it.effect("does not interrupt targets", () =>
+    Effect.gen(function* () {
+      const h = yield* harness("deadline-explicit");
+      const notices = yield* makeNoticeRepository;
+      yield* h.register();
+      yield* h.finish(h.caller, "waiting");
+      const wait = (yield* h.repository.getByScope(h.caller, `${h.caller}:run`))!;
+      // An explicit deadline_at overrides the default derived from created_at.
+      const explicit = new Date(Date.parse(wait.createdAt) + 7 * 60_000).toISOString();
+      yield* h.sql`UPDATE agent_gateway_waits SET deadline_at = ${explicit}
+        WHERE wait_id = ${wait.waitId}`;
+      yield* TestClock.setTime(Date.parse(explicit));
+      const dispatchedBefore = h.dispatched.length;
+      for (let sweep = 0; sweep < 3; sweep += 1) yield* h.service.deliverPending();
+      expect((yield* notices.listPending(h.caller)).map((notice) => notice.kind)).toEqual([
+        "wait.deadline",
+      ]);
+      // No turn, interrupt or stop is dispatched to the caller or the targets.
+      expect(h.dispatched).toHaveLength(dispatchedBefore);
+      expect(h.threads.get(h.children[0]!)?.latestTurn?.state).toBe("running");
+      expect((yield* h.repository.getById(wait.waitId))?.state).toBe("waiting");
     }),
   );
 
