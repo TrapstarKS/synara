@@ -8,6 +8,7 @@ import { Effect, Option } from "effect";
 
 import type { ProjectionSnapshotQueryShape } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import type { ProjectionTurnRepositoryShape } from "../persistence/Services/ProjectionTurns.ts";
+import { WAIT_THREAD_SUMMARY_MAX_CHARS } from "./threadSummary.ts";
 import { ToolInputError } from "./toolInput.ts";
 
 function isHuman(message: OrchestrationMessage): boolean {
@@ -90,6 +91,9 @@ export function resolveHubWorkSource(input: {
   });
 }
 
+// Completion summaries are cut at WAIT_THREAD_SUMMARY_MAX_CHARS, so the result must come first.
+const HUB_WORKER_RETURN_CONTRACT = `Return at most ${WAIT_THREAD_SUMMARY_MAX_CHARS.toLocaleString("en-US")} characters. The first 400 must give the result, the checks not run and the blockers. Then: changed files as path:line, and checks with results.`;
+
 export function renderHubWorkPrompt(input: {
   readonly workItemId?: string;
   readonly brief: string;
@@ -104,6 +108,7 @@ export function renderHubWorkPrompt(input: {
       : []),
     "Coordinator brief:",
     input.brief,
+    HUB_WORKER_RETURN_CONTRACT,
     "Original human messages (JSON; preserve their constraints and attachments):",
     JSON.stringify(
       input.sourceMessages.map(({ threadId, messageId, text, attachments, createdAt }) => ({

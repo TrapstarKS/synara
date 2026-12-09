@@ -14,6 +14,7 @@ import { ProjectionTurnRepositoryLive } from "../persistence/Layers/ProjectionTu
 import { SqlitePersistenceMemory } from "../persistence/Layers/Sqlite.ts";
 import { ProjectionTurnRepository } from "../persistence/Services/ProjectionTurns.ts";
 import { renderHubWorkPrompt, resolveHubWorkSource } from "./hubWorkSource.ts";
+import { WAIT_THREAD_SUMMARY_MAX_CHARS } from "./threadSummary.ts";
 import { ToolInputError } from "./toolInput.ts";
 
 const threadId = ThreadId.makeUnsafe("hub-coordinator");
@@ -354,4 +355,14 @@ it("serializes original text and attachment references independently of the coor
   assert.equal(originals[0]!.messageId, "human-original");
   assert.deepEqual(originals[0]!.attachments, [quote]);
   assert.notInclude(originals[0]!.text, "Investigate only");
+});
+
+it("worker brief includes result-first return contract", () => {
+  const prompt = renderHubWorkPrompt({ brief: "Fix the bug.", sourceMessages: [] });
+  const limit = WAIT_THREAD_SUMMARY_MAX_CHARS.toLocaleString("en-US");
+  assert.include(
+    prompt,
+    `Fix the bug.\n\nReturn at most ${limit} characters. The first 400 must give the result, the checks not run and the blockers.`,
+  );
+  assert.isBelow(prompt.indexOf("Return at most"), prompt.indexOf("Original human messages (JSON"));
 });
