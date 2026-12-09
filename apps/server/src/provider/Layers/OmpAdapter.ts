@@ -89,6 +89,9 @@ import {
   settleAcpPendingApprovalsAsCancelled,
   settleAcpPendingUserInputsAsEmptyAnswers,
   withAcpPlanModePrompt,
+  takeAcpTrapFastTextPart,
+  isAcpNativeSlashCommand,
+  readAcpNativeCommandNames,
 } from "../acp/AcpAdapterSessionSupport.ts";
 import { type AcpSessionRuntimeShape } from "../acp/AcpSessionRuntime.ts";
 import {
@@ -203,6 +206,8 @@ interface PendingUserInput {
 
 interface OmpSessionContext {
   harnessPolicyDelivered?: boolean;
+  trapFastMainDelivered?: boolean;
+  trapFastActive?: boolean;
   readonly gatewaySessionLease?: AgentGatewaySessionLease;
   readonly threadId: ThreadId;
   readonly lifecycleGeneration?: string;
@@ -1660,6 +1665,19 @@ export function makeOmpAdapter(
             operation: "sendTurn",
             issue: "Turn requires non-empty text or attachments.",
           });
+        }
+        // Sent before the harness policy unshift so the host policy stays first.
+        const trapFast = takeAcpTrapFastTextPart(ctx, {
+          provider: PROVIDER,
+          scopedGatewayConnectionAvailable: agentGatewayCredentials !== undefined,
+          trapFastMode: input.trapFastMode,
+          text: input.input,
+          nativeCommandNames: isAcpNativeSlashCommand(input.input)
+            ? yield* readAcpNativeCommandNames(ctx.acp)
+            : undefined,
+        });
+        if (trapFast) {
+          promptParts.unshift(trapFast);
         }
         const harnessPolicy = takeOmpSynaraHarnessPolicyTextPart(
           ctx,

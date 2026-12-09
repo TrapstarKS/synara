@@ -88,6 +88,7 @@ import {
   settleAcpPendingApprovalsAsCancelled,
   settleAcpPendingUserInputsAsEmptyAnswers,
   waitForAcpQueuedTurnEventsDrained,
+  takeAcpTrapFastTextPart,
 } from "../acp/AcpAdapterSessionSupport.ts";
 import {
   makeAcpAssistantItemEvent,
@@ -232,6 +233,8 @@ interface PendingUserInput {
 
 interface AntigravitySessionContext {
   harnessPolicyDelivered?: boolean;
+  trapFastMainDelivered?: boolean;
+  trapFastActive?: boolean;
   readonly enableComputerControl?: boolean;
   readonly gatewaySessionLease?: AgentGatewaySessionLease;
   readonly threadId: ThreadId;
@@ -1644,6 +1647,16 @@ export function makeAntigravityAdapter(dependencies: AntigravityAdapterDependenc
               });
             }
           }
+        }
+        // Sent before the harness policy unshift so the host policy stays first.
+        const trapFast = takeAcpTrapFastTextPart(ctx, {
+          provider: PROVIDER,
+          scopedGatewayConnectionAvailable: ctx.gatewaySessionLease !== undefined,
+          trapFastMode: input.trapFastMode,
+          text: input.input,
+        });
+        if (trapFast) {
+          promptParts.unshift(trapFast);
         }
         const harnessPolicy = takeAntigravitySynaraHarnessPolicyTextPart(
           ctx,

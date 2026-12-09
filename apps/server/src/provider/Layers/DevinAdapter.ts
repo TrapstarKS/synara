@@ -111,6 +111,10 @@ import {
   settleAcpPendingUserInputsAsEmptyAnswers,
   waitForAcpQueuedTurnEventsDrained,
   withAcpPlanModePrompt,
+  takeAcpTrapFastTextPart,
+  isAcpNativeSlashCommand,
+  readAcpNativeCommandNames,
+  type AcpTrapFastDeliveryState,
 } from "../acp/AcpAdapterSessionSupport.ts";
 import {
   canonicalRequestTypeFromAcpKind,
@@ -421,7 +425,7 @@ interface DevinBackgroundShellState {
   status: "running" | "completed" | "failed" | "stopped";
 }
 
-interface DevinSessionContext extends SynaraHarnessPolicyDeliveryState {
+interface DevinSessionContext extends SynaraHarnessPolicyDeliveryState, AcpTrapFastDeliveryState {
   readonly threadId: ThreadId;
   readonly acpSessionId: string;
   readonly lifecycleGeneration: string | undefined;
@@ -3825,6 +3829,8 @@ export function makeDevinAdapter(
           const cwd = ctx.session.cwd;
           const runtimeMode = ctx.session.runtimeMode;
           const interactionMode = ctx.activeInteractionMode;
+          // The restarted session has fresh marks, so the continuation resends block (a).
+          const trapFastMode = ctx.trapFastActive === true;
           if (!stillOwnsTurn() || wedgeRecoveries.get(ctx.threadId) !== recovery) return;
           yield* interruptDevinTurn(ctx.threadId, turnId);
           // The interrupt settled the wedged turn. Bail if the user stopped the
@@ -3877,6 +3883,7 @@ export function makeDevinAdapter(
             input: DEVIN_WEDGE_RECOVERY_CONTINUATION_PROMPT,
             attachments: [],
             ...(interactionMode ? { interactionMode } : {}),
+            ...(trapFastMode ? { trapFastMode } : {}),
           });
         }).pipe(
           Effect.raceFirst(
@@ -4050,6 +4057,19 @@ export function makeDevinAdapter(
           });
         }
 
+        // Sent before the harness policy unshift so the host policy stays first.
+        const trapFast = takeAcpTrapFastTextPart(ctx, {
+          provider: PROVIDER,
+          scopedGatewayConnectionAvailable: ctx.gatewaySessionLease !== undefined,
+          trapFastMode: input.trapFastMode,
+          text: input.input,
+          nativeCommandNames: isAcpNativeSlashCommand(input.input)
+            ? yield* readAcpNativeCommandNames(ctx.acp)
+            : undefined,
+        });
+        if (trapFast) {
+          promptParts.unshift(trapFast);
+        }
         const harnessPolicy = takeDevinSynaraHarnessPolicyTextPart(
           ctx,
           ctx.gatewaySessionLease !== undefined,

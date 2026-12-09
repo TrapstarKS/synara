@@ -8,6 +8,7 @@ import * as nodePath from "node:path";
 import type {
   ProviderApprovalDecision,
   ProviderInteractionMode,
+  ProviderKind,
   ProviderSession,
   ProviderUserInputAnswers,
   RuntimeMode,
@@ -16,6 +17,13 @@ import type {
 import { Deferred, Effect, Option, Scope, Semaphore, SynchronizedRef } from "effect";
 import type * as Acp from "@agentclientprotocol/sdk";
 
+import { providerHasSynaraGatewayControl } from "../../agentGateway/harnessPolicy.ts";
+import {
+  TRAPFAST_OFF_BLOCK,
+  TRAPFAST_REMINDER_BLOCK,
+  trapFastMainBlock,
+  withPromptBlocks,
+} from "../trapFastMode.ts";
 import type { AcpSessionMode, AcpSessionModeState, AcpToolCallState } from "./AcpRuntimeModel.ts";
 import { forkAcpTurnIdleWatchdog } from "./AcpTurnIdleWatchdog.ts";
 
@@ -253,6 +261,88 @@ export function withAcpPlanModePrompt(input: {
 
   const text = input.text.trim();
   return text.length > 0 ? `${input.promptPrefix}\n\nUser request:\n${text}` : input.promptPrefix;
+}
+
+/** Per-session TrapFast delivery marks; lives on the adapter session context. */
+export interface AcpTrapFastDeliveryState {
+  /** Main block (a) already sent in this provider session. */
+  trapFastMainDelivered?: boolean | undefined;
+  /** The last delivered turn had the mode on, so turning it off owes block (e). */
+  trapFastActive?: boolean | undefined;
+}
+
+const ACP_SLASH_COMMAND = /^\/([a-z][\w:-]*)(?:\s|$)/i;
+
+/**
+ * A native command must stay the first text the provider sees. Without a
+ * discovered command list (provider without discovery, startup race) the
+ * `/name` shape alone decides.
+ */
+export function isAcpNativeSlashCommand(
+  text: string | undefined,
+  nativeCommandNames?: ReadonlySet<string>,
+): boolean {
+  const name = ACP_SLASH_COMMAND.exec(text?.trim() ?? "")?.[1];
+  if (name === undefined) return false;
+  if (nativeCommandNames === undefined || nativeCommandNames.size === 0) return true;
+  return nativeCommandNames.has(name);
+}
+
+/** Names from the provider's `available_commands_update`; empty when unavailable. */
+export function readAcpNativeCommandNames(runtime: {
+  readonly getAvailableCommands: Effect.Effect<ReadonlyArray<Acp.AvailableCommand>, unknown>;
+}): Effect.Effect<ReadonlySet<string>> {
+  return runtime.getAvailableCommands.pipe(
+    Effect.map((commands) => new Set(commands.map((command) => command.name))),
+    Effect.orElseSucceed((): ReadonlySet<string> => new Set()),
+  );
+}
+
+/**
+ * TrapFast prompt text for one ACP turn, or null when nothing is owed.
+ * Mode on: block (a) once per provider session, then reminder (d) every turn.
+ * Mode off after an on turn: block (e) once. Native commands get no block and
+ * leave the marks untouched. Marks are taken when the prompt is composed,
+ * like the harness policy in the same adapters.
+ */
+export function takeAcpTrapFastPromptText(
+  state: AcpTrapFastDeliveryState,
+  input: {
+    readonly provider: ProviderKind;
+    readonly scopedGatewayConnectionAvailable: boolean;
+    readonly trapFastMode: boolean | undefined;
+    readonly text: string | undefined;
+    readonly nativeCommandNames?: ReadonlySet<string> | undefined;
+  },
+): string | null {
+  if (isAcpNativeSlashCommand(input.text, input.nativeCommandNames)) return null;
+  if (input.trapFastMode !== true) {
+    if (state.trapFastActive !== true) return null;
+    state.trapFastActive = false;
+    state.trapFastMainDelivered = false;
+    return TRAPFAST_OFF_BLOCK;
+  }
+  const blocks =
+    state.trapFastMainDelivered === true
+      ? [TRAPFAST_REMINDER_BLOCK]
+      : [
+          trapFastMainBlock({
+            gatewayControlAvailable: providerHasSynaraGatewayControl(input),
+          }),
+          TRAPFAST_REMINDER_BLOCK,
+        ];
+  state.trapFastMainDelivered = true;
+  state.trapFastActive = true;
+  return withPromptBlocks({ text: "", blocks });
+}
+
+/** Same as {@link takeAcpTrapFastPromptText}, as an ACP text content block. */
+export function takeAcpTrapFastTextPart(
+  state: AcpTrapFastDeliveryState,
+  input: Parameters<typeof takeAcpTrapFastPromptText>[1],
+): { readonly type: "text"; readonly text: string } | null {
+  const text = takeAcpTrapFastPromptText(state, input);
+  return text === null ? null : { type: "text", text };
 }
 
 export function resolveAcpSessionCwd(input: {

@@ -85,6 +85,7 @@ import {
   resolveAcpTurnInteractionMode,
   settleAcpPendingApprovalsAsCancelled,
   settleAcpPendingUserInputsAsEmptyAnswers,
+  takeAcpTrapFastTextPart,
 } from "../acp/AcpAdapterSessionSupport.ts";
 import type * as AcpErrors from "../acp/AcpErrors.ts";
 import { forkViaAcpRuntime } from "../acp/acpFork.ts";
@@ -252,6 +253,8 @@ interface PendingUserInput {
 
 interface CursorSessionContext {
   harnessPolicyDelivered?: boolean;
+  trapFastMainDelivered?: boolean;
+  trapFastActive?: boolean;
   readonly enableComputerControl?: boolean;
   readonly gatewaySessionLease?: AgentGatewaySessionLease;
   readonly threadId: ThreadId;
@@ -1409,6 +1412,16 @@ export function makeCursorAdapter(
             operation: "sendTurn",
             issue: "Turn requires non-empty text or attachments.",
           });
+        }
+        // Sent before the harness policy unshift so the host policy stays first.
+        const trapFast = takeAcpTrapFastTextPart(ctx, {
+          provider: PROVIDER,
+          scopedGatewayConnectionAvailable: agentGatewayCredentials !== undefined,
+          trapFastMode: input.trapFastMode,
+          text: input.input,
+        });
+        if (trapFast) {
+          promptParts.unshift(trapFast);
         }
         const harnessPolicy = takeCursorSynaraHarnessPolicyTextPart(
           ctx,

@@ -6,15 +6,26 @@ import {
   clearAcpActiveTurn,
   finalizeAcpActiveTurnCost,
   forkAcpAdapterTurnIdleWatchdog,
+  isAcpNativeSlashCommand,
+  readAcpNativeCommandNames,
   recordAcpSessionCost,
   resolveAcpSessionCwd,
   resolveRequestedAcpSessionModeId,
   resolveAcpTurnInteractionMode,
   scopeAcpRuntimeItemIdForTurn,
   scopeAcpToolCallStateForTurn,
+  takeAcpTrapFastPromptText,
+  takeAcpTrapFastTextPart,
+  type AcpTrapFastDeliveryState,
   waitForAcpQueuedTurnEventsDrained,
   withAcpPlanModePrompt,
 } from "./AcpAdapterSessionSupport.ts";
+import {
+  TRAPFAST_MAIN_WITH_WAKE_BLOCK,
+  TRAPFAST_MAIN_WITHOUT_WAKE_BLOCK,
+  TRAPFAST_OFF_BLOCK,
+  TRAPFAST_REMINDER_BLOCK,
+} from "../trapFastMode.ts";
 
 describe("ACP adapter session support", () => {
   it("resolves plan, approval, full-access, and fallback ACP modes in policy order", () => {
@@ -297,3 +308,113 @@ describe("ACP adapter session support", () => {
     );
   });
 });
+
+describe("ACP TrapFast prompt helper", () => {
+  const take = (
+    state: AcpTrapFastDeliveryState,
+    trapFastMode: boolean | undefined,
+    text: string | undefined = "fix the bug",
+    extra: { scoped?: boolean; nativeCommandNames?: ReadonlySet<string> } = {},
+  ) =>
+    takeAcpTrapFastPromptText(state, {
+      provider: "grok",
+      scopedGatewayConnectionAvailable: extra.scoped ?? false,
+      trapFastMode,
+      text,
+      ...(extra.nativeCommandNames ? { nativeCommandNames: extra.nativeCommandNames } : {}),
+    });
+
+  it("sends nothing while the mode has never been on", () => {
+    const state: AcpTrapFastDeliveryState = {};
+    expect(take(state, undefined)).toBeNull();
+    expect(take(state, false)).toBeNull();
+    expect(state).toEqual({});
+  });
+
+  it("sends block (a) once per session, then only reminder (d)", () => {
+    const state: AcpTrapFastDeliveryState = {};
+    expect(take(state, true)).toBe(
+      `${TRAPFAST_MAIN_WITHOUT_WAKE_BLOCK}\n\n${TRAPFAST_REMINDER_BLOCK}`,
+    );
+    expect(take(state, true)).toBe(TRAPFAST_REMINDER_BLOCK);
+    expect(take(state, true)).toBe(TRAPFAST_REMINDER_BLOCK);
+  });
+
+  it("picks the wake variant only with scoped gateway control", () => {
+    expect(take({}, true, "go", { scoped: true })).toContain(TRAPFAST_MAIN_WITH_WAKE_BLOCK);
+    expect(
+      takeAcpTrapFastPromptText(
+        {},
+        {
+          provider: "chatgpt",
+          scopedGatewayConnectionAvailable: true,
+          trapFastMode: true,
+          text: "go",
+        },
+      ),
+    ).toContain(TRAPFAST_MAIN_WITHOUT_WAKE_BLOCK);
+  });
+
+  it("sends block (e) once on turning off and block (a) again on turning back on", () => {
+    const state: AcpTrapFastDeliveryState = {};
+    take(state, true);
+    expect(take(state, false)).toBe(TRAPFAST_OFF_BLOCK);
+    expect(take(state, false)).toBeNull();
+    expect(take(state, undefined)).toBeNull();
+    expect(take(state, true)).toBe(
+      `${TRAPFAST_MAIN_WITHOUT_WAKE_BLOCK}\n\n${TRAPFAST_REMINDER_BLOCK}`,
+    );
+  });
+
+  it("leaves native slash commands untouched and keeps the marks", () => {
+    const state: AcpTrapFastDeliveryState = {};
+    expect(take(state, true, "/compact")).toBeNull();
+    expect(take(state, true, "  /plugin:run now")).toBeNull();
+    expect(state).toEqual({});
+    take(state, true);
+    expect(take(state, false, "/compact")).toBeNull();
+    expect(take(state, false)).toBe(TRAPFAST_OFF_BLOCK);
+  });
+
+  it("uses the discovered command list when one exists", () => {
+    const names = new Set(["compact", "review"]);
+    expect(isAcpNativeSlashCommand("/compact", names)).toBe(true);
+    expect(isAcpNativeSlashCommand("/unknown thing", names)).toBe(false);
+    expect(isAcpNativeSlashCommand("/unknown thing")).toBe(true);
+    expect(isAcpNativeSlashCommand("/path/to/file explain")).toBe(false);
+    expect(isAcpNativeSlashCommand("fix /compact")).toBe(false);
+    expect(take({}, true, "/unknown thing", { nativeCommandNames: names })).toContain(
+      TRAPFAST_REMINDER_BLOCK,
+    );
+  });
+
+  it("returns an ACP text part", () => {
+    expect(takeAcpTrapFastTextPart({}, { ...baseInput, trapFastMode: false })).toBeNull();
+    expect(takeAcpTrapFastTextPart({ trapFastMainDelivered: true }, baseInput)).toEqual({
+      type: "text",
+      text: TRAPFAST_REMINDER_BLOCK,
+    });
+  });
+
+  it("reads native command names and falls back to an empty set", async () => {
+    const ok = await Effect.runPromise(
+      readAcpNativeCommandNames({
+        getAvailableCommands: Effect.succeed([
+          { name: "compact", description: "Compact" },
+        ] as never),
+      }),
+    );
+    expect([...ok]).toEqual(["compact"]);
+    const failed = await Effect.runPromise(
+      readAcpNativeCommandNames({ getAvailableCommands: Effect.fail(new Error("boom")) }),
+    );
+    expect(failed.size).toBe(0);
+  });
+});
+
+const baseInput = {
+  provider: "droid",
+  scopedGatewayConnectionAvailable: false,
+  trapFastMode: true,
+  text: "work",
+} as const;

@@ -91,6 +91,9 @@ import {
   settleAcpPendingUserInputsAsEmptyAnswers,
   waitForAcpQueuedTurnEventsDrained,
   withAcpPlanModePrompt,
+  takeAcpTrapFastTextPart,
+  isAcpNativeSlashCommand,
+  readAcpNativeCommandNames,
 } from "../acp/AcpAdapterSessionSupport.ts";
 import { forkViaAcpRuntime } from "../acp/acpFork.ts";
 import { type AcpSessionRuntimeShape } from "../acp/AcpSessionRuntime.ts";
@@ -225,6 +228,8 @@ interface PendingUserInput {
 
 interface DroidSessionContext {
   harnessPolicyDelivered?: boolean;
+  trapFastMainDelivered?: boolean;
+  trapFastActive?: boolean;
   readonly enableComputerControl?: boolean;
   readonly gatewaySessionLease?: AgentGatewaySessionLease;
   readonly threadId: ThreadId;
@@ -1567,6 +1572,19 @@ export function makeDroidAdapter(
             operation: "sendTurn",
             issue: "Turn requires non-empty text or attachments.",
           });
+        }
+        // Sent before the harness policy unshift so the host policy stays first.
+        const trapFast = takeAcpTrapFastTextPart(ctx, {
+          provider: PROVIDER,
+          scopedGatewayConnectionAvailable: agentGatewayCredentials !== undefined,
+          trapFastMode: input.trapFastMode,
+          text: input.input,
+          nativeCommandNames: isAcpNativeSlashCommand(input.input)
+            ? yield* readAcpNativeCommandNames(ctx.acp)
+            : undefined,
+        });
+        if (trapFast) {
+          promptParts.unshift(trapFast);
         }
         const harnessPolicy = takeDroidSynaraHarnessPolicyTextPart(
           ctx,
