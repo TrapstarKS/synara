@@ -745,7 +745,6 @@ test(
   },
 );
 
-
 test("threads endpoint aggregates peers", { timeout: 20_000 }, async (t) => {
   const directory = createPrivateFixtureDirectory("synara-mobile-threads-");
   const peerToken = "peer-device-fixture";

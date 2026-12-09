@@ -62,7 +62,9 @@ describe("project bot playbook", () => {
 
   it("tells the coordinator to use the context packet instead of rereading it", () => {
     expect(PROJECT_BOT_PLAYBOOK).toContain("Your context packet already holds");
-    expect(PROJECT_BOT_PLAYBOOK).toContain("Open a file again only for a detail the packet does not show");
+    expect(PROJECT_BOT_PLAYBOOK).toContain(
+      "Open a file again only for a detail the packet does not show",
+    );
     expect(PROJECT_BOT_PLAYBOOK).not.toContain("Read instructions");
   });
 
