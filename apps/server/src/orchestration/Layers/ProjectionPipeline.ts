@@ -648,6 +648,8 @@ const makeOrchestrationProjectionPipeline = Effect.gen(function* () {
             archivedAt: null,
             settledAt: null,
             autoArchiveDisabledAt: null,
+            orchestraWorker: null,
+            orchestraRole: event.payload.orchestraRole ?? null,
             snoozedUntil: null,
             snoozeReminderAt: null,
             deletedAt: null,
@@ -732,6 +734,9 @@ const makeOrchestrationProjectionPipeline = Effect.gen(function* () {
                 : {}),
               ...(event.payload.autoArchiveDisabledAt !== undefined
                 ? { autoArchiveDisabledAt: event.payload.autoArchiveDisabledAt }
+                : {}),
+              ...(event.payload.orchestraWorker !== undefined
+                ? { orchestraWorker: event.payload.orchestraWorker }
                 : {}),
               ...(event.payload.usageLimitRecoverySource !== undefined
                 ? { usageLimitRecoverySource: event.payload.usageLimitRecoverySource }

@@ -648,6 +648,8 @@ export function projectEvent(
             archivedAt: null,
             settledAt: null,
             autoArchiveDisabledAt: null,
+            orchestraWorker: null,
+            orchestraRole: payload.orchestraRole ?? null,
             snoozedUntil: null,
             snoozeReminderAt: null,
             deletedAt: null,
@@ -819,6 +821,9 @@ export function projectEvent(
               ...(payload.settledAt !== undefined ? { settledAt: payload.settledAt } : {}),
               ...(payload.autoArchiveDisabledAt !== undefined
                 ? { autoArchiveDisabledAt: payload.autoArchiveDisabledAt }
+                : {}),
+              ...(payload.orchestraWorker !== undefined
+                ? { orchestraWorker: payload.orchestraWorker }
                 : {}),
               ...(payload.usageLimitRecoverySource !== undefined
                 ? { usageLimitRecoverySource: payload.usageLimitRecoverySource }

@@ -1124,3 +1124,23 @@ it.effect("client meta update rejects orchestraRole", () =>
     assert.strictEqual(disabled.orchestraWorker, null);
   }),
 );
+
+it.effect("client thread create drops orchestraRole", () =>
+  Effect.gen(function* () {
+    const command = yield* decodeClientOrchestrationCommand({
+      type: "thread.create",
+      commandId: "cmd-client-create-orchestra-role-spoof",
+      threadId: "thread-1",
+      projectId: "project-1",
+      title: "Spoof",
+      modelSelection: { provider: "codex", model: "gpt-5.4" },
+      runtimeMode: "full-access",
+      branch: null,
+      worktreePath: null,
+      orchestraRole: "worker",
+      createdAt: "2026-01-01T00:00:00.000Z",
+    });
+    assert.strictEqual(command.type, "thread.create");
+    assert.strictEqual("orchestraRole" in command, false);
+  }),
+);
