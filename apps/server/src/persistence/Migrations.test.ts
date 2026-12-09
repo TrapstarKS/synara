@@ -2753,6 +2753,7 @@ it.effect(
 it.effect("orchestra migration replays without touching written orchestra values", () =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
+    // Bounded at 177: a full run would replay 182 too, which reconcileMigrationLineage does after a gap.
     // Restored backup on the new build: schema already has the columns, tracker is behind.
     yield* runMigrations({ toMigrationInclusive: 177 });
     yield* sql`INSERT INTO projection_threads

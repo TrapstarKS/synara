@@ -397,8 +397,8 @@ export const migrationEntries = [
   [167, "PullRequestWatchAutoArchive", Migration0148],
   [168, "AgentGatewayNotices", Migration0149],
   // Ids from 169 were reserved in parallel; 172, 176, 180 and 181 were never used and are
-  // retired (RETIRED_MIGRATION_IDS). The migrator only runs ids above the highest recorded
-  // one, so a migration given a retired id would never run on an upgraded database.
+  // retired (RETIRED_MIGRATION_IDS). A migration given a retired id would make
+  // reconcileMigrationLineage replay every migration above it on upgraded databases.
   [169, "ProjectAgentDeliveryAttempts", Migration0150],
   [170, "BackfillClaudeNativeSubagentEffortModelUpdate", Migration0151],
   [171, "ProjectionThreadsTrapFastMode", ProjectionThreadsTrapFastModeMigration],
