@@ -188,10 +188,9 @@ export type DesktopUpdatePreUpdateBackup = {
   readonly create: (targetVersion: string) => Effect.Effect<unknown, unknown>;
 };
 
-function preUpdateBackupError(cause: unknown, chatsInterrupted: boolean): WsRpcError {
-  const outcome = chatsInterrupted
-    ? "Running chats were saved for resume, but Synara did not restart."
-    : "Nothing was stopped.";
+// The backup runs before anything is interrupted (UPD-16 B1), so a failure never stopped a chat.
+function preUpdateBackupError(cause: unknown): WsRpcError {
+  const outcome = "Nothing was stopped.";
   return cause instanceof InsufficientMigrationBackupSpaceError
     ? new WsRpcError({
         code: "insufficient_backup_space",
@@ -292,9 +291,14 @@ export function makeDesktopUpdateRpcHandlers<E, R, PR = never>(
         return { accepted: false, status: current };
       const backup = input.action === "install" ? preUpdateBackup : undefined;
       if (backup) {
-        yield* backup.preflight.pipe(
-          Effect.mapError((cause) => preUpdateBackupError(cause, false)),
-        );
+        yield* backup.preflight.pipe(Effect.mapError((cause) => preUpdateBackupError(cause)));
+        // UPD-16 B1: snapshot before the resume record. A long backup must not outlive
+        // QUIT_RESUME_ABANDON_AFTER_MS between the record and the install IPC.
+        if (input.expectedVersion) {
+          yield* backup
+            .create(input.expectedVersion)
+            .pipe(Effect.mapError((cause) => preUpdateBackupError(cause)));
+        }
       }
       let resume: { interrupted: boolean; resumable: number } | undefined;
       if (interrupt) {
@@ -328,14 +332,6 @@ export function makeDesktopUpdateRpcHandlers<E, R, PR = never>(
             message: "Finish running chats and tasks before restarting Synara.",
           },
         };
-      }
-      if (backup && input.expectedVersion) {
-        // After the resume record and before the install IPC.
-        yield* backup
-          .create(input.expectedVersion)
-          .pipe(
-            Effect.mapError((cause) => preUpdateBackupError(cause, resume?.interrupted === true)),
-          );
       }
       const result = yield* request({
         action: input.action,
