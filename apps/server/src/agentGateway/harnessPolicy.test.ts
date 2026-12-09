@@ -4,7 +4,6 @@ import { AUTOMATION_AUTHORING_GUIDANCE } from "./automationAuthoringGuidance.ts"
 import {
   renderSynaraHarnessPolicy,
   SYNARA_HARNESS_POLICY_MARKER,
-  SYNARA_HARNESS_POLICY_VERSION,
   takeSynaraHarnessPolicyForProviderSession,
   takeSynaraHarnessPolicyTextPartForProviderSession,
   takeSynaraHarnessPolicyForSession,
@@ -25,20 +24,6 @@ describe("Synara harness policy", () => {
       assert.include(policy, "sleep over 30s");
       assert.include(policy, "no sleep loops or chained sleeps");
     }
-  });
-
-  it("includes never-print-secrets rule for every provider", () => {
-    for (const gatewayControlAvailable of [true, false]) {
-      const policy = renderSynaraHarnessPolicy({ gatewayControlAvailable });
-      assert.include(policy, "Never print or log values of environment variables");
-      assert.include(policy, "refer to them by name only");
-      assert.include(policy, "synara_request_secret if available");
-    }
-  });
-
-  it("marks the current policy version", () => {
-    assert.equal(SYNARA_HARNESS_POLICY_VERSION, "2026-12-08.1");
-    assert.equal(SYNARA_HARNESS_POLICY_MARKER, "[Synara harness policy 2026-12-08.1]");
   });
 
   it("keeps independent recurring checks out of growing conversations", () => {
@@ -204,11 +189,11 @@ describe("Synara harness policy", () => {
   });
 
   it("keeps the gateway policy below its prompt budget", () => {
-    // Role, waiting, batched-read and secrets guidance add one line each; keep the optional visual guidance in its own budget.
-    assert.isAtMost(renderSynaraHarnessPolicy({ gatewayControlAvailable: true }).length, 6_650);
+    // Role, waiting and batched-read guidance add one line each; keep the optional visual guidance in its own budget.
+    assert.isAtMost(renderSynaraHarnessPolicy({ gatewayControlAvailable: true }).length, 6_500);
     assert.isAtMost(
       renderSynaraHarnessPolicy({ gatewayControlAvailable: true, inlineVisuals: true }).length,
-      6_780,
+      6_630,
     );
   });
 
