@@ -1,5 +1,8 @@
 import { PROVIDER_DISPLAY_NAMES, type ModelSelection } from "@synara/contracts";
 
+/** Tag of the orchestrator block; the TrapFast composer keeps it ahead of its own blocks. */
+export const ORCHESTRA_PROMPT_BLOCK_TAG = "synara_orchestra";
+
 /**
  * Orchestra mode model instructions (D-ORQ-2). Text is approved verbatim;
  * change it only with the owner's sign-off.
