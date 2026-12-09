@@ -17,7 +17,16 @@
  *   backoff with full jitter, or the server's `Retry-After` (seconds or HTTP-date) on 429/5xx,
  *   capped so a hostile header cannot park the queue and never past the item's TTL. The
  *   failure that reaches the attempt cap (`PUSH_OUTBOX_MAX_ATTEMPTS`) is terminal (`failed`).
- * - Nothing logs the URL, the secret or the body.
+ * - Circuit breaker (BOT-46), per destination and in memory: `closed` → `open` after
+ *   `breakerFailureThreshold` consecutive retriable failures → `half-open` once the cooldown
+ *   ends, which lets exactly one trial through. Any answer that is not retriable closes it; a
+ *   retriable trial failure reopens it. While open, items go back to `pending` due at the end
+ *   of the cooldown (capped at `expires_at`), the attempt is not counted and nothing is sent.
+ * - Single-flight (BOT-46): at most one request in flight per destination. A second `send`
+ *   for a busy destination is `deferred`: its lease is released, the attempt is not counted and
+ *   the item stays due for the next tick.
+ * - Nothing logs the URL, host, headers, the secret or the body. Logs carry only
+ *   `destinationId`, `deliveryId`, the HTTP status and, for network errors, `error.name`.
  */
 import * as Crypto from "node:crypto";
 
@@ -42,6 +51,10 @@ export const PUSH_BACKOFF_BASE_MS = 5_000;
 export const PUSH_BACKOFF_MAX_MS = 60 * 60 * 1000;
 /** Upper bound honored for `Retry-After`; longer values are clamped. */
 export const PUSH_RETRY_AFTER_MAX_MS = 6 * 60 * 60 * 1000;
+/** Consecutive retriable failures that open a destination's breaker. */
+export const PUSH_BREAKER_FAILURE_THRESHOLD = 5;
+/** How long an open breaker holds deliveries before a half-open trial. */
+export const PUSH_BREAKER_COOLDOWN_MS = 60_000;
 
 /**
  * `Retry-After` as a delay in ms from `now`: delta-seconds or an HTTP-date. Null when absent,
@@ -123,8 +136,16 @@ export interface PushSendItem {
   readonly envelopeJson: string;
 }
 
+/**
+ * `deferred`: nothing was sent (breaker open or another request in flight for the destination);
+ * the item is `pending` again and the attempt was not counted.
+ */
+export type PushSendOutcome = PushResponseClass | "deferred";
+
+export type PushBreakerState = "closed" | "open" | "half-open";
+
 export interface PushSendResult {
-  readonly outcome: PushResponseClass;
+  readonly outcome: PushSendOutcome;
   /** HTTP status, or null when no response arrived. */
   readonly status: number | null;
   /** Set when the item went back to `pending`: when it is due again. */
@@ -133,6 +154,8 @@ export interface PushSendResult {
 
 export interface PushSenderShape {
   readonly send: (item: PushSendItem) => Effect.Effect<PushSendResult, ExternalMcpError>;
+  /** In-memory breaker state of a destination (`closed` when unknown). */
+  readonly breakerState: (destinationId: string) => PushBreakerState;
 }
 
 export class PushSender extends ServiceMap.Service<PushSender, PushSenderShape>()(
@@ -152,7 +175,23 @@ export interface PushSenderDeps {
   readonly backoffBaseMs?: number;
   readonly backoffMaxMs?: number;
   readonly retryAfterMaxMs?: number;
+  readonly breakerFailureThreshold?: number;
+  readonly breakerCooldownMs?: number;
 }
+
+type BreakerEntry =
+  | { readonly kind: "closed"; readonly failures: number }
+  | { readonly kind: "open"; readonly until: number }
+  | { readonly kind: "half-open" };
+
+type Admission =
+  | { readonly kind: "send" }
+  | { readonly kind: "busy" }
+  | { readonly kind: "open"; readonly until: number };
+
+/** Class of a thrown fetch error. The message may embed the URL, so only the name is kept. */
+const errorClass = (error: unknown): string =>
+  error instanceof Error && error.name ? error.name : typeof error;
 
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
 
@@ -184,6 +223,46 @@ export const makePushSender = (deps: PushSenderDeps) =>
     const allowLoopbackHttp = deps.allowLoopbackHttp ?? false;
     const random = deps.random ?? Math.random;
     const maxAttempts = Math.max(1, deps.maxAttempts ?? PUSH_OUTBOX_MAX_ATTEMPTS);
+    const breakerThreshold = Math.max(
+      1,
+      deps.breakerFailureThreshold ?? PUSH_BREAKER_FAILURE_THRESHOLD,
+    );
+    const breakerCooldownMs = Math.max(0, deps.breakerCooldownMs ?? PUSH_BREAKER_COOLDOWN_MS);
+    const breakers = new Map<string, BreakerEntry>();
+    const inFlight = new Set<string>();
+
+    /** Synchronous check-and-claim, so two fibers cannot both pass for one destination. */
+    const admit = (destinationId: string, at: number): Admission => {
+      if (inFlight.has(destinationId)) return { kind: "busy" };
+      const breaker = breakers.get(destinationId);
+      if (breaker?.kind === "open") {
+        if (at < breaker.until) return { kind: "open", until: breaker.until };
+        // Cooldown over: this send is the single half-open trial (single-flight holds others).
+        breakers.set(destinationId, { kind: "half-open" });
+      }
+      inFlight.add(destinationId);
+      return { kind: "send" };
+    };
+
+    /** Records a delivery's effect on the breaker; returns the transition to log, if any. */
+    const recordOutcome = (
+      destinationId: string,
+      retriableFailure: boolean,
+      at: number,
+    ): "opened" | "closed" | null => {
+      const breaker = breakers.get(destinationId) ?? { kind: "closed", failures: 0 };
+      if (!retriableFailure) {
+        breakers.delete(destinationId);
+        return breaker.kind === "closed" ? null : "closed";
+      }
+      const failures = breaker.kind === "closed" ? breaker.failures + 1 : breakerThreshold;
+      if (failures >= breakerThreshold) {
+        breakers.set(destinationId, { kind: "open", until: at + breakerCooldownMs });
+        return "opened";
+      }
+      breakers.set(destinationId, { kind: "closed", failures });
+      return null;
+    };
 
     const storageError = (cause: unknown) =>
       new ExternalMcpError({
@@ -247,6 +326,29 @@ export const makePushSender = (deps: PushSenderDeps) =>
         }),
       );
 
+    /**
+     * Hands the item back without a delivery attempt. With `until`, it is due no earlier than
+     * that (never past `expires_at`); otherwise its due time is left unchanged.
+     */
+    const releaseUnsent = (item: PushSendItem, until: Date | null) =>
+      Effect.gen(function* () {
+        const timestamp = now().toISOString();
+        if (until === null) {
+          yield* sql`UPDATE external_mcp_push_outbox
+            SET state = 'pending', lease_until = NULL, claim_owner = NULL,
+              updated_at = ${timestamp}
+            WHERE delivery_id = ${item.deliveryId} AND state IN ('pending', 'sending')`;
+          return undefined;
+        }
+        const rows = yield* sql<{ readonly nextAttemptAt: string }>`
+          UPDATE external_mcp_push_outbox
+          SET state = 'pending', next_attempt_at = MIN(${until.toISOString()}, expires_at),
+            lease_until = NULL, claim_owner = NULL, updated_at = ${timestamp}
+          WHERE delivery_id = ${item.deliveryId} AND state IN ('pending', 'sending')
+          RETURNING next_attempt_at AS "nextAttemptAt"`;
+        return rows[0]?.nextAttemptAt;
+      });
+
     const apply = (item: PushSendItem, outcome: Exclude<PushResponseClass, "retry">) => {
       const timestamp = now().toISOString();
       switch (outcome) {
@@ -270,6 +372,7 @@ export const makePushSender = (deps: PushSenderDeps) =>
         async (): Promise<{
           readonly status: number | null;
           readonly retryAfter: string | null;
+          readonly errorClass?: string;
         }> => {
           const body = encoder.encode(item.envelopeJson);
           try {
@@ -291,14 +394,15 @@ export const makePushSender = (deps: PushSenderDeps) =>
               status: response.status === 0 ? 302 : response.status,
               retryAfter: response.headers.get("Retry-After"),
             };
-          } catch {
-            // Network error or timeout. The cause may embed the URL, so it is dropped.
-            return { status: null, retryAfter: null };
+          } catch (error) {
+            // Network error or timeout. The message may embed the URL: keep only the name.
+            return { status: null, retryAfter: null, errorClass: errorClass(error) };
           }
         },
       );
 
-    const send: PushSenderShape["send"] = (item) =>
+    /** One admitted delivery. `retriableFailure` feeds the breaker. */
+    const deliver = (item: PushSendItem) =>
       Effect.gen(function* () {
         const [urlBytes, secret] = yield* Effect.all([
           deps.secretStore.get(pushUrlSecretName(item.destinationId)),
@@ -318,6 +422,7 @@ export const makePushSender = (deps: PushSenderDeps) =>
         const response =
           url && secret && secret.length > 0 ? yield* post(url, secret, item) : undefined;
         let result: PushSendResult;
+        let retriableFailure = false;
         if (response === undefined) {
           yield* apply(item, "needs-reconfigure").pipe(Effect.mapError(storageError));
           result = { outcome: "needs-reconfigure", status: null };
@@ -325,6 +430,7 @@ export const makePushSender = (deps: PushSenderDeps) =>
           const { status } = response;
           const outcome = classifyPushResponse(status);
           if (outcome === "retry") {
+            retriableFailure = true;
             const retry = yield* applyRetry(
               item,
               now(),
@@ -345,12 +451,50 @@ export const makePushSender = (deps: PushSenderDeps) =>
             deliveryId: item.deliveryId,
             outcome: result.outcome,
             status: result.status,
+            ...(response?.errorClass === undefined ? {} : { errorClass: response.errorClass }),
           });
         }
-        return result;
+        return { result, retriableFailure };
       });
 
-    return { send } satisfies PushSenderShape;
+    const send: PushSenderShape["send"] = (item) =>
+      Effect.gen(function* () {
+        const { destinationId, deliveryId } = item;
+        const admission = admit(destinationId, now().getTime());
+        if (admission.kind !== "send") {
+          const nextAttemptAt = yield* releaseUnsent(
+            item,
+            admission.kind === "open" ? new Date(admission.until) : null,
+          ).pipe(Effect.mapError(storageError));
+          yield* Effect.logDebug("external MCP push delivery deferred", {
+            destinationId,
+            deliveryId,
+            reason: admission.kind === "open" ? "breaker-open" : "in-flight",
+          });
+          return nextAttemptAt === undefined
+            ? { outcome: "deferred", status: null }
+            : { outcome: "deferred", status: null, nextAttemptAt };
+        }
+        return yield* deliver(item).pipe(
+          Effect.tap(({ result, retriableFailure }) => {
+            const transition = recordOutcome(destinationId, retriableFailure, now().getTime());
+            return transition === null
+              ? Effect.void
+              : Effect.logWarning(`external MCP push breaker ${transition}`, {
+                  destinationId,
+                  deliveryId,
+                  status: result.status,
+                });
+          }),
+          Effect.map(({ result }) => result),
+          Effect.ensuring(Effect.sync(() => inFlight.delete(destinationId))),
+        );
+      });
+
+    const breakerState = (destinationId: string): PushBreakerState =>
+      breakers.get(destinationId)?.kind ?? "closed";
+
+    return { send, breakerState } satisfies PushSenderShape;
   });
 
 export const PushSenderLive = Layer.effect(

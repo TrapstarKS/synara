@@ -3,7 +3,7 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 
 import { afterAll, assert, beforeAll, beforeEach, describe, it } from "@effect/vitest";
-import { Effect } from "effect";
+import { Effect, Fiber, Logger } from "effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
 import { runMigrations } from "../../persistence/Migrations.ts";
@@ -15,6 +15,7 @@ import {
   makePushSender,
   parseRetryAfterMs,
   PUSH_BACKOFF_BASE_MS,
+  PUSH_BREAKER_COOLDOWN_MS,
   PUSH_RETRY_AFTER_MAX_MS,
   type PushSenderDeps,
   signPushBody,
@@ -63,7 +64,9 @@ const encode = (value: string) => new TextEncoder().encode(value);
 
 const setup = (
   secrets: Record<string, string> = {},
-  options: Pick<PushSenderDeps, "random" | "maxAttempts"> = {},
+  options: Partial<
+    Pick<PushSenderDeps, "random" | "maxAttempts" | "breakerFailureThreshold" | "now">
+  > = {},
 ) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
@@ -90,6 +93,11 @@ const setup = (
       ...options,
     });
     const item = { deliveryId: "del-1", destinationId: "d1", envelopeJson: BODY };
+    const addItem = (deliveryId: string) =>
+      sql`INSERT INTO external_mcp_push_outbox (delivery_id, destination_id, dedupe_key,
+          envelope_json, state, next_attempt_at, expires_at, created_at, updated_at)
+        VALUES (${deliveryId}, 'd1', ${deliveryId}, ${BODY}, 'sending', 'n', ${EXPIRES_AT},
+          'c', 'u')`;
     const state = Effect.gen(function* () {
       const [row] = yield* sql<{ readonly state: string; readonly attempts: number }>`
         SELECT state, attempts FROM external_mcp_push_outbox WHERE delivery_id = 'del-1'`;
@@ -105,7 +113,7 @@ const setup = (
     });
     const setAttempts = (attempts: number) =>
       sql`UPDATE external_mcp_push_outbox SET attempts = ${attempts} WHERE delivery_id = 'del-1'`;
-    return { sender, item, state, nextAttemptAt, setAttempts };
+    return { sender, item, state, nextAttemptAt, setAttempts, addItem };
   });
 
 describe("push sender", () => {
@@ -301,6 +309,127 @@ describe("push sender", () => {
       });
     }).pipe(Effect.provide(NodeSqliteClient.layerMemory())),
   );
+});
+
+describe("push breaker and single-flight", () => {
+  it.effect("breaker abre e fecha", () =>
+    Effect.gen(function* () {
+      respond = (res) => res.writeHead(503).end();
+      let clock = NOW.getTime();
+      const { sender, item, state, nextAttemptAt } = yield* setup(
+        {},
+        { breakerFailureThreshold: 2, now: () => new Date(clock) },
+      );
+      assert.strictEqual((yield* sender.send(item)).outcome, "retry");
+      assert.strictEqual(sender.breakerState("d1"), "closed");
+      assert.strictEqual((yield* sender.send(item)).outcome, "retry");
+      assert.strictEqual(sender.breakerState("d1"), "open");
+      assert.lengthOf(captured, 2);
+
+      // Open: nothing is sent, the item waits for the cooldown and no attempt is counted.
+      const cooldownEnd = new Date(clock + PUSH_BREAKER_COOLDOWN_MS).toISOString();
+      assert.deepEqual(yield* sender.send(item), {
+        outcome: "deferred",
+        status: null,
+        nextAttemptAt: cooldownEnd,
+      });
+      assert.lengthOf(captured, 2);
+      assert.strictEqual(yield* nextAttemptAt, cooldownEnd);
+      assert.deepEqual(yield* state, { item: "pending", attempts: 2, destination: "active" });
+
+      // Half-open trial fails: reopens.
+      clock += PUSH_BREAKER_COOLDOWN_MS;
+      assert.strictEqual((yield* sender.send(item)).outcome, "retry");
+      assert.lengthOf(captured, 3);
+      assert.strictEqual(sender.breakerState("d1"), "open");
+      assert.strictEqual((yield* sender.send(item)).outcome, "deferred");
+      assert.lengthOf(captured, 3);
+
+      // Half-open trial succeeds: closes.
+      clock += PUSH_BREAKER_COOLDOWN_MS;
+      respond = (res) => res.writeHead(202).end();
+      assert.deepEqual(yield* sender.send(item), { outcome: "received", status: 202 });
+      assert.strictEqual(sender.breakerState("d1"), "closed");
+      assert.deepEqual(yield* state, { item: "received", attempts: 4, destination: "active" });
+    }).pipe(Effect.provide(NodeSqliteClient.layerMemory())),
+  );
+
+  it.effect("caps the open-breaker deferral at the item's TTL", () =>
+    Effect.gen(function* () {
+      respond = (res) => res.writeHead(500).end();
+      const { sender, item, nextAttemptAt } = yield* setup({}, { breakerFailureThreshold: 1 });
+      yield* sender.send(item);
+      const sql = yield* SqlClient.SqlClient;
+      const expiresAt = new Date(NOW.getTime() + 1_000).toISOString();
+      yield* sql`UPDATE external_mcp_push_outbox SET expires_at = ${expiresAt}`;
+      assert.strictEqual((yield* sender.send(item)).nextAttemptAt, expiresAt);
+      assert.strictEqual(yield* nextAttemptAt, expiresAt);
+    }).pipe(Effect.provide(NodeSqliteClient.layerMemory())),
+  );
+
+  it.effect("single-flight por destino", () =>
+    Effect.gen(function* () {
+      let inFlight = 0;
+      let maxInFlight = 0;
+      const gate = Promise.withResolvers<void>();
+      const reached = Promise.withResolvers<void>();
+      respond = (res) => {
+        reached.resolve();
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        void gate.promise.then(() => {
+          inFlight -= 1;
+          res.writeHead(202).end();
+        });
+      };
+      const { sender, item, addItem } = yield* setup();
+      yield* addItem("del-2");
+      const sql = yield* SqlClient.SqlClient;
+      const first = yield* Effect.forkChild(sender.send(item));
+      // The second send starts only once the first request reached the server.
+      yield* Effect.promise(() => reached.promise);
+      const second = yield* sender.send({ ...item, deliveryId: "del-2" });
+      assert.deepEqual(second, { outcome: "deferred", status: null });
+      const [row] = yield* sql<{ readonly state: string; readonly attempts: number }>`
+        SELECT state, attempts FROM external_mcp_push_outbox WHERE delivery_id = 'del-2'`;
+      assert.deepEqual({ ...row }, { state: "pending", attempts: 0 });
+      gate.resolve();
+      assert.strictEqual((yield* Fiber.join(first)).outcome, "received");
+      assert.lengthOf(captured, 1);
+      assert.strictEqual(maxInFlight, 1);
+      // Once the first send settles the destination is free again.
+      assert.strictEqual(
+        (yield* sender.send({ ...item, deliveryId: "del-2" })).outcome,
+        "received",
+      );
+    }).pipe(Effect.provide(NodeSqliteClient.layerMemory())),
+  );
+
+  it.effect("log sem URL nem corpo", () => {
+    const logs: string[] = [];
+    const logger = Logger.make(({ message }) => {
+      logs.push(JSON.stringify(message));
+    });
+    return Effect.gen(function* () {
+      respond = (res) => res.writeHead(503).end();
+      const { sender, item } = yield* setup({}, { breakerFailureThreshold: 2 });
+      yield* sender.send(item);
+      respond = (res) => res.destroy();
+      yield* sender.send(item);
+      yield* sender.send(item);
+      assert.isAtLeast(logs.length, 4);
+      const text = logs.join("\n");
+      assert.include(text, "d1");
+      assert.include(text, "del-1");
+      assert.include(text, "breaker opened");
+      for (const leak of [baseUrl, "127.0.0.1", "/api/hooks/h1", SECRET, "turn-completed"]) {
+        assert.notInclude(text, leak);
+      }
+    }).pipe(
+      Effect.provide(Logger.layer([logger], { mergeWithExisting: false })),
+      Effect.provide(NodeSqliteClient.layerMemory()),
+    );
+  });
 });
 
 describe("push backoff", () => {
