@@ -9,6 +9,7 @@ import {
   ComposerSendArrowIcon,
   LayoutSidebarIcon,
   PlayIcon,
+  UsageGaugeIcon,
 } from "~/lib/icons";
 import { cn } from "~/lib/utils";
 import type { derivePendingUserInputProgress } from "../../pendingUserInput";
@@ -32,6 +33,9 @@ interface ChatComposerFooterProps {
   contextMeter: ReactNode;
   interactionMode: ProviderInteractionMode;
   resetInteractionMode: () => void;
+  /** Thread-level TrapFast mode. A read-only indicator: unlike the interaction-mode
+   *  chip it has no click-to-reset; the toggle lives in the extras panel. */
+  trapFastMode?: boolean | undefined;
   sidebarAction: { title: string; label: string; onClick: () => void } | null;
   voice: {
     enabled: boolean;
@@ -110,6 +114,7 @@ export function ChatComposerFooter({
   contextMeter,
   interactionMode,
   resetInteractionMode,
+  trapFastMode,
   sidebarAction,
   voice,
   pendingInput,
@@ -188,6 +193,19 @@ export function ChatComposerFooter({
                   {interactionMode === "plan" ? t("workspace:plan_badge") : t("chat:debug")}
                 </span>
               </Button>
+            ) : null}
+
+            {trapFastMode === true ? (
+              <span
+                data-chat-composer-trap-fast-mode="true"
+                className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap px-2 text-ui-sm font-normal text-[var(--color-text-foreground-secondary)] sm:h-7 sm:px-3"
+                title={t("chat:trapFastModeIndicatorTitle")}
+              >
+                <UsageGaugeIcon className="size-3.5" aria-hidden="true" />
+                <span className={row ? "sr-only" : "sr-only sm:not-sr-only"}>
+                  {t("chat:trapFastModeIndicator")}
+                </span>
+              </span>
             ) : null}
 
             {sidebarAction ? (

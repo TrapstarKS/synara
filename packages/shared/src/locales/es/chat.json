@@ -1129,5 +1129,7 @@
   "autoRoutedReason_R9": "Esfuerzo aumentado en este turno",
   "autoRoutedReason_sticky": "Se mantuvo el modelo anterior",
   "autoRoutedReason_fallback": "El enrutador falló, así que se usó el espacio predeterminado",
-  "autoRoutedReason_classifier": "Elegido por el clasificador"
+  "autoRoutedReason_classifier": "Elegido por el clasificador",
+  "trapFastModeIndicator": "TrapFast",
+  "trapFastModeIndicatorTitle": "El modo TrapFast está activado en este hilo"
 }
