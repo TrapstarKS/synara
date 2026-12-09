@@ -67,6 +67,10 @@ import {
   type ThreadResumePreconditionViolation,
 } from "./commandInvariants.ts";
 import { OrchestrationEngineService } from "./Services/OrchestrationEngine.ts";
+import {
+  planRestartContinuationCappedActivity,
+  restartContinuationWithinCap,
+} from "./startupTurnReconciliation.ts";
 import { ProjectionPendingInteractionRepository } from "../persistence/Services/ProjectionPendingInteractions.ts";
 import { ProjectionTurnRepository } from "../persistence/Services/ProjectionTurns.ts";
 import { ProjectionSnapshotQuery } from "./Services/ProjectionSnapshotQuery.ts";
@@ -781,36 +785,106 @@ export function planRestartContinuationTurns(input: {
 }
 
 /**
- * Count one boot's attempt to continue `(thread, turn)` durably. The same boot
- * never counts twice. False when the row could not be written: the caller must
- * not continue a turn whose attempt it cannot count (crash-loop cap, D24).
+ * Count one boot's attempt to continue `(thread, turn)` durably and return the
+ * consecutive attempt count; the same boot never counts twice. A continuation
+ * resumes in a new turn, so the count carries over from the thread's earlier
+ * cut turns until the chain proves stable: a turn completed or the user wrote
+ * after the last attempt resets it. Null when the row could not be written:
+ * the caller must not continue a turn whose attempt it cannot count (crash-loop
+ * cap, D24).
  */
 export const recordRestartContinuationAttempt = (input: {
   readonly threadId: ThreadId;
   readonly turnId: TurnId;
   readonly bootId: string;
   readonly now: string;
-}): Effect.Effect<boolean, never, SqlClient.SqlClient> =>
+}): Effect.Effect<number | null, never, SqlClient.SqlClient> =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    yield* sql`
-      INSERT INTO thread_restart_continuations (thread_id, turn_id, attempts, last_boot_id, updated_at)
-      VALUES (${input.threadId}, ${input.turnId}, 1, ${input.bootId}, ${input.now})
-      ON CONFLICT (thread_id, turn_id) DO UPDATE SET
-        attempts = thread_restart_continuations.attempts + 1,
-        last_boot_id = excluded.last_boot_id,
-        updated_at = excluded.updated_at
-      WHERE thread_restart_continuations.last_boot_id IS NOT excluded.last_boot_id
-    `;
-    return true;
+    return yield* Effect.gen(function* () {
+      yield* sql`
+        DELETE FROM thread_restart_continuations
+        WHERE thread_id = ${input.threadId}
+          AND (
+            EXISTS (
+              SELECT 1 FROM projection_turns AS turn
+              WHERE turn.thread_id = thread_restart_continuations.thread_id
+                AND turn.state = 'completed'
+                AND turn.completed_at > thread_restart_continuations.updated_at
+            )
+            OR EXISTS (
+              SELECT 1 FROM projection_thread_messages AS message
+              WHERE message.thread_id = thread_restart_continuations.thread_id
+                AND message.role = 'user'
+                AND message.message_id NOT LIKE ${`${TURN_RESUME_MESSAGE_ID_PREFIX}%`}
+                AND message.created_at > thread_restart_continuations.updated_at
+            )
+          )
+      `;
+      yield* sql`
+        INSERT INTO thread_restart_continuations (thread_id, turn_id, attempts, last_boot_id, updated_at)
+        VALUES (
+          ${input.threadId},
+          ${input.turnId},
+          1 + COALESCE((
+            SELECT MAX(attempts) FROM thread_restart_continuations
+            WHERE thread_id = ${input.threadId} AND last_boot_id IS NOT ${input.bootId}
+          ), 0),
+          ${input.bootId},
+          ${input.now}
+        )
+        ON CONFLICT (thread_id, turn_id) DO UPDATE SET
+          attempts = excluded.attempts,
+          last_boot_id = excluded.last_boot_id,
+          updated_at = excluded.updated_at
+        WHERE thread_restart_continuations.last_boot_id IS NOT excluded.last_boot_id
+      `;
+      const rows = yield* sql<{ readonly attempts: number }>`
+        SELECT attempts FROM thread_restart_continuations
+        WHERE thread_id = ${input.threadId} AND turn_id = ${input.turnId}
+      `;
+      return rows[0]?.attempts ?? null;
+    }).pipe(sql.withTransaction);
   }).pipe(
     Effect.catchCause((cause) =>
       Effect.logWarning("could not record restart continuation attempt; not continuing", {
         threadId: input.threadId,
         cause,
-      }).pipe(Effect.as(false)),
+      }).pipe(Effect.as(null)),
     ),
   );
+
+/**
+ * Count the attempt, then either allow the continuation or, past the cap,
+ * leave the thread showing it waits for the user (D24).
+ */
+const admitRestartContinuation = (input: {
+  readonly engine: Pick<OrchestrationEngineService["Service"], "dispatch">;
+  readonly threadId: ThreadId;
+  readonly turnId: TurnId;
+  readonly bootId: string;
+  readonly now: string;
+}): Effect.Effect<boolean, never, SqlClient.SqlClient> =>
+  Effect.gen(function* () {
+    const attempts = yield* recordRestartContinuationAttempt(input);
+    if (attempts === null) return false;
+    if (restartContinuationWithinCap(attempts)) return true;
+    yield* Effect.logInfo("restart continuation capped; waiting for the user", {
+      threadId: input.threadId,
+      attempts,
+    });
+    yield* input.engine
+      .dispatch(planRestartContinuationCappedActivity({ ...input, attempts }))
+      .pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("could not record the restart continuation cap", {
+            threadId: input.threadId,
+            cause,
+          }),
+        ),
+      );
+    return false;
+  });
 
 /**
  * Boot-time continuation of turns cut by the restart (#154). Runs after
@@ -864,7 +938,8 @@ export const resumeRestartContinuations = (input: {
         const turnId = turnIdByThread.get(command.threadId);
         return turnId === undefined
           ? Effect.succeed(false)
-          : recordRestartContinuationAttempt({
+          : admitRestartContinuation({
+              engine,
               threadId: command.threadId,
               turnId,
               bootId: input.bootId,
