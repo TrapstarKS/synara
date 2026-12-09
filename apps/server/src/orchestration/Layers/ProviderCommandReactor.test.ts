@@ -2950,10 +2950,10 @@ describe("ProviderCommandReactor", () => {
     const sentInput = harness.sendTurn.mock.calls[0]?.[0] as {
       readonly input?: string;
     };
-    expect(sentInput.input).toContain("Project context packet MARKER-PACKET-42");
-    expect(sentInput.input).toContain("What happened?");
-    expect(sentInput.input?.indexOf("MARKER-PACKET-42") ?? -1).toBeLessThan(
-      sentInput.input?.indexOf("What happened?") ?? Number.POSITIVE_INFINITY,
+    // The packet is closed before the message, so the message never reads as
+    // a trailing packet section (an empty "Tasks" list in a real hub).
+    expect(sentInput.input).toContain(
+      "<hub_context>\nProject context packet MARKER-PACKET-42\n</hub_context>\n\nWhat happened?",
     );
   });
 

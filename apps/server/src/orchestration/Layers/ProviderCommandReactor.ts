@@ -4440,7 +4440,13 @@ const make = Effect.gen(function* () {
                 : worktreeSource,
           })
         : null;
-    const projectContext = [projectContextPacket, projectFoldersPreamble ?? ""]
+    // The hub packet ends with server-state sections (often an empty Tasks
+    // list); without a closing tag the user's message reads as part of it.
+    const hubContextBlock =
+      projectContextPacket.trim().length > 0
+        ? `<hub_context>\n${projectContextPacket}\n</hub_context>`
+        : "";
+    const projectContext = [hubContextBlock, projectFoldersPreamble ?? ""]
       .filter((block) => block.trim().length > 0)
       .join("\n\n");
     const debugPromptOverheadChars = debugModePromptOverheadChars(input.interactionMode);
