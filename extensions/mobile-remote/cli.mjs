@@ -61,19 +61,32 @@ const routes = {
   pair: ["POST", "/pair", {}],
   devices: ["GET", "/devices"],
   revoke: ["POST", "/revoke", { id }],
-  peers: ["GET", "/peers"],
+  // "May update this machine" for a computer's bridge session (see `devices`).
+  peers: id
+    ? [
+        "POST",
+        `/maintenance-grant/${id === "grant-maintenance" ? "grant" : "revoke"}`,
+        { id: extra },
+      ]
+    : ["GET", "/peers"],
   "peer-add": ["POST", "/peers", { name: id, link: extra }],
   "peer-remove": ["POST", "/peers/remove", { id }],
   "peer-rename": ["POST", "/peers/rename", { id, name: extra }],
   "device-rename": ["POST", "/devices/rename", { id, name: extra }],
+  "peer-renew": ["POST", "/peers/renew", { id }],
+  "peer-requests": id ? ["POST", `/peer-requests/${id}`, { id: extra }] : ["GET", "/peer-requests"],
 };
 if (
   !routes[command] ||
-  (["revoke", "peer-remove"].includes(command) && !id) ||
-  (["peer-add", "peer-rename", "device-rename"].includes(command) && (!id || !extra))
+  (["revoke", "peer-remove", "peer-renew"].includes(command) && !id) ||
+  (["peer-add", "peer-rename", "device-rename"].includes(command) && (!id || !extra)) ||
+  (command === "peer-requests" && id && (!["accept", "decline"].includes(id) || !extra)) ||
+  (command === "peers" &&
+    id &&
+    (!["grant-maintenance", "revoke-maintenance"].includes(id) || !extra))
 ) {
   console.error(
-    "Usage: node cli.mjs pair | devices | revoke <device-id> | peers | peer-add <name> <pairing-link> | peer-remove <peer-id> | peer-rename <peer-id> <name> | device-rename <device-id> <name> | vps-import <configuration.json|-> | vps-status",
+    "Usage: node cli.mjs pair | devices | revoke <device-id> | peers [grant-maintenance|revoke-maintenance <device-id>] | peer-add <name> <pairing-link> | peer-remove <peer-id> | peer-renew <peer-id> | peer-rename <peer-id> <name> | device-rename <device-id> <name> | peer-requests [accept|decline <request-id>] | vps-import <configuration.json|-> | vps-status",
   );
   process.exit(1);
 }

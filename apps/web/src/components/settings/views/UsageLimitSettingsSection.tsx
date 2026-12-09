@@ -6,7 +6,10 @@
 import { type AppSettingsBinding } from "~/appSettings";
 import { BooleanSettingRow } from "~/components/settings/BooleanSettingRow";
 import { SettingsSection } from "~/components/settings/SettingsPanelPrimitives";
-import { UsageLimitRecoverySetting } from "~/components/settings/UsageLimitRecoverySetting";
+import {
+  ContinueThreadsAfterRestartSetting,
+  UsageLimitRecoverySetting,
+} from "~/components/settings/UsageLimitRecoverySetting";
 import { readWorkspaceFrame } from "~/lib/hosts/workspaceFrame";
 
 export function UsageLimitSettingsSection(binding: AppSettingsBinding) {
@@ -25,6 +28,7 @@ export function UsageLimitSettingsSection(binding: AppSettingsBinding) {
         />
       ) : null}
       <UsageLimitRecoverySetting />
+      <ContinueThreadsAfterRestartSetting />
     </SettingsSection>
   );
 }

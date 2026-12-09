@@ -24,6 +24,7 @@ import {
 import { StatusDot } from "~/components/ui/status-chip";
 import { cn } from "~/lib/utils";
 import { Button } from "../ui/button";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { DisclosureRegion } from "../ui/DisclosureRegion";
 import type {
   ComposerSubagentStripItem,
@@ -35,6 +36,7 @@ import {
   ComposerStackedPanelRowMain,
 } from "./ComposerStackedPanelContent";
 import { ComposerStackedPanel } from "./ComposerStackedPanel";
+import { SubagentTooltipContent } from "./SubagentTooltipContent";
 import {
   COMPOSER_STACKED_PANEL_BODY_PADDING_CLASS_NAME,
   COMPOSER_STACKED_PANEL_ICON_BUTTON_CLASS_NAME,
@@ -157,42 +159,46 @@ export const ComposerSubagentStrip = function ComposerSubagentStrip({
                   item.isViewed && "bg-[var(--color-background-button-secondary)]",
                 )}
               >
-                <button
-                  type="button"
-                  className="flex min-w-0 flex-1 items-center gap-2 text-left"
-                  title={item.fullLabel}
-                  onClick={() => onOpenThread(item.threadId)}
-                >
-                  <StatusDot className={subagentStatusDotClassName(item.statusKind)} />
-                  <span className="min-w-0 flex-1 truncate text-ui font-medium text-foreground/85">
-                    <span>{item.primaryLabel}</span>
-                    {item.role ? (
-                      <span className="ml-1 text-ui-sm font-normal text-muted-foreground/55">
-                        ({item.role})
-                      </span>
-                    ) : null}
-                    {item.modelLabel ? (
-                      <span className="ml-1.5 text-ui-sm font-normal text-muted-foreground/45">
-                        {item.modelLabel}
-                      </span>
-                    ) : null}
-                    {item.isBackground ? (
-                      <span className="ml-1.5 text-ui-sm font-normal text-muted-foreground/45">
-                        background
-                      </span>
-                    ) : null}
-                  </span>
-                  {item.statusLabel ? (
-                    <span
-                      className={cn(
-                        "shrink-0 text-ui-sm",
-                        subagentStatusTextToneClassName(item.statusKind),
-                      )}
-                    >
-                      {item.statusLabel}
+                <Tooltip>
+                  <TooltipTrigger
+                    render={<button type="button" />}
+                    className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                    onClick={() => onOpenThread(item.threadId)}
+                  >
+                    <StatusDot className={subagentStatusDotClassName(item.statusKind)} />
+                    <span className="min-w-0 flex-1 truncate text-ui font-medium text-foreground/85">
+                      <span>{item.primaryLabel}</span>
+                      {item.role ? (
+                        <span className="ml-1 text-ui-sm font-normal text-muted-foreground/55">
+                          ({item.role})
+                        </span>
+                      ) : null}
+                      {item.modelLabel ? (
+                        <span className="ml-1.5 text-ui-sm font-normal text-muted-foreground/45">
+                          {item.modelLabel}
+                        </span>
+                      ) : null}
+                      {item.isBackground ? (
+                        <span className="ml-1.5 text-ui-sm font-normal text-muted-foreground/45">
+                          background
+                        </span>
+                      ) : null}
                     </span>
-                  ) : null}
-                </button>
+                    {item.statusLabel ? (
+                      <span
+                        className={cn(
+                          "shrink-0 text-ui-sm",
+                          subagentStatusTextToneClassName(item.statusKind),
+                        )}
+                      >
+                        {item.statusLabel}
+                      </span>
+                    ) : null}
+                  </TooltipTrigger>
+                  <TooltipPopup align="start" side="top">
+                    <SubagentTooltipContent item={item} />
+                  </TooltipPopup>
+                </Tooltip>
                 {item.isActive && !item.isBackground && onBackgroundItem ? (
                   <Button
                     type="button"

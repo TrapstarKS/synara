@@ -7,6 +7,8 @@ import type { ToolContext } from "./toolRuntime.ts";
 
 const stubService = {
   resolvePrincipalForThread: () => Effect.succeed({ kind: "coordinator" as const }),
+  getOverview: () => Effect.succeed({ marker: "overview" }),
+  getConfigView: () => Effect.succeed({ marker: "config" }),
 } as unknown as ProjectAgentServiceShape;
 
 const tools = makeProjectAgentTools({ projectAgent: stubService });
@@ -50,7 +52,7 @@ describe("project agent tool surface", () => {
       expect(tool?.requiredCapability).toBe(capability);
       expect(tool?.requiresActiveTurn).toBe(activeTurn);
     }
-    expect(tools.length).toBe(12);
+    expect(tools.length).toBe(13);
   });
 
   it("declares the documented inputs for each new tool", () => {
@@ -131,5 +133,22 @@ describe("project agent tool surface", () => {
       readDocument.handler({ projectId: "p", logicalPath: `${"x".repeat(513)}.md` }, context),
     );
     expect(JSON.stringify(badPath)).toContain("Invalid tool input");
+  });
+
+  it("serves synara_hub_list read-only and routes the config view", async () => {
+    const hubList = byName.get("synara_hub_list");
+    expect(hubList?.requiredCapability).toBe("thread:read");
+    expect(hubList?.requiresActiveTurn).toBeUndefined();
+    for (const tool of tools) {
+      expect(tool.definition.description.length, tool.definition.name).toBeLessThanOrEqual(400);
+    }
+    const context = { callerThreadId: "thread-1" } as unknown as ToolContext;
+    const overview = byName.get("synara_project_get_overview")!;
+    const config = await Effect.runPromise(
+      overview.handler({ projectId: "p", view: "config" }, context),
+    );
+    expect(JSON.stringify(config)).toContain("config");
+    const plain = await Effect.runPromise(overview.handler({ projectId: "p" }, context));
+    expect(JSON.stringify(plain)).toContain("overview");
   });
 });

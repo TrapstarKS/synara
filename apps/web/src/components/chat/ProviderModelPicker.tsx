@@ -17,6 +17,7 @@ import { appHistory } from "../../appNavigation";
 import {
   formatProviderModelOptionName,
   getOmpModelSelectionIssue,
+  withoutUnavailableClaudeAuto,
 } from "../../providerModelOptions";
 import { compareProvidersByOrder } from "../../providerOrdering";
 import {
@@ -442,13 +443,17 @@ export const ProviderModelMenuItems = function ProviderModelMenuItems(
 
   const getModelOptionsForProviderInstance = useCallback(
     (provider: ProviderKind, instanceId: ProviderInstanceId): ReadonlyArray<ProviderModelOption> =>
-      resolveModelOptionsForProviderInstance({
+      withoutUnavailableClaudeAuto(
         provider,
-        instanceId,
-        modelOptionsByProvider: props.modelOptionsByProvider,
-        modelOptionsByProviderInstance: props.modelOptionsByProviderInstance,
-      }),
-    [props.modelOptionsByProvider, props.modelOptionsByProviderInstance],
+        resolveModelOptionsForProviderInstance({
+          provider,
+          instanceId,
+          modelOptionsByProvider: props.modelOptionsByProvider,
+          modelOptionsByProviderInstance: props.modelOptionsByProviderInstance,
+        }),
+        findProviderStatusForInstance({ providers: props.providers, provider, instanceId }),
+      ),
+    [props.modelOptionsByProvider, props.modelOptionsByProviderInstance, props.providers],
   );
 
   const resolveInstanceAvailability = useCallback(

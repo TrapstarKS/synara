@@ -11,6 +11,7 @@ import type { ProviderKind, ProviderRuntimeEvent, ThreadId } from "@synara/contr
 import { Cause, Effect, Stream } from "effect";
 import * as Semaphore from "effect/Semaphore";
 import { reportReliabilityIssue } from "../reliability";
+import { scrubSecretsInJson, type SecretValueRegistryShape } from "../secrets/secretValueRegistry";
 
 import type {
   ProviderRuntimeEventPumpHealth,
@@ -65,6 +66,64 @@ function canAppendDelta(target: ContentDeltaEvent, next: ContentDeltaEvent): boo
     target.payload.streamKind === next.payload.streamKind &&
     target.payload.contentIndex === next.payload.contentIndex &&
     target.payload.summaryIndex === next.payload.summaryIndex
+  );
+}
+
+type SecretScrubber = Pick<SecretValueRegistryShape, "scrubKnownSecrets" | "endsWithSecretPrefix">;
+
+/** Masks known secret values in the provider-authored parts of an event (#267). */
+export function scrubRuntimeEventSecrets(
+  event: ProviderRuntimeEvent,
+  scrub: (text: string) => string,
+): ProviderRuntimeEvent {
+  const payload = scrubSecretsInJson(event.payload, scrub);
+  const raw = event.raw === undefined ? undefined : scrubSecretsInJson(event.raw, scrub);
+  if (payload === event.payload && raw === event.raw) return event;
+  return { ...event, payload, ...(raw === undefined ? {} : { raw }) } as ProviderRuntimeEvent;
+}
+
+/**
+ * Scrubs known secrets from adapter output before it is journaled, logged or
+ * published, so a value never reaches SQLite or the event logs (#267). A delta
+ * ending with the start of a known value is held and merged into the next
+ * delta of its stream, so a value split across deltas is masked too. Any
+ * other event of that thread, and the end of the stream, releases it first,
+ * preserving per-thread order. Text without a secret prefix is not delayed.
+ */
+export function scrubRuntimeEventStreamSecrets<E, R>(
+  stream: Stream.Stream<ProviderRuntimeEvent, E, R>,
+  secrets: SecretScrubber,
+): Stream.Stream<ProviderRuntimeEvent, E, R> {
+  return stream.pipe(
+    Stream.mapAccum(
+      () => new Map<string, ContentDeltaEvent>(),
+      (held, incoming) => {
+        let event = scrubRuntimeEventSecrets(incoming, secrets.scrubKnownSecrets);
+        const pending = held.get(event.threadId);
+        if (pending !== undefined) held.delete(event.threadId);
+        if (event.type !== "content.delta") {
+          return [held, pending === undefined ? [event] : [pending, event]] as const;
+        }
+        const out: Array<ProviderRuntimeEvent> = [];
+        if (pending !== undefined && canAppendDelta(pending, event)) {
+          // raw described one native chunk and may hold half a value; drop it.
+          const { raw: _raw, ...merged } = pending;
+          event = {
+            ...merged,
+            payload: {
+              ...pending.payload,
+              delta: secrets.scrubKnownSecrets(pending.payload.delta + event.payload.delta),
+            },
+          };
+        } else if (pending !== undefined) {
+          out.push(pending);
+        }
+        if (secrets.endsWithSecretPrefix(event.payload.delta)) held.set(event.threadId, event);
+        else out.push(event);
+        return [held, out] as const;
+      },
+      { onHalt: (held) => [...held.values()] },
+    ),
   );
 }
 

@@ -66,6 +66,7 @@ import {
   deriveSubagentTaskEnds,
   isLatestTurnSettled,
   isProviderFileEditWorkLogEntry,
+  type ActiveBackgroundTasksState,
   type WorkLogEntry,
 } from "../session-logic";
 import { localSubagentThreadId } from "./ChatView.selectors";
@@ -2349,6 +2350,16 @@ function persistedSubagentEffort(selection: ModelSelection): string | undefined 
   return undefined;
 }
 
+function persistedSubagentSpeed(selection: ModelSelection): "fast" | "ultrafast" | undefined {
+  const options = selection.options as
+    | { fastMode?: boolean; ultrafastMode?: boolean; serviceTier?: string }
+    | undefined;
+  if (options?.fastMode !== true) return undefined;
+  return options.ultrafastMode === true || options.serviceTier === "ultrafast"
+    ? "ultrafast"
+    : "fast";
+}
+
 function persistedSubagentToWorkLogSubagent(
   thread: Thread,
   parentThreadId: ThreadIdType,
@@ -2364,7 +2375,6 @@ function persistedSubagentToWorkLogSubagent(
     ...(thread.subagentAgentId ? { agentId: thread.subagentAgentId } : {}),
     ...(thread.subagentNickname ? { nickname: thread.subagentNickname } : {}),
     ...(thread.subagentRole ? { role: thread.subagentRole } : {}),
-    model: thread.modelSelection.model,
     ...(effort ? { effort } : {}),
     rawStatus: thread.latestTurn?.state ?? thread.session?.status,
     ...(latestUpdate ? { latestUpdate } : {}),
@@ -2587,8 +2597,27 @@ export function enrichSubagentWorkEntries(
       const nextSubagent = Object.assign({}, subagent);
       if (matchedThread) {
         nextSubagent.resolvedThreadId = matchedThread.id;
-        nextSubagent.model = matchedThread.modelSelection.model;
-        const effort = persistedSubagentEffort(matchedThread.modelSelection);
+        const selection = matchedThread.modelSelection;
+        // Until its own model is observed, a child projects its parent's
+        // provider and model; keep the requested alias (or nothing) instead.
+        const parentSelection = matchedThread.parentThreadId
+          ? threadById.get(matchedThread.parentThreadId)?.modelSelection
+          : undefined;
+        if (
+          !parentSelection ||
+          parentSelection.provider !== selection.provider ||
+          parentSelection.model !== selection.model
+        ) {
+          nextSubagent.model = selection.model;
+          const speed = persistedSubagentSpeed(selection);
+          if (speed) nextSubagent.speed = speed;
+        }
+        nextSubagent.provider = selection.provider;
+        const cwd = matchedThread.worktreePath ?? matchedThread.workingDirectory;
+        if (cwd) nextSubagent.cwd = cwd;
+        if (matchedThread.branch) nextSubagent.branch = matchedThread.branch;
+        // The receipt's declared effort wins over the projected selection.
+        const effort = subagent.effort ?? persistedSubagentEffort(selection);
         if (effort) nextSubagent.effort = effort;
       }
       if (matchedPresentation) {
@@ -2638,4 +2667,35 @@ export function resolveComposerHighlightedItemId<Item extends { readonly id: str
     return input.highlightedItemId;
   }
   return input.items[0]?.id ?? null;
+}
+
+export type ClaudeCompactDisabledReasonKey =
+  | "compactBlocked_checkingCommands"
+  | "compactBlocked_unavailable"
+  | "compactBlocked_waitForClaude"
+  | "compactBlocked_pendingRequest"
+  | "compactBlocked_backgroundTasks";
+
+/**
+ * Why "Compact now" is refused, as a `chat:` translation key. Must cover every
+ * refusal in `useClaudeContextCompaction` so the button never fails silently;
+ * pass background tasks derived with the hook's `latestTurnId`.
+ */
+export function resolveClaudeCompactDisabledReason(input: {
+  canRequestNativeCompaction: boolean;
+  isNativeCommandDiscoveryPending: boolean;
+  hasLiveTurn: boolean;
+  isConnecting: boolean;
+  hasPendingRequest: boolean;
+  activeBackgroundTasks: ActiveBackgroundTasksState | null;
+}): ClaudeCompactDisabledReasonKey | null {
+  if (!input.canRequestNativeCompaction) {
+    return input.isNativeCommandDiscoveryPending
+      ? "compactBlocked_checkingCommands"
+      : "compactBlocked_unavailable";
+  }
+  if (input.hasLiveTurn || input.isConnecting) return "compactBlocked_waitForClaude";
+  if (input.hasPendingRequest) return "compactBlocked_pendingRequest";
+  if (input.activeBackgroundTasks !== null) return "compactBlocked_backgroundTasks";
+  return null;
 }

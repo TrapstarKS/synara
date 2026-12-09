@@ -99,7 +99,7 @@ async function readDirectory(path: string): Promise<ReadonlyArray<Dirent> | null
 }
 
 /** Every `.jsonl` under `root`, subagent folders included. Null when `root` is missing. */
-async function listJsonlFiles(root: string): Promise<ReadonlyArray<string> | null> {
+export async function listJsonlFiles(root: string): Promise<ReadonlyArray<string> | null> {
   const top = await readDirectory(root);
   if (top === null) return null;
   const found: string[] = [];

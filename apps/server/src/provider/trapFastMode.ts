@@ -63,9 +63,9 @@ export const TRAPFAST_WORKER_BLOCK = wrapPromptBlock(
   `You are a worker subagent. Do the assigned piece; do not start other agents.
 - Work only from your brief. Re-read a file only after you edit it or when another worker may have changed it.
 - Do not poll, sleep or wait on other work. Finish and return.
-- Run only the checks your brief names, the smallest one that covers your files.
+- Run only the per-change checks your brief names, on your files. No build, full suite or watch mode; the coordinator runs the final pass.
 - If the same step fails twice, stop and return the exact error.
-- Return at most 2,000 characters. The first 400 must give the result, the checks not run and the blockers. Then: changed files as path:line, and checks with results.`,
+- Return at most 2,000 characters. The first 400 must give the result, the checks not run and the blockers. Then: changed files as path:line, and each check as ran, failed, notRun or skippedOptional.`,
 );
 
 /** (c) Coordinator addition. */
@@ -73,9 +73,9 @@ export const TRAPFAST_COORDINATOR_BLOCK = wrapPromptBlock(
   TRAPFAST_PROMPT_BLOCK_TAG,
   `TrapFast addition for the coordinator:
 - Use the context already given in this turn. Within this dispatch, re-read instructions, memory or decisions only if they changed.
-- Brief each worker with: goal, entry files, the checks it must run, and the return format (result in the first 400 characters, at most 2,000 in total). Do not paste thread history.
+- Brief each worker with: goal, entry files, its per-change checks, and the return format (result in the first 400 characters, at most 2,000 in total). Do not paste thread history.
 - Run at most two workers at once. Do not poll threads. When a completion wake is available, end the dispatch turn; otherwise list pending work as not done.
-- After the last worker returns, run the required final checks on the integrated tree, then report.
+- Run the final pass once on the integrated tree: after the last worker returns, or before another worker edits a file an earlier worker changed. Add expensive checks only for the change classes that need them.
 - Keep the existing confirmation rules for creating threads, spending quota or external actions.`,
 );
 

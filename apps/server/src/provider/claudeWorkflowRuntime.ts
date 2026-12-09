@@ -7,6 +7,8 @@
 // boundaries) and best-effort: parse failures and fs errors degrade to "no
 // update", never to a thrown error.
 
+import path from "node:path";
+
 import { Effect, FileSystem } from "effect";
 import type { WorkflowAgentRuntimeSnapshot } from "@synara/contracts";
 
@@ -63,7 +65,7 @@ function parseJsonLine(line: string): Record<string, unknown> | undefined {
   }
 }
 
-function makeAgentAccum(agentId: string): ClaudeWorkflowAgentAccum {
+export function makeClaudeWorkflowAgentAccum(agentId: string): ClaudeWorkflowAgentAccum {
   return {
     agentId,
     state: "running",
@@ -95,11 +97,11 @@ export function applyClaudeWorkflowJournalLines(
     }
     if (record.type === "started") {
       if (!state.agents.has(agentId)) {
-        state.agents.set(agentId, makeAgentAccum(agentId));
+        state.agents.set(agentId, makeClaudeWorkflowAgentAccum(agentId));
         changed = true;
       }
     } else if (record.type === "result") {
-      const agent = state.agents.get(agentId) ?? makeAgentAccum(agentId);
+      const agent = state.agents.get(agentId) ?? makeClaudeWorkflowAgentAccum(agentId);
       state.agents.set(agentId, agent);
       if (agent.state !== "completed") {
         agent.state = "completed";
@@ -305,22 +307,56 @@ export const collectClaudeWorkflowRuntime = (
       }
     }
     for (const agent of state.agents.values()) {
-      if (agent.transcriptSkipped) {
-        continue;
-      }
-      const tail = yield* readAppendedLines(
-        fileSystem,
-        `${transcriptDir}/agent-${agent.agentId}.jsonl`,
-        agent.transcriptOffset,
-      );
-      if (tail?.skipped) {
-        agent.transcriptSkipped = true;
-        continue;
-      }
-      if (tail) {
-        agent.transcriptOffset = tail.nextOffset;
-        changed = applyClaudeWorkflowAgentTranscriptLines(agent, tail.lines) || changed;
-      }
+      changed =
+        (yield* collectClaudeAgentTranscript(
+          fileSystem,
+          `${transcriptDir}/agent-${agent.agentId}.jsonl`,
+          agent,
+        )) || changed;
     }
     return changed;
   });
+
+// Folds the lines appended to one agent transcript since the last read.
+export const collectClaudeAgentTranscript = (
+  fileSystem: FileSystem.FileSystem,
+  transcriptPath: string,
+  agent: ClaudeWorkflowAgentAccum,
+): Effect.Effect<boolean> =>
+  Effect.gen(function* () {
+    if (agent.transcriptSkipped) {
+      return false;
+    }
+    const tail = yield* readAppendedLines(fileSystem, transcriptPath, agent.transcriptOffset);
+    if (tail?.skipped) {
+      agent.transcriptSkipped = true;
+      return false;
+    }
+    if (!tail) {
+      return false;
+    }
+    agent.transcriptOffset = tail.nextOffset;
+    return applyClaudeWorkflowAgentTranscriptLines(agent, tail.lines);
+  });
+
+const CLAUDE_TRANSCRIPT_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
+
+// A native (non-workflow) subagent writes its transcript beside the session's:
+// <projectDir>/<sessionId>/subagents/agent-<agentId>.jsonl. Both ids come from
+// the SDK stream, so they are checked before they reach a path, and the result
+// must stay inside that session's subagents directory.
+export function claudeSubagentTranscriptPath(
+  sessionTranscriptPath: string,
+  sessionId: string,
+  agentId: string,
+): string | undefined {
+  if (
+    !CLAUDE_TRANSCRIPT_ID_PATTERN.test(sessionId) ||
+    !CLAUDE_TRANSCRIPT_ID_PATTERN.test(agentId)
+  ) {
+    return undefined;
+  }
+  const subagentsDir = path.resolve(path.dirname(sessionTranscriptPath), sessionId, "subagents");
+  const transcriptPath = path.resolve(subagentsDir, `agent-${agentId}.jsonl`);
+  return path.dirname(transcriptPath) === subagentsDir ? transcriptPath : undefined;
+}

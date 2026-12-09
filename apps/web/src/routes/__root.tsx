@@ -98,7 +98,8 @@ import {
   markPromotedDraftThreads,
   useComposerDraftStore,
 } from "../composerDraftStore";
-import { useStore, type AppState } from "../store";
+import { markThreadVisited, useStore, type AppState } from "../store";
+import { setThreadSeenPublisher } from "../threadVisitedPersistence";
 import { EMPTY_THREAD_IDS } from "../storeState";
 import { createThreadSelector } from "../storeSelectors";
 import { selectThreadTerminalState, useTerminalStateStore } from "../terminalStateStore";
@@ -2464,7 +2465,18 @@ function EventRouter() {
     reconcileThreadSubscriptionsRef.current = (threadIds) =>
       enqueueThreadSubscriptionReconcile(threadIds);
 
+    setThreadSeenPublisher((threadId, seenAt) => {
+      // Best effort: an older server without the method just leaves other clients unread.
+      void api.orchestration.markThreadSeen({ threadId, seenAt }).catch(() => undefined);
+    });
     const unsubShellEvent = api.orchestration.onShellEvent((item) => {
+      if (item.kind === "thread-seen") {
+        // Another client read this thread. Applied to the store directly (not through the
+        // store action) so it is not published back out.
+        useStore.setState((state) => markThreadVisited(state, item.threadId, item.seenAt));
+        window.desktopBridge?.notifications.dismissThread?.(item.threadId);
+        return;
+      }
       if (item.kind === "snapshot") {
         toastManager.close("stream-overflow:shell");
         shellSnapshotReceivedGeneration = shellSubscriptionGeneration;
@@ -3101,6 +3113,7 @@ function EventRouter() {
         ),
       );
       unsubShellEvent();
+      setThreadSeenPublisher(null);
       unsubThreadEvent();
       unsubThreadStreamFailure();
       unsubShellStreamFailure();

@@ -61,6 +61,7 @@ function makeDraft(overrides: Partial<GroupSettingsDraft> = {}): GroupSettingsDr
     coordinatorColor: "",
     coordinatorModelSelection: codexSelection,
     workerModelSelection: codexSelection,
+    workerAutoCompactWindow: undefined,
     workerEnvironment: "local",
     maxConcurrentWorkers: 4,
     autoMemoryEnabled: true,
@@ -352,6 +353,47 @@ describe("rebaseGroupSettingsBaseline", () => {
 
 describe("buildGroupConfigureInput", () => {
   const projectId = ProjectId.makeUnsafe("project-1");
+
+  it("saves per-role auto-compact windows", () => {
+    const config: ProjectAgentConfig = {
+      ...baseConfig,
+      coordinatorModelSelection: { ...claudeSelection, options: { autoCompactWindow: "1m" } },
+      workerRouting: { modelSelection: claudeSelection, autoCompactWindow: "400k" },
+    };
+    const draft = buildGroupSettingsDraft({
+      config,
+      projectName: "alpha",
+      defaultModelSelection: null,
+    });
+    expect(draft.workerAutoCompactWindow).toBe("400k");
+    const baseline = buildGroupSettingsBaseline({
+      config,
+      projectName: "alpha",
+      defaultModelSelection: null,
+    });
+    const changed = { ...draft, workerAutoCompactWindow: "200k" as const };
+    expect(groupSettingsDirtySections(changed, baseline.draft).has("general")).toBe(true);
+
+    const input = buildGroupConfigureInput({
+      projectId,
+      requestId: "req",
+      mode: "edit",
+      draft: changed,
+      baseline,
+    });
+    expect(input.coordinatorModelSelection.options).toEqual({ autoCompactWindow: "1m" });
+    expect(input.workerRouting?.autoCompactWindow).toBe("200k");
+
+    // "Default (global)" clears the stored worker window instead of keeping the snapshot's.
+    const cleared = buildGroupConfigureInput({
+      projectId,
+      requestId: "req",
+      mode: "edit",
+      draft: { ...draft, workerAutoCompactWindow: undefined },
+      baseline,
+    });
+    expect(cleared.workerRouting).not.toHaveProperty("autoCompactWindow");
+  });
 
   it("keeps coordinatorModelSelection required and merges workerRouting from the baseline snapshot", () => {
     const input = buildGroupConfigureInput({

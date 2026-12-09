@@ -21,6 +21,7 @@
   // apps/desktop and apps/server sources on purpose and is bundled by bun, so
   // it stays outside the composite project list the way apps/desktop keeps
   // src/cuaFixtures out of its own.
+  // sign-update-artifact.test.ts checks its signatures with the desktop verifier.
   "include": [
     "**/*.ts",
     "../apps/server/src/device/helperSandbox.ts",
@@ -29,6 +30,7 @@
     "../apps/server/src/platform/processTreeController.ts",
     "../apps/server/src/platform/windowsProcessSnapshot.ts",
     "../apps/desktop/src/desktopAppIcon.ts",
+    "../apps/desktop/src/electronUpdaterSecurity.ts",
     "../packages/contracts/src/liveUiUpdate.ts"
   ],
   "exclude": ["computer-use-fixtures"]
