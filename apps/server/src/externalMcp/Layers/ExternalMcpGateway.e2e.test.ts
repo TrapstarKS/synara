@@ -10,7 +10,7 @@ import type {
   OrchestrationThreadShell,
   ServerProviderStatus,
 } from "@synara/contracts";
-import { MessageId, ProjectId, TurnId } from "@synara/contracts";
+import { MessageId, ProjectId, ThreadId, TurnId } from "@synara/contracts";
 import { allowedExternalMcpTools } from "@synara/shared/externalMcpToolAccess";
 import { Effect, Fiber, Layer, Option, Stream } from "effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
@@ -35,6 +35,9 @@ import { ExternalMcpGateway } from "../Services/ExternalMcpGateway.ts";
 import { ExternalMcpService } from "../Services/ExternalMcpService.ts";
 import { ExternalMcpRepositoryLive } from "./ExternalMcpRepository.ts";
 import { ExternalMcpGatewayLive } from "./ExternalMcpGateway.ts";
+import { ServerSecretStore } from "../../auth/Services/ServerSecretStore.ts";
+import { ThreadDiagnosticsQueryLive } from "../../diagnostics/Layers/ThreadDiagnosticsQuery.ts";
+import { OrchestrationEventStoreLive } from "../../persistence/Layers/OrchestrationEventStore.ts";
 import { ExternalMcpServiceLive } from "./ExternalMcpService.ts";
 
 const temporaryDirectories: string[] = [];
@@ -373,6 +376,13 @@ describe("external MCP gateway stdio flow", () => {
       ),
       Layer.provide(projectionTurnsLayer),
       Layer.provide(operationLayer),
+      Layer.provide(
+        Layer.succeed(ServerSecretStore, {
+          getOrCreateRandom: () => Effect.succeed(new Uint8Array(32).fill(3)),
+        } as never),
+      ),
+      Layer.provide(ThreadDiagnosticsQueryLive.pipe(Layer.provide(SqlitePersistenceMemory))),
+      Layer.provide(OrchestrationEventStoreLive.pipe(Layer.provide(SqlitePersistenceMemory))),
       Layer.provide(configLayer),
     );
     const testLayer = Layer.mergeAll(gatewayLayer, serviceLayer, SqlitePersistenceMemory);
@@ -468,6 +478,7 @@ describe("external MCP gateway stdio flow", () => {
           "synara_create_task",
           "synara_wait_for_task",
           "synara_read_task",
+          "synara_thread_digest",
         ]);
         expect(listedTools.map((tool) => tool.name).toSorted()).toEqual(
           allowedExternalMcpTools([
@@ -693,6 +704,46 @@ describe("external MCP gateway stdio flow", () => {
           },
         ]);
 
+        const callDigest = (id: string, digestThreadId: string) =>
+          gateway.handlePost({
+            authorizationHeader: "Bearer syn_mcp_v1_e2e-client-generated-secret",
+            body: {
+              jsonrpc: "2.0",
+              id,
+              method: "tools/call",
+              params: { name: "synara_thread_digest", arguments: { threadId: digestThreadId } },
+            },
+          });
+        const digest = yield* callDigest("digest", threadId);
+        const digestJson = JSON.stringify(digest.body);
+        expect(digestJson).not.toContain("worktreePath");
+        expect(digestJson).not.toContain(worktreesDir);
+        expect(toolPayload(digest.body as Record<string, unknown>)).toMatchObject({
+          untrusted: true,
+          threadId,
+          projectId: PROJECT_ID,
+          blocked: null,
+        });
+
+        const foreignThreadId = "thread-foreign-project";
+        threads.set(foreignThreadId, {
+          ...threads.get(threadId)!,
+          id: ThreadId.makeUnsafe(foreignThreadId),
+          projectId: ProjectId.makeUnsafe("project-not-granted"),
+          title: "Foreign secret title",
+        });
+        details.set(foreignThreadId, {
+          ...details.get(threadId)!,
+          id: ThreadId.makeUnsafe(foreignThreadId),
+          projectId: ProjectId.makeUnsafe("project-not-granted"),
+          title: "Foreign secret title",
+        });
+        const foreignDigestJson = JSON.stringify(
+          (yield* callDigest("digest-foreign", foreignThreadId)).body,
+        );
+        expect(foreignDigestJson).toContain("task_denied");
+        expect(foreignDigestJson).not.toContain("Foreign secret title");
+
         const interruptedWait = yield* gateway
           .handlePost({
             authorizationHeader: "Bearer syn_mcp_v1_e2e-client-generated-secret",
@@ -766,7 +817,7 @@ describe("external MCP gateway stdio flow", () => {
           FROM external_mcp_audit_log
           ORDER BY created_at ASC, audit_id ASC
         `;
-        expect(auditRows).toHaveLength(10);
+        expect(auditRows).toHaveLength(12);
         expect(auditRows.find((row) => row.requestId === "external-e2e-request")).toMatchObject({
           projectId: PROJECT_ID,
           runtimeMode: "approval-required",

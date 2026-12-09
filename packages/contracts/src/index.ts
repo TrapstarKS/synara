@@ -36,6 +36,7 @@ export * from "./agentGateway";
 export * from "./threadCoordination";
 export * from "./externalMcp";
 export * from "./externalMcpPush";
+export * from "./externalMcpRead";
 export * from "./mcp";
 export * from "./mcpConnectors";
 export * from "./hostedWorkspace";
