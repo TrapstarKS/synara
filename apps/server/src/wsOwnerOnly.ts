@@ -19,6 +19,7 @@ import {
 } from "@synara/contracts";
 import { type Duration, Effect, Stream } from "effect";
 
+import { CurrentDesktopUpdateAuthority, isMaintenanceAuthority } from "./desktopUpdateRpc";
 import type {
   ExternalCliSessionScanner,
   ExternalCliSessionSource,
@@ -54,13 +55,20 @@ export const requireOwnerRole: Effect.Effect<void, WsRpcError> = Effect.gen(func
 
 /**
  * Provider updates run package-manager commands on this machine, so only the
- * owner may start one. `peer` is refused until the maintenance grant (UPD-04)
- * exists; the denial uses the RPC's own typed error.
+ * owner may start one, or a `peer` that admission just found holding a live
+ * maintenance grant (UPD-04). The denial uses the RPC's own typed error.
  */
 export const requireOwnerForProviderUpdate = (
   input: ServerProviderUpdateInput,
 ): Effect.Effect<void, ServerProviderUpdateError> =>
-  requireOwnerRole.pipe(
+  Effect.gen(function* () {
+    if (
+      (yield* CurrentWsSessionRole) === "peer" &&
+      isMaintenanceAuthority(yield* CurrentDesktopUpdateAuthority)
+    )
+      return;
+    yield* requireOwnerRole;
+  }).pipe(
     Effect.mapError(
       (error) =>
         new ServerProviderUpdateError({

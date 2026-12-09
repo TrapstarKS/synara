@@ -136,6 +136,20 @@ export function makeCompanionAdmin(
   };
 }
 
+/**
+ * Live maintenance grant check for bridge session `peerId` (UPD-04/UPD-05).
+ * Fails closed: no companion, an error or any answer but `granted: true` is no grant.
+ */
+export function companionMaintenanceGrants(admin: CompanionAdmin) {
+  return (peerId: string): Effect.Effect<boolean> =>
+    Effect.promise(() =>
+      admin.request("GET", `/maintenance-grant?id=${encodeURIComponent(peerId)}`).then(
+        (response) => response.status === 200 && response.data.granted === true,
+        () => false,
+      ),
+    );
+}
+
 const isPeerSummary = Schema.is(PeerSummary);
 
 const text = (value: unknown, max: number) =>

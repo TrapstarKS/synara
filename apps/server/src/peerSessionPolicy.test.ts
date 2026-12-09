@@ -8,6 +8,7 @@ import {
 import { describe, expect, it } from "vitest";
 
 import {
+  isPeerMaintenanceMethod,
   isPeerMethodAllowed,
   PEER_ORCHESTRATION_METHOD_ACCESS,
   PEER_WS_METHOD_ACCESS,
@@ -62,5 +63,21 @@ describe("peerSessionPolicy", () => {
     ]) {
       expect(isPeerMethodAllowed(method), method).toBe(false);
     }
+  });
+
+  it("puts exactly the four maintenance methods in the grant-gated class", () => {
+    const maintenance = [
+      ...Object.values(WS_METHODS),
+      ...Object.values(ORCHESTRATION_WS_METHODS),
+    ].filter(isPeerMaintenanceMethod);
+    expect(maintenance.toSorted()).toEqual(
+      [
+        WS_METHODS.serverGetMaintenanceInventory,
+        WS_METHODS.serverDesktopUpdateStatus,
+        WS_METHODS.serverDesktopUpdate,
+        WS_METHODS.serverUpdateProvider,
+      ].toSorted(),
+    );
+    for (const method of maintenance) expect(isPeerMethodAllowed(method), method).toBe(false);
   });
 });

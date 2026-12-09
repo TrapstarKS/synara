@@ -284,6 +284,35 @@ describe("desktop updater RPC authorization", () => {
     ).toBe("Failure");
   });
 
+  it("admits a peer only with the maintenance authority admission grants", async () => {
+    const handlers = makeDesktopUpdateRpcHandlers(asWork(Effect.succeed(false)));
+    const peer = {
+      role: "peer" as const,
+      attachmentPrincipal: { ownerKind: "session" as const, ownerId: "peer-1" },
+    };
+    expect(desktopUpdateAuthorityForSession("peer-1", "peer")).toBeUndefined();
+    const denied = await Effect.runPromise(
+      provideWsConnectionSession(handlers.status, {
+        ...peer,
+        desktopUpdateAuthority: desktopUpdateAuthorityForSession("peer-1", "peer"),
+      }).pipe(Effect.exit),
+    );
+    expect(denied._tag).toBe("Failure");
+    expect(requestDesktopUpdate).not.toHaveBeenCalled();
+    const authority = desktopUpdateAuthorityForSession("peer-1", "peer", "peer-1");
+    expect(authority).toBe("maintenance:peer-1");
+    expect(
+      (
+        await Effect.runPromise(
+          provideWsConnectionSession(handlers.status, {
+            ...peer,
+            desktopUpdateAuthority: authority,
+          }),
+        )
+      ).supported,
+    ).toBe(true);
+  });
+
   it.each([Effect.succeed(true), Effect.fail(new Error("idleness unavailable"))])(
     "refuses install when work is active or idleness cannot be verified",
     async (readBusy) => {
