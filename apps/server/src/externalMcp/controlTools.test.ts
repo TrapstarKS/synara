@@ -67,6 +67,7 @@ function harness(
     definitions?: AutomationDefinition[];
     revoked?: boolean;
     activeRuns?: ReadonlyArray<AutomationRun>;
+    pushOutbox?: boolean;
   } = {},
 ) {
   const thread = { ...target, ...options.target };
@@ -90,6 +91,27 @@ function harness(
   );
   const remove = vi.fn(() => Effect.void);
   const resolveTarget = vi.fn((selection) => Effect.succeed(selection));
+  // Delivery owner + state; the SQL semantics live in pushOutbox.test.ts.
+  const deliveries = new Map([
+    ["del-own", { integrationId: "one", state: "received" }],
+    ["del-other", { integrationId: "two", state: "received" }],
+  ]);
+  const ackDeliveries = vi.fn(
+    (input: { readonly integrationId: string; readonly deliveryIds: ReadonlyArray<string> }) =>
+      Effect.sync(() => {
+        const result = { acked: 0, alreadyDone: 0, unknown: 0 };
+        for (const id of new Set(input.deliveryIds)) {
+          const row = deliveries.get(id);
+          if (row?.integrationId !== input.integrationId) result.unknown += 1;
+          else if (row.state === "done") result.alreadyDone += 1;
+          else {
+            row.state = "done";
+            result.acked += 1;
+          }
+        }
+        return result;
+      }),
+  );
   const service = {
     list: () => Effect.succeed({ definitions, runs: [] }),
     create,
@@ -159,6 +181,7 @@ function harness(
     },
     automations: service,
     activeAutomationRuns: () => Effect.succeed(options.activeRuns ?? []),
+    ...(options.pushOutbox === false ? {} : { pushOutbox: { ackDeliveries } }),
     resolveTarget,
   });
   const call = async (name: string, args: Record<string, unknown> = {}) => {
@@ -166,7 +189,19 @@ function harness(
     const result = await Effect.runPromise(entry.handler(args, context));
     return { ...result, value: JSON.parse((result.content[0] as { text: string }).text) };
   };
-  return { call, tools, commands, create, update, runNow, remove, resolveTarget, context };
+  return {
+    call,
+    tools,
+    commands,
+    create,
+    update,
+    runNow,
+    remove,
+    resolveTarget,
+    context,
+    deliveries,
+    ackDeliveries,
+  };
 }
 
 describe("external Synara control", () => {
@@ -402,5 +437,46 @@ describe("external Synara control", () => {
       );
     }
     expect(h.update).not.toHaveBeenCalled();
+  });
+  it("ack idempotente: a repeated ack succeeds without changing anything", async () => {
+    const h = harness({ capabilities: ["events:ack"] });
+    const first = await h.call("synara_ack_events", { deliveryIds: ["del-own"] });
+    expect(first.isError).toBeFalsy();
+    expect(first.value).toEqual({ acked: 1, alreadyDone: 0, unknown: 0 });
+    const again = await h.call("synara_ack_events", { deliveryIds: ["del-own"] });
+    expect(again.value).toEqual({ acked: 0, alreadyDone: 1, unknown: 0 });
+    expect(h.ackDeliveries).toHaveBeenLastCalledWith({
+      integrationId: "one",
+      deliveryIds: ["del-own"],
+    });
+    const definition = h.tools.find((entry) => entry.definition.name === "synara_ack_events")!;
+    expect(definition.requiredCapability).toBe("events:ack");
+    expect(definition.definition.annotations).toMatchObject({
+      readOnlyHint: false,
+      idempotentHint: true,
+    });
+  });
+  it("outro destino recusado: another integration's delivery counts as unknown", async () => {
+    const h = harness({ capabilities: ["events:ack"] });
+    const result = await h.call("synara_ack_events", {
+      deliveryIds: ["del-other", "missing"],
+    });
+    expect(result.value).toEqual({ acked: 0, alreadyDone: 0, unknown: 2 });
+    expect(h.deliveries.get("del-other")?.state).toBe("received");
+  });
+  it("sem events:ack recusa, and the input is bounded", async () => {
+    const denied = harness();
+    const result = await denied.call("synara_ack_events", { deliveryIds: ["del-own"] });
+    expect(result.value.error.code).toBe("capability_denied");
+    expect(denied.ackDeliveries).not.toHaveBeenCalled();
+    const h = harness({ capabilities: ["events:ack"] });
+    const tooMany = Array.from({ length: 101 }, (_, index) => `del-${index}`);
+    expect((await h.call("synara_ack_events", { deliveryIds: tooMany })).isError).toBe(true);
+    expect((await h.call("synara_ack_events", { deliveryIds: [] })).isError).toBe(true);
+    expect(h.ackDeliveries).not.toHaveBeenCalled();
+    const unavailable = harness({ capabilities: ["events:ack"], pushOutbox: false });
+    expect(
+      (await unavailable.call("synara_ack_events", { deliveryIds: ["del-own"] })).value.error.code,
+    ).toBe("service_unavailable");
   });
 });

@@ -844,6 +844,28 @@ describe("external MCP gateway stdio flow", () => {
         expect(JSON.stringify(forbidden.body)).toContain("task_denied");
         const unknown = yield* waitWith({ threadId, messageId: "unknown-message" });
         expect(JSON.stringify(unknown.body)).toContain("message_not_found");
+
+        const acker = yield* service.createIntegration({
+          name: "Push acker",
+          projectIds: [PROJECT_ID],
+          capabilities: ["events:ack"],
+          expiresInDays: 30,
+        });
+        const ackerCredential = "syn_mcp_v1_push-acker-secret";
+        yield* service.pair(acker.pairingCode, ackerCredential);
+        const ackList = yield* gateway.handlePost({
+          authorizationHeader: `Bearer ${ackerCredential}`,
+          body: { jsonrpc: "2.0", id: "ack-list", method: "tools/list", params: {} },
+        });
+        const ackTools = (
+          ackList.body as {
+            result: { tools: Array<{ name: string; annotations?: Record<string, unknown> }> };
+          }
+        ).result.tools;
+        expect(ackTools.map((tool) => tool.name)).toEqual(allowedExternalMcpTools(["events:ack"]));
+        expect(
+          ackTools.find((tool) => tool.name === "synara_ack_events")?.annotations,
+        ).toMatchObject({ readOnlyHint: false, idempotentHint: true });
       }).pipe(Effect.provide(testLayer)),
     );
   });
