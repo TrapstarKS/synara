@@ -1345,6 +1345,61 @@ describe("sidebar subagent activity", () => {
   });
 });
 
+describe("attention for failures and usage limits", () => {
+  const failedTurn = {
+    ...completedTurn("2026-08-01T11:00:00.000Z"),
+    state: "error",
+  } as SidebarThreadSummary["latestTurn"];
+
+  it("unseen error requires attention", () => {
+    const unseen = makeThread({ id: "failed", latestTurn: failedTurn });
+    expect(resolveActivityStatusGroup(unseen)).toBe("attention");
+    const sessionError = { ...unseen, session: makeSession("error") };
+    expect(resolveActivityStatusGroup(sessionError)).toBe("attention");
+
+    const seen = { ...sessionError, lastVisitedAt: "2026-08-01T11:05:00.000Z" };
+    expect(resolveActivityStatusGroup(seen)).toBe("seen");
+  });
+
+  it("usage limit requires attention", () => {
+    const recovery = {
+      id: "recovery-1",
+      turnId: "turn-1",
+      resetAt: "2026-08-01T15:00:00.000Z",
+      autoResume: true,
+      provider: "codex",
+      providerInstanceId: "codex",
+      model: "gpt-5",
+      bindingKey: "binding",
+      policyEpoch: 0,
+    } as unknown as NonNullable<SidebarThreadSummary["usageLimitRecovery"]>;
+    const limited = {
+      ...makeThread({
+        id: "limited",
+        latestTurn: completedTurn("2026-08-01T11:00:00.000Z"),
+        lastVisitedAt: "2026-08-01T11:05:00.000Z",
+      }),
+      usageLimitRecovery: recovery,
+    };
+    expect(resolveActivityStatusGroup(limited)).toBe("attention");
+    expect(
+      resolveThreadStatusPill({
+        thread: limited,
+        hasPendingApprovals: false,
+        hasPendingUserInput: false,
+      }),
+    ).toMatchObject({ label: "Usage Limit", resetAt: "2026-08-01T15:00:00.000Z" });
+    expect(tierOf(limited)).toBe("waiting");
+
+    const resuming = {
+      ...limited,
+      usageLimitRecovery: { ...recovery, state: "resuming" as const },
+    };
+    expect(resolveActivityStatusGroup(resuming)).toBe("seen");
+    expect(tierOf(resuming)).toBeNull();
+  });
+});
+
 describe("status and computer grouping", () => {
   const a = makeThread({ id: "a" });
   const b = makeThread({ id: "b" });

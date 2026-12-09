@@ -1,4 +1,4 @@
-import { HostedWorkspaceReadInput } from "./hostedWorkspace";
+import { HostedBotsReadInput, HostedWorkspaceReadInput } from "./hostedWorkspace";
 import {
   AccountSaveInboxRecapInput,
   ListSavedInboxRecapsInput,
@@ -24,6 +24,8 @@ import {
 } from "./projectImport";
 import {
   boundedTrimmedNonEmptyString,
+  EnvironmentId,
+  IsoDateTime,
   NonNegativeInt,
   ProjectId,
   ThreadId,
@@ -61,12 +63,26 @@ import {
   AutomationStreamEvent,
   AutomationUpdateInput,
 } from "./automation";
-import { TodoCreateInput, TodoDeleteInput, TodoStreamEvent, TodoUpdateInput } from "./todo";
-import { ExternalCliSessionListInput } from "./externalCliSession";
+import {
+  TodoCreateInput,
+  TodoDeleteInput,
+  TodoMissionCreateInput,
+  TodoMissionDeleteInput,
+  TodoMissionUpdateInput,
+  TodoStreamEvent,
+  TodoUpdateInput,
+} from "./todo";
+import { ExternalCliSessionImportInput, ExternalCliSessionListInput } from "./externalCliSession";
+import {
+  SecretRequestCancelInput,
+  SecretRequestFulfillInput,
+  SecretRequestStreamEvent,
+} from "./secretRequest";
 import {
   ProjectAgentConfigureInput,
   ProjectAgentLinkProjectInput,
   ProjectAgentUnlinkProjectInput,
+  ProjectAgentMoveThreadToHubInput,
   ProjectAgentExportDocumentsInput,
   ProjectAgentGetOverviewInput,
   ProjectAgentListSummariesInput,
@@ -108,12 +124,14 @@ import {
   MindSearchInput,
   MindSetPinnedInput,
   MindUpdateInput,
+  MindCreateInput,
 } from "./mind";
 import {
   ClientOrchestrationCommand,
   OrchestrationEvent,
   OrchestrationImportThreadInput,
   OrchestrationShellStreamItem,
+  OrchestrationMarkThreadSeenInput,
   OrchestrationSubscribeShellInput,
   OrchestrationSubscribeThreadInput,
   OrchestrationThreadStreamItem,
@@ -315,6 +333,55 @@ export const HostsEnrollmentResult = Schema.Struct({
 });
 export type HostsEnrollmentResult = typeof HostsEnrollmentResult.Type;
 
+// ── Peers (owner-only companion registry brokered by the server) ─────
+// Names stay off `hosts.*`, which belongs to the built-in account remote.
+// No schema here carries a peer token: the server keeps credentials with
+// the companion and returns only what the renderer may display.
+
+const PeerId = boundedTrimmedNonEmptyString(256);
+
+/** How the companion reaches the peer. */
+export const PeerRoute = Schema.Literals(["tailnet", "hub"]);
+export type PeerRoute = typeof PeerRoute.Type;
+
+export const PeerState = Schema.Literals(["online", "offline"]);
+export type PeerState = typeof PeerState.Type;
+
+export const PeerSummary = Schema.Struct({
+  id: PeerId,
+  name: boundedTrimmedNonEmptyString(ACCOUNT_NAME_MAX_LENGTH),
+  /** Operating system the peer reported, when known. */
+  os: Schema.NullOr(boundedTrimmedNonEmptyString(64)),
+  route: PeerRoute,
+  environmentId: Schema.NullOr(EnvironmentId),
+  state: PeerState,
+  lastSeenAt: Schema.NullOr(IsoDateTime),
+});
+export type PeerSummary = typeof PeerSummary.Type;
+
+export const PeersListResult = Schema.Struct({
+  peers: Schema.Array(PeerSummary),
+  /** Set when the list is empty because the companion could not be reached. */
+  unavailableReason: Schema.optional(Schema.Literal("companion-unavailable")),
+});
+export type PeersListResult = typeof PeersListResult.Type;
+
+/** Add a peer from its one-time pairing code or its pairing link. */
+export const PeersAddInput = Schema.Union([
+  Schema.Struct({
+    code: boundedTrimmedNonEmptyString(256),
+    name: Schema.optional(boundedTrimmedNonEmptyString(ACCOUNT_NAME_MAX_LENGTH)),
+  }),
+  Schema.Struct({
+    link: boundedTrimmedNonEmptyString(2048),
+    name: Schema.optional(boundedTrimmedNonEmptyString(ACCOUNT_NAME_MAX_LENGTH)),
+  }),
+]);
+export type PeersAddInput = typeof PeersAddInput.Type;
+
+export const PeersRemoveInput = Schema.Struct({ peerId: PeerId });
+export type PeersRemoveInput = typeof PeersRemoveInput.Type;
+
 // ── Peer Session Scope ───────────────────────────────────────────────
 
 /**
@@ -420,6 +487,7 @@ export const WS_METHODS = {
   serverGetEnvironment: "server.getEnvironment",
   serverDesktopUpdateStatus: "server.desktopUpdateStatus",
   serverDesktopUpdate: "server.desktopUpdate",
+  serverGetMaintenanceInventory: "server.getMaintenanceInventory",
   serverGetSettings: "server.getSettings",
   serverUpdateSettings: "server.updateSettings",
   serverRefreshProviders: "server.refreshProviders",
@@ -429,6 +497,7 @@ export const WS_METHODS = {
   serverRevokeExternalMcpIntegration: "server.revokeExternalMcpIntegration",
   serverRefreshExternalMcpPairing: "server.refreshExternalMcpPairing",
   serverReadHostedWorkspace: "server.readHostedWorkspace",
+  serverReadHostedBots: "server.readHostedBots",
   serverListMcpConnectors: "server.listMcpConnectors",
   serverListMcpConnectorProposals: "server.listMcpConnectorProposals",
   serverResolveMcpConnectorProposal: "server.resolveMcpConnectorProposal",
@@ -531,6 +600,11 @@ export const WS_METHODS = {
   hostsDisconnect: "hosts.disconnect",
   hostsListConnections: "hosts.listConnections",
 
+  // Peers (owner-only companion registry; denied to the `peer` scope)
+  peersList: "peers.list",
+  peersAdd: "peers.add",
+  peersRemove: "peers.remove",
+
   // Automation methods
   automationList: "automation.list",
   automationGetMemory: "automation.getMemory",
@@ -551,6 +625,7 @@ export const WS_METHODS = {
   mindSetPinned: "mind.setPinned",
   mindAffirm: "mind.affirm",
   mindUpdate: "mind.update",
+  mindCreate: "mind.create",
   mindHistory: "mind.history",
   mindProfileGet: "mind.profileGet",
   mindProfileSet: "mind.profileSet",
@@ -559,15 +634,25 @@ export const WS_METHODS = {
   todoCreate: "todo.create",
   todoUpdate: "todo.update",
   todoDelete: "todo.delete",
+  todoMissionCreate: "todo.missionCreate",
+  todoMissionUpdate: "todo.missionUpdate",
+  todoMissionDelete: "todo.missionDelete",
   subscribeTodoEvents: "todo.subscribe",
   // External CLI sessions (metadata only, #101)
   externalCliSessionsList: "externalCliSessions.list",
   subscribeExternalCliSessions: "externalCliSessions.subscribe",
+
+  // Secret requests (the value only travels in fulfill, never in events)
+  secretRequestFulfill: "secretRequest.fulfill",
+  secretRequestCancel: "secretRequest.cancel",
+  subscribeSecretRequestEvents: "secretRequest.subscribe",
+  externalCliSessionsImport: "externalCliSessions.import",
   projectAgentGetOverview: "projectAgent.getOverview",
   projectAgentListSummaries: "projectAgent.listSummaries",
   projectAgentConfigure: "projectAgent.configure",
   projectAgentLinkProject: "projectAgent.linkProject",
   projectAgentUnlinkProject: "projectAgent.unlinkProject",
+  projectAgentMoveThreadToHub: "projectAgent.moveThreadToHub",
   projectAgentStartGoal: "projectAgent.startGoal",
   projectAgentUpdateGoal: "projectAgent.updateGoal",
   projectAgentPauseGoal: "projectAgent.pauseGoal",
@@ -608,6 +693,7 @@ export const WS_METHODS = {
 export const WS_CHANNELS = {
   automationEvent: "automation.event",
   todoEvent: "todo.event",
+  secretRequestEvent: "secretRequest.event",
   gitActionProgress: "git.actionProgress",
   gitWorktreeSetupProgress: "git.worktreeSetupProgress",
   projectProvisionProgress: "project.provisionProgress",
@@ -664,6 +750,7 @@ const WebSocketRequestBody = Schema.Union([
   tagRequestBody(ORCHESTRATION_WS_METHODS.getFullThreadDiff, OrchestrationGetFullThreadDiffInput),
   tagRequestBody(ORCHESTRATION_WS_METHODS.getInlineVisual, OrchestrationGetInlineVisualInput),
   tagRequestBody(ORCHESTRATION_WS_METHODS.replayEvents, OrchestrationReplayEventsInput),
+  tagRequestBody(ORCHESTRATION_WS_METHODS.markThreadSeen, OrchestrationMarkThreadSeenInput),
   tagRequestBody(ORCHESTRATION_WS_METHODS.subscribeShell, OrchestrationSubscribeShellInput),
   tagRequestBody(ORCHESTRATION_WS_METHODS.unsubscribeShell, OrchestrationUnsubscribeShellInput),
   tagRequestBody(ORCHESTRATION_WS_METHODS.subscribeThread, OrchestrationSubscribeThreadInput),
@@ -791,6 +878,7 @@ const WebSocketRequestBody = Schema.Union([
   tagRequestBody(WS_METHODS.serverGetEnvironment, Schema.Struct({})),
   tagRequestBody(WS_METHODS.serverDesktopUpdateStatus, Schema.Struct({})),
   tagRequestBody(WS_METHODS.serverDesktopUpdate, ServerDesktopUpdateInput),
+  tagRequestBody(WS_METHODS.serverGetMaintenanceInventory, Schema.Struct({})),
   tagRequestBody(WS_METHODS.serverGetSettings, Schema.Struct({})),
   tagRequestBody(WS_METHODS.serverUpdateSettings, ServerUpdateSettingsInput),
   tagRequestBody(WS_METHODS.serverRefreshProviders, Schema.Struct({})),
@@ -809,6 +897,12 @@ const WebSocketRequestBody = Schema.Union([
   ]),
   tagRequestBody(WS_METHODS.serverDisconnectMcpConnector, McpConnectorDisconnectInput),
   tagRequestBody(WS_METHODS.serverReadHostedWorkspace, HostedWorkspaceReadInput),
+  Schema.Union([
+    tagRequestBody(WS_METHODS.serverReadHostedBots, HostedBotsReadInput.members[0]),
+    tagRequestBody(WS_METHODS.serverReadHostedBots, HostedBotsReadInput.members[1]),
+    tagRequestBody(WS_METHODS.serverReadHostedBots, HostedBotsReadInput.members[2]),
+    tagRequestBody(WS_METHODS.serverReadHostedBots, HostedBotsReadInput.members[3]),
+  ]),
   tagRequestBody(WS_METHODS.serverGetMcpConnectorSetup, Schema.Struct({})),
   tagRequestBody(WS_METHODS.serverListWorktrees, Schema.Struct({})),
   tagRequestBody(WS_METHODS.serverGetStorageUsage, ServerStorageUsageInput),
@@ -922,6 +1016,7 @@ const WebSocketRequestBody = Schema.Union([
   tagRequestBody(WS_METHODS.mindSetPinned, MindSetPinnedInput),
   tagRequestBody(WS_METHODS.mindAffirm, MindAffirmInput),
   tagRequestBody(WS_METHODS.mindUpdate, MindUpdateInput),
+  tagRequestBody(WS_METHODS.mindCreate, MindCreateInput),
   tagRequestBody(WS_METHODS.mindHistory, MindHistoryInput),
   tagRequestBody(WS_METHODS.mindProfileGet, MindProfileGetInput),
   tagRequestBody(WS_METHODS.mindProfileSet, MindProfileSetInput),
@@ -930,14 +1025,23 @@ const WebSocketRequestBody = Schema.Union([
   tagRequestBody(WS_METHODS.todoCreate, TodoCreateInput),
   tagRequestBody(WS_METHODS.todoUpdate, TodoUpdateInput),
   tagRequestBody(WS_METHODS.todoDelete, TodoDeleteInput),
+  tagRequestBody(WS_METHODS.todoMissionCreate, TodoMissionCreateInput),
+  tagRequestBody(WS_METHODS.todoMissionUpdate, TodoMissionUpdateInput),
+  tagRequestBody(WS_METHODS.todoMissionDelete, TodoMissionDeleteInput),
   tagRequestBody(WS_METHODS.subscribeTodoEvents, Schema.Struct({})),
   tagRequestBody(WS_METHODS.externalCliSessionsList, ExternalCliSessionListInput),
   tagRequestBody(WS_METHODS.subscribeExternalCliSessions, ExternalCliSessionListInput),
+  // Secret request methods
+  tagRequestBody(WS_METHODS.secretRequestFulfill, SecretRequestFulfillInput),
+  tagRequestBody(WS_METHODS.secretRequestCancel, SecretRequestCancelInput),
+  tagRequestBody(WS_METHODS.subscribeSecretRequestEvents, Schema.Struct({})),
+  tagRequestBody(WS_METHODS.externalCliSessionsImport, ExternalCliSessionImportInput),
   tagRequestBody(WS_METHODS.projectAgentGetOverview, ProjectAgentGetOverviewInput),
   tagRequestBody(WS_METHODS.projectAgentListSummaries, ProjectAgentListSummariesInput),
   tagRequestBody(WS_METHODS.projectAgentConfigure, ProjectAgentConfigureInput),
   tagRequestBody(WS_METHODS.projectAgentLinkProject, ProjectAgentLinkProjectInput),
   tagRequestBody(WS_METHODS.projectAgentUnlinkProject, ProjectAgentUnlinkProjectInput),
+  tagRequestBody(WS_METHODS.projectAgentMoveThreadToHub, ProjectAgentMoveThreadToHubInput),
   tagRequestBody(WS_METHODS.projectAgentStartGoal, ProjectAgentStartGoalInput),
   tagRequestBody(WS_METHODS.projectAgentUpdateGoal, ProjectAgentUpdateGoalInput),
   tagRequestBody(WS_METHODS.projectAgentPauseGoal, ProjectAgentGoalControlInput),
@@ -1014,6 +1118,7 @@ export interface WsPushPayloadByChannel {
   readonly [WS_CHANNELS.serverSettingsUpdated]: typeof ServerSettingsUpdatedPayload.Type;
   readonly [WS_CHANNELS.automationEvent]: typeof AutomationStreamEvent.Type;
   readonly [WS_CHANNELS.todoEvent]: typeof TodoStreamEvent.Type;
+  readonly [WS_CHANNELS.secretRequestEvent]: typeof SecretRequestStreamEvent.Type;
   readonly [WS_CHANNELS.projectAgentEvent]: typeof ProjectAgentStreamEvent.Type;
   readonly [WS_CHANNELS.gitActionProgress]: typeof GitActionProgressEvent.Type;
   readonly [WS_CHANNELS.gitWorktreeSetupProgress]: typeof GitWorktreeSetupProgressEvent.Type;
@@ -1067,6 +1172,10 @@ export const WsPushAutomationEvent = makeWsPushSchema(
   AutomationStreamEvent,
 );
 export const WsPushTodoEvent = makeWsPushSchema(WS_CHANNELS.todoEvent, TodoStreamEvent);
+export const WsPushSecretRequestEvent = makeWsPushSchema(
+  WS_CHANNELS.secretRequestEvent,
+  SecretRequestStreamEvent,
+);
 export const WsPushProjectAgentEvent = makeWsPushSchema(
   WS_CHANNELS.projectAgentEvent,
   ProjectAgentStreamEvent,
@@ -1115,6 +1224,7 @@ export const WsPushChannelSchema = Schema.Literals([
   WS_CHANNELS.serverSettingsUpdated,
   WS_CHANNELS.automationEvent,
   WS_CHANNELS.todoEvent,
+  WS_CHANNELS.secretRequestEvent,
   WS_CHANNELS.projectAgentEvent,
   WS_CHANNELS.terminalEvent,
   WS_CHANNELS.projectDevServerEvent,
@@ -1135,6 +1245,7 @@ export const WsPush = Schema.Union([
   WsPushServerSettingsUpdated,
   WsPushAutomationEvent,
   WsPushTodoEvent,
+  WsPushSecretRequestEvent,
   WsPushProjectAgentEvent,
   WsPushGitActionProgress,
   WsPushGitWorktreeSetupProgress,

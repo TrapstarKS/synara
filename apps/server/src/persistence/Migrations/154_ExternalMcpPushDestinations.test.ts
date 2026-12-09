@@ -13,7 +13,7 @@ import migration from "./154_ExternalMcpPushDestinations.ts";
 it.effect("adds push destinations without touching existing data and replays safely", () =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    yield* runMigrations({ toMigrationInclusive: 168 });
+    yield* runMigrations({ toMigrationInclusive: 171 });
     yield* sql`INSERT INTO orchestration_consumer_state (consumer_name, last_acked_sequence,
         created_at, updated_at) VALUES ('external-mcp-push.v1:d1', 7, 'c0', 'u0')`;
     const existing = sql`SELECT * FROM orchestration_consumer_state ORDER BY consumer_name`;

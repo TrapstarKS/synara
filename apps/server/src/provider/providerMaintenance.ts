@@ -252,7 +252,8 @@ function makeNpmGlobalProviderMaintenanceCapabilities(
       ...(globalPrefix ? ["--prefix", globalPrefix] : []),
       `${definition.npmPackageName}@latest`,
     ],
-    updateLockKey: "npm-global",
+    // One lock per install tree: sibling instances sharing a prefix run in series.
+    updateLockKey: globalPrefix ? `npm-global:${globalPrefix}` : "npm-global",
     ...(pathPrepend === undefined ? {} : { updatePathPrepend: pathPrepend }),
   });
 }

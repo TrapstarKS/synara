@@ -13,7 +13,7 @@ import migration from "./163_ExternalMcpPushOutbox.ts";
 it.effect("adds the push outbox with dedupe, state check and safe replay", () =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    yield* runMigrations({ toMigrationInclusive: 173 });
+    yield* runMigrations({ toMigrationInclusive: 179 });
     yield* sql`INSERT INTO external_mcp_push_destinations (destination_id, integration_id,
         project_ids_json, origin_filter, status, created_at, updated_at, secret_ref)
       VALUES ('d1', 'i1', '["p1"]', 'own-threads', 'active', 'c0', 'u0', 'keychain:d1')`;

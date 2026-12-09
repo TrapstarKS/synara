@@ -22,8 +22,8 @@ const MUTATIONS = [
 const WRITES = ["synara_ack_events"];
 
 describe("externalMcpToolAccess", () => {
-  it("covers the 21 external tools with valid capabilities and a positive version", () => {
-    expect(Object.keys(EXTERNAL_MCP_TOOL_ACCESS)).toHaveLength(21);
+  it("covers the 23 external tools with valid capabilities and a positive version", () => {
+    expect(Object.keys(EXTERNAL_MCP_TOOL_ACCESS)).toHaveLength(23);
     for (const entry of Object.values(EXTERNAL_MCP_TOOL_ACCESS)) {
       expect(ExternalMcpCapability.literals).toContain(entry.capability);
     }
@@ -39,7 +39,7 @@ describe("externalMcpToolAccess", () => {
     expect(reads.filter((name) => MUTATIONS.includes(name))).toEqual([]);
     for (const name of WRITES) expect(externalMcpToolAccess(name)).toBe("write");
     expect(reads.filter((name) => WRITES.includes(name))).toEqual([]);
-    expect(reads).toHaveLength(21 - MUTATIONS.length - WRITES.length);
+    expect(reads).toHaveLength(23 - MUTATIONS.length - WRITES.length);
   });
 
   it("treats unknown tools as off", () => {

@@ -1,5 +1,11 @@
-import { HostedWorkspaceReadInput, HostedWorkspaceOverview } from "./hostedWorkspace";
 import {
+  HostedBotsReadInput,
+  HostedBotsReadResult,
+  HostedWorkspaceReadInput,
+  HostedWorkspaceOverview,
+} from "./hostedWorkspace";
+import {
+  MaintenanceInventory,
   ServerDesktopUpdateInput,
   ServerDesktopUpdateResult,
   ServerDesktopUpdateStatus,
@@ -87,18 +93,31 @@ import {
   TodoCreateInput,
   TodoDeleteInput,
   TodoListResult,
+  TodoMission,
+  TodoMissionCreateInput,
+  TodoMissionDeleteInput,
+  TodoMissionUpdateInput,
   TodoStreamEvent,
   TodoUpdateInput,
 } from "./todo";
 import {
+  ExternalCliSessionImportInput,
   ExternalCliSessionListInput,
   ExternalCliSessionListResult,
   ExternalCliSessionStreamEvent,
 } from "./externalCliSession";
+import { ImportProjectResult } from "./projectImport";
+import {
+  SecretRequestCancelInput,
+  SecretRequestFulfillInput,
+  SecretRequestStreamEvent,
+} from "./secretRequest";
 import {
   ProjectAgentConfigureInput,
   ProjectAgentLinkProjectInput,
   ProjectAgentUnlinkProjectInput,
+  ProjectAgentMoveThreadToHubInput,
+  ProjectAgentMoveThreadToHubResult,
   ProjectAgentExportDocumentsInput,
   ProjectAgentExportDocumentsResult,
   ProjectAgentGetOverviewInput,
@@ -478,12 +497,18 @@ import {
   MindSearchResult,
   MindSetPinnedInput,
   MindUpdateInput,
+  MindCreateInput,
+  MindCreateResult,
 } from "./mind";
 import {
   HostsEnrollmentResult,
   HostsHostInput,
   HostsRevokeDeviceInput,
   HostsUpdateInput,
+  PeersAddInput,
+  PeersListResult,
+  PeersRemoveInput,
+  PeerSummary,
   WS_METHODS,
 } from "./ws";
 import { LinkDeviceApproveRequest } from "./hostAuth";
@@ -674,6 +699,12 @@ export const WsOrchestrationPrepareQuitResumeRpc = Rpc.make(
     error: WsRpcError,
   },
 );
+
+export const WsOrchestrationMarkThreadSeenRpc = Rpc.make(ORCHESTRATION_WS_METHODS.markThreadSeen, {
+  payload: OrchestrationRpcSchemas.markThreadSeen.input,
+  success: OrchestrationRpcSchemas.markThreadSeen.output,
+  error: WsRpcError,
+});
 
 export const WsOrchestrationSubscribeShellRpc = Rpc.make(ORCHESTRATION_WS_METHODS.subscribeShell, {
   payload: OrchestrationRpcSchemas.subscribeShell.input,
@@ -1527,6 +1558,15 @@ export const WsServerDesktopUpdateRpc = Rpc.make(WS_METHODS.serverDesktopUpdate,
   error: WsRpcError,
 });
 
+export const WsServerGetMaintenanceInventoryRpc = Rpc.make(
+  WS_METHODS.serverGetMaintenanceInventory,
+  {
+    payload: Schema.Struct({}),
+    success: MaintenanceInventory,
+    error: WsRpcError,
+  },
+);
+
 export const WsServerGetSettingsRpc = Rpc.make(WS_METHODS.serverGetSettings, {
   payload: Schema.Struct({}),
   success: ServerGetSettingsResult,
@@ -1596,6 +1636,12 @@ export const WsServerListMcpConnectorsRpc = Rpc.make(WS_METHODS.serverListMcpCon
 export const WsServerReadHostedWorkspaceRpc = Rpc.make(WS_METHODS.serverReadHostedWorkspace, {
   payload: HostedWorkspaceReadInput,
   success: HostedWorkspaceOverview,
+  error: WsRpcError,
+});
+
+export const WsServerReadHostedBotsRpc = Rpc.make(WS_METHODS.serverReadHostedBots, {
+  payload: HostedBotsReadInput,
+  success: HostedBotsReadResult,
   error: WsRpcError,
 });
 
@@ -2290,6 +2336,31 @@ export const WsTodoDeleteRpc = Rpc.make(WS_METHODS.todoDelete, {
   error: WsRpcError,
 });
 
+export const WsTodoMissionCreateRpc = Rpc.make(WS_METHODS.todoMissionCreate, {
+  payload: TodoMissionCreateInput,
+  success: TodoMission,
+  error: WsRpcError,
+});
+
+export const WsTodoMissionUpdateRpc = Rpc.make(WS_METHODS.todoMissionUpdate, {
+  payload: TodoMissionUpdateInput,
+  success: TodoMission,
+  error: WsRpcError,
+});
+
+export const WsTodoMissionDeleteRpc = Rpc.make(WS_METHODS.todoMissionDelete, {
+  payload: TodoMissionDeleteInput,
+  success: Schema.Void,
+  error: WsRpcError,
+});
+
+// Kept out of WsFeatureRpcGroup until the server implements the handlers (FEAT-18).
+export const WsTodoMissionRpcGroup = RpcGroup.make(
+  WsTodoMissionCreateRpc,
+  WsTodoMissionUpdateRpc,
+  WsTodoMissionDeleteRpc,
+);
+
 export const WsMindSetPinnedRpc = Rpc.make(WS_METHODS.mindSetPinned, {
   payload: MindSetPinnedInput,
   success: MindMemory,
@@ -2305,6 +2376,12 @@ export const WsMindAffirmRpc = Rpc.make(WS_METHODS.mindAffirm, {
 export const WsMindUpdateRpc = Rpc.make(WS_METHODS.mindUpdate, {
   payload: MindUpdateInput,
   success: MindMemory,
+  error: WsRpcError,
+});
+
+export const WsMindCreateRpc = Rpc.make(WS_METHODS.mindCreate, {
+  payload: MindCreateInput,
+  success: MindCreateResult,
   error: WsRpcError,
 });
 
@@ -2345,10 +2422,58 @@ export const WsSubscribeExternalCliSessionsRpc = Rpc.make(WS_METHODS.subscribeEx
   stream: true,
 });
 
-// Kept out of WsFeatureRpcGroup until the server implements the handlers (FEAT-28).
+// Served via WsSecretRequestRpcGroup (below), owner-only on the server.
+export const WsSecretRequestFulfillRpc = Rpc.make(WS_METHODS.secretRequestFulfill, {
+  payload: SecretRequestFulfillInput,
+  success: Schema.Void,
+  error: WsRpcError,
+});
+
+export const WsSecretRequestCancelRpc = Rpc.make(WS_METHODS.secretRequestCancel, {
+  payload: SecretRequestCancelInput,
+  success: Schema.Void,
+  error: WsRpcError,
+});
+
+export const WsSubscribeSecretRequestEventsRpc = Rpc.make(WS_METHODS.subscribeSecretRequestEvents, {
+  payload: Schema.Struct({}),
+  success: SecretRequestStreamEvent,
+  error: WsRpcError,
+  stream: true,
+});
+
+export const WsExternalCliSessionsImportRpc = Rpc.make(WS_METHODS.externalCliSessionsImport, {
+  payload: ExternalCliSessionImportInput,
+  success: ImportProjectResult,
+  error: WsRpcError,
+});
+
+export const WsPeersListRpc = Rpc.make(WS_METHODS.peersList, {
+  payload: Schema.Struct({}),
+  success: PeersListResult,
+  error: WsRpcError,
+});
+
+export const WsPeersAddRpc = Rpc.make(WS_METHODS.peersAdd, {
+  payload: PeersAddInput,
+  success: PeerSummary,
+  error: WsRpcError,
+});
+
+export const WsPeersRemoveRpc = Rpc.make(WS_METHODS.peersRemove, {
+  payload: PeersRemoveInput,
+  success: Schema.Void,
+  error: WsRpcError,
+});
+
+// Kept out of WsFeatureRpcGroup until the server implements the handlers (DEV-34).
+export const WsPeersRpcGroup = RpcGroup.make(WsPeersListRpc, WsPeersAddRpc, WsPeersRemoveRpc);
+
+// Served beside WsFeatureRpcGroup through the admitted group in apps/server/src/wsRpc.ts.
 export const WsExternalCliSessionRpcGroup = RpcGroup.make(
   WsExternalCliSessionsListRpc,
   WsSubscribeExternalCliSessionsRpc,
+  WsExternalCliSessionsImportRpc,
 );
 
 export const WsProjectAgentGetOverviewRpc = Rpc.make(WS_METHODS.projectAgentGetOverview, {
@@ -2374,6 +2499,11 @@ export const WsProjectAgentLinkProjectRpc = Rpc.make(WS_METHODS.projectAgentLink
 export const WsProjectAgentUnlinkProjectRpc = Rpc.make(WS_METHODS.projectAgentUnlinkProject, {
   payload: ProjectAgentUnlinkProjectInput,
   success: ProjectAgentOverview,
+  error: WsRpcError,
+});
+export const WsProjectAgentMoveThreadToHubRpc = Rpc.make(WS_METHODS.projectAgentMoveThreadToHub, {
+  payload: ProjectAgentMoveThreadToHubInput,
+  success: ProjectAgentMoveThreadToHubResult,
   error: WsRpcError,
 });
 export const WsProjectAgentPauseGroupRpc = Rpc.make(WS_METHODS.projectAgentPauseGroup, {
@@ -2599,6 +2729,7 @@ const WsOrchestrationFeatureRpcGroup = RpcGroup.make(
   WsOrchestrationListProviderDeliveryBlockersRpc,
   WsOrchestrationReconcileProviderDeliveryRpc,
   WsOrchestrationPrepareQuitResumeRpc,
+  WsOrchestrationMarkThreadSeenRpc,
   WsOrchestrationSubscribeShellRpc,
   WsOrchestrationUnsubscribeShellRpc,
   WsOrchestrationSubscribeThreadRpc,
@@ -2685,6 +2816,7 @@ const WsServerProviderFeatureRpcGroup = RpcGroup.make(
   WsServerGetEnvironmentRpc,
   WsServerDesktopUpdateStatusRpc,
   WsServerDesktopUpdateRpc,
+  WsServerGetMaintenanceInventoryRpc,
   WsServerGetSettingsRpc,
   WsServerUpdateSettingsRpc,
   WsServerRefreshProvidersRpc,
@@ -2694,6 +2826,7 @@ const WsServerProviderFeatureRpcGroup = RpcGroup.make(
   WsServerRevokeExternalMcpIntegrationRpc,
   WsServerRefreshExternalMcpPairingRpc,
   WsServerReadHostedWorkspaceRpc,
+  WsServerReadHostedBotsRpc,
   WsServerListMcpConnectorsRpc,
   WsServerListMcpConnectorProposalsRpc,
   WsServerResolveMcpConnectorProposalRpc,
@@ -2767,6 +2900,7 @@ const WsAutomationMindFeatureRpcGroup = RpcGroup.make(
   WsMindSetPinnedRpc,
   WsMindAffirmRpc,
   WsMindUpdateRpc,
+  WsMindCreateRpc,
   WsMindHistoryRpc,
   WsMindProfileGetRpc,
   WsMindProfileSetRpc,
@@ -2826,6 +2960,7 @@ export const WsProjectAgentRpcGroup = RpcGroup.make(
   WsProjectAgentConfigureRpc,
   WsProjectAgentLinkProjectRpc,
   WsProjectAgentUnlinkProjectRpc,
+  WsProjectAgentMoveThreadToHubRpc,
   WsProjectAgentPauseGroupRpc,
   WsProjectAgentResumeGroupRpc,
   WsProjectAgentArchiveGroupRpc,
@@ -2859,6 +2994,14 @@ export const WsProjectAgentRpcGroup = RpcGroup.make(
   WsProjectAgentLibraryStatusRpc,
   WsProjectAgentResolveWorkerRpc,
   WsSubscribeProjectAgentEventsRpc,
+);
+
+// Secret-request RPCs (#144). Fulfill is the only message that carries a
+// secret value; the server serves this group to the owner role only.
+export const WsSecretRequestRpcGroup = RpcGroup.make(
+  WsSecretRequestFulfillRpc,
+  WsSecretRequestCancelRpc,
+  WsSubscribeSecretRequestEventsRpc,
 );
 
 export type WsFeatureRpc =

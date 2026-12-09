@@ -16,6 +16,11 @@ export const EXTERNAL_READ_MAX_CURSOR_CHARS = 1_024;
 export const EXTERNAL_DIGEST_MAX_TITLE_CHARS = 240;
 export const EXTERNAL_DIGEST_MAX_LAST_ERROR_CHARS = 300;
 export const EXTERNAL_DIGEST_MAX_TURNS = 10;
+export const EXTERNAL_DIGEST_MAX_ORIGINAL_REQUEST_CHARS = 2_000;
+export const EXTERNAL_DIGEST_MAX_OWNER_INTERVENTIONS = 10;
+export const EXTERNAL_DIGEST_MAX_OWNER_INTERVENTION_CHARS = 300;
+export const EXTERNAL_DIGEST_MAX_PENDING_QUESTION_CHARS = 500;
+export const EXTERNAL_DIGEST_MAX_PENDING_OPTIONS = 10;
 export const EXTERNAL_ACTIVITY_MAX_SUMMARY_CHARS = 200;
 export const EXTERNAL_ACTIVITY_MAX_LIMIT = 100;
 export const EXTERNAL_CHANGES_MAX_LIMIT = 200;
@@ -43,6 +48,24 @@ export const ExternalThreadDigestTurn = Schema.Struct({
 });
 export type ExternalThreadDigestTurn = typeof ExternalThreadDigestTurn.Type;
 
+// An owner intervention is a message or a Stop the owner sent directly in
+// Synara; messages dispatched by integrations or agents are excluded.
+export const ExternalThreadDigestOwnerIntervention = Schema.Struct({
+  kind: Schema.Literals(["message", "stop"]),
+  text: boundedText(EXTERNAL_DIGEST_MAX_OWNER_INTERVENTION_CHARS),
+  createdAt: IsoDateTime,
+});
+export type ExternalThreadDigestOwnerIntervention =
+  typeof ExternalThreadDigestOwnerIntervention.Type;
+
+export const ExternalThreadDigestPendingQuestion = Schema.Struct({
+  text: boundedText(EXTERNAL_DIGEST_MAX_PENDING_QUESTION_CHARS),
+  options: Schema.Array(boundedText(EXTERNAL_ACTIVITY_MAX_SUMMARY_CHARS)).check(
+    Schema.isMaxLength(EXTERNAL_DIGEST_MAX_PENDING_OPTIONS),
+  ),
+});
+export type ExternalThreadDigestPendingQuestion = typeof ExternalThreadDigestPendingQuestion.Type;
+
 export const ExternalThreadDigestResult = Schema.Struct({
   untrusted: Untrusted,
   threadId: ThreadId,
@@ -54,6 +77,11 @@ export const ExternalThreadDigestResult = Schema.Struct({
     Schema.isMaxLength(EXTERNAL_DIGEST_MAX_TURNS),
   ),
   lastError: Schema.NullOr(boundedText(EXTERNAL_DIGEST_MAX_LAST_ERROR_CHARS)),
+  originalRequest: Schema.NullOr(boundedText(EXTERNAL_DIGEST_MAX_ORIGINAL_REQUEST_CHARS)),
+  ownerInterventions: Schema.Array(ExternalThreadDigestOwnerIntervention).check(
+    Schema.isMaxLength(EXTERNAL_DIGEST_MAX_OWNER_INTERVENTIONS),
+  ),
+  pendingQuestion: Schema.NullOr(ExternalThreadDigestPendingQuestion),
   updatedAt: IsoDateTime,
 });
 export type ExternalThreadDigestResult = typeof ExternalThreadDigestResult.Type;

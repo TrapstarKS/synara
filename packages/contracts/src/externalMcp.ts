@@ -186,3 +186,110 @@ export const ExternalMcpWaitTaskInput = Schema.Struct({
   )
   .annotate({ parseOptions: { onExcessProperty: "error" } });
 export type ExternalMcpWaitTaskInput = typeof ExternalMcpWaitTaskInput.Type;
+
+// Signed `chat.agentes/caller` statement (ADR 0181, addendum of 2026-11-16).
+// Extra claims are accepted on purpose: newer agentes.chat builds may add
+// fields, and rejecting them would refuse every real statement.
+export const ExternalMcpCallerClaims = Schema.Struct({
+  iss: TrimmedNonEmptyString,
+  aud: TrimmedNonEmptyString,
+  org: TrimmedNonEmptyString,
+  agent: TrimmedNonEmptyString,
+  run: Schema.optional(TrimmedNonEmptyString),
+  conn: TrimmedNonEmptyString,
+  user: Schema.optional(TrimmedNonEmptyString),
+  iat: Schema.Int,
+  exp: Schema.Int,
+  jti: TrimmedNonEmptyString,
+  brain: Schema.optional(TrimmedNonEmptyString),
+  provider: Schema.optional(TrimmedNonEmptyString),
+  channel: Schema.optional(TrimmedNonEmptyString),
+  thread: Schema.optional(TrimmedNonEmptyString),
+});
+export type ExternalMcpCallerClaims = typeof ExternalMcpCallerClaims.Type;
+
+export const ExternalMcpCallerIdentityConfig = Schema.Struct({
+  required: Schema.Boolean,
+  issuer: TrimmedNonEmptyString,
+  audience: TrimmedNonEmptyString,
+  // The agentes.chat workspace (`orgId` saved by the desktop on connect).
+  org: TrimmedNonEmptyString,
+}).annotate({ parseOptions: { onExcessProperty: "error" } });
+export type ExternalMcpCallerIdentityConfig = typeof ExternalMcpCallerIdentityConfig.Type;
+
+export const ExternalMcpBotWriteGrant = Schema.Struct({
+  state: Schema.Literals(["off", "on"]),
+  expiresAt: Schema.NullOr(IsoDateTime),
+}).annotate({ parseOptions: { onExcessProperty: "error" } });
+export type ExternalMcpBotWriteGrant = typeof ExternalMcpBotWriteGrant.Type;
+
+export const ExternalMcpBotWriteGrants = Schema.Struct({
+  tasks: ExternalMcpBotWriteGrant,
+  interrupt: ExternalMcpBotWriteGrant,
+  automations: ExternalMcpBotWriteGrant,
+  memory: ExternalMcpBotWriteGrant,
+}).annotate({ parseOptions: { onExcessProperty: "error" } });
+export type ExternalMcpBotWriteGrants = typeof ExternalMcpBotWriteGrants.Type;
+
+export const ExternalMcpBotBindingId = TrimmedNonEmptyString;
+export type ExternalMcpBotBindingId = typeof ExternalMcpBotBindingId.Type;
+
+export const ExternalMcpBotBindingDefaults = Schema.Struct({
+  provider: Schema.optional(ProviderKind),
+  instanceId: Schema.optional(ProviderInstanceId),
+  model: Schema.optional(TrimmedNonEmptyString),
+  options: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
+  environment: Schema.optional(Schema.Literals(["local", "worktree"])),
+  runtimeMode: Schema.optional(RuntimeMode),
+}).annotate({ parseOptions: { onExcessProperty: "error" } });
+export type ExternalMcpBotBindingDefaults = typeof ExternalMcpBotBindingDefaults.Type;
+
+const ThreadTitleTemplate = TrimmedNonEmptyString.check(Schema.isMaxLength(120)).check(
+  Schema.makeFilter((template) => template.includes("{key}"), {
+    message: "threadTitleTemplate must contain {key}.",
+  }),
+);
+
+// Fields an owner edits; the stored binding adds ids and timestamps.
+const botBindingEditableFields = {
+  integrationId: ExternalMcpIntegrationId,
+  callerOrg: TrimmedNonEmptyString,
+  callerAgentId: TrimmedNonEmptyString,
+  agentLabel: TrimmedNonEmptyString.check(Schema.isMaxLength(80)),
+  projectId: ProjectId,
+  capabilities: Schema.Array(ExternalMcpCapability).check(Schema.isMaxLength(16)),
+  writeGrants: ExternalMcpBotWriteGrants,
+  runtimeCeiling: RuntimeMode,
+  envCeiling: Schema.Literals(["local", "worktree"]),
+  defaults: ExternalMcpBotBindingDefaults,
+  threadTitleTemplate: ThreadTitleTemplate,
+  docPaths: Schema.Array(TrimmedNonEmptyString.check(Schema.isMaxLength(240))).check(
+    Schema.isMaxLength(20),
+  ),
+  ownerNotes: Schema.String.check(Schema.isMaxLength(4096)),
+};
+
+export const ExternalMcpBotBinding = Schema.Struct({
+  bindingId: ExternalMcpBotBindingId,
+  ...botBindingEditableFields,
+  createdAt: IsoDateTime,
+  updatedAt: IsoDateTime,
+});
+export type ExternalMcpBotBinding = typeof ExternalMcpBotBinding.Type;
+
+// Without bindingId the server creates a binding; with it, it replaces that one.
+export const ExternalMcpUpsertBotBindingInput = Schema.Struct({
+  bindingId: Schema.optional(ExternalMcpBotBindingId),
+  ...botBindingEditableFields,
+}).annotate({ parseOptions: { onExcessProperty: "error" } });
+export type ExternalMcpUpsertBotBindingInput = typeof ExternalMcpUpsertBotBindingInput.Type;
+
+export const ExternalMcpRemoveBotBindingInput = Schema.Struct({
+  bindingId: ExternalMcpBotBindingId,
+}).annotate({ parseOptions: { onExcessProperty: "error" } });
+export type ExternalMcpRemoveBotBindingInput = typeof ExternalMcpRemoveBotBindingInput.Type;
+
+export const ExternalMcpListBotBindingsInput = Schema.Struct({
+  integrationId: Schema.optional(ExternalMcpIntegrationId),
+}).annotate({ parseOptions: { onExcessProperty: "error" } });
+export type ExternalMcpListBotBindingsInput = typeof ExternalMcpListBotBindingsInput.Type;

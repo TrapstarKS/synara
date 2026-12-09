@@ -1,30 +1,61 @@
 // FILE: UsageLimitRecoverySetting.tsx
-// Purpose: Opt into host-owned usage-limit recovery without changing another computer's policy.
+// Purpose: Server-owned recovery toggles: resume after usage limits and continue threads after a
+//          server restart. Both change this computer's policy, never another computer's.
 
-import { useUsageLimitRecoverySetting } from "~/hooks/useUsageLimitRecoverySetting";
+import {
+  type ServerBooleanSettingState,
+  useContinueThreadsAfterRestartSetting,
+  useUsageLimitRecoverySetting,
+} from "~/hooks/useUsageLimitRecoverySetting";
 import { useTranslation } from "~/i18n";
 import { Switch } from "../ui/switch";
 import { SettingsRow } from "./SettingsPanelPrimitives";
 
-export function UsageLimitRecoverySetting() {
+function ServerBooleanSettingRow(props: {
+  readonly id: string;
+  readonly title: string;
+  readonly description: string;
+  readonly setting: ServerBooleanSettingState;
+}) {
   const { t } = useTranslation();
-  const recoverySetting = useUsageLimitRecoverySetting();
-
-  if (!recoverySetting.supported) return null;
+  const { setting } = props;
+  if (!setting.supported) return null;
 
   return (
     <SettingsRow
+      id={props.id}
+      title={props.title}
+      description={props.description}
+      control={
+        <Switch
+          checked={setting.enabled}
+          disabled={!setting.ready}
+          onCheckedChange={(checked) => void setting.setEnabled(Boolean(checked))}
+          aria-label={t(props.title)}
+        />
+      }
+    />
+  );
+}
+
+export function UsageLimitRecoverySetting() {
+  return (
+    <ServerBooleanSettingRow
       id="setting-resume-after-usage-limits"
       title="settings:resumeAfterUsageLimits"
       description="settings:resumeAfterUsageLimitsDescription"
-      control={
-        <Switch
-          checked={recoverySetting.enabled}
-          disabled={!recoverySetting.ready}
-          onCheckedChange={(checked) => void recoverySetting.setEnabled(Boolean(checked))}
-          aria-label={t("settings:resumeAfterUsageLimits")}
-        />
-      }
+      setting={useUsageLimitRecoverySetting()}
+    />
+  );
+}
+
+export function ContinueThreadsAfterRestartSetting() {
+  return (
+    <ServerBooleanSettingRow
+      id="setting-continue-threads-after-restart"
+      title="settings:continueThreadsAfterRestart"
+      description="settings:continueThreadsAfterRestartDescription"
+      setting={useContinueThreadsAfterRestartSetting()}
     />
   );
 }

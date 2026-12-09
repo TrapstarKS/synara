@@ -2,6 +2,7 @@ import * as FS from "node:fs/promises";
 import * as Path from "node:path";
 import * as OS from "node:os";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { EXTERNAL_MCP_TOOL_POLICY_VERSION } from "@synara/shared/externalMcpToolAccess";
 import { HostedSynaraConnection } from "./hostedSynaraConnection";
 
 const origin = "https://workspace.example";
@@ -13,7 +14,13 @@ afterEach(async () => {
 });
 
 async function harness(
-  options: { unavailable?: boolean; savedOrigin?: string; ambiguous?: boolean } = {},
+  options: {
+    unavailable?: boolean;
+    savedOrigin?: string;
+    ambiguous?: boolean;
+    tools?: unknown[];
+    projects?: Array<{ id: string; title: string }>;
+  } = {},
 ) {
   const root = await FS.mkdtemp(Path.join(OS.tmpdir(), "synara-hosted-link-"));
   roots.push(root);
@@ -28,6 +35,7 @@ async function harness(
       return { revoked: true };
     }
     if (path.endsWith("/pair")) return { integrationId: "mcp_int_test", expiresAt };
+    if (path.endsWith("/projects")) return options.projects ?? [{ id: "project-a", title: "A" }];
     if (input) {
       const integrationId = integrations.length
         ? `mcp_int_test_${integrations.length}`
@@ -50,11 +58,12 @@ async function harness(
       return Response.json({
         tools: options.unavailable
           ? []
-          : [
+          : (options.tools ?? [
               { name: "synara_overview", readOnlyHint: true, label: "Overview" },
+              { name: "synara_create_task", readOnlyHint: false, sensitive: true, label: "Create" },
               { name: "synara_send_message", readOnlyHint: false, sensitive: true, label: "Send" },
               { name: "untrusted_other_tool", readOnlyHint: true, label: "Other" },
-            ],
+            ]),
       });
     if (init?.method === "DELETE") {
       const index = servers.findIndex((server) => path.endsWith(`/${server.id}`));
@@ -89,11 +98,26 @@ async function harness(
   return { connection, local, hosted, endpoint, file, servers, integrations };
 }
 
+/** Rewrites the saved file as one written before policy versions existed. */
+async function makeLegacy(file: string) {
+  const { policyVersion, ...legacy } = JSON.parse(await FS.readFile(file, "utf8"));
+  expect(policyVersion).toBe(EXTERNAL_MCP_TOOL_POLICY_VERSION);
+  await FS.writeFile(file, JSON.stringify(legacy));
+}
+
 describe("HostedSynaraConnection", () => {
   it("registers one scoped credential without storing or returning it and keeps sensitive tools gated", async () => {
     const h = await harness();
     const state = await h.connection.connect({ url: origin });
     expect(state.status).toBe("connected");
+    const integration = h.local.mock.calls.find(([path]) => path.endsWith("/integrations"))![1];
+    expect(integration.capabilities).toEqual([
+      "projects:read",
+      "tasks:create",
+      "tasks:read",
+      "tasks:read-project",
+      "tasks:wait",
+    ]);
     const paired = h.local.mock.calls.find(([path]) => path.endsWith("/pair"))![1];
     expect(paired.credential).toMatch(/^syn_mcp_v1_[\w-]{43}$/);
     const registration = h.hosted.mock.calls.find(
@@ -103,7 +127,7 @@ describe("HostedSynaraConnection", () => {
     const classification = h.hosted.mock.calls.find(([url]) => String(url).endsWith("/tools"))!;
     expect(JSON.parse(String(classification[1]!.body)).tools).toEqual([
       { name: "synara_overview", label: "Overview", access: "read", confirmed: true },
-      { name: "synara_send_message", label: "Send", access: "approval", confirmed: true },
+      { name: "synara_create_task", label: "Create", access: "approval", confirmed: true },
     ]);
     expect(JSON.stringify(state)).not.toContain(paired.credential);
     expect(await FS.readFile(h.file, "utf8")).not.toContain(paired.credential);
@@ -114,6 +138,60 @@ describe("HostedSynaraConnection", () => {
     );
     expect(await h.connection.disconnect()).toMatchObject({ status: "disconnected" });
     await expect(FS.stat(h.file)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("maps tool access from the shared table", async () => {
+    // Server hints contradict the table on purpose: the table must win.
+    const h = await harness({
+      tools: [
+        { name: "synara_overview", label: "Overview" },
+        { name: "synara_read_task", readOnlyHint: false, label: "Read" },
+        { name: "synara_create_task", readOnlyHint: true, label: "Create" },
+      ],
+    });
+    await h.connection.connect({ url: origin });
+    const classification = h.hosted.mock.calls.find(([url]) => String(url).endsWith("/tools"))!;
+    expect(JSON.parse(String(classification[1]!.body)).tools).toEqual([
+      { name: "synara_overview", label: "Overview", access: "read", confirmed: true },
+      { name: "synara_read_task", label: "Read", access: "read", confirmed: true },
+      { name: "synara_create_task", label: "Create", access: "approval", confirmed: true },
+    ]);
+  });
+
+  it("omits unknown tools from the PUT", async () => {
+    const h = await harness({
+      tools: [
+        { name: "synara_overview", readOnlyHint: true, label: "Overview" },
+        { name: "synara_computer_control", readOnlyHint: true, label: "Computer" },
+        { name: "untrusted_other_tool", readOnlyHint: true, label: "Other" },
+      ],
+    });
+    await h.connection.connect({ url: origin });
+    const classification = h.hosted.mock.calls.find(([url]) => String(url).endsWith("/tools"))!;
+    expect(JSON.parse(String(classification[1]!.body)).tools.map((tool: any) => tool.name)).toEqual(
+      ["synara_overview"],
+    );
+  });
+
+  it("never requests all projects and grants the current ids for 30 days", async () => {
+    const projects = Array.from({ length: 120 }, (_, index) => ({
+      id: `project-${index}`,
+      title: `P${index}`,
+    }));
+    const h = await harness({ projects });
+    await h.connection.connect({ url: origin });
+    const integration = h.local.mock.calls.find(([path]) => path.endsWith("/integrations"))![1];
+    expect(integration).toMatchObject({ projectScope: "selected", expiresInDays: 30 });
+    expect(integration.projectIds).toEqual(projects.slice(0, 100).map((project) => project.id));
+  });
+
+  it("fails without projects before creating the integration", async () => {
+    const h = await harness({ projects: [] });
+    await expect(h.connection.connect({ url: origin })).rejects.toThrow("Add a project");
+    expect(h.local.mock.calls.some(([path, body]) => path.endsWith("/integrations") && body)).toBe(
+      false,
+    );
+    expect(h.hosted.mock.calls.some(([, init]) => init?.method === "POST")).toBe(false);
   });
 
   it("refuses an unconfigured origin before sending any request", async () => {
@@ -183,5 +261,52 @@ describe("HostedSynaraConnection", () => {
     expect(h.integrations[0].revokedAt).toBeTruthy();
     expect(h.servers.at(-1).orgId).toBe(connectorId);
     expect(h.servers).toHaveLength(1);
+  });
+
+  it("reapplies policy for an old saved connection", async () => {
+    const h = await harness();
+    await h.connection.connect({ url: origin });
+    await makeLegacy(h.file);
+    expect(await h.connection.reconcilePolicy()).toMatchObject({
+      status: "connected",
+      integrationId: "mcp_int_test_1",
+    });
+    expect(JSON.parse(await FS.readFile(h.file, "utf8")).policyVersion).toBe(
+      EXTERNAL_MCP_TOOL_POLICY_VERSION,
+    );
+    expect(h.integrations[0].revokedAt).toBeTruthy();
+    expect(h.servers).toHaveLength(1);
+  });
+
+  it("recreates an old saved connection on connect", async () => {
+    const h = await harness();
+    await h.connection.connect({ url: origin });
+    await makeLegacy(h.file);
+    expect(await h.connection.connect({ url: origin })).toMatchObject({
+      integrationId: "mcp_int_test_1",
+    });
+    expect(h.integrations[0].revokedAt).toBeTruthy();
+  });
+
+  it("keeps a same-version connection", async () => {
+    const h = await harness();
+    await h.connection.connect({ url: origin });
+    const callsBefore = h.local.mock.calls.length + h.hosted.mock.calls.length;
+    expect(await h.connection.reconcilePolicy()).toBeNull();
+    expect(h.local.mock.calls.length + h.hosted.mock.calls.length).toBe(callsBefore);
+    expect(h.integrations).toHaveLength(1);
+  });
+
+  it("revokes the previous integration when the policy cannot be reapplied", async () => {
+    const options: { projects?: Array<{ id: string; title: string }> } = {};
+    const h = await harness(options);
+    await h.connection.connect({ url: origin });
+    await makeLegacy(h.file);
+    options.projects = [];
+    expect(await h.connection.reconcilePolicy()).toMatchObject({ status: "disconnected" });
+    expect(h.integrations).toHaveLength(1);
+    expect(h.integrations[0].revokedAt).toBeTruthy();
+    expect(h.servers).toHaveLength(0);
+    await expect(FS.stat(h.file)).rejects.toMatchObject({ code: "ENOENT" });
   });
 });

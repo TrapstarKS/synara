@@ -58,6 +58,41 @@ export function desktopUpdateChannel(flavor: SynaraDesktopFlavor): string {
   return flavor === "beta" || flavor === "remote" ? flavor : SYNARA_DESKTOP_UPDATE_CHANNEL;
 }
 
+/**
+ * Each flavor owns its mobile companion port so two installed apps never
+ * share a companion (and its paired devices). Only Stable honours the
+ * SYNARA_MOBILE_PORT override; every other flavor keeps its fixed port.
+ */
+const SYNARA_MOBILE_COMPANION_PORTS: Record<SynaraDesktopFlavor, number> = {
+  production: 58091,
+  beta: 58092,
+  remote: 58093,
+  canary: 58094,
+  cua: 58095,
+  development: 58096,
+};
+
+/**
+ * Stable keeps the legacy `~/.synara-mobile` directory (or SYNARA_MOBILE_HOME);
+ * every other flavor stores its companion under `<flavor home>/mobile`.
+ */
+export function synaraMobileCompanionLocation(input: {
+  readonly flavor: SynaraDesktopFlavor;
+  readonly stableOverrides?: {
+    readonly home?: string | undefined;
+    readonly port?: string | undefined;
+  };
+}):
+  | { readonly kind: "stable"; readonly home: string | undefined; readonly port: number }
+  | { readonly kind: "flavorHome"; readonly port: number } {
+  if (input.flavor === "production") {
+    const home = input.stableOverrides?.home?.trim() || undefined;
+    const port = Number(input.stableOverrides?.port ?? SYNARA_MOBILE_COMPANION_PORTS.production);
+    return { kind: "stable", home, port };
+  }
+  return { kind: "flavorHome", port: SYNARA_MOBILE_COMPANION_PORTS[input.flavor] };
+}
+
 export interface SynaraDesktopIdentity {
   readonly flavor: SynaraDesktopFlavor;
   readonly displayName: string;

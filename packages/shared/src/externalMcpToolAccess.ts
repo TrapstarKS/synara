@@ -23,7 +23,11 @@ export const EXTERNAL_MCP_TOOL_ACCESS = {
   synara_create_task: { access: "approval", capability: "tasks:create" },
   synara_wait_for_task: { access: "read", capability: "tasks:wait" },
   synara_read_task: { access: "read", capability: "tasks:read" },
+  synara_list_task_artifacts: { access: "read", capability: "tasks:read" },
   synara_thread_digest: { access: "read", capability: "tasks:read" },
+  synara_read_task_artifact: { access: "read", capability: "tasks:read" },
+  synara_read_thread_activity: { access: "read", capability: "activity:read" },
+  synara_changes_since: { access: "read", capability: "changes:read" },
   synara_list_threads: { access: "read", capability: "tasks:read-project" },
   synara_send_message: { access: "approval", capability: "tasks:write" },
   synara_interrupt_thread: { access: "approval", capability: "tasks:write" },
@@ -35,8 +39,6 @@ export const EXTERNAL_MCP_TOOL_ACCESS = {
   synara_delete_automation: { access: "approval", capability: "automations:write" },
   synara_cancel_automation: { access: "approval", capability: "automations:write" },
   synara_cancel_automation_run: { access: "approval", capability: "automations:write" },
-  synara_read_thread_activity: { access: "read", capability: "activity:read" },
-  synara_changes_since: { access: "read", capability: "changes:read" },
   synara_ack_events: { access: "write", capability: "events:ack" },
 } as const satisfies Readonly<Record<string, ExternalMcpToolPolicy>>;
 

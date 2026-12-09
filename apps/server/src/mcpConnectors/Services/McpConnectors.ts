@@ -1,4 +1,8 @@
-import type { HostedWorkspaceOverview } from "@synara/contracts";
+import type {
+  HostedBotsReadInput,
+  HostedBotsReadResult,
+  HostedWorkspaceOverview,
+} from "@synara/contracts";
 /**
  * McpConnectors - Connectors: remote MCP servers the user signs in to
  * from Settings. Holds their tokens, and proxies provider sessions to them
@@ -18,6 +22,7 @@ import type {
 import { Data, ServiceMap } from "effect";
 import type { Effect } from "effect";
 
+import type { HostedBotsCachePrincipal } from "../hostedBotsCache.ts";
 import type { McpConnectorProxyResult } from "../proxy.ts";
 import type { McpConnectorCallbackOutcome, McpConnectorForwardRequest } from "../runtime.ts";
 
@@ -36,6 +41,14 @@ export interface McpConnectorsShape {
   readonly readHostedWorkspace: (
     connectorId: string,
   ) => Effect.Effect<HostedWorkspaceOverview, McpConnectorError>;
+  /**
+   * Read-only native Bots views (BOT-50), cached briefly per reading principal.
+   * Callers authorize the connector first; this never writes to the workspace.
+   */
+  readonly readHostedBots: (
+    input: HostedBotsReadInput,
+    principal: HostedBotsCachePrincipal,
+  ) => Effect.Effect<HostedBotsReadResult, McpConnectorError>;
   readonly connect: (
     input: McpConnectorConnectInput,
   ) => Effect.Effect<McpConnectorConnectResult, McpConnectorError>;

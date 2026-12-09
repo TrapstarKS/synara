@@ -7,6 +7,7 @@ import { SqlitePersistenceMemory } from "../persistence/Layers/Sqlite.ts";
 import { AgentGatewayOperationRepositoryLive } from "./Layers/AgentGatewayOperationRepository.ts";
 import { AgentGatewayOperationRepository } from "./Services/AgentGatewayOperationRepository.ts";
 import { makeCompletionRepository } from "./completionRepository.ts";
+import { makeNoticeRepository } from "./noticeRepository.ts";
 import { fingerprintOrchestrationCommand } from "../orchestration/commandFingerprint.ts";
 import { deliverGatewayCompletions } from "./completionDelivery.ts";
 import type { ProjectionSnapshotQueryShape } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
@@ -80,6 +81,54 @@ layer("gateway completion outbox", (it) => {
       expect(yield* repository.claimContext("parent", 2, 16000)).toBe(next);
       yield* repository.settleContext(2, true, Effect.succeed(true));
       expect(yield* repository.claimContext("parent", 3, 16000)).toBe("");
+    }),
+  );
+
+  it.effect("a notice embedded in a resume is marked consumed once", () =>
+    Effect.gen(function* () {
+      const { notices, completions } = yield* AgentGatewayOperationRepository;
+      yield* notices.insert({
+        scope: "wait",
+        scopeId: "resume-wait",
+        threadId: "resume-caller",
+        kind: "wait.cancelled",
+        dedupeKey: "wait:resume-wait:cancelled",
+        payload: { waitId: "resume-wait", reason: "This thread was stopped." },
+      });
+      const text = yield* notices.claim("resume-caller", 101, 4000);
+      expect(text).toContain("Synara notice: the wait on 0 thread(s) ended");
+      expect(text).toContain("because this thread was stopped.");
+      // A retry of the same provider command gets the same notice; no other turn does.
+      expect(yield* notices.claim("resume-caller", 101, 4000)).toBe(text);
+      expect(yield* notices.claim("resume-caller", 102, 4000)).toBe("");
+      yield* completions.settleContext(101, true, Effect.succeed(true));
+      expect(yield* notices.claim("resume-caller", 103, 4000)).toBe("");
+      expect(yield* notices.listPending("resume-caller")).toHaveLength(0);
+    }),
+  );
+
+  it.effect("a restart between cancel and next turn still delivers the notice once", () =>
+    Effect.gen(function* () {
+      const { notices } = yield* AgentGatewayOperationRepository;
+      yield* notices.insert({
+        scope: "wait",
+        scopeId: "restart-wait",
+        threadId: "restart-caller",
+        kind: "wait.cancelled",
+        dedupeKey: "wait:restart-wait:cancelled",
+        payload: { waitId: "restart-wait", reason: "the user cancelled the wait" },
+      });
+      // A rejected turn releases the notice for the next one.
+      yield* notices.claim("restart-caller", 201, 4000);
+      const before = yield* makeCompletionRepository;
+      yield* before.settleContext(201, false, Effect.succeed(true));
+      // Fresh repositories over the same database stand in for a server restart.
+      const after = yield* makeCompletionRepository;
+      const restarted = yield* makeNoticeRepository;
+      const delivered = yield* restarted.claim("restart-caller", 202, 4000);
+      expect(delivered.match(/Synara notice:/g)).toHaveLength(1);
+      yield* after.settleContext(202, true, Effect.succeed(true));
+      expect(yield* restarted.claim("restart-caller", 203, 4000)).toBe("");
     }),
   );
 

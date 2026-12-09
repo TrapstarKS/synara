@@ -274,6 +274,20 @@ const listIntegrations = HttpRouter.add(
   }).pipe(Effect.catch((error) => Effect.succeed(managementError(error)))),
 );
 
+// Owner-only list of active projects, so the desktop can grant explicit ids
+// instead of projectScope "all" (which also grants future projects).
+const listProjects = HttpRouter.add(
+  "GET",
+  "/api/mcp/external/projects",
+  Effect.gen(function* () {
+    if (!(yield* localExternalMcpEnabled)) return disabledResponse();
+    yield* requireOwner(false);
+    const externalMcp = yield* ExternalMcpService;
+    const projects = yield* externalMcp.listProjects();
+    return HttpServerResponse.jsonUnsafe(projects.map(({ id, title }) => ({ id, title })));
+  }).pipe(Effect.catch((error) => Effect.succeed(managementError(error)))),
+);
+
 const createIntegration = HttpRouter.add(
   "POST",
   "/api/mcp/external/integrations",
@@ -357,6 +371,7 @@ export const externalMcpRouteLayer = Layer.mergeAll(
   externalMethodNotAllowed("GET"),
   externalMethodNotAllowed("DELETE"),
   listIntegrations,
+  listProjects,
   createIntegration,
   revokeIntegration,
   refreshPairing,

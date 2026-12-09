@@ -22,12 +22,12 @@ const BLOCKS = {
   off: TRAPFAST_OFF_BLOCK,
 } as const;
 
-// Byte ceilings per wrapped block (plan FAST-30/61).
+// Byte ceilings per wrapped block (plan FAST-30/61/62).
 const CEILINGS = {
   mainWithWake: 1_900,
   mainWithoutWake: 1_900,
   worker: 700,
-  coordinator: 850,
+  coordinator: 900,
   reminder: 200,
   off: 120,
 } as const;
@@ -70,16 +70,42 @@ describe("TrapFast prompt blocks", () => {
     expect(TRAPFAST_MAIN_WITHOUT_WAKE_BLOCK).not.toContain("completion wake");
   });
 
-  it("states three verification levels and the four check states", () => {
+  it("states three verification levels", () => {
     for (const block of [TRAPFAST_MAIN_WITH_WAKE_BLOCK, TRAPFAST_MAIN_WITHOUT_WAKE_BLOCK]) {
       expect(block).toContain("Per change:");
       expect(block).toContain("Final pass,");
       expect(block).toContain("Expensive checks");
-      for (const state of ["ran", "failed", "notRun", "skippedOptional"]) {
-        expect(block).toContain(state);
-      }
       expect(block).not.toMatch(/skip required/i);
     }
+    expect(TRAPFAST_REMINDER_BLOCK).toContain("cheapest check per change");
+    expect(TRAPFAST_REMINDER_BLOCK).toContain("one final pass");
+    expect(TRAPFAST_REMINDER_BLOCK).toContain("expensive checks only when the change needs them");
+  });
+
+  it("names the four check states", () => {
+    for (const block of [TRAPFAST_MAIN_WITH_WAKE_BLOCK, TRAPFAST_MAIN_WITHOUT_WAKE_BLOCK]) {
+      expect(block).toMatch(/\bran, failed, notRun or skippedOptional\b/);
+    }
+  });
+
+  it("worker block never asks for the final pass", () => {
+    expect(TRAPFAST_WORKER_BLOCK).toContain("per-change checks");
+    expect(TRAPFAST_WORKER_BLOCK).toContain("No build, full suite or watch mode");
+    expect(TRAPFAST_WORKER_BLOCK).toContain("the coordinator runs the final pass");
+    expect(TRAPFAST_WORKER_BLOCK).not.toMatch(
+      /\b(run|runs) the final pass once\b|\bthen run the final pass\b/i,
+    );
+    expect(TRAPFAST_WORKER_BLOCK).toMatch(/\bran, failed, notRun or skippedOptional\b/);
+  });
+
+  it("coordinator block states the batch trigger", () => {
+    expect(TRAPFAST_COORDINATOR_BLOCK).toContain("Run the final pass once on the integrated tree");
+    expect(TRAPFAST_COORDINATOR_BLOCK).toContain(
+      "before another worker edits a file an earlier worker changed",
+    );
+    expect(TRAPFAST_COORDINATOR_BLOCK).toContain(
+      "expensive checks only for the change classes that need them",
+    );
   });
 });
 
