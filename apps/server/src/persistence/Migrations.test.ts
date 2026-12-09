@@ -857,6 +857,7 @@ managedAttachmentsLegacyLayer("managed attachment migration after private migrat
         [169, "ProjectAgentDeliveryAttempts"],
         [170, "BackfillClaudeNativeSubagentEffortModelUpdate"],
         [171, "ProjectionThreadsTrapFastMode"],
+        [173, "ExternalMcpPushDestinations"],
       ]);
 
       const tracker = yield* trackerRows(sql);
@@ -980,6 +981,7 @@ managedAttachmentsLegacyLayer("managed attachment migration after private migrat
           { migration_id: 169, name: "ProjectAgentDeliveryAttempts" },
           { migration_id: 170, name: "BackfillClaudeNativeSubagentEffortModelUpdate" },
           { migration_id: 171, name: "ProjectionThreadsTrapFastMode" },
+          { migration_id: 173, name: "ExternalMcpPushDestinations" },
         ],
       );
       const groupConfigColumns = yield* sql<{ readonly name: string }>`
@@ -1187,6 +1189,7 @@ agentGatewayRetentionLegacyLayer(
           [169, "ProjectAgentDeliveryAttempts"],
           [170, "BackfillClaudeNativeSubagentEffortModelUpdate"],
           [171, "ProjectionThreadsTrapFastMode"],
+          [173, "ExternalMcpPushDestinations"],
         ]);
 
         const columns = yield* sql<{ readonly name: string }>`
@@ -1353,6 +1356,7 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
         [169, "ProjectAgentDeliveryAttempts"],
         [170, "BackfillClaudeNativeSubagentEffortModelUpdate"],
         [171, "ProjectionThreadsTrapFastMode"],
+        [173, "ExternalMcpPushDestinations"],
       ]);
 
       const tracker = yield* trackerRows(sql);
@@ -1460,6 +1464,7 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
           [169, "ProjectAgentDeliveryAttempts"],
           [170, "BackfillClaudeNativeSubagentEffortModelUpdate"],
           [171, "ProjectionThreadsTrapFastMode"],
+          [173, "ExternalMcpPushDestinations"],
         ],
       );
 
@@ -1621,6 +1626,7 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
         [169, "ProjectAgentDeliveryAttempts"],
         [170, "BackfillClaudeNativeSubagentEffortModelUpdate"],
         [171, "ProjectionThreadsTrapFastMode"],
+        [173, "ExternalMcpPushDestinations"],
       ]);
 
       const tracker = yield* trackerRows(sql);
@@ -1724,6 +1730,7 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
           [169, "ProjectAgentDeliveryAttempts"],
           [170, "BackfillClaudeNativeSubagentEffortModelUpdate"],
           [171, "ProjectionThreadsTrapFastMode"],
+          [173, "ExternalMcpPushDestinations"],
         ],
       );
       const preservedSpaces = yield* sql<{ readonly spaceId: string }>`
@@ -2485,7 +2492,7 @@ it.effect("preserves existing gateway waits and waves rows", () =>
     });
     const before = yield* readOld;
 
-    yield* runMigrations();
+    yield* runMigrations({ toMigrationInclusive: 168 });
     yield* AgentGatewayNoticesMigration;
 
     assert.deepStrictEqual(yield* readOld, before);
@@ -2538,7 +2545,7 @@ it.effect("restores a backup with pre-M0 rows", () =>
     });
     const migrated = yield* full;
     yield* sql`DELETE FROM effect_sql_migrations WHERE migration_id = 168`;
-    yield* runMigrations();
+    yield* runMigrations({ toMigrationInclusive: 168 });
     assert.deepStrictEqual(yield* full, migrated);
     assert.deepStrictEqual(
       (yield* trackerRows(sql)).find((row) => row.migration_id === 168),
