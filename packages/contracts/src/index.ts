@@ -23,6 +23,7 @@ export * from "./browserAnnotations";
 export * from "./ipc";
 export * from "./liveUiUpdate";
 export * from "./desktopUpdate";
+export * from "./desktopPower";
 export * from "./terminal";
 export * from "./provider";
 export * from "./providerDiscovery";

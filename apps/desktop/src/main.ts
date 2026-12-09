@@ -106,6 +106,7 @@ import type {
   DesktopAppIcon,
   DesktopInterfaceUpdateApplyInput,
   DesktopInterfaceUpdateConfirmInput,
+  DesktopPowerIpcMessage,
   DesktopTheme,
   DesktopUpdateActionResult,
   DesktopUpdateState,
@@ -7314,6 +7315,16 @@ async function bootstrap(browserNetworkGuardReady: Promise<void>): Promise<void>
     console.warn("[Synara browser] Failed to start browser host pipe", error);
   }
   await startCuaHost();
+  // The backend reconciles turns orphaned by sleep on resume; it never resends (#431).
+  for (const state of ["suspend", "resume"] as const) {
+    powerMonitor.on(state, () => {
+      if (!backendProcess?.connected) return;
+      const notice: DesktopPowerIpcMessage = { type: "synara:desktop-power", state };
+      backendProcess.send(notice, (error) => {
+        if (error) safeConsoleError("[desktop] power notice to backend failed", error);
+      });
+    });
+  }
   startBackend();
   writeDesktopLogHeader("bootstrap backend start requested");
   startDesktopMobileCompanion();
