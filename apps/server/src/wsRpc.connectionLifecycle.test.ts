@@ -23,6 +23,8 @@ import {
   type AuthSessionId,
   type ComputerEvent,
   type WsBootstrapNegotiateResult,
+  WS_SESSION_SCOPE_HEADER,
+  WS_SESSION_SCOPE_PEER,
 } from "@synara/contracts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { Deferred, Duration, Effect, Exit, Layer, Schema, Scope, Stream } from "effect";
@@ -44,7 +46,12 @@ import {
 import { ServerConfig } from "./config";
 import { makeBoundedNodeHttpServer, MAX_WEBSOCKET_MESSAGE_BYTES } from "./nodeHttpServer";
 import { SqlitePersistenceMemory } from "./persistence/Layers/Sqlite";
-import { makeWebsocketNegotiationRouteLayer, makeWebsocketRpcRouteLayer } from "./wsRpc";
+import {
+  canManageExternalMcp,
+  makeWebsocketNegotiationRouteLayer,
+  makeWebsocketRpcRouteLayer,
+} from "./wsRpc";
+import { isOwnerRole, requireOwnerRole } from "./wsOwnerOnly";
 import {
   makeWsConnectionSessions,
   WS_CONNECTION_SESSION_HEADER,
@@ -98,7 +105,7 @@ const BudgetStreamRpc = Rpc.make("test.budget-stream", {
 const ConnectionIdentityRpc = Rpc.make("test.connection-identity", {
   payload: Schema.Struct({}),
   success: Schema.Struct({
-    role: Schema.Literals(["owner", "client"]),
+    role: Schema.Literals(["owner", "client", "peer"]),
     ownerKind: Schema.Literals(["session", "local-loopback"]),
     ownerId: Schema.String,
     metadata: Schema.NullOr(Schema.String),
@@ -1530,6 +1537,53 @@ describe("websocketRpcRouteLayer connection lifecycle", () => {
       await server.close();
     }
   }, 4_000);
+
+  it("downgrades to peer only with the desktop token and ignores a forged scope header", async () => {
+    const server = await startTestServer();
+    const scope = { [WS_SESSION_SCOPE_HEADER]: WS_SESSION_SCOPE_PEER };
+    const localUrl = (token: string) => {
+      const searchParams = makeCurrentWsFeatureCompatibilitySearchParams("test-client");
+      searchParams.set("token", token);
+      return `${server.origin}/ws?${searchParams.toString()}`;
+    };
+    const roleOf = async (socket: Promise<WebSocket>) => {
+      await socket;
+      return server.connectionSessions.lookup(server.observedConnectionSessionKeys.at(-1))?.role;
+    };
+    try {
+      // owner: the desktop token alone keeps the local owner role.
+      expect(await roleOf(connect(localUrl("force-session-auth")))).toBe("owner");
+      // peer: the desktop token plus the scope header downgrades the session.
+      expect(await roleOf(connect(localUrl("force-session-auth"), { headers: scope }))).toBe(
+        "peer",
+      );
+      // Forged header without the desktop token neither elevates nor downgrades.
+      await expect(connect(localUrl("wrong-token"), { headers: scope })).rejects.toMatchObject({
+        statusCode: 401,
+      });
+      const client = await Effect.runPromise(server.sessions.issue({ role: "client" }));
+      const owner = await Effect.runPromise(server.sessions.issue({ role: "owner" }));
+      for (const [sessionId, role] of [
+        [client.sessionId, "client"],
+        [owner.sessionId, "owner"],
+      ] as const) {
+        const websocket = await Effect.runPromise(server.sessions.issueWebSocketToken(sessionId));
+        expect(
+          await roleOf(connect(featureSocketUrl(server, websocket.token), { headers: scope })),
+        ).toBe(role);
+      }
+
+      // Every owner gate denies peer.
+      expect(isOwnerRole("peer")).toBe(false);
+      expect(canManageExternalMcp("peer")).toBe(false);
+      const denied = await Effect.runPromise(
+        requireOwnerRole.pipe(Effect.provideService(CurrentWsSessionRole, "peer"), Effect.flip),
+      );
+      expect(denied.message).toContain("Owner authorization is required");
+    } finally {
+      await server.close();
+    }
+  });
 
   it("ACKs finite replay over real RPC and isolates a no-ACK live overflow", async () => {
     const server = await startTestServer();
