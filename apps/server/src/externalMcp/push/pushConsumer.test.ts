@@ -14,7 +14,13 @@ import { OrchestrationEventStoreLive } from "../../persistence/Layers/Orchestrat
 import { SqlitePersistenceMemory } from "../../persistence/Layers/Sqlite.ts";
 import { OrchestrationEventStore } from "../../persistence/Services/OrchestrationEventStore.ts";
 import { pushCursorConsumerName } from "./destinations.ts";
-import { makePushConsumer, type PushConsumerOptions } from "./pushConsumer.ts";
+import {
+  classifyPushOutboxHealth,
+  isPushDestinationSendPaused,
+  makePushConsumer,
+  PUSH_OUTBOX_STUCK_PENDING_MS,
+  type PushConsumerOptions,
+} from "./pushConsumer.ts";
 import { makePushOutbox, PushOutbox } from "./pushOutbox.ts";
 
 const AT = "2026-12-09T00:00:00.000Z";
@@ -304,6 +310,76 @@ describe("push consumer", () => {
 
       yield* sql`DELETE FROM external_mcp_push_destinations WHERE destination_id = 'd1'`;
       assert.deepEqual(yield* push.consumeBatch("d1"), { outcome: "no-cursor" });
+    }).pipe(Effect.provide(layer())),
+  );
+
+  it.effect("pause keeps events: needs-reconfigure stops the send but keeps enqueuing", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* setup;
+      yield* sql`UPDATE external_mcp_push_destinations SET status = 'needs-reconfigure'
+        WHERE destination_id = 'd1'`;
+      const last = yield* append([sessionSet("own"), approvalRequested("own", "r-open")]);
+      const push = yield* consumer();
+
+      assert.deepEqual(yield* push.sendableDestinationIds, []);
+      assert.strictEqual(yield* push.drainAll, 2);
+      assert.strictEqual(yield* cursor, last);
+      const pending = yield* sql<{ readonly count: number }>`
+        SELECT COUNT(*) AS count FROM external_mcp_push_outbox
+        WHERE destination_id = 'd1' AND state = 'pending'`;
+      assert.strictEqual(pending[0]!.count, 2);
+
+      // Reconfigured: the same pending items become sendable, none lost.
+      yield* sql`UPDATE external_mcp_push_destinations SET status = 'active'
+        WHERE destination_id = 'd1'`;
+      assert.deepEqual(yield* push.sendableDestinationIds, ["d1"]);
+      assert.strictEqual((yield* outboxKeys).length, 2);
+      assert.strictEqual(isPushDestinationSendPaused("needs-reconfigure"), true);
+      assert.strictEqual(isPushDestinationSendPaused("active"), false);
+    }).pipe(Effect.provide(layer())),
+  );
+
+  it.effect("stuck outbox alert fires past the threshold without the URL", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* setup;
+      yield* sql`UPDATE external_mcp_push_destinations SET status = 'needs-reconfigure'
+        WHERE destination_id = 'd1'`;
+      yield* append([sessionSet("own")]);
+      let nowMs = Date.parse(DONE);
+      const push = yield* consumer({ now: () => new Date(nowMs) });
+      yield* push.drain("d1");
+
+      assert.deepEqual(yield* push.inspectOutboxHealth, []);
+      nowMs += PUSH_OUTBOX_STUCK_PENDING_MS + 1;
+      const signals = yield* push.inspectOutboxHealth;
+      assert.deepEqual(signals, [
+        {
+          type: "push.outbox-stuck",
+          destinationId: "d1",
+          status: "needs-reconfigure",
+          pendingCount: 1,
+          oldestPendingAt: DONE,
+          oldestPendingAgeMs: PUSH_OUTBOX_STUCK_PENDING_MS + 1,
+        },
+      ]);
+      assert.notInclude(JSON.stringify(signals), "http");
+
+      // Draining the item clears the signal.
+      yield* sql`UPDATE external_mcp_push_outbox SET state = 'received'`;
+      assert.deepEqual(yield* push.inspectOutboxHealth, []);
+
+      assert.strictEqual(
+        classifyPushOutboxHealth({
+          destinationId: "d1",
+          status: "active",
+          pendingCount: 0,
+          oldestPendingAt: null,
+          nowMs,
+        }),
+        null,
+      );
     }).pipe(Effect.provide(layer())),
   );
 });
