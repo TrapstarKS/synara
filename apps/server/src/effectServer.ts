@@ -14,6 +14,7 @@ import { AgentGatewayCredentials } from "./agentGateway/Services/AgentGatewayCre
 import { AutomationRunReactor } from "./automation/Services/AutomationRunReactor";
 import { AutomationScheduler } from "./automation/Services/AutomationScheduler";
 import { AutomationService } from "./automation/Services/AutomationService";
+import { TodoResultReactor } from "./todo/Services/TodoResultReactor";
 import { TodoService } from "./todo/Services/TodoService";
 import {
   clearPersistedServerRuntimeState,
@@ -98,6 +99,7 @@ export interface ServerShape {
     | AutomationScheduler
     | AutomationService
     | TodoService
+    | TodoResultReactor
     | ServerLifecycleEvents
     | OrchestrationEngineService
     | OrchestrationReactor
@@ -200,6 +202,7 @@ export const createEffectServer = Effect.fn(function* (
   }
   const agentGatewayCredentials = yield* AgentGatewayCredentials;
   const automationRunReactor = yield* AutomationRunReactor;
+  const todoResultReactor = yield* TodoResultReactor;
   const automationScheduler = yield* AutomationScheduler;
   const keybindings = yield* Keybindings;
   const managedAttachmentCleanup = yield* ManagedAttachmentCleanup;
@@ -332,6 +335,7 @@ export const createEffectServer = Effect.fn(function* (
     reactors: [
       automationScheduler,
       automationRunReactor,
+      todoResultReactor,
       threadDeletionReactor,
       threadSnoozeReactor,
       usageLimitRecoveryReactor,

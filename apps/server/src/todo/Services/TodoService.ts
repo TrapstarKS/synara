@@ -7,11 +7,12 @@ import type {
   TodoMissionCreateInput,
   TodoMissionDeleteInput,
   TodoMissionUpdateInput,
+  TodoResult,
   TodoStreamEvent,
   TodoUpdateInput,
 } from "@synara/contracts";
 import { ServiceMap } from "effect";
-import type { Effect, Stream } from "effect";
+import type { Effect, Option, Stream } from "effect";
 
 import type { TodoServiceError } from "../Errors.ts";
 
@@ -20,6 +21,16 @@ export interface TodoServiceShape {
   /** Idempotent per id: retrying a create returns the stored to-do unchanged. */
   readonly create: (input: TodoCreateInput) => Effect.Effect<Todo, TodoServiceError>;
   readonly update: (input: TodoUpdateInput) => Effect.Effect<Todo, TodoServiceError>;
+  /**
+   * Stores a delegated chat's result on the open to-do still linked to `threadId`.
+   * None (and nothing written) when the to-do is gone, done, linked elsewhere, or
+   * already holds a result for that turn, so a result the agent recorded is kept.
+   */
+  readonly recordResult: (input: {
+    readonly id: Todo["id"];
+    readonly threadId: NonNullable<Todo["threadId"]>;
+    readonly result: TodoResult;
+  }) => Effect.Effect<Option.Option<Todo>, TodoServiceError>;
   readonly delete: (input: TodoDeleteInput) => Effect.Effect<void, TodoServiceError>;
   /** Idempotent per id, like `create`. */
   readonly createMission: (
