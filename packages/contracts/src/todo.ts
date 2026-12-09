@@ -5,7 +5,6 @@ import {
   ProjectId,
   ThreadId,
   TodoId,
-  TodoMissionId,
   TrimmedNonEmptyString,
   TurnId,
 } from "./baseSchemas";
@@ -20,8 +19,6 @@ export const TASKS_UNAVAILABLE_ERROR_CODE = "TASKS_UNAVAILABLE";
 
 export const TODO_TITLE_MAX_LENGTH = 500;
 export const TODO_NOTES_MAX_LENGTH = 10_000;
-/** Recorded results are model text; the cap keeps one runaway reply out of every snapshot. */
-export const TODO_RESULT_SUMMARY_MAX_LENGTH = 4_000;
 
 export const TodoPriority = Schema.Literals(["none", "low", "medium", "high", "urgent"]);
 export type TodoPriority = typeof TodoPriority.Type;
@@ -49,29 +46,6 @@ export type TodoDueDate = typeof TodoDueDate.Type;
 const TodoTitle = TrimmedNonEmptyString.check(Schema.isMaxLength(TODO_TITLE_MAX_LENGTH));
 const TodoNotes = Schema.String.check(Schema.isMaxLength(TODO_NOTES_MAX_LENGTH));
 
-/**
- * A mission groups to-dos toward one goal. Its progress is derived from its to-dos, and
- * deleting it only detaches them (`missionId` back to null); the to-dos stay.
- */
-export const TodoMission = Schema.Struct({
-  id: TodoMissionId,
-  title: TodoTitle,
-  notes: TodoNotes,
-  projectId: Schema.NullOr(ProjectId),
-  completedAt: Schema.NullOr(TodoIsoDateTime),
-  createdAt: TodoIsoDateTime,
-  updatedAt: TodoIsoDateTime,
-});
-export type TodoMission = typeof TodoMission.Type;
-
-/** What the delegated chat reported for a to-do. Untrusted model text: render escaped. */
-export const TodoResult = Schema.Struct({
-  summary: Schema.String.check(Schema.isMaxLength(TODO_RESULT_SUMMARY_MAX_LENGTH)),
-  turnId: Schema.NullOr(TurnId),
-  recordedAt: TodoIsoDateTime,
-});
-export type TodoResult = typeof TodoResult.Type;
-
 export const Todo = Schema.Struct({
   id: TodoId,
   title: TodoTitle,
@@ -90,9 +64,6 @@ export const Todo = Schema.Struct({
   completedAt: Schema.NullOr(TodoIsoDateTime),
   createdAt: TodoIsoDateTime,
   updatedAt: TodoIsoDateTime,
-  // Optional so to-dos from servers and caches older than missions still decode.
-  missionId: Schema.optionalKey(Schema.NullOr(TodoMissionId)),
-  result: Schema.optionalKey(Schema.NullOr(TodoResult)),
 });
 export type Todo = typeof Todo.Type;
 
@@ -104,7 +75,6 @@ export const TodoCreateInput = Schema.Struct({
   priority: Schema.optional(TodoPriority).pipe(Schema.withDecodingDefault(() => "none" as const)),
   projectId: Schema.optional(Schema.NullOr(ProjectId)).pipe(Schema.withDecodingDefault(() => null)),
   dueDate: Schema.optional(Schema.NullOr(TodoDueDate)).pipe(Schema.withDecodingDefault(() => null)),
-  missionId: Schema.optional(Schema.NullOr(TodoMissionId)),
 });
 export type TodoCreateInput = typeof TodoCreateInput.Type;
 
@@ -116,7 +86,6 @@ export const TodoUpdateInput = Schema.Struct({
   projectId: Schema.optional(Schema.NullOr(ProjectId)),
   dueDate: Schema.optional(Schema.NullOr(TodoDueDate)),
   threadId: Schema.optional(Schema.NullOr(ThreadId)),
-  missionId: Schema.optional(Schema.NullOr(TodoMissionId)),
   /** Set with threadId when linking an existing chat; a threadId change alone clears it. */
   delegationBaseTurnId: Schema.optional(Schema.NullOr(TurnId)),
   completed: Schema.optional(Schema.Boolean),
@@ -133,36 +102,8 @@ export const TodoDeleteInput = Schema.Struct({
 });
 export type TodoDeleteInput = typeof TodoDeleteInput.Type;
 
-/** The client picks the id, as for to-dos. */
-export const TodoMissionCreateInput = Schema.Struct({
-  id: TodoMissionId,
-  title: TodoTitle,
-  notes: Schema.optional(TodoNotes).pipe(Schema.withDecodingDefault(() => "")),
-  projectId: Schema.optional(Schema.NullOr(ProjectId)).pipe(Schema.withDecodingDefault(() => null)),
-});
-export type TodoMissionCreateInput = typeof TodoMissionCreateInput.Type;
-
-export const TodoMissionUpdateInput = Schema.Struct({
-  id: TodoMissionId,
-  title: Schema.optional(TodoTitle),
-  notes: Schema.optional(TodoNotes),
-  projectId: Schema.optional(Schema.NullOr(ProjectId)),
-  completed: Schema.optional(Schema.Boolean),
-});
-export type TodoMissionUpdateInput = typeof TodoMissionUpdateInput.Type;
-
-/** Detaches the mission's to-dos; it never deletes them. */
-export const TodoMissionDeleteInput = Schema.Struct({
-  id: TodoMissionId,
-});
-export type TodoMissionDeleteInput = typeof TodoMissionDeleteInput.Type;
-
-// `missions` is optional so lists and snapshots from servers without missions still decode.
-const TodoMissionList = Schema.optionalKey(Schema.Array(TodoMission));
-
 export const TodoListResult = Schema.Struct({
   todos: Schema.Array(Todo),
-  missions: TodoMissionList,
 });
 export type TodoListResult = typeof TodoListResult.Type;
 
@@ -170,7 +111,6 @@ export const TodoStreamEvent = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("snapshot"),
     todos: Schema.Array(Todo),
-    missions: TodoMissionList,
   }),
   Schema.Struct({
     type: Schema.Literal("todo-upserted"),
@@ -179,14 +119,6 @@ export const TodoStreamEvent = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("todo-deleted"),
     todoId: TodoId,
-  }),
-  Schema.Struct({
-    type: Schema.Literal("mission-upserted"),
-    mission: TodoMission,
-  }),
-  Schema.Struct({
-    type: Schema.Literal("mission-deleted"),
-    missionId: TodoMissionId,
   }),
 ]);
 export type TodoStreamEvent = typeof TodoStreamEvent.Type;
