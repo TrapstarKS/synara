@@ -544,7 +544,7 @@ export const makeAwaitThreads = (input: {
           const auto = awaitIsAuto(row.requestJson);
           const userWroteAfter = (yield* guard.userWroteAfter(
             threadId,
-            preconditionFor(row),
+            preconditionFor(row, callerTurnId),
             messageId,
           ))
             ? [USER_WROTE_AFTER_NOTICE]
