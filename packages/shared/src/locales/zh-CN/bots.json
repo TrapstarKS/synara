@@ -288,5 +288,21 @@
   "hostedBotsGateNonLoopback": "机器人无法向此 Synara 发送工作：服务器在本机之外监听。入站访问仅在仅限回环的实例上可用。",
   "hostedBotsIntegrationExpired": "此工作区的 Synara 连接已在 30 天后过期。请重新连接，以便机器人可以再次发送工作。",
   "hostedBotsReconnect": "重新连接",
-  "hostedBotsOpenWorkspace": "打开 agentes.chat"
+  "hostedBotsOpenWorkspace": "打开 agentes.chat",
+  "hostedPermissionsTitle": "权限",
+  "hostedPermissionsDescription": "工作区智能体可通过 Synara 连接在此 Synara 上执行的操作。",
+  "hostedPermissionsDesktopOnly": "授权和“重新应用策略”位于 Synara 桌面应用中。以下是此 Synara 工具策略的访问级别。",
+  "hostedPermissionsValidUntil": "有效期至 {{date}}",
+  "hostedPermissionsExpired": "已于 {{date}} 过期",
+  "hostedPermissionsPolicyCurrent": "工具策略版本 {{version}}（当前）",
+  "hostedPermissionsPolicyOutdated": "工具策略版本 {{version}} 已过时（当前：{{current}}）。请重新应用策略以更新。",
+  "hostedPermissionsCapabilities": "能力",
+  "hostedPermissionsProjects": "项目",
+  "hostedPermissionsNoProjects": "未授予任何项目",
+  "hostedPermissionsTools": "工具",
+  "hostedPermissionsAccessRead": "只读",
+  "hostedPermissionsAccessApproval": "需要批准",
+  "hostedPermissionsAccessWrite": "写入",
+  "hostedPermissionsAccessOff": "关闭",
+  "hostedPermissionsReapply": "重新应用策略"
 }

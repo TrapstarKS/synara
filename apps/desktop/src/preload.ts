@@ -189,6 +189,7 @@ contextBridge.exposeInMainWorld("desktopBridge", {
       getState: () => ipcRenderer.invoke(IPC.hostedWorkspace.synaraConnection.getState),
       connect: (input) => ipcRenderer.invoke(IPC.hostedWorkspace.synaraConnection.connect, input),
       disconnect: () => ipcRenderer.invoke(IPC.hostedWorkspace.synaraConnection.disconnect),
+      reapply: () => ipcRenderer.invoke(IPC.hostedWorkspace.synaraConnection.reapply),
     },
     runner: {
       getState: () => ipcRenderer.invoke(IPC.hostedWorkspace.runner.getState),

@@ -30,13 +30,28 @@ type SavedConnection = {
   /** EXTERNAL_MCP_TOOL_POLICY_VERSION applied at connect; files written before it count as 0. */
   policyVersion: number;
 };
+type ProjectGrant = { projectId: string; title: string };
 const emptyState = (): DesktopHostedSynaraConnectionState => ({
   status: "disconnected",
   origin: null,
   endpoint: null,
   integrationId: null,
   expiresAt: null,
+  policyVersion: null,
+  capabilities: [],
+  projects: [],
 });
+/** Keeps only well-formed grants from the local listing; titles are display data, never secrets. */
+const projectGrants = (value: unknown): ProjectGrant[] =>
+  Array.isArray(value)
+    ? value
+        .filter(
+          (entry): entry is ProjectGrant =>
+            typeof entry?.projectId === "string" && typeof entry?.title === "string",
+        )
+        .slice(0, 100)
+        .map(({ projectId, title }) => ({ projectId, title }))
+    : [];
 
 /** The hosted app receives one scoped credential, never the desktop's owner token. */
 export class HostedSynaraConnection {
@@ -160,36 +175,42 @@ export class HostedSynaraConnection {
       : null;
   }
 
-  private async active(saved: SavedConnection): Promise<boolean> {
+  /** The live local integration behind `saved`, or null when it or its remote connector is gone. */
+  private async activeIntegration(
+    saved: SavedConnection,
+  ): Promise<{ capabilities?: unknown; allowedProjects?: unknown } | null> {
     const integrations = await this.options.localRequest("/api/mcp/external/integrations");
-    if (
-      !Array.isArray(integrations) ||
-      !integrations.some(
-        (entry) =>
-          entry.integrationId === saved.integrationId &&
-          entry.pairedAt &&
-          !entry.revokedAt &&
-          Date.parse(entry.expiresAt) > Date.now(),
-      )
-    )
-      return false;
+    const integration = Array.isArray(integrations)
+      ? integrations.find(
+          (entry) =>
+            entry.integrationId === saved.integrationId &&
+            entry.pairedAt &&
+            !entry.revokedAt &&
+            Date.parse(entry.expiresAt) > Date.now(),
+        )
+      : undefined;
+    if (!integration) return null;
     const listing = await this.hosted(
       saved.origin,
       `/api/app/organizations/${saved.orgId}/connectors/custom`,
     );
-    return (
-      Array.isArray(listing.servers) &&
+    return Array.isArray(listing.servers) &&
       listing.servers.some(
         (server: any) =>
           server.id === saved.connectorId &&
           server.serverUrl === saved.endpoint &&
           server.status === "active",
       )
-    );
+      ? integration
+      : null;
   }
 
   private connectedState(
-    saved: Pick<SavedConnection, "origin" | "endpoint" | "integrationId" | "expiresAt">,
+    saved: Pick<
+      SavedConnection,
+      "origin" | "endpoint" | "integrationId" | "expiresAt" | "policyVersion"
+    >,
+    grant: { capabilities: readonly ExternalMcpCapability[]; projects: ProjectGrant[] },
   ): DesktopHostedSynaraConnectionState {
     return {
       status: "connected",
@@ -197,13 +218,30 @@ export class HostedSynaraConnection {
       endpoint: saved.endpoint,
       integrationId: saved.integrationId,
       expiresAt: saved.expiresAt,
+      policyVersion: saved.policyVersion,
+      capabilities: [...grant.capabilities],
+      projects: grant.projects,
+    };
+  }
+
+  private grantOf(integration: { capabilities?: unknown; allowedProjects?: unknown }) {
+    const known = new Set<string>(CAPABILITIES);
+    return {
+      capabilities: Array.isArray(integration.capabilities)
+        ? integration.capabilities.filter(
+            (capability): capability is ExternalMcpCapability =>
+              typeof capability === "string" && known.has(capability),
+          )
+        : [],
+      projects: projectGrants(integration.allowedProjects),
     };
   }
 
   async getState(): Promise<DesktopHostedSynaraConnectionState> {
     const saved = await this.saved();
     if (!saved || saved.origin !== (await this.options.configuredOrigin())) return emptyState();
-    // D3: a lapsed 30-day integration is reported so the Bots screen can ask to reconnect.
+    // D3: a lapsed 30-day integration is reported so the Bots screen can ask to reconnect;
+    // the date stays so the Permissions panel can say "expired".
     if (Date.parse(saved.expiresAt) <= Date.now())
       return {
         ...emptyState(),
@@ -214,9 +252,9 @@ export class HostedSynaraConnection {
     const orgId = this.currentOrg(saved.origin);
     if (orgId && orgId !== saved.orgId) return emptyState();
     try {
-      if (saved.endpoint !== (await this.options.endpoint()) || !(await this.active(saved)))
-        return emptyState();
-      return this.connectedState(saved);
+      if (saved.endpoint !== (await this.options.endpoint())) return emptyState();
+      const integration = await this.activeIntegration(saved);
+      return integration ? this.connectedState(saved, this.grantOf(integration)) : emptyState();
     } catch {
       return emptyState();
     }
@@ -248,11 +286,28 @@ export class HostedSynaraConnection {
         existing.orgId === orgId &&
         existing.endpoint === endpoint &&
         existing.policyVersion === EXTERNAL_MCP_TOOL_POLICY_VERSION &&
-        Date.parse(existing.expiresAt) > Date.now() &&
-        (await this.active(existing))
-      )
-        return this.connectedState(existing);
+        Date.parse(existing.expiresAt) > Date.now()
+      ) {
+        const integration = await this.activeIntegration(existing);
+        if (integration) return this.connectedState(existing, this.grantOf(integration));
+      }
       return this.recreate(origin, orgId, endpoint, existing);
+    });
+  }
+
+  /**
+   * Owner-requested "Reapply policy": recreates the saved connection with the current
+   * tool table and grants, then revokes the previous integration and connector. With a
+   * current policy a failure keeps the previous connection; an outdated one fails closed.
+   */
+  reapply(): Promise<DesktopHostedSynaraConnectionState> {
+    return this.serialize(async () => {
+      const existing = await this.saved();
+      if (!existing) throw new Error("Connect Synara before reapplying its policy.");
+      return this.reapplySaved(
+        existing,
+        existing.policyVersion !== EXTERNAL_MCP_TOOL_POLICY_VERSION,
+      );
     });
   }
 
@@ -265,29 +320,37 @@ export class HostedSynaraConnection {
     return this.serialize(async () => {
       const existing = await this.saved();
       if (!existing || existing.policyVersion === EXTERNAL_MCP_TOOL_POLICY_VERSION) return null;
-      try {
-        const endpoint = await this.options.endpoint();
-        if (
-          existing.origin !== (await this.options.configuredOrigin()) ||
-          !this.validEndpoint(endpoint)
-        )
-          throw new Error("The saved workspace connection no longer matches this Synara.");
-        return await this.recreate(existing.origin, existing.orgId, endpoint, existing);
-      } catch {
-        await this.options
-          .localRequest("/api/mcp/external/integrations/revoke", {
-            integrationId: existing.integrationId,
-          })
-          .catch(() => undefined);
-        await this.store(null);
-        await this.hosted(
-          existing.origin,
-          `/api/app/organizations/${existing.orgId}/connectors/custom/${existing.connectorId}`,
-          "DELETE",
-        ).catch(() => undefined);
-        return emptyState();
-      }
+      return this.reapplySaved(existing, true);
     });
+  }
+
+  private async reapplySaved(
+    existing: SavedConnection,
+    failClosed: boolean,
+  ): Promise<DesktopHostedSynaraConnectionState> {
+    try {
+      const endpoint = await this.options.endpoint();
+      if (
+        existing.origin !== (await this.options.configuredOrigin()) ||
+        !this.validEndpoint(endpoint)
+      )
+        throw new Error("The saved workspace connection no longer matches this Synara.");
+      return await this.recreate(existing.origin, existing.orgId, endpoint, existing);
+    } catch (error) {
+      if (!failClosed) throw error;
+      await this.options
+        .localRequest("/api/mcp/external/integrations/revoke", {
+          integrationId: existing.integrationId,
+        })
+        .catch(() => undefined);
+      await this.store(null);
+      await this.hosted(
+        existing.origin,
+        `/api/app/organizations/${existing.orgId}/connectors/custom/${existing.connectorId}`,
+        "DELETE",
+      ).catch(() => undefined);
+      return emptyState();
+    }
   }
 
   private async recreate(
@@ -299,12 +362,20 @@ export class HostedSynaraConnection {
     // D2/D3: explicit current projects (never "all", which also grants future
     // ones) and a 30-day grant. The server accepts at most 100 project ids.
     const projects = await this.options.localRequest("/api/mcp/external/projects");
-    const projectIds = Array.isArray(projects)
-      ? projects
-          .map((project: { id?: unknown }) => project?.id)
-          .filter((id): id is string => typeof id === "string" && id.length > 0)
-          .slice(0, 100)
-      : [];
+    const granted = projectGrants(
+      Array.isArray(projects)
+        ? projects
+            .filter(
+              (project: { id?: unknown }) =>
+                typeof project?.id === "string" && project.id.length > 0,
+            )
+            .map((project: { id: string; title?: unknown }) => ({
+              projectId: project.id,
+              title: typeof project.title === "string" ? project.title : project.id,
+            }))
+        : [],
+    );
+    const projectIds = granted.map((project) => project.projectId);
     if (projectIds.length === 0)
       throw new Error("Add a project in Synara before connecting the workspace.");
     const label = `Synara · ${OS.hostname()}`.slice(0, 80);
@@ -389,12 +460,16 @@ export class HostedSynaraConnection {
         "DELETE",
       ).catch(() => undefined);
     }
-    return this.connectedState({
-      origin,
-      endpoint,
-      integrationId,
-      expiresAt: created.integration.expiresAt,
-    });
+    return this.connectedState(
+      {
+        origin,
+        endpoint,
+        integrationId,
+        expiresAt: created.integration.expiresAt,
+        policyVersion: EXTERNAL_MCP_TOOL_POLICY_VERSION,
+      },
+      { capabilities: CAPABILITIES, projects: granted },
+    );
   }
 
   disconnect(): Promise<DesktopHostedSynaraConnectionState> {

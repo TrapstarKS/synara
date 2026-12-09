@@ -288,5 +288,21 @@
   "hostedBotsGateNonLoopback": "Bots cannot send work to this Synara: the server listens beyond this computer. Inbound access works only on a loopback-only instance.",
   "hostedBotsIntegrationExpired": "The Synara connection for this workspace expired after 30 days. Reconnect it so bots can send work again.",
   "hostedBotsReconnect": "Reconnect",
-  "hostedBotsOpenWorkspace": "Open agentes.chat"
+  "hostedBotsOpenWorkspace": "Open agentes.chat",
+  "hostedPermissionsTitle": "Permissions",
+  "hostedPermissionsDescription": "What workspace agents can do on this Synara through the Synara connection.",
+  "hostedPermissionsDesktopOnly": "The grant and “Reapply policy” live in the Synara desktop app. These are the access classes of this Synara’s tool policy.",
+  "hostedPermissionsValidUntil": "Valid until {{date}}",
+  "hostedPermissionsExpired": "Expired on {{date}}",
+  "hostedPermissionsPolicyCurrent": "Tool policy version {{version}} (current)",
+  "hostedPermissionsPolicyOutdated": "Tool policy version {{version}} is outdated (current: {{current}}). Reapply the policy to update it.",
+  "hostedPermissionsCapabilities": "Capabilities",
+  "hostedPermissionsProjects": "Projects",
+  "hostedPermissionsNoProjects": "No projects granted",
+  "hostedPermissionsTools": "Tools",
+  "hostedPermissionsAccessRead": "Read",
+  "hostedPermissionsAccessApproval": "Needs approval",
+  "hostedPermissionsAccessWrite": "Write",
+  "hostedPermissionsAccessOff": "Off",
+  "hostedPermissionsReapply": "Reapply policy"
 }

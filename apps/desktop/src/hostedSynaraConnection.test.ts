@@ -40,7 +40,17 @@ async function harness(
       const integrationId = integrations.length
         ? `mcp_int_test_${integrations.length}`
         : "mcp_int_test";
-      integrations.push({ integrationId, pairedAt: expiresAt, expiresAt, revokedAt: null });
+      integrations.push({
+        integrationId,
+        pairedAt: expiresAt,
+        expiresAt,
+        revokedAt: null,
+        capabilities: input.capabilities,
+        allowedProjects: input.projectIds.map((projectId: string) => ({
+          projectId,
+          title: `Title ${projectId}`,
+        })),
+      });
       return {
         integration: { integrationId, expiresAt },
         pairingCode: "syn_pair_v1_test",
@@ -310,6 +320,65 @@ describe("HostedSynaraConnection", () => {
     expect(await h.connection.reconcilePolicy()).toBeNull();
     expect(h.local.mock.calls.length + h.hosted.mock.calls.length).toBe(callsBefore);
     expect(h.integrations).toHaveLength(1);
+  });
+
+  it("reports the grant behind a connected state", async () => {
+    const h = await harness();
+    await h.connection.connect({ url: origin });
+    expect(await h.connection.getState()).toMatchObject({
+      status: "connected",
+      policyVersion: EXTERNAL_MCP_TOOL_POLICY_VERSION,
+      capabilities: [
+        "projects:read",
+        "tasks:create",
+        "tasks:read",
+        "tasks:read-project",
+        "tasks:wait",
+      ],
+      projects: [{ projectId: "project-a", title: "Title project-a" }],
+    });
+  });
+
+  it("reports the expiry of an expired saved connection", async () => {
+    const h = await harness();
+    await h.connection.connect({ url: origin });
+    const saved = JSON.parse(await FS.readFile(h.file, "utf8"));
+    const expiresAt = "2000-01-01T00:00:00.000Z";
+    await FS.writeFile(h.file, JSON.stringify({ ...saved, expiresAt }));
+    expect(await h.connection.getState()).toMatchObject({ status: "disconnected", expiresAt });
+  });
+
+  it("reapply reaplica e revoga antiga", async () => {
+    const h = await harness();
+    const first = await h.connection.connect({ url: origin });
+    const state = await h.connection.reapply();
+    expect(state).toMatchObject({
+      status: "connected",
+      integrationId: "mcp_int_test_1",
+      policyVersion: EXTERNAL_MCP_TOOL_POLICY_VERSION,
+      projects: [{ projectId: "project-a", title: "A" }],
+    });
+    expect(state.integrationId).not.toBe(first.integrationId);
+    expect(h.integrations[0].revokedAt).toBeTruthy();
+    expect(h.integrations[1].revokedAt).toBeNull();
+    expect(h.servers).toHaveLength(1);
+    expect(h.servers[0].id).not.toBe(connectorId);
+  });
+
+  it("keeps the current connection when a same-version reapply fails", async () => {
+    const options: { projects?: Array<{ id: string; title: string }> } = {};
+    const h = await harness(options);
+    await h.connection.connect({ url: origin });
+    options.projects = [];
+    await expect(h.connection.reapply()).rejects.toThrow("Add a project");
+    expect(h.integrations[0].revokedAt).toBeNull();
+    expect(await h.connection.getState()).toMatchObject({ status: "connected" });
+  });
+
+  it("refuses to reapply without a saved connection", async () => {
+    const h = await harness();
+    await expect(h.connection.reapply()).rejects.toThrow("Connect Synara");
+    expect(h.local).not.toHaveBeenCalled();
   });
 
   it("revokes the previous integration when the policy cannot be reapplied", async () => {

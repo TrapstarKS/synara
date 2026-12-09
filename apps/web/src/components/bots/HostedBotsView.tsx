@@ -27,6 +27,7 @@ import {
   resolveHostedBotsScreenState,
   useHostedBotsNotices,
 } from "./HostedBotsState";
+import { HostedBotsPermissions } from "./HostedBotsPermissions";
 import { useHostedBotsConnector } from "./useHostedBotsConnector";
 import { useHostedBotsSelectedAgent } from "./useHostedBotsSelectedAgent";
 import { useHostedBotsRefresh } from "./useHostedBotsRefresh";
@@ -72,6 +73,7 @@ export function HostedBotsView() {
               />
               {/* BOT-67: push destinations are local server state, independent of the connector. */}
               <HostedBotsDestinations />
+              <HostedBotsPermissions />
             </div>
           )}
         </main>

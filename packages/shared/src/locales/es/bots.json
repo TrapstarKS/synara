@@ -288,5 +288,21 @@
   "hostedBotsGateNonLoopback": "Los bots no pueden enviar trabajo a este Synara: el servidor escucha fuera de este equipo. El acceso entrante solo funciona en una instancia solo de loopback.",
   "hostedBotsIntegrationExpired": "La conexión de Synara con este espacio de trabajo caducó a los 30 días. Vuelve a conectarla para que los bots puedan enviar trabajo.",
   "hostedBotsReconnect": "Volver a conectar",
-  "hostedBotsOpenWorkspace": "Abrir agentes.chat"
+  "hostedBotsOpenWorkspace": "Abrir agentes.chat",
+  "hostedPermissionsTitle": "Permisos",
+  "hostedPermissionsDescription": "Lo que los agentes del espacio pueden hacer en este Synara a través de la conexión de Synara.",
+  "hostedPermissionsDesktopOnly": "El permiso y «Reaplicar política» están en la app de escritorio de Synara. Estas son las clases de acceso de la política de herramientas de este Synara.",
+  "hostedPermissionsValidUntil": "Válido hasta el {{date}}",
+  "hostedPermissionsExpired": "Caducó el {{date}}",
+  "hostedPermissionsPolicyCurrent": "Versión {{version}} de la política de herramientas (actual)",
+  "hostedPermissionsPolicyOutdated": "La versión {{version}} de la política de herramientas está desactualizada (actual: {{current}}). Reaplica la política para actualizarla.",
+  "hostedPermissionsCapabilities": "Capacidades",
+  "hostedPermissionsProjects": "Proyectos",
+  "hostedPermissionsNoProjects": "Ningún proyecto concedido",
+  "hostedPermissionsTools": "Herramientas",
+  "hostedPermissionsAccessRead": "Lectura",
+  "hostedPermissionsAccessApproval": "Requiere aprobación",
+  "hostedPermissionsAccessWrite": "Escritura",
+  "hostedPermissionsAccessOff": "Desactivada",
+  "hostedPermissionsReapply": "Reaplicar política"
 }
