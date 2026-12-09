@@ -30,6 +30,7 @@ const target: OrchestrationThreadShell = {
   runtimeMode: "approval-required",
   interactionMode: "default",
   worktreePath: "/tmp/worktree",
+  branch: "feature/game-updates",
   archivedAt: null,
   goal: null,
   goalPausedAt: null,
@@ -175,6 +176,7 @@ describe("external Synara control", () => {
     const result = await h.call("synara_list_threads");
     expect(result.value.threads).toHaveLength(1);
     expect(result.value.threads[0].threadId).toBe("existing");
+    expect(JSON.stringify(result.value)).not.toMatch(/workspaceRoot|worktreePath|"branch"/);
     expect((await h.call("synara_list_threads", { projectId: "denied" })).isError).toBe(true);
   });
   it("denies missing grants and revoked clients before reading", async () => {

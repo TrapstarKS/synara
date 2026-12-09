@@ -319,9 +319,15 @@ export function makeExternalControlTools(
             )
             .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt));
           return {
-            threads: matches
-              .slice(0, input.limit ?? 50)
-              .map((entry) => summarizeThreadShell(entry, "")),
+            threads: matches.slice(0, input.limit ?? 50).map((entry) => {
+              // External integrations never see the owner's disk layout.
+              const {
+                branch: _branch,
+                worktreePath: _worktreePath,
+                ...summary
+              } = summarizeThreadShell(entry, "");
+              return summary;
+            }),
             totalMatching: matches.length,
           };
         }),
