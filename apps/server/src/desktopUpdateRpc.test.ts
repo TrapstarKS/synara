@@ -1,22 +1,28 @@
 // Purpose: Ensures resource leases and ordinary clients cannot restart the desktop owner.
 // Layer: Server RPC admission tests, including busy and failed idleness reads.
 import { Effect } from "effect";
-import { ThreadId, TurnId, type ProviderSession } from "@synara/contracts";
+import {
+  ThreadId,
+  TurnId,
+  type ProviderSession,
+  type ServerProviderStatus,
+} from "@synara/contracts";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { requestDesktopUpdate } from "./desktopUpdateBridge";
+import { desktopUpdateBridgeAvailable, requestDesktopUpdate } from "./desktopUpdateBridge";
 import {
   authorizeRemoteDesktopUpdateSession,
   desktopUpdateAuthorityForSession,
   hasDesktopUpdateThreadWork,
   hasDesktopUpdateProviderWork,
+  MAINTENANCE_NO_DESKTOP_APP_REASON,
   makeDesktopUpdateRpcHandlers,
   readDesktopUpdateActiveWork,
 } from "./desktopUpdateRpc";
 import { provideWsConnectionSession } from "./wsConnectionSessions";
 
 vi.mock("./desktopUpdateBridge", () => ({
-  desktopUpdateBridgeAvailable: () => true,
+  desktopUpdateBridgeAvailable: vi.fn(() => true),
   requestDesktopUpdate: vi.fn(async () => ({
     accepted: true,
     status: { supported: true, state: null, busy: false, message: null },
@@ -43,6 +49,7 @@ const idleThread = {
 
 beforeEach(() => {
   vi.mocked(requestDesktopUpdate).mockClear();
+  vi.mocked(desktopUpdateBridgeAvailable).mockReturnValue(true);
 });
 
 describe("desktop updater RPC authorization", () => {
@@ -371,5 +378,83 @@ describe("desktop updater RPC authorization", () => {
     );
     expect(status.busy).toBe(true);
     expect(status).not.toHaveProperty("activeThreadCount");
+  });
+
+  it("inventory without bridge", async () => {
+    vi.mocked(desktopUpdateBridgeAvailable).mockReturnValue(false);
+    const work = Effect.succeed({ busy: false, activeThreadCount: 0 });
+    const inventory = await Effect.runPromise(
+      provideWsConnectionSession(makeDesktopUpdateRpcHandlers(work).inventory, ownerSession),
+    );
+    expect(inventory).toMatchObject({
+      updateCapability: "none",
+      unsupportedReason: MAINTENANCE_NO_DESKTOP_APP_REASON,
+      desktopUpdate: null,
+      activeThreadCount: 0,
+      providers: [],
+      updating: false,
+    });
+    expect(requestDesktopUpdate).not.toHaveBeenCalled();
+  });
+
+  it("inventory counts active threads", async () => {
+    const state = {
+      enabled: true,
+      status: "downloading" as const,
+      currentVersion: "1.2.3",
+      hostArch: "arm64" as const,
+      appArch: "arm64" as const,
+      runningUnderArm64Translation: false,
+      availableVersion: "1.2.4",
+      downloadedVersion: null,
+      downloadPercent: 40,
+      checkedAt: null,
+      message: null,
+      errorContext: null,
+      canRetry: false,
+      installFailureCount: 0,
+      flavor: "beta" as const,
+      releaseUrl: null,
+    };
+    vi.mocked(requestDesktopUpdate).mockResolvedValueOnce({
+      accepted: true,
+      status: { supported: true, state, busy: false, message: null },
+    });
+    const providerStatus = {
+      instanceId: "codex",
+      driver: "codex",
+      enabled: true,
+      versionAdvisory: {
+        status: "behind_latest",
+        currentVersion: "0.1.0",
+        latestVersion: "0.2.0",
+        canUpdate: true,
+        updateCommand: "npm install -g @openai/codex@latest",
+      },
+    } as unknown as ServerProviderStatus;
+    const handlers = makeDesktopUpdateRpcHandlers(
+      Effect.succeed({ busy: true, activeThreadCount: 2 }),
+      Effect.succeed([providerStatus]),
+    );
+    const inventory = await Effect.runPromise(
+      provideWsConnectionSession(handlers.inventory, ownerSession),
+    );
+    expect(inventory).toMatchObject({
+      flavor: "beta",
+      appVersion: "1.2.3",
+      updateCapability: "desktop-ipc",
+      desktopUpdate: state,
+      activeThreadCount: 2,
+      providers: [{ provider: "codex", latestVersion: "0.2.0", oneClick: true }],
+      updating: true,
+    });
+    expect(inventory).not.toHaveProperty("unsupportedReason");
+
+    // A failed busy read must not look idle to a host waiting for zero active threads.
+    const failed = makeDesktopUpdateRpcHandlers(Effect.fail(new Error("read model unavailable")));
+    expect(
+      (await Effect.runPromise(provideWsConnectionSession(failed.inventory, ownerSession)))
+        .activeThreadCount,
+    ).toBe(1);
   });
 });

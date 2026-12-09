@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 import {
   WsRpcError,
   type DesktopUpdateIpcRequest,
+  type MaintenanceInventory,
   type OrchestrationLatestTurn,
   type OrchestrationPendingInteraction,
   type OrchestrationSession,
@@ -13,12 +14,17 @@ import {
   type ProviderSession,
   type ServerDesktopUpdateInput,
   type ServerDesktopUpdateStatus,
+  type ServerProviderStatus,
   type ThreadId,
 } from "@synara/contracts";
+import { desktopFlavorFromBundleId } from "@synara/shared/betaFeatures";
 import { Effect, ServiceMap } from "effect";
+
+import packageJson from "../package.json" with { type: "json" };
 
 import { desktopUpdateBridgeAvailable, requestDesktopUpdate } from "./desktopUpdateBridge";
 import { isUnsettledPendingInteraction } from "./orchestration/stalePendingInteractions";
+import { buildProviderMaintenanceCandidates } from "./provider/providerMaintenanceInventory";
 import type { ProviderServiceShape } from "./provider/Services/ProviderService";
 
 type DesktopUpdateThreadWork = Pick<
@@ -129,8 +135,29 @@ export function desktopUpdateAuthorityForSession(
 }
 
 // Busy reads fail closed, including a provider/session read that cannot establish idleness.
-export function makeDesktopUpdateRpcHandlers<E, R>(
+export const MAINTENANCE_NO_DESKTOP_APP_REASON =
+  "No Synara desktop app is attached to this server (headless or dev).";
+
+export const MAINTENANCE_UPDATER_DISABLED_REASON =
+  "The desktop updater is disabled in this Synara app. Update it manually.";
+
+function serverFlavor(): MaintenanceInventory["flavor"] {
+  const flavor = desktopFlavorFromBundleId(process.env.SYNARA_DESKTOP_BUNDLE_ID);
+  // Development and unknown builds report production, as the desktop updater does.
+  return flavor === "development" || flavor === "unknown" ? "production" : flavor;
+}
+
+function serverPlatform(): MaintenanceInventory["platform"] {
+  return process.platform === "darwin" || process.platform === "win32" ? process.platform : "linux";
+}
+
+export function makeDesktopUpdateRpcHandlers<E, R, PR = never>(
   readActiveWork: Effect.Effect<DesktopUpdateActiveWork, E, R>,
+  readProviderStatuses: Effect.Effect<
+    ReadonlyArray<ServerProviderStatus>,
+    never,
+    PR
+  > = Effect.succeed([]),
 ) {
   const activeWork = readActiveWork.pipe(
     Effect.catch(() => Effect.succeed<DesktopUpdateActiveWork>({ busy: true })),
@@ -216,5 +243,30 @@ export function makeDesktopUpdateRpcHandlers<E, R>(
       });
       return { ...result, status: { ...result.status, busy: current.busy || result.status.busy } };
     });
-  return { status, action };
+  // Same authority and busy read as status; a failed count read reports one active thread.
+  const inventory = Effect.gen(function* () {
+    const current = yield* status;
+    const providers = buildProviderMaintenanceCandidates(yield* readProviderStatuses);
+    const state = current.state;
+    const capability: Pick<MaintenanceInventory, "updateCapability" | "unsupportedReason"> =
+      !desktopUpdateBridgeAvailable()
+        ? { updateCapability: "none", unsupportedReason: MAINTENANCE_NO_DESKTOP_APP_REASON }
+        : current.supported && state?.enabled
+          ? { updateCapability: "desktop-ipc" }
+          : {
+              updateCapability: "manual",
+              unsupportedReason: state?.message ?? MAINTENANCE_UPDATER_DISABLED_REASON,
+            };
+    return {
+      flavor: state?.flavor ?? serverFlavor(),
+      appVersion: state?.currentVersion ?? packageJson.version,
+      platform: serverPlatform(),
+      ...capability,
+      desktopUpdate: state,
+      activeThreadCount: current.activeThreadCount ?? 1,
+      providers,
+      updating: state?.status === "downloading",
+    } satisfies MaintenanceInventory;
+  });
+  return { status, action, inventory };
 }
