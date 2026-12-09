@@ -91,7 +91,9 @@ import {
   type ProviderListSkillsResult,
   type ProviderListAgentsResult,
   type ProviderListModelsResult,
+  type ModelSelection,
   getAgentMentionAliases,
+  CLAUDE_AUTO_MODEL_SLUG,
   PROJECT_SEED_CONVERSATION_PATH,
 } from "@synara/contracts";
 import {
@@ -253,6 +255,22 @@ import {
 export { claudeHomeEnvironment } from "../claudeEnvironment.ts";
 
 const PROVIDER = "claudeAgent" as const;
+
+// The Auto sentinel is not a real model: the reactor routes it to a slot model
+// first (MOD-13). Fail before any spawn or model switch instead of sending it.
+const rejectClaudeAutoModel = (
+  selection: ModelSelection | undefined,
+  operation: string,
+): Effect.Effect<void, ProviderAdapterValidationError> =>
+  selection?.provider === PROVIDER && selection.model === CLAUDE_AUTO_MODEL_SLUG
+    ? Effect.fail(
+        new ProviderAdapterValidationError({
+          provider: PROVIDER,
+          operation,
+          issue: "Claude Auto must be resolved to a concrete model before it reaches the CLI.",
+        }),
+      )
+    : Effect.void;
 const CLAUDE_DISCOVERY_THREAD_ID = ThreadId.makeUnsafe("claude:discovery");
 type ClaudeToolResultStreamKind = Extract<
   RuntimeContentStreamKind,
@@ -7443,6 +7461,7 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
         Effect.gen(function* () {
           const context = sessions.get(input.threadId);
           if (!context) return undefined;
+          yield* rejectClaudeAutoModel(input.modelSelection, "session/reconfigure");
           const preflight = yield* resolveClaudeStartPreflight(input).pipe(
             // Only preflight is reversible. Never abandon process retirement
             // under a deadline while its persisted binding still claims ownership.
@@ -7495,6 +7514,7 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
             issue: `Expected provider '${PROVIDER}' but received '${input.provider}'.`,
           });
         }
+        yield* rejectClaudeAutoModel(input.modelSelection, "startSession");
 
         const startedAt = yield* nowIso;
         // Ownership generations and native session IDs may be reused. This ID
@@ -8651,6 +8671,7 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
       cancelled?: Deferred.Deferred<void>,
     ): ReturnType<ClaudeAdapterShape["sendTurn"]> =>
       Effect.gen(function* () {
+        yield* rejectClaudeAutoModel(input.modelSelection, "sendTurn");
         const context = yield* requireSession(input.threadId);
         const isCompaction =
           compactionTurnId !== undefined || isClaudeCompactionCommand(input.input);

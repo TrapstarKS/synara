@@ -1051,6 +1051,15 @@ describe("claudeSelectionRequiresRestart", () => {
     ).toBe(false);
   });
 
+  it("auto-routed model switch does not restart when profiles match", () => {
+    // The reactor caches the pinned session selection; each model keeps its own
+    // default window via spawn-time modelSettings (MOD-05), so only the model changes.
+    const spawned = pinClaudeAutoCompactWindow(selection("claude-sonnet-5", { effort: "high" }));
+    expect(
+      claudeSelectionRequiresRestart(spawned, selection("claude-opus-5-5", { effort: "xhigh" })),
+    ).toBe(false);
+  });
+
   it("restarts a session spawned under an older default window", () => {
     try {
       const spawned = pinClaudeAutoCompactWindow(selection("claude-opus-4-6", {}));
