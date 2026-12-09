@@ -254,6 +254,17 @@ const makeProviderTextGeneration = Effect.gen(function* () {
       dispatch("generateThreadRecap", input, (service, routedInput) =>
         service.generateThreadRecap(routedInput),
       ),
+    classifyClaudeAutoTurn: (input) =>
+      dispatch("classifyClaudeAutoTurn", input, (service, routedInput) =>
+        service.classifyClaudeAutoTurn
+          ? service.classifyClaudeAutoTurn(routedInput)
+          : Effect.fail(
+              new TextGenerationError({
+                operation: "classifyClaudeAutoTurn",
+                detail: "Only Claude classifies Auto turns.",
+              }),
+            ),
+      ),
     generateComposerPrediction: (input) =>
       dispatch("generateComposerPrediction", input, (service, routedInput) =>
         service.generateComposerPrediction(routedInput),
