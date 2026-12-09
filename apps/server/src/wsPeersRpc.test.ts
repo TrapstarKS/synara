@@ -62,7 +62,8 @@ async function startFakeAdmin() {
         res.writeHead(status, { "Content-Type": "application/json" });
         res.end(JSON.stringify(data));
       };
-      if (req.method === "GET" && req.url === "/peers") return reply(200, { peers });
+      if (req.method === "GET" && req.url === "/peers")
+        return reply(200, { peers, hubBridgeAvailable: true });
       if (req.method === "POST" && req.url === "/peers") {
         if (!String(body.link).includes("#pair=")) return reply(400, { error: "No code." });
         peers.push({
@@ -75,6 +76,10 @@ async function startFakeAdmin() {
       }
       if (req.method === "POST" && req.url === "/peers/remove")
         return reply(200, { ok: true, revoked: true });
+      if (req.method === "POST" && req.url === "/peers/hub-bridge")
+        return body.enabled
+          ? reply(409, { error: "This computer has no configured hub" })
+          : reply(200, { id: body.id, hubBridge: false });
       return reply(404, { error: "Unknown command" });
     });
   });
@@ -104,8 +109,10 @@ describe("peers RPCs over the companion admin socket", () => {
           environmentId: null,
           state: "online",
           lastSeenAt: "2026-12-01T00:00:00.000Z",
+          hubBridge: false,
         },
       ],
+      hubBridgeAvailable: true,
     });
     expect(JSON.stringify(result)).not.toContain("fake-");
   });
@@ -155,6 +162,17 @@ describe("peers RPCs over the companion admin socket", () => {
     expect(requests).toEqual([{ method: "POST", url: "/peers/remove", body: { id: "peer-1" } }]);
   });
 
+  it("sets the hub fallback with only the peer id and the switch value", async () => {
+    await startFakeAdmin();
+    await run(handlers()[WS_METHODS.peersSetHubBridge]({ peerId: "peer-1", enabled: false }));
+    expect(requests).toEqual([
+      { method: "POST", url: "/peers/hub-bridge", body: { id: "peer-1", enabled: false } },
+    ]);
+    const setHubBridge = handlers()[WS_METHODS.peersSetHubBridge];
+    const refused = await run(setHubBridge({ peerId: "peer-1", enabled: true }).pipe(Effect.flip));
+    expect(refused.message).toBe("This computer has no configured hub");
+  });
+
   it("fails add and remove with a coded error when the companion is absent", async () => {
     const error = await run(
       handlers()[WS_METHODS.peersRemove]({ peerId: "peer-1" }).pipe(Effect.flip),
@@ -169,6 +187,7 @@ describe("peers RPCs over the companion admin socket", () => {
       all[WS_METHODS.peersList](),
       all[WS_METHODS.peersAdd]({ link: "https://laptop.example/mobile#pair=fake-code" }),
       all[WS_METHODS.peersRemove]({ peerId: "peer-1" }),
+      all[WS_METHODS.peersSetHubBridge]({ peerId: "peer-1", enabled: true }),
     ]) {
       const error = await run(
         Effect.flip(effect as Effect.Effect<unknown, { message: string }>),

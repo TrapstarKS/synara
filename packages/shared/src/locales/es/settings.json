@@ -1443,5 +1443,9 @@
   "devicesRemoveAction": "Quitar",
   "devicesRemoveConfirm": "¿Quitar {{name}}?\nEsta computadora deja de conectarse a ella y su acceso se revoca. Empareja de nuevo para volver a agregarla.",
   "devicesRemoved": "{{name}} quitada",
-  "devicesRemoveFailed": "No se pudo quitar la computadora"
+  "devicesRemoveFailed": "No se pudo quitar la computadora",
+  "devicesHubBridgeAction": "Respaldo por hub",
+  "devicesHubBridgeLabel": "Llegar a {{name}} por el hub si falla la tailnet",
+  "devicesHubBridgeDescription": "Desactivado por defecto. Si lo activas, este equipo se alcanza por tu hub solo cuando falla el enlace de la tailnet. El hub puede leer ese tráfico.",
+  "devicesHubBridgeFailed": "No se pudo cambiar el respaldo por hub"
 }

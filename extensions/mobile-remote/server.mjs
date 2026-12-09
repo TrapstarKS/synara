@@ -60,6 +60,7 @@ import {
   hubPeerMcpUrl,
   hubBridgeRequest,
   bridgeRoutes,
+  peerHubBridge,
   bridgeFallsBack,
   HUB_BRIDGE_PATH,
   HUB_BRIDGE_TARGET_HEADER,
@@ -1868,18 +1869,45 @@ const admin = http.createServer(async (req, res) => {
     }
     if (req.method === "GET" && req.url === "/peers")
       return json(res, 200, {
-        peers: state.peers.map(({ id, name, origin, os, environmentId }) => ({
-          id,
-          name,
-          origin,
-          os: os ?? null,
-          environmentId: environmentId ?? null,
+        peers: state.peers.map((peer) => ({
+          id: peer.id,
+          name: peer.name,
+          origin: peer.origin,
+          os: peer.os ?? null,
+          environmentId: peer.environmentId ?? null,
           route: hub.enabled ? "hub" : "tailnet",
-          online: Boolean(peerLinks.get(id)?.online),
-          expired: Boolean(peerLinks.get(id)?.expired),
-          lastSeenAt: peerLinks.get(id)?.lastSeenAt ?? null,
+          online: Boolean(peerLinks.get(peer.id)?.online),
+          expired: Boolean(peerLinks.get(peer.id)?.expired),
+          lastSeenAt: peerLinks.get(peer.id)?.lastSeenAt ?? null,
+          hubBridge: Boolean(peerHubBridge(peer)),
         })),
+        // The hub fallback needs this computer's configured hub (DEV-35).
+        hubBridgeAvailable: Boolean(vpsConnection),
       });
+    // Owner-only opt-in to reach a computer through this computer's hub when the
+    // tailnet fails (DEV-35, D4). The public server has no route here, so a peer
+    // never opts itself in; turning it off removes the record entirely.
+    if (req.method === "POST" && req.url === "/peers/hub-bridge") {
+      const { id, enabled } = await body(req);
+      if (typeof enabled !== "boolean")
+        return json(res, 400, { error: "enabled must be a boolean" });
+      const peer = state.peers.find((entry) => entry.id === id);
+      if (!peer) return json(res, 404, { error: "Unknown computer" });
+      if (!enabled) delete peer.hubBridge;
+      else {
+        if (!vpsConnection) return json(res, 409, { error: "This computer has no configured hub" });
+        const hubBridge = {
+          enabled: true,
+          hubOrigin: new URL(vpsConnection.tunnelUrl).origin,
+          computerOrigin: peer.origin,
+        };
+        if (!peerHubBridge({ hubBridge }))
+          return json(res, 400, { error: "The hub and the computer need HTTPS origins" });
+        peer.hubBridge = hubBridge;
+      }
+      save();
+      return json(res, 200, { id, hubBridge: enabled });
+    }
     // The local backend reports the environmentId the computer's Synara answered
     // over the bridge: recorded on first contact, refused when it later differs.
     if (req.method === "POST" && req.url === "/peers/identity") {

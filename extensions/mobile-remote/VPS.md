@@ -194,7 +194,10 @@ for a computer whose peer record opts in (`hubBridge` with `enabled: true` and
 exact HTTPS `hubOrigin` and `computerOrigin`), and only after the tailnet link
 failed on the way (no HTTP answer or a `5xx`). A `4xx` from the computer is a
 refusal and is never retried through the hub. Without the opt-in, which is the
-default, the bridge never touches the hub; no CLI or UI sets it yet.
+default, the bridge never touches the hub. The owner turns it on per computer
+with the **Hub fallback** switch on that computer's row in the **Devices** page,
+or with `node extensions/mobile-remote/cli.mjs peer-hub-bridge <peer-id> on|off`;
+the companion fills in this hub's origin and the computer's paired origin.
 
 The hub accepts the bridge only as a WebSocket upgrade to `/mobile/peer/ws` that
 carries the `x-synara-peer-target` header naming a mapped logical origin. It

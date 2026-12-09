@@ -1,7 +1,8 @@
 // FILE: DevicesPage.tsx
 // Purpose: The Devices route (#10, DEV-59): this computer plus the companion's paired peers
 //          with their state, adding a peer by pairing code or link, and removing one (the
-//          server revokes the peer's access and keeps a tombstone).
+//          server revokes the peer's access and keeps a tombstone). With a configured hub,
+//          the owner can opt a computer into the hub fallback for when its tailnet fails.
 // Layer: Route UI component
 // Exports: DevicesPage, peersAddInputFromText, PEERS_LIST_QUERY_KEY
 
@@ -20,6 +21,7 @@ import { formatRelativeTimeAgo } from "~/lib/relativeTime";
 import { ensureNativeApi } from "~/nativeApi";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
+import { Switch } from "../ui/switch";
 import { toastManager } from "../ui/toast";
 import {
   SettingsEmptyState,
@@ -95,6 +97,18 @@ export function DevicesPage() {
     onSettled: () => queryClient.invalidateQueries({ queryKey: PEERS_LIST_QUERY_KEY }),
   });
 
+  const setHubBridge = useMutation({
+    mutationFn: (input: { peerId: string; enabled: boolean }) => peersApi().setHubBridge(input),
+    onError: (error) => {
+      toastManager.add({
+        type: "error",
+        title: t("settings:devicesHubBridgeFailed"),
+        ...(error instanceof Error ? { description: error.message } : {}),
+      });
+    },
+    onSettled: () => queryClient.invalidateQueries({ queryKey: PEERS_LIST_QUERY_KEY }),
+  });
+
   const submitPairing = (event: FormEvent) => {
     event.preventDefault();
     const input = peersAddInputFromText(pairingText);
@@ -108,6 +122,7 @@ export function DevicesPage() {
   };
 
   const peers = peersQuery.data?.peers ?? [];
+  const hubBridgeAvailable = peersQuery.data?.hubBridgeAvailable === true;
   return (
     <RouteInsetSurface>
       <RouteSurface>
@@ -127,14 +142,36 @@ export function DevicesPage() {
                   title={peer.name}
                   description={<PeerDescription peer={peer} />}
                   actions={
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={removePeer.isPending && removePeer.variables?.id === peer.id}
-                      onClick={() => void confirmRemove(peer)}
-                    >
-                      {t("settings:devicesRemoveAction")}
-                    </Button>
+                    <div className="flex items-center gap-3">
+                      {hubBridgeAvailable ? (
+                        <label
+                          className="flex items-center gap-2 text-ui-sm text-muted-foreground"
+                          title={t("settings:devicesHubBridgeDescription")}
+                        >
+                          <Switch
+                            checked={
+                              setHubBridge.isPending && setHubBridge.variables?.peerId === peer.id
+                                ? setHubBridge.variables.enabled
+                                : peer.hubBridge === true
+                            }
+                            disabled={setHubBridge.isPending}
+                            aria-label={t("settings:devicesHubBridgeLabel", { name: peer.name })}
+                            onCheckedChange={(checked) =>
+                              setHubBridge.mutate({ peerId: peer.id, enabled: Boolean(checked) })
+                            }
+                          />
+                          {t("settings:devicesHubBridgeAction")}
+                        </label>
+                      ) : null}
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={removePeer.isPending && removePeer.variables?.id === peer.id}
+                        onClick={() => void confirmRemove(peer)}
+                      >
+                        {t("settings:devicesRemoveAction")}
+                      </Button>
+                    </div>
                   }
                 />
               ))}

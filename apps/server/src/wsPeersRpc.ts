@@ -20,6 +20,7 @@ import {
   type PeersAddInput,
   type PeersListResult,
   type PeersRemoveInput,
+  type PeersSetHubBridgeInput,
   WS_METHODS,
   WsRpcError,
 } from "@synara/contracts";
@@ -159,6 +160,7 @@ function toPeerSummary(raw: unknown): PeerSummary | null {
       typeof peer.lastSeenAt === "number" && Number.isFinite(peer.lastSeenAt)
         ? new Date(peer.lastSeenAt).toISOString()
         : null,
+    hubBridge: peer.hubBridge === true,
   };
   return isPeerSummary(candidate) ? candidate : null;
 }
@@ -173,12 +175,15 @@ function expectOk(response: AdminResponse): Record<string, unknown> {
   );
 }
 
-async function listPeers(admin: CompanionAdmin): Promise<PeerSummary[]> {
+async function listPeers(admin: CompanionAdmin): Promise<PeersListResult> {
   const data = await expectOk(await admin.request("GET", "/peers"));
-  return (Array.isArray(data.peers) ? data.peers : []).flatMap((peer) => {
-    const summary = toPeerSummary(peer);
-    return summary ? [summary] : [];
-  });
+  return {
+    peers: (Array.isArray(data.peers) ? data.peers : []).flatMap((peer) => {
+      const summary = toPeerSummary(peer);
+      return summary ? [summary] : [];
+    }),
+    hubBridgeAvailable: data.hubBridgeAvailable === true,
+  };
 }
 
 const toPeersWsRpcError = (cause: unknown, fallbackMessage: string) =>
@@ -204,7 +209,7 @@ export function makePeersRpcHandlers({ admin }: { readonly admin: CompanionAdmin
     [WS_METHODS.peersList]: () =>
       ownerPeersRpc(async (): Promise<PeersListResult> => {
         try {
-          return { peers: await listPeers(admin) };
+          return await listPeers(admin);
         } catch (error) {
           if (error instanceof CompanionUnavailable)
             return { peers: [], unavailableReason: "companion-unavailable" };
@@ -228,7 +233,7 @@ export function makePeersRpcHandlers({ admin }: { readonly admin: CompanionAdmin
             name: input.name ?? host.split(".")[0] ?? host,
           }),
         );
-        const peer = (await listPeers(admin)).find((entry) => entry.id === added.id);
+        const peer = (await listPeers(admin)).peers.find((entry) => entry.id === added.id);
         if (!peer) throw new Error("The computer did not finish pairing.");
         return peer;
       }, "Failed to add the computer"),
@@ -237,5 +242,15 @@ export function makePeersRpcHandlers({ admin }: { readonly admin: CompanionAdmin
         // The companion revokes the remote sessions first and tombstones the peer.
         await expectOk(await admin.request("POST", "/peers/remove", { id: input.peerId }));
       }, "Failed to remove the computer"),
+    [WS_METHODS.peersSetHubBridge]: (input: PeersSetHubBridgeInput) =>
+      ownerPeersRpc(async (): Promise<void> => {
+        // The companion derives both origins itself; the renderer only says on or off.
+        await expectOk(
+          await admin.request("POST", "/peers/hub-bridge", {
+            id: input.peerId,
+            enabled: input.enabled,
+          }),
+        );
+      }, "Failed to change the hub fallback"),
   };
 }

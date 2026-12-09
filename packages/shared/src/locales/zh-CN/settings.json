@@ -1443,5 +1443,9 @@
   "devicesRemoveAction": "移除",
   "devicesRemoveConfirm": "移除 {{name}}？\n这台电脑将不再连接它，并撤销它的访问权限。重新配对即可再次添加。",
   "devicesRemoved": "已移除 {{name}}",
-  "devicesRemoveFailed": "无法移除电脑"
+  "devicesRemoveFailed": "无法移除电脑",
+  "devicesHubBridgeAction": "Hub 备用",
+  "devicesHubBridgeLabel": "Tailnet 失败时通过 hub 连接 {{name}}",
+  "devicesHubBridgeDescription": "默认关闭。开启后，仅在 tailnet 连接失败时才通过你的 hub 连接这台电脑。hub 可以读取这些流量。",
+  "devicesHubBridgeFailed": "无法更改 hub 备用设置"
 }

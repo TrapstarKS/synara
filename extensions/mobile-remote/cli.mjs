@@ -74,19 +74,22 @@ const routes = {
   "peer-rename": ["POST", "/peers/rename", { id, name: extra }],
   "device-rename": ["POST", "/devices/rename", { id, name: extra }],
   "peer-renew": ["POST", "/peers/renew", { id }],
+  // Reach a computer through this computer's hub when its tailnet fails (DEV-35).
+  "peer-hub-bridge": ["POST", "/peers/hub-bridge", { id, enabled: extra === "on" }],
   "peer-requests": id ? ["POST", `/peer-requests/${id}`, { id: extra }] : ["GET", "/peer-requests"],
 };
 if (
   !routes[command] ||
   (["revoke", "peer-remove", "peer-renew"].includes(command) && !id) ||
   (["peer-add", "peer-rename", "device-rename"].includes(command) && (!id || !extra)) ||
+  (command === "peer-hub-bridge" && (!id || !["on", "off"].includes(extra))) ||
   (command === "peer-requests" && id && (!["accept", "decline"].includes(id) || !extra)) ||
   (command === "peers" &&
     id &&
     (!["grant-maintenance", "revoke-maintenance"].includes(id) || !extra))
 ) {
   console.error(
-    "Usage: node cli.mjs pair | devices | revoke <device-id> | peers [grant-maintenance|revoke-maintenance <device-id>] | peer-add <name> <pairing-link> | peer-remove <peer-id> | peer-renew <peer-id> | peer-rename <peer-id> <name> | device-rename <device-id> <name> | peer-requests [accept|decline <request-id>] | vps-import <configuration.json|-> | vps-status",
+    "Usage: node cli.mjs pair | devices | revoke <device-id> | peers [grant-maintenance|revoke-maintenance <device-id>] | peer-add <name> <pairing-link> | peer-remove <peer-id> | peer-renew <peer-id> | peer-hub-bridge <peer-id> on|off | peer-rename <peer-id> <name> | device-rename <device-id> <name> | peer-requests [accept|decline <request-id>] | vps-import <configuration.json|-> | vps-status",
   );
   process.exit(1);
 }

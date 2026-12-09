@@ -662,7 +662,8 @@ runs on that computer, with its repositories and provider login.
 - **Tombstones.** Declining a request or removing a computer records a tombstone, so it never
   re-pairs on its own. Pairing it again by hand clears the tombstone.
 - **Hub opt-in.** The bridge always tries the tailnet first. It goes through a self-hosted VPS hub
-  only for a computer that opted in, and only when the tailnet link failed.
+  only for a computer that opted in, and only when the tailnet link failed. The owner opts a
+  computer in with the **Hub fallback** switch on its row in the **Devices** page.
 - **Flavors.** Stable, Beta, Remote, Canary, CUA and development builds each keep their own
   companion, paired devices and port; one never reads another's data.
 - **Stay awake.** A computer is reachable only while it is awake, logged in, online and running
