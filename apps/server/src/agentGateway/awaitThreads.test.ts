@@ -720,6 +720,17 @@ layer("await and continue", (it) => {
       for (let sweep = 0; sweep < 3; sweep += 1) yield* h.service.deliverPending();
       expect(h.starts()).toHaveLength(1);
       expect(yield* notices.listPending(h.caller)).toHaveLength(1);
+      // HUB-94: one timeline row per interaction, however many sweeps see it.
+      const rows = () =>
+        h.dispatched.flatMap((command) =>
+          command.type === "thread.activity.append" &&
+          command.activity.kind === "synara.thread.wait.blocked"
+            ? [command]
+            : [],
+        );
+      expect(rows()).toHaveLength(1);
+      expect(rows()[0]!.threadId).toBe(h.caller);
+      expect(rows()[0]!.activity.turnId).toBeNull();
       // Consumed by a turn, the same interaction is never noticed or woken again.
       expect(yield* notices.claim(h.caller, 7, 4_000)).toContain("Allow network access");
       for (let sweep = 0; sweep < 3; sweep += 1) yield* h.service.deliverPending();
@@ -732,6 +743,7 @@ layer("await and continue", (it) => {
       expect((yield* notices.listPending(h.caller)).map((notice) => notice.kind)).toEqual([
         "wait.blocked",
       ]);
+      expect(rows()).toHaveLength(2);
     }),
   );
 
@@ -788,8 +800,17 @@ layer("await and continue", (it) => {
       expect((yield* notices.listPending(h.caller)).map((notice) => notice.kind)).toEqual([
         "wait.deadline",
       ]);
-      // No turn, interrupt or stop is dispatched to the caller or the targets.
-      expect(h.dispatched).toHaveLength(dispatchedBefore);
+      // No turn, interrupt or stop is dispatched to the caller or the targets; the only
+      // command is the one timeline row for the notice (HUB-94).
+      const sent = h.dispatched.slice(dispatchedBefore);
+      expect(sent.map((command) => command.type)).toEqual(["thread.activity.append"]);
+      const row = sent[0]!;
+      expect(row.type === "thread.activity.append" && row.threadId).toBe(h.caller);
+      expect(row.type === "thread.activity.append" && row.activity).toMatchObject({
+        kind: "synara.thread.wait.deadline",
+        tone: "info",
+        turnId: null,
+      });
       expect(h.threads.get(h.children[0]!)?.latestTurn?.state).toBe("running");
       expect((yield* h.repository.getById(wait.waitId))?.state).toBe("waiting");
     }),
