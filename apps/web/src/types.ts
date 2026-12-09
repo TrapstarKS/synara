@@ -228,6 +228,8 @@ export interface Thread extends ThreadWorkspaceState {
   modelSelection: ModelSelection;
   runtimeMode: RuntimeMode;
   interactionMode: ProviderInteractionMode;
+  // Absent on old fixtures and servers; read as false.
+  trapFastMode?: boolean;
   session: ThreadSession | null;
   messages: ChatMessage[];
   proposedPlans: ProposedPlan[];
@@ -298,6 +300,7 @@ export interface ThreadShell extends ThreadWorkspaceState {
   modelSelection: ModelSelection;
   runtimeMode: RuntimeMode;
   interactionMode: ProviderInteractionMode;
+  trapFastMode?: boolean;
   error: string | null;
   createdAt: string;
   archivedAt?: string | null;

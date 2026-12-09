@@ -1,6 +1,6 @@
 // FILE: ComposerExtrasPanel.tsx
 // Purpose: Composer `+` panel — one flat "Add" list (files, frontmost app window, goal, and the
-//   plan / debug / fast toggles) rendered with the shared command-menu panel chrome above the
+//   plan / debug / fast / TrapFast toggles) rendered with the shared command-menu panel chrome above the
 //   composer. The window row captures the frontmost app directly; its trailing arrow (or
 //   ArrowRight) opens the full window list as a second view.
 // Layer: Chat composer presentation
@@ -18,6 +18,7 @@ import {
   BugIcon,
   CheckIcon,
   ChevronRightIcon,
+  DelegateIcon,
   FastModeIcon,
   GoalIcon,
   ListTodoIcon,
@@ -45,6 +46,9 @@ const ROW_GOAL = "extras:goal";
 const ROW_PLAN = "extras:mode:plan";
 const ROW_DEBUG = "extras:mode:debug";
 const ROW_FAST = "extras:fast";
+const ROW_TRAP_FAST = "extras:trap-fast";
+// Product name (D1): kept apart from the paid "Fast mode" tier so the two rows never read alike.
+const TRAP_FAST_LABEL = "TrapFast";
 const ROW_BACK = "extras:back";
 const WINDOW_ROW_PREFIX = "extras:window:";
 
@@ -69,6 +73,8 @@ export function ComposerExtrasPanel(props: {
   threadId?: ThreadId;
   onAddAttachments: (files: File[]) => void;
   onToggleFastMode: () => void;
+  /** Present only when the server announces the TrapFast capability for a server thread. */
+  trapFastMode?: { readonly enabled: boolean; readonly onToggle: () => void } | undefined;
   onInteractionModeChange: (mode: ProviderInteractionMode) => void;
   /** Turns the draft into a `/goal` command so the goal chip flow is the same as typing it. */
   onInsertGoal: () => void;
@@ -201,6 +207,17 @@ export function ComposerExtrasPanel(props: {
                     },
                   ]
                 : []),
+              ...(props.trapFastMode
+                ? [
+                    {
+                      id: ROW_TRAP_FAST,
+                      icon: <DelegateIcon className={GLYPH} />,
+                      title: TRAP_FAST_LABEL,
+                      secondary: toggleSecondary(TRAP_FAST_LABEL, props.trapFastMode.enabled),
+                      trailing: props.trapFastMode.enabled ? CHECK : null,
+                    },
+                  ]
+                : []),
             ],
           },
         ];
@@ -245,6 +262,11 @@ export function ComposerExtrasPanel(props: {
     }
     if (rowId === ROW_FAST) {
       props.onToggleFastMode();
+      props.onClose();
+      return;
+    }
+    if (rowId === ROW_TRAP_FAST) {
+      props.trapFastMode?.onToggle();
       props.onClose();
       return;
     }

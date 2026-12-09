@@ -3298,6 +3298,24 @@ describe("turn dispatch settings", () => {
     });
   });
 
+  it("sends trapFastMode only with the server capability and replays the enqueue value", () => {
+    expect(turnStartDispatchFields(LIVE_SETTINGS, "queue")).not.toHaveProperty("trapFastMode");
+    expect(queuedChatTurnDispatchFields(LIVE_SETTINGS, undefined)).not.toHaveProperty(
+      "trapFastMode",
+    );
+    const on = { ...LIVE_SETTINGS, trapFastMode: true };
+    expect(turnStartDispatchFields(on, "queue").trapFastMode).toBe(true);
+    expect(queuedPlanFollowUpDispatchFields(on).trapFastMode).toBe(true);
+    const queued = { ...QUEUED_CHAT_TURN, ...queuedChatTurnDispatchFields(on, undefined) };
+    // Mode turned off after enqueue: the queued turn keeps the value it was queued with.
+    expect(
+      resolveQueuedTurnDispatchSettings({ ...LIVE_SETTINGS, trapFastMode: false }, queued)
+        .trapFastMode,
+    ).toBe(true);
+    // Capability gone at dispatch: nothing is sent.
+    expect(resolveQueuedTurnDispatchSettings(LIVE_SETTINGS, queued).trapFastMode).toBeUndefined();
+  });
+
   it.each(["off", "request", "chat"] as const)(
     "preserves explicit %s intent across every dispatch projection",
     (computerControlMode) => {
