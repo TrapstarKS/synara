@@ -1,4 +1,4 @@
-import type { ProviderKind } from "@synara/contracts";
+import type { ModelSelection, ProviderKind } from "@synara/contracts";
 import { INLINE_VISUALS_BETA_FEATURE } from "@synara/shared/betaFeatures";
 
 import { isServerBetaFeatureEnabled } from "../betaFeatureGate.ts";
@@ -117,6 +117,21 @@ export function providerHasSynaraGatewayControl(input: {
     PROVIDERS_WITH_THREAD_SCOPED_SYNARA_MCP.has(input.provider)
   );
 }
+
+/**
+ * Orchestra mode (instruction block and delegation tool) applies only when the
+ * thread chose a worker and its provider has real Synara gateway control.
+ */
+export function orchestraModeActive(
+  thread: { readonly orchestraWorker?: ModelSelection | null | undefined },
+  gatewayAvailable: boolean,
+): boolean {
+  return gatewayAvailable && thread.orchestraWorker != null;
+}
+
+export const ORCHESTRA_MODE_UNAVAILABLE_ACTIVITY_KIND = "orchestra.mode.unavailable";
+export const ORCHESTRA_MODE_UNAVAILABLE_SUMMARY =
+  "Orchestra mode needs Synara tools for this provider";
 
 /** Return the private host-context block exactly once for one provider session. */
 export function takeSynaraHarnessPolicyForSession(
