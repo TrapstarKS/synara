@@ -421,6 +421,7 @@ describe("desktop updater RPC authorization", () => {
     const handlers = makeDesktopUpdateRpcHandlers(
       Effect.succeed({ busy: false, activeThreadCount: 0 }),
       Effect.succeed([]),
+      undefined,
       row.setting,
     );
     const inventory = await Effect.runPromise(
