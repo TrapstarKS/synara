@@ -158,6 +158,8 @@ export function makeDesktopUpdateRpcHandlers<E, R, PR = never>(
     never,
     PR
   > = Effect.succeed([]),
+  // HUB-84 setting; read failures fall back to its default (true).
+  readContinueThreadsAfterRestart: Effect.Effect<boolean, unknown, never> = Effect.succeed(true),
 ) {
   const activeWork = readActiveWork.pipe(
     Effect.catch(() => Effect.succeed<DesktopUpdateActiveWork>({ busy: true })),
@@ -265,6 +267,9 @@ export function makeDesktopUpdateRpcHandlers<E, R, PR = never>(
     const current = yield* status;
     const providers = buildProviderMaintenanceCandidates(yield* readProviderStatuses);
     const state = current.state;
+    const continueAfterRestart = yield* readContinueThreadsAfterRestart.pipe(
+      Effect.catch(() => Effect.succeed(true)),
+    );
     const capability: Pick<MaintenanceInventory, "updateCapability" | "unsupportedReason"> =
       !desktopUpdateBridgeAvailable()
         ? { updateCapability: "none", unsupportedReason: MAINTENANCE_NO_DESKTOP_APP_REASON }
@@ -281,6 +286,8 @@ export function makeDesktopUpdateRpcHandlers<E, R, PR = never>(
       ...capability,
       desktopUpdate: state,
       activeThreadCount: current.activeThreadCount ?? 1,
+      // Quit-resume runs in the desktop shell's quit coordinator, so it needs the bridge.
+      continuesThreads: desktopUpdateBridgeAvailable() && continueAfterRestart,
       providers,
       updating: state?.status === "downloading",
     } satisfies MaintenanceInventory;
