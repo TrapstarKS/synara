@@ -8,7 +8,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import type { ProviderKind, ProviderRuntimeEvent } from "@synara/contracts";
+import type { ProviderKind, ProviderRuntimeEvent, ServerProviderStatus } from "@synara/contracts";
 import {
   CommandId,
   DEFAULT_GIT_TEXT_GENERATION_MODEL,
@@ -3262,6 +3262,147 @@ describe("ProviderCommandReactor", () => {
     expect(harness.sendTurn.mock.calls[1]?.[0]).toMatchObject({
       threadId: ThreadId.makeUnsafe("thread-1"),
       input: "second queued turn must drain after settlement",
+    });
+  });
+  describe("Claude Auto", () => {
+    const AUTO_MODELS = ["claude-haiku-4-5", "claude-sonnet-5", "claude-opus-5-5"];
+    const autoHarness = (models: ReadonlyArray<string> = AUTO_MODELS) =>
+      createHarness({
+        threadModelSelection: { provider: "claudeAgent", model: "auto" },
+        listModels: () =>
+          Effect.succeed({
+            source: "test",
+            models: models.map((slug) => ({
+              slug,
+              name: slug,
+              supportedReasoningEfforts: ["low", "medium", "high", "xhigh"].map((value) => ({
+                value,
+                label: value,
+              })),
+            })),
+          }),
+        providerStatuses: [
+          {
+            provider: "claudeAgent",
+            driver: "claudeAgent",
+            instanceId: "claudeAgent",
+            status: "ready",
+            available: true,
+            authStatus: "authenticated",
+            checkedAt: new Date().toISOString(),
+          } as ServerProviderStatus,
+        ],
+        loadClaudeAutoUsage: () => Effect.succeed(null),
+      });
+    const autoActivities = async (
+      harness: Awaited<ReturnType<typeof createHarness>>,
+      kind = "model.auto-routed",
+    ) => ((await readHarnessThread(harness))?.activities ?? []).filter((a) => a.kind === kind);
+
+    it("auto thread resolves a concrete model per turn", async () => {
+      const harness = await autoHarness();
+      const now = new Date().toISOString();
+      await dispatchHarnessUserTurn(harness, {
+        messageId: "auto-heavy",
+        text: "debug the race condition in the session migration",
+        createdAt: now,
+      });
+      await waitFor(() => harness.sendTurn.mock.calls.length === 1);
+      expect(harness.startSession.mock.calls[0]?.[1].modelSelection?.model).toBe("claude-opus-5-5");
+      expect(harness.sendTurn.mock.calls[0]?.[0]?.modelSelection?.model).toBe("claude-opus-5-5");
+      await waitFor(async () => (await autoActivities(harness)).length === 1);
+      const [first] = await autoActivities(harness);
+      expect(first?.payload).toEqual({
+        slot: "heavy",
+        model: "claude-opus-5-5",
+        effort: "xhigh",
+        autoCompactWindow: "200k",
+        reasons: ["R4", "R9"],
+        source: "rules",
+        confidence: 0.75,
+        role: "main",
+        usage: { fresh: false },
+      });
+      // No prompt text in the audit record.
+      expect(JSON.stringify(first)).not.toContain("race condition");
+
+      await dispatchHarnessUserTurn(harness, {
+        messageId: "auto-sticky",
+        text: "ok, continue",
+        createdAt: new Date().toISOString(),
+      });
+      await waitFor(() => harness.sendTurn.mock.calls.length === 2);
+      expect(harness.sendTurn.mock.calls[1]?.[0]?.modelSelection?.model).toBe("claude-opus-5-5");
+      await waitFor(async () => (await autoActivities(harness)).length === 2);
+      expect((await autoActivities(harness))[1]?.payload).toMatchObject({
+        source: "sticky",
+        reasons: ["R3"],
+      });
+      expect((await readHarnessThread(harness))?.modelSelection.model).toBe("auto");
+    });
+
+    it("empty pool fails the turn visibly", async () => {
+      const harness = await autoHarness([]);
+      await dispatchHarnessUserTurn(harness, {
+        messageId: "auto-empty",
+        text: "hello",
+        createdAt: new Date().toISOString(),
+      });
+      await waitFor(
+        async () => (await autoActivities(harness, "provider.turn.start.failed")).length === 1,
+      );
+      const [failure] = await autoActivities(harness, "provider.turn.start.failed");
+      expect(JSON.stringify(failure?.payload)).toContain("Auto has no available Claude model");
+      expect(harness.startSession).not.toHaveBeenCalled();
+      expect(harness.sendTurn).not.toHaveBeenCalled();
+      expect(await autoActivities(harness)).toHaveLength(0);
+    });
+
+    it("sticky model survives restart", async () => {
+      const harness = await autoHarness();
+      await dispatchHarnessUserTurn(harness, {
+        messageId: "auto-before-restart",
+        text: "refactor the security layer",
+        createdAt: new Date().toISOString(),
+      });
+      await waitFor(async () => (await autoActivities(harness)).length === 1);
+      await waitFor(() => harness.sendTurn.mock.calls.length === 1);
+      const fresh = await harness.restartReactor();
+      await fresh.start();
+      await dispatchHarnessUserTurn(harness, {
+        messageId: "auto-after-restart",
+        text: "ok",
+        createdAt: new Date().toISOString(),
+      });
+      await waitFor(async () => (await autoActivities(harness)).length === 2);
+      expect((await autoActivities(harness))[1]?.payload).toMatchObject({
+        model: "claude-opus-5-5",
+        source: "sticky",
+        reasons: ["R3"],
+      });
+    });
+
+    it("observed model mismatch warns", async () => {
+      const harness = await autoHarness();
+      const start = harness.startSession.getMockImplementation()!;
+      harness.startSession.mockImplementationOnce((threadId, input) =>
+        start(threadId, {
+          ...input,
+          modelSelection: { provider: "claudeAgent", model: "claude-sonnet-5" },
+        }),
+      );
+      await dispatchHarnessUserTurn(harness, {
+        messageId: "auto-mismatch",
+        text: "debug the deadlock",
+        createdAt: new Date().toISOString(),
+      });
+      await waitFor(
+        async () => (await autoActivities(harness, "model.auto-routed.mismatch")).length === 1,
+      );
+      expect((await autoActivities(harness, "model.auto-routed.mismatch"))[0]?.payload).toEqual({
+        routedModel: "claude-opus-5-5",
+        observedModel: "claude-sonnet-5",
+      });
     });
   });
 });
