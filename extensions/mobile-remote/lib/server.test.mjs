@@ -503,6 +503,8 @@ globalThis.fetch = (input, init) => {
     });
   }
   return {
+    base,
+    origin,
     hubName,
     output: () => output,
     pair,
@@ -569,5 +571,69 @@ test(
     assert.equal(state.pendingPeers.length, 0);
     assert.equal(state.devices.length, 2, "declining leaves existing sessions alone");
     assert.equal((await pair("owner@example.test")).status, 202);
+  },
+);
+
+test(
+  "self-revoke closes peer sessions",
+  { timeout: 30_000, skip: process.platform === "win32" && "admin pipe needs the token" },
+  async (t) => {
+    const remote = await startTailnetCompanion(t);
+    const local = await startTailnetCompanion(t);
+    const code = async () =>
+      new URLSearchParams(new URL((await remote.admin("/pair")).body.url).hash.slice(1)).get(
+        "pair",
+      );
+    const post = (path, cookie, data = {}) =>
+      fetch(remote.base + path, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: remote.origin, Cookie: cookie },
+        body: JSON.stringify(data),
+      });
+    // An unrelated phone keeps its session through the computer's removal.
+    const phone = await post("/mobile/api/pair", "", { code: await code() });
+    const phoneCookie = phone.headers.getSetCookie()[0].split(";")[0];
+    const added = await local.admin("/peers", "POST", {
+      name: "Remote",
+      link: `${remote.base}/mobile#pair=${await code()}`,
+    });
+    assert.equal(added.status, 200, local.output());
+    const [peer] = (await local.readState()).peers;
+    assert.ok(peer.token && peer.bridgeToken);
+    const sessions = (await remote.readState()).devices.slice(1);
+    assert.deepEqual(
+      sessions.map((device) => device.kind),
+      ["phone", "peer"],
+    );
+    assert.equal(sessions[1].phoneId, sessions[0].id);
+    // Only the bridge credential may ask.
+    assert.equal(
+      (await post("/mobile/api/peer/self-revoke", `synara-bridge=${peer.token}`)).status,
+      401,
+    );
+    const ws = new WebSocket(remote.base.replace("http:", "ws:") + "/mobile/events", {
+      headers: { Cookie: `synara-mobile=${peer.token}`, Origin: remote.origin },
+    });
+    await once(ws, "open");
+    const closed = once(ws, "close");
+
+    const removed = await local.admin("/peers/remove", "POST", { id: peer.id });
+    assert.deepEqual(removed.body, { ok: true, revoked: true });
+    assert.equal((await closed)[0], 1008);
+    assert.equal((await local.readState()).peers.length, 0);
+    const left = (await remote.readState()).devices;
+    assert.deepEqual(
+      left.map((device) => device.kind),
+      ["phone"],
+    );
+    assert.equal(
+      (await post("/mobile/api/unsubscribe", `synara-mobile=${peer.token}`)).status,
+      401,
+    );
+    assert.equal(
+      (await post("/mobile/api/peer/self-revoke", `synara-bridge=${peer.bridgeToken}`)).status,
+      401,
+    );
+    assert.equal((await post("/mobile/api/unsubscribe", phoneCookie)).status, 200);
   },
 );

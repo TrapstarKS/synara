@@ -730,7 +730,7 @@ const server = http.createServer(async (req, res) => {
         preferences: { ...defaults },
       };
       state.devices.push(device);
-      const cookies = [cookie(token), ...(bridge ? [bridgeCookie()] : [])];
+      const cookies = [cookie(token), ...(bridge ? [bridgeCookie({ phoneId: device.id })] : [])];
       if (!desktopTicket) delete state.pairing;
       save();
       return json(res, 200, { ok: true }, { "Set-Cookie": cookies });
@@ -776,10 +776,11 @@ const server = http.createServer(async (req, res) => {
         state.devices = devices;
         state.pendingPeers = requests.filter((entry) => entry.hubOrigin !== requestingHub.origin);
         const token = secret();
+        const phoneId = randomUUID();
         // The phone session the hub proxies with; the bridge session is `kind: peer`.
-        const bridge = bridgeCookie({ hubOrigin: requestingHub.origin });
+        const bridge = bridgeCookie({ hubOrigin: requestingHub.origin, phoneId });
         state.devices.push({
-          id: randomUUID(),
+          id: phoneId,
           tokenHash: hash(token),
           kind: "phone",
           name: String(input.name || "Hub").slice(0, 80),
@@ -803,6 +804,22 @@ const server = http.createServer(async (req, res) => {
       });
       save();
       return json(res, 202, { pending: true });
+    }
+    // A computer removing this one revokes both of its sessions here (S7).
+    // Only the bridge credential may ask; a phone session cannot.
+    if (url.pathname === "/mobile/api/peer/self-revoke" && req.method === "POST") {
+      const token = readCookie(req, bridgeCookieName);
+      const bridge =
+        token &&
+        state.devices.find(
+          (entry) =>
+            entry.kind === "peer" &&
+            entry.tokenHash === hash(token) &&
+            entry.expiresAt > Date.now(),
+        );
+      if (!bridge) return json(res, 401, { error: "Unknown bridge credential" });
+      revokeDevices(new Set([bridge.id, bridge.phoneId]), "Computer removed");
+      return json(res, 200, { ok: true });
     }
     const device = deviceFor(req);
     if (url.pathname === "/mobile/api/status" && req.method === "GET") {
@@ -1216,6 +1233,43 @@ async function discoverPeers() {
     discovering = false;
   }
 }
+function revokeDevices(ids, reason) {
+  state.devices = state.devices.filter((device) => !ids.has(device.id));
+  state.outbox = state.outbox.filter((item) => !ids.has(item.deviceId));
+  save();
+  for (const id of ids) for (const ws of sockets.get(id) ?? []) ws.close(1008, reason);
+}
+// Asks the peer to drop both sessions it issued to this computer.
+function selfRevoke(peer) {
+  return new Promise((resolve) => {
+    let url;
+    try {
+      url = peerUrl(peer, "/mobile/api/peer/self-revoke");
+    } catch {
+      return resolve(false);
+    }
+    const request = (url.protocol === "https:" ? https : http).request(
+      url,
+      {
+        method: "POST",
+        timeout: 8_000,
+        headers: {
+          Host: new URL(peer.origin).host,
+          Origin: peer.origin,
+          Cookie: `${bridgeCookieName}=${peer.bridgeToken}`,
+          "Content-Length": 0,
+        },
+      },
+      (response) => {
+        response.resume();
+        resolve(response.statusCode === 200);
+      },
+    );
+    request.on("timeout", () => request.destroy());
+    request.on("error", () => resolve(false));
+    request.end();
+  });
+}
 function stopPeer(id) {
   for (const socket of peerSockets.get(id) ?? []) socket.close(1008, "Computer disconnected");
   peerSockets.delete(id);
@@ -1321,10 +1375,7 @@ const admin = http.createServer(async (req, res) => {
       });
     if (req.method === "POST" && req.url === "/revoke") {
       const { id } = await body(req);
-      state.devices = state.devices.filter((device) => device.id !== id);
-      state.outbox = state.outbox.filter((item) => item.deviceId !== id);
-      save();
-      for (const ws of sockets.get(id) ?? []) ws.close(1008, "Device revoked");
+      revokeDevices(new Set([id]), "Device revoked");
       return json(res, 200, { ok: true });
     }
     if (req.method === "GET" && req.url === "/peers")
@@ -1383,10 +1434,13 @@ const admin = http.createServer(async (req, res) => {
     }
     if (req.method === "POST" && req.url === "/peers/remove") {
       const { id } = await body(req);
+      const peer = state.peers.find((entry) => entry.id === id);
       stopPeer(id);
-      state.peers = state.peers.filter((peer) => peer.id !== id);
+      // ponytail: a failed self-revoke only drops the local side; DEV-07 retries it from a tombstone.
+      const revoked = Boolean(peer?.bridgeToken) && (await selfRevoke(peer));
+      state.peers = state.peers.filter((entry) => entry.id !== id);
       save();
-      return json(res, 200, { ok: true });
+      return json(res, 200, { ok: true, revoked });
     }
     return json(res, 404, { error: "Unknown command" });
   } catch (error) {
