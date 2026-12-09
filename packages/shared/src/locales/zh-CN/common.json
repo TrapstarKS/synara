@@ -623,6 +623,7 @@
   "fastModeIsUnavailable": "快速模式不可用",
   "importTheme": "导入 {{variant}} 主题",
   "loadingStashDetails": "正在加载暂存详情…",
+  "missionProgress": "已完成 {{value0}}/{{value1}}",
   "nothingOnTheBoardYet": "看板暂无内容",
   "readBrowserDiagnostics": "读取浏览器诊断信息",
   "shareDetailsRequired": "分享详情（必填）",

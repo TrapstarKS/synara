@@ -583,6 +583,7 @@
   "fastModeIsUnavailable": "El modo rápido no está disponible",
   "importTheme": "Importar tema {{variant}}",
   "loadingStashDetails": "Cargando detalles del stash...",
+  "missionProgress": "{{value0}} de {{value1}} completadas",
   "nothingOnTheBoardYet": "Aún no hay nada en el tablero",
   "readBrowserDiagnostics": "Leer los diagnósticos del navegador",
   "shareDetailsRequired": "Compartir detalles (obligatorio)",
