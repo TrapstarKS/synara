@@ -1,8 +1,17 @@
-import { ProjectId, ThreadId, TodoId, type TodoStreamEvent } from "@synara/contracts";
+import {
+  ProjectId,
+  ThreadId,
+  TodoId,
+  TodoMissionId,
+  type TodoStreamEvent,
+  TurnId,
+} from "@synara/contracts";
+import { missionProgress } from "@synara/shared/todo";
 import { assert, it } from "@effect/vitest";
-import { Effect, Exit, Layer, Queue, Stream } from "effect";
+import { Effect, Exit, Layer, Option, Queue, Stream } from "effect";
 
 import { TodoRepositoryLive } from "../../persistence/Layers/TodoRepository.ts";
+import { TodoRepository } from "../../persistence/Services/TodoRepository.ts";
 import { SqlitePersistenceMemory } from "../../persistence/Layers/Sqlite.ts";
 import { TodoService } from "../Services/TodoService.ts";
 import { TodoServiceLive } from "./TodoService.ts";
@@ -158,6 +167,91 @@ layer("TodoService", (it) => {
       assert.deepStrictEqual(yield* Queue.take(received), { type: "todo-deleted", todoId: id });
       const { todos: listed } = yield* todos.list();
       assert.isFalse(listed.some((todo) => todo.id === id));
+    }),
+  );
+
+  it.effect("mission progress with three todos", () =>
+    Effect.gen(function* () {
+      const todos = yield* TodoService;
+      const missionId = TodoMissionId.makeUnsafe("mission-progress");
+      const mission = yield* todos.createMission({ id: missionId, title: "Ship 1.0" });
+      assert.strictEqual(mission.completedAt, null);
+      const ids = ["a", "b", "c"].map((suffix) => TodoId.makeUnsafe(`todo-progress-${suffix}`));
+      for (const id of ids) yield* todos.create({ id, title: id, missionId });
+      yield* todos.update({ id: ids[0]!, completed: true });
+      yield* todos.create({ id: TodoId.makeUnsafe("todo-progress-other"), title: "Not in it" });
+
+      const listed = yield* todos.list();
+      assert.deepStrictEqual(missionProgress(listed.todos, missionId), { completed: 1, total: 3 });
+      assert.deepStrictEqual(
+        listed.missions?.find((entry) => entry.id === missionId),
+        mission,
+      );
+
+      const done = yield* todos.updateMission({ id: missionId, completed: true });
+      assert.isNotNull(done.completedAt);
+      const refused = yield* Effect.exit(
+        todos.create({
+          id: TodoId.makeUnsafe("todo-progress-orphan"),
+          title: "Orphan",
+          missionId: TodoMissionId.makeUnsafe("mission-missing"),
+        }),
+      );
+      assert.isTrue(Exit.isFailure(refused));
+    }),
+  );
+
+  it.effect("deleting mission detaches todos", () =>
+    Effect.gen(function* () {
+      const todos = yield* TodoService;
+      const missionId = TodoMissionId.makeUnsafe("mission-delete");
+      yield* todos.createMission({ id: missionId, title: "Spring cleaning" });
+      const id = TodoId.makeUnsafe("todo-mission-delete");
+      yield* todos.create({ id, title: "Empty the attic" });
+      const assigned = yield* todos.update({ id, missionId });
+      assert.strictEqual(assigned.missionId, missionId);
+
+      const received = yield* Queue.unbounded<TodoStreamEvent>();
+      yield* todos.streamChanges.pipe(
+        Stream.runForEach((event) => Queue.offer(received, event)),
+        Effect.forkChild,
+      );
+      const snapshot = yield* Queue.take(received);
+      assert.isTrue(
+        snapshot.type === "snapshot" && snapshot.missions?.some((entry) => entry.id === missionId),
+      );
+
+      yield* todos.deleteMission({ id: missionId });
+      assert.deepStrictEqual(yield* Queue.take(received), { type: "mission-deleted", missionId });
+      const detached = yield* Queue.take(received);
+      assert.isTrue(
+        detached.type === "todo-upserted" &&
+          detached.todo.id === id &&
+          detached.todo.missionId === null,
+      );
+      const listed = yield* todos.list();
+      assert.strictEqual(listed.todos.find((todo) => todo.id === id)?.missionId, null);
+      assert.isFalse(listed.missions?.some((entry) => entry.id === missionId));
+    }),
+  );
+
+  it.effect("stores a to-do result and reads it back as one object", () =>
+    Effect.gen(function* () {
+      const todos = yield* TodoService;
+      const repository = yield* TodoRepository;
+      const created = yield* todos.create({ id: TodoId.makeUnsafe("todo-result"), title: "Sum" });
+      assert.strictEqual(created.result, null);
+      const result = {
+        summary: "Done.",
+        turnId: TurnId.makeUnsafe("turn-result"),
+        recordedAt: "2026-12-09T00:00:00.000Z",
+      };
+      yield* repository.save({
+        todo: { ...created, result, updatedAt: "2026-12-09T00:00:01.000Z" },
+        expectedUpdatedAt: created.updatedAt,
+      });
+      const stored = yield* repository.getById({ id: created.id });
+      assert.deepStrictEqual(Option.getOrThrow(stored).result, result);
     }),
   );
 });

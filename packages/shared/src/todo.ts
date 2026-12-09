@@ -1,9 +1,9 @@
 // FILE: todo.ts
 // Purpose: Patch semantics for Tasks-view to-dos, shared by the server (authoritative
 //          write) and the web client (optimistic update) so both apply edits identically.
-// Exports: applyTodoPatch
+// Exports: applyTodoPatch, missionProgress
 
-import type { Todo, TodoUpdateInput } from "@synara/contracts";
+import type { Todo, TodoMissionId, TodoUpdateInput } from "@synara/contracts";
 
 /**
  * Applies a partial update. `completed` stamps completedAt once (re-completing keeps
@@ -24,6 +24,7 @@ export function applyTodoPatch(todo: Todo, patch: TodoUpdateInput, updatedAt: st
     ...(patch.projectId !== undefined ? { projectId: patch.projectId } : {}),
     ...(patch.dueDate !== undefined ? { dueDate: patch.dueDate } : {}),
     ...(patch.threadId !== undefined ? { threadId: patch.threadId } : {}),
+    ...(patch.missionId !== undefined ? { missionId: patch.missionId } : {}),
     ...(patch.threadId !== undefined && patch.threadId !== todo.threadId
       ? { linkedAt: patch.threadId === null ? null : updatedAt }
       : {}),
@@ -36,4 +37,19 @@ export function applyTodoPatch(todo: Todo, patch: TodoUpdateInput, updatedAt: st
     completedAt,
     updatedAt,
   };
+}
+
+/** A mission's progress is counted from its to-dos, never judged by a model. */
+export function missionProgress(
+  todos: ReadonlyArray<Todo>,
+  missionId: TodoMissionId,
+): { readonly completed: number; readonly total: number } {
+  let completed = 0;
+  let total = 0;
+  for (const todo of todos) {
+    if (todo.missionId !== missionId) continue;
+    total += 1;
+    if (todo.completedAt !== null) completed += 1;
+  }
+  return { completed, total };
 }
