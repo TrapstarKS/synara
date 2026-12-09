@@ -1,6 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 
 import {
+  isRouteEnvironmentUnavailable,
+  markRouteEnvironmentUnavailable,
+  resetUnavailableRouteEnvironments,
+  resolveComputerThreadRouteTarget,
+  resolveRemoteThreadRestore,
   resolveRestorableThreadRoute,
   shouldHoldMissingThreadRouteFallback,
   shouldHoldRememberedRouteFallback,
@@ -106,5 +111,129 @@ describe("resolveRestorableThreadRoute", () => {
         routeThreadExists: false,
       }),
     ).toBe(false);
+  });
+});
+
+describe("remote (environment, thread) routes", () => {
+  const LOCAL = "env-local";
+  const PEER = "env-peer";
+  const NO_PEERS: ReadonlySet<string> = new Set();
+
+  beforeEach(() => {
+    resetUnavailableRouteEnvironments();
+  });
+
+  it("never validates a peer route against local thread ids", () => {
+    expect(
+      resolveRestorableThreadRoute({
+        lastThreadRoute: { threadId: "thread-123", environmentId: PEER },
+        availableThreadIds: new Set(["thread-123"]),
+      }),
+    ).toBeNull();
+  });
+
+  it("reopens the remembered peer thread, so a reload returns to it", () => {
+    expect(
+      resolveRemoteThreadRestore({
+        lastThreadRoute: { threadId: "thread-123", environmentId: PEER },
+        localEnvironmentId: LOCAL,
+        peerEnvironmentIds: new Set([PEER]),
+      }),
+    ).toEqual({ kind: "remote", route: { threadId: "thread-123", environmentId: PEER } });
+  });
+
+  it("reopens a peer the registry has not listed yet; the route waits for it", () => {
+    expect(
+      resolveRemoteThreadRestore({
+        lastThreadRoute: { threadId: "thread-123", environmentId: PEER, splitViewId: "split-1" },
+        localEnvironmentId: LOCAL,
+        peerEnvironmentIds: NO_PEERS,
+      }),
+    ).toEqual({ kind: "remote", route: { threadId: "thread-123", environmentId: PEER } });
+  });
+
+  it("keeps local routes and drops a local environment id", () => {
+    expect(
+      resolveRemoteThreadRestore({
+        lastThreadRoute: { threadId: "thread-123", splitViewId: "split-1" },
+        localEnvironmentId: LOCAL,
+        peerEnvironmentIds: NO_PEERS,
+      }),
+    ).toEqual({
+      kind: "local",
+      lastThreadRoute: { threadId: "thread-123", splitViewId: "split-1" },
+    });
+    expect(
+      resolveRemoteThreadRestore({
+        lastThreadRoute: { threadId: "thread-123", environmentId: LOCAL },
+        localEnvironmentId: LOCAL,
+        peerEnvironmentIds: NO_PEERS,
+      }),
+    ).toEqual({ kind: "local", lastThreadRoute: { threadId: "thread-123" } });
+    expect(
+      resolveRemoteThreadRestore({
+        lastThreadRoute: null,
+        localEnvironmentId: LOCAL,
+        peerEnvironmentIds: NO_PEERS,
+      }),
+    ).toEqual({ kind: "local", lastThreadRoute: null });
+  });
+
+  it("falls back to local without a route once the peer was found absent", () => {
+    markRouteEnvironmentUnavailable(PEER);
+    expect(isRouteEnvironmentUnavailable(PEER)).toBe(true);
+    expect(
+      resolveRemoteThreadRestore({
+        lastThreadRoute: { threadId: "thread-123", environmentId: PEER },
+        localEnvironmentId: LOCAL,
+        peerEnvironmentIds: NO_PEERS,
+      }),
+    ).toEqual({ kind: "local", lastThreadRoute: null });
+    // The peer coming back wins over the earlier fallback.
+    expect(
+      resolveRemoteThreadRestore({
+        lastThreadRoute: { threadId: "thread-123", environmentId: PEER },
+        localEnvironmentId: LOCAL,
+        peerEnvironmentIds: new Set([PEER]),
+      }).kind,
+    ).toBe("remote");
+  });
+
+  it("resets the fallen-back environments", () => {
+    markRouteEnvironmentUnavailable(PEER);
+    resetUnavailableRouteEnvironments();
+    expect(isRouteEnvironmentUnavailable(PEER)).toBe(false);
+  });
+
+  it("resolves the computer route target", () => {
+    const base = { localEnvironmentId: LOCAL, peerEnvironmentIds: new Set([PEER]) };
+    expect(
+      resolveComputerThreadRouteTarget({
+        ...base,
+        environmentId: LOCAL,
+        fallbackDelayElapsed: false,
+      }),
+    ).toBe("local-thread");
+    expect(
+      resolveComputerThreadRouteTarget({
+        ...base,
+        environmentId: PEER,
+        fallbackDelayElapsed: true,
+      }),
+    ).toBe("peer");
+    expect(
+      resolveComputerThreadRouteTarget({
+        ...base,
+        environmentId: "env-gone",
+        fallbackDelayElapsed: false,
+      }),
+    ).toBe("pending");
+    expect(
+      resolveComputerThreadRouteTarget({
+        ...base,
+        environmentId: "env-gone",
+        fallbackDelayElapsed: true,
+      }),
+    ).toBe("fallback-local");
   });
 });

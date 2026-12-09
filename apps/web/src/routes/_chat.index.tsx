@@ -13,10 +13,12 @@ import {
 } from "../components/RestoreOrCreateChatRoute";
 import { useProjectAgentSummariesStore } from "../components/chat/project/useProjectAgentSummaries";
 import { readSidebarUiState } from "../components/Sidebar.uiState";
+import { resolveRemoteThreadRestore } from "../chatRouteRestore";
 import { useComposerDraftStore } from "../composerDraftStore";
 import { useHandleNewChat } from "../hooks/useHandleNewChat";
 import { VOID_SPACE_KEY } from "../lib/spaceGrouping";
 import { collectGroupProjectIds } from "../lib/groupProjects";
+import { readLocalEnvironmentId, useEnvironmentRegistry } from "../lib/peers/environmentRegistry";
 import { resolveSplitViewThreadIds, useSplitViewStore } from "../splitViewStore";
 import { EMPTY_THREAD_IDS, useStore } from "../store";
 import { useWorkspacePathsStore } from "../workspacePathsStore";
@@ -75,7 +77,19 @@ function ChatIndexRouteView() {
         };
 
   const resolveRestoreRoute: RestoreRouteResolver = ({ availableSplitViewIds }) => {
-    const lastThreadRoute = readSidebarUiState().lastThreadRoute;
+    // A thread on a peer computer reopens on its own route; a missing peer falls to local.
+    const remoteRestore = resolveRemoteThreadRestore({
+      lastThreadRoute: readSidebarUiState().lastThreadRoute,
+      localEnvironmentId: readLocalEnvironmentId(),
+      peerEnvironmentIds: new Set(
+        useEnvironmentRegistry.getState().peers.map((peer) => peer.ref.environmentId),
+      ),
+    });
+    // A Space landing only reopens local threads that Space can reach.
+    if (remoteRestore.kind === "remote" && !landingSpace) {
+      return remoteRestore.route;
+    }
+    const lastThreadRoute = remoteRestore.kind === "local" ? remoteRestore.lastThreadRoute : null;
     const rememberedSplitView = lastThreadRoute?.splitViewId
       ? useSplitViewStore.getState().splitViewsById[lastThreadRoute.splitViewId]
       : undefined;

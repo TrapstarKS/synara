@@ -111,6 +111,7 @@ export function readSidebarUiState(): SidebarUiState {
       lastThreadRoute?: {
         threadId?: unknown;
         splitViewId?: unknown;
+        environmentId?: unknown;
       } | null;
       activityViewEnabled?: boolean;
       activityScope?: unknown;
@@ -126,6 +127,10 @@ export function readSidebarUiState(): SidebarUiState {
             ...(typeof parsed.lastThreadRoute.splitViewId === "string" &&
             parsed.lastThreadRoute.splitViewId.length > 0
               ? { splitViewId: parsed.lastThreadRoute.splitViewId }
+              : {}),
+            ...(typeof parsed.lastThreadRoute.environmentId === "string" &&
+            parsed.lastThreadRoute.environmentId.length > 0
+              ? { environmentId: parsed.lastThreadRoute.environmentId }
               : {}),
           }
         : null;
@@ -253,6 +258,9 @@ export function persistSidebarUiState(input: SidebarUiState): void {
               threadId: input.lastThreadRoute.threadId,
               ...(input.lastThreadRoute.splitViewId
                 ? { splitViewId: input.lastThreadRoute.splitViewId }
+                : {}),
+              ...(input.lastThreadRoute.environmentId
+                ? { environmentId: input.lastThreadRoute.environmentId }
                 : {}),
             }
           : null,
