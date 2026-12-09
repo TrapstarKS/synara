@@ -457,4 +457,55 @@ describe("desktop updater RPC authorization", () => {
         .activeThreadCount,
     ).toBe(1);
   });
+
+  it("refuses a caller from another channel before any updater command", async () => {
+    // No bridge state: the server reports its own (production) flavor.
+    const handlers = makeDesktopUpdateRpcHandlers(Effect.succeed({ busy: false }));
+    const error = await Effect.runPromise(
+      Effect.flip(
+        provideWsConnectionSession(
+          handlers.action({ action: "download", callerFlavor: "beta" }),
+          ownerSession,
+        ),
+      ),
+    );
+    expect(error).toMatchObject({ _tag: "WsRpcError", code: "flavor_mismatch" });
+    expect(vi.mocked(requestDesktopUpdate).mock.calls.map(([request]) => request.action)).toEqual([
+      "status",
+    ]);
+
+    const same = await Effect.runPromise(
+      provideWsConnectionSession(
+        handlers.action({ action: "download", callerFlavor: "production" }),
+        ownerSession,
+      ),
+    );
+    expect(same).toMatchObject({ accepted: true });
+  });
+
+  it.each(["not_newer", "already_updating"] as const)(
+    "surfaces the host's %s refusal as a typed error",
+    async (refusal) => {
+      vi.mocked(requestDesktopUpdate)
+        .mockResolvedValueOnce({
+          accepted: true,
+          status: { supported: true, state: null, busy: false, message: null },
+        })
+        .mockResolvedValueOnce({
+          accepted: false,
+          status: { supported: true, state: null, busy: false, message: "Refused by host." },
+          refusal,
+        });
+      const handlers = makeDesktopUpdateRpcHandlers(Effect.succeed({ busy: false }));
+      const error = await Effect.runPromise(
+        Effect.flip(
+          provideWsConnectionSession(
+            handlers.action({ action: "install", confirmRestart: true, expectedVersion: "1.0.0" }),
+            ownerSession,
+          ),
+        ),
+      );
+      expect(error).toMatchObject({ code: refusal, message: "Refused by host." });
+    },
+  );
 });
