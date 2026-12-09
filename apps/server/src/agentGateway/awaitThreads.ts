@@ -41,6 +41,9 @@ import {
   type ToolEntry,
 } from "./toolRuntime.ts";
 
+const USER_WROTE_AFTER_NOTICE =
+  "The user wrote after you registered this wait, so check whether these results still fit the user's latest message.";
+
 interface WaitTarget {
   readonly pin: PinnedThreadTarget;
   readonly result: SynaraWaitedThreadResult | null;
@@ -248,7 +251,7 @@ export const makeAwaitThreads = (input: {
       definition: {
         name: "synara_await_threads",
         description:
-          "Wait durably for 1–20 Synara thread results and automatically continue this calling thread once every pinned run finishes. Returns immediately; finish your current response when independent work is done. Synara sends one follow-up here with the results, so the user does not need to say continue. Prefer this after delegating work when you will need its results. Pins each current run or queued message; optional runIds select exact runs. Set until=any when orchestrating many threads: Synara continues this thread as soon as the first target finishes (the results list the rest as pending), so you can react and register a new wait for the remaining ones. Repeating the same call in this turn reuses its wait; different targets require a new turn. Stop, archive, deletion, or a new message here cancels the wait. This does not interrupt the target threads or authorize new work. For a short read-only status check use synara_wait_for_threads.",
+          "Wait durably for 1–20 Synara thread results and automatically continue this calling thread once every pinned run finishes. Returns immediately; finish your current response when independent work is done. Synara sends one follow-up here with the results, so the user does not need to say continue. Prefer this after delegating work when you will need its results. Pins each current run or queued message; optional runIds select exact runs. Set until=any when orchestrating many threads: Synara continues this thread as soon as the first target finishes (the results list the rest as pending), so you can react and register a new wait for the remaining ones. Repeating the same call in this turn reuses its wait; different targets require a new turn. A new message here does not cancel the wait. Stop, archive, or deletion cancels it. This does not interrupt the target threads or authorize new work. For a short read-only status check use synara_wait_for_threads.",
         inputSchema: {
           type: "object",
           properties: {
@@ -496,6 +499,13 @@ export const makeAwaitThreads = (input: {
           const caller = Option.getOrNull(yield* input.snapshotQuery.getThreadShellById(threadId));
           if (!caller) return;
           const auto = awaitIsAuto(row.requestJson);
+          const userWroteAfter = (yield* guard.userWroteAfter(
+            threadId,
+            preconditionFor(row),
+            messageId,
+          ))
+            ? [USER_WROTE_AFTER_NOTICE]
+            : [];
           const titles = auto
             ? new Map(
                 (yield* input.orchestrationEngine.getReadModel()).threads.map(
@@ -506,6 +516,7 @@ export const makeAwaitThreads = (input: {
           const text = titles
             ? [
                 "Synara child thread update: one or more threads you created finished. Review the outcomes below and continue the existing user-authorized task. Synara keeps notifying you as the remaining children finish; do not poll or register waits for them. Use synara_orchestrator_status or synara_read_thread for more detail.",
+                ...userWroteAfter,
                 renderThreadResultData(
                   JSON.stringify(
                     savedTargets.map((target) =>
@@ -543,6 +554,7 @@ export const makeAwaitThreads = (input: {
                         "This was an until=any wait: targets listed as pending are still running. Register a new synara_await_threads wait for them if you still need their results.",
                       ]
                     : []),
+                  ...userWroteAfter,
                   renderThreadResultData(
                     JSON.stringify(
                       savedTargets.map(
