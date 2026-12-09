@@ -654,6 +654,69 @@ layer("await and continue", (it) => {
     }),
   );
 
+  it.effect("a usage-limit recovery defers the wait", () =>
+    Effect.gen(function* () {
+      const h = yield* harness("usage-limit");
+      yield* h.register();
+      yield* h.finish(h.caller, "waiting");
+      yield* h.sql`UPDATE projection_threads SET usage_limit_recovery_json = '{"id":"recovery"}'
+        WHERE thread_id = ${h.caller}`;
+      yield* h.finish(h.children[0]!, "late result");
+      yield* h.service.deliverPending();
+      expect(h.starts()).toHaveLength(0);
+      expect((yield* h.repository.getByScope(h.caller, `${h.caller}:run`))?.state).toBe("waiting");
+
+      yield* h.sql`UPDATE projection_threads SET usage_limit_recovery_json = NULL
+        WHERE thread_id = ${h.caller}`;
+      yield* h.service.deliverPending();
+      expect(h.starts()).toHaveLength(1);
+    }),
+  );
+
+  it.effect("an interrupted session defers instead of cancelling", () =>
+    Effect.gen(function* () {
+      const h = yield* harness("interrupted-session");
+      yield* h.register();
+      yield* h.finish(h.caller, "waiting");
+      yield* h.sql`INSERT INTO orchestration_events
+        (event_id, aggregate_kind, stream_id, stream_version, event_type, occurred_at, command_id, actor_kind, payload_json, metadata_json)
+        VALUES ('interrupted-session', 'thread', ${h.caller}, 1, 'thread.session-set', ${now}, 'runtime', 'server',
+          ${JSON.stringify({ threadId: h.caller, session: { status: "interrupted" } })}, '{}')`;
+      yield* h.sql`UPDATE projection_thread_sessions SET status = 'interrupted' WHERE thread_id = ${h.caller}`;
+      yield* h.finish(h.children[0]!, "late result");
+      yield* h.service.deliverPending();
+      expect(h.starts()).toHaveLength(0);
+      expect((yield* h.repository.getByScope(h.caller, `${h.caller}:run`))?.state).toBe("waiting");
+
+      yield* h.sql`UPDATE projection_thread_sessions SET status = 'ready' WHERE thread_id = ${h.caller}`;
+      yield* h.service.deliverPending();
+      expect(h.starts()).toHaveLength(1);
+    }),
+  );
+
+  it.effect("a stale answer-by-message question does not hold the wait forever", () =>
+    Effect.gen(function* () {
+      const h = yield* harness("stale-question");
+      yield* h.register();
+      yield* h.finish(h.caller, "waiting");
+      yield* h.sql`INSERT INTO projection_pending_interactions
+        (interaction_kind, request_id, thread_id, status, created_at)
+        VALUES ('userInput', 'stale-request', ${h.caller}, 'uncertain', ${now})`;
+      yield* h.finish(h.children[0]!, "late result");
+      yield* h.service.deliverPending();
+      expect(h.starts()).toHaveLength(0);
+
+      // The restart settlement left the question answerable by message.
+      yield* h.sql`INSERT INTO projection_thread_activities
+        (activity_id, thread_id, tone, kind, summary, payload_json, created_at)
+        VALUES ('stale-settlement', ${h.caller}, 'error', 'provider.user-input.respond.failed',
+          'Provider user input response failed',
+          ${JSON.stringify({ requestId: "stale-request", answerByMessage: true })}, ${now})`;
+      yield* h.service.deliverPending();
+      expect(h.starts()).toHaveLength(1);
+    }),
+  );
+
   for (const type of [
     "thread.turn-interrupt-requested",
     "thread.session-stop-requested",

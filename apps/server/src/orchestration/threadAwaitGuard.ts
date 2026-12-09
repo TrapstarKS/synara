@@ -171,6 +171,7 @@ export const makeThreadAwaitGuard = Effect.gen(function* () {
         reviewMessageId: string | null;
         reviewStatus: string | null;
         compactionTurnId: string | null;
+        usageLimitRecovery: string | null;
       }>`SELECT thread.archived_at AS "archivedAt", thread.deleted_at AS "deletedAt",
           thread.sidechat_expired_at AS "expiredAt", thread.parent_thread_id AS "parentThreadId",
           (SELECT turn_id FROM projection_turns AS latest
@@ -180,7 +181,8 @@ export const makeThreadAwaitGuard = Effect.gen(function* () {
           session.active_turn_id AS "activeTurnId",
           json_extract(thread.claude_cache_review_json, '$.messageId') AS "reviewMessageId",
           json_extract(thread.claude_cache_review_json, '$.status') AS "reviewStatus",
-          json_extract(thread.claude_cache_review_json, '$.compactionTurnId') AS "compactionTurnId"
+          json_extract(thread.claude_cache_review_json, '$.compactionTurnId') AS "compactionTurnId",
+          thread.usage_limit_recovery_json AS "usageLimitRecovery"
         FROM projection_threads AS thread
         LEFT JOIN projection_thread_sessions AS session ON session.thread_id = thread.thread_id
         WHERE thread.thread_id = ${threadId}`;
@@ -202,8 +204,8 @@ export const makeThreadAwaitGuard = Effect.gen(function* () {
       const ownTurnId = input.acceptedTurnId ?? ownTurns[0]?.turnId ?? null;
       const compactionTurnId =
         messageId !== null && thread.reviewMessageId === messageId ? thread.compactionTurnId : null;
-      // A user message or another queued/started turn only delays the continuation (D1);
-      // the session and queue checks below defer while that work runs.
+      // A user message, another queued/started turn, or an interrupted/failed session only
+      // delays the continuation (D1, C18); the checks below defer while that lasts.
       const revoked = yield* sql<{ eventType: string }>`
         SELECT event_type AS "eventType" FROM orchestration_events
         WHERE stream_id = ${threadId} AND sequence > ${precondition.registeredSequence}
@@ -213,8 +215,6 @@ export const makeThreadAwaitGuard = Effect.gen(function* () {
               'thread.conversation-rollback-requested', 'thread.conversation-rolled-back',
               'thread.message-edit-resend-requested', 'thread.provider-handoff-requested',
               'thread.revert-requested')
-            OR (event_type = 'thread.session-set'
-              AND json_extract(payload_json, '$.session.status') IN ('interrupted', 'error'))
             OR (event_type = 'thread.activity-appended'
               AND json_extract(payload_json, '$.activity.kind') = 'checkpoint.revert.started')
           )
@@ -226,6 +226,10 @@ export const makeThreadAwaitGuard = Effect.gen(function* () {
         };
       }
       if (stage === "accepted") return { status: "ready" };
+      if (thread.usageLimitRecovery !== null) {
+        // D18: the recovery resumes the thread on its own; the continuation waits for it.
+        return { status: "defer", reason: "The thread is waiting out a usage limit." };
+      }
 
       const sourceTurns = yield* sql<{ state: string }>`SELECT state FROM projection_turns
         WHERE thread_id = ${threadId} AND turn_id = ${precondition.sourceTurnId}`;
@@ -297,10 +301,26 @@ export const makeThreadAwaitGuard = Effect.gen(function* () {
       ) {
         return { status: "defer", reason: "The provider session still has work in flight." };
       }
+      if (
+        stage === "admission" &&
+        (thread.sessionStatus === "interrupted" || thread.sessionStatus === "error")
+      ) {
+        // Only admission waits: the next turn that restarts the session clears it.
+        return {
+          status: "defer",
+          reason: "The provider session was interrupted and has not recovered.",
+        };
+      }
       const interactions = yield* sql<{ count: number }>`SELECT count(*) AS count
-        FROM projection_pending_interactions WHERE thread_id = ${threadId}
+        FROM projection_pending_interactions AS interaction WHERE thread_id = ${threadId}
           AND (status IN ('pending', 'retryable', 'responding')
-            OR (interaction_kind = 'userInput' AND status = 'uncertain'))`;
+            OR (interaction_kind = 'userInput' AND status = 'uncertain'
+              -- A question a restart left answerable by message never gets a callback answer.
+              AND NOT EXISTS (SELECT 1 FROM projection_thread_activities AS activity
+                WHERE activity.thread_id = interaction.thread_id
+                  AND activity.kind = 'provider.user-input.respond.failed'
+                  AND json_extract(activity.payload_json, '$.requestId') = interaction.request_id
+                  AND json_extract(activity.payload_json, '$.answerByMessage') = 1)))`;
       if ((interactions[0]?.count ?? 0) > 0) {
         return { status: "defer", reason: "A pending approval or question needs attention." };
       }
