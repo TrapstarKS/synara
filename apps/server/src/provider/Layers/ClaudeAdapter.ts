@@ -3925,9 +3925,11 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
           context.processedTokenBaselineKnown && totalProcessedTokens !== undefined
             ? { usedTokens: 0, totalProcessedTokens }
             : undefined;
+        // Without a fresh assistant response, keep the last valid context size
+        // (live or post-compaction); compaction-call usage never reaches it.
         const mergedUsageSnapshot: ThreadTokenUsageSnapshot | undefined =
           context.tokenUsageState !== "current"
-            ? accountingOnlyUsage
+            ? (lastGoodUsage ?? accountingOnlyUsage)
             : !context.processedTokenBaselineKnown
               ? (lastGoodUsage ?? accountedAccumulatedSnapshot)
               : lastGoodUsage

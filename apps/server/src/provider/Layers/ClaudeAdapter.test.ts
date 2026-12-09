@@ -12075,8 +12075,8 @@ await agent("Draft the spec", { label: "delta-agent", phase: "Two" });
   });
 
   it.effect.each([
-    { name: "present", postTokens: 30_000, expected: [30_000] },
-    { name: "above the budget", postTokens: 500_000, expected: [200_000] },
+    { name: "present", postTokens: 30_000, expected: [30_000, 30_000] },
+    { name: "above the budget", postTokens: 500_000, expected: [200_000, 200_000] },
     { name: "absent", postTokens: undefined, expected: [] },
     { name: "zero", postTokens: 0, expected: [] },
   ])(
@@ -12194,7 +12194,7 @@ await agent("Draft the spec", { label: "delta-agent", phase: "Two" });
     );
   });
 
-  it.effect("invalidates compaction-call usage until the next assistant response", () => {
+  it.effect("keeps post-compaction usage until the next assistant response", () => {
     const harness = makeHarness();
     const nativeSessionId = "550e8400-e29b-41d4-a716-446655440000";
     harness.query.supportedCommandList = [
@@ -12202,7 +12202,7 @@ await agent("Draft the spec", { label: "delta-agent", phase: "Two" });
     ];
     return Effect.gen(function* () {
       const adapter = yield* ClaudeAdapter;
-      const observation = yield* observeCompactionUsageEvents(adapter, 4);
+      const observation = yield* observeCompactionUsageEvents(adapter, 5);
 
       const session = yield* adapter.startSession({
         threadId: THREAD_ID,
@@ -12234,7 +12234,9 @@ await agent("Draft the spec", { label: "delta-agent", phase: "Two" });
         session_id: nativeSessionId,
         uuid: "status-compacting",
       } as unknown as SDKMessage);
-      emitCompactionBoundary(harness.query, nativeSessionId, "compact-boundary");
+      emitCompactionBoundary(harness.query, nativeSessionId, "compact-boundary", {
+        post_tokens: 30_000,
+      });
       emitAssistantUsage(harness.query, nativeSessionId, "assistant-compaction-call", "Compacted", {
         input_tokens: 1,
         cache_read_input_tokens: 189_999,
@@ -12278,6 +12280,7 @@ await agent("Draft the spec", { label: "delta-agent", phase: "Two" });
           "thread.state.changed",
           "thread.token-usage.updated",
           "thread.token-usage.updated",
+          "thread.token-usage.updated",
         ],
       );
       const firstUsage = events[0];
@@ -12288,14 +12291,19 @@ await agent("Draft the spec", { label: "delta-agent", phase: "Two" });
       if (compaction?.type === "thread.state.changed") {
         assert.equal(compaction.payload.state, "compacted");
       }
-      const accountingUsage = events[2];
-      assertTokenUsageEvent(accountingUsage);
-      assert.deepEqual(accountingUsage.payload.usage, {
-        usedTokens: 0,
+      const postCompactionUsage = events[2];
+      assertTokenUsageEvent(postCompactionUsage);
+      assert.equal(postCompactionUsage.payload.usage.usedTokens, 30_000);
+      // The compaction-call usage (190k) never replaces the post-compaction size.
+      const turnEndUsage = events[3];
+      assertTokenUsageEvent(turnEndUsage);
+      assert.deepEqual(turnEndUsage.payload.usage, {
+        usedTokens: 30_000,
+        maxTokens: 200_000,
         tokenAccountingVersion: 1,
         totalProcessedTokens: 350_000,
       });
-      const freshUsage = events[3];
+      const freshUsage = events[4];
       assertTokenUsageEvent(freshUsage);
       assert.equal(freshUsage.turnId, nextTurn.turnId);
       assert.equal(freshUsage.payload.usage.usedTokens, 20_000);
@@ -12304,6 +12312,77 @@ await agent("Draft the spec", { label: "delta-agent", phase: "Two" });
         (candidate) => candidate.threadId === session.threadId,
       )?.resumeCursor as Record<string, unknown> | undefined;
       assert.equal(resumeCursor?.processedTokenTotal, 370_000);
+    }).pipe(
+      Effect.provideService(Random.Random, makeDeterministicRandomService()),
+      Effect.provide(harness.layer),
+    );
+  });
+
+  it.effect("keeps post-compaction usage when a later compaction fails", () => {
+    const harness = makeHarness();
+    const nativeSessionId = "550e8400-e29b-41d4-a716-446655440000";
+    harness.query.supportedCommandList = [
+      { name: "compact", description: "Compact context", argumentHint: "" },
+    ];
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+      const events: Array<ProviderRuntimeEvent> = [];
+      const turnsCompleted = yield* Queue.unbounded<void>();
+      yield* adapter.streamEvents.pipe(
+        Stream.runForEach((event) => {
+          if (event.type === "turn.completed") return Queue.offer(turnsCompleted, undefined);
+          if (
+            event.type === "thread.token-usage.updated" ||
+            (event.type === "item.completed" && event.payload.itemType === "context_compaction")
+          ) {
+            events.push(event);
+          }
+          return Effect.void;
+        }),
+        Effect.forkChild,
+      );
+
+      const session = yield* adapter.startSession({
+        threadId: THREAD_ID,
+        provider: "claudeAgent",
+        runtimeMode: "full-access",
+        resumeCursor: { resume: nativeSessionId },
+      });
+      yield* adapter.sendTurn({ threadId: session.threadId, input: "/compact", attachments: [] });
+      emitCompactionBoundary(harness.query, nativeSessionId, "first-boundary", {
+        post_tokens: 30_000,
+      });
+      emitSuccessResult(harness.query, nativeSessionId, "first-result", {
+        total_tokens: 1,
+        input_tokens: 1,
+        output_tokens: 0,
+      });
+      yield* Queue.take(turnsCompleted);
+
+      yield* adapter.sendTurn({ threadId: session.threadId, input: "/compact", attachments: [] });
+      harness.query.emit({
+        type: "system",
+        subtype: "status",
+        status: "compacting",
+        session_id: nativeSessionId,
+        uuid: "status-compacting-again",
+      } as unknown as SDKMessage);
+      emitSuccessResult(harness.query, nativeSessionId, "failed-compaction-result", {
+        total_tokens: 1,
+        input_tokens: 1,
+        output_tokens: 0,
+      });
+      yield* Queue.take(turnsCompleted);
+
+      const failedIndex = events.findIndex(
+        (event) => event.type === "item.completed" && event.payload.status === "failed",
+      );
+      assert.isAtLeast(failedIndex, 0);
+      const usages = events.flatMap((event) =>
+        event.type === "thread.token-usage.updated" ? [event.payload.usage.usedTokens] : [],
+      );
+      assert.isAbove(usages.length, 1);
+      assert.isTrue(usages.every((usedTokens) => usedTokens === 30_000));
     }).pipe(
       Effect.provideService(Random.Random, makeDeterministicRandomService()),
       Effect.provide(harness.layer),
