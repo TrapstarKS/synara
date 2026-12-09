@@ -26,6 +26,7 @@ import * as NodeSqliteClient from "../NodeSqliteClient.ts";
 import backfill121 from "./121_BackfillClaudeNativeSubagentEffort.ts";
 import backfill from "./151_BackfillClaudeNativeSubagentEffortModelUpdate.ts";
 import ProjectionThreadsTrapFastModeMigration from "./152_ProjectionThreadsTrapFastMode.ts";
+import ProjectionThreadsOrchestraMigration from "./158_ProjectionThreadsOrchestra.ts";
 
 const testLayer = OrchestrationProjectionPipelineLive.pipe(
   Layer.provideMerge(OrchestrationEventStoreLive),
@@ -46,8 +47,10 @@ const fixture = Effect.gen(function* () {
   const store = yield* OrchestrationEventStore;
   const pipeline = yield* OrchestrationProjectionPipeline;
   yield* runMigrations({ toMigrationInclusive: 169 });
-  // Current projection code writes migration 171's column; apply it without recording it so 170 still runs next.
+  // Current projection code writes the columns of migrations 171 and 177; apply them without
+  // recording them so 170 still runs next.
   yield* ProjectionThreadsTrapFastModeMigration;
+  yield* ProjectionThreadsOrchestraMigration;
   let counter = 0;
   const projectId = ProjectId.makeUnsafe("project-170");
   const base = (threadId: ThreadId, command: string) => ({

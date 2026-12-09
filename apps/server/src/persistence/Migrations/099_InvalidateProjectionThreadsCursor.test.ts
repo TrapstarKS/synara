@@ -45,6 +45,7 @@ import usageLimitRecoverySchema from "./141_ProjectionThreadsUsageLimitRecovery.
 import pullRequestLinksSchema from "./144_ProjectionThreadsPullRequestLinks.ts";
 import sessionSteeringSchema from "./145_ProjectionThreadSessionSteering.ts";
 import trapFastModeSchema from "./152_ProjectionThreadsTrapFastMode.ts";
+import orchestraSchema from "./158_ProjectionThreadsOrchestra.ts";
 
 const testLayer = OrchestrationProjectionPipelineLive.pipe(
   Layer.provideMerge(OrchestrationEventStoreLive),
@@ -99,6 +100,7 @@ it.layer(Layer.fresh(testLayer))("099_InvalidateProjectionThreadsCursor", (it) =
         // 166 also alters pull_request_auto_fix, which this partial schema lacks.
         yield* sql`ALTER TABLE projection_threads ADD COLUMN auto_archive_disabled_at TEXT`;
         yield* trapFastModeSchema;
+        yield* orchestraSchema;
 
         const threadId = ThreadId.makeUnsafe("thread-099");
         const projectId = ProjectId.makeUnsafe("project-099");
