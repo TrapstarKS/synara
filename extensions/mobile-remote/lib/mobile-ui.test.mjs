@@ -393,3 +393,38 @@ test("notification click follows only same-origin links and focuses an existing 
   assert.deepEqual(navigated, ["/task-123", "/mobile"]);
   assert.equal(focused, 2);
 });
+
+test("thread filters combine computer and project and scope project chips", () => {
+  const context = vm.createContext({
+    document: { getElementById: () => ({}), addEventListener() {} },
+    window: { addEventListener() {} },
+    location: { hash: "" },
+    fetch: () => new Promise(() => {}),
+    setTimeout() {},
+    clearTimeout() {},
+    URLSearchParams,
+  });
+  vm.runInContext(
+    readFileSync(new URL("../public/computers.js", import.meta.url), "utf8"),
+    context,
+  );
+  const threads = [
+    { id: "a", computerId: "local", computer: "Mac", project: "synara" },
+    { id: "b", computerId: "win", computer: "PC", project: "synara" },
+    { id: "c", computerId: "win", computer: "PC", project: "site" },
+    { id: "d", computerId: "local", computer: "Mac", project: null },
+  ];
+  const ids = (filters) => [...context.filterThreads(threads, filters)].map((thread) => thread.id);
+  assert.deepEqual(ids({ computer: null, project: null }), ["a", "b", "c", "d"]);
+  assert.deepEqual(ids({ computer: "win", project: null }), ["b", "c"]);
+  assert.deepEqual(ids({ computer: null, project: "synara" }), ["a", "b"]);
+  assert.deepEqual(ids({ computer: "win", project: "synara" }), ["b"]);
+  assert.deepEqual(ids({ computer: "local", project: "site" }), []);
+  const facets = context.threadFacets(threads, null);
+  assert.deepEqual(
+    [...facets.computers].map((entry) => entry.id),
+    ["local", "win"],
+  );
+  assert.deepEqual([...facets.projects], ["site", "synara"]);
+  assert.deepEqual([...context.threadFacets(threads, "local").projects], ["synara"]);
+});
