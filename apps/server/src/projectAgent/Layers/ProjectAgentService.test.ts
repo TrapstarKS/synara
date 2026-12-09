@@ -1129,6 +1129,71 @@ it.effect("scopes memory writes to MEMORY.md and per-thread files", () => {
   }).pipe(Effect.provide(harness.layer));
 });
 
+it.effect("move thread to hub links once and wakes the target coordinator", () => {
+  const harness = makeTestLayer();
+  return Effect.gen(function* () {
+    const service = yield* ProjectAgentService;
+    const configured = yield* configureTestGroup(service, "req-move-setup");
+    const coordinatorThreadId = configured.config!.coordinatorThreadId;
+    harness.threadShells[coordinatorThreadId] = {
+      projectId: groupId,
+      title: "Coordinator",
+      session: null,
+    };
+    harness.dispatched.length = 0;
+    const pickups = () =>
+      harness.dispatched.filter(
+        (command) =>
+          command.type === "thread.turn.start" && command.threadId === coordinatorThreadId,
+      );
+    const move = { requestId: "req-move-1", threadId: foreignThreadId, toProjectId: groupId };
+    const first = yield* service.moveThreadToHub(move, { kind: "user" });
+    assert.deepEqual(first.overview.config?.linkedProjectIds, [ordinaryId]);
+    assert.isNull(first.pickupError);
+    const [pickup] = pickups();
+    assert.equal(pickups().length, 1);
+    assert.equal(pickup?.type, "thread.turn.start");
+    if (pickup?.type !== "thread.turn.start") return;
+    assert.equal(pickup.dispatchOrigin, "agent");
+    assert.equal(pickup.runtimeMode, "full-access");
+    assert.include(pickup.message.text, `thread id ${foreignThreadId}`);
+
+    // Replaying the request returns the receipt without a second pickup turn.
+    const replay = yield* service.moveThreadToHub(move, { kind: "user" });
+    assert.deepEqual(replay, first);
+    assert.equal(pickups().length, 1);
+    // A new move of an already-linked repository keeps a single link.
+    const again = yield* service.moveThreadToHub(
+      { ...move, requestId: "req-move-2" },
+      { kind: "user" },
+    );
+    assert.deepEqual(again.overview.config?.linkedProjectIds, [ordinaryId]);
+
+    // Coordinator threads and threads of another hub are refused.
+    const fromCoordinator = yield* Effect.exit(
+      service.moveThreadToHub(
+        { requestId: "req-move-coord", threadId: coordinatorThreadId, toProjectId: groupId },
+        { kind: "user" },
+      ),
+    );
+    assert.equal(fromCoordinator._tag, "Failure");
+    const fromOtherHub = yield* Effect.exit(
+      service.moveThreadToHub(
+        { requestId: "req-move-other", threadId: group2MemberThreadId, toProjectId: groupId },
+        { kind: "user" },
+      ),
+    );
+    assert.equal(fromOtherHub._tag, "Failure");
+    const byCoordinator = yield* Effect.exit(
+      service.moveThreadToHub(
+        { requestId: "req-move-agent", threadId: foreignThreadId, toProjectId: groupId },
+        coordinatorPrincipal(coordinatorThreadId),
+      ),
+    );
+    assert.equal(byCoordinator._tag, "Failure");
+  }).pipe(Effect.provide(harness.layer));
+});
+
 it.effect("links an ordinary repository to a hub and is idempotent", () => {
   const harness = makeTestLayer();
   return Effect.gen(function* () {

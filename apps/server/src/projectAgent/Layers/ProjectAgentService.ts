@@ -37,6 +37,7 @@ import {
   type ProjectThreadIndexEntry,
   type ProjectAgentDeleteGroupResult,
   type ProjectAgentGroupThreadEntry,
+  type ProjectAgentMoveThreadToHubResult,
   type ProjectAgentOverview,
   type ProjectAgentResolveWorkerInput,
   type ProjectAgentSummary,
@@ -79,6 +80,7 @@ import {
   decodeProjectAgentListCursor,
   detectProjectTaskDependencyCycle,
   encodeProjectAgentListCursor,
+  hubPickupMessageText,
   INITIAL_PROJECT_DIGEST_SUMMARY,
   isCoordinatorCuratedDocumentPath,
   isGeneratedDocumentPath,
@@ -3368,6 +3370,96 @@ export const makeProjectAgentService = Effect.gen(function* () {
           actorKind: "user",
           actorThreadId: null,
         });
+      }),
+
+    // "Move to hub": link the thread's repository (no-op when already linked),
+    // then hand the thread to the hub's coordinator. A failed pickup turn keeps
+    // the link and is reported in `pickupError`.
+    moveThreadToHub: (input, principal) =>
+      Effect.gen(function* () {
+        if (!isUserPrincipal(principal)) {
+          return yield* Effect.fail(
+            fail("Moving a thread to a hub is a user action.", "forbidden"),
+          );
+        }
+        const existingReceipt = yield* replayReceipt(
+          input.requestId,
+          input.toProjectId,
+          (json) => JSON.parse(json) as ProjectAgentMoveThreadToHubResult,
+        );
+        if (existingReceipt) return existingReceipt;
+        const thread = yield* snapshotQuery.getThreadShellById(input.threadId).pipe(
+          Effect.mapError(toServiceError("Failed to load thread.")),
+          Effect.flatMap(
+            Option.match({
+              onNone: () =>
+                Effect.fail(fail(`Thread "${input.threadId}" was not found.`, "not-found")),
+              onSome: Effect.succeed,
+            }),
+          ),
+        );
+        const coordinatorOf = yield* repository
+          .getConfigByCoordinatorThread(input.threadId)
+          .pipe(Effect.mapError(toServiceError("Failed to load project coordinator.")));
+        const workerOf = yield* repository
+          .findManagedWorkerByThread(input.threadId)
+          .pipe(Effect.mapError(toServiceError("Failed to load managed worker.")));
+        if (Option.isSome(coordinatorOf) || Option.isSome(workerOf)) {
+          return yield* Effect.fail(fail("This thread already belongs to a hub.", "forbidden"));
+        }
+        const targetConfig = yield* repository
+          .getConfig(input.toProjectId)
+          .pipe(Effect.mapError(toServiceError("Failed to load project coordinator.")))
+          .pipe(Effect.map(Option.getOrNull));
+        if (targetConfig?.pausedAt != null || targetConfig?.archivedAt != null) {
+          return yield* Effect.fail(
+            fail("Paused or archived hubs cannot take a thread.", "conflict"),
+          );
+        }
+        // Threads of a hub project are refused here: only ordinary repositories link.
+        const overview = yield* linkProjectIntoGroup({
+          requestId: `${input.requestId}:link`,
+          projectId: input.toProjectId,
+          linkedProjectId: thread.projectId,
+          actorKind: "user",
+          actorThreadId: null,
+        });
+        let pickupError: string | null = null;
+        const coordinatorThreadId = overview.config?.coordinatorThreadId;
+        if (coordinatorThreadId) {
+          // Run the coordinator under its configured runtime mode — never a
+          // blanket full-access turn.
+          const coordinator = yield* snapshotQuery.getThreadShellById(coordinatorThreadId).pipe(
+            Effect.map(Option.getOrNull),
+            Effect.catch(() => Effect.succeed(null)),
+          );
+          const commandId = `move-thread-to-hub:${input.requestId}`;
+          pickupError = yield* orchestrationEngine
+            .dispatch({
+              type: "thread.turn.start",
+              commandId: CommandId.makeUnsafe(commandId),
+              threadId: coordinatorThreadId,
+              message: {
+                messageId: MessageId.makeUnsafe(`${commandId}:message`),
+                role: "user",
+                text: hubPickupMessageText(thread),
+                attachments: [],
+              },
+              dispatchOrigin: "agent",
+              runtimeMode: coordinator?.runtimeMode ?? "approval-required",
+              interactionMode: "default",
+              createdAt: isoNow(),
+            })
+            .pipe(
+              Effect.as(null),
+              Effect.catch((error) =>
+                Effect.succeed(error instanceof Error ? error.message : String(error)),
+              ),
+            );
+        }
+        const result: ProjectAgentMoveThreadToHubResult = { overview, pickupError };
+        yield* storeReceipt(input.requestId, input.toProjectId, "moveThreadToHub", result);
+        return result;
       }),
 
     linkRepository: (input, principal) =>

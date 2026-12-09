@@ -599,6 +599,22 @@ export const ProjectAgentUnlinkProjectInput = Schema.Struct({
 });
 export type ProjectAgentUnlinkProjectInput = typeof ProjectAgentUnlinkProjectInput.Type;
 
+// "Move to hub": link the thread's repository to the hub, then hand the thread
+// to the hub's coordinator. `pickupError` is set when the link landed but the
+// coordinator turn could not be started.
+export const ProjectAgentMoveThreadToHubInput = Schema.Struct({
+  requestId: ProjectAgentRequestId,
+  threadId: ThreadId,
+  toProjectId: ProjectId,
+});
+export type ProjectAgentMoveThreadToHubInput = typeof ProjectAgentMoveThreadToHubInput.Type;
+
+export const ProjectAgentMoveThreadToHubResult = Schema.Struct({
+  overview: ProjectAgentOverview,
+  pickupError: Schema.NullOr(Schema.String),
+});
+export type ProjectAgentMoveThreadToHubResult = typeof ProjectAgentMoveThreadToHubResult.Type;
+
 // Coordinator-side repository linking: the tool resolves one of the two
 // reference forms into `linkedProjectId` before the shared link path runs.
 export const ProjectAgentLinkRepositoryInput = Schema.Struct({

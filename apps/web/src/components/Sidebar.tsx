@@ -146,6 +146,7 @@ import {
 import { isGenericChatThreadTitle } from "@synara/shared/chatThreads";
 import { parseGitHubRepositoryNameWithOwnerFromPullRequestUrl } from "@synara/shared/githubRepository";
 import { getDefaultModel } from "@synara/shared/model";
+import { hubPickupMessageText } from "@synara/shared/projectAgent";
 import { pluralize } from "~/i18n/pluralize";
 import { resolveThreadWorkspaceCwd } from "@synara/shared/threadEnvironment";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -810,11 +811,6 @@ function resolveWorktreeBadgeLabel(
     envMode: thread.envMode,
     worktreePath: thread.worktreePath,
   }).worktreeBadgeLabel;
-}
-
-/** User message the coordinator receives when a thread is handed to a group. */
-function groupPickupMessageText(sourceThread: Pick<Thread, "id" | "title">): string {
-  return `A thread was handed to this hub for you to pick up: "${sourceThread.title ?? "Untitled thread"}" (thread id ${sourceThread.id}). Use synara_read_thread to read it and continue the work it was doing.`;
 }
 
 type ThreadMetaChip = {
@@ -3681,7 +3677,7 @@ export default function Sidebar() {
       setProjectAgentDialogState({
         projectId: groupId,
         mode: "onboarding",
-        firstMessage: groupPickupMessageText(thread),
+        firstMessage: hubPickupMessageText(thread),
         discardable: true,
       });
     },
@@ -3691,14 +3687,15 @@ export default function Sidebar() {
     async (thread: Thread, targetGroupProjectId: ProjectId) => {
       const api = readNativeApi();
       if (!api?.projectAgent) return;
-      const overview = await api.projectAgent
-        .linkProject({
+      // The server links the repository and starts the coordinator's pickup turn.
+      const moved = await api.projectAgent
+        .moveThreadToHub({
           requestId: randomUUID(),
-          projectId: targetGroupProjectId,
-          linkedProjectId: thread.projectId,
+          threadId: thread.id,
+          toProjectId: targetGroupProjectId,
         })
         .catch(() => null);
-      if (!overview) {
+      if (!moved) {
         toastManager.add({
           type: "error",
           title: t("workspace:couldNotMoveTheThreadToTheHub"),
@@ -3706,18 +3703,21 @@ export default function Sidebar() {
         });
         return;
       }
-      const coordinatorThreadId = overview.config?.coordinatorThreadId;
-      if (coordinatorThreadId) {
-        await postGroupPickupMessage(coordinatorThreadId, groupPickupMessageText(thread));
-      } else {
+      if (!moved.overview.config?.coordinatorThreadId) {
         toastManager.add({
           type: "info",
           title: t("workspace:projectLinked"),
           description: t("workspace:setUpTheHubSCoordinatorToHandThe"),
         });
+      } else if (moved.pickupError !== null) {
+        toastManager.add({
+          type: "error",
+          title: t("workspace:couldNotNotifyTheCoordinator"),
+          description: moved.pickupError,
+        });
       }
     },
-    [postGroupPickupMessage, t],
+    [t],
   );
 
   const handleThreadContextMenu = useCallback(

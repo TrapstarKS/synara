@@ -99,6 +99,8 @@ import {
   ProjectAgentConfigureInput,
   ProjectAgentLinkProjectInput,
   ProjectAgentUnlinkProjectInput,
+  ProjectAgentMoveThreadToHubInput,
+  ProjectAgentMoveThreadToHubResult,
   ProjectAgentExportDocumentsInput,
   ProjectAgentExportDocumentsResult,
   ProjectAgentGetOverviewInput,
@@ -2384,6 +2386,11 @@ export const WsProjectAgentUnlinkProjectRpc = Rpc.make(WS_METHODS.projectAgentUn
   success: ProjectAgentOverview,
   error: WsRpcError,
 });
+export const WsProjectAgentMoveThreadToHubRpc = Rpc.make(WS_METHODS.projectAgentMoveThreadToHub, {
+  payload: ProjectAgentMoveThreadToHubInput,
+  success: ProjectAgentMoveThreadToHubResult,
+  error: WsRpcError,
+});
 export const WsProjectAgentPauseGroupRpc = Rpc.make(WS_METHODS.projectAgentPauseGroup, {
   payload: ProjectAgentGroupControlInput,
   success: ProjectAgentOverview,
@@ -2835,6 +2842,7 @@ export const WsProjectAgentRpcGroup = RpcGroup.make(
   WsProjectAgentConfigureRpc,
   WsProjectAgentLinkProjectRpc,
   WsProjectAgentUnlinkProjectRpc,
+  WsProjectAgentMoveThreadToHubRpc,
   WsProjectAgentPauseGroupRpc,
   WsProjectAgentResumeGroupRpc,
   WsProjectAgentArchiveGroupRpc,
