@@ -44,6 +44,7 @@ import {
 } from "./storeEventReducer";
 import { readExecutionContext } from "./lib/hosts/executionContext";
 import { useEnvironmentRegistry } from "./lib/peers/environmentRegistry";
+import { forgetPeerShell, readCachedPeerShells, recordPeerShellSnapshot } from "./peerShellCache";
 import { persistState, readPersistedState, rememberProjectState } from "./storePersistence";
 import {
   initialState,
@@ -387,9 +388,15 @@ interface AppStore extends AppState {
   setError: (threadId: ThreadId, error: string | null) => void;
   setThreadWorkspace: (threadId: ThreadId, patch: ThreadWorkspacePatch) => void;
   /** Per-environment writers. A local (or missing) environment id updates the top-level slices. */
+  /**
+   * A peer's snapshot is also saved to the offline cache (`peerShellCache.ts`). Pass
+   * `complete: true` only for an authoritative full snapshot; a partial one never
+   * removes cached threads.
+   */
   syncEnvironmentShellSnapshot: (
     environmentId: EnvironmentId | null,
     snapshot: OrchestrationShellSnapshot,
+    options?: { readonly complete?: boolean },
   ) => void;
   syncEnvironmentThreadDetail: (
     environmentId: EnvironmentId | null,
@@ -408,7 +415,13 @@ interface AppStore extends AppState {
     events: ReadonlyArray<OrchestrationEvent>,
   ) => void;
   evictEnvironmentThreadDetail: (ref: ThreadRef) => void;
+  /** Removes a peer's partition and its offline cache. */
   removePeerEnvironment: (environmentId: EnvironmentId) => void;
+  /**
+   * Shows each cached peer that has no partition yet with its last known shell, so an
+   * offline computer stays visible after a reload. Live data replaces it as it arrives.
+   */
+  restoreCachedPeerEnvironments: () => void;
 }
 
 export const useStore = create<AppStore>((set) => ({
@@ -481,12 +494,21 @@ export const useStore = create<AppStore>((set) => ({
   setError: (threadId, error) => set((state) => setError(state, threadId, error)),
   setThreadWorkspace: (threadId, patch) =>
     set((state) => setThreadWorkspace(state, threadId, patch)),
-  syncEnvironmentShellSnapshot: (environmentId, snapshot) =>
+  syncEnvironmentShellSnapshot: (environmentId, snapshot, options) => {
+    const peerEnvironmentId = resolvePeerEnvironmentId(environmentId);
     set((state) =>
-      updateEnvironmentState(state, resolvePeerEnvironmentId(environmentId), (environmentState) =>
-        syncServerShellSnapshot(environmentState, snapshot),
+      updateEnvironmentState(state, peerEnvironmentId, (environmentState) =>
+        syncServerShellSnapshot(environmentState, snapshot, {
+          updateLocalState: peerEnvironmentId === null,
+        }),
       ),
-    ),
+    );
+    if (peerEnvironmentId) {
+      recordPeerShellSnapshot(peerEnvironmentId, snapshot, {
+        complete: options?.complete === true,
+      });
+    }
+  },
   syncEnvironmentThreadDetail: (environmentId, thread) =>
     set((state) =>
       updateEnvironmentState(state, resolvePeerEnvironmentId(environmentId), (environmentState) =>
@@ -520,11 +542,27 @@ export const useStore = create<AppStore>((set) => ({
         (environmentState) => evictThreadDetailFromClientState(environmentState, ref.threadId),
       ),
     ),
-  removePeerEnvironment: (environmentId) =>
+  removePeerEnvironment: (environmentId) => {
+    const peerEnvironmentId = resolvePeerEnvironmentId(environmentId);
+    if (!peerEnvironmentId) return;
+    forgetPeerShell(peerEnvironmentId);
+    set((state) => removeEnvironmentState(state, peerEnvironmentId));
+  },
+  restoreCachedPeerEnvironments: () => {
+    const cached = readCachedPeerShells();
+    if (cached.size === 0) return;
     set((state) => {
-      const peerEnvironmentId = resolvePeerEnvironmentId(environmentId);
-      return peerEnvironmentId ? removeEnvironmentState(state, peerEnvironmentId) : state;
-    }),
+      let nextState: AppState = state;
+      for (const [environmentId, snapshot] of cached) {
+        const peerEnvironmentId = resolvePeerEnvironmentId(environmentId);
+        if (!peerEnvironmentId || state.peerStateByEnvironmentId?.[peerEnvironmentId]) continue;
+        nextState = updateEnvironmentState(nextState, peerEnvironmentId, (environmentState) =>
+          syncServerShellSnapshot(environmentState, snapshot, { updateLocalState: false }),
+        );
+      }
+      return nextState;
+    });
+  },
 }));
 
 // Persist state changes with debouncing to avoid localStorage thrashing.
@@ -549,6 +587,7 @@ if (typeof window !== "undefined") {
 export function StoreProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     persistAppStateNow();
+    useStore.getState().restoreCachedPeerEnvironments();
   }, []);
   return createElement(Fragment, null, children);
 }
