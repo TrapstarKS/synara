@@ -1025,6 +1025,9 @@ export function createWsNativeApi(): NativeApi {
       onShellEvent: orchestrationShellEventListeners.subscribe,
       onThreadEvent: orchestrationThreadEventListeners.subscribe,
     },
+    externalCliSessions: {
+      list: () => transport.request(WS_METHODS.externalCliSessionsList, {}),
+    },
     coordination: {
       list: (input = {}) => transport.request(COORDINATION_WS_METHODS.list, input),
       cancelWait: (input) => transport.request(COORDINATION_WS_METHODS.cancelWait, input),

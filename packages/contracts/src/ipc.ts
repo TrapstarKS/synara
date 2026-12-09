@@ -17,6 +17,7 @@ import type {
   EditorDebugSnapshot,
 } from "./editorDebug";
 import type { EditorIntelligenceInput, EditorIntelligenceResult } from "./editorIntelligence";
+import type { ExternalCliSessionListResult } from "./externalCliSession";
 import { Schema } from "effect";
 import type {
   ThreadCoordinationListInput,
@@ -1751,6 +1752,10 @@ export interface NativeApi {
     onDomainEvent: (callback: (event: OrchestrationEvent) => void) => () => void;
     onShellEvent: (callback: (event: OrchestrationShellStreamItem) => void) => () => void;
     onThreadEvent: (callback: (event: OrchestrationThreadStreamItem) => void) => () => void;
+  };
+  /** Owner-only and off until Settings › Privacy turns it on (#101). */
+  externalCliSessions?: {
+    list: () => Promise<ExternalCliSessionListResult>;
   };
   coordination?: {
     list: (input?: ThreadCoordinationListInput) => Promise<ThreadCoordinationListResult>;

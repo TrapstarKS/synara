@@ -1382,5 +1382,12 @@
   "externalCliSessions": "Sesiones de Claude Code y Codex",
   "externalCliSessionsDescription": "Muestra las sesiones de la CLI de Claude Code y Codex que se ejecutan fuera de Synara en este equipo. Synara solo lee la hora y el tipo del último evento de cada sesión y el nombre de su carpeta, nunca prompts ni respuestas. Solo tú las ves; los dispositivos vinculados no. Desactivado de forma predeterminada.",
   "externalCliSessions2": "sesiones de Claude Code y Codex",
-  "showExternalCliSessions": "Mostrar las sesiones de Claude Code y Codex que se ejecutan fuera de Synara"
+  "showExternalCliSessions": "Mostrar las sesiones de Claude Code y Codex que se ejecutan fuera de Synara",
+  "externalCliSessionsOff": "Desactivado. Activa las sesiones de Claude Code y Codex en Privacidad para verlas aquí.",
+  "externalCliSessionsOpenPrivacy": "Abrir Privacidad",
+  "externalCliSessionsEmpty": "No hay sesiones de Claude Code ni de Codex ejecutándose fuera de Synara.",
+  "externalCliSessionsLoadFailed": "No se pudieron cargar las sesiones.",
+  "externalCliSessionWorking": "Trabajando",
+  "externalCliSessionDone": "Terminada",
+  "externalCliSessionNoFolder": "Carpeta desconocida"
 }
