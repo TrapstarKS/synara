@@ -535,6 +535,10 @@ const CLAUDE_AUTO_COMPACT_WINDOWS: readonly ContextWindowOption[] = [
   { value: "1m", label: "1M" },
 ];
 
+// 200k-capacity Claude models compact at most at their own capacity.
+const CLAUDE_AUTO_COMPACT_WINDOWS_200K: readonly ContextWindowOption[] =
+  CLAUDE_AUTO_COMPACT_WINDOWS.slice(0, 2);
+
 function claudeApiEffortOption(
   value: ClaudeApiEffort,
   label: string,
@@ -773,6 +777,7 @@ export const MODEL_OPTIONS_BY_PROVIDER = {
         supportsThinkingToggle: false,
         promptInjectedEffortLevels: [],
         contextWindowOptions: [],
+        autoCompactWindowOptions: CLAUDE_AUTO_COMPACT_WINDOWS_200K,
         contextWindowTokens: 200_000,
       },
     },
@@ -795,6 +800,7 @@ export const MODEL_OPTIONS_BY_PROVIDER = {
         supportsThinkingToggle: true,
         promptInjectedEffortLevels: [],
         contextWindowOptions: [],
+        autoCompactWindowOptions: CLAUDE_AUTO_COMPACT_WINDOWS_200K,
         contextWindowTokens: 200_000,
       },
     },
