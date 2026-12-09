@@ -498,6 +498,47 @@ export const makeAwaitThreads = (input: {
         );
 
     /**
+     * HUB-94 (U6): a newly written blocked or deadline notice also leaves one info row
+     * in the caller's timeline. The row is between turns (`turnId: null`) so it stays
+     * visible outside folded work groups; the id derives from the notice dedupe key so
+     * a retried sweep cannot add a second row. A failure only loses the row.
+     */
+    const noticeActivity = (notice: {
+      readonly callerThreadId: ThreadId;
+      readonly dedupeKey: string;
+      readonly kind: "synara.thread.wait.blocked" | "synara.thread.wait.deadline";
+      readonly summary: string;
+      readonly payload: { readonly [key: string]: string | number | ReadonlyArray<string> };
+    }) =>
+      Effect.gen(function* () {
+        const id = `wait-notice:${stableGatewayDigest(notice.dedupeKey)}`;
+        const createdAt = new Date(yield* Clock.currentTimeMillis).toISOString();
+        yield* input.orchestrationEngine.dispatch({
+          type: "thread.activity.append",
+          commandId: CommandId.makeUnsafe(id),
+          threadId: notice.callerThreadId,
+          requireUnarchived: true,
+          activity: {
+            id: EventId.makeUnsafe(id),
+            tone: "info",
+            kind: notice.kind,
+            summary: notice.summary,
+            payload: notice.payload,
+            turnId: null,
+            createdAt,
+          },
+          createdAt,
+        });
+      }).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("gateway wait notice activity skipped", {
+            dedupeKey: notice.dedupeKey,
+            cause,
+          }),
+        ),
+      );
+
+    /**
      * HUB-50 (D14): a target waiting on the user gives the caller one notice per
      * interaction and, once it has been blocked for five minutes while the caller is
      * idle, a single wake per interaction. The wait itself stays active, and no failure
@@ -523,7 +564,7 @@ export const makeAwaitThreads = (input: {
           return { interaction, key: `wait:${row.waitId}:blocked:${interactionId}` };
         });
         for (const { interaction, key } of keyed) {
-          yield* notices.insert({
+          const written = yield* notices.insert({
             scope: "wait",
             scopeId: row.waitId,
             threadId: callerThreadId,
@@ -538,6 +579,20 @@ export const makeAwaitThreads = (input: {
               otherCount: Math.max(0, targetIds.length - 1),
             },
           });
+          if (written) {
+            yield* noticeActivity({
+              callerThreadId,
+              dedupeKey: key,
+              kind: "synara.thread.wait.blocked",
+              summary: "Waited-on thread needs the user",
+              payload: {
+                waitId: row.waitId,
+                threadIds: [interaction.threadId],
+                interactionKind: interaction.interactionKind,
+                detail: `${interaction.title} is waiting for the user (${interaction.interactionKind}). This thread's wait stays active.`,
+              },
+            });
+          }
         }
         if (!callerReady) return;
         const nowMs = yield* Clock.currentTimeMillis;
@@ -627,20 +682,31 @@ export const makeAwaitThreads = (input: {
         if (threadIds.length === 0) return;
         const { callerThreadId } = yield* decodeWaitCaller(row);
         const createdMs = Date.parse(row.createdAt);
-        yield* notices.insert({
+        const minutes = Number.isFinite(createdMs)
+          ? Math.max(0, Math.floor((nowMs - createdMs) / 60_000))
+          : 0;
+        const written = yield* notices.insert({
           scope: "wait",
           scopeId: row.waitId,
           threadId: callerThreadId,
           kind: WAIT_DEADLINE_NOTICE,
           dedupeKey,
-          payload: {
-            waitId: row.waitId,
-            minutes: Number.isFinite(createdMs)
-              ? Math.max(0, Math.floor((nowMs - createdMs) / 60_000))
-              : 0,
-            threadIds,
-          },
+          payload: { waitId: row.waitId, minutes, threadIds },
         });
+        if (written) {
+          yield* noticeActivity({
+            callerThreadId,
+            dedupeKey,
+            kind: "synara.thread.wait.deadline",
+            summary: "Thread wait passed its deadline",
+            payload: {
+              waitId: row.waitId,
+              threadIds,
+              minutes,
+              detail: `${threadIds.length} waited-on thread(s) have not finished after ${minutes} minutes. Nothing was stopped, and the wait stays active.`,
+            },
+          });
+        }
       }).pipe(
         Effect.catchCause((cause) =>
           Effect.logWarning("gateway wait deadline notice skipped", {

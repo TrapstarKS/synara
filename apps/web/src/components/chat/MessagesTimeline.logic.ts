@@ -1191,6 +1191,14 @@ export function deriveReplyCopyTextByMessageId(
   return replyCopyTextByMessageId;
 }
 
+// Server notices about an active thread wait (a waited-on thread needs the
+// user, or the wait passed its deadline). They land between turns and stay
+// visible as their own activity row.
+const WAIT_NOTICE_ACTIVITY_KINDS: ReadonlySet<string> = new Set([
+  "synara.thread.wait.blocked",
+  "synara.thread.wait.deadline",
+]);
+
 // Notices, handoff boundaries, and connector proposals stay visible in their
 // own rows when a turn's work is grouped or folded.
 export function isStandaloneWorkEntry(
@@ -1212,6 +1220,7 @@ export function isStandaloneWorkEntry(
     entry.providerHandoff ||
     entry.turnFailure ||
     entry.subagentRun ||
+    (entry.activityKind !== undefined && WAIT_NOTICE_ACTIVITY_KINDS.has(entry.activityKind)) ||
     (entry.activityKind === "runtime.warning" &&
       entry.turnId == null &&
       isCodexRuntimeWarningType(entry.nativeEventType)),
