@@ -3520,11 +3520,15 @@ describe("resolveClaudeCompactDisabledReason", () => {
         activeBackgroundTasks: tasks,
       }),
     ).toBe("compactBlocked_checkingCommands");
+    expect(resolveClaudeCompactDisabledReason({ ...idle, canRequestNativeCompaction: false })).toBe(
+      "compactBlocked_unavailable",
+    );
     expect(
-      resolveClaudeCompactDisabledReason({ ...idle, canRequestNativeCompaction: false }),
-    ).toBe("compactBlocked_unavailable");
-    expect(
-      resolveClaudeCompactDisabledReason({ ...idle, isConnecting: true, activeBackgroundTasks: tasks }),
+      resolveClaudeCompactDisabledReason({
+        ...idle,
+        isConnecting: true,
+        activeBackgroundTasks: tasks,
+      }),
     ).toBe("compactBlocked_waitForClaude");
     expect(
       resolveClaudeCompactDisabledReason({
