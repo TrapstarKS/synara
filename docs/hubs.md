@@ -253,6 +253,70 @@ remembering to check.
   check-ins when hub events happen. They never appear in the conversation; what each one
   concluded goes to the hub's activity log.
 - **Paused or archived hubs** keep tracking thread state but post no status lines.
+- **A completion that keeps failing is set aside.** Worker completions reach the coordinator in
+  order. If one fails to deliver, the next wake retries that same completion. After **5 failed
+  attempts**, Synara sets it aside, logs it, and posts one "completion could not be delivered
+  after 5 attempts and was set aside; later Hub events continue" line, unless the hub is paused or
+  archived. Later completions then go through. The completion is not re-sent.
+
+## Waiting on other threads
+
+An agent that starts threads, such as the coordinator or any thread using `synara_await_threads`
+or a delegated wave, can wait for their results. Synara then resumes it with those results once.
+The wait is stored on disk, so it survives reloads and restarts.
+
+**What only delays a wait.** A wait is not cancelled by these, and resumes after them:
+
+- you write to the waiting thread, or another turn starts or is queued there. The resume is
+  queued behind your turn and tells the agent that you wrote after it registered the wait;
+- the waiting thread is busy or waiting for an approval or your answer. A wave also stays armed
+  while the thread is snoozed;
+- a turn of the waiting thread fails or is interrupted without a Stop. The resume waits for the
+  next completed turn;
+- a usage-limit recovery is pending for the waiting thread.
+
+**What ends a wait.** These end a wait or wave for good:
+
+- **Stop** (interrupting the turn or stopping the session);
+- archiving or deleting the waiting thread;
+- a sidechat expiring (waits only);
+- a conversation rollback, a checkpoint revert, or editing and resending a message;
+- a handoff to another provider or account.
+
+**One-time notices.** When a wait or wave ends this way, the agent is told once, at the start of
+its next turn, whether that turn is yours or an automatic resume. Notices are kept per thread in
+`agent_gateway_notices` with a unique key, so a replay or restart never repeats one. Each notice
+is marked consumed together with the turn that delivers it; if that turn is not accepted, the
+notice stays for the next one. The same channel tells the agent when:
+
+- a wave was dropped, with the reason (stopped, archived or deleted, rolled back, handed off, or
+  not accepted by the waiting thread);
+- a wait was set aside after **5** failed delivery attempts, so it no longer blocks others;
+- a dispatch reserved for a wait stayed stuck for over **5 minutes**;
+- a turn started more children than its automatic wait could hold, with the list of uncovered
+  threads.
+
+**Deadline.** A wait is due **30 minutes** after it was registered. If some of its threads have
+not finished by then, the agent gets one notice on its next turn. The notice lists each unfinished
+thread with its state and last activity, and the agent is told to offer you three choices: keep
+waiting, stop them, or review their latest activity. The deadline only informs. Nothing is
+stopped, no turn is started, and the wait stays active and still resumes the agent when its
+threads finish. The notice is sent once per wait.
+
+**Continuation budget.** Resumes that Synara starts on its own (a wait resume or a wave wake)
+are limited per thread:
+
+- at most **3 per hour** for each waiting thread. Further resumes stay pending, and each one
+  resumes once the hour window frees up;
+- no automatic resume for a thread **two levels down** a delegation chain, that is, a thread
+  created by an agent in a thread that another agent created. Its results are kept until you
+  continue that thread yourself.
+
+Each held resume leaves one notice for the waiting thread's next turn. The count comes from
+stored waits and accepted wake records, so a restart does not reset it.
+
+Notice text is untrusted data. It informs the agent and never approves, cancels or authorizes
+anything.
 
 ## The Hubs panel
 

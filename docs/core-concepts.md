@@ -134,6 +134,17 @@ or an answer, chats still starting, archived chats, native subagents, delegated 
 and managed Hub or automation work are excluded from this fallback; their existing recovery or manual controls
 still apply. This starts a guarded continuation, not a replay of an in-flight tool call.
 
+**Settings → Usage → Continue threads after restart** (on by default) covers other turns that a
+server restart or update cut mid-run. After restart reconciliation, Synara sends those threads the
+same hidden continuation in the background, so startup is not delayed. A thread that the quit or
+crash fallback above already resumes is skipped, so no thread is resumed twice in one boot.
+Archived, deleted, settled or stopped threads are excluded, as are turns you stopped, threads
+waiting for an approval or an answer, sidechats, and provider-native subagents. To stop a crash
+loop, one chat continues at most **3 times in a row**. After that, it shows "Synara restarted N
+times in a row while this chat was running, so it stopped continuing on its own. Send a message
+to continue." The count resets once a turn completes or you send a message. Turning the setting
+off stops new continuations; it does not touch turns already resumed.
+
 To keep working on another provider account, add and sign in to it under **Settings → Providers**,
 then use **Hand off thread → Continue in a new thread** and select that account. The new thread
 carries the conversation history and uses the destination account's own credentials. A started
@@ -656,6 +667,14 @@ task cards show their queue state and progress under the request. New Hubs run u
 at once by default; the General settings allow one to eight. Agents can propose a new hub, a
 settings change, or moving queued work to another hub, but only you apply it, from the proposal
 card in the thread. Read the [Hubs guide](./hubs.md) to set one up.
+
+A thread that waits on other threads (a coordinator, or any agent using `synara_await_threads`)
+keeps its wait when you write to it or start another turn. Only Stop, archive, delete, rollback,
+revert, edit-and-resend or a provider handoff end the wait, and the agent is told once when that
+happens. A wait that runs past its 30-minute deadline only tells the agent once; it is not
+stopped. Synara resumes one thread on its own at most 3 times per hour, and never two levels down
+a delegation chain. [Waiting on other threads](./hubs.md#waiting-on-other-threads) has the full
+list.
 
 ## Parallel work
 
