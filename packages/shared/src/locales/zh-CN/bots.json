@@ -157,5 +157,13 @@
   "hostedAgentDetailRecent": "最近工作",
   "hostedAgentDetailRoutines": "例行任务",
   "hostedAgentDetailPresence": "在线状态",
-  "hostedAgentDetailUnavailable": "无法通过 MCP 获取。"
+  "hostedAgentDetailUnavailable": "无法通过 MCP 获取。",
+  "hostedAgentDetailConversations": "对话",
+  "hostedConversationChannels": "可读的对话",
+  "hostedConversationMessages": "消息",
+  "hostedConversationLoading": "正在加载对话…",
+  "hostedConversationFailed": "无法读取此对话。请重试。",
+  "hostedConversationLoadEarlier": "加载更早的消息",
+  "hostedConversationEmpty": "暂无消息。",
+  "hostedConversationNone": "此工作区中没有你可以阅读的对话。"
 }

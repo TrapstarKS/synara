@@ -157,5 +157,13 @@
   "hostedAgentDetailRecent": "Trabajo reciente",
   "hostedAgentDetailRoutines": "Rutinas",
   "hostedAgentDetailPresence": "Presencia",
-  "hostedAgentDetailUnavailable": "No disponible por MCP."
+  "hostedAgentDetailUnavailable": "No disponible por MCP.",
+  "hostedAgentDetailConversations": "Conversaciones",
+  "hostedConversationChannels": "Conversaciones para leer",
+  "hostedConversationMessages": "Mensajes",
+  "hostedConversationLoading": "Cargando conversación…",
+  "hostedConversationFailed": "No se pudo leer esta conversación. Inténtalo de nuevo.",
+  "hostedConversationLoadEarlier": "Cargar anteriores",
+  "hostedConversationEmpty": "Aún no hay mensajes.",
+  "hostedConversationNone": "No hay conversaciones que puedas leer en este espacio de trabajo."
 }

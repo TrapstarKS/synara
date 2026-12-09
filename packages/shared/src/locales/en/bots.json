@@ -157,5 +157,13 @@
   "hostedAgentDetailRecent": "Recent work",
   "hostedAgentDetailRoutines": "Routines",
   "hostedAgentDetailPresence": "Presence",
-  "hostedAgentDetailUnavailable": "Not available over MCP."
+  "hostedAgentDetailUnavailable": "Not available over MCP.",
+  "hostedAgentDetailConversations": "Conversations",
+  "hostedConversationChannels": "Conversations to read",
+  "hostedConversationMessages": "Messages",
+  "hostedConversationLoading": "Loading conversation…",
+  "hostedConversationFailed": "Could not read this conversation. Try again.",
+  "hostedConversationLoadEarlier": "Load earlier",
+  "hostedConversationEmpty": "No messages yet.",
+  "hostedConversationNone": "No conversations you can read in this workspace."
 }

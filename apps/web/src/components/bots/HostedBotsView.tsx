@@ -12,6 +12,7 @@ import { cn } from "~/lib/utils";
 import { HostedBotsAgentDetail } from "./HostedBotsAgentDetail";
 import { HostedBotsAgents, HostedBotsChannels } from "./HostedBotsAgents";
 import { HostedBotsBoard } from "./HostedBotsBoard";
+import { HostedBotsConversation } from "./HostedBotsConversation";
 import { useHostedBotsConnector } from "./useHostedBotsConnector";
 import { useHostedBotsSelectedAgent } from "./useHostedBotsSelectedAgent";
 
@@ -100,7 +101,7 @@ function HostedBotsOverviewPane({
       </div>
     );
   }
-  return <HostedBotsLayout overview={overview.data} />;
+  return <HostedBotsLayout connectorId={connectorId} overview={overview.data} />;
 }
 
 function HostedBotsLoading() {
@@ -114,7 +115,13 @@ function HostedBotsLoading() {
 }
 
 /** Slots for the board (BOT-58), agents and channels (BOT-59) and detail (BOT-60). */
-function HostedBotsLayout({ overview }: { overview: HostedBotsOverview }) {
+function HostedBotsLayout({
+  connectorId,
+  overview,
+}: {
+  connectorId: string;
+  overview: HostedBotsOverview;
+}) {
   const { t } = useTranslation();
   const [selectedAgentId, selectAgent] = useHostedBotsSelectedAgent();
   const selectedAgent = overview.agents.find((agent) => agent.id === selectedAgentId) ?? null;
@@ -137,6 +144,19 @@ function HostedBotsLayout({ overview }: { overview: HostedBotsOverview }) {
           key={selectedAgent.id}
           agent={selectedAgent}
           tasks={overview.tasks}
+          tabs={[
+            {
+              key: "conversations",
+              label: t("bots:hostedAgentDetailConversations"),
+              panel: (
+                <HostedBotsConversation
+                  connectorId={connectorId}
+                  agentName={selectedAgent.name}
+                  channels={overview.channels}
+                />
+              ),
+            },
+          ]}
           className="lg:col-span-3"
         />
       ) : null}
