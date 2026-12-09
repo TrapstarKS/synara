@@ -7316,15 +7316,15 @@ async function bootstrap(browserNetworkGuardReady: Promise<void>): Promise<void>
   }
   await startCuaHost();
   // The backend reconciles turns orphaned by sleep on resume; it never resends (#431).
-  for (const state of ["suspend", "resume"] as const) {
-    powerMonitor.on(state, () => {
-      if (!backendProcess?.connected) return;
-      const notice: DesktopPowerIpcMessage = { type: "synara:desktop-power", state };
-      backendProcess.send(notice, (error) => {
-        if (error) safeConsoleError("[desktop] power notice to backend failed", error);
-      });
+  const notifyBackendPower = (state: DesktopPowerIpcMessage["state"]) => {
+    if (!backendProcess?.connected) return;
+    const notice: DesktopPowerIpcMessage = { type: "synara:desktop-power", state };
+    backendProcess.send(notice, (error) => {
+      if (error) safeConsoleError("[desktop] power notice to backend failed", error);
     });
-  }
+  };
+  powerMonitor.on("suspend", () => notifyBackendPower("suspend"));
+  powerMonitor.on("resume", () => notifyBackendPower("resume"));
   startBackend();
   writeDesktopLogHeader("bootstrap backend start requested");
   startDesktopMobileCompanion();
