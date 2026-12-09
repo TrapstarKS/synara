@@ -1,6 +1,6 @@
 // FILE: newThreadDefaultsSync.ts
 // Purpose: Keeps this window's new-chat defaults (each provider's last model and
-//          options, the starting provider, the access mode) in step with the copy
+//          options, the starting provider, the access mode, the orchestra worker) in step with the copy
 //          the server shares with every client, so a change made on the phone
 //          shows here live and a change made here reaches the phone.
 // Layer: Web app state sync
@@ -18,8 +18,12 @@ import type { ComposerDraftStoreState, SharedNewThreadDefaults } from "../compos
 
 export type NewThreadDefaultsPatch = NonNullable<ServerSettingsPatch["newThreadDefaults"]>;
 
-/** One independently written value: a provider's selection, the starting provider, or the access mode. */
-export type NewThreadDefaultsField = `selection:${string}` | "activeProvider" | "runtimeMode";
+/** One independently written value: a provider's selection, the starting provider, the access mode, or the orchestra worker. */
+export type NewThreadDefaultsField =
+  | `selection:${string}`
+  | "activeProvider"
+  | "runtimeMode"
+  | "orchestraWorker";
 
 const WRITE_DEBOUNCE_MS = 300;
 
@@ -32,12 +36,14 @@ function readLocalDefaults(state: ComposerDraftStoreState): SharedNewThreadDefau
     modelSelectionByProvider: state.stickyModelSelectionByProvider,
     activeProvider: state.stickyActiveProvider,
     runtimeMode: state.stickyRuntimeMode,
+    orchestraWorker: state.stickyOrchestraWorker,
   };
 }
 
 /**
  * The local choices to hand to a server where nobody shared that choice yet: the
- * model (no selection and no starting provider) and the access mode, each on its own.
+ * model (no selection and no starting provider), the access mode and the orchestra worker,
+ * each on its own.
  */
 export function newThreadDefaultsToMigrate(
   server: SharedNewThreadDefaults,
@@ -47,11 +53,16 @@ export function newThreadDefaultsToMigrate(
     modelSelectionByProvider: {},
     activeProvider: null,
     runtimeMode: null,
+    orchestraWorker: null,
   };
   const serverHasModel =
     Object.keys(server.modelSelectionByProvider).length > 0 || server.activeProvider !== null;
   return changedNewThreadDefaultsFields(empty, local).filter((field) =>
-    field === "runtimeMode" ? server.runtimeMode === null : !serverHasModel,
+    field === "runtimeMode"
+      ? server.runtimeMode === null
+      : field === "orchestraWorker"
+        ? server.orchestraWorker === null
+        : !serverHasModel,
   );
 }
 
@@ -76,6 +87,9 @@ export function changedNewThreadDefaultsFields(
   }
   if (previous.activeProvider !== next.activeProvider) fields.push("activeProvider");
   if (previous.runtimeMode !== next.runtimeMode) fields.push("runtimeMode");
+  if (!Equal.equals(previous.orchestraWorker, next.orchestraWorker)) {
+    fields.push("orchestraWorker");
+  }
   return fields;
 }
 
@@ -87,11 +101,15 @@ export function newThreadDefaultsPatch(
   const modelSelectionByProvider: Record<ProviderInstanceId, ModelSelection> = {};
   let activeProvider: ProviderInstanceId | null | undefined;
   let runtimeMode: SharedNewThreadDefaults["runtimeMode"] | undefined;
+  let orchestraWorker: SharedNewThreadDefaults["orchestraWorker"] | undefined;
   for (const field of fields) {
     if (field === "activeProvider") {
       activeProvider = local.activeProvider;
     } else if (field === "runtimeMode") {
       runtimeMode = local.runtimeMode;
+    } else if (field === "orchestraWorker") {
+      // Off is written as null, so another client's worker is cleared too.
+      orchestraWorker = local.orchestraWorker;
     } else {
       const instanceId = field.slice("selection:".length) as ProviderInstanceId;
       const selection = local.modelSelectionByProvider[instanceId];
@@ -103,6 +121,7 @@ export function newThreadDefaultsPatch(
     ...(Object.keys(modelSelectionByProvider).length > 0 ? { modelSelectionByProvider } : {}),
     ...(activeProvider !== undefined ? { activeProvider } : {}),
     ...(runtimeMode !== undefined ? { runtimeMode } : {}),
+    ...(orchestraWorker !== undefined ? { orchestraWorker } : {}),
   };
 }
 
@@ -125,6 +144,9 @@ export function mergeNewThreadDefaults(
       ? local.activeProvider
       : server.activeProvider,
     runtimeMode: localFields.has("runtimeMode") ? local.runtimeMode : server.runtimeMode,
+    orchestraWorker: localFields.has("orchestraWorker")
+      ? local.orchestraWorker
+      : server.orchestraWorker,
   };
 }
 
@@ -218,7 +240,8 @@ export function createNewThreadDefaultsSync(input: {
     if (
       state.stickyModelSelectionByProvider === previous.stickyModelSelectionByProvider &&
       state.stickyActiveProvider === previous.stickyActiveProvider &&
-      state.stickyRuntimeMode === previous.stickyRuntimeMode
+      state.stickyRuntimeMode === previous.stickyRuntimeMode &&
+      state.stickyOrchestraWorker === previous.stickyOrchestraWorker
     ) {
       return;
     }

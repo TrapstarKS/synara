@@ -7,13 +7,15 @@ import {
 } from "@synara/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { useComposerDraftStore } from "../composerDraftStore";
+import { resolveNewThreadOrchestraWorker, useComposerDraftStore } from "../composerDraftStore";
+import { chooseOrchestraWorker } from "../hooks/useOrchestraWorker";
 import { modelSelection, resetComposerDraftStore } from "../composerDraftStoreTestFixtures";
 import {
   createNewThreadDefaultsSync,
   type NewThreadDefaultsPatch,
   type NewThreadDefaultsSync,
 } from "./newThreadDefaultsSync";
+import { createFreshDraftThreadSeed } from "./threadBootstrap";
 
 const codexHigh = modelSelection("codex", "gpt-5.5", { reasoningEffort: "high" }, "codex");
 const codexFast = modelSelection("codex", "gpt-5.5", { fastMode: true }, "codex");
@@ -58,7 +60,8 @@ describe("createNewThreadDefaultsSync", () => {
         activeProvider:
           patch.activeProvider !== undefined ? patch.activeProvider : stored.activeProvider,
         runtimeMode: patch.runtimeMode !== undefined ? patch.runtimeMode : stored.runtimeMode,
-        orchestraWorker: stored.orchestraWorker,
+        orchestraWorker:
+          patch.orchestraWorker !== undefined ? patch.orchestraWorker : stored.orchestraWorker,
       };
       return stored;
     };
@@ -226,5 +229,71 @@ describe("createNewThreadDefaultsSync", () => {
     expect(useComposerDraftStore.getState().stickyRuntimeMode).toBe("auto");
     sync.receive(serverDefaults({ runtimeMode: "approval-required" }));
     expect(useComposerDraftStore.getState().stickyRuntimeMode).toBe("approval-required");
+  });
+
+  it("choosing a worker updates the new thread default", async () => {
+    const projectId = ProjectId.makeUnsafe("project-1");
+    const threadId = ThreadId.makeUnsafe("draft-1");
+    useComposerDraftStore.getState().setProjectDraftThreadId(projectId, threadId, {});
+    start().receive(serveFrom(serverDefaults()));
+
+    await chooseOrchestraWorker({ threadId, source: "draft", next: claudeOpus });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(writes).toEqual([{ orchestraWorker: claudeOpus }]);
+    expect(useComposerDraftStore.getState().getDraftThread(threadId)?.orchestraWorker).toEqual(
+      claudeOpus,
+    );
+
+    // The next new chat starts with the last worker chosen.
+    expect(resolveNewThreadOrchestraWorker()).toEqual(claudeOpus);
+    expect(
+      createFreshDraftThreadSeed({
+        createdAt: "2026-12-09T00:00:00.000Z",
+        entryPoint: "chat",
+        options: undefined,
+        defaultOrchestraWorker: resolveNewThreadOrchestraWorker(),
+      }).orchestraWorker,
+    ).toEqual(claudeOpus);
+
+    // Off is written as null and new chats start without a worker.
+    await chooseOrchestraWorker({ threadId, source: "draft", next: null });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(writes).toEqual([{ orchestraWorker: claudeOpus }, { orchestraWorker: null }]);
+    expect(resolveNewThreadOrchestraWorker()).toBeNull();
+    expect(
+      createFreshDraftThreadSeed({
+        createdAt: "2026-12-09T00:00:00.000Z",
+        entryPoint: "chat",
+        options: undefined,
+        defaultOrchestraWorker: resolveNewThreadOrchestraWorker(),
+      }),
+    ).not.toHaveProperty("orchestraWorker");
+  });
+
+  it("leaves the default alone when there is nothing to choose for", async () => {
+    start().receive(serverDefaults({ orchestraWorker: codexHigh }));
+    await chooseOrchestraWorker({
+      threadId: ThreadId.makeUnsafe("missing"),
+      source: "none",
+      next: claudeOpus,
+    });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(writes).toEqual([]);
+    expect(resolveNewThreadOrchestraWorker()).toEqual(codexHigh);
+  });
+
+  it("moves an open new-chat draft's worker along with another client's choice", () => {
+    const projectId = ProjectId.makeUnsafe("project-1");
+    const threadId = ThreadId.makeUnsafe("draft-1");
+    useComposerDraftStore.getState().setProjectDraftThreadId(projectId, threadId, {});
+    start().receive(serverDefaults());
+
+    sync?.receive(serverDefaults({ orchestraWorker: claudeOpus }));
+    expect(useComposerDraftStore.getState().getDraftThread(threadId)?.orchestraWorker).toEqual(
+      claudeOpus,
+    );
+    sync?.receive(serverDefaults({ orchestraWorker: null }));
+    expect(useComposerDraftStore.getState().getDraftThread(threadId)?.orchestraWorker).toBeNull();
+    expect(writes).toEqual([]);
   });
 });

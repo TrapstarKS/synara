@@ -127,6 +127,7 @@ export const useComposerDraftStore = create<ComposerDraftStoreState>()(
           stickyModelSelectionByProvider: normalizedPersisted.stickyModelSelectionByProvider ?? {},
           stickyActiveProvider: normalizedPersisted.stickyActiveProvider ?? null,
           stickyRuntimeMode: normalizedPersisted.stickyRuntimeMode ?? null,
+          stickyOrchestraWorker: normalizedPersisted.stickyOrchestraWorker ?? null,
         };
       },
     },
@@ -147,6 +148,11 @@ export function persistComposerDraftsNow(): void {
 /** The access mode a brand-new chat starts in: the shared pick, else the app default. */
 export function resolveNewThreadRuntimeMode(): RuntimeMode {
   return useComposerDraftStore.getState().stickyRuntimeMode ?? DEFAULT_RUNTIME_MODE;
+}
+
+/** The orchestra worker a brand-new chat starts with: the shared pick, else off. */
+export function resolveNewThreadOrchestraWorker(): ModelSelection | null {
+  return useComposerDraftStore.getState().stickyOrchestraWorker;
 }
 
 export function useComposerThreadDraft(threadId: ThreadId): ComposerThreadDraftState {

@@ -133,6 +133,8 @@ export interface SharedNewThreadDefaults {
   modelSelectionByProvider: ModelSelectionByProviderInstance;
   activeProvider: ProviderInstanceId | null;
   runtimeMode: RuntimeMode | null;
+  // The orchestra worker new chats start with; null means off.
+  orchestraWorker: ModelSelection | null;
 }
 
 export interface QueuedComposerChatTurn {
@@ -289,6 +291,8 @@ export interface ComposerDraftStoreState {
   stickyActiveProvider: ProviderInstanceId | null;
   // The access mode new chats start in; null until the user picks one.
   stickyRuntimeMode: RuntimeMode | null;
+  // The orchestra worker new chats start with; null means off.
+  stickyOrchestraWorker: ModelSelection | null;
   getDraftThreadByProjectId: (
     projectId: ProjectId,
     entryPoint?: ThreadPrimarySurface,
@@ -342,6 +346,7 @@ export interface ComposerDraftStoreState {
   clearDraftThread: (threadId: ThreadId) => void;
   setStickyModelSelection: (modelSelection: ModelSelection | null | undefined) => void;
   setStickyRuntimeMode: (runtimeMode: RuntimeMode) => void;
+  setStickyOrchestraWorker: (worker: ModelSelection | null) => void;
   /**
    * Adopts the new-chat defaults another client changed. Open new-chat drafts
    * follow the fields that changed, so their composers update live.

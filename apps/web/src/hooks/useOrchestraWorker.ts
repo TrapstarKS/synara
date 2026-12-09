@@ -1,6 +1,7 @@
 // FILE: useOrchestraWorker.ts
 // Purpose: Reads and sets a thread's Orchestra worker: the server thread's value once it
 // exists, otherwise the value staged on the local draft (sent when the draft is promoted).
+// Every choice also becomes the shared new-chat default, so the next new chat starts with it.
 
 import type { ModelSelection, ThreadId } from "@synara/contracts";
 import { useQuery } from "@tanstack/react-query";
@@ -45,6 +46,36 @@ export function resolveOrchestraWorker(input: {
   return { status: "ready", source: "none", value: null };
 }
 
+/**
+ * Applies a worker choice: stages it on the draft or dispatches it for a server thread,
+ * and makes it (null = Off) the default new chats start with.
+ */
+export async function chooseOrchestraWorker(input: {
+  threadId: ThreadId;
+  source: OrchestraWorkerSource;
+  next: ModelSelection | null;
+}): Promise<void> {
+  const { threadId, source, next } = input;
+  if (source === "none") {
+    return;
+  }
+  useComposerDraftStore.getState().setStickyOrchestraWorker(next);
+  if (source === "draft") {
+    useComposerDraftStore.getState().setDraftThreadContext(threadId, { orchestraWorker: next });
+    return;
+  }
+  const api = readNativeApi();
+  if (!api) {
+    return;
+  }
+  await api.orchestration.dispatchCommand({
+    type: "thread.meta.update",
+    commandId: newCommandId(),
+    threadId,
+    orchestraWorker: next,
+  });
+}
+
 export function useOrchestraWorker(threadId: ThreadId): OrchestraWorkerState {
   const supported = useQuery(serverConfigQueryOptions()).data?.orchestraMode === true;
   const serverThread = useStore((state) => state.threadShellById?.[threadId]);
@@ -53,25 +84,7 @@ export function useOrchestraWorker(threadId: ThreadId): OrchestraWorkerState {
   const source = resolved.status === "ready" ? resolved.source : "none";
 
   const setValue = useCallback(
-    async (next: ModelSelection | null) => {
-      if (source === "draft") {
-        useComposerDraftStore.getState().setDraftThreadContext(threadId, { orchestraWorker: next });
-        return;
-      }
-      if (source !== "server") {
-        return;
-      }
-      const api = readNativeApi();
-      if (!api) {
-        return;
-      }
-      await api.orchestration.dispatchCommand({
-        type: "thread.meta.update",
-        commandId: newCommandId(),
-        threadId,
-        orchestraWorker: next,
-      });
-    },
+    (next: ModelSelection | null) => chooseOrchestraWorker({ threadId, source, next }),
     [source, threadId],
   );
 
