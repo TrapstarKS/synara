@@ -235,6 +235,7 @@ export function GroupGeneralSection(props: {
             projectCwd={props.projectCwd}
             value={draft.workerAutoCompactWindow}
             onChange={(next) => onChange({ workerAutoCompactWindow: next })}
+            nonClaudeNote={t("workspace:autoCompactWindowClaudeWorkersOnly")}
           />
         </SettingsCard>
       </SettingsSectionShell>

@@ -246,6 +246,7 @@
   "autoCompactWindowForCoordinator": "Context size at which Claude coordinators compact.",
   "threadAutoCompactWindow": "Thread auto-compact window",
   "defaultAutoCompactWindowForNewThreads": "Context size at which new Claude threads compact.",
+  "autoCompactWindowClaudeWorkersOnly": "Applies only when threads run on Claude.",
   "autoCompactWindowDefaultGlobal": "Default (global)",
   "conversations": "conversations",
   "vs": "vs {{value0}}",

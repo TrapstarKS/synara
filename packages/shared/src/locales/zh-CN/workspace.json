@@ -389,6 +389,7 @@
   "autoCompactWindowForCoordinator": "Claude 协调者在达到此上下文大小时压缩。",
   "threadAutoCompactWindow": "对话自动压缩窗口",
   "defaultAutoCompactWindowForNewThreads": "新的 Claude 对话在达到此上下文大小时压缩。",
+  "autoCompactWindowClaudeWorkersOnly": "仅在对话使用 Claude 时生效。",
   "autoCompactWindowDefaultGlobal": "默认（全局）",
   "conversations": "对话",
   "vs": "对比 {{value0}}",

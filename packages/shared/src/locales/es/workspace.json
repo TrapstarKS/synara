@@ -246,6 +246,7 @@
   "autoCompactWindowForCoordinator": "Tamaño de contexto en el que se compactan los coordinadores de Claude.",
   "threadAutoCompactWindow": "Ventana de autocompactación de la conversación",
   "defaultAutoCompactWindowForNewThreads": "Tamaño de contexto en el que se compactan las nuevas conversaciones de Claude.",
+  "autoCompactWindowClaudeWorkersOnly": "Solo se aplica cuando las conversaciones usan Claude.",
   "autoCompactWindowDefaultGlobal": "Predeterminado (global)",
   "conversations": "conversaciones",
   "vs": "frente a {{value0}}",
