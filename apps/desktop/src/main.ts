@@ -104,8 +104,10 @@ import type {
 import * as Effect from "effect/Effect";
 import type {
   DesktopAppIcon,
+  DesktopBackgroundUpdateMode,
   DesktopInterfaceUpdateApplyInput,
   DesktopInterfaceUpdateConfirmInput,
+  DesktopPowerIpcMessage,
   DesktopTheme,
   DesktopUpdateActionResult,
   DesktopUpdateState,
@@ -131,6 +133,7 @@ import {
   resolveSynaraDesktopRuntimeFlavor,
   synaraDesktopIdentity,
   synaraSourceDesktopIdentity,
+  synaraMobileCompanionLocation,
 } from "@synara/shared/desktopIdentity";
 import { NetService } from "@synara/shared/Net";
 import { applyShellEnvironmentHydrationMarker } from "@synara/shared/shell";
@@ -276,6 +279,8 @@ import {
 import {
   type DownloadProgressSample,
   canCheckForDesktopUpdates,
+  parseDesktopBackgroundUpdateMode,
+  shouldInstallUpdateOnQuit,
   getAutoUpdateDisabledReason,
   getDownloadStallTimeoutMessage,
   hasDownloadProgressAdvanced,
@@ -326,6 +331,7 @@ import {
   readInstallMarker,
   recordInstallMarkerFailureSync,
   resolveInstallMarkerOutcome,
+  resolveNotAppliedUpdateVersion,
   writeInstallMarker,
   type UpdateInstallHandoffExpectation,
   type UpdateInstallMarker,
@@ -337,7 +343,7 @@ import {
 } from "./updateArtifactIdentity";
 import { resolveUpdateReleasesPageUrl } from "./githubUpdateFeed";
 import { isArm64HostRunningIntelBuild, resolveDesktopRuntimeInfo } from "./runtimeArch";
-import { MacUpdateInstallHandoff } from "./macUpdateInstallHandoff";
+import { MacUpdateInstallHandoff, RELAUNCH_REQUIRED_MESSAGE } from "./macUpdateInstallHandoff";
 import { BROWSER_SESSION_PARTITION, DesktopBrowserManager } from "./browserManager";
 import { BrowserSessionRestore } from "./browserAutomation/browserSessionRestore";
 import { createCookieSessionBackend } from "./browserAutomation/electronCookieSession";
@@ -495,16 +501,18 @@ const BASE_DIR =
       : process.env.SYNARA_HOME?.trim()) ||
   Path.join(OS.homedir(), desktopIdentity.defaultHomeDirectoryName);
 const STATE_DIR = Path.join(BASE_DIR, "userdata");
+const MOBILE_COMPANION_LOCATION = synaraMobileCompanionLocation({
+  flavor: desktopFlavor,
+  stableOverrides: {
+    home: process.env.SYNARA_MOBILE_HOME,
+    port: process.env.SYNARA_MOBILE_PORT,
+  },
+});
 const MOBILE_COMPANION_DIRECTORY =
-  desktopFlavor === "beta" || desktopFlavor === "remote"
-    ? Path.join(BASE_DIR, "mobile")
-    : process.env.SYNARA_MOBILE_HOME || Path.join(OS.homedir(), ".synara-mobile");
-const MOBILE_COMPANION_PORT =
-  desktopFlavor === "beta"
-    ? 58092
-    : desktopFlavor === "remote"
-      ? 58093
-      : Number(process.env.SYNARA_MOBILE_PORT ?? 58091);
+  MOBILE_COMPANION_LOCATION.kind === "stable"
+    ? (MOBILE_COMPANION_LOCATION.home ?? Path.join(OS.homedir(), ".synara-mobile"))
+    : Path.join(BASE_DIR, "mobile");
+const MOBILE_COMPANION_PORT = MOBILE_COMPANION_LOCATION.port;
 const BACKEND_PORT_PATH = Path.join(STATE_DIR, "backend-port");
 const DESKTOP_WINDOW_STATE_PATH = Path.join(STATE_DIR, "desktop-window-state.json");
 const DESKTOP_APP_ICON_PATH = Path.join(STATE_DIR, "desktop-app-icon");
@@ -1212,6 +1220,8 @@ let settleActiveUpdateCheck: (() => void) | null = null;
 let activeUpdatePreparation: Promise<void> | null = null;
 let updaterConfigured = false;
 let updateState: DesktopUpdateState = initialUpdateState();
+// UPD-32: mirrored from the server setting by the renderer; "off" until it reports.
+let desktopBackgroundUpdateMode: DesktopBackgroundUpdateMode = "off";
 let liveUiUpdates: LiveUiUpdateController | null = null;
 const liveUiStartupAbort = new AbortController();
 let updateBackgroundedAtMs: number | null = null;
@@ -1239,7 +1249,13 @@ function isMacUpdateShuttingDown(): boolean {
   return macUpdateInstallHandoff !== null && isQuitting && isUpdaterInstallPreparing;
 }
 
+// A failed NSIS handoff may have left a detached installer running; only a relaunch may retry.
+let windowsInstallerHandoffFailed = false;
+
 function getUpdaterInstallBlockedReason(): string | null {
+  if (windowsInstallerHandoffFailed) {
+    return RELAUNCH_REQUIRED_MESSAGE;
+  }
   return macUpdateInstallHandoff?.blockedReason ?? null;
 }
 
@@ -1255,6 +1271,9 @@ function clearUpdaterInstallInFlightAfterError(input?: {
   readonly error?: Error;
 }): boolean {
   macUpdateInstallHandoff?.cancel(input?.error);
+  if (process.platform === "win32" && isUpdaterQuitAndInstallInFlight) {
+    windowsInstallerHandoffFailed = true;
+  }
   const preparationCancelled = updateInstallPreparation.cancel();
   if (preparationCancelled && input?.preservePendingPreparation) {
     return true;
@@ -1528,6 +1547,11 @@ function resolveEmbeddedCommitHash(): string | null {
 }
 
 declare const __SYNARA_WINDOWS_UPDATER_PUBLISHER__: string;
+declare const __SYNARA_UPDATE_SIGNING_PUBLIC_KEY__: string;
+const UPDATE_SIGNING_PUBLIC_KEY =
+  typeof __SYNARA_UPDATE_SIGNING_PUBLIC_KEY__ === "string"
+    ? __SYNARA_UPDATE_SIGNING_PUBLIC_KEY__
+    : "";
 
 function resolveEmbeddedWindowsPublisherSubjects(): string[] {
   if (!app.isPackaged || process.platform !== "win32") {
@@ -2664,6 +2688,8 @@ function showDesktopNotification(input: {
   suppressWhenForeground?: boolean;
   threadId?: string;
   notificationId?: string;
+  /** `host|thread` the alert belongs to, so a read on another client can close it. */
+  ledgerThread?: string;
   targetWindow?: BrowserWindow;
   activate?: () => void;
 }): boolean {
@@ -2707,6 +2733,9 @@ function showDesktopNotification(input: {
   });
 
   desktopNotificationRetainer.retain(notification);
+  if (input.ledgerThread) {
+    notificationLedger.track(input.notificationId, input.ledgerThread, notification);
+  }
   notification.show();
   return true;
 }
@@ -2751,6 +2780,38 @@ function getHostedWorkspaceRunner(): HostedWorkspaceRunner {
   return hostedWorkspaceRunner;
 }
 
+/**
+ * The companion runs as plain Node without safeStorage, so this process keeps its
+ * state key sealed by the OS keychain/DPAPI and hands it over stdin. No strong OS
+ * store (Linux basic_text) or an unreadable key leaves peer tokens plaintext (0600).
+ */
+function readMobileCompanionStateKey(): string | undefined {
+  if (
+    !safeStorage.isEncryptionAvailable() ||
+    (process.platform === "linux" && safeStorage.getSelectedStorageBackend() === "basic_text")
+  )
+    return undefined;
+  const path = Path.join(MOBILE_COMPANION_DIRECTORY, "state-key.sealed");
+  try {
+    return safeStorage.decryptString(FS.readFileSync(path));
+  } catch (error) {
+    // Never replace an existing key: tokens sealed with it would be lost for good.
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      writeDesktopLogHeader("mobile companion state key unreadable; peer tokens stay plaintext");
+      return undefined;
+    }
+  }
+  const key = Crypto.randomBytes(32).toString("base64url");
+  try {
+    FS.mkdirSync(MOBILE_COMPANION_DIRECTORY, { recursive: true, mode: 0o700 });
+    FS.writeFileSync(path, safeStorage.encryptString(key), { mode: 0o600, flag: "wx" });
+    return key;
+  } catch {
+    writeDesktopLogHeader("mobile companion state key not saved; peer tokens stay plaintext");
+    return undefined;
+  }
+}
+
 function startDesktopMobileCompanion(): void {
   if (!app.isPackaged || stopMobileCompanion || isQuitting) return;
   stopMobileCompanion = startMobileCompanion({
@@ -2765,6 +2826,7 @@ function startDesktopMobileCompanion(): void {
       process.platform === "win32" ? "chisel.exe" : "chisel",
     ),
     ...(mobileBridgeSecret ? { bridgeSecretFile: mobileBridgeSecret.path } : {}),
+    stateKey: readMobileCompanionStateKey(),
     log: writeDesktopLogHeader,
   });
 }
@@ -3612,6 +3674,9 @@ function quarantineInstallMarker(reason: string): void {
   }
 }
 
+// Reported through the backend status IPC so the fleet inventory can show "not applied" (UPD-11).
+let notAppliedUpdateVersion: string | null = null;
+
 function processInstallMarkerOnStartup(): void {
   const filePath = getUpdateInstallMarkerPath();
   const readResult = readInstallMarker(filePath);
@@ -3626,6 +3691,7 @@ function processInstallMarkerOnStartup(): void {
   const marker = readResult.marker;
   const nowIso = new Date().toISOString();
   const outcome = resolveInstallMarkerOutcome(marker, app.getVersion(), nowIso);
+  notAppliedUpdateVersion = resolveNotAppliedUpdateVersion(marker, app.getVersion(), nowIso);
   if (outcome === "success") {
     console.info(
       `[desktop-updater] Update to ${marker.toVersion} installed successfully (from ${marker.fromVersion})`,
@@ -4411,6 +4477,10 @@ function configureAutoUpdater(): void {
     autoUpdater,
     process.platform,
     app.isPackaged ? resolveEmbeddedWindowsPublisherSubjects() : null,
+    {
+      publicKey: UPDATE_SIGNING_PUBLIC_KEY,
+      flavor: desktopFlavor,
+    },
   );
 
   autoUpdater.autoDownload = false;
@@ -5398,7 +5468,11 @@ function startBackend(trigger: BackendStartTrigger = "lifecycle"): void {
       ELECTRON_RUN_AS_NODE: "1",
       SYNARA_SERVER_ENTRY: backendEntry,
       SYNARA_DESKTOP_PARENT_STDIN: "1",
-      [DESKTOP_UPDATE_IPC_ENV]: supportsDesktopUpdateControl(app.isPackaged, process.platform)
+      [DESKTOP_UPDATE_IPC_ENV]: supportsDesktopUpdateControl(
+        app.isPackaged,
+        process.platform,
+        UPDATE_SIGNING_PUBLIC_KEY,
+      )
         ? "1"
         : "0",
     },
@@ -5433,10 +5507,12 @@ function startBackend(trigger: BackendStartTrigger = "lifecycle"): void {
   attachDesktopUpdateControl(child, {
     isPackaged: app.isPackaged,
     platform: process.platform,
+    updateSigningPublicKey: UPDATE_SIGNING_PUBLIC_KEY,
     isCurrentChild: () => backendProcess === child && !isQuitting,
     supported: () => updaterConfigured,
     getState: () => updateState,
     getInstallBlockedReason: getUpdaterInstallBlockedReason,
+    getNotAppliedVersion: () => notAppliedUpdateVersion,
     check: () => checkForUpdates("remote"),
     download: downloadAvailableUpdate,
     install: () => installDownloadedUpdate("backend"),
@@ -5782,6 +5858,18 @@ async function confirmRunningChatsThenQuit(reason: string): Promise<void> {
   if (!allowed) {
     writeDesktopLogHeader(`${reason} stayed because chats are still running`);
     return;
+  }
+  if (
+    shouldInstallUpdateOnQuit({
+      mode: desktopBackgroundUpdateMode,
+      status: updateState.status,
+      runningCount: runningChatsQuitGuard.readyRunningCount(),
+    })
+  ) {
+    // Same handoff as "Restart now". While it prepares, the quit below is deferred
+    // and replayed as a plain quit if the install is refused or fails.
+    writeDesktopLogHeader(`${reason} installing downloaded update on idle quit`);
+    void installDownloadedUpdate("desktop");
   }
   requestGracefulAppQuit(reason);
 }
@@ -6286,6 +6374,11 @@ function registerIpcHandlers(): void {
     return getDesktopCustomTitleBarState();
   });
 
+  ipcMain.removeHandler(IPC.setBackgroundUpdateMode);
+  ipcMain.handle(IPC.setBackgroundUpdateMode, async (_event, rawMode: unknown) => {
+    desktopBackgroundUpdateMode = parseDesktopBackgroundUpdateMode(rawMode);
+  });
+
   ipcMain.removeHandler(IPC.keepAwake.getState);
   ipcMain.handle(IPC.keepAwake.getState, async () => getKeepAwakeController().getState());
 
@@ -6616,10 +6709,20 @@ function registerIpcHandlers(): void {
               notificationId: `${remote ? remote.scope : "local"}|${input.notificationId.slice(0, 512)}`,
             }
           : {}),
+        ...(threadId ? { ledgerThread: `${remote ? remote.scope : "local"}|${threadId}` } : {}),
         ...(remote ? { targetWindow: remote.window, activate: remote.activate } : {}),
       });
     },
   );
+
+  // Another client read a local thread (#294): take its alerts down here too.
+  ipcMain.removeAllListeners(IPC.notificationsDismissThread);
+  ipcMain.on(IPC.notificationsDismissThread, (event, threadId: unknown) => {
+    const local =
+      event.sender === mainWindow?.webContents && event.senderFrame === event.sender.mainFrame;
+    if (!local || typeof threadId !== "string" || threadId.length > 512) return;
+    notificationLedger.dismissThread(`local|${threadId.trim()}`);
+  });
 
   ipcMain.removeAllListeners(IPC.notificationsSetPendingCount);
   ipcMain.on(IPC.notificationsSetPendingCount, (event, count: unknown) =>
@@ -7340,6 +7443,17 @@ async function bootstrap(browserNetworkGuardReady: Promise<void>): Promise<void>
     // The local mobile bridge stays closed without its secret; the rest of the app runs.
     writeDesktopLogHeader(`mobile bridge secret unavailable code=${mobileBridgeErrorCode(error)}`);
   }
+
+  // The backend reconciles turns orphaned by sleep on resume; it never resends (#431).
+  const notifyBackendPower = (state: DesktopPowerIpcMessage["state"]) => {
+    if (!backendProcess?.connected) return;
+    const notice: DesktopPowerIpcMessage = { type: "synara:desktop-power", state };
+    backendProcess.send(notice, (error) => {
+      if (error) safeConsoleError("[desktop] power notice to backend failed", error);
+    });
+  };
+  powerMonitor.on("suspend", () => notifyBackendPower("suspend"));
+  powerMonitor.on("resume", () => notifyBackendPower("resume"));
   startBackend();
   writeDesktopLogHeader("bootstrap backend start requested");
   startDesktopMobileCompanion();
@@ -7359,6 +7473,16 @@ async function bootstrap(browserNetworkGuardReady: Promise<void>): Promise<void>
     return;
   }
   await browserSessionRestored;
+
+  // Reclassify a workspace connection saved under an older tool policy (fails closed).
+  void waitForBackendWindowReady(backendHttpUrl)
+    .then(() => getHostedSynaraConnection().reconcilePolicy())
+    .catch((error) => {
+      if (isBackendReadinessAborted(error)) return;
+      writeDesktopLogHeader(
+        `hosted synara connection policy reconcile failed message=${formatErrorMessage(error)}`,
+      );
+    });
 
   if (isDevelopment) {
     void waitForBackendWindowReady(backendHttpUrl)

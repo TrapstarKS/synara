@@ -268,3 +268,29 @@ test("durable event ids prevent a delivered notification from being enqueued twi
   assert.deepEqual(store.state.outbox, []);
   assert.deepEqual(store.state.enqueuedEventIds, ["*:completion-once"]);
 });
+
+test("thread read elsewhere drops its queued alerts and closes shown ones on that device only", async (t) => {
+  const store = fixture();
+  store.state.devices.push({ ...device(), id: "tablet" });
+  const calls = [];
+  const push = createPush(store, "https://synara.example", {
+    now: () => NOW,
+    sendNotification: async (subscription, payload) => calls.push(JSON.parse(payload)),
+  });
+  t.after(() => push.stop());
+  push.enqueue({ ...event("shown"), threadId: "thread-a" }, "phone");
+  await wait(() => calls.length === 1 && store.state.outbox.length === 0);
+  push.stop();
+  push.enqueue({ ...event("queued", "approval"), threadId: "thread-a" });
+  push.enqueue({ ...event("other"), threadId: "thread-b" }, "phone");
+  push.close("thread-a");
+  assert.deepEqual(
+    store.state.outbox.map((item) => [item.id, item.payload]),
+    [
+      ["phone:other", store.state.outbox[0].payload],
+      ["phone:close:thread-a", { close: "synara:thread-a:" }],
+    ],
+  );
+  push.close("thread-a");
+  assert.equal(store.state.outbox.length, 2, "a second read sends no extra close");
+});

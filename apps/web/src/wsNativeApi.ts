@@ -11,6 +11,7 @@ import {
 import { resetThreadDetailResumeCursors } from "./threadDetailResumeCursors";
 import { useDeviceStateStore } from "./deviceStateStore";
 import { useComputerStateStore } from "./computerStateStore";
+import { useSecretRequestStore } from "./secretRequestStore";
 // FILE: wsNativeApi.ts
 // Purpose: NativeApi implementation backed by the browser WebSocket RPC transport.
 // Layer: Web transport adapter
@@ -528,6 +529,7 @@ export function createWsNativeApi(): NativeApi {
     resetThreadDetailResumeCursors();
     useDeviceStateStore.getState().clear();
     useComputerStateStore.getState().clear();
+    useSecretRequestStore.getState().clear();
   });
   const { execution: transport, controller } = getConnectionClients();
   const remoteExecution = Boolean(readExecutionContext()?.remote);
@@ -594,6 +596,9 @@ export function createWsNativeApi(): NativeApi {
       todoEventListeners.emit(message.data);
     });
   }
+  transport.subscribe(WS_CHANNELS.secretRequestEvent, (message) => {
+    useSecretRequestStore.getState().applyEvent(message.data);
+  });
   transport.subscribe(WS_CHANNELS.projectAgentEvent, (message) => {
     projectAgentEventListeners.emit(message.data);
   });
@@ -802,6 +807,7 @@ export function createWsNativeApi(): NativeApi {
       getConfig: () => executionRequest(WS_METHODS.serverGetConfig),
       getEnvironment: () => executionRequest(WS_METHODS.serverGetEnvironment),
       getSettings: () => executionRequest(WS_METHODS.serverGetSettings),
+      getDesktopUpdateStatus: () => executionRequest(WS_METHODS.serverDesktopUpdateStatus),
       updateSettings: (input) => executionRequest(WS_METHODS.serverUpdateSettings, input),
       getAuthSession: () => requestAuthJson<AuthSessionState>("/api/auth/session"),
       bootstrapAuth: (input: AuthBootstrapInput) =>
@@ -864,6 +870,7 @@ export function createWsNativeApi(): NativeApi {
       readExternalMcpPushDeliveryStatus: (input) =>
         executionRequest(WS_METHODS.serverReadExternalMcpPushDeliveryStatus, input),
       readHostedWorkspace: (input) => executionRequest(WS_METHODS.serverReadHostedWorkspace, input),
+      readHostedBots: (input) => executionRequest(WS_METHODS.serverReadHostedBots, input),
       listMcpConnectors: () => executionRequest(WS_METHODS.serverListMcpConnectors),
       listMcpConnectorProposals: () => executionRequest(WS_METHODS.serverListMcpConnectorProposals),
       resolveMcpConnectorProposal: (input) =>
@@ -1008,6 +1015,8 @@ export function createWsNativeApi(): NativeApi {
         executionRequest(ORCHESTRATION_WS_METHODS.reconcileProviderDelivery, input),
       prepareQuitResume: (input) =>
         executionRequest(ORCHESTRATION_WS_METHODS.prepareQuitResume, input),
+      markThreadSeen: (input) =>
+        transport.request<void>(ORCHESTRATION_WS_METHODS.markThreadSeen, input),
       subscribeShell: () => transport.request<void>(ORCHESTRATION_WS_METHODS.subscribeShell, {}),
       unsubscribeShell: () =>
         transport.request<void>(ORCHESTRATION_WS_METHODS.unsubscribeShell, {}),
@@ -1034,6 +1043,10 @@ export function createWsNativeApi(): NativeApi {
       },
       onShellEvent: orchestrationShellEventListeners.subscribe,
       onThreadEvent: orchestrationThreadEventListeners.subscribe,
+    },
+    externalCliSessions: {
+      list: () => transport.request(WS_METHODS.externalCliSessionsList, {}),
+      import: (input) => transport.request(WS_METHODS.externalCliSessionsImport, input),
     },
     coordination: {
       list: (input = {}) => transport.request(COORDINATION_WS_METHODS.list, input),
@@ -1106,6 +1119,7 @@ export function createWsNativeApi(): NativeApi {
       configure: (input) => executionRequest(WS_METHODS.projectAgentConfigure, input),
       linkProject: (input) => executionRequest(WS_METHODS.projectAgentLinkProject, input),
       unlinkProject: (input) => executionRequest(WS_METHODS.projectAgentUnlinkProject, input),
+      moveThreadToHub: (input) => executionRequest(WS_METHODS.projectAgentMoveThreadToHub, input),
       pauseGroup: (input) => executionRequest(WS_METHODS.projectAgentPauseGroup, input),
       resumeGroup: (input) => executionRequest(WS_METHODS.projectAgentResumeGroup, input),
       archiveGroup: (input) => executionRequest(WS_METHODS.projectAgentArchiveGroup, input),
@@ -1179,6 +1193,7 @@ export function createWsNativeApi(): NativeApi {
       setPinned: (input) => transport.request(WS_METHODS.mindSetPinned, input),
       affirm: (input) => transport.request(WS_METHODS.mindAffirm, input),
       update: (input) => transport.request(WS_METHODS.mindUpdate, input),
+      create: (input) => transport.request(WS_METHODS.mindCreate, input),
       history: (input) => transport.request(WS_METHODS.mindHistory, input),
       profileGet: (input) => transport.request(WS_METHODS.mindProfileGet, input),
       profileSet: (input) => transport.request(WS_METHODS.mindProfileSet, input),
@@ -1189,6 +1204,10 @@ export function createWsNativeApi(): NativeApi {
       update: (input) => executionRequest(WS_METHODS.todoUpdate, input),
       delete: (input) => executionRequest(WS_METHODS.todoDelete, input),
       onEvent: todoEventListeners.subscribe,
+    },
+    secretRequest: {
+      fulfill: (input) => executionRequest(WS_METHODS.secretRequestFulfill, input),
+      cancel: (input) => executionRequest(WS_METHODS.secretRequestCancel, input),
     },
     device: {
       list: (input) => executionRequest(DEVICE_WS_METHODS.list, input),

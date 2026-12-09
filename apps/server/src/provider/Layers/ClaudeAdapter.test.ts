@@ -26,6 +26,7 @@ import {
 } from "@synara/contracts";
 import { assert, describe, it } from "@effect/vitest";
 import { assessClaudeCache } from "@synara/shared/claudeCache";
+import { setAutoCompactWindowModelDefaults } from "@synara/shared/model";
 import { REQUEST_TOO_LARGE_ERROR_MESSAGE } from "@synara/shared/errorMessages";
 import {
   Cause,
@@ -35,6 +36,7 @@ import {
   Fiber,
   FileSystem,
   Layer,
+  Logger,
   Option,
   Queue,
   Random,
@@ -699,11 +701,16 @@ function emitCloudflareBlockedLeg(
   } as unknown as SDKMessage);
 }
 
-function emitCompactionBoundary(query: FakeClaudeQuery, sessionId: string, uuid: string): void {
+function emitCompactionBoundary(
+  query: FakeClaudeQuery,
+  sessionId: string,
+  uuid: string,
+  metadata: { readonly trigger?: "manual" | "auto"; readonly post_tokens?: number } = {},
+): void {
   query.emit({
     type: "system",
     subtype: "compact_boundary",
-    compact_metadata: { trigger: "manual", pre_tokens: 150_000 },
+    compact_metadata: { trigger: "manual", pre_tokens: 150_000, ...metadata },
     session_id: sessionId,
     uuid,
   } as unknown as SDKMessage);
@@ -791,6 +798,10 @@ function autoCompactWindowFromOptions(options: ClaudeQueryOptions | undefined): 
   return settings && typeof settings === "object" ? settings.autoCompactWindow : undefined;
 }
 
+function mainModelSettings(model: string, autoCompactWindow: number | "auto") {
+  return { [model]: { autoCompactWindow } };
+}
+
 function effortLevelFromOptions(options: ClaudeQueryOptions | undefined): string | undefined {
   const settings = options?.settings;
   return settings && typeof settings === "object" ? settings.effortLevel : undefined;
@@ -816,12 +827,27 @@ describe("Claude Synara harness policy", () => {
     assert.notInclude(text, "Synara MCP control is unavailable");
   });
 
+  it("system prompt does not claim shared limits for other providers", () => {
+    const text = buildEmbeddedClaudeSystemPromptAppend(true);
+    assert.notInclude(text, "whichever model it runs");
+    assert.include(text, "native subagents share this conversation's limits");
+    assert.include(text, "Synara threads on another provider use that provider's limits");
+  });
+
   it("stays truthful when scoped MCP credentials are absent", () => {
     const text = buildEmbeddedClaudeSystemPromptAppend(false);
     assert.include(text, SYNARA_HARNESS_POLICY_MARKER);
     assert.include(text, "Final responses must restate every needed scope");
     assert.include(text, "include all decision context");
     assert.include(text, "Synara MCP control is unavailable");
+  });
+
+  // D4: the product keeps the haiku tier for mechanical work; "do not use Haiku" is operator policy.
+  it("keeps the mechanical-work delegation line", () => {
+    assert.include(
+      buildEmbeddedClaudeSystemPromptAppend(true),
+      "Honor explicit user instructions about a subagent's model or effort verbatim; otherwise match task complexity: mechanical work → haiku or worker-low, standard work → sonnet or worker-medium, hard reasoning → opus or fable with worker-high and above.",
+    );
   });
 });
 
@@ -843,6 +869,30 @@ describe("ClaudeAdapterLive", () => {
         "/tmp/repos/api",
         "/tmp/repos/shared",
       ]);
+    }).pipe(
+      Effect.provideService(Random.Random, makeDeterministicRandomService()),
+      Effect.provide(harness.layer),
+    );
+  });
+
+  it.effect("auto model is rejected before spawn", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+      const auto = { provider: "claudeAgent", model: "auto" } as const;
+      const start = yield* adapter
+        .startSession({ threadId: THREAD_ID, runtimeMode: "full-access", modelSelection: auto })
+        .pipe(Effect.result);
+      assert.equal(start._tag, "Failure");
+      assert.isUndefined(harness.getLastCreateQueryInput());
+
+      yield* adapter.startSession({ threadId: THREAD_ID, runtimeMode: "full-access" });
+      const turn = yield* adapter
+        .sendTurn({ threadId: THREAD_ID, input: "x", attachments: [], modelSelection: auto })
+        .pipe(Effect.result);
+      assert.equal(turn._tag, "Failure");
+      assert.deepEqual(harness.query.setModelCalls, []);
+      assert.isUndefined((yield* adapter.listSessions())[0]?.activeTurnId);
     }).pipe(
       Effect.provideService(Random.Random, makeDeterministicRandomService()),
       Effect.provide(harness.layer),
@@ -1675,6 +1725,7 @@ describe("ClaudeAdapterLive", () => {
       assert.equal(createInput?.options.effort, undefined);
       assert.deepEqual(createInput?.options.settings, {
         bashOutputMaxChars: 12_000,
+        modelSettings: mainModelSettings("claude-sonnet-5", 200_000),
         autoCompactWindow: 200_000,
         effortLevel: "xhigh",
         ultracode: true,
@@ -1730,6 +1781,8 @@ describe("ClaudeAdapterLive", () => {
       const createInput = harness.getLastCreateQueryInput();
       assert.deepEqual(createInput?.options.settings, {
         bashOutputMaxChars: 12_000,
+        autoCompactWindow: 200_000,
+        modelSettings: mainModelSettings("claude-haiku-4-5", 200_000),
         alwaysThinkingEnabled: false,
       });
     }).pipe(
@@ -1758,6 +1811,7 @@ describe("ClaudeAdapterLive", () => {
       const createInput = harness.getLastCreateQueryInput();
       assert.deepEqual(createInput?.options.settings, {
         bashOutputMaxChars: 12_000,
+        modelSettings: mainModelSettings("claude-sonnet-4-6", 200_000),
         autoCompactWindow: 200_000,
       });
     }).pipe(
@@ -1786,6 +1840,7 @@ describe("ClaudeAdapterLive", () => {
       const createInput = harness.getLastCreateQueryInput();
       assert.deepEqual(createInput?.options.settings, {
         bashOutputMaxChars: 12_000,
+        modelSettings: mainModelSettings("claude-opus-4-6", 200_000),
         autoCompactWindow: 200_000,
         fastMode: true,
       });
@@ -1869,6 +1924,7 @@ describe("ClaudeAdapterLive", () => {
       const createInput = harness.getLastCreateQueryInput();
       assert.deepEqual(createInput?.options.settings, {
         bashOutputMaxChars: 12_000,
+        modelSettings: mainModelSettings("claude-sonnet-4-6", 200_000),
         autoCompactWindow: 200_000,
       });
     }).pipe(
@@ -3456,6 +3512,185 @@ describe("ClaudeAdapterLive", () => {
     );
   });
 
+  // A launch without effort leaves the child's effort to its own transcript:
+  // <projectDir>/<sessionId>/subagents/agent-<task_id>.jsonl.
+  const runSubagentTranscriptEffortCase = (input: {
+    readonly taskId: string;
+    readonly transcriptLines: ReadonlyArray<Record<string, unknown>>;
+    readonly subagentType?: string;
+  }) => {
+    const configDir = mkdtempSync(path.join(os.tmpdir(), "claude-subagent-effort-"));
+    const sessionId = "5c0e4a8e-2b7d-4c1e-9f3a-6d2b8e1f0a47";
+    const projectDir = path.join(configDir, "projects", "-tmp-claude-adapter-test");
+    mkdirSync(path.join(projectDir, sessionId, "subagents"), { recursive: true });
+    writeFileSync(path.join(projectDir, `${sessionId}.jsonl`), "");
+    const transcriptLines = input.transcriptLines.map((line) => `${JSON.stringify(line)}\n`);
+    writeFileSync(
+      path.join(projectDir, sessionId, "subagents", "agent-a7d401caa633109f9.jsonl"),
+      transcriptLines.join(""),
+    );
+    // Planted where a traversing task id would point; it must never be read.
+    writeFileSync(path.join(projectDir, sessionId, "agent-escape.jsonl"), transcriptLines.join(""));
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+      const runtimeEventsFiber = yield* adapter.streamEvents.pipe(
+        Stream.takeUntil(
+          (event) =>
+            event.type === "turn.completed" && event.providerRefs?.providerThreadId === undefined,
+        ),
+        Stream.runCollect,
+        Effect.forkChild,
+      );
+      yield* adapter.startSession({
+        threadId: THREAD_ID,
+        provider: "claudeAgent",
+        providerOptions: { claudeAgent: { environment: { CLAUDE_CONFIG_DIR: configDir } } },
+        runtimeMode: "full-access",
+      });
+      yield* adapter.sendTurn({ threadId: THREAD_ID, input: "delegate this", attachments: [] });
+      harness.query.emit({
+        type: "stream_event",
+        session_id: sessionId,
+        uuid: "stream-subagent-effort-1",
+        parent_tool_use_id: null,
+        event: {
+          type: "content_block_start",
+          index: 0,
+          content_block: {
+            type: "tool_use",
+            id: "tool-task-effort",
+            name: "Task",
+            input: {
+              description: "Review the database layer",
+              prompt: "Audit the SQL changes",
+              subagent_type: input.subagentType ?? "code-reviewer",
+            },
+          },
+        },
+      } as unknown as SDKMessage);
+      harness.query.emit({
+        type: "system",
+        subtype: "task_started",
+        task_id: input.taskId,
+        tool_use_id: "tool-task-effort",
+        task_type: "local_agent",
+        subagent_type: input.subagentType ?? "code-reviewer",
+        description: "Review the database layer",
+        session_id: sessionId,
+        uuid: "subagent-effort-task-started",
+      } as unknown as SDKMessage);
+      for (const uuid of ["subagent-effort-assistant-1", "subagent-effort-assistant-2"]) {
+        harness.query.emit({
+          type: "assistant",
+          session_id: sessionId,
+          uuid,
+          parent_tool_use_id: "tool-task-effort",
+          message: {
+            id: `message-${uuid}`,
+            model: "claude-sonnet-5-5",
+            content: [{ type: "text", text: "Reviewing." }],
+            usage: { input_tokens: 10, output_tokens: 5 },
+          },
+        } as unknown as SDKMessage);
+      }
+      harness.query.emit({
+        type: "result",
+        subtype: "success",
+        is_error: false,
+        errors: [],
+        session_id: sessionId,
+        uuid: "result-subagent-effort-1",
+      } as unknown as SDKMessage);
+      const runtimeEvents = Array.from(yield* Fiber.join(runtimeEventsFiber));
+      return runtimeEvents.filter(
+        (event) =>
+          (event.type === "item.started" || event.type === "item.updated") &&
+          event.itemId === "tool-task-effort" &&
+          (event.payload.data as { effort?: unknown } | undefined)?.effort !== undefined,
+      );
+    }).pipe(
+      Effect.provideService(Random.Random, makeDeterministicRandomService()),
+      Effect.provide(harness.layer),
+      Effect.ensuring(Effect.sync(() => rmSync(configDir, { recursive: true, force: true }))),
+    );
+  };
+
+  const assistantLineWithEffort = {
+    type: "assistant",
+    agentId: "a7d401caa633109f9",
+    effort: "medium",
+    message: { role: "assistant", model: "claude-sonnet-5-5", content: [] },
+    timestamp: "2026-12-08T10:00:00.000Z",
+  };
+
+  it.effect("labels a subagent with the effort its transcript shows", () =>
+    Effect.gen(function* () {
+      const effortEvents = yield* runSubagentTranscriptEffortCase({
+        taskId: "a7d401caa633109f9",
+        transcriptLines: [assistantLineWithEffort],
+      });
+      assert.equal(effortEvents.length, 1);
+      const [event] = effortEvents;
+      assert.equal(event?.type === "item.updated" ? event.payload.status : undefined, "inProgress");
+      assert.include(event?.type === "item.updated" ? event.payload.data : undefined, {
+        receiverThreadId: "tool-task-effort",
+        effort: "medium",
+      });
+    }),
+  );
+
+  it.effect("keeps the launch effort over the transcript's", () =>
+    Effect.gen(function* () {
+      const effortEvents = yield* runSubagentTranscriptEffortCase({
+        taskId: "a7d401caa633109f9",
+        transcriptLines: [assistantLineWithEffort],
+        subagentType: "worker-high",
+      });
+      assert.equal(effortEvents.length > 0, true);
+      assert.equal(
+        effortEvents.every(
+          (event) =>
+            (event.type === "item.started" || event.type === "item.updated") &&
+            (event.payload.data as { effort?: unknown }).effort === "high",
+        ),
+        true,
+      );
+    }),
+  );
+
+  it.effect("leaves the effort empty when the transcript has none or an invalid one", () =>
+    Effect.gen(function* () {
+      const { effort: _effort, ...lineWithoutEffort } = assistantLineWithEffort;
+      assert.deepEqual(
+        yield* runSubagentTranscriptEffortCase({
+          taskId: "a7d401caa633109f9",
+          transcriptLines: [lineWithoutEffort],
+        }),
+        [],
+      );
+      assert.deepEqual(
+        yield* runSubagentTranscriptEffortCase({
+          taskId: "a7d401caa633109f9",
+          transcriptLines: [{ ...assistantLineWithEffort, effort: "ultracode" }],
+        }),
+        [],
+      );
+    }),
+  );
+
+  it.effect("never reads a transcript outside the session's subagents directory", () =>
+    Effect.gen(function* () {
+      assert.deepEqual(
+        yield* runSubagentTranscriptEffortCase({
+          taskId: "x/../../agent-escape",
+          transcriptLines: [assistantLineWithEffort],
+        }),
+        [],
+      );
+    }),
+  );
+
   it.effect("routes subagent-tagged messages to a child provider thread", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {
@@ -3589,7 +3824,7 @@ describe("ClaudeAdapterLive", () => {
         childEvents
           .filter((event) => event.type === "thread.token-usage.updated")
           .map((event) => event.payload.usage.totalProcessedTokens),
-        [15, 18, undefined, 18],
+        [15, 18, 18],
       );
       assert.equal(
         childEvents.every((event) => event.providerRefs?.providerParentThreadId === THREAD_ID),
@@ -3629,7 +3864,7 @@ describe("ClaudeAdapterLive", () => {
         true,
       );
 
-      // Subagent usage (assistant per-call + task_progress) feeds only the child meter.
+      // Subagent per-call usage feeds only the child meter; task_progress totals feed none.
       const usageEvents = runtimeEvents.filter(
         (event) => event.type === "thread.token-usage.updated",
       );
@@ -3638,11 +3873,13 @@ describe("ClaudeAdapterLive", () => {
         usageEvents.every((event) => event.providerRefs?.providerThreadId === "tool-task-1"),
         true,
       );
-      const taskUsage = usageEvents.find(
-        (event) =>
-          event.type === "thread.token-usage.updated" && event.payload.usage.usedTokens === 123,
+      assert.equal(
+        usageEvents.some(
+          (event) =>
+            event.type === "thread.token-usage.updated" && event.payload.usage.usedTokens === 123,
+        ),
+        false,
       );
-      assert.equal(taskUsage?.type, "thread.token-usage.updated");
 
       const taskProgress = runtimeEvents.find((event) => event.type === "task.progress");
       assert.equal(taskProgress?.type, "task.progress");
@@ -4852,6 +5089,103 @@ describe("ClaudeAdapterLive", () => {
       );
       assert.deepEqual(yield* invoke({ command: "bun run test" }), {});
     }).pipe(Effect.provide(harness.layer));
+  });
+
+  describe("repeated failure hook", () => {
+    const startRepeatedFailureHook = (harness: ReturnType<typeof makeHarness>) =>
+      Effect.gen(function* () {
+        const adapter = yield* ClaudeAdapter;
+        yield* adapter.startSession({
+          threadId: THREAD_ID,
+          provider: "claudeAgent",
+          runtimeMode: "full-access",
+        });
+        const hook = harness
+          .getLastCreateQueryInput()
+          ?.options.hooks?.PostToolUseFailure?.at(0)
+          ?.hooks.at(0);
+        assert.isDefined(hook);
+        return (event: Record<string, unknown>) =>
+          Effect.promise(() =>
+            hook!(
+              {
+                tool_use_id: "tool-1",
+                session_id: "sdk-session-loop",
+                transcript_path: "/tmp/transcript",
+                cwd: "/tmp",
+                ...event,
+              } as HookInput,
+              "tool-1",
+              { signal: new AbortController().signal },
+            ),
+          );
+      });
+    const bash = (command: string, agent_id?: string) => ({
+      tool_name: "Bash",
+      tool_input: { command },
+      ...(agent_id ? { agent_id } : {}),
+    });
+    const fail = (command: string, agent_id?: string) => ({
+      hook_event_name: "PostToolUseFailure",
+      error: "Exit code 1\nerror TS2322 at line 12 (34ms)",
+      ...bash(command, agent_id),
+    });
+    const pre = (command: string, agent_id?: string) => ({
+      hook_event_name: "PreToolUse",
+      ...bash(command, agent_id),
+    });
+
+    it.effect("denies repeated identical failing action", () => {
+      const harness = makeHarness();
+      return Effect.gen(function* () {
+        const invoke = yield* startRepeatedFailureHook(harness);
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          yield* invoke(fail("bun run typecheck"));
+          assert.deepEqual(yield* invoke(pre("bun run typecheck")), {});
+        }
+        yield* invoke(fail("bun run typecheck"));
+        const denied = yield* invoke(pre("bun run typecheck"));
+        assert.deepEqual(denied, {
+          hookSpecificOutput: {
+            hookEventName: "PreToolUse",
+            permissionDecision: "deny",
+            permissionDecisionReason:
+              "Same action failed 3 times with the same error; change approach or report the blocker.",
+          },
+        });
+        // An edit is progress: the same command may run again.
+        yield* invoke({
+          hook_event_name: "PostToolUse",
+          tool_name: "Edit",
+          tool_input: { file_path: "/tmp/a.ts" },
+          tool_response: {},
+        });
+        assert.deepEqual(yield* invoke(pre("bun run typecheck")), {});
+      }).pipe(Effect.provide(harness.layer));
+    });
+
+    it.effect("different action passes", () => {
+      const harness = makeHarness();
+      return Effect.gen(function* () {
+        const invoke = yield* startRepeatedFailureHook(harness);
+        for (let attempt = 0; attempt < 3; attempt += 1) yield* invoke(fail("bun run typecheck"));
+        assert.include(JSON.stringify(yield* invoke(pre("bun run typecheck"))), "deny");
+        assert.deepEqual(yield* invoke(pre("bun run lint")), {});
+      }).pipe(Effect.provide(harness.layer));
+    });
+
+    it.effect("subagent scope is separate", () => {
+      const harness = makeHarness();
+      return Effect.gen(function* () {
+        const invoke = yield* startRepeatedFailureHook(harness);
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          yield* invoke(fail("bun run typecheck", "agent-a"));
+        }
+        assert.include(JSON.stringify(yield* invoke(pre("bun run typecheck", "agent-a"))), "deny");
+        assert.deepEqual(yield* invoke(pre("bun run typecheck")), {});
+        assert.deepEqual(yield* invoke(pre("bun run typecheck", "agent-b")), {});
+      }).pipe(Effect.provide(harness.layer));
+    });
   });
 
   it.effect("delivers queued subagent steers through the PreToolUse hook", () => {
@@ -8751,12 +9085,13 @@ await agent("Draft the spec", { label: "delta-agent", phase: "Two" });
     );
   });
 
-  it.effect("emits thread token usage updates from Claude task progress", () => {
+  it.effect("keeps Claude task progress usage out of the thread token meter", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {
       const adapter = yield* ClaudeAdapter;
 
-      const runtimeEventsFiber = yield* Stream.take(adapter.streamEvents, 6).pipe(
+      const runtimeEventsFiber = yield* adapter.streamEvents.pipe(
+        Stream.takeUntil((event) => event.type === "task.progress"),
         Stream.runCollect,
         Effect.forkChild,
       );
@@ -8783,29 +9118,111 @@ await agent("Draft the spec", { label: "delta-agent", phase: "Two" });
       } as unknown as SDKMessage);
 
       const runtimeEvents = Array.from(yield* Fiber.join(runtimeEventsFiber));
-      const usageEvent = runtimeEvents.find((event) => event.type === "thread.token-usage.updated");
-      const progressEvent = runtimeEvents.find((event) => event.type === "task.progress");
-      assert.equal(usageEvent?.type, "thread.token-usage.updated");
-      if (usageEvent?.type === "thread.token-usage.updated") {
-        assert.deepEqual(usageEvent.payload, {
-          usage: {
-            usedTokens: 321,
-            lastUsedTokens: 321,
-            maxTokens: 200_000,
-            toolUses: 2,
-            durationMs: 654,
-          },
-        });
-      }
+      assert.equal(
+        runtimeEvents.some((event) => event.type === "thread.token-usage.updated"),
+        false,
+      );
+      const progressEvent = runtimeEvents.at(-1);
       assert.equal(progressEvent?.type, "task.progress");
       if (progressEvent?.type === "task.progress") {
         assert.equal(
           progressEvent.payload.summary,
           "Code reviewer checked the migration edge cases.",
         );
+        // Task totals stay on the task event for its other consumers.
+        assert.deepEqual(progressEvent.payload.usage, {
+          total_tokens: 321,
+          tool_uses: 2,
+          duration_ms: 654,
+        });
       }
-      if (usageEvent && progressEvent) {
-        assert.notStrictEqual(usageEvent.eventId, progressEvent.eventId);
+    }).pipe(
+      Effect.provideService(Random.Random, makeDeterministicRandomService()),
+      Effect.provide(harness.layer),
+    );
+  });
+
+  it.effect("keeps the request context size when a background task reports larger totals", () => {
+    const harness = makeHarness();
+    const nativeSessionId = "sdk-session-task-total";
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+      const usageEventsFiber = yield* adapter.streamEvents.pipe(
+        Stream.takeUntil((event) => event.type === "turn.completed"),
+        Stream.filter((event) => event.type === "thread.token-usage.updated"),
+        Stream.runCollect,
+        Effect.forkChild,
+      );
+
+      const session = yield* adapter.startSession({
+        threadId: THREAD_ID,
+        provider: "claudeAgent",
+        runtimeMode: "full-access",
+        modelSelection: {
+          provider: "claudeAgent",
+          model: "claude-opus-4-6",
+          options: { autoCompactWindow: "1m" },
+        },
+      });
+      yield* adapter.sendTurn({ threadId: session.threadId, input: "hello", attachments: [] });
+
+      emitAssistantUsage(harness.query, nativeSessionId, "assistant-150k", "working", {
+        input_tokens: 1,
+        cache_read_input_tokens: 149_999,
+        output_tokens: 0,
+      });
+      for (const taskType of ["local_bash", "local_workflow"]) {
+        harness.query.emit({
+          type: "system",
+          subtype: "task_started",
+          task_id: `task-${taskType}`,
+          task_type: taskType,
+          description: "Background work",
+          is_backgrounded: true,
+          session_id: nativeSessionId,
+          uuid: `task-started-${taskType}`,
+        } as unknown as SDKMessage);
+        harness.query.emit({
+          type: "system",
+          subtype: "task_progress",
+          task_id: `task-${taskType}`,
+          description: "Background work",
+          usage: { total_tokens: 900_000 },
+          session_id: nativeSessionId,
+          uuid: `task-progress-${taskType}`,
+        } as unknown as SDKMessage);
+      }
+      harness.query.emit({
+        type: "system",
+        subtype: "task_notification",
+        task_id: "task-local_bash",
+        status: "completed",
+        usage: { total_tokens: 900_000 },
+        session_id: nativeSessionId,
+        uuid: "task-notification-local_bash",
+      } as unknown as SDKMessage);
+      // The synthetic removal of a background task carries no usage and changes nothing.
+      harness.query.emit({
+        type: "system",
+        subtype: "background_tasks_changed",
+        tasks: [],
+        session_id: nativeSessionId,
+        uuid: "background-tasks-cleared",
+      } as unknown as SDKMessage);
+      harness.query.emit({
+        type: "result",
+        subtype: "success",
+        is_error: false,
+        errors: [],
+        session_id: nativeSessionId,
+        uuid: "result-task-total",
+      } as unknown as SDKMessage);
+
+      const usageEvents = Array.from(yield* Fiber.join(usageEventsFiber));
+      assert.equal(usageEvents.length > 0, true);
+      for (const event of usageEvents) {
+        assertTokenUsageEvent(event);
+        assert.equal(event.payload.usage.usedTokens, 150_000);
       }
     }).pipe(
       Effect.provideService(Random.Random, makeDeterministicRandomService()),
@@ -8946,89 +9363,6 @@ await agent("Draft the spec", { label: "delta-agent", phase: "Two" });
       Effect.provide(harness.layer),
     );
   });
-
-  it.effect(
-    "preserves oversized Claude result totals after task progress snapshots are recorded",
-    () => {
-      const harness = makeHarness();
-      return Effect.gen(function* () {
-        const adapter = yield* ClaudeAdapter;
-
-        const runtimeEventsFiber = yield* Stream.take(adapter.streamEvents, 9).pipe(
-          Stream.runCollect,
-          Effect.forkChild,
-        );
-
-        yield* adapter.startSession({
-          threadId: THREAD_ID,
-          provider: "claudeAgent",
-          runtimeMode: "full-access",
-          modelSelection: { provider: "claudeAgent", model: "claude-opus-4-6" },
-        });
-
-        yield* adapter.sendTurn({
-          threadId: THREAD_ID,
-          input: "hello",
-          attachments: [],
-        });
-
-        harness.query.emit({
-          type: "system",
-          subtype: "task_progress",
-          task_id: "task-usage-clamped",
-          description: "Thinking through the patch",
-          usage: {
-            total_tokens: 190000,
-          },
-          session_id: "sdk-session-task-usage-clamped",
-          uuid: "task-usage-progress-clamped",
-        } as unknown as SDKMessage);
-
-        harness.query.emit({
-          type: "result",
-          subtype: "success",
-          is_error: false,
-          duration_ms: 1234,
-          duration_api_ms: 1200,
-          num_turns: 1,
-          result: "done",
-          stop_reason: "end_turn",
-          session_id: "sdk-session-result-usage-clamped-after-progress",
-          usage: {
-            total_tokens: 535000,
-          },
-          modelUsage: {
-            "claude-opus-4-6": {
-              contextWindow: 200000,
-              maxOutputTokens: 64000,
-            },
-          },
-        } as unknown as SDKMessage);
-        harness.query.finish();
-
-        const runtimeEvents = Array.from(yield* Fiber.join(runtimeEventsFiber));
-        const usageEvents = runtimeEvents.filter(
-          (event) => event.type === "thread.token-usage.updated",
-        );
-        const finalUsageEvent = usageEvents.at(-1);
-        assert.equal(finalUsageEvent?.type, "thread.token-usage.updated");
-        if (finalUsageEvent?.type === "thread.token-usage.updated") {
-          assert.deepEqual(finalUsageEvent.payload, {
-            usage: {
-              tokenAccountingVersion: 1,
-              usedTokens: 190000,
-              lastUsedTokens: 190000,
-              totalProcessedTokens: 535000,
-              maxTokens: 200000,
-            },
-          });
-        }
-      }).pipe(
-        Effect.provideService(Random.Random, makeDeterministicRandomService()),
-        Effect.provide(harness.layer),
-      );
-    },
-  );
 
   it.effect(
     "emits completion only after turn result when assistant frames arrive before deltas",
@@ -9781,6 +10115,18 @@ await agent("Draft the spec", { label: "delta-agent", phase: "Two" });
       const workerHigh = createInput?.options.agents?.["worker-high"];
       assert.equal(workerHigh?.effort, "high");
       assert.equal(workerHigh?.model, undefined);
+      // Every worker tier shares the result-first, no-delegation prompt.
+      for (const tier of ["low", "medium", "high", "xhigh"]) {
+        const prompt = createInput?.options.agents?.[`worker-${tier}`]?.prompt ?? "";
+        assert.include(prompt, "first 400 characters state the result");
+        // Result-first is asked before any other rule.
+        assert.isBelow(
+          prompt.indexOf("begins with the outcome"),
+          prompt.indexOf("do not start other agents"),
+        );
+        assert.include(prompt, "do not start other agents");
+        assert.include(prompt, "fails twice with the same error");
+      }
       assert.equal(createInput?.options.agents?.["opus-5-5"]?.model, "claude-opus-5-5");
       assert.equal(createInput?.options.model, "claude-opus-4-5");
       const systemPrompt = createInput?.options.systemPrompt;
@@ -10595,6 +10941,84 @@ await agent("Draft the spec", { label: "delta-agent", phase: "Two" });
     );
   });
 
+  describe("per-model auto-compact windows", () => {
+    afterEach(() => setAutoCompactWindowModelDefaults(null));
+
+    const spawnSettings = (
+      model: string,
+      autoCompactWindow: string,
+      environment?: Record<string, string>,
+    ) => {
+      const harness = makeHarness();
+      return Effect.gen(function* () {
+        const adapter = yield* ClaudeAdapter;
+        yield* adapter.startSession({
+          threadId: THREAD_ID,
+          runtimeMode: "full-access",
+          modelSelection: { provider: "claudeAgent", model, options: { autoCompactWindow } },
+          ...(environment ? { providerOptions: { claudeAgent: { environment } } } : {}),
+        });
+        const settings = harness.getLastCreateQueryInput()?.options.settings;
+        return typeof settings === "object" ? settings : undefined;
+      }).pipe(
+        Effect.provideService(Random.Random, makeDeterministicRandomService()),
+        Effect.provide(harness.layer),
+      );
+    };
+
+    it.effect("spawn sends per-model auto-compact windows", () => {
+      setAutoCompactWindowModelDefaults({
+        "claude-haiku-4-5": { autoCompactWindow: "200k" },
+        "claude-sonnet-5": { autoCompactWindow: "400k" },
+      });
+      return Effect.gen(function* () {
+        const settings = yield* spawnSettings("claude-opus-5-5", "1m");
+        assert.equal(settings?.autoCompactWindow, 1_000_000);
+        assert.deepInclude(settings?.modelSettings, {
+          "claude-opus-5-5": { autoCompactWindow: 1_000_000 },
+          "claude-haiku-4-5": { autoCompactWindow: 200_000 },
+          "claude-sonnet-5": { autoCompactWindow: 400_000 },
+        });
+        assert.notProperty(settings?.modelSettings, "claude-opus-5-5[1m]");
+      });
+    });
+
+    it.effect("main model entry mirrors the thread window", () => {
+      setAutoCompactWindowModelDefaults({
+        "claude-opus-5-5": { autoCompactWindow: "400k" },
+        "claude-sonnet-5": { autoCompactWindow: "auto" },
+      });
+      return Effect.gen(function* () {
+        const explicit = yield* spawnSettings("claude-opus-5-5", "1m");
+        assert.deepEqual(explicit?.modelSettings?.["claude-opus-5-5"], {
+          autoCompactWindow: 1_000_000,
+        });
+        assert.deepEqual(explicit?.modelSettings?.["claude-sonnet-5"], {
+          autoCompactWindow: "auto",
+        });
+        const auto = yield* spawnSettings("claude-opus-5-5", "auto");
+        assert.equal(auto?.autoCompactWindow, undefined);
+        assert.deepEqual(auto?.modelSettings?.["claude-opus-5-5"], { autoCompactWindow: "auto" });
+      });
+    });
+
+    it.effect("env override logs once", () => {
+      const logs: Array<unknown> = [];
+      const logger = Logger.make(({ message }) => logs.push(message));
+      return Effect.gen(function* () {
+        yield* spawnSettings("claude-opus-5-5", "1m", {
+          CLAUDE_CODE_AUTO_COMPACT_WINDOW: "fake-window",
+        });
+        const warnings = logs.filter((message) =>
+          JSON.stringify(message).includes("claude.auto_compact_window.env_override"),
+        );
+        assert.lengthOf(warnings, 1);
+        assert.include(JSON.stringify(warnings[0]), "CLAUDE_CODE_AUTO_COMPACT_WINDOW");
+        assert.notInclude(JSON.stringify(warnings[0]), "fake-window");
+      }).pipe(Effect.provide(Logger.layer([logger], { mergeWithExisting: false })));
+    });
+  });
+
   it.effect("uses the same blank/legacy override normalization at spawn and dispatch", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {
@@ -11075,6 +11499,7 @@ await agent("Draft the spec", { label: "delta-agent", phase: "Two" });
       assert.sameMembers(options?.settingSources ?? [], ["user", "project", "local"]);
       assert.deepEqual(options?.settings, {
         bashOutputMaxChars: 12_000,
+        modelSettings: mainModelSettings("claude-sonnet-5", 200_000),
         autoCompactWindow: 200_000,
       });
 
@@ -12067,7 +12492,127 @@ await agent("Draft the spec", { label: "delta-agent", phase: "Two" });
     );
   });
 
-  it.effect("invalidates compaction-call usage until the next assistant response", () => {
+  it.effect.each([
+    { name: "present", postTokens: 30_000, expected: [30_000, 30_000] },
+    { name: "above the budget", postTokens: 500_000, expected: [200_000, 200_000] },
+    { name: "absent", postTokens: undefined, expected: [] },
+    { name: "zero", postTokens: 0, expected: [] },
+  ])(
+    "reports post-compaction usage after the compacted state (post_tokens $name)",
+    ({ postTokens, expected }) => {
+      const harness = makeHarness();
+      const nativeSessionId = "550e8400-e29b-41d4-a716-446655440000";
+      harness.query.supportedCommandList = [
+        { name: "compact", description: "Compact context", argumentHint: "" },
+      ];
+      return Effect.gen(function* () {
+        const adapter = yield* ClaudeAdapter;
+        const events: Array<ProviderRuntimeEvent> = [];
+        const turnCompleted = yield* Deferred.make<void>();
+        yield* adapter.streamEvents.pipe(
+          Stream.runForEach((event) => {
+            if (event.type === "turn.completed") return Deferred.succeed(turnCompleted, undefined);
+            if (isCompactionUsageEvent(event)) events.push(event);
+            return Effect.void;
+          }),
+          Effect.forkChild,
+        );
+
+        const session = yield* adapter.startSession({
+          threadId: THREAD_ID,
+          provider: "claudeAgent",
+          runtimeMode: "full-access",
+          resumeCursor: { resume: nativeSessionId },
+        });
+        const turn = yield* adapter.sendTurn({
+          threadId: session.threadId,
+          input: "/compact",
+          attachments: [],
+        });
+        emitCompactionBoundary(
+          harness.query,
+          nativeSessionId,
+          "post-tokens-boundary",
+          postTokens === undefined ? {} : { post_tokens: postTokens },
+        );
+        emitSuccessResult(harness.query, nativeSessionId, "post-tokens-result", {
+          total_tokens: 1,
+          input_tokens: 1,
+          output_tokens: 0,
+        });
+        yield* Deferred.await(turnCompleted);
+
+        const compactedIndex = events.findIndex(
+          (event) => event.type === "thread.state.changed" && event.payload.state === "compacted",
+        );
+        assert.equal(compactedIndex, 0);
+        const usageAfter = events
+          .slice(compactedIndex + 1)
+          .flatMap((event) =>
+            event.type === "thread.token-usage.updated" && event.payload.usage.usedTokens > 0
+              ? [event]
+              : [],
+          );
+        assert.deepEqual(
+          usageAfter.map((event) => event.payload.usage.usedTokens),
+          expected,
+        );
+        const usage = usageAfter[0];
+        const expectedUsedTokens = expected[0];
+        if (usage && expectedUsedTokens !== undefined) {
+          assert.equal(events[compactedIndex + 1], usage);
+          assert.equal(usage.turnId, turn.turnId);
+          assert.deepEqual(usage.payload.usage, {
+            usedTokens: expectedUsedTokens,
+            maxTokens: 200_000,
+            tokenAccountingVersion: 1,
+          });
+        }
+      }).pipe(
+        Effect.provideService(Random.Random, makeDeterministicRandomService()),
+        Effect.provide(harness.layer),
+      );
+    },
+  );
+
+  it.effect("reports post-compaction usage for an auto-compact without a user turn", () => {
+    const harness = makeHarness();
+    const nativeSessionId = "550e8400-e29b-41d4-a716-446655440000";
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+      const eventsFiber = yield* Stream.filter(adapter.streamEvents, isCompactionUsageEvent).pipe(
+        Stream.take(2),
+        Stream.runCollect,
+        Effect.forkChild,
+      );
+
+      yield* adapter.startSession({
+        threadId: THREAD_ID,
+        provider: "claudeAgent",
+        runtimeMode: "full-access",
+        resumeCursor: { resume: nativeSessionId },
+      });
+      emitCompactionBoundary(harness.query, nativeSessionId, "auto-boundary", {
+        trigger: "auto",
+        post_tokens: 42_000,
+      });
+
+      const [compacted, usage] = Array.from(yield* Fiber.join(eventsFiber));
+      assert.equal(compacted?.type, "thread.state.changed");
+      assertTokenUsageEvent(usage);
+      assert.equal(usage.turnId, undefined);
+      assert.deepEqual(usage.payload.usage, {
+        usedTokens: 42_000,
+        maxTokens: 200_000,
+        tokenAccountingVersion: 1,
+      });
+    }).pipe(
+      Effect.provideService(Random.Random, makeDeterministicRandomService()),
+      Effect.provide(harness.layer),
+    );
+  });
+
+  it.effect("keeps post-compaction usage until the next assistant response", () => {
     const harness = makeHarness();
     const nativeSessionId = "550e8400-e29b-41d4-a716-446655440000";
     harness.query.supportedCommandList = [
@@ -12075,7 +12620,7 @@ await agent("Draft the spec", { label: "delta-agent", phase: "Two" });
     ];
     return Effect.gen(function* () {
       const adapter = yield* ClaudeAdapter;
-      const observation = yield* observeCompactionUsageEvents(adapter, 4);
+      const observation = yield* observeCompactionUsageEvents(adapter, 5);
 
       const session = yield* adapter.startSession({
         threadId: THREAD_ID,
@@ -12107,7 +12652,9 @@ await agent("Draft the spec", { label: "delta-agent", phase: "Two" });
         session_id: nativeSessionId,
         uuid: "status-compacting",
       } as unknown as SDKMessage);
-      emitCompactionBoundary(harness.query, nativeSessionId, "compact-boundary");
+      emitCompactionBoundary(harness.query, nativeSessionId, "compact-boundary", {
+        post_tokens: 30_000,
+      });
       emitAssistantUsage(harness.query, nativeSessionId, "assistant-compaction-call", "Compacted", {
         input_tokens: 1,
         cache_read_input_tokens: 189_999,
@@ -12151,6 +12698,7 @@ await agent("Draft the spec", { label: "delta-agent", phase: "Two" });
           "thread.state.changed",
           "thread.token-usage.updated",
           "thread.token-usage.updated",
+          "thread.token-usage.updated",
         ],
       );
       const firstUsage = events[0];
@@ -12161,14 +12709,19 @@ await agent("Draft the spec", { label: "delta-agent", phase: "Two" });
       if (compaction?.type === "thread.state.changed") {
         assert.equal(compaction.payload.state, "compacted");
       }
-      const accountingUsage = events[2];
-      assertTokenUsageEvent(accountingUsage);
-      assert.deepEqual(accountingUsage.payload.usage, {
-        usedTokens: 0,
+      const postCompactionUsage = events[2];
+      assertTokenUsageEvent(postCompactionUsage);
+      assert.equal(postCompactionUsage.payload.usage.usedTokens, 30_000);
+      // The compaction-call usage (190k) never replaces the post-compaction size.
+      const turnEndUsage = events[3];
+      assertTokenUsageEvent(turnEndUsage);
+      assert.deepEqual(turnEndUsage.payload.usage, {
+        usedTokens: 30_000,
+        maxTokens: 200_000,
         tokenAccountingVersion: 1,
         totalProcessedTokens: 350_000,
       });
-      const freshUsage = events[3];
+      const freshUsage = events[4];
       assertTokenUsageEvent(freshUsage);
       assert.equal(freshUsage.turnId, nextTurn.turnId);
       assert.equal(freshUsage.payload.usage.usedTokens, 20_000);
@@ -12177,6 +12730,77 @@ await agent("Draft the spec", { label: "delta-agent", phase: "Two" });
         (candidate) => candidate.threadId === session.threadId,
       )?.resumeCursor as Record<string, unknown> | undefined;
       assert.equal(resumeCursor?.processedTokenTotal, 370_000);
+    }).pipe(
+      Effect.provideService(Random.Random, makeDeterministicRandomService()),
+      Effect.provide(harness.layer),
+    );
+  });
+
+  it.effect("keeps post-compaction usage when a later compaction fails", () => {
+    const harness = makeHarness();
+    const nativeSessionId = "550e8400-e29b-41d4-a716-446655440000";
+    harness.query.supportedCommandList = [
+      { name: "compact", description: "Compact context", argumentHint: "" },
+    ];
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+      const events: Array<ProviderRuntimeEvent> = [];
+      const turnsCompleted = yield* Queue.unbounded<void>();
+      yield* adapter.streamEvents.pipe(
+        Stream.runForEach((event) => {
+          if (event.type === "turn.completed") return Queue.offer(turnsCompleted, undefined);
+          if (
+            event.type === "thread.token-usage.updated" ||
+            (event.type === "item.completed" && event.payload.itemType === "context_compaction")
+          ) {
+            events.push(event);
+          }
+          return Effect.void;
+        }),
+        Effect.forkChild,
+      );
+
+      const session = yield* adapter.startSession({
+        threadId: THREAD_ID,
+        provider: "claudeAgent",
+        runtimeMode: "full-access",
+        resumeCursor: { resume: nativeSessionId },
+      });
+      yield* adapter.sendTurn({ threadId: session.threadId, input: "/compact", attachments: [] });
+      emitCompactionBoundary(harness.query, nativeSessionId, "first-boundary", {
+        post_tokens: 30_000,
+      });
+      emitSuccessResult(harness.query, nativeSessionId, "first-result", {
+        total_tokens: 1,
+        input_tokens: 1,
+        output_tokens: 0,
+      });
+      yield* Queue.take(turnsCompleted);
+
+      yield* adapter.sendTurn({ threadId: session.threadId, input: "/compact", attachments: [] });
+      harness.query.emit({
+        type: "system",
+        subtype: "status",
+        status: "compacting",
+        session_id: nativeSessionId,
+        uuid: "status-compacting-again",
+      } as unknown as SDKMessage);
+      emitSuccessResult(harness.query, nativeSessionId, "failed-compaction-result", {
+        total_tokens: 1,
+        input_tokens: 1,
+        output_tokens: 0,
+      });
+      yield* Queue.take(turnsCompleted);
+
+      const failedIndex = events.findIndex(
+        (event) => event.type === "item.completed" && event.payload.status === "failed",
+      );
+      assert.isAtLeast(failedIndex, 0);
+      const usages = events.flatMap((event) =>
+        event.type === "thread.token-usage.updated" ? [event.payload.usage.usedTokens] : [],
+      );
+      assert.isAbove(usages.length, 1);
+      assert.isTrue(usages.every((usedTokens) => usedTokens === 30_000));
     }).pipe(
       Effect.provideService(Random.Random, makeDeterministicRandomService()),
       Effect.provide(harness.layer),
@@ -12382,7 +13006,7 @@ await agent("Draft the spec", { label: "delta-agent", phase: "Two" });
     );
   });
 
-  it.effect("uses the opted-in 1M capacity for progress usage", () => {
+  it.effect("uses the opted-in 1M capacity for per-call usage", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {
       const adapter = yield* ClaudeAdapter;
@@ -12415,29 +13039,17 @@ await agent("Draft the spec", { label: "delta-agent", phase: "Two" });
         attachments: [],
       });
 
-      harness.query.emit({
-        type: "system",
-        subtype: "task_progress",
-        task_id: "task-usage-1m",
-        description: "Thinking through the larger context",
-        usage: {
-          total_tokens: 23_000,
-        },
-        session_id: "sdk-session-task-usage-1m",
-        uuid: "task-usage-progress-1m",
-      } as unknown as SDKMessage);
+      emitAssistantUsage(harness.query, "sdk-session-usage-1m", "usage-1m", "working", {
+        input_tokens: 23_000,
+        output_tokens: 0,
+      });
 
       const runtimeEvents = Array.from(yield* Fiber.join(runtimeEventsFiber));
       const usageEvent = runtimeEvents.find((event) => event.type === "thread.token-usage.updated");
       assert.equal(usageEvent?.type, "thread.token-usage.updated");
       if (usageEvent?.type === "thread.token-usage.updated") {
-        assert.deepEqual(usageEvent.payload, {
-          usage: {
-            usedTokens: 23_000,
-            lastUsedTokens: 23_000,
-            maxTokens: 1_000_000,
-          },
-        });
+        assert.equal(usageEvent.payload.usage.usedTokens, 23_000);
+        assert.equal(usageEvent.payload.usage.maxTokens, 1_000_000);
       }
     }).pipe(
       Effect.provideService(Random.Random, makeDeterministicRandomService()),
@@ -12566,15 +13178,10 @@ await agent("Draft the spec", { label: "delta-agent", phase: "Two" });
           attachments: [],
           modelSelection: { provider: "claudeAgent", model: nextModel },
         });
-        harness.query.emit({
-          type: "system",
-          subtype: "task_progress",
-          task_id: "context-progress",
-          description: "Working",
-          usage: { total_tokens: 1000 },
-          session_id: "context-switch",
-          uuid: "context-progress",
-        } as unknown as SDKMessage);
+        emitAssistantUsage(harness.query, "context-switch", "context-progress", "Working", {
+          input_tokens: 1000,
+          output_tokens: 0,
+        });
         const usage = yield* Fiber.join(nextUsage);
         assert.equal(usage._tag, "Some");
         if (usage._tag === "Some" && usage.value.type === "thread.token-usage.updated") {

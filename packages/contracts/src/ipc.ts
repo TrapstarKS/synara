@@ -1,4 +1,10 @@
-import type { HostedWorkspaceReadInput, HostedWorkspaceOverview } from "./hostedWorkspace";
+import type {
+  HostedBotsReadInput,
+  HostedBotsReadResult,
+  HostedWorkspaceReadInput,
+  HostedWorkspaceOverview,
+} from "./hostedWorkspace";
+import type { DesktopBackgroundUpdateMode } from "./settings";
 import { UiLanguagePreference } from "./uiLocale";
 import type {
   AccountSaveInboxRecapInput,
@@ -17,6 +23,10 @@ import type {
   EditorDebugSnapshot,
 } from "./editorDebug";
 import type { EditorIntelligenceInput, EditorIntelligenceResult } from "./editorIntelligence";
+import type {
+  ExternalCliSessionImportInput,
+  ExternalCliSessionListResult,
+} from "./externalCliSession";
 import { Schema } from "effect";
 import type {
   ThreadCoordinationListInput,
@@ -131,6 +141,8 @@ import type {
   MindSearchResult,
   MindSetPinnedInput,
   MindUpdateInput,
+  MindCreateInput,
+  MindCreateResult,
 } from "./mind";
 import type {
   Todo,
@@ -140,10 +152,13 @@ import type {
   TodoStreamEvent,
   TodoUpdateInput,
 } from "./todo";
+import type { SecretRequestCancelInput, SecretRequestFulfillInput } from "./secretRequest";
 import type {
   ProjectAgentConfigureInput,
   ProjectAgentLinkProjectInput,
   ProjectAgentUnlinkProjectInput,
+  ProjectAgentMoveThreadToHubInput,
+  ProjectAgentMoveThreadToHubResult,
   ProjectAgentExportDocumentsInput,
   ProjectAgentExportDocumentsResult,
   ProjectAgentGetOverviewInput,
@@ -361,6 +376,7 @@ import type {
 } from "./computer";
 import type { ComputerGetAuditHistoryInput, ComputerGetAuditHistoryResult } from "./computerAudit";
 import type { StudioListThreadOutputsInput, StudioListThreadOutputsResult } from "./studio";
+import type { ServerDesktopUpdateStatus } from "./desktopUpdate";
 import type {
   OrchestrationGetInlineVisualInput,
   OrchestrationGetInlineVisualResult,
@@ -444,6 +460,7 @@ import type {
   OrchestrationEvent,
   OrchestrationReadModel,
   OrchestrationShellSnapshot,
+  OrchestrationMarkThreadSeenInput,
   OrchestrationShellStreamItem,
   OrchestrationSubscribeThreadInput,
   OrchestrationThreadStreamItem,
@@ -1293,6 +1310,8 @@ export interface DesktopBridge {
    * power. The renderer reports the owner's "Allow connections" switch; the
    * main process persists both and owns the sleep blocker.
    */
+  /** Mirrors the server's `desktopBackgroundUpdate` setting into the main process. */
+  setBackgroundUpdateMode?: (mode: DesktopBackgroundUpdateMode) => Promise<void>;
   keepAwake?: {
     getState: () => Promise<DesktopKeepAwakeState>;
     setEnabled: (enabled: boolean) => Promise<DesktopKeepAwakeState>;
@@ -1378,6 +1397,8 @@ export interface DesktopBridge {
     show: (input: DesktopNotificationInput) => Promise<boolean>;
     /** Items this window's host still owes the user a look at; the app badge sums windows. */
     setPendingCount?: (count: number) => void;
+    /** Closes this host's alerts for a thread another client already read (#294). */
+    dismissThread?: (threadId: ThreadId) => void;
   };
   appSnap: {
     captureCurrentApp: (requestId: string) => Promise<DesktopAppSnapCapture>;
@@ -1592,6 +1613,7 @@ export interface NativeApi {
     getConfig: () => Promise<ServerConfig>;
     getEnvironment: () => Promise<ServerGetEnvironmentResult>;
     getSettings: () => Promise<ServerGetSettingsResult>;
+    getDesktopUpdateStatus: () => Promise<ServerDesktopUpdateStatus>;
     updateSettings: (input: ServerUpdateSettingsInput) => Promise<ServerUpdateSettingsResult>;
     getAuthSession: () => Promise<AuthSessionState>;
     bootstrapAuth: (input: AuthBootstrapInput) => Promise<AuthBootstrapResult>;
@@ -1633,6 +1655,7 @@ export interface NativeApi {
       input: ExternalMcpPushDestinationRef,
     ) => Promise<ExternalMcpPushDeliveryStatus>;
     readHostedWorkspace: (input: HostedWorkspaceReadInput) => Promise<HostedWorkspaceOverview>;
+    readHostedBots: (input: HostedBotsReadInput) => Promise<HostedBotsReadResult>;
     listMcpConnectors: () => Promise<ReadonlyArray<McpConnector>>;
     listMcpConnectorProposals: () => Promise<ReadonlyArray<McpConnectorProposal>>;
     resolveMcpConnectorProposal: (
@@ -1769,6 +1792,7 @@ export interface NativeApi {
     prepareQuitResume: (
       input: OrchestrationPrepareQuitResumeInput,
     ) => Promise<OrchestrationPrepareQuitResumeResult>;
+    markThreadSeen: (input: OrchestrationMarkThreadSeenInput) => Promise<void>;
     subscribeShell: () => Promise<void>;
     unsubscribeShell: () => Promise<void>;
     subscribeThread: (input: OrchestrationSubscribeThreadInput) => Promise<void>;
@@ -1776,6 +1800,12 @@ export interface NativeApi {
     onDomainEvent: (callback: (event: OrchestrationEvent) => void) => () => void;
     onShellEvent: (callback: (event: OrchestrationShellStreamItem) => void) => () => void;
     onThreadEvent: (callback: (event: OrchestrationThreadStreamItem) => void) => () => void;
+  };
+  /** Owner-only and off until Settings › Privacy turns it on (#101). */
+  externalCliSessions?: {
+    list: () => Promise<ExternalCliSessionListResult>;
+    /** Copies the session into a thread through the project import route (D9). */
+    import: (input: ExternalCliSessionImportInput) => Promise<ImportProjectResult>;
   };
   coordination?: {
     list: (input?: ThreadCoordinationListInput) => Promise<ThreadCoordinationListResult>;
@@ -1864,6 +1894,9 @@ export interface NativeApi {
     configure: (input: ProjectAgentConfigureInput) => Promise<ProjectAgentOverview>;
     linkProject: (input: ProjectAgentLinkProjectInput) => Promise<ProjectAgentOverview>;
     unlinkProject: (input: ProjectAgentUnlinkProjectInput) => Promise<ProjectAgentOverview>;
+    moveThreadToHub: (
+      input: ProjectAgentMoveThreadToHubInput,
+    ) => Promise<ProjectAgentMoveThreadToHubResult>;
     startGoal: (input: ProjectAgentStartGoalInput) => Promise<ProjectGoal>;
     updateGoal: (input: ProjectAgentUpdateGoalInput) => Promise<ProjectGoal>;
     pauseGoal: (input: ProjectAgentGoalControlInput) => Promise<ProjectGoal>;
@@ -1936,6 +1969,7 @@ export interface NativeApi {
     setPinned: (input: MindSetPinnedInput) => Promise<MindMemory>;
     affirm: (input: MindAffirmInput) => Promise<MindMemory>;
     update: (input: MindUpdateInput) => Promise<MindMemory>;
+    create: (input: MindCreateInput) => Promise<MindCreateResult>;
     history: (input: MindHistoryInput) => Promise<MindHistoryResult>;
     profileGet: (input: MindProfileGetInput) => Promise<MindProfileGetResult>;
     profileSet: (input: MindProfileSetInput) => Promise<MindProfile>;
@@ -1946,6 +1980,11 @@ export interface NativeApi {
     update: (input: TodoUpdateInput) => Promise<Todo>;
     delete: (input: TodoDeleteInput) => Promise<void>;
     onEvent: (callback: (event: TodoStreamEvent) => void) => () => void;
+  };
+  /** Owner-only (#144). The value travels only in `fulfill`; events never carry it. */
+  secretRequest: {
+    fulfill: (input: SecretRequestFulfillInput) => Promise<void>;
+    cancel: (input: SecretRequestCancelInput) => Promise<void>;
   };
   browser: BrowserControlMethods & {
     annotations: BrowserAnnotationMethods;

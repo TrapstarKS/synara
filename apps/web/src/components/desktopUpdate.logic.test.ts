@@ -8,11 +8,13 @@ import {
   getDesktopUpdateButtonTooltip,
   getDesktopUpdateDownloadPercent,
   getDesktopUpdateErrorSignature,
+  getDesktopUpdateWaitingForAgents,
   getDesktopInterfaceUpdateMessage,
   isDesktopInterfaceUpdateBusy,
   isDesktopUpdateButtonDisabled,
   isDesktopUpdateInstallInFlight,
   resolveDesktopUpdateButtonAction,
+  resolveInstallAction,
   shouldRecommendManualDesktopDownload,
   shouldShowArm64IntelBuildWarning,
   shouldShowDesktopUpdateButton,
@@ -494,5 +496,31 @@ describe("desktop update UI helpers", () => {
     expect(shouldShowArm64IntelBuildWarning(state)).toBe(true);
     expect(getArm64IntelBuildWarningDescription(state)).toContain("Apple Silicon");
     expect(getArm64IntelBuildWarningDescription(state)).toContain("Intel build");
+  });
+});
+
+describe("desktop update install-when-idle", () => {
+  it("installs when zero agents are active", () => {
+    expect(getDesktopUpdateWaitingForAgents({ busy: false, activeThreadCount: 0 })).toBeNull();
+    expect(resolveInstallAction({ busy: false, count: 0, installWhenIdle: true })).toBe("install");
+  });
+
+  it("waits with the count while N agents are active", () => {
+    expect(getDesktopUpdateWaitingForAgents({ busy: true, activeThreadCount: 3 })).toEqual({
+      count: 3,
+    });
+    expect(getDesktopUpdateWaitingForAgents({ busy: true })).toEqual({ count: null });
+    expect(resolveInstallAction({ busy: true, count: 3, installWhenIdle: true })).toBe("wait");
+    expect(resolveInstallAction({ busy: false, count: 2, installWhenIdle: true })).toBe("wait");
+  });
+
+  it("fails closed to waiting when the server status is unavailable", () => {
+    expect(getDesktopUpdateWaitingForAgents(null)).toEqual({ count: null });
+    expect(resolveInstallAction({ busy: null, count: null, installWhenIdle: true })).toBe("wait");
+  });
+
+  it("does nothing without an install-when-idle intent", () => {
+    expect(resolveInstallAction({ busy: false, count: 0, installWhenIdle: false })).toBe("none");
+    expect(resolveInstallAction({ busy: true, count: 1, installWhenIdle: false })).toBe("none");
   });
 });

@@ -24,6 +24,11 @@ import {
 import { Effect, Option, Schema } from "effect";
 import { redactDiagnosticText } from "@synara/shared/diagnosticsRedaction";
 import { externalMcpMessageWaitCall } from "./waitForTask";
+import {
+  decodeExternalCursor,
+  encodeExternalCursor,
+  externalFilterFingerprint,
+} from "./externalCursor";
 import { computeAutomationScheduleSpacingSeconds } from "../automation/schedule";
 import type { AutomationServiceShape } from "../automation/Services/AutomationService";
 import type { OrchestrationEngineShape } from "../orchestration/Services/OrchestrationEngine";
@@ -37,11 +42,6 @@ import { deriveAgentThreadStatus, summarizeThreadShell } from "../agentGateway/t
 import { readThreadActivityPage } from "../agentGateway/threadDiagnosticTools";
 import type { ThreadDiagnosticsQueryShape } from "../diagnostics/Services/ThreadDiagnosticsQuery";
 import { ToolInputError } from "../agentGateway/toolInput";
-import {
-  decodeExternalCursor,
-  encodeExternalCursor,
-  externalFilterFingerprint,
-} from "./externalCursor";
 import { readExternalChanges, type ChangesFeedDependencies } from "./changesFeed";
 import {
   gatewayToolErrorResult,
@@ -63,8 +63,6 @@ interface ControlContext {
 interface Dependencies {
   readonly externalMcp: Pick<ExternalMcpServiceShape, "assertProject" | "assertTaskRead">;
   readonly diagnostics: Pick<ThreadDiagnosticsQueryShape, "getActivityCoverage" | "listActivities">;
-  /** HMAC key for external cursors (BOT-14); read from the server secret store. */
-  readonly cursorKey: Effect.Effect<Uint8Array, unknown>;
   readonly events: ChangesFeedDependencies["events"];
   readonly snapshot: Pick<
     ProjectionSnapshotQueryShape,
@@ -82,6 +80,8 @@ interface Dependencies {
     target: ModelSelection,
     projectId: ProjectId,
   ) => Effect.Effect<ModelSelection, unknown>;
+  /** HMAC key for opaque pagination cursors (see externalCursor.ts). */
+  readonly cursorKey: Effect.Effect<Uint8Array, unknown>;
 }
 const text = (max = 256) => Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(max));
 const optionalLimit = Schema.optional(
@@ -102,6 +102,7 @@ const ListThreads = Schema.Struct({
   ),
   includeArchived: Schema.optional(Schema.Boolean),
   limit: optionalLimit,
+  cursor: Schema.optional(Schema.String.check(Schema.isMaxLength(2048))),
 });
 const SendMessage = Schema.Struct({
   threadId: ThreadId,
@@ -140,7 +141,7 @@ const UpdateAutomation = Schema.Struct(
   >,
 );
 
-function inputSchema<A>(schema: Schema.Codec<A, unknown>): Record<string, unknown> {
+export function inputSchema<A>(schema: Schema.Codec<A, unknown>): Record<string, unknown> {
   const document = Schema.toJsonSchemaDocument(schema);
   return sanitizeToolInputSchema({ ...document.schema, $defs: document.definitions }) as Record<
     string,
@@ -186,6 +187,22 @@ const automationSummary = (value: AutomationDefinition) => ({
   archivedAt: value.archivedAt,
 });
 
+const CONTROL_TOOL_TITLES: Readonly<Record<string, string>> = {
+  synara_list_threads: "List Synara threads",
+  synara_send_message: "Send a message to a Synara thread",
+  synara_interrupt_thread: "Interrupt a Synara thread",
+  synara_list_automations: "List Synara automations",
+  synara_read_automation: "Read a Synara automation",
+  synara_create_automation: "Create a Synara automation",
+  synara_update_automation: "Update a Synara automation",
+  synara_run_automation: "Run a Synara automation",
+  synara_cancel_automation: "Pause a Synara automation",
+  synara_delete_automation: "Delete a Synara automation",
+  synara_cancel_automation_run: "Cancel a Synara automation run",
+};
+/** Mutations that stop or remove something; every other mutation is additive. */
+const DESTRUCTIVE_CONTROL_TOOL = /^synara_(delete|cancel|interrupt)_/;
+
 export function makeExternalControlTools(
   deps: Dependencies,
 ): ReadonlyArray<McpToolEntry<ControlContext, ExternalMcpCapability>> {
@@ -204,8 +221,14 @@ export function makeExternalControlTools(
       description,
       inputSchema: inputSchema(schema),
       annotations: {
-        ...(mutate ? WRITE_TOOL_ANNOTATIONS : READ_ONLY_TOOL_ANNOTATIONS),
-        ...(mutate ? { idempotentHint: idempotent } : {}),
+        title: CONTROL_TOOL_TITLES[name] ?? name,
+        ...(mutate
+          ? {
+              ...WRITE_TOOL_ANNOTATIONS,
+              destructiveHint: DESTRUCTIVE_CONTROL_TOOL.test(name),
+              idempotentHint: idempotent,
+            }
+          : READ_ONLY_TOOL_ANNOTATIONS),
       },
     } satisfies McpToolDefinition,
     handler: (args, context) =>
@@ -322,7 +345,7 @@ export function makeExternalControlTools(
   return [
     tool(
       "synara_list_threads",
-      "Discover existing threads in granted projects. Returns bounded metadata, never the transcript; use synara_read_task for selected history.",
+      "Discover existing threads in granted projects. Returns bounded metadata, never the transcript; use synara_read_task for selected history. Pass nextCursor back as cursor, with the same filters, to read the next page.",
       "tasks:read-project",
       ListThreads,
       false,
@@ -330,7 +353,19 @@ export function makeExternalControlTools(
         Effect.gen(function* () {
           if (input.projectId)
             yield* deps.externalMcp.assertProject(context.client, input.projectId);
+          const integrationId = context.client.integration.integrationId;
+          const fingerprint = externalFilterFingerprint({
+            projectId: input.projectId ?? null,
+            titleContains: input.titleContains ?? null,
+            status: input.status ?? null,
+            includeArchived: input.includeArchived ? "true" : null,
+          });
+          const key = input.cursor === undefined ? undefined : yield* deps.cursorKey;
+          const after = key
+            ? decodeExternalCursor(key, input.cursor, integrationId, fingerprint)?.position
+            : undefined;
           const snapshot = yield* deps.snapshot.getShellSnapshot();
+          // Keyset order: newest updatedAt first, thread id breaks ties.
           const matches = snapshot.threads
             .filter(
               (entry) =>
@@ -343,12 +378,36 @@ export function makeExternalControlTools(
                     .includes(input.titleContains.toLocaleLowerCase())) &&
                 (!input.status || deriveAgentThreadStatus(entry) === input.status),
             )
-            .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+            .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id));
+          const remaining = after
+            ? matches.filter(
+                (entry) =>
+                  entry.updatedAt < String(after.updatedAt) ||
+                  (entry.updatedAt === after.updatedAt && entry.id > String(after.threadId)),
+              )
+            : matches;
+          const page = remaining.slice(0, input.limit ?? 50);
+          const last = page.at(-1);
+          const nextCursor =
+            last && remaining.length > page.length
+              ? encodeExternalCursor(key ?? (yield* deps.cursorKey), {
+                  integrationId,
+                  filterFingerprint: fingerprint,
+                  position: { updatedAt: last.updatedAt, threadId: last.id },
+                })
+              : null;
           return {
-            threads: matches
-              .slice(0, input.limit ?? 50)
-              .map((entry) => summarizeThreadShell(entry, "")),
+            threads: page.map((entry) => {
+              // External integrations never see the owner's disk layout.
+              const {
+                branch: _branch,
+                worktreePath: _worktreePath,
+                ...summary
+              } = summarizeThreadShell(entry, "");
+              return summary;
+            }),
             totalMatching: matches.length,
+            nextCursor,
           };
         }),
     ),

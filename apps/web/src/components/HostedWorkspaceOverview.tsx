@@ -7,6 +7,7 @@ import { useTranslation } from "~/i18n";
 import { mcpConnectorsQueryOptions } from "~/lib/mcpConnectorsReactQuery";
 import { canEmbedHostedWorkspace, normalizeHostedWorkspaceUrl } from "~/lib/hostedWorkspaceUrl";
 import { ensureNativeApi } from "~/nativeApi";
+import { findHostedWorkspaceConnector } from "./bots/useHostedBotsConnector";
 
 export function HostedWorkspaceOverview() {
   const { t } = useTranslation();
@@ -14,13 +15,7 @@ export function HostedWorkspaceOverview() {
   const currentUrl = useHostedWorkspaceStore((state) => state.currentUrl);
   const saved = normalizeHostedWorkspaceUrl(settings.hostedWorkspaceUrl);
   const connectors = useQuery(mcpConnectorsQueryOptions());
-  const connector = connectors.data?.find(
-    (entry) =>
-      entry.transport !== "stdio" &&
-      (entry.url === (saved ? new URL("/mcp", saved).href : null) ||
-        entry.url === (saved ? new URL(saved).origin : null)) &&
-      entry.status === "connected",
-  );
+  const connector = findHostedWorkspaceConnector(connectors.data, saved);
   const overview = useQuery({
     queryKey: ["hostedWorkspace", connector?.connectorId],
     enabled: Boolean(connector),

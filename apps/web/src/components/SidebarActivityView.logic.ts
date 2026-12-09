@@ -22,6 +22,7 @@ import {
   groupSidebarThreadFamilies,
   hasUnseenCompletion,
   hasUnseenSnoozeReturn,
+  hasWaitingUsageLimit,
   isThreadActivelyWorking,
   nestAgentCreatedThreadEntries,
   type ThreadStatusPill,
@@ -46,13 +47,24 @@ type ActivityAttentionInput = Pick<
   | "hasPendingApprovals"
   | "hasPendingUserInput"
   | "interactionMode"
+  | "lastVisitedAt"
   | "latestTurn"
   | "session"
+  | "usageLimitRecovery"
 >;
+/** A failed turn or session the user has not opened since it failed; visiting clears it. */
+function hasUnseenError(thread: ActivityAttentionInput): boolean {
+  return (
+    (thread.session?.status === "error" || thread.latestTurn?.state === "error") &&
+    hasUnseenCompletion(thread)
+  );
+}
 function requiresActivityAttention(thread: ActivityAttentionInput): boolean {
   const canAnswerPendingRequests = canSessionAnswerPendingRequests(thread.session);
   if ((thread.hasPendingApprovals || thread.hasPendingUserInput) && canAnswerPendingRequests)
     return true;
+  if (hasWaitingUsageLimit(thread) && !isThreadActivelyWorking(thread)) return true;
+  if (hasUnseenError(thread)) return true;
   return (
     thread.interactionMode === "plan" &&
     !thread.hasLiveTailWork &&
@@ -504,6 +516,7 @@ const ACTIVITY_PRIORITY_TIER_BY_STATUS: Record<ThreadStatusPill["label"], Activi
   Completed: "unread",
   Error: "unread",
   Reminder: "unread",
+  "Usage Limit": "waiting",
   Working: "working",
   Connecting: "working",
   "Preparing worktree": "working",

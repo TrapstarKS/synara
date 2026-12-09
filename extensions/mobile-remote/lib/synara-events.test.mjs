@@ -312,6 +312,7 @@ test("negotiated Effect socket acknowledges chunks, reconnects, recovers latest 
           return;
         }
         assert.equal(frame.tag, "orchestration.subscribeShell");
+        assert.deepEqual(frame.payload, { includeThreadSeen: true });
         const value = thread(connections === 1 ? "running" : "completed", {
           updatedAt: new Date().toISOString(),
         });
@@ -580,4 +581,54 @@ test("missing Effect Pong terminates a stalled socket", async (t) => {
   await wait(() => pings === 1);
   t.mock.timers.tick(20000);
   await wait(() => closed);
+});
+
+test("thread list carries project titles and hides archived and subagent threads", async (t) => {
+  const monitor = createShellMonitor({ onEvent: async () => {} });
+  t.after(() => monitor.stop());
+  await monitor.accept({
+    kind: "snapshot",
+    snapshot: {
+      projects: [{ id: "p-1", title: "Synara" }],
+      threads: [
+        thread("completed", { projectId: "p-1" }),
+        thread("running", { id: "thread-old", archivedAt: time }),
+        thread("running", { id: "subagent:x", projectId: "p-1" }),
+      ],
+    },
+  });
+  await monitor.accept(upsert(thread("running", { id: "thread-b", projectId: "p-2" })));
+  await monitor.accept({ kind: "project-upserted", project: { id: "p-2", title: "Docs" } });
+  assert.deepEqual(
+    monitor.threads().map((item) => [item.id, item.project, item.state]),
+    [
+      ["thread-a", "Synara", "completed"],
+      ["thread-b", "Docs", "running"],
+    ],
+  );
+  assert.equal(JSON.stringify(monitor.threads()).includes("PRIVATE PROMPT"), false);
+  await monitor.accept({ kind: "project-removed", projectId: "p-1" });
+  assert.equal(monitor.threads()[0].project, null);
+});
+
+test("thread-seen signal reaches onSeen, cancels a pending completion and leaves the checkpoint alone", async (t) => {
+  const events = [];
+  const seen = [];
+  const saves = [];
+  const monitor = createShellMonitor({
+    completionDelayMs: 50,
+    onEvent: (event) => events.push(event),
+    onSeen: (threadId) => seen.push(threadId),
+    saveCheckpoint: async (checkpoint) => saves.push(checkpoint),
+  });
+  t.after(() => monitor.stop());
+  await monitor.accept(snapshot(thread()));
+  await monitor.accept(upsert(thread("completed")));
+  const savesBefore = saves.length;
+  await monitor.accept({ kind: "thread-seen", threadId: "thread-a", seenAt: time });
+  await monitor.accept({ kind: "thread-seen", threadId: "", seenAt: time });
+  assert.deepEqual(seen, ["thread-a"]);
+  assert.equal(saves.length, savesBefore);
+  await new Promise((r) => realSetTimeout(r, 120));
+  assert.equal(events.length, 0);
 });

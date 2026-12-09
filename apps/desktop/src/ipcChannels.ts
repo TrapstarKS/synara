@@ -55,6 +55,7 @@ export const DESKTOP_IPC_CHANNELS = {
   customTitleBarGetState: "desktop:custom-title-bar-get-state",
   customTitleBarSetPreference: "desktop:custom-title-bar-set-preference",
   customTitleBarRelaunch: "desktop:custom-title-bar-relaunch",
+  setBackgroundUpdateMode: "desktop:set-background-update-mode",
   keepAwake: {
     getState: "desktop:keep-awake-get-state",
     setEnabled: "desktop:keep-awake-set-enabled",
@@ -96,6 +97,7 @@ export const DESKTOP_IPC_CHANNELS = {
   notificationsShow: "desktop:notifications-show",
   remoteNotificationOpen: "desktop:remote-notification-open",
   notificationsSetPendingCount: "desktop:notifications-set-pending-count",
+  notificationsDismissThread: "desktop:notifications-dismiss-thread",
   zoomFactor: "desktop:zoom-factor",
   zoomFactorChanged: "desktop:zoom-factor-changed",
   remoteResourceUrl: "desktop:remote-resource-url",

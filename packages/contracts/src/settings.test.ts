@@ -16,3 +16,21 @@ describe("ServerSettings continueThreadsAfterRestart", () => {
     ).toEqual({ continueThreadsAfterRestart: false });
   });
 });
+
+describe("ServerSettings desktopBackgroundUpdate", () => {
+  it("defaults to off for old settings", () => {
+    expect(Schema.decodeUnknownSync(ServerSettings)({}).desktopBackgroundUpdate).toBe("off");
+    expect(DEFAULT_SERVER_SETTINGS.desktopBackgroundUpdate).toBe("off");
+  });
+
+  it("accepts the known modes in the patch and rejects others", () => {
+    expect(
+      Schema.decodeUnknownSync(ServerSettingsPatch)({
+        desktopBackgroundUpdate: "download-and-install-on-quit",
+      }),
+    ).toEqual({ desktopBackgroundUpdate: "download-and-install-on-quit" });
+    expect(() =>
+      Schema.decodeUnknownSync(ServerSettingsPatch)({ desktopBackgroundUpdate: "always" }),
+    ).toThrow();
+  });
+});

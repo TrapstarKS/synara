@@ -17,6 +17,7 @@ import {
 } from "@synara/contracts";
 
 import { formatRelativeTime, formatRelativeTimeAgo } from "~/lib/relativeTime";
+import { buildSections, type Section } from "~/lib/sections";
 import { t, getFormatLocale } from "~/i18n";
 import { canSessionAnswerPendingRequests, deriveActiveWorkStartedAt } from "../../session-logic";
 import type { SidebarThreadSummary } from "../../types";
@@ -365,11 +366,7 @@ export interface TaskRowModel {
   thread: SidebarThreadSummary | null;
 }
 
-export interface TaskSection {
-  key: TaskSectionKey;
-  label: string;
-  rows: TaskRowModel[];
-}
+export type TaskSection = Section<TaskSectionKey, TaskRowModel>;
 
 const SECTION_BY_STATUS: Record<Exclude<TaskStatusKind, "done">, TaskSectionKey> = {
   needs: "needs",
@@ -414,34 +411,17 @@ export function buildTaskSections(
   sections: TaskSection[];
   completed: TaskRowModel[];
 } {
-  const bySection = new Map<TaskSectionKey, TaskRowModel[]>();
-  const completed: TaskRowModel[] = [];
-  for (const row of rows) {
-    if (row.status.kind === "done") {
-      completed.push(row);
-      continue;
-    }
-    const key = SECTION_BY_STATUS[row.status.kind];
-    const list = bySection.get(key) ?? [];
-    list.push(row);
-    bySection.set(key, list);
-  }
-  const sections = SECTION_ORDER.flatMap((key) => {
-    const sectionRows = bySection.get(key);
-    return sectionRows && sectionRows.length > 0
-      ? [
-          {
-            key,
-            label: translate(SECTION_LABEL_KEYS[key]),
-            rows: sectionRows.toSorted(compareOpenRows),
-          },
-        ]
-      : [];
+  return buildSections({
+    rows,
+    isCompleted: (row) => row.status.kind === "done",
+    // Done rows never reach sectionOf; the fallback only satisfies the type.
+    sectionOf: (row) => (row.status.kind === "done" ? "todo" : SECTION_BY_STATUS[row.status.kind]),
+    order: SECTION_ORDER,
+    labelOf: (key) => translate(SECTION_LABEL_KEYS[key]),
+    compare: compareOpenRows,
+    compareCompleted: (left, right) =>
+      (right.todo.completedAt ?? "").localeCompare(left.todo.completedAt ?? ""),
   });
-  completed.sort((left, right) =>
-    (right.todo.completedAt ?? "").localeCompare(left.todo.completedAt ?? ""),
-  );
-  return { sections, completed };
 }
 
 /** The client picks a to-do's id, so its optimistic row and a retried create stay one. */
@@ -594,6 +574,10 @@ export function applyTodoEvent(
     case "todo-deleted":
       markTodoDeleted(event.todoId, true);
       return { todos: base.todos.filter((todo) => todo.id !== event.todoId) };
+    // ponytail: missions aren't kept client-side yet; FEAT-21 stores them.
+    case "mission-upserted":
+    case "mission-deleted":
+      return base;
   }
 }
 

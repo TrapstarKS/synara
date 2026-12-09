@@ -9,33 +9,65 @@ import {
   type ProviderUsageDisplayRow,
 } from "~/lib/providerUsageDisplay";
 import { StatusDot } from "~/components/ui/status-chip";
+import { usageReserveKeyForRow, useUsageReserveMemory } from "~/lib/usageReserveMemory";
 
 import { UsageProgressTrack } from "./UsageProgressTrack";
 import { useTranslation } from "~/i18n";
 
 export type ProviderUsageLimitRowsSurface = "settings" | "popover";
 
+/** Deficit plus the window's peak reserve (D-130 = B), or the current reserve alone. */
+function usePaceValueParts(row: ProviderUsageDisplayRow, instanceId: string | undefined) {
+  const { t } = useTranslation();
+  const paceDetails = providerUsagePaceDetails(row);
+  const peakReserve = useUsageReserveMemory(
+    usageReserveKeyForRow(instanceId, row),
+    paceDetails?.deltaPercent ?? null,
+  );
+  if (!paceDetails) return null;
+  const parts: string[] = [];
+  if (paceDetails.deficitText) {
+    parts.push(paceDetails.deficitText);
+    const peak = peakReserve === null ? 0 : Math.round(peakReserve * 10) / 10;
+    if (peak > 0) parts.push(t("settings:usagePeakReserve", { percent: peak }));
+  } else if (paceDetails.reserveText) {
+    parts.push(paceDetails.reserveText);
+  }
+  return { parts, etaText: paceDetails.etaText };
+}
+
 function ProviderUsagePaceLine({
   row,
   surface,
+  instanceId,
 }: {
   row: ProviderUsageDisplayRow;
   surface: ProviderUsageLimitRowsSurface;
+  instanceId: string | undefined;
 }) {
-  const paceDetails = providerUsagePaceDetails(row);
-  if (!paceDetails) return null;
+  const pace = usePaceValueParts(row, instanceId);
+  if (!pace) return null;
+
+  // The value wraps between its parts instead of truncating; on the narrow popover
+  // the ETA is the column that gives way.
+  const value = (
+    <div className="flex min-w-0 flex-wrap gap-x-1 tabular-nums" data-usage-pace-value>
+      {pace.parts.map((part, index) => (
+        <span key={part} className="whitespace-nowrap">
+          {index > 0 ? "· " : null}
+          {part}
+        </span>
+      ))}
+    </div>
+  );
 
   if (surface === "popover") {
     return (
-      <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-x-3 text-muted-foreground">
-        {paceDetails.amountText ? (
-          <div className="min-w-0 truncate tabular-nums">{paceDetails.amountText}</div>
-        ) : (
-          <div />
-        )}
-        {paceDetails.etaText ? (
+      <div className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-3 text-muted-foreground">
+        {value}
+        {pace.etaText ? (
           <div className="min-w-0 truncate text-right tabular-nums text-muted-foreground/80">
-            {paceDetails.etaText}
+            {pace.etaText}
           </div>
         ) : null}
       </div>
@@ -43,9 +75,9 @@ function ProviderUsagePaceLine({
   }
 
   return (
-    <div className="flex items-center justify-between text-ui-sm tabular-nums text-muted-foreground">
-      {paceDetails.amountText ? <span>{paceDetails.amountText}</span> : <span />}
-      {paceDetails.etaText ? <span>{paceDetails.etaText}</span> : null}
+    <div className="flex items-baseline justify-between gap-x-3 text-ui-sm tabular-nums text-muted-foreground">
+      {value}
+      {pace.etaText ? <span className="shrink-0">{pace.etaText}</span> : null}
     </div>
   );
 }
@@ -68,7 +100,13 @@ function ProviderUsageTrack({
   );
 }
 
-function SettingsUsageLimitRow({ row }: { row: ProviderUsageDisplayRow }) {
+function SettingsUsageLimitRow({
+  row,
+  instanceId,
+}: {
+  row: ProviderUsageDisplayRow;
+  instanceId: string | undefined;
+}) {
   const { t } = useTranslation();
 
   const trackProps = providerUsageProgressTrackProps(row);
@@ -90,12 +128,18 @@ function SettingsUsageLimitRow({ row }: { row: ProviderUsageDisplayRow }) {
         <span>{row.leftText}</span>
         {row.resetText ? <span>{row.resetText}</span> : null}
       </div>
-      <ProviderUsagePaceLine row={row} surface="settings" />
+      <ProviderUsagePaceLine row={row} surface="settings" instanceId={instanceId} />
     </div>
   );
 }
 
-function PopoverUsageLimitRow({ row }: { row: ProviderUsageDisplayRow }) {
+function PopoverUsageLimitRow({
+  row,
+  instanceId,
+}: {
+  row: ProviderUsageDisplayRow;
+  instanceId: string | undefined;
+}) {
   const { t } = useTranslation();
   return (
     <div className="space-y-1 text-chat-meta leading-tight">
@@ -111,7 +155,7 @@ function PopoverUsageLimitRow({ row }: { row: ProviderUsageDisplayRow }) {
         </div>
       </div>
       <ProviderUsageTrack row={row} surface="popover" />
-      <ProviderUsagePaceLine row={row} surface="popover" />
+      <ProviderUsagePaceLine row={row} surface="popover" instanceId={instanceId} />
     </div>
   );
 }
@@ -119,9 +163,12 @@ function PopoverUsageLimitRow({ row }: { row: ProviderUsageDisplayRow }) {
 export function ProviderUsageLimitRows({
   rows,
   surface,
+  instanceId,
 }: {
   rows: ReadonlyArray<ProviderUsageDisplayRow>;
   surface: ProviderUsageLimitRowsSurface;
+  /** Account the rows belong to; scopes the remembered peak reserve per window. */
+  instanceId?: string | undefined;
 }) {
   if (rows.length === 0) return null;
 
@@ -129,9 +176,9 @@ export function ProviderUsageLimitRows({
     <div className={surface === "settings" ? "space-y-3" : "space-y-1.5"}>
       {rows.map((row) =>
         surface === "settings" ? (
-          <SettingsUsageLimitRow key={row.id} row={row} />
+          <SettingsUsageLimitRow key={row.id} row={row} instanceId={instanceId} />
         ) : (
-          <PopoverUsageLimitRow key={row.id} row={row} />
+          <PopoverUsageLimitRow key={row.id} row={row} instanceId={instanceId} />
         ),
       )}
     </div>

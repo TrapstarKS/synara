@@ -3,12 +3,13 @@ import type {
   NonNullableUsage,
   SDKControlGetContextUsageResponse,
 } from "@anthropic-ai/claude-agent-sdk";
-import type { ThreadTokenUsageSnapshot } from "@synara/contracts";
+import { MODEL_OPTIONS_BY_PROVIDER, type ThreadTokenUsageSnapshot } from "@synara/contracts";
 import {
   getClaudeContextWindowSuffix,
   getDefaultAutoCompactWindow,
   getModelCapabilities,
   hasAutoCompactWindowOption,
+  parseClaudeAutoCompactWindowTokens,
   stripClaudeContextWindowSuffix,
   trimOrNull,
 } from "@synara/shared/model";
@@ -21,10 +22,10 @@ export const CLAUDE_CONTEXT_WINDOW_MAX_TOKENS = {
   "1m": 1_000_000,
 } as const;
 
+// Presets and custom `"<n>k"` values share the one parser; `"auto"` has no token count.
 function claudeContextWindowTokensForOption(value: string | null): number | undefined {
-  return value !== null && Object.hasOwn(CLAUDE_CONTEXT_WINDOW_MAX_TOKENS, value)
-    ? CLAUDE_CONTEXT_WINDOW_MAX_TOKENS[value as keyof typeof CLAUDE_CONTEXT_WINDOW_MAX_TOKENS]
-    : undefined;
+  const tokens = parseClaudeAutoCompactWindowTokens(value);
+  return typeof tokens === "number" ? tokens : undefined;
 }
 
 const CLAUDE_DEFAULT_CONTEXT_WINDOW_TOKENS = 200_000;
@@ -183,11 +184,54 @@ export function resolveSelectedClaudeAutoCompactWindow(
   // Normalized options omit the default, so a missing value means the default
   // (the user's setting, 200k out of the box). Only "auto" leaves the window to Claude Code's own resolution
   // (server tuning, settings.json, env override).
-  const selected = trimOrNull(selectedAutoCompactWindow) ?? getDefaultAutoCompactWindow(caps);
+  const selected =
+    trimOrNull(selectedAutoCompactWindow) ?? getDefaultAutoCompactWindow(caps, model);
   if (!selected || selected === "auto" || !hasAutoCompactWindowOption(caps, selected)) {
     return undefined;
   }
   return claudeContextWindowTokensForOption(selected);
+}
+
+// `"auto"` is kept here (Claude Code resolves it); the token resolver above drops it.
+function resolveClaudeAutoCompactWindowSetting(
+  model: string,
+  selectedAutoCompactWindow: string | null | undefined,
+): number | "auto" | undefined {
+  const caps = getModelCapabilities("claudeAgent", model);
+  const selected =
+    trimOrNull(selectedAutoCompactWindow) ?? getDefaultAutoCompactWindow(caps, model);
+  return selected === "auto" && hasAutoCompactWindowOption(caps, selected)
+    ? "auto"
+    : resolveSelectedClaudeAutoCompactWindow(model, selected);
+}
+
+/**
+ * Spawn-time `Settings.modelSettings`: each catalog Claude model's resolved window,
+ * so a native subagent on another model compacts at that model's window. The main
+ * model mirrors the thread's window, because a per-model entry overrides the
+ * top-level `autoCompactWindow` for that model. Entries equal to the top-level
+ * window are left to it. Keys are canonical slugs, without `[1m]`.
+ */
+export function claudeSpawnModelSettings(
+  mainModel: string,
+  mainAutoCompactWindow: string | null | undefined,
+  topLevelAutoCompactWindow: number | undefined,
+): Record<string, { autoCompactWindow: number | "auto" }> {
+  const main = stripClaudeContextWindowSuffix(mainModel);
+  const entries: Array<[string, number | "auto" | undefined]> = [
+    ...MODEL_OPTIONS_BY_PROVIDER.claudeAgent
+      .filter((option) => option.slug !== main)
+      .map(({ slug }): [string, number | "auto" | undefined] => {
+        const window = resolveClaudeAutoCompactWindowSetting(slug, undefined);
+        return [slug, window === topLevelAutoCompactWindow ? undefined : window];
+      }),
+    [main, resolveClaudeAutoCompactWindowSetting(main, mainAutoCompactWindow)],
+  ];
+  return Object.fromEntries(
+    entries.flatMap(([slug, window]) =>
+      window === undefined ? [] : [[slug, { autoCompactWindow: window }]],
+    ),
+  );
 }
 
 export function resolveEffectiveClaudeContextWindow(input: {

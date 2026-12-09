@@ -7,6 +7,7 @@
  *
  * @module mcpConnectors/Layers/McpConnectors
  */
+import type { HostedBotsReadInput, HostedBotsReadResult } from "@synara/contracts";
 import { MCP_CONNECTORS_BETA_FEATURE } from "@synara/shared/betaFeatures";
 import { Effect, Layer } from "effect";
 
@@ -15,6 +16,7 @@ import { AgentGatewayCredentials } from "../../agentGateway/Services/AgentGatewa
 import { ServerSecretStore } from "../../auth/Services/ServerSecretStore.ts";
 import { isServerBetaFeatureEnabled } from "../../betaFeatureGate.ts";
 import { createLogger } from "../../logger.ts";
+import { HostedBotsCache } from "../hostedBotsCache.ts";
 import { jsonRpcErrorResult } from "../proxy.ts";
 import { McpConnectorFailure, McpConnectorRuntime } from "../runtime.ts";
 import {
@@ -39,6 +41,17 @@ const toConnectorError = (fallback: string) => (cause: unknown) =>
     cause,
   });
 
+/** Cache key arguments for one hosted Bots view (scope, page cursor, ids). */
+const hostedBotsCacheArgs = (input: HostedBotsReadInput) => {
+  switch (input.view) {
+    case "conversation":
+      return { conversationId: input.conversationId, before: input.before ?? null };
+    case "wikiPage":
+      return { pageId: input.pageId };
+    default:
+      return null;
+  }
+};
 export const makeMcpConnectors = (options: { readonly enabled?: boolean } = {}) =>
   Effect.gen(function* () {
     const enabled = options.enabled ?? isServerBetaFeatureEnabled(MCP_CONNECTORS_BETA_FEATURE);
@@ -83,6 +96,43 @@ export const makeMcpConnectors = (options: { readonly enabled?: boolean } = {}) 
       );
     }
 
+    // Several tabs and paired clients share hosted reads; the principal is in the key.
+    const hostedBotsCache = new HostedBotsCache();
+    const loadHostedBots = async (input: HostedBotsReadInput): Promise<HostedBotsReadResult> => {
+      switch (input.view) {
+        case "overview":
+          return {
+            view: "overview",
+            data: await runtime.readHostedBotsOverview(input.connectorId),
+          };
+        case "conversation":
+          return {
+            view: "conversation",
+            data: await runtime.readHostedConversation({
+              connectorId: input.connectorId,
+              conversationId: input.conversationId,
+              before: input.before,
+            }),
+          };
+        case "wikiList":
+          return { view: "wikiList", data: await runtime.listHostedWikiPages(input.connectorId) };
+        case "wikiPage":
+          return {
+            view: "wikiPage",
+            data: await runtime.readHostedWikiPage({
+              connectorId: input.connectorId,
+              pageId: input.pageId,
+            }),
+          };
+      }
+    };
+    /** Drops cached hosted reads for any connector a change touched. */
+    const invalidateHostedBots = (...connectorIds: ReadonlyArray<string | undefined>) => {
+      for (const connectorId of connectorIds) {
+        if (connectorId) hostedBotsCache.invalidate(connectorId);
+      }
+    };
+
     const unavailable = Effect.fail(
       new McpConnectorError({ message: "Connectors are unavailable on this server." }),
     );
@@ -93,6 +143,22 @@ export const makeMcpConnectors = (options: { readonly enabled?: boolean } = {}) 
         enabled
           ? Effect.tryPromise({
               try: () => runtime.readHostedWorkspace(connectorId),
+              catch: toConnectorError("Could not read the workspace."),
+            })
+          : unavailable,
+      readHostedBots: (input, principal) =>
+        enabled
+          ? Effect.tryPromise({
+              try: () =>
+                hostedBotsCache.read(
+                  {
+                    principal,
+                    connectorId: input.connectorId,
+                    view: input.view,
+                    args: hostedBotsCacheArgs(input),
+                  },
+                  () => loadHostedBots(input),
+                ),
               catch: toConnectorError("Could not read the workspace."),
             })
           : unavailable,
@@ -116,7 +182,11 @@ export const makeMcpConnectors = (options: { readonly enabled?: boolean } = {}) 
       resolveProposal: (input) =>
         enabled
           ? Effect.tryPromise({
-              try: () => runtime.resolveProposal(input),
+              try: async () => {
+                const result = await runtime.resolveProposal(input);
+                invalidateHostedBots(result.proposal.connector.connectorId);
+                return result;
+              },
               catch: toConnectorError(
                 "Could not apply the connector proposal. Check Settings → Connectors.",
               ),
@@ -126,7 +196,11 @@ export const makeMcpConnectors = (options: { readonly enabled?: boolean } = {}) 
       connect: (input) =>
         enabled
           ? Effect.tryPromise({
-              try: () => runtime.connect(input),
+              try: async () => {
+                const result = await runtime.connect(input);
+                invalidateHostedBots(result.connector?.connectorId);
+                return result;
+              },
               catch: toConnectorError("Synara could not connect this server."),
             })
           : unavailable,
@@ -139,7 +213,11 @@ export const makeMcpConnectors = (options: { readonly enabled?: boolean } = {}) 
       disconnect: (connectorId) =>
         enabled
           ? Effect.tryPromise({
-              try: () => runtime.disconnect(connectorId),
+              try: async () => {
+                const disconnected = await runtime.disconnect(connectorId);
+                invalidateHostedBots(connectorId);
+                return disconnected;
+              },
               catch: toConnectorError("Synara could not disconnect this server."),
             })
           : unavailable,
