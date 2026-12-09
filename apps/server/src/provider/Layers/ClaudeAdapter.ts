@@ -187,6 +187,7 @@ import {
   snapshotFromClaudeContextUsage,
 } from "../claudeTokenUsage.ts";
 import { blockingWaitDenial } from "../blockingWaitGuard.ts";
+import { RepeatedFailureGuard } from "../repeatedFailureGuard.ts";
 import {
   applyClaudeTaskToolResult,
   claudeTrackedTasksPayload,
@@ -245,6 +246,11 @@ import {
 } from "../supervisedProcessTeardown.ts";
 
 export { claudeHomeEnvironment } from "../claudeEnvironment.ts";
+
+// Appendix A.8 (FAST-11): fixed text, never echoes the failing output.
+const REPEATED_FAILURE_DENIAL =
+  "Same action failed 3 times with the same error; change approach or report the blocker.";
+const CLAUDE_MUTATING_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
 
 const PROVIDER = "claudeAgent" as const;
 const CLAUDE_DISCOVERY_THREAD_ID = ThreadId.makeUnsafe("claude:discovery");
@@ -1769,8 +1775,12 @@ export const buildEmbeddedClaudeSystemPromptAppend = (
   ].join("\n");
 
 const CLAUDE_WORKER_EFFORT_TIERS = ["low", "medium", "high", "xhigh"] as const;
-const CLAUDE_WORKER_PROMPT =
-  "You are a general-purpose worker agent. Complete the assigned task end to end with the available tools, then return a concise report covering what you did, key findings, and any remaining risks.";
+const CLAUDE_WORKER_PROMPT = [
+  "You are a general-purpose worker agent. Complete the assigned task end to end with the available tools.",
+  "Do the work yourself: do not start other agents or subagents.",
+  "If the same step fails twice with the same error, stop retrying and report that exact error.",
+  "Return a concise report. Its first 400 characters state the result, any checks you did not run, and any blockers; key findings and remaining risks follow.",
+].join(" ");
 
 function claudeWorkerEffortFromSubagentType(subagentType: string): string | undefined {
   return (CLAUDE_WORKER_EFFORT_TIERS as readonly string[]).find(
@@ -7690,6 +7700,66 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
               };
         };
 
+        // #51: deny the next identical action once it failed 3 times with the
+        // same error. One guard per scope: the parent ("") and each subagent
+        // (hook input agent_id). A new user prompt clears every scope.
+        const repeatedFailureScopes = new Map<
+          string,
+          { readonly guard: RepeatedFailureGuard; readonly blocked: Set<string> }
+        >();
+        const repeatedFailureHook = async (hookInput: HookInput): Promise<HookJSONOutput> => {
+          if (hookInput.hook_event_name === "UserPromptSubmit") {
+            repeatedFailureScopes.clear();
+            return {};
+          }
+          if (
+            hookInput.hook_event_name !== "PreToolUse" &&
+            hookInput.hook_event_name !== "PostToolUse" &&
+            hookInput.hook_event_name !== "PostToolUseFailure"
+          ) {
+            return {};
+          }
+          const scopeKey = hookInput.agent_id ?? "";
+          const action = {
+            kind: hookInput.tool_name,
+            target: JSON.stringify(hookInput.tool_input) ?? "",
+          };
+          const key = JSON.stringify([action.kind, action.target]);
+          let scope = repeatedFailureScopes.get(scopeKey);
+          if (hookInput.hook_event_name === "PreToolUse") {
+            return scope?.blocked.has(key)
+              ? {
+                  hookSpecificOutput: {
+                    hookEventName: "PreToolUse",
+                    permissionDecision: "deny",
+                    permissionDecisionReason: REPEATED_FAILURE_DENIAL,
+                  },
+                }
+              : {};
+          }
+          if (hookInput.hook_event_name === "PostToolUseFailure" && hookInput.is_interrupt) {
+            return {};
+          }
+          if (!scope) {
+            scope = { guard: new RepeatedFailureGuard(), blocked: new Set() };
+            repeatedFailureScopes.set(scopeKey, scope);
+          }
+          const failed = hookInput.hook_event_name === "PostToolUseFailure";
+          const mutating = !failed && CLAUDE_MUTATING_TOOLS.has(hookInput.tool_name);
+          const result = scope.guard.record({
+            ...action,
+            ok: !failed,
+            ...(failed ? { error: hookInput.error } : {}),
+            mutating,
+          });
+          // Mirror the guard: a mutating success clears everything, any other
+          // outcome below the threshold clears this action.
+          if (mutating) scope.blocked.clear();
+          else if (result.suspicious) scope.blocked.add(key);
+          else scope.blocked.delete(key);
+          return {};
+        };
+
         const canUseTool: CanUseTool = (toolName, toolInput, callbackOptions) =>
           Effect.runPromise(
             Effect.gen(function* () {
@@ -8078,7 +8148,11 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
             PreToolUse: [
               { hooks: [subagentSteerHook] },
               { matcher: "Bash", hooks: [blockingWaitHook] },
+              { hooks: [repeatedFailureHook] },
             ],
+            PostToolUse: [{ hooks: [repeatedFailureHook] }],
+            PostToolUseFailure: [{ hooks: [repeatedFailureHook] }],
+            UserPromptSubmit: [{ hooks: [repeatedFailureHook] }],
           },
           canUseTool,
           env: withClaudeArtifactOptIn(claudeSdkEnv, providerOptions?.enableArtifacts),

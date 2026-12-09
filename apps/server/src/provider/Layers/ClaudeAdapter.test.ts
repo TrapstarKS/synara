@@ -4861,6 +4861,103 @@ describe("ClaudeAdapterLive", () => {
     }).pipe(Effect.provide(harness.layer));
   });
 
+  describe("repeated failure hook", () => {
+    const startRepeatedFailureHook = (harness: ReturnType<typeof makeHarness>) =>
+      Effect.gen(function* () {
+        const adapter = yield* ClaudeAdapter;
+        yield* adapter.startSession({
+          threadId: THREAD_ID,
+          provider: "claudeAgent",
+          runtimeMode: "full-access",
+        });
+        const hook = harness
+          .getLastCreateQueryInput()
+          ?.options.hooks?.PostToolUseFailure?.at(0)
+          ?.hooks.at(0);
+        assert.isDefined(hook);
+        return (event: Record<string, unknown>) =>
+          Effect.promise(() =>
+            hook!(
+              {
+                tool_use_id: "tool-1",
+                session_id: "sdk-session-loop",
+                transcript_path: "/tmp/transcript",
+                cwd: "/tmp",
+                ...event,
+              } as HookInput,
+              "tool-1",
+              { signal: new AbortController().signal },
+            ),
+          );
+      });
+    const bash = (command: string, agent_id?: string) => ({
+      tool_name: "Bash",
+      tool_input: { command },
+      ...(agent_id ? { agent_id } : {}),
+    });
+    const fail = (command: string, agent_id?: string) => ({
+      hook_event_name: "PostToolUseFailure",
+      error: "Exit code 1\nerror TS2322 at line 12 (34ms)",
+      ...bash(command, agent_id),
+    });
+    const pre = (command: string, agent_id?: string) => ({
+      hook_event_name: "PreToolUse",
+      ...bash(command, agent_id),
+    });
+
+    it.effect("denies repeated identical failing action", () => {
+      const harness = makeHarness();
+      return Effect.gen(function* () {
+        const invoke = yield* startRepeatedFailureHook(harness);
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          yield* invoke(fail("bun run typecheck"));
+          assert.deepEqual(yield* invoke(pre("bun run typecheck")), {});
+        }
+        yield* invoke(fail("bun run typecheck"));
+        const denied = yield* invoke(pre("bun run typecheck"));
+        assert.deepEqual(denied, {
+          hookSpecificOutput: {
+            hookEventName: "PreToolUse",
+            permissionDecision: "deny",
+            permissionDecisionReason:
+              "Same action failed 3 times with the same error; change approach or report the blocker.",
+          },
+        });
+        // An edit is progress: the same command may run again.
+        yield* invoke({
+          hook_event_name: "PostToolUse",
+          tool_name: "Edit",
+          tool_input: { file_path: "/tmp/a.ts" },
+          tool_response: {},
+        });
+        assert.deepEqual(yield* invoke(pre("bun run typecheck")), {});
+      }).pipe(Effect.provide(harness.layer));
+    });
+
+    it.effect("different action passes", () => {
+      const harness = makeHarness();
+      return Effect.gen(function* () {
+        const invoke = yield* startRepeatedFailureHook(harness);
+        for (let attempt = 0; attempt < 3; attempt += 1) yield* invoke(fail("bun run typecheck"));
+        assert.include(JSON.stringify(yield* invoke(pre("bun run typecheck"))), "deny");
+        assert.deepEqual(yield* invoke(pre("bun run lint")), {});
+      }).pipe(Effect.provide(harness.layer));
+    });
+
+    it.effect("subagent scope is separate", () => {
+      const harness = makeHarness();
+      return Effect.gen(function* () {
+        const invoke = yield* startRepeatedFailureHook(harness);
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          yield* invoke(fail("bun run typecheck", "agent-a"));
+        }
+        assert.include(JSON.stringify(yield* invoke(pre("bun run typecheck", "agent-a"))), "deny");
+        assert.deepEqual(yield* invoke(pre("bun run typecheck")), {});
+        assert.deepEqual(yield* invoke(pre("bun run typecheck", "agent-b")), {});
+      }).pipe(Effect.provide(harness.layer));
+    });
+  });
+
   it.effect("delivers queued subagent steers through the PreToolUse hook", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {
@@ -9788,6 +9885,13 @@ await agent("Draft the spec", { label: "delta-agent", phase: "Two" });
       const workerHigh = createInput?.options.agents?.["worker-high"];
       assert.equal(workerHigh?.effort, "high");
       assert.equal(workerHigh?.model, undefined);
+      // Every worker tier shares the result-first, no-delegation prompt.
+      for (const tier of ["low", "medium", "high", "xhigh"]) {
+        const prompt = createInput?.options.agents?.[`worker-${tier}`]?.prompt ?? "";
+        assert.include(prompt, "first 400 characters state the result");
+        assert.include(prompt, "do not start other agents");
+        assert.include(prompt, "fails twice with the same error");
+      }
       assert.equal(createInput?.options.agents?.["opus-5-5"]?.model, "claude-opus-5-5");
       assert.equal(createInput?.options.model, "claude-opus-4-5");
       const systemPrompt = createInput?.options.systemPrompt;
