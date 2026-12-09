@@ -11,13 +11,14 @@ import {
   deriveProviderInstances,
   providerStartOptionsFromInstance,
 } from "@synara/shared/providerInstances";
-import { Effect, FileSystem, Layer, Schema, Stream } from "effect";
+import { Deferred, Effect, FileSystem, Layer, Schema, Stream } from "effect";
 import { isBetaFeatureEnabled } from "@synara/shared/betaFeatures";
 import { describe, expect, it } from "vitest";
 import { providerDisabledSettingsMessage } from "./provider/enabledProviderAdapter";
 import { ServerConfig } from "./config";
 import { ProviderCredentials, ProviderCredentialsLive } from "./providerCredentials";
 import {
+  followServerSettings,
   gateBetaOnlyProviders,
   resolveTextGenerationProvider,
   redactServerSettingsForClient,
@@ -1523,5 +1524,34 @@ describe("providerDisabledSettingsMessage", () => {
     expect(providerDisabledSettingsMessage("codex", (f) => f !== "omp")).toBe(
       "Codex is disabled in Settings > Providers.",
     );
+  });
+});
+
+describe("followServerSettings", () => {
+  it("applies the current settings, then each live update", async () => {
+    const seen = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const service = yield* ServerSettingsService;
+          const applied: Array<ServerSettings["providers"]["claudeAgent"]["modelSettings"]> = [];
+          const updated = yield* Deferred.make<void>();
+          yield* followServerSettings(service, (settings) =>
+            Effect.gen(function* () {
+              applied.push(settings.providers.claudeAgent.modelSettings);
+              if (applied.length === 2) yield* Deferred.succeed(updated, undefined);
+            }),
+          );
+          yield* service.updateSettings({
+            providers: {
+              claudeAgent: { modelSettings: { "claude-sonnet-5": { autoCompactWindow: "300k" } } },
+            },
+          });
+          yield* Deferred.await(updated).pipe(Effect.timeout("2 seconds"));
+          return applied;
+        }),
+      ).pipe(Effect.provide(ServerSettingsService.layerTest())),
+    );
+
+    expect(seen).toEqual([{}, { "claude-sonnet-5": { autoCompactWindow: "300k" } }]);
   });
 });

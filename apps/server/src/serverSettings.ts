@@ -165,6 +165,31 @@ export function withoutNewThreadDefaultsOnlyChanges<E, R>(
   );
 }
 
+/**
+ * Applies the current settings, then every later change on a child fiber.
+ * Subscribes before the initial read because the settings PubSub does not replay.
+ * Do not build this from `Stream.toQueue` + `Stream.fromQueue`: in the pinned
+ * Effect build `Stream.toQueue` returns a PubSub, so that consumer never sees a change.
+ */
+export const followServerSettings = <E, R>(
+  serverSettings: Pick<ServerSettingsShape, "getSettings" | "subscribeChanges">,
+  apply: (settings: ServerSettings) => Effect.Effect<void, E, R>,
+  options?: {
+    readonly changes?: (changes: Stream.Stream<ServerSettings>) => Stream.Stream<ServerSettings>;
+    readonly onStop?: Effect.Effect<void>;
+  },
+) =>
+  Effect.gen(function* () {
+    const subscribed = yield* serverSettings.subscribeChanges;
+    const changes = options?.changes ? options.changes(subscribed) : subscribed;
+    yield* apply(yield* serverSettings.getSettings);
+    yield* changes.pipe(
+      Stream.runForEach(apply),
+      Effect.ensuring(options?.onStop ?? Effect.void),
+      Effect.forkChild,
+    );
+  });
+
 export function toServerSettingsView(settings: ServerSettings): ServerSettingsView {
   return redactServerSettingsForClient(settings);
 }
