@@ -17,6 +17,11 @@ import {
 } from "@synara/contracts";
 import { Effect, Option, Schema } from "effect";
 import { externalMcpMessageWaitCall } from "./waitForTask";
+import {
+  decodeExternalCursor,
+  encodeExternalCursor,
+  externalFilterFingerprint,
+} from "./externalCursor";
 import { computeAutomationScheduleSpacingSeconds } from "../automation/schedule";
 import type { AutomationServiceShape } from "../automation/Services/AutomationService";
 import type { OrchestrationEngineShape } from "../orchestration/Services/OrchestrationEngine";
@@ -56,6 +61,8 @@ interface Dependencies {
     target: ModelSelection,
     projectId: ProjectId,
   ) => Effect.Effect<ModelSelection, unknown>;
+  /** HMAC key for opaque pagination cursors (see externalCursor.ts). */
+  readonly cursorKey: Effect.Effect<Uint8Array, unknown>;
 }
 const text = (max = 256) => Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(max));
 const optionalLimit = Schema.optional(
@@ -76,6 +83,7 @@ const ListThreads = Schema.Struct({
   ),
   includeArchived: Schema.optional(Schema.Boolean),
   limit: optionalLimit,
+  cursor: Schema.optional(Schema.String.check(Schema.isMaxLength(2048))),
 });
 const SendMessage = Schema.Struct({
   threadId: ThreadId,
@@ -318,7 +326,7 @@ export function makeExternalControlTools(
   return [
     tool(
       "synara_list_threads",
-      "Discover existing threads in granted projects. Returns bounded metadata, never the transcript; use synara_read_task for selected history.",
+      "Discover existing threads in granted projects. Returns bounded metadata, never the transcript; use synara_read_task for selected history. Pass nextCursor back as cursor, with the same filters, to read the next page.",
       "tasks:read-project",
       ListThreads,
       false,
@@ -326,7 +334,19 @@ export function makeExternalControlTools(
         Effect.gen(function* () {
           if (input.projectId)
             yield* deps.externalMcp.assertProject(context.client, input.projectId);
+          const integrationId = context.client.integration.integrationId;
+          const fingerprint = externalFilterFingerprint({
+            projectId: input.projectId ?? null,
+            titleContains: input.titleContains ?? null,
+            status: input.status ?? null,
+            includeArchived: input.includeArchived ? "true" : null,
+          });
+          const key = input.cursor === undefined ? undefined : yield* deps.cursorKey;
+          const after = key
+            ? decodeExternalCursor(key, input.cursor, integrationId, fingerprint)?.position
+            : undefined;
           const snapshot = yield* deps.snapshot.getShellSnapshot();
+          // Keyset order: newest updatedAt first, thread id breaks ties.
           const matches = snapshot.threads
             .filter(
               (entry) =>
@@ -339,9 +359,26 @@ export function makeExternalControlTools(
                     .includes(input.titleContains.toLocaleLowerCase())) &&
                 (!input.status || deriveAgentThreadStatus(entry) === input.status),
             )
-            .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+            .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id));
+          const remaining = after
+            ? matches.filter(
+                (entry) =>
+                  entry.updatedAt < String(after.updatedAt) ||
+                  (entry.updatedAt === after.updatedAt && entry.id > String(after.threadId)),
+              )
+            : matches;
+          const page = remaining.slice(0, input.limit ?? 50);
+          const last = page.at(-1);
+          const nextCursor =
+            last && remaining.length > page.length
+              ? encodeExternalCursor(key ?? (yield* deps.cursorKey), {
+                  integrationId,
+                  filterFingerprint: fingerprint,
+                  position: { updatedAt: last.updatedAt, threadId: last.id },
+                })
+              : null;
           return {
-            threads: matches.slice(0, input.limit ?? 50).map((entry) => {
+            threads: page.map((entry) => {
               // External integrations never see the owner's disk layout.
               const {
                 branch: _branch,
@@ -351,6 +388,7 @@ export function makeExternalControlTools(
               return summary;
             }),
             totalMatching: matches.length,
+            nextCursor,
           };
         }),
     ),

@@ -68,6 +68,8 @@ function harness(
     definitions?: AutomationDefinition[];
     revoked?: boolean;
     activeRuns?: ReadonlyArray<AutomationRun>;
+    extraThreads?: OrchestrationThreadShell[];
+    integrationId?: string;
   } = {},
 ) {
   const thread = { ...target, ...options.target };
@@ -101,7 +103,7 @@ function harness(
   } as unknown as AutomationServiceShape;
   const context = {
     client: {
-      integration: { integrationId: "one" },
+      integration: { integrationId: options.integrationId ?? "one" },
       capabilities: new Set(options.capabilities ?? capabilities),
       allowedProjectIds: new Set([projectId]),
     } as unknown as ExternalMcpVerifiedClient,
@@ -128,6 +130,7 @@ function harness(
               id: ThreadId.makeUnsafe("denied"),
               projectId: ProjectId.makeUnsafe("denied"),
             },
+            ...(options.extraThreads ?? []),
           ],
           projects: [],
           spaces: [],
@@ -161,6 +164,7 @@ function harness(
     automations: service,
     activeAutomationRuns: () => Effect.succeed(options.activeRuns ?? []),
     resolveTarget,
+    cursorKey: Effect.succeed(new Uint8Array(32).fill(3)),
   });
   const call = async (name: string, args: Record<string, unknown> = {}) => {
     const entry = tools.find((candidate) => candidate.definition.name === name)!;
@@ -178,6 +182,41 @@ describe("external Synara control", () => {
     expect(result.value.threads[0].threadId).toBe("existing");
     expect(JSON.stringify(result.value)).not.toMatch(/workspaceRoot|worktreePath|"branch"/);
     expect((await h.call("synara_list_threads", { projectId: "denied" })).isError).toBe(true);
+  });
+  it("list_threads cursor is stable", async () => {
+    // Shared updatedAt values force the threadId tie-breaker across page boundaries.
+    const extraThreads = Array.from({ length: 6 }, (_, index) => ({
+      ...target,
+      id: ThreadId.makeUnsafe(`t-${index}`),
+      title: `Thread ${index}`,
+      updatedAt: `2026-11-1${index % 2}T00:00:00.000Z`,
+    })) as OrchestrationThreadShell[];
+    const h = harness({ extraThreads });
+    const seen: string[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = await h.call("synara_list_threads", { limit: 3, ...(cursor ? { cursor } : {}) });
+      expect(page.isError).toBeFalsy();
+      seen.push(...page.value.threads.map((entry: { threadId: string }) => entry.threadId));
+      cursor = page.value.nextCursor ?? undefined;
+    } while (cursor);
+    expect(seen).toHaveLength(7);
+    expect(new Set(seen).size).toBe(7);
+
+    const first = await h.call("synara_list_threads", { limit: 3 });
+    const next = first.value.nextCursor as string;
+    expect(
+      (await h.call("synara_list_threads", { limit: 3, cursor: next, titleContains: "Thread" }))
+        .isError,
+    ).toBe(true);
+    expect(
+      (
+        await harness({ extraThreads, integrationId: "two" }).call("synara_list_threads", {
+          cursor: next,
+        })
+      ).isError,
+    ).toBe(true);
+    expect((await h.call("synara_list_threads", { cursor: `${next}x` })).isError).toBe(true);
   });
   it("denies missing grants and revoked clients before reading", async () => {
     expect((await harness({ capabilities: [] }).call("synara_list_threads")).value.error.code).toBe(
