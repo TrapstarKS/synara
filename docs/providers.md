@@ -1117,10 +1117,11 @@ to 20 tasks across all batches on that destination. Use a new `requestId` for ea
 repeat the exact ID and arguments for a retry. Hub work continues to use its existing durable
 task keys and worker queue.
 
-When an orchestrator needs delegated results to finish the user's request, it must keep calling
-`synara_wait_for_threads` with the returned `runIds` until `allTerminal` is true, then read and
-synthesize the results, or use the explicitly requested asynchronous continuation described
-below. A timeout reports progress; it is not completion. Native provider
+When an orchestrator needs delegated results to finish the user's request, it should prefer the
+completion wake (`awaitResult: true` on creation, or `synara_await_threads`) and finish its current
+response; Synara continues the thread with the results. `synara_wait_for_threads` is a bounded
+status check: call it again, with the returned `runIds`, only when the current turn must have the
+result. A timeout is not completion. Native provider
 subagents use their provider's own completion mechanism. Neither launching work nor opting
 into passive receipts is a substitute for collecting required results before ending the turn.
 
