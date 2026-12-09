@@ -9,7 +9,12 @@ const harness = vi.hoisted(() => ({ readHostedBots: vi.fn() }));
 
 vi.mock("~/nativeApi", () => ({
   ensureNativeApi: () => ({
-    server: { readHostedBots: harness.readHostedBots },
+    server: {
+      readHostedBots: harness.readHostedBots,
+      // BOT-67 section; covered by HostedBotsDestinations.browser.tsx.
+      listExternalMcpPushDestinations: async () => [],
+      listExternalMcpIntegrations: async () => [],
+    },
   }),
 }));
 vi.mock("~/components/RouteInsetSurface", () => ({

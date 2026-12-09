@@ -400,7 +400,10 @@ export const makePushDestinations = (deps: PushDestinationsDeps) =>
                 }),
             ),
           );
-        yield* sql`UPDATE external_mcp_push_destinations SET updated_at = ${now()}
+        // A fresh secret is the owner's reconfiguration: resume a destination the sender paused
+        // as `needs-reconfigure` (BOT-67). If the workspace still refuses it, the sender pauses again.
+        yield* sql`UPDATE external_mcp_push_destinations
+          SET status = 'active', updated_at = ${now()}
           WHERE destination_id = ${input.destinationId}`.pipe(Effect.mapError(storageError));
         const rotated = yield* get(input.destinationId);
         if (!rotated) {

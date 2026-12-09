@@ -9,6 +9,7 @@ import { Spinner } from "~/components/ui/spinner";
 import { useTranslation } from "~/i18n";
 import { hostedBotsQueryOptions } from "~/lib/serverReactQuery";
 import { cn } from "~/lib/utils";
+import { HostedBotsDestinations } from "./HostedBotsDestinations";
 import { useHostedBotsConnector } from "./useHostedBotsConnector";
 
 type HostedBotsPane = "overview" | "settings";
@@ -40,12 +41,14 @@ export function HostedBotsView() {
           {pane === "settings" ? (
             <BotsDashboard />
           ) : (
-            <div className="mx-auto w-full max-w-5xl p-4 sm:p-6">
+            <div className="mx-auto flex w-full max-w-5xl flex-col gap-5 p-4 sm:p-6">
               <HostedBotsOverviewPane
                 connectorId={connectorId}
                 connectorsPending={connectorsPending}
                 onOpenSettings={() => setPane("settings")}
               />
+              {/* BOT-67: push destinations are local server state, independent of the connector. */}
+              <HostedBotsDestinations />
             </div>
           )}
         </main>

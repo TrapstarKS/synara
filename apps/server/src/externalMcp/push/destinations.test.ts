@@ -261,12 +261,16 @@ describe("push destinations", () => {
       const sql = yield* SqlClient.SqlClient;
       const { service, secrets } = yield* setup();
       yield* service.create(baseInput);
+      yield* sql`UPDATE external_mcp_push_destinations SET status = 'needs-reconfigure'
+        WHERE destination_id = 'd1'`;
 
       const rotated = yield* service.rotateSecret({
         destinationId: "d1",
         secret: FAKE_SECRET_ROTATED,
       });
       assert.notInclude(JSON.stringify(rotated), FAKE_SECRET_ROTATED);
+      // Rotating is the owner's fix for a paused destination: it resumes deliveries.
+      assert.equal(rotated.status, "active");
       assert.equal(secrets.get(pushSigningSecretName("d1")), FAKE_SECRET_ROTATED);
       assert.equal(secrets.get(pushUrlSecretName("d1")), FAKE_URL);
       assert.equal(
