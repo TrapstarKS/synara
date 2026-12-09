@@ -588,6 +588,32 @@ layer("await and continue", (it) => {
     }),
   );
 
+  it.effect("defers instead of cancelling while queued work drains", () =>
+    Effect.gen(function* () {
+      const h = yield* harness("queued-work");
+      yield* h.register();
+      yield* h.finish(h.caller, "waiting");
+      yield* h.sql`INSERT INTO projection_turns
+        (thread_id, turn_id, pending_message_id, state, requested_at, checkpoint_files_json)
+        VALUES (${h.caller}, NULL, 'queued-human-message', 'pending', ${now}, '[]')`;
+      yield* h.finish(h.children[0]!, "late result");
+      yield* h.service.deliverPending();
+      yield* h.service.deliverPending();
+      expect(h.starts()).toHaveLength(0);
+      expect((yield* h.repository.getByScope(h.caller, `${h.caller}:run`))?.state).toBe("waiting");
+
+      // The queued turn is promoted and leaves the queue.
+      yield* h.sql`DELETE FROM projection_turns WHERE thread_id = ${h.caller} AND turn_id IS NULL`;
+      yield* h.service.deliverPending();
+      yield* h.service.deliverPending();
+      expect(h.starts()).toHaveLength(1);
+      expect(h.starts()[0]!.message.text).toContain("late result");
+      expect((yield* h.repository.getByScope(h.caller, `${h.caller}:run`))?.state).toBe(
+        "dispatched",
+      );
+    }),
+  );
+
   for (const type of [
     "thread.turn-interrupt-requested",
     "thread.session-stop-requested",

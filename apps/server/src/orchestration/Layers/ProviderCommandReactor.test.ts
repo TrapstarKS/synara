@@ -3868,7 +3868,7 @@ describe("ProviderCommandReactor", () => {
       expect(h.sendTurn).toHaveBeenCalledTimes(1);
     });
 
-    it("does not send the wake when a user message arrives during provider startup", async () => {
+    it("defers the wake behind a user message that arrives during provider startup", async () => {
       const h = await createHarness({ startReactor: false });
       const a = await seedAwait(h);
       await a.finish();
@@ -3900,7 +3900,10 @@ describe("ProviderCommandReactor", () => {
           }>`SELECT state FROM agent_gateway_waits
         WHERE wait_id = 'await-test-wait'`)
         )[0]?.state,
-      ).toBe("cancelled");
+      ).toBe("dispatching");
+      expect(
+        h.sendTurn.mock.calls.some(([input]) => input.input?.includes("New human instruction")),
+      ).toBe(true);
     });
 
     it("does not abandon an uncertain older delivery for an automatic wake", async () => {
