@@ -245,6 +245,12 @@ import {
   type ProviderAdapterError,
 } from "../Errors.ts";
 import { extractProposedPlanMarkdown, withProviderPlanModePrompt } from "../planMode.ts";
+import {
+  TRAPFAST_OFF_BLOCK,
+  TRAPFAST_REMINDER_BLOCK,
+  trapFastMainBlock,
+  withPromptBlocks,
+} from "../trapFastMode.ts";
 import { ClaudeAdapter, type ClaudeAdapterShape } from "../Services/ClaudeAdapter.ts";
 import { type EventNdjsonLogger, makeEventNdjsonLogger } from "./EventNdjsonLogger.ts";
 import {
@@ -332,6 +338,50 @@ interface ClaudeResumeState {
   readonly trackedTasks?: ReadonlyArray<ClaudeTrackedTask>;
   readonly processedTokenTotal?: number;
   readonly tokenAccountingVersion?: 1;
+  // The resumed history holds TrapFast "is on" text, so turning the mode off
+  // still owes the off block after a restart.
+  readonly trapFastActive?: true;
+}
+
+// TrapFast prompt delivery for one Claude session. `mainDelivered` covers the
+// main block (a): once per session, again after compaction or re-enabling.
+// `active` means the history says the mode is on, so turning it off owes (e).
+interface ClaudeTrapFastState {
+  readonly mainDelivered: boolean;
+  readonly active: boolean;
+}
+
+const CLAUDE_TRAPFAST_INITIAL_STATE: ClaudeTrapFastState = {
+  mainDelivered: false,
+  active: false,
+};
+
+interface ClaudeTrapFastPlan {
+  readonly blocks: ReadonlyArray<string>;
+  readonly next: ClaudeTrapFastState;
+}
+
+// Pure: the caller commits `next` only after the turn is accepted, so a failed
+// send never consumes the main or off block.
+function planClaudeTrapFastBlocks(input: {
+  readonly state: ClaudeTrapFastState;
+  readonly enabled: boolean;
+  readonly gatewayControlAvailable: boolean;
+}): ClaudeTrapFastPlan {
+  if (input.enabled) {
+    return {
+      blocks: input.state.mainDelivered
+        ? [TRAPFAST_REMINDER_BLOCK]
+        : [
+            trapFastMainBlock({ gatewayControlAvailable: input.gatewayControlAvailable }),
+            TRAPFAST_REMINDER_BLOCK,
+          ],
+      next: { mainDelivered: true, active: true },
+    };
+  }
+  return input.state.active
+    ? { blocks: [TRAPFAST_OFF_BLOCK], next: CLAUDE_TRAPFAST_INITIAL_STATE }
+    : { blocks: [], next: input.state };
 }
 
 type ClaudeTurnErrorCode = SDKAssistantMessageError | typeof CLAUDE_EDGE_BLOCKED_ERROR_CODE;
@@ -509,6 +559,9 @@ interface ClaudeSessionContext {
   // result of a new process. Until a baseline exists, a result is not one turn.
   resultUsageMayIncludeResumedTotals?: boolean;
   readonly gatewaySessionLease?: AgentGatewaySessionLease;
+  // Spawn-fixed: the system prompt promised the gateway completion wake.
+  readonly gatewayControlAvailable: boolean;
+  trapFast: ClaudeTrapFastState;
   session: ProviderSession;
   readonly lifecycleGeneration?: string;
   readonly cacheProcessId: string;
@@ -1419,6 +1472,7 @@ function readClaudeResumeState(resumeCursor: unknown): ClaudeResumeState | undef
     processedTokenTotal?: unknown;
     tokenAccountingVersion?: unknown;
     claudeCache?: unknown;
+    trapFastActive?: unknown;
   };
 
   const threadIdCandidate = typeof cursor.threadId === "string" ? cursor.threadId : undefined;
@@ -1461,6 +1515,7 @@ function readClaudeResumeState(resumeCursor: unknown): ClaudeResumeState | undef
     ...(processedTokenTotal !== undefined && cursor.tokenAccountingVersion === 1
       ? { processedTokenTotal, tokenAccountingVersion: 1 as const }
       : {}),
+    ...(cursor.trapFastActive === true ? { trapFastActive: true as const } : {}),
   };
 }
 
@@ -1886,6 +1941,7 @@ function isClaudeNativeSlashCommand(
 function buildPromptText(
   input: ProviderSendTurnInput,
   nativeCommandNames?: ReadonlySet<string>,
+  promptBlocks: ReadonlyArray<string> = [],
 ): string {
   // Native slash commands (`/compact`, `/design`, plugin commands) must start
   // the payload, including in Plan mode or with a prompt-based effort option.
@@ -1904,9 +1960,14 @@ function buildPromptText(
       : requestedEffort && hasEffortLevel(caps, requestedEffort)
         ? requestedEffort
         : null;
-  return withProviderPlanModePrompt({
-    text: applyClaudePromptEffortPrefix(basePrompt, promptEffort),
-    interactionMode: input.interactionMode,
+  // Mode blocks lead the turn text; the `Ultrathink:` prefix and the plan-mode
+  // wrapper stay intact after them.
+  return withPromptBlocks({
+    text: withProviderPlanModePrompt({
+      text: applyClaudePromptEffortPrefix(basePrompt, promptEffort),
+      interactionMode: input.interactionMode,
+    }),
+    blocks: promptBlocks,
   });
 }
 
@@ -1944,10 +2005,12 @@ function buildUserMessageEffect(
     readonly fileSystem: FileSystem.FileSystem;
     readonly attachmentsDir: string;
     readonly nativeCommandNames?: ReadonlySet<string> | undefined;
+    // Turn-start only. Steers never carry mode blocks (D11).
+    readonly promptBlocks?: ReadonlyArray<string> | undefined;
   },
 ): Effect.Effect<SDKUserMessage, ProviderAdapterRequestError> {
   return Effect.gen(function* () {
-    const text = buildPromptText(input, dependencies.nativeCommandNames);
+    const text = buildPromptText(input, dependencies.nativeCommandNames, dependencies.promptBlocks);
     const sdkContent: Array<Record<string, unknown>> = [];
 
     if (text.length > 0) {
@@ -3000,6 +3063,7 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
           ...(context.processedTokenBaselineKnown
             ? { processedTokenTotal: context.processedTokenTotal, tokenAccountingVersion: 1 }
             : {}),
+          ...(context.trapFast.active ? { trapFastActive: true } : {}),
         };
 
         context.session = {
@@ -4368,6 +4432,9 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
             : undefined,
         context: {
           session: context.session,
+          gatewayControlAvailable: context.gatewayControlAvailable,
+          // Subagent runs never start turns, so they never carry TrapFast blocks.
+          trapFast: CLAUDE_TRAPFAST_INITIAL_STATE,
           commandDiscoveryKey: context.commandDiscoveryKey,
           accountDiscoveryKey: context.accountDiscoveryKey,
           ...(context.lifecycleGeneration === undefined
@@ -6289,6 +6356,8 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
               context.turnState.explicitCompaction.boundaryObserved = true;
             }
             if (context.turnState) context.turnState.compactionInProgress = false;
+            // The summary may drop the main TrapFast block; resend it next turn.
+            context.trapFast = { ...context.trapFast, mainDelivered: false };
             invalidateClaudeCache(context);
             context.lastKnownTokenUsage = undefined;
             context.tokenUsageState = "skip-compaction-call";
@@ -7566,6 +7635,9 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
         const resumeState = readClaudeResumeState(input.resumeCursor);
         const threadId = input.threadId;
         const existingResumeSessionId = resumeState?.resume;
+        // Only a resumed native session carries the earlier TrapFast history.
+        const trapFastActive =
+          existingResumeSessionId !== undefined && resumeState?.trapFastActive === true;
         const newSessionId =
           existingResumeSessionId === undefined ? yield* Random.nextUUIDv4 : undefined;
         const sessionId = existingResumeSessionId ?? newSessionId;
@@ -8421,6 +8493,7 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
                     tokenAccountingVersion: 1,
                   }
                 : {}),
+              ...(trapFastActive ? { trapFastActive: true } : {}),
             },
             createdAt: startedAt,
             updatedAt: startedAt,
@@ -8430,6 +8503,9 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
             ...(initialCacheObservation ? { cacheObservation: initialCacheObservation } : {}),
             ...(existingResumeSessionId ? { resultUsageMayIncludeResumedTotals: true } : {}),
             ...(gatewaySessionLease ? { gatewaySessionLease } : {}),
+            gatewayControlAvailable: agentGatewayCredentials !== undefined,
+            // A restart resends the main block; resumed history may still owe the off block.
+            trapFast: { mainDelivered: false, active: trapFastActive },
             session,
             artifactsEnabled: providerOptions?.enableArtifacts === true,
             ...(input.lifecycleGeneration !== undefined
@@ -9154,12 +9230,22 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
           yield* publication;
         }
 
+        // Compaction already validated these commands before turn admission.
+        const turnNativeCommandNames =
+          nativeCommandNames ?? (yield* resolveNativeCommandNames(context, input.input));
+        // Native commands must stay the first token, so they never carry mode blocks.
+        const trapFastPlan = isClaudeNativeSlashCommand(input.input, turnNativeCommandNames)
+          ? undefined
+          : planClaudeTrapFastBlocks({
+              state: context.trapFast,
+              enabled: input.trapFastMode === true,
+              gatewayControlAvailable: context.gatewayControlAvailable,
+            });
         const message = yield* buildUserMessageEffect(input, {
           fileSystem,
           attachmentsDir: serverConfig.attachmentsDir,
-          // Compaction already validated these commands before turn admission.
-          nativeCommandNames:
-            nativeCommandNames ?? (yield* resolveNativeCommandNames(context, input.input)),
+          nativeCommandNames: turnNativeCommandNames,
+          promptBlocks: trapFastPlan?.blocks,
         });
 
         // The prompt queue is unbounded. Check cancellation and admit native
@@ -9187,6 +9273,13 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
         // The first prompt has been dispatched; the CLI's spawn mode is no longer
         // provably its current mode, so subsequent turns re-send unconditionally.
         context.firstTurnSpawnModeAuthoritative = false;
+
+        // Mark TrapFast blocks delivered only now that the turn was accepted.
+        if (trapFastPlan !== undefined && trapFastPlan.next !== context.trapFast) {
+          const activeChanged = trapFastPlan.next.active !== context.trapFast.active;
+          context.trapFast = trapFastPlan.next;
+          if (activeChanged) yield* updateResumeCursor(context);
+        }
 
         return {
           threadId: context.session.threadId,

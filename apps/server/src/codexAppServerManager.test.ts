@@ -54,6 +54,10 @@ import {
 } from "./codexAppServerManager";
 import { formatMissingCodexWorkingDirectoryError } from "./codexWorkingDirectory";
 import {
+  TRAPFAST_MAIN_WITHOUT_WAKE_BLOCK,
+  TRAPFAST_MAIN_WITH_WAKE_BLOCK,
+} from "./provider/trapFastMode.ts";
+import {
   CodexAppServerTransportError,
   CodexJsonlFramer,
   CodexJsonlWriter,
@@ -924,6 +928,41 @@ describe("Codex Synara harness policy", () => {
         expect(instructions).not.toContain("computer_");
       }
     }
+  });
+
+  it("appends the TrapFast block after the host policy only when the mode is on", () => {
+    for (const gatewayControlAvailable of [false, true]) {
+      for (const interactionMode of ["default", "plan"] as const) {
+        const base = {
+          interactionMode,
+          gatewayControlAvailable,
+          gatewayMcpServerName: "synara",
+          model: "gpt-5.4",
+          effort: "high",
+        };
+        const off = buildCodexCollaborationMode(base);
+        const on = buildCodexCollaborationMode({ ...base, trapFastMode: true });
+        const block = gatewayControlAvailable
+          ? TRAPFAST_MAIN_WITH_WAKE_BLOCK
+          : TRAPFAST_MAIN_WITHOUT_WAKE_BLOCK;
+        expect(on?.settings.developer_instructions).toBe(
+          `${off?.settings.developer_instructions}\n\n${block}`,
+        );
+        expect(on?.mode).toBe(off?.mode);
+        expect(on?.settings.model).toBe(off?.settings.model);
+        expect(on?.settings.reasoning_effort).toBe(off?.settings.reasoning_effort);
+      }
+    }
+  });
+
+  it("does not build a collaboration mode from trapFastMode alone", () => {
+    // A mode-only collaboration mode would inject a default model, effort and mode.
+    expect(buildCodexCollaborationMode({})).toBeUndefined();
+    expect(buildCodexCollaborationMode({ trapFastMode: true })).toBeUndefined();
+    expect(
+      buildCodexCollaborationMode({ enableComputerControl: true, trapFastMode: true })?.settings
+        .developer_instructions,
+    ).toContain(TRAPFAST_MAIN_WITHOUT_WAKE_BLOCK);
   });
 
   it("keeps current text when gateway is available", () => {
@@ -3133,6 +3172,13 @@ describe("turn response lifecycle ordering", () => {
   });
 });
 
+/** Drops developer_instructions so turn requests compare on everything else. */
+function withoutInstructions<T extends { readonly instructions?: string | undefined }>(
+  calls: ReadonlyArray<T>,
+): Array<Omit<T, "instructions">> {
+  return calls.map(({ instructions: _instructions, ...call }) => call);
+}
+
 describe("sendTurn", () => {
   it("keeps collaboration receiver routing for live children across a new turn", async () => {
     const { manager, context } = createSendTurnHarness();
@@ -3378,6 +3424,135 @@ describe("sendTurn", () => {
         },
       },
     });
+  });
+
+  it("appends the TrapFast block to turn/start without changing tier, effort or model", async () => {
+    const send = async (trapFastMode: boolean) => {
+      const { manager, context, sendRequest } = createSendTurnHarness();
+      await manager.sendTurn({
+        threadId: asThreadId("thread_1"),
+        input: "Fix the failing test",
+        model: "gpt-5.4",
+        serviceTier: "fast",
+        effort: "high",
+        interactionMode: "default",
+        ...(trapFastMode ? { trapFastMode: true } : {}),
+      });
+      const call = sendRequest.mock.calls.find((entry) => entry[1] === "turn/start");
+      return call?.[2] as {
+        model?: string;
+        serviceTier?: string;
+        effort?: string;
+        collaborationMode?: {
+          mode: string;
+          settings: { model: string; reasoning_effort: string; developer_instructions: string };
+        };
+      };
+    };
+    const off = await send(false);
+    const on = await send(true);
+    const policy = codexDefaultModeDeveloperInstructions(false);
+    expect(on.collaborationMode?.settings.developer_instructions).toBe(
+      `${policy}\n\n${TRAPFAST_MAIN_WITHOUT_WAKE_BLOCK}`,
+    );
+    expect(off.collaborationMode?.settings.developer_instructions).toBe(policy);
+    const { collaborationMode: onMode, ...onRest } = on;
+    const { collaborationMode: offMode, ...offRest } = off;
+    expect(onRest).toEqual(offRest);
+    expect(onMode?.mode).toBe(offMode?.mode);
+    expect(onMode?.settings.model).toBe(offMode?.settings.model);
+    expect(onMode?.settings.reasoning_effort).toBe(offMode?.settings.reasoning_effort);
+  });
+
+  it.each([
+    { serviceTier: undefined, effort: undefined, interactionMode: undefined },
+    { serviceTier: null, effort: "low", interactionMode: "default" },
+    { serviceTier: "fast", effort: "high", interactionMode: "plan" },
+    { serviceTier: "flex", effort: "xhigh", interactionMode: "default" },
+  ] as const)(
+    "never changes serviceTier, effort, model or mode with trapFastMode (tier $serviceTier, effort $effort, $interactionMode)",
+    async ({ serviceTier, effort, interactionMode }) => {
+      const send = async (trapFastMode: boolean) => {
+        const { manager, sendRequest } = createSendTurnHarness();
+        await manager.sendTurn({
+          threadId: asThreadId("thread_1"),
+          input: "Verify the fix with the focused test",
+          model: "gpt-5.4",
+          ...(serviceTier !== undefined ? { serviceTier } : {}),
+          ...(effort !== undefined ? { effort } : {}),
+          ...(interactionMode !== undefined ? { interactionMode } : {}),
+          trapFastMode,
+        });
+        // Every request, not only turn/start: the mode must not add a tier or model write.
+        return sendRequest.mock.calls.map(([, method, params]) => {
+          const { collaborationMode, ...rest } = (params ?? {}) as {
+            collaborationMode?: {
+              mode: string;
+              settings: { developer_instructions?: string } & Record<string, unknown>;
+            };
+          } & Record<string, unknown>;
+          if (collaborationMode === undefined) return { method, rest };
+          const { developer_instructions: instructions, ...settings } = collaborationMode.settings;
+          return { method, rest, mode: collaborationMode.mode, settings, instructions };
+        });
+      };
+      const off = await send(false);
+      const on = await send(true);
+
+      const onStart = on.find((call) => call.method === "turn/start");
+      const offStart = off.find((call) => call.method === "turn/start");
+      // The block rides only on a collaboration mode the turn already sends.
+      if (interactionMode === undefined) {
+        expect(onStart?.instructions).toBeUndefined();
+      } else {
+        expect(onStart?.instructions).toContain(TRAPFAST_MAIN_WITHOUT_WAKE_BLOCK);
+      }
+      expect(offStart?.instructions ?? "").not.toContain("synara_trapfast");
+      // Only developer_instructions may differ.
+      expect(withoutInstructions(on)).toEqual(withoutInstructions(off));
+      expect(onStart?.rest.serviceTier).toBe(offStart?.rest.serviceTier);
+    },
+  );
+
+  it("TrapFast verification text never changes tier/effort/model", () => {
+    // The block rides in developer_instructions only; it must not name a tier,
+    // effort or model knob, nor open with a slash command.
+    for (const block of [TRAPFAST_MAIN_WITH_WAKE_BLOCK, TRAPFAST_MAIN_WITHOUT_WAKE_BLOCK]) {
+      const off = buildCodexCollaborationMode({ interactionMode: "default", model: "gpt-5.4" });
+      expect(block).not.toMatch(
+        /\b(?:serviceTier|service_tier|fastMode|ultrafastMode|reasoning_effort)\b/,
+      );
+      expect(block).not.toMatch(/^\s*\//m);
+      const on = buildCodexCollaborationMode({
+        interactionMode: "default",
+        model: "gpt-5.4",
+        trapFastMode: true,
+        gatewayControlAvailable: block === TRAPFAST_MAIN_WITH_WAKE_BLOCK,
+        gatewayMcpServerName: "synara",
+      });
+      expect(on?.settings.model).toBe(off?.settings.model);
+      expect(on?.settings.reasoning_effort).toBe(off?.settings.reasoning_effort);
+      expect(on?.mode).toBe(off?.mode);
+    }
+  });
+
+  it("leaves turn/steer without a TrapFast block", async () => {
+    const { manager, context, sendRequest } = createSendTurnHarness();
+    context.session.status = "running";
+    context.session.activeTurnId = "turn_active";
+    sendRequest.mockResolvedValueOnce({ turnId: "turn_active" });
+
+    await manager.steerTurn({
+      threadId: asThreadId("thread_1"),
+      input: "Also check the docs",
+      interactionMode: "default",
+      trapFastMode: true,
+    });
+
+    const steer = sendRequest.mock.calls.find((entry) => entry[1] === "turn/steer");
+    expect(steer).toBeDefined();
+    expect(JSON.stringify(steer?.[2])).not.toContain("synara_trapfast");
+    expect(steer?.[2]).not.toHaveProperty("collaborationMode");
   });
 
   it("starts a fresh turn even when the session currently reports running", async () => {

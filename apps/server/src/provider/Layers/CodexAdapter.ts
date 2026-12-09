@@ -2409,6 +2409,7 @@ const makeCodexAdapter = (options?: CodexAdapterLiveOptions) =>
           ...(input.interactionMode !== undefined
             ? { interactionMode: input.interactionMode }
             : {}),
+          ...(input.trapFastMode === true ? { trapFastMode: true } : {}),
           ...(nativeCodexAttachments.length > 0 ? { attachments: nativeCodexAttachments } : {}),
         } satisfies CodexAppServerSendTurnInput;
       });

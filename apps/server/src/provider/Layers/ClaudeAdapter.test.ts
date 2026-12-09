@@ -55,6 +55,16 @@ import {
 import { ServerConfig } from "../../config.ts";
 import { MINIMUM_CLAUDE_AUTO_MODE_CLI_VERSION } from "../claudeCliVersion.ts";
 import { claudeCacheForModel } from "../claudeCacheObservation.ts";
+import {
+  TRAPFAST_COORDINATOR_BLOCK,
+  TRAPFAST_MAIN_WITH_WAKE_BLOCK,
+  TRAPFAST_MAIN_WITHOUT_WAKE_BLOCK,
+  TRAPFAST_OFF_BLOCK,
+  TRAPFAST_PROMPT_BLOCK_TAG,
+  TRAPFAST_REMINDER_BLOCK,
+  TRAPFAST_WORKER_BLOCK,
+  trapFastMainBlock,
+} from "../trapFastMode.ts";
 import { ProviderAdapterRequestError, ProviderAdapterValidationError } from "../Errors.ts";
 import {
   makeProviderModelDiscoveryCache,
@@ -18867,3 +18877,361 @@ it.effect(
     }).pipe(Effect.provide(harness.layer), Effect.scoped);
   },
 );
+
+describe("Claude TrapFast prompt blocks", () => {
+  const promptTexts = (
+    iterator: AsyncIterator<SDKUserMessage>,
+    count: number,
+  ): Effect.Effect<ReadonlyArray<string>> =>
+    Effect.promise(async () => {
+      const texts: Array<string> = [];
+      for (let index = 0; index < count; index += 1) {
+        const next = await iterator.next();
+        const content = next.done ? undefined : next.value.message.content[0];
+        texts.push(
+          typeof content === "string" ? content : content?.type === "text" ? content.text : "",
+        );
+      }
+      return texts;
+    });
+
+  it.effect("delivers the main block once, the reminder every turn and the off block once", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+      yield* adapter.startSession({ threadId: THREAD_ID, runtimeMode: "full-access" });
+      const iterator = harness.getLastCreateQueryInput()!.prompt[Symbol.asyncIterator]();
+      const send = (input: string, trapFastMode: boolean) =>
+        adapter.sendTurn({ threadId: THREAD_ID, input, attachments: [], trapFastMode });
+
+      yield* send("one", true);
+      yield* send("two", true);
+      yield* send("three", false);
+      yield* send("four", false);
+      yield* send("five", true);
+      const [one, two, three, four, five] = yield* promptTexts(iterator, 5);
+
+      const main = trapFastMainBlock({ gatewayControlAvailable: false });
+      assert.equal(one, `${main}\n\n${TRAPFAST_REMINDER_BLOCK}\n\none`);
+      assert.equal(two, `${TRAPFAST_REMINDER_BLOCK}\n\ntwo`);
+      assert.equal(three, `${TRAPFAST_OFF_BLOCK}\n\nthree`);
+      assert.equal(four, "four");
+      // Re-enabling resends the main block.
+      assert.equal(five, `${main}\n\n${TRAPFAST_REMINDER_BLOCK}\n\nfive`);
+    }).pipe(
+      Effect.provideService(Random.Random, makeDeterministicRandomService()),
+      Effect.provide(harness.layer),
+    );
+  });
+
+  it.effect("resends the main block after a compaction boundary", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+      yield* adapter.startSession({ threadId: THREAD_ID, runtimeMode: "full-access" });
+      const iterator = harness.getLastCreateQueryInput()!.prompt[Symbol.asyncIterator]();
+      const compacted = yield* adapter.streamEvents.pipe(
+        Stream.filter(
+          (event) => event.type === "thread.state.changed" && event.payload.state === "compacted",
+        ),
+        Stream.take(1),
+        Stream.runDrain,
+        Effect.forkChild,
+      );
+
+      yield* adapter.sendTurn({
+        threadId: THREAD_ID,
+        input: "before",
+        attachments: [],
+        trapFastMode: true,
+      });
+      emitCompactionBoundary(harness.query, "sdk-session-trapfast", "compact-trapfast");
+      yield* Fiber.join(compacted);
+      yield* adapter.sendTurn({
+        threadId: THREAD_ID,
+        input: "after",
+        attachments: [],
+        trapFastMode: true,
+      });
+
+      const [, after] = yield* promptTexts(iterator, 2);
+      assert.isTrue(after!.startsWith(trapFastMainBlock({ gatewayControlAvailable: false })));
+    }).pipe(
+      Effect.provideService(Random.Random, makeDeterministicRandomService()),
+      Effect.provide(harness.layer),
+    );
+  });
+
+  it.effect("owes the off block after resuming a session whose history had the mode on", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+      yield* adapter.startSession({
+        threadId: RESUME_THREAD_ID,
+        resumeCursor: {
+          threadId: "resume-thread-1",
+          resume: "550e8400-e29b-41d4-a716-446655440000",
+          turnCount: 3,
+          trapFastActive: true,
+        },
+        runtimeMode: "full-access",
+      });
+      const turn = yield* adapter.sendTurn({
+        threadId: RESUME_THREAD_ID,
+        input: "continue",
+        attachments: [],
+        trapFastMode: false,
+      });
+      const [text] = yield* promptTexts(
+        harness.getLastCreateQueryInput()!.prompt[Symbol.asyncIterator](),
+        1,
+      );
+      assert.equal(text, `${TRAPFAST_OFF_BLOCK}\n\ncontinue`);
+      assert.notProperty(turn.resumeCursor as object, "trapFastActive");
+    }).pipe(
+      Effect.provideService(Random.Random, makeDeterministicRandomService()),
+      Effect.provide(harness.layer),
+    );
+  });
+
+  it.effect("keeps the Ultrathink prefix and the plan-mode wrapper after the blocks", () => {
+    const harness = makeHarness();
+    const modelSelection = {
+      provider: "claudeAgent",
+      model: "claude-sonnet-4-6",
+      options: { effort: "ultrathink" },
+    } as const;
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+      yield* adapter.startSession({
+        threadId: THREAD_ID,
+        modelSelection,
+        runtimeMode: "full-access",
+      });
+      yield* adapter.sendTurn({
+        threadId: THREAD_ID,
+        input: "Investigate the edge cases",
+        attachments: [],
+        modelSelection,
+        trapFastMode: true,
+      });
+      const [text] = yield* promptTexts(
+        harness.getLastCreateQueryInput()!.prompt[Symbol.asyncIterator](),
+        1,
+      );
+      assert.isTrue(text!.startsWith(trapFastMainBlock({ gatewayControlAvailable: false })));
+      assert.isTrue(
+        text!.endsWith(`${TRAPFAST_REMINDER_BLOCK}\n\nUltrathink:\nInvestigate the edge cases`),
+      );
+    }).pipe(
+      Effect.provideService(Random.Random, makeDeterministicRandomService()),
+      Effect.provide(harness.layer),
+    );
+  });
+
+  for (const { input, known } of [
+    { input: "/compact", known: ["compact"] },
+    { input: "/design a settings screen", known: ["design"] },
+    { input: "/frontend-design:frontend-design hero", known: [] },
+  ]) {
+    it.effect(`keeps native command ${input} intact with the mode on`, () => {
+      const harness = makeHarness();
+      harness.query.supportedCommandList = known.map(fakeSlashCommand);
+      return Effect.gen(function* () {
+        const adapter = yield* ClaudeAdapter;
+        yield* adapter.startSession({
+          threadId: THREAD_ID,
+          runtimeMode: "full-access",
+          // Native compaction needs a known native session.
+          resumeCursor: { resume: "550e8400-e29b-41d4-a716-446655440000" },
+        });
+        const iterator = harness.getLastCreateQueryInput()!.prompt[Symbol.asyncIterator]();
+        yield* adapter.sendTurn({
+          threadId: THREAD_ID,
+          input,
+          attachments: [],
+          interactionMode: "plan",
+          trapFastMode: true,
+        });
+        const [commandText] = yield* promptTexts(iterator, 1);
+        assert.equal(commandText, input);
+      }).pipe(
+        Effect.provideService(Random.Random, makeDeterministicRandomService()),
+        Effect.provide(harness.layer),
+      );
+    });
+  }
+
+  it.effect("sends steers without mode blocks", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+      yield* adapter.startSession({ threadId: THREAD_ID, runtimeMode: "full-access" });
+      const iterator = harness.getLastCreateQueryInput()!.prompt[Symbol.asyncIterator]();
+      yield* adapter.sendTurn({
+        threadId: THREAD_ID,
+        input: "Start the work",
+        attachments: [],
+        trapFastMode: true,
+      });
+      yield* adapter.steerTurn({
+        threadId: THREAD_ID,
+        input: "Actually, focus on the tests",
+        attachments: [],
+        trapFastMode: true,
+      });
+      const [, steer] = yield* promptTexts(iterator, 2);
+      assert.equal(steer, "Actually, focus on the tests");
+    }).pipe(
+      Effect.provideService(Random.Random, makeDeterministicRandomService()),
+      Effect.provide(harness.layer),
+    );
+  });
+});
+
+/** JSON-safe view of the SDK query options; callbacks and live handles are dropped. */
+const serializableOptions = (options: ClaudeQueryOptions): Record<string, unknown> => {
+  const kept: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(options)) {
+    if (typeof value === "function") continue;
+    try {
+      kept[key] = JSON.parse(JSON.stringify(value) ?? "null");
+    } catch {
+      // Circular SDK handles (MCP servers, abort controllers) carry no tier, effort or model.
+    }
+  }
+  return kept;
+};
+
+const promptTextOf = (message: SDKUserMessage): string => {
+  const content = message.message.content;
+  if (typeof content === "string") return content;
+  const first = content[0];
+  return first?.type === "text" ? first.text : "";
+};
+
+const withoutPromptText = (message: SDKUserMessage): unknown => {
+  const content = message.message.content;
+  return {
+    ...message,
+    message: {
+      ...message.message,
+      content:
+        typeof content === "string"
+          ? "<text>"
+          : content.map((part) => (part.type === "text" ? { ...part, text: "<text>" } : part)),
+    },
+  };
+};
+
+describe("Claude TrapFast tier, effort and model guard", () => {
+  const OPUS_FAST = {
+    provider: "claudeAgent",
+    model: "claude-opus-4-6",
+    options: { effort: "high", fastMode: true },
+  } as const;
+  const SONNET_MAX = {
+    provider: "claudeAgent",
+    model: "claude-sonnet-4-6",
+    options: { effort: "max" },
+  } as const;
+
+  /** Runs the same session with the mode forced to `mode` on the two mode-on turns. */
+  const runSession = (mode: boolean) => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+      yield* adapter.startSession({
+        threadId: THREAD_ID,
+        provider: "claudeAgent",
+        modelSelection: OPUS_FAST,
+        runtimeMode: "full-access",
+      });
+      const iterator = harness.getLastCreateQueryInput()!.prompt[Symbol.asyncIterator]();
+      yield* adapter.sendTurn({
+        threadId: THREAD_ID,
+        input: "Verify the fix with the focused test",
+        attachments: [],
+        modelSelection: OPUS_FAST,
+        interactionMode: "plan",
+        trapFastMode: mode,
+      });
+      yield* adapter.sendTurn({
+        threadId: THREAD_ID,
+        input: "Run the checks again",
+        attachments: [],
+        modelSelection: SONNET_MAX,
+        interactionMode: "default",
+        trapFastMode: mode,
+      });
+      // Turning the mode off sends the off block; the payload must still match.
+      yield* adapter.sendTurn({
+        threadId: THREAD_ID,
+        input: "Summarize",
+        attachments: [],
+        modelSelection: OPUS_FAST,
+        interactionMode: "default",
+        trapFastMode: false,
+      });
+      const messages: Array<SDKUserMessage> = [];
+      for (let index = 0; index < 3; index += 1) {
+        const next = yield* Effect.promise(() => iterator.next());
+        if (!next.done) messages.push(next.value);
+      }
+      const query = harness.query;
+      return {
+        texts: messages.map(promptTextOf),
+        payload: {
+          options: serializableOptions(harness.getLastCreateQueryInput()!.options),
+          messages: messages.map(withoutPromptText),
+          setModelCalls: [...query.setModelCalls],
+          setPermissionModeCalls: [...query.setPermissionModeCalls],
+          setMaxThinkingTokensCalls: [...query.setMaxThinkingTokensCalls],
+          applyFlagSettingsCalls: [...query.applyFlagSettingsCalls],
+        },
+      };
+    }).pipe(
+      Effect.provideService(Random.Random, makeDeterministicRandomService()),
+      Effect.provide(harness.layer),
+    );
+  };
+
+  it.effect(
+    "sends the same tier, effort, model and permission mode with and without the mode",
+    () =>
+      Effect.gen(function* () {
+        const off = yield* runSession(false);
+        const on = yield* runSession(true);
+
+        // Only the prompt text may differ.
+        assert.deepEqual(on.payload, off.payload);
+        assert.notDeepEqual(on.texts, off.texts);
+        assert.notInclude(off.texts.join("\n"), TRAPFAST_PROMPT_BLOCK_TAG);
+        for (const [index, text] of on.texts.entries()) {
+          assert.include(text, TRAPFAST_PROMPT_BLOCK_TAG);
+          assert.isTrue(text.endsWith(off.texts[index]!));
+        }
+        // The fixture really exercises tier, effort and model writes.
+        assert.equal(off.payload.options.model, "claude-opus-4-6");
+        assert.isNotEmpty(off.payload.setModelCalls);
+        assert.isNotEmpty(off.payload.applyFlagSettingsCalls);
+      }),
+  );
+
+  it("TrapFast verification text never changes tier/effort/model", () => {
+    // Claude reads in-prompt thinking keywords as an effort request, and slash
+    // commands as native commands; the mode text must carry neither.
+    for (const block of [
+      TRAPFAST_MAIN_WITH_WAKE_BLOCK,
+      TRAPFAST_MAIN_WITHOUT_WAKE_BLOCK,
+      TRAPFAST_WORKER_BLOCK,
+      TRAPFAST_COORDINATOR_BLOCK,
+      TRAPFAST_REMINDER_BLOCK,
+      TRAPFAST_OFF_BLOCK,
+    ]) {
+      assert.notMatch(block, /ultrathink|think (?:hard|harder|deeply)|megathink/i);
+      assert.notMatch(block, /^\s*\//m);
+      assert.notMatch(block, /\b(?:fastMode|serviceTier|ultrafastMode|reasoning_effort)\b/);
+    }
+  });
+});

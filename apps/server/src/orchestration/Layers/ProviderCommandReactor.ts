@@ -154,6 +154,7 @@ import {
   PROVIDER_DEBUG_MODE_PROMPT_PREFIX,
   withProviderDebugModePrompt,
 } from "../../provider/debugMode.ts";
+import { TRAPFAST_BLOCK_BYTES } from "../../provider/trapFastMode.ts";
 import {
   activeThreadGoal,
   buildGoalContinuationInput,
@@ -927,6 +928,13 @@ function debugModePromptOverheadChars(
 ): number {
   return interactionMode === "debug" ? PROVIDER_DEBUG_MODE_PROMPT_PREFIX.length + 2 : 0;
 }
+
+// The adapter prefixes the main block (a) once per session and the reminder (d)
+// on every turn, each followed by a blank line. UTF-8 bytes bound the chars.
+const TRAPFAST_PROMPT_OVERHEAD_CHARS =
+  Math.max(TRAPFAST_BLOCK_BYTES.mainWithWake, TRAPFAST_BLOCK_BYTES.mainWithoutWake) +
+  TRAPFAST_BLOCK_BYTES.reminder +
+  4;
 
 function withProviderThreadStatePrompts(input: {
   readonly text: string;
@@ -4107,6 +4115,8 @@ const make = Effect.gen(function* () {
     readonly computerControlGeneration?: number;
     readonly runtimeMode?: RuntimeMode;
     readonly interactionMode?: ProviderInteractionMode;
+    /** Effective value from the turn event; continuations fall back to the thread. */
+    readonly trapFastMode?: boolean;
     readonly dispatchMode?: "queue" | "steer";
     readonly antigravitySteeringSession?: ProviderSession;
     readonly turnKind?: "user" | "goal-continuation";
@@ -4251,7 +4261,11 @@ const make = Effect.gen(function* () {
       .join("\n\n");
     const debugPromptOverheadChars = debugModePromptOverheadChars(input.interactionMode);
     const goalPromptOverheadChars = providerGoalPromptOverheadChars(activeThreadGoal(thread));
-    const providerPromptOverheadChars = debugPromptOverheadChars + goalPromptOverheadChars;
+    const trapFastMode = input.trapFastMode ?? thread.trapFastMode ?? false;
+    // Composed by the adapter after this reactor, so the guards below add it explicitly.
+    const trapFastPromptOverheadChars = trapFastMode ? TRAPFAST_PROMPT_OVERHEAD_CHARS : 0;
+    const providerPromptOverheadChars =
+      debugPromptOverheadChars + goalPromptOverheadChars + trapFastPromptOverheadChars;
     const computerInvocation =
       input.dispatchOrigin === "user" ? parseComputerInvocation(input.messageText) : null;
     // Synara owns this command. Keep it in durable user text for provenance,
@@ -4373,7 +4387,7 @@ const make = Effect.gen(function* () {
       });
       if (
         providerPromptOverheadChars > 0 &&
-        composedSteerInput.length > PROVIDER_SEND_TURN_MAX_INPUT_CHARS
+        composedSteerInput.length + trapFastPromptOverheadChars > PROVIDER_SEND_TURN_MAX_INPUT_CHARS
       ) {
         return yield* new ProviderAdapterValidationError({
           provider: steerProvider,
@@ -4762,7 +4776,9 @@ const make = Effect.gen(function* () {
         interactionMode: input.interactionMode,
         goal: activeThreadGoal(thread),
         text: bootstrapBudgetMessageText,
-      }).length > PROVIDER_SEND_TURN_MAX_INPUT_CHARS
+      }).length +
+        trapFastPromptOverheadChars >
+        PROVIDER_SEND_TURN_MAX_INPUT_CHARS
     ) {
       return yield* new ProviderAdapterValidationError({
         provider: selectedProvider as ProviderKind,
@@ -4993,6 +5009,7 @@ const make = Effect.gen(function* () {
                 0,
                 PROVIDER_SEND_TURN_MAX_INPUT_CHARS -
                   promptWithoutSkills.length -
+                  trapFastPromptOverheadChars -
                   PROVIDER_INPUT_SAFETY_MARGIN_CHARS,
               ),
             })
@@ -5047,6 +5064,7 @@ const make = Effect.gen(function* () {
       ...(providerMentions !== undefined ? { mentions: providerMentions } : {}),
       ...(modelForTurn !== undefined && !antigravitySteer ? { modelSelection: modelForTurn } : {}),
       ...(input.interactionMode !== undefined ? { interactionMode: input.interactionMode } : {}),
+      ...(trapFastMode ? { trapFastMode: true } : {}),
     };
     // Baseline capture may time out, but provider execution must never bypass
     // an Undo that still owns this checkout. Keep the activation wait outside
@@ -6354,6 +6372,9 @@ const make = Effect.gen(function* () {
           ? { reviewTarget: event.payload.reviewTarget }
           : {}),
         interactionMode: event.payload.interactionMode,
+        ...(event.payload.trapFastMode !== undefined
+          ? { trapFastMode: event.payload.trapFastMode }
+          : {}),
         dispatchMode: immediateDispatchMode,
         createdAt: event.payload.createdAt,
       }).pipe(
