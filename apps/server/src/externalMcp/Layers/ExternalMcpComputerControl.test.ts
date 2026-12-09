@@ -32,6 +32,8 @@ import {
 import { ExternalMcpService } from "../Services/ExternalMcpService.ts";
 import { ExternalMcpRepositoryLive } from "./ExternalMcpRepository.ts";
 import { ExternalMcpGatewayLive } from "./ExternalMcpGateway.ts";
+import { ThreadDiagnosticsQueryLive } from "../../diagnostics/Layers/ThreadDiagnosticsQuery.ts";
+import { OrchestrationEventStoreLive } from "../../persistence/Layers/OrchestrationEventStore.ts";
 import { ExternalMcpServiceLive } from "./ExternalMcpService.ts";
 
 const temporaryDirectories: string[] = [];
@@ -275,6 +277,13 @@ describe("external MCP computer control scope", () => {
       Layer.provide(ServerSettingsService.layerTest()),
       Layer.provide(projectionTurnsLayer),
       Layer.provide(operationLayer),
+      Layer.provide(
+        Layer.succeed(ServerSecretStore, {
+          getOrCreateRandom: () => Effect.succeed(new Uint8Array(32).fill(3)),
+        } as never),
+      ),
+      Layer.provide(ThreadDiagnosticsQueryLive.pipe(Layer.provide(SqlitePersistenceMemory))),
+      Layer.provide(OrchestrationEventStoreLive.pipe(Layer.provide(SqlitePersistenceMemory))),
       Layer.provide(configLayer),
     );
     const testLayer = Layer.mergeAll(gatewayLayer, serviceLayer, SqlitePersistenceMemory);

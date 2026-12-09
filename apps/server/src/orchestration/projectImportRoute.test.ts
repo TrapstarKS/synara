@@ -512,6 +512,22 @@ describe("project import routes", () => {
     expect(test.stopRuntimeSession).toHaveBeenCalledTimes(2);
   });
 
+  it("imports one native session by provider id and refuses an unknown id", async () => {
+    const { root } = await workspace();
+    const test = harness({ root, providers: ["codex"] });
+
+    await expect(
+      Effect.runPromise(test.importNativeSession({ provider: "codex", externalId: "missing" })),
+    ).rejects.toThrow("not in the provider's history");
+    const result = await Effect.runPromise(
+      test.importNativeSession({ provider: "codex", externalId: "codex-original" }),
+    );
+
+    expect(result.status).toBe("imported");
+    expect(result.threadId).not.toBeNull();
+    expect(test.threads.map((thread) => thread.id)).toEqual([result.threadId]);
+  });
+
   it("skips a completed source on repeated requests and marks it present in the next preview", async () => {
     const { root } = await workspace();
     const test = harness({ root });

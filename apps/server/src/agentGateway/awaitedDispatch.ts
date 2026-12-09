@@ -16,6 +16,7 @@ import type { ProjectionSnapshotQueryShape } from "../orchestration/Services/Pro
 import { makeThreadAwaitGuard } from "../orchestration/threadAwaitGuard.ts";
 import { makeAwaitRepository, type PinnedWaitScope } from "./awaitRepository.ts";
 import { canonicalJson, stableGatewayDigest } from "./creationUtils.ts";
+import { makeNoticeRepository } from "./noticeRepository.ts";
 import type { PinnedThreadTarget } from "./pinnedThreadResult.ts";
 import { errorText } from "./toolInput.ts";
 import { GatewayToolError } from "./toolRuntime.ts";
@@ -42,6 +43,9 @@ const Pin = Schema.Struct({
   messageId: Schema.NullOr(Schema.String),
 });
 const decodePins = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Array(Pin)));
+// A reservation still unresolved after this long is reported once (HUB-32); the wait stays active.
+const STUCK_RESERVATION_MS = 5 * 60_000;
+
 const decodeTargets = Schema.decodeUnknownEffect(
   Schema.fromJsonString(
     Schema.Array(
@@ -60,6 +64,7 @@ export const makeAwaitedDispatch = (input: {
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const waits = yield* makeAwaitRepository;
+    const notices = yield* makeNoticeRepository;
     const guard = yield* makeThreadAwaitGuard;
     const columns = sql.literal(`dispatch_id AS "dispatchId", kind,
     caller_thread_id AS "callerThreadId", caller_turn_id AS "callerTurnId", request_id AS "requestId",
@@ -363,7 +368,41 @@ export const makeAwaitedDispatch = (input: {
               }),
             ),
           );
+          yield* reportStuck(row).pipe(
+            Effect.catch((error) =>
+              Effect.logWarning("Stuck awaited dispatch notice failed", {
+                dispatchId: row.dispatchId,
+                error,
+              }),
+            ),
+          );
         }
+      });
+
+    // pending() hides a wait while its dispatch is reserved, so a reservation that
+    // never resolves would hide the wait forever. Report it once; never cancel it.
+    const reportStuck = (row: AwaitedDispatchRow) =>
+      Effect.gen(function* () {
+        const ageMs = Date.now() - Date.parse(row.createdAt);
+        if (!(ageMs >= STUCK_RESERVATION_MS)) return;
+        if ((yield* get(row.dispatchId))?.state !== "reserved") return;
+        const minutes = Math.floor(ageMs / 60_000);
+        const threadIds = (yield* decodePins(row.pinsJson)).map((pin) => pin.threadId);
+        const inserted = yield* notices.insert({
+          scope: "wait",
+          scopeId: row.waitId,
+          threadId: row.callerThreadId,
+          kind: "reserved-stuck",
+          dedupeKey: `wait:${row.waitId}:reserved-stuck`,
+          payload: { dispatchId: row.dispatchId, kind: row.kind, threadIds, minutes },
+        });
+        if (inserted)
+          yield* Effect.logWarning("Awaited dispatch reservation is stuck", {
+            waitId: row.waitId,
+            dispatchId: row.dispatchId,
+            kind: row.kind,
+            minutes,
+          });
       });
     return { transaction: sql.withTransaction, reserveCreation, accept, send, repairPending };
   });

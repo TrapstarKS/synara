@@ -195,19 +195,25 @@ const toJournalEntryOption = (
     onSome: (journalRow) => Effect.map(toJournalEntry(journalRow), Option.some),
   });
 
-// Journal actors round-trip as 'agent:<provider>' | 'user:ui' (plan 05 §6.1).
+// Journal actors round-trip as 'agent:<provider>' | 'external:<integrationId>' |
+// 'user:ui' (plan 05 §6.1). The column is TEXT without a CHECK, so no migration.
 const encodeJournalActor = (actor: MindJournalEntry["actor"]): string =>
-  actor.kind === "agent" ? `agent:${actor.provider}` : "user:ui";
+  actor.kind === "agent"
+    ? `agent:${actor.provider}`
+    : actor.kind === "external"
+      ? `external:${actor.integrationId}`
+      : "user:ui";
 
 const decodeMindActor = Schema.decodeUnknownSync(MindJournalEntry.fields.actor);
-// Journal actors round-trip as 'agent:<provider>' | 'user:ui'. Anything else —
-// including an unrecognized provider literal — falls back to the user actor:
-// one hand-edited actor string must not poison a whole journal or revision row.
+// Anything unrecognized — including an unknown provider literal or an empty
+// integration id — falls back to the user actor: one hand-edited actor string
+// must not poison a whole journal or revision row.
 const decodeJournalActor = (actor: string): MindJournalEntry["actor"] => {
-  const candidate =
-    actor === "user:ui" || !actor.startsWith("agent:")
-      ? { kind: "user" }
-      : { kind: "agent", provider: actor.slice("agent:".length) };
+  const candidate = actor.startsWith("agent:")
+    ? { kind: "agent", provider: actor.slice("agent:".length) }
+    : actor.startsWith("external:")
+      ? { kind: "external", integrationId: actor.slice("external:".length) }
+      : { kind: "user" };
   try {
     return decodeMindActor(candidate);
   } catch {

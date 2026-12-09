@@ -21,8 +21,17 @@ import { adminAddress } from "./lib/admin.mjs";
 import { acquireProcessLock } from "./lib/process-lock.mjs";
 import {
   hostCookieName,
+  bridgeCookieName,
   hostUrl,
+  addTombstone,
+  clearTombstone,
+  findTombstone,
+  dropMaintenanceGrants,
+  grantMaintenance,
+  maintenanceGrantFor,
+  mayAutoPair,
   pairWithPeer,
+  parseStateKey,
   pairWithTailnetPeer,
   peerEvent,
   safeTarget,
@@ -42,6 +51,22 @@ import { readVpsConnection } from "./lib/vps-connection.mjs";
 import { startVpsTunnel } from "./lib/vps-tunnel.mjs";
 
 const root = dirname(fileURLToPath(import.meta.url));
+// The desktop app sends the state key as the first stdin line: never env or argv.
+function readStateKey() {
+  if (process.env.SYNARA_MOBILE_STATE_KEY_STDIN !== "1") return undefined;
+  return new Promise((done) => {
+    let line = "";
+    const finish = () => {
+      process.stdin.off("data", onData).off("end", finish).pause();
+      done(parseStateKey(line.split("\n")[0]));
+    };
+    const onData = (chunk) => {
+      line += chunk;
+      if (line.includes("\n") || line.length > 256) finish();
+    };
+    process.stdin.setEncoding("utf8").on("data", onData).on("end", finish);
+  });
+}
 const hub = readHubOptions();
 const directory = resolve(process.env.SYNARA_MOBILE_HOME ?? join(homedir(), ".synara-mobile"));
 const vpsConnection = hub.enabled ? null : readVpsConnection(directory);
@@ -73,7 +98,7 @@ if (
 ) {
   throw new Error("SYNARA_MOBILE_ORIGIN must be an HTTPS origin");
 }
-const store = openStore(directory);
+const store = openStore(directory, { key: await readStateKey() });
 const lock = join(directory, "server.lock");
 const processLock = acquireProcessLock(lock, { entryPath: fileURLToPath(import.meta.url) });
 process.on("exit", processLock.release);
@@ -137,6 +162,7 @@ const stopMonitor = hub.enabled
         for (const client of eventClients)
           if (client.readyState === WebSocket.OPEN) client.send(message);
       },
+      onSeen: (threadId) => push.close(threadId),
       onStatus: (status) => {
         monitor = status;
       },
@@ -179,6 +205,22 @@ function secureHeaders(headers) {
     "content-security-policy": upstream ? [upstream, htmlPolicy].flat() : htmlPolicy,
     "x-content-type-options": "nosniff",
   };
+}
+
+// A computer pairing gets a second, bridge-only session (`kind: peer`) next to
+// the phone session it proxies with, so the bridge never holds the phone's power.
+function bridgeCookie(fields = {}) {
+  const token = secret();
+  state.devices.push({
+    id: randomUUID(),
+    tokenHash: hash(token),
+    kind: "peer",
+    name: "Bridge",
+    expiresAt: Date.now() + 90 * 86400_000,
+    preferences: { ...defaults },
+    ...fields,
+  });
+  return `${bridgeCookieName}=${token}; Path=/mobile/peer; HttpOnly; Secure; SameSite=Strict; Max-Age=${90 * 86400}`;
 }
 function json(res, status, value, headers = {}) {
   res.writeHead(status, {
@@ -303,7 +345,12 @@ function proxyHeaders(req, target) {
   if (headers.cookie)
     headers.cookie = headers.cookie
       .split(";")
-      .filter((s) => ![cookieName, hostCookieName].some((name) => s.trim().startsWith(name + "=")))
+      .filter(
+        (s) =>
+          ![cookieName, hostCookieName, bridgeCookieName].some((name) =>
+            s.trim().startsWith(name + "="),
+          ),
+      )
       .join(";");
   delete headers.forwarded;
   for (const key of Object.keys(headers))
@@ -362,6 +409,73 @@ function hubPeerRefusal(req, upgrade = false) {
   const route = hubPeerRoute(req.url, req.method);
   if (!route || (upgrade && route.name !== "ws")) return 404;
   return hubRouteLimited(hubClientAddress(req, hub.trustedProxyHops), route) ? 429 : 0;
+}
+const threadStates = new Set(["running", "interrupted", "completed", "error"]);
+const peerText = (value, max) =>
+  typeof value === "string" && value.length > 0 ? value.slice(0, max) : null;
+/** A peer's own thread metadata, fetched with this hub's device session (never a bridge credential). */
+async function peerThreads(peer) {
+  const target = peerUrl(peer, "/mobile/api/threads?scope=local");
+  return new Promise((resolve, reject) => {
+    const request = (target.protocol === "https:" ? https : http).request(
+      target,
+      {
+        headers: {
+          host: new URL(peer.origin).host,
+          origin: peer.origin,
+          accept: "application/json",
+          cookie: `${cookieName}=${peer.token}`,
+        },
+        timeout: 5000,
+      },
+      (response) => {
+        if (response.statusCode !== 200) {
+          response.resume();
+          reject(new Error(`HTTP ${response.statusCode}`));
+          return;
+        }
+        let bytes = 0;
+        const chunks = [];
+        response.on("data", (chunk) => {
+          bytes += chunk.length;
+          if (bytes > 2 * 1024 * 1024) request.destroy(new Error("Peer response too large"));
+          else chunks.push(chunk);
+        });
+        response.on("end", () => {
+          try {
+            const { threads } = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+            if (!Array.isArray(threads)) throw new Error("Invalid peer threads");
+            // Peer output is untrusted: keep typed, bounded metadata only.
+            resolve(
+              threads
+                .slice(0, 2000)
+                .filter(
+                  (thread) =>
+                    peerText(thread?.id, 512) === thread?.id &&
+                    Number.isFinite(Date.parse(thread.updatedAt)),
+                )
+                .map((thread) => ({
+                  id: thread.id,
+                  title: peerText(thread.title, 160) ?? "",
+                  projectId: peerText(thread.projectId, 512),
+                  project: peerText(thread.project, 160),
+                  state: threadStates.has(thread.state) ? thread.state : null,
+                  approval: thread.approval === true,
+                  input: thread.input === true,
+                  updatedAt: String(thread.updatedAt).slice(0, 64),
+                })),
+            );
+          } catch (error) {
+            reject(error);
+          }
+        });
+        response.on("error", reject);
+      },
+    );
+    request.on("timeout", () => request.destroy(new Error("Peer timed out")));
+    request.on("error", reject);
+    request.end();
+  });
 }
 const hostedMcpPath = "/mcp/external";
 const hostedMcpBodyLimit = 1024 * 1024;
@@ -735,7 +849,9 @@ const server = http.createServer(async (req, res) => {
       ) {
         return json(res, 401, { error: "Link expirado ou já usado. Gere outro link no Mac." });
       }
-      if (state.devices.length >= 32)
+      // A computer asks for a bridge session too; it takes a second slot.
+      const bridge = input.bridge === true;
+      if (state.devices.length + (bridge ? 2 : 1) > 32)
         return json(res, 409, { error: "Limite de aparelhos atingido." });
       const token = secret();
       const device = {
@@ -747,9 +863,10 @@ const server = http.createServer(async (req, res) => {
         preferences: { ...defaults },
       };
       state.devices.push(device);
+      const cookies = [cookie(token), ...(bridge ? [bridgeCookie({ phoneId: device.id })] : [])];
       if (!desktopTicket) delete state.pairing;
       save();
-      return json(res, 200, { ok: true }, { "Set-Cookie": cookie(token) });
+      return json(res, 200, { ok: true }, { "Set-Cookie": cookies });
     }
     if (url.pathname === "/mobile/api/peer-verify" && req.method === "POST") {
       const { nonce } = await body(req);
@@ -773,6 +890,9 @@ const server = http.createServer(async (req, res) => {
         input.nonce.length > 128
       )
         return json(res, 403, { error: "Not a computer of this Tailscale owner." });
+      // Declined or removed here: only the owner pairs it again, by hand (S7).
+      if (findTombstone(state.tombstones, requestingHub.origin))
+        return json(res, 403, { error: "This computer was removed. Pair it with an owner code." });
       const verified = await fetch(new URL("/mobile/api/peer-verify", requestingHub.origin), {
         method: "POST",
         headers: { "Content-Type": "application/json", Origin: requestingHub.origin },
@@ -781,21 +901,84 @@ const server = http.createServer(async (req, res) => {
         signal: AbortSignal.timeout(10_000),
       });
       if (!verified.ok) return json(res, 403, { error: "Hub did not confirm the request." });
-      const token = secret();
-      state.devices = state.devices.filter((entry) => entry.hubOrigin !== requestingHub.origin);
-      state.devices.push({
+      // A tailnet computer only asks; the owner accepts it here (D2). No token yet.
+      const now = Date.now();
+      const requests = (state.pendingPeers ?? []).filter((entry) => entry.expiresAt > now);
+      if (requests.some((entry) => entry.hubOrigin === requestingHub.origin && entry.acceptedAt)) {
+        // The owner accepted: this verified retry redeems it once, so no
+        // credential ever waits in state.json for delivery.
+        const devices = state.devices.filter((entry) => entry.hubOrigin !== requestingHub.origin);
+        if (devices.length + 2 > 32) return json(res, 409, { error: "Device limit reached." });
+        state.devices = devices;
+        state.pendingPeers = requests.filter((entry) => entry.hubOrigin !== requestingHub.origin);
+        const token = secret();
+        const phoneId = randomUUID();
+        // The phone session the hub proxies with; the bridge session is `kind: peer`.
+        const bridge = bridgeCookie({ hubOrigin: requestingHub.origin, phoneId });
+        state.devices.push({
+          id: phoneId,
+          tokenHash: hash(token),
+          kind: "phone",
+          name: String(input.name || "Hub").slice(0, 80),
+          hubOrigin: requestingHub.origin,
+          expiresAt: now + 90 * 86400_000,
+          preferences: { ...defaults },
+        });
+        save();
+        return json(res, 200, { ok: true }, { "Set-Cookie": [cookie(token), bridge] });
+      }
+      state.pendingPeers = requests.filter((entry) => entry.hubOrigin !== requestingHub.origin);
+      if (state.pendingPeers.length >= 8)
+        return json(res, 429, { error: "Too many pending pairing requests." });
+      state.pendingPeers.push({
         id: randomUUID(),
-        tokenHash: hash(token),
-        kind: "peer",
-        name: String(input.name || "Hub").slice(0, 80),
         hubOrigin: requestingHub.origin,
-        expiresAt: Date.now() + 90 * 86400_000,
-        preferences: { ...defaults },
+        name: String(input.name || "Hub").slice(0, 80),
+        requestedAt: now,
+        // Matches the requester's discovery backoff, so an online hub keeps it fresh.
+        expiresAt: now + 10 * 60_000,
       });
       save();
-      return json(res, 200, { ok: true }, { "Set-Cookie": cookie(token) });
+      return json(res, 202, { pending: true });
+    }
+    // A computer removing this one revokes both of its sessions here (S7).
+    // Only the bridge credential may ask; a phone session cannot.
+    if (url.pathname === "/mobile/api/peer/self-revoke" && req.method === "POST") {
+      const token = readCookie(req, bridgeCookieName);
+      const bridge =
+        token &&
+        state.devices.find(
+          (entry) =>
+            entry.kind === "peer" &&
+            entry.tokenHash === hash(token) &&
+            entry.expiresAt > Date.now(),
+        );
+      if (!bridge) return json(res, 401, { error: "Unknown bridge credential" });
+      revokeDevices(new Set([bridge.id, bridge.phoneId]), "Computer removed");
+      return json(res, 200, { ok: true });
     }
     const device = deviceFor(req);
+    if (url.pathname === "/mobile/api/threads" && req.method === "GET") {
+      if (!device) return json(res, 401, { error: "Pair this device first." });
+      const local = hub.enabled ? [] : (stopMonitor.threads?.() ?? []);
+      // A peer answers with its own threads only, so hubs never fan out recursively.
+      if (url.searchParams.get("scope") === "local") return json(res, 200, { threads: local });
+      const tag = (computer, threads) =>
+        threads.map((thread) => ({
+          ...thread,
+          computerId: computer.id,
+          computer: computer.name,
+          url: hostUrl(computer.id, `/${encodeURIComponent(thread.id)}`),
+        }));
+      const remote = await Promise.all(
+        state.peers
+          .filter((peer) => peerLinks.get(peer.id)?.online)
+          .map(async (peer) => tag(peer, await peerThreads(peer).catch(() => []))),
+      );
+      const threads = [...tag({ id: "local", name: localName }, local), ...remote.flat()];
+      threads.sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+      return json(res, 200, { threads });
+    }
     if (url.pathname === "/mobile/api/status" && req.method === "GET") {
       const connection = {
         hub: hub.enabled,
@@ -945,7 +1128,15 @@ server.on("upgrade", async (req, socket, head) => {
     !device ||
     !(events || req.url.startsWith("/ws"))
   ) {
-    socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+    // An expired session answers 401 with its reason, so a computer waits for
+    // its owner to renew instead of treating it as a revocation (D15).
+    const token = !device && readCookie(req, cookieName);
+    const expired = token && state.devices.some((entry) => entry.tokenHash === hash(token));
+    socket.end(
+      expired
+        ? 'HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: 20\r\nConnection: close\r\n\r\n{"reason":"expired"}'
+        : "HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n",
+    );
     return;
   }
   if (events) {
@@ -1099,7 +1290,8 @@ function watchPeer(peer) {
       clearInterval(ping);
       if (link.ws !== ws) return;
       link.online = false;
-      if (link.stopped || link.timer) return;
+      // An expired session only comes back through its owner (D15).
+      if (link.stopped || link.expired || link.timer) return;
       link.timer = setTimeout(() => {
         link.timer = undefined;
         connect();
@@ -1111,6 +1303,7 @@ function watchPeer(peer) {
         return;
       }
       link.online = true;
+      link.lastSeenAt = Date.now();
       link.unauthorized = false;
       delete link.error;
       ping = setInterval(() => {
@@ -1126,21 +1319,35 @@ function watchPeer(peer) {
     });
     ws.on("pong", () => {
       alive = true;
+      link.lastSeenAt = Date.now();
     });
     ws.on("message", (data) => {
       const event = peerEvent(peer, String(data));
       if (event) push.enqueue(event);
     });
     ws.on("unexpected-response", (request, response) => {
-      link.unauthorized = [401, 403].includes(response.statusCode);
-      link.error = link.unauthorized
-        ? "Pareie este computador de novo."
-        : [502, 503, 504].includes(response.statusCode)
-          ? "Conexão remota interrompida. Reconectando automaticamente…"
-          : `HTTP ${response.statusCode}`;
-      response.resume();
-      request.destroy();
-      retry();
+      let raw = "";
+      response.setEncoding("utf8");
+      response.on("data", (chunk) => (raw = (raw + chunk).slice(0, 512)));
+      response.once("close", () => {
+        let reason;
+        try {
+          reason = JSON.parse(raw).reason;
+        } catch {}
+        link.unauthorized = [401, 403].includes(response.statusCode);
+        // The issuer says so, or our copy of the term has run out on an issuer
+        // that no longer keeps the session.
+        link.expired = link.unauthorized && (reason === "expired" || peer.expiresAt <= Date.now());
+        link.error = link.expired
+          ? "Sessão vencida. Renove o pareamento deste computador."
+          : link.unauthorized
+            ? "Pareie este computador de novo."
+            : [502, 503, 504].includes(response.statusCode)
+              ? "Conexão remota interrompida. Reconectando automaticamente…"
+              : `HTTP ${response.statusCode}`;
+        request.destroy();
+        retry();
+      });
     });
     ws.on("error", retry);
     ws.on("close", retry);
@@ -1155,10 +1362,18 @@ function upsertPeer(paired) {
     ? Object.assign(existing, {
         name: paired.name,
         token: paired.token,
+        bridgeToken: paired.bridgeToken,
         os: paired.os ?? existing.os,
       })
     : paired;
   if (!existing) state.peers.push(peer);
+  // Our copy of the issuer's 90-day term (D15); renewing is the owner's call.
+  peer.expiresAt = Date.now() + 90 * 86400_000;
+  delete peer.renew;
+  // Pairing by hand lifts the tombstone; sessions it still owed a revoke go now.
+  const tombstone = findTombstone(state.tombstones, peer.origin);
+  if (tombstone?.bridgeToken) void selfRevoke(tombstone);
+  state.tombstones = clearTombstone(state.tombstones, peer.origin);
   save();
   watchPeer(peer);
   return peer;
@@ -1196,7 +1411,9 @@ async function discoverPeers() {
         known.os = computer.os;
         save();
       }
-      if (known && !peerLinks.get(known.id)?.unauthorized) continue;
+      // Never a known computer (even one that answered 401/403 or expired) or
+      // a tombstone, unless its owner asked to renew it here.
+      if (!mayAutoPair(origin, state) && !known?.renew) continue;
       if ((discoveryBackoff.get(origin) ?? 0) > Date.now()) continue;
       discoveryBackoff.set(origin, Date.now() + 10 * 60_000);
       const nonce = secret();
@@ -1204,6 +1421,8 @@ async function discoverPeers() {
       try {
         const paired = await pairWithTailnetPeer(origin, publicUrl.origin, nonce, computer.name);
         if (stopping) return;
+        // Waiting for that owner's approval: ask again only after the backoff.
+        if (paired.pending) continue;
         upsertPeer({ ...paired, os: computer.os });
         discoveryBackoff.delete(origin);
       } catch {
@@ -1215,6 +1434,43 @@ async function discoverPeers() {
   } finally {
     discovering = false;
   }
+}
+function revokeDevices(ids, reason) {
+  state.devices = state.devices.filter((device) => !ids.has(device.id));
+  state.outbox = state.outbox.filter((item) => !ids.has(item.deviceId));
+  save();
+  for (const id of ids) for (const ws of sockets.get(id) ?? []) ws.close(1008, reason);
+}
+// Asks the peer to drop both sessions it issued to this computer.
+function selfRevoke(peer) {
+  return new Promise((resolve) => {
+    let url;
+    try {
+      url = peerUrl(peer, "/mobile/api/peer/self-revoke");
+    } catch {
+      return resolve(0);
+    }
+    const request = (url.protocol === "https:" ? https : http).request(
+      url,
+      {
+        method: "POST",
+        timeout: 8_000,
+        headers: {
+          Host: new URL(peer.origin).host,
+          Origin: peer.origin,
+          Cookie: `${bridgeCookieName}=${peer.bridgeToken}`,
+          "Content-Length": 0,
+        },
+      },
+      (response) => {
+        response.resume();
+        resolve(response.statusCode);
+      },
+    );
+    request.on("timeout", () => request.destroy());
+    request.on("error", () => resolve(0));
+    request.end();
+  });
 }
 function stopPeer(id) {
   for (const socket of peerSockets.get(id) ?? []) socket.close(1008, "Computer disconnected");
@@ -1229,6 +1485,24 @@ function stopPeer(id) {
   peerLinks.delete(id);
 }
 for (const peer of state.peers) watchPeer(peer);
+let retryingRevocations = false;
+// A computer removed while offline revokes our sessions once it is back. 401
+// means the sessions are already gone (revoked or expired there).
+async function retryRevocations() {
+  if (retryingRevocations || stopping) return;
+  retryingRevocations = true;
+  try {
+    for (const tombstone of state.tombstones ?? []) {
+      if (!tombstone.bridgeToken) continue;
+      if (![200, 401].includes(await selfRevoke(tombstone)) || stopping) continue;
+      delete tombstone.bridgeToken;
+      save();
+    }
+  } finally {
+    retryingRevocations = false;
+  }
+}
+const revocationTimer = setInterval(() => void retryRevocations(), 60_000);
 // Discovery only makes sense on a real tailnet name, never in local fixtures.
 const discoveryTimer =
   !hub.enabled && !vpsConnection && publicUrl.hostname.endsWith(".ts.net")
@@ -1312,19 +1586,19 @@ const admin = http.createServer(async (req, res) => {
     }
     if (req.method === "GET" && req.url === "/devices")
       return json(res, 200, {
-        devices: state.devices.map(({ id, name, expiresAt, subscription }) => ({
+        devices: state.devices.map(({ id, kind, name, phoneId, expiresAt, subscription }) => ({
           id,
-          name,
+          kind: kind ?? "phone",
+          // A bridge session is named after the computer's phone session.
+          name: (phoneId && state.devices.find((entry) => entry.id === phoneId)?.name) || name,
           expiresAt,
           push: Boolean(subscription),
+          ...(kind === "peer" ? { maintenanceGrant: maintenanceGrantFor(state.devices, id) } : {}),
         })),
       });
     if (req.method === "POST" && req.url === "/revoke") {
       const { id } = await body(req);
-      state.devices = state.devices.filter((device) => device.id !== id);
-      state.outbox = state.outbox.filter((item) => item.deviceId !== id);
-      save();
-      for (const ws of sockets.get(id) ?? []) ws.close(1008, "Device revoked");
+      revokeDevices(new Set([id]), "Device revoked");
       return json(res, 200, { ok: true });
     }
     const rename = { "/peers/rename": ["peers", 40], "/devices/rename": ["devices", 80] }[req.url];
@@ -1341,15 +1615,55 @@ const admin = http.createServer(async (req, res) => {
       save();
       return json(res, 200, { id, name: label });
     }
+    // "May update this machine" (D-110): granted only here, on the target, by
+    // the owner (CLI, or the local backend for the owner's phone). The public
+    // server has no route to it, so a peer never grants itself.
+    if (req.method === "GET" && req.url.startsWith("/maintenance-grant?")) {
+      const id = new URL(req.url, "http://admin").searchParams.get("id");
+      const grant = maintenanceGrantFor(state.devices, id);
+      return json(res, 200, { granted: Boolean(grant), grant });
+    }
+    if (
+      req.method === "POST" &&
+      (req.url === "/maintenance-grant/grant" || req.url === "/maintenance-grant/revoke")
+    ) {
+      const { id, grantedBy } = await body(req);
+      const device = state.devices.find(
+        (entry) => entry.id === id && entry.kind === "peer" && entry.expiresAt > Date.now(),
+      );
+      if (!device) return json(res, 404, { error: "Unknown computer session" });
+      if (req.url.endsWith("/revoke")) delete device.maintenanceGrant;
+      else grantMaintenance(device, grantedBy);
+      save();
+      return json(res, 200, { ok: true, grant: device.maintenanceGrant ?? null });
+    }
     if (req.method === "GET" && req.url === "/peers")
       return json(res, 200, {
-        peers: state.peers.map(({ id, name, origin }) => ({
+        peers: state.peers.map(({ id, name, origin, os }) => ({
           id,
           name,
           origin,
+          os: os ?? null,
+          route: hub.enabled ? "hub" : "tailnet",
           online: Boolean(peerLinks.get(id)?.online),
+          expired: Boolean(peerLinks.get(id)?.expired),
+          lastSeenAt: peerLinks.get(id)?.lastSeenAt ?? null,
         })),
       });
+    // The owner renews an expired computer: discovery asks it again, and that
+    // computer's owner must accept the pending request (DEV-04).
+    if (req.method === "POST" && req.url === "/peers/renew") {
+      const { id } = await body(req);
+      const peer = state.peers.find((entry) => entry.id === id);
+      if (!peer) return json(res, 404, { error: "Unknown computer" });
+      if (!discoveryTimer)
+        return json(res, 409, { error: "Pair this computer again with an owner code." });
+      peer.renew = true;
+      discoveryBackoff.delete(peer.origin);
+      save();
+      void discoverPeers();
+      return json(res, 202, { pending: true });
+    }
     if (req.method === "POST" && req.url === "/peers") {
       const input = await body(req);
       const paired = await pairWithPeer(
@@ -1361,12 +1675,61 @@ const admin = http.createServer(async (req, res) => {
       const peer = upsertPeer(paired);
       return json(res, 200, { id: peer.id, name: peer.name, origin: peer.origin });
     }
-    if (req.method === "POST" && req.url === "/peers/remove") {
+    if (req.method === "GET" && req.url === "/peer-requests")
+      return json(res, 200, {
+        requests: (state.pendingPeers ?? [])
+          .filter((entry) => entry.expiresAt > Date.now())
+          .map(({ id, name, hubOrigin, requestedAt, expiresAt, acceptedAt }) => ({
+            id,
+            name,
+            origin: hubOrigin,
+            requestedAt,
+            expiresAt,
+            accepted: Boolean(acceptedAt),
+          })),
+      });
+    if (
+      req.method === "POST" &&
+      (req.url === "/peer-requests/accept" || req.url === "/peer-requests/decline")
+    ) {
       const { id } = await body(req);
-      stopPeer(id);
-      state.peers = state.peers.filter((peer) => peer.id !== id);
+      const request = (state.pendingPeers ?? []).find(
+        (entry) => entry.id === id && entry.expiresAt > Date.now(),
+      );
+      if (!request) return json(res, 404, { error: "Unknown or expired pairing request" });
+      if (req.url === "/peer-requests/decline") {
+        state.pendingPeers = state.pendingPeers.filter((entry) => entry !== request);
+        state.tombstones = addTombstone(state.tombstones, request.hubOrigin, {
+          reason: "declined",
+        });
+        dropMaintenanceGrants(state.devices, request.hubOrigin);
+      } else {
+        state.tombstones = clearTombstone(state.tombstones, request.hubOrigin);
+        // The computer collects its credentials on its next verified request,
+        // which its discovery backoff sends within ten minutes.
+        request.acceptedAt = Date.now();
+        request.expiresAt = request.acceptedAt + 60 * 60_000;
+      }
       save();
       return json(res, 200, { ok: true });
+    }
+    if (req.method === "POST" && req.url === "/peers/remove") {
+      const { id } = await body(req);
+      const peer = state.peers.find((entry) => entry.id === id);
+      stopPeer(id);
+      const revoked = Boolean(peer?.bridgeToken) && (await selfRevoke(peer)) === 200;
+      state.peers = state.peers.filter((entry) => entry.id !== id);
+      if (peer) {
+        // An unreachable computer keeps the bridge credential here until
+        // retryRevocations reaches it.
+        state.tombstones = addTombstone(state.tombstones, peer.origin, {
+          reason: "removed",
+          ...(peer.bridgeToken && !revoked ? { bridgeToken: peer.bridgeToken } : {}),
+        });
+        dropMaintenanceGrants(state.devices, peer.origin);
+      }
+      save();
+      return json(res, 200, { ok: true, revoked });
     }
     return json(res, 404, { error: "Unknown command" });
   } catch (error) {
@@ -1381,6 +1744,7 @@ function shutdown() {
   stopping = true;
   clearInterval(expiryTimer);
   clearInterval(discoveryTimer);
+  clearInterval(revocationTimer);
   clearInterval(tailnetOriginTimer);
   stopMonitor();
   stopVpsTunnel();
@@ -1394,6 +1758,8 @@ function shutdown() {
 process.on("SIGTERM", shutdown);
 // When the desktop app owns this process, its exit closes our stdin.
 if (process.env.SYNARA_MOBILE_PARENT_STDIN === "1") {
+  // Reading the state key may already have seen the parent close stdin.
+  if (process.stdin.readableEnded) shutdown();
   process.stdin.on("end", shutdown);
   process.stdin.resume();
 }

@@ -266,6 +266,7 @@ contextBridge.exposeInMainWorld("desktopBridge", {
     setPreference: (enabled) => ipcRenderer.invoke(IPC.customTitleBarSetPreference, enabled),
     relaunch: () => ipcRenderer.invoke(IPC.customTitleBarRelaunch),
   },
+  setBackgroundUpdateMode: (mode) => ipcRenderer.invoke(IPC.setBackgroundUpdateMode, mode),
   keepAwake: {
     getState: () => ipcRenderer.invoke(IPC.keepAwake.getState),
     setEnabled: (enabled) => ipcRenderer.invoke(IPC.keepAwake.setEnabled, enabled),
@@ -390,6 +391,7 @@ contextBridge.exposeInMainWorld("desktopBridge", {
     isSupported: () => ipcRenderer.invoke(IPC.notificationsIsSupported),
     show: (input) => ipcRenderer.invoke(IPC.notificationsShow, input),
     setPendingCount: (count) => ipcRenderer.send(IPC.notificationsSetPendingCount, count),
+    dismissThread: (threadId) => ipcRenderer.send(IPC.notificationsDismissThread, threadId),
   },
   appSnap: {
     captureCurrentApp: (requestId) => ipcRenderer.invoke(IPC.appSnap.captureCurrentApp, requestId),

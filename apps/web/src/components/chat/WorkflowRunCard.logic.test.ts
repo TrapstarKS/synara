@@ -248,6 +248,47 @@ describe("deriveWorkflowRunState", () => {
     expect(state?.agents[0]?.modelLabel).toBe("Custom Fast Model");
   });
 
+  describe("member row effort precedence", () => {
+    const plannedStart = workflowStarted({
+      workflowAgentPlans: { "Research prior art": { effort: "low" } },
+    });
+    const member = agentStarted({ toolUseId: "tool-1", subagentType: null });
+    const threadRef = new Map([
+      ["tool-1", { threadId: "subagent:thread-1:tool-1", model: "opus", effort: "medium" }],
+    ]);
+
+    it("uses the transcript effort over the thread and plan", () => {
+      const state = deriveWorkflowRunState({
+        activities: [
+          plannedStart,
+          member,
+          workflowLiveAgents({
+            id: "live-1",
+            createdAt: "2026-07-14T00:00:10.000Z",
+            agents: [
+              { agentId: "a1", label: "Research prior art", state: "running", effort: "high" },
+            ],
+          }),
+        ],
+        subagentThreadsByToolUseId: threadRef,
+      });
+      expect(state?.agents[0]?.effortLabel).toBe("high");
+    });
+
+    it("uses the child thread effort without a transcript", () => {
+      const state = deriveWorkflowRunState({
+        activities: [plannedStart, member],
+        subagentThreadsByToolUseId: threadRef,
+      });
+      expect(state?.agents[0]?.effortLabel).toBe("medium");
+    });
+
+    it("falls back to the planned effort, never the parent's", () => {
+      const state = deriveWorkflowRunState({ activities: [plannedStart, member] });
+      expect(state?.agents[0]?.effortLabel).toBe("low");
+    });
+  });
+
   it("drops Task-tool subagent members that already render in the strip", () => {
     const state = deriveWorkflowRunState({
       activities: [workflowStarted(), agentStarted({ toolUseId: "tool-1" })],

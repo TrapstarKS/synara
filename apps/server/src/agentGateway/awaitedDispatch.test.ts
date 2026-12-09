@@ -245,6 +245,33 @@ it.layer(persistence)("awaited dispatch reservation and repair", (it) => {
       }),
   );
 
+  it.effect("a reserved awaited send does not hide its wait forever", () =>
+    Effect.gen(function* () {
+      const h = yield* harness("stuck-send");
+      h.setBehavior("offline");
+      yield* h.send("stuck").pipe(Effect.flip);
+      const wait = (yield* h.waits.getByScope(h.scope.callerThreadId, h.scope.callerTurnId))!;
+      yield* h.service.repairPending();
+      yield* h.service.repairPending();
+      const notices = yield* h.operations.notices.listPending(h.callerId);
+      expect(notices).toHaveLength(1);
+      expect(notices[0]).toMatchObject({
+        scope: "wait",
+        scopeId: wait.waitId,
+        kind: "reserved-stuck",
+        dedupeKey: `wait:${wait.waitId}:reserved-stuck`,
+      });
+      expect(JSON.parse(notices[0]!.payloadJson)).toMatchObject({
+        kind: "send",
+        threadIds: [h.targetId],
+      });
+      expect((yield* h.waits.getById(wait.waitId))?.state).toBe("waiting");
+      const row = (yield* h.sql<{ state: string }>`SELECT state
+        FROM agent_gateway_awaited_dispatches WHERE wait_id = ${wait.waitId}`)[0];
+      expect(row?.state).toBe("reserved");
+    }),
+  );
+
   for (const change of ["cancelled", "permissions"] as const) {
     it.effect(`does not dispatch reserved work after ${change} changed`, () =>
       Effect.gen(function* () {

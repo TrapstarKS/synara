@@ -3,6 +3,7 @@ import { Schema } from "effect";
 
 import {
   COMPOSER_PREDICTION_MAX_CHARS,
+  ServerConfig,
   ServerGenerateComposerPredictionResult,
   ServerGetEnvironmentResult,
   ServerProviderStatus,
@@ -10,6 +11,27 @@ import {
 
 const decodeServerProviderStatus = Schema.decodeUnknownSync(ServerProviderStatus);
 const decodeServerEnvironment = Schema.decodeUnknownSync(ServerGetEnvironmentResult);
+const decodeServerConfig = Schema.decodeUnknownSync(ServerConfig);
+
+describe("ServerConfig trapFastMode capability", () => {
+  const legacyConfig = {
+    cwd: "/repo",
+    worktreesDir: "/repo/.worktrees",
+    keybindingsConfigPath: "/repo/keybindings.json",
+    keybindings: [],
+    issues: [],
+    providers: [],
+    availableEditors: [],
+  };
+
+  it("decodes false when an older server omits the capability", () => {
+    expect(decodeServerConfig(legacyConfig).trapFastMode).toBe(false);
+  });
+
+  it("keeps the capability a newer server announces", () => {
+    expect(decodeServerConfig({ ...legacyConfig, trapFastMode: true }).trapFastMode).toBe(true);
+  });
+});
 
 describe("ServerProviderStatus", () => {
   it("promotes legacy provider-only snapshots to the default provider instance", () => {
@@ -42,6 +64,24 @@ describe("ServerProviderStatus", () => {
     expect(parsed.driver).toBe("claudeAgent");
     expect(parsed.instanceId).toBe("claude_work");
     expect(parsed.displayName).toBe("Claude Work");
+  });
+});
+
+describe("ServerConfig", () => {
+  it("reads the orchestra mode capability from older and newer servers", () => {
+    const decodeServerConfig = Schema.decodeUnknownSync(ServerConfig);
+    const config = {
+      cwd: "/repo",
+      worktreesDir: "/repo/.worktrees",
+      keybindingsConfigPath: "/home/.synara/keybindings.json",
+      keybindings: [],
+      issues: [],
+      providers: [],
+      availableEditors: [],
+    };
+
+    expect(decodeServerConfig(config).orchestraMode).toBeUndefined();
+    expect(decodeServerConfig({ ...config, orchestraMode: true }).orchestraMode).toBe(true);
   });
 });
 

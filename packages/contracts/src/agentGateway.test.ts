@@ -117,6 +117,19 @@ describe("agent gateway contracts", () => {
     assert.equal(decoded.threads[0]?.baseRef, "0123456789abcdef");
   });
 
+  it("create spec accepts trapFastMode", () => {
+    const decoded = decodeCreate({
+      requestId: "fast",
+      threads: [thread, { ...thread, trapFastMode: true }, { ...thread, trapFastMode: false }],
+    });
+    assert.isUndefined(decoded.threads[0]?.trapFastMode);
+    assert.isTrue(decoded.threads[1]?.trapFastMode);
+    assert.isFalse(decoded.threads[2]?.trapFastMode);
+    assert.throws(() =>
+      decodeCreate({ requestId: "fast-bad", threads: [{ ...thread, trapFastMode: "yes" }] }),
+    );
+  });
+
   it("decodes provider-specific model options without folding them into the slug", () => {
     const decoded = decodeCreate({ requestId: "terra-low", threads: [thread] });
     assert.deepEqual(decoded.threads[0]?.target, {

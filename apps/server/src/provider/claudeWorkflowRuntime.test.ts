@@ -9,9 +9,12 @@ import { Effect, FileSystem } from "effect";
 import {
   applyClaudeWorkflowAgentTranscriptLines,
   applyClaudeWorkflowJournalLines,
+  claudeSubagentTranscriptPath,
   claudeWorkflowRuntimeSnapshots,
+  collectClaudeAgentTranscript,
   collectClaudeWorkflowRuntime,
   MAX_CLAUDE_WORKFLOW_FILE_BYTES,
+  makeClaudeWorkflowAgentAccum,
   makeClaudeWorkflowRuntimeState,
   readClaudeWorkflowOutputText,
   type ClaudeWorkflowAgentAccum,
@@ -200,19 +203,69 @@ describe("claudeWorkflowRuntimeSnapshots", () => {
   });
 });
 
-describe("collectClaudeWorkflowRuntime", () => {
-  const withDir = <A>(run: (dir: string, fs: FileSystem.FileSystem) => Effect.Effect<A>) => {
-    const dir = mkdtempSync(path.join(os.tmpdir(), "claude-wf-runtime-"));
-    return Effect.gen(function* () {
-      const fileSystem = yield* FileSystem.FileSystem;
-      return yield* run(dir, fileSystem);
-    }).pipe(
-      Effect.provide(NodeServices.layer),
-      Effect.ensuring(Effect.sync(() => rmSync(dir, { recursive: true, force: true }))),
-      Effect.runPromise,
-    );
-  };
+const withDir = <A>(run: (dir: string, fs: FileSystem.FileSystem) => Effect.Effect<A>) => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "claude-wf-runtime-"));
+  return Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    return yield* run(dir, fileSystem);
+  }).pipe(
+    Effect.provide(NodeServices.layer),
+    Effect.ensuring(Effect.sync(() => rmSync(dir, { recursive: true, force: true }))),
+    Effect.runPromise,
+  );
+};
 
+describe("claudeSubagentTranscriptPath", () => {
+  const session = "/home/u/.claude/projects/-work/0b9f2c4e-6d1a-4f43-9a55-3f0e9b4c1d2e.jsonl";
+  const sessionId = "0b9f2c4e-6d1a-4f43-9a55-3f0e9b4c1d2e";
+
+  it("resolves the native subagent transcript beside the session transcript", () => {
+    expect(claudeSubagentTranscriptPath(session, sessionId, "a7d401caa633109f9")).toBe(
+      `/home/u/.claude/projects/-work/${sessionId}/subagents/agent-a7d401caa633109f9.jsonl`,
+    );
+  });
+
+  it.each(["../escape", "a/b", "a\\b", "..", "", "a.b"])("rejects agent id %j", (agentId) => {
+    expect(claudeSubagentTranscriptPath(session, sessionId, agentId)).toBeUndefined();
+  });
+
+  it("rejects a session id that would leave the project directory", () => {
+    expect(claudeSubagentTranscriptPath(session, "../other", "a7d401caa633109f9")).toBeUndefined();
+  });
+});
+
+describe("collectClaudeAgentTranscript", () => {
+  it("reads the effort a subagent ran with and stays empty without one", () =>
+    withDir((dir, fileSystem) =>
+      Effect.gen(function* () {
+        const withEffort = makeClaudeWorkflowAgentAccum("a1");
+        const withEffortPath = path.join(dir, "agent-a1.jsonl");
+        writeFileSync(withEffortPath, `${AGENT_USER_LINE}\n${AGENT_TOOL_USE_LINE}\n`);
+        expect(yield* collectClaudeAgentTranscript(fileSystem, withEffortPath, withEffort)).toBe(
+          true,
+        );
+        expect(withEffort.effort).toBe("high");
+
+        const withoutEffort = makeClaudeWorkflowAgentAccum("a2");
+        const withoutEffortPath = path.join(dir, "agent-a2.jsonl");
+        writeFileSync(withoutEffortPath, `${AGENT_FINAL_LINE}\n`);
+        yield* collectClaudeAgentTranscript(fileSystem, withoutEffortPath, withoutEffort);
+        expect(withoutEffort.effort).toBeUndefined();
+
+        const missing = makeClaudeWorkflowAgentAccum("a3");
+        expect(
+          yield* collectClaudeAgentTranscript(
+            fileSystem,
+            path.join(dir, "agent-a3.jsonl"),
+            missing,
+          ),
+        ).toBe(false);
+        expect(missing.effort).toBeUndefined();
+      }),
+    ));
+});
+
+describe("collectClaudeWorkflowRuntime", () => {
   it("reads journal and agent transcripts incrementally across ticks", () =>
     withDir((dir, fileSystem) =>
       Effect.gen(function* () {

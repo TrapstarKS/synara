@@ -271,6 +271,15 @@ export const makeExternalMcpService = Effect.gen(function* () {
       return makeSetup(record, projectsById, pairingCode, pairingExpiresAt);
     });
 
+  const listProjects: ExternalMcpServiceShape["listProjects"] = () =>
+    repository
+      .listActiveProjects()
+      .pipe(
+        Effect.mapError((cause) =>
+          toExternalMcpError("repository_error", "Could not load Synara projects.", 500, cause),
+        ),
+      );
+
   const listIntegrations: ExternalMcpServiceShape["listIntegrations"] = () =>
     Effect.all([repository.listIntegrations(), loadProjectsById()]).pipe(
       Effect.map(([records, projectsById]) =>
@@ -886,6 +895,7 @@ export const makeExternalMcpService = Effect.gen(function* () {
   return {
     createIntegration,
     listIntegrations,
+    listProjects,
     revokeIntegration,
     refreshPairing,
     pair,

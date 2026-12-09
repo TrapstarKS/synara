@@ -1,6 +1,7 @@
 // Verifies updater version-lane admission and progress/recovery behavior.
 import { describe, expect, it } from "vitest";
 import type { DesktopUpdateState } from "@synara/contracts";
+import { desktopUpdateChannel } from "@synara/shared/desktopIdentity";
 
 import {
   canCheckForDesktopUpdates,
@@ -12,6 +13,8 @@ import {
   isUpdateVersionAllowedForFlavor,
   isUpdateVersionNewer,
   nextStatusAfterDownloadFailure,
+  parseDesktopBackgroundUpdateMode,
+  shouldInstallUpdateOnQuit,
   shouldCheckForUpdatesOnForeground,
   shouldBroadcastDownloadProgress,
   shouldAcceptAvailableUpdate,
@@ -243,6 +246,20 @@ describe("isUpdateVersionAllowedForFlavor", () => {
       expect(isUpdateVersionAllowedForFlavor("nightly-build", "canary")).toBe(true);
     },
   );
+});
+
+describe("Stable/Beta update feed isolation", () => {
+  it.each(["production", "canary", "development"] as const)(
+    "%s never subscribes to the beta*.yml or remote*.yml feed",
+    (flavor) => {
+      expect(desktopUpdateChannel(flavor)).not.toMatch(/^(beta|remote)/);
+    },
+  );
+
+  it.each(["beta", "remote"] as const)("%s reads only its own feed", (flavor) => {
+    expect(desktopUpdateChannel(flavor)).toBe(flavor);
+    expect(isUpdateVersionAllowedForFlavor(`0.9.0-${flavor}.1`, "production")).toBe(false);
+  });
 });
 
 describe("getAutoUpdateDisabledReason", () => {
@@ -509,5 +526,44 @@ describe("available update admission", () => {
         flavor: "beta",
       }),
     ).toBe(true);
+  });
+});
+
+describe("desktop background update (UPD-32)", () => {
+  it("parses only the known modes and falls back to off", () => {
+    expect(parseDesktopBackgroundUpdateMode("download")).toBe("download");
+    expect(parseDesktopBackgroundUpdateMode("download-and-install-on-quit")).toBe(
+      "download-and-install-on-quit",
+    );
+    expect(parseDesktopBackgroundUpdateMode("install-now")).toBe("off");
+    expect(parseDesktopBackgroundUpdateMode(undefined)).toBe("off");
+  });
+
+  it("installs on quit only in the install mode, downloaded and proven idle", () => {
+    const idle = { status: "downloaded" as const, runningCount: 0 };
+    expect(shouldInstallUpdateOnQuit({ mode: "download-and-install-on-quit", ...idle })).toBe(true);
+    expect(shouldInstallUpdateOnQuit({ mode: "download", ...idle })).toBe(false);
+    expect(shouldInstallUpdateOnQuit({ mode: "off", ...idle })).toBe(false);
+    expect(
+      shouldInstallUpdateOnQuit({
+        mode: "download-and-install-on-quit",
+        status: "downloaded",
+        runningCount: 2,
+      }),
+    ).toBe(false);
+    expect(
+      shouldInstallUpdateOnQuit({
+        mode: "download-and-install-on-quit",
+        status: "downloaded",
+        runningCount: null,
+      }),
+    ).toBe(false);
+    expect(
+      shouldInstallUpdateOnQuit({
+        mode: "download-and-install-on-quit",
+        status: "available",
+        runningCount: 0,
+      }),
+    ).toBe(false);
   });
 });

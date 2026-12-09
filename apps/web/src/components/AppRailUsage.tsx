@@ -18,6 +18,7 @@ import {
   serverRefreshAllProviderUsageMutationOptions,
   serverSettingsQueryOptions,
 } from "~/lib/serverReactQuery";
+import { recordUsageReserve, usageReserveKeyForRow } from "~/lib/usageReserveMemory";
 import { cn } from "~/lib/utils";
 
 import { appRailButtonClassName } from "./AppRail";
@@ -105,6 +106,22 @@ function AppRailUsageRing({
     }, delay);
     return () => clearTimeout(timer);
   }, [queryClient, resetsKey, scope]);
+
+  // The ring stays mounted, so it keeps each window's peak reserve current even while
+  // no usage card is open; the cards then read it back when the window is in deficit.
+  const reserveSamples = model.rows
+    .map((row) => {
+      const key = usageReserveKeyForRow(instance.instanceId, row);
+      return key && row.pace ? `${key}\t${row.pace.deltaPercent}` : null;
+    })
+    .filter((sample) => sample !== null)
+    .join("\n");
+  useEffect(() => {
+    for (const sample of reserveSamples ? reserveSamples.split("\n") : []) {
+      const [key = "", delta = ""] = sample.split("\t");
+      recordUsageReserve(key, Number(delta));
+    }
+  }, [reserveSamples]);
 
   // Every selected Claude account stays visible while its usage is missing or unavailable.
   // Empty tracks carry the existing status details without inventing remaining quota.
@@ -235,6 +252,7 @@ function AppRailUsageRing({
           ) : null}
           <ProviderUsagePanelContent
             provider={provider}
+            instanceId={instance.instanceId}
             rateLimits={model.rateLimits}
             usageLines={model.usageLines}
             notice={model.notice}

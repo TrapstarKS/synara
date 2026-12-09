@@ -12,18 +12,25 @@ import type {
   ServerProviderStatus,
 } from "@synara/contracts";
 import {
+  ExternalMcpCapability,
   MessageId,
   ProjectId,
+  ThreadId,
   TurnId,
-  type ExternalMcpCapability,
   type ExternalMcpUpsertBotBindingInput,
 } from "@synara/contracts";
-import { allowedExternalMcpTools } from "@synara/shared/externalMcpToolAccess";
+import {
+  allowedExternalMcpTools,
+  EXTERNAL_MCP_TOOL_ACCESS,
+  externalMcpToolAccess,
+} from "@synara/shared/externalMcpToolAccess";
 import { Effect, Fiber, Layer, Option, Stream } from "effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { AgentGatewayOperationRepositoryLive } from "../../agentGateway/Layers/AgentGatewayOperationRepository.ts";
+import type { McpToolDefinition } from "../../agentGateway/protocol.ts";
+import { READ_ONLY_TOOL_ANNOTATIONS } from "../../agentGateway/toolRuntime.ts";
 import { ServerConfig } from "../../config.ts";
 import { GitCore } from "../../git/Services/GitCore.ts";
 import { OrchestrationEngineService } from "../../orchestration/Services/OrchestrationEngine.ts";
@@ -43,6 +50,10 @@ import { ExternalMcpGateway } from "../Services/ExternalMcpGateway.ts";
 import { ExternalMcpService } from "../Services/ExternalMcpService.ts";
 import { ExternalMcpRepositoryLive } from "./ExternalMcpRepository.ts";
 import { ExternalMcpGatewayLive } from "./ExternalMcpGateway.ts";
+import { ThreadDiagnosticsQueryLive } from "../../diagnostics/Layers/ThreadDiagnosticsQuery.ts";
+import { ThreadDiagnosticsQuery } from "../../diagnostics/Services/ThreadDiagnosticsQuery.ts";
+import { OrchestrationEventStoreLive } from "../../persistence/Layers/OrchestrationEventStore.ts";
+import { OrchestrationEventStore } from "../../persistence/Services/OrchestrationEventStore.ts";
 import { ExternalMcpServiceLive } from "./ExternalMcpService.ts";
 
 const temporaryDirectories: string[] = [];
@@ -385,6 +396,13 @@ describe("external MCP gateway stdio flow", () => {
       ),
       Layer.provide(projectionTurnsLayer),
       Layer.provide(operationLayer),
+      Layer.provide(
+        Layer.succeed(ServerSecretStore, {
+          getOrCreateRandom: () => Effect.succeed(new Uint8Array(32).fill(3)),
+        } as never),
+      ),
+      Layer.provide(ThreadDiagnosticsQueryLive.pipe(Layer.provide(SqlitePersistenceMemory))),
+      Layer.provide(OrchestrationEventStoreLive.pipe(Layer.provide(SqlitePersistenceMemory))),
       Layer.provide(configLayer),
     );
     const testLayer = Layer.mergeAll(gatewayLayer, serviceLayer, SqlitePersistenceMemory);
@@ -480,6 +498,9 @@ describe("external MCP gateway stdio flow", () => {
           "synara_create_task",
           "synara_wait_for_task",
           "synara_read_task",
+          "synara_list_task_artifacts",
+          "synara_thread_digest",
+          "synara_read_task_artifact",
         ]);
         expect(listedTools.map((tool) => tool.name).toSorted()).toEqual(
           allowedExternalMcpTools([
@@ -732,6 +753,46 @@ describe("external MCP gateway stdio flow", () => {
           },
         ]);
 
+        const callDigest = (id: string, digestThreadId: string) =>
+          gateway.handlePost({
+            authorizationHeader: "Bearer syn_mcp_v1_e2e-client-generated-secret",
+            body: {
+              jsonrpc: "2.0",
+              id,
+              method: "tools/call",
+              params: { name: "synara_thread_digest", arguments: { threadId: digestThreadId } },
+            },
+          });
+        const digest = yield* callDigest("digest", threadId);
+        const digestJson = JSON.stringify(digest.body);
+        expect(digestJson).not.toContain("worktreePath");
+        expect(digestJson).not.toContain(worktreesDir);
+        expect(toolPayload(digest.body as Record<string, unknown>)).toMatchObject({
+          untrusted: true,
+          threadId,
+          projectId: PROJECT_ID,
+          blocked: null,
+        });
+
+        const foreignThreadId = "thread-foreign-project";
+        threads.set(foreignThreadId, {
+          ...threads.get(threadId)!,
+          id: ThreadId.makeUnsafe(foreignThreadId),
+          projectId: ProjectId.makeUnsafe("project-not-granted"),
+          title: "Foreign secret title",
+        });
+        details.set(foreignThreadId, {
+          ...details.get(threadId)!,
+          id: ThreadId.makeUnsafe(foreignThreadId),
+          projectId: ProjectId.makeUnsafe("project-not-granted"),
+          title: "Foreign secret title",
+        });
+        const foreignDigestJson = JSON.stringify(
+          (yield* callDigest("digest-foreign", foreignThreadId)).body,
+        );
+        expect(foreignDigestJson).toContain("task_denied");
+        expect(foreignDigestJson).not.toContain("Foreign secret title");
+
         const interruptedWait = yield* gateway
           .handlePost({
             authorizationHeader: "Bearer syn_mcp_v1_e2e-client-generated-secret",
@@ -805,7 +866,7 @@ describe("external MCP gateway stdio flow", () => {
           FROM external_mcp_audit_log
           ORDER BY created_at ASC, audit_id ASC
         `;
-        expect(auditRows).toHaveLength(11);
+        expect(auditRows).toHaveLength(13);
         expect(auditRows.find((row) => row.requestId === "external-e2e-request")).toMatchObject({
           projectId: PROJECT_ID,
           runtimeMode: "approval-required",
@@ -974,6 +1035,8 @@ describe("external MCP gateway caller identity (BOT-95)", () => {
       Layer.provide(ServerSettingsService.layerTest()),
       Layer.provide(Layer.succeed(ProjectionTurnRepository, {} as never)),
       Layer.provide(AgentGatewayOperationRepositoryLive.pipe(Layer.provideMerge(persistence))),
+      Layer.provide(ThreadDiagnosticsQueryLive.pipe(Layer.provide(persistence))),
+      Layer.provide(OrchestrationEventStoreLive.pipe(Layer.provide(persistence))),
       Layer.provide(configLayer),
     );
     return Layer.mergeAll(gatewayLayer, persistence);
@@ -1188,5 +1251,95 @@ describe("external MCP gateway caller identity (BOT-95)", () => {
         expect(JSON.stringify(audit)).not.toContain(secret);
       }).pipe(Effect.provide(makeLayer())),
     );
+  });
+});
+
+describe("external MCP tool annotations", () => {
+  it("every external tool has annotations matching the access table", async () => {
+    const baseDir = fs.mkdtempSync(path.join(os.tmpdir(), "synara-external-annotations-"));
+    temporaryDirectories.push(baseDir);
+    const project = projectShell(path.join(baseDir, "project"));
+    const snapshotLayer = Layer.succeed(ProjectionSnapshotQuery, {
+      getProjectShellById: (projectId: string) =>
+        Effect.succeed(projectId === PROJECT_ID ? Option.some(project) : Option.none()),
+    } as never);
+    const configLayer = Layer.succeed(ServerConfig, {
+      baseDir,
+      worktreesDir: path.join(baseDir, "worktrees"),
+      host: "127.0.0.1",
+      publicUrl: undefined,
+    } as never);
+    const repositoryLayer = ExternalMcpRepositoryLive.pipe(
+      Layer.provideMerge(SqlitePersistenceMemory),
+    );
+    const serviceLayer = ExternalMcpServiceLive.pipe(
+      Layer.provideMerge(repositoryLayer),
+      Layer.provide(snapshotLayer),
+      Layer.provide(configLayer),
+      Layer.provide(Layer.succeed(ProviderDiscoveryService, {} as never)),
+      Layer.provide(Layer.succeed(ProviderHealth, {} as never)),
+      Layer.provide(ServerSettingsService.layerTest()),
+      Layer.provide(Layer.succeed(ServerSecretStore, {} as never)),
+    );
+    const gatewayLayer = ExternalMcpGatewayLive.pipe(
+      Layer.provideMerge(serviceLayer),
+      Layer.provideMerge(repositoryLayer),
+      Layer.provide(snapshotLayer),
+      Layer.provide(Layer.succeed(OrchestrationEngineService, {} as never)),
+      Layer.provide(Layer.succeed(GitCore, {} as never)),
+      Layer.provide(Layer.succeed(ProviderDiscoveryService, {} as never)),
+      Layer.provide(Layer.succeed(ProviderHealth, {} as never)),
+      Layer.provide(ServerSettingsService.layerTest({})),
+      Layer.provide(Layer.succeed(ProjectionTurnRepository, {} as never)),
+      Layer.provide(Layer.succeed(ThreadDiagnosticsQuery, {} as never)),
+      Layer.provide(Layer.succeed(OrchestrationEventStore, {} as never)),
+      Layer.provide(
+        AgentGatewayOperationRepositoryLive.pipe(Layer.provideMerge(SqlitePersistenceMemory)),
+      ),
+      Layer.provide(configLayer),
+    );
+
+    const tools = await Effect.runPromise(
+      Effect.gen(function* () {
+        const service = yield* ExternalMcpService;
+        const gateway = yield* ExternalMcpGateway;
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`
+          INSERT INTO projection_projects (
+            project_id, title, workspace_root, scripts_json, created_at, updated_at, deleted_at
+          ) VALUES (
+            ${PROJECT_ID}, ${project.title}, ${project.workspaceRoot}, '[]', ${NOW}, ${NOW}, NULL
+          )
+        `;
+        const issued = yield* service.createIntegration({
+          name: "Annotations e2e",
+          projectIds: [PROJECT_ID],
+          capabilities: [...ExternalMcpCapability.literals],
+          expiresInDays: 30,
+        });
+        const paired = yield* service.pair(
+          issued.pairingCode,
+          "syn_mcp_v1_annotations-client-generated-secret",
+        );
+        const response = yield* gateway.handlePost({
+          authorizationHeader: `Bearer ${paired.credential}`,
+          body: { jsonrpc: "2.0", id: 1, method: "tools/list", params: {} },
+        });
+        return (response.body as { result: { tools: McpToolDefinition[] } }).result.tools;
+      }).pipe(Effect.provide(Layer.mergeAll(gatewayLayer, serviceLayer, SqlitePersistenceMemory))),
+    );
+
+    expect(tools.map((tool) => tool.name).toSorted()).toEqual(
+      Object.keys(EXTERNAL_MCP_TOOL_ACCESS).toSorted(),
+    );
+    for (const tool of tools) {
+      const access = externalMcpToolAccess(tool.name);
+      expect(tool.annotations?.title, tool.name).toEqual(expect.any(String));
+      expect(tool.annotations?.readOnlyHint, tool.name).toBe(access === "read");
+      expect(tool.annotations?.destructiveHint, tool.name).toBe(
+        /^synara_(delete|cancel|interrupt)_/.test(tool.name),
+      );
+      if (access === "read") expect(tool.annotations).toMatchObject(READ_ONLY_TOOL_ANNOTATIONS);
+    }
   });
 });
