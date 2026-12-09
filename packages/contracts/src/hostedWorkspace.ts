@@ -166,8 +166,10 @@ export const HostedBotsReadInput = Schema.Union([
 export type HostedBotsReadInput = typeof HostedBotsReadInput.Type;
 
 /** Result of `server.readHostedBots`, matching the requested `view`. */
-export type HostedBotsReadResult =
-  | { readonly view: "overview"; readonly data: HostedBotsOverview }
-  | { readonly view: "conversation"; readonly data: HostedBotsConversationPage }
-  | { readonly view: "wikiList"; readonly data: HostedBotsWikiList }
-  | { readonly view: "wikiPage"; readonly data: HostedBotsWikiPage };
+export const HostedBotsReadResult = Schema.Union([
+  strict({ view: Schema.Literal("overview"), data: HostedBotsOverview }),
+  strict({ view: Schema.Literal("conversation"), data: HostedBotsConversationPage }),
+  strict({ view: Schema.Literal("wikiList"), data: HostedBotsWikiList }),
+  strict({ view: Schema.Literal("wikiPage"), data: HostedBotsWikiPage }),
+]);
+export type HostedBotsReadResult = typeof HostedBotsReadResult.Type;

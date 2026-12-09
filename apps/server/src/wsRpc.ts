@@ -86,6 +86,8 @@ import {
   type ServerProviderStatus,
   type ServerSettings,
   type ServerUpdateSettingsInput,
+  type HostedBotsReadInput,
+  type HostedBotsReadResult,
   type HostedWorkspaceOverview,
   WS_SESSION_SCOPE_HEADER,
   WS_SESSION_SCOPE_PEER,
@@ -219,6 +221,7 @@ import {
   attachmentPrincipalForSession,
   CurrentManagedAttachmentPrincipal,
   LOCAL_LOOPBACK_ATTACHMENT_PRINCIPAL,
+  type ManagedAttachmentPrincipal,
 } from "./managedAttachmentPrincipal";
 import { Open, resolveAvailableEditors } from "./open";
 import {
@@ -258,7 +261,7 @@ import { redactSensitiveProcessArgs } from "./processArgumentRedaction";
 import { ServerEnvironment } from "./environment/Services/ServerEnvironment";
 import { ExternalMcpService } from "./externalMcp/Services/ExternalMcpService";
 import {
-  type McpConnectorError,
+  McpConnectorError,
   type McpConnectorsShape,
   McpConnectors,
 } from "./mcpConnectors/Services/McpConnectors";
@@ -395,29 +398,37 @@ export function createMindMemory(
   );
 }
 
-export function readConfiguredHostedWorkspace(
+const hostedWorkspaceUnavailable = () =>
+  new WsRpcError({ message: "Workspace access is unavailable.", retryable: false });
+
+/**
+ * Authorizes a paired remote device to read one hosted workspace connector.
+ * The device may only use the existing HTTP connector whose origin matches the
+ * shared `hostedWorkspaceUrl` and whose path is `/mcp`. Returns the reading
+ * principal; every refusal is the same opaque error, without the connector URL.
+ */
+export function requireConfiguredHostedConnector(
   connectorId: string,
   settings: Pick<ServerSettingsShape, "getSettings">,
-  connectors: Pick<McpConnectorsShape, "enabled" | "list" | "readHostedWorkspace">,
-): Effect.Effect<HostedWorkspaceOverview, WsRpcError> {
-  const unavailable = () =>
-    new WsRpcError({ message: "Workspace access is unavailable.", retryable: false });
+  connectors: Pick<McpConnectorsShape, "enabled" | "list">,
+): Effect.Effect<ManagedAttachmentPrincipal, WsRpcError> {
   return Effect.gen(function* () {
     // This identity comes only from a server-issued paired-device lease.
     const principal = yield* CurrentManagedAttachmentPrincipal;
     if (principal.ownerKind !== "session" || !principal.ownerId.startsWith("remote-device:"))
-      return yield* Effect.fail(unavailable());
-    if (!connectors.enabled) return yield* Effect.fail(unavailable());
+      return yield* Effect.fail(hostedWorkspaceUnavailable());
+    if (!connectors.enabled) return yield* Effect.fail(hostedWorkspaceUnavailable());
     const configured = (yield* settings.getSettings).hostedWorkspaceUrl;
     const origin = configured ? normalizeHostedWorkspaceOrigin(configured) : null;
-    if (!origin) return yield* Effect.fail(unavailable());
+    if (!origin) return yield* Effect.fail(hostedWorkspaceUnavailable());
     const connector = (yield* connectors.list()).find((entry) => entry.connectorId === connectorId);
-    if (!connector || connector.transport === "stdio") return yield* Effect.fail(unavailable());
+    if (!connector || connector.transport === "stdio")
+      return yield* Effect.fail(hostedWorkspaceUnavailable());
     let endpoint: URL;
     try {
       endpoint = new URL(connector.url);
     } catch {
-      return yield* Effect.fail(unavailable());
+      return yield* Effect.fail(hostedWorkspaceUnavailable());
     }
     if (
       endpoint.origin !== origin ||
@@ -425,10 +436,81 @@ export function readConfiguredHostedWorkspace(
       endpoint.password ||
       endpoint.pathname.replace(/\/$/, "") !== "/mcp"
     ) {
-      return yield* Effect.fail(unavailable());
+      return yield* Effect.fail(hostedWorkspaceUnavailable());
     }
-    return yield* connectors.readHostedWorkspace(connectorId);
-  }).pipe(Effect.mapError(unavailable));
+    return principal;
+  }).pipe(Effect.mapError(hostedWorkspaceUnavailable));
+}
+
+export function readConfiguredHostedWorkspace(
+  connectorId: string,
+  settings: Pick<ServerSettingsShape, "getSettings">,
+  connectors: Pick<McpConnectorsShape, "enabled" | "list" | "readHostedWorkspace">,
+): Effect.Effect<HostedWorkspaceOverview, WsRpcError> {
+  return requireConfiguredHostedConnector(connectorId, settings, connectors).pipe(
+    Effect.andThen(() => connectors.readHostedWorkspace(connectorId)),
+    Effect.mapError(hostedWorkspaceUnavailable),
+  );
+}
+
+/** The only views `server.readHostedBots` serves; all of them are reads. */
+const HOSTED_BOTS_READ_VIEWS: ReadonlySet<string> = new Set([
+  "overview",
+  "conversation",
+  "wikiList",
+  "wikiPage",
+]);
+
+/** Fixed owner-facing messages; connector URLs and tokens never reach the client. */
+function hostedBotsReadError(cause: unknown): WsRpcError {
+  const code = cause instanceof McpConnectorError ? cause.code : undefined;
+  if (code === "hosted_read_timeout") {
+    return new WsRpcError({
+      message: "The workspace did not answer in time.",
+      code,
+      retryable: true,
+    });
+  }
+  if (code === "hosted_invalid_id") {
+    return new WsRpcError({ message: "Choose a valid workspace item.", code, retryable: false });
+  }
+  return new WsRpcError({ message: "Could not read the workspace.", retryable: false });
+}
+
+/**
+ * `server.readHostedBots`: the owner reads any connector it names; a paired
+ * remote device reads only the configured workspace connector. Reads go
+ * through the per-principal cache in the connectors service.
+ */
+export function readHostedBotsForSession(
+  input: HostedBotsReadInput,
+  isOwner: boolean,
+  settings: Pick<ServerSettingsShape, "getSettings">,
+  connectors: Pick<McpConnectorsShape, "enabled" | "list" | "readHostedBots">,
+): Effect.Effect<HostedBotsReadResult, WsRpcError> {
+  return Effect.gen(function* () {
+    if (!HOSTED_BOTS_READ_VIEWS.has(input.view)) {
+      return yield* Effect.fail(
+        isOwner
+          ? new WsRpcError({ message: "This workspace view is not available.", retryable: false })
+          : hostedWorkspaceUnavailable(),
+      );
+    }
+    if (isOwner) {
+      const principal = yield* CurrentManagedAttachmentPrincipal;
+      return yield* connectors
+        .readHostedBots(input, principal)
+        .pipe(Effect.mapError(hostedBotsReadError));
+    }
+    const principal = yield* requireConfiguredHostedConnector(
+      input.connectorId,
+      settings,
+      connectors,
+    );
+    return yield* connectors
+      .readHostedBots(input, principal)
+      .pipe(Effect.mapError(hostedWorkspaceUnavailable));
+  });
 }
 
 export function updateServerSettingsForSession(
@@ -3094,6 +3176,21 @@ const makeWsRpcHandlersLayer = () =>
                     mcpConnectors,
                   );
                 }),
+              ),
+            ),
+            "Failed to read workspace",
+          ),
+        [WS_METHODS.serverReadHostedBots]: (input) =>
+          rpcEffect(
+            requireConnectorsEnabled.pipe(
+              Effect.andThen(
+                requireLoopbackOwner("").pipe(
+                  Effect.as(true),
+                  Effect.catch(() => Effect.succeed(false)),
+                ),
+              ),
+              Effect.flatMap((isOwner) =>
+                readHostedBotsForSession(input, isOwner, serverSettings, mcpConnectors),
               ),
             ),
             "Failed to read workspace",

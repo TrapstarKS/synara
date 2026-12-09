@@ -66,6 +66,7 @@ async function withConnectorServer(
       enabled: options.enabled,
       list: () => Effect.succeed([]),
       readHostedWorkspace: () => Effect.die("unused"),
+      readHostedBots: () => Effect.die("unused"),
       listProposals: () => Effect.succeed([]),
       proposeAdd: () => Effect.die("unused"),
       proposeRemove: () => Effect.die("unused"),

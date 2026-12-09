@@ -1,4 +1,5 @@
 import type {
+  HostedBotsOverview,
   HostedBotsConversationPage,
   HostedBotsWikiList,
   HostedBotsWikiPage,
@@ -6,6 +7,7 @@ import type {
 } from "@synara/contracts";
 import {
   hostedWorkspaceToolData,
+  projectHostedBotsOverview,
   projectHostedConversationPage,
   projectHostedWikiList,
   projectHostedWikiPage,
@@ -745,29 +747,42 @@ export class McpConnectorRuntime {
     return hostedWorkspaceToolData(response);
   }
 
-  async readHostedWorkspace(connectorId: string): Promise<HostedWorkspaceOverview> {
+  /** Raw `list_agents`/`list_channels`/`list_recent_tasks` rows for one workspace. */
+  private async readHostedOverviewRows(connectorId: string) {
     const origin = this.hostedWorkspaceOrigin(connectorId);
     const read = (name: string, scope?: "working") =>
       this.callHostedReadTool(connectorId, name, {
         limit: HOSTED_READ_LIMIT,
         ...(scope ? { scope } : {}),
       });
-    const [agents, channels, tasks, working] = await Promise.all([
+    const [agents, channels, recent, working] = await Promise.all([
       read("list_agents"),
       read("list_channels"),
       read("list_recent_tasks"),
       read("list_recent_tasks", "working"),
     ]);
+    return { origin, agents, channels, recent, working };
+  }
+
+  async readHostedWorkspace(connectorId: string): Promise<HostedWorkspaceOverview> {
+    const { origin, agents, channels, recent, working } =
+      await this.readHostedOverviewRows(connectorId);
     return projectHostedWorkspaceOverview(origin, {
       agents,
       channels,
       tasks: {
         tasks: [
           ...(Array.isArray(working.tasks) ? working.tasks : []),
-          ...(Array.isArray(tasks.tasks) ? tasks.tasks : []),
+          ...(Array.isArray(recent.tasks) ? recent.tasks : []),
         ],
       },
     });
+  }
+
+  /** Native Bots overview (BOT-50 read model) for one workspace. */
+  async readHostedBotsOverview(connectorId: string): Promise<HostedBotsOverview> {
+    const { origin, ...data } = await this.readHostedOverviewRows(connectorId);
+    return projectHostedBotsOverview(origin, data);
   }
 
   /**
