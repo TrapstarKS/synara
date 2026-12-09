@@ -4,10 +4,16 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FleetPlan, FleetPlanRow } from "./plan";
 import {
   FLEET_HANDOFF_TIMEOUT_MS,
+  FLEET_IDLE_POLL_MAX_MS,
   FLEET_INSTALL_RETRY_MS,
+  FLEET_POLL_MS,
   buildFleetRunSequence,
   createFleetRunEffects,
+  describeFleetIdleWait,
+  fleetIdlePollDelayMs,
+  fleetModeFor,
   runFleetUpdate,
+  type FleetAppRunStatus,
   type FleetRunEffects,
 } from "./run";
 
@@ -201,7 +207,10 @@ describe("runFleetUpdate", () => {
     const busy = [true, false, false, false];
     const attempts: number[] = [];
     const t = effects({
-      readRemoteBusy: async () => ({ busy: busy.shift() ?? false, count: 2 }),
+      readRemoteBusy: async () => {
+        const isBusy = busy.shift() ?? false;
+        return { busy: isBusy, count: isBusy ? 2 : 0 };
+      },
       installRemote: async (_r, input) => {
         attempts.push(t.effects.now());
         expect(input.interruptRunning).toBe(false);
@@ -426,5 +435,154 @@ describe("createFleetRunEffects", () => {
     await expect(
       t.fx.updateProvider(row("a"), { ...provider("x"), provider: "evil" as never }, signal),
     ).rejects.toThrow("unsupported_provider");
+  });
+});
+
+describe("per-machine mode (UPD-26)", () => {
+  it("defaults every machine to when-idle and lets one machine use now", async () => {
+    const flags: Record<string, boolean> = {};
+    const t = effects({
+      installRemote: async (r, input) => {
+        flags[r.machine.id] = input.interruptRunning;
+        return { kind: "committed" };
+      },
+    });
+    const modes: string[] = [];
+    t.effects.installLocal = async (mode) => {
+      modes.push(mode);
+      return "installed";
+    };
+    const state = await runFleetUpdate({
+      plan: plan([row("a"), row("pc"), row("me", { local: true })]),
+      machineModes: { pc: "now" },
+      signal: new AbortController().signal,
+      effects: t.effects,
+    });
+    expect(flags).toEqual({ a: false, pc: true });
+    expect(modes).toEqual(["when-idle"]);
+    expect(appOf(state, "pc")).toEqual({ phase: "done" });
+  });
+
+  it("passes now to this app's step when the owner picks it for this machine", async () => {
+    const modes: string[] = [];
+    const t = effects({
+      installLocal: async (mode) => {
+        modes.push(mode);
+        return "installed";
+      },
+    });
+    await runFleetUpdate({
+      plan: plan([row("me", { local: true })]),
+      mode: "when-idle",
+      machineModes: { me: "now" },
+      signal: new AbortController().signal,
+      effects: t.effects,
+    });
+    expect(modes).toEqual(["now"]);
+  });
+
+  it("resolves the mode per row, ignoring unknown values", () => {
+    const r = row("a");
+    expect(fleetModeFor(r, undefined)).toBe("when-idle");
+    expect(fleetModeFor(r, { a: "now" })).toBe("now");
+    expect(fleetModeFor(r, { a: "soon" as never }, "now")).toBe("now");
+  });
+
+  it("busy: waits with backoff and no automatic limit, exposing count and wait start", async () => {
+    let reads = 0;
+    const waits: number[] = [];
+    let clock = 1_000;
+    const t = effects({
+      // Busy for 40 reads (well past any cap), then idle.
+      readRemoteBusy: async () =>
+        ++reads <= 40 ? { busy: true, count: 3 } : { busy: false, count: 0 },
+      wait: async (ms) => {
+        waits.push(ms);
+        clock += ms;
+      },
+      now: () => clock,
+    });
+    const waiting: FleetAppRunStatus[] = [];
+    const state = await runFleetUpdate({
+      plan: plan([row("pc")]),
+      signal: new AbortController().signal,
+      effects: t.effects,
+      onState: (s) => {
+        const app = s.machines[0]!.app;
+        if (app?.phase === "waiting-idle") waiting.push(app);
+      },
+    });
+    expect(appOf(state, "pc")).toEqual({ phase: "done" });
+    expect(t.log).toContain("install:pc");
+    expect(waits.slice(0, 5)).toEqual([5_000, 10_000, 20_000, 40_000, FLEET_IDLE_POLL_MAX_MS]);
+    expect(Math.max(...waits)).toBe(FLEET_IDLE_POLL_MAX_MS);
+    expect(waits).toHaveLength(40);
+    // Same start across the whole wait, so the UI can show "for X min".
+    expect(new Set(waiting.map((w) => (w.phase === "waiting-idle" ? w.since : -1)))).toEqual(
+      new Set([1_000]),
+    );
+    expect(waiting[0]).toMatchObject({ count: 3 });
+  });
+
+  it("treats an unreadable status or running threads as busy", async () => {
+    const answers: ({ busy: boolean; count: number } | null)[] = [
+      null,
+      { busy: false, count: 1 },
+      { busy: false, count: 0 },
+    ];
+    const t = effects({
+      readRemoteBusy: async () => {
+        const next = answers[Math.min(t.log.filter((l) => l === "read").length, 2)] ?? null;
+        t.log.push("read");
+        if (next === null) throw new Error("offline");
+        return next;
+      },
+    });
+    const state = await run([row("a")], t.effects, "when-idle");
+    expect(t.log.filter((l) => l === "read")).toHaveLength(3);
+    expect(t.log.indexOf("install:a")).toBeGreaterThan(t.log.lastIndexOf("read"));
+    expect(appOf(state, "a")).toEqual({ phase: "done" });
+  });
+
+  it("mirrors this app's idle wait on its row", async () => {
+    let clock = 0;
+    const states: FleetAppRunStatus[] = [];
+    const t = effects({
+      now: () => clock,
+      installLocal: async (_mode, _signal, onState) => {
+        onState?.({ phase: "waiting", count: 2 });
+        clock += 3 * 60_000;
+        onState?.({ phase: "waiting", count: 1 });
+        onState?.({ phase: "countdown", remainingMs: 5_000 });
+        return "installed";
+      },
+    });
+    await runFleetUpdate({
+      plan: plan([row("me", { local: true })]),
+      signal: new AbortController().signal,
+      effects: t.effects,
+      onState: (s) => states.push(s.machines[0]!.app!),
+    });
+    const waits = states.filter((s) => s.phase === "waiting-idle");
+    expect(waits).toEqual([
+      { phase: "waiting-idle", count: 2, since: 0 },
+      { phase: "waiting-idle", count: 1, since: 0 },
+    ]);
+    expect(describeFleetIdleWait(waits[1], clock)).toEqual({ count: 1, minutes: 3 });
+    expect(states.at(-1)).toEqual({ phase: "installing" });
+  });
+
+  it("describes the wait only for a waiting row", () => {
+    expect(describeFleetIdleWait({ phase: "prepared" }, 0)).toBeNull();
+    expect(describeFleetIdleWait(null, 0)).toBeNull();
+    expect(describeFleetIdleWait({ phase: "waiting-idle", count: null, since: 0 }, 59_999)).toEqual(
+      { count: null, minutes: 0 },
+    );
+  });
+
+  it("backs off from the poll interval up to the cap", () => {
+    expect(fleetIdlePollDelayMs(0)).toBe(FLEET_POLL_MS);
+    expect(fleetIdlePollDelayMs(1)).toBe(2 * FLEET_POLL_MS);
+    expect(fleetIdlePollDelayMs(1_000)).toBe(FLEET_IDLE_POLL_MAX_MS);
   });
 });
