@@ -1104,5 +1104,10 @@
   "antigravityTimeout_unlimitedWarning": "不设限制时，卡住的运行会一直持续到你手动停止。仅对新运行生效。",
   "attachmentReference_insert": "将 {{value0}} 插入消息",
   "attachmentReference_copy": "复制 {{value0}}",
-  "attachmentReference_copied": "已复制"
+  "attachmentReference_copied": "已复制",
+  "secretRequestFormLabel": "请求的密钥：{{value0}}",
+  "secretRequestValue": "密钥值：{{value0}}",
+  "secretRequestHint": "以临时文件发送给智能体，不会加入聊天",
+  "secretRequestSendFailed": "无法发送密钥，请重试。",
+  "secretRequestCancelFailed": "无法取消请求，请重试。"
 }

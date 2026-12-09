@@ -1104,5 +1104,10 @@
   "antigravityTimeout_unlimitedWarning": "Sin límite, una ejecución atascada sigue hasta que la detengas. Se aplica a nuevas ejecuciones.",
   "attachmentReference_insert": "Insertar {{value0}} en el mensaje",
   "attachmentReference_copy": "Copiar {{value0}}",
-  "attachmentReference_copied": "Copiado"
+  "attachmentReference_copied": "Copiado",
+  "secretRequestFormLabel": "Secreto solicitado: {{value0}}",
+  "secretRequestValue": "Valor secreto: {{value0}}",
+  "secretRequestHint": "Se envía al agente como archivo temporal y nunca se añade al chat",
+  "secretRequestSendFailed": "No se pudo enviar el secreto. Inténtalo de nuevo.",
+  "secretRequestCancelFailed": "No se pudo cancelar la solicitud. Inténtalo de nuevo."
 }
