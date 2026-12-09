@@ -72,6 +72,8 @@ decoration pauses while its chat is hidden.
   to-do is unrelated to it. `synara_list_todos` reads the list and `synara_update_todo` edits a
   to-do or marks it done. Adding a to-do starts no agent work; handing a to-do to a chat and
   deleting it stay in the Tasks view.
+  See [Missions and to-do results](#missions-and-to-do-results) for grouped to-dos and the
+  result a delegated chat leaves on its to-do.
 - **Kanban** — the Attention view groups chat cards into Draft, In Progress, Awaiting you,
   and Done; Classic keeps the three-column layout. Approval/input requests, failures, and
   stalled work surface in Awaiting you. Needs review requires a live-confirmed open PR in a
@@ -655,6 +657,42 @@ also suits non-code work. Delegations preserve the original request and attachme
 task cards show their queue state and progress under the request. New Hubs run up to three workers
 at once by default; the General settings allow one to eight. Read the [Hubs guide](./hubs.md) to set
 one up.
+
+## Missions and to-do results
+
+A mission groups related to-dos under one title. The Tasks list shows each mission as its own
+section below the open to-dos, with a header that counts finished to-dos against the total (for
+example `2/3`). Selecting the header folds or unfolds the mission's to-dos: open missions start
+unfolded and finished ones folded, and your choice is kept for each mission. A to-do whose mission
+the list does not know stays in the ordinary status sections.
+
+Missions live in their own table. Deleting a mission detaches its to-dos and keeps them; a to-do
+can only join a mission that exists. Missions are created and changed through the owner's
+`todoMission.*` RPCs, which sit behind the same gate as Tasks. The Tasks menus and the
+`synara_*_todo` agent tools do not create missions or move a to-do into one yet.
+
+When a to-do is delegated to a chat, Synara records that chat's final reply as the to-do's
+**Result** once the turn has completed and been fully ingested. Only turns newer than the
+delegation count, a newer turn replaces an older result, and a result already stored for the same
+turn is kept. The text is capped at 4,000 characters. The to-do's card shows it under **Result**
+with the date it was recorded; while the to-do is in Review the chat's own latest reply is shown
+instead, so the same text does not appear twice. The result is model output: it renders as plain
+text only, never as Markdown, links, or HTML.
+
+## Desktop updates and running agents
+
+In the desktop app, installing a downloaded update first asks the server whether agents are
+running. If any are, the update button changes to **Update waits for N agents to finish** and
+offers **Restart now**; when the count cannot be read it says **Update waits for running agents to
+finish**. The update installs by itself once no local chat is running and a fresh check confirms
+the server is idle. If that check fails, Synara keeps waiting rather than installing. The waiting
+intent is held in memory, so reloading the window drops it.
+
+**Restart now** is always an explicit choice. With chats still running, it first records them for
+resume through the same preparation as the quit dialog and then installs. That preparation is
+limited to 1.5 seconds; if it fails or runs late, Synara logs a console warning and installs
+anyway. An update requested from iOS still refuses while the host is busy, unless that request
+explicitly asks to interrupt running work.
 
 ## Parallel work
 
