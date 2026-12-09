@@ -738,6 +738,16 @@ threads it created have a separate limit of 30 per hour), and never two levels d
 chain. [Waiting on other threads](./hubs.md#waiting-on-other-threads) has the full
 list.
 
+## Decisions
+
+An agent can hand a typed choice — an option, a yes or no, a split, a ranking, a number or a
+small JSON answer — to a resolver you register in **Settings › Decisions**: Jev, an OpenAI
+model, your own signed HTTP endpoint, a seeded rule, or you. API resolvers answer within
+seconds; when you answer, a card appears in the asking thread and the result returns to the
+agent as a message. The answer is data and never grants a permission. Read the
+[Decisions guide](./decisions.md) for types, grants, fallback, costs, privacy and the custom
+HTTP contract.
+
 ## Orchestra mode
 
 Orchestra mode pairs a thread's own model (the orchestrator) with one worker target that it can

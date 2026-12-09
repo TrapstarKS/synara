@@ -220,6 +220,12 @@ computer's Synara, not on this one:
 On Windows the integration credential file has no POSIX mode guarantee; see
 [External MCP](external-mcp.md#create-the-integration).
 
+### Decisions
+
+A resolver in **Settings › Decisions** has a **Bound bots** grant, but bots cannot ask
+decisions yet; the decision tools are offered only to agents in Synara threads. See
+[Decisions › Bots](decisions.md#bots).
+
 ### Everything a bot reads is untrusted
 
 Thread text, digests, owner notes, project docs and task artifacts are data, never
