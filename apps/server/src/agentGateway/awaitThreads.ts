@@ -96,6 +96,12 @@ export { awaitIsAuto, awaitUntilAny };
 
 /** Notice kind for children the turn's wait could not hold (over 20, or an explicit wait, D21). */
 export const AUTO_ARM_UNARMED_NOTICE = "auto-arm-unarmed";
+/**
+ * Marker (never shown to a model) for children seen while no wait could take them, for
+ * example while the creator's only wait is dispatching. Like the unarmed notice, it keeps
+ * them tracked, so a later scan still arms them after they finish.
+ */
+export const AUTO_ARM_DEFERRED_MARKER = "auto-arm-deferred";
 
 interface OrchestratorChildCandidate {
   readonly id: string;
@@ -105,11 +111,12 @@ interface OrchestratorChildCandidate {
 }
 
 /**
- * Which children the orchestrator's current turn should be notified about:
- * anything a previous wait tracked but never delivered, anything still running,
- * and children created and already finished during the current turn. Children
- * that settled before this turn (e.g. history from before this feature) never
- * wake the orchestrator.
+ * Which children the orchestrator should be notified about: anything a previous wait or
+ * arm pass tracked, anything still running, and children created and already finished
+ * since `turnRequestedAt` (the start of the orchestrator's previous turn, so a child that
+ * finished before any scan saw it while the orchestrator moved on is still found).
+ * Children that settled before that (e.g. history from before this feature) never wake
+ * the orchestrator. Runs already delivered or awaited are filtered out by the caller.
  */
 export const selectOrchestratorChildrenToArm = (input: {
   readonly children: ReadonlyArray<OrchestratorChildCandidate>;
@@ -851,6 +858,7 @@ export const makeAwaitThreads = (input: {
           const budget = yield* autoBudget.admit({
             threadId: row.callerThreadId,
             continuationId: row.waitId,
+            childUpdate: awaitIsAuto(row.requestJson),
           });
           if (!budget.allowed) return;
           const auto = awaitIsAuto(row.requestJson);
@@ -1007,7 +1015,14 @@ export const makeAwaitThreads = (input: {
           }),
         ),
       );
-    /** Arm one implicit until=any wait per orchestrator turn for its unfinished children. */
+    /**
+     * Every finished run of a child the orchestrator created reaches it as exactly one
+     * child update. A child joins the orchestrator's one waiting implicit wait (whatever
+     * turn it is anchored to; the guard re-anchors it on newer turns), or a new auto wait
+     * on the latest turn when none is waiting. A run that a waiting, dispatching or
+     * dispatched wait already holds is never armed twice. Children no wait can take now
+     * stay tracked through a durable notice or marker and are armed by a later pass.
+     */
     const armOrchestratorWaits = () =>
       Effect.gen(function* () {
         const { threads } = yield* input.orchestrationEngine.getReadModel();
@@ -1038,92 +1053,177 @@ export const makeAwaitThreads = (input: {
             orchestrator.sidechatSourceThreadId
           )
             continue;
-          // One wait per caller turn (UNIQUE, D15): skip only the children it already covers.
-          const existing = yield* repository.getByScope(orchestratorId, turn.turnId);
-          const covered = new Set<string>();
-          let rowTargets = 0;
-          const delivered = new Set<string>();
-          const tracked = new Set<string>();
-          for (const previous of yield* repository.listByCaller(orchestratorId)) {
-            // A malformed earlier row is quarantined by delivery; it must not stop arming.
-            const previousTargets = yield* decodeTargets(previous.targetsJson).pipe(
-              Effect.orElseSucceed(() => []),
-            );
-            for (const target of previousTargets) {
-              if (previous.callerTurnId === turn.turnId) {
-                covered.add(target.pin.threadId);
-                rowTargets += 1;
-              }
-              if (previous.state === "dispatched" && target.result) {
-                // A message-pinned target gains its runId later; remember both identities.
-                delivered.add(canonicalJson([target.pin.threadId, target.result.runId]));
-                if (target.pin.messageId)
-                  delivered.add(canonicalJson([target.pin.threadId, "m", target.pin.messageId]));
-              } else tracked.add(target.pin.threadId);
-            }
-          }
-          const candidates = selectOrchestratorChildrenToArm({
-            turnRequestedAt: turn.requestedAt,
-            trackedThreadIds: tracked,
-            children: children.map((child) => ({
-              id: child.id,
-              createdAt: child.createdAt,
-              active:
-                child.latestTurn === null ||
-                child.latestTurn.state === "running" ||
-                child.session?.status === "running" ||
-                child.session?.status === "starting",
-              completedAt: child.latestTurn?.completedAt ?? null,
-            })),
-          });
-          const pins: PinnedThreadTarget[] = [];
-          for (const threadId of candidates) {
-            if (covered.has(threadId)) continue;
-            const pin = yield* pinTarget({ threadId }).pipe(Effect.orElseSucceed(() => null));
-            if (
-              pin &&
-              !(pin.runId !== null && delivered.has(canonicalJson([pin.threadId, pin.runId]))) &&
-              !(pin.messageId && delivered.has(canonicalJson([pin.threadId, "m", pin.messageId])))
-            )
-              pins.push(pin);
-          }
-          if (pins.length === 0) continue;
-          // Only an implicit wait still waiting can take more children; an explicit wait keeps
-          // its own targets (D21), and no row holds more than 20 (D15).
-          const joinable =
-            !existing || (existing.state === "waiting" && awaitIsImplicit(existing.requestJson));
-          const armed = joinable
-            ? pins.slice(0, Math.max(0, SYNARA_GATEWAY_MAX_THREADS_PER_OPERATION - rowTargets))
-            : [];
-          const registered =
-            armed.length === 0 ||
-            (yield* repository
-              .registerPinned({
-                callerThreadId: orchestratorId,
-                callerTurnId: turn.turnId,
-                registeredSequence: yield* input.orchestrationEngine.getEventHighWaterSequence,
-                createdAt: gatewayIsoNow(),
-                requestJson: canonicalJson({
-                  auto: true,
-                  threadIds: armed.map((pin) => pin.threadId),
-                  until: "any",
-                }),
-                pins: armed,
-              })
-              .pipe(
-                Effect.as(true),
-                Effect.catch((error) =>
-                  Effect.logWarning("orchestrator auto-wait arm skipped", {
-                    orchestratorId,
-                    error,
-                  }).pipe(Effect.as(false)),
-                ),
-              ));
-          const unarmed = (registered ? pins.slice(armed.length) : pins).map((pin) => pin.threadId);
-          if (unarmed.length > 0)
-            yield* noticeUnarmedChildren(orchestratorId, turn.turnId, unarmed, joinable);
+          yield* armOrchestrator(orchestratorId, turn, children).pipe(
+            // One orchestrator's malformed state must not stop the others.
+            Effect.catchCause((cause) =>
+              Effect.logWarning("orchestrator auto-wait arm deferred", { orchestratorId, cause }),
+            ),
+          );
         }
       });
+    const armOrchestrator = (
+      orchestratorId: string,
+      turn: { readonly turnId: string; readonly requestedAt: string },
+      children: ReadonlyArray<{
+        readonly id: string;
+        readonly createdAt: string;
+        readonly latestTurn: { readonly state: string; readonly completedAt: string | null } | null;
+        readonly session: { readonly status: string } | null;
+      }>,
+    ) =>
+      Effect.gen(function* () {
+        const rows = yield* repository.listByCaller(orchestratorId);
+        // Pin keys: [thread, runId] for a run, [thread, "m", messageId] for a request.
+        const delivered = new Set<string>();
+        const held = new Set<string>();
+        const tracked = new Set<string>();
+        let current: GatewayWaitRow | null = null;
+        let join: { row: GatewayWaitRow; targets: number } | null = null;
+        for (const row of rows) {
+          // A malformed earlier row is quarantined by delivery; it must not stop arming.
+          const targets = yield* decodeTargets(row.targetsJson).pipe(
+            Effect.orElseSucceed(() => []),
+          );
+          if (row.callerTurnId === turn.turnId) current = row;
+          const open = row.state === "waiting" || row.state === "dispatching";
+          if (
+            row.state === "waiting" &&
+            row.dispatchJson === null &&
+            awaitIsImplicit(row.requestJson) &&
+            (join === null || row.createdAt >= join.row.createdAt)
+          )
+            join = { row, targets: targets.length };
+          for (const target of targets) {
+            const keys = [
+              ...(target.pin.runId === null
+                ? []
+                : [canonicalJson([target.pin.threadId, target.pin.runId])]),
+              ...(target.pin.messageId === null
+                ? []
+                : [canonicalJson([target.pin.threadId, "m", target.pin.messageId])]),
+              ...(target.result?.runId
+                ? [canonicalJson([target.pin.threadId, target.result.runId])]
+                : []),
+            ];
+            if (row.state === "dispatched" && target.result) {
+              for (const key of keys) delivered.add(key);
+            } else {
+              tracked.add(target.pin.threadId);
+              // A waiting or dispatching row will deliver this run; a cancelled one will not.
+              if (open) for (const key of keys) held.add(key);
+            }
+          }
+        }
+        for (const payload of yield* notices.listPayloadsByKind(orchestratorId, [
+          AUTO_ARM_UNARMED_NOTICE,
+          AUTO_ARM_DEFERRED_MARKER,
+        ])) {
+          try {
+            const threadIds = (JSON.parse(payload) as { threadIds?: unknown }).threadIds;
+            if (Array.isArray(threadIds))
+              for (const id of threadIds) if (typeof id === "string") tracked.add(id);
+          } catch {
+            // A malformed notice only loses its tracking hint; running children still arm.
+          }
+        }
+        const previous = yield* sql<{ requestedAt: string }>`
+          SELECT requested_at AS "requestedAt" FROM projection_turns
+          WHERE thread_id = ${orchestratorId} AND turn_id IS NOT NULL
+            AND turn_id <> ${turn.turnId} AND requested_at <= ${turn.requestedAt}
+          ORDER BY requested_at DESC LIMIT 1`;
+        const candidates = selectOrchestratorChildrenToArm({
+          turnRequestedAt: previous[0]?.requestedAt ?? turn.requestedAt,
+          trackedThreadIds: tracked,
+          children: children.map((child) => ({
+            id: child.id,
+            createdAt: child.createdAt,
+            active:
+              child.latestTurn === null ||
+              child.latestTurn.state === "running" ||
+              child.session?.status === "running" ||
+              child.session?.status === "starting",
+            completedAt: child.latestTurn?.completedAt ?? null,
+          })),
+        });
+        const pins: PinnedThreadTarget[] = [];
+        for (const threadId of candidates) {
+          const pin = yield* pinTarget({ threadId }).pipe(Effect.orElseSucceed(() => null));
+          if (!pin) continue;
+          const keys = [
+            ...(pin.runId === null ? [] : [canonicalJson([pin.threadId, pin.runId])]),
+            ...(pin.messageId ? [canonicalJson([pin.threadId, "m", pin.messageId])] : []),
+          ];
+          if (keys.some((key) => delivered.has(key) || held.has(key))) continue;
+          pins.push(pin);
+        }
+        if (pins.length === 0) return;
+        // The waiting implicit wait takes them; else a new auto wait on the latest turn. An
+        // explicit wait on that turn keeps its own targets (D21), and no row holds more than
+        // 20 (D15).
+        const scope = join
+          ? { turnId: join.row.callerTurnId, targets: join.targets }
+          : current === null
+            ? { turnId: turn.turnId, targets: 0 }
+            : null;
+        const armed = scope
+          ? pins.slice(0, Math.max(0, SYNARA_GATEWAY_MAX_THREADS_PER_OPERATION - scope.targets))
+          : [];
+        const registered =
+          scope === null ||
+          armed.length === 0 ||
+          (yield* repository
+            .registerPinned({
+              callerThreadId: orchestratorId,
+              callerTurnId: scope.turnId,
+              registeredSequence: yield* input.orchestrationEngine.getEventHighWaterSequence,
+              createdAt: gatewayIsoNow(),
+              requestJson: canonicalJson({
+                auto: true,
+                threadIds: armed.map((pin) => pin.threadId),
+                until: "any",
+              }),
+              pins: armed,
+            })
+            .pipe(
+              Effect.as(true),
+              Effect.catch((error) =>
+                Effect.logWarning("orchestrator auto-wait arm skipped", {
+                  orchestratorId,
+                  error,
+                }).pipe(Effect.as(false)),
+              ),
+            ));
+        const unarmed = (registered ? pins.slice(armed.length) : pins).map((pin) => pin.threadId);
+        if (unarmed.length === 0) return;
+        if (scope !== null || current?.state === "waiting")
+          yield* noticeUnarmedChildren(orchestratorId, turn.turnId, unarmed, scope !== null);
+        // The latest turn's own wait is settling: its resume turn arms them on a later pass.
+        else yield* markDeferredChildren(orchestratorId, turn.turnId, unarmed);
+      });
+    const markDeferredChildren = (
+      orchestratorId: string,
+      turnId: string,
+      threadIds: ReadonlyArray<string>,
+    ) =>
+      notices
+        .insert({
+          scope: "turn",
+          scopeId: turnId,
+          threadId: orchestratorId,
+          kind: AUTO_ARM_DEFERRED_MARKER,
+          dedupeKey: `turn:${turnId}:deferred:${stableGatewayDigest([...threadIds].toSorted())}`,
+          payload: { turnId, threadIds },
+          consumedTurnId: turnId,
+        })
+        .pipe(
+          Effect.asVoid,
+          Effect.catchCause((cause) =>
+            Effect.logWarning("orchestrator deferred-children marker skipped", {
+              orchestratorId,
+              cause,
+            }),
+          ),
+        );
     /**
      * HUB-52 (D3): once an explicit until=any resume starts its turn, the targets that were
      * still pending move to a follow-up wait on that turn, so the wait keeps tracking them

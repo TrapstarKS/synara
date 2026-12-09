@@ -308,6 +308,9 @@ are limited per thread:
 
 - at most **3 per hour** for each waiting thread. Further resumes stay pending, and each one
   resumes once the hour window frees up;
+- child updates (the automatic notices about threads an agent created) have their own limit of
+  **30 per hour** and do not use up the 3 above. Each update carries every child that finished
+  since the previous one, and each finished run is reported once;
 - no automatic resume for a thread **two levels down** a delegation chain, that is, a thread
   created by an agent in a thread that another agent created. Its results are kept until you
   continue that thread yourself.
