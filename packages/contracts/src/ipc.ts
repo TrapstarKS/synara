@@ -22,6 +22,7 @@ import type {
   ExternalCliSessionImportInput,
   ExternalCliSessionListResult,
 } from "./externalCliSession";
+import type { PeersAddInput, PeersListResult, PeersRemoveInput, PeerSummary } from "./ws";
 import { Schema } from "effect";
 import type {
   ThreadCoordinationListInput,
@@ -1775,6 +1776,12 @@ export interface NativeApi {
     list: () => Promise<ExternalCliSessionListResult>;
     /** Copies the session into a thread through the project import route (D9). */
     import: (input: ExternalCliSessionImportInput) => Promise<ImportProjectResult>;
+  };
+  /** Owner-only companion peer registry (DEV-34). No method returns a peer credential. */
+  peers?: {
+    list: () => Promise<PeersListResult>;
+    add: (input: PeersAddInput) => Promise<PeerSummary>;
+    remove: (input: PeersRemoveInput) => Promise<void>;
   };
   coordination?: {
     list: (input?: ThreadCoordinationListInput) => Promise<ThreadCoordinationListResult>;
