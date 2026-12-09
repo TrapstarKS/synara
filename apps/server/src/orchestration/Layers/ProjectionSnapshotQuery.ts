@@ -123,6 +123,11 @@ const MAX_THREAD_DETAIL_ACTIVITIES = 2_000;
 const MAX_THREAD_FILE_CHANGE_ACTIVITIES = 2_000;
 const MAX_TURN_GENERATED_IMAGE_ACTIVITY_RECORDS = 64;
 const EMPTY_LATEST_REPLY_PREVIEWS: ReadonlyMap<string, string> = new Map();
+
+interface ThreadChildWaitState {
+  readonly waitingOnChildren: ReadonlyArray<ThreadId>;
+  readonly blockedOnChild: ThreadId | undefined;
+}
 const ProjectionProjectDbRowSchema = ProjectionProject.mapFields(
   Struct.assign({
     defaultModelSelection: Schema.NullOr(ModelSelectionJsonUnknown),
@@ -224,6 +229,12 @@ const ThreadLatestReplyDbRowSchema = Schema.Struct({
   encodedTextTruncated: Schema.Number,
 });
 type ThreadLatestReplyDbRow = typeof ThreadLatestReplyDbRowSchema.Type;
+const ThreadChildWaitDbRowSchema = Schema.Struct({
+  callerThreadId: ThreadId,
+  targetThreadId: ThreadId,
+  blockedSince: Schema.NullOr(Schema.String),
+});
+type ThreadChildWaitDbRow = typeof ThreadChildWaitDbRowSchema.Type;
 type PendingInteractionRow = typeof OrchestrationPendingInteraction.Type;
 const ProjectionThreadSessionDbRowSchema = ProjectionThreadSession;
 const ProjectionCheckpointDbRowSchema = ProjectionCheckpoint.mapFields(
@@ -847,12 +858,52 @@ function collectLatestReplyPreviews(
   return previews;
 }
 
+/**
+ * HUB-90: groups unresolved targets of active gateway waits by caller. Rows arrive in
+ * wait-registration order; a target shared by two waits is listed once, and the blocked
+ * child is the one whose pending approval or question is oldest.
+ */
+function collectThreadChildWaits(
+  rows: ReadonlyArray<ThreadChildWaitDbRow>,
+): ReadonlyMap<string, ThreadChildWaitState> {
+  const byCaller = new Map<
+    string,
+    { children: ThreadId[]; seen: Set<string>; blocked?: { threadId: ThreadId; since: string } }
+  >();
+  for (const row of rows) {
+    let entry = byCaller.get(row.callerThreadId);
+    if (entry === undefined) {
+      entry = { children: [], seen: new Set() };
+      byCaller.set(row.callerThreadId, entry);
+    }
+    if (!entry.seen.has(row.targetThreadId)) {
+      entry.seen.add(row.targetThreadId);
+      entry.children.push(row.targetThreadId);
+    }
+    if (
+      row.blockedSince !== null &&
+      (entry.blocked === undefined || row.blockedSince < entry.blocked.since)
+    ) {
+      entry.blocked = { threadId: row.targetThreadId, since: row.blockedSince };
+    }
+  }
+  const states = new Map<string, ThreadChildWaitState>();
+  for (const [callerThreadId, entry] of byCaller) {
+    states.set(callerThreadId, {
+      waitingOnChildren: entry.children,
+      blockedOnChild: entry.blocked?.threadId,
+    });
+  }
+  return states;
+}
+
 function toProjectedThreadShellFromStoredSummary(input: {
   readonly threadRow: ProjectionThreadShellDbRow;
   readonly latestTurn: OrchestrationLatestTurn | null;
   readonly session: OrchestrationSession | null;
   readonly pendingBackgroundTaskCount: number;
   readonly latestReplyPreview: string | undefined;
+  readonly childWait: ThreadChildWaitState | undefined;
 }): OrchestrationThreadShell {
   const { threadRow } = input;
   return {
@@ -927,6 +978,14 @@ function toProjectedThreadShellFromStoredSummary(input: {
     pendingBackgroundTaskCount: input.pendingBackgroundTaskCount,
     ...(input.latestReplyPreview !== undefined
       ? { latestReplyPreview: input.latestReplyPreview }
+      : {}),
+    ...(input.childWait !== undefined
+      ? {
+          waitingOnChildren: input.childWait.waitingOnChildren,
+          ...(input.childWait.blockedOnChild !== undefined
+            ? { blockedOnChild: input.childWait.blockedOnChild }
+            : {}),
+        }
       : {}),
   };
 }
@@ -2927,6 +2986,39 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
       `,
   });
 
+  // HUB-90: unresolved targets of `waiting` gateway waits, with the oldest pending approval or
+  // question on each live, unarchived target. Malformed target JSON reads as no targets so one
+  // bad row never fails the shell; target ids are written non-empty by awaitRepository.
+  const listThreadChildWaitRows = SqlSchema.findAll({
+    Request: Schema.Struct({ threadIds: Schema.NullOr(Schema.Array(ThreadId)) }),
+    Result: ThreadChildWaitDbRowSchema,
+    execute: ({ threadIds }) =>
+      sql`
+        SELECT
+          wait.caller_thread_id AS "callerThreadId",
+          json_extract(target.value, '$.pin.threadId') AS "targetThreadId",
+          (
+            SELECT min(interaction.created_at)
+            FROM projection_pending_interactions AS interaction
+            JOIN projection_threads AS child ON child.thread_id = interaction.thread_id
+            WHERE interaction.thread_id = json_extract(target.value, '$.pin.threadId')
+              AND interaction.status = 'pending'
+              AND child.deleted_at IS NULL
+              AND child.archived_at IS NULL
+          ) AS "blockedSince"
+        FROM agent_gateway_waits AS wait
+        CROSS JOIN json_each(
+          CASE WHEN json_valid(wait.targets_json) THEN wait.targets_json ELSE '[]' END
+        ) AS target
+        WHERE wait.state = 'waiting'
+          AND json_type(target.value, '$.pin.threadId') = 'text'
+          AND trim(json_extract(target.value, '$.pin.threadId')) <> ''
+          AND json_extract(target.value, '$.result') IS NULL
+          ${threadIds === null ? sql`` : sql`AND wait.caller_thread_id IN ${sql.in(threadIds)}`}
+        ORDER BY wait.created_at, wait.wait_id, CAST(target.key AS INTEGER)
+      `,
+  });
+
   const listThreadSessionRowsByThreads = SqlSchema.findAll({
     Request: ThreadIdsLookupInput,
     Result: ProjectionThreadSessionDbRowSchema,
@@ -3609,6 +3701,18 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
       Effect.map(collectLatestReplyPreviews),
     );
 
+  // Null ids read every active wait (the shell snapshot).
+  const loadThreadChildWaits = (threadIds: ReadonlyArray<ThreadId> | null, tracePrefix: string) =>
+    listThreadChildWaitRows({ threadIds }).pipe(
+      Effect.mapError(
+        toPersistenceSqlOrDecodeError(
+          `${tracePrefix}:listChildWaits:query`,
+          `${tracePrefix}:listChildWaits:decodeRows`,
+        ),
+      ),
+      Effect.map(collectThreadChildWaits),
+    );
+
   const getShellSnapshot: ProjectionSnapshotQueryShape["getShellSnapshot"] = (options) =>
     sql
       .withTransaction(
@@ -3689,6 +3793,10 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
           const latestReplyPreviews = options?.includeLatestReplyPreview
             ? yield* loadLatestReplyPreviews(null, "ProjectionSnapshotQuery.getShellSnapshot")
             : EMPTY_LATEST_REPLY_PREVIEWS;
+          const childWaits = yield* loadThreadChildWaits(
+            null,
+            "ProjectionSnapshotQuery.getShellSnapshot",
+          );
 
           let updatedAt = collectBaseUpdatedAt({ spaceRows, projectRows, threadRows, stateRows });
           updatedAt = maxOptionalIso(updatedAt, latestTurns.updatedAt);
@@ -3742,6 +3850,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
                   session: sessions.byThread.get(row.threadId) ?? null,
                   pendingBackgroundTaskCount: pendingBackgroundTaskCounts.get(row.threadId) ?? 0,
                   latestReplyPreview: latestReplyPreviews.get(row.threadId),
+                  childWait: childWaits.get(row.threadId),
                 }),
               ),
             updatedAt: updatedAt ?? new Date(0).toISOString(),
@@ -4157,6 +4266,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
       const latestReplyPreviews = options?.includeLatestReplyPreview
         ? yield* loadLatestReplyPreviews([threadId], tracePrefix)
         : EMPTY_LATEST_REPLY_PREVIEWS;
+      const childWaits = yield* loadThreadChildWaits([threadId], tracePrefix);
 
       return Option.some(
         toProjectedThreadShellFromStoredSummary({
@@ -4171,6 +4281,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
           }),
           pendingBackgroundTaskCount: pendingBackgroundTaskCounts.get(threadId) ?? 0,
           latestReplyPreview: latestReplyPreviews.get(threadId),
+          childWait: childWaits.get(threadId),
         }),
       );
     });
@@ -4245,6 +4356,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
           const latestReplyPreviews = options?.includeLatestReplyPreview
             ? yield* loadLatestReplyPreviews(uniqueThreadIds, tracePrefix)
             : EMPTY_LATEST_REPLY_PREVIEWS;
+          const childWaits = yield* loadThreadChildWaits(uniqueThreadIds, tracePrefix);
           return threadRows.map((threadRow) => {
             const thread = toProjectedThreadShellFromStoredSummary({
               threadRow,
@@ -4252,6 +4364,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
               session: sessionByThread.get(threadRow.threadId) ?? null,
               pendingBackgroundTaskCount: pendingBackgroundTaskCounts.get(threadRow.threadId) ?? 0,
               latestReplyPreview: latestReplyPreviews.get(threadRow.threadId),
+              childWait: childWaits.get(threadRow.threadId),
             });
             const messageActivityAt = messageActivityByThread.get(threadRow.threadId);
             return messageActivityAt === undefined
