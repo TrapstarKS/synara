@@ -19,6 +19,7 @@ import { OrchestrationCommandReceiptRepository } from "../../persistence/Service
 import { AutomationRepository } from "../../persistence/Services/AutomationRepository";
 import { makeExternalControlTools } from "../controlTools";
 import { makeReadTaskArtifactTool, makeTaskArtifactsTool } from "../taskArtifacts";
+import { makeBotProfileTool } from "../botProfile";
 import { ManagedAttachmentRepository } from "../../persistence/Services/ManagedAttachments";
 import { loadExternalCursorKey } from "../externalCursor";
 import { ServerSecretStore } from "../../auth/Services/ServerSecretStore";
@@ -831,6 +832,7 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
     overviewTool,
     capabilitiesTool,
     projectsTool,
+    makeBotProfileTool({ snapshot: snapshotQuery, repository: externalRepository }),
     createTaskTool,
     waitTaskTool,
     readTaskTool,

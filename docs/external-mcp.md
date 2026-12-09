@@ -160,6 +160,9 @@ The advertised catalog is filtered by the integration's granted scopes. It expos
   availability, granted scopes, safe defaults, limits, and suggested next steps.
 - `synara_capabilities` — provider/model construction and safety limits for an allowed project.
 - `synara_list_allowed_projects` — only projects selected by the user.
+- `synara_bot_profile` — for a verified agentes.chat caller: its bound projects, defaults, write
+  grants with expiry, runtime and environment ceilings, owner notes and the computer label;
+  `{ "linked": false }` without a binding. Never returns absolute paths or secrets.
 - `synara_create_task` — one task per stable `requestId`.
 - `synara_wait_for_task` — wait for an authorized task without changing it.
 - `synara_read_task` — read tasks created by the integration. Reading other tasks requires the

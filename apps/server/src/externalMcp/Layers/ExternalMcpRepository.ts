@@ -781,6 +781,18 @@ export const makeExternalMcpRepository = Effect.gen(function* () {
   const getBotBindingsForCaller: ExternalMcpRepositoryShape["getBotBindingsForCaller"] = (input) =>
     selectBotBindings(input).pipe(Effect.mapError(repositoryError("getBotBindingsForCaller")));
 
+  const hasPushDestination: ExternalMcpRepositoryShape["hasPushDestination"] = (input) =>
+    sql<{ readonly found: number }>`
+      SELECT 1 AS "found"
+      FROM external_mcp_push_destinations
+      WHERE integration_id = ${input.integrationId}
+        AND (binding_id IS NULL OR binding_id IN ${sql.in(input.bindingIds.length > 0 ? input.bindingIds : [""])})
+      LIMIT 1
+    `.pipe(
+      Effect.map((rows) => rows.length > 0),
+      Effect.mapError(repositoryError("hasPushDestination")),
+    );
+
   const upsertBotBinding: ExternalMcpRepositoryShape["upsertBotBinding"] = (binding) =>
     sql
       .withTransaction(
@@ -931,6 +943,7 @@ export const makeExternalMcpRepository = Effect.gen(function* () {
     listTaskThreadIds,
     listBotBindings,
     getBotBindingsForCaller,
+    hasPushDestination,
     upsertBotBinding,
     removeBotBinding,
     getCallerIdentityConfig,
