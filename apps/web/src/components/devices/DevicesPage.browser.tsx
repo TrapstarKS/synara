@@ -14,6 +14,8 @@ const backend = vi.hoisted(() => ({
   confirm: true,
   added: [] as PeersAddInput[],
   removed: [] as string[],
+  agentsAllowed: [] as Array<{ peerId: string; allowed: boolean }>,
+  failAgentsAllowed: false,
 }));
 
 vi.mock("~/nativeApi", () => ({
@@ -42,6 +44,13 @@ vi.mock("~/nativeApi", () => ({
         backend.removed.push(peerId);
         backend.peers = backend.peers.filter((peer) => peer.id !== peerId);
       },
+      setAgentsAllowed: async (input: { peerId: string; allowed: boolean }) => {
+        if (backend.failAgentsAllowed) throw new Error("The companion refused the command.");
+        backend.agentsAllowed.push(input);
+        backend.peers = backend.peers.map((peer) =>
+          peer.id === input.peerId ? { ...peer, agentsAllowed: input.allowed } : peer,
+        );
+      },
     },
   }),
 }));
@@ -55,6 +64,7 @@ vi.mock("~/components/RouteSurface", () => ({
 
 import { DevicesPage, peersAddInputFromText } from "./DevicesPage";
 import { resetEnvironmentRegistry, useEnvironmentRegistry } from "~/lib/peers/environmentRegistry";
+import { toastManager } from "../ui/toast";
 
 const DESKTOP: PeerSummary = {
   id: "peer-1",
@@ -84,6 +94,8 @@ describe("DevicesPage", () => {
     backend.confirm = true;
     backend.added = [];
     backend.removed = [];
+    backend.agentsAllowed = [];
+    backend.failAgentsAllowed = false;
     resetEnvironmentRegistry();
   });
   afterEach(async () => {
@@ -138,6 +150,41 @@ describe("DevicesPage", () => {
     await vi.waitFor(() => expect(backend.removed).toEqual(["peer-1"]));
     await expect.element(page.getByText("Studio desktop")).not.toBeInTheDocument();
     await expect.element(page.getByText(/No other computers yet/)).toBeVisible();
+  });
+
+  it("keeps agents off by default and turns the permission on and off per computer", async () => {
+    await mount();
+    const toggle = page.getByRole("switch", { name: "Agents may work here" });
+    await expect.element(toggle).not.toBeChecked();
+
+    await toggle.click();
+    await vi.waitFor(() =>
+      expect(backend.agentsAllowed).toEqual([{ peerId: "peer-1", allowed: true }]),
+    );
+    await expect.element(toggle).toBeChecked();
+
+    await toggle.click();
+    await vi.waitFor(() =>
+      expect(backend.agentsAllowed).toEqual([
+        { peerId: "peer-1", allowed: true },
+        { peerId: "peer-1", allowed: false },
+      ]),
+    );
+    await expect.element(toggle).not.toBeChecked();
+  });
+
+  it("returns the switch to the stored value when the change fails", async () => {
+    backend.failAgentsAllowed = true;
+    await mount();
+    const toggle = page.getByRole("switch", { name: "Agents may work here" });
+    const toast = vi.spyOn(toastManager, "add");
+    await toggle.click();
+    await vi.waitFor(() =>
+      expect(toast).toHaveBeenCalledWith(
+        expect.objectContaining({ type: "error", title: "Couldn't change agent access" }),
+      ),
+    );
+    await expect.element(toggle).not.toBeChecked();
   });
 
   it("says when the companion cannot be reached", async () => {

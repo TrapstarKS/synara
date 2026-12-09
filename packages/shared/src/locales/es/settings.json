@@ -1443,5 +1443,7 @@
   "devicesRemoveAction": "Quitar",
   "devicesRemoveConfirm": "¿Quitar {{name}}?\nEsta computadora deja de conectarse a ella y su acceso se revoca. Empareja de nuevo para volver a agregarla.",
   "devicesRemoved": "{{name}} quitada",
-  "devicesRemoveFailed": "No se pudo quitar la computadora"
+  "devicesRemoveFailed": "No se pudo quitar la computadora",
+  "devicesAgentsAllowed": "Los agentes pueden trabajar aquí",
+  "devicesAgentsAllowedFailed": "No se pudo cambiar el acceso de los agentes"
 }

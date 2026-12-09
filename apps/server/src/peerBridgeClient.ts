@@ -66,29 +66,42 @@ export async function readMobileBridgeSecret(path: string | undefined): Promise<
   }
 }
 
+/** What the backend reads of one companion peer record. */
+export interface CompanionPeerRecord {
+  readonly id: string;
+  /** The "agents may work here" permission (DEV-75); only a literal `true` counts. */
+  readonly agentsAllowed: boolean;
+}
+
 /**
  * Matches the companion's recorded `environmentId` first (DEV-32 records it on first
  * contact); until then a peer is addressed by its companion id. Companion output is
  * untrusted, so only string ids of the bridge route's shape are accepted.
  */
-export async function resolvePeerIdFromCompanion(
+export async function findCompanionPeer(
   admin: CompanionAdmin,
   environmentId: string,
-): Promise<string | null> {
+): Promise<CompanionPeerRecord | null> {
   const response = await admin.request("GET", "/peers");
   if (response.status !== 200 || !Array.isArray(response.data.peers)) return null;
   const peers = response.data.peers.flatMap((raw: unknown) => {
     if (!raw || typeof raw !== "object") return [];
     const peer = raw as Record<string, unknown>;
     return typeof peer.id === "string" && environmentIdPattern.test(peer.id)
-      ? [{ id: peer.id, environmentId: peer.environmentId }]
+      ? [{ id: peer.id, environmentId: peer.environmentId, agentsAllowed: peer.agentsAllowed }]
       : [];
   });
-  return (
-    peers.find((peer) => peer.environmentId === environmentId)?.id ??
-    peers.find((peer) => peer.id === environmentId)?.id ??
-    null
-  );
+  const match =
+    peers.find((peer) => peer.environmentId === environmentId) ??
+    peers.find((peer) => peer.id === environmentId);
+  return match ? { id: match.id, agentsAllowed: match.agentsAllowed === true } : null;
+}
+
+export async function resolvePeerIdFromCompanion(
+  admin: CompanionAdmin,
+  environmentId: string,
+): Promise<string | null> {
+  return (await findCompanionPeer(admin, environmentId))?.id ?? null;
 }
 
 /** Asks the companion to record or compare the identity; its answer is untrusted. */
@@ -104,17 +117,28 @@ export async function bindPeerIdentityInCompanion(
   return result === "recorded" || result === "match" ? result : null;
 }
 
+function companionFlavor(env: NodeJS.ProcessEnv) {
+  const detected = desktopFlavorFromBundleId(env[SYNARA_DESKTOP_BUNDLE_ID_ENV]);
+  return detected === "unknown" ? "production" : detected;
+}
+
+/** This flavor's companion admin socket; each flavor reaches only its own companion. */
+export function makeDefaultCompanionAdmin(
+  baseDir: string,
+  env: NodeJS.ProcessEnv = process.env,
+): CompanionAdmin {
+  return makeCompanionAdmin(companionDirectory(companionFlavor(env), baseDir, env));
+}
+
 export function makeDefaultPeerBridgeTarget(
   baseDir: string,
   env: NodeJS.ProcessEnv = process.env,
 ): PeerBridgeTarget {
-  const detected = desktopFlavorFromBundleId(env[SYNARA_DESKTOP_BUNDLE_ID_ENV]);
-  const flavor = detected === "unknown" ? "production" : detected;
   const { port } = synaraMobileCompanionLocation({
-    flavor,
+    flavor: companionFlavor(env),
     stableOverrides: { home: env.SYNARA_MOBILE_HOME, port: env.SYNARA_MOBILE_PORT },
   });
-  const admin = makeCompanionAdmin(companionDirectory(flavor, baseDir, env));
+  const admin = makeDefaultCompanionAdmin(baseDir, env);
   return {
     resolvePeerId: (environmentId) =>
       resolvePeerIdFromCompanion(admin, environmentId).catch(() => null),

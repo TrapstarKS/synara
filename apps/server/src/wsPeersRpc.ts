@@ -20,6 +20,7 @@ import {
   type PeersAddInput,
   type PeersListResult,
   type PeersRemoveInput,
+  type PeersSetAgentsAllowedInput,
   WS_METHODS,
   WsRpcError,
 } from "@synara/contracts";
@@ -155,6 +156,7 @@ function toPeerSummary(raw: unknown): PeerSummary | null {
     // Recorded by the peer bridge on first contact (DEV-32); dropped when malformed.
     environmentId: isEnvironmentId(peer.environmentId) ? peer.environmentId : null,
     state: peer.online === true ? "online" : "offline",
+    agentsAllowed: peer.agentsAllowed === true,
     lastSeenAt:
       typeof peer.lastSeenAt === "number" && Number.isFinite(peer.lastSeenAt)
         ? new Date(peer.lastSeenAt).toISOString()
@@ -237,5 +239,15 @@ export function makePeersRpcHandlers({ admin }: { readonly admin: CompanionAdmin
         // The companion revokes the remote sessions first and tombstones the peer.
         await expectOk(await admin.request("POST", "/peers/remove", { id: input.peerId }));
       }, "Failed to remove the computer"),
+    [WS_METHODS.peersSetAgentsAllowed]: (input: PeersSetAgentsAllowedInput) =>
+      ownerPeersRpc(async (): Promise<void> => {
+        // Stored on the companion's peer record, so removing the computer drops it too.
+        await expectOk(
+          await admin.request("POST", "/peers/agents", {
+            id: input.peerId,
+            allowed: input.allowed,
+          }),
+        );
+      }, "Failed to change the computer's agent permission"),
   };
 }

@@ -503,6 +503,7 @@ import {
   PeersAddInput,
   PeersListResult,
   PeersRemoveInput,
+  PeersSetAgentsAllowedInput,
   PeerSummary,
   WS_METHODS,
 } from "./ws";
@@ -2456,7 +2457,18 @@ export const WsPeersRemoveRpc = Rpc.make(WS_METHODS.peersRemove, {
 });
 
 // Kept out of WsFeatureRpcGroup until the server implements the handlers (DEV-34).
-export const WsPeersRpcGroup = RpcGroup.make(WsPeersListRpc, WsPeersAddRpc, WsPeersRemoveRpc);
+export const WsPeersSetAgentsAllowedRpc = Rpc.make(WS_METHODS.peersSetAgentsAllowed, {
+  payload: PeersSetAgentsAllowedInput,
+  success: Schema.Void,
+  error: WsRpcError,
+});
+
+export const WsPeersRpcGroup = RpcGroup.make(
+  WsPeersListRpc,
+  WsPeersAddRpc,
+  WsPeersRemoveRpc,
+  WsPeersSetAgentsAllowedRpc,
+);
 
 // Served beside WsFeatureRpcGroup through the admitted group in apps/server/src/wsRpc.ts.
 export const WsExternalCliSessionRpcGroup = RpcGroup.make(

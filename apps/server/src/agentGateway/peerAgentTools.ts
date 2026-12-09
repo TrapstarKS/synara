@@ -25,8 +25,10 @@ import { Effect, Schema } from "effect";
 import WebSocket from "ws";
 
 import { remoteUnaryRpc } from "../hostConnections/unaryRpc";
+import type { CompanionAdmin } from "../wsPeersRpc";
 import {
   environmentIdPattern,
+  findCompanionPeer,
   openPeerBridgeSocket,
   PeerBridgeRefused,
   type PeerBridgeConnector,
@@ -45,13 +47,28 @@ export const PEER_AGENT_ERROR_CODES = {
   revoked: "peer_revoked",
 } as const;
 
-/** Per-computer permission. Until DEV-75 stores it, every computer is refused. */
+/** Per-computer permission, read again on every call so turning it off cuts the next one. */
 export interface PeerAgentPermission {
   readonly isAllowed: (computerId: string) => Promise<boolean>;
 }
 export const DENY_ALL_PEER_AGENT_PERMISSION: PeerAgentPermission = {
   isAllowed: () => Promise.resolve(false),
 };
+
+/**
+ * DEV-75: the permission lives on the companion's peer record (`agentsAllowed`, off by
+ * default) and goes away with the peer. An unknown computer, an unreachable companion or
+ * anything but a literal `true` refuses.
+ */
+export function makeCompanionPeerAgentPermission(admin: CompanionAdmin): PeerAgentPermission {
+  return {
+    isAllowed: (computerId) =>
+      findCompanionPeer(admin, computerId).then(
+        (peer) => peer?.agentsAllowed === true,
+        () => false,
+      ),
+  };
+}
 
 export interface PeerAgentBridge {
   /** An open link to the computer's `/ws` as a `peer` session, or a typed refusal. */

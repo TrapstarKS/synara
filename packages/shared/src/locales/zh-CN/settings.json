@@ -1443,5 +1443,7 @@
   "devicesRemoveAction": "移除",
   "devicesRemoveConfirm": "移除 {{name}}？\n这台电脑将不再连接它，并撤销它的访问权限。重新配对即可再次添加。",
   "devicesRemoved": "已移除 {{name}}",
-  "devicesRemoveFailed": "无法移除电脑"
+  "devicesRemoveFailed": "无法移除电脑",
+  "devicesAgentsAllowed": "允许智能体在此工作",
+  "devicesAgentsAllowedFailed": "无法更改智能体访问权限"
 }

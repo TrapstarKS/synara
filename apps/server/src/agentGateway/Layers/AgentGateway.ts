@@ -1,11 +1,11 @@
 import { deriveProviderInstances } from "@synara/shared/providerInstances";
 import { makeRemoteAwareTools, receiveRemoteTool } from "../remoteTools";
 import {
-  DENY_ALL_PEER_AGENT_PERMISSION,
+  makeCompanionPeerAgentPermission,
   makePeerAgentBridge,
   makePeerAwareTools,
 } from "../peerAgentTools";
-import { makeDefaultPeerBridgeTarget } from "../../peerBridgeClient";
+import { makeDefaultCompanionAdmin, makeDefaultPeerBridgeTarget } from "../../peerBridgeClient";
 import { ServerEnvironment } from "../../environment/Services/ServerEnvironment";
 import { HostConnectionRegistryService } from "../../hostConnections/registry";
 import { ProjectionThreadMessageRepository } from "../../persistence/Services/ProjectionThreadMessages.ts";
@@ -2296,8 +2296,10 @@ export const makeAgentGateway = Effect.gen(function* () {
                 assertRemoteWriteAllowed: assertCrossComputerWriteAllowed,
               })
             : tools,
-        // DEV-74: refused for every computer until DEV-75 stores the per-computer permission.
-        permission: DENY_ALL_PEER_AGENT_PERMISSION,
+        // DEV-75: the companion's per-computer "agents may work here", read on every call.
+        permission: makeCompanionPeerAgentPermission(
+          makeDefaultCompanionAdmin(serverConfig.baseDir),
+        ),
         bridge: makePeerAgentBridge(makeDefaultPeerBridgeTarget(serverConfig.baseDir)),
         assertPeerWriteAllowed: assertCrossComputerWriteAllowed,
       }),

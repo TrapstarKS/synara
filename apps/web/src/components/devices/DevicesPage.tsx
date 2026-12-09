@@ -1,7 +1,8 @@
 // FILE: DevicesPage.tsx
 // Purpose: The Devices route (#10, DEV-59): this computer plus the companion's paired peers
 //          with their state, adding a peer by pairing code or link, and removing one (the
-//          server revokes the peer's access and keeps a tombstone).
+//          server revokes the peer's access and keeps a tombstone), and the per-computer
+//          "agents may work here" permission (#121, DEV-75), off by default.
 // Layer: Route UI component
 // Exports: DevicesPage, peersAddInputFromText, PEERS_LIST_QUERY_KEY
 
@@ -20,6 +21,7 @@ import { formatRelativeTimeAgo } from "~/lib/relativeTime";
 import { ensureNativeApi } from "~/nativeApi";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
+import { Switch } from "../ui/switch";
 import { toastManager } from "../ui/toast";
 import {
   SettingsEmptyState,
@@ -95,6 +97,19 @@ export function DevicesPage() {
     onSettled: () => queryClient.invalidateQueries({ queryKey: PEERS_LIST_QUERY_KEY }),
   });
 
+  const setAgentsAllowed = useMutation({
+    mutationFn: ({ peer, allowed }: { peer: PeerSummary; allowed: boolean }) =>
+      peersApi().setAgentsAllowed({ peerId: peer.id, allowed }),
+    onError: (error) => {
+      toastManager.add({
+        type: "error",
+        title: t("settings:devicesAgentsAllowedFailed"),
+        ...(error instanceof Error ? { description: error.message } : {}),
+      });
+    },
+    onSettled: () => queryClient.invalidateQueries({ queryKey: PEERS_LIST_QUERY_KEY }),
+  });
+
   const submitPairing = (event: FormEvent) => {
     event.preventDefault();
     const input = peersAddInputFromText(pairingText);
@@ -127,14 +142,33 @@ export function DevicesPage() {
                   title={peer.name}
                   description={<PeerDescription peer={peer} />}
                   actions={
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={removePeer.isPending && removePeer.variables?.id === peer.id}
-                      onClick={() => void confirmRemove(peer)}
-                    >
-                      {t("settings:devicesRemoveAction")}
-                    </Button>
+                    <div className="flex items-center gap-3">
+                      <span className="flex items-center gap-2 text-ui-sm text-muted-foreground">
+                        {t("settings:devicesAgentsAllowed")}
+                        <Switch
+                          aria-label={t("settings:devicesAgentsAllowed")}
+                          checked={
+                            setAgentsAllowed.isPending &&
+                            setAgentsAllowed.variables?.peer.id === peer.id
+                              ? setAgentsAllowed.variables.allowed
+                              : peer.agentsAllowed === true
+                          }
+                          disabled={
+                            setAgentsAllowed.isPending &&
+                            setAgentsAllowed.variables?.peer.id === peer.id
+                          }
+                          onCheckedChange={(allowed) => setAgentsAllowed.mutate({ peer, allowed })}
+                        />
+                      </span>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={removePeer.isPending && removePeer.variables?.id === peer.id}
+                        onClick={() => void confirmRemove(peer)}
+                      >
+                        {t("settings:devicesRemoveAction")}
+                      </Button>
+                    </div>
                   }
                 />
               ))}
