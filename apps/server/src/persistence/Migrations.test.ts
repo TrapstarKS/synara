@@ -881,6 +881,7 @@ managedAttachmentsLegacyLayer("managed attachment migration after private migrat
         [179, "DecisionResolvers"],
         [182, "ExternalMcpPushOutbox"],
         [183, "ThreadRestartContinuations"],
+        [246, "DecisionRequestOutcome"],
       ]);
 
       const tracker = yield* trackerRows(sql);
@@ -1012,6 +1013,7 @@ managedAttachmentsLegacyLayer("managed attachment migration after private migrat
           { migration_id: 179, name: "DecisionResolvers" },
           { migration_id: 182, name: "ExternalMcpPushOutbox" },
           { migration_id: 183, name: "ThreadRestartContinuations" },
+          { migration_id: 246, name: "DecisionRequestOutcome" },
         ],
       );
       const groupConfigColumns = yield* sql<{ readonly name: string }>`
@@ -1227,6 +1229,7 @@ agentGatewayRetentionLegacyLayer(
           [179, "DecisionResolvers"],
           [182, "ExternalMcpPushOutbox"],
           [183, "ThreadRestartContinuations"],
+          [246, "DecisionRequestOutcome"],
         ]);
 
         const columns = yield* sql<{ readonly name: string }>`
@@ -1401,6 +1404,7 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
         [179, "DecisionResolvers"],
         [182, "ExternalMcpPushOutbox"],
         [183, "ThreadRestartContinuations"],
+        [246, "DecisionRequestOutcome"],
       ]);
 
       const tracker = yield* trackerRows(sql);
@@ -1516,6 +1520,7 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
           [179, "DecisionResolvers"],
           [182, "ExternalMcpPushOutbox"],
           [183, "ThreadRestartContinuations"],
+          [246, "DecisionRequestOutcome"],
         ],
       );
 
@@ -1685,6 +1690,7 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
         [179, "DecisionResolvers"],
         [182, "ExternalMcpPushOutbox"],
         [183, "ThreadRestartContinuations"],
+        [246, "DecisionRequestOutcome"],
       ]);
 
       const tracker = yield* trackerRows(sql);
@@ -1796,6 +1802,7 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
           [179, "DecisionResolvers"],
           [182, "ExternalMcpPushOutbox"],
           [183, "ThreadRestartContinuations"],
+          [246, "DecisionRequestOutcome"],
         ],
       );
       const preservedSpaces = yield* sql<{ readonly spaceId: string }>`
