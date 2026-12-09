@@ -28,6 +28,8 @@ import { ThreadDiagnosticsQuery } from "../../diagnostics/Services/ThreadDiagnos
 import { OrchestrationEventStore } from "../../persistence/Services/OrchestrationEventStore";
 import { makeExternalProjectDocsTools } from "../../agentGateway/projectDocs";
 import { ProjectAgentService } from "../../projectAgent/Services/ProjectAgentService";
+import { makeExternalMemoryTools } from "../memoryExternal";
+import { MindService } from "../../mind/Services/MindService";
 
 import { GitCore } from "../../git/Services/GitCore.ts";
 import { ServerConfig } from "../../config.ts";
@@ -209,6 +211,7 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
   const operationRepository = yield* AgentGatewayOperationRepository;
   const threadDiagnostics = yield* ThreadDiagnosticsQuery;
   const orchestrationEvents = yield* OrchestrationEventStore;
+  const mindService = Option.getOrUndefined(yield* Effect.serviceOption(MindService));
   const automationService = Option.getOrUndefined(yield* Effect.serviceOption(AutomationService));
   const secretStore = yield* Effect.serviceOption(ServerSecretStore);
   const commandReceipts = Option.getOrUndefined(
@@ -865,6 +868,7 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
         }),
     }),
     ...(projectAgent ? makeExternalProjectDocsTools({ externalMcp, projectAgent }) : []),
+    ...(mindService ? makeExternalMemoryTools({ externalMcp, mindService }) : []),
   ];
   const toolsByName = new Map(tools.map((tool) => [tool.definition.name, tool]));
 

@@ -310,6 +310,7 @@ export function makeServerRuntimeServicesLayer(
     Layer.provideMerge(providerHealthLayer),
     // Signs the opaque pagination cursors of external tools.
     Layer.provideMerge(ServerSecretStoreLive),
+    Layer.provideMerge(mindServiceLayer),
   );
   // Connectors publish their proxies into the same credential registry the
   // provider adapters read, so new sessions pick them up.
