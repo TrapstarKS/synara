@@ -32,6 +32,7 @@ import {
   type HubConfigPatch,
   type HubMoveRequest,
   type HubProposal,
+  type HubSpec,
   type OrchestrationCommand,
   type ProjectActivity,
   type ProjectActivityKind,
@@ -154,13 +155,18 @@ import { ProjectionThreadRepository } from "../../persistence/Services/Projectio
 import { LibraryError, ProjectAgentServiceError } from "../Errors.ts";
 import { isAllowedGroupCoordinatorCreateTarget } from "../groupCreateAllowlist.ts";
 import {
+  AGENT_HUB_CREATE_LIMITS,
+  AGENT_SET_HUB_DOCUMENTS,
   HUB_PROPOSAL_LIMITS,
+  agentHubChangeScopeError,
+  agentSetHubDocument,
   classifyDirectHubChange,
   classifyHubChange,
   describeHubProposal,
   hubPatchChanges,
   proposalQuotaError,
   proposedValuesError,
+  type AgentHubChangeScope,
   type HubChangeDecision,
   type HubPatchKey,
 } from "../hubAdminPolicy.ts";
@@ -245,6 +251,10 @@ const fail = (message: string, code?: ProjectAgentServiceError["code"]) =>
   new ProjectAgentServiceError({ message, ...(code ? { code } : {}) });
 
 const isoNow = () => new Date().toISOString();
+
+/** createHubFromSpec derives the hub id from its requestId, so a replay finds the same hub. */
+const hubProjectIdForRequest = (requestId: string) =>
+  ProjectId.makeUnsafe(`hub-${createHash("sha256").update(requestId).digest("hex").slice(0, 32)}`);
 
 // A wake claim stays fresh long enough to cover crash-vs-slow dispatch; an
 // expired claim means the earlier runNow threw and the range is re-dispatched.
@@ -2919,7 +2929,7 @@ export const makeProjectAgentService = Effect.gen(function* () {
     readonly requestId: string;
     readonly projectId: ProjectId;
     readonly linkedProjectId: ProjectId;
-    readonly actorKind: "user" | "coordinator";
+    readonly actorKind: "user" | "coordinator" | "system";
     readonly actorThreadId: ThreadId | null;
   }) =>
     Effect.gen(function* () {
@@ -2981,7 +2991,8 @@ export const makeProjectAgentService = Effect.gen(function* () {
   const HUB_CHANGED_MESSAGE = "hub changed since the proposal";
 
   type HubActivityActor = {
-    readonly actorKind: "user" | "coordinator";
+    // "system" names a bound bot's direct change; it is never the owner.
+    readonly actorKind: "user" | "coordinator" | "system";
     readonly actorThreadId: ThreadId | null;
   };
   const USER_ACTIVITY_ACTOR: HubActivityActor = { actorKind: "user", actorThreadId: null };
@@ -3165,6 +3176,70 @@ export const makeProjectAgentService = Effect.gen(function* () {
       payload: { proposalId: proposal.proposalId, state: proposal.state },
       createdAt: isoNow(),
       strict,
+    });
+
+  // A coordinator's direct hub changes stay within its own hub: the worker
+  // runtime its workers already get (routing, else the coordinator's mode)
+  // and its hub plus linked repositories.
+  const coordinatorHubChangeScope = (principal: ProjectAgentPrincipal) =>
+    Effect.gen(function* () {
+      if (principal.kind !== "coordinator") {
+        return yield* Effect.fail(fail("Only a hub coordinator has a hub scope.", "forbidden"));
+      }
+      const own = yield* requireConfig(principal.projectId);
+      const coordinator = yield* snapshotQuery
+        .getThreadShellById(own.coordinatorThreadId)
+        .pipe(Effect.catch(() => Effect.succeed(Option.none())));
+      const runtime =
+        own.workerRouting?.runtimeMode ??
+        (Option.isSome(coordinator) && coordinator.value.runtimeMode === "full-access"
+          ? "full-access"
+          : "approval-required");
+      const linked = yield* repository
+        .listLinkedProjectIds(principal.projectId)
+        .pipe(Effect.mapError(toServiceError("Failed to load linked projects.")));
+      return {
+        runtimeCeiling: runtime,
+        environmentCeiling: own.workerRouting?.environment ?? "worktree",
+        allowedProjectIds: new Set<ProjectId>([principal.projectId, ...linked]),
+      } satisfies AgentHubChangeScope;
+    });
+
+  // Durable for coordinators (their audit rows); in memory for bots, which
+  // have no hub of their own to hold the count.
+  const botHubCreates = new Map<string, number[]>();
+  const assertAgentHubCreateQuota = (input: {
+    readonly principal: ProjectAgentPrincipal;
+    readonly bot: { readonly label: string } | null;
+    readonly requestKey: string;
+  }) =>
+    Effect.gen(function* () {
+      const { maxPerAuthorPerWindow, windowMs } = AGENT_HUB_CREATE_LIMITS;
+      const since = Date.now() - windowMs;
+      const refusal = fail(
+        `Hub creation limit: at most ${maxPerAuthorPerWindow} hubs per agent in 24 hours. Ask the owner for more.`,
+        "limit",
+      );
+      if (input.bot !== null) {
+        const key = input.bot.label;
+        const recent = (botHubCreates.get(key) ?? []).filter((at) => at > since);
+        if (recent.length >= maxPerAuthorPerWindow) return yield* Effect.fail(refusal);
+        botHubCreates.set(key, [...recent, Date.now()]);
+        return;
+      }
+      if (input.principal.kind !== "coordinator") return;
+      const { threadId, projectId } = input.principal;
+      const rows = yield* repository
+        .listActivity({ projectId, limit: 500 })
+        .pipe(Effect.mapError(toServiceError("Failed to count hub creations.")));
+      const created = rows.filter(
+        (row) =>
+          row.kind === "config-updated" &&
+          row.actorThreadId === threadId &&
+          row.summary.includes(") created directly by ") &&
+          Date.parse(row.createdAt) > since,
+      );
+      if (created.length >= maxPerAuthorPerWindow) return yield* Effect.fail(refusal);
     });
 
   // Agent -> coordinator messages ride the same thread.turn.start the hub
@@ -3972,9 +4047,7 @@ export const makeProjectAgentService = Effect.gen(function* () {
           return yield* Effect.fail(fail("Only the user can create a hub.", "forbidden"));
         }
         const requestId = options.requestId;
-        const projectId = ProjectId.makeUnsafe(
-          `hub-${createHash("sha256").update(requestId).digest("hex").slice(0, 32)}`,
-        );
+        const projectId = hubProjectIdForRequest(requestId);
         const finished = yield* replayReceipt(
           requestId,
           projectId,
@@ -4309,17 +4382,90 @@ export const makeProjectAgentService = Effect.gen(function* () {
           serverConfig.groupsWorkspaceRoot,
         );
         if (valuesError !== null) return yield* Effect.fail(fail(valuesError, "invalid"));
+        const bot = input.origin?.kind === "bot" ? input.origin : null;
+        // An agent author (coordinator or bound bot) never acts with the
+        // owner's scope: its own ceilings bound the change and its goal and
+        // instructions stay agent-labeled.
+        const isAgent = principal.kind === "coordinator" || bot !== null;
         const actor: HubActivityActor =
-          principal.kind === "coordinator"
-            ? { actorKind: "coordinator", actorThreadId: principal.threadId }
-            : USER_ACTIVITY_ACTOR;
-        const requestKey = `${principal.kind === "user" ? "user" : principal.threadId}:${input.requestId}`;
+          bot !== null
+            ? { actorKind: "system", actorThreadId: null }
+            : principal.kind === "coordinator"
+              ? { actorKind: "coordinator", actorThreadId: principal.threadId }
+              : USER_ACTIVITY_ACTOR;
+        const authorKey =
+          bot !== null
+            ? `bot:${bot.label}`
+            : principal.kind === "user"
+              ? "user"
+              : principal.threadId;
+        const requestKey = `${authorKey}:${input.requestId}`;
+        const author =
+          bot !== null
+            ? `bot "${bot.label}" through Synara's MCP server`
+            : principal.kind === "coordinator"
+              ? `the coordinator of hub ${principal.projectId} (thread ${principal.threadId})`
+              : "the owner";
+        const auditRequestId = `hub-apply:${requestKey}:audit`;
+        const targetForReplay =
+          input.kind === "update"
+            ? input.projectId
+            : hubProjectIdForRequest(`hub-apply:${requestKey}`);
+        const alreadyAudited =
+          (yield* replayReceipt(auditRequestId, targetForReplay, () => true)) !== null;
+
+        const agentText: { goal?: string; instructions?: string } = {};
+        if (isAgent && !alreadyAudited) {
+          const scope: AgentHubChangeScope =
+            bot !== null
+              ? {
+                  runtimeCeiling: bot.runtimeCeiling,
+                  environmentCeiling: bot.environmentCeiling,
+                  allowedProjectIds: new Set(bot.allowedProjectIds),
+                }
+              : yield* coordinatorHubChangeScope(principal);
+          const workerDefaults =
+            input.kind === "create" ? input.spec.workerDefaults : input.patch.workerDefaults;
+          const linkedProjectIds =
+            input.kind === "create" ? input.spec.linkedProjectIds : input.patch.linkedProjectIds;
+          const pickupThreadId = input.kind === "create" ? input.spec.pickupThreadId : undefined;
+          const pickupThreadProjectId =
+            pickupThreadId === undefined
+              ? undefined
+              : Option.match(
+                  yield* snapshotQuery
+                    .getThreadShellById(pickupThreadId)
+                    .pipe(Effect.mapError(toServiceError("Failed to load the thread to pick up."))),
+                  {
+                    onNone: () => ProjectId.makeUnsafe(`missing:${pickupThreadId}`),
+                    onSome: (shell) => shell.projectId,
+                  },
+                );
+          const scopeError = agentHubChangeScopeError({
+            scope,
+            workerDefaults,
+            linkedProjectIds,
+            pickupThreadProjectId,
+          });
+          if (scopeError !== null) return yield* Effect.fail(fail(scopeError, "forbidden"));
+          if (input.kind === "create") {
+            yield* assertAgentHubCreateQuota({ principal, bot, requestKey });
+          }
+          const source = input.kind === "create" ? input.spec : input.patch;
+          if (source.goal !== undefined) agentText.goal = source.goal;
+          if (source.instructions !== undefined) agentText.instructions = source.instructions;
+        }
+
         let projectId: ProjectId;
         let revision: number;
         if (input.kind === "create") {
-          // createHubFromSpec is the owner's path; the policy above is the gate.
+          // createHubFromSpec is the owner's path; the checks above are the
+          // gate, and an agent's goal and instructions are held back from it.
+          const spec: HubSpec = isAgent
+            ? (({ goal: _goal, instructions: _instructions, ...rest }) => rest)(input.spec)
+            : input.spec;
           const overview = yield* impl.createHubFromSpec(
-            input.spec,
+            spec,
             { requestId: `hub-apply:${requestKey}` },
             { kind: "user" },
           );
@@ -4327,27 +4473,49 @@ export const makeProjectAgentService = Effect.gen(function* () {
           revision = overview.config?.revision ?? 0;
         } else {
           projectId = input.projectId;
-          revision = yield* applyHubPatch(
-            input.projectId,
-            input.patch,
-            `hub-apply:${requestKey}`,
-            actor,
-          );
+          const patch: HubConfigPatch = isAgent
+            ? (({ goal: _goal, instructions: _instructions, ...rest }) => rest)(input.patch)
+            : input.patch;
+          if (hubPatchChanges(patch).length > 0) {
+            revision = yield* applyHubPatch(
+              input.projectId,
+              patch,
+              `hub-apply:${requestKey}`,
+              actor,
+            );
+          } else {
+            const config = yield* requireConfig(input.projectId);
+            if (!alreadyAudited && config.revision !== patch.expectedRevision) {
+              return yield* Effect.fail(
+                fail("Hub settings changed. Reload the hub config and retry.", "conflict"),
+              );
+            }
+            revision = config.revision;
+          }
         }
         const appliedFields = units.map((unit) => unit.key);
         // Audit once per request, in the changed hub and in the author's hub.
-        const auditRequestId = `hub-apply:${requestKey}:audit`;
         const audited = yield* replayReceipt(auditRequestId, projectId, () => true);
         if (audited === null) {
-          const author =
-            principal.kind === "coordinator"
-              ? `the coordinator of hub ${principal.projectId} (thread ${principal.threadId})`
-              : "the owner";
+          const createdAt = isoNow();
+          for (const field of ["goal", "instructions"] as const) {
+            const text = agentText[field];
+            if (text === undefined) continue;
+            yield* upsertSystemDocument({
+              projectId,
+              logicalPath: AGENT_SET_HUB_DOCUMENTS[field],
+              content: agentSetHubDocument({ field, author, text, at: createdAt }),
+              authorThreadId: actor.actorThreadId,
+            });
+          }
+          const agentTextNote =
+            Object.keys(agentText).length > 0
+              ? ` ${Object.keys(agentText).join(" and ")} saved as agent-set context, not as the owner's.`
+              : "";
           const summary =
             input.kind === "create"
-              ? `Hub "${input.spec.name}" (${projectId}) created directly by ${author}.`
-              : `Hub ${projectId} changed directly by ${author}: ${appliedFields.join(", ")}.`;
-          const createdAt = isoNow();
+              ? `Hub "${input.spec.name}" (${projectId}) created directly by ${author}.${agentTextNote}`
+              : `Hub ${projectId} changed directly by ${author}: ${appliedFields.join(", ")}.${agentTextNote}`;
           for (const auditProjectId of new Set([projectId, principalProjectId(principal)])) {
             if (auditProjectId === null) continue;
             yield* appendActivity({
@@ -4364,7 +4532,18 @@ export const makeProjectAgentService = Effect.gen(function* () {
           }
           yield* storeReceipt(auditRequestId, projectId, "applyHubChange:audit", true);
         }
-        return { projectId, appliedFields, revision };
+        return {
+          projectId,
+          appliedFields,
+          revision,
+          ...(Object.keys(agentText).length > 0
+            ? {
+                agentSetDocuments: Object.keys(agentText).map(
+                  (field) => AGENT_SET_HUB_DOCUMENTS[field as keyof typeof AGENT_SET_HUB_DOCUMENTS],
+                ),
+              }
+            : {}),
+        };
       }),
 
     sendToCoordinator: coordinatorMessaging.sendToCoordinator,
@@ -6408,6 +6587,19 @@ export const makeProjectAgentService = Effect.gen(function* () {
                 })
                 .pipe(Effect.catch(() => Effect.succeed([])))
             : [];
+        // Goal and instructions an agent set directly: shown as another
+        // agent's context, never under the owner's instructions.
+        const agentSetDocuments = yield* repository
+          .readDocumentRevisions({
+            projectId: principal.projectId,
+            logicalPaths: [AGENT_SET_HUB_DOCUMENTS.goal, AGENT_SET_HUB_DOCUMENTS.instructions],
+          })
+          .pipe(Effect.catch(() => Effect.succeed([])));
+        const agentSetText = agentSetDocuments
+          .toSorted((left, right) => left.logicalPath.localeCompare(right.logicalPath))
+          .map((document) => document.content.trim())
+          .filter((content) => content.length > 0)
+          .join("\n\n");
         const memoryByPath = new Map(
           memoryDocuments.map((document) => [document.logicalPath, document.content] as const),
         );
@@ -6468,6 +6660,9 @@ export const makeProjectAgentService = Effect.gen(function* () {
             : []),
           ...(groupGoal
             ? [{ label: sectionLabel("Objective", "user-instructions"), text: groupGoal }]
+            : []),
+          ...(agentSetText
+            ? [{ label: sectionLabel("Set by an agent", "agent-report"), text: agentSetText }]
             : []),
           // An active goal restating the group objective is shown once, as
           // Objective — not under both labels.

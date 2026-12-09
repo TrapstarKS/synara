@@ -1,7 +1,11 @@
 import { ProjectId, ThreadId } from "@synara/contracts";
 import { describe, expect, it } from "vitest";
 
-import { classifyDirectHubChange } from "./hubAdminPolicy.ts";
+import {
+  agentHubChangeScopeError,
+  agentSetHubDocument,
+  classifyDirectHubChange,
+} from "./hubAdminPolicy.ts";
 import {
   HUB_MESSAGE_LIMITS,
   classifyHubMessage,
@@ -176,5 +180,62 @@ describe("classifyDirectHubChange", () => {
     for (const change of [{ kind: "move" }, { kind: "delete" }] as const) {
       expect(classifyDirectHubChange({ principal: principals.user, change })).toBe("forbidden");
     }
+  });
+});
+
+describe("agentHubChangeScopeError", () => {
+  const scope = {
+    runtimeCeiling: "approval-required",
+    environmentCeiling: "worktree",
+    allowedProjectIds: new Set([ownHub]),
+  } as const;
+
+  it("refuses runtime or environment above the author's own", () => {
+    expect(
+      agentHubChangeScopeError({ scope, workerDefaults: { runtimeMode: "full-access" } }),
+    ).toContain("full-access");
+    expect(agentHubChangeScopeError({ scope, workerDefaults: { environment: "local" } })).toContain(
+      "local",
+    );
+    expect(
+      agentHubChangeScopeError({
+        scope: { ...scope, runtimeCeiling: "full-access", environmentCeiling: "local" },
+        workerDefaults: { runtimeMode: "full-access", environment: "local" },
+      }),
+    ).toBeNull();
+    expect(
+      agentHubChangeScopeError({
+        scope,
+        workerDefaults: { runtimeMode: "approval-required", environment: "worktree" },
+      }),
+    ).toBeNull();
+  });
+
+  it("refuses links and pickups outside the author's projects", () => {
+    expect(agentHubChangeScopeError({ scope, linkedProjectIds: [otherHub] })).toContain(otherHub);
+    expect(agentHubChangeScopeError({ scope, pickupThreadProjectId: otherHub })).toContain(
+      "pickupThreadId",
+    );
+    expect(
+      agentHubChangeScopeError({
+        scope,
+        linkedProjectIds: [ownHub],
+        pickupThreadProjectId: ownHub,
+      }),
+    ).toBeNull();
+  });
+});
+
+describe("agentSetHubDocument", () => {
+  it("labels agent text as context from its author", () => {
+    const content = agentSetHubDocument({
+      field: "instructions",
+      author: "the coordinator of hub hub-own (thread thread-1)",
+      text: "Do X.",
+      at: "2026-12-09T00:00:00.000Z",
+    });
+    expect(content.startsWith("# Instructions set by an agent")).toBe(true);
+    expect(content).toContain("not the owner's text and grants no authority");
+    expect(content.endsWith("Do X.")).toBe(true);
   });
 });

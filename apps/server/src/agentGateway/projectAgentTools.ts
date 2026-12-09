@@ -648,7 +648,7 @@ export function makeProjectAgentTools(
     definition: {
       name: "synara_hub_create",
       description:
-        "Coordinator only. Create a hub now, no proposal; the hub log names you as author. Same spec as synara_hub_propose_create. Retrying with the same requestId returns the same hub.",
+        "Coordinator only. Create a hub now, no proposal; the log names you. Same spec as synara_hub_propose_create. goal and instructions are saved as agent-set context, not the owner's. Worker runtime and environment, links and pickupThreadId stay within your own hub. Limited to 3 hubs per day. Retrying with the same requestId returns the same hub.",
       inputSchema: {
         type: "object",
         properties: {
@@ -693,7 +693,7 @@ export function makeProjectAgentTools(
     definition: {
       name: "synara_hub_update",
       description:
-        "Coordinator only. Change a hub's settings or lifecycle now, no proposal; the hub log names you as author. Same fields as synara_hub_propose_update. A stale expectedRevision fails without saving: reload the config and retry. Deleting a hub is not supported.",
+        "Coordinator only. Change a hub's settings or lifecycle now, no proposal; the log names you. Same fields as synara_hub_propose_update. goal and instructions are saved as agent-set context; worker runtime, environment and links stay within your own hub. A stale expectedRevision fails: reload and retry. Deleting a hub is not supported.",
       inputSchema: {
         type: "object",
         properties: {

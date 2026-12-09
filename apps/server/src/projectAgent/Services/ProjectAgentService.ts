@@ -91,10 +91,24 @@ export type ProposeHubChangeInput = {
   | { readonly kind: "move"; readonly move: HubMoveRequest }
 );
 
-/** A direct hub change by a coordinator or the owner (no proposal). */
+/**
+ * A bot calling through the external MCP server, with its binding's limits.
+ * Required for bots: without it a bot's call would carry the owner's scope.
+ */
+export interface HubChangeBotOrigin {
+  readonly kind: "bot";
+  readonly label: string;
+  readonly runtimeCeiling: "approval-required" | "full-access";
+  readonly environmentCeiling: "worktree" | "local";
+  /** Projects the binding grants; links and the pickup thread must be inside. */
+  readonly allowedProjectIds: ReadonlyArray<ProjectId>;
+}
+
+/** A direct hub change by a coordinator, a bound bot or the owner (no proposal). */
 export type ApplyHubChangeInput = {
   /** Replaying the same requestId from the same caller returns the same result. */
   readonly requestId: string;
+  readonly origin?: HubChangeBotOrigin;
 } & (
   | { readonly kind: "create"; readonly spec: HubSpec }
   | { readonly kind: "update"; readonly projectId: ProjectId; readonly patch: HubConfigPatch }
@@ -106,6 +120,8 @@ export interface ApplyHubChangeResult {
   readonly appliedFields: ReadonlyArray<string>;
   /** Hub config revision after the change. */
   readonly revision: number;
+  /** Where an agent's goal or instructions were saved instead of the owner's documents. */
+  readonly agentSetDocuments?: ReadonlyArray<string>;
 }
 
 export interface ProposeHubChangeResult {
