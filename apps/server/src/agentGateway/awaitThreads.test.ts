@@ -26,6 +26,11 @@ import {
 } from "../persistence/Services/ProviderRuntimeEvents.ts";
 import { makeAwaitRepository } from "./awaitRepository.ts";
 import {
+  AUTO_BUDGET_NOTICE,
+  AUTO_CONTINUATION_MAX_DEPTH,
+  AUTO_CONTINUATIONS_PER_WINDOW,
+} from "./autoContinuationBudget.ts";
+import {
   AUTO_ARM_UNARMED_NOTICE,
   makeAwaitThreads,
   MAX_WAIT_DELIVERY_ATTEMPTS,
@@ -894,6 +899,78 @@ layer("await and continue", (it) => {
       expect(response.isError).toBe(true);
       expect(yield* h.repository.getByScope(h.caller, `${h.caller}:run`)).toBeNull();
       expect(h.starts()).toHaveLength(0);
+    }),
+  );
+  it.effect("automatic continuations stop at the configured depth", () =>
+    Effect.gen(function* () {
+      const h = yield* harness("budget-depth");
+      const notices = yield* makeNoticeRepository;
+      // root → middle → caller: the caller sits at the configured depth.
+      const middle = "budget-depth:middle";
+      expect(AUTO_CONTINUATION_MAX_DEPTH).toBe(2);
+      for (const [id, source] of [
+        [middle, "budget-depth:root"],
+        ["budget-depth:root", null],
+      ] as const) {
+        yield* h.sql`INSERT INTO projection_threads
+        (thread_id, project_id, title, model_selection_json, runtime_mode, interaction_mode, created_at, updated_at, creation_source, source_thread_id)
+        VALUES (${id}, 'project', ${id}, ${JSON.stringify({ provider: "codex", model: "test-model" })}, 'approval-required', 'default', ${now}, ${now}, ${source ? "synara_mcp" : null}, ${source})`;
+      }
+      yield* h.sql`UPDATE projection_threads SET creation_source = 'synara_mcp', source_thread_id = ${middle}
+        WHERE thread_id = ${h.caller}`;
+      yield* h.register();
+      yield* h.finish(h.caller, "waiting");
+      yield* h.finish(h.children[0]!, "deep result");
+      yield* h.service.deliverPending();
+      yield* h.service.deliverPending();
+      expect(h.starts()).toHaveLength(0);
+      const row = (yield* h.repository.getByScope(h.caller, `${h.caller}:run`))!;
+      expect(row.state).toBe("waiting");
+      const pending = yield* notices.listPending(h.caller);
+      expect(pending.map((notice) => [notice.kind, notice.dedupeKey])).toEqual([
+        [AUTO_BUDGET_NOTICE, `thread:${h.caller}:auto-budget:${row.waitId}`],
+      ]);
+      expect(JSON.parse(pending[0]!.payloadJson)).toMatchObject({ reason: "depth", depth: 2 });
+      // One level shallower, the same wait resumes.
+      yield* h.sql`UPDATE projection_threads SET creation_source = NULL WHERE thread_id = ${middle}`;
+      yield* h.service.deliverPending();
+      expect(h.starts()).toHaveLength(1);
+      expect(h.starts()[0]!.message.text).toContain("deep result");
+    }),
+  );
+
+  it.effect("the budget survives a restart", () =>
+    Effect.gen(function* () {
+      const h = yield* harness("budget-restart");
+      const notices = yield* makeNoticeRepository;
+      const recent = new Date(Date.now() - 10 * 60 * 1000).toISOString();
+      // Continuations dispatched before the restart are durable rows, not memory.
+      for (let index = 0; index < AUTO_CONTINUATIONS_PER_WINDOW; index += 1) {
+        yield* h.sql`INSERT INTO agent_gateway_waits
+          (wait_id, caller_thread_id, caller_turn_id, request_json, targets_json, registered_sequence, created_at, state, settled_at)
+          VALUES (${`budget-restart:previous:${index}`}, ${h.caller}, ${`budget-restart:turn:${index}`}, '{}', '[]', 0, ${recent}, 'dispatched', ${recent})`;
+      }
+      yield* h.register();
+      yield* h.finish(h.caller, "waiting");
+      yield* h.finish(h.children[0]!, "budgeted result");
+      const restarted = yield* makeAwaitThreads(h.dependencies);
+      yield* restarted.deliverPending();
+      yield* restarted.deliverPending();
+      expect(h.starts()).toHaveLength(0);
+      const pending = yield* notices.listPending(h.caller);
+      expect(pending).toHaveLength(1);
+      expect(JSON.parse(pending[0]!.payloadJson)).toMatchObject({
+        reason: "rate",
+        recentContinuations: AUTO_CONTINUATIONS_PER_WINDOW,
+      });
+      // Once the window frees up, the pending wait resumes exactly once.
+      const old = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
+      yield* h.sql`UPDATE agent_gateway_waits SET settled_at = ${old}
+        WHERE wait_id LIKE 'budget-restart:previous:%'`;
+      yield* (yield* makeAwaitThreads(h.dependencies)).deliverPending();
+      yield* restarted.deliverPending();
+      expect(h.starts()).toHaveLength(1);
+      expect(h.starts()[0]!.message.text).toContain("budgeted result");
     }),
   );
 });
