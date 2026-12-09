@@ -235,6 +235,7 @@ const PersistedQueuedComposerChatTurn = Schema.Struct({
   enableComputerControl: Schema.optionalKey(Schema.Boolean),
   computerControlMode: Schema.optionalKey(Schema.Literals(["off", "request", "chat"])),
   computerControlGeneration: Schema.optionalKey(Schema.Number),
+  trapFastMode: Schema.optionalKey(Schema.Boolean),
   sourceProposedPlan: Schema.optionalKey(PersistedSourceProposedPlanReference),
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
@@ -258,6 +259,7 @@ const PersistedQueuedComposerPlanFollowUp = Schema.Struct({
   enableComputerControl: Schema.optionalKey(Schema.Boolean),
   computerControlMode: Schema.optionalKey(Schema.Literals(["off", "request", "chat"])),
   computerControlGeneration: Schema.optionalKey(Schema.Number),
+  trapFastMode: Schema.optionalKey(Schema.Boolean),
   runtimeMode: RuntimeMode,
 });
 
@@ -716,6 +718,8 @@ function normalizePersistedQueuedTurns(
       candidate.computerControlGeneration >= 0
         ? candidate.computerControlGeneration
         : undefined;
+    const trapFastMode =
+      typeof candidate.trapFastMode === "boolean" ? candidate.trapFastMode : undefined;
     const enableComputerControl = computerControlMode !== "off";
     if (
       id.length === 0 ||
@@ -808,6 +812,7 @@ function normalizePersistedQueuedTurns(
         enableComputerControl,
         computerControlMode,
         ...(computerControlGeneration !== undefined ? { computerControlGeneration } : {}),
+        ...(trapFastMode !== undefined ? { trapFastMode } : {}),
         ...(sourceProposedPlan ? { sourceProposedPlan } : {}),
         runtimeMode,
         interactionMode,
@@ -840,6 +845,7 @@ function normalizePersistedQueuedTurns(
         enableComputerControl,
         computerControlMode,
         ...(computerControlGeneration !== undefined ? { computerControlGeneration } : {}),
+        ...(trapFastMode !== undefined ? { trapFastMode } : {}),
         runtimeMode,
       });
       seenIds.add(id);
@@ -1327,6 +1333,9 @@ export function partializeComposerDraftStoreState(
             queuedTurn.computerControlMode,
             queuedTurn.enableComputerControl,
           ),
+          ...(queuedTurn.trapFastMode !== undefined
+            ? { trapFastMode: queuedTurn.trapFastMode }
+            : {}),
           ...(queuedTurn.sourceProposedPlan
             ? { sourceProposedPlan: queuedTurn.sourceProposedPlan }
             : {}),
@@ -1362,6 +1371,7 @@ export function partializeComposerDraftStoreState(
           queuedTurn.computerControlMode,
           queuedTurn.enableComputerControl,
         ),
+        ...(queuedTurn.trapFastMode !== undefined ? { trapFastMode: queuedTurn.trapFastMode } : {}),
         runtimeMode: queuedTurn.runtimeMode,
       });
     }

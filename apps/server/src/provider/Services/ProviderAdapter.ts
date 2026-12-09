@@ -85,6 +85,12 @@ export interface ProviderTurnDispatchOptions {
   readonly claudeCompactionCancellation?: Deferred.Deferred<void>;
   readonly expectedTurnId?: TurnId;
   readonly onSteerDeliveryFailure?: (detail: string) => Effect.Effect<void>;
+  /**
+   * Adapters whose sendTurn can return before the provider accepts the prompt
+   * (OpenCode, Pi) call this once the turn carrying the hidden repeated-failure
+   * note is accepted (FAST-13). Others never call it.
+   */
+  readonly onRepeatedFailureNoteAccepted?: () => void;
 }
 
 export type ProviderConversationRollbackMode = "native" | "restart-session";

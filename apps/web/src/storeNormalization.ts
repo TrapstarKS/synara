@@ -185,6 +185,7 @@ export function threadShellsEqual(left: ThreadShell | undefined, right: ThreadSh
     left.modelSelection === right.modelSelection &&
     left.runtimeMode === right.runtimeMode &&
     left.interactionMode === right.interactionMode &&
+    (left.trapFastMode ?? false) === (right.trapFastMode ?? false) &&
     left.error === right.error &&
     left.createdAt === right.createdAt &&
     (left.archivedAt ?? null) === (right.archivedAt ?? null) &&
@@ -2032,6 +2033,7 @@ export function normalizeThreadFromReadModel(
     previous.modelSelection === modelSelection &&
     previous.runtimeMode === incoming.runtimeMode &&
     previous.interactionMode === incoming.interactionMode &&
+    (previous.trapFastMode ?? false) === (incoming.trapFastMode ?? false) &&
     previous.session === session &&
     previous.messages === messages &&
     previous.proposedPlans === proposedPlans &&
@@ -2103,6 +2105,7 @@ export function normalizeThreadFromReadModel(
     modelSelection,
     runtimeMode: incoming.runtimeMode,
     interactionMode: incoming.interactionMode,
+    trapFastMode: incoming.trapFastMode ?? false,
     session,
     messages,
     proposedPlans,
@@ -2284,6 +2287,7 @@ export function normalizeThreadShellSnapshot(
     modelSelection,
     runtimeMode: incoming.runtimeMode,
     interactionMode: incoming.interactionMode,
+    trapFastMode: incoming.trapFastMode ?? false,
     error,
     createdAt: incoming.createdAt,
     archivedAt: incoming.archivedAt ?? null,

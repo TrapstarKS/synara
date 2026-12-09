@@ -174,6 +174,9 @@
   "noAnswer": "No answer",
   "planMode": "Plan Mode",
   "composerExtras_planMode": "Plan mode",
+  "composerExtras_trapFast": "TrapFast",
+  "composerExtras_trapFastTurnOn": "Turn TrapFast on",
+  "composerExtras_trapFastTurnOff": "Turn TrapFast off",
   "sessionStatus_reasoning": "Reasoning",
   "sessionStatus_remaining": "Remaining",
   "reviewing": "Reviewing",
@@ -606,6 +609,7 @@
   "proposedPlan_downloadToFolder": "Download to .plan folder",
   "grantThesePermissions": "Grant these permissions?",
   "handOffToNewWorktree": "Hand off to new worktree",
+  "loopGuardStopped": "Loop stopped: the same action kept failing",
   "monitorFailed": "Monitor{{value0}} failed",
   "orTypeYourOwnAnswer": "Or type your own answer…",
   "queuedActions_queuedActions": "Queued follow-up actions",
@@ -1183,5 +1187,7 @@
   "orchestraWorker_change": "Change Orchestra worker",
   "orchestraWorker_needsFullAccess": "Needs Full access",
   "orchestraWorker_waitingForApproval": "Waiting for approval",
-  "orchestraWorker_unavailableInMode": "Not available in this access mode"
+  "orchestraWorker_unavailableInMode": "Not available in this access mode",
+  "trapFastModeIndicator": "TrapFast",
+  "trapFastModeIndicatorTitle": "TrapFast mode is on for this thread"
 }

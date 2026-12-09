@@ -60,6 +60,9 @@
   "sessionStatus_fastMode": "快速模式",
   "composer_implement": "执行",
   "composerExtras_planMode": "计划模式",
+  "composerExtras_trapFast": "TrapFast",
+  "composerExtras_trapFastTurnOn": "开启 TrapFast",
+  "composerExtras_trapFastTurnOff": "关闭 TrapFast",
   "sessionStatus_reasoning": "推理",
   "sessionStatus_remaining": "剩余",
   "temporaryChat_label": "临时",
@@ -689,6 +692,7 @@
   "continueInANewThread": "在新对话中继续",
   "grantThesePermissions": "授予这些权限？",
   "handOffToNewWorktree": "移交到新 worktree",
+  "loopGuardStopped": "循环已停止：同一操作反复失败",
   "monitorFailed": "监控{{value0}}失败",
   "orTypeYourOwnAnswer": "或输入你自己的回答…",
   "showAllRows": "显示全部 {{value0}} 行",
@@ -1144,5 +1148,7 @@
   "orchestraWorker_change": "更改编排执行者",
   "orchestraWorker_needsFullAccess": "需要完全访问权限",
   "orchestraWorker_waitingForApproval": "等待批准",
-  "orchestraWorker_unavailableInMode": "在此访问模式下不可用"
+  "orchestraWorker_unavailableInMode": "在此访问模式下不可用",
+  "trapFastModeIndicator": "TrapFast",
+  "trapFastModeIndicatorTitle": "此线程已开启 TrapFast 模式"
 }

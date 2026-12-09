@@ -174,6 +174,9 @@
   "noAnswer": "Sin respuesta",
   "planMode": "Modo de planificación",
   "composerExtras_planMode": "Modo de planificación",
+  "composerExtras_trapFast": "TrapFast",
+  "composerExtras_trapFastTurnOn": "Activar TrapFast",
+  "composerExtras_trapFastTurnOff": "Desactivar TrapFast",
   "sessionStatus_reasoning": "Razonamiento",
   "sessionStatus_remaining": "Restante",
   "reviewing": "Revisando",
@@ -606,6 +609,7 @@
   "proposedPlan_downloadToFolder": "Descargar en la carpeta .plan",
   "grantThesePermissions": "¿Conceder estos permisos?",
   "handOffToNewWorktree": "Traspasar a un worktree nuevo",
+  "loopGuardStopped": "Bucle detenido: la misma acción seguía fallando",
   "monitorFailed": "Monitor{{value0}} fallido",
   "orTypeYourOwnAnswer": "O escribe tu propia respuesta…",
   "queuedActions_queuedActions": "Acciones de seguimiento en cola",
@@ -1144,5 +1148,7 @@
   "orchestraWorker_change": "Cambiar el trabajador de Orquesta",
   "orchestraWorker_needsFullAccess": "Requiere acceso total",
   "orchestraWorker_waitingForApproval": "Esperando aprobación",
-  "orchestraWorker_unavailableInMode": "No disponible en este modo de acceso"
+  "orchestraWorker_unavailableInMode": "No disponible en este modo de acceso",
+  "trapFastModeIndicator": "TrapFast",
+  "trapFastModeIndicatorTitle": "El modo TrapFast está activado en este hilo"
 }

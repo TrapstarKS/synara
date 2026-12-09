@@ -3,6 +3,10 @@
 ## [Unreleased]
 
 - Orchestra mode: pick a **Worker** (provider, model and effort) beside the model picker, and the thread's model can hand bounded tasks to it with `synara_delegate`. The worker gets only the brief, runs in the orchestrator's access mode (never wider), and cannot delegate further. At most 2 workers run at once and 4 delegations follow each of your messages. Results return inline or when the worker ends, once, as untrusted data of up to 16,000 bytes, with the worker's model and reported usage. Failed, interrupted, cancelled and blocked workers are reported with their state and link, and stopping the orchestrator stops its workers. New chats start with your last worker choice, also editable in Settings → General. See [Orchestra mode](docs/core-concepts.md#orchestra-mode).
+- TrapFast mode, a per-thread option in the composer's + panel, off by default. When on, the agent is asked for the cheapest check per change, one final pass on the final tree, expensive checks only when the change needs them, and a report of every check it did not run. The model, effort and service tier stay unchanged. No speed gain is claimed.
+- With TrapFast on, Claude runs at most two subagents at once, gives each subagent the worker instructions, and is refused watch mode and reruns of a check that already passed on an unchanged tree.
+- Loop guard for every thread: Claude is refused a tool call that already failed 3 times the same way. Other providers show a "Possible loop" notice, get a hidden note on the next turn, and have the turn stopped if the loop continues after that note.
+- `synara_wait_for_threads` no longer asks agents to keep polling; it points to the completion wake.
 
 ## [1.0.51] — 2026-11-29
 

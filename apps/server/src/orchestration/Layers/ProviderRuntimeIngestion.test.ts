@@ -1,6 +1,9 @@
 import * as providerUsageRecovery from "../../providerUsage/index.ts";
 import { ProjectionPendingInteractionRepositoryLive } from "../../persistence/Layers/ProjectionPendingInteractions.ts";
 import { ProjectionPendingInteractionRepository } from "../../persistence/Services/ProjectionPendingInteractions.ts";
+import { REPEATED_FAILURE_STOP_NATIVE_EVENT_TYPE } from "../../provider/repeatedFailureGuard.ts";
+import { RepeatedFailureNotes } from "../Services/RepeatedFailureNotes.ts";
+import { RepeatedFailureNotesLive } from "./RepeatedFailureNotes.ts";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -412,7 +415,8 @@ describe("ProviderRuntimeIngestion", () => {
     | SqlClient.SqlClient
     | ProjectionSnapshotQuery
     | ManagedAttachmentRepository
-    | ServerConfig,
+    | ServerConfig
+    | RepeatedFailureNotes,
     unknown
   > | null = null;
   let scope: Scope.Closeable | null = null;
@@ -489,6 +493,8 @@ describe("ProviderRuntimeIngestion", () => {
         }),
       ),
       Layer.provideMerge(NodeServices.layer),
+      // Same value ingestion provides, so the test reads the store it writes.
+      Layer.merge(RepeatedFailureNotesLive),
     );
     const managed = ManagedRuntime.make(layer);
     runtime = managed;
@@ -502,6 +508,7 @@ describe("ProviderRuntimeIngestion", () => {
       Effect.service(QueuedTurnPromotionRepository),
     );
     const snapshotQuery = await runtime.runPromise(Effect.service(ProjectionSnapshotQuery));
+    const repeatedFailureNotes = await runtime.runPromise(Effect.service(RepeatedFailureNotes));
     scope = await Effect.runPromise(Scope.make("sequential"));
     let ingestionStarted = false;
     const startIngestion = async () => {
@@ -609,6 +616,7 @@ describe("ProviderRuntimeIngestion", () => {
       readProjectedThread,
       repeatedFailureSuspicion: (threadId = ThreadId.makeUnsafe("thread-1")) =>
         Effect.runPromise(ingestion.repeatedFailureSuspicion(threadId)),
+      repeatedFailureNotes,
     };
   }
 
@@ -12849,6 +12857,87 @@ describe("ProviderRuntimeIngestion", () => {
       });
       await harness.drain();
       expect(await harness.repeatedFailureSuspicion(threadId)).toBeNull();
+    });
+
+    const loopStopEvents = async (harness: Awaited<ReturnType<typeof createHarness>>) => {
+      const events = Array.from(
+        await Effect.runPromise(Stream.runCollect(harness.engine.readEvents(0))),
+      );
+      return {
+        interrupts: events.filter((event) => event.type === "thread.turn-interrupt-requested"),
+        warnings: events.filter(
+          (event) =>
+            event.type === "thread.activity-appended" &&
+            event.payload.activity.kind === "runtime.warning" &&
+            (event.payload.activity.payload as { nativeEventType?: unknown } | null)
+              ?.nativeEventType === REPEATED_FAILURE_STOP_NATIVE_EVENT_TYPE,
+        ),
+      };
+    };
+
+    it("stops after ignored note", async () => {
+      const harness = await createHarness();
+      const notes = harness.repeatedFailureNotes;
+      await emitFailures(harness, "codex", asTurnId("loop-first-turn"), 3);
+      const signature = await Effect.runPromise(notes.pending(threadId));
+      expect(signature).not.toBeNull();
+      // The reactor delivered the note with the next turn start.
+      expect(await Effect.runPromise(notes.consume(threadId, signature!))).toBe(true);
+
+      const secondTurn = asTurnId("loop-second-turn");
+      await emitFailures(harness, "codex", secondTurn, 3);
+
+      const { interrupts, warnings } = await loopStopEvents(harness);
+      expect(interrupts).toHaveLength(1);
+      expect(interrupts[0]?.payload).toMatchObject({
+        threadId,
+        turnId: secondTurn,
+        requestedBy: "system",
+      });
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]?.payload).toMatchObject({
+        activity: { tone: "error", turnId: secondTurn },
+      });
+      // Stopping spends the record instead of owing another note.
+      expect(await Effect.runPromise(notes.pending(threadId))).toBeNull();
+    });
+
+    it("does not stop without a prior note", async () => {
+      const harness = await createHarness();
+      await emitFailures(harness, "codex", asTurnId("loop-no-note-turn"), 4);
+      const { interrupts, warnings } = await loopStopEvents(harness);
+      expect(interrupts).toHaveLength(0);
+      expect(warnings).toHaveLength(0);
+      expect(
+        await Effect.runPromise(harness.repeatedFailureNotes.pending(threadId)),
+      ).not.toBeNull();
+    });
+
+    it("a clean turn after the note settles it", async () => {
+      const harness = await createHarness();
+      const notes = harness.repeatedFailureNotes;
+      await emitFailures(harness, "codex", asTurnId("loop-settle-first"), 3);
+      const signature = await Effect.runPromise(notes.pending(threadId));
+      await Effect.runPromise(notes.consume(threadId, signature!));
+      const cleanTurn = asTurnId("loop-settle-clean");
+      const base = {
+        provider: "codex",
+        threadId,
+        turnId: cleanTurn,
+        createdAt: new Date().toISOString(),
+      } as const;
+      harness.emit({ ...base, type: "turn.started", eventId: asEventId("loop-settle-start") });
+      harness.emit({
+        ...base,
+        type: "turn.completed",
+        eventId: asEventId("loop-settle-done"),
+        payload: { state: "completed" },
+      });
+      await harness.drain();
+      await emitFailures(harness, "codex", asTurnId("loop-settle-later"), 3);
+      const { interrupts } = await loopStopEvents(harness);
+      expect(interrupts).toHaveLength(0);
+      expect(await Effect.runPromise(notes.pending(threadId))).not.toBeNull();
     });
 
     it("ignores claude", async () => {

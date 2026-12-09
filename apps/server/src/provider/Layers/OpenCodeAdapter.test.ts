@@ -18,6 +18,12 @@ import {
   SYNARA_HARNESS_POLICY_VERSION,
 } from "../../agentGateway/harnessPolicy.ts";
 import {
+  TRAPFAST_MAIN_WITHOUT_WAKE_BLOCK,
+  TRAPFAST_OFF_BLOCK,
+  TRAPFAST_REMINDER_BLOCK,
+} from "../trapFastMode.ts";
+import { REPEATED_FAILURE_NOTE_BLOCK } from "../repeatedFailureGuard.ts";
+import {
   AgentGatewayCredentials,
   type AgentGatewayConnectorServer,
   type AgentGatewayCredentialsShape,
@@ -450,6 +456,17 @@ function startFullAccess(adapter: TestAdapter, threadId: ThreadId) {
 
 function promptContainsHarnessPolicy(prompt: Record<string, unknown> | undefined): boolean {
   return JSON.stringify(prompt).includes(SYNARA_HARNESS_POLICY_MARKER);
+}
+
+function trapFastBlocksIn(prompt: Record<string, unknown> | undefined): string[] {
+  const text = JSON.stringify(prompt);
+  return [
+    ["main", TRAPFAST_MAIN_WITHOUT_WAKE_BLOCK],
+    ["reminder", TRAPFAST_REMINDER_BLOCK],
+    ["off", TRAPFAST_OFF_BLOCK],
+  ]
+    .filter(([, block]) => text.includes(JSON.stringify(block).slice(1, -1)))
+    .map(([name]) => name!);
 }
 
 function makeGatewayCredentials(options?: {
@@ -945,6 +962,185 @@ describe("OpenCode host policy delivery", () => {
         policyVersion: SYNARA_HARNESS_POLICY_VERSION,
       },
     });
+  });
+
+  it("delivers TrapFast blocks per turn and skips native commands", async () => {
+    const runtime = createMockOpenCodeRuntime();
+    const threadId = asThreadId("thread-trapfast-blocks");
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const adapter = yield* OpenCodeAdapter;
+        yield* startFullAccess(adapter, threadId);
+        for (const [input, trapFastMode] of [
+          ["first", true],
+          ["/compact", true],
+          ["second", true],
+          ["third", false],
+          ["fourth", false],
+          ["fifth", true],
+        ] as const) {
+          yield* adapter.sendTurn({
+            threadId,
+            input,
+            attachments: [],
+            modelSelection,
+            trapFastMode,
+          });
+        }
+      }).pipe(Effect.provide(makeOpenCodeAdapterTestLayer(runtime.runtime))),
+    );
+
+    expect(runtime.promptCalls.map(trapFastBlocksIn)).toEqual([
+      ["main", "reminder"],
+      [],
+      ["reminder"],
+      ["off"],
+      [],
+      ["main", "reminder"],
+    ]);
+  });
+
+  it("delivers the repeated-failure note once OpenCode accepts the turn", async () => {
+    let promptAttempt = 0;
+    const runtime = createMockOpenCodeRuntime({
+      promptAsync: async () => {
+        promptAttempt += 1;
+        if (promptAttempt === 1) {
+          throw new Error("prompt rejected");
+        }
+        return { data: null };
+      },
+    });
+    const threadId = asThreadId("thread-repeated-failure-note");
+    const accepted: string[] = [];
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const adapter = yield* OpenCodeAdapter;
+        yield* startFullAccess(adapter, threadId);
+        const turns = [
+          ["rejected flagged", true],
+          ["accepted flagged", true],
+          ["plain", false],
+        ] as const;
+        for (const [input, repeatedFailureNote] of turns) {
+          yield* Effect.exit(
+            adapter.sendTurn(
+              {
+                threadId,
+                input,
+                attachments: [],
+                modelSelection,
+                ...(repeatedFailureNote ? { repeatedFailureNote: true } : {}),
+              },
+              { onRepeatedFailureNoteAccepted: () => accepted.push(input) },
+            ),
+          );
+        }
+      }).pipe(Effect.provide(makeOpenCodeAdapterTestLayer(runtime.runtime))),
+    );
+
+    const noteText = JSON.stringify(REPEATED_FAILURE_NOTE_BLOCK).slice(1, -1);
+    expect(runtime.promptCalls.map((prompt) => JSON.stringify(prompt).includes(noteText))).toEqual([
+      true,
+      true,
+      false,
+    ]);
+    expect(accepted).toEqual(["accepted flagged"]);
+  });
+
+  it("resends TrapFast block (a) after OpenCode rejects the prompt", async () => {
+    let promptAttempt = 0;
+    const runtime = createMockOpenCodeRuntime({
+      promptAsync: async () => {
+        promptAttempt += 1;
+        if (promptAttempt === 1) {
+          throw new Error("prompt rejected");
+        }
+        return { data: null };
+      },
+    });
+    const threadId = asThreadId("thread-trapfast-rejected-prompt");
+
+    const firstFailed = await Effect.runPromise(
+      Effect.gen(function* () {
+        const adapter = yield* OpenCodeAdapter;
+        yield* startFullAccess(adapter, threadId);
+        const firstExit = yield* Effect.exit(
+          adapter.sendTurn({
+            threadId,
+            input: "rejected turn",
+            attachments: [],
+            modelSelection,
+            trapFastMode: true,
+          }),
+        );
+        for (const input of ["retry turn", "next turn"]) {
+          yield* adapter.sendTurn({
+            threadId,
+            input,
+            attachments: [],
+            modelSelection,
+            trapFastMode: true,
+          });
+        }
+        return Exit.isFailure(firstExit);
+      }).pipe(Effect.provide(makeOpenCodeAdapterTestLayer(runtime.runtime))),
+    );
+
+    expect(firstFailed).toBe(true);
+    expect(runtime.promptCalls.map(trapFastBlocksIn)).toEqual([
+      ["main", "reminder"],
+      ["main", "reminder"],
+      ["reminder"],
+    ]);
+  });
+
+  it("resends TrapFast block (a) when the native session is reset mid-turn", async () => {
+    let promptAttempt = 0;
+    const runtime = createMockOpenCodeRuntime({
+      sessionCreateIds: ["opencode-session-1", "opencode-session-2"],
+      promptAsync: async () => {
+        promptAttempt += 1;
+        if (promptAttempt === 2) {
+          throw new Error(
+            "Upstream request failed: [invalid_request_error] reasoning `encrypted_content` was not issued to this caller",
+          );
+        }
+        return { data: null };
+      },
+    });
+    const threadId = asThreadId("thread-trapfast-session-reset");
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const adapter = yield* OpenCodeAdapter;
+        yield* startFullAccess(adapter, threadId);
+        for (const input of ["first", "second", "third"]) {
+          yield* adapter.sendTurn({
+            threadId,
+            input,
+            attachments: [],
+            modelSelection,
+            trapFastMode: true,
+          });
+        }
+      }).pipe(Effect.provide(makeOpenCodeAdapterTestLayer(runtime.runtime))),
+    );
+
+    expect(runtime.promptCalls.map((prompt) => prompt?.sessionID)).toEqual([
+      "opencode-session-1",
+      "opencode-session-1",
+      "opencode-session-2",
+      "opencode-session-2",
+    ]);
+    expect(runtime.promptCalls.map(trapFastBlocksIn)).toEqual([
+      ["main", "reminder"],
+      ["reminder"],
+      ["main", "reminder"],
+      ["reminder"],
+    ]);
   });
 
   it("re-injects the host policy when an in-memory restart has a stale policy version", async () => {

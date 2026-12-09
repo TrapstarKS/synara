@@ -8,6 +8,7 @@ import * as nodePath from "node:path";
 import type {
   ProviderApprovalDecision,
   ProviderInteractionMode,
+  ProviderKind,
   ProviderSession,
   ProviderUserInputAnswers,
   RuntimeMode,
@@ -16,6 +17,14 @@ import type {
 import { Deferred, Effect, Option, Scope, Semaphore, SynchronizedRef } from "effect";
 import type * as Acp from "@agentclientprotocol/sdk";
 
+import { providerHasSynaraGatewayControl } from "../../agentGateway/harnessPolicy.ts";
+import {
+  TRAPFAST_OFF_BLOCK,
+  TRAPFAST_REMINDER_BLOCK,
+  trapFastMainBlock,
+  withPromptBlocks,
+} from "../trapFastMode.ts";
+import { REPEATED_FAILURE_NOTE_BLOCK } from "../repeatedFailureGuard.ts";
 import type { AcpSessionMode, AcpSessionModeState, AcpToolCallState } from "./AcpRuntimeModel.ts";
 import { forkAcpTurnIdleWatchdog } from "./AcpTurnIdleWatchdog.ts";
 
@@ -253,6 +262,151 @@ export function withAcpPlanModePrompt(input: {
 
   const text = input.text.trim();
   return text.length > 0 ? `${input.promptPrefix}\n\nUser request:\n${text}` : input.promptPrefix;
+}
+
+/** Per-session TrapFast delivery marks; lives on the adapter session context. */
+export interface AcpTrapFastDeliveryState {
+  /** Main block (a) already sent in this provider session. */
+  trapFastMainDelivered?: boolean | undefined;
+  /** The last delivered turn had the mode on, so turning it off owes block (e). */
+  trapFastActive?: boolean | undefined;
+}
+
+const ACP_SLASH_COMMAND = /^\/([a-z][\w:-]*)(?:\s|$)/i;
+
+/**
+ * A native command must stay the first text the provider sees. Without a
+ * discovered command list (provider without discovery, startup race) the
+ * `/name` shape alone decides.
+ */
+export function isAcpNativeSlashCommand(
+  text: string | undefined,
+  nativeCommandNames?: ReadonlySet<string>,
+): boolean {
+  const name = ACP_SLASH_COMMAND.exec(text?.trim() ?? "")?.[1];
+  if (name === undefined) return false;
+  if (nativeCommandNames === undefined || nativeCommandNames.size === 0) return true;
+  return nativeCommandNames.has(name);
+}
+
+/** Names from the provider's `available_commands_update`; empty when unavailable. */
+export function readAcpNativeCommandNames(runtime: {
+  readonly getAvailableCommands: Effect.Effect<ReadonlyArray<Acp.AvailableCommand>, unknown>;
+}): Effect.Effect<ReadonlySet<string>> {
+  return runtime.getAvailableCommands.pipe(
+    Effect.map((commands) => new Set(commands.map((command) => command.name))),
+    Effect.orElseSucceed((): ReadonlySet<string> => new Set()),
+  );
+}
+
+/**
+ * TrapFast prompt text for one ACP turn, or null when nothing is owed.
+ * Mode on: block (a) once per provider session, then reminder (d) every turn.
+ * Mode off after an on turn: block (e) once. Native commands get no block and
+ * leave the marks untouched. Marks are taken when the prompt is composed,
+ * like the harness policy in the same adapters. A requested repeated-failure
+ * note is appended after the TrapFast blocks, once per flagged turn.
+ */
+export function takeAcpTrapFastPromptText(
+  state: AcpTrapFastDeliveryState,
+  input: AcpTrapFastPromptInput,
+): string | null {
+  const plan = planAcpTrapFastPrompt(state, input);
+  if (plan === null) return null;
+  applyAcpTrapFastDelivery(state, plan.next);
+  return plan.text;
+}
+
+export interface AcpTrapFastPromptInput {
+  readonly provider: ProviderKind;
+  readonly scopedGatewayConnectionAvailable: boolean;
+  readonly trapFastMode: boolean | undefined;
+  readonly text: string | undefined;
+  readonly nativeCommandNames?: ReadonlySet<string> | undefined;
+  /** The reactor owes this turn the hidden repeated-failure note. */
+  readonly repeatedFailureNote?: boolean | undefined;
+}
+
+export interface AcpTrapFastDeliveryMarks {
+  readonly trapFastActive: boolean;
+  readonly trapFastMainDelivered: boolean;
+}
+
+/** Text owed for one turn plus the marks to store once the provider accepts it. */
+export interface AcpTrapFastPromptPlan {
+  readonly text: string;
+  readonly includesMain: boolean;
+  readonly next: AcpTrapFastDeliveryMarks;
+}
+
+/**
+ * Same rules as {@link takeAcpTrapFastPromptText} without touching the marks,
+ * for adapters that store them only after the provider accepts the turn.
+ */
+export function planAcpTrapFastPrompt(
+  state: AcpTrapFastDeliveryState,
+  input: AcpTrapFastPromptInput,
+): AcpTrapFastPromptPlan | null {
+  if (isAcpNativeSlashCommand(input.text, input.nativeCommandNames)) return null;
+  // The hidden loop note (FAST-13) rides the same part, with or without the mode.
+  const noteBlocks = input.repeatedFailureNote === true ? [REPEATED_FAILURE_NOTE_BLOCK] : [];
+  if (input.trapFastMode !== true) {
+    if (state.trapFastActive !== true) {
+      if (noteBlocks.length === 0) return null;
+      return {
+        text: withPromptBlocks({ text: "", blocks: noteBlocks }),
+        includesMain: false,
+        next: {
+          trapFastActive: false,
+          trapFastMainDelivered: state.trapFastMainDelivered === true,
+        },
+      };
+    }
+    return {
+      text:
+        noteBlocks.length === 0
+          ? TRAPFAST_OFF_BLOCK
+          : withPromptBlocks({ text: "", blocks: [TRAPFAST_OFF_BLOCK, ...noteBlocks] }),
+      includesMain: false,
+      next: { trapFastActive: false, trapFastMainDelivered: false },
+    };
+  }
+  const includesMain = state.trapFastMainDelivered !== true;
+  const blocks = includesMain
+    ? [
+        trapFastMainBlock({
+          gatewayControlAvailable: providerHasSynaraGatewayControl(input),
+        }),
+        TRAPFAST_REMINDER_BLOCK,
+      ]
+    : [TRAPFAST_REMINDER_BLOCK];
+  return {
+    text: withPromptBlocks({ text: "", blocks: [...blocks, ...noteBlocks] }),
+    includesMain,
+    next: { trapFastActive: true, trapFastMainDelivered: true },
+  };
+}
+
+export function applyAcpTrapFastDelivery(
+  state: AcpTrapFastDeliveryState,
+  next: AcpTrapFastDeliveryMarks,
+): void {
+  // Only changed marks are written, so a note-only turn leaves the state as it was.
+  if ((state.trapFastActive === true) !== next.trapFastActive) {
+    state.trapFastActive = next.trapFastActive;
+  }
+  if ((state.trapFastMainDelivered === true) !== next.trapFastMainDelivered) {
+    state.trapFastMainDelivered = next.trapFastMainDelivered;
+  }
+}
+
+/** Same as {@link takeAcpTrapFastPromptText}, as an ACP text content block. */
+export function takeAcpTrapFastTextPart(
+  state: AcpTrapFastDeliveryState,
+  input: Parameters<typeof takeAcpTrapFastPromptText>[1],
+): { readonly type: "text"; readonly text: string } | null {
+  const text = takeAcpTrapFastPromptText(state, input);
+  return text === null ? null : { type: "text", text };
 }
 
 export function resolveAcpSessionCwd(input: {

@@ -161,6 +161,8 @@ export interface QueuedComposerChatTurn {
   enableComputerControl?: boolean | undefined;
   computerControlMode?: ComposerComputerControlMode | undefined;
   computerControlGeneration?: number | undefined;
+  /** Frozen at enqueue; absent when the server lacks the capability. */
+  trapFastMode?: boolean | undefined;
   sourceProposedPlan?: NonNullable<OrchestrationLatestTurn["sourceProposedPlan"]> | undefined;
   runtimeMode: RuntimeMode;
   interactionMode: ProviderInteractionMode;
@@ -188,6 +190,7 @@ export interface QueuedComposerPlanFollowUp {
   enableComputerControl?: boolean | undefined;
   computerControlMode?: ComposerComputerControlMode | undefined;
   computerControlGeneration?: number | undefined;
+  trapFastMode?: boolean | undefined;
   runtimeMode: RuntimeMode;
 }
 

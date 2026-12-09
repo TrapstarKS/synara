@@ -129,6 +129,8 @@ export const ProviderSendTurnInput = Schema.Struct({
   trapFastMode: Schema.optional(Schema.Boolean),
   /** Claude only: the validated Auto pool for routing Agent tool launches (MOD-20). */
   claudeAutoSubagents: Schema.optional(ClaudeAutoSubagentRouting),
+  /** Server-set: attach the hidden repeated-failure note to this turn start (FAST-13). */
+  repeatedFailureNote: Schema.optional(Schema.Boolean),
 });
 export type ProviderSendTurnInput = typeof ProviderSendTurnInput.Type;
 export const ProviderSteerTurnInput = ProviderSendTurnInput;

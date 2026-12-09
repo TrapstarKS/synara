@@ -11,8 +11,28 @@
 import { createHash } from "node:crypto";
 import { stripVTControlCharacters } from "node:util";
 
+import { wrapPromptBlock } from "./trapFastMode.ts";
+
 export const REPEATED_FAILURE_WINDOW = 8;
 export const REPEATED_FAILURE_THRESHOLD = 3;
+
+/**
+ * Hidden note for providers without a native deny hook (FAST-13): sent once on
+ * the next turn start after the guard fires. Same wording as Claude's deny.
+ */
+export const REPEATED_FAILURE_NOTE_BLOCK = wrapPromptBlock(
+  "synara_loop_guard",
+  "Same action failed 3 times with the same error; change approach or report the blocker.",
+);
+
+/**
+ * Level 2 (FAST-16): the note was delivered and the same failure repeated, so
+ * Synara stopped the turn. Shown as a runtime warning; the web matches the
+ * native event type to localize the row.
+ */
+export const REPEATED_FAILURE_STOP_NATIVE_EVENT_TYPE = "synara.loop-guard/stopped";
+export const REPEATED_FAILURE_STOP_MESSAGE =
+  "Synara stopped this turn: the same action kept failing with the same error after the loop note.";
 
 export interface RepeatedFailureEvent {
   /** Action type, e.g. the tool name. */

@@ -1952,6 +1952,8 @@ export interface TurnDispatchSettings {
   readonly runtimeMode: RuntimeMode;
   readonly interactionMode: ProviderInteractionMode;
   readonly envMode: DraftThreadEnvMode;
+  /** The thread's value, or undefined when the server lacks the capability. */
+  readonly trapFastMode?: boolean | undefined;
 }
 
 /**
@@ -1994,6 +1996,11 @@ export function resolveQueuedTurnDispatchSettings(
     computerControlMode,
     runtimeMode: queuedTurn.runtimeMode ?? settings.runtimeMode,
     interactionMode: queuedTurn.interactionMode ?? settings.interactionMode,
+    // The capability is checked at dispatch, the value frozen at enqueue.
+    trapFastMode:
+      settings.trapFastMode === undefined
+        ? undefined
+        : (queuedTurn.trapFastMode ?? settings.trapFastMode),
     // Plan follow-ups carry no environment of their own; they run wherever the
     // thread already is.
     envMode: (queuedTurn.kind === "chat" ? queuedTurn.envMode : undefined) ?? settings.envMode,
@@ -2021,6 +2028,10 @@ function turnDispatchModeFields(settings: TurnDispatchSettings) {
   };
 }
 
+function trapFastModeField(settings: TurnDispatchSettings) {
+  return settings.trapFastMode !== undefined ? { trapFastMode: settings.trapFastMode } : {};
+}
+
 /** Settings half of a `thread.turn.start` command payload. */
 export function turnStartDispatchFields(
   settings: TurnDispatchSettings,
@@ -2030,6 +2041,7 @@ export function turnStartDispatchFields(
     ...turnDispatchIdentityFields(settings),
     dispatchMode,
     ...turnDispatchModeFields(settings),
+    ...trapFastModeField(settings),
   };
 }
 
@@ -2060,6 +2072,7 @@ export function queuedChatTurnDispatchFields(
       settings.enableComputerControl,
     ),
     ...(sourceProposedPlan ? { sourceProposedPlan } : {}),
+    ...trapFastModeField(settings),
     ...turnDispatchModeFields(settings),
     envMode: settings.envMode,
   };
@@ -2079,6 +2092,7 @@ export function queuedPlanFollowUpDispatchFields(settings: TurnDispatchSettings)
       settings.computerControlMode,
       settings.enableComputerControl,
     ),
+    ...trapFastModeField(settings),
     runtimeMode: settings.runtimeMode,
   };
 }

@@ -1112,6 +1112,8 @@ function applyOrchestrationEvent(
             nextCreateBranchFlowCompleted === (thread.createBranchFlowCompleted ?? false) &&
             (event.payload.isPinned === undefined ||
               event.payload.isPinned === (thread.isPinned ?? false)) &&
+            (event.payload.trapFastMode === undefined ||
+              event.payload.trapFastMode === (thread.trapFastMode ?? false)) &&
             (event.payload.settledAt === undefined ||
               (event.payload.settledAt ?? null) === (thread.settledAt ?? null)) &&
             (event.payload.autoArchiveDisabledAt === undefined ||
@@ -1175,6 +1177,9 @@ function applyOrchestrationEvent(
             associatedWorktreeRef: nextAssociatedWorktreeRef,
             createBranchFlowCompleted: nextCreateBranchFlowCompleted,
             ...(event.payload.isPinned !== undefined ? { isPinned: event.payload.isPinned } : {}),
+            ...(event.payload.trapFastMode !== undefined
+              ? { trapFastMode: event.payload.trapFastMode }
+              : {}),
             ...(event.payload.settledAt !== undefined
               ? { settledAt: event.payload.settledAt }
               : {}),

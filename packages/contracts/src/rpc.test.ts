@@ -13,7 +13,6 @@ import {
   WsComputerRpcGroup,
   WsPeersRpcGroup,
   WsProjectAgentRpcGroup,
-  WsTodoMissionRpcGroup,
   WsProjectsDiscoverScriptsRpc,
   WsProjectsProvisionFromGitHubRpc,
   WsProjectsSubscribeFileChangeRpc,
@@ -85,7 +84,6 @@ describe("WS RPC contracts", () => {
       ...WsProjectAgentRpcGroup.requests.keys(),
       ...WsDecisionRpcGroup.requests.keys(),
       ...WsSecretRequestRpcGroup.requests.keys(),
-      ...WsTodoMissionRpcGroup.requests.keys(),
     ]);
     const missing = Object.entries(WS_METHODS)
       .filter(([, method]) => !registered.has(method))
@@ -152,12 +150,9 @@ describe("WS RPC contracts", () => {
     ).toThrow();
   });
 
-  it("keeps todo mission RPCs in a satellite group until the server handles them", () => {
-    expect([...WsTodoMissionRpcGroup.requests.keys()].toSorted()).toEqual([
-      "todo.missionCreate",
-      "todo.missionDelete",
-      "todo.missionUpdate",
-    ]);
-    expect(WsFeatureRpcGroup.requests.has(WS_METHODS.todoMissionCreate)).toBe(false);
+  it("serves todo mission RPCs from the feature group", () => {
+    expect(WsFeatureRpcGroup.requests.has(WS_METHODS.todoMissionCreate)).toBe(true);
+    expect(WsFeatureRpcGroup.requests.has(WS_METHODS.todoMissionUpdate)).toBe(true);
+    expect(WsFeatureRpcGroup.requests.has(WS_METHODS.todoMissionDelete)).toBe(true);
   });
 });

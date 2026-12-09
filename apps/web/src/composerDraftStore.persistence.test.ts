@@ -256,6 +256,22 @@ describe("composerDraftStore persisted-state hydration", () => {
     },
   );
 
+  it("round-trips a queued turn's trapFastMode and omits it when absent", () => {
+    resetComposerDraftStore();
+    const threadId = ThreadId.makeUnsafe("trap-fast-queue");
+    const store = useComposerDraftStore.getState();
+    store.enqueueQueuedTurn(threadId, { ...makeQueuedChatTurn("fast"), trapFastMode: true });
+    store.enqueueQueuedTurn(threadId, makeQueuedChatTurn("plain"));
+    const persisted = normalizeCurrentPersistedComposerDraftStoreState(
+      JSON.parse(
+        JSON.stringify(partializeComposerDraftStoreState(useComposerDraftStore.getState())),
+      ),
+    );
+    const draft = toHydratedThreadDraft(threadId, persisted.draftsByThreadId[threadId]!);
+    expect(draft.queuedTurns[0]?.trapFastMode).toBe(true);
+    expect(draft.queuedTurns[1]).not.toHaveProperty("trapFastMode");
+  });
+
   it("preserves a request without promoting it to the chat default", () => {
     resetComposerDraftStore();
     const threadId = ThreadId.makeUnsafe("computer-request-legacy");

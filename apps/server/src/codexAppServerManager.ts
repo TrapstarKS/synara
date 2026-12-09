@@ -55,6 +55,7 @@ import { decodeSubagentReceiverThreadIds } from "@synara/shared/subagents";
 import { spawnProcess } from "@synara/shared/processRuntime";
 import { Effect, Semaphore, ServiceMap } from "effect";
 import { makeKeyedLock } from "./provider/keyedLock.ts";
+import { trapFastMainBlock } from "./provider/trapFastMode.ts";
 
 import {
   CODEX_CLI_UNPARSEABLE_VERSION_MESSAGE,
@@ -145,6 +146,8 @@ import {
   parseCodexPluginReadResponse,
   parseCodexSkillsListResponse,
 } from "./provider/codexDiscoveryCatalog.ts";
+import { REPEATED_FAILURE_NOTE_BLOCK } from "./provider/repeatedFailureGuard.ts";
+import { withPromptBlocks } from "./provider/trapFastMode.ts";
 
 const log = createLogger("codex");
 
@@ -414,6 +417,9 @@ export interface CodexAppServerSendTurnInput {
   readonly serviceTier?: string | null;
   readonly effort?: string;
   readonly interactionMode?: ProviderInteractionMode;
+  readonly trapFastMode?: boolean;
+  /** turn/start only: owe the hidden repeated-failure note (FAST-13). */
+  readonly repeatedFailureNote?: boolean;
 }
 
 type CodexAppServerReviewTarget = ProviderStartReviewInput["target"];
@@ -1000,6 +1006,10 @@ export function buildCodexCollaborationMode(input: {
   readonly gatewayMcpServerName?: string;
   /** Gateway credential and MCP server are both live for this session. */
   readonly gatewayControlAvailable?: boolean;
+  /** Appends the TrapFast block after the host policy; never changes model or effort. */
+  readonly trapFastMode?: boolean;
+  /** Appends the hidden repeated-failure note; never creates a mode by itself. */
+  readonly repeatedFailureNote?: boolean;
 }):
   | {
       mode: "default" | "plan";
@@ -1010,7 +1020,11 @@ export function buildCodexCollaborationMode(input: {
       };
     }
   | undefined {
-  if (input.interactionMode === undefined && input.enableComputerControl !== true) {
+  if (
+    input.interactionMode === undefined &&
+    input.enableComputerControl !== true &&
+    input.trapFastMode !== true
+  ) {
     return undefined;
   }
   const model = normalizeCodexModelSlug(input.model) ?? "gpt-5.3-codex";
@@ -1020,7 +1034,7 @@ export function buildCodexCollaborationMode(input: {
     nativeMode === "plan"
       ? codexPlanModeDeveloperInstructions(gatewayControlAvailable)
       : codexDefaultModeDeveloperInstructions(gatewayControlAvailable);
-  const instructions =
+  const policyInstructions =
     gatewayControlAvailable && input.enableComputerControl === true
       ? baseInstructions.replace(
           SYNARA_GATEWAY_HARNESS_POLICY,
@@ -1030,14 +1044,22 @@ export function buildCodexCollaborationMode(input: {
           }),
         )
       : baseInstructions;
+  const instructions =
+    input.repeatedFailureNote === true
+      ? `${policyInstructions}\n\n${REPEATED_FAILURE_NOTE_BLOCK}`
+      : policyInstructions;
+  const routedInstructions = input.gatewayMcpServerName
+    ? instructions.replaceAll("mcp__synara__", `mcp__${input.gatewayMcpServerName}__`)
+    : instructions;
   return {
     mode: nativeMode,
     settings: {
       model,
       reasoning_effort: input.effort ?? "medium",
-      developer_instructions: input.gatewayMcpServerName
-        ? instructions.replaceAll("mcp__synara__", `mcp__${input.gatewayMcpServerName}__`)
-        : instructions,
+      developer_instructions:
+        input.trapFastMode === true
+          ? `${routedInstructions}\n\n${trapFastMainBlock({ gatewayControlAvailable })}`
+          : routedInstructions,
     },
   };
 }
@@ -1940,9 +1962,38 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
     }
     // Child routes belong to the runtime and survive parent turn boundaries.
 
+    const normalizedModel = resolveCodexModelForAccount(
+      normalizeCodexModelSlug(input.model ?? context.session.model),
+      context.account,
+    );
     // Normal sends never interrupt active work. The orchestration layer decides
     // when a queued follow-up is ready to become a provider turn.
-    const turnInput = buildCodexTurnInput(input);
+    const collaborationMode = buildCodexCollaborationMode({
+      enableComputerControl: context.enableComputerControl === true,
+      gatewayControlAvailable:
+        context.gatewaySessionLease !== undefined && context.gatewayMcpServerName !== undefined,
+      ...(context.gatewayMcpServerName
+        ? { gatewayMcpServerName: context.gatewayMcpServerName }
+        : {}),
+      ...(input.interactionMode !== undefined ? { interactionMode: input.interactionMode } : {}),
+      ...(normalizedModel !== undefined ? { model: normalizedModel } : {}),
+      ...(input.effort !== undefined ? { effort: input.effort } : {}),
+      ...(input.trapFastMode === true ? { trapFastMode: true } : {}),
+      ...(input.repeatedFailureNote === true ? { repeatedFailureNote: true } : {}),
+    });
+    // Without a collaboration mode there are no developer instructions to carry
+    // the note, so it prefixes the turn text instead.
+    const turnInput = buildCodexTurnInput(
+      input.repeatedFailureNote === true && collaborationMode === undefined
+        ? {
+            ...input,
+            input: withPromptBlocks({
+              text: input.input ?? "",
+              blocks: [REPEATED_FAILURE_NOTE_BLOCK],
+            }),
+          }
+        : input,
+    );
     if (turnInput.length === 0) {
       throw new Error("Turn input must include text or attachments.");
     }
@@ -1977,10 +2028,6 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
       summary: "auto",
       ...resolveCodexTurnOverrides(context),
     };
-    const normalizedModel = resolveCodexModelForAccount(
-      normalizeCodexModelSlug(input.model ?? context.session.model),
-      context.account,
-    );
     if (normalizedModel) {
       turnStartParams.model = normalizedModel;
       if (normalizedModel === CODEX_SPARK_MODEL) {
@@ -1997,17 +2044,6 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
     if (input.effort) {
       turnStartParams.effort = input.effort;
     }
-    const collaborationMode = buildCodexCollaborationMode({
-      enableComputerControl: context.enableComputerControl === true,
-      gatewayControlAvailable:
-        context.gatewaySessionLease !== undefined && context.gatewayMcpServerName !== undefined,
-      ...(context.gatewayMcpServerName
-        ? { gatewayMcpServerName: context.gatewayMcpServerName }
-        : {}),
-      ...(input.interactionMode !== undefined ? { interactionMode: input.interactionMode } : {}),
-      ...(normalizedModel !== undefined ? { model: normalizedModel } : {}),
-      ...(input.effort !== undefined ? { effort: input.effort } : {}),
-    });
     if (collaborationMode) {
       if (!turnStartParams.model) {
         turnStartParams.model = collaborationMode.settings.model;

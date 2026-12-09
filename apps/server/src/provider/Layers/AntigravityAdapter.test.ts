@@ -23,6 +23,11 @@ import { ChildProcessSpawner } from "effect/unstable/process";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
+import {
+  TRAPFAST_MAIN_WITHOUT_WAKE_BLOCK,
+  TRAPFAST_OFF_BLOCK,
+  TRAPFAST_REMINDER_BLOCK,
+} from "../trapFastMode.ts";
 import { ServerConfig } from "../../config";
 import {
   AgentGatewayCredentials,
@@ -1146,6 +1151,44 @@ describe("Antigravity ACP adapter", () => {
         },
       ]),
     });
+  });
+
+  it("prefixes TrapFast blocks per turn and skips native commands", async () => {
+    const fake = makeControllableRuntime();
+    await runWithAdapter({ makeRuntime: fake.makeRuntime }, (adapter) =>
+      Effect.gen(function* () {
+        const threadId = ThreadId.makeUnsafe("thread-agy-trapfast");
+        yield* adapter.startSession(startInput(threadId));
+        const turns = [
+          { input: "one", trapFastMode: true },
+          { input: "/compact", trapFastMode: true },
+          { input: "two", trapFastMode: true },
+          { input: "three", trapFastMode: false },
+        ];
+        for (const [index, turn] of turns.entries()) {
+          yield* adapter.sendTurn({ threadId, attachments: [], ...turn });
+          yield* Effect.promise(() => waitFor(() => fake.prompts.length === index + 1));
+          fake.finishPrompt("end_turn", index);
+          yield* Effect.promise(() =>
+            waitFor(async () => {
+              const sessions = await Effect.runPromise(adapter.listSessions());
+              return sessions.find((s) => s.threadId === threadId)?.activeTurnId === undefined;
+            }),
+          );
+        }
+      }),
+    );
+    const texts = fake.prompts.map((prompt) =>
+      prompt
+        .flatMap((part) => (part.type === "text" ? [part.text] : []))
+        .filter((text) => !text.startsWith("<synara_host_context>")),
+    );
+    expect(texts).toEqual([
+      [`${TRAPFAST_MAIN_WITHOUT_WAKE_BLOCK}\n\n${TRAPFAST_REMINDER_BLOCK}`, "one"],
+      ["/compact"],
+      [TRAPFAST_REMINDER_BLOCK, "two"],
+      [TRAPFAST_OFF_BLOCK, "three"],
+    ]);
   });
 
   it("selects the requested model and effort with session/set_model", async () => {

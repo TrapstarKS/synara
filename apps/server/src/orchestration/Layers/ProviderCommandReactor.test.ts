@@ -13630,7 +13630,9 @@ describe("ProviderCommandReactor", () => {
     await startTurn("near-max-trapfast-on", true);
     await waitFor(async () => (await readHarnessThread(harness))?.session?.status === "error");
     expect(harness.sendTurn).not.toHaveBeenCalled();
-    expect((await readHarnessThread(harness))?.session?.lastError).toContain("too long");
+    expect((await readHarnessThread(harness))?.session?.lastError).toContain(
+      "too long to include TrapFast instructions",
+    );
 
     await startTurn("near-max-trapfast-off", false);
     await waitFor(() => harness.sendTurn.mock.calls.length === 1);
