@@ -140,7 +140,11 @@ export function makeAgentGatewayMcpTransport(input: {
       inputSchema: sanitizeToolInputSchema(tool.definition.inputSchema) as Record<string, unknown>,
     });
   }
-  const handleRequest = (request: JsonRpcRequest, context: Omit<ToolContext, "jsonRpcRequestId">) =>
+  const handleRequest = (
+    request: JsonRpcRequest,
+    context: Omit<ToolContext, "jsonRpcRequestId">,
+    callerThread: OrchestrationThreadShell,
+  ) =>
     Effect.gen(function* () {
       switch (request.method) {
         case "initialize":
@@ -169,6 +173,11 @@ export function makeAgentGatewayMcpTransport(input: {
               // is built from the unfiltered catalog — but do not advertise.
               .filter((tool) => tool.discoveryOnly !== true)
               .filter((tool) => tool.hiddenFrom?.has(context.callerProvider) !== true)
+              .filter(
+                (tool) =>
+                  tool.listedFor === undefined ||
+                  tool.listedFor(callerThread, context.callerProvider),
+              )
               .map(
                 (tool) =>
                   servedDefinitionByToolName.get(tool.definition.name) ?? {
@@ -478,7 +487,7 @@ export function makeAgentGatewayMcpTransport(input: {
             let requestStarted = false;
             let cancellationRequested = false;
             const requestEffect = Deferred.await(registered).pipe(
-              Effect.andThen(handleRequest(parsed.request, requestContext)),
+              Effect.andThen(handleRequest(parsed.request, requestContext, callerThread.value)),
               Effect.catch((error) =>
                 Effect.succeed(
                   jsonRpcResult(parsed.request.id, mcpToolResultError(errorText(error))),
