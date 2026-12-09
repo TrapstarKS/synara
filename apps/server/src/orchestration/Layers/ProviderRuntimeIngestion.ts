@@ -4,7 +4,7 @@ import {
 } from "../../computer/computerTurnTiming.ts";
 import {
   type AssistantDeliveryMode,
-  CLAUDE_CODE_EFFORT_OPTIONS,
+  CLAUDE_API_EFFORT_OPTIONS,
   CommandId,
   EventId,
   isToolLifecycleItemType,
@@ -360,6 +360,24 @@ function withParentInstanceId(
     return selection;
   }
   return { ...selection, instanceId } as ModelSelection;
+}
+
+// A native child's resolved model replaces its model only. Options are
+// model-specific (fastMode, context window, ...) and may have been inherited,
+// so only the child's own effort survives the switch.
+function subagentModelUpdateSelection(selection: ModelSelection, model: string): ModelSelection {
+  const instanceId = readModelSelectionProviderInstanceId(selection);
+  // Only the Claude adapter reports a resolved child model.
+  const options =
+    selection.provider === "claudeAgent" && selection.options?.effort
+      ? { effort: selection.options.effort }
+      : undefined;
+  return {
+    provider: selection.provider,
+    ...(instanceId !== undefined ? { instanceId } : {}),
+    model,
+    ...(options ? { options } : {}),
+  } as ModelSelection;
 }
 
 /**
@@ -2678,14 +2696,17 @@ const make = Effect.gen(function* () {
                 };
               }
               if (parentSelection.provider === "claudeAgent") {
+                // A Claude child never inherits the parent's options (effort,
+                // fastMode, ...). Its effort is its own validated one (worker
+                // tier included), kept across model-only updates; its other
+                // options carry over only while the model is unchanged.
+                const ownPrevious =
+                  previousSelection?.provider === "claudeAgent" ? previousSelection : undefined;
+                const matching = ownPrevious?.model === model ? ownPrevious : undefined;
                 const effort =
-                  CLAUDE_CODE_EFFORT_OPTIONS.find((value) => value === identity.effort) ??
-                  (previousSelection?.provider === "claudeAgent"
-                    ? previousSelection.options?.effort
-                    : undefined);
+                  CLAUDE_API_EFFORT_OPTIONS.find((value) => value === identity.effort) ??
+                  ownPrevious?.options?.effort;
                 if (!observedModel && !effort) return undefined;
-                const matching =
-                  matchingSelection?.provider === "claudeAgent" ? matchingSelection : undefined;
                 return {
                   ...matching,
                   provider: "claudeAgent",
@@ -2700,6 +2721,13 @@ const make = Effect.gen(function* () {
               );
             })(),
           );
+
+          // Without a resolved selection the child runs the parent's provider
+          // and model, but never inherits the parent's options.
+          const childDefaultModelSelection = withParentInstanceId(parentThread.modelSelection, {
+            provider: parentThread.modelSelection.provider,
+            model: parentThread.modelSelection.model,
+          } as ModelSelection)!;
 
           if (Option.isNone(existingThread)) {
             // The read above hides soft-deleted threads, but `thread.create` is
@@ -2772,7 +2800,7 @@ const make = Effect.gen(function* () {
                 role: identity?.role,
                 prompt: identity?.prompt,
               }),
-              modelSelection: resolvedModelSelection ?? parentThread.modelSelection,
+              modelSelection: resolvedModelSelection ?? childDefaultModelSelection,
               runtimeMode: parentThread.runtimeMode,
               interactionMode: parentThread.interactionMode,
               envMode: parentThread.envMode,
@@ -2869,7 +2897,7 @@ const make = Effect.gen(function* () {
                 subagentAgentId: identity?.agentId ?? null,
                 subagentNickname: identity?.nickname ?? null,
                 subagentRole: identity?.role ?? null,
-                modelSelection: resolvedModelSelection ?? parentThread.modelSelection,
+                modelSelection: resolvedModelSelection ?? childDefaultModelSelection,
                 latestTurn: null,
                 messages: [],
                 proposedPlans: [],
@@ -4203,7 +4231,7 @@ const make = Effect.gen(function* () {
             type: "thread.meta.update",
             commandId: providerCommandId(event, "subagent-thread-model-update", thread.id),
             threadId: thread.id,
-            modelSelection: { ...thread.modelSelection, model: resolvedModel },
+            modelSelection: subagentModelUpdateSelection(thread.modelSelection, resolvedModel),
           });
         }
       }
