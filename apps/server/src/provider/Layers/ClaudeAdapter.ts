@@ -19,6 +19,7 @@ import {
   type UsageLimitWindows,
 } from "../usageLimit.ts";
 import { restoreClaudeImportedCopyDates } from "../claudeImportedCopyDates.ts";
+import { stripClaudeCopyPromptBlocks } from "../claudeForkPromptBlocks.ts";
 import { claudeOutputSettings } from "../claudeOutputSettings.ts";
 /**
  * ClaudeAdapterLive - Scoped live implementation for the Claude Agent provider adapter.
@@ -9840,6 +9841,18 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
               }),
           });
         }
+        // The fork is a new session: mode blocks from the source history must
+        // not carry over. Its own turns resend them when the mode is on.
+        yield* Effect.tryPromise({
+          try: () => stripClaudeCopyPromptBlocks({ copiedSessionId: forked.sessionId }),
+          catch: (cause) =>
+            new ProviderAdapterRequestError({
+              provider: PROVIDER,
+              method: "session/fork",
+              detail: toMessage(cause, "Failed to remove mode instructions from the fork."),
+              cause,
+            }),
+        });
         // The SDK fork remaps every message uuid, so the source's resume pin
         // (`resumeSessionAt`) and tracked tasks must not carry into the fork.
         // A live context restarts `turns` at [] on resume, so its length can

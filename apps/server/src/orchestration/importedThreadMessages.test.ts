@@ -12,6 +12,11 @@ import {
   mapCodexSnapshotMessages,
   mapFactorySnapshotMessages,
 } from "./importedThreadMessages.ts";
+import {
+  TRAPFAST_MAIN_WITH_WAKE_BLOCK,
+  TRAPFAST_OFF_BLOCK,
+  TRAPFAST_REMINDER_BLOCK,
+} from "../provider/trapFastMode.ts";
 
 const threadId = ThreadId.makeUnsafe("thread-1");
 const importedAt = "2026-07-08T00:00:00.000Z";
@@ -160,6 +165,23 @@ describe("Codex transcript imports", () => {
 });
 
 describe("Claude transcript imports", () => {
+  it("drops TrapFast blocks from imported user text", () => {
+    const blocks = `${TRAPFAST_MAIN_WITH_WAKE_BLOCK}\n\n${TRAPFAST_REMINDER_BLOCK}`;
+    const messages = mapClaudeSessionMessages({
+      threadId,
+      importedAt,
+      messages: [
+        claudeMessage("q1", "user", { content: `${blocks}\n\nQuestion` }),
+        claudeMessage("q2", "user", { content: [{ type: "text", text: TRAPFAST_OFF_BLOCK }] }),
+        claudeMessage("a1", "assistant", { content: [{ type: "text", text: "Answer" }] }),
+      ],
+    });
+    expect(messages.map((message) => [message.role, message.text])).toEqual([
+      ["user", "Question"],
+      ["assistant", "Answer"],
+    ]);
+  });
+
   it("preserves enriched source timestamps and UUIDs independent of SDK system row positions", () => {
     const source = claudeMessage(
       "answer",

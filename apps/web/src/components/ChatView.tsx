@@ -4013,6 +4013,14 @@ export default function ChatView({
     worktreePath: resolvedThreadWorktreePath,
   });
 
+  // The server value always wins: drafts never persist a thread-level copy. Only
+  // sent when the server announces the capability (FAST-25); a local draft thread
+  // sends nothing and the server defaults it.
+  const trapFastMode =
+    serverConfigQuery.data?.trapFastMode && serverThread
+      ? (serverThread.trapFastMode ?? false)
+      : undefined;
+
   // Every turn this view dispatches carries the same settings block. Assemble it
   // once here so each dispatch site spreads a projection of one object instead of
   // re-deriving the fields inline, and so the send callbacks depend on one value
@@ -4028,6 +4036,7 @@ export default function ChatView({
       runtimeMode,
       interactionMode,
       envMode,
+      trapFastMode,
     }),
     [
       assistantDeliveryMode,
@@ -4039,6 +4048,7 @@ export default function ChatView({
       providerOptionsForDispatch,
       runtimeMode,
       selectedModelSelection,
+      trapFastMode,
     ],
   );
 
@@ -5390,6 +5400,27 @@ export default function ChatView({
     setComposerDraftProviderModelOptions,
     threadId,
   ]);
+  // TrapFast is a thread setting owned by the server: the toggle dispatches
+  // thread.meta.update and the row reflects the value once thread.meta-updated lands.
+  const serverThreadId = serverThread?.id;
+  const toggleTrapFastMode = useCallback(() => {
+    const api = readNativeApi();
+    if (!api || serverThreadId === undefined || trapFastMode === undefined) return;
+    void api.orchestration
+      .dispatchCommand({
+        type: "thread.meta.update",
+        commandId: newCommandId(),
+        threadId: serverThreadId,
+        trapFastMode: !trapFastMode,
+      })
+      .catch((error: unknown) => {
+        toastManager.add({
+          type: "error",
+          title: t("settings:couldNotUpdate", { value0: t("chat:composerExtras_trapFast") }),
+          description: error instanceof Error ? error.message : t("common:somethingWentWrong"),
+        });
+      });
+  }, [serverThreadId, t, trapFastMode]);
   const {
     onEnvModeChange,
     handleResetWorkspaceToHome,
@@ -6940,6 +6971,11 @@ export default function ChatView({
                         threadId={threadId}
                         onAddAttachments={addComposerAttachments}
                         onToggleFastMode={toggleFastMode}
+                        trapFastMode={
+                          trapFastMode === undefined
+                            ? undefined
+                            : { enabled: trapFastMode, onToggle: toggleTrapFastMode }
+                        }
                         onInteractionModeChange={handleInteractionModeChange}
                         onInsertGoal={insertGoalSlashCommandInComposer}
                         onClose={() => {
