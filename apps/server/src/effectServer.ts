@@ -2,6 +2,7 @@ import { remoteConnectionsUnavailableReason } from "./remoteFeaturePolicy";
 import { ProjectionPendingInteractionRepositoryLive } from "./persistence/Layers/ProjectionPendingInteractions";
 import { ProjectionTurnRepositoryLive } from "./persistence/Layers/ProjectionTurns";
 import { ProviderSessionRuntimeRepositoryLive } from "./persistence/Layers/ProviderSessionRuntime";
+import { randomUUID } from "node:crypto";
 import http from "node:http";
 
 import type { ServerSettingsError } from "@synara/contracts";
@@ -51,8 +52,12 @@ import {
   type QuitResumeRecordRead,
   readQuitResumeRecord,
   resumeQuitInterruptedChats,
+  resumeRestartContinuations,
 } from "./orchestration/quitResume";
-import { reconcileRestartStuckTurns } from "./orchestration/startupTurnReconciliation";
+import {
+  reconcileRestartStuckTurns,
+  type RestartContinuation,
+} from "./orchestration/startupTurnReconciliation";
 import { ProviderSessionReaper } from "./provider/Services/ProviderSessionReaper";
 import { ProviderRuntimeReconciler } from "./provider/Services/ProviderRuntimeReconciler";
 import { ProviderService, type ProviderServiceShape } from "./provider/Services/ProviderService";
@@ -183,6 +188,33 @@ export function startServerRuntimePipeline<R>(input: {
   });
 }
 
+/**
+ * Boot-time resume, after restart reconciliation settled the orphaned turns:
+ * the quit/crash record's chats first, then the turns the restart cut (#154)
+ * minus every thread a quit/crash record owns. One sequential effect so the
+ * same thread is never resumed twice by the two paths.
+ */
+export function resumeInterruptedWorkAfterBoot(input: {
+  readonly quitResumeRecord: QuitResumeRecordRead;
+  readonly previousResumeRecord: QuitResumeRecordRead;
+  readonly restartContinuations: ReadonlyArray<RestartContinuation>;
+  readonly continueThreadsAfterRestart: boolean;
+  readonly bootId: string;
+  readonly restartReconciledAt: string;
+}): Effect.Effect<void, never, OrchestrationEngineService | SqlClient.SqlClient> {
+  return resumeQuitInterruptedChats(input.quitResumeRecord).pipe(
+    Effect.andThen(
+      resumeRestartContinuations({
+        continuations: input.restartContinuations,
+        quitResumeRecords: [input.previousResumeRecord, input.quitResumeRecord],
+        continueThreadsAfterRestart: input.continueThreadsAfterRestart,
+        bootId: input.bootId,
+        recordedAt: input.restartReconciledAt,
+      }),
+    ),
+  );
+}
+
 export const createEffectServer = Effect.fn(function* (
   shutdownController: ServerShutdownController,
 ) {
@@ -301,6 +333,10 @@ export const createEffectServer = Effect.fn(function* (
   );
   const previousResumeRecord = yield* readQuitResumeRecord(config.quitResumeStatePath);
   let inMemoryCrashResume: QuitResumeRecordRead = { kind: "absent" };
+  // #154: turns this boot's reconciliation cut that may continue on their own.
+  const bootId = randomUUID();
+  let restartContinuations: ReadonlyArray<RestartContinuation> = [];
+  let restartReconciledAt = new Date().toISOString();
   yield* startServerRuntimePipeline({
     orchestrationReactor,
     // Heal turns orphaned by the previous process exit (their in-memory runtimes
@@ -319,7 +355,8 @@ export const createEffectServer = Effect.fn(function* (
           });
         }
       }
-      yield* reconcileRestartStuckTurns;
+      restartReconciledAt = new Date().toISOString();
+      restartContinuations = yield* reconcileRestartStuckTurns;
     }).pipe(
       Effect.provide(ProjectionPendingInteractionRepositoryLive),
       Effect.provide(ProjectionTurnRepositoryLive),
@@ -351,9 +388,23 @@ export const createEffectServer = Effect.fn(function* (
   const quitResumeRecord =
     claimedResumeRecord.kind === "absent" ? inMemoryCrashResume : claimedResumeRecord;
   yield* runtimeStartup.markCommandReady;
-  // The recorded chats get their continuation turn now that the orphaned turns
-  // above are settled. Forked so the (rare) dispatch work never delays readiness.
-  yield* resumeQuitInterruptedChats(quitResumeRecord).pipe(Effect.forkIn(subscriptionsScope));
+  const continueThreadsAfterRestart = yield* serverSettings.getSettings.pipe(
+    Effect.map((settings) => settings.continueThreadsAfterRestart),
+    Effect.catchCause((cause) =>
+      Effect.logWarning("could not read the restart continuation setting; not continuing", {
+        cause,
+      }).pipe(Effect.as(false)),
+    ),
+  );
+  // Forked so the (rare) dispatch work never delays readiness.
+  yield* resumeInterruptedWorkAfterBoot({
+    quitResumeRecord,
+    previousResumeRecord,
+    restartContinuations,
+    continueThreadsAfterRestart,
+    bootId,
+    restartReconciledAt,
+  }).pipe(Effect.forkIn(subscriptionsScope));
 
   yield* lifecycleEvents.publish({
     type: "welcome",
