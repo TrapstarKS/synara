@@ -100,6 +100,11 @@ export interface DecisionRequestPage {
 }
 
 export interface DecisionRepositoryShape {
+  /** Every non-deleted resolver, for the owner's global list. */
+  readonly list: () => Effect.Effect<
+    ReadonlyArray<DecisionResolverRecord>,
+    DecisionRepositoryError
+  >;
   /** Non-deleted resolvers granted to the project, enabled or not. */
   readonly listForProject: (
     projectId: string,

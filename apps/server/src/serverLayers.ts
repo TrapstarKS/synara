@@ -59,6 +59,8 @@ import { ServerSettingsLive, ServerSettingsService } from "./serverSettings";
 import { WorkspaceLayerLive } from "./workspace/runtimeLayer";
 import { ProjectFaviconResolverLive } from "./project/Layers/ProjectFaviconResolver";
 import { ExternalMcpRepositoryLive } from "./externalMcp/Layers/ExternalMcpRepository";
+import { DecisionRepositoryLive } from "./decisions/Layers/DecisionRepository";
+import { DecisionServiceLive } from "./decisions/Layers/DecisionService";
 import { ExternalMcpServiceLive } from "./externalMcp/Layers/ExternalMcpService";
 import { ExternalMcpGatewayLive } from "./externalMcp/Layers/ExternalMcpGateway";
 import { McpConnectorsLive } from "./mcpConnectors/Layers/McpConnectors";
@@ -273,6 +275,11 @@ export function makeServerRuntimeServicesLayer(
   // Mind domain service over its repository; the SQL client is provided upstream.
   const mindServiceLayer = MindServiceLive.pipe(Layer.provideMerge(MindRepositoryLive));
   const todoServiceLayer = TodoServiceLive.pipe(Layer.provideMerge(TodoRepositoryLive));
+  // Owner-registered decision resolvers; secrets live only in the secret store.
+  const decisionServiceLayer = DecisionServiceLive.pipe(
+    Layer.provideMerge(DecisionRepositoryLive),
+    Layer.provide(ServerSecretStoreLive),
+  );
   const automationSchedulerLayer = AutomationSchedulerLive.pipe(
     Layer.provideMerge(automationServiceLayer),
     Layer.provideMerge(AutomationRepositoryLive),
@@ -391,6 +398,7 @@ export function makeServerRuntimeServicesLayer(
     automationRunReactorLayer,
     mindServiceLayer,
     todoServiceLayer,
+    decisionServiceLayer,
     ProjectAgentRepositoryLive,
     projectAgentServiceLayer,
     projectAgentReactorLayer,

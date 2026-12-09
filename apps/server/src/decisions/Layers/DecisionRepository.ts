@@ -172,6 +172,17 @@ export const makeDecisionRepository = Effect.gen(function* () {
     created_at AS "createdAt", resolved_at AS "resolvedAt"
   `;
 
+  const list: DecisionRepositoryShape["list"] = () =>
+    sql<ResolverRow>`
+      SELECT ${resolverColumns}
+      FROM decision_resolvers r
+      WHERE r.deleted_at IS NULL
+      ORDER BY r.created_at ASC, r.resolver_id ASC
+    `.pipe(
+      Effect.mapError(repositoryError("list")),
+      Effect.flatMap((rows) => Effect.forEach(rows, toResolverRecord)),
+    );
+
   const listForProject: DecisionRepositoryShape["listForProject"] = (projectId) =>
     sql<ResolverRow>`
       SELECT ${resolverColumns}
@@ -365,6 +376,7 @@ export const makeDecisionRepository = Effect.gen(function* () {
     });
 
   return {
+    list,
     listForProject,
     get,
     upsert,
