@@ -22,6 +22,7 @@ const reloadSafeMethods = new Set<string>([
   ORCHESTRATION_WS_METHODS.subscribeThread,
   ORCHESTRATION_WS_METHODS.unsubscribeThread,
   COORDINATION_WS_METHODS.list,
+  WS_METHODS.externalCliSessionsList,
   WS_METHODS.projectsDiscoverScripts,
   WS_METHODS.projectsListDirectories,
   WS_METHODS.projectsSearchEntries,
