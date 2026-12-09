@@ -1,9 +1,16 @@
 import {
   HOSTED_BOTS_MAX_ITEMS,
+  HOSTED_BOTS_MAX_MESSAGE_LENGTH,
   HOSTED_BOTS_MAX_TEXT_LENGTH,
+  HOSTED_BOTS_MAX_WIKI_PAGE_LENGTH,
+  type HostedBotsConversationPage,
+  type HostedBotsMessage,
   type HostedBotsOverview,
   type HostedBotsTask,
   type HostedBotsTaskStatus,
+  type HostedBotsWikiEntry,
+  type HostedBotsWikiList,
+  type HostedBotsWikiPage,
   type HostedWorkspaceOverview,
 } from "@synara/contracts";
 import type { McpConnectorProxyResult } from "./proxy";
@@ -15,10 +22,8 @@ const record = (value: unknown): Record<string, unknown> =>
 // Control and bidi-override characters are dropped from untrusted display text.
 // oxlint-disable-next-line no-control-regex
 const UNSAFE_TEXT = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f\u202a-\u202e\u2066-\u2069]/gu;
-const text = (value: unknown, fallback = "") =>
-  typeof value === "string"
-    ? value.replace(UNSAFE_TEXT, "").slice(0, HOSTED_BOTS_MAX_TEXT_LENGTH)
-    : fallback;
+const text = (value: unknown, fallback = "", max = HOSTED_BOTS_MAX_TEXT_LENGTH) =>
+  typeof value === "string" ? value.replace(UNSAFE_TEXT, "").slice(0, max) : fallback;
 const id = (value: unknown) =>
   typeof value === "string" && /^[\w-]{1,128}$/.test(value) ? value : null;
 
@@ -216,5 +221,84 @@ export function projectHostedBotsOverview(
     agents: projectAgents(data.agents),
     channels: projectChannels(origin, data.channels),
     tasks: dedupeTasks(tasks).slice(0, HOSTED_BOTS_MAX_ITEMS),
+  };
+}
+
+const AUTHOR_KINDS: Record<string, HostedBotsMessage["authorKind"]> = {
+  person: "human",
+  human: "human",
+  agent: "agent",
+  system: "system",
+};
+
+/**
+ * One `read_conversation` page (BOT-50 read model). agentes.chat lists messages
+ * oldest first; a full page means older messages may exist, so `nextBefore` is
+ * the oldest message id, passed back as `before` to page further.
+ */
+export function projectHostedConversationPage(
+  conversationId: string,
+  data: unknown,
+  requested: number,
+): HostedBotsConversationPage {
+  const listed = record(data).messages;
+  const all = Array.isArray(listed) ? listed : [];
+  const messages = all.slice(-HOSTED_BOTS_MAX_ITEMS).flatMap((value): HostedBotsMessage[] => {
+    const row = record(value);
+    const key = id(row.id);
+    if (!key) return [];
+    const author = record(row.author);
+    return [
+      {
+        id: key,
+        authorName: text(author.name),
+        authorKind:
+          (typeof author.kind === "string" ? AUTHOR_KINDS[author.kind] : undefined) ?? "unknown",
+        text: text(row.untrusted_text ?? row.text, "", HOSTED_BOTS_MAX_MESSAGE_LENGTH),
+        createdAt: timestamp(row.sent_at ?? row.created_at),
+        untrusted: true,
+      },
+    ];
+  });
+  return {
+    untrusted: true,
+    conversationId,
+    messages,
+    nextBefore: all.length >= requested ? (messages[0]?.id ?? null) : null,
+  };
+}
+
+const projectWikiEntry = (origin: string, row: Record<string, unknown>): HostedBotsWikiEntry[] => {
+  const key = id(row.id);
+  return key
+    ? [
+        {
+          id: key,
+          title: text(row.title, key),
+          updatedAt: timestamp(row.updated_at),
+          url: sameOriginHostedLink(origin, row.url),
+        },
+      ]
+    : [];
+};
+
+/** `list_wiki_pages` (BOT-50 read model): titles and links only, capped at 50. */
+export function projectHostedWikiList(origin: string, data: unknown): HostedBotsWikiList {
+  return {
+    untrusted: true,
+    pages: rows(data, "pages").flatMap((row) => projectWikiEntry(origin, row)),
+  };
+}
+
+/** `read_wiki_page` (BOT-50 read model). The Markdown body stays untrusted plain text. */
+export function projectHostedWikiPage(origin: string, data: unknown): HostedBotsWikiPage | null {
+  const row = record(data);
+  const [entry] = projectWikiEntry(origin, row);
+  if (!entry) return null;
+  const body = record(row.body).untrusted_text ?? row.body;
+  return {
+    untrusted: true,
+    ...entry,
+    body: text(body, "", HOSTED_BOTS_MAX_WIKI_PAGE_LENGTH),
   };
 }

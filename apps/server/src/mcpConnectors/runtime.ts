@@ -1,5 +1,16 @@
-import type { HostedWorkspaceOverview } from "@synara/contracts";
-import { hostedWorkspaceToolData, projectHostedWorkspaceOverview } from "./hostedWorkspace";
+import type {
+  HostedBotsConversationPage,
+  HostedBotsWikiList,
+  HostedBotsWikiPage,
+  HostedWorkspaceOverview,
+} from "@synara/contracts";
+import {
+  hostedWorkspaceToolData,
+  projectHostedConversationPage,
+  projectHostedWikiList,
+  projectHostedWikiPage,
+  projectHostedWorkspaceOverview,
+} from "./hostedWorkspace";
 // FILE: runtime.ts
 // Purpose: Owns connector state: the persisted document, pending sign-ins, token
 //   refresh, and per-request proxying. Wrapped by the McpConnectors Effect layer.
@@ -62,6 +73,26 @@ const MAX_PENDING_AUTHORIZATIONS = 16;
 const TOKEN_REFRESH_LEEWAY_MS = 60_000;
 
 /** A failure whose message is written for the person connecting. */
+/** The only workspace tools the hosted Bots reads may call; all are read-only. */
+export const HOSTED_READ_TOOLS: ReadonlySet<string> = new Set([
+  "list_agents",
+  "list_channels",
+  "list_recent_tasks",
+  "read_conversation",
+  "list_wiki_pages",
+  "read_wiki_page",
+]);
+const HOSTED_READ_TIMEOUT_MS = 15_000;
+const HOSTED_READ_LIMIT = 50;
+
+/** A workspace id sent as a tool argument: short, word characters and dashes, no `/`. */
+function hostedReadId(value: string): string {
+  if (!/^[\w-]{1,128}$/.test(value)) {
+    throw new McpConnectorFailure("Choose a valid workspace item.", "hosted_invalid_id");
+  }
+  return value;
+}
+
 export class McpConnectorFailure extends Error {
   override readonly name = "McpConnectorFailure";
 
@@ -669,32 +700,65 @@ export class McpConnectorRuntime {
     return true;
   }
 
-  async readHostedWorkspace(connectorId: string): Promise<HostedWorkspaceOverview> {
+  /** Origin of a connector that points at a workspace MCP endpoint (`/mcp`). */
+  private hostedWorkspaceOrigin(connectorId: string): string {
     const connector = this.find(connectorId);
-    if (!connector || new URL(connector.url).pathname.replace(/\/$/, "") !== "/mcp") {
+    const url = connector ? new URL(connector.url) : undefined;
+    if (!url || url.pathname.replace(/\/$/, "") !== "/mcp") {
       throw new McpConnectorFailure("Choose the connected workspace MCP endpoint.");
     }
-    const read = async (name: string, scope?: "working") =>
-      hostedWorkspaceToolData(
-        await this.forward(connectorId, {
-          method: "POST",
-          protocolVersion: "2025-06-18",
-          signal: AbortSignal.timeout(15_000),
-          body: {
-            jsonrpc: "2.0",
-            id: randomUUID(),
-            method: "tools/call",
-            params: { name, arguments: { limit: 50, ...(scope ? { scope } : {}) } },
-          },
-        }),
+    return url.origin;
+  }
+
+  /**
+   * Calls one read-only workspace tool. Any name outside `HOSTED_READ_TOOLS` is
+   * refused before anything is forwarded, so this path can never write to the
+   * workspace. A request that runs past the timeout fails as `hosted_read_timeout`.
+   */
+  async callHostedReadTool(
+    connectorId: string,
+    name: string,
+    args: Readonly<Record<string, string | number>>,
+  ): Promise<Record<string, unknown>> {
+    if (!HOSTED_READ_TOOLS.has(name)) {
+      throw new McpConnectorFailure(
+        "Synara only reads from the workspace here.",
+        "hosted_tool_not_allowed",
       );
+    }
+    this.hostedWorkspaceOrigin(connectorId);
+    const signal = AbortSignal.timeout(HOSTED_READ_TIMEOUT_MS);
+    const response = await this.forward(connectorId, {
+      method: "POST",
+      protocolVersion: "2025-06-18",
+      signal,
+      body: {
+        jsonrpc: "2.0",
+        id: randomUUID(),
+        method: "tools/call",
+        params: { name, arguments: args },
+      },
+    });
+    if (signal.aborted) {
+      throw new McpConnectorFailure("The workspace did not answer in time.", "hosted_read_timeout");
+    }
+    return hostedWorkspaceToolData(response);
+  }
+
+  async readHostedWorkspace(connectorId: string): Promise<HostedWorkspaceOverview> {
+    const origin = this.hostedWorkspaceOrigin(connectorId);
+    const read = (name: string, scope?: "working") =>
+      this.callHostedReadTool(connectorId, name, {
+        limit: HOSTED_READ_LIMIT,
+        ...(scope ? { scope } : {}),
+      });
     const [agents, channels, tasks, working] = await Promise.all([
       read("list_agents"),
       read("list_channels"),
       read("list_recent_tasks"),
       read("list_recent_tasks", "working"),
     ]);
-    return projectHostedWorkspaceOverview(new URL(connector.url).origin, {
+    return projectHostedWorkspaceOverview(origin, {
       agents,
       channels,
       tasks: {
@@ -704,6 +768,46 @@ export class McpConnectorRuntime {
         ],
       },
     });
+  }
+
+  /**
+   * One page of a workspace conversation, newest last. `conversationId` names a
+   * channel by default, or a thread/task with `scope`; `before` pages older.
+   */
+  async readHostedConversation(input: {
+    readonly connectorId: string;
+    readonly conversationId: string;
+    readonly scope?: "channel" | "thread" | "task";
+    readonly before?: string | undefined;
+  }): Promise<HostedBotsConversationPage> {
+    const conversationId = hostedReadId(input.conversationId);
+    const before = input.before === undefined ? undefined : hostedReadId(input.before);
+    const data = await this.callHostedReadTool(input.connectorId, "read_conversation", {
+      [`${input.scope ?? "channel"}_id`]: conversationId,
+      limit: HOSTED_READ_LIMIT,
+      ...(before ? { before } : {}),
+    });
+    return projectHostedConversationPage(conversationId, data, HOSTED_READ_LIMIT);
+  }
+
+  async listHostedWikiPages(connectorId: string): Promise<HostedBotsWikiList> {
+    const origin = this.hostedWorkspaceOrigin(connectorId);
+    const data = await this.callHostedReadTool(connectorId, "list_wiki_pages", {
+      limit: HOSTED_READ_LIMIT,
+    });
+    return projectHostedWikiList(origin, data);
+  }
+
+  async readHostedWikiPage(input: {
+    readonly connectorId: string;
+    readonly pageId: string;
+  }): Promise<HostedBotsWikiPage> {
+    const origin = this.hostedWorkspaceOrigin(input.connectorId);
+    const page = hostedReadId(input.pageId);
+    const data = await this.callHostedReadTool(input.connectorId, "read_wiki_page", { page });
+    const projected = projectHostedWikiPage(origin, data);
+    if (!projected) throw new Error("Workspace returned an unsupported response.");
+    return projected;
   }
 
   async forward(
