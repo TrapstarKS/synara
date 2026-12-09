@@ -10,7 +10,7 @@ import {
   TurnId,
   type SynaraAwaitThreadsResult,
 } from "@synara/contracts";
-import { Effect, Option, Schema } from "effect";
+import { Clock, Effect, Option, Schema } from "effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
 import type { OrchestrationEngineShape } from "../orchestration/Services/OrchestrationEngine.ts";
@@ -25,7 +25,11 @@ import {
 } from "./awaitRepository.ts";
 import type { CompletionRepository } from "./completionRepository.ts";
 import { canonicalJson, gatewayIsoNow, stableGatewayDigest } from "./creationUtils.ts";
-import { makeNoticeRepository } from "./noticeRepository.ts";
+import {
+  makeNoticeRepository,
+  WAIT_BLOCKED_NOTICE,
+  WAIT_BLOCKED_WAKE_MARKER,
+} from "./noticeRepository.ts";
 import {
   makePinnedThreadResultReader,
   makeThreadTargetPinner,
@@ -33,7 +37,7 @@ import {
 } from "./pinnedThreadResult.ts";
 import { mcpToolResultJson } from "./protocol.ts";
 import { compactSummary } from "./threadReadTools.ts";
-import { renderThreadResultData } from "./threadSummary.ts";
+import { renderThreadResultData, USER_WROTE_AFTER_WAIT } from "./threadSummary.ts";
 import { errorText } from "./toolInput.ts";
 import {
   GatewayToolError,
@@ -42,9 +46,6 @@ import {
   type ToolContext,
   type ToolEntry,
 } from "./toolRuntime.ts";
-
-const USER_WROTE_AFTER_NOTICE =
-  "The user wrote after you registered this wait, so check whether these results still fit the user's latest message.";
 
 interface WaitTarget {
   readonly pin: PinnedThreadTarget;
@@ -116,6 +117,9 @@ export const awaitTargetsReady = (
 const decodeWaitCaller = Schema.decodeUnknownEffect(
   Schema.Struct({ callerThreadId: ThreadId, callerTurnId: TurnId }),
 );
+
+/** D14: a target blocked this long on the user wakes the waiting caller once. */
+export const BLOCKED_TARGET_WAKE_AFTER_MS = 5 * 60_000;
 
 /** Decode failures a wait row may accumulate before it is quarantined. */
 export const MAX_WAIT_DELIVERY_ATTEMPTS = 5;
@@ -474,6 +478,116 @@ export const makeAwaitThreads = (input: {
           ),
         );
 
+    /**
+     * HUB-50 (D14): a target waiting on the user gives the caller one notice per
+     * interaction and, once it has been blocked for five minutes while the caller is
+     * idle, a single wake per interaction. The wait itself stays active, and no failure
+     * here may cancel it.
+     */
+    const noticeBlockedTargets = (
+      row: GatewayWaitRow,
+      targets: ReadonlyArray<WaitTarget>,
+      callerReady: boolean,
+    ) =>
+      Effect.gen(function* () {
+        const targetIds = [...new Set(targets.map((target) => target.pin.threadId))];
+        const unresolved = [
+          ...new Set(
+            targets.flatMap((target) => (target.result === null ? [target.pin.threadId] : [])),
+          ),
+        ];
+        const blocked = yield* notices.pendingInteractions(unresolved);
+        if (blocked.length === 0) return;
+        const { callerThreadId, callerTurnId } = yield* decodeWaitCaller(row);
+        const keyed = blocked.map((interaction) => {
+          const interactionId = `${interaction.threadId}:${interaction.interactionKind}:${interaction.requestId}`;
+          return { interaction, key: `wait:${row.waitId}:blocked:${interactionId}` };
+        });
+        for (const { interaction, key } of keyed) {
+          yield* notices.insert({
+            scope: "wait",
+            scopeId: row.waitId,
+            threadId: callerThreadId,
+            kind: WAIT_BLOCKED_NOTICE,
+            dedupeKey: key,
+            payload: {
+              waitId: row.waitId,
+              threadId: interaction.threadId,
+              title: interaction.title,
+              interactionKind: interaction.interactionKind,
+              request: interaction.request.slice(0, 300),
+              otherCount: Math.max(0, targetIds.length - 1),
+            },
+          });
+        }
+        if (!callerReady) return;
+        const nowMs = yield* Clock.currentTimeMillis;
+        for (const { interaction, key } of keyed) {
+          const wakeAtMs = Date.parse(interaction.createdAt) + BLOCKED_TARGET_WAKE_AFTER_MS;
+          if (!Number.isFinite(wakeAtMs) || wakeAtMs > nowMs) continue;
+          const markerKey = `${key}:blocked-wake`;
+          if (yield* notices.hasKey(markerKey)) continue;
+          const caller = Option.getOrNull(
+            yield* input.snapshotQuery.getThreadShellById(callerThreadId),
+          );
+          if (!caller) return;
+          const commandId = CommandId.makeUnsafe(
+            `${row.waitId}:blocked-wake:${stableGatewayDigest(key)}`,
+          );
+          // Deterministic fields keep a retry after a crash on the same command receipt.
+          const accepted = yield* input.orchestrationEngine
+            .dispatch({
+              type: "thread.turn.start",
+              commandId,
+              threadId: callerThreadId,
+              message: {
+                messageId: MessageId.makeUnsafe(`${commandId}:message`),
+                role: "user",
+                text: `Synara wake: thread ${interaction.threadId}, which you are waiting on, has been waiting for the user for at least five minutes. Your wait stays active. Use the Synara notice about it, tell the user in one sentence what is needed, and end your response. Do not answer for the user or poll the thread.`,
+                attachments: [],
+              },
+              dispatchMode: "queue",
+              dispatchOrigin: "agent",
+              runtimeMode: caller.runtimeMode,
+              interactionMode: caller.interactionMode,
+              createdAt: new Date(wakeAtMs).toISOString(),
+            })
+            .pipe(
+              Effect.as(true),
+              Effect.catch((error) =>
+                error !== null &&
+                typeof error === "object" &&
+                "_tag" in error &&
+                error._tag === "OrchestrationCommandPreviouslyRejectedError"
+                  ? Effect.succeed(true)
+                  : Effect.logWarning("gateway blocked-target wake deferred", {
+                      waitId: row.waitId,
+                      error,
+                    }).pipe(Effect.as(false)),
+              ),
+            );
+          if (!accepted) return;
+          yield* notices.insert({
+            scope: "wait",
+            scopeId: row.waitId,
+            threadId: callerThreadId,
+            kind: WAIT_BLOCKED_WAKE_MARKER,
+            dedupeKey: markerKey,
+            payload: { waitId: row.waitId, callerTurnId, commandId },
+            consumedTurnId: commandId,
+          });
+          // One wake per sweep: the woken turn holds the caller until it completes.
+          return;
+        }
+      }).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("gateway blocked-target notice skipped", {
+            waitId: row.waitId,
+            cause,
+          }),
+        ),
+      );
+
     const deliver = (initial: GatewayWaitRow) =>
       Effect.gen(function* () {
         if (input.coordination && (yield* input.coordination.handleWaitDelivery(initial))) return;
@@ -544,13 +658,17 @@ export const makeAwaitThreads = (input: {
             (target) => !target.deliveredInline,
           );
           const untilAny = awaitUntilAny(row.requestJson);
-          if (check.status !== "ready") return;
           if (savedTargets.length === 0) {
+            if (check.status !== "ready") return;
             // Every target went inline and the caller turn is over: nothing left to resume.
             yield* repository.settle(row.waitId, "dispatched", gatewayIsoNow());
             return;
           }
-          if (!awaitTargetsReady(untilAny, savedTargets)) return;
+          const targetsReady = awaitTargetsReady(untilAny, savedTargets);
+          if (!targetsReady) {
+            yield* noticeBlockedTargets(row, savedTargets, check.status === "ready");
+          }
+          if (check.status !== "ready" || !targetsReady) return;
           const caller = Option.getOrNull(yield* input.snapshotQuery.getThreadShellById(threadId));
           if (!caller) return;
           const auto = awaitIsAuto(row.requestJson);
@@ -559,7 +677,7 @@ export const makeAwaitThreads = (input: {
             preconditionFor(row, callerTurnId),
             messageId,
           ))
-            ? [USER_WROTE_AFTER_NOTICE]
+            ? [USER_WROTE_AFTER_WAIT]
             : [];
           const titles = auto
             ? new Map(

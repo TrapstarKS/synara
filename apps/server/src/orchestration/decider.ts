@@ -2577,27 +2577,37 @@ const decideCommand = Effect.fn("decideOrchestrationCommand")(function* ({
           detail: `${THREAD_AWAIT_DEFERRED} The creator thread is waiting out a usage limit.`,
         });
       }
-      // Stop records this turn's cancellation before the provider updates its status.
+      // HUB-23: only an archived creator, a Stop recorded on the anchor turn, or a provider
+      // change ends the wave; the delivery checks the durable Stop/rollback events first.
       if (
         gatewayCompletion !== undefined &&
         (targetThread.archivedAt != null ||
-          targetThread.snoozedUntil != null ||
-          targetThread.session?.status === "stopped" ||
           targetThread.usageLimitRecoveryCancelledTurnId === gatewayCompletion.sourceTurnId ||
+          targetThread.modelSelection.provider !== gatewayCompletion.provider ||
+          targetThread.modelSelection.instanceId !== gatewayCompletion.instanceId)
+      ) {
+        return yield* new OrchestrationCommandInvariantError({
+          commandType: command.type,
+          detail: "The delegated wave no longer owns an idle creator thread.",
+        });
+      }
+      // Anything that changed since the delivery read the creator only delays the wake: a
+      // new user message, snooze or busy turn keeps it armed for the next delivery pass.
+      if (
+        gatewayCompletion !== undefined &&
+        (targetThread.snoozedUntil != null ||
           targetThread.claudeCacheReview != null ||
           targetThread.hasPendingApprovals ||
           targetThread.hasPendingUserInput ||
           threadHasInFlightTurn(targetThread) ||
           targetThread.latestTurn?.state !== "completed" ||
           targetThread.latestTurn.turnId !== gatewayCompletion.sourceTurnId ||
-          targetThread.modelSelection.provider !== gatewayCompletion.provider ||
-          targetThread.modelSelection.instanceId !== gatewayCompletion.instanceId ||
           targetThread.runtimeMode !== gatewayCompletion.runtimeMode ||
           (targetThread.latestUserMessageAt ?? null) !== gatewayCompletion.latestUserMessageAt)
       ) {
         return yield* new OrchestrationCommandInvariantError({
           commandType: command.type,
-          detail: "The delegated wave no longer owns an idle creator thread.",
+          detail: `${THREAD_AWAIT_DEFERRED} The creator thread changed since the wave was checked.`,
         });
       }
       // Native reviews accept only their review target, never prompt attachments.
