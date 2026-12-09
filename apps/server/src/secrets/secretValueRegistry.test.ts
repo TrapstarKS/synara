@@ -57,6 +57,18 @@ describe("SecretValueRegistry", () => {
     }),
   );
 
+  it.effect("detects text ending with the start of a known value", () =>
+    Effect.gen(function* () {
+      const { registry } = makeSecretValueRegistry();
+      expect(registry.endsWithSecretPrefix("ends with f")).toBe(false);
+      yield* registry.register(FAKE_SECRET);
+      expect(registry.endsWithSecretPrefix("ends with fake-tok")).toBe(true);
+      expect(registry.endsWithSecretPrefix("ends with f")).toBe(true);
+      expect(registry.endsWithSecretPrefix("plain words")).toBe(false);
+      expect(registry.endsWithSecretPrefix(`${SECRET_REDACTION} done`)).toBe(false);
+    }),
+  );
+
   it("masks sensitive provider settings values and drops them when settings change", () => {
     const { registry, setSettingsValues } = makeSecretValueRegistry();
     const settings = (value: string) =>
