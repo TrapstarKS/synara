@@ -392,7 +392,21 @@ layer("orchestra worker blocked on the user", (it) => {
       expect(yield* notices.listPending(h.caller)).toHaveLength(0);
       // The wait stays active and nothing answered the approval for the user.
       expect((yield* h.wait())?.state).toBe("waiting");
-      expect(h.dispatched.filter((command) => command.type !== "thread.turn.start")).toEqual([]);
+      // HUB-94: the blocked wait shows as one timeline row; no other command is sent.
+      const timelineRows = h.dispatched.filter(
+        (command) => command.type === "thread.activity.append",
+      );
+      expect(
+        timelineRows.map((command) =>
+          command.type === "thread.activity.append" ? command.activity.kind : null,
+        ),
+      ).toEqual(["synara.thread.wait.blocked"]);
+      expect(
+        h.dispatched.filter(
+          (command) =>
+            command.type !== "thread.turn.start" && command.type !== "thread.activity.append",
+        ),
+      ).toEqual([]);
       expect(h.starts()).toHaveLength(0);
     }),
   );
