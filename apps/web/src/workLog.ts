@@ -11,6 +11,7 @@ import {
   INLINE_VISUAL_ACTIVITY_KIND,
   InlineVisualActivityPayload,
   isToolLifecycleItemType,
+  ModelAutoRoutedPayload,
   type ModelSelection,
   STUDIO_OUTPUTS_ACTIVITY_KIND,
   type OrchestrationLatestTurnState,
@@ -36,6 +37,7 @@ import {
   stripTrailingToolExitCode,
   summarizeToolRawOutput,
 } from "@synara/shared/toolOutputSummary";
+import { formatModelDisplayName } from "@synara/shared/model";
 import { pluralize, stripTerminalControlSequences } from "@synara/shared/text";
 import { i18n, t } from "~/i18n";
 import { suppressCoordinatorCheckinMessages } from "@synara/shared/coordinatorCheckin";
@@ -422,6 +424,7 @@ interface DerivedWorkLogEntry extends WorkLogEntry {
   taskListHasTasks?: boolean;
   // Presentation recipes stay source-only in the per-activity cache.
   labelTranslation?: { message: string; values?: Record<string, unknown> } | undefined;
+  detailTranslations?: ReadonlyArray<string> | undefined;
   taskListProgress?: { completed: number; total: number };
   subagentActionCount?: number;
   toolTitlePresentation?: ((translate: typeof t) => string) | undefined;
@@ -2067,6 +2070,7 @@ function toPublicWorkLogEntry(derived: DerivedWorkLogEntry, translate: typeof t)
     suppressStandaloneCommandStart: _suppressStandaloneCommandStart,
     taskListHasTasks: _taskListHasTasks,
     labelTranslation,
+    detailTranslations,
     taskListProgress,
     subagentActionCount,
     toolTitlePresentation,
@@ -2077,6 +2081,8 @@ function toPublicWorkLogEntry(derived: DerivedWorkLogEntry, translate: typeof t)
     if (displayTitle !== entry.toolTitle) entry.displayToolTitle = displayTitle;
   }
   if (labelTranslation) entry.label = translate(labelTranslation.message, labelTranslation.values);
+  if (detailTranslations)
+    entry.detail = detailTranslations.map((message) => translate(message)).join(" · ");
   else if (taskListProgress)
     entry.label = translate("chat:taskProgress", {
       completed: taskListProgress.completed,
@@ -2106,6 +2112,48 @@ function withProviderSequence(activity: OrchestrationThreadActivity): { sequence
   return activity.sequence !== undefined && activity.sequenceSource !== "orchestration"
     ? { sequence: activity.sequence }
     : {};
+}
+
+// One static key per rule id and non-rule source so i18n:check sees every key.
+const AUTO_ROUTED_REASON_KEYS: Record<string, string> = {
+  R1: "chat:autoRoutedReason_R1",
+  R2: "chat:autoRoutedReason_R2",
+  R3: "chat:autoRoutedReason_R3",
+  R4: "chat:autoRoutedReason_R4",
+  R5: "chat:autoRoutedReason_R5",
+  R6: "chat:autoRoutedReason_R6",
+  R7: "chat:autoRoutedReason_R7",
+  R8: "chat:autoRoutedReason_R8",
+  R9: "chat:autoRoutedReason_R9",
+  sticky: "chat:autoRoutedReason_sticky",
+  fallback: "chat:autoRoutedReason_fallback",
+  classifier: "chat:autoRoutedReason_classifier",
+};
+const decodeAutoRoutedPayload = Schema.decodeUnknownOption(ModelAutoRoutedPayload);
+
+// `model.auto-routed` (MOD-13) becomes an info row: "Auto → model · effort ·
+// auto-compact window" with the translated reasons as its detail. The
+// payload carries ids only, never prompt text.
+function applyAutoRoutedPresentation(
+  entry: DerivedWorkLogEntry,
+  payload: Record<string, unknown> | null,
+): void {
+  const decoded = decodeAutoRoutedPayload(payload);
+  if (Option.isNone(decoded)) return;
+  const routed = decoded.value;
+  const model = formatModelDisplayName(routed.model) ?? routed.model;
+  const window = routed.autoCompactWindow;
+  entry.labelTranslation =
+    window === "auto"
+      ? { message: "chat:autoRouted", values: { model, effort: routed.effort } }
+      : { message: "chat:autoRoutedWindow", values: { model, effort: routed.effort, window } };
+  // R3 also marks a sticky keep; the sticky source already says that.
+  const reasons = [
+    ...(routed.source === "rules" ? [] : [routed.source]),
+    ...routed.reasons.filter((id) => !(id === "R3" && routed.source === "sticky")),
+  ];
+  const keys = [...new Set(reasons.flatMap((reason) => AUTO_ROUTED_REASON_KEYS[reason] ?? []))];
+  if (keys.length > 0) entry.detailTranslations = keys;
 }
 
 function toDerivedWorkLogEntry(activity: OrchestrationThreadActivity): DerivedWorkLogEntry {
@@ -2205,6 +2253,7 @@ function toDerivedWorkLogEntry(activity: OrchestrationThreadActivity): DerivedWo
     entry.labelTranslation = { message, values: { value0: name ? ` · ${name}` : "" } };
     if (outcome === "failed") entry.tone = "error";
   }
+  if (activity.kind === "model.auto-routed") applyAutoRoutedPresentation(entry, payload);
   if (activity.kind === "auth.status") {
     entry.collapseKey = `auth:${asTrimmedString(payload?.provider) ?? "provider"}`;
   }

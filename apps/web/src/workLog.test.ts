@@ -7728,3 +7728,55 @@ describe("deriveTimelineEntries coordinator check-in suppression", () => {
     );
   });
 });
+
+describe("model.auto-routed work log rows", () => {
+  const autoRouted = (payload: Record<string, unknown>) =>
+    makeActivity({
+      id: "auto-routed",
+      kind: "model.auto-routed",
+      tone: "info",
+      summary: "Auto: claude-sonnet-4-5 (standard, medium)",
+      payload: {
+        slot: "standard",
+        model: "claude-sonnet-4-5",
+        effort: "medium",
+        autoCompactWindow: "400k",
+        reasons: ["R6"],
+        source: "rules",
+        confidence: 0.5,
+        role: "main",
+        usage: { fresh: false },
+        ...payload,
+      },
+    });
+
+  it("auto-routed activity renders model, effort, window and reason", () => {
+    setLanguagePreference("en");
+    const [entry] = deriveWorkLogEntries([autoRouted({ reasons: ["R4", "R9"] })], undefined);
+    expect(entry).toMatchObject({
+      tone: "info",
+      activityKind: "model.auto-routed",
+      label: "Auto → Claude Sonnet 4.5 · medium · auto-compact 400k",
+      detail: "Heavy task signals · Effort raised for this turn",
+    });
+  });
+
+  it("fallback reason is shown", () => {
+    setLanguagePreference("en");
+    const [entry] = deriveWorkLogEntries(
+      [autoRouted({ reasons: [], source: "fallback", autoCompactWindow: "auto" })],
+      undefined,
+    );
+    expect(entry?.label).toBe("Auto → Claude Sonnet 4.5 · medium");
+    expect(entry?.detail).toBe("Router failed, so the default slot was used");
+  });
+
+  it("sticky turns say the model was kept once", () => {
+    setLanguagePreference("en");
+    const [entry] = deriveWorkLogEntries(
+      [autoRouted({ reasons: ["R3"], source: "sticky" })],
+      undefined,
+    );
+    expect(entry?.detail).toBe("Kept the previous model");
+  });
+});

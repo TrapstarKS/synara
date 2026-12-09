@@ -1095,5 +1095,19 @@
   "antigravityTimeout_unlimitedWarning": "Sin límite, una ejecución atascada sigue hasta que la detengas. Se aplica a nuevas ejecuciones.",
   "attachmentReference_insert": "Insertar {{value0}} en el mensaje",
   "attachmentReference_copy": "Copiar {{value0}}",
-  "attachmentReference_copied": "Copiado"
+  "attachmentReference_copied": "Copiado",
+  "autoRouted": "Auto → {{model}} · {{effort}}",
+  "autoRoutedWindow": "Auto → {{model}} · {{effort}} · autocompactación {{window}}",
+  "autoRoutedReason_R1": "Pediste este nivel de modelo",
+  "autoRoutedReason_R2": "El modo plan usa el espacio pesado",
+  "autoRoutedReason_R3": "Subió tras fallos repetidos",
+  "autoRoutedReason_R4": "Señales de tarea pesada",
+  "autoRoutedReason_R5": "Pedido corto y ligero",
+  "autoRoutedReason_R6": "Espacio predeterminado",
+  "autoRoutedReason_R7": "Uso por debajo de la reserva",
+  "autoRoutedReason_R8": "Contexto cerca del límite del modelo",
+  "autoRoutedReason_R9": "Esfuerzo aumentado en este turno",
+  "autoRoutedReason_sticky": "Se mantuvo el modelo anterior",
+  "autoRoutedReason_fallback": "El enrutador falló, así que se usó el espacio predeterminado",
+  "autoRoutedReason_classifier": "Elegido por el clasificador"
 }
