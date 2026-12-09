@@ -42,8 +42,11 @@ import {
   BRIDGE_MAX_PAYLOAD,
   BRIDGE_SECRET_FILE_ENV,
   BRIDGE_SECRET_HEADER,
+  bridgeLinkPath,
   bridgePeerId,
+  forwardCompatibilityQuery,
   bridgeSecretMatches,
+  peerRouteTargetPath,
   isLoopbackAddress,
   readBridgeSecret,
   relayBridge,
@@ -1146,7 +1149,9 @@ server.on("upgrade", async (req, socket, head) => {
   }
   // The bridge's only entry (`/mobile/peer/ws`): bridge credential and route header
   // required, phone cookie refused; the session reaches Synara scoped as `peer`.
-  const bridgeRoute = req.url.split("?")[0] === "/mobile/peer/ws";
+  // `/mobile/peer/ws/bootstrap` reaches the negotiation socket the same way (DEV-51).
+  const bridgePath = peerRouteTargetPath(req.url);
+  const bridgeRoute = bridgePath !== null;
   const authenticate = bridgeRoute ? bridgeDeviceFor : deviceFor;
   const device = authenticate(req);
   const events = req.url === "/mobile/events";
@@ -1231,8 +1236,10 @@ server.on("upgrade", async (req, socket, head) => {
       socket.end("HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n");
       return;
     }
-    targetUrl = new URL(bridgeRoute ? "/ws" : req.url, targetConfig.origin);
+    targetUrl = new URL(bridgeRoute ? bridgePath : req.url, targetConfig.origin);
     targetUrl.protocol = "ws:";
+    // Only the negotiated compatibility query crosses; the token below is this computer's.
+    if (bridgePath === "/ws") forwardCompatibilityQuery(req.url, targetUrl);
     if (targetConfig.token) targetUrl.searchParams.set("token", targetConfig.token);
     // Built from scratch, not proxyHeaders: no client header (cookie, scope) gets through.
     headers = bridgeRoute
@@ -1347,7 +1354,9 @@ async function openLocalBridge(req, socket, head, peerId) {
   let targetUrl, origin;
   try {
     origin = new URL(peer.origin);
-    targetUrl = new URL("/mobile/peer/ws", origin);
+    const linkPath = bridgeLinkPath(req.url);
+    targetUrl = new URL(`/mobile/peer${linkPath}`, origin);
+    if (linkPath === "/ws") forwardCompatibilityQuery(req.url, targetUrl);
   } catch {
     refuseUpgrade(socket, "502 Bad Gateway");
     return;

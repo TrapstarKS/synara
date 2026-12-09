@@ -251,8 +251,8 @@ test(
       await fetch(base + "/mobile/api/status", { headers: { Cookie: bridgeCookieValue } })
     ).json();
     assert.notEqual(bridgeStatus.paired, true);
-    const bridgeSocket = (headers) => {
-      const ws = new WebSocket(base.replace("http:", "ws:") + "/mobile/peer/ws?token=forged", {
+    const bridgeSocket = (headers, path = "/mobile/peer/ws?token=forged") => {
+      const ws = new WebSocket(base.replace("http:", "ws:") + path, {
         headers: { Origin: origin, Host: "mobile.test:8443", ...headers },
       });
       ws.on("error", () => {});
@@ -292,6 +292,35 @@ test(
     bridged.send("bridge");
     assert.equal(String((await bridgedEcho)[0]), "bridge");
     bridged.terminate();
+    // Only the negotiated compatibility query crosses to Synara's `/ws` (DEV-51).
+    const negotiated = await bridgeSocket(
+      { ...route, Cookie: bridgeCookieValue },
+      "/mobile/peer/ws?token=forged&x-synara-protocol-revision=3&x-synara-server-instance=fixture&other=1",
+    );
+    assert.equal(typeof negotiated, "object");
+    const negotiatedUrl = new URL(upgradeUrls.at(-1), "http://local");
+    assert.equal(negotiatedUrl.pathname, "/ws");
+    assert.deepEqual(Object.fromEntries(negotiatedUrl.searchParams), {
+      "x-synara-protocol-revision": "3",
+      "x-synara-server-instance": "fixture",
+      token: "desktop-secret",
+    });
+    negotiated.terminate();
+    // The negotiation socket is reached the same way, with nothing from the client.
+    const bootstrap = await bridgeSocket(
+      { ...route, Cookie: bridgeCookieValue },
+      "/mobile/peer/ws/bootstrap?x-synara-protocol-revision=3",
+    );
+    assert.equal(typeof bootstrap, "object");
+    const bootstrapUrl = new URL(upgradeUrls.at(-1), "http://local");
+    assert.equal(bootstrapUrl.pathname, "/ws/bootstrap");
+    assert.deepEqual(Object.fromEntries(bootstrapUrl.searchParams), { token: "desktop-secret" });
+    assert.equal(upgradeHeaders.at(-1)["x-synara-session-scope"], "peer");
+    bootstrap.terminate();
+    assert.equal(
+      await bridgeSocket({ ...route, Cookie: bridgeCookieValue }, "/mobile/peer/ws/x"),
+      403,
+    );
     if (process.platform !== "win32") {
       assert.equal((await stat(join(directory, "state.json"))).mode & 0o777, 0o600);
       assert.equal((await stat(join(directory, "admin.sock"))).mode & 0o777, 0o600);
@@ -1035,10 +1064,14 @@ test(
     const peerServer = http.createServer((_req, res) => res.writeHead(404).end());
     const peerWss = new WebSocketServer({ noServer: true });
     const peerUpgrades = [];
+    const peerUrls = [];
     const peerClosed = [];
     peerServer.on("upgrade", (req, socket, head) => {
-      if (req.url !== "/mobile/peer/ws") return socket.destroy();
+      const path = req.url.split("?")[0];
+      if (path !== "/mobile/peer/ws" && path !== "/mobile/peer/ws/bootstrap")
+        return socket.destroy();
       peerUpgrades.push(req.headers);
+      peerUrls.push(req.url);
       peerWss.handleUpgrade(req, socket, head, (ws) => {
         ws.send("from-peer");
         ws.on("message", (data, binary) =>
@@ -1180,5 +1213,24 @@ test(
     for (let i = 0; peerClosed.length === peerSawClose && i < 200; i++)
       await new Promise((r) => setTimeout(r, 10));
     assert.equal(peerClosed.at(-1), 1000);
+    // The feature link carries only the compatibility query on; the bootstrap link none (DEV-51).
+    const negotiated = await open(
+      "/mobile/bridge/peer-1/ws?x-synara-client-build=0.0.0&x-synara-server-instance=fixture&token=forged",
+      withSecret,
+    );
+    await negotiated.firstMessage;
+    assert.equal(
+      peerUrls.at(-1),
+      "/mobile/peer/ws?x-synara-client-build=0.0.0&x-synara-server-instance=fixture",
+    );
+    negotiated.ws.terminate();
+    const bootstrap = await open(
+      "/mobile/bridge/peer-1/ws/bootstrap?x-synara-client-build=0.0.0",
+      withSecret,
+    );
+    await bootstrap.firstMessage;
+    assert.equal(peerUrls.at(-1), "/mobile/peer/ws/bootstrap");
+    assert.equal(peerUpgrades.at(-1).cookie, "synara-bridge=bridge-fixture");
+    bootstrap.ws.terminate();
   },
 );

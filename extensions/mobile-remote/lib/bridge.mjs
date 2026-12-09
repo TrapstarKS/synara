@@ -16,6 +16,46 @@ export const BRIDGE_MAX_PAYLOAD = 16 * 1024 * 1024;
 
 const bridgePrefix = "/mobile/bridge/";
 const peerIdPattern = /^[\w.:-]{1,256}$/;
+const linkPattern = /^([^/]+)(\/ws(?:\/bootstrap)?)$/;
+/**
+ * The feature socket's compatibility query (`WS_COMPATIBILITY_QUERY`), the only client
+ * input a bridge link carries on: the remote's `/ws` refuses a session without it.
+ */
+const compatibilityKeys = [
+  "x-synara-client-build",
+  "x-synara-protocol-epoch",
+  "x-synara-protocol-revision",
+  "x-synara-server-instance",
+];
+
+/**
+ * Which socket a bridge link reaches on the remote Synara: `/ws` (the feature socket) or
+ * `/ws/bootstrap` (negotiation only). `null` when `url` is not a well-formed bridge link.
+ */
+export function bridgeLinkPath(url) {
+  const pathname = String(url ?? "").split("?")[0];
+  if (!pathname.startsWith(bridgePrefix)) return null;
+  return linkPattern.exec(pathname.slice(bridgePrefix.length))?.[2] ?? null;
+}
+
+const peerRoutePaths = new Map([
+  ["/mobile/peer/ws", "/ws"],
+  ["/mobile/peer/ws/bootstrap", "/ws/bootstrap"],
+]);
+/** The remote Synara socket a `/mobile/peer/ws[/bootstrap]` upgrade reaches, else `null`. */
+export function peerRouteTargetPath(url) {
+  return peerRoutePaths.get(String(url ?? "").split("?")[0]) ?? null;
+}
+
+/** Copies only the compatibility query from the client's `url` onto `target` (a URL). */
+export function forwardCompatibilityQuery(url, target) {
+  const query = new URL(String(url ?? ""), "http://bridge.invalid").searchParams;
+  for (const key of compatibilityKeys) {
+    const value = query.get(key);
+    if (value !== null) target.searchParams.set(key, value);
+  }
+  return target;
+}
 
 /**
  * `undefined` when `url` is not a bridge route, `null` when it is one but malformed,
@@ -24,7 +64,7 @@ const peerIdPattern = /^[\w.:-]{1,256}$/;
 export function bridgePeerId(url) {
   const pathname = String(url ?? "").split("?")[0];
   if (!pathname.startsWith(bridgePrefix)) return undefined;
-  const match = /^([^/]+)\/ws$/.exec(pathname.slice(bridgePrefix.length));
+  const match = linkPattern.exec(pathname.slice(bridgePrefix.length));
   if (!match) return null;
   let id;
   try {
