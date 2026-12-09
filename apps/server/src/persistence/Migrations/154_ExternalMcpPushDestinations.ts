@@ -2,7 +2,9 @@
  * Additive table for external MCP push destinations (BOT-33). Metadata only: the
  * delivery URL and signing secret stay outside SQLite; `secret_ref` names where the
  * secret lives. `binding_id` is the optional per-agent binding route (BOT-107).
- * Older builds ignore the table.
+ * Older builds never see the table: they refuse a database whose schema is newer
+ * (MigrationSchemaTooNewError), as for every migration. Must stay idempotent: a
+ * lower ID merged later makes reconcileMigrationLineage re-run from that gap.
  *
  * BOT-31 reuse review:
  * - Cursor: reuse `orchestration_consumer_state`, one row per destination with
