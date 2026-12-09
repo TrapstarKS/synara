@@ -1,10 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import {
-  hostedWorkspaceDevicesUrl,
-  hostedWorkspaceSameSite,
-  normalizeHostedWorkspaceUrl,
-} from "./hostedWorkspaceUrl";
+import { hostedWorkspaceDevicesUrl, normalizeHostedWorkspaceUrl } from "./hostedWorkspaceUrl";
 
 describe("normalizeHostedWorkspaceUrl", () => {
   it.each([
@@ -43,14 +39,5 @@ describe("hostedWorkspaceDevicesUrl", () => {
       "https://workspace.example/org/abc-123/settings/devices",
     );
     expect(hostedWorkspaceDevicesUrl("https://workspace.example/login")).toBeNull();
-  });
-});
-
-describe("hostedWorkspaceSameSite", () => {
-  it("embeds only from the workspace's own site", () => {
-    expect(hostedWorkspaceSameSite("https://bots.traphub.xyz/", "synara.traphub.xyz")).toBe(true);
-    expect(hostedWorkspaceSameSite("https://bots.traphub.xyz/", "mac.tail1234.ts.net")).toBe(false);
-    expect(hostedWorkspaceSameSite("https://internal/", "internal")).toBe(false);
-    expect(hostedWorkspaceSameSite("not a url", "synara.traphub.xyz")).toBe(false);
   });
 });

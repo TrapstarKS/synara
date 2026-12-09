@@ -1267,7 +1267,6 @@ export interface DesktopBridge {
   getRemoteComputers?: () => Promise<RemoteComputerDirectory>;
   openRemoteComputers?: (input?: { readonly computerId?: string }) => Promise<void>;
   hostedWorkspace?: {
-    setVisible: (visible: boolean) => Promise<void>;
     synaraConnection?: {
       getState: () => Promise<DesktopHostedSynaraConnectionState>;
       connect: (input: { url: string }) => Promise<DesktopHostedSynaraConnectionState>;

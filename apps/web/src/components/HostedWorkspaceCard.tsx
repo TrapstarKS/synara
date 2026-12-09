@@ -5,10 +5,9 @@ import { useAppSettings } from "~/appSettings";
 import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
 import { useTranslation } from "~/i18n";
-import { canEmbedHostedWorkspace, normalizeHostedWorkspaceUrl } from "~/lib/hostedWorkspaceUrl";
+import { normalizeHostedWorkspaceUrl } from "~/lib/hostedWorkspaceUrl";
 import { ArrowUpRightIcon } from "~/lib/icons";
 import { ensureNativeApi } from "~/nativeApi";
-import { useHostedWorkspaceStore } from "~/hostedWorkspaceStore";
 import { McpConnectorConnectDialog } from "~/components/settings/McpConnectorConnectDialog";
 import { MCP_CONNECTORS_QUERY_KEY, mcpConnectorsQueryOptions } from "~/lib/mcpConnectorsReactQuery";
 import { readExecutionContext } from "~/lib/hosts/executionContext";
@@ -52,10 +51,6 @@ export function HostedWorkspaceCard() {
 
   const open = async () => {
     if (!savedUrl || opening) return;
-    if (canEmbedHostedWorkspace(savedUrl)) {
-      useHostedWorkspaceStore.getState().show();
-      return;
-    }
     setOpening(true);
     setError(null);
     try {
@@ -110,11 +105,7 @@ export function HostedWorkspaceCard() {
                 disabled={!savedUrl || opening}
                 onClick={() => void open()}
               >
-                {t(
-                  canEmbedHostedWorkspace(savedUrl)
-                    ? "bots:hostedWorkspaceOpenInSynara"
-                    : "bots:hostedWorkspaceOpen",
-                )}
+                {t("bots:hostedWorkspaceOpen")}
                 <ArrowUpRightIcon className="size-3.5" />
               </Button>
               {canEdit ? (

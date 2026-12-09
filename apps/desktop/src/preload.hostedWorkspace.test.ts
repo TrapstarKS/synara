@@ -23,8 +23,6 @@ vi.mock("electron", () => ({
 it("exposes only preference and bounded navigation/notification callbacks", async () => {
   await import("./preload");
   const bridge = (ipc.expose.mock.calls[0]![1] as DesktopBridge).hostedWorkspace!;
-  await bridge.setVisible(false);
-  expect(ipc.invoke).toHaveBeenCalledWith(IPC.hostedWorkspace.setVisible, false);
   await bridge.synaraConnection!.getState();
   expect(ipc.invoke).toHaveBeenCalledWith(IPC.hostedWorkspace.synaraConnection.getState);
   await bridge.synaraConnection!.connect({ url: "https://workspace.example" });
