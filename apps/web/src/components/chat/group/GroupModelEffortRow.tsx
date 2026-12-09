@@ -1,12 +1,14 @@
 import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 
-import type {
-  ModelSelection,
-  ProviderInstanceId,
-  ProviderKind,
-  ProviderModelDescriptor,
+import {
+  ClaudeDefaultAutoCompactWindow,
+  type ModelSelection,
+  type ProviderInstanceId,
+  type ProviderKind,
+  type ProviderModelDescriptor,
 } from "@synara/contracts";
+import { Schema } from "effect";
 
 import {
   type AppSettings,
@@ -66,28 +68,26 @@ function useGroupModelCatalog(input: {
 }
 
 /**
- * Reapply the current effort override on a model change when the new model
- * exposes the same option id and accepts the same value; otherwise drop it.
+ * Reapply the current effort and auto-compact window overrides on a model change
+ * when the new model exposes the same option id and accepts the same value;
+ * otherwise drop them.
  */
-function carryEffortOverride(input: {
+function carryOptionOverrides(input: {
   readonly current: ModelSelection;
   readonly currentRuntimeModel: ProviderModelDescriptor | undefined;
   readonly provider: ProviderKind;
   readonly model: string;
   readonly runtimeModel: ProviderModelDescriptor | undefined;
 }): ProviderOptions | undefined {
-  const options = input.current.options;
+  const options = input.current.options as Record<string, unknown> | undefined;
   if (options === undefined) return undefined;
-  const optionId = getComposerTraitSelection(
+  const effortId = getComposerTraitSelection(
     input.current.provider,
     input.current.model,
     "",
-    options,
+    options as ProviderOptions,
     input.currentRuntimeModel,
   ).primarySelectDescriptor?.id;
-  if (optionId === undefined) return undefined;
-  const value = (options as Record<string, unknown>)[optionId];
-  if (typeof value !== "string") return undefined;
   const nextTraits = getComposerTraitSelection(
     input.provider,
     input.model,
@@ -95,16 +95,51 @@ function carryEffortOverride(input: {
     undefined,
     input.runtimeModel,
   );
+  const carried: Array<[string, string]> = [];
+  const effort = effortId === undefined ? undefined : options[effortId];
   if (
-    nextTraits.primarySelectDescriptor?.id !== optionId ||
-    !nextTraits.effortLevels.some((option) => option.value === value)
+    effortId !== undefined &&
+    typeof effort === "string" &&
+    nextTraits.primarySelectDescriptor?.id === effortId &&
+    nextTraits.effortLevels.some((option) => option.value === effort)
   ) {
-    return undefined;
+    carried.push([effortId, effort]);
   }
-  return buildNextProviderOptions(
-    input.provider,
+  const window = options.autoCompactWindow;
+  if (
+    typeof window === "string" &&
+    nextTraits.contextWindowDescriptor?.id === "autoCompactWindow" &&
+    nextTraits.contextWindowOptions.some((option) => option.value === window)
+  ) {
+    carried.push(["autoCompactWindow", window]);
+  }
+  return carried.reduce<ProviderOptions | undefined>(
+    (next, [optionId, value]) =>
+      buildNextProviderOptions(
+        input.provider,
+        next,
+        buildProviderOptionPatch(input.provider, optionId, value),
+      ),
     undefined,
-    buildProviderOptionPatch(input.provider, optionId, value),
+  );
+}
+
+/** The selection with `options.autoCompactWindow` set, or removed when `value` is undefined. */
+export function withAutoCompactWindow(
+  selection: ModelSelection,
+  value: ClaudeDefaultAutoCompactWindow | undefined,
+): ModelSelection {
+  const { autoCompactWindow: _previous, ...rest } = (selection.options ?? {}) as Record<
+    string,
+    unknown
+  >;
+  const options = value === undefined ? rest : { ...rest, autoCompactWindow: value };
+  return buildModelSelection(
+    selection.provider,
+    selection.model,
+    (Object.keys(options).length > 0 ? options : undefined) as ProviderOptions | undefined,
+    "supportsAutoMode" in selection ? selection.supportsAutoMode : undefined,
+    { instanceId: selection.instanceId },
   );
 }
 
@@ -199,7 +234,7 @@ export function GroupModelRow(props: {
                     ? runtimeModelsByProvider[provider]
                     : undefined),
               });
-              const options = carryEffortOverride({
+              const options = carryOptionOverrides({
                 current: props.selection,
                 currentRuntimeModel: resolveRuntimeModelDescriptor({
                   provider: props.selection.provider,
@@ -345,6 +380,74 @@ export function GroupEffortRow(props: {
           </SettingsSelectControl>
           <UseDefaultLink disabled={!hasOverride} onClick={handleUseDefault} />
         </div>
+      }
+    />
+  );
+}
+
+// Sentinel select value for "no hub override": the global Claude default applies.
+const AUTO_COMPACT_DEFAULT_VALUE = "default";
+
+/** Per-role auto-compact window; renders only for models that expose the window (Claude). */
+export function GroupAutoCompactRow(props: {
+  readonly title: string;
+  readonly description: string;
+  readonly selection: ModelSelection;
+  readonly projectCwd: string;
+  readonly value: string | undefined;
+  readonly onChange: (next: ClaudeDefaultAutoCompactWindow | undefined) => void;
+}) {
+  const { t } = useTranslation();
+  const { settings } = useAppSettings();
+  const selectedProviderInstanceId = useSelectionProviderInstanceId(settings, props.selection);
+  const { runtimeModelsByProvider } = useGroupModelCatalog({
+    selection: props.selection,
+    selectedProviderInstanceId,
+    projectCwd: props.projectCwd,
+    pickerOpen: false,
+  });
+  const traits = getComposerTraitSelection(
+    props.selection.provider,
+    props.selection.model,
+    "",
+    undefined,
+    resolveRuntimeModelDescriptor({
+      provider: props.selection.provider,
+      model: props.selection.model,
+      runtimeModels: runtimeModelsByProvider[props.selection.provider],
+    }),
+    t,
+  );
+  if (traits.contextWindowDescriptor?.id !== "autoCompactWindow") return null;
+  const options = [
+    { value: AUTO_COMPACT_DEFAULT_VALUE, label: t("workspace:autoCompactWindowDefaultGlobal") },
+    ...traits.contextWindowOptions.filter((option) =>
+      Schema.is(ClaudeDefaultAutoCompactWindow)(option.value),
+    ),
+  ];
+  const current = options.some((option) => option.value === props.value)
+    ? props.value!
+    : AUTO_COMPACT_DEFAULT_VALUE;
+
+  return (
+    <SettingsRow
+      title={props.title}
+      description={props.description}
+      control={
+        <SettingsSelectControl
+          value={current}
+          onValueChange={(value) =>
+            props.onChange(Schema.is(ClaudeDefaultAutoCompactWindow)(value) ? value : undefined)
+          }
+          ariaLabel={props.title}
+          valueContent={options.find((option) => option.value === current)?.label}
+        >
+          {options.map((option) => (
+            <SelectItem key={option.value} value={option.value} hideIndicator>
+              {option.label}
+            </SelectItem>
+          ))}
+        </SettingsSelectControl>
       }
     />
   );
