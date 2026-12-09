@@ -167,6 +167,31 @@ describe("provider process priority settings", () => {
   });
 });
 
+describe("claude per-model settings", () => {
+  it("sends the full map and drops removed models as null", () => {
+    const current = {
+      providers: {
+        claudeAgent: {
+          modelSettings: {
+            "claude-opus-5-5": { autoCompactWindow: "400k" },
+            "claude-haiku-4-5": { autoCompactWindow: "200k" },
+          },
+        },
+      },
+    } as unknown as Parameters<typeof appSettingsPatchToServerSettingsPatch>[1];
+    expect(Schema.decodeSync(AppSettingsSchema)({}).claudeModelSettings).toEqual({});
+    expect(
+      appSettingsPatchToServerSettingsPatch(
+        { claudeModelSettings: { "claude-opus-5-5": { autoCompactWindow: "300k" } } },
+        current,
+      ).providers?.claudeAgent?.modelSettings,
+    ).toEqual({
+      "claude-opus-5-5": { autoCompactWindow: "300k" },
+      "claude-haiku-4-5": null,
+    });
+  });
+});
+
 describe("source control writing settings", () => {
   it("defaults old settings to repository conventions and saves both preferences to the server", () => {
     const settings = Schema.decodeSync(AppSettingsSchema)({});
