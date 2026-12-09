@@ -51,6 +51,50 @@ it("shows Auto as applied with the 967k runtime threshold and no pending Auto", 
   await expect.element(page.getByText("Next turn:", { exact: false })).not.toBeInTheDocument();
 });
 
+it("ring reappears after compaction", async () => {
+  const activity = (
+    id: string,
+    kind: string,
+    payload: OrchestrationThreadActivity["payload"],
+    createdAt: string,
+  ): OrchestrationThreadActivity => ({
+    id: EventId.makeUnsafe(id),
+    kind,
+    tone: "info",
+    summary: kind,
+    payload,
+    turnId: null,
+    createdAt,
+  });
+  const compacted = [
+    activity(
+      "pre",
+      "context-window.updated",
+      { usedTokens: 190_000, maxTokens: 200_000 },
+      "2026-09-17T00:00:00Z",
+    ),
+    activity("compact", "context-compaction", { state: "compacted" }, "2026-09-17T00:00:01Z"),
+  ];
+  expect(deriveLatestContextWindowState(compacted).snapshot).toBeNull();
+
+  const usage = deriveLatestContextWindowState([
+    ...compacted,
+    activity(
+      "post",
+      "context-window.updated",
+      {
+        provider: "claudeAgent",
+        usedTokens: 20_000,
+        maxTokens: 200_000,
+        tokenAccountingVersion: 1,
+      },
+      "2026-09-17T00:00:01Z",
+    ),
+  ]).snapshot!;
+  await render(<ContextWindowMeter usage={usage} />);
+  await expect.element(page.getByRole("button", { name: "Context window 10% used" })).toBeVisible();
+});
+
 it("shows observed Codex cache reads for the last request and session", async () => {
   const usage = deriveLatestContextWindowState([
     {
