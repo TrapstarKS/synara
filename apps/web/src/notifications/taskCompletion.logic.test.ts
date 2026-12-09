@@ -17,8 +17,11 @@ import {
   buildTerminalCompletionCopy,
   collectCompletedThreadCandidates,
   collectInputNeededThreadCandidates,
+  collectPeerThreadAlerts,
   collectSnoozeReminderCandidates,
   completedThreadNotificationKey,
+  createPeerNotificationBurstLimiter,
+  parsePeerThreadMenuAction,
   threadNotificationIdentity,
   isNotificationRuntimeFreshTimestamp,
   shouldAttemptSystemTaskNotification,
@@ -1568,5 +1571,65 @@ describe("threadNotificationIdentity", () => {
     expect(
       threadNotificationIdentity({ hostId: "local", threadId: "t1", eventId: "request:r1" }),
     ).not.toBe(local);
+  });
+});
+
+describe("peer thread notifications", () => {
+  it("caps alerts per peer inside the burst window and frees them as it slides", () => {
+    const allow = createPeerNotificationBurstLimiter(2, 1_000);
+    expect(allow("env-a", 0)).toBe(true);
+    expect(allow("env-a", 10)).toBe(true);
+    expect(allow("env-a", 20)).toBe(false);
+    // Another peer has its own budget.
+    expect(allow("env-b", 20)).toBe(true);
+    expect(allow("env-a", 1_000)).toBe(true);
+    expect(allow("env-a", 1_005)).toBe(false);
+  });
+
+  it("parses the desktop peer-thread menu action and rejects malformed ones", () => {
+    expect(
+      parsePeerThreadMenuAction("notification-open-peer-thread:env%2Fpeer/thread%3A1"),
+    ).toEqual({ environmentId: "env/peer", threadId: "thread:1" });
+    expect(parsePeerThreadMenuAction("notification-open-thread:thread-1")).toBeNull();
+    expect(parsePeerThreadMenuAction("notification-open-peer-thread:env-only")).toBeNull();
+    expect(parsePeerThreadMenuAction("notification-open-peer-thread:a/b/c")).toBeNull();
+    expect(parsePeerThreadMenuAction("notification-open-peer-thread:%E0%A4%A/thread")).toBeNull();
+    expect(parsePeerThreadMenuAction("notification-open-peer-thread:/thread")).toBeNull();
+  });
+});
+
+describe("collectPeerThreadAlerts", () => {
+  const runtimeStartedAtMs = Date.parse("2026-04-05T09:00:00.000Z");
+  const running = makeThread({});
+  const completed = makeThread({
+    session: { ...running.session!, status: "ready", orchestrationStatus: "ready" },
+    latestTurn: {
+      ...running.latestTurn!,
+      state: "completed",
+      completedAt: "2026-04-05T10:01:00.000Z",
+    },
+  });
+
+  it("alerts once for a remote thread completion, even when a reconnect replays it", () => {
+    const notifiedKeys = new Set<string>();
+    const options = { waitForSubagents: false, runtimeStartedAtMs, notifiedKeys };
+    const alerts = collectPeerThreadAlerts("env-peer", [running], [completed], options);
+    expect(alerts).toEqual([
+      expect.objectContaining({ threadId: running.id, eventId: "turn:turn-1" }),
+    ]);
+    // The peer drops offline and its resubscribed shell replays the same transition.
+    expect(collectPeerThreadAlerts("env-peer", [running], [{ ...completed }], options)).toEqual([]);
+    // The same thread id on another computer is a different thread.
+    expect(collectPeerThreadAlerts("env-other", [running], [completed], options)).toHaveLength(1);
+  });
+
+  it("ignores events older than this window's notification runtime", () => {
+    expect(
+      collectPeerThreadAlerts("env-peer", [running], [completed], {
+        waitForSubagents: false,
+        runtimeStartedAtMs: Date.parse("2026-04-05T11:00:00.000Z"),
+        notifiedKeys: new Set(),
+      }),
+    ).toEqual([]);
   });
 });

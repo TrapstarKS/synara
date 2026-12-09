@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import type { MessageId, ProjectId, ThreadId } from "@synara/contracts";
+import type { EnvironmentId, MessageId, ProjectId, ThreadId } from "@synara/contracts";
 
 import type { AppState } from "./store";
 import {
@@ -10,6 +10,7 @@ import {
   createComposerThreadMentionSourcesSelector,
   createLastActivityTimestampSelector,
   createNotificationThreadsSelector,
+  createPeerNotificationThreadsSelector,
   createProjectLastActivityAtSelector,
   createSidebarDisplayThreadsSelector,
   createSidechatSummariesForGitHubItemSelector,
@@ -135,6 +136,24 @@ it("keeps notification threads stable during streaming and observes settled back
       threadShellById: { [threadIdA]: { ...streamedShell, pendingBackgroundTaskCount: 0 } },
     })[0]?.pendingBackgroundTaskCount,
   ).toBe(0);
+});
+
+it("selects each peer partition's notification threads and keeps the map stable", () => {
+  const selectPeers = createPeerNotificationThreadsSelector();
+  const peer = "env-peer" as EnvironmentId;
+  const local = makeState({ threadIds: [threadIdB], threadShellById: { [threadIdB]: shellB } });
+  const partition = makeState({ threadIds: [threadIdA], threadShellById: { [threadIdA]: shellA } });
+  const state: AppState = { ...local, peerStateByEnvironmentId: { [peer]: partition } };
+
+  const before = selectPeers(state);
+  expect([...before.keys()]).toEqual([peer]);
+  // Only the peer's own threads; local threads never leak into a peer's list.
+  expect(before.get(peer)?.map((thread) => thread.id)).toEqual([threadIdA]);
+  expect(selectPeers({ ...state })).toBe(before);
+
+  const removed = selectPeers({ ...local, peerStateByEnvironmentId: {} });
+  expect(removed).not.toBe(before);
+  expect(removed.size).toBe(0);
 });
 
 describe("createThreadShellSettingsSelector", () => {

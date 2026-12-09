@@ -454,7 +454,7 @@ import type {
   OrchestrationUnsubscribeThreadInput,
 } from "./orchestration";
 import type { EditorId } from "./editor";
-import type { ThreadId } from "./baseSchemas";
+import type { EnvironmentId, ThreadId } from "./baseSchemas";
 import type {
   ProviderComposerCapabilities,
   ProviderGetComposerCapabilitiesInput,
@@ -905,6 +905,11 @@ export interface DesktopNotificationInput {
    * replay or a second window on the same host cannot raise a duplicate alert.
    */
   notificationId?: string;
+  /**
+   * Peer computer the thread runs on, for threads the main window follows over the peer
+   * relay. Omitted for this computer's own threads.
+   */
+  environmentId?: EnvironmentId;
 }
 
 /** Restricted bridge for the remote-computer renderer; no local machine access. */

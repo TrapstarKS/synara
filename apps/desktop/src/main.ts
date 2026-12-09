@@ -425,9 +425,8 @@ import {
   getRemoteComputerDirectory,
   getHostedSynaraEndpoint,
   openRemoteComputersWindow,
-  isRemoteNotificationSender,
-  remoteNotificationTarget,
 } from "./remoteComputersWindow";
+import { peerThreadMenuAction, resolveNotificationScope } from "./notificationScope";
 import {
   APP_SNAP_SETTINGS_PANE_URLS,
   registerAppSnapIpcHandlers,
@@ -6668,8 +6667,10 @@ function registerIpcHandlers(): void {
   ipcMain.handle(
     IPC.notificationsIsSupported,
     async (event) =>
-      ((event.sender === mainWindow?.webContents && event.senderFrame === event.sender.mainFrame) ||
-        isRemoteNotificationSender(event)) &&
+      // Only the main window raises alerts: peer threads reach it over the peer relay
+      // (DEV-42), so the Computers window no longer runs a second monitor for them.
+      event.sender === mainWindow?.webContents &&
+      event.senderFrame === event.sender.mainFrame &&
       Notification.isSupported(),
   );
 
@@ -6686,18 +6687,21 @@ function registerIpcHandlers(): void {
             suppressWhenForeground?: unknown;
             threadId?: unknown;
             notificationId?: unknown;
+            environmentId?: unknown;
           }
         | null
         | undefined,
     ) => {
       const local =
         event.sender === mainWindow?.webContents && event.senderFrame === event.sender.mainFrame;
+      if (!local) return false;
+      const target = resolveNotificationScope(input?.environmentId);
+      if (!target) return false;
       const threadId =
         typeof input?.threadId === "string" && input.threadId.length <= 512
           ? input.threadId.trim()
           : undefined;
-      const remote = local ? null : await remoteNotificationTarget(event, threadId);
-      if (!local && !remote) return false;
+      const peerEnvironmentId = target.environmentId;
       return showDesktopNotification({
         title: typeof input?.title === "string" ? input.title.slice(0, 256) : "",
         body: typeof input?.body === "string" ? input.body.slice(0, 4096) : "",
@@ -6705,12 +6709,20 @@ function registerIpcHandlers(): void {
         suppressWhenForeground: input?.suppressWhenForeground === true,
         ...(threadId ? { threadId } : {}),
         ...(typeof input?.notificationId === "string"
+          ? { notificationId: `${target.scope}|${input.notificationId.slice(0, 512)}` }
+          : {}),
+        ...(threadId ? { ledgerThread: `${target.scope}|${threadId}` } : {}),
+        ...(peerEnvironmentId && threadId
           ? {
-              notificationId: `${remote ? remote.scope : "local"}|${input.notificationId.slice(0, 512)}`,
+              activate: () => {
+                focusMainWindow();
+                mainWindow?.webContents.send(
+                  IPC.menuAction,
+                  peerThreadMenuAction(peerEnvironmentId, threadId),
+                );
+              },
             }
           : {}),
-        ...(threadId ? { ledgerThread: `${remote ? remote.scope : "local"}|${threadId}` } : {}),
-        ...(remote ? { targetWindow: remote.window, activate: remote.activate } : {}),
       });
     },
   );
