@@ -228,6 +228,7 @@ import {
 } from "./orchestration/Errors";
 import {
   makeDispatchCommandNormalizer,
+  sanitizePeerDispatchCommand,
   withoutRemoteResumeComputerGrant,
 } from "./orchestration/dispatchCommandNormalization";
 import { sanitizeOrchestrationEventProviderOptions } from "./orchestration/providerOptionsSecurity";
@@ -300,6 +301,7 @@ import {
 } from "./wsRequestAdmission";
 import { voiceUploadAdmissionGate } from "./voiceUploadAdmission";
 import {
+  CurrentWsSessionRole,
   withoutWsConnectionSessionHeaders,
   WS_CONNECTION_SESSION_HEADER,
   WsConnectionSessions,
@@ -1921,7 +1923,10 @@ const makeWsRpcHandlersLayer = () =>
               }
               const { command: normalizedCommand, prepareWorkspaceRoot } =
                 yield* normalizeDispatchCommand({
-                  command: withoutRemoteResumeComputerGrant(command, principal.ownerId),
+                  command:
+                    (yield* CurrentWsSessionRole) === "peer"
+                      ? sanitizePeerDispatchCommand(command)
+                      : withoutRemoteResumeComputerGrant(command, principal.ownerId),
                 });
               // A paused/archived group's coordinator must not run turns —
               // the picker filters them out, but the server enforces it.
