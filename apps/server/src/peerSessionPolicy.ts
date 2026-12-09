@@ -2,10 +2,12 @@ import {
   ORCHESTRATION_WS_METHODS,
   WS_METHODS,
   WsRpcError,
+  type ClientOrchestrationCommand,
   type OrchestrationCommand,
 } from "@synara/contracts";
-import { Effect } from "effect";
+import { Effect, Option } from "effect";
 
+import type { ProjectionPendingInteractionRepositoryShape } from "./persistence/Services/ProjectionPendingInteractions";
 import { CurrentWsSessionRole } from "./wsConnectionSessions";
 
 /**
@@ -414,6 +416,81 @@ export function requirePeerCommandTypeAllowed(command: { readonly type: string }
   return Effect.gen(function* () {
     if ((yield* CurrentWsSessionRole) === "peer" && !isPeerCommandTypeAllowed(command.type)) {
       return yield* Effect.fail(new WsRpcError({ message: PEER_COMMAND_DENIED_MESSAGE }));
+    }
+  });
+}
+
+export const PEER_WORKSPACE_DENIED_MESSAGE =
+  "A paired computer cannot choose the working directory or worktree of a thread.";
+export const PEER_ACCEPT_FOR_SESSION_DENIED_MESSAGE =
+  "A paired computer cannot approve a request for the whole session.";
+export const PEER_STALE_INTERACTION_MESSAGE =
+  "This request is no longer current on this computer. Refresh and answer it again.";
+
+/** Looks up the durable pending-interaction row; the authority on its current lifecycle generation. */
+export type PeerPendingInteractionLookup =
+  ProjectionPendingInteractionRepositoryShape["getByIdentity"];
+
+const denyPeer = (message: string) => Effect.fail(new WsRpcError({ message }));
+
+/**
+ * dispatchCommand payload guard (DEV-27, decision D5), run after the
+ * command.type guard. Only `peer` sessions are narrowed; owner and client
+ * pass unchanged. Dangerous fields are refused rather than corrected:
+ * a workspace path or non-local env mode on thread.create, an
+ * `acceptForSession` decision, and an approval or user-input answer whose
+ * `lifecycleGeneration` is missing or not the pending row's current one.
+ * The only correction is `requestedBy: "user"` on thread.turn.interrupt, so a
+ * peer cannot pass its interrupt off as agent or system intent. Without a
+ * lookup (or when it fails) answers are refused: fail closed.
+ */
+export function sanitizePeerDispatchCommand<C extends ClientOrchestrationCommand>(
+  command: C,
+  lookupPendingInteraction: PeerPendingInteractionLookup | undefined,
+): Effect.Effect<C, WsRpcError> {
+  return Effect.gen(function* () {
+    if ((yield* CurrentWsSessionRole) !== "peer") return command;
+    const candidate: ClientOrchestrationCommand = command;
+    switch (candidate.type) {
+      case "thread.create": {
+        if (
+          candidate.workingDirectory != null ||
+          candidate.worktreePath != null ||
+          candidate.associatedWorktreePath != null ||
+          candidate.associatedWorktreeBranch != null ||
+          candidate.associatedWorktreeRef != null ||
+          (candidate.envMode ?? "local") !== "local"
+        ) {
+          return yield* denyPeer(PEER_WORKSPACE_DENIED_MESSAGE);
+        }
+        return command;
+      }
+      case "thread.turn.interrupt":
+        return { ...command, requestedBy: "user" };
+      case "thread.approval.respond":
+      case "thread.user-input.respond": {
+        if (
+          candidate.type === "thread.approval.respond" &&
+          candidate.decision === "acceptForSession"
+        ) {
+          return yield* denyPeer(PEER_ACCEPT_FOR_SESSION_DENIED_MESSAGE);
+        }
+        const generation = candidate.lifecycleGeneration;
+        if (generation === undefined || lookupPendingInteraction === undefined) {
+          return yield* denyPeer(PEER_STALE_INTERACTION_MESSAGE);
+        }
+        const row = yield* lookupPendingInteraction({
+          threadId: candidate.threadId,
+          interactionKind: candidate.type === "thread.approval.respond" ? "approval" : "userInput",
+          requestId: candidate.requestId,
+        }).pipe(Effect.orElseSucceed(() => Option.none()));
+        if (Option.isNone(row) || row.value.lifecycleGeneration !== generation) {
+          return yield* denyPeer(PEER_STALE_INTERACTION_MESSAGE);
+        }
+        return command;
+      }
+      default:
+        return command;
     }
   });
 }
