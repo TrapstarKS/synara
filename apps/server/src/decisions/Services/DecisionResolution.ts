@@ -66,7 +66,11 @@ export interface DecideResult {
 
 export interface DecideHooks {
   /** Runs once when a request is handed to a human (DEC-19 shows the card). */
-  readonly onHumanPending?: (record: DecisionRequestRecord) => Effect.Effect<void>;
+  readonly onHumanPending?: (
+    record: DecisionRequestRecord,
+    // What the card may show beyond the audit row: cut and redacted, never stored.
+    detail: { readonly context?: string | undefined; readonly why?: string | undefined },
+  ) => Effect.Effect<void>;
 }
 
 export interface DecisionResolutionShape {

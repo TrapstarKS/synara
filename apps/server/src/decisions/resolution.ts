@@ -692,7 +692,7 @@ export const makeDecisionResolution = (options: DecisionResolutionOptions = {}) 
             .pipe(Effect.mapError(unavailable));
           const record = yield* readStored(decisionId);
           if (handed && hooks?.onHumanPending) {
-            yield* hooks.onHumanPending(record).pipe(Effect.ignore);
+            yield* hooks.onHumanPending(record, { context: contextText, why }).pipe(Effect.ignore);
           }
           return {
             result: yield* resultOf(record),

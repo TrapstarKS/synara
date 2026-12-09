@@ -616,3 +616,35 @@ export type DecisionsResolveInput = typeof DecisionsResolveInput.Type;
 
 export const DecisionsResolveResult = Schema.Struct({ decision: DecisionAuditRecord });
 export type DecisionsResolveResult = typeof DecisionsResolveResult.Type;
+
+// --- Transcript activities (DEC-19) ------------------------------------------
+// A human decision card is a thread activity: `decision.requested` when the
+// request reaches a person, `decision.settled` when it is answered or expires.
+// The payloads carry what the asking agent wrote (untrusted, shown as text).
+
+export const DECISION_REQUESTED_ACTIVITY_KIND = "decision.requested";
+export const DECISION_SETTLED_ACTIVITY_KIND = "decision.settled";
+export const DECISION_CARD_CONTEXT_MAX_CHARS = 600;
+
+export const DecisionRequestedActivityPayload = Schema.Struct({
+  decisionId: DecisionId,
+  question: TrimmedNonEmptyString,
+  spec: DecisionSpec,
+  context: Schema.optional(
+    Schema.String.check(Schema.isMaxLength(DECISION_CARD_CONTEXT_MAX_CHARS)),
+  ),
+  recommendation: Schema.optional(DecisionValue),
+  why: Schema.optional(Schema.String.check(Schema.isMaxLength(2_000))),
+  deadlineAt: IsoDateTime,
+});
+export type DecisionRequestedActivityPayload = typeof DecisionRequestedActivityPayload.Type;
+
+export const DecisionSettledActivityPayload = Schema.Struct({
+  decisionId: DecisionId,
+  status: Schema.Literals(["resolved", "provisional", "failed", "expired"]),
+  value: Schema.optional(DecisionValue),
+  resolvedByKind: Schema.optional(DecisionResolverKind),
+  // True when a provisional value is the agent's own recommendation.
+  fromRecommendation: Schema.optional(Schema.Boolean),
+});
+export type DecisionSettledActivityPayload = typeof DecisionSettledActivityPayload.Type;

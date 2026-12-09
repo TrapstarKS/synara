@@ -117,6 +117,9 @@ const register = (
     return resolver;
   });
 
+const byId = (left: readonly string[], right: readonly string[]) =>
+  left[0]!.localeCompare(right[0]!);
+
 const openAiAnswer = (value: unknown) =>
   json({
     model: "gpt-test",
@@ -133,7 +136,11 @@ layer("DecisionResolution", (it) => {
       });
       routes.openai = async () => openAiAnswer("b");
       const engine = yield* DecisionResolution;
-      const decided = yield* engine.decide(agent("p-chain"), choice);
+      // Named, so the chain does not hinge on two resolvers created in one millisecond.
+      const decided = yield* engine.decide(agent("p-chain"), {
+        ...choice,
+        resolverId: jev.resolverId,
+      });
       assert.strictEqual(decided.result.status, "resolved");
       assert.deepStrictEqual(decided.result.value, { type: "single_choice", optionId: "b" });
       assert.strictEqual(decided.result.resolvedBy.resolverId, openai.resolverId);
@@ -247,13 +254,14 @@ layer("DecisionResolution", (it) => {
       routes.openai = async () => openAiAnswer("a");
       const engine = yield* DecisionResolution;
       const decided = yield* engine.decide(agent("p-conf"), { ...choice, minConfidence: 0.9 });
-      // Neither resolver reports a confidence, so both escalate.
+      // Neither resolver reports a confidence, so both escalate. Resolvers
+      // registered in the same millisecond are chained by id, so compare sorted.
       assert.deepStrictEqual(
-        decided.attempts.map(({ resolverId, outcome }) => [resolverId, outcome]),
+        decided.attempts.map(({ resolverId, outcome }) => [resolverId, outcome]).toSorted(byId),
         [
           [rule.resolverId, "low_confidence"],
           [openai.resolverId, "low_confidence"],
-        ],
+        ].toSorted(byId),
       );
       assert.strictEqual(decided.result.status, "failed");
     }),

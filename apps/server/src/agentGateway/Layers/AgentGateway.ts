@@ -147,6 +147,7 @@ import { LOCAL_LOOPBACK_ATTACHMENT_PRINCIPAL } from "../../managedAttachmentPrin
 import { makeAgentGatewayAutomationTools } from "../automationTools.ts";
 import { makeAgentGatewayMemoryTools } from "../memoryTools.ts";
 import { makeDecisionTools } from "../decisionTools.ts";
+import { decisionRequestedCommand } from "../../decisions/activities.ts";
 import { decisionRoleOf } from "../../decisions/Layers/DecisionService.ts";
 import { DecisionRepository } from "../../decisions/Services/DecisionRepository.ts";
 import {
@@ -1656,6 +1657,13 @@ export const makeAgentGateway = Effect.gen(function* () {
           repository: decisionRepository,
           service: decisionService,
           requesterFor: decisionRequesterFor,
+          // The human card in the asking thread (DEC-19).
+          onHumanPending: (record, detail) => {
+            const command = decisionRequestedCommand(record, detail);
+            return command
+              ? orchestrationEngine.dispatch(command).pipe(Effect.ignore)
+              : Effect.void;
+          },
         })
       : [];
   const secretRequests = Option.getOrUndefined(yield* Effect.serviceOption(SecretRequestService));

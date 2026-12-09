@@ -2526,6 +2526,85 @@ describe("deriveWorkLogEntries", () => {
     );
   });
 
+  it("shows a decision request card and folds its latest settlement into it", () => {
+    const request = {
+      decisionId: "dec-1",
+      question: "Which map?",
+      spec: {
+        type: "single_choice",
+        options: [
+          { id: "a", label: "Alpha" },
+          { id: "b", label: "Beta" },
+        ],
+      },
+      deadlineAt: "2026-12-10T00:00:00.000Z",
+    };
+    const requested = makeActivity({
+      id: "decision-requested:dec-1",
+      kind: "decision.requested",
+      tone: "info",
+      summary: "Decision needed: Which map?",
+      payload: request,
+    });
+    const settled = (status: string, optionId: string, id: string) =>
+      makeActivity({
+        id,
+        kind: "decision.settled",
+        tone: "info",
+        summary: `Decision ${status}: Which map?`,
+        payload: {
+          decisionId: "dec-1",
+          status,
+          value: { type: "single_choice", optionId },
+          resolvedByKind: "human",
+        },
+      });
+    const options = { visibleTurnIds: new Set([TurnId.makeUnsafe("turn-2")]) };
+    const newer = makeActivity({
+      id: "newer",
+      turnId: "turn-2",
+      kind: "tool.started",
+      summary: "Working",
+    });
+
+    const pending = deriveWorkLogEntries([requested, newer], TurnId.makeUnsafe("turn-2"), options);
+    const card = pending.find((entry) => entry.id === "decision-requested:dec-1");
+    expect(card?.decisionRequest).toEqual({ request });
+
+    // A provisional answer is later replaced by the person's own answer.
+    const answered = deriveWorkLogEntries(
+      [
+        requested,
+        { ...settled("provisional", "a", "decision-settled:dec-1:provisional"), sequence: 2 },
+        { ...settled("resolved", "b", "decision-settled:dec-1:resolved"), sequence: 3 },
+        newer,
+      ],
+      TurnId.makeUnsafe("turn-2"),
+      options,
+    );
+    expect(answered.filter((entry) => entry.activityKind === "decision.settled")).toEqual([]);
+    expect(
+      answered.find((entry) => entry.id === "decision-requested:dec-1")?.decisionRequest
+        ?.settlement,
+    ).toMatchObject({ status: "resolved", value: { optionId: "b" } });
+  });
+
+  it("drops a decision request whose payload does not decode", () => {
+    const entries = deriveWorkLogEntries(
+      [
+        makeActivity({
+          id: "decision-requested:bad",
+          kind: "decision.requested",
+          tone: "info",
+          summary: "Decision needed",
+          payload: { decisionId: "bad" },
+        }),
+      ],
+      undefined,
+    );
+    expect(entries.find((entry) => entry.id === "decision-requested:bad")).toBeUndefined();
+  });
+
   it("exposes a provider-independent Synara thread creation recap", () => {
     const threads = [
       {

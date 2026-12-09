@@ -12,6 +12,7 @@ import { Cause, Duration, Effect, Layer, Option, Schedule } from "effect";
 
 import { OrchestrationEngineService } from "../orchestration/Services/OrchestrationEngine.ts";
 import { ProjectionSnapshotQuery } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
+import { decisionSettledCommand } from "./activities.ts";
 import { RECOMMENDATION_MODEL } from "./resolution.ts";
 import {
   DecisionDelivery,
@@ -207,6 +208,11 @@ const make = Effect.gen(function* () {
         .getThreadShellById(ThreadId.makeUnsafe(threadId))
         .pipe(Effect.map(Option.getOrNull)),
     dispatch: (command) => engine.dispatch(command),
+    // Closes the transcript card (DEC-19).
+    onSettled: (record) => {
+      const command = decisionSettledCommand(record, new Date().toISOString());
+      return command ? engine.dispatch(command).pipe(Effect.ignore) : Effect.void;
+    },
   });
 });
 

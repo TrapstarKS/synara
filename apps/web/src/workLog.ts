@@ -8,6 +8,10 @@ import {
   type ComputerBuildSignature,
   COMPUTER_CONTROL_DENIED_ACTIVITY_KIND,
   COMPUTER_SETUP_REQUIRED_ACTIVITY_KIND,
+  DECISION_REQUESTED_ACTIVITY_KIND,
+  DECISION_SETTLED_ACTIVITY_KIND,
+  DecisionRequestedActivityPayload,
+  DecisionSettledActivityPayload,
   INLINE_VISUAL_ACTIVITY_KIND,
   InlineVisualActivityPayload,
   isToolLifecycleItemType,
@@ -235,6 +239,9 @@ export interface WorkLogEntry {
   // question, it renders as its own row that stays visible outside the
   // collapsed turn; the document is fetched by id when the row mounts.
   inlineVisual?: InlineVisualActivityPayload;
+  // A decision card (DEC-19): asked by the agent, answered in the transcript.
+  // It stays visible outside the collapsed turn, like an answered question.
+  decisionRequest?: WorkLogDecisionRequest;
   // Source activity kind, kept so the timeline can pick a kind-specific icon
   // (e.g. user-input.requested -> question glyph) instead of the generic
   // tone fallback. Same rationale as `toolName` below.
@@ -244,6 +251,12 @@ export interface WorkLogEntry {
   // Provider-native event type carried through the activity payload (e.g.
   // "background_tasks_changed") so the timeline can pick a specific icon.
   nativeEventType?: string;
+}
+
+/** A decision a person must answer (DEC-19), with its latest settlement. */
+export interface WorkLogDecisionRequest {
+  request: DecisionRequestedActivityPayload;
+  settlement?: DecisionSettledActivityPayload;
 }
 
 export interface WorkLogUserInputExchangeItem {
@@ -659,12 +672,19 @@ export function deriveWorkLogEntries(
     // Server-side Studio output attribution is environment-panel data, not transcript work.
     .filter((activity) => activity.kind !== STUDIO_OUTPUTS_ACTIVITY_KIND)
     .filter((activity) => !isPlanBoundaryToolActivity(activity))
+    // A settlement only updates its request's card.
+    .filter((activity) => activity.kind !== DECISION_SETTLED_ACTIVITY_KIND)
     .map(toDerivedWorkLogEntry)
     // A visual activity is only its row: drop it when the row cannot render
     // (feature off on Stable, or a payload that does not decode).
     .filter(
       (entry) =>
         entry.activityKind !== INLINE_VISUAL_ACTIVITY_KIND || entry.inlineVisual !== undefined,
+    )
+    .filter(
+      (entry) =>
+        entry.activityKind !== DECISION_REQUESTED_ACTIVITY_KIND ||
+        entry.decisionRequest !== undefined,
     );
   const userInputExchangeEntries = withUserInputExchanges(entries, ordered);
   // Strip the derivation-only helpers that exist solely on DerivedWorkLogEntry.
@@ -697,6 +717,16 @@ export function deriveWorkLogEntries(
       derived[index] = { ...entry, providerHandoff: { ...entry.providerHandoff, ...notices } };
     }
   }
+  const decisionSettlements = deriveDecisionSettlements(ordered);
+  if (decisionSettlements.size > 0) {
+    for (const [index, entry] of derived.entries()) {
+      const settlement =
+        entry.decisionRequest && decisionSettlements.get(entry.decisionRequest.request.decisionId);
+      if (!entry.decisionRequest || !settlement) continue;
+      // Copy rather than mutate: the entry is shared with the per-activity cache.
+      derived[index] = { ...entry, decisionRequest: { ...entry.decisionRequest, settlement } };
+    }
+  }
   const midTurnNotificationIds = deriveMidTurnNotificationIds(ordered);
   if (midTurnNotificationIds.size > 0) {
     for (const [index, entry] of derived.entries()) {
@@ -720,6 +750,24 @@ export function deriveWorkLogEntries(
     ...completions,
     ...deriveTurnFailureEntries(ordered, translate),
   ];
+}
+
+const decodeDecisionSettledPayload = Schema.decodeUnknownOption(DecisionSettledActivityPayload);
+
+/**
+ * The latest settlement of each decision. A provisional answer may later be
+ * replaced by the person's own answer, so the last activity wins.
+ */
+function deriveDecisionSettlements(
+  ordered: ReadonlyArray<OrchestrationThreadActivity>,
+): ReadonlyMap<string, DecisionSettledActivityPayload> {
+  const settlements = new Map<string, DecisionSettledActivityPayload>();
+  for (const activity of ordered) {
+    if (activity.kind !== DECISION_SETTLED_ACTIVITY_KIND) continue;
+    const settlement = Option.getOrUndefined(decodeDecisionSettledPayload(activity.payload));
+    if (settlement) settlements.set(settlement.decisionId, settlement);
+  }
+  return settlements;
 }
 
 interface BackgroundTaskState extends WorkLogBackgroundTask {
@@ -1485,7 +1533,9 @@ function shouldKeepActivityForWorkLog(
   if (
     activity.kind === "automation.created" ||
     activity.kind === "mcp.connector.proposed" ||
-    activity.kind === "hub.proposal.created"
+    activity.kind === "hub.proposal.created" ||
+    activity.kind === DECISION_REQUESTED_ACTIVITY_KIND ||
+    activity.kind === DECISION_SETTLED_ACTIVITY_KIND
   ) {
     return true;
   }
@@ -2119,6 +2169,7 @@ function toPublicWorkLogEntry(derived: DerivedWorkLogEntry, translate: typeof t)
 }
 
 const decodeInlineVisualPayload = Schema.decodeUnknownOption(InlineVisualActivityPayload);
+const decodeDecisionRequestedPayload = Schema.decodeUnknownOption(DecisionRequestedActivityPayload);
 const derivedWorkLogEntryCache = new WeakMap<OrchestrationThreadActivity, DerivedWorkLogEntry>();
 
 // Only provider runtime sequences order transcript rows causally; a fallback
@@ -2373,6 +2424,10 @@ function toDerivedWorkLogEntry(activity: OrchestrationThreadActivity): DerivedWo
   if (activity.kind === "hub.proposal.created") {
     const proposalId = asTrimmedString(payload?.proposalId);
     if (proposalId) entry.hubProposalId = proposalId;
+  }
+  if (activity.kind === DECISION_REQUESTED_ACTIVITY_KIND) {
+    const request = Option.getOrUndefined(decodeDecisionRequestedPayload(activity.payload));
+    if (request) entry.decisionRequest = { request };
   }
   if (activity.kind === INLINE_VISUAL_ACTIVITY_KIND && INLINE_VISUALS_ON) {
     const inlineVisual = Option.getOrUndefined(decodeInlineVisualPayload(activity.payload));

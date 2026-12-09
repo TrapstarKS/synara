@@ -10,12 +10,10 @@ import { Effect, Schema, SchemaIssue } from "effect";
 import { tokensCostNanoUsd } from "../decisions/adapters/http.ts";
 import { JEV_DEFAULT_PRICE_PER_M_INPUT } from "../decisions/adapters/jev.ts";
 import { resolverSupportsType } from "../decisions/resolution.ts";
-import type {
-  DecisionRepositoryShape,
-  DecisionRequestRecord,
-} from "../decisions/Services/DecisionRepository.ts";
+import type { DecisionRepositoryShape } from "../decisions/Services/DecisionRepository.ts";
 import {
   DecisionResolutionError,
+  type DecideHooks,
   type DecideResult,
   type DecisionRequester,
   type DecisionResolutionShape,
@@ -52,7 +50,7 @@ export interface DecisionToolDependencies {
   /** The caller as a decision requester; null when the thread is not a project agent. */
   readonly requesterFor: (threadId: string) => Effect.Effect<DecisionRequester | null, unknown>;
   /** Shows the human card (DEC-19). */
-  readonly onHumanPending?: (record: DecisionRequestRecord) => Effect.Effect<void>;
+  readonly onHumanPending?: NonNullable<DecideHooks["onHumanPending"]>;
 }
 
 /** Rough US$ for a typical decision (1k tokens in, 200 out); null when Synara cannot know. */
