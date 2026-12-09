@@ -2712,6 +2712,45 @@ const make = Effect.gen(function* () {
     yield* Queue.offer(awaitRetryQueue, threadId);
   });
 
+  // One "deferred" line per wait: the retry loop can defer the same continuation
+  // many times, and the stable command id lets a replay after restart collapse
+  // into the first line instead of adding another.
+  const announcedDeferredWaits = new Set<string>();
+  const appendContinuationDeferredActivity = (
+    event: Extract<ProviderIntentEvent, { type: "thread.turn-start-requested" }>,
+    waitId: string,
+    reason: string,
+  ) => {
+    if (announcedDeferredWaits.has(waitId)) return Effect.void;
+    announcedDeferredWaits.add(waitId);
+    return orchestrationEngine
+      .dispatch({
+        type: "thread.activity.append",
+        commandId: CommandId.makeUnsafe(`${waitId}:continuation-deferred`),
+        threadId: event.payload.threadId,
+        activity: {
+          id: EventId.makeUnsafe(`${waitId}:continuation-deferred`),
+          tone: "info",
+          kind: "synara.thread.continuation.deferred",
+          summary: "Automatic continuation deferred",
+          payload: {
+            waitId,
+            messageId: event.payload.messageId,
+            detail: `${reason.trim()} This thread will continue automatically with the results once that clears.`,
+          },
+          turnId: null,
+          createdAt: event.payload.createdAt,
+        },
+        createdAt: event.payload.createdAt,
+      })
+      .pipe(
+        Effect.catch((error) =>
+          Effect.logDebug("Could not display deferred automatic continuation", { error }),
+        ),
+        Effect.asVoid,
+      );
+  };
+
   const settleBlockedAwait = Effect.fnUntraced(function* (
     event: Extract<ProviderIntentEvent, { type: "thread.turn-start-requested" }>,
     authorization: Exclude<ThreadAwaitGuardResult, { status: "ready" }>,
@@ -2723,6 +2762,7 @@ const make = Effect.gen(function* () {
       if (review?.messageId === event.payload.messageId) return;
       yield* enqueueQueuedTurnStart(event);
       yield* scheduleAwaitRetry(event.payload.threadId);
+      yield* appendContinuationDeferredActivity(event, precondition.waitId, authorization.reason);
       return;
     }
     yield* threadAwaitGuard.cancel({
@@ -2739,7 +2779,7 @@ const make = Effect.gen(function* () {
       threadId: event.payload.threadId,
       kind: "provider.turn.start.failed",
       summary: "Automatic continuation cancelled",
-      detail: authorization.reason,
+      detail: `${authorization.reason.trim()} This thread will not continue automatically; send a message to continue it.`,
       turnId: null,
       createdAt: new Date().toISOString(),
     });

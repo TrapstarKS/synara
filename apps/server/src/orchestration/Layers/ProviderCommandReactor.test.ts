@@ -3925,11 +3925,12 @@ describe("ProviderCommandReactor", () => {
           )
         )[0]?.state,
       ).toBe("cancelled");
-      expect(
-        (await readHarnessThread(h, a.command.threadId))?.activities.some(
-          (activity) => activity.summary === "Automatic continuation cancelled",
-        ),
-      ).toBe(true);
+      const cancelledActivity = (await readHarnessThread(h, a.command.threadId))?.activities.find(
+        (activity) => activity.summary === "Automatic continuation cancelled",
+      );
+      expect((cancelledActivity?.payload as { detail?: string } | undefined)?.detail).toMatch(
+        / This thread will not continue automatically; send a message to continue it\.$/,
+      );
     });
 
     it("defers the wake behind a user message that arrives during provider startup", async () => {
@@ -3968,6 +3969,13 @@ describe("ProviderCommandReactor", () => {
       expect(
         h.sendTurn.mock.calls.some(([input]) => input.input?.includes("New human instruction")),
       ).toBe(true);
+      const deferred = (await readHarnessThread(h, a.command.threadId))?.activities.filter(
+        (activity) => activity.kind === "synara.thread.continuation.deferred",
+      );
+      expect(deferred?.map(({ summary }) => summary)).toEqual(["Automatic continuation deferred"]);
+      expect((deferred?.[0]?.payload as { detail?: string } | undefined)?.detail).toMatch(
+        / This thread will continue automatically with the results once that clears\.$/,
+      );
     });
 
     it("does not abandon an uncertain older delivery for an automatic wake", async () => {

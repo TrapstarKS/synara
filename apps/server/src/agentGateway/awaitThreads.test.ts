@@ -220,6 +220,7 @@ const harness = (prefix: string, childCount = 1) =>
       register,
       finish,
       starts,
+      dispatched,
       setBehavior: (value: typeof behavior) => {
         behavior = value;
       },
@@ -519,6 +520,19 @@ layer("await and continue", (it) => {
       const pending = yield* notices.listPending(h.caller);
       expect(pending.map((notice) => notice.dedupeKey)).toEqual([`wait:${waitId}:cancelled`]);
       expect(h.starts()).toHaveLength(0);
+      const cancelledActivities = h.dispatched.flatMap((command) =>
+        command.type === "thread.activity.append" &&
+        command.activity.kind === "synara.thread.wait.cancelled"
+          ? [command.activity]
+          : [],
+      );
+      expect(cancelledActivities).toHaveLength(1);
+      expect(cancelledActivities[0]?.summary).toBe(
+        "Thread wait cancelled: no automatic continuation",
+      );
+      expect((cancelledActivities[0]?.payload as { detail: string }).detail).toMatch(
+        / This thread will not continue automatically; send a message to continue it\. Delegated threads keep working\.$/,
+      );
     }),
   );
 

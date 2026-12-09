@@ -148,13 +148,15 @@ export const makeAwaitRegistration = (input: {
             ),
             tone: "info",
             kind: cancelledReason ? "synara.thread.wait.cancelled" : "synara.thread.waiting",
-            summary: cancelledReason ? "Thread wait cancelled" : "Waiting for thread results",
+            summary: cancelledReason
+              ? "Thread wait cancelled: no automatic continuation"
+              : "Waiting for thread results",
             payload: {
               waitId: row.waitId,
               threadIds: [...new Set(targets.map((target) => target.pin.threadId))],
-              detail:
-                cancelledReason ??
-                "This thread will continue automatically with the results after its current response finishes.",
+              detail: cancelledReason
+                ? `${cancelledReason.trim()} This thread will not continue automatically; send a message to continue it. Delegated threads keep working.`
+                : "This thread will continue automatically with the results after its current response finishes.",
             },
             turnId: callerTurnId,
             createdAt: row.createdAt,
