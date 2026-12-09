@@ -1,5 +1,15 @@
 import { execFile } from "node:child_process";
 
+// Exit codes from gmail-source.py; the helper never reports anything but this class.
+const GMAIL_FAILURES = { 3: "auth_expired", 4: "transient", 5: "not_connected" };
+
+class SourceReadError extends Error {
+  constructor(exitCode) {
+    super("Source read failed; verify its local credentials and configuration");
+    this.exitCode = exitCode;
+  }
+}
+
 export async function runJson(command, args, input) {
   try {
     return await new Promise((resolve, reject) => {
@@ -14,7 +24,7 @@ export async function runJson(command, args, input) {
           windowsHide: true,
         },
         (error, output) => {
-          if (error) reject(new Error("Source command failed"));
+          if (error) reject(new SourceReadError(error.code));
           else {
             try {
               resolve(JSON.parse(output));
@@ -27,8 +37,9 @@ export async function runJson(command, args, input) {
       child.stdin.on("error", () => {});
       child.stdin.end(input);
     });
-  } catch {
-    throw new Error("Source read failed; verify its local credentials and configuration");
+  } catch (error) {
+    // Keep only a numeric exit code; stdout, stderr and the command stay private.
+    throw new SourceReadError(typeof error.exitCode === "number" ? error.exitCode : undefined);
   }
 }
 
@@ -157,18 +168,23 @@ export async function readSource(source, cursor, { run = runJson, gmailHelper } 
     return page;
   }
   const input = `${gmailHelper}\n`;
-  return run(
-    "docker",
-    [
-      "exec",
-      "-i",
-      "-w",
-      "/app",
-      source.container,
-      "/app/.venv/bin/python",
-      "-",
-      JSON.stringify({ account: source.account, cursor, filters: source.filters }),
-    ],
-    input,
-  );
+  try {
+    return await run(
+      "docker",
+      [
+        "exec",
+        "-i",
+        "-w",
+        "/app",
+        source.container,
+        "/app/.venv/bin/python",
+        "-",
+        JSON.stringify({ account: source.account, cursor, filters: source.filters }),
+      ],
+      input,
+    );
+  } catch (error) {
+    error.kind = GMAIL_FAILURES[error.exitCode] ?? "failed";
+    throw error;
+  }
 }

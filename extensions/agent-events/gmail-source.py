@@ -12,6 +12,28 @@ import time
 import signal
 from datetime import datetime, timezone
 
+# Distinct exit codes let the Node side classify a failure without reading any output.
+EXIT_CODES = {"auth_expired": 3, "transient": 4, "not_connected": 5}
+
+
+class GmailSourceError(Exception):
+    def __init__(self, kind):
+        super().__init__(kind)
+        self.kind = kind
+
+
+def failure_kind(error):
+    """Return only a failure class; never the message, which can carry account data."""
+    if isinstance(error, GmailSourceError):
+        return error.kind
+    # Match by name so classification does not import google-auth/requests.
+    names = {cls.__name__ for cls in type(error).__mro__}
+    if "RefreshError" in names:
+        return "auth_expired" if "invalid_grant" in str(error) else "transient"
+    if names & {"RequestException", "TransportError", "TimeoutError", "ConnectionError"}:
+        return "transient"
+    return "failed"
+
 
 def matches(filters, event):
     return (
@@ -45,6 +67,7 @@ async def google_session(account):
         raise_on_validation_error=True,
     )
     # Keep refreshes in a separate encrypted cache, leaving the MCP session intact.
+    failures = set()
     for path in sorted((directory / "mcp-upstream-tokens").glob("*.json")):
         token = await store.get(key=path.stem)
         if not token or not token.refresh_token:
@@ -67,10 +90,13 @@ async def google_session(account):
                     refreshed_expiry = credential.expiry.replace(tzinfo=timezone.utc).timestamp()
                     await encrypted_store.put(key=cache_key, value={"token": credential.token, "expiresAt": refreshed_expiry}, collection="synara-events-gmail-cache", ttl=max(1, refreshed_expiry - time.time()))
                 return session, response.json()
-        except Exception:
-            pass
+            if not response.ok:
+                failures.add("transient")
+        except Exception as error:
+            failures.add(failure_kind(error))
         session.close()
-    raise RuntimeError("Selected Google account is not connected to Workspace MCP")
+    # A token that failed may belong to the selected account, so it outranks "not connected".
+    raise GmailSourceError(next((kind for kind in ["transient", "auth_expired", "failed"] if kind in failures), "not_connected"))
 
 
 def api(session, resource, params=None):
@@ -145,6 +171,7 @@ if __name__ == "__main__":
         signal.signal(signal.SIGALRM, deadline_expired)
         signal.alarm(40)
         print(json.dumps(asyncio.run(poll(json.loads(sys.argv[1])))))
-    except Exception:
-        print("Gmail read failed; check account authorization and OAuth storage compatibility", file=sys.stderr)
-        sys.exit(1)
+    except Exception as error:
+        kind = failure_kind(error)
+        print(json.dumps({"error": kind}), file=sys.stderr)
+        sys.exit(EXIT_CODES.get(kind, 1))

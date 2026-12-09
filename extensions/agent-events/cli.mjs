@@ -56,11 +56,20 @@ for (const source of sources) {
   if (ids.has(source.id)) throw new Error("Duplicate source id");
   ids.add(source.id);
 }
+const gmailHelper = await readFile(join(root, "gmail-source.py"), "utf8");
 if (command === "check") {
+  // Read-only baseline (no cursor) so each Gmail source reports its failure class.
+  const gmail = {};
+  for (const source of sources.filter((source) => source.type === "gmail")) {
+    gmail[source.id] = await readSource(source, undefined, { gmailHelper }).then(
+      () => "ok",
+      (error) => error.kind ?? "failed",
+    );
+  }
   console.log(
-    JSON.stringify({ valid: true, enabledSources: sources.length, hosted: !!config.worker }),
+    JSON.stringify({ valid: true, enabledSources: sources.length, hosted: !!config.worker, gmail }),
   );
-  process.exit(0);
+  process.exit(Object.values(gmail).every((status) => status === "ok") ? 0 : 1);
 }
 if (!sources.length && !config.worker) throw new Error("No event source is enabled");
 
@@ -88,7 +97,8 @@ try {
     const { destination: _destination, enabled: _enabled, ...definition } = source;
     return `${source.id}:${createHash("sha256").update(JSON.stringify(definition)).digest("hex")}`;
   };
-  const gmailHelper = await readFile(join(root, "gmail-source.py"), "utf8");
+  // An expired grant needs the owner to reconnect; do not hammer Google every minute.
+  const expired = new Set();
   let reports = [];
   do {
     const activeIds = [];
@@ -122,6 +132,11 @@ try {
       const identity = sourceIdentity(source);
       const fingerprint = identity.slice(identity.indexOf(":") + 1);
       activeIds.push(identity);
+      if (expired.has(identity)) {
+        reports.push({ id: source.id, error: true, queued: 0, pending: 0 });
+        if (command === "once") process.exitCode = 1;
+        continue;
+      }
       try {
         const previous =
           cursors[source.id]?.fingerprint === fingerprint ? cursors[source.id].cursor : undefined;
@@ -145,14 +160,18 @@ try {
           queued: enqueued.enqueued,
           pending: enqueued.pending,
         });
-      } catch {
+      } catch (error) {
         reports.push({ id: source.id, error: true, queued: 0, pending: 0 });
         if (command === "once") process.exitCode = 1;
+        if (error.kind === "auth_expired") expired.add(identity);
         console.error(
           JSON.stringify({
             source: source.id,
+            ...(error.kind && { kind: error.kind }),
             error:
-              "Source failed; cursor preserved. Check credentials, source configuration and queue capacity.",
+              error.kind === "auth_expired"
+                ? "Google authorization expired; reconnect the account, then restart. Source paused."
+                : "Source failed; cursor preserved. Check credentials, source configuration and queue capacity.",
           }),
         );
       }

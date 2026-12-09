@@ -164,6 +164,12 @@ does not rewrite the connector's token records.
 This adapter targets the installed Workspace MCP/FastMCP storage format; upgrades
 of that service need a read-only smoke test. Multiple accounts are matched by
 Gmail's authenticated profile, never by file order.
+`check` reads each enabled Gmail source once (no events) and reports one class
+per source id: `ok`, `auth_expired` (Google returned `invalid_grant`; reconnect
+the account), `transient` (HTTP or network error; retried next minute),
+`not_connected` (no stored token matches the account) or `failed`. Logs carry
+only the class, never tokens, response bodies or the address. An `auth_expired`
+source is paused until the worker restarts after reconnecting.
 
 ```sh
 node extensions/agent-events/cli.mjs check
