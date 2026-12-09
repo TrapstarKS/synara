@@ -278,5 +278,15 @@
   "hostedRowCopyTaskIdNamed": "Copiar el ID de la tarea {{value0}}",
   "hostedRowLinkCopied": "Enlace copiado",
   "hostedRowTaskIdCopied": "ID de la tarea copiado",
-  "hostedRowCopyFailed": "No se pudo copiar"
+  "hostedRowCopyFailed": "No se pudo copiar",
+  "hostedBotsOauthExpired": "El inicio de sesión del espacio de trabajo caducó. Vuelve a conectar su MCP en Ajustes para ver tus bots.",
+  "hostedBotsConnectorUnreachable": "El MCP del espacio de trabajo no responde ahora. Revisa su conexión en Ajustes.",
+  "hostedBotsConnectorsUnavailable": "Los conectores están desactivados en este servidor, así que la pantalla Bots no puede leer el espacio de trabajo.",
+  "hostedBotsReadTimeout": "El espacio de trabajo no respondió a tiempo. Inténtalo de nuevo.",
+  "hostedBotsEmpty": "Todavía no hay agentes, canales ni tareas. Créalos en agentes.chat.",
+  "hostedBotsGatePublicUrl": "Los bots no pueden enviar trabajo a este Synara: el servidor está expuesto mediante una URL pública. El acceso entrante solo funciona en una instancia solo de loopback.",
+  "hostedBotsGateNonLoopback": "Los bots no pueden enviar trabajo a este Synara: el servidor escucha fuera de este equipo. El acceso entrante solo funciona en una instancia solo de loopback.",
+  "hostedBotsIntegrationExpired": "La conexión de Synara con este espacio de trabajo caducó a los 30 días. Vuelve a conectarla para que los bots puedan enviar trabajo.",
+  "hostedBotsReconnect": "Volver a conectar",
+  "hostedBotsOpenWorkspace": "Abrir agentes.chat"
 }

@@ -17,26 +17,29 @@ type ConnectorEntry = {
 export function findHostedWorkspaceConnector<C extends ConnectorEntry>(
   connectors: readonly C[] | undefined,
   savedUrl: string | null,
+  { connectedOnly = true }: { connectedOnly?: boolean } = {},
 ): C | undefined {
   if (!savedUrl) return undefined;
   const mcpUrl = new URL("/mcp", savedUrl).href;
   const origin = new URL(savedUrl).origin;
-  return connectors?.find(
-    (entry) =>
-      entry.transport !== "stdio" &&
-      (entry.url === mcpUrl || entry.url === origin) &&
-      entry.status === "connected",
+  const matches = connectors?.filter(
+    (entry) => entry.transport !== "stdio" && (entry.url === mcpUrl || entry.url === origin),
   );
+  const connected = matches?.find((entry) => entry.status === "connected");
+  return connectedOnly ? connected : (connected ?? matches?.[0]);
 }
 
 export function useHostedBotsConnector() {
   const { settings } = useAppSettings();
   const savedUrl = normalizeHostedWorkspaceUrl(settings.hostedWorkspaceUrl);
   const connectors = useQuery(mcpConnectorsQueryOptions());
-  const connector = findHostedWorkspaceConnector(connectors.data, savedUrl);
+  // A matching connector that is not connected tells the screen why (e.g. sign-in expired).
+  const match = findHostedWorkspaceConnector(connectors.data, savedUrl, { connectedOnly: false });
   return {
     savedUrl,
-    connectorId: connector?.connectorId ?? null,
+    connectorId: match?.status === "connected" ? match.connectorId : null,
+    connectorStatus: match?.status ?? null,
     connectorsPending: connectors.isPending,
+    connectorsError: connectors.error,
   };
 }

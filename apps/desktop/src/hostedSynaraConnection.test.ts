@@ -140,6 +140,21 @@ describe("HostedSynaraConnection", () => {
     await expect(FS.stat(h.file)).rejects.toMatchObject({ code: "ENOENT" });
   });
 
+  it("reports a lapsed integration as expired without its endpoint or id", async () => {
+    const h = await harness();
+    await h.connection.connect({ url: origin });
+    const saved = JSON.parse(await FS.readFile(h.file, "utf8"));
+    const lapsed = "2020-01-01T00:00:00.000Z";
+    await FS.writeFile(h.file, JSON.stringify({ ...saved, expiresAt: lapsed }));
+    expect(await h.connection.getState()).toEqual({
+      status: "expired",
+      origin,
+      endpoint: null,
+      integrationId: null,
+      expiresAt: lapsed,
+    });
+  });
+
   it("maps tool access from the shared table", async () => {
     // Server hints contradict the table on purpose: the table must win.
     const h = await harness({

@@ -12,6 +12,17 @@ export const EXTERNAL_MCP_MAX_WAIT_MS = 60_000;
 export const EXTERNAL_MCP_CREATE_TIMEOUT_MS = 10 * 60_000;
 export const EXTERNAL_MCP_MAX_MESSAGE_CHARS = 10_000;
 
+/**
+ * `WsRpcError.code` when owner-only loopback features (external MCP, inbound
+ * Bots push) are refused because of how the server is exposed. The code names
+ * the reason only; the public URL or host never leaves the server.
+ */
+export const ExternalMcpLoopbackGateCode = Schema.Literals([
+  "external-mcp-public-url",
+  "external-mcp-non-loopback",
+]);
+export type ExternalMcpLoopbackGateCode = typeof ExternalMcpLoopbackGateCode.Type;
+
 export const ExternalMcpCapability = Schema.Literals([
   "projects:read",
   "tasks:create",

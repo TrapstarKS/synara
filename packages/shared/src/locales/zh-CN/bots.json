@@ -278,5 +278,15 @@
   "hostedRowCopyTaskIdNamed": "复制任务 {{value0}} 的 ID",
   "hostedRowLinkCopied": "链接已复制",
   "hostedRowTaskIdCopied": "任务 ID 已复制",
-  "hostedRowCopyFailed": "无法复制"
+  "hostedRowCopyFailed": "无法复制",
+  "hostedBotsOauthExpired": "工作区登录已过期。请在设置中重新连接其 MCP，以再次查看你的机器人。",
+  "hostedBotsConnectorUnreachable": "当前无法访问工作区的 MCP。请在设置中检查其连接。",
+  "hostedBotsConnectorsUnavailable": "此服务器已关闭连接器，因此 Bots 页面无法读取工作区。",
+  "hostedBotsReadTimeout": "工作区未及时响应。请重试。",
+  "hostedBotsEmpty": "还没有智能体、频道或任务。请在 agentes.chat 中创建。",
+  "hostedBotsGatePublicUrl": "机器人无法向此 Synara 发送工作：服务器通过公共 URL 暴露。入站访问仅在仅限回环的实例上可用。",
+  "hostedBotsGateNonLoopback": "机器人无法向此 Synara 发送工作：服务器在本机之外监听。入站访问仅在仅限回环的实例上可用。",
+  "hostedBotsIntegrationExpired": "此工作区的 Synara 连接已在 30 天后过期。请重新连接，以便机器人可以再次发送工作。",
+  "hostedBotsReconnect": "重新连接",
+  "hostedBotsOpenWorkspace": "打开 agentes.chat"
 }

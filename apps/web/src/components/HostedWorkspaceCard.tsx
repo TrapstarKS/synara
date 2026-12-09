@@ -7,7 +7,7 @@ import { Input } from "~/components/ui/input";
 import { useTranslation } from "~/i18n";
 import { normalizeHostedWorkspaceUrl } from "~/lib/hostedWorkspaceUrl";
 import { ArrowUpRightIcon } from "~/lib/icons";
-import { ensureNativeApi } from "~/nativeApi";
+import { openHostedWorkspace } from "~/lib/openHostedWorkspace";
 import { McpConnectorConnectDialog } from "~/components/settings/McpConnectorConnectDialog";
 import { MCP_CONNECTORS_QUERY_KEY, mcpConnectorsQueryOptions } from "~/lib/mcpConnectorsReactQuery";
 import { readExecutionContext } from "~/lib/hosts/executionContext";
@@ -54,7 +54,7 @@ export function HostedWorkspaceCard() {
     setOpening(true);
     setError(null);
     try {
-      await ensureNativeApi().shell.openExternal(savedUrl);
+      await openHostedWorkspace(savedUrl);
     } catch {
       setError("open");
     } finally {

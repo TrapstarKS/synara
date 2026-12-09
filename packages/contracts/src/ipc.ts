@@ -1206,7 +1206,8 @@ export interface DesktopHostedRunnerState {
 }
 
 export interface DesktopHostedSynaraConnectionState {
-  status: "disconnected" | "connected";
+  /** `expired`: the saved 30-day integration lapsed; only `origin` and `expiresAt` are set. */
+  status: "disconnected" | "connected" | "expired";
   origin: string | null;
   endpoint: string | null;
   integrationId: string | null;
