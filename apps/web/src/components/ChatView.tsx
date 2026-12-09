@@ -5386,6 +5386,27 @@ export default function ChatView({
     setComposerDraftProviderModelOptions,
     threadId,
   ]);
+  // TrapFast is a thread setting owned by the server: the toggle dispatches
+  // thread.meta.update and the row reflects the value once thread.meta-updated lands.
+  const serverThreadId = serverThread?.id;
+  const toggleTrapFastMode = useCallback(() => {
+    const api = readNativeApi();
+    if (!api || serverThreadId === undefined || trapFastMode === undefined) return;
+    void api.orchestration
+      .dispatchCommand({
+        type: "thread.meta.update",
+        commandId: newCommandId(),
+        threadId: serverThreadId,
+        trapFastMode: !trapFastMode,
+      })
+      .catch((error: unknown) => {
+        toastManager.add({
+          type: "error",
+          title: t("settings:couldNotUpdate", { value0: "TrapFast" }),
+          description: error instanceof Error ? error.message : t("common:somethingWentWrong"),
+        });
+      });
+  }, [serverThreadId, t, trapFastMode]);
   const {
     onEnvModeChange,
     handleResetWorkspaceToHome,
@@ -6936,6 +6957,11 @@ export default function ChatView({
                         threadId={threadId}
                         onAddAttachments={addComposerAttachments}
                         onToggleFastMode={toggleFastMode}
+                        trapFastMode={
+                          trapFastMode === undefined
+                            ? undefined
+                            : { enabled: trapFastMode, onToggle: toggleTrapFastMode }
+                        }
                         onInteractionModeChange={handleInteractionModeChange}
                         onInsertGoal={insertGoalSlashCommandInComposer}
                         onClose={() => {
