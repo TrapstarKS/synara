@@ -1,3 +1,5 @@
+import { PROVIDER_DISPLAY_NAMES, type ModelSelection } from "@synara/contracts";
+
 /**
  * Orchestra mode model instructions (D-ORQ-2). Text is approved verbatim;
  * change it only with the owner's sign-off.
@@ -16,6 +18,29 @@ Orchestra mode: you orchestrate; your worker is ${workerLabel}.
 - Failed, interrupted or blocked worker: read its thread once, then adjust the brief or do the work yourself. Never repeat an identical brief.
 - Use native subagents only when the user asks or the worker is exactly your provider, model and effort.
 </synara_orchestra>`;
+}
+
+// Model ids and effort values are schema-validated, but they still land inside
+// an XML-like block; keep only id-safe characters so no value can close a tag.
+function labelPart(value: string): string {
+  return value.replace(/[^\w.:/@+-]/g, "").slice(0, 80);
+}
+
+/** `provider · model · effort` for the orchestrator block, from validated selection data. */
+export function orchestraWorkerLabel(selection: ModelSelection): string {
+  const options = (selection.options ?? {}) as {
+    readonly effort?: string;
+    readonly reasoningEffort?: string;
+    readonly thinkingLevel?: string;
+    readonly variant?: string;
+  };
+  const effort =
+    options.effort ?? options.reasoningEffort ?? options.thinkingLevel ?? options.variant;
+  return [
+    PROVIDER_DISPLAY_NAMES[selection.provider] ?? labelPart(selection.provider),
+    labelPart(selection.model),
+    effort === undefined ? "default effort" : labelPart(effort),
+  ].join(" · ");
 }
 
 export const ORCHESTRA_WORKER_BLOCK = `<synara_orchestra_worker>
