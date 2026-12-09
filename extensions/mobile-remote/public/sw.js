@@ -50,6 +50,18 @@ self.addEventListener("push", (event) => {
   try {
     data = event.data?.json() || {};
   } catch {}
+  // Close push (#294): the thread was read on another client. It shows nothing, which some
+  // browsers penalize (iOS may revoke the subscription after repeats), so the companion sends
+  // it only to devices that received an alert for that thread.
+  if (typeof data.close === "string" && data.close.startsWith("synara:")) {
+    event.waitUntil(
+      self.registration.getNotifications().then((shown) => {
+        for (const notification of shown)
+          if (notification.tag.startsWith(data.close)) notification.close();
+      }),
+    );
+    return;
+  }
   event.waitUntil(
     self.registration.showNotification(data.title || "Synara", {
       body: data.body || "Há uma atualização no seu trabalho.",

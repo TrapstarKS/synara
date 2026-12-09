@@ -159,6 +159,7 @@ const stopMonitor = hub.enabled
         for (const client of eventClients)
           if (client.readyState === WebSocket.OPEN) client.send(message);
       },
+      onSeen: (threadId) => push.close(threadId),
       onStatus: (status) => {
         monitor = status;
       },
