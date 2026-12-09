@@ -3106,6 +3106,58 @@ export const makeProjectAgentService = Effect.gen(function* () {
           }
         }
       }),
+    notifyQueuedWorkStarted: (input) =>
+      Effect.gen(function* () {
+        if (Option.isNone(hubWorkRepository)) return;
+        const record = yield* hubWorkRepository.value
+          .get(input.workItemId)
+          .pipe(Effect.mapError(toServiceError("Failed to load started hub work.")));
+        if (!record || record.projectId !== input.projectId) return;
+        const config = yield* repository
+          .getConfig(input.projectId)
+          .pipe(Effect.mapError(toServiceError("Failed to load hub coordinator.")));
+        if (Option.isNone(config)) return;
+        const createdAt = isoNow();
+        // One inbox row per work item: a replayed claim or a second notice for
+        // the same task hits the source_event_id conflict and stays silent.
+        const inserted = yield* repository
+          .insertInboxEvent({
+            id: branded.inbox(),
+            projectId: input.projectId,
+            sourceThreadId: config.value.coordinatorThreadId,
+            sourceEventId: `hub-work-started:${record.id}`,
+            eventType: "hub.work-started",
+            taskId: null,
+            eligibleWake: true,
+            createdAt,
+          })
+          .pipe(Effect.mapError(toServiceError("Failed to record started hub work.")));
+        if (!inserted.inserted) return;
+        if (
+          config.value.enabled &&
+          config.value.pausedAt === null &&
+          config.value.archivedAt === null
+        ) {
+          const phrase = "started: a Hub worker slot freed up";
+          yield* postWorkerMonitorRow({
+            coordinatorThreadId: config.value.coordinatorThreadId,
+            sourceKey: `hub-work-started:${record.id}`,
+            tone: "info",
+            kind: "synara.hub.work-started",
+            summary: formatWorkerMonitorRow({ title: record.title, marker: "▶", phrase }),
+            payload: {
+              source: "worker_monitor",
+              eventType: "hub.work-started",
+              marker: "▶",
+              phrase,
+              workItemId: record.id,
+              title: record.title,
+            },
+            createdAt,
+          });
+        }
+        yield* impl.processPendingWakes(input.projectId);
+      }),
     getOverview: (input, principal) =>
       requireProjectAccess(principal, input.projectId).pipe(
         Effect.andThen(buildOverview(input.projectId, principal)),
