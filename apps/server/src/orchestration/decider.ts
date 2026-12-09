@@ -2242,6 +2242,7 @@ const decideCommand = Effect.fn("decideOrchestrationCommand")(function* ({
           ...(command.orchestraWorker !== undefined
             ? { orchestraWorker: command.orchestraWorker }
             : {}),
+          ...(command.trapFastMode !== undefined ? { trapFastMode: command.trapFastMode } : {}),
           ...(command.snoozedUntil !== undefined
             ? { snoozedUntil: command.snoozedUntil, snoozeReminderAt: null }
             : {}),
@@ -2324,6 +2325,7 @@ const decideCommand = Effect.fn("decideOrchestrationCommand")(function* ({
             dispatchOrigin: "user",
             runtimeMode: thread.runtimeMode,
             interactionMode: thread.interactionMode,
+            trapFastMode: command.trapFastMode ?? thread.trapFastMode ?? false,
             createdAt: occurredAt,
           },
         },
@@ -2813,6 +2815,8 @@ const decideCommand = Effect.fn("decideOrchestrationCommand")(function* ({
         dispatchOrigin: command.dispatchOrigin ?? "user",
         runtimeMode,
         interactionMode,
+        // Events carry the effective value so replay never re-reads thread state.
+        trapFastMode: command.trapFastMode ?? targetThread.trapFastMode ?? false,
         ...(sourceProposedPlan !== undefined ? { sourceProposedPlan } : {}),
         createdAt: command.createdAt,
       } as const;
@@ -3092,6 +3096,9 @@ const decideCommand = Effect.fn("decideOrchestrationCommand")(function* ({
           dispatchOrigin: command.dispatchOrigin ?? "user",
           runtimeMode: command.runtimeMode,
           interactionMode: command.interactionMode,
+          // ponytail: the dispatch command has no trapFastMode yet, so a queued
+          // turn uses the thread value at dispatch; carry it when the reactor forwards it.
+          trapFastMode: thread.trapFastMode ?? false,
           ...(command.sourceProposedPlan !== undefined
             ? { sourceProposedPlan: command.sourceProposedPlan }
             : {}),

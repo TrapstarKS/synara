@@ -1257,6 +1257,8 @@ export const OrchestrationThread = Schema.Struct({
   autoArchiveDisabledAt: Schema.optional(Schema.NullOr(IsoDateTime)).pipe(
     Schema.withDecodingDefault(() => null),
   ),
+  /** Persistent per-thread Trap fast mode; snapshots written before it read false. */
+  trapFastMode: Schema.optional(Schema.Boolean).pipe(Schema.withDecodingDefault(() => false)),
   /** Orchestra worker target chosen for this thread; null leaves Orchestra off. */
   orchestraWorker: Schema.optional(Schema.NullOr(ModelSelection)).pipe(
     Schema.withDecodingDefault(() => null),
@@ -1382,6 +1384,8 @@ export const OrchestrationThreadShell = Schema.Struct({
   autoArchiveDisabledAt: Schema.optional(Schema.NullOr(IsoDateTime)).pipe(
     Schema.withDecodingDefault(() => null),
   ),
+  /** Persistent per-thread Trap fast mode; snapshots written before it read false. */
+  trapFastMode: Schema.optional(Schema.Boolean).pipe(Schema.withDecodingDefault(() => false)),
   /** Orchestra worker target chosen for this thread; null leaves Orchestra off. */
   orchestraWorker: Schema.optional(Schema.NullOr(ModelSelection)).pipe(
     Schema.withDecodingDefault(() => null),
@@ -1766,6 +1770,8 @@ const ThreadMetaUpdateClientFields = {
   isSettled: Schema.optional(Schema.Boolean),
   // Desired "Never auto-archive" state; the decider stamps autoArchiveDisabledAt.
   isAutoArchiveDisabled: Schema.optional(Schema.Boolean),
+  // Desired Trap fast mode; absent leaves the thread's current value unchanged.
+  trapFastMode: Schema.optional(Schema.Boolean),
   // Desired Orchestra worker target; null turns Orchestra off. orchestraRole is server-only.
   orchestraWorker: Schema.optional(Schema.NullOr(ModelSelection)),
   snoozedUntil: Schema.optional(Schema.NullOr(IsoDateTime)),
@@ -2744,6 +2750,7 @@ export const ThreadMetaUpdatedPayload = Schema.Struct({
   isPinned: Schema.optional(Schema.Boolean),
   settledAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   autoArchiveDisabledAt: Schema.optional(Schema.NullOr(IsoDateTime)),
+  trapFastMode: Schema.optional(Schema.Boolean),
   orchestraWorker: Schema.optional(Schema.NullOr(ModelSelection)),
   snoozedUntil: Schema.optional(Schema.NullOr(IsoDateTime)),
   snoozeReminderAt: Schema.optional(Schema.NullOr(IsoDateTime)),

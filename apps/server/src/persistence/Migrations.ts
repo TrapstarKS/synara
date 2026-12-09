@@ -190,6 +190,7 @@ import Migration0146 from "./Migrations/146_AgentGatewayOperationWaves.ts";
 import Migration0147 from "./Migrations/147_DropRedundantThreadMessageCreatedIndex.ts";
 import Migration0148 from "./Migrations/148_PullRequestWatchAutoArchive.ts";
 import Migration0149 from "./Migrations/149_AgentGatewayNotices.ts";
+import ProjectionThreadsTrapFastModeMigration from "./Migrations/152_ProjectionThreadsTrapFastMode.ts";
 import Migration0158 from "./Migrations/158_ProjectionThreadsOrchestra.ts";
 
 /**
@@ -387,6 +388,7 @@ export const migrationEntries = [
   [166, "DropRedundantThreadMessageCreatedIndex", Migration0147],
   [167, "PullRequestWatchAutoArchive", Migration0148],
   [168, "AgentGatewayNotices", Migration0149],
+  [171, "ProjectionThreadsTrapFastMode", ProjectionThreadsTrapFastModeMigration],
   [177, "ProjectionThreadsOrchestra", Migration0158],
 ] as const;
 
