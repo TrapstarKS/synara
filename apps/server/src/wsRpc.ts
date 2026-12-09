@@ -262,6 +262,8 @@ import { ServerLifecycleEvents } from "./serverLifecycleEvents";
 import { ServerRuntimeStartup } from "./serverRuntimeStartup";
 import { KeepAwakeService } from "./keepAwake";
 import { type ServerSettingsShape, ServerSettingsService } from "./serverSettings";
+import { withReadResponseSecretScrub } from "./secrets/scrubReadRpcResponses";
+import { SecretValueRegistry } from "./secrets/secretValueRegistry";
 import { ChatGptConnector } from "./provider/chatgptConnector/Services/ChatGptConnector";
 import { openChatGptLogin } from "./provider/chatgptConnector/login";
 import { ChatGptExternalBrowser } from "./provider/chatgptConnector/Services/ChatGptExternalBrowser";
@@ -4096,7 +4098,15 @@ const makeWsRpcHandlersLayer = () =>
                 ),
           ),
       });
-    }),
+    }).pipe(
+      // #267: mask known secrets in thread/terminal read responses (allowlist).
+      Effect.flatMap((handlers) =>
+        Effect.gen(function* () {
+          const registry = yield* SecretValueRegistry;
+          return withReadResponseSecretScrub(handlers, registry.scrubKnownSecrets);
+        }),
+      ),
+    ),
   );
 
 export const makeWsRpcLayer = () =>
