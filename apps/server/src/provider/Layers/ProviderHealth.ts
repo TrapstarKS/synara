@@ -3851,6 +3851,12 @@ export function makeProviderHealthLive(options?: { readonly providerUpdateTimeou
                 : "Provider is disabled in Synara settings."
               : "Provider instance is not configured.",
           });
+        const findTargetStatus = (statuses: ReadonlyArray<ServerProviderStatus>) =>
+          statuses.find(
+            (status) =>
+              (status.driver ?? status.provider) === provider &&
+              providerStatusInstanceKey(status) === providerStatusKey(target),
+          );
         const initialInstance = yield* resolveEnabledInstance;
         if (!initialInstance || !initialInstance.enabled) {
           return yield* unavailableError(initialInstance);
@@ -3883,6 +3889,22 @@ export function makeProviderHealthLive(options?: { readonly providerUpdateTimeou
             );
             return yield* unavailableError(currentInstance);
           }
+          // Pre-check, and revalidation after waiting for the install-location lock:
+          // a sibling instance that shares this install may have just updated it.
+          const known = findTargetStatus(yield* Ref.get(statusesRef));
+          if (known?.versionAdvisory?.status === "current") {
+            const checkedAt = yield* nowIso;
+            const providers = yield* setProviderUpdateState(
+              target,
+              makeUpdateState({
+                status: "succeeded",
+                startedAt: null,
+                finishedAt: checkedAt,
+                message: "Provider is already up to date.",
+              }),
+            );
+            return { providers };
+          }
           const startedAt = yield* nowIso;
           yield* setProviderUpdateState(
             target,
@@ -3904,6 +3926,22 @@ export function makeProviderHealthLive(options?: { readonly providerUpdateTimeou
               yield* Effect.sleep(Duration.millis(PROVIDER_UPDATE_ENABLEMENT_POLL_MS));
             }
           });
+          // The timeout only flags a slow update. Killing an installer mid-install
+          // leaves the provider half-replaced, so only disabling the provider stops it.
+          const flagSlowUpdate = Effect.sleep(Duration.millis(providerUpdateTimeoutMs)).pipe(
+            Effect.andThen(
+              setProviderUpdateState(
+                target,
+                makeUpdateState({
+                  status: "running",
+                  startedAt,
+                  finishedAt: null,
+                  message: `Update is still running after ${formatProviderUpdateTimeout(providerUpdateTimeoutMs)}. Synara will not stop the installer.`,
+                }),
+              ),
+            ),
+            Effect.andThen(Effect.never),
+          );
           const commandOutcome = yield* Effect.raceFirst(
             runUpdateCommand({
               instance: currentInstance,
@@ -3912,11 +3950,13 @@ export function makeProviderHealthLive(options?: { readonly providerUpdateTimeou
               ...(update.pathPrepend ? { pathPrepend: update.pathPrepend } : {}),
             }).pipe(
               Effect.scoped,
-              Effect.timeoutOption(Duration.millis(providerUpdateTimeoutMs)),
               Effect.result,
               Effect.map((result) => ({ _tag: "completed" as const, result })),
             ),
-            waitForProviderDisablement.pipe(Effect.as({ _tag: "disabled" as const })),
+            Effect.raceFirst(
+              waitForProviderDisablement.pipe(Effect.as({ _tag: "disabled" as const })),
+              flagSlowUpdate,
+            ),
           );
           const finishedAt = yield* nowIso;
           if (commandOutcome._tag === "disabled") {
@@ -3947,21 +3987,15 @@ export function makeProviderHealthLive(options?: { readonly providerUpdateTimeou
             return { providers };
           }
           const result = commandResult.success;
-          const output = Option.isSome(result)
-            ? [result.value.stderr, result.value.stdout].filter(Boolean).join("\n\n").trim() || null
-            : null;
-          const failed = Option.isNone(result) || result.value.exitCode !== 0;
-          if (failed) {
-            const message = Option.isNone(result)
-              ? `Update timed out after ${formatProviderUpdateTimeout(providerUpdateTimeoutMs)}. The provider process was stopped.`
-              : `Update command exited with code ${result.value.exitCode}.`;
+          const output = [result.stderr, result.stdout].filter(Boolean).join("\n\n").trim() || null;
+          if (result.exitCode !== 0) {
             const providers = yield* setProviderUpdateState(
               target,
               makeUpdateState({
                 status: "failed",
                 startedAt,
                 finishedAt,
-                message,
+                message: `Update command exited with code ${result.exitCode}.`,
                 output: output ? output.slice(0, UPDATE_OUTPUT_MAX_BYTES) : null,
               }),
             );
@@ -3969,11 +4003,7 @@ export function makeProviderHealthLive(options?: { readonly providerUpdateTimeou
           }
 
           const providers = yield* refreshNow.pipe(Effect.mapError(toUpdateError));
-          const refreshed = providers.find(
-            (status) =>
-              (status.driver ?? status.provider) === provider &&
-              providerStatusInstanceKey(status) === providerStatusKey(target),
-          );
+          const refreshed = findTargetStatus(providers);
           const refreshedAdvisory = refreshed?.versionAdvisory;
           const stillOutdated = refreshedAdvisory?.status === "behind_latest";
           const stillOutdatedVersions =
