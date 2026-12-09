@@ -1,4 +1,6 @@
 import type {
+  ExternalMcpBotBinding,
+  ExternalMcpCallerIdentityConfig,
   ExternalMcpCapability,
   ExternalMcpClientKind,
   ExternalMcpProjectScope,
@@ -75,6 +77,8 @@ export interface ExternalMcpTaskRecord {
   readonly threadId: string;
   readonly projectId: string;
   readonly status: ExternalMcpTaskStatus;
+  // The bot agent that created the task; null for tasks from before caller identity.
+  readonly callerAgentId: string | null;
   readonly createdAt: string;
   readonly updatedAt: string;
 }
@@ -134,6 +138,7 @@ export interface ExternalMcpRepositoryShape {
     readonly projectId: string | null;
     readonly runtimeMode: string | null;
     readonly environment: string | null;
+    readonly callerAgentId?: string | null;
     readonly now: string;
     readonly windowId: number;
     readonly rateLimitAuditId: string;
@@ -212,6 +217,7 @@ export interface ExternalMcpRepositoryShape {
     readonly requestId: string;
     readonly threadId: string;
     readonly projectId: string;
+    readonly callerAgentId?: string | null;
     readonly now: string;
   }) => Effect.Effect<void, Error>;
   readonly markTaskStatus: (input: {
@@ -223,6 +229,35 @@ export interface ExternalMcpRepositoryShape {
     readonly integrationId: string;
     readonly threadId: string;
   }) => Effect.Effect<ExternalMcpTaskRecord | null, Error>;
+  // All bindings when integrationId is omitted (owner UI), else one integration's.
+  readonly listBotBindings: (
+    integrationId?: string,
+  ) => Effect.Effect<ReadonlyArray<ExternalMcpBotBinding>, Error>;
+  readonly getBotBindingsForCaller: (input: {
+    readonly integrationId: string;
+    readonly callerAgentId: string;
+  }) => Effect.Effect<ReadonlyArray<ExternalMcpBotBinding>, Error>;
+  // Inserts or replaces by bindingId and returns the stored row. Null when the bindingId
+  // already belongs to another integration. A second binding for the same
+  // (integration, agent, project) fails on the unique constraint.
+  readonly upsertBotBinding: (
+    binding: ExternalMcpBotBinding,
+  ) => Effect.Effect<ExternalMcpBotBinding | null, Error>;
+  readonly removeBotBinding: (bindingId: string) => Effect.Effect<boolean, Error>;
+  // Only issuer/audience/org/required; the signing secret lives in the secret store.
+  readonly getCallerIdentityConfig: (
+    integrationId: string,
+  ) => Effect.Effect<ExternalMcpCallerIdentityConfig | null, Error>;
+  readonly setCallerIdentityConfig: (input: {
+    readonly integrationId: string;
+    readonly config: ExternalMcpCallerIdentityConfig | null;
+  }) => Effect.Effect<boolean, Error>;
+  // Recreation (BOT-05/BOT-115) moves bindings and caller identity to the new integration
+  // before revoking the old one. False, with nothing moved, when the target is missing or revoked.
+  readonly transferIntegrationState: (input: {
+    readonly fromIntegrationId: string;
+    readonly toIntegrationId: string;
+  }) => Effect.Effect<boolean, Error>;
 }
 
 export class ExternalMcpRepository extends ServiceMap.Service<
