@@ -2,6 +2,7 @@ import { ProviderCommandReactor } from "./Services/ProviderCommandReactor.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { ProjectId, ThreadId, TurnId, type OrchestrationCommand } from "@synara/contracts";
 import { Deferred, Duration, Effect, FileSystem, Layer, Option } from "effect";
+import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { describe, expect, it } from "vitest";
 
 import { ServerConfig } from "../config";
@@ -14,8 +15,11 @@ import {
   persistQuitResumeRecord,
   persistCrashResumeRecord,
   planQuitResumeTurns,
+  planRestartContinuationTurns,
   prepareQuitResume,
   readQuitResumeRecord,
+  recordRestartContinuationAttempt,
+  resumeRestartContinuations,
   type QuitResumeRecord,
   type QuitResumeThread,
 } from "./quitResume.ts";
@@ -23,6 +27,7 @@ import { OrchestrationEngineService } from "./Services/OrchestrationEngine.ts";
 import { ProjectionPendingInteractionRepository } from "../persistence/Services/ProjectionPendingInteractions.ts";
 import { ProjectionSnapshotQuery } from "./Services/ProjectionSnapshotQuery.ts";
 import { ProjectionTurnRepository } from "../persistence/Services/ProjectionTurns.ts";
+import { SqlitePersistenceMemory } from "../persistence/Layers/Sqlite.ts";
 
 const RECORD_ID = "record-1";
 const RECORDED_AT = "2026-06-14T10:00:00.000Z";
@@ -628,5 +633,127 @@ describe("quit resume record file", () => {
       expect(result.persisted.record.recordedAt).toBe(result.prepared.recordedAt);
     }
     expect(result.interruptPending).toBe(true);
+  });
+});
+
+describe("restart continuation", () => {
+  it("a turn cut by restart continues once", async () => {
+    const dispatched: OrchestrationCommand[] = [];
+    // The restart reconciliation left the cut turn interrupted.
+    let thread = makeThread("cut", { latestTurn: makeLatestTurn("cut-turn", "interrupted") });
+    const engine = {
+      getReadModel: () => Effect.sync(() => ({ threads: [thread], projects: liveProjects })),
+      dispatch: (command: OrchestrationCommand) =>
+        Effect.sync(() => {
+          dispatched.push(command);
+          // The continuation is now in flight on the same thread.
+          thread = makeRunningThread("cut");
+          return { sequence: dispatched.length };
+        }),
+    };
+    const continuations = [{ threadId: threadId("cut"), turnId: turnId("cut-turn") }];
+    const run = resumeRestartContinuations({
+      continuations: [...continuations, ...continuations],
+      quitResumeRecords: [{ kind: "absent" }],
+      continueThreadsAfterRestart: true,
+      bootId: "boot-1",
+      recordedAt: RECORDED_AT,
+    });
+    const rows = await Effect.runPromise(
+      Effect.gen(function* () {
+        // A repeated pass in the same boot must neither dispatch nor count again.
+        yield* run;
+        yield* run;
+        const recordAttempt = (bootId: string) =>
+          recordRestartContinuationAttempt({ ...continuations[0]!, bootId, now: NOW });
+        expect(yield* recordAttempt("boot-1")).toBe(true);
+        const sql = yield* SqlClient.SqlClient;
+        return yield* sql<{
+          thread_id: string;
+          turn_id: string;
+          attempts: number;
+          last_boot_id: string;
+        }>`SELECT thread_id, turn_id, attempts, last_boot_id FROM thread_restart_continuations`;
+      }).pipe(
+        Effect.provideService(OrchestrationEngineService, engine as never),
+        Effect.provide(SqlitePersistenceMemory),
+      ),
+    );
+    expect(dispatched).toEqual([
+      {
+        type: "thread.turn.resume",
+        commandId: "restart-continuation:boot-1:cut",
+        threadId: "cut",
+        continuationPrompt: expect.any(String),
+        resumePrecondition: { recordedTurnId: "cut-turn", recordedAt: RECORDED_AT },
+        createdAt: expect.any(String),
+      },
+    ]);
+    expect(rows).toEqual([
+      { thread_id: "cut", turn_id: "cut-turn", attempts: 1, last_boot_id: "boot-1" },
+    ]);
+  });
+
+  it("counts one attempt per boot", async () => {
+    const attempts = await Effect.runPromise(
+      Effect.gen(function* () {
+        const entry = { threadId: threadId("cut"), turnId: turnId("cut-turn"), now: NOW };
+        for (const bootId of ["boot-1", "boot-1", "boot-2", "boot-3", "boot-3"]) {
+          yield* recordRestartContinuationAttempt({ ...entry, bootId });
+        }
+        const sql = yield* SqlClient.SqlClient;
+        return yield* sql<{
+          attempts: number;
+          last_boot_id: string;
+        }>`SELECT attempts, last_boot_id FROM thread_restart_continuations`;
+      }).pipe(Effect.provide(SqlitePersistenceMemory)),
+    );
+    expect(attempts).toEqual([{ attempts: 3, last_boot_id: "boot-3" }]);
+  });
+
+  it("does not continue when the setting is off or nothing was cut", async () => {
+    const dispatch = () => Effect.die("must not dispatch");
+    for (const input of [
+      {
+        continuations: [{ threadId: threadId("cut"), turnId: turnId("cut-turn") }],
+        continueThreadsAfterRestart: false,
+      },
+      { continuations: [], continueThreadsAfterRestart: true },
+    ]) {
+      await Effect.runPromise(
+        resumeRestartContinuations({
+          ...input,
+          quitResumeRecords: [],
+          bootId: "boot-1",
+          recordedAt: RECORDED_AT,
+        }).pipe(
+          Effect.provideService(OrchestrationEngineService, {
+            getReadModel: () => Effect.die("must not read"),
+            dispatch,
+          } as never),
+          Effect.provideService(SqlClient.SqlClient, {} as never),
+        ),
+      );
+    }
+  });
+
+  it("quit-resume and restart continuation never double-resume", () => {
+    const plan = planRestartContinuationTurns({
+      continuations: [
+        { threadId: threadId("quit"), turnId: turnId("quit-turn") },
+        { threadId: threadId("cut"), turnId: turnId("cut-turn") },
+        { threadId: threadId("cut"), turnId: turnId("cut-turn") },
+      ],
+      quitResumeThreadIds: new Set([threadId("quit")]),
+      bootId: "boot-1",
+      recordedAt: RECORDED_AT,
+      threads: [makeThread("quit"), makeThread("cut")],
+      projects: liveProjects,
+      now: NOW,
+    });
+    expect(plan.skipped).toEqual([]);
+    expect(plan.commands.map((command) => [command.threadId, command.commandId])).toEqual([
+      ["cut", "restart-continuation:boot-1:cut"],
+    ]);
   });
 });
