@@ -35,6 +35,7 @@ import {
   makeFakeWindow,
   threadsOf,
 } from "./storeTestFixtures";
+import { setThreadSeenPublisher } from "./threadVisitedPersistence";
 
 const makeProjectsReadModel = (
   projects: OrchestrationReadModel["projects"],
@@ -1035,8 +1036,7 @@ describe("store facade", () => {
 });
 
 describe("cross-client thread seen signal", () => {
-  it("publishes a local read once and not again when nothing advanced", async () => {
-    const { setThreadSeenPublisher } = await import("./threadVisitedPersistence");
+  it("publishes a local read once and not again when nothing advanced", () => {
     const publish = vi.fn();
     setThreadSeenPublisher(publish);
     useStore.setState(makeState(makeThread({ lastVisitedAt: "2026-12-09T09:00:00.000Z" })));

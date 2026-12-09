@@ -2034,10 +2034,14 @@ describe("AgentGateway", () => {
               >
             ).claudeAgent!;
             assert.property(construction.optionsByModel, model.value);
-            assert.notInclude(
-              construction.optionsByModel[model.value]!.map((rule) => rule.key),
-              "autoCompactWindow",
-            );
+            // MOD-03 gives 200k models auto-compact presets; a 1m window is never advertised.
+            const autoCompact = (
+              construction.optionsByModel[model.value] as Array<{
+                key: string;
+                allowedValues?: ReadonlyArray<unknown>;
+              }>
+            ).find((rule) => rule.key === "autoCompactWindow");
+            assert.notInclude(autoCompact?.allowedValues ?? [], "1m");
             for (const key of ["autoCompactWindow", "contextWindow"]) {
               const response = yield* harness.callTool({
                 token: "token-parent",
