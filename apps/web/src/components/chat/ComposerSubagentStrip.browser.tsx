@@ -38,14 +38,20 @@ const baseItem: ComposerSubagentStripItem = {
   accentColor: "#888",
 };
 
-function Strip({ item }: { item: ComposerSubagentStripItem }) {
+function Strip({
+  item,
+  onOpenThread = () => {},
+}: {
+  item: ComposerSubagentStripItem;
+  onOpenThread?: (threadId: ThreadId) => void;
+}) {
   return (
     <ComposerColumnFrame>
       <ComposerSubagentStrip
         items={[item]}
         compact={false}
         onCompactChange={() => {}}
-        onOpenThread={() => {}}
+        onOpenThread={onOpenThread}
       />
     </ComposerColumnFrame>
   );
@@ -117,6 +123,25 @@ it("does not build tooltip content for streaming updates while closed", async ()
     expect(builder).toHaveBeenLastCalledWith(
       expect.objectContaining({ latestUpdate: "Streaming 20" }),
     );
+  } finally {
+    await screen.unmount();
+  }
+});
+
+it("shows a worker waiting for approval and opens it on click", async () => {
+  const onOpenThread = vi.fn();
+  const screen = await render(
+    <Strip
+      item={{ ...baseItem, statusLabel: "Waiting for approval", isWaitingForApproval: true }}
+      onOpenThread={onOpenThread}
+    />,
+  );
+  try {
+    const row = document.querySelector('[data-testid="composer-subagent-row"]');
+    expect(row?.getAttribute("data-waiting-for-approval")).toBe("true");
+    await expect.element(page.getByText("Waiting for approval")).toBeVisible();
+    await trigger().click();
+    expect(onOpenThread).toHaveBeenCalledWith("child-thread");
   } finally {
     await screen.unmount();
   }

@@ -1116,6 +1116,7 @@
   "orchestraWorker_offDescription": "无执行者：此线程不委派任务",
   "orchestraWorker_change": "更改编排执行者",
   "orchestraWorker_needsFullAccess": "需要完全访问权限",
+  "orchestraWorker_waitingForApproval": "等待批准",
   "orchestraWorker_unavailableInMode": "在此访问模式下不可用",
   "secretRequestFormLabel": "请求的密钥：{{value0}}",
   "secretRequestValue": "密钥值：{{value0}}",

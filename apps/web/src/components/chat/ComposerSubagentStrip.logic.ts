@@ -53,6 +53,9 @@ export interface ComposerSubagentStripItem {
   // sibling from inside a subagent thread).
   isViewed: boolean;
   isBackground: boolean;
+  // An Orchestra worker blocked on an approval only the user can give; the row
+  // says so and opens the worker for the user to answer.
+  isWaitingForApproval?: boolean | undefined;
   accentColor: string;
 }
 
@@ -347,6 +350,7 @@ export function deriveOrchestratorChildStripItems(
 ): ComposerSubagentStripItem[] {
   return threads.map((thread) => {
     const isActive = isThreadActivelyWorking(thread);
+    const isWaitingForApproval = thread.hasPendingApprovals;
     const rawStatus = thread.latestTurn?.state ?? thread.session?.status ?? null;
     const { provider, model } = thread.modelSelection;
     const modelLabel = formatSubagentModelLabel(model);
@@ -369,11 +373,14 @@ export function deriveOrchestratorChildStripItems(
       showProviderIcon: true,
       model: modelLabel,
       effortLabel,
-      statusLabel: humanizeSubagentStatus(rawStatus, isActive) ?? "Idle",
+      statusLabel: isWaitingForApproval
+        ? translate("chat:orchestraWorker_waitingForApproval")
+        : (humanizeSubagentStatus(rawStatus, isActive) ?? "Idle"),
       statusKind: normalizeSubagentStatusKind(rawStatus, isActive),
       isActive,
       isViewed: false,
       isBackground: false,
+      ...(isWaitingForApproval ? { isWaitingForApproval: true } : {}),
       accentColor: "currentColor",
     };
   });

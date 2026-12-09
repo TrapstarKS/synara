@@ -1155,6 +1155,7 @@
   "orchestraWorker_offDescription": "No worker: this thread does not delegate",
   "orchestraWorker_change": "Change Orchestra worker",
   "orchestraWorker_needsFullAccess": "Needs Full access",
+  "orchestraWorker_waitingForApproval": "Waiting for approval",
   "orchestraWorker_unavailableInMode": "Not available in this access mode",
   "secretRequestFormLabel": "Secret requested: {{value0}}",
   "secretRequestValue": "Secret value: {{value0}}",

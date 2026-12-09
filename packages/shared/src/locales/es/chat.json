@@ -1116,6 +1116,7 @@
   "orchestraWorker_offDescription": "Sin trabajador: este hilo no delega",
   "orchestraWorker_change": "Cambiar el trabajador de Orquesta",
   "orchestraWorker_needsFullAccess": "Requiere acceso total",
+  "orchestraWorker_waitingForApproval": "Esperando aprobación",
   "orchestraWorker_unavailableInMode": "No disponible en este modo de acceso",
   "secretRequestFormLabel": "Secreto solicitado: {{value0}}",
   "secretRequestValue": "Valor secreto: {{value0}}",
