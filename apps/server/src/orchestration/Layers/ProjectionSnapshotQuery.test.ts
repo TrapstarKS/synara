@@ -3741,4 +3741,87 @@ projectionSnapshotLayer("ProjectionSnapshotQuery", (it) => {
         yield* sql`DELETE FROM projection_thread_activities WHERE activity_id = 'activity-undecodable'`;
       }),
   );
+
+  it.effect("shell reports waitingOnChildren while a wait is active", () =>
+    Effect.gen(function* () {
+      const snapshotQuery = yield* ProjectionSnapshotQuery;
+      const sql = yield* SqlClient.SqlClient;
+      const at = "2026-12-09T00:00:00.000Z";
+      yield* clearProjection(sql);
+      for (const key of ["hub90-caller", "hub90-a", "hub90-b", "hub90-done", "hub90-idle"]) {
+        yield* seedProjectThread(sql, key);
+      }
+      const pin = (threadId: string, result: unknown) => ({
+        pin: { threadId, runId: `run-${threadId}`, messageId: null },
+        result,
+      });
+      const insertWait = (waitId: string, caller: string, state: string, targets: unknown) =>
+        sql`INSERT INTO agent_gateway_waits
+          (wait_id, caller_thread_id, caller_turn_id, request_json, targets_json,
+            registered_sequence, created_at, state)
+          VALUES (${waitId}, ${caller}, ${`turn-${waitId}`}, '{}', ${JSON.stringify(targets)},
+            1, ${at}, ${state})`;
+      yield* Effect.gen(function* () {
+        yield* insertWait("hub90-wait", "thread-hub90-caller", "waiting", [
+          pin("thread-hub90-a", null),
+          pin("thread-hub90-b", null),
+          pin("thread-hub90-done", { status: "completed" }),
+        ]);
+        // A settled wait never marks its caller.
+        yield* insertWait("hub90-cancelled", "thread-hub90-idle", "cancelled", [
+          pin("thread-hub90-a", null),
+        ]);
+
+        const expectWaiting = (blockedOnChild: string | undefined) =>
+          Effect.gen(function* () {
+            const snapshot = yield* snapshotQuery.getShellSnapshot();
+            const byId = new Map(snapshot.threads.map((thread) => [thread.id, thread]));
+            const caller = byId.get(asThreadId("thread-hub90-caller"));
+            assert.deepEqual(caller?.waitingOnChildren, [
+              asThreadId("thread-hub90-a"),
+              asThreadId("thread-hub90-b"),
+            ]);
+            assert.equal(caller?.blockedOnChild, blockedOnChild);
+            for (const id of ["thread-hub90-idle", "thread-hub90-a"]) {
+              assert.isFalse("waitingOnChildren" in byId.get(asThreadId(id))!);
+              assert.isFalse("blockedOnChild" in byId.get(asThreadId(id))!);
+            }
+            const single = Option.getOrThrow(
+              yield* snapshotQuery.getThreadShellById(asThreadId("thread-hub90-caller")),
+            );
+            const [batched] = yield* snapshotQuery.getThreadShellsByIds([
+              asThreadId("thread-hub90-caller"),
+            ]);
+            for (const shell of [single, batched]) {
+              assert.deepEqual(shell?.waitingOnChildren, caller?.waitingOnChildren);
+              assert.equal(shell?.blockedOnChild, blockedOnChild);
+            }
+          });
+
+        yield* expectWaiting(undefined);
+
+        yield* sql`INSERT INTO projection_pending_interactions (
+            interaction_kind, request_id, thread_id, turn_id, lifecycle_generation, status,
+            decision, response_command_id, response_requested_at, created_at, resolved_at
+          ) VALUES (
+            'approval', 'hub90-approval', 'thread-hub90-b', 'turn-b', NULL, 'pending',
+            NULL, NULL, NULL, ${at}, NULL
+          )`;
+        yield* expectWaiting(asThreadId("thread-hub90-b"));
+
+        yield* sql`UPDATE agent_gateway_waits SET state = 'dispatched' WHERE wait_id = 'hub90-wait'`;
+        const caller = Option.getOrThrow(
+          yield* snapshotQuery.getThreadShellById(asThreadId("thread-hub90-caller")),
+        );
+        assert.isFalse("waitingOnChildren" in caller);
+        assert.isFalse("blockedOnChild" in caller);
+      }).pipe(
+        Effect.ensuring(
+          sql`DELETE FROM agent_gateway_waits WHERE wait_id IN ('hub90-wait', 'hub90-cancelled')`.pipe(
+            Effect.orDie,
+          ),
+        ),
+      );
+    }),
+  );
 });
