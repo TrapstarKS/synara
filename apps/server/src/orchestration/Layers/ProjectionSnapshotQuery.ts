@@ -900,6 +900,9 @@ function toProjectedThreadShellFromStoredSummary(input: {
     archivedAt: threadRow.archivedAt ?? null,
     settledAt: threadRow.settledAt ?? null,
     autoArchiveDisabledAt: threadRow.autoArchiveDisabledAt ?? null,
+    // ORQ-12 adds the columns; until then every read path reports Orchestra off.
+    orchestraWorker: null,
+    orchestraRole: null,
     usageLimitRecoverySource: threadRow.usageLimitRecoverySource ?? null,
     usageLimitRecovery: threadRow.usageLimitRecovery ?? null,
     usageLimitRecoveryCancelledAt: threadRow.usageLimitRecoveryCancelledAt ?? null,
@@ -978,6 +981,9 @@ function toProjectedThread(input: {
     archivedAt: threadRow.archivedAt ?? null,
     settledAt: threadRow.settledAt ?? null,
     autoArchiveDisabledAt: threadRow.autoArchiveDisabledAt ?? null,
+    // ORQ-12 adds the columns; until then every read path reports Orchestra off.
+    orchestraWorker: null,
+    orchestraRole: null,
     usageLimitRecoverySource: threadRow.usageLimitRecoverySource ?? null,
     usageLimitRecovery: threadRow.usageLimitRecovery ?? null,
     usageLimitRecoveryCancelledAt: threadRow.usageLimitRecoveryCancelledAt ?? null,
