@@ -4461,7 +4461,7 @@ it.effect("nudges a silent worker once per stall episode, then holds", () => {
       assert.equal(nudge.dispatchOrigin, "automation");
       assert.equal(
         nudge.message.text,
-        "Automatic check from the coordinator: you have produced no output for 10 minutes. Post a one-line status, then continue or report a blocker.",
+        "Automatic check from Synara's monitor: you have produced no output for 10 minutes. Post a one-line status, then continue or report a blocker.",
       );
     }
     assert.equal(
