@@ -299,6 +299,8 @@ export function makeServerRuntimeServicesLayer(
     Layer.provideMerge(AgentGatewayOperationRepositoryLive),
     Layer.provideMerge(serverSettingsLayer),
     Layer.provideMerge(providerHealthLayer),
+    // Signs the opaque pagination cursors of external tools.
+    Layer.provideMerge(ServerSecretStoreLive),
   );
   // Connectors publish their proxies into the same credential registry the
   // provider adapters read, so new sessions pick them up.

@@ -19,6 +19,8 @@ import { AutomationService } from "../../automation/Services/AutomationService";
 import { OrchestrationCommandReceiptRepository } from "../../persistence/Services/OrchestrationCommandReceipts";
 import { AutomationRepository } from "../../persistence/Services/AutomationRepository";
 import { makeExternalControlTools } from "../controlTools";
+import { loadExternalCursorKey } from "../externalCursor";
+import { ServerSecretStore } from "../../auth/Services/ServerSecretStore";
 
 import { GitCore } from "../../git/Services/GitCore.ts";
 import { ServerConfig } from "../../config.ts";
@@ -195,6 +197,7 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
   const serverConfig = yield* ServerConfig;
   const operationRepository = yield* AgentGatewayOperationRepository;
   const automationService = Option.getOrUndefined(yield* Effect.serviceOption(AutomationService));
+  const secretStore = yield* Effect.serviceOption(ServerSecretStore);
   const commandReceipts = Option.getOrUndefined(
     yield* Effect.serviceOption(OrchestrationCommandReceiptRepository),
   );
@@ -782,6 +785,11 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
               automationRepository.listActiveRunsForDefinition({ automationId }),
           }
         : {}),
+      cursorKey: Option.match(secretStore, {
+        onNone: () => Effect.fail(new Error("Pagination is unavailable on this server.")),
+        onSome: (store) =>
+          loadExternalCursorKey.pipe(Effect.provideService(ServerSecretStore, store)),
+      }),
       resolveTarget: (target, projectId) =>
         Effect.gen(function* () {
           const project = yield* snapshotQuery.getProjectShellById(projectId);
