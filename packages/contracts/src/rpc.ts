@@ -158,6 +158,15 @@ import {
   ExternalMcpRevokeIntegrationInput,
 } from "./externalMcp";
 import {
+  ExternalMcpCreatePushDestinationInput,
+  ExternalMcpListPushDestinationsInput,
+  ExternalMcpPushDeliveryStatus,
+  ExternalMcpPushDestination,
+  ExternalMcpPushDestinationRef,
+  ExternalMcpRemovePushDestinationResult,
+  ExternalMcpRotatePushDestinationSecretInput,
+} from "./externalMcpPush";
+import {
   McpConnector,
   McpConnectorConnectInput,
   McpConnectorConnectResult,
@@ -1587,6 +1596,51 @@ export const WsServerRefreshExternalMcpPairingRpc = Rpc.make(
   },
 );
 
+export const WsServerListExternalMcpPushDestinationsRpc = Rpc.make(
+  WS_METHODS.serverListExternalMcpPushDestinations,
+  {
+    payload: ExternalMcpListPushDestinationsInput,
+    success: Schema.Array(ExternalMcpPushDestination),
+    error: WsRpcError,
+  },
+);
+
+export const WsServerCreateExternalMcpPushDestinationRpc = Rpc.make(
+  WS_METHODS.serverCreateExternalMcpPushDestination,
+  {
+    payload: ExternalMcpCreatePushDestinationInput,
+    success: ExternalMcpPushDestination,
+    error: WsRpcError,
+  },
+);
+
+export const WsServerRotateExternalMcpPushDestinationSecretRpc = Rpc.make(
+  WS_METHODS.serverRotateExternalMcpPushDestinationSecret,
+  {
+    payload: ExternalMcpRotatePushDestinationSecretInput,
+    success: ExternalMcpPushDestination,
+    error: WsRpcError,
+  },
+);
+
+export const WsServerRemoveExternalMcpPushDestinationRpc = Rpc.make(
+  WS_METHODS.serverRemoveExternalMcpPushDestination,
+  {
+    payload: ExternalMcpPushDestinationRef,
+    success: ExternalMcpRemovePushDestinationResult,
+    error: WsRpcError,
+  },
+);
+
+export const WsServerReadExternalMcpPushDeliveryStatusRpc = Rpc.make(
+  WS_METHODS.serverReadExternalMcpPushDeliveryStatus,
+  {
+    payload: ExternalMcpPushDestinationRef,
+    success: ExternalMcpPushDeliveryStatus,
+    error: WsRpcError,
+  },
+);
+
 export const WsServerListMcpConnectorsRpc = Rpc.make(WS_METHODS.serverListMcpConnectors, {
   payload: Schema.Struct({}),
   success: Schema.Array(McpConnector),
@@ -2693,6 +2747,11 @@ const WsServerProviderFeatureRpcGroup = RpcGroup.make(
   WsServerCreateExternalMcpIntegrationRpc,
   WsServerRevokeExternalMcpIntegrationRpc,
   WsServerRefreshExternalMcpPairingRpc,
+  WsServerListExternalMcpPushDestinationsRpc,
+  WsServerCreateExternalMcpPushDestinationRpc,
+  WsServerRotateExternalMcpPushDestinationSecretRpc,
+  WsServerRemoveExternalMcpPushDestinationRpc,
+  WsServerReadExternalMcpPushDeliveryStatusRpc,
   WsServerReadHostedWorkspaceRpc,
   WsServerListMcpConnectorsRpc,
   WsServerListMcpConnectorProposalsRpc,

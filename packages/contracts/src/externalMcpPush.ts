@@ -3,11 +3,16 @@ import { Schema } from "effect";
 import {
   boundedTrimmedNonEmptyString,
   IsoDateTime,
+  NonNegativeInt,
   ProjectId,
   ThreadId,
   TurnId,
 } from "./baseSchemas";
-import { EXTERNAL_MCP_MAX_REQUEST_ID_LENGTH } from "./externalMcp";
+import {
+  EXTERNAL_MCP_MAX_REQUEST_ID_LENGTH,
+  ExternalMcpBotBindingId,
+  ExternalMcpIntegrationId,
+} from "./externalMcp";
 
 // The push envelope is metadata only. It leaves the machine, so it never carries
 // titles, message text, paths, stop reasons or anything else derived from chat
@@ -49,3 +54,95 @@ export const ExternalMcpAckInput = Schema.Struct({
     .check(Schema.isMaxLength(EXTERNAL_MCP_PUSH_MAX_ACK_IDS)),
 }).annotate({ parseOptions: { onExcessProperty: "error" } });
 export type ExternalMcpAckInput = typeof ExternalMcpAckInput.Type;
+
+// Owner-only push destination management (BOT-37). The webhook URL and the signing secret
+// are credentials: they appear only in create/rotate inputs and never in any output.
+export const EXTERNAL_MCP_PUSH_MAX_URL_LENGTH = 2048;
+export const EXTERNAL_MCP_PUSH_MIN_SECRET_LENGTH = 16;
+export const EXTERNAL_MCP_PUSH_MAX_SECRET_LENGTH = 1024;
+export const EXTERNAL_MCP_PUSH_MAX_PROJECT_IDS = 200;
+
+export const ExternalMcpPushDestinationId = boundedTrimmedNonEmptyString(256);
+export type ExternalMcpPushDestinationId = typeof ExternalMcpPushDestinationId.Type;
+
+export const ExternalMcpPushOriginFilter = Schema.Literal("own-threads");
+export type ExternalMcpPushOriginFilter = typeof ExternalMcpPushOriginFilter.Type;
+
+export const ExternalMcpPushDestinationStatus = Schema.Literals(["active", "needs-reconfigure"]);
+export type ExternalMcpPushDestinationStatus = typeof ExternalMcpPushDestinationStatus.Type;
+
+export const ExternalMcpPushDestination = Schema.Struct({
+  destinationId: ExternalMcpPushDestinationId,
+  integrationId: ExternalMcpIntegrationId,
+  projectIds: Schema.Array(ProjectId),
+  originFilter: ExternalMcpPushOriginFilter,
+  status: ExternalMcpPushDestinationStatus,
+  bindingId: Schema.NullOr(ExternalMcpBotBindingId),
+  createdAt: IsoDateTime,
+  updatedAt: IsoDateTime,
+}).annotate({ parseOptions: { onExcessProperty: "error" } });
+export type ExternalMcpPushDestination = typeof ExternalMcpPushDestination.Type;
+
+const PushSigningSecret = Schema.String.check(
+  Schema.isMinLength(EXTERNAL_MCP_PUSH_MIN_SECRET_LENGTH),
+).check(Schema.isMaxLength(EXTERNAL_MCP_PUSH_MAX_SECRET_LENGTH));
+
+export const ExternalMcpListPushDestinationsInput = Schema.Struct({
+  integrationId: Schema.optional(ExternalMcpIntegrationId),
+}).annotate({ parseOptions: { onExcessProperty: "error" } });
+export type ExternalMcpListPushDestinationsInput = typeof ExternalMcpListPushDestinationsInput.Type;
+
+export const ExternalMcpCreatePushDestinationInput = Schema.Struct({
+  integrationId: ExternalMcpIntegrationId,
+  projectIds: Schema.Array(ProjectId)
+    .check(Schema.isMinLength(1))
+    .check(Schema.isMaxLength(EXTERNAL_MCP_PUSH_MAX_PROJECT_IDS)),
+  url: Schema.String.check(Schema.isMinLength(1)).check(
+    Schema.isMaxLength(EXTERNAL_MCP_PUSH_MAX_URL_LENGTH),
+  ),
+  secret: PushSigningSecret,
+  bindingId: Schema.optional(Schema.NullOr(ExternalMcpBotBindingId)),
+}).annotate({ parseOptions: { onExcessProperty: "error" } });
+export type ExternalMcpCreatePushDestinationInput =
+  typeof ExternalMcpCreatePushDestinationInput.Type;
+
+export const ExternalMcpRotatePushDestinationSecretInput = Schema.Struct({
+  destinationId: ExternalMcpPushDestinationId,
+  secret: PushSigningSecret,
+}).annotate({ parseOptions: { onExcessProperty: "error" } });
+export type ExternalMcpRotatePushDestinationSecretInput =
+  typeof ExternalMcpRotatePushDestinationSecretInput.Type;
+
+export const ExternalMcpPushDestinationRef = Schema.Struct({
+  destinationId: ExternalMcpPushDestinationId,
+}).annotate({ parseOptions: { onExcessProperty: "error" } });
+export type ExternalMcpPushDestinationRef = typeof ExternalMcpPushDestinationRef.Type;
+
+export const ExternalMcpRemovePushDestinationResult = Schema.Struct({
+  removed: Schema.Boolean,
+});
+export type ExternalMcpRemovePushDestinationResult =
+  typeof ExternalMcpRemovePushDestinationResult.Type;
+
+/** Outbox rows of one destination, by state. Counts only; never envelopes. */
+export const ExternalMcpPushDeliveryCounts = Schema.Struct({
+  pending: NonNegativeInt,
+  sending: NonNegativeInt,
+  received: NonNegativeInt,
+  done: NonNegativeInt,
+  failed: NonNegativeInt,
+  canceled: NonNegativeInt,
+  expired: NonNegativeInt,
+});
+export type ExternalMcpPushDeliveryCounts = typeof ExternalMcpPushDeliveryCounts.Type;
+
+export const ExternalMcpPushDeliveryStatus = Schema.Struct({
+  destinationId: ExternalMcpPushDestinationId,
+  status: ExternalMcpPushDestinationStatus,
+  counts: ExternalMcpPushDeliveryCounts,
+  /** Latest time a row reached `received` or `done`. */
+  lastDeliveredAt: Schema.NullOr(IsoDateTime),
+  /** Creation time of the oldest `pending` row. */
+  oldestPendingAt: Schema.NullOr(IsoDateTime),
+});
+export type ExternalMcpPushDeliveryStatus = typeof ExternalMcpPushDeliveryStatus.Type;

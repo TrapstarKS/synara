@@ -284,6 +284,12 @@ import {
   ExternalMcpRevokeIntegrationInput,
 } from "./externalMcp";
 import {
+  ExternalMcpCreatePushDestinationInput,
+  ExternalMcpListPushDestinationsInput,
+  ExternalMcpPushDestinationRef,
+  ExternalMcpRotatePushDestinationSecretInput,
+} from "./externalMcpPush";
+import {
   McpConnectorConnectInput,
   McpConnectorDisconnectInput,
   McpConnectorResolveProposalInput,
@@ -428,6 +434,11 @@ export const WS_METHODS = {
   serverCreateExternalMcpIntegration: "server.createExternalMcpIntegration",
   serverRevokeExternalMcpIntegration: "server.revokeExternalMcpIntegration",
   serverRefreshExternalMcpPairing: "server.refreshExternalMcpPairing",
+  serverListExternalMcpPushDestinations: "server.listExternalMcpPushDestinations",
+  serverCreateExternalMcpPushDestination: "server.createExternalMcpPushDestination",
+  serverRotateExternalMcpPushDestinationSecret: "server.rotateExternalMcpPushDestinationSecret",
+  serverRemoveExternalMcpPushDestination: "server.removeExternalMcpPushDestination",
+  serverReadExternalMcpPushDeliveryStatus: "server.readExternalMcpPushDeliveryStatus",
   serverReadHostedWorkspace: "server.readHostedWorkspace",
   serverListMcpConnectors: "server.listMcpConnectors",
   serverListMcpConnectorProposals: "server.listMcpConnectorProposals",
@@ -799,6 +810,20 @@ const WebSocketRequestBody = Schema.Union([
   tagRequestBody(WS_METHODS.serverCreateExternalMcpIntegration, ExternalMcpCreateIntegrationInput),
   tagRequestBody(WS_METHODS.serverRevokeExternalMcpIntegration, ExternalMcpRevokeIntegrationInput),
   tagRequestBody(WS_METHODS.serverRefreshExternalMcpPairing, ExternalMcpRefreshPairingInput),
+  tagRequestBody(
+    WS_METHODS.serverListExternalMcpPushDestinations,
+    ExternalMcpListPushDestinationsInput,
+  ),
+  tagRequestBody(
+    WS_METHODS.serverCreateExternalMcpPushDestination,
+    ExternalMcpCreatePushDestinationInput,
+  ),
+  tagRequestBody(
+    WS_METHODS.serverRotateExternalMcpPushDestinationSecret,
+    ExternalMcpRotatePushDestinationSecretInput,
+  ),
+  tagRequestBody(WS_METHODS.serverRemoveExternalMcpPushDestination, ExternalMcpPushDestinationRef),
+  tagRequestBody(WS_METHODS.serverReadExternalMcpPushDeliveryStatus, ExternalMcpPushDestinationRef),
   tagRequestBody(WS_METHODS.serverListMcpConnectors, Schema.Struct({})),
   tagRequestBody(WS_METHODS.serverListMcpConnectorProposals, Schema.Struct({})),
   tagRequestBody(WS_METHODS.serverResolveMcpConnectorProposal, McpConnectorResolveProposalInput),

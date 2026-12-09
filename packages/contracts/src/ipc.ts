@@ -76,6 +76,15 @@ import type {
   ExternalMcpRevokeIntegrationInput,
 } from "./externalMcp";
 import type {
+  ExternalMcpCreatePushDestinationInput,
+  ExternalMcpListPushDestinationsInput,
+  ExternalMcpPushDeliveryStatus,
+  ExternalMcpPushDestination,
+  ExternalMcpPushDestinationRef,
+  ExternalMcpRemovePushDestinationResult,
+  ExternalMcpRotatePushDestinationSecretInput,
+} from "./externalMcpPush";
+import type {
   McpConnector,
   McpConnectorConnectInput,
   McpConnectorConnectResult,
@@ -1607,6 +1616,22 @@ export interface NativeApi {
     refreshExternalMcpPairing: (
       input: ExternalMcpRefreshPairingInput,
     ) => Promise<ExternalMcpCreateIntegrationResult>;
+    /** Owner-only (BOT-37). Outputs never carry the webhook URL or the signing secret. */
+    listExternalMcpPushDestinations: (
+      input?: ExternalMcpListPushDestinationsInput,
+    ) => Promise<ReadonlyArray<ExternalMcpPushDestination>>;
+    createExternalMcpPushDestination: (
+      input: ExternalMcpCreatePushDestinationInput,
+    ) => Promise<ExternalMcpPushDestination>;
+    rotateExternalMcpPushDestinationSecret: (
+      input: ExternalMcpRotatePushDestinationSecretInput,
+    ) => Promise<ExternalMcpPushDestination>;
+    removeExternalMcpPushDestination: (
+      input: ExternalMcpPushDestinationRef,
+    ) => Promise<ExternalMcpRemovePushDestinationResult>;
+    readExternalMcpPushDeliveryStatus: (
+      input: ExternalMcpPushDestinationRef,
+    ) => Promise<ExternalMcpPushDeliveryStatus>;
     readHostedWorkspace: (input: HostedWorkspaceReadInput) => Promise<HostedWorkspaceOverview>;
     listMcpConnectors: () => Promise<ReadonlyArray<McpConnector>>;
     listMcpConnectorProposals: () => Promise<ReadonlyArray<McpConnectorProposal>>;
