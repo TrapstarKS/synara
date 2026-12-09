@@ -59,6 +59,8 @@ const reloadSafeMethods = new Set<string>([
   WS_METHODS.serverGetEnvironment,
   WS_METHODS.serverGetSettings,
   WS_METHODS.serverListExternalMcpIntegrations,
+  WS_METHODS.serverListExternalMcpPushDestinations,
+  WS_METHODS.serverReadExternalMcpPushDeliveryStatus,
   WS_METHODS.serverListWorktrees,
   WS_METHODS.serverGetStorageUsage,
   WS_METHODS.serverListLocalServers,

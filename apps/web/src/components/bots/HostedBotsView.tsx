@@ -13,6 +13,7 @@ import { HostedBotsAgentDetail } from "./HostedBotsAgentDetail";
 import { HostedBotsAgents, HostedBotsChannels } from "./HostedBotsAgents";
 import { HostedBotsBoard } from "./HostedBotsBoard";
 import { HostedBotsProjectLinks } from "./HostedBotsProjectLinks";
+import { HostedBotsDestinations } from "./HostedBotsDestinations";
 import { useHostedBotsConnector } from "./useHostedBotsConnector";
 import { useHostedBotsSelectedAgent } from "./useHostedBotsSelectedAgent";
 
@@ -45,12 +46,14 @@ export function HostedBotsView() {
           {pane === "settings" ? (
             <BotsDashboard />
           ) : (
-            <div className="mx-auto w-full max-w-5xl p-4 sm:p-6">
+            <div className="mx-auto flex w-full max-w-5xl flex-col gap-5 p-4 sm:p-6">
               <HostedBotsOverviewPane
                 connectorId={connectorId}
                 connectorsPending={connectorsPending}
                 onOpenSettings={() => setPane("settings")}
               />
+              {/* BOT-67: push destinations are local server state, independent of the connector. */}
+              <HostedBotsDestinations />
             </div>
           )}
         </main>

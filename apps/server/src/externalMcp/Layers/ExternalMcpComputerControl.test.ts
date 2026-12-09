@@ -259,6 +259,8 @@ describe("external MCP computer control scope", () => {
     );
     const serviceLayer = ExternalMcpServiceLive.pipe(
       Layer.provideMerge(repositoryLayer),
+      // No push destinations exist here; the revocation cascade only needs `remove`.
+      Layer.provide(Layer.succeed(ServerSecretStore, { remove: () => Effect.void } as never)),
       Layer.provide(snapshotLayer),
       Layer.provide(configLayer),
       Layer.provide(providerDiscoveryLayer),

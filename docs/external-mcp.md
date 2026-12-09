@@ -173,6 +173,13 @@ The advertised catalog is filtered by the integration's granted scopes. It expos
 - `synara_cancel_automation` — pause a schedule without interrupting its active run.
 - `synara_delete_automation` — archive a schedule while retaining its run history.
 - `synara_cancel_automation_run` — stop a permitted run without deleting its history.
+- `synara_thread_digest` — a short, bounded digest of one permitted thread (`tasks:read`).
+- `synara_read_thread_activity` — page one permitted thread's activity summaries (`activity:read`).
+- `synara_changes_since` — replay metadata-only changes in permitted projects after a cursor
+  (`changes:read`). Always pass `nextCursor` back with the same `kinds`; `resetRequired: true`
+  means retention purged events after the cursor, so reconcile from current state.
+- `synara_ack_events` — acknowledge handled `synara.event.v1` push deliveries by `deliveryId`
+  (`events:ack`). Idempotent; IDs of other integrations count as `unknown`.
 
 Creation requires an explicit `projectId`, `provider`, `model`, `prompt`, and stable `requestId`.
 The default environment is a managed worktree and the default runtime is approval-required. Local
@@ -182,6 +189,10 @@ checkout execution and full-access execution are independent, explicit scopes.
 
 - `/mcp/external` is available only while Synara itself is loopback-only. Configuring remote or
   published access disables the external endpoint instead of exposing it remotely.
+- Push deliveries (`synara.event.v1`) follow the same gate: the consumer and sender run only on a
+  loopback-only server without a public URL, and the consumer runs only while at least one push
+  destination exists. With a public URL nothing is enqueued. Stopping Synara leaves in-flight
+  deliveries to the lease reclaim at the next start; they are never marked failed.
 - External credentials have the fixed `synara.external-mcp` audience. They are opaque, expiring,
   revocable, stored as SHA-256 hashes in the server database, and cannot authenticate browser,
   WebSocket, server-token, or internal provider-session paths.

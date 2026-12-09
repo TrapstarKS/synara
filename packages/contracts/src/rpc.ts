@@ -188,6 +188,15 @@ import {
   ExternalMcpUpsertBotBindingInput,
 } from "./externalMcp";
 import {
+  ExternalMcpCreatePushDestinationInput,
+  ExternalMcpListPushDestinationsInput,
+  ExternalMcpPushDeliveryStatus,
+  ExternalMcpPushDestination,
+  ExternalMcpPushDestinationRef,
+  ExternalMcpRemovePushDestinationResult,
+  ExternalMcpRotatePushDestinationSecretInput,
+} from "./externalMcpPush";
+import {
   McpConnector,
   McpConnectorConnectInput,
   McpConnectorConnectResult,
@@ -1647,11 +1656,29 @@ export const WsServerListExternalMcpBotBindingsRpc = Rpc.make(
   },
 );
 
+export const WsServerListExternalMcpPushDestinationsRpc = Rpc.make(
+  WS_METHODS.serverListExternalMcpPushDestinations,
+  {
+    payload: ExternalMcpListPushDestinationsInput,
+    success: Schema.Array(ExternalMcpPushDestination),
+    error: WsRpcError,
+  },
+);
+
 export const WsServerUpsertExternalMcpBotBindingRpc = Rpc.make(
   WS_METHODS.serverUpsertExternalMcpBotBinding,
   {
     payload: ExternalMcpUpsertBotBindingInput,
     success: ExternalMcpBotBinding,
+    error: WsRpcError,
+  },
+);
+
+export const WsServerCreateExternalMcpPushDestinationRpc = Rpc.make(
+  WS_METHODS.serverCreateExternalMcpPushDestination,
+  {
+    payload: ExternalMcpCreatePushDestinationInput,
+    success: ExternalMcpPushDestination,
     error: WsRpcError,
   },
 );
@@ -1665,11 +1692,29 @@ export const WsServerRemoveExternalMcpBotBindingRpc = Rpc.make(
   },
 );
 
+export const WsServerRotateExternalMcpPushDestinationSecretRpc = Rpc.make(
+  WS_METHODS.serverRotateExternalMcpPushDestinationSecret,
+  {
+    payload: ExternalMcpRotatePushDestinationSecretInput,
+    success: ExternalMcpPushDestination,
+    error: WsRpcError,
+  },
+);
+
 export const WsServerSetExternalMcpCallerIdentityRpc = Rpc.make(
   WS_METHODS.serverSetExternalMcpCallerIdentity,
   {
     payload: ExternalMcpSetCallerIdentityInput,
     success: ExternalMcpSetCallerIdentityResult,
+    error: WsRpcError,
+  },
+);
+
+export const WsServerRemoveExternalMcpPushDestinationRpc = Rpc.make(
+  WS_METHODS.serverRemoveExternalMcpPushDestination,
+  {
+    payload: ExternalMcpPushDestinationRef,
+    success: ExternalMcpRemovePushDestinationResult,
     error: WsRpcError,
   },
 );
@@ -1688,6 +1733,15 @@ export const WsServerDisableExternalMcpCallerIdentityRpc = Rpc.make(
   {
     payload: ExternalMcpDisableCallerIdentityInput,
     success: ExternalMcpDisableCallerIdentityResult,
+    error: WsRpcError,
+  },
+);
+
+export const WsServerReadExternalMcpPushDeliveryStatusRpc = Rpc.make(
+  WS_METHODS.serverReadExternalMcpPushDeliveryStatus,
+  {
+    payload: ExternalMcpPushDestinationRef,
+    success: ExternalMcpPushDeliveryStatus,
     error: WsRpcError,
   },
 );
@@ -2896,6 +2950,11 @@ const WsServerProviderFeatureRpcGroup = RpcGroup.make(
   WsServerSetExternalMcpCallerIdentityRpc,
   WsServerRotateExternalMcpCallerSecretRpc,
   WsServerDisableExternalMcpCallerIdentityRpc,
+  WsServerListExternalMcpPushDestinationsRpc,
+  WsServerCreateExternalMcpPushDestinationRpc,
+  WsServerRotateExternalMcpPushDestinationSecretRpc,
+  WsServerRemoveExternalMcpPushDestinationRpc,
+  WsServerReadExternalMcpPushDeliveryStatusRpc,
   WsServerReadHostedWorkspaceRpc,
   WsServerReadHostedBotsRpc,
   WsServerListMcpConnectorsRpc,

@@ -12,11 +12,11 @@ import { extractBearerToken } from "../agentGateway/bearerToken.ts";
 import { makeEffectAuthRequest } from "../auth/effectHttp.ts";
 import { ServerAuth } from "../auth/Services/ServerAuth.ts";
 import { ServerConfig } from "../config.ts";
-import { isLoopbackHost } from "../startupAccess.ts";
 import { shouldRejectAuthMutationOrigin } from "../trustedOrigins.ts";
 import { ExternalMcpGateway } from "./Services/ExternalMcpGateway.ts";
 import { ExternalMcpService } from "./Services/ExternalMcpService.ts";
 import { verifyExternalMcpTransportCredential } from "./credentialVerification.ts";
+import { isExternalInboundEnabled } from "./inboundGate.ts";
 import { makeExternalMcpExecutionAdmission } from "./executionAdmission.ts";
 import {
   computeExternalMcpRuntimeProof,
@@ -91,8 +91,7 @@ const decodeRuntimeChallenge = Schema.decodeUnknownEffect(
 );
 
 const localExternalMcpEnabled = Effect.gen(function* () {
-  const config = yield* ServerConfig;
-  return isLoopbackHost(config.host) && config.publicUrl === undefined;
+  return isExternalInboundEnabled(yield* ServerConfig);
 });
 
 const disabledResponse = () =>

@@ -259,7 +259,7 @@ import { UsageAnalyticsQuery } from "./usageAnalyticsStats";
 import { ThreadSearchQuery } from "./threadSearch";
 import { redactSensitiveProcessArgs } from "./processArgumentRedaction";
 import { ServerEnvironment } from "./environment/Services/ServerEnvironment";
-import { ExternalMcpService } from "./externalMcp/Services/ExternalMcpService";
+import { ExternalMcpError, ExternalMcpService } from "./externalMcp/Services/ExternalMcpService";
 import {
   McpConnectorError,
   type McpConnectorsShape,
@@ -313,6 +313,9 @@ import {
 import { makeExternalMcpBotRpcHandlers } from "./wsExternalMcpBotRpc";
 import { makeAccountRpcHandlers } from "./wsAccountRpc";
 import { makeHostsRpcHandlers } from "./wsHostsRpc";
+import { makeExternalMcpPushRpcHandlers } from "./wsExternalMcpPushRpc";
+import { PushDestinations } from "./externalMcp/push/destinations";
+import { PushOutbox } from "./externalMcp/push/pushOutbox";
 import { companionDirectory, makeCompanionAdmin, makePeersRpcHandlers } from "./wsPeersRpc";
 import {
   RemoteSessionRegistryService,
@@ -1864,6 +1867,28 @@ const makeWsRpcHandlersLayer = () =>
       const externalMcpBotRpcHandlers = makeExternalMcpBotRpcHandlers({
         externalMcp,
         requireOwner,
+      });
+      // Push destinations (BOT-37): owner-only, loopback-only. Optional so harnesses that build
+      // the WS layer without the push services refuse these methods instead of failing to build.
+      const pushDestinations = Option.getOrUndefined(yield* Effect.serviceOption(PushDestinations));
+      const pushOutbox = Option.getOrUndefined(yield* Effect.serviceOption(PushOutbox));
+      const pushUnavailable = Effect.fail(
+        new ExternalMcpError({
+          code: "push_unavailable",
+          message: "Push destinations are unavailable on this server.",
+          status: 500,
+        }),
+      );
+      const externalMcpPushRpcHandlers = makeExternalMcpPushRpcHandlers({
+        destinations: pushDestinations ?? {
+          create: () => pushUnavailable,
+          list: () => pushUnavailable,
+          get: () => pushUnavailable,
+          rotateSecret: () => pushUnavailable,
+          remove: () => pushUnavailable,
+        },
+        outbox: pushOutbox ?? { deliveryStats: () => pushUnavailable },
+        loopbackOnly: isLoopbackHost(config.host) && config.publicUrl === undefined,
       });
       // Connectors: available in Stable and Beta. Sign-in redirects to this
       // machine's loopback port, so only a loopback-only instance can finish it.
@@ -3620,6 +3645,7 @@ const makeWsRpcHandlersLayer = () =>
           rpcEffect(providerService.addMcpServer(input), "Failed to add MCP server"),
         ...accountRpcHandlers,
         ...hostsRpcHandlers,
+        ...externalMcpPushRpcHandlers,
         ...secretRequestRpcHandlers,
         ...makePeersRpcHandlers({
           admin: makeCompanionAdmin(companionDirectory(SERVER_DESKTOP_FLAVOR, config.baseDir)),

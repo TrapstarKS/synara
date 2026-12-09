@@ -17,6 +17,7 @@ import { AutomationService } from "../../automation/Services/AutomationService";
 import { OrchestrationCommandReceiptRepository } from "../../persistence/Services/OrchestrationCommandReceipts";
 import { AutomationRepository } from "../../persistence/Services/AutomationRepository";
 import { makeExternalControlTools } from "../controlTools";
+import { PushOutbox } from "../push/pushOutbox";
 import { makeReadTaskArtifactTool, makeTaskArtifactsTool } from "../taskArtifacts";
 import { ManagedAttachmentRepository } from "../../persistence/Services/ManagedAttachments";
 import { loadExternalCursorKey } from "../externalCursor";
@@ -184,6 +185,7 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
   const orchestrationEvents = yield* OrchestrationEventStore;
   const mindService = Option.getOrUndefined(yield* Effect.serviceOption(MindService));
   const automationService = Option.getOrUndefined(yield* Effect.serviceOption(AutomationService));
+  const pushOutbox = Option.getOrUndefined(yield* Effect.serviceOption(PushOutbox));
   const secretStore = yield* Effect.serviceOption(ServerSecretStore);
   const commandReceipts = Option.getOrUndefined(
     yield* Effect.serviceOption(OrchestrationCommandReceiptRepository),
@@ -774,6 +776,7 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
       engine: orchestrationEngine,
       receipts: commandReceipts,
       automations: automationService,
+      ...(pushOutbox ? { pushOutbox } : {}),
       ...(automationRepository
         ? {
             activeAutomationRuns: (automationId) =>

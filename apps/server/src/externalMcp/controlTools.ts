@@ -6,6 +6,7 @@ import {
   AutomationRunId,
   AutomationUpdateInput,
   CommandId,
+  ExternalMcpAckInput,
   EXTERNAL_ACTIVITY_MAX_SUMMARY_CHARS,
   ExternalChangesSinceInput,
   ExternalThreadActivityInput,
@@ -49,6 +50,7 @@ import {
   WRITE_TOOL_ANNOTATIONS,
   type McpToolEntry,
 } from "../agentGateway/toolRuntime";
+import type { PushOutboxShape } from "./push/pushOutbox";
 import type {
   ExternalMcpServiceShape,
   ExternalMcpVerifiedClient,
@@ -72,6 +74,8 @@ interface Dependencies {
   readonly activeAutomationRuns?: (
     automationId: AutomationId,
   ) => Effect.Effect<ReadonlyArray<AutomationRun>, unknown>;
+  /** Provided by the server (BOT-49); when absent (tests), ack reports service_unavailable. */
+  readonly pushOutbox?: Pick<PushOutboxShape, "ackDeliveries">;
   readonly resolveTarget: (
     target: ModelSelection,
     projectId: ProjectId,
@@ -702,6 +706,28 @@ export function makeExternalControlTools(
           yield* context.assertActive();
           return { run: safeRun((yield* service.cancelRun({ runId: input.runId })).run) };
         }),
+    ),
+    tool(
+      "synara_ack_events",
+      "Acknowledge push deliveries (synara.event.v1) this integration has handled, by deliveryId (at most 100). Idempotent: repeating an ack changes nothing. Returns counts {acked, alreadyDone, unknown}; IDs not delivered to this integration count as unknown.",
+      "events:ack",
+      ExternalMcpAckInput,
+      true,
+      (input, context) =>
+        Effect.gen(function* () {
+          if (!deps.pushOutbox)
+            return yield* Effect.fail(
+              new GatewayToolError(
+                "service_unavailable",
+                "Push deliveries are unavailable on this Synara server.",
+              ),
+            );
+          return yield* deps.pushOutbox.ackDeliveries({
+            integrationId: context.client.integration.integrationId,
+            deliveryIds: input.deliveryIds,
+          });
+        }),
+      true,
     ),
     tool(
       "synara_read_thread_activity",

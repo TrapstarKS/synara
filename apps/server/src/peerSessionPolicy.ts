@@ -99,6 +99,12 @@ export const PEER_WS_METHOD_ACCESS = {
   serverSetExternalMcpCallerIdentity: "deny",
   serverRotateExternalMcpCallerSecret: "deny",
   serverDisableExternalMcpCallerIdentity: "deny",
+  // BOT-37: push destinations are owner-only (URL and secret never leave the owner).
+  serverListExternalMcpPushDestinations: "deny",
+  serverCreateExternalMcpPushDestination: "deny",
+  serverRotateExternalMcpPushDestinationSecret: "deny",
+  serverRemoveExternalMcpPushDestination: "deny",
+  serverReadExternalMcpPushDeliveryStatus: "deny",
   serverReadHostedWorkspace: "deny",
   // BOT-50: same guard as serverReadHostedWorkspace (owner-only hosted workspace reads).
   serverReadHostedBots: "deny",

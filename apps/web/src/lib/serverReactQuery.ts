@@ -825,3 +825,39 @@ export const hostedBotsQueryOptions = {
       ...HOSTED_BOTS_QUERY_DEFAULTS,
     }),
 };
+
+/**
+ * Push destinations for bot events (BOT-37 RPCs, BOT-67 UI). Responses never carry the
+ * webhook URL or the signing secret. The integrations key matches the one the Settings
+ * panel uses, so both views share one cache entry.
+ */
+export const externalMcpPushQueryKeys = {
+  all: ["server", "externalMcpPush"] as const,
+  destinations: () => ["server", "externalMcpPush", "destinations"] as const,
+  deliveryStatus: (destinationId: string) =>
+    ["server", "externalMcpPush", "deliveryStatus", destinationId] as const,
+  integrations: () => ["server", "externalMcpIntegrations"] as const,
+};
+
+const EXTERNAL_MCP_PUSH_STALE_TIME_MS = 10_000;
+
+export const externalMcpPushQueryOptions = {
+  destinations: () =>
+    queryOptions({
+      queryKey: externalMcpPushQueryKeys.destinations(),
+      queryFn: () => ensureNativeApi().server.listExternalMcpPushDestinations({}),
+      staleTime: EXTERNAL_MCP_PUSH_STALE_TIME_MS,
+    }),
+  deliveryStatus: (destinationId: string) =>
+    queryOptions({
+      queryKey: externalMcpPushQueryKeys.deliveryStatus(destinationId),
+      queryFn: () => ensureNativeApi().server.readExternalMcpPushDeliveryStatus({ destinationId }),
+      staleTime: EXTERNAL_MCP_PUSH_STALE_TIME_MS,
+    }),
+  integrations: () =>
+    queryOptions({
+      queryKey: externalMcpPushQueryKeys.integrations(),
+      queryFn: () => ensureNativeApi().server.listExternalMcpIntegrations(),
+      staleTime: EXTERNAL_MCP_PUSH_STALE_TIME_MS,
+    }),
+};

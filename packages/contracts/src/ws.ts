@@ -308,6 +308,12 @@ import {
   ExternalMcpUpsertBotBindingInput,
 } from "./externalMcp";
 import {
+  ExternalMcpCreatePushDestinationInput,
+  ExternalMcpListPushDestinationsInput,
+  ExternalMcpPushDestinationRef,
+  ExternalMcpRotatePushDestinationSecretInput,
+} from "./externalMcpPush";
+import {
   McpConnectorConnectInput,
   McpConnectorDisconnectInput,
   McpConnectorResolveProposalInput,
@@ -508,6 +514,11 @@ export const WS_METHODS = {
   serverSetExternalMcpCallerIdentity: "server.setExternalMcpCallerIdentity",
   serverRotateExternalMcpCallerSecret: "server.rotateExternalMcpCallerSecret",
   serverDisableExternalMcpCallerIdentity: "server.disableExternalMcpCallerIdentity",
+  serverListExternalMcpPushDestinations: "server.listExternalMcpPushDestinations",
+  serverCreateExternalMcpPushDestination: "server.createExternalMcpPushDestination",
+  serverRotateExternalMcpPushDestinationSecret: "server.rotateExternalMcpPushDestinationSecret",
+  serverRemoveExternalMcpPushDestination: "server.removeExternalMcpPushDestination",
+  serverReadExternalMcpPushDeliveryStatus: "server.readExternalMcpPushDeliveryStatus",
   serverReadHostedWorkspace: "server.readHostedWorkspace",
   serverReadHostedBots: "server.readHostedBots",
   serverListMcpConnectors: "server.listMcpConnectors",
@@ -911,6 +922,20 @@ const WebSocketRequestBody = Schema.Union([
     WS_METHODS.serverDisableExternalMcpCallerIdentity,
     ExternalMcpDisableCallerIdentityInput,
   ),
+  tagRequestBody(
+    WS_METHODS.serverListExternalMcpPushDestinations,
+    ExternalMcpListPushDestinationsInput,
+  ),
+  tagRequestBody(
+    WS_METHODS.serverCreateExternalMcpPushDestination,
+    ExternalMcpCreatePushDestinationInput,
+  ),
+  tagRequestBody(
+    WS_METHODS.serverRotateExternalMcpPushDestinationSecret,
+    ExternalMcpRotatePushDestinationSecretInput,
+  ),
+  tagRequestBody(WS_METHODS.serverRemoveExternalMcpPushDestination, ExternalMcpPushDestinationRef),
+  tagRequestBody(WS_METHODS.serverReadExternalMcpPushDeliveryStatus, ExternalMcpPushDestinationRef),
   tagRequestBody(WS_METHODS.serverListMcpConnectors, Schema.Struct({})),
   tagRequestBody(WS_METHODS.serverListMcpConnectorProposals, Schema.Struct({})),
   tagRequestBody(WS_METHODS.serverResolveMcpConnectorProposal, McpConnectorResolveProposalInput),

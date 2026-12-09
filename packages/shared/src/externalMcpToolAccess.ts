@@ -14,7 +14,7 @@ export interface ExternalMcpToolPolicy {
 }
 
 /** Bump whenever an entry's access or capability changes. */
-export const EXTERNAL_MCP_TOOL_POLICY_VERSION = 1;
+export const EXTERNAL_MCP_TOOL_POLICY_VERSION = 2;
 
 export const EXTERNAL_MCP_TOOL_ACCESS = {
   synara_overview: { access: "read", capability: "projects:read" },
@@ -39,6 +39,7 @@ export const EXTERNAL_MCP_TOOL_ACCESS = {
   synara_delete_automation: { access: "approval", capability: "automations:write" },
   synara_cancel_automation: { access: "approval", capability: "automations:write" },
   synara_cancel_automation_run: { access: "approval", capability: "automations:write" },
+  synara_ack_events: { access: "write", capability: "events:ack" },
 } as const satisfies Readonly<Record<string, ExternalMcpToolPolicy>>;
 
 export type ExternalMcpToolName = keyof typeof EXTERNAL_MCP_TOOL_ACCESS;
