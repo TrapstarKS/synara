@@ -17,7 +17,13 @@ import { Effect, Layer, Option, Schema } from "effect";
 import { AutomationService } from "../../automation/Services/AutomationService";
 import { OrchestrationCommandReceiptRepository } from "../../persistence/Services/OrchestrationCommandReceipts";
 import { AutomationRepository } from "../../persistence/Services/AutomationRepository";
-import { assertBotWriteGrant, botWriteDeniedAuditDetail } from "../botGrants";
+import {
+  assertBotWriteGrant,
+  authorizeWriteIntent,
+  botWriteDeniedAuditDetail,
+  EXTERNAL_PUBLISH_INTENT_DESCRIPTION,
+  externalWriteText,
+} from "../botGrants";
 import { makeExternalControlTools } from "../controlTools";
 import { makeReadTaskArtifactTool, makeTaskArtifactsTool } from "../taskArtifacts";
 import { ManagedAttachmentRepository } from "../../persistence/Services/ManagedAttachments";
@@ -504,6 +510,11 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
             description:
               'Give the created task the computer-control tool family (observe, click, type, menus, clipboard). Requires the "computer:control" integration scope; every computer action still goes through operator approval.',
           },
+          intent: {
+            type: "string",
+            enum: ["publish-live"],
+            description: EXTERNAL_PUBLISH_INTENT_DESCRIPTION,
+          },
         },
         required: ["requestId", "projectId", "provider", "model", "prompt"],
         additionalProperties: false,
@@ -523,6 +534,18 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
         );
         yield* externalMcp.assertProject(context.client, input.projectId);
         yield* assertBotWriteGrant(context, "tasks", input.projectId);
+        const publish = yield* authorizeWriteIntent(context, input.intent, input.projectId);
+        // A replay keeps the first call's time so the prompt, and the creation fingerprint, match.
+        const authorizedAt =
+          publish === null
+            ? ""
+            : ((yield* externalRepository
+                .getOperationByRequest({
+                  integrationId: context.client.integration.integrationId,
+                  requestId: input.requestId,
+                })
+                .pipe(Effect.orElseSucceed(() => null)))?.createdAt ?? new Date().toISOString());
+        const prompt = externalWriteText(input.prompt, publish, authorizedAt);
         if (input.environment === "local" && !context.client.capabilities.has("runtime:local")) {
           return yield* Effect.fail(
             new GatewayToolError(
@@ -559,7 +582,7 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
             threads: [
               {
                 projectId: input.projectId,
-                prompt: input.prompt,
+                prompt,
                 ...(input.title ? { title: input.title } : {}),
                 target: {
                   provider: input.provider,

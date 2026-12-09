@@ -1074,7 +1074,7 @@ describe("external MCP gateway caller identity (BOT-95)", () => {
 
   const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
   let jtiCounter = 0;
-  const callerMeta = (secret: string, agent: string) => {
+  const callerMeta = (secret: string, agent: string, user?: string) => {
     const iat = Math.floor(Date.now() / 1000);
     jtiCounter += 1;
     const unsigned = `${encode({ alg: "HS256", typ: "JWT" })}.${encode({
@@ -1086,6 +1086,7 @@ describe("external MCP gateway caller identity (BOT-95)", () => {
       iat,
       exp: iat + 60,
       jti: `caller-e2e-${jtiCounter}`,
+      ...(user ? { user } : {}),
       channel: "extra-claim-is-ignored",
     })}`;
     const signature = createHmac("sha256", Buffer.from(secret, "utf8"))
@@ -1396,6 +1397,132 @@ describe("external MCP gateway caller identity (BOT-95)", () => {
         expect(denials.map((row) => row.callerAgentId).toSorted()).toEqual([
           ...Array.from({ length: 4 }, () => "agent-bcb"),
           ...Array.from({ length: 4 }, () => "agent-radar"),
+        ]);
+      }).pipe(Effect.provide(makeLayer())),
+    );
+  });
+
+  it("gates publish-live on the verified requester's allowlist (BOT-116)", async () => {
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const service = yield* ExternalMcpService;
+        const gateway = yield* ExternalMcpGateway;
+        const sql = yield* SqlClient.SqlClient;
+        for (const project of projects) {
+          yield* sql`
+            INSERT INTO projection_projects (
+              project_id, title, workspace_root, scripts_json, created_at, updated_at, deleted_at
+            ) VALUES (
+              ${project.id}, ${project.title}, ${project.workspaceRoot}, '[]', ${NOW}, ${NOW}, NULL
+            )
+          `;
+        }
+        const grant: ExternalMcpCapability[] = [
+          "projects:read",
+          "tasks:create",
+          "tasks:read",
+          "tasks:write",
+        ];
+        const issued = yield* service.createIntegration({
+          name: "agentes.chat",
+          projectIds: [AWS, ABC],
+          capabilities: grant,
+          expiresInDays: 30,
+        });
+        const integrationId = issued.integration.integrationId;
+        const credential = "syn_mcp_v1_publish-e2e-secret";
+        yield* service.pair(issued.pairingCode, credential);
+        const on = { state: "on", expiresAt: null } as const;
+        const blueLock = binding(integrationId, "agent-bluelock", ABC, grant);
+        yield* service.upsertBotBinding({
+          ...blueLock,
+          agentLabel: "Blue Lock",
+          writeGrants: {
+            ...blueLock.writeGrants,
+            tasks: on,
+            publish: { ...on, requesterAllowlist: ["user-owner", "user-ana"] },
+          },
+        });
+        const { generatedSecret } = yield* service.setCallerIdentity(integrationId, {
+          required: true,
+          issuer: ISSUER,
+          audience: AUDIENCE,
+          org: ORG,
+        });
+        const secret = generatedSecret!;
+        let callId = 0;
+        const call = (user: string | undefined, name: string, args: Record<string, unknown>) =>
+          gateway
+            .handlePost({
+              authorizationHeader: `Bearer ${credential}`,
+              body: {
+                jsonrpc: "2.0",
+                id: `publish-${(callId += 1)}`,
+                method: "tools/call",
+                params: {
+                  _meta: callerMeta(secret, "agent-bluelock", user),
+                  name,
+                  arguments: args,
+                },
+              },
+            })
+            .pipe(Effect.map((response) => JSON.stringify(response.body)));
+        const writes = (key: string, intent?: string): Array<[string, Record<string, unknown>]> => [
+          [
+            "synara_create_task",
+            {
+              requestId: `publish-task-${key}`,
+              projectId: ABC,
+              provider: "codex",
+              model: "gpt-5.5",
+              prompt: "Publish the new build.",
+              ...(intent ? { intent } : {}),
+            },
+          ],
+          [
+            "synara_send_message",
+            {
+              requestId: `publish-send-${key}`,
+              threadId: `thread-${ABC}`,
+              message: "Publish the new build.",
+              ...(intent ? { intent } : {}),
+            },
+          ],
+        ];
+
+        // A listed requester passes; without intent nothing changes, whoever asked.
+        for (const [name, args] of writes("ana", "publish-live"))
+          expect(yield* call("user-ana", name, args)).not.toContain("publish_denied");
+        for (const [name, args] of writes("plain"))
+          expect(yield* call(undefined, name, args)).not.toContain("publish_denied");
+        // Someone off the list, and a run without a person (webhook/routine), are denied.
+        for (const [name, args] of writes("eve", "publish-live")) {
+          const denied = yield* call("user-eve", name, args);
+          expect(denied).toContain("publish_denied");
+          expect(denied).toContain("requester_not_allowed");
+        }
+        for (const [name, args] of writes("nobody", "publish-live")) {
+          const denied = yield* call(undefined, name, args);
+          expect(denied).toContain("publish_denied");
+          expect(denied).toContain("requester_unknown");
+        }
+
+        const denials = yield* sql<{
+          readonly callerAgentId: string | null;
+          readonly detail: string;
+        }>`
+          SELECT caller_agent_id AS "callerAgentId", detail
+          FROM external_mcp_audit_log
+          WHERE detail LIKE 'Publish denied%'
+        `;
+        expect(denials.map((row) => row.callerAgentId)).toEqual(
+          Array.from({ length: 4 }, () => "agent-bluelock"),
+        );
+        expect(denials.map((row) => row.detail).toSorted()).toEqual([
+          "Publish denied (requester_not_allowed): callerAgentId=agent-bluelock, requesterUser=user-eve.",
+          "Publish denied (requester_not_allowed): callerAgentId=agent-bluelock, requesterUser=user-eve.",
+          "Publish denied (requester_unknown): callerAgentId=agent-bluelock, requesterUser=none.",
+          "Publish denied (requester_unknown): callerAgentId=agent-bluelock, requesterUser=none.",
         ]);
       }).pipe(Effect.provide(makeLayer())),
     );

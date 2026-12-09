@@ -6,6 +6,7 @@ import {
   AutomationRunId,
   AutomationUpdateInput,
   CommandId,
+  ExternalMcpTaskIntent,
   EXTERNAL_ACTIVITY_MAX_SUMMARY_CHARS,
   ExternalChangesSinceInput,
   ExternalThreadActivityInput,
@@ -53,7 +54,13 @@ import type {
   ExternalMcpServiceShape,
   ExternalMcpVerifiedClient,
 } from "./Services/ExternalMcpService";
-import { assertBotWriteGrant, type BotWriteGrantContext } from "./botGrants";
+import {
+  assertBotWriteGrant,
+  authorizeWriteIntent,
+  type BotWriteGrantContext,
+  EXTERNAL_PUBLISH_INTENT_DESCRIPTION,
+  externalWriteText,
+} from "./botGrants";
 
 interface ControlContext extends BotWriteGrantContext {
   readonly client: ExternalMcpVerifiedClient;
@@ -106,6 +113,9 @@ const SendMessage = Schema.Struct({
   requestId: text(),
   message: text(100_000),
   mode: Schema.optional(Schema.Literals(["queue", "steer"])),
+  intent: Schema.optional(
+    ExternalMcpTaskIntent.annotate({ description: EXTERNAL_PUBLISH_INTENT_DESCRIPTION }),
+  ),
 });
 const ThreadInput = Schema.Struct({ threadId: ThreadId });
 const ListAutomations = Schema.Struct({
@@ -418,6 +428,7 @@ export function makeExternalControlTools(
         Effect.gen(function* () {
           const target = yield* thread(input.threadId, context);
           yield* assertBotWriteGrant(context, "tasks", target.projectId);
+          const publish = yield* authorizeWriteIntent(context, input.intent, target.projectId);
           yield* writableThread(target, context);
           if (input.mode === "steer" && (target.goal ?? "").trim() && target.goalPausedAt == null)
             return yield* Effect.fail(
@@ -437,26 +448,32 @@ export function makeExternalControlTools(
             .digest("hex");
           const commandId = CommandId.makeUnsafe(`external:${digest}:send`);
           const receipt = yield* deps.receipts.getByCommandId({ commandId });
-          const command: OrchestrationCommand = {
+          // A replay is rebuilt at the receipt's time: the publish header carries it, so the text
+          // and the fingerprint match only when both use the accepted time.
+          const messageId = MessageId.makeUnsafe(`external:${digest}:message`);
+          const commandAt = (createdAt: string): OrchestrationCommand => ({
             type: "thread.turn.start",
             commandId,
             threadId: target.id,
             message: {
-              messageId: MessageId.makeUnsafe(`external:${digest}:message`),
+              messageId,
               role: "user",
-              text: input.message,
+              text: externalWriteText(input.message, publish, createdAt),
               attachments: [],
             },
             dispatchMode: input.mode ?? "queue",
             dispatchOrigin: "agent",
             runtimeMode: target.runtimeMode,
             interactionMode: target.interactionMode,
-            createdAt: Option.isSome(receipt) ? receipt.value.acceptedAt : new Date().toISOString(),
-          };
+            createdAt,
+          });
+          const command = commandAt(
+            Option.isSome(receipt) ? receipt.value.acceptedAt : new Date().toISOString(),
+          );
           const send = (prior: typeof receipt) =>
             Effect.gen(function* () {
               if (Option.isSome(prior)) {
-                const stable = { ...command, createdAt: prior.value.acceptedAt };
+                const stable = commandAt(prior.value.acceptedAt);
                 const fingerprint = fingerprintOrchestrationCommand(stable);
                 if (
                   prior.value.status !== "accepted" ||
@@ -497,10 +514,10 @@ export function makeExternalControlTools(
           );
           return {
             ...delivery,
-            messageId: command.message.messageId,
+            messageId: messageId,
             ...(context.client.capabilities.has("tasks:wait")
               ? {
-                  waitTask: externalMcpMessageWaitCall(target.id, command.message.messageId),
+                  waitTask: externalMcpMessageWaitCall(target.id, messageId),
                   ...(input.mode === "steer"
                     ? {
                         instruction:
