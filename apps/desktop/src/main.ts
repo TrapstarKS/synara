@@ -1528,6 +1528,7 @@ function resolveEmbeddedCommitHash(): string | null {
 }
 
 declare const __SYNARA_WINDOWS_UPDATER_PUBLISHER__: string;
+declare const __SYNARA_UPDATE_SIGNING_PUBLIC_KEY__: string;
 
 function resolveEmbeddedWindowsPublisherSubjects(): string[] {
   if (!app.isPackaged || process.platform !== "win32") {
@@ -4411,6 +4412,13 @@ function configureAutoUpdater(): void {
     autoUpdater,
     process.platform,
     app.isPackaged ? resolveEmbeddedWindowsPublisherSubjects() : null,
+    {
+      publicKey:
+        typeof __SYNARA_UPDATE_SIGNING_PUBLIC_KEY__ === "string"
+          ? __SYNARA_UPDATE_SIGNING_PUBLIC_KEY__
+          : "",
+      flavor: desktopFlavor,
+    },
   );
 
   autoUpdater.autoDownload = false;

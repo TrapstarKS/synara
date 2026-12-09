@@ -4,6 +4,8 @@
 // Exports: updater patching, shell-free PowerShell signature verification helpers.
 
 import type { ExecFileException } from "node:child_process";
+import { createHash, createPublicKey, verify as verifySignatureBytes } from "node:crypto";
+import { createReadStream } from "node:fs";
 import * as Path from "node:path";
 
 import {
@@ -33,7 +35,28 @@ type UpdaterWithSignatureVerifier = {
     publisherNames: string[],
     unescapedTempUpdateFile: string,
   ) => Promise<string | null>;
+  verifySignature?: (tempUpdateFile: string) => Promise<string | null>;
+  requestHeaders?: Record<string, string> | null;
+  updateInfoAndProvider?: {
+    info: unknown;
+    provider: { resolveFiles(info: unknown): ReadonlyArray<{ url: URL }> };
+  } | null;
 };
+
+/**
+ * Integrity check for unsigned Windows builds (no Authenticode publisher DN):
+ * an ed25519 signature over the installer's sha512, bound to the build flavor.
+ */
+export interface WindowsUpdateEd25519Options {
+  /** Base64 of the raw 32-byte ed25519 public key embedded at build time. */
+  readonly publicKey: string;
+  readonly flavor: string;
+  /** Fetches `<installer>.sig` text from the same feed; null when missing. */
+  readonly fetchSignature?: (
+    url: URL,
+    headers: Record<string, string> | undefined,
+  ) => Promise<string | null>;
+}
 
 interface PowerShellExecOptions {
   readonly encoding: "utf8";
@@ -253,11 +276,108 @@ export function resolveWindowsUpdatePublisherNames(
     });
 }
 
+const UPDATE_SIGNATURE_DOMAIN = "synara-windows-update-ed25519-v1";
+const MAX_SIGNATURE_FILE_BYTES = 1024;
+const blocked = (detail: string) => `Windows update ed25519 verification blocked: ${detail}.`;
+
+/** The exact bytes the release key signs; UPD-13's signer must produce the same. */
+export function buildUpdateSignaturePayload(flavor: string, sha512Hex: string): Buffer {
+  return Buffer.from(`${UPDATE_SIGNATURE_DOMAIN}\n${flavor}\n${sha512Hex.toLowerCase()}`, "utf8");
+}
+
+function sha512File(path: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const hash = createHash("sha512");
+    createReadStream(path)
+      .on("error", reject)
+      .on("data", (chunk) => hash.update(chunk))
+      .on("end", () => resolve(hash.digest("hex")));
+  });
+}
+
+async function defaultFetchSignature(
+  url: URL,
+  headers: Record<string, string> | undefined,
+): Promise<string | null> {
+  const response = await fetch(url, { ...(headers ? { headers } : {}), redirect: "follow" });
+  if (response.status === 404) {
+    return null;
+  }
+  if (!response.ok) {
+    throw new Error(`HTTP ${response.status} fetching ${url.href}`);
+  }
+  const body = await response.arrayBuffer();
+  if (body.byteLength > MAX_SIGNATURE_FILE_BYTES) {
+    throw new Error(`signature file is larger than ${MAX_SIGNATURE_FILE_BYTES} bytes`);
+  }
+  return Buffer.from(body).toString("utf8");
+}
+
+export function resolveUpdateSignatureUrl(
+  updateInfoAndProvider: UpdaterWithSignatureVerifier["updateInfoAndProvider"],
+): URL | null {
+  if (!updateInfoAndProvider) {
+    return null;
+  }
+  const installer = updateInfoAndProvider.provider
+    .resolveFiles(updateInfoAndProvider.info)
+    .find((file) => file.url.pathname.toLowerCase().endsWith(".exe"));
+  if (!installer) {
+    return null;
+  }
+  const signatureUrl = new URL(installer.url.href);
+  signatureUrl.pathname = `${signatureUrl.pathname}.sig`;
+  return signatureUrl;
+}
+
+/**
+ * Fail-closed: any missing key, URL, signature file, or mismatch returns a
+ * blocking reason; only a valid signature for this flavor returns null.
+ */
+export async function verifyWindowsUpdateEd25519Signature(
+  installerPath: string,
+  signatureUrl: URL | null,
+  options: WindowsUpdateEd25519Options,
+  headers?: Record<string, string>,
+): Promise<string | null> {
+  const rawKey = Buffer.from(options.publicKey.trim(), "base64");
+  if (rawKey.length !== 32) {
+    return blocked("no valid embedded update signing public key");
+  }
+  if (!signatureUrl) {
+    return blocked("could not resolve the installer signature URL from the update feed");
+  }
+  try {
+    const signatureText = await (options.fetchSignature ?? defaultFetchSignature)(
+      signatureUrl,
+      headers,
+    );
+    if (signatureText == null) {
+      return blocked(`signature file ${signatureUrl.href} is missing`);
+    }
+    const signature = Buffer.from(signatureText.trim(), "base64");
+    if (signature.length !== 64) {
+      return blocked("signature file is not a base64 ed25519 signature");
+    }
+    const publicKey = createPublicKey({
+      key: { kty: "OKP", crv: "Ed25519", x: rawKey.toString("base64url") },
+      format: "jwk",
+    });
+    const payload = buildUpdateSignaturePayload(options.flavor, await sha512File(installerPath));
+    return verifySignatureBytes(null, payload, publicKey, signature)
+      ? null
+      : blocked("signature does not match this installer and flavor");
+  } catch (error) {
+    return blocked(error instanceof Error ? error.message : String(error));
+  }
+}
+
 export function hardenElectronUpdater(
   updaterModule: UpdaterModule,
   updater: unknown,
   platform: NodeJS.Platform = process.platform,
   embeddedPublisherSubjects?: ReadonlyArray<string> | null,
+  ed25519?: WindowsUpdateEd25519Options | null,
 ): void {
   if (platform !== "win32") {
     return;
@@ -313,5 +433,25 @@ export function hardenElectronUpdater(
         console,
       );
     };
+
+    // A packaged build without a publisher DN is unsigned: electron-updater
+    // would skip verification entirely when app-update.yml has no
+    // publisherName, so replace the whole check with the ed25519 one.
+    if (
+      embeddedPublisherSubjects &&
+      resolveWindowsUpdatePublisherNames([], embeddedPublisherSubjects).length === 0
+    ) {
+      nsisUpdater.verifySignature = (tempUpdateFile) =>
+        ed25519
+          ? verifyWindowsUpdateEd25519Signature(
+              tempUpdateFile,
+              resolveUpdateSignatureUrl(nsisUpdater.updateInfoAndProvider),
+              ed25519,
+              nsisUpdater.requestHeaders ?? undefined,
+            )
+          : Promise.resolve(
+              "Windows update ed25519 verification blocked: no valid embedded update signing public key.",
+            );
+    }
   }
 }
