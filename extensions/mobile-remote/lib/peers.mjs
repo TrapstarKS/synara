@@ -33,6 +33,8 @@ async function requestSession(origin, path, input, name, fetch) {
     signal: AbortSignal.timeout(10_000),
   });
   if (!response.ok) throw new Error(`Peer refused pairing (${response.status}).`);
+  // A tailnet peer records the request until its owner accepts it.
+  if (response.status === 202) return { pending: true };
   const cookies = response.headers.getSetCookie().map((entry) => entry.split(";")[0]);
   const read = (cookie) =>
     cookies.find((entry) => entry.startsWith(cookie + "="))?.slice(cookie.length + 1);

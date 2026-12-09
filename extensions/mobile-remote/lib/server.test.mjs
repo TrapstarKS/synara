@@ -4,9 +4,9 @@ import http from "node:http";
 import net from "node:net";
 import { once } from "node:events";
 import { spawn } from "node:child_process";
-import { rm, stat, readFile } from "node:fs/promises";
+import { rm, stat, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { WebSocketServer, WebSocket } from "ws";
 import { validatePreferences, validateSubscription } from "./store.mjs";
 import { adminAddress } from "./admin.mjs";
@@ -452,3 +452,113 @@ test(
     assert.equal(await rejected, 403, "revocation wins over an in-flight upstream handshake");
   },
 );
+
+test("tailnet peer-pair records a pending request", { timeout: 20_000 }, async (t) => {
+  const directory = createPrivateFixtureDirectory("synara-mobile-tailnet-pair-");
+  const hubName = "hub.example.ts.net";
+  let verifications = 0;
+  const verifier = http.createServer((req, res) => {
+    verifications += 1;
+    res.writeHead(req.url === "/mobile/api/peer-verify" ? 200 : 404).end("{}");
+  });
+  verifier.listen(0, "127.0.0.1");
+  await once(verifier, "listening");
+  // Fake `tailscale status` and route the hub's HTTPS name to the local verifier.
+  const hook = join(directory, "tailnet-hook.mjs");
+  await writeFile(
+    hook,
+    `
+import childProcess from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
+const original = childProcess.execFile;
+childProcess.execFile = function (command, args, options, callback) {
+  if (!String(command).toLowerCase().includes("tailscale")) return original(command, args, options, callback);
+  callback(null, JSON.stringify({
+    BackendState: "Running",
+    Self: { DNSName: "pc.example.ts.net.", Online: true, UserID: 1 },
+    User: { 1: { LoginName: "owner@example.test" } },
+    Peer: { a: { DNSName: "${hubName}.", HostName: "hub", Online: true, UserID: 1, OS: "macOS" } },
+  }));
+  return { kill() {} };
+};
+syncBuiltinESMExports();
+const realFetch = globalThis.fetch;
+globalThis.fetch = (input, init) => {
+  const url = new URL(input);
+  if (url.hostname === "${hubName}") url.href = "http://127.0.0.1:${verifier.address().port}" + url.pathname;
+  return realFetch(url, { ...init, redirect: "manual" });
+};
+`,
+  );
+  const reservation = http.createServer();
+  reservation.listen(0, "127.0.0.1");
+  await once(reservation, "listening");
+  const port = reservation.address().port;
+  await new Promise((r) => reservation.close(r));
+  const origin = "https://mobile.test:8443";
+  const child = spawn(
+    process.execPath,
+    [
+      "--import",
+      pathToFileURL(hook).href,
+      fileURLToPath(new URL("../server.mjs", import.meta.url)),
+    ],
+    {
+      env: {
+        ...process.env,
+        SYNARA_MOBILE_HOME: directory,
+        SYNARA_MOBILE_ORIGIN: origin,
+        SYNARA_MOBILE_UPSTREAM: "http://127.0.0.1:9",
+        SYNARA_MOBILE_UPSTREAM_TOKEN: "desktop-secret",
+        SYNARA_MOBILE_PORT: String(port),
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    },
+  );
+  let output = "";
+  child.stdout.on("data", (data) => (output += data));
+  child.stderr.on("data", (data) => (output += data));
+  t.after(async () => {
+    child.kill("SIGTERM");
+    if (child.exitCode === null) await once(child, "exit");
+    await new Promise((r) => verifier.close(r));
+    await rm(directory, { recursive: true, force: true });
+  });
+  const base = `http://127.0.0.1:${port}`;
+  let ready = false;
+  for (let i = 0; i < 400 && !ready; i++) {
+    if (child.exitCode !== null) assert.fail(output);
+    try {
+      ready = (await fetch(base + "/mobile/api/status")).ok;
+    } catch {}
+    if (!ready) await new Promise((r) => setTimeout(r, 25));
+  }
+  assert.equal(ready, true, output);
+  const pair = (login, body) =>
+    fetch(base + "/mobile/api/peer-pair", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: origin,
+        "Tailscale-User-Login": login,
+      },
+      body: JSON.stringify({ origin: `https://${hubName}:8443`, nonce: "n", name: "Hub", ...body }),
+    });
+  const readState = async () => JSON.parse(await readFile(join(directory, "state.json"), "utf8"));
+
+  assert.equal((await pair("someone@example.test")).status, 403);
+  assert.equal(verifications, 0);
+  const pending = await pair("owner@example.test", { kind: "owner" });
+  assert.equal(pending.status, 202, output);
+  assert.deepEqual(await pending.json(), { pending: true });
+  assert.equal(pending.headers.getSetCookie().length, 0, "a pending request carries no token");
+  // Asking again refreshes the one request instead of piling them up.
+  assert.equal((await pair("owner@example.test")).status, 202);
+  const state = await readState();
+  assert.equal(state.devices.length, 0, "no device without the owner's action");
+  assert.equal(state.pendingPeers.length, 1);
+  const [request] = state.pendingPeers;
+  assert.equal(request.hubOrigin, `https://${hubName}:8443`);
+  assert.ok(request.expiresAt > Date.now() && request.expiresAt <= Date.now() + 10 * 60_000);
+  assert.equal(JSON.stringify(request).includes("token"), false);
+});
