@@ -1134,5 +1134,11 @@
   "usageLimit_alwaysResume": "Always resume after limits",
   "usageLimit_alwaysResumeDescription": "Default for every chat on this computer",
   "usageLimit_pausedAt": "Paused at the {{provider}} usage limit · {{time}}",
-  "usageLimit_pausedAtNoProvider": "Paused at the usage limit · {{time}}"
+  "usageLimit_pausedAtNoProvider": "Paused at the usage limit · {{time}}",
+  "orchestraWorker_label": "Worker",
+  "orchestraWorker_off": "Off",
+  "orchestraWorker_offDescription": "No worker: this thread does not delegate",
+  "orchestraWorker_change": "Change Orchestra worker",
+  "orchestraWorker_needsFullAccess": "Needs Full access",
+  "orchestraWorker_unavailableInMode": "Not available in this access mode"
 }

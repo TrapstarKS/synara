@@ -1095,5 +1095,11 @@
   "antigravityTimeout_unlimitedWarning": "Sin límite, una ejecución atascada sigue hasta que la detengas. Se aplica a nuevas ejecuciones.",
   "attachmentReference_insert": "Insertar {{value0}} en el mensaje",
   "attachmentReference_copy": "Copiar {{value0}}",
-  "attachmentReference_copied": "Copiado"
+  "attachmentReference_copied": "Copiado",
+  "orchestraWorker_label": "Trabajador",
+  "orchestraWorker_off": "Desactivado",
+  "orchestraWorker_offDescription": "Sin trabajador: este hilo no delega",
+  "orchestraWorker_change": "Cambiar el trabajador de Orquesta",
+  "orchestraWorker_needsFullAccess": "Requiere acceso total",
+  "orchestraWorker_unavailableInMode": "No disponible en este modo de acceso"
 }

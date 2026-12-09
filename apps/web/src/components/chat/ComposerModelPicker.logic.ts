@@ -3,8 +3,9 @@
 // Layer: Chat composer state helpers
 // Depends on: composer trait resolution and the starred model storage shape.
 
-import type { ModelSlug, ProviderInstanceId, ProviderKind } from "@synara/contracts";
+import type { ModelSlug, ProviderInstanceId, ProviderKind, RuntimeMode } from "@synara/contracts";
 import { resolveSelectableModel } from "@synara/shared/model";
+import { orchestraWorkerRuntimeIssue } from "@synara/shared/runtimeMode";
 
 import { t } from "~/i18n";
 import { type StarredModel, starredModelInstanceId, starredModelKey } from "~/lib/starredModels";
@@ -293,4 +294,30 @@ export function modelPickerShortcutRowIndex(event: {
   if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return null;
   if (!/^[1-9]$/u.test(event.key)) return null;
   return Number(event.key) - 1;
+}
+
+/** Short reason an Orchestra worker on `provider` cannot run under the orchestrator's
+ *  mode (the worker inherits it and never runs wider), or null when it can. */
+export function orchestraWorkerTargetIssue(
+  parentRuntimeMode: RuntimeMode,
+  provider: ProviderKind,
+): string | null {
+  if (orchestraWorkerRuntimeIssue({ parentRuntimeMode, workerProvider: provider }) === null) {
+    return null;
+  }
+  return provider === "antigravity"
+    ? t("chat:orchestraWorker_needsFullAccess")
+    : t("chat:orchestraWorker_unavailableInMode");
+}
+
+/** Worker rows the orchestrator cannot delegate to stay listed but unselectable, with
+ *  the reason in place of their detail. */
+export function disableIncompatibleWorkerRows(
+  rows: ReadonlyArray<ComposerModelPickerRow>,
+  issueFor: (provider: ProviderKind) => string | null,
+): ComposerModelPickerRow[] {
+  return rows.map((row) => {
+    const issue = issueFor(row.provider);
+    return issue === null ? row : { ...row, selectableModel: null, selected: false, detail: issue };
+  });
 }
