@@ -91,10 +91,12 @@ import {
   TodoUpdateInput,
 } from "./todo";
 import {
+  ExternalCliSessionImportInput,
   ExternalCliSessionListInput,
   ExternalCliSessionListResult,
   ExternalCliSessionStreamEvent,
 } from "./externalCliSession";
+import { ImportProjectResult } from "./projectImport";
 import {
   ProjectAgentConfigureInput,
   ProjectAgentLinkProjectInput,
@@ -2345,10 +2347,17 @@ export const WsSubscribeExternalCliSessionsRpc = Rpc.make(WS_METHODS.subscribeEx
   stream: true,
 });
 
+export const WsExternalCliSessionsImportRpc = Rpc.make(WS_METHODS.externalCliSessionsImport, {
+  payload: ExternalCliSessionImportInput,
+  success: ImportProjectResult,
+  error: WsRpcError,
+});
+
 // Served beside WsFeatureRpcGroup through the admitted group in apps/server/src/wsRpc.ts.
 export const WsExternalCliSessionRpcGroup = RpcGroup.make(
   WsExternalCliSessionsListRpc,
   WsSubscribeExternalCliSessionsRpc,
+  WsExternalCliSessionsImportRpc,
 );
 
 export const WsProjectAgentGetOverviewRpc = Rpc.make(WS_METHODS.projectAgentGetOverview, {

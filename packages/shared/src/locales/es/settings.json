@@ -1389,5 +1389,9 @@
   "externalCliSessionsLoadFailed": "No se pudieron cargar las sesiones.",
   "externalCliSessionWorking": "Trabajando",
   "externalCliSessionDone": "Terminada",
-  "externalCliSessionNoFolder": "Carpeta desconocida"
+  "externalCliSessionNoFolder": "Carpeta desconocida",
+  "externalCliSessionImport": "Importar como conversación",
+  "externalCliSessionImported": "Importada como conversación",
+  "externalCliSessionAlreadyImported": "Ya importada",
+  "externalCliSessionImportFailed": "No se pudo importar la sesión"
 }

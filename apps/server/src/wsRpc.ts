@@ -304,6 +304,7 @@ import { HostConnectionRegistryService } from "./hostConnections/registry";
 import { makeHostConnectionsPort } from "./hostConnections/port";
 import {
   isOwnerRole,
+  importExternalCliSession,
   listExternalCliSessions,
   projectProviderStatusesForWsSession,
   streamExternalCliSessions,
@@ -3868,6 +3869,16 @@ const makeWsRpcHandlersLayer = () =>
             : Stream.fail(tasksUnavailableError()),
 
         [WS_METHODS.externalCliSessionsList]: () => listExternalCliSessions(externalCliSessions),
+        [WS_METHODS.externalCliSessionsImport]: ({ sessionId }) =>
+          rpcEffect(
+            importExternalCliSession(externalCliSessions, sessionId, (source) =>
+              projectImports.importNativeSession({
+                provider: source.provider === "claude" ? "claudeAgent" : "codex",
+                externalId: source.nativeId,
+              }),
+            ),
+            "Failed to import the CLI session",
+          ),
         [WS_METHODS.subscribeExternalCliSessions]: (_, { clientId }) =>
           streamAdmission.guard(
             clientId,

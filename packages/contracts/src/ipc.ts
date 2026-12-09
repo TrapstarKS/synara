@@ -17,7 +17,10 @@ import type {
   EditorDebugSnapshot,
 } from "./editorDebug";
 import type { EditorIntelligenceInput, EditorIntelligenceResult } from "./editorIntelligence";
-import type { ExternalCliSessionListResult } from "./externalCliSession";
+import type {
+  ExternalCliSessionImportInput,
+  ExternalCliSessionListResult,
+} from "./externalCliSession";
 import { Schema } from "effect";
 import type {
   ThreadCoordinationListInput,
@@ -1756,6 +1759,8 @@ export interface NativeApi {
   /** Owner-only and off until Settings › Privacy turns it on (#101). */
   externalCliSessions?: {
     list: () => Promise<ExternalCliSessionListResult>;
+    /** Copies the session into a thread through the project import route (D9). */
+    import: (input: ExternalCliSessionImportInput) => Promise<ImportProjectResult>;
   };
   coordination?: {
     list: (input?: ThreadCoordinationListInput) => Promise<ThreadCoordinationListResult>;

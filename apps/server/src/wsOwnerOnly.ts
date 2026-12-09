@@ -11,12 +11,16 @@ import {
   type ExternalCliSession,
   type ExternalCliSessionListResult,
   type ExternalCliSessionStreamEvent,
+  type ImportProjectResult,
   type ServerProviderStatus,
   WsRpcError,
 } from "@synara/contracts";
 import { type Duration, Effect, Stream } from "effect";
 
-import type { ExternalCliSessionScanner } from "./provider/externalCliSessions/scanner";
+import type {
+  ExternalCliSessionScanner,
+  ExternalCliSessionSource,
+} from "./provider/externalCliSessions/scanner";
 
 import { withoutProviderAccountIdentity } from "./provider/providerStatusCache";
 import { CurrentWsSessionRole, type WsSessionRole } from "./wsConnectionSessions";
@@ -116,3 +120,26 @@ export const streamExternalCliSessions = (
       );
     }),
   );
+
+/**
+ * Imports a listed session as a thread (D9). The client sends only the id; a fresh scan
+ * (owner and setting checked inside) resolves it, so an unknown, stale or forged id is
+ * refused before anything is imported.
+ */
+export const importExternalCliSession = <E>(
+  deps: ExternalCliSessionsDeps,
+  sessionId: string,
+  importSession: (source: ExternalCliSessionSource) => Effect.Effect<ImportProjectResult, E>,
+): Effect.Effect<ImportProjectResult, WsRpcError | E> =>
+  Effect.gen(function* () {
+    yield* listExternalCliSessions(deps);
+    const source = deps.scanner.resolve(sessionId);
+    if (!source) {
+      return yield* new WsRpcError({
+        message: "This CLI session is no longer listed. Refresh and try again.",
+        code: "external-cli-session-not-found",
+        retryable: false,
+      });
+    }
+    return yield* importSession(source);
+  });

@@ -36,8 +36,16 @@ export interface ExternalCliSessionScanInput {
   readonly ownedSessionIds: ReadonlySet<string>;
 }
 
+export interface ExternalCliSessionSource {
+  readonly provider: "claude" | "codex";
+  /** Claude session id or Codex thread id, taken from the transcript file name. */
+  readonly nativeId: string;
+}
+
 export interface ExternalCliSessionScanner {
   readonly scan: (input: ExternalCliSessionScanInput) => Promise<ReadonlyArray<ExternalCliSession>>;
+  /** The provider and native session id behind an id the last scan returned. */
+  readonly resolve: (id: string) => ExternalCliSessionSource | undefined;
 }
 
 /** Provider session ids in Synara's own resume cursors (Claude `resume`/`sessionId`, Codex `threadId`). */
@@ -62,6 +70,13 @@ function isOwned(path: string, owned: ReadonlySet<string>): boolean {
   if (owned.has(stem)) return true;
   for (const id of owned) if (stem.endsWith(`-${id}`)) return true;
   return false;
+}
+
+/** Claude: `<sessionId>.jsonl`. Codex: `rollout-<time>-<threadId>.jsonl`, threadId a UUID. */
+export function nativeSessionId(provider: "claude" | "codex", path: string): string | undefined {
+  const stem = nodePath.basename(path, ".jsonl");
+  if (provider === "claude") return stem || undefined;
+  return /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.exec(stem)?.[0];
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -163,6 +178,7 @@ export function makeExternalCliSessionScanner(
   roots: ReadonlyArray<TranscriptRoot>,
 ): ExternalCliSessionScanner {
   const cache = new Map<string, CachedTail>();
+  let sources = new Map<string, ExternalCliSessionSource>();
 
   const scan = async ({ now, ownedSessionIds }: ExternalCliSessionScanInput) => {
     const paths: Array<{ provider: "claude" | "codex"; path: string }> = [];
@@ -176,6 +192,7 @@ export function makeExternalCliSessionScanner(
       }
     }
     const inWindow = new Set<string>();
+    const nextSources = new Map<string, ExternalCliSessionSource>();
     // ponytail: stats every transcript each scan; watch the roots if that gets slow.
     const sessions = await mapWithConcurrency(paths, STAT_CONCURRENCY, async (entry) => {
       const stats = await fs.stat(entry.path).catch(() => null);
@@ -200,8 +217,11 @@ export function makeExternalCliSessionScanner(
       });
       if (!state) return null;
       const startedAtMs = stats.birthtimeMs > 0 ? stats.birthtimeMs : stats.mtimeMs;
+      const id = createHash("sha256").update(entry.path).digest("hex");
+      const nativeId = nativeSessionId(entry.provider, entry.path);
+      if (nativeId) nextSources.set(id, { provider: entry.provider, nativeId });
       return {
-        id: createHash("sha256").update(entry.path).digest("hex"),
+        id,
         provider: entry.provider,
         state,
         lastWriteAt: new Date(stats.mtimeMs).toISOString(),
@@ -211,8 +231,9 @@ export function makeExternalCliSessionScanner(
     });
     // Forget files that vanished, became Synara's or left the live window.
     for (const path of cache.keys()) if (!inWindow.has(path)) cache.delete(path);
+    sources = nextSources;
     return sessions.filter((session) => session !== null);
   };
 
-  return { scan };
+  return { scan, resolve: (id) => sources.get(id) };
 }
