@@ -900,6 +900,8 @@ function toProjectedThreadShellFromStoredSummary(input: {
     archivedAt: threadRow.archivedAt ?? null,
     settledAt: threadRow.settledAt ?? null,
     autoArchiveDisabledAt: threadRow.autoArchiveDisabledAt ?? null,
+    // FAST-22 adds the trap_fast_mode column; until then every read path reports it off.
+    trapFastMode: false,
     // ORQ-12 adds the columns; until then every read path reports Orchestra off.
     orchestraWorker: null,
     orchestraRole: null,
@@ -981,6 +983,8 @@ function toProjectedThread(input: {
     archivedAt: threadRow.archivedAt ?? null,
     settledAt: threadRow.settledAt ?? null,
     autoArchiveDisabledAt: threadRow.autoArchiveDisabledAt ?? null,
+    // FAST-22 adds the trap_fast_mode column; until then every read path reports it off.
+    trapFastMode: false,
     // ORQ-12 adds the columns; until then every read path reports Orchestra off.
     orchestraWorker: null,
     orchestraRole: null,
