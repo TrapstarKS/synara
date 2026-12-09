@@ -19,7 +19,7 @@ The installed app opens the original Synara conversation surface. A bell beside 
 
 Web Push is the same approach used by Colmeia. The companion sends encrypted notifications to the browser's push service; the phone need not keep the app open. Push delivery needs internet. Opening and controlling a conversation requires the configured Tailscale or VPS connection and an awake computer with Synara running. iPhone users need iOS 16.4 or later and must open the installed Home Screen app to grant notification permission. This is a PWA, not an App Store binary.
 
-The desktop **Remote Control** window delivers native notifications on the computer viewing the remote session, using its Synara notification settings. A completed thread alerts when it is not visible or that remote window is unfocused. Clicking the alert returns to the originating computer and thread. This requires the remote window to remain open; phone notifications continue through Web Push. The remote window has a notification-only preload and cannot access the local desktop bridge.
+On the desktop, threads on a paired computer alert from the main window, using its Synara notification settings. The main window subscribes to each online peer's shell through the [desktop bridge](#desktop-bridge-between-computers); a completed thread or a pending question alerts once, at most three system alerts per peer every 30 seconds, and clicking it opens `/computers/<environmentId>/<threadId>` in the main window. There is no separate remote window; phone notifications continue through Web Push.
 
 ## VPS hub without Tailscale on the phone
 
@@ -95,7 +95,9 @@ On Windows, runtime discovery validates the directory and runtime file together 
 
 The backend also retries private-directory validation when its initial check could not publish the desktop credential. Recovery is limited to the same runtime and directory, preserves the existing ACL requirements, and stops after successful publication. Shutdown cancels recovery before removing the runtime file. A transient PowerShell failure therefore does not require a backend restart merely to restore remote discovery.
 
-Every minute each companion looks for the owner's other online computers in `tailscale status` and asks their companions to pair. The peer records such a request only over Tailscale Serve HTTPS, when the `Tailscale-User-Login` header is its own owner, the caller is one of that owner's online computers, and a callback to the caller's origin confirms the one-time nonce. The request stays pending until the peer's owner runs `cli.mjs peer-requests` and then `peer-requests accept <id>` (or `decline <id>`) there; the asking computer collects its session on its next attempt, within ten minutes. The phone then picks the computer in **Celular → Computador**. A manual link still works:
+Every minute each companion looks for the owner's other online computers in `tailscale status` and asks their companions to pair. The peer records such a request only over Tailscale Serve HTTPS, when the `Tailscale-User-Login` header is its own owner, the caller is one of that owner's online computers, and a callback to the caller's origin confirms the one-time nonce. Such a request is a tokenless pending entry (one per asking computer, at most eight); it is never a paired device by itself. It stays pending until the peer's owner runs `cli.mjs peer-requests` and then `peer-requests accept <id>` (or `decline <id>`) there. An accepted request is held for one hour: the asking computer's next nonce-verified attempt redeems it once and receives its sessions, so no credential waits in `state.json`. The phone then picks the computer in **Celular → Computador**.
+
+Declining a request or removing a computer records a tombstone. Discovery skips tombstoned and already-known computers, a tombstoned origin's pairing request is refused, and a later `401`/`403` never triggers re-pairing. Only a manual pairing link or accepting a new request clears the tombstone. A manual link still works:
 
 ```sh
 # on the peer (Windows)
@@ -105,14 +107,48 @@ node extensions/mobile-remote/cli.mjs peer-add Windows "https://your-pc.your-tai
 node extensions/mobile-remote/cli.mjs peers
 ```
 
-The hub pairs as a device of the peer and proxies the selected computer's UI and WebSocket through the peer's own companion; the desktop credential never leaves its machine. Peer alerts are relayed to the hub's push subscriptions, prefixed with the peer name, and tapping one switches to that computer. Relay is live only: alerts raised while the hub↔peer link is down are not replayed. The hub's session on the peer expires after 90 days like any device. An expired computer shows as expired in `peers` and is never renewed on its own: run `peer-renew <id>` to send the peer a new pairing request that its owner accepts with `peer-requests accept <id>` (off the tailnet, pair it again with a new link). The computer keeps its id. Remove with `peer-remove <id>`. Both computers share the phone's browser storage for this origin, so UI drafts or local view state may carry across a switch. Opening each host's own address directly still works.
+Pairing a computer issues two sessions on the peer: the phone session (`token`), which the companion uses to proxy phones to that computer, and a bridge-only session of kind `peer` (`bridgeToken`, cookie `synara-bridge`, `Path=/mobile/peer`), which only the [desktop bridge](#desktop-bridge-between-computers) uses. Both count toward the 32-device limit. Computers paired by an older companion have only the phone session until they pair again. When the desktop app supplies an OS-protected key, peer tokens are also sealed at rest; the plaintext fields stay for one release so an older companion can still open `state.json`.
 
-The desktop app reaches the same computers through **File → Remote Computers…** or **Help (?) → Remote computers** in the sidebar, which is the entry on Windows where the native menu is hidden. If a login service installed from an older checkout still holds port 58091, the window says so instead of opening; run `service.mjs uninstall` in that checkout so the app's bundled companion takes over. It pairs a separate window (partition `persist:synara-remote-computers`) as a device of the local companion through the owner-only admin socket, then loads `http://127.0.0.1:58091/mobile/computers`. The picker lists the peers with their OS and status, and **Abrir** uses the same `/mobile/host/<id>` switch as the phone. Inside a proxied UI, the header entry returns to the picker. Loopback requests count as desktop only when they carry no `Tailscale-*` or `X-Forwarded-*` headers, so Serve traffic cannot use the loopback Origin.
+The companion proxies the selected computer's UI and WebSocket through the peer's own companion; the desktop credential never leaves its machine. Peer alerts are relayed to the companion's push subscriptions, prefixed with the peer name, and tapping one switches to that computer. Relay is live only: alerts raised while the link to the peer is down are not replayed. The sessions on the peer expire after 90 days like any device. The peer answers an expired session with `401` and reason `expired`; the computer then shows as expired in `peers`, stops retrying and is never renewed on its own. Run `peer-renew <id>` to send the peer a new pairing request that its owner accepts with `peer-requests accept <id>` (off the tailnet, pair it again with a new link). The computer keeps its id. `peer-remove <id>` first asks the peer to revoke both sessions (`/mobile/api/peer/self-revoke`, bridge credential only) and reports whether that worked; if the peer is unreachable, the tombstone keeps the bridge credential and retries the revocation every minute. Both computers share the phone's browser storage for this origin, so UI drafts or local view state may carry across a switch. Opening each host's own address directly still works.
 
-With an imported VPS configuration, that window opens the public hub instead and
-uses normal hub device pairing. Stable, Beta and Remote keep separate companion
-homes and ports; see [installation isolation](VPS.md#installation-isolation-and-binaries)
-before importing a connector or running a source CLI for another flavor.
+### Desktop bridge between computers
+
+The desktop app opens a paired computer's threads in its main window, through this chain:
+
+```text
+renderer ── /peers/<environmentId>/ws ──▶ local Synara backend (owner only)
+         ── /mobile/bridge/<peerId>/ws ──▶ local companion (loopback, per-launch secret)
+         ── /mobile/peer/ws ──▶ peer's companion (bridge credential) ──▶ peer's Synara backend
+```
+
+The local backend resolves the computer through the companion's owner-only admin socket and authenticates to the loopback bridge route with the per-launch secret named by `SYNARA_MOBILE_BRIDGE_SECRET_FILE`. Frames are relayed unparsed both ways, with a 16 MiB buffer ceiling (`1013` on backpressure) and explicit close codes; refusals stay HTTP errors before the renderer is upgraded. The renderer never receives a peer credential.
+
+Before relaying, the backend asks the remote for `server.getEnvironment`. A remote on another release channel (flavor), or one that reports none, is refused with `403 flavor-mismatch`. The first contact records the remote's `environmentId` in the companion; a later different id is refused with `409 identity-mismatch` and never overwrites the record. An unreadable answer or unavailable companion is refused with `502`.
+
+On the remote, a bridge connection is a `peer` session with a default-deny method policy (`apps/server/src/peerSessionPolicy.ts`). It may read snapshots, diffs, models and Git status, subscribe to the shell and a thread, and dispatch only `thread.create`, `thread.turn.start`, `thread.turn.interrupt`, `thread.approval.respond`, `thread.user-input.respond` and `thread.interaction-mode.set`. The remote refuses peer-created threads with a working directory, worktree path or non-local environment; strips provider options and computer control; forces approval-required runtime; refuses session-wide approvals and answers for a stale pending request; and records interrupts as the user's. Terminal, files, settings, `computer.*`, `device.*` and coordination methods are denied.
+
+The bridge always dials the computer's tailnet origin first. It falls back to a VPS hub only when that computer opted in (`hubBridge` on its peer record, with exact HTTPS `hubOrigin` and `computerOrigin`; absent by default) and the tailnet link failed on the way, meaning no HTTP answer or a `5xx`. A `4xx` is the computer's own refusal and is never retried through the hub. The hub forwards only a WebSocket upgrade to `/mobile/peer/ws` that carries the `x-synara-peer-target` header naming a mapped computer, rebuilds the headers from scratch and passes only the bridge credential; admin routes and `/mcp/external` stay out of reach. The hub terminates TLS and can read this traffic, so opt in only for a hub you operate. No CLI or UI sets the opt-in yet; without it the bridge never uses the hub.
+
+### Desktop entry points
+
+**Help (?) → Remote computers** in the sidebar opens the **Devices** page in the main window. It lists this computer and the paired computers with their status, route (Tailnet or Hub) and last contact, adds a computer by pairing code or link, and removes one. The thread picker can start a thread on another computer: it reads that computer's projects and models over the bridge, suggests the project with the same repository only after you confirm, and opens the new thread at `/computers/<environmentId>/<threadId>`. The separate Remote computers window and its **File** menu item were retired.
+
+If a login service installed from an older checkout still holds port 58091, run `service.mjs uninstall` in that checkout so the app's bundled companion takes over. Loopback requests count as desktop only when they carry no `Tailscale-*` or `X-Forwarded-*` headers, so Serve traffic cannot use the loopback Origin.
+
+### Flavors
+
+Each installed app owns its companion, devices and port, and the bridge refuses a computer on another flavor:
+
+| Installation | Companion home            | Port  |
+| ------------ | ------------------------- | ----- |
+| Stable       | `~/.synara-mobile`        | 58091 |
+| Beta         | `~/.synara-beta/mobile`   | 58092 |
+| Remote       | `~/.synara-remote/mobile` | 58093 |
+| Canary       | `~/.synara-canary/mobile` | 58094 |
+| CUA          | `~/.synara-cua/mobile`    | 58095 |
+| Development  | `~/.synara-dev/mobile`    | 58096 |
+
+Homes other than Stable's follow a custom app home. Only Stable honors `SYNARA_MOBILE_HOME` and `SYNARA_MOBILE_PORT` from the desktop. See [installation isolation](VPS.md#installation-isolation-and-binaries) before importing a connector or running a source CLI for another flavor.
 
 ### Keep it running on this Mac
 
@@ -124,6 +160,8 @@ node extensions/mobile-remote/service.mjs status
 ```
 
 This keeps one companion on port 58091. It starts at login and restarts after a crash while following the canonical `~/.synara` data opened by `Synara.app`; it never starts a second Synara database. If the desktop app is closed, the phone shows a reconnecting page instead of a blank response and resumes when Synara opens. Keep this checkout at the installed path and rerun installation after moving it or changing the Node runtime. The Mac must remain awake, logged in, and online for remote work.
+
+To keep a computer reachable, leave Synara open and turn on **Settings → General → Stay awake for remote access** (desktop app). The desktop then holds a sleep blocker while that setting and remote access are both on and the computer runs on AC power; on battery it pauses until power returns. The separate **Keep computer awake** setting (macOS `caffeinate`) also works. A closed laptop lid or a logged-out session can still make the computer unreachable.
 
 To remove the login services, run `node extensions/mobile-remote/service.mjs uninstall`. Saved data and Tailscale configuration are preserved. Disable only this HTTPS listener with `tailscale serve --https=8443 off` if you also want to remove remote access.
 

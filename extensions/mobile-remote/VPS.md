@@ -4,7 +4,7 @@ The VPS hub serves the existing Synara PWA and computer picker through one publi
 HTTPS origin. The phone needs internet access, not Tailscale. Each computer opens
 an authenticated outbound Chisel tunnel to the VPS; its repositories, provider
 login and running agents stay on that computer. Keep the execution computer awake
-with Synara open. The gateway can read proxied traffic and holds peer sessions, so
+with Synara open ([keep it awake](README.md#keep-it-running-on-this-mac)). The gateway can read proxied traffic and holds peer sessions, so
 it is part of the trusted controller.
 
 ```text
@@ -180,11 +180,30 @@ If another browser already consumed the link, generate a new one. Select a
 computer from the existing picker. An empty hub shows an empty picker until a
 computer is paired; the VPS does not become an execution computer.
 
-The desktop **Remote Computers** window also opens the public hub when an
-imported VPS connection advertises it. That window still needs normal hub device
-pairing; a tunnel credential never signs a browser in. Browser state remains on
-the public hub origin when switching computers. Push notifications are sent by
-the hub; alerts created while a peer link is down are not replayed.
+The desktop app no longer has a separate Remote Computers window; its
+**Devices** page and thread picker reach paired computers over the
+[desktop bridge](README.md#desktop-bridge-between-computers). A tunnel credential
+never signs a browser in. Browser state remains on the public hub origin when
+switching computers. Push notifications are sent by the hub; alerts created
+while a peer link is down are not replayed.
+
+## Desktop bridge through the hub (opt-in)
+
+The computer-to-computer bridge dials the tailnet first. It uses this hub only
+for a computer whose peer record opts in (`hubBridge` with `enabled: true` and
+exact HTTPS `hubOrigin` and `computerOrigin`), and only after the tailnet link
+failed on the way (no HTTP answer or a `5xx`). A `4xx` from the computer is a
+refusal and is never retried through the hub. Without the opt-in, which is the
+default, the bridge never touches the hub; no CLI or UI sets it yet.
+
+The hub accepts the bridge only as a WebSocket upgrade to `/mobile/peer/ws` that
+carries the `x-synara-peer-target` header naming a mapped logical origin. It
+forwards to that computer's fixed `/mobile/peer/ws` over its tunnel, never the
+requested path or query, builds the headers from scratch, and passes only the
+`synara-bridge` credential, so admin routes and `/mcp/external` stay out of
+reach. The computer sees the link with route `hub`. The hub terminates TLS and
+can read bridge traffic like any proxied traffic, so opt in only for a hub you
+operate.
 
 ## Installation isolation and binaries
 
@@ -196,8 +215,13 @@ pairing or status command. Packaged defaults are:
 | Stable       | `~/.synara-mobile`        | 58091          |
 | Beta         | `~/.synara-beta/mobile`   | 58092          |
 | Remote       | `~/.synara-remote/mobile` | 58093          |
+| Canary       | `~/.synara-canary/mobile` | 58094          |
+| CUA          | `~/.synara-cua/mobile`    | 58095          |
+| Development  | `~/.synara-dev/mobile`    | 58096          |
 
-Custom app homes change the Beta/Remote mobile directory accordingly. Set
+Custom app homes change the non-Stable mobile directories accordingly; only
+Stable honors `SYNARA_MOBILE_HOME`/`SYNARA_MOBILE_PORT` from the desktop. The
+desktop bridge refuses a computer on another flavor (`403 flavor-mismatch`). Set
 `SYNARA_MOBILE_HOME` when using the source CLI for those installations; do not
 copy Stable's device state or connector credentials into Beta. Give each
 installation a distinct host enrollment if both will connect. A standalone
@@ -247,7 +271,9 @@ applies to SSH and Chisel.
 
 - Lost phone/browser: use the hub CLI `devices`, then `revoke DEVICE_ID`. This
   invalidates its cookie and closes its active WebSockets.
-- Remove a computer: use hub CLI `peers` and `peer-remove PEER_ID`, then run
+- Remove a computer: use hub CLI `peers` and `peer-remove PEER_ID` (it asks the
+  computer to revoke the hub's phone and bridge sessions, then records a
+  tombstone so the computer is never re-paired on its own), then run
   `manage-hub.mjs revoke laptop` as root with the same `SYNARA_HUB_ORIGIN`.
   The operator command removes its map and tunnel credential, restarting both
   services to close established tunnels. Other computers reconnect after this
@@ -279,8 +305,8 @@ can appear as a proxy 502 even when the tunnel works.
 
 ## Desktop computer picker
 
-Remote Computers and the sidebar computer picker use the Electron window's own
-session. The app now authorizes that session automatically through the local
+The main window's computer directory and the sidebar computer picker use a
+dedicated Electron session (`persist:synara-remote-computers`). The app now authorizes that session automatically through the local
 owner-only admin socket and the configured hub. The hub confirms a short-lived
 nonce through the already paired computer; tunnel credentials never become a
 browser session. Desktop tickets are one-use, expire after 30 seconds, and do not
@@ -293,5 +319,5 @@ reuse a thread/project path from another computer.
 
 Update the hub and independently installed companions together with the desktop
 app. An older companion without the owner-confirmation route cannot automatically
-pair the new desktop window. Phone pairing remains available through the normal
+pair the desktop app. Phone pairing remains available through the normal
 private QR link.
