@@ -3,10 +3,16 @@
 //          — working (with its last steps), needs your OK (Allow / Deny), a question to
 //          answer in the chat, ready for you (the reply), or stopped — headed by the agent's
 //          icon and one line, then the one or two things to do next on a right-aligned row.
+//          The reply recorded on the to-do shows below, as plain text with its date.
 // Layer: Tasks UI component
-// Exports: TaskAgentPanel
+// Exports: TaskAgentPanel, TaskRecordedResult
 
-import { PROVIDER_DISPLAY_NAMES, type ThreadId, type TodoUpdateInput } from "@synara/contracts";
+import {
+  PROVIDER_DISPLAY_NAMES,
+  type ThreadId,
+  type TodoResult,
+  type TodoUpdateInput,
+} from "@synara/contracts";
 import { formatModelDisplayName } from "@synara/shared/model";
 
 import ChatMarkdown from "~/components/ChatMarkdown";
@@ -14,7 +20,13 @@ import { ComposerPendingApprovalPanel } from "~/components/chat/ComposerPendingA
 import { ProviderIcon } from "~/components/ProviderIcon";
 import { cn } from "~/lib/utils";
 import type { PendingApproval } from "../../session-logic";
-import { TaskActionButton, TaskActionRow, TaskPillButton, TaskWell } from "./TaskCardPrimitives";
+import {
+  TaskActionButton,
+  TaskActionRow,
+  TaskCardLabel,
+  TaskPillButton,
+  TaskWell,
+} from "./TaskCardPrimitives";
 import {
   describeAgentLocation,
   taskStatusPresentation,
@@ -33,6 +45,37 @@ const APPROVAL_ASK_KEYS: Record<PendingApproval["requestKind"], string> = {
   permissions: "common:task_approval_permissions",
   tool: "common:task_approval_tool",
 };
+
+const RESULT_DATE_OPTIONS: Intl.DateTimeFormatOptions = { dateStyle: "medium", timeStyle: "short" };
+
+/**
+ * The reply recorded on the to-do. It is model text, so it renders as plain text only:
+ * never markdown, links, or HTML. Nothing shows without a result.
+ */
+export function TaskRecordedResult({ result }: { result: TodoResult | null | undefined }) {
+  const { t, formatLocale } = useTranslation();
+  if (!result || result.summary.trim() === "") return null;
+  const recordedAt = new Date(result.recordedAt);
+  const date = Number.isNaN(recordedAt.getTime())
+    ? null
+    : new Intl.DateTimeFormat(formatLocale, RESULT_DATE_OPTIONS).format(recordedAt);
+  return (
+    <TaskWell>
+      <TaskCardLabel>
+        {t("common:task_recordedResult")}
+        {date ? (
+          <>
+            {" · "}
+            <time dateTime={result.recordedAt}>{date}</time>
+          </>
+        ) : null}
+      </TaskCardLabel>
+      <p className="max-h-72 overflow-y-auto text-ui-sm leading-relaxed break-words whitespace-pre-wrap text-foreground">
+        {result.summary}
+      </p>
+    </TaskWell>
+  );
+}
 
 export function TaskAgentPanel({
   row,
@@ -245,6 +288,9 @@ export function TaskAgentPanel({
           </TaskActionRow>
         </>
       ) : null}
+
+      {/* In review the chat's own reply is already above; the recorded copy would repeat it. */}
+      {status.kind === "review" && latestReply ? null : <TaskRecordedResult result={todo.result} />}
     </section>
   );
 }
