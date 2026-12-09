@@ -240,6 +240,53 @@ turnLayer("Hub source pending-message association", (it) => {
   );
 
   it.effect(
+    "adds the owner's messages steered into the running turn after the one that opened it",
+    () =>
+      Effect.gen(function* () {
+        const projectionTurns = yield* ProjectionTurnRepository;
+        const currentTurnId = TurnId.makeUnsafe("steered-turn");
+        const opener = message("steer-opener", { turnId: null, dispatchOrigin: "user" });
+        yield* projectionTurns.upsertByTurnId({
+          threadId,
+          turnId: currentTurnId,
+          pendingMessageId: opener.id,
+          sourceProposedPlanThreadId: null,
+          sourceProposedPlanId: null,
+          assistantMessageId: null,
+          state: "running",
+          requestedAt: now,
+          startedAt: now,
+          completedAt: null,
+          checkpointTurnCount: null,
+          checkpointRef: null,
+          checkpointStatus: null,
+          checkpointFiles: [],
+        });
+        const steer = (id: string, overrides: Partial<OrchestrationMessage> = {}) =>
+          message(id, { turnId: null, dispatchMode: "steer", startsNewTurn: false, ...overrides });
+        const selected = yield* resolveHubWorkSource({
+          snapshotQuery: snapshotQuery([
+            message("earlier-turn-human", { turnId: null }),
+            opener,
+            message("assistant-reply", { role: "assistant", turnId: currentTurnId }),
+            steer("owner-steer"),
+            steer("agent-steer", { dispatchOrigin: "agent" }),
+            // A queued message opens the next turn; the coordinator has not seen it.
+            message("queued-next", { turnId: null, dispatchMode: "queue", startsNewTurn: true }),
+            steer("after-next-turn"),
+          ]),
+          projectionTurns,
+          callerThreadId: threadId,
+          callerTurnId: currentTurnId,
+        });
+        assert.deepEqual(
+          selected.map((entry) => entry.messageId),
+          [opener.id, MessageId.makeUnsafe("owner-steer")],
+        );
+      }),
+  );
+
+  it.effect(
     "rejects a missing pending association even when a human message claims the current turn",
     () =>
       Effect.gen(function* () {
