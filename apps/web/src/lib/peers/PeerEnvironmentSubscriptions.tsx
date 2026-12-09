@@ -9,14 +9,20 @@ import {
   type ThreadId,
 } from "@synara/contracts";
 import { useEffect } from "react";
+import { create } from "zustand";
 import { resolvePeerEnvironmentId, selectEnvironmentState, useStore } from "../../store";
-import { LOCAL_ENVIRONMENT_API, getSharedPeerEnvironmentApi } from "./environmentApi";
+import {
+  LOCAL_ENVIRONMENT_API,
+  getSharedPeerEnvironmentApi,
+  setPeerTransportHooks,
+} from "./environmentApi";
 import {
   applyPeersList,
   registerLocalEnvironmentFromExecutionContext,
   useEnvironmentRegistry,
   type EnvironmentRegistryState,
 } from "./environmentRegistry";
+import { PeerConnectionTracker, type PeerConnectionState } from "./peerConnectionState";
 import { PeerSubscriptionManager, type PeerSubscriptionStore } from "./peerSubscriptions";
 
 export const appPeerSubscriptionStore: PeerSubscriptionStore = {
@@ -33,20 +39,74 @@ export const appPeerSubscriptionStore: PeerSubscriptionStore = {
     "synced",
 };
 
-let windowManager: PeerSubscriptionManager | null = null;
-
-export function getPeerSubscriptionManager(): PeerSubscriptionManager {
-  windowManager ??= new PeerSubscriptionManager({
-    getApi: getSharedPeerEnvironmentApi,
-    store: appPeerSubscriptionStore,
-  });
-  return windowManager;
+export interface PeerConnectionStatesState {
+  readonly byEnvironmentId: Readonly<Record<EnvironmentId, PeerConnectionState>>;
 }
 
-/** Disposes the window's manager. For tests and window teardown. */
+/** Each known peer's connection state for this window (DEV-44). */
+export const usePeerConnectionStates = create<PeerConnectionStatesState>(() => ({
+  byEnvironmentId: {},
+}));
+
+/** The peer's connection state, or `undefined` for the local environment and unknown ids. */
+export function usePeerConnectionState(
+  environmentId: EnvironmentId | null | undefined,
+): PeerConnectionState | undefined {
+  return usePeerConnectionStates((state) =>
+    environmentId ? state.byEnvironmentId[environmentId] : undefined,
+  );
+}
+
+let windowTracker: PeerConnectionTracker | null = null;
+
+export function getPeerConnectionTracker(): PeerConnectionTracker {
+  windowTracker ??= new PeerConnectionTracker({
+    onChange: (environmentId, state) =>
+      usePeerConnectionStates.setState((current) => ({
+        byEnvironmentId: { ...current.byEnvironmentId, [environmentId]: state },
+      })),
+  });
+  return windowTracker;
+}
+
+let windowManager: PeerSubscriptionManager | null = null;
+let removeWindowTransportHooks: (() => void) | null = null;
+
+export function getPeerSubscriptionManager(): PeerSubscriptionManager {
+  if (windowManager) return windowManager;
+  const manager = new PeerSubscriptionManager({
+    getApi: getSharedPeerEnvironmentApi,
+    store: appPeerSubscriptionStore,
+    onTransportState: (environmentId, state) =>
+      getPeerConnectionTracker().observeTransport(environmentId, state),
+  });
+  windowManager = manager;
+  // Peer transports rebuild thread streams from this peer's cursors, never the local ones.
+  removeWindowTransportHooks = setPeerTransportHooks({
+    buildThreadSubscribeInput: (environmentId, threadId) =>
+      manager.buildThreadSubscribeInput(environmentId, threadId),
+    clearThreadCursor: (environmentId, threadId) =>
+      manager.clearThreadCursor(environmentId, threadId),
+    onGenerationChanged: (environmentId) => manager.resetPeerCursors(environmentId),
+  });
+  return manager;
+}
+
+/** Disposes the window's manager and tracker. For tests and window teardown. */
 export function resetPeerSubscriptionManager(): void {
+  removeWindowTransportHooks?.();
+  removeWindowTransportHooks = null;
   windowManager?.dispose();
   windowManager = null;
+  windowTracker?.dispose();
+  windowTracker = null;
+  usePeerConnectionStates.setState(usePeerConnectionStates.getInitialState(), true);
+}
+
+function syncPeerConnectionTracker(state: EnvironmentRegistryState): void {
+  getPeerConnectionTracker().syncPeers(
+    state.peers.map((peer) => ({ environmentId: peer.ref.environmentId, link: peer.state })),
+  );
 }
 
 export function selectOnlinePeerEnvironmentIds(state: EnvironmentRegistryState): EnvironmentId[] {
@@ -105,10 +165,12 @@ export function PeerEnvironmentSubscriptions() {
   }, []);
   useEffect(() => {
     const manager = getPeerSubscriptionManager();
-    manager.syncOnlinePeers(selectOnlinePeerEnvironmentIds(useEnvironmentRegistry.getState()));
-    const unsubscribe = useEnvironmentRegistry.subscribe((state) =>
-      manager.syncOnlinePeers(selectOnlinePeerEnvironmentIds(state)),
-    );
+    const sync = (state: EnvironmentRegistryState) => {
+      syncPeerConnectionTracker(state);
+      manager.syncOnlinePeers(selectOnlinePeerEnvironmentIds(state));
+    };
+    sync(useEnvironmentRegistry.getState());
+    const unsubscribe = useEnvironmentRegistry.subscribe(sync);
     return () => {
       unsubscribe();
       manager.syncOnlinePeers([]);
