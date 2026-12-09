@@ -27,6 +27,7 @@ import {
 import { makeAwaitRepository } from "./awaitRepository.ts";
 import { makeAwaitThreads } from "./awaitThreads.ts";
 import { makeCompletionRepository } from "./completionRepository.ts";
+import { makeNoticeRepository } from "./noticeRepository.ts";
 import type { ToolContext } from "./toolRuntime.ts";
 
 const now = "2026-09-30T22:00:00.000Z";
@@ -448,6 +449,43 @@ layer("await and continue", (it) => {
       expect((yield* h.repository.getByScope(h.caller, `${h.caller}:run`))?.state).toBe(
         "dispatched",
       );
+    }),
+  );
+
+  it.effect("a cancelled wait leaves exactly one notice in the caller's next turn", () =>
+    Effect.gen(function* () {
+      const h = yield* harness("cancel-notice");
+      const notices = yield* makeNoticeRepository;
+      yield* h.register();
+      yield* h.finish(h.caller, "waiting");
+      yield* h.finish(h.children[0]!, "late result");
+      yield* appendCallerEvent(h, "thread.session-stop-requested", 1);
+      yield* h.service.deliverPending();
+      yield* h.service.deliverPending();
+      const waitId = (yield* h.repository.getByScope(h.caller, `${h.caller}:run`))!.waitId;
+      expect(yield* h.repository.cancel(waitId, "again", now)).toBe(false);
+      const pending = yield* notices.listPending(h.caller);
+      expect(pending.map((notice) => notice.dedupeKey)).toEqual([`wait:${waitId}:cancelled`]);
+      expect(h.starts()).toHaveLength(0);
+    }),
+  );
+
+  it.effect("cancel racing dispatch never double-resumes", () =>
+    Effect.gen(function* () {
+      const h = yield* harness("cancel-race");
+      const notices = yield* makeNoticeRepository;
+      yield* h.register();
+      yield* h.finish(h.caller, "waiting");
+      yield* h.finish(h.children[0]!, "done");
+      // The continuation is accepted, but the row is still `dispatching` when the cancel lands.
+      h.setBehavior("lost-ack");
+      yield* h.service.deliverPending();
+      const waitId = (yield* h.repository.getByScope(h.caller, `${h.caller}:run`))!.waitId;
+      expect(yield* h.repository.cancel(waitId, "lost the race", now)).toBe(false);
+      yield* h.service.deliverPending();
+      expect(h.starts()).toHaveLength(1);
+      expect((yield* h.repository.getById(waitId))?.state).toBe("dispatched");
+      expect(yield* notices.listPending(h.caller)).toHaveLength(0);
     }),
   );
 

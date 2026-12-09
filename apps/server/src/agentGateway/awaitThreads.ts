@@ -429,8 +429,8 @@ export const makeAwaitThreads = (input: {
 
     const cancel = (row: GatewayWaitRow, reason: string) =>
       repository
-        .settle(row.waitId, "cancelled", gatewayIsoNow())
-        .pipe(Effect.andThen(activity(row, reason)));
+        .cancel(row.waitId, reason, gatewayIsoNow())
+        .pipe(Effect.flatMap((cancelled) => (cancelled ? activity(row, reason) : Effect.void)));
 
     const deliver = (initial: GatewayWaitRow) =>
       Effect.gen(function* () {
