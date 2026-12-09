@@ -210,13 +210,18 @@ The advertised catalog is filtered by the integration's granted scopes. It expos
 - `synara_hub_create`, `synara_hub_update` — create a hub or change its name, goal, instructions,
   links, coordinator target, worker defaults, worker limit, auto memory or lifecycle (pause, resume,
   archive, unarchive) (`hubs:write`). Both apply at once with no review card in Synara; a bot that
-  wants a person's approval asks for it in agentes.chat first. Deleting a hub is not offered.
-  Linked projects must be granted; `pickupThreadId` must be a task the integration can read;
-  `workerDefaults.providerOptions` is refused, and local or full-access worker defaults need
-  `runtime:local` or `runtime:full-access`. `synara_hub_update` needs `expectedRevision` from
-  `synara_hub_read`. A `requestId` replay returns the same result. Writes are limited to 5 a minute
-  per integration, and the hub activity names the bot (or the integration) as the author. A new
-  hub is readable afterwards only when the grant covers it (all projects).
+  wants a person's approval asks for it in agentes.chat first. Deleting a hub is not offered. The
+  change never runs as the owner: the hub activity names the bot (or the integration) as a system
+  author, and `instructions` are saved as the agent doc `docs/bot-instructions.md` with a header
+  that marks them as bot-written data; the owner's `instructions.md` is never touched. A linked bot
+  needs, on its binding of the edited hub and of every linked project, `hubs:write` and an
+  unexpired **Hubs** grant, and worker defaults within that binding's environment and permissions
+  limits. Linked projects must be granted; `pickupThreadId` must be a task the integration can
+  read; `workerDefaults.providerOptions` is refused, and local or full-access worker defaults need
+  `runtime:local` or `runtime:full-access`. `instructions` are capped at 32,000 characters.
+  `synara_hub_update` needs `expectedRevision` from `synara_hub_read`. A `requestId` replay returns
+  the same result. Writes are limited to 5 a minute per integration and new hubs to 3 a day per
+  bot. A new hub is readable afterwards only when the grant covers it (all projects).
 
 Creation requires a `prompt` and a stable `requestId`. `projectId`, `provider` and `model` may be
 omitted when a bot binding supplies them (see below); otherwise they are required. The default
@@ -252,7 +257,7 @@ binding's write grant Synara checks in the target project.
 | `synara_get_decision`                                                                                                                                                   | read     | `decisions:use`      | `decisions` when forwarded               |
 | `synara_decide`, `synara_resolve_decision`                                                                                                                              | write    | `decisions:use`      | `decisions`                              |
 | `synara_hub_list`, `synara_hub_read`                                                                                                                                    | read     | `hubs:read`          | —                                        |
-| `synara_hub_create`, `synara_hub_update`                                                                                                                                | write    | `hubs:write`         | —                                        |
+| `synara_hub_create`, `synara_hub_update`                                                                                                                                | write    | `hubs:write`         | `hubs`                                   |
 
 The table is `EXTERNAL_MCP_TOOL_ACCESS` in `packages/shared/src/externalMcpToolAccess.ts`; a tool
 missing from it is off for the hosted connector.

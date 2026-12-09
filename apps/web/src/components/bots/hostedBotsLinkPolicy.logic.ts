@@ -18,6 +18,7 @@ export const LINK_POLICY_GRANT_KEYS = [
   "automations",
   "memory",
   "decisions",
+  "hubs",
 ] as const;
 export type LinkPolicyGrantKey = (typeof LINK_POLICY_GRANT_KEYS)[number];
 
@@ -48,6 +49,7 @@ export function defaultLinkPolicy(): HostedBotsLinkPolicy {
       automations: OFF_GRANT,
       memory: OFF_GRANT,
       decisions: OFF_GRANT,
+      hubs: OFF_GRANT,
     },
     docPaths: [],
     threadTitleTemplate: LINK_POLICY_DEFAULT_TITLE_TEMPLATE,

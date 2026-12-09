@@ -42,6 +42,7 @@ const GRANT_LABEL_KEYS = {
   automations: "bots:hostedProjectLinkGrant_automations",
   memory: "bots:hostedProjectLinkGrant_memory",
   decisions: "bots:hostedProjectLinkGrant_decisions",
+  hubs: "bots:hostedProjectLinkGrant_hubs",
 } as const;
 
 /** Grants that are on and not yet expired, with their expiry (null = no expiry). */

@@ -4,12 +4,28 @@ import { beforeEach, describe, expect, it } from "vitest";
 
 import { ProjectAgentServiceError } from "../projectAgent/Errors.ts";
 import type { ExternalHubChangeInput } from "../projectAgent/Services/ProjectAgentService.ts";
-import type { BotWriteGrantContext } from "./botGrants.ts";
 import {
+  EXTERNAL_HUB_CREATES_PER_DAY,
+  EXTERNAL_HUB_MAX_INSTRUCTIONS_CHARS,
   EXTERNAL_HUB_WRITES_PER_MINUTE,
   type ExternalHubDependencies,
+  type HubToolContext,
   makeExternalHubTools,
 } from "./hubsExternal.ts";
+
+type Caller = HubToolContext["caller"];
+const ON = { state: "on", expiresAt: null } as const;
+const binding = (projectId: string, extra: Record<string, unknown> = {}) => ({
+  projectId,
+  agentLabel: "Radar",
+  capabilities: ["hubs:read", "hubs:write"],
+  writeGrants: { hubs: ON },
+  envCeiling: "worktree",
+  runtimeCeiling: "approval-required",
+  ...extra,
+});
+const botCaller = (...bindings: Array<ReturnType<typeof binding>>) =>
+  ({ agentId: "agent-radar", bindings }) as unknown as Caller;
 import type { ExternalMcpVerifiedClient } from "./Services/ExternalMcpService.ts";
 
 const client = (capabilities: ReadonlyArray<string>, integrationId = "integration-1") =>
@@ -110,7 +126,7 @@ const call = async (
   tool: typeof list,
   args: Record<string, unknown>,
   capabilities: ReadonlyArray<string> = ["hubs:read"],
-  options: { integrationId?: string; caller?: BotWriteGrantContext["caller"] } = {},
+  options: { integrationId?: string; caller?: Caller } = {},
 ) => {
   const result = await Effect.runPromise(
     tool!.handler(args, {
@@ -134,7 +150,8 @@ const spec = {
 describe("external hub tools", () => {
   beforeEach(() => {
     applied.length = 0;
-    clock += 120_000;
+    // A day apart, so the per-minute and per-day windows start empty.
+    clock += 24 * 60 * 60 * 1000 + 1;
     failNext = null;
   });
 
@@ -178,10 +195,7 @@ describe("external hub tools", () => {
   });
 
   it("creates a hub directly with a namespaced request id and the bot as actor", async () => {
-    const caller = {
-      agentId: "agent-radar",
-      bindings: [{ projectId: "repo-granted", agentLabel: "Radar\nX", writeGrants: {} }],
-    } as unknown as BotWriteGrantContext["caller"];
+    const caller = botCaller(binding("repo-granted", { agentLabel: "Radar\nX" }));
     const { isError, body } = await call(create, { requestId: "r1", spec }, WRITE, { caller });
     expect(isError).toBe(false);
     expect(body).toEqual({
@@ -294,14 +308,91 @@ describe("external hub tools", () => {
   });
 
   it("rate limits hub writes per integration", async () => {
+    const rename = (requestId: string, integrationId?: string) =>
+      call(
+        update,
+        { requestId, projectId: "hub-granted", expectedRevision: 7, name: requestId },
+        WRITE,
+        integrationId === undefined ? {} : { integrationId },
+      );
     for (let index = 0; index < EXTERNAL_HUB_WRITES_PER_MINUTE; index += 1) {
-      expect((await call(create, { requestId: `rl-${index}`, spec }, WRITE)).isError).toBe(false);
+      expect((await rename(`rl-${index}`)).isError).toBe(false);
     }
-    const limited = await call(create, { requestId: "rl-x", spec }, WRITE);
-    expect(limited.text).toContain("rate_limited");
-    const other = await call(create, { requestId: "rl-x", spec }, WRITE, {
-      integrationId: "integration-3",
-    });
-    expect(other.isError).toBe(false);
+    expect((await rename("rl-x")).text).toContain("rate_limited");
+    expect((await rename("rl-x", "integration-3")).isError).toBe(false);
+  });
+
+  it("caps hub creation per bot per day; a replayed requestId does not count", async () => {
+    const caller = botCaller(binding("repo-granted"));
+    for (let index = 0; index < EXTERNAL_HUB_CREATES_PER_DAY; index += 1) {
+      clock += 61_000;
+      const result = await call(create, { requestId: `q-${index}`, spec }, WRITE, { caller });
+      expect(result.isError).toBe(false);
+    }
+    clock += 61_000;
+    expect((await call(create, { requestId: "q-0", spec }, WRITE, { caller })).isError).toBe(false);
+    clock += 61_000;
+    const over = await call(create, { requestId: "q-new", spec }, WRITE, { caller });
+    expect(over.text).toContain("hub_create_quota");
+  });
+
+  it("caps bot instructions below the document limit", async () => {
+    const result = await call(
+      create,
+      {
+        requestId: "long",
+        spec: { ...spec, instructions: "x".repeat(EXTERNAL_HUB_MAX_INSTRUCTIONS_CHARS + 1) },
+      },
+      WRITE,
+    );
+    expect(result.text).toContain("invalid_arguments");
+    expect(applied).toHaveLength(0);
+  });
+
+  it("needs the binding's hubs grant in each target project", async () => {
+    const off = botCaller(binding("repo-granted", { writeGrants: {} }));
+    expect((await call(create, { requestId: "g", spec }, WRITE, { caller: off })).text).toContain(
+      "write_denied",
+    );
+    // A grant on another project's binding does not count.
+    const elsewhere = botCaller(binding("hub-granted"));
+    expect(
+      (await call(create, { requestId: "g", spec }, WRITE, { caller: elsewhere })).text,
+    ).toContain("write_denied");
+    const expired = botCaller(
+      binding("hub-granted", {
+        writeGrants: { hubs: { state: "on", expiresAt: "2000-01-01T00:00:00.000Z" } },
+      }),
+    );
+    const rename = { requestId: "g", projectId: "hub-granted", expectedRevision: 7, name: "N" };
+    expect((await call(update, rename, WRITE, { caller: expired })).text).toContain("write_denied");
+    // Linking a project needs the grant there too.
+    const hubOnly = botCaller(binding("hub-granted"));
+    expect(
+      (
+        await call(update, { ...rename, linkedProjectIds: ["repo-granted"] }, WRITE, {
+          caller: hubOnly,
+        })
+      ).text,
+    ).toContain("write_denied");
+    expect(applied).toHaveLength(0);
+    expect((await call(update, rename, WRITE, { caller: hubOnly })).isError).toBe(false);
+  });
+
+  it("keeps worker defaults within the project binding's ceilings", async () => {
+    // The integration holds runtime:* but this project's binding is capped.
+    const caps = [...WRITE, "runtime:full-access", "runtime:local"];
+    const capped = botCaller(binding("repo-granted"));
+    const withWorkers = (workerDefaults: Record<string, unknown>, caller: Caller) =>
+      call(create, { requestId: "c", spec: { ...spec, workerDefaults } }, caps, { caller });
+    expect((await withWorkers({ runtimeMode: "full-access" }, capped)).text).toContain(
+      "runtime_denied",
+    );
+    expect((await withWorkers({ environment: "local" }, capped)).text).toContain("runtime_denied");
+    expect(applied).toHaveLength(0);
+    const open = botCaller(
+      binding("repo-granted", { runtimeCeiling: "full-access", envCeiling: "local" }),
+    );
+    expect((await withWorkers({ runtimeMode: "full-access" }, open)).isError).toBe(false);
   });
 });

@@ -18,6 +18,7 @@
 import { createHash } from "node:crypto";
 
 import {
+  type ExternalMcpBotBinding,
   type ExternalMcpCapability,
   HubConfigPatch,
   HubSpec,
@@ -39,7 +40,8 @@ import {
 } from "../agentGateway/toolRuntime.ts";
 import { ProjectAgentServiceError } from "../projectAgent/Errors.ts";
 import type { ProjectAgentServiceShape } from "../projectAgent/Services/ProjectAgentService.ts";
-import type { BotWriteGrantContext } from "./botGrants.ts";
+import { BOT_WRITE_DENIED_CODE, type BotWriteGrantContext, grantIsOn } from "./botGrants.ts";
+import { bindingCeilingError } from "./createTaskDefaults.ts";
 import { resolveExternalProjectId } from "./projectGrant.ts";
 import type {
   ExternalMcpServiceShape,
@@ -50,12 +52,27 @@ export const EXTERNAL_HUB_READ_CAPABILITY = "hubs:read" satisfies ExternalMcpCap
 export const EXTERNAL_HUB_WRITE_CAPABILITY = "hubs:write" satisfies ExternalMcpCapability;
 /** Per-integration cap on hub writes (create + update together). */
 export const EXTERNAL_HUB_WRITES_PER_MINUTE = 5;
+/** Hubs one bot (integration + agent) may create per rolling day; a replayed requestId is free. */
+export const EXTERNAL_HUB_CREATES_PER_DAY = 3;
+/** Bot instructions are an agent doc, not the owner's; a smaller cap than the 256 KiB doc limit. */
+export const EXTERNAL_HUB_MAX_INSTRUCTIONS_CHARS = 32_000;
+const DAY_MS = 24 * 60 * 60 * 1000;
 const HUB_LIST_MAX = 100;
+
+type HubCallerBinding = Pick<
+  ExternalMcpBotBinding,
+  "projectId" | "writeGrants" | "envCeiling" | "runtimeCeiling" | "capabilities"
+> &
+  Partial<Pick<ExternalMcpBotBinding, "agentLabel">>;
 
 export interface HubToolContext {
   readonly client: ExternalMcpVerifiedClient;
   /** The verified bot caller; absent or null keeps the integration scope (D-96). */
-  readonly caller?: BotWriteGrantContext["caller"];
+  readonly caller?:
+    | (Omit<NonNullable<BotWriteGrantContext["caller"]>, "bindings"> & {
+        readonly bindings: ReadonlyArray<HubCallerBinding>;
+      })
+    | null;
   readonly assertActive: () => Effect.Effect<void, GatewayToolError>;
 }
 
@@ -228,6 +245,45 @@ function assertWorkerDefaults(
   return Effect.void;
 }
 
+/**
+ * A verified bot's hub write, checked per binding: every target project (the edited hub, or a
+ * new hub's linked projects) needs a binding of that project holding `hubs:write`, an
+ * unexpired `hubs` grant and runtime/environment ceilings that cover the worker defaults. A
+ * new hub with no links needs one such binding of any project. Without a verified caller the
+ * integration's capabilities apply (assertWorkerDefaults).
+ */
+export function assertBotHubWrite(
+  caller: HubToolContext["caller"],
+  targetProjectIds: ReadonlyArray<string>,
+  workers: ProjectAgentWorkerRouting | undefined,
+  now: Date = new Date(),
+): Effect.Effect<void, GatewayToolError> {
+  if (caller === undefined || caller === null) return Effect.void;
+  const nowMs = now.getTime();
+  const usable = caller.bindings.filter(
+    (binding) =>
+      binding.capabilities.includes(EXTERNAL_HUB_WRITE_CAPABILITY) &&
+      grantIsOn(binding.writeGrants.hubs, nowMs),
+  );
+  const projects = targetProjectIds.length > 0 ? [...new Set(targetProjectIds)] : [null];
+  for (const projectId of projects) {
+    const candidates = usable.filter(
+      (binding) => projectId === null || binding.projectId === projectId,
+    );
+    if (candidates.length === 0)
+      return Effect.fail(
+        new GatewayToolError(
+          BOT_WRITE_DENIED_CODE,
+          'This agent\'s bot binding does not grant "hubs" writes in this project. Ask the owner to turn the grant on.',
+        ),
+      );
+    const request = { environment: workers?.environment, runtimeMode: workers?.runtimeMode };
+    const errors = candidates.map((binding) => bindingCeilingError(binding, request));
+    if (errors.every((error) => error !== null)) return Effect.fail(errors[0]!);
+  }
+  return Effect.void;
+}
+
 export function makeExternalHubTools(
   deps: ExternalHubDependencies,
 ): ReadonlyArray<McpToolEntry<HubToolContext, ExternalMcpCapability>> {
@@ -249,6 +305,37 @@ export function makeExternalHubTools(
       writeTimes.set(integrationId, [...recent, at]);
       return Effect.void;
     });
+
+  // ponytail: in-memory per bot, resets on restart; persist if bots restart-spam hub creation.
+  const creations = new Map<string, Array<{ readonly at: number; readonly requestId: string }>>();
+  const takeCreateSlot = (context: HubToolContext, requestId: string) =>
+    Effect.suspend(() => {
+      const key = `${context.client.integration.integrationId}\0${context.caller?.agentId ?? ""}`;
+      const at = now();
+      const recent = (creations.get(key) ?? []).filter((entry) => at - entry.at < DAY_MS);
+      creations.set(key, recent);
+      if (recent.some((entry) => entry.requestId === requestId)) return Effect.void;
+      if (recent.length >= EXTERNAL_HUB_CREATES_PER_DAY)
+        return Effect.fail(
+          new GatewayToolError(
+            "hub_create_quota",
+            `This bot already created ${EXTERNAL_HUB_CREATES_PER_DAY} hubs in the last day.`,
+            { retryAfterMs: DAY_MS - (at - recent[0]!.at) },
+          ),
+        );
+      recent.push({ at, requestId });
+      return Effect.void;
+    });
+
+  const instructionsTooLong = (instructions: string | undefined) =>
+    instructions !== undefined && instructions.length > EXTERNAL_HUB_MAX_INSTRUCTIONS_CHARS
+      ? Effect.fail(
+          new GatewayToolError(
+            "invalid_arguments",
+            `instructions exceeds ${EXTERNAL_HUB_MAX_INSTRUCTIONS_CHARS} characters.`,
+          ),
+        )
+      : Effect.void;
 
   const requireHubs = () =>
     deps.projectAgent === null
@@ -380,7 +467,7 @@ export function makeExternalHubTools(
     definition: {
       name: "synara_hub_create",
       description:
-        "Create a hub now (no approval in Synara; ask your person first in agentes.chat if the change needs it). spec: name, coordinatorTarget, optional goal, instructions, linkedProjectIds (granted projects only), workerDefaults, maxConcurrentWorkers (1-8), autoMemoryEnabled, pickupThreadId (one of your tasks, handed to the new coordinator). Retrying with the same requestId returns the same hub. The new hub is readable only when this integration's grant covers it (all projects).",
+        "Create a hub now (no approval in Synara; ask your person first in agentes.chat if the change needs it). A linked bot needs the hubs grant on its binding of each linked project, and worker defaults stay within that binding's limits; at most 3 new hubs a day. spec: name, coordinatorTarget, optional goal, instructions (saved as a bot-written doc, docs/bot-instructions.md, not the owner's instructions), linkedProjectIds (granted projects only), workerDefaults, maxConcurrentWorkers (1-8), autoMemoryEnabled, pickupThreadId (one of your tasks, handed to the new coordinator). Retrying with the same requestId returns the same hub. The new hub is readable only when this integration's grant covers it (all projects).",
       inputSchema: {
         type: "object",
         properties: {
@@ -390,7 +477,7 @@ export function makeExternalHubTools(
             properties: {
               name: { type: "string", maxLength: 160 },
               goal: { type: "string", maxLength: 8_000 },
-              instructions: { type: "string" },
+              instructions: { type: "string", maxLength: EXTERNAL_HUB_MAX_INSTRUCTIONS_CHARS },
               linkedProjectIds: LINKED_PROJECTS_PROPERTY,
               coordinatorTarget: TARGET_PROPERTY,
               workerDefaults: WORKER_DEFAULTS_PROPERTY,
@@ -412,8 +499,14 @@ export function makeExternalHubTools(
       run(EXTERNAL_HUB_WRITE_CAPABILITY, context, (projectAgent) =>
         Effect.gen(function* () {
           const input = yield* decode(HubCreateInput, args);
+          yield* instructionsTooLong(input.spec.instructions);
           yield* assertLinkedGranted(context, input.spec.linkedProjectIds);
           yield* assertWorkerDefaults(input.spec.workerDefaults, context.client.capabilities);
+          yield* assertBotHubWrite(
+            context.caller,
+            input.spec.linkedProjectIds ?? [],
+            input.spec.workerDefaults,
+          );
           if (input.spec.pickupThreadId !== undefined) {
             yield* deps.externalMcp
               .assertTaskRead(context.client, input.spec.pickupThreadId)
@@ -428,6 +521,7 @@ export function makeExternalHubTools(
               );
           }
           yield* takeWriteSlot(context.client.integration.integrationId);
+          yield* takeCreateSlot(context, input.requestId);
           const result = yield* projectAgent.applyExternalHubChange({
             kind: "create",
             requestId: externalHubRequestId(context, "create", input.requestId),
@@ -449,7 +543,7 @@ export function makeExternalHubTools(
     definition: {
       name: "synara_hub_update",
       description:
-        "Change a hub now: name, goal, instructions, linkedProjectIds (adds links; granted projects only), coordinatorTarget, workerDefaults, maxConcurrentWorkers (1-8), autoMemoryEnabled, lifecycle (pause, resume, archive, unarchive). expectedRevision comes from synara_hub_read; a stale one fails with nothing applied. Deleting a hub is not supported. Retrying with the same requestId does not apply twice.",
+        "Change a hub now (a linked bot needs the hubs grant on its binding of the hub and of each added project): name, goal, instructions (bot-written doc docs/bot-instructions.md), linkedProjectIds (adds links; granted projects only), coordinatorTarget, workerDefaults, maxConcurrentWorkers (1-8), autoMemoryEnabled, lifecycle (pause, resume, archive, unarchive). expectedRevision comes from synara_hub_read; a stale one fails with nothing applied. Deleting a hub is not supported. Retrying with the same requestId does not apply twice.",
       inputSchema: {
         type: "object",
         properties: {
@@ -458,7 +552,7 @@ export function makeExternalHubTools(
           expectedRevision: { type: "integer", minimum: 0 },
           name: { type: "string", maxLength: 160 },
           goal: { type: "string", maxLength: 8_000 },
-          instructions: { type: "string" },
+          instructions: { type: "string", maxLength: EXTERNAL_HUB_MAX_INSTRUCTIONS_CHARS },
           linkedProjectIds: LINKED_PROJECTS_PROPERTY,
           coordinatorTarget: TARGET_PROPERTY,
           workerDefaults: WORKER_DEFAULTS_PROPERTY,
@@ -478,8 +572,15 @@ export function makeExternalHubTools(
           // Visibility first, so a hidden hub never reveals a decode or revision error.
           yield* readVisibleHub(projectAgent, context, args.projectId);
           const { requestId, projectId, ...patch } = yield* decode(HubUpdateInput, args);
+          yield* instructionsTooLong(patch.instructions);
           yield* assertLinkedGranted(context, patch.linkedProjectIds);
           yield* assertWorkerDefaults(patch.workerDefaults, context.client.capabilities);
+          // The hub's binding, and each newly linked project's, must allow the write.
+          yield* assertBotHubWrite(
+            context.caller,
+            [projectId, ...(patch.linkedProjectIds ?? [])],
+            patch.workerDefaults,
+          );
           yield* takeWriteSlot(context.client.integration.integrationId);
           const result = yield* projectAgent.applyExternalHubChange({
             kind: "update",

@@ -313,6 +313,9 @@ export const ExternalMcpBotWriteGrants = Schema.Struct({
   // Asking decisions in the bound project (DEC-21) and answering forwarded ones (DEC-22).
   // Optional so bindings stored before it keep decoding; absent means off.
   decisions: Schema.optional(ExternalMcpBotWriteGrant),
+  // Creating and editing hubs with hubs:write. Optional so bindings stored before it keep
+  // decoding; absent means off.
+  hubs: Schema.optional(ExternalMcpBotWriteGrant),
 }).annotate({ parseOptions: { onExcessProperty: "error" } });
 export type ExternalMcpBotWriteGrants = typeof ExternalMcpBotWriteGrants.Type;
 
