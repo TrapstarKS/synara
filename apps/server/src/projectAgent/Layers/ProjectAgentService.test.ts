@@ -360,6 +360,26 @@ function makeTestLayer(options?: {
               : Option.none(),
           ) as ReturnType<ProjectionSnapshotQuery["Service"]["getActiveProjectByWorkspaceRoot"]>,
         getProjectShellById,
+        // Live hubs a server-side create must not collide with.
+        getCommandReadModel: () =>
+          Effect.succeed({
+            projects: [
+              {
+                id: groupId,
+                kind: "group",
+                title: "Alpha",
+                workspaceRoot: `${config.groupsWorkspaceRoot}/alpha`,
+                deletedAt: null,
+              },
+              ...[...createdProjects].map(([id, created]) => ({
+                id,
+                kind: "group",
+                title: created.title,
+                workspaceRoot: created.workspaceRoot,
+                deletedAt: null,
+              })),
+            ],
+          }),
         getProjectShellsByIds: (projectIds: ReadonlyArray<ProjectId>) => {
           shellBatchCalls += 1;
           if (options?.shellLookupError) {
@@ -916,7 +936,9 @@ it.effect("creating a hub twice with one requestId yields one hub", () => {
     assert.equal(creates.length, 1);
     if (creates[0]?.type === "project.create") {
       assert.equal(creates[0].kind, "group");
-      assert.equal(creates[0].workspaceRoot.endsWith(`${path.sep}launch-hub`), true);
+      // Other tests in this file share the hubs root, so an earlier "Launch Hub"
+      // folder legitimately moves this one to a numbered suffix.
+      assert.match(path.basename(creates[0].workspaceRoot), /^launch-hub(-\d+)?$/);
       // The coordinator starts in this folder, so it must exist with the hub scaffold.
       const agentsFile = path.join(creates[0].workspaceRoot, "AGENTS.md");
       const scaffold = yield* Effect.promise(() => fs.readFile(agentsFile, "utf8"));
@@ -925,6 +947,44 @@ it.effect("creating a hub twice with one requestId yields one hub", () => {
     assert.equal(
       harness.dispatched.filter((command) => command.type === "thread.create").length,
       1,
+    );
+  }).pipe(Effect.provide(harness.layer));
+});
+
+it.effect("a hub created with a taken name gets the next free folder and name", () => {
+  const harness = makeTestLayer();
+  return Effect.gen(function* () {
+    const service = yield* ProjectAgentService;
+    // "Alpha" is a live hub at <root>/alpha; a stray folder holds "alpha-2".
+    yield* Effect.promise(() =>
+      fs.mkdir(path.join(groupsWorkspaceRoot, "alpha-2"), { recursive: true }),
+    );
+    const first = yield* service.createHubFromSpec(
+      hubSpec({ name: "Alpha" }),
+      { requestId: "req-hub-dup-1" },
+      { kind: "user" },
+    );
+    const second = yield* service.createHubFromSpec(
+      hubSpec({ name: "alpha" }),
+      { requestId: "req-hub-dup-2" },
+      { kind: "user" },
+    );
+    // A replay keeps its pick instead of seeing its own folder as taken.
+    yield* service.createHubFromSpec(
+      hubSpec({ name: "Alpha" }),
+      { requestId: "req-hub-dup-1" },
+      { kind: "user" },
+    );
+    assert.notEqual(first.projectId, second.projectId);
+    const creates = harness.dispatched.flatMap((command) =>
+      command.type === "project.create" ? [command] : [],
+    );
+    assert.deepEqual(
+      creates.map((command) => [command.title, path.basename(command.workspaceRoot)]),
+      [
+        ["Alpha 3", "alpha-3"],
+        ["alpha 4", "alpha-4"],
+      ],
     );
   }).pipe(Effect.provide(harness.layer));
 });
@@ -1948,6 +2008,93 @@ it.effect("an accepted move proposal moves the thread once", () => {
       ordinaryId,
     ]);
     assert.equal(pickups().length, 1);
+  }).pipe(Effect.provide(harness.layer));
+});
+
+it.effect("moving a started work item says it already runs, not that the hub changed", () => {
+  const harness = makeTestLayer();
+  return Effect.gen(function* () {
+    const service = yield* ProjectAgentService;
+    const workRepository = yield* HubWorkRepository;
+    yield* configureTestGroup(service, "req-mvrun-a");
+    const source = (yield* configureTestGroup(service, "req-mvrun-b", { projectId: groupId2 }))
+      .config!;
+    const proposer = {
+      kind: "coordinator",
+      threadId: source.coordinatorThreadId,
+      projectId: groupId2,
+    } as const;
+    const work = (id: string, state: HubWorkRecord["state"]): HubWorkRecord => ({
+      id,
+      projectId: groupId2,
+      targetProjectId: groupId2,
+      sourceThreadId: source.coordinatorThreadId,
+      sourceMessageId: null,
+      title: id,
+      workerThreadId: state === "queued" ? null : ThreadId.makeUnsafe(`worker-${id}`),
+      state,
+      queueReason: null,
+      resultSummary: null,
+      progress: null,
+      requestId: `request-${id}`,
+      scopeKey: `scope-${id}`,
+      fingerprint: `plan-${id}`,
+      taskIndex: 0,
+      creationSpec: { prompt: id, target: modelSelection },
+      sourceMessages: [],
+      slotHeld: state !== "queued",
+      admittedAt: null,
+      admissionCommandId: null,
+      admissionMessageId: null,
+      admissionPreviousState: null,
+      admissionPreviousSlotHeld: false,
+      revision: 0,
+      createdAt: now,
+      updatedAt: now,
+    });
+    for (const record of [work("mv-running", "working"), work("mv-queued", "queued")])
+      yield* workRepository.submit({
+        projectId: groupId2,
+        requestId: record.requestId,
+        scopeKey: record.scopeKey,
+        fingerprint: record.fingerprint,
+        records: [record],
+      });
+    const moveOf = (workItemId: string) =>
+      ({ kind: "work-item", workItemId, fromProjectId: groupId2, toProjectId: groupId }) as const;
+
+    // Already running: refused up front, before any proposal exists.
+    const refused = yield* Effect.flip(
+      service.proposeHubChange(
+        { kind: "move", requestId: "mv-run", move: moveOf("mv-running") },
+        proposer,
+      ),
+    );
+    assert.equal(refused.message, "The work item is already running; only queued work can move.");
+
+    // Queued when proposed, running by the time the owner accepts.
+    const { proposal } = yield* service.proposeHubChange(
+      { kind: "move", requestId: "mv-queued", move: moveOf("mv-queued") },
+      proposer,
+    );
+    const queued = (yield* workRepository.get("mv-queued"))!;
+    yield* workRepository.save({
+      record: {
+        ...queued,
+        state: "working",
+        workerThreadId: ThreadId.makeUnsafe("worker-mv-queued"),
+        slotHeld: true,
+        revision: queued.revision + 1,
+      },
+      expectedRevision: queued.revision,
+    });
+    const resolved = yield* service.resolveHubProposal(
+      { proposalId: proposal!.proposalId, resolution: "accepted" },
+      { kind: "user" },
+    );
+    assert.equal(resolved.state, "failed");
+    assert.equal(resolved.failure, "The work item is already running; only queued work can move.");
+    assert.equal((yield* workRepository.get("mv-queued"))?.projectId, groupId2);
   }).pipe(Effect.provide(harness.layer));
 });
 

@@ -151,6 +151,27 @@ const inactiveStates = new Set<HubWorkState>([
   "cancelled",
 ]);
 
+/**
+ * Why this work item cannot move to another hub, or null while it is still
+ * queued with no worker. The reason names the item's state so a caller never
+ * mistakes it for a stale proposal.
+ */
+export function hubWorkMoveRefusal(
+  record: Pick<HubWorkRecord, "state" | "workerThreadId">,
+): string | null {
+  if (record.state === "queued" && record.workerThreadId === null) return null;
+  switch (record.state) {
+    case "completed":
+    case "failed":
+    case "cancelled":
+      return `The work item already ended (${record.state}); only queued work can move.`;
+    case "idle":
+      return "The work item already has a worker; only queued work can move.";
+    default:
+      return "The work item is already running; only queued work can move.";
+  }
+}
+
 export function makeHubWorkService(dependencies: HubWorkDependencies): HubWorkService {
   const { repository, projectAgentService, projectAgentRepository } = dependencies;
 
@@ -723,8 +744,8 @@ export function makeHubWorkService(dependencies: HubWorkDependencies): HubWorkSe
         });
         const previous = yield* repository.get(id).pipe(Effect.mapError(serviceError));
         if (previous?.requestId === input.requestId) return previous;
-        if (record.state !== "queued" || record.workerThreadId !== null)
-          return yield* Effect.fail(fail("Only queued work can move.", "conflict"));
+        const refusal = hubWorkMoveRefusal(record);
+        if (refusal !== null) return yield* Effect.fail(fail(refusal, "conflict"));
         const now = new Date().toISOString();
         const { delegationTurnId: _turn, ...rest } = record;
         const destination: HubWorkRecord = {

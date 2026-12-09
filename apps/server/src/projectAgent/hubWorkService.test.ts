@@ -236,7 +236,7 @@ tests("Hub work provenance, ownership and lifecycle", (it) => {
           { kind: "user" },
         ),
       );
-      assert.equal(error.message, "Only queued work can move.");
+      assert.equal(error.message, "The work item is already running; only queued work can move.");
       assert.deepEqual(yield* to.repository.list(to.projectId), []);
       assert.equal((yield* from.repository.get(claimed!.id))?.state, "working");
     }),

@@ -5,8 +5,8 @@
 //          delete-time cleanup: a group folder is removed only when everything left
 //          inside is something Synara generated.
 // Layer: Server workspace helper
-// Exports: slugifyGroupTitle, ensureGroupWorkspaceInstructionsFiles, prepareGroupWorkspaceRoot,
-//          cleanupGroupWorkspaceRoot
+// Exports: slugifyGroupTitle, pickGroupWorkspaceSlot, ensureGroupWorkspaceInstructionsFiles,
+//          prepareGroupWorkspaceRoot, cleanupGroupWorkspaceRoot
 
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
@@ -16,6 +16,38 @@ import { isWorkspaceRootWithin, workspaceRootsEqual } from "@synara/shared/threa
 import { Effect, FileSystem, Path } from "effect";
 
 export { slugifyGroupTitle };
+
+/**
+ * Picks the folder for a new hub the way every create path does: the bare
+ * slug, then `-2`, `-3`… A candidate is taken when another live hub owns that
+ * folder, a directory with that name (case-insensitive) already sits under the
+ * hubs root, or `isTaken` refuses its suffix (the server-side create also keeps
+ * the hub name free with the same number).
+ */
+export function pickGroupWorkspaceSlot(input: {
+  readonly groupsWorkspaceRoot: string;
+  readonly baseSlug: string;
+  readonly takenRoots: ReadonlyArray<string>;
+  /** Directory names already under the hubs root, lower-cased. */
+  readonly takenDirNames: ReadonlySet<string>;
+  readonly join: (root: string, name: string) => string;
+  readonly isTaken?: (suffix: number) => boolean;
+}): { readonly workspaceRoot: string; readonly suffix: number } {
+  for (let suffix = 1; ; suffix += 1) {
+    const slug = suffix === 1 ? input.baseSlug : `${input.baseSlug}-${suffix}`;
+    const candidateRoot = input.join(input.groupsWorkspaceRoot, slug);
+    const claimedByProject = input.takenRoots.some((root) =>
+      workspaceRootsEqual(root, candidateRoot),
+    );
+    if (
+      !claimedByProject &&
+      !input.takenDirNames.has(slug.toLowerCase()) &&
+      !(input.isTaken?.(suffix) ?? false)
+    ) {
+      return { workspaceRoot: candidateRoot, suffix };
+    }
+  }
+}
 
 const GROUP_WORKSPACE_INSTRUCTIONS = `# Hub workspace
 

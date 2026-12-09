@@ -173,13 +173,14 @@ import {
   type HubPatchKey,
 } from "../hubAdminPolicy.ts";
 import { gateProjectAgentServiceForStable, isServerGroupsEnabled } from "../groupsBetaGate.ts";
-import { makeHubWorkService } from "../hubWorkService.ts";
+import { hubWorkMoveRefusal, makeHubWorkService } from "../hubWorkService.ts";
 import {
   makeHubCoordinatorMessaging,
   type SendToCoordinatorResult,
 } from "../hubCoordinatorMessaging.ts";
 import {
   cleanupGroupWorkspaceRoot,
+  pickGroupWorkspaceSlot,
   prepareGroupWorkspaceRoot,
 } from "../../groupWorkspaceScaffold.ts";
 import {
@@ -2068,6 +2069,48 @@ export const makeProjectAgentService = Effect.gen(function* () {
         ...(bootId ? { bootId } : {}),
       })
       .pipe(Effect.mapError(toServiceError("Failed to persist request receipt.")));
+
+  // A hub created on the server gets the folder the UI would pick (the slug,
+  // then -2, -3…) and the same number on its name when another live hub already
+  // uses that name, so two hubs never share a folder or a name. The pick is
+  // pinned in a receipt: a replay after a partial failure reuses it instead of
+  // seeing its own folder as taken and moving on to the next suffix.
+  const reserveHubSlot = (requestId: string, projectId: ProjectId, name: string) =>
+    Effect.gen(function* () {
+      const slotRequestId = `${requestId}:slot`;
+      const decode = (json: string) => JSON.parse(json) as { workspaceRoot: string; title: string };
+      const pinned = yield* replayReceipt(slotRequestId, projectId, decode);
+      if (pinned) return pinned;
+      const readModel = yield* snapshotQuery
+        .getCommandReadModel()
+        .pipe(Effect.mapError(toServiceError("Failed to list hubs.")));
+      const liveHubs = readModel.projects.filter(
+        (project) => project.kind === "group" && project.deletedAt === null,
+      );
+      const takenTitles = new Set(liveHubs.map((project) => project.title.trim().toLowerCase()));
+      const groupsWorkspaceRoot = serverConfig.groupsWorkspaceRoot;
+      const directoryNames = yield* Effect.tryPromise(() => fs.readdir(groupsWorkspaceRoot)).pipe(
+        Effect.catch(() => Effect.succeed([] as string[])),
+      );
+      const trimmedName = name.trim();
+      const titleFor = (suffix: number) =>
+        suffix === 1 ? trimmedName : `${trimmedName} ${suffix}`;
+      const { workspaceRoot, suffix } = pickGroupWorkspaceSlot({
+        groupsWorkspaceRoot,
+        baseSlug: slugifyGroupTitle(trimmedName),
+        takenRoots: liveHubs.map((project) => project.workspaceRoot),
+        takenDirNames: new Set(directoryNames.map((entry) => entry.toLowerCase())),
+        join: path.join,
+        isTaken: (candidate) => takenTitles.has(titleFor(candidate).toLowerCase()),
+      });
+      yield* storeReceipt(slotRequestId, projectId, "createHubFromSpec:slot", {
+        workspaceRoot,
+        title: titleFor(suffix),
+      });
+      // Read back: a concurrent replay may have pinned its pick first.
+      const stored = yield* replayReceipt(slotRequestId, projectId, decode);
+      return stored ?? { workspaceRoot, title: titleFor(suffix) };
+    });
 
   // Replay only the already-admitted completion; never mutate a newer attempt.
   const finishNonGitDelivery = (event: ProjectInboxEvent, config: ProjectAgentConfig) =>
@@ -4164,10 +4207,7 @@ export const makeProjectAgentService = Effect.gen(function* () {
           .getProjectShellById(projectId)
           .pipe(Effect.mapError(toServiceError("Failed to load project.")));
         if (Option.isNone(existingProject)) {
-          const workspaceRoot = path.join(
-            serverConfig.groupsWorkspaceRoot,
-            slugifyGroupTitle(spec.name),
-          );
+          const { workspaceRoot, title } = yield* reserveHubSlot(requestId, projectId, spec.name);
           // An internal dispatch skips the client normalizer that creates the
           // folder, and the coordinator cannot start in a missing directory.
           yield* prepareGroupWorkspaceRoot(workspaceRoot).pipe(
@@ -4180,7 +4220,7 @@ export const makeProjectAgentService = Effect.gen(function* () {
               commandId: CommandId.makeUnsafe(`hub-create:${requestId}:project`),
               projectId,
               kind: "group",
-              title: spec.name,
+              title,
               workspaceRoot,
               createWorkspaceRootIfMissing: true,
               createdAt: startedAt,
@@ -4281,6 +4321,18 @@ export const makeProjectAgentService = Effect.gen(function* () {
         if (input.kind === "move") {
           const moveError = proposedMoveError(input.move, principal);
           if (moveError !== null) return yield* Effect.fail(moveError);
+          // Refuse a move the owner could never apply: a started item stays put.
+          if (input.move.kind === "work-item" && Option.isSome(hubWorkRepository)) {
+            const record = yield* hubWorkRepository.value
+              .get(input.move.workItemId)
+              .pipe(Effect.mapError(toServiceError("Failed to load hub work.")));
+            // An item of another hub stays opaque here; the apply step reports it.
+            const refusal =
+              record === null || record.projectId !== input.move.fromProjectId
+                ? null
+                : hubWorkMoveRefusal(record);
+            if (refusal !== null) return yield* Effect.fail(fail(refusal, "conflict"));
+          }
         } else {
           const valuesError = proposedValuesError(
             input.kind === "create" ? input.spec : input.patch,
@@ -4701,7 +4753,11 @@ export const makeProjectAgentService = Effect.gen(function* () {
               yield* mark(
                 "applied",
                 "failed",
-                error instanceof ProjectAgentServiceError && error.code === "conflict"
+                // Only a patch conflicts on the hub revision; a move or create
+                // conflict carries its own reason (e.g. the item already runs).
+                proposal.kind === "update" &&
+                  error instanceof ProjectAgentServiceError &&
+                  error.code === "conflict"
                   ? HUB_CHANGED_MESSAGE
                   : error instanceof Error
                     ? error.message
