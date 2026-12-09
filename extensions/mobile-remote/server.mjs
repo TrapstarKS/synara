@@ -38,6 +38,11 @@ import {
 } from "./lib/peers.mjs";
 import { ensureServe, tailnetStatus } from "./lib/tailscale.mjs";
 import {
+  WS_PEER_ROUTE_HEADER,
+  WS_SESSION_SCOPE_HEADER,
+  WS_SESSION_SCOPE_PEER,
+} from "./lib/peer-scope.mjs";
+import {
   readHubOptions,
   hubPeerUrl,
   hubPeerRoute,
@@ -186,6 +191,17 @@ function deviceFor(req) {
     token &&
     state.devices.find(
       (device) => device.tokenHash === hash(token) && device.expiresAt > Date.now(),
+    )
+  );
+}
+/** The live bridge-only session (`kind: peer`) behind the request's bridge cookie. */
+function bridgeDeviceFor(req) {
+  const token = readCookie(req, bridgeCookieName);
+  return (
+    token &&
+    state.devices.find(
+      (entry) =>
+        entry.kind === "peer" && entry.tokenHash === hash(token) && entry.expiresAt > Date.now(),
     )
   );
 }
@@ -944,15 +960,7 @@ const server = http.createServer(async (req, res) => {
     // A computer removing this one revokes both of its sessions here (S7).
     // Only the bridge credential may ask; a phone session cannot.
     if (url.pathname === "/mobile/api/peer/self-revoke" && req.method === "POST") {
-      const token = readCookie(req, bridgeCookieName);
-      const bridge =
-        token &&
-        state.devices.find(
-          (entry) =>
-            entry.kind === "peer" &&
-            entry.tokenHash === hash(token) &&
-            entry.expiresAt > Date.now(),
-        );
+      const bridge = bridgeDeviceFor(req);
       if (!bridge) return json(res, 401, { error: "Unknown bridge credential" });
       revokeDevices(new Set([bridge.id, bridge.phoneId]), "Computer removed");
       return json(res, 200, { ok: true });
@@ -1120,9 +1128,29 @@ const server = http.createServer(async (req, res) => {
 server.on("upgrade", async (req, socket, head) => {
   // HTTP releases its error listener before asynchronous discovery and the upstream handshake.
   socket.on("error", () => socket.destroy());
-  const device = deviceFor(req);
+  // The bridge's only entry (`/mobile/peer/ws`): bridge credential and route header
+  // required, phone cookie refused; the session reaches Synara scoped as `peer`.
+  const bridgeRoute = req.url.split("?")[0] === "/mobile/peer/ws";
+  const authenticate = bridgeRoute ? bridgeDeviceFor : deviceFor;
+  const device = authenticate(req);
   const events = req.url === "/mobile/events";
-  if (
+  const peerRoute = req.headers[WS_PEER_ROUTE_HEADER];
+  if (bridgeRoute) {
+    const refusal =
+      (!publicOriginFor(req) && !fromDesktop(req)) ||
+      !safeOrigin(req) ||
+      readCookie(req, cookieName)
+        ? "403 Forbidden"
+        : !device
+          ? "401 Unauthorized"
+          : !/^[\w.:-]{1,128}$/.test(peerRoute ?? "")
+            ? "400 Bad Request"
+            : "";
+    if (refusal) {
+      socket.end(`HTTP/1.1 ${refusal}\r\nConnection: close\r\n\r\n`);
+      return;
+    }
+  } else if (
     (!publicOriginFor(req) && !fromDesktop(req)) ||
     !safeOrigin(req) ||
     !device ||
@@ -1155,7 +1183,8 @@ server.on("upgrade", async (req, socket, head) => {
     });
     return;
   }
-  const peer = selectedPeer(req);
+  // A bridge session never hops on to another computer.
+  const peer = !bridgeRoute && selectedPeer(req);
   const peerToken = peer?.token;
   let targetUrl, headers;
   if (peer) {
@@ -1186,10 +1215,18 @@ server.on("upgrade", async (req, socket, head) => {
       socket.end("HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n");
       return;
     }
-    targetUrl = new URL(req.url, targetConfig.origin);
+    targetUrl = new URL(bridgeRoute ? "/ws" : req.url, targetConfig.origin);
     targetUrl.protocol = "ws:";
     if (targetConfig.token) targetUrl.searchParams.set("token", targetConfig.token);
-    headers = proxyHeaders(req, targetConfig);
+    // Built from scratch, not proxyHeaders: no client header (cookie, scope) gets through.
+    headers = bridgeRoute
+      ? {
+          host: targetUrl.host,
+          origin: new URL(targetConfig.origin).origin,
+          [WS_SESSION_SCOPE_HEADER]: WS_SESSION_SCOPE_PEER,
+          [WS_PEER_ROUTE_HEADER]: peerRoute,
+        }
+      : proxyHeaders(req, targetConfig);
   }
   if (socket.destroyed) return;
   const target = new WebSocket(targetUrl, {
@@ -1213,7 +1250,7 @@ server.on("upgrade", async (req, socket, head) => {
     }
     // Revocation/expiry may have happened during the upstream handshake.
     if (
-      deviceFor(req)?.id !== device.id ||
+      authenticate(req)?.id !== device.id ||
       (peer && !state.peers.some((entry) => entry.id === peer.id && entry.token === peerToken))
     ) {
       target.terminate();
