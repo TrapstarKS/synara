@@ -773,6 +773,7 @@
   "reminder": "Recordatorio",
   "needsAnswer": "Necesita respuesta",
   "threadStatusError": "Error",
+  "threadStatusUsageLimit": "Límite de uso",
   "railMind": "Mente",
   "matchingFilesEmpty": "No hay archivos coincidentes",
   "fileSearchFailed": "Error al buscar archivos. Inténtalo de nuevo.",
