@@ -108,6 +108,7 @@ import {
   MindSearchInput,
   MindSetPinnedInput,
   MindUpdateInput,
+  MindCreateInput,
 } from "./mind";
 import {
   ClientOrchestrationCommand,
@@ -551,6 +552,7 @@ export const WS_METHODS = {
   mindSetPinned: "mind.setPinned",
   mindAffirm: "mind.affirm",
   mindUpdate: "mind.update",
+  mindCreate: "mind.create",
   mindHistory: "mind.history",
   mindProfileGet: "mind.profileGet",
   mindProfileSet: "mind.profileSet",
@@ -922,6 +924,7 @@ const WebSocketRequestBody = Schema.Union([
   tagRequestBody(WS_METHODS.mindSetPinned, MindSetPinnedInput),
   tagRequestBody(WS_METHODS.mindAffirm, MindAffirmInput),
   tagRequestBody(WS_METHODS.mindUpdate, MindUpdateInput),
+  tagRequestBody(WS_METHODS.mindCreate, MindCreateInput),
   tagRequestBody(WS_METHODS.mindHistory, MindHistoryInput),
   tagRequestBody(WS_METHODS.mindProfileGet, MindProfileGetInput),
   tagRequestBody(WS_METHODS.mindProfileSet, MindProfileSetInput),

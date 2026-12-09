@@ -69,6 +69,7 @@ import {
   type ProviderStartOptions,
   type OrchestrationShellStreamEvent,
   type OrchestrationShellStreamItem,
+  type MindCreateInput,
   type ProjectId,
   type OrchestrationThreadDetailSnapshot,
   type OrchestrationThreadPullRequest,
@@ -131,7 +132,7 @@ import {
 } from "./projectAgent/libraryGit";
 import { ProjectAgentRepository } from "./persistence/Services/ProjectAgentRepository";
 import { authErrorResponse, makeEffectAuthRequest } from "./auth/effectHttp";
-import { MindService } from "./mind/Services/MindService";
+import { MindService, type MindServiceShape } from "./mind/Services/MindService";
 import {
   decideWithBillingPolicy,
   isTrustedLocalServerToken,
@@ -337,6 +338,31 @@ import {
 
 export function canManageExternalMcp(role: "owner" | "client"): boolean {
   return isOwnerRole(role);
+}
+
+/**
+ * Owner-only save from the Mind UI. A paired client must not write the owner's
+ * project memory; the service applies the secret filter and per-project cap.
+ */
+export function createMindMemory(
+  mindService: Pick<MindServiceShape, "remember">,
+  input: MindCreateInput,
+) {
+  return requireWsOwnerSession.pipe(
+    Effect.andThen(() =>
+      mindService.remember({
+        projectId: input.projectId,
+        text: input.text,
+        type: input.type ?? "semantic",
+        // The UI has no thread context; journal actor is the plain user.
+        actor: { kind: "user" },
+        threadId: null,
+        turnId: null,
+      }),
+    ),
+    Effect.map(({ memoryId, created }) => ({ memoryId, created })),
+    Effect.mapError((cause) => toWsRpcError(cause, "Failed to save memory")),
+  );
 }
 
 export function readConfiguredHostedWorkspace(
@@ -3893,6 +3919,7 @@ const makeWsRpcHandlersLayer = () =>
             }),
             "Failed to update memory",
           ),
+        [WS_METHODS.mindCreate]: (input) => createMindMemory(mindService, input),
         [WS_METHODS.mindHistory]: (input) =>
           rpcEffect(
             mindService.history({ projectId: input.projectId, memoryId: input.memoryId }),

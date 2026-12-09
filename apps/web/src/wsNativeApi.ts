@@ -1169,6 +1169,7 @@ export function createWsNativeApi(): NativeApi {
       setPinned: (input) => transport.request(WS_METHODS.mindSetPinned, input),
       affirm: (input) => transport.request(WS_METHODS.mindAffirm, input),
       update: (input) => transport.request(WS_METHODS.mindUpdate, input),
+      create: (input) => transport.request(WS_METHODS.mindCreate, input),
       history: (input) => transport.request(WS_METHODS.mindHistory, input),
       profileGet: (input) => transport.request(WS_METHODS.mindProfileGet, input),
       profileSet: (input) => transport.request(WS_METHODS.mindProfileSet, input),

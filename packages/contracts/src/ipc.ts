@@ -122,6 +122,8 @@ import type {
   MindSearchResult,
   MindSetPinnedInput,
   MindUpdateInput,
+  MindCreateInput,
+  MindCreateResult,
 } from "./mind";
 import type {
   Todo,
@@ -1911,6 +1913,7 @@ export interface NativeApi {
     setPinned: (input: MindSetPinnedInput) => Promise<MindMemory>;
     affirm: (input: MindAffirmInput) => Promise<MindMemory>;
     update: (input: MindUpdateInput) => Promise<MindMemory>;
+    create: (input: MindCreateInput) => Promise<MindCreateResult>;
     history: (input: MindHistoryInput) => Promise<MindHistoryResult>;
     profileGet: (input: MindProfileGetInput) => Promise<MindProfileGetResult>;
     profileSet: (input: MindProfileSetInput) => Promise<MindProfile>;
