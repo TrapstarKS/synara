@@ -184,6 +184,7 @@ import {
   resolveClaudeEffectiveContextBudget,
   resolveEffectiveClaudeContextWindow,
   resolveSelectedClaudeAutoCompactWindow,
+  claudeSpawnModelSettings,
   snapshotFromClaudeContextUsage,
 } from "../claudeTokenUsage.ts";
 import { blockingWaitDenial } from "../blockingWaitGuard.ts";
@@ -7920,6 +7921,17 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
         const outputSettings = yield* Effect.promise(() =>
           claudeOutputSettings({ ...(input.cwd ? { cwd: input.cwd } : {}), env: claudeSdkEnv }),
         );
+        // The env override beats every settings window, subagent ceilings included.
+        if (claudeSdkEnv.CLAUDE_CODE_AUTO_COMPACT_WINDOW !== undefined) {
+          yield* Effect.logWarning("claude.auto_compact_window.env_override", {
+            variable: "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
+          });
+        }
+        const modelSettings = claudeSpawnModelSettings(
+          apiModelId ?? effectiveClaudeModel,
+          requestedAutoCompactWindow,
+          requestedAutoCompactWindowTokens,
+        );
         const settings = {
           ...outputSettings,
           // Pass an explicit window override when selected, and leave the
@@ -7927,6 +7939,8 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
           ...(requestedAutoCompactWindowTokens !== undefined
             ? { autoCompactWindow: requestedAutoCompactWindowTokens }
             : {}),
+          // Fixed at spawn (D-175): settings changes apply to the next session.
+          ...(Object.keys(modelSettings).length > 0 ? { modelSettings } : {}),
           ...(typeof thinking === "boolean" ? { alwaysThinkingEnabled: thinking } : {}),
           // Non-max effort lives in the flag-settings layer so later selection
           // changes apply live via applyFlagSettings instead of a restart-and-

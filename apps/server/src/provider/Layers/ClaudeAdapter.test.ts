@@ -26,6 +26,7 @@ import {
 } from "@synara/contracts";
 import { assert, describe, it } from "@effect/vitest";
 import { assessClaudeCache } from "@synara/shared/claudeCache";
+import { setAutoCompactWindowModelDefaults } from "@synara/shared/model";
 import { REQUEST_TOO_LARGE_ERROR_MESSAGE } from "@synara/shared/errorMessages";
 import {
   Cause,
@@ -35,6 +36,7 @@ import {
   Fiber,
   FileSystem,
   Layer,
+  Logger,
   Option,
   Queue,
   Random,
@@ -789,6 +791,10 @@ async function readFirstPromptMessage(
 function autoCompactWindowFromOptions(options: ClaudeQueryOptions | undefined): number | undefined {
   const settings = options?.settings;
   return settings && typeof settings === "object" ? settings.autoCompactWindow : undefined;
+}
+
+function mainModelSettings(model: string, autoCompactWindow: number | "auto") {
+  return { [model]: { autoCompactWindow } };
 }
 
 function effortLevelFromOptions(options: ClaudeQueryOptions | undefined): string | undefined {
@@ -1675,6 +1681,7 @@ describe("ClaudeAdapterLive", () => {
       assert.equal(createInput?.options.effort, undefined);
       assert.deepEqual(createInput?.options.settings, {
         bashOutputMaxChars: 12_000,
+        modelSettings: mainModelSettings("claude-sonnet-5", 200_000),
         autoCompactWindow: 200_000,
         effortLevel: "xhigh",
         ultracode: true,
@@ -1730,6 +1737,8 @@ describe("ClaudeAdapterLive", () => {
       const createInput = harness.getLastCreateQueryInput();
       assert.deepEqual(createInput?.options.settings, {
         bashOutputMaxChars: 12_000,
+        autoCompactWindow: 200_000,
+        modelSettings: mainModelSettings("claude-haiku-4-5", 200_000),
         alwaysThinkingEnabled: false,
       });
     }).pipe(
@@ -1758,6 +1767,7 @@ describe("ClaudeAdapterLive", () => {
       const createInput = harness.getLastCreateQueryInput();
       assert.deepEqual(createInput?.options.settings, {
         bashOutputMaxChars: 12_000,
+        modelSettings: mainModelSettings("claude-sonnet-4-6", 200_000),
         autoCompactWindow: 200_000,
       });
     }).pipe(
@@ -1786,6 +1796,7 @@ describe("ClaudeAdapterLive", () => {
       const createInput = harness.getLastCreateQueryInput();
       assert.deepEqual(createInput?.options.settings, {
         bashOutputMaxChars: 12_000,
+        modelSettings: mainModelSettings("claude-opus-4-6", 200_000),
         autoCompactWindow: 200_000,
         fastMode: true,
       });
@@ -1869,6 +1880,7 @@ describe("ClaudeAdapterLive", () => {
       const createInput = harness.getLastCreateQueryInput();
       assert.deepEqual(createInput?.options.settings, {
         bashOutputMaxChars: 12_000,
+        modelSettings: mainModelSettings("claude-sonnet-4-6", 200_000),
         autoCompactWindow: 200_000,
       });
     }).pipe(
@@ -10604,6 +10616,84 @@ await agent("Draft the spec", { label: "delta-agent", phase: "Two" });
     );
   });
 
+  describe("per-model auto-compact windows", () => {
+    afterEach(() => setAutoCompactWindowModelDefaults(null));
+
+    const spawnSettings = (
+      model: string,
+      autoCompactWindow: string,
+      environment?: Record<string, string>,
+    ) => {
+      const harness = makeHarness();
+      return Effect.gen(function* () {
+        const adapter = yield* ClaudeAdapter;
+        yield* adapter.startSession({
+          threadId: THREAD_ID,
+          runtimeMode: "full-access",
+          modelSelection: { provider: "claudeAgent", model, options: { autoCompactWindow } },
+          ...(environment ? { providerOptions: { claudeAgent: { environment } } } : {}),
+        });
+        const settings = harness.getLastCreateQueryInput()?.options.settings;
+        return typeof settings === "object" ? settings : undefined;
+      }).pipe(
+        Effect.provideService(Random.Random, makeDeterministicRandomService()),
+        Effect.provide(harness.layer),
+      );
+    };
+
+    it.effect("spawn sends per-model auto-compact windows", () => {
+      setAutoCompactWindowModelDefaults({
+        "claude-haiku-4-5": { autoCompactWindow: "200k" },
+        "claude-sonnet-5": { autoCompactWindow: "400k" },
+      });
+      return Effect.gen(function* () {
+        const settings = yield* spawnSettings("claude-opus-5-5", "1m");
+        assert.equal(settings?.autoCompactWindow, 1_000_000);
+        assert.deepInclude(settings?.modelSettings, {
+          "claude-opus-5-5": { autoCompactWindow: 1_000_000 },
+          "claude-haiku-4-5": { autoCompactWindow: 200_000 },
+          "claude-sonnet-5": { autoCompactWindow: 400_000 },
+        });
+        assert.notProperty(settings?.modelSettings, "claude-opus-5-5[1m]");
+      });
+    });
+
+    it.effect("main model entry mirrors the thread window", () => {
+      setAutoCompactWindowModelDefaults({
+        "claude-opus-5-5": { autoCompactWindow: "400k" },
+        "claude-sonnet-5": { autoCompactWindow: "auto" },
+      });
+      return Effect.gen(function* () {
+        const explicit = yield* spawnSettings("claude-opus-5-5", "1m");
+        assert.deepEqual(explicit?.modelSettings?.["claude-opus-5-5"], {
+          autoCompactWindow: 1_000_000,
+        });
+        assert.deepEqual(explicit?.modelSettings?.["claude-sonnet-5"], {
+          autoCompactWindow: "auto",
+        });
+        const auto = yield* spawnSettings("claude-opus-5-5", "auto");
+        assert.equal(auto?.autoCompactWindow, undefined);
+        assert.deepEqual(auto?.modelSettings?.["claude-opus-5-5"], { autoCompactWindow: "auto" });
+      });
+    });
+
+    it.effect("env override logs once", () => {
+      const logs: Array<unknown> = [];
+      const logger = Logger.make(({ message }) => logs.push(message));
+      return Effect.gen(function* () {
+        yield* spawnSettings("claude-opus-5-5", "1m", {
+          CLAUDE_CODE_AUTO_COMPACT_WINDOW: "fake-window",
+        });
+        const warnings = logs.filter((message) =>
+          JSON.stringify(message).includes("claude.auto_compact_window.env_override"),
+        );
+        assert.lengthOf(warnings, 1);
+        assert.include(JSON.stringify(warnings[0]), "CLAUDE_CODE_AUTO_COMPACT_WINDOW");
+        assert.notInclude(JSON.stringify(warnings[0]), "fake-window");
+      }).pipe(Effect.provide(Logger.layer([logger], { mergeWithExisting: false })));
+    });
+  });
+
   it.effect("uses the same blank/legacy override normalization at spawn and dispatch", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {
@@ -11084,6 +11174,7 @@ await agent("Draft the spec", { label: "delta-agent", phase: "Two" });
       assert.sameMembers(options?.settingSources ?? [], ["user", "project", "local"]);
       assert.deepEqual(options?.settings, {
         bashOutputMaxChars: 12_000,
+        modelSettings: mainModelSettings("claude-sonnet-5", 200_000),
         autoCompactWindow: 200_000,
       });
 
