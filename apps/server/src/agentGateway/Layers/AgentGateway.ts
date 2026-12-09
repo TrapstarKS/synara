@@ -77,6 +77,7 @@ import { AgentGatewayOperationRepository } from "../Services/AgentGatewayOperati
 import { ProviderDiscoveryService } from "../../provider/Services/ProviderDiscoveryService.ts";
 import { ProviderHealth } from "../../provider/Services/ProviderHealth.ts";
 import { ProviderService } from "../../provider/Services/ProviderService.ts";
+import { TrapFastWorkerSlots } from "../Services/TrapFastWorkerSlots.ts";
 import { readProviderUsageForAgents } from "../../providerUsage/agentReader.ts";
 import { collectProviderUsageSnapshots, listProviderUsage } from "../../providerUsage/index.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
@@ -570,6 +571,10 @@ export const makeAgentGateway = Effect.gen(function* () {
   const projectRepository = Option.getOrUndefined(
     yield* Effect.serviceOption(ProjectAgentRepository),
   );
+  // ORQ-34: optional; the Claude adapter publishes native subagent slots here.
+  const trapFastWorkerSlots = Option.getOrUndefined(
+    yield* Effect.serviceOption(TrapFastWorkerSlots),
+  );
   const runCreateThreads = yield* makeCreateThreadsHandler({
     snapshotQuery,
     orchestrationEngine,
@@ -579,6 +584,7 @@ export const makeAgentGateway = Effect.gen(function* () {
     serverConfig,
     loadProviderAvailabilities,
     claudeAutoPool,
+    ...(trapFastWorkerSlots ? { trapFastWorkerSlots } : {}),
     requireThreadShell,
     awaitedDispatch,
     announceWait: awaitRegistration.announceRegistration,
@@ -716,6 +722,12 @@ export const makeAgentGateway = Effect.gen(function* () {
       "One short sentence explaining to the user why this task is routed to a worker. Recorded with the task card; it grants no permission.",
   };
 
+  const trapFastModeSchema = {
+    type: "boolean",
+    description:
+      "Trap fast mode for the created thread. Omit to copy the creating thread's current value once; later changes to the creator do not propagate.",
+  };
+
   const createThreads: ToolEntry = {
     requiredCapability: "thread:write",
     requiresActiveTurn: true,
@@ -778,6 +790,7 @@ export const makeAgentGateway = Effect.gen(function* () {
                   description:
                     "Omit to inherit the creating Hub coordinator's approval mode, including Approve for me. An explicit mode takes precedence.",
                 },
+                trapFastMode: trapFastModeSchema,
               },
               required: ["prompt"],
               additionalProperties: false,
@@ -854,6 +867,7 @@ export const makeAgentGateway = Effect.gen(function* () {
             description:
               "Omit to inherit the creating Hub coordinator's approval mode, including Approve for me. An explicit mode takes precedence.",
           },
+          trapFastMode: trapFastModeSchema,
         },
         required: ["requestId", "prompt"],
         additionalProperties: false,
@@ -896,6 +910,7 @@ export const makeAgentGateway = Effect.gen(function* () {
           "baseBranch",
           "branchName",
           "runtimeMode",
+          "trapFastMode",
           "notifyCreatorOnComplete",
           "awaitResult",
         ]) {

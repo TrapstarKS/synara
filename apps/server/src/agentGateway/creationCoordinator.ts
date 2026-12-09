@@ -44,6 +44,10 @@ import {
   type ReserveAgentGatewayOperationResult,
   isTerminalAgentGatewayOperationStatus,
 } from "./Services/AgentGatewayOperationRepository.ts";
+import {
+  TRAPFAST_MAX_CONCURRENT_WORKERS,
+  type TrapFastWorkerSlotsShape,
+} from "./Services/TrapFastWorkerSlots.ts";
 import type {
   ExternalMcpRepositoryShape,
   ExternalMcpOperationRecord,
@@ -218,6 +222,11 @@ interface CreationCoordinatorDependencies {
   >;
   /** Without it, Claude Auto targets fail closed. */
   readonly claudeAutoPool?: ClaudeAutoPoolProbe;
+  /**
+   * ORQ-34: native subagents of a TrapFast orchestrator. Without it, Orchestra
+   * workers alone fill the shared TrapFast cap.
+   */
+  readonly trapFastWorkerSlots?: Pick<TrapFastWorkerSlotsShape, "nativeSlots">;
   readonly requireThreadShell: (
     threadId: string,
   ) => Effect.Effect<OrchestrationThreadShell, ToolInputError>;
@@ -560,6 +569,29 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
         },
         64,
       );
+      // ORQ-34: with TrapFast on, the orchestrator's native subagents and its
+      // Orchestra workers share one cap; read the native half at reservation.
+      const trapFastOrchestratorId =
+        context.kind === "orchestra-delegation" &&
+        caller !== null &&
+        "trapFastMode" in caller &&
+        caller.trapFastMode === true
+          ? context.callerThreadId
+          : null;
+      const trapFastOrchestrator = trapFastOrchestratorId !== null;
+      let reservedNativeSlots = 0;
+      const orchestraMaxActiveWorkers = () => {
+        if (trapFastOrchestratorId === null) return ORCHESTRA_MAX_ACTIVE_WORKERS;
+        reservedNativeSlots =
+          dependencies.trapFastWorkerSlots?.nativeSlots(trapFastOrchestratorId) ?? 0;
+        return Math.max(
+          0,
+          Math.min(
+            ORCHESTRA_MAX_ACTIVE_WORKERS,
+            TRAPFAST_MAX_CONCURRENT_WORKERS - reservedNativeSlots,
+          ),
+        );
+      };
       const externalOperationRepository =
         context.kind === "external-client" ? externalMcpRepository : undefined;
       if (context.kind === "external-client" && externalOperationRepository === undefined) {
@@ -594,7 +626,7 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
                   ...(isOrchestra
                     ? {
                         orchestraLimits: {
-                          maxActiveWorkers: ORCHESTRA_MAX_ACTIVE_WORKERS,
+                          maxActiveWorkers: orchestraMaxActiveWorkers(),
                           maxDelegationsPerUserTurn: ORCHESTRA_MAX_DELEGATIONS_PER_USER_TURN,
                         },
                       }
@@ -999,6 +1031,10 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
             target,
             environment,
             runtimeMode,
+            // Copied once at creation: explicit wins, later parent changes do not propagate.
+            trapFastMode:
+              spec.trapFastMode ??
+              (caller && "trapFastMode" in caller ? caller.trapFastMode === true : false),
             interactionMode,
             sharedWorktree,
             title,
@@ -1346,9 +1382,14 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
                 reservation.reason === "active_workers"
                   ? "concurrency_limited"
                   : "creation_limit_exceeded",
-                `Orchestra limit reached (${reservation.activeCount} running / ${reservation.delegatedCount} this request). Integrate results or do the work yourself.`,
+                `Orchestra limit reached (${reservation.activeCount} running / ${reservation.delegatedCount} this request).${
+                  reservation.reason === "active_workers" && reservedNativeSlots > 0
+                    ? ` TrapFast mode counts your ${reservedNativeSlots} running subagent(s) toward the same cap of ${TRAPFAST_MAX_CONCURRENT_WORKERS}.`
+                    : ""
+                } Integrate results or do the work yourself.`,
                 {
                   activeCount: reservation.activeCount,
+                  ...(trapFastOrchestrator ? { nativeSubagentCount: reservedNativeSlots } : {}),
                   delegatedCount: reservation.delegatedCount,
                   maxActiveWorkers: reservation.maxActiveWorkers,
                   maxDelegationsPerUserTurn: reservation.maxDelegationsPerUserTurn,
@@ -1573,6 +1614,14 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
                       Effect.uninterruptible,
                     );
 
+                  if (entry.trapFastMode) {
+                    yield* orchestrationEngine.dispatch({
+                      type: "thread.meta.update",
+                      commandId: entry.ids.trapFastModeCommandId,
+                      threadId: entry.ids.threadId,
+                      trapFastMode: true,
+                    });
+                  }
                   yield* context.assertAuthority();
                   const attachments =
                     context.kind === "hub-work"
@@ -1596,6 +1645,7 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
                     dispatchOrigin: "agent",
                     runtimeMode: entry.runtimeMode,
                     interactionMode,
+                    trapFastMode: entry.trapFastMode,
                     ...(entry.spec.enableComputerControl === true
                       ? {
                           enableComputerControl: true,

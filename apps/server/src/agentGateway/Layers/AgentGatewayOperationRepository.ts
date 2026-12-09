@@ -75,23 +75,20 @@ export const makeAgentGatewayOperationRepository = Effect.gen(function* () {
   // an unprojected child of a live operation counts as active, so projection
   // lag never frees a slot early. Projected workers whose operation row was
   // already pruned still count.
-  const checkOrchestraLimits = (
-    input: ReserveAgentGatewayOperationInput,
-    limits: OrchestraReservationLimits,
-  ) =>
+  const countActiveWorkers = (callerThreadId: string, operationKind: "create_threads") =>
     Effect.gen(function* () {
       const [active] = yield* sql<{ readonly activeCount: number }>`
         WITH worker_threads AS (
           SELECT json_extract(entry.value, '$.ids.threadId') AS thread_id
           FROM agent_gateway_operations AS operation, json_each(operation.plan_json) AS entry
-          WHERE operation.caller_thread_id = ${input.callerThreadId}
-            AND operation.operation_kind = ${input.operationKind}
+          WHERE operation.caller_thread_id = ${callerThreadId}
+            AND operation.operation_kind = ${operationKind}
             AND operation.status <> 'failed'
             AND json_extract(entry.value, '$.orchestraRole') = 'worker'
           UNION
           SELECT thread_id
           FROM projection_threads
-          WHERE source_thread_id = ${input.callerThreadId}
+          WHERE source_thread_id = ${callerThreadId}
             AND orchestra_role = 'worker'
         )
         SELECT COUNT(*) AS "activeCount"
@@ -115,6 +112,15 @@ export const makeAgentGatewayOperationRepository = Effect.gen(function* () {
             )
           )
       `;
+      return active?.activeCount ?? 0;
+    });
+
+  const checkOrchestraLimits = (
+    input: ReserveAgentGatewayOperationInput,
+    limits: OrchestraReservationLimits,
+  ) =>
+    Effect.gen(function* () {
+      const activeCount = yield* countActiveWorkers(input.callerThreadId, input.operationKind);
       const [delegated] = yield* sql<{ readonly delegatedCount: number }>`
         SELECT COUNT(*) AS "delegatedCount"
         FROM agent_gateway_operations AS operation, json_each(operation.plan_json) AS entry
@@ -133,7 +139,6 @@ export const makeAgentGatewayOperationRepository = Effect.gen(function* () {
             ''
           )
       `;
-      const activeCount = active?.activeCount ?? 0;
       const delegatedCount = delegated?.delegatedCount ?? 0;
       const reason =
         activeCount + input.requestedCount > limits.maxActiveWorkers
@@ -431,6 +436,10 @@ export const makeAgentGatewayOperationRepository = Effect.gen(function* () {
     getById,
     getByScope,
     listNonTerminal,
+    countActiveOrchestraWorkers: (callerThreadId) =>
+      countActiveWorkers(callerThreadId, "create_threads").pipe(
+        Effect.mapError(mapSqlError("countActiveOrchestraWorkers")),
+      ),
   } satisfies AgentGatewayOperationRepositoryShape;
 });
 

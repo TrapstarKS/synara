@@ -27,6 +27,7 @@ export function makeAgentCreationIds(operationId: string, index: number) {
     threadId: ThreadId.makeUnsafe(`agent-${id}`),
     threadCreateCommandId: CommandId.makeUnsafe(`agent:${id}:thread-create`),
     turnStartCommandId: CommandId.makeUnsafe(`agent:${id}:turn-start`),
+    trapFastModeCommandId: CommandId.makeUnsafe(`agent:${id}:trap-fast-mode`),
     messageId: MessageId.makeUnsafe(`agent:${id}:message`),
     compensateCommandId: CommandId.makeUnsafe(`agent:${id}:compensate-delete`),
   };
