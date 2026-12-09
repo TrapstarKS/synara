@@ -2,6 +2,7 @@ import type { ChildProcess } from "node:child_process";
 import * as FS from "node:fs";
 import { dirname, join } from "node:path";
 import { probeMobileCompanion } from "@synara/shared/mobileCompanionHealth";
+import { resolveWindowsTaskkillExecutable } from "@synara/shared/platformEnvironment";
 import { spawnProcess } from "@synara/shared/processRuntime";
 
 export { probeMobileCompanion } from "@synara/shared/mobileCompanionHealth";
@@ -31,6 +32,43 @@ export interface MobileCompanionOptions {
   /** Seals peer credentials in the companion's state; sent over stdin, never env. */
   readonly stateKey?: string | undefined;
   readonly log: (message: string) => void;
+  /** Test seam; defaults to the running platform. */
+  readonly platform?: NodeJS.Platform;
+}
+
+/**
+ * Force-stops an owned child and its descendants (the Chisel tunnel). On Windows a
+ * plain kill terminates only the direct child, so the tree goes through the system
+ * `taskkill /T /F`, resolved without PATH; the direct kill stays as the fallback.
+ */
+function forceStopOwnedTree(
+  child: ChildProcess,
+  platform: NodeJS.Platform,
+  ownsLiveChild: () => boolean,
+  log: (message: string) => void,
+): void {
+  if (platform !== "win32" || child.pid === undefined) {
+    child.kill();
+    return;
+  }
+  const fallback = (reason: string) => {
+    if (!ownsLiveChild()) return;
+    log(`mobile companion tree stop failed (${reason}); killing owned child`);
+    child.kill();
+  };
+  try {
+    const killer = spawnProcess(
+      resolveWindowsTaskkillExecutable(),
+      ["/pid", String(child.pid), "/T", "/F"],
+      { stdio: "ignore" },
+    );
+    killer.once("error", (error) => fallback(error.message));
+    killer.once("close", (code) => {
+      if (code !== 0) fallback(`exit ${code ?? "null"}`);
+    });
+  } catch (error) {
+    fallback(error instanceof Error ? error.message : String(error));
+  }
 }
 
 /**
@@ -39,6 +77,7 @@ export interface MobileCompanionOptions {
  */
 export function startMobileCompanion(options: MobileCompanionOptions): () => Promise<void> {
   const port = options.port ?? Number(process.env.SYNARA_MOBILE_PORT ?? 58091);
+  const platform = options.platform ?? process.platform;
   let child: ChildProcess | null = null;
   let timer: NodeJS.Timeout | undefined;
   let stopChild: (() => void) | undefined;
@@ -121,7 +160,7 @@ export function startMobileCompanion(options: MobileCompanionOptions): () => Pro
       // a lock or listener; only this still-owned child can be force-stopped.
       current.stdin?.end();
       shutdownTimer = setTimeout(() => {
-        if (ownsLiveChild()) current.kill();
+        if (ownsLiveChild()) forceStopOwnedTree(current, platform, ownsLiveChild, options.log);
       }, SHUTDOWN_GRACE_MS);
       shutdownTimer.unref();
     };

@@ -5,7 +5,9 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { isIP } from "node:net";
+import { dirname } from "node:path";
 import { WebSocket } from "ws";
+import { assertPrivateWindowsPaths } from "./windows.mjs";
 
 /** Env var carrying the path (never the value) of the per-launch bridge secret. */
 export const BRIDGE_SECRET_FILE_ENV = "SYNARA_MOBILE_BRIDGE_SECRET_FILE";
@@ -42,10 +44,28 @@ export function isLoopbackAddress(address) {
   return plain === "::1";
 }
 
-/** The current secret, or `null` while the file is absent, unreadable or too short. */
-export async function readBridgeSecret(path) {
+// chmod does not restrict a Windows ACL: prove the secret's directory and file are owner-private
+// (asynchronously, so relays keep flowing) before trusting it. One success per path is cached;
+// the file is per launch and the desktop narrows its DACL before writing it.
+const privateSecretPaths = new Map();
+function assertPrivateSecretPath(path, assertPrivatePaths) {
+  let pending = privateSecretPaths.get(path);
+  if (!pending) {
+    pending = assertPrivatePaths([dirname(path), path]);
+    privateSecretPaths.set(path, pending);
+    pending.catch(() => privateSecretPaths.delete(path));
+  }
+  return pending;
+}
+
+/** The current secret, or `null` while the file is absent, unreadable, not private or too short. */
+export async function readBridgeSecret(
+  path,
+  { platform = process.platform, assertPrivatePaths = assertPrivateWindowsPaths } = {},
+) {
   if (!path) return null;
   try {
+    if (platform === "win32") await assertPrivateSecretPath(path, assertPrivatePaths);
     const value = (await readFile(path, "utf8")).trim();
     return value.length >= 32 ? value : null;
   } catch {
