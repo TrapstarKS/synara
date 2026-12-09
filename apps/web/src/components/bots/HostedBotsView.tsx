@@ -12,6 +12,7 @@ import { cn } from "~/lib/utils";
 import { HostedBotsAgentDetail } from "./HostedBotsAgentDetail";
 import { HostedBotsAgents, HostedBotsChannels } from "./HostedBotsAgents";
 import { HostedBotsBoard } from "./HostedBotsBoard";
+import { HostedBotsKnowledge } from "./HostedBotsKnowledge";
 import { useHostedBotsConnector } from "./useHostedBotsConnector";
 import { useHostedBotsSelectedAgent } from "./useHostedBotsSelectedAgent";
 
@@ -100,7 +101,7 @@ function HostedBotsOverviewPane({
       </div>
     );
   }
-  return <HostedBotsLayout overview={overview.data} />;
+  return <HostedBotsLayout overview={overview.data} connectorId={connectorId} />;
 }
 
 function HostedBotsLoading() {
@@ -114,7 +115,13 @@ function HostedBotsLoading() {
 }
 
 /** Slots for the board (BOT-58), agents and channels (BOT-59) and detail (BOT-60). */
-function HostedBotsLayout({ overview }: { overview: HostedBotsOverview }) {
+function HostedBotsLayout({
+  overview,
+  connectorId,
+}: {
+  overview: HostedBotsOverview;
+  connectorId: string;
+}) {
   const { t } = useTranslation();
   const [selectedAgentId, selectAgent] = useHostedBotsSelectedAgent();
   const selectedAgent = overview.agents.find((agent) => agent.id === selectedAgentId) ?? null;
@@ -137,6 +144,13 @@ function HostedBotsLayout({ overview }: { overview: HostedBotsOverview }) {
           key={selectedAgent.id}
           agent={selectedAgent}
           tasks={overview.tasks}
+          tabs={[
+            {
+              key: "knowledge",
+              label: t("bots:hostedAgentDetailKnowledge"),
+              panel: <HostedBotsKnowledge connectorId={connectorId} />,
+            },
+          ]}
           className="lg:col-span-3"
         />
       ) : null}
