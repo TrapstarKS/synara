@@ -16,6 +16,7 @@ import { HostedBotsLinkDialog } from "./HostedBotsLinkDialog";
 import { HostedBotsProjectLinks } from "./HostedBotsProjectLinks";
 import { HostedBotsDestinations } from "./HostedBotsDestinations";
 import { HostedBotsConversation } from "./HostedBotsConversation";
+import { HostedBotsKnowledge } from "./HostedBotsKnowledge";
 import { useHostedBotsConnector } from "./useHostedBotsConnector";
 import { useHostedBotsSelectedAgent } from "./useHostedBotsSelectedAgent";
 
@@ -172,6 +173,11 @@ function HostedBotsLayout({
                   channels={overview.channels}
                 />
               ),
+            },
+            {
+              key: "knowledge",
+              label: t("bots:hostedAgentDetailKnowledge"),
+              panel: <HostedBotsKnowledge connectorId={connectorId} />,
             },
           ]}
           className="lg:col-span-3"
