@@ -613,6 +613,45 @@ layer("await and continue", (it) => {
     }),
   );
 
+  it.effect("an errored source turn without stop delivers on the next turn", () =>
+    Effect.gen(function* () {
+      const h = yield* harness("errored-source");
+      yield* h.register();
+      // The requesting turn fails on its own; the user never pressed Stop (D2).
+      yield* h.finish(h.caller, "waiting", "error");
+      yield* h.finish(h.children[0]!, "late result");
+      yield* h.service.deliverPending();
+      expect(h.starts()).toHaveLength(0);
+      expect((yield* h.repository.getByScope(h.caller, `${h.caller}:run`))?.state).toBe("waiting");
+
+      const later = new Date(Date.parse(now) + 1_000).toISOString();
+      yield* h.sql`INSERT INTO projection_turns
+        (thread_id, turn_id, pending_message_id, state, requested_at, started_at, completed_at, checkpoint_files_json)
+        VALUES (${h.caller}, 'next-turn', 'next-message', 'completed', ${later}, ${later}, ${later}, '[]')`;
+      yield* h.runtime.append({
+        type: "turn.completed",
+        eventId: EventId.makeUnsafe("next-turn:finished"),
+        provider: "codex",
+        threadId: h.caller,
+        turnId: TurnId.makeUnsafe("next-turn"),
+        createdAt: later,
+        payload: { state: "completed" },
+      });
+      yield* h.runtime.advanceConsumerCursorThrough({
+        consumerName: PROVIDER_RUNTIME_INGESTION_CONSUMER,
+        throughSequence: yield* h.runtime.getHighWaterSequence,
+        updatedAt: later,
+      });
+      yield* h.service.deliverPending();
+      yield* h.service.deliverPending();
+      expect(h.starts()).toHaveLength(1);
+      expect(h.starts()[0]!.awaitPrecondition).toMatchObject({
+        sourceTurnId: `${h.caller}:run`,
+        anchorTurnId: "next-turn",
+      });
+    }),
+  );
+
   it.effect("a usage-limit recovery defers the wait", () =>
     Effect.gen(function* () {
       const h = yield* harness("usage-limit");

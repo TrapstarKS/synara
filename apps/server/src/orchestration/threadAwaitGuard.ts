@@ -243,12 +243,6 @@ export const makeThreadAwaitGuard = Effect.gen(function* () {
       if (source.state === "pending" || source.state === "running") {
         return { status: "defer", reason: "The requesting turn has not finished." };
       }
-      if (source.state !== "completed") {
-        return {
-          status: "cancelled",
-          reason: "The requesting turn did not complete successfully.",
-        };
-      }
       if (
         thread.latestTurnId !== null &&
         thread.latestTurnId !== anchorTurnId &&
@@ -277,10 +271,15 @@ export const makeThreadAwaitGuard = Effect.gen(function* () {
         }
         return yield* check(input, linkDepth);
       }
+      // D2: a user Stop already revoked the wait above, so an errored or interrupted turn
+      // only delays delivery until the next completed turn, which the wait re-anchors on.
+      if (source.state !== "completed") {
+        return { status: "defer", reason: "The requesting turn did not complete successfully." };
+      }
       const terminal = yield* readNativeCompletion(threadId, anchorTurnId);
       if (terminal && terminal.state !== "completed") {
         return {
-          status: "cancelled",
+          status: "defer",
           reason: "The requesting provider turn did not complete successfully.",
         };
       }
