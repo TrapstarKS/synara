@@ -84,6 +84,8 @@ export const DesktopUpdateRefusal = Schema.Literals([
   "flavor_mismatch",
   "not_newer",
   "already_updating",
+  // interruptRunning: the resume record was not written in time, so nothing was installed.
+  "resume_prepare_failed",
 ]);
 export type DesktopUpdateRefusal = typeof DesktopUpdateRefusal.Type;
 
@@ -96,6 +98,8 @@ export const ServerDesktopUpdateInput = Schema.Struct({
   expectedVersion: Schema.optional(Version),
   // A second request bearing this one-use token acknowledges receipt of the first response.
   restartToken: Schema.optional(boundedTrimmedNonEmptyString(128)),
+  // install only: when busy, record running chats for resume and interrupt them instead of refusing.
+  interruptRunning: Schema.optional(Schema.Literal(true)),
 });
 export type ServerDesktopUpdateInput = typeof ServerDesktopUpdateInput.Type;
 
@@ -104,6 +108,9 @@ export const ServerDesktopUpdateResult = Schema.Struct({
   status: ServerDesktopUpdateStatus,
   restartToken: Schema.optional(boundedTrimmedNonEmptyString(128)),
   refusal: Schema.optional(DesktopUpdateRefusal),
+  // interruptRunning installs: whether running work was interrupted, and how many chats will resume.
+  interrupted: Schema.optional(Schema.Boolean),
+  resumable: Schema.optional(NonNegativeInt),
 });
 export type ServerDesktopUpdateResult = typeof ServerDesktopUpdateResult.Type;
 

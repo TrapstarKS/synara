@@ -49,7 +49,12 @@ const idleThread = {
 };
 
 beforeEach(() => {
-  vi.mocked(requestDesktopUpdate).mockClear();
+  vi.mocked(requestDesktopUpdate)
+    .mockReset()
+    .mockImplementation(async () => ({
+      accepted: true,
+      status: { supported: true, state: null, busy: false, message: null },
+    }));
   vi.mocked(desktopUpdateBridgeAvailable).mockReturnValue(true);
 });
 
@@ -357,7 +362,11 @@ describe("desktop updater RPC authorization", () => {
       hasOtherWork: false,
       providerWork: Effect.succeed(false),
     });
-    expect(await Effect.runPromise(work)).toEqual({ busy: true, activeThreadCount: 3 });
+    expect(await Effect.runPromise(work)).toEqual({
+      busy: true,
+      activeThreadCount: 3,
+      activeThreadIds: ["running", "queued", "approval"],
+    });
     const status = await Effect.runPromise(
       provideWsConnectionSession(makeDesktopUpdateRpcHandlers(work).status, ownerSession),
     );
@@ -369,7 +378,11 @@ describe("desktop updater RPC authorization", () => {
       hasOtherWork: false,
       providerWork: Effect.succeed(false),
     });
-    expect(await Effect.runPromise(idle)).toEqual({ busy: false, activeThreadCount: 0 });
+    expect(await Effect.runPromise(idle)).toEqual({
+      busy: false,
+      activeThreadCount: 0,
+      activeThreadIds: [],
+    });
   });
 
   it("read failure reports busy without a count", async () => {
@@ -575,5 +588,117 @@ describe("desktop updater RPC authorization", () => {
       "status",
       "prepare",
     ]);
+  });
+
+  describe("install with interruptRunning", () => {
+    const install = {
+      action: "install" as const,
+      expectedVersion: "1.0.1-remote.1",
+      confirmRestart: true as const,
+      restartToken: "received-token",
+    };
+    const running = ThreadId.makeUnsafe("running");
+    const busyWork = Effect.succeed({
+      busy: true,
+      activeThreadCount: 1,
+      activeThreadIds: [running],
+    });
+
+    it("records running chats for resume before the install IPC", async () => {
+      const order: string[] = [];
+      vi.mocked(requestDesktopUpdate).mockImplementation(async (request) => {
+        order.push(request.action);
+        return {
+          accepted: true,
+          status: { supported: true, state: null, busy: false, message: null },
+        };
+      });
+      const prepare = vi.fn((input: { readonly threadIds: ReadonlyArray<ThreadId> }) =>
+        Effect.sync(() => {
+          order.push("resume");
+          return { recordedThreadIds: input.threadIds };
+        }),
+      );
+      const handlers = makeDesktopUpdateRpcHandlers(busyWork, undefined, prepare);
+      const result = await Effect.runPromise(
+        provideWsConnectionSession(
+          handlers.action({ ...install, interruptRunning: true }),
+          ownerSession,
+        ),
+      );
+      expect(result).toMatchObject({ accepted: true, interrupted: true, resumable: 1 });
+      expect(prepare.mock.calls[0]?.[0].threadIds).toEqual([running]);
+      expect(order).toEqual(["status", "resume", "install"]);
+    });
+
+    it("refuses while busy without the flag", async () => {
+      const prepare = vi.fn(() => Effect.succeed({ recordedThreadIds: [running] }));
+      const handlers = makeDesktopUpdateRpcHandlers(busyWork, undefined, prepare);
+      const result = await Effect.runPromise(
+        provideWsConnectionSession(handlers.action(install), ownerSession),
+      );
+      expect(result.accepted).toBe(false);
+      expect(prepare).not.toHaveBeenCalled();
+      expect(
+        vi.mocked(requestDesktopUpdate).mock.calls.map(([request]) => request.action),
+      ).not.toContain("install");
+    });
+
+    it.each([
+      ["the record write fails", Effect.succeed(busyWork), true],
+      ["the busy read failed", Effect.succeed(Effect.succeed({ busy: true })), false],
+    ])("does not install when %s", async (_label, work, prepareCalled) => {
+      const prepare = vi.fn(() => Effect.fail(new Error("disk full")));
+      const handlers = makeDesktopUpdateRpcHandlers(Effect.flatten(work), undefined, prepare);
+      const error = await Effect.runPromise(
+        Effect.flip(
+          provideWsConnectionSession(
+            handlers.action({ ...install, interruptRunning: true }),
+            ownerSession,
+          ),
+        ),
+      );
+      expect(error).toMatchObject({ _tag: "WsRpcError", code: "resume_prepare_failed" });
+      expect(prepare).toHaveBeenCalledTimes(prepareCalled ? 1 : 0);
+      expect(
+        vi.mocked(requestDesktopUpdate).mock.calls.map(([request]) => request.action),
+      ).not.toContain("install");
+    });
+
+    it("does not install when the record write outlives its bound", async () => {
+      const handlers = makeDesktopUpdateRpcHandlers(busyWork, undefined, () => Effect.never);
+      const error = await Effect.runPromise(
+        Effect.flip(
+          provideWsConnectionSession(
+            handlers.action({ ...install, interruptRunning: true }),
+            ownerSession,
+          ),
+        ),
+      );
+      expect(error).toMatchObject({ code: "resume_prepare_failed" });
+      expect(
+        vi.mocked(requestDesktopUpdate).mock.calls.map(([request]) => request.action),
+      ).not.toContain("install");
+    });
+
+    it("installs without interrupting when idle", async () => {
+      const prepare = vi.fn(() => Effect.succeed({ recordedThreadIds: [] }));
+      const handlers = makeDesktopUpdateRpcHandlers(
+        Effect.succeed({ busy: false, activeThreadCount: 0, activeThreadIds: [] }),
+        undefined,
+        prepare,
+      );
+      const result = await Effect.runPromise(
+        provideWsConnectionSession(
+          handlers.action({ ...install, interruptRunning: true }),
+          ownerSession,
+        ),
+      );
+      expect(result).toMatchObject({ accepted: true, interrupted: false, resumable: 0 });
+      expect(prepare).not.toHaveBeenCalled();
+      expect(
+        vi.mocked(requestDesktopUpdate).mock.calls.map(([request]) => request.action),
+      ).toContain("install");
+    });
   });
 });

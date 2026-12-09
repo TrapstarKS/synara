@@ -726,6 +726,19 @@ const makeWsRpcHandlersLayer = () =>
           });
         }),
         providerHealth.getStatuses.pipe(Effect.flatMap(projectProviderStatusesForWsSession)),
+        // Same gated path as the prepareQuitResume RPC, so startup's record claim cannot interleave.
+        (request) =>
+          runtimeStartup.enqueueCommand(
+            prepareQuitResume({
+              request: {
+                threadIds: [...request.threadIds],
+                continuationPrompt: request.continuationPrompt,
+              },
+              recordPath: config.quitResumeStatePath,
+              getReadModel: orchestrationEngine.getReadModel,
+              dispatch: dispatchOrchestrationCommand,
+            }).pipe(Effect.provideService(FileSystem.FileSystem, fileSystem)),
+          ),
         serverSettings.getSettings.pipe(
           Effect.map((settings) => settings.continueThreadsAfterRestart),
         ),
