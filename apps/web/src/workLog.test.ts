@@ -770,6 +770,27 @@ describe("deriveWorkLogEntries", () => {
     expect(notice?.label).toBe("Pi extension");
   });
 
+  it("labels the repeated-failure notice and shows its truncated signature", () => {
+    const [entry] = deriveWorkLogEntries(
+      [
+        makeActivity({
+          id: "loop-notice",
+          kind: "runtime.warning",
+          summary: "Possible loop",
+          payload: {
+            message:
+              "Possible loop: the same action failed 3 times with the same error (abc123def456).",
+            nativeEventType: "repeated_failure",
+            data: { count: 3, signature: "abc123def456" },
+          },
+        }),
+      ],
+      undefined,
+    );
+    expect(entry?.label).toBe("Possible loop: the same action failed 3 times the same way");
+    expect(entry?.detail).toBe("abc123def456");
+  });
+
   it("hides persisted Pi unsupported-UI warnings but keeps extension notifications", () => {
     const entries = deriveWorkLogEntries(
       [

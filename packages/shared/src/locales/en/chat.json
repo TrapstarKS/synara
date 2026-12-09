@@ -411,6 +411,7 @@
   "loadingSkills": "Loading skills...",
   "composerPendingUserInputPanel_previousQuestion": "Previous question",
   "providerRetrying": "Provider retrying",
+  "possibleLoop": "Possible loop: the same action failed {{count}} times the same way",
   "recordVoiceNote": "Record voice note",
   "removeAttachment": "Remove attachment",
   "resetToDefaults": "Reset to defaults",
