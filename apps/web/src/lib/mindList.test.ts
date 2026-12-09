@@ -196,6 +196,9 @@ describe("mind history render helpers", () => {
   it("labels user rows as you and agent rows with their provider", () => {
     expect(formatMindHistoryActorLabel({ kind: "user" })).toBe("you");
     expect(formatMindHistoryActorLabel({ kind: "agent", provider: "codex" })).toContain("agent");
+    expect(formatMindHistoryActorLabel({ kind: "external", integrationId: "int-1" })).toBe(
+      "via integration",
+    );
   });
 
   it("frames history honestly: when, never what", () => {
