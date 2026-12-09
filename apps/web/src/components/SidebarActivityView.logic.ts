@@ -330,11 +330,13 @@ export function groupActivityThreadsByStatus(
 
 /**
  * Groups the feed by the computer that runs each chat. `hostName` is null for this
- * computer, which always leads; connected computers follow by name.
+ * computer, which always leads; connected computers follow by name. `computerKeyOf`
+ * separates two computers that share a name (paired peers key by environment).
  */
 export function groupActivityThreadsByComputer(
   threads: readonly SidebarThreadSummary[],
   hostNameOf: (thread: SidebarThreadSummary) => string | null,
+  computerKeyOf?: (thread: SidebarThreadSummary) => string | undefined,
 ): { key: string; hostName: string | null; threads: SidebarThreadSummary[] }[] {
   const byKey = new Map<
     string,
@@ -342,7 +344,8 @@ export function groupActivityThreadsByComputer(
   >();
   for (const thread of threads) {
     const hostName = hostNameOf(thread);
-    const key = hostName === null ? "computer:local" : `computer:${hostName}`;
+    const key =
+      hostName === null ? "computer:local" : `computer:${computerKeyOf?.(thread) ?? hostName}`;
     const group = byKey.get(key);
     if (group) group.threads.push(thread);
     else byKey.set(key, { key, hostName, threads: [thread] });
@@ -352,7 +355,7 @@ export function groupActivityThreadsByComputer(
       ? -1
       : right.hostName === null
         ? 1
-        : left.hostName.localeCompare(right.hostName),
+        : left.hostName.localeCompare(right.hostName) || left.key.localeCompare(right.key),
   );
 }
 

@@ -15,6 +15,13 @@ import {
   useWorkspaceSessions,
   type WorkspaceSession,
 } from "../lib/hosts/workspaceSessions";
+import { useEnvironmentRegistry } from "../lib/peers/environmentRegistry";
+import {
+  parsePeerThreadRoutePath,
+  peerActivityRows,
+  peerScopedThreadId,
+  peerThreadRoutePath,
+} from "../lib/peers/peerSidebar";
 import {
   workspaceActivityRows,
   workspaceThreadKey,
@@ -134,6 +141,7 @@ import {
   type AutomationDefinition,
   MAX_PINNED_PROJECTS,
   type DesktopUpdateState,
+  EnvironmentId,
   type OrchestrationShellSnapshot,
   type OrchestrationThreadPullRequest,
   PROVIDER_DISPLAY_NAMES,
@@ -491,6 +499,7 @@ import {
   resolveThreadRowAriaLabel,
   resolveThreadRowClassName,
   resolveThreadStatusPill,
+  type ThreadStatusPill,
   resolveThreadStatusTrailingIndicator,
   type SidebarDerivedProjectData,
   type SidebarProjectEntry,
@@ -5274,6 +5283,13 @@ export default function Sidebar() {
     () => workspaceActivityRows(workspaceSessions),
     [workspaceSessions],
   );
+  // Paired peers (companion relay) add one computer group each, next to built-in hosts.
+  const registeredPeers = useEnvironmentRegistry((state) => state.peers);
+  const peerStateByEnvironmentId = useStore((store) => store.peerStateByEnvironmentId);
+  const peerActivity = useMemo(
+    () => peerActivityRows({ peers: registeredPeers, peerStateByEnvironmentId }),
+    [peerStateByEnvironmentId, registeredPeers],
+  );
   const activitySettledOverrideByThreadId = useMemo(
     () =>
       workspaceActivity.settledOverrideByThreadId.size === 0
@@ -5297,12 +5313,15 @@ export default function Sidebar() {
       ...workspaceActivity.threads.filter((thread) =>
         isSidebarThreadVisible(thread, { hideAutomationRunThreads, includeSnoozed: true }),
       ),
+      ...peerActivity.threads.filter((thread) =>
+        isSidebarThreadVisible(thread, { hideAutomationRunThreads, includeSnoozed: true }),
+      ),
     ],
-    [activityNonGroupSidebarThreads, workspaceActivity, hideAutomationRunThreads],
+    [activityNonGroupSidebarThreads, workspaceActivity, peerActivity, hideAutomationRunThreads],
   );
   const activityProjectById = useMemo(
-    () => new Map([...projectById, ...workspaceActivity.projectById]),
-    [projectById, workspaceActivity],
+    () => new Map([...projectById, ...workspaceActivity.projectById, ...peerActivity.projectById]),
+    [projectById, workspaceActivity, peerActivity],
   );
   const workspaceActivityThreadById = useMemo(
     () => new Map(workspaceActivity.threads.map((thread) => [thread.id, thread])),
@@ -5320,25 +5339,49 @@ export default function Sidebar() {
       ? (anchorId: string) => renderThreadHoverCardPopup(summary, anchorId, false)
       : undefined;
   };
-  const externalActivityRows = useMemo(
-    () =>
-      new Map(
-        [...workspaceActivity.remoteById].map(([id, entry]) => [
-          id,
-          {
-            entry,
-            hostName: entry.session!.host.hostName,
-            status: entry.thread.status,
-            onOpen: () => openWorkspacePath(entry.session!, `/${entry.thread.id}`),
-          },
-        ]),
-      ),
-    [workspaceActivity],
-  );
+  const externalActivityRows = useMemo(() => {
+    const rows = new Map<
+      ThreadId,
+      {
+        entry?: WorkspaceThreadEntry;
+        hostName: string;
+        computerKey?: string;
+        status: ThreadStatusPill | null;
+        onOpen: () => void;
+      }
+    >();
+    for (const [id, entry] of workspaceActivity.remoteById) {
+      rows.set(id, {
+        entry,
+        hostName: entry.session!.host.hostName,
+        status: entry.thread.status,
+        onOpen: () => openWorkspacePath(entry.session!, `/${entry.thread.id}`),
+      });
+    }
+    for (const thread of peerActivity.threads) {
+      const peer = peerActivity.peerById.get(thread.id);
+      if (!peer) continue;
+      rows.set(thread.id, {
+        hostName: peer.hostName,
+        computerKey: `peer:${peer.environmentId}`,
+        status: resolveThreadStatusForSidebar(thread),
+        onOpen: () =>
+          void navigate({ href: peerThreadRoutePath(peer.environmentId, peer.threadId) }),
+      });
+    }
+    return rows;
+  }, [navigate, peerActivity, resolveThreadStatusForSidebar, workspaceActivity]);
   const handleWorkspaceActivityVisibleThreadIdsChange = useCallback(
     (ids: readonly ThreadId[]) => handleActivityVisibleThreadIdsChange(ids),
     [handleActivityVisibleThreadIdsChange],
   );
+  const activePeerRoute = parsePeerThreadRoutePath(pathname);
+  const activePeerActivityThreadId = activePeerRoute
+    ? peerScopedThreadId(
+        EnvironmentId.makeUnsafe(activePeerRoute.environmentId),
+        activePeerRoute.threadId,
+      )
+    : null;
   const activityActiveThreadId =
     pathname === "/remote"
       ? ([...workspaceActivity.remoteById].find(
@@ -5347,7 +5390,7 @@ export default function Sidebar() {
               activeWorkspaceParams.get("environment") &&
             `/${entry.thread.id}` === activeWorkspaceParams.get("path")?.split("?")[0],
         )?.[0] ?? null)
-      : activeSidebarThreadId;
+      : (activePeerActivityThreadId ?? activeSidebarThreadId);
   // Activity folds agent-created threads under their creator with the project list's state.
   const activityChildThreadNesting = useMemo(
     () =>

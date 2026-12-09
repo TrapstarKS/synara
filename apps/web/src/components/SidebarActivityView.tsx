@@ -189,6 +189,8 @@ interface ActivityRowChildThreads {
 
 interface ExternalActivityRow {
   hostName: string;
+  /** Separates computers that share a name; paired peers use their environment id. */
+  computerKey?: string;
   onOpen: () => void;
   status: ThreadStatusPill | null;
   entry?: WorkspaceThreadEntry;
@@ -1260,6 +1262,7 @@ export function SidebarActivityView({
       return groupActivityThreadsByComputer(
         prioritized,
         (thread) => externalRows?.get(thread.id)?.hostName ?? null,
+        (thread) => externalRows?.get(thread.id)?.computerKey,
       ).map((group) => ({
         key: group.key,
         label: group.hostName ?? localComputerLabel,
