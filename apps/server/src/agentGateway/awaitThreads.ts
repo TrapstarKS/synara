@@ -33,7 +33,7 @@ import {
 } from "./pinnedThreadResult.ts";
 import { mcpToolResultJson } from "./protocol.ts";
 import { compactSummary } from "./threadReadTools.ts";
-import { renderThreadResultData } from "./threadSummary.ts";
+import { renderThreadResultData, USER_WROTE_AFTER_WAIT } from "./threadSummary.ts";
 import { errorText } from "./toolInput.ts";
 import {
   GatewayToolError,
@@ -42,9 +42,6 @@ import {
   type ToolContext,
   type ToolEntry,
 } from "./toolRuntime.ts";
-
-const USER_WROTE_AFTER_NOTICE =
-  "The user wrote after you registered this wait, so check whether these results still fit the user's latest message.";
 
 interface WaitTarget {
   readonly pin: PinnedThreadTarget;
@@ -548,7 +545,7 @@ export const makeAwaitThreads = (input: {
             preconditionFor(row, callerTurnId),
             messageId,
           ))
-            ? [USER_WROTE_AFTER_NOTICE]
+            ? [USER_WROTE_AFTER_WAIT]
             : [];
           const titles = auto
             ? new Map(

@@ -1627,7 +1627,9 @@ const makeOrchestrationEngine = Effect.gen(function* () {
           if (
             (envelope.command.type === "thread.turn.start" ||
               envelope.command.type === "thread.turn.dispatch-queued") &&
-            envelope.command.awaitPrecondition &&
+            (envelope.command.awaitPrecondition ||
+              (envelope.command.type === "thread.turn.start" &&
+                envelope.command.gatewayCompletionPrecondition)) &&
             Schema.is(OrchestrationCommandInvariantError)(error) &&
             error.detail.startsWith(THREAD_AWAIT_DEFERRED)
           ) {
