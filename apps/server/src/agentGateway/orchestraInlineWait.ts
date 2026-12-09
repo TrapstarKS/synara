@@ -13,6 +13,12 @@ import { isProviderApiErrorText } from "@synara/shared/providerApiErrorText";
 import { makeAwaitRepository } from "./awaitRepository.ts";
 import type { CompletionRepository } from "./completionRepository.ts";
 import { formatOrchestraResults, type OrchestraChildState } from "./orchestraResult.ts";
+import {
+  blockedNoticeKey,
+  blockedNoticePayload,
+  makeNoticeRepository,
+  WAIT_BLOCKED_NOTICE,
+} from "./noticeRepository.ts";
 import { makePinnedThreadResultReader } from "./pinnedThreadResult.ts";
 import { deriveAgentThreadStatus } from "./threadSummary.ts";
 
@@ -73,6 +79,7 @@ export const makeOrchestraInlineWait = (dependencies: {
 }) =>
   Effect.gen(function* () {
     const repository = yield* makeAwaitRepository;
+    const notices = yield* makeNoticeRepository;
     const readResult = yield* makePinnedThreadResultReader({
       snapshotQuery: dependencies.snapshotQuery,
       projectionTurns: dependencies.projectionTurns,
@@ -125,9 +132,8 @@ export const makeOrchestraInlineWait = (dependencies: {
       Effect.gen(function* () {
         const row = yield* repository.getByScope(input.callerThreadId, input.callerTurnId);
         if (!row) return { kind: "running" as const };
-        const target = (yield* decodeStoredTargets(row.targetsJson)).find(
-          (entry) => entry.pin.threadId === input.threadId,
-        );
+        const targets = yield* decodeStoredTargets(row.targetsJson);
+        const target = targets.find((entry) => entry.pin.threadId === input.threadId);
         if (!target) return { kind: "running" as const };
         // The continuation froze the row first: it owns every result now.
         if (!target.deliveredInline && (row.state !== "waiting" || row.dispatchJson !== null))
@@ -142,8 +148,26 @@ export const makeOrchestraInlineWait = (dependencies: {
           yield* dependencies.snapshotQuery.getThreadShellById(ThreadId.makeUnsafe(input.threadId)),
         );
         const status = shell ? deriveAgentThreadStatus(shell) : null;
-        if (status === "waiting-for-approval" || status === "waiting-for-user-input")
+        if (status === "waiting-for-approval" || status === "waiting-for-user-input") {
+          // ORQ-29: this tool reply is the orchestrator's one notice per interaction, so
+          // the HUB-50 sweep finds the notice already written and consumed.
+          const otherCount = Math.max(
+            0,
+            new Set(targets.map((entry) => entry.pin.threadId)).size - 1,
+          );
+          for (const interaction of yield* notices.pendingInteractions([input.threadId])) {
+            yield* notices.insert({
+              scope: "wait",
+              scopeId: row.waitId,
+              threadId: input.callerThreadId,
+              kind: WAIT_BLOCKED_NOTICE,
+              dedupeKey: blockedNoticeKey(row.waitId, interaction),
+              payload: blockedNoticePayload(row.waitId, interaction, otherCount),
+              consumedTurnId: input.callerTurnId,
+            });
+          }
           return { kind: "blocked" as const, state: status };
+        }
         return null;
       });
 

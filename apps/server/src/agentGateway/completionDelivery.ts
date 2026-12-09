@@ -5,12 +5,17 @@ import type { OrchestrationEngineShape } from "../orchestration/Services/Orchest
 import type { ProjectionSnapshotQueryShape } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { THREAD_AWAIT_DEFERRED } from "../orchestration/threadAwaitGuard.ts";
 import type { ProjectionTurnRepositoryShape } from "../persistence/Services/ProjectionTurns.ts";
-import type { CompletionRepository } from "./completionRepository.ts";
+import {
+  type CompletionRepository,
+  gatewayWakeCommandId,
+  WAVE_DISCARD_REASONS,
+} from "./completionRepository.ts";
 import {
   renderThreadResultData,
   renderThreadResultLines,
   summarizeWaitThreadText,
   type ThreadResultLine,
+  USER_WROTE_AFTER_WAIT,
 } from "./threadSummary.ts";
 
 interface CompletionDeliveryDependencies {
@@ -195,57 +200,67 @@ export const deliverGatewayCompletions = (dependencies: CompletionDeliveryDepend
     for (const wake of yield* repository.pendingWakes()) {
       yield* Effect.gen(function* () {
         const threadId = ThreadId.makeUnsafe(wake.threadId);
+        // A resume admitted before a crash ends the wake; never send a second one.
+        const receipt = yield* repository.wakeReceiptStatus(wake.operationId);
+        if (receipt === "accepted") return yield* repository.finishWake(wake.operationId);
+        if (receipt !== null)
+          return yield* repository.discardWake(wake, WAVE_DISCARD_REASONS.rejected);
         const parent = Option.getOrUndefined(yield* snapshotQuery.getThreadShellById(threadId));
-        // D18: a usage-limit recovery resumes the creator on its own; keep the wake.
-        if (parent?.usageLimitRecovery != null) return;
+        // HUB-23: only a deleted or archived creator, or an explicit Stop, rollback or
+        // handoff, ends the wave. A later user message, snooze or busy turn only delays it.
+        if (parent === undefined) return yield* repository.finishWake(wake.operationId);
+        if (parent.archivedAt != null)
+          return yield* repository.discardWake(wake, WAVE_DISCARD_REASONS.unavailable);
+        const revoked = yield* repository.wakeRevocation(wake);
+        if (revoked !== null) return yield* repository.discardWake(wake, revoked);
+        if (parent.usageLimitRecoveryCancelledTurnId === wake.sourceTurnId)
+          return yield* repository.discardWake(wake, WAVE_DISCARD_REASONS.stopped);
         if (
-          parent === undefined ||
-          parent.archivedAt != null ||
-          parent.snoozedUntil != null ||
-          parent.session?.status === "stopped" ||
-          parent.latestTurn?.turnId !== wake.sourceTurnId ||
-          parent.latestTurn.state === "interrupted" ||
-          parent.latestTurn.state === "error" ||
           parent.modelSelection.provider !== wake.provider ||
-          parent.modelSelection.instanceId !== (wake.instanceId ?? undefined) ||
-          parent.runtimeMode !== wake.runtimeMode ||
-          (parent.latestUserMessageAt ?? null) !== wake.latestUserMessageAt
-        ) {
-          yield* repository.finishWake(wake.operationId);
-          return;
-        }
+          parent.modelSelection.instanceId !== (wake.instanceId ?? undefined)
+        )
+          return yield* repository.discardWake(wake, WAVE_DISCARD_REASONS.handedOff);
+        // D18: a usage-limit recovery resumes the creator on its own; keep the wake.
+        if (parent.usageLimitRecovery != null) return;
+        // The wake re-anchors on the creator's latest completed turn. An errored or
+        // interrupted turn without a Stop waits for the next completed one (D2).
+        const anchor = parent.latestTurn;
         if (
-          parent.latestTurn.state !== "completed" ||
+          anchor?.turnId == null ||
+          anchor.state !== "completed" ||
+          parent.snoozedUntil != null ||
           parent.claudeCacheReview != null ||
           parent.hasPendingApprovals ||
           parent.hasPendingUserInput ||
           threadHasInFlightTurn(parent)
         )
           return;
+        const latestUserMessageAt = parent.latestUserMessageAt ?? null;
+        const userWroteAfter = latestUserMessageAt !== wake.latestUserMessageAt;
         const childThreadIds = JSON.parse(wake.childThreadIdsJson) as string[];
         const resultsJson = JSON.parse(wake.resultsJson) as string[];
         const lines = childThreadIds
           .map((childThreadId, index) => waveResultLine(childThreadId, resultsJson[index]))
           .toSorted((left, right) => left.threadId.localeCompare(right.threadId));
-        const commandId = CommandId.makeUnsafe(`gateway-wake:${wake.operationId}`);
+        const commandId = CommandId.makeUnsafe(gatewayWakeCommandId(wake.operationId));
         // The durable command is admitted before provider work starts, with a CAS
         // against the original parent turn. The prompt is built only from frozen
         // result rows, so every replay carries the same text (HUB-53).
-        const settled = yield* orchestrationEngine
+        const outcome = yield* orchestrationEngine
           .dispatch({
             type: "thread.turn.start",
             commandId,
             threadId,
             dispatchOrigin: "agent",
             dispatchMode: "queue",
-            runtimeMode: wake.runtimeMode,
+            runtimeMode: parent.runtimeMode,
             interactionMode: "default",
             gatewayCompletionPrecondition: {
-              sourceTurnId: TurnId.makeUnsafe(wake.sourceTurnId),
+              sourceTurnId: TurnId.makeUnsafe(anchor.turnId),
               provider: wake.provider,
               ...(wake.instanceId === null ? {} : { instanceId: wake.instanceId }),
-              runtimeMode: wake.runtimeMode,
-              latestUserMessageAt: wake.latestUserMessageAt,
+              runtimeMode: parent.runtimeMode,
+              latestUserMessageAt,
             },
             message: {
               messageId: MessageId.makeUnsafe(`${commandId}:message`),
@@ -253,22 +268,31 @@ export const deliverGatewayCompletions = (dependencies: CompletionDeliveryDepend
               text: [
                 `The delegated wave reached a terminal state. Its initial results are below; read any thread in full with synara_read_thread and continue the original task: ${lines.map((line) => line.threadId).join(", ")}.`,
                 renderThreadResultData(renderThreadResultLines(lines)),
+                ...(userWroteAfter ? [USER_WROTE_AFTER_WAIT] : []),
               ].join("\n\n"),
               attachments: [],
             },
             createdAt: wake.createdAt,
           })
           .pipe(
-            Effect.map(() => true),
+            Effect.map(() => "accepted" as const),
             Effect.catchTags({
+              // A transient invariant (busy, snoozed, superseded) keeps the wake armed.
               OrchestrationCommandInvariantError: (error) =>
-                Effect.succeed(!error.detail.startsWith(THREAD_AWAIT_DEFERRED)),
-              OrchestrationCommandPreviouslyRejectedError: () => Effect.succeed(true),
+                Effect.succeed(
+                  error.detail.startsWith(THREAD_AWAIT_DEFERRED)
+                    ? ("deferred" as const)
+                    : ("rejected" as const),
+                ),
+              OrchestrationCommandPreviouslyRejectedError: () =>
+                Effect.succeed("rejected" as const),
               // A receipt bound to other text (a wake sent before an upgrade) already admitted this wave.
-              OrchestrationCommandIdentityCollisionError: () => Effect.succeed(true),
+              OrchestrationCommandIdentityCollisionError: () => Effect.succeed("accepted" as const),
             }),
           );
-        if (settled) yield* repository.finishWake(wake.operationId);
+        if (outcome === "accepted") yield* repository.finishWake(wake.operationId);
+        if (outcome === "rejected")
+          yield* repository.discardWake(wake, WAVE_DISCARD_REASONS.rejected);
       }).pipe(
         Effect.catch((error) =>
           Effect.logWarning("gateway follow-up will retry", {

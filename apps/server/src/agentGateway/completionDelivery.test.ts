@@ -13,6 +13,9 @@ import { deliverGatewayCompletions } from "./completionDelivery.ts";
 import type { ProjectionSnapshotQueryShape } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import type { ProjectionTurnRepositoryShape } from "../persistence/Services/ProjectionTurns.ts";
 import type { OrchestrationEngineShape } from "../orchestration/Services/OrchestrationEngine.ts";
+import { OrchestrationCommandInvariantError } from "../orchestration/Errors.ts";
+import { THREAD_AWAIT_DEFERRED } from "../orchestration/threadAwaitGuard.ts";
+import { USER_WROTE_AFTER_WAIT } from "./threadSummary.ts";
 
 const now = "2026-09-20T10:00:00.000Z";
 const layer = it.layer(
@@ -527,6 +530,166 @@ layer("gateway completion outbox", (it) => {
       expect(
         (yield* sql`SELECT context_consumed FROM agent_gateway_completions WHERE child_thread_id = 'replay'`)[0],
       ).toMatchObject({ context_consumed: 0 });
+    }),
+  );
+
+  // HUB-23: one finished wave per test, with a creator shell each test can change.
+  const armWave = (name: string) =>
+    Effect.gen(function* () {
+      const operations = yield* AgentGatewayOperationRepository;
+      const child = `${name}-child`;
+      yield* operations.reserve({
+        operationId: name,
+        callerThreadId: `${name}-creator`,
+        callerTurnId: `${name}-source`,
+        operationKind: "create_threads",
+        requestId: name,
+        fingerprint: name,
+        requestedCount: 1,
+        planJson: JSON.stringify([{ ids: { threadId: child, messageId: `${child}:initial` } }]),
+        resumeContextJson: JSON.stringify({
+          provider: "codex",
+          runtimeMode: "approval-required",
+          latestUserMessageAt: now,
+        }),
+        now,
+      });
+      yield* operations.complete({ operationId: name, resultJson: "{}", now });
+      yield* operations.completions.saveResult(child, JSON.stringify({ completedAt: now }));
+      yield* operations.completions.delivered(child, true);
+      const creator: Record<string, unknown> = {
+        id: ThreadId.makeUnsafe(`${name}-creator`),
+        latestTurn: { turnId: `${name}-source`, state: "completed" },
+        session: null,
+        modelSelection: { provider: "codex", model: "test-model" },
+        runtimeMode: "approval-required",
+        latestUserMessageAt: now,
+      };
+      const commands: OrchestrationCommand[] = [];
+      let reject: string | null = null;
+      const dependencies = {
+        repository: operations.completions,
+        snapshotQuery: {
+          getThreadShellById: () => Effect.sync(() => Option.some({ ...creator })),
+        } as unknown as ProjectionSnapshotQueryShape,
+        projectionTurns: {} as ProjectionTurnRepositoryShape,
+        orchestrationEngine: {
+          dispatch: (command: OrchestrationCommand) =>
+            reject === null
+              ? Effect.sync(() => {
+                  commands.push(command);
+                  return { sequence: commands.length };
+                })
+              : Effect.fail(
+                  new OrchestrationCommandInvariantError({
+                    commandType: command.type,
+                    detail: reject,
+                  }),
+                ),
+        } as unknown as OrchestrationEngineShape,
+      };
+      const armed = () =>
+        operations.completions
+          .pendingWakes()
+          .pipe(Effect.map((wakes) => wakes.some((wake) => wake.operationId === name)));
+      return {
+        creator,
+        commands,
+        deliver: deliverGatewayCompletions(dependencies),
+        armed,
+        rejectWith: (detail: string | null) => {
+          reject = detail;
+        },
+        notices: () => operations.notices.listPending(`${name}-creator`),
+      };
+    });
+
+  it.effect("keeps a creator wake armed while the creator is snoozed", () =>
+    Effect.gen(function* () {
+      const wave = yield* armWave("wave-snoozed");
+      wave.creator.snoozedUntil = "2026-09-20T11:00:00.000Z";
+      yield* wave.deliver;
+      yield* wave.deliver;
+      expect(wave.commands).toHaveLength(0);
+      expect(yield* wave.armed()).toBe(true);
+      wave.creator.snoozedUntil = null;
+      yield* wave.deliver;
+      expect(wave.commands).toHaveLength(1);
+      expect(yield* wave.armed()).toBe(false);
+      expect(yield* wave.notices()).toHaveLength(0);
+    }),
+  );
+
+  it.effect("delivers a creator wake after an unrelated user message", () =>
+    Effect.gen(function* () {
+      const wave = yield* armWave("wave-user-wrote");
+      const later = "2026-09-20T10:05:00.000Z";
+      wave.creator.latestUserMessageAt = later;
+      wave.creator.latestTurn = { turnId: "wave-user-wrote-later", state: "running" };
+      yield* wave.deliver;
+      expect(wave.commands).toHaveLength(0);
+      expect(yield* wave.armed()).toBe(true);
+      wave.creator.latestTurn = { turnId: "wave-user-wrote-later", state: "completed" };
+      yield* wave.deliver;
+      expect(wave.commands).toHaveLength(1);
+      expect(wave.commands[0]).toMatchObject({
+        type: "thread.turn.start",
+        gatewayCompletionPrecondition: {
+          sourceTurnId: "wave-user-wrote-later",
+          latestUserMessageAt: later,
+        },
+        message: { text: expect.stringContaining(USER_WROTE_AFTER_WAIT) },
+      });
+      expect(yield* wave.armed()).toBe(false);
+    }),
+  );
+
+  it.effect("does not finish a creator wake on a transient invariant", () =>
+    Effect.gen(function* () {
+      const wave = yield* armWave("wave-transient");
+      wave.rejectWith(
+        `${THREAD_AWAIT_DEFERRED} The creator thread changed since the wave was checked.`,
+      );
+      yield* wave.deliver;
+      expect(yield* wave.armed()).toBe(true);
+      expect(yield* wave.notices()).toHaveLength(0);
+      wave.rejectWith(null);
+      yield* wave.deliver;
+      expect(wave.commands).toHaveLength(1);
+      expect(yield* wave.armed()).toBe(false);
+    }),
+  );
+
+  it.effect("a Stop discards the wave once with a notice", () =>
+    Effect.gen(function* () {
+      const wave = yield* armWave("wave-stopped");
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`
+        INSERT INTO orchestration_events (event_id, aggregate_kind, stream_id, stream_version, event_type,
+          occurred_at, actor_kind, payload_json, metadata_json)
+        VALUES ('wave-stopped-interrupt', 'thread', 'wave-stopped-creator', 0,
+          'thread.turn-interrupt-requested', ${now}, 'user', '{}', '{}')`;
+      yield* wave.deliver;
+      yield* wave.deliver;
+      expect(wave.commands).toHaveLength(0);
+      expect(yield* wave.armed()).toBe(false);
+      const notices = yield* wave.notices();
+      expect(notices).toHaveLength(1);
+      expect(notices[0]).toMatchObject({ kind: "wave.discarded", scopeId: "wave-stopped" });
+      const { notices: repository } = yield* AgentGatewayOperationRepository;
+      expect(yield* repository.claim("wave-stopped-creator", 301, 4000)).toContain(
+        "their combined result was not sent because this thread was stopped.",
+      );
+    }),
+  );
+
+  it.effect("an archived creator ends the wave without a resume", () =>
+    Effect.gen(function* () {
+      const wave = yield* armWave("wave-archived");
+      wave.creator.archivedAt = now;
+      yield* wave.deliver;
+      expect(wave.commands).toHaveLength(0);
+      expect(yield* wave.armed()).toBe(false);
     }),
   );
 });

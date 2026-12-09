@@ -38,7 +38,7 @@ const ORCHESTRA_DELEGATE_RUNNING_INSTRUCTION =
   "The worker is running. Its result returns to you in this thread when it finishes; do not poll. Finish this response when independent work is done.";
 
 const ORCHESTRA_DELEGATE_BLOCKED_INSTRUCTION =
-  "The worker is blocked on the user (see state). Its result returns to you in this thread when it finishes; do not poll. Tell the user the worker needs them at link.";
+  "The worker is blocked on the user (see state). Its result returns to you in this thread when it finishes; do not poll. Tell the user the worker needs them at link; do not approve or work around it.";
 
 const ORCHESTRA_DELEGATE_DELIVERED_INSTRUCTION =
   "The worker finished; its result is in result and will not be delivered again.";
