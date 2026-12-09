@@ -216,6 +216,8 @@ export const PEER_WS_METHOD_ACCESS = {
   projectAgentGetOverview: "deny",
   projectAgentListSummaries: "deny",
   projectAgentConfigure: "deny",
+  projectAgentResolveProposal: "deny",
+  projectAgentListProposals: "deny",
   projectAgentLinkProject: "deny",
   projectAgentUnlinkProject: "deny",
   projectAgentStartGoal: "deny",

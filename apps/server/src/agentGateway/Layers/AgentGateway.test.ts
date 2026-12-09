@@ -39,7 +39,9 @@ import {
   TurnId,
 } from "@synara/contracts";
 import { isTemporaryWorktreeBranch } from "@synara/shared/git";
-import { realpathSync } from "node:fs";
+import { readdirSync, readFileSync, realpathSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { homedir } from "node:os";
 
 import { Cause, Deferred, Effect, Exit, Fiber, Layer, Option, Ref, Schema, Stream } from "effect";
@@ -2113,6 +2115,41 @@ describe("AgentGateway", () => {
           `mcp__synara__${tool.name} must auto-approve`,
         );
       }
+    }).pipe(Effect.provide(gatewayLayer));
+  });
+
+  it.effect("no gateway tool can resolve a hub proposal", () => {
+    const { gatewayLayer, makeHarness } = makeHarnessLayer(baseThreads);
+    return Effect.gen(function* () {
+      // Approval is human-only (HMCP-08): no tool module outside tests may
+      // reference the owner-only resolver.
+      const serverSrc = fileURLToPath(new URL("../../", import.meta.url));
+      const toolRoots = ["agentGateway", "externalMcp"];
+      const offenders = toolRoots.flatMap((root) =>
+        (readdirSync(join(serverSrc, root), { recursive: true }) as string[])
+          .filter((file) => file.endsWith(".ts") && !file.endsWith(".test.ts"))
+          .filter((file) =>
+            readFileSync(join(serverSrc, root, file), "utf8").includes("resolveHubProposal"),
+          )
+          .map((file) => `${root}/${file}`),
+      );
+      assert.deepEqual(offenders, []);
+
+      const harness = yield* makeHarness;
+      const response = yield* harness.postRaw({
+        authorizationHeader: "Bearer token-parent",
+        body: { jsonrpc: "2.0", id: 1, method: "tools/list" },
+      });
+      assert.equal(response.status, 200);
+      const names = (
+        (response.body as { result?: { tools?: Array<{ name: string }> } } | undefined)?.result
+          ?.tools ?? []
+      ).map((tool) => tool.name);
+      assert.isAbove(names.length, 0);
+      assert.deepEqual(
+        names.filter((name) => /resolve.*proposal|proposal.*(resolve|accept|approve)/i.test(name)),
+        [],
+      );
     }).pipe(Effect.provide(gatewayLayer));
   });
 

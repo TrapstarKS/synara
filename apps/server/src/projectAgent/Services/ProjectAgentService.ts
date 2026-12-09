@@ -49,6 +49,8 @@ import type {
   ProjectAgentReadDocumentResult,
   ProjectAgentRefreshDigestInput,
   ProjectAgentReportResultInput,
+  ProjectAgentListProposalsInput,
+  ProjectAgentListProposalsResult,
   ProjectAgentResolveProposalInput,
   ProjectAgentResolveWorkerInput,
   ProjectAgentResolveWorkerResult,
@@ -142,6 +144,11 @@ export interface ProjectAgentServiceShape {
     input: ProjectAgentResolveProposalInput,
     principal: ProjectAgentPrincipal,
   ) => Effect.Effect<HubProposal, ProjectAgentServiceError>;
+  /** Owner only. Pending proposals matching every given filter, oldest first. */
+  readonly listHubProposals: (
+    input: ProjectAgentListProposalsInput,
+    principal: ProjectAgentPrincipal,
+  ) => Effect.Effect<ProjectAgentListProposalsResult, ProjectAgentServiceError>;
   readonly unlinkProject: (
     input: ProjectAgentUnlinkProjectInput,
     principal: ProjectAgentPrincipal,

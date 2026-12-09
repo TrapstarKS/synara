@@ -9,7 +9,11 @@ import { QueuedTurnPromotionRepository } from "./persistence/Services/QueuedTurn
 import { AutomationRepository } from "./persistence/Services/AutomationRepository";
 import { assertPreUpdateBackupSpace, createPreUpdateBackup } from "./persistence/MigrationBackup";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
-import { RemoteAgentResult } from "@synara/contracts";
+import {
+  RemoteAgentResult,
+  type ProjectAgentListProposalsInput,
+  type ProjectAgentResolveProposalInput,
+} from "@synara/contracts";
 import { parseComputerInvocation } from "@synara/shared/computerInvocation";
 import { normalizeHostedWorkspaceOrigin } from "@synara/shared/hostedWorkspace";
 import { superviseHostConnections } from "./hostConnections/supervisor";
@@ -113,7 +117,10 @@ import { TodoService } from "./todo/Services/TodoService";
 import { isServerBetaFeatureEnabled, SERVER_DESKTOP_FLAVOR } from "./betaFeatureGate";
 import { readInlineVisual } from "./inlineVisualStore";
 import { INLINE_VISUALS_BETA_FEATURE } from "@synara/shared/betaFeatures";
-import { ProjectAgentService } from "./projectAgent/Services/ProjectAgentService";
+import {
+  ProjectAgentService,
+  type ProjectAgentServiceShape,
+} from "./projectAgent/Services/ProjectAgentService";
 import { isGroupCoordinatorHostProject } from "./projectAgent/groupCoordinatorHost";
 import {
   GROUPS_BETA_ONLY_MESSAGE,
@@ -392,6 +399,30 @@ export function createMindMemory(
     ),
     Effect.map(({ memoryId, created }) => ({ memoryId, created })),
     Effect.mapError((cause) => toWsRpcError(cause, "Failed to save memory")),
+  );
+}
+
+/**
+ * Hub proposals resolve only from the owner's authenticated session, always as
+ * the user principal (HMCP-08). No agent gateway tool reaches resolveHubProposal.
+ */
+export function resolveHubProposalAsOwner(
+  service: Pick<ProjectAgentServiceShape, "resolveHubProposal">,
+  input: ProjectAgentResolveProposalInput,
+) {
+  return requireWsOwnerSession.pipe(
+    Effect.andThen(() => service.resolveHubProposal(input, { kind: "user" })),
+    Effect.mapError((cause) => toWsRpcError(cause, "Failed to resolve hub proposal")),
+  );
+}
+
+export function listHubProposalsAsOwner(
+  service: Pick<ProjectAgentServiceShape, "listHubProposals">,
+  input: ProjectAgentListProposalsInput,
+) {
+  return requireWsOwnerSession.pipe(
+    Effect.andThen(() => service.listHubProposals(input, { kind: "user" })),
+    Effect.mapError((cause) => toWsRpcError(cause, "Failed to list hub proposals")),
   );
 }
 
@@ -3570,6 +3601,10 @@ const makeWsRpcHandlersLayer = () =>
               ),
             ),
           ),
+        [WS_METHODS.projectAgentResolveProposal]: (input) =>
+          resolveHubProposalAsOwner(projectAgentService, input),
+        [WS_METHODS.projectAgentListProposals]: (input) =>
+          listHubProposalsAsOwner(projectAgentService, input),
         [WS_METHODS.projectAgentLinkProject]: (input) =>
           rpcEffect(
             projectAgentService.linkProject(input, { kind: "user" }),
