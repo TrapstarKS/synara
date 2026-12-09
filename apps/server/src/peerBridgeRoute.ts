@@ -10,13 +10,6 @@
 // credential, so no peer credential ever reaches the renderer. Frames are relayed
 // both ways without parsing, application pings included.
 
-import * as FS from "node:fs/promises";
-
-import { desktopFlavorFromBundleId } from "@synara/shared/betaFeatures";
-import {
-  SYNARA_DESKTOP_BUNDLE_ID_ENV,
-  synaraMobileCompanionLocation,
-} from "@synara/shared/desktopIdentity";
 import { Effect, Layer } from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/unstable/http";
 import { WebSocket } from "ws";
@@ -32,82 +25,29 @@ import { ServerConfig } from "./config";
 import { upgradeNativeWebSocket } from "./nodeHttpServer";
 import { RemoteSessionRegistryService } from "./remoteSessions/sessionRegistry";
 import { shouldRejectUntrustedRequestOrigin } from "./trustedOrigins";
-import { type CompanionAdmin, companionDirectory, makeCompanionAdmin } from "./wsPeersRpc";
+import {
+  environmentIdPattern,
+  makeDefaultPeerBridgeTarget,
+  openPeerBridgeSocket,
+  PEER_BRIDGE_MAX_PAYLOAD,
+  PeerBridgeRefused,
+  type PeerBridgeTarget,
+} from "./peerBridgeClient";
 import { authenticateRpcWebSocketUpgrade } from "./wsRpc";
 
+export {
+  MOBILE_BRIDGE_SECRET_FILE_ENV,
+  MOBILE_BRIDGE_SECRET_HEADER,
+  makeDefaultPeerBridgeTarget,
+  openPeerBridgeSocket,
+  PEER_BRIDGE_MAX_PAYLOAD,
+  PeerBridgeRefused,
+  type PeerBridgeTarget,
+  readMobileBridgeSecret,
+  resolvePeerIdFromCompanion,
+} from "./peerBridgeClient";
+
 export const PEER_BRIDGE_WS_PATH = "/peers/:environmentId/ws";
-/** Same env name and header as extensions/mobile-remote/lib/bridge.mjs. */
-export const MOBILE_BRIDGE_SECRET_FILE_ENV = "SYNARA_MOBILE_BRIDGE_SECRET_FILE";
-export const MOBILE_BRIDGE_SECRET_HEADER = "x-synara-bridge-secret";
-/** The companion bridge's frame ceiling; also the per-direction buffer limit. */
-export const PEER_BRIDGE_MAX_PAYLOAD = 16 * 1024 * 1024;
-
-const environmentIdPattern = /^[\w.:-]{1,256}$/;
-const BRIDGE_HANDSHAKE_TIMEOUT_MS = 10_000;
-
-export interface PeerBridgeTarget {
-  /** The companion's id for the computer the renderer named, or `null` when none matches. */
-  readonly resolvePeerId: (environmentId: string) => Promise<string | null>;
-  /** This launch's bridge secret, or `null` while it is absent or unreadable. */
-  readonly readSecret: () => Promise<string | null>;
-  /** The loopback `/mobile/bridge/<peerId>/ws` URL of this flavor's companion. */
-  readonly bridgeUrl: (peerId: string) => string;
-}
-
-/** Same rule as the companion's `readBridgeSecret`: too short counts as absent. */
-export async function readMobileBridgeSecret(path: string | undefined): Promise<string | null> {
-  if (!path) return null;
-  try {
-    const value = (await FS.readFile(path, "utf8")).trim();
-    return value.length >= 32 ? value : null;
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Matches the companion's recorded `environmentId` first (DEV-32 records it on first
- * contact); until then a peer is addressed by its companion id. Companion output is
- * untrusted, so only string ids of the bridge route's shape are accepted.
- */
-export async function resolvePeerIdFromCompanion(
-  admin: CompanionAdmin,
-  environmentId: string,
-): Promise<string | null> {
-  const response = await admin.request("GET", "/peers");
-  if (response.status !== 200 || !Array.isArray(response.data.peers)) return null;
-  const peers = response.data.peers.flatMap((raw: unknown) => {
-    if (!raw || typeof raw !== "object") return [];
-    const peer = raw as Record<string, unknown>;
-    return typeof peer.id === "string" && environmentIdPattern.test(peer.id)
-      ? [{ id: peer.id, environmentId: peer.environmentId }]
-      : [];
-  });
-  return (
-    peers.find((peer) => peer.environmentId === environmentId)?.id ??
-    peers.find((peer) => peer.id === environmentId)?.id ??
-    null
-  );
-}
-
-export function makeDefaultPeerBridgeTarget(
-  baseDir: string,
-  env: NodeJS.ProcessEnv = process.env,
-): PeerBridgeTarget {
-  const detected = desktopFlavorFromBundleId(env[SYNARA_DESKTOP_BUNDLE_ID_ENV]);
-  const flavor = detected === "unknown" ? "production" : detected;
-  const { port } = synaraMobileCompanionLocation({
-    flavor,
-    stableOverrides: { home: env.SYNARA_MOBILE_HOME, port: env.SYNARA_MOBILE_PORT },
-  });
-  const admin = makeCompanionAdmin(companionDirectory(flavor, baseDir, env));
-  return {
-    resolvePeerId: (environmentId) =>
-      resolvePeerIdFromCompanion(admin, environmentId).catch(() => null),
-    readSecret: () => readMobileBridgeSecret(env[MOBILE_BRIDGE_SECRET_FILE_ENV]),
-    bridgeUrl: (peerId) => `ws://127.0.0.1:${port}/mobile/bridge/${encodeURIComponent(peerId)}/ws`,
-  };
-}
 
 /** A code `ws` may send is forwarded as is; anything else (1005/1006/1015) becomes 1012. */
 export function peerBridgeCloseCode(code: number): number {
@@ -155,39 +95,6 @@ export function relayPeerBridge(
   client.on("close", (code) => finish(target, code, "Bridge client closed"));
   target.on("close", (code) => finish(client, code, "Peer disconnected"));
   return Promise.all([closed(client), closed(target)]).then(() => undefined);
-}
-
-class BridgeRefused extends Error {
-  constructor(readonly status: number) {
-    super(`The companion bridge refused the connection (${status}).`);
-  }
-}
-
-/** Opens the companion link before the renderer is upgraded, so refusals stay HTTP. */
-function openBridgeTarget(url: string, secret: string): Promise<WebSocket> {
-  return new Promise((resolve, reject) => {
-    // Built from scratch: no Origin (the companion refuses one) and nothing from the renderer.
-    const target = new WebSocket(url, {
-      headers: { [MOBILE_BRIDGE_SECRET_HEADER]: secret },
-      maxPayload: PEER_BRIDGE_MAX_PAYLOAD,
-      handshakeTimeout: BRIDGE_HANDSHAKE_TIMEOUT_MS,
-      perMessageDeflate: false,
-    });
-    const fail = (error: Error) => {
-      target.terminate();
-      reject(error);
-    };
-    target.once("unexpected-response", (request, response) => {
-      response.resume();
-      request.destroy();
-      fail(new BridgeRefused(response.statusCode ?? 502));
-    });
-    target.once("error", fail);
-    target.once("open", () => {
-      target.off("error", fail);
-      resolve(target);
-    });
-  });
 }
 
 function environmentIdParam(params: Readonly<Record<string, string | undefined>>): string | null {
@@ -253,11 +160,13 @@ export const makePeerBridgeRouteLayer = (
               // Opened only after the session check, and before the renderer is
               // upgraded so a refusal stays an HTTP status.
               const target = yield* Effect.acquireRelease(
-                Effect.tryPromise(() => openBridgeTarget(bridgeTarget.bridgeUrl(peerId), secret)),
+                Effect.tryPromise(() =>
+                  openPeerBridgeSocket(bridgeTarget.bridgeUrl(peerId), secret),
+                ),
                 (socket) => Effect.sync(() => socket.terminate()),
               ).pipe(Effect.catch((failure) => Effect.succeed(failure.cause)));
               if (!(target instanceof WebSocket)) {
-                const status = target instanceof BridgeRefused ? target.status : 0;
+                const status = target instanceof PeerBridgeRefused ? target.status : 0;
                 return status === 404
                   ? HttpServerResponse.text("Unknown computer", { status: 404 })
                   : HttpServerResponse.text("The computer is unreachable", { status: 502 });
