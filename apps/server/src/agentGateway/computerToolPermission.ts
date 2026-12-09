@@ -250,6 +250,10 @@ const SYNARA_GATEWAY_OWNED_TOOL_NAMES = [
   "synara_hub_propose_create",
   "synara_hub_propose_update",
   "synara_hub_propose_move",
+  "synara_hub_create",
+  "synara_hub_update",
+  "synara_hub_send_message",
+  "synara_hub_read_coordinator",
   // Browser review tool (browserTools.ts)
   "synara_e2e_review",
   // Coordination tools served by the gateway outside the shared catalog

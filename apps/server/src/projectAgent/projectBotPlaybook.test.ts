@@ -129,4 +129,21 @@ describe("project bot playbook", () => {
     expect(section).toContain("Report it as pending, never as done");
     expect(section).toContain("Never repeat a pending proposal");
   });
+
+  it("mentions direct hub changes and coordinator messages", () => {
+    const section = PROJECT_BOT_PLAYBOOK.slice(
+      PROJECT_BOT_PLAYBOOK.indexOf("## How to run the hub"),
+      PROJECT_BOT_PLAYBOOK.indexOf("## Notices and wakes"),
+    );
+    for (const tool of [
+      "synara_hub_create",
+      "synara_hub_update",
+      "synara_hub_send_message",
+      "synara_hub_read_coordinator",
+    ]) {
+      expect(section).toContain(tool);
+    }
+    expect(section).toContain("Never delete a hub");
+    expect(section).toContain("never the owner's words");
+  });
 });

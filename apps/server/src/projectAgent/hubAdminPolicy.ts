@@ -69,6 +69,24 @@ export function classifyHubChange(input: {
   return "needs-approval";
 }
 
+/**
+ * Owner decision (2026-12-09): coordinators create and edit hubs directly,
+ * without a proposal, through `synara_hub_create` / `synara_hub_update`; the
+ * change is audited with the coordinator as author. The `propose_*` tools keep
+ * `classifyHubChange`. Workers and plain hub members still cannot touch any
+ * hub, threads outside every hub still propose, a move still needs the owner,
+ * and nobody deletes a hub this way.
+ */
+export function classifyDirectHubChange(input: {
+  readonly principal: ProjectAgentPrincipal;
+  readonly change: HubChange;
+}): "direct" | "forbidden" {
+  const { principal, change } = input;
+  if (change.kind === "delete" || change.kind === "move") return "forbidden";
+  if (principal.kind === "user" || principal.kind === "coordinator") return "direct";
+  return "forbidden";
+}
+
 export type HubPatchKey = Exclude<keyof HubConfigPatch, "expectedRevision">;
 
 const PATCH_CONFIGURE_FIELDS = {

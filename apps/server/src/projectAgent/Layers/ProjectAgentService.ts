@@ -155,6 +155,7 @@ import { LibraryError, ProjectAgentServiceError } from "../Errors.ts";
 import { isAllowedGroupCoordinatorCreateTarget } from "../groupCreateAllowlist.ts";
 import {
   HUB_PROPOSAL_LIMITS,
+  classifyDirectHubChange,
   classifyHubChange,
   describeHubProposal,
   hubPatchChanges,
@@ -165,6 +166,10 @@ import {
 } from "../hubAdminPolicy.ts";
 import { gateProjectAgentServiceForStable, isServerGroupsEnabled } from "../groupsBetaGate.ts";
 import { makeHubWorkService } from "../hubWorkService.ts";
+import {
+  makeHubCoordinatorMessaging,
+  type SendToCoordinatorResult,
+} from "../hubCoordinatorMessaging.ts";
 import { cleanupGroupWorkspaceRoot } from "../../groupWorkspaceScaffold.ts";
 import {
   hashDocumentContent,
@@ -3162,6 +3167,44 @@ export const makeProjectAgentService = Effect.gen(function* () {
       strict,
     });
 
+  // Agent -> coordinator messages ride the same thread.turn.start the hub
+  // pickup uses; the helper owns policy, framing, caps and the rate window.
+  const coordinatorMessaging = makeHubCoordinatorMessaging({
+    getConfig: (projectId) =>
+      repository
+        .getConfig(projectId)
+        .pipe(Effect.mapError(toServiceError("Failed to load the hub."))),
+    getActiveGoalStatus: (projectId) =>
+      repository.getActiveGoal(projectId).pipe(
+        Effect.map((goal) => (Option.isSome(goal) ? goal.value.status : null)),
+        Effect.mapError(toServiceError("Failed to load the hub goal.")),
+      ),
+    getThreadShell: (threadId) =>
+      snapshotQuery
+        .getThreadShellById(threadId)
+        .pipe(Effect.mapError(toServiceError("Failed to load the thread."))),
+    getRecentMessages: (threadId, limit) =>
+      snapshotQuery.getThreadMentionContextById(threadId, { messageLimit: limit }).pipe(
+        Effect.map((context) => (Option.isSome(context) ? context.value.messages : [])),
+        Effect.mapError(toServiceError("Failed to load the coordinator messages.")),
+      ),
+    listWork: (projectId) =>
+      Option.isNone(hubWorkRepository)
+        ? Effect.succeed([])
+        : hubWorkRepository.value.list(projectId).pipe(
+            Effect.map((records) => records.map(hubWorkItem)),
+            Effect.mapError(toServiceError("Failed to load hub work.")),
+          ),
+    dispatchTurn: (command) =>
+      orchestrationEngine
+        .dispatch(command)
+        .pipe(Effect.asVoid, Effect.mapError(toServiceError("Failed to message the coordinator."))),
+    replayReceipt: (requestId, projectId) =>
+      replayReceipt(requestId, projectId, (json) => JSON.parse(json) as SendToCoordinatorResult),
+    storeReceipt: (requestId, projectId, result) =>
+      storeReceipt(requestId, projectId, "sendToCoordinator", result),
+  });
+
   // `configure` also takes the actor its config-updated activity names; the
   // public shape keeps the user-only two-argument form.
   const impl: Omit<ProjectAgentServiceShape, "configure"> & {
@@ -4242,6 +4285,90 @@ export const makeProjectAgentService = Effect.gen(function* () {
         }
         return { appliedFields: directKeys, proposal };
       }),
+
+    applyHubChange: (input, principal) =>
+      Effect.gen(function* () {
+        const units =
+          input.kind === "create"
+            ? [{ key: "create" as const, change: { kind: "create" as const } }]
+            : hubPatchChanges(input.patch);
+        if (units.length === 0) {
+          return yield* Effect.fail(fail("The hub change is empty.", "invalid"));
+        }
+        if (
+          units.some(
+            (unit) => classifyDirectHubChange({ principal, change: unit.change }) === "forbidden",
+          )
+        ) {
+          return yield* Effect.fail(
+            fail("Only a hub coordinator or the owner can change hubs directly.", "forbidden"),
+          );
+        }
+        const valuesError = proposedValuesError(
+          input.kind === "create" ? input.spec : input.patch,
+          serverConfig.groupsWorkspaceRoot,
+        );
+        if (valuesError !== null) return yield* Effect.fail(fail(valuesError, "invalid"));
+        const actor: HubActivityActor =
+          principal.kind === "coordinator"
+            ? { actorKind: "coordinator", actorThreadId: principal.threadId }
+            : USER_ACTIVITY_ACTOR;
+        const requestKey = `${principal.kind === "user" ? "user" : principal.threadId}:${input.requestId}`;
+        let projectId: ProjectId;
+        let revision: number;
+        if (input.kind === "create") {
+          // createHubFromSpec is the owner's path; the policy above is the gate.
+          const overview = yield* impl.createHubFromSpec(
+            input.spec,
+            { requestId: `hub-apply:${requestKey}` },
+            { kind: "user" },
+          );
+          projectId = overview.projectId;
+          revision = overview.config?.revision ?? 0;
+        } else {
+          projectId = input.projectId;
+          revision = yield* applyHubPatch(
+            input.projectId,
+            input.patch,
+            `hub-apply:${requestKey}`,
+            actor,
+          );
+        }
+        const appliedFields = units.map((unit) => unit.key);
+        // Audit once per request, in the changed hub and in the author's hub.
+        const auditRequestId = `hub-apply:${requestKey}:audit`;
+        const audited = yield* replayReceipt(auditRequestId, projectId, () => true);
+        if (audited === null) {
+          const author =
+            principal.kind === "coordinator"
+              ? `the coordinator of hub ${principal.projectId} (thread ${principal.threadId})`
+              : "the owner";
+          const summary =
+            input.kind === "create"
+              ? `Hub "${input.spec.name}" (${projectId}) created directly by ${author}.`
+              : `Hub ${projectId} changed directly by ${author}: ${appliedFields.join(", ")}.`;
+          const createdAt = isoNow();
+          for (const auditProjectId of new Set([projectId, principalProjectId(principal)])) {
+            if (auditProjectId === null) continue;
+            yield* appendActivity({
+              projectId: auditProjectId,
+              kind: "config-updated",
+              actorKind: actor.actorKind,
+              actorThreadId: actor.actorThreadId,
+              goalId: null,
+              taskId: null,
+              source: null,
+              summary,
+              createdAt,
+            }).pipe(Effect.catch(() => Effect.void));
+          }
+          yield* storeReceipt(auditRequestId, projectId, "applyHubChange:audit", true);
+        }
+        return { projectId, appliedFields, revision };
+      }),
+
+    sendToCoordinator: coordinatorMessaging.sendToCoordinator,
+    readCoordinator: coordinatorMessaging.readCoordinator,
 
     resolveHubProposal: (input, principal) =>
       Effect.gen(function* () {
