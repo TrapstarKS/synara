@@ -124,6 +124,7 @@ import {
   stripComposerTriggerText,
 } from "../composer-logic";
 import {
+  resolveNewThreadOrchestraWorker,
   resolveNewThreadRuntimeMode,
   useComposerDraftStore,
   type ComposerImageAttachment,
@@ -1445,11 +1446,13 @@ export default function ChatView({
 
       clearProjectDraftThreadId(activeProject.id);
       const nextThreadId = newThreadId();
+      const newThreadOrchestraWorker = resolveNewThreadOrchestraWorker();
       setProjectDraftThreadId(activeProject.id, nextThreadId, {
         ...draftThreadContext,
         createdAt: new Date().toISOString(),
         runtimeMode: resolveNewThreadRuntimeMode(),
         interactionMode: DEFAULT_INTERACTION_MODE,
+        ...(newThreadOrchestraWorker ? { orchestraWorker: newThreadOrchestraWorker } : {}),
       });
       await navigate({
         to: "/$threadId",

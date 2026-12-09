@@ -395,6 +395,8 @@ const PersistedComposerDraftStoreState = Schema.Struct({
   stickyActiveProvider: Schema.optionalKey(Schema.NullOr(ProviderInstanceId)),
   // A cache of the server's shared new-chat access mode.
   stickyRuntimeMode: Schema.optionalKey(Schema.NullOr(RuntimeMode)),
+  // A cache of the server's shared new-chat orchestra worker.
+  stickyOrchestraWorker: Schema.optionalKey(Schema.NullOr(ModelSelection)),
 });
 
 export type PersistedComposerDraftStoreState = typeof PersistedComposerDraftStoreState.Type;
@@ -406,6 +408,7 @@ const EMPTY_PERSISTED_DRAFT_STORE_STATE = Object.freeze<PersistedComposerDraftSt
   stickyModelSelectionByProvider: {},
   stickyActiveProvider: null,
   stickyRuntimeMode: null,
+  stickyOrchestraWorker: null,
 });
 
 function normalizePersistedPromptHistorySavedDraft(
@@ -1568,7 +1571,18 @@ export function partializeComposerDraftStoreState(
     stickyModelSelectionByProvider: state.stickyModelSelectionByProvider,
     stickyActiveProvider: state.stickyActiveProvider,
     stickyRuntimeMode: state.stickyRuntimeMode,
+    stickyOrchestraWorker: state.stickyOrchestraWorker,
   };
+}
+
+// A stored worker that no longer decodes falls back to off rather than failing hydration.
+function decodeStickyOrchestraWorker(value: unknown): ModelSelection | null {
+  if (value === undefined || value === null) return null;
+  try {
+    return Schema.decodeUnknownSync(ModelSelection)(value);
+  } catch {
+    return null;
+  }
 }
 
 export function normalizeCurrentPersistedComposerDraftStoreState(
@@ -1636,6 +1650,9 @@ export function normalizeCurrentPersistedComposerDraftStoreState(
     stickyRuntimeMode: Schema.is(RuntimeMode)(normalizedPersistedState.stickyRuntimeMode)
       ? normalizedPersistedState.stickyRuntimeMode
       : null,
+    stickyOrchestraWorker: decodeStickyOrchestraWorker(
+      normalizedPersistedState.stickyOrchestraWorker,
+    ),
   };
 }
 

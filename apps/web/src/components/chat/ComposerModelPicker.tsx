@@ -620,7 +620,7 @@ export function ComposerModelPicker(props: ComposerModelPickerProps) {
                 provider: activeProvider,
                 model: props.model,
                 label: composerModelDisplayName(activeProvider, modelLabel),
-                autoRoutedModel: props.autoRoutedModel,
+                autoRoutedModel: isWorker ? null : props.autoRoutedModel,
               })
         }
         statusLabel={workerOff ? null : resolveComposerTraitStatusLabel(currentTraitSelection, t)}

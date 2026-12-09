@@ -9,6 +9,7 @@ import { KeepAwakeSettingsSection, RemoteAccessKeepAwakeRow } from "~/components
 import { EditorLanguageReloadNotice } from "~/components/codeEditor/EditorLanguageReloadNotice";
 import { AppTourSettingsRow } from "~/components/settings/AdvancedSettingsPanel";
 import { DefaultNewChatAccountRow } from "~/components/settings/accounts/DefaultNewChatAccountRow";
+import { DefaultOrchestraWorkerRow } from "~/components/settings/DefaultOrchestraWorkerRow";
 import { SettingResetButton, SettingsSelectControl } from "~/components/settings/SettingControls";
 import { SettingsRow, SettingsSection } from "~/components/settings/SettingsPanelPrimitives";
 import { Button } from "~/components/ui/button";
@@ -86,6 +87,8 @@ export function GeneralSettingsView(binding: AppSettingsBinding) {
           defaults={defaults}
           updateSettings={updateSettings}
         />
+
+        <DefaultOrchestraWorkerRow />
 
         <SettingsRow
           id="setting-new-threads"

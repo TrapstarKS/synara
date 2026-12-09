@@ -21,6 +21,7 @@ import {
 import {
   type ComposerThreadDraftState,
   type DraftThreadState,
+  resolveNewThreadOrchestraWorker,
   resolveNewThreadRuntimeMode,
   resolvePreferredComposerModelSelection,
   useComposerDraftStore,
@@ -436,6 +437,7 @@ export function useHandleNewThread() {
         options,
         defaultEnvMode,
         defaultRuntimeMode: resolveNewThreadRuntimeMode(),
+        defaultOrchestraWorker: resolveNewThreadOrchestraWorker(),
       });
       const containerDefaults = await resolveGroupContainerThreadDefaults({
         projectId,

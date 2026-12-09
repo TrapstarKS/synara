@@ -220,6 +220,8 @@ export function createFreshDraftThreadSeed(input: {
   defaultEnvMode?: DraftThreadEnvMode;
   // The shared new-chat access mode, when the user has picked one.
   defaultRuntimeMode?: RuntimeMode;
+  // The shared new-chat orchestra worker; null or absent leaves the worker off.
+  defaultOrchestraWorker?: ModelSelection | null;
 }): Omit<DraftThreadState, "projectId" | "interactionMode"> {
   return {
     createdAt: input.createdAt,
@@ -231,6 +233,7 @@ export function createFreshDraftThreadSeed(input: {
       (input.options?.worktreePath ? "worktree" : (input.defaultEnvMode ?? "local")),
     runtimeMode: input.defaultRuntimeMode ?? DEFAULT_RUNTIME_MODE,
     entryPoint: input.entryPoint,
+    ...(input.defaultOrchestraWorker ? { orchestraWorker: input.defaultOrchestraWorker } : {}),
     ...(input.options?.temporary ? { isTemporary: true } : {}),
   };
 }
