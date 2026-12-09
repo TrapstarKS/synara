@@ -470,8 +470,56 @@ export type ProjectAgentListPage = typeof ProjectAgentListPage.Type;
 
 export const ProjectAgentGetOverviewInput = Schema.Struct({
   projectId: ProjectId,
+  /** "config" returns the compact `ProjectAgentHubConfigView` instead. */
+  view: Schema.optional(Schema.Literals(["overview", "config"])),
 });
 export type ProjectAgentGetOverviewInput = typeof ProjectAgentGetOverviewInput.Type;
+
+/** Compact hub config for agents: no document bodies, disk paths or library remote URL. */
+export const ProjectAgentHubConfigView = Schema.Struct({
+  projectId: ProjectId,
+  name: TrimmedNonEmptyString,
+  meta: Schema.Struct({
+    icon: Schema.NullOr(Schema.String),
+    coordinatorIcon: Schema.NullOr(Schema.String),
+    coordinatorColor: Schema.NullOr(Schema.String),
+    enabled: Schema.Boolean,
+    pausedAt: Schema.NullOr(IsoDateTime),
+    archivedAt: Schema.NullOr(IsoDateTime),
+  }),
+  coordinator: Schema.Struct({
+    threadId: ThreadId,
+    modelSelection: ModelSelection,
+    providerOptions: Schema.NullOr(ProviderStartOptions),
+    runtimeMode: Schema.NullOr(Schema.String),
+  }),
+  workers: Schema.NullOr(ProjectAgentWorkerRouting),
+  limits: ProjectAgentLimits,
+  linkedProjectIds: Schema.Array(ProjectId),
+  memory: Schema.Struct({ captureEnabled: Schema.Boolean, autoMemoryEnabled: Schema.Boolean }),
+  library: Schema.Struct({
+    /** true = Synara-managed library under the state dir; false = custom path. */
+    managed: Schema.Boolean,
+    remoteConfigured: Schema.Boolean,
+    pushOnChange: Schema.Boolean,
+  }),
+  revision: ProjectAgentRevision,
+});
+export type ProjectAgentHubConfigView = typeof ProjectAgentHubConfigView.Type;
+
+export const ProjectAgentHubListEntry = Schema.Struct({
+  projectId: ProjectId,
+  name: Schema.NullOr(Schema.String),
+  status: Schema.Literals(["unconfigured", "idle", "running", "paused", "stopped"]),
+  paused: Schema.Boolean,
+  current: Schema.Boolean,
+});
+export type ProjectAgentHubListEntry = typeof ProjectAgentHubListEntry.Type;
+
+export const ProjectAgentListHubsResult = Schema.Struct({
+  hubs: Schema.Array(ProjectAgentHubListEntry),
+});
+export type ProjectAgentListHubsResult = typeof ProjectAgentListHubsResult.Type;
 
 export const ProjectAgentSummary = Schema.Struct({
   projectId: ProjectId,

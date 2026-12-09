@@ -24,6 +24,8 @@ import type {
   ProjectAgentExportDocumentsInput,
   ProjectAgentExportDocumentsResult,
   ProjectAgentGetOverviewInput,
+  ProjectAgentHubConfigView,
+  ProjectAgentListHubsResult,
   ProjectAgentListSummariesInput,
   ProjectAgentListSummariesResult,
   ProjectAgentGoalControlInput,
@@ -72,6 +74,14 @@ export interface ProjectAgentServiceShape {
     input: ProjectAgentGetOverviewInput,
     principal: ProjectAgentPrincipal,
   ) => Effect.Effect<ProjectAgentOverview, ProjectAgentServiceError>;
+  readonly getConfigView: (
+    input: ProjectAgentGetOverviewInput,
+    principal: ProjectAgentPrincipal,
+  ) => Effect.Effect<ProjectAgentHubConfigView, ProjectAgentServiceError>;
+  /** Coordinator only: id, name and status of every non-archived hub (D-HMCP-8). */
+  readonly listHubs: (
+    principal: ProjectAgentPrincipal,
+  ) => Effect.Effect<ProjectAgentListHubsResult, ProjectAgentServiceError>;
   readonly listSummaries: (
     input: ProjectAgentListSummariesInput,
     principal: ProjectAgentPrincipal,
