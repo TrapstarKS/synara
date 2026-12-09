@@ -1212,7 +1212,7 @@ export interface DesktopHostedSynaraConnectionState {
   origin: string | null;
   endpoint: string | null;
   integrationId: string | null;
-  /** Set for a connected grant, and for a saved one that has expired (status stays "disconnected"). */
+  /** Set for a connected grant, and for a saved one that has expired (status "expired"). */
   expiresAt: string | null;
   /** Tool policy version applied when the grant was made; compare with EXTERNAL_MCP_TOOL_POLICY_VERSION. */
   policyVersion?: number | null;

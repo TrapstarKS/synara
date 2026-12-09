@@ -927,6 +927,8 @@ export const makeExternalMcpService = Effect.gen(function* () {
         claims: result.claims,
         bindings: bindings.filter((binding) => binding.callerOrg === result.claims.org),
       };
+    });
+
   const listIntegrationThreads: ExternalMcpServiceShape["listIntegrationThreads"] = (input) =>
     Effect.gen(function* () {
       const now = new Date().toISOString();

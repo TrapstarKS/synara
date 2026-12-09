@@ -162,6 +162,9 @@ describe("HostedSynaraConnection", () => {
       endpoint: null,
       integrationId: null,
       expiresAt: lapsed,
+      policyVersion: null,
+      capabilities: [],
+      projects: [],
     });
   });
 
@@ -345,7 +348,7 @@ describe("HostedSynaraConnection", () => {
     const saved = JSON.parse(await FS.readFile(h.file, "utf8"));
     const expiresAt = "2000-01-01T00:00:00.000Z";
     await FS.writeFile(h.file, JSON.stringify({ ...saved, expiresAt }));
-    expect(await h.connection.getState()).toMatchObject({ status: "disconnected", expiresAt });
+    expect(await h.connection.getState()).toMatchObject({ status: "expired", expiresAt });
   });
 
   it("reapply reaplica e revoga antiga", async () => {

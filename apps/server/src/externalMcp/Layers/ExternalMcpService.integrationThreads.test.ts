@@ -3,7 +3,11 @@ import { Effect, Layer } from "effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { describe, expect, it } from "vitest";
 
+import { ServerSecretStore } from "../../auth/Services/ServerSecretStore.ts";
 import { ServerConfig } from "../../config.ts";
+import { ProviderDiscoveryService } from "../../provider/Services/ProviderDiscoveryService.ts";
+import { ProviderHealth } from "../../provider/Services/ProviderHealth.ts";
+import { ServerSettingsService } from "../../serverSettings.ts";
 import { ProjectionSnapshotQuery } from "../../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { SqlitePersistenceMemory } from "../../persistence/Layers/Sqlite.ts";
 import { ExternalMcpRepository } from "../Services/ExternalMcpRepository.ts";
@@ -21,6 +25,15 @@ const layer = ExternalMcpServiceLive.pipe(
       getThreadShellById: () => Effect.succeed({ _tag: "None" }),
     } as never),
   ),
+  // Listing integration threads never reads secrets, provider models or settings.
+  Layer.provide(
+    Layer.succeed(ServerSecretStore, {
+      get: () => Effect.die("integration threads must not read secrets"),
+    } as never),
+  ),
+  Layer.provide(Layer.succeed(ProviderDiscoveryService, {} as never)),
+  Layer.provide(Layer.succeed(ProviderHealth, {} as never)),
+  Layer.provide(ServerSettingsService.layerTest()),
   Layer.provide(Layer.succeed(ServerConfig, { baseDir: "/tmp/synara-test" } as never)),
 );
 
