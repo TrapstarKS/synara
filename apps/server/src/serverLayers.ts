@@ -304,6 +304,7 @@ export function makeServerRuntimeServicesLayer(
     Layer.provideMerge(ProjectionTurnRepositoryLive),
     Layer.provideMerge(AgentGatewayOperationRepositoryLive),
     Layer.provideMerge(ManagedAttachmentRepositoryLive),
+    Layer.provideMerge(ThreadDiagnosticsQueryLive),
     Layer.provideMerge(serverSettingsLayer),
     Layer.provideMerge(providerHealthLayer),
     // Signs the opaque pagination cursors of external tools.

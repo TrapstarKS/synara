@@ -46,6 +46,43 @@ import { READ_ONLY_TOOL_ANNOTATIONS, type ToolEntry } from "./toolRuntime.ts";
 const DIAGNOSTIC_EVENT_SCAN_CHUNK_SIZE = 250;
 const DIAGNOSTIC_EVENT_MAX_COALESCING_SCAN = 10_000;
 
+/**
+ * One newest-first page of projected activity, pinned to a high-water sequence
+ * so later rows never shift a paginated read. Shared by the internal diagnostic
+ * tool and the bounded external (bot) activity tool.
+ */
+export const readThreadActivityPage = (
+  diagnostics: Pick<ThreadDiagnosticsQueryShape, "getActivityCoverage" | "listActivities">,
+  input: {
+    readonly threadId: string;
+    readonly limit: number;
+    readonly highWaterSequence?: number;
+    readonly beforeSequence?: number;
+    readonly turnId?: string;
+    readonly kinds?: ReadonlyArray<string>;
+  },
+) =>
+  Effect.gen(function* () {
+    const activityCoverage = yield* diagnostics.getActivityCoverage(input.threadId);
+    const highWaterSequence = input.highWaterSequence ?? activityCoverage.highWaterSequence;
+    const rows = yield* diagnostics.listActivities({
+      threadId: input.threadId,
+      throughSequenceInclusive: highWaterSequence,
+      ...(input.beforeSequence !== undefined
+        ? { beforeSequenceExclusive: input.beforeSequence }
+        : {}),
+      limit: input.limit + 1,
+      ...(input.turnId ? { turnId: input.turnId } : {}),
+      ...(input.kinds && input.kinds.length > 0 ? { kinds: input.kinds } : {}),
+    });
+    return {
+      activityCoverage,
+      highWaterSequence,
+      page: rows.slice(0, input.limit),
+      hasOlder: rows.length > input.limit,
+    };
+  });
+
 export function makeThreadDiagnosticTools(input: {
   readonly snapshotQuery: ProjectionSnapshotQueryShape;
   readonly diagnostics: ThreadDiagnosticsQueryShape;
@@ -103,17 +140,19 @@ export function makeThreadDiagnosticTools(input: {
         const requestedLimit = readDiagnosticPageLimit(args);
         const includeDetails = readBooleanArg(args, "includeDetails") ?? false;
         const limit = includeDetails ? Math.min(requestedLimit, 50) : requestedLimit;
-        const activityCoverage = yield* input.diagnostics.getActivityCoverage(threadId);
-        const highWaterSequence = cursor?.highWaterSequence ?? activityCoverage.highWaterSequence;
-        const rows = yield* input.diagnostics.listActivities({
-          threadId,
-          throughSequenceInclusive: highWaterSequence,
-          ...(cursor ? { beforeSequenceExclusive: cursor.beforeSequence } : {}),
-          limit: limit + 1,
-          ...(turnId ? { turnId } : {}),
-          ...(kinds.length > 0 ? { kinds } : {}),
-        });
-        const page = rows.slice(0, limit);
+        const { activityCoverage, highWaterSequence, page, hasOlder } =
+          yield* readThreadActivityPage(input.diagnostics, {
+            threadId,
+            limit,
+            ...(cursor
+              ? {
+                  highWaterSequence: cursor.highWaterSequence,
+                  beforeSequence: cursor.beforeSequence,
+                }
+              : {}),
+            ...(turnId ? { turnId } : {}),
+            ...(kinds.length > 0 ? { kinds } : {}),
+          });
         const oldest = page[page.length - 1];
         return mcpToolResultJson({
           threadId,
@@ -134,10 +173,10 @@ export function makeThreadDiagnosticTools(input: {
             highWaterSequence,
             sourceComplete: activityCoverage.unsequencedCount === 0,
             unsequencedCount: activityCoverage.unsequencedCount,
-            pageHasOlder: rows.length > limit,
+            pageHasOlder: hasOlder,
           },
           ...(limit !== requestedLimit ? { requestedLimit, appliedLimit: limit } : {}),
-          ...(rows.length > limit && oldest
+          ...(hasOlder && oldest
             ? {
                 nextCursor: encodeDiagnosticCursor({
                   version: 1,

@@ -24,6 +24,7 @@ import { makeReadTaskArtifactTool, makeTaskArtifactsTool } from "../taskArtifact
 import { ManagedAttachmentRepository } from "../../persistence/Services/ManagedAttachments";
 import { loadExternalCursorKey } from "../externalCursor";
 import { ServerSecretStore } from "../../auth/Services/ServerSecretStore";
+import { ThreadDiagnosticsQuery } from "../../diagnostics/Services/ThreadDiagnosticsQuery";
 
 import { GitCore } from "../../git/Services/GitCore.ts";
 import { ServerConfig } from "../../config.ts";
@@ -201,6 +202,7 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
   const git = yield* GitCore;
   const serverConfig = yield* ServerConfig;
   const operationRepository = yield* AgentGatewayOperationRepository;
+  const threadDiagnostics = yield* ThreadDiagnosticsQuery;
   const automationService = Option.getOrUndefined(yield* Effect.serviceOption(AutomationService));
   const secretStore = yield* Effect.serviceOption(ServerSecretStore);
   const commandReceipts = Option.getOrUndefined(
@@ -824,6 +826,7 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
     }),
     ...makeExternalControlTools({
       externalMcp,
+      diagnostics: threadDiagnostics,
       snapshot: snapshotQuery,
       engine: orchestrationEngine,
       receipts: commandReceipts,
