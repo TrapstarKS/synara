@@ -8,6 +8,11 @@ export const PROJECT_AGENT_WORKER_HEALTH_INTERVAL_MS = 60_000;
 export const WORKER_STUCK_RUNNING_QUIET_MS = 10 * 60_000;
 export const WORKER_STUCK_WAITING_MS = 5 * 60_000;
 
+// Hub roll-up deadline (D4): a worker blocked on an approval or user input
+// for longer than this no longer holds back its batch's roll-up — the
+// roll-up goes out with that worker marked "needs the user".
+export const HUB_ROLLUP_WAITING_DEADLINE_MS = 30 * 60_000;
+
 // A tool call still in flight counts as activity while it runs — the silence
 // ladder must never interrupt it. Beyond this hard cap the ladder only nudges
 // and notifies (never interrupts a running tool).
@@ -50,6 +55,23 @@ export function isTerminalWorkerSettleOutcome(
   outcome: ProjectManagedWorkerSettleOutcome | null,
 ): boolean {
   return outcome !== null && TERMINAL_WORKER_SETTLE_OUTCOMES.has(outcome);
+}
+
+// A worker still waiting on an approval/user input past the hub roll-up
+// deadline. `waitingSince` is set when the wait starts (settle event or the
+// health loop seeing a pending request) and cleared once the worker resumes.
+export function isWorkerBlockedPastRollupDeadline(
+  worker: {
+    readonly settleOutcome: ProjectManagedWorkerSettleOutcome | null;
+    readonly waitingSince: string | null;
+  },
+  nowMs: number,
+): boolean {
+  if (isTerminalWorkerSettleOutcome(worker.settleOutcome) || worker.waitingSince === null) {
+    return false;
+  }
+  const since = Date.parse(worker.waitingSince);
+  return Number.isFinite(since) && nowMs - since > HUB_ROLLUP_WAITING_DEADLINE_MS;
 }
 
 // A worker is a thread the coordinator assigned to a task — ordinary group
@@ -341,14 +363,22 @@ export function formatWorkerBatchRollup(input: {
     readonly result?: string | null;
     /** Tracked PR URL for the worker thread, appended when known. */
     readonly pr?: string | null;
+    /** Blocked on approval/input past the roll-up deadline; the roll-up went
+     * out without waiting for it. */
+    readonly needsUser?: boolean;
   }>;
 }): string {
   const count = input.threads.length;
   const noun = count === 1 ? "thread" : "threads";
+  const blocked = input.threads.filter((thread) => thread.needsUser === true).length;
   const allFinished = input.threads.every(
     (thread) => thread.outcome === "completed" || thread.outcome === "stopped",
   );
   const entries = input.threads.map((thread) => {
+    if (thread.needsUser === true) {
+      const reason = thread.outcome === "waiting-input" ? "input" : "approval";
+      return `${thread.title} \u26a0 needs the user (waiting for ${reason})`;
+    }
     const result = thread.result?.split("\n")[0]?.trim();
     const pr = thread.pr?.trim() ? ` — ${thread.pr}` : "";
     if (result) {
@@ -358,6 +388,9 @@ export function formatWorkerBatchRollup(input: {
     const missingResult = thread.outcome === "completed" ? " — no result filed" : "";
     return `${thread.title} ${WORKER_ROLLUP_ENTRY_LABELS[thread.outcome]}${missingResult}${pr}`;
   });
+  if (blocked > 0) {
+    return `${count - blocked} of ${count} ${noun} are done, ${blocked} ${blocked === 1 ? "needs" : "need"} the user: ${entries.join(", ")}`;
+  }
   if (allFinished) {
     return `All ${count} ${noun} finished: ${entries.join(", ")}`;
   }

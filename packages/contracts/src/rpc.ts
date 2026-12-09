@@ -109,6 +109,10 @@ import {
 } from "./secretRequest";
 import {
   ProjectAgentConfigureInput,
+  ProjectAgentListProposalsInput,
+  ProjectAgentListProposalsResult,
+  ProjectAgentResolveProposalInput,
+  HubProposal,
   ProjectAgentLinkProjectInput,
   ProjectAgentUnlinkProjectInput,
   ProjectAgentMoveThreadToHubInput,
@@ -2555,6 +2559,16 @@ export const WsProjectAgentConfigureRpc = Rpc.make(WS_METHODS.projectAgentConfig
   success: ProjectAgentOverview,
   error: WsRpcError,
 });
+export const WsProjectAgentResolveProposalRpc = Rpc.make(WS_METHODS.projectAgentResolveProposal, {
+  payload: ProjectAgentResolveProposalInput,
+  success: HubProposal,
+  error: WsRpcError,
+});
+export const WsProjectAgentListProposalsRpc = Rpc.make(WS_METHODS.projectAgentListProposals, {
+  payload: ProjectAgentListProposalsInput,
+  success: ProjectAgentListProposalsResult,
+  error: WsRpcError,
+});
 export const WsProjectAgentLinkProjectRpc = Rpc.make(WS_METHODS.projectAgentLinkProject, {
   payload: ProjectAgentLinkProjectInput,
   success: ProjectAgentOverview,
@@ -3022,6 +3036,8 @@ export const WsProjectAgentRpcGroup = RpcGroup.make(
   WsProjectAgentGetOverviewRpc,
   WsProjectAgentListSummariesRpc,
   WsProjectAgentConfigureRpc,
+  WsProjectAgentResolveProposalRpc,
+  WsProjectAgentListProposalsRpc,
   WsProjectAgentLinkProjectRpc,
   WsProjectAgentUnlinkProjectRpc,
   WsProjectAgentMoveThreadToHubRpc,

@@ -39,10 +39,24 @@ import {
   TurnId,
 } from "@synara/contracts";
 import { isTemporaryWorktreeBranch } from "@synara/shared/git";
-import { realpathSync } from "node:fs";
+import { readdirSync, readFileSync, realpathSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { homedir } from "node:os";
 
-import { Cause, Deferred, Effect, Exit, Fiber, Layer, Option, Ref, Schema, Stream } from "effect";
+import {
+  Cause,
+  Deferred,
+  Effect,
+  Exit,
+  Fiber,
+  Layer,
+  Option,
+  Queue,
+  Ref,
+  Schema,
+  Stream,
+} from "effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { TestClock } from "effect/testing";
 import { vi } from "vitest";
@@ -103,6 +117,7 @@ import {
   type AgentGatewayOperationRecord,
 } from "../Services/AgentGatewayOperationRepository.ts";
 import { AgentGatewayLive, superviseScanLoop, superviseScanStep } from "./AgentGateway.ts";
+import { makeAgentGatewayScanSignal } from "./AgentGatewayScanSignal.ts";
 import { ComputerService } from "../../computer/Services/ComputerService.ts";
 import { makeComputerServiceLayer } from "../../computer/Layers/ComputerService.ts";
 import { FakeComputerBackend } from "../../computer/FakeComputerBackend.ts";
@@ -1151,6 +1166,7 @@ function makeHarnessLayer(
       delivered: () => Effect.void,
       pendingWakes: () => Effect.succeed([]),
       finishWake: () => Effect.void,
+      finishPartialWake: () => Effect.void,
       wakeRevocation: () => Effect.succeed(null),
       wakeReceiptStatus: () => Effect.succeed(null),
       discardWake: () => Effect.void,
@@ -2118,6 +2134,41 @@ describe("AgentGateway", () => {
           `mcp__synara__${tool.name} must auto-approve`,
         );
       }
+    }).pipe(Effect.provide(gatewayLayer));
+  });
+
+  it.effect("no gateway tool can resolve a hub proposal", () => {
+    const { gatewayLayer, makeHarness } = makeHarnessLayer(baseThreads);
+    return Effect.gen(function* () {
+      // Approval is human-only (HMCP-08): no tool module outside tests may
+      // reference the owner-only resolver.
+      const serverSrc = fileURLToPath(new URL("../../", import.meta.url));
+      const toolRoots = ["agentGateway", "externalMcp"];
+      const offenders = toolRoots.flatMap((root) =>
+        (readdirSync(join(serverSrc, root), { recursive: true }) as string[])
+          .filter((file) => file.endsWith(".ts") && !file.endsWith(".test.ts"))
+          .filter((file) =>
+            readFileSync(join(serverSrc, root, file), "utf8").includes("resolveHubProposal"),
+          )
+          .map((file) => `${root}/${file}`),
+      );
+      assert.deepEqual(offenders, []);
+
+      const harness = yield* makeHarness;
+      const response = yield* harness.postRaw({
+        authorizationHeader: "Bearer token-parent",
+        body: { jsonrpc: "2.0", id: 1, method: "tools/list" },
+      });
+      assert.equal(response.status, 200);
+      const names = (
+        (response.body as { result?: { tools?: Array<{ name: string }> } } | undefined)?.result
+          ?.tools ?? []
+      ).map((tool) => tool.name);
+      assert.isAbove(names.length, 0);
+      assert.deepEqual(
+        names.filter((name) => /resolve.*proposal|proposal.*(resolve|accept|approve)/i.test(name)),
+        [],
+      );
     }).pipe(Effect.provide(gatewayLayer));
   });
 
@@ -7585,6 +7636,37 @@ describe("AgentGateway", () => {
       assert.isNotNull(yield* Ref.get(lastPassAt));
       yield* TestClock.adjust("1 second");
       assert.equal(passes, 3);
+      yield* Fiber.interrupt(fiber);
+    }),
+  );
+
+  it.effect("a wait resumes without waiting for the next scan tick", () =>
+    Effect.gen(function* () {
+      const signal = yield* makeAgentGatewayScanSignal;
+      const lastPassAt = yield* Ref.make<number | null>(null);
+      const finishedPasses = yield* Queue.unbounded<number>();
+      let passes = 0;
+      const pass = Effect.suspend(() => Queue.offer(finishedPasses, ++passes));
+      const settle = Effect.forEach(Array.from({ length: 20 }), () => Effect.yieldNow, {
+        discard: true,
+      });
+      const fiber = yield* superviseScanLoop("test scan", pass, lastPassAt, signal.wait).pipe(
+        Effect.forkChild,
+      );
+      assert.equal(yield* Queue.take(finishedPasses), 1);
+      // A settled turn wakes the scan while the clock stays frozen.
+      yield* signal.notify;
+      assert.equal(yield* Queue.take(finishedPasses), 2);
+      // A burst of signals coalesces into one more pass.
+      yield* signal.notify;
+      yield* signal.notify;
+      yield* signal.notify;
+      assert.equal(yield* Queue.take(finishedPasses), 3);
+      yield* settle;
+      assert.equal(passes, 3);
+      // The one-second tick stays as the safety net.
+      yield* TestClock.adjust("1 second");
+      assert.equal(yield* Queue.take(finishedPasses), 4);
       yield* Fiber.interrupt(fiber);
     }),
   );

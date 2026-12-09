@@ -2,6 +2,8 @@ import path from "node:path";
 
 import {
   PROJECT_AGENT_DOCUMENT_MAX_BYTES,
+  type HubConfigPatch,
+  type HubProposal,
   type ProjectAgentConfigureInput,
   type ProjectId,
 } from "@synara/contracts";
@@ -50,6 +52,9 @@ export function classifyHubChange(input: {
   const { principal, targetProjectId, change, remoteCaller } = input;
   if (principal.kind === "worker" || principal.kind === "group-member") return "forbidden";
   if (change.kind === "delete") return "forbidden";
+  // A move touches another hub's queue or links, so even the owner's own
+  // agent call becomes a proposal.
+  if (change.kind === "move") return "needs-approval";
   if (remoteCaller) return "needs-approval";
   if (canConfigureProject(principal)) return "direct";
   if (
@@ -62,6 +67,38 @@ export function classifyHubChange(input: {
     return "direct";
   }
   return "needs-approval";
+}
+
+export type HubPatchKey = Exclude<keyof HubConfigPatch, "expectedRevision">;
+
+const PATCH_CONFIGURE_FIELDS = {
+  name: "title",
+  goal: "goal",
+  instructions: "importedInstructions",
+  coordinatorTarget: "coordinatorModelSelection",
+  workerDefaults: "workerRouting",
+  maxConcurrentWorkers: "limits",
+  autoMemoryEnabled: "autoMemoryEnabled",
+} as const satisfies Partial<Record<HubPatchKey, HubConfigField>>;
+
+/** One policy unit per set patch key, so direct and approval-only keys can be split. */
+export function hubPatchChanges(
+  patch: HubConfigPatch,
+): ReadonlyArray<{ readonly key: HubPatchKey; readonly change: HubChange }> {
+  const changes: Array<{ readonly key: HubPatchKey; readonly change: HubChange }> = [];
+  for (const [key, field] of Object.entries(PATCH_CONFIGURE_FIELDS) as Array<
+    [keyof typeof PATCH_CONFIGURE_FIELDS, HubConfigField]
+  >) {
+    if (patch[key] !== undefined)
+      changes.push({ key, change: { kind: "configure", fields: [field] } });
+  }
+  if (patch.linkedProjectIds !== undefined) {
+    changes.push({ key: "linkedProjectIds", change: { kind: "link-repository" } });
+  }
+  if (patch.lifecycle !== undefined) {
+    changes.push({ key: "lifecycle", change: { kind: "lifecycle", action: patch.lifecycle } });
+  }
+  return changes;
 }
 
 // An approved proposal becomes an owner-authored document, so agent-proposed
@@ -152,4 +189,23 @@ export function describeProposedChange(
     lines.push(text.includes("\n") ? `${key}:\n${text.replace(/^/gm, "  ")}` : `${key}: ${text}`);
   }
   return lines.join("\n");
+}
+
+/** The owner-facing diff of a stored proposal, as shown on its review card. */
+export function describeHubProposal(proposal: HubProposal): string {
+  if (proposal.kind === "create")
+    return describeProposedChange({ kind: "create" }, proposal.payload);
+  if (proposal.kind === "move") return describeProposedChange({ kind: "move" }, proposal.payload);
+  const { expectedRevision: _expectedRevision, ...values } = proposal.payload;
+  const units = hubPatchChanges(proposal.payload);
+  const change: HubChange =
+    units.length === 1
+      ? units[0]!.change
+      : {
+          kind: "configure",
+          fields: units.flatMap((unit) =>
+            unit.change.kind === "configure" ? unit.change.fields : [],
+          ),
+        };
+  return describeProposedChange(change, values);
 }

@@ -32,6 +32,8 @@ export const ProjectAgentReceipt = Schema.Struct({
   operation: Schema.String,
   resultJson: Schema.String,
   createdAt: Schema.String,
+  // Server boot that wrote the receipt; null for rows written before M3.
+  bootId: Schema.optional(Schema.NullOr(Schema.String)),
 });
 export type ProjectAgentReceipt = typeof ProjectAgentReceipt.Type;
 
@@ -216,6 +218,11 @@ export interface ProjectAgentRepositoryShape {
     readonly afterId?: string | null;
     readonly limit: number;
   }) => Effect.Effect<ReadonlyArray<ProjectInboxEvent>, ProjectAgentRepositoryError>;
+  /** Counts one failed delivery of an inbox row and returns the new total. */
+  readonly recordInboxDeliveryFailure: (input: {
+    readonly projectId: ProjectId;
+    readonly inboxId: string;
+  }) => Effect.Effect<number, ProjectAgentRepositoryError>;
   readonly getInboxEvent: (input: {
     readonly projectId: ProjectId;
     readonly inboxId: string;

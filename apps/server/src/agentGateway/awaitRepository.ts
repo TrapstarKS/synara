@@ -23,6 +23,8 @@ export interface GatewayWaitRow {
   readonly dispatchJson: string | null;
   /** D16: the later completed turn this wait resumes after; null until re-anchored. */
   readonly anchorTurnId?: string | null;
+  /** D4: explicit deadline that overrides the default one derived from `createdAt`. */
+  readonly deadlineAt?: string | null;
 }
 
 /** The awaitPrecondition a wait's continuation carries, including any D16 re-anchor. */
@@ -91,6 +93,21 @@ export const awaitIsAuto = (requestJson: string): boolean => {
   }
 };
 
+/** HUB-52 (D3): the follow-up an explicit until=any wait arms on its resume turn for the
+ * targets still running. Like an auto wait, an explicit call in that turn joins it. */
+export const awaitContinuesWaitId = (requestJson: string): string | null => {
+  try {
+    const value = (JSON.parse(requestJson) as { continuesWaitId?: unknown }).continuesWaitId;
+    return typeof value === "string" && value.length > 0 ? value : null;
+  } catch {
+    return null;
+  }
+};
+
+/** Waits Synara armed on the caller's behalf: an explicit call joins them instead of conflicting. */
+export const awaitIsImplicit = (requestJson: string): boolean =>
+  awaitIsAuto(requestJson) || awaitContinuesWaitId(requestJson) !== null;
+
 const pinKey = (pin: PinnedThreadTarget) => canonicalJson([pin.threadId, pin.runId, pin.messageId]);
 
 export const makeAwaitRepository = Effect.gen(function* () {
@@ -99,7 +116,8 @@ export const makeAwaitRepository = Effect.gen(function* () {
   const columns = sql.literal(`wait_id AS "waitId", caller_thread_id AS "callerThreadId",
     caller_turn_id AS "callerTurnId", request_json AS "requestJson", targets_json AS "targetsJson",
     registered_sequence AS "registeredSequence", created_at AS "createdAt", state,
-    dispatch_json AS "dispatchJson", anchor_turn_id AS "anchorTurnId"`);
+    dispatch_json AS "dispatchJson", anchor_turn_id AS "anchorTurnId",
+    deadline_at AS "deadlineAt"`);
   const getById = (waitId: string) =>
     sql<GatewayWaitRow>`SELECT ${columns} FROM agent_gateway_waits WHERE wait_id = ${waitId}`.pipe(
       Effect.map((rows) => rows[0] ?? null),
@@ -157,13 +175,19 @@ export const makeAwaitRepository = Effect.gen(function* () {
           (wait_id, caller_thread_id, caller_turn_id, request_json, targets_json, registered_sequence, created_at)
           VALUES (${input.waitId}, ${input.callerThreadId}, ${input.callerTurnId}, ${input.requestJson},
             ${input.targetsJson}, ${input.registeredSequence}, ${input.createdAt})`;
-        return { ...input, state: "waiting" as const, dispatchJson: null, anchorTurnId: null };
+        return {
+          ...input,
+          state: "waiting" as const,
+          dispatchJson: null,
+          anchorTurnId: null,
+          deadlineAt: null,
+        };
       }),
     );
   /** D6: one active wait per caller thread. When this turn has no wait yet but an
    * earlier turn's plain wait is still waiting, merge the targets into it and move
    * it to this turn (the guard judges a wait by its source turn), keeping waitId.
-   * until must match, except an until=all call promotes an automatic until=any wait. */
+   * until must match, except an until=all call promotes an implicit until=any wait. */
   const reserveOrJoinActive = (input: Omit<GatewayWaitRow, "state" | "dispatchJson">) =>
     sql.withTransaction(
       Effect.gen(function* () {
@@ -181,7 +205,7 @@ export const makeAwaitRepository = Effect.gen(function* () {
         const incomingAny = awaitUntilAny(input.requestJson);
         if (
           incomingAny !== awaitUntilAny(active.requestJson) &&
-          !(awaitIsAuto(active.requestJson) && !incomingAny)
+          !(awaitIsImplicit(active.requestJson) && !incomingAny)
         ) {
           return yield* Effect.fail(
             new GatewayToolError(
@@ -359,6 +383,36 @@ export const makeAwaitRepository = Effect.gen(function* () {
         return true;
       }),
     );
+  /**
+   * HUB-52 (D3): dispatched explicit until=any waits that still have running targets and
+   * whose resume turn has started, but no follow-up wait covers them on that turn yet.
+   * A settled row on the resume turn, or a `wait:<id>:continuation-unarmed` notice, ends it.
+   */
+  const untilAnyContinuations = () =>
+    sql<GatewayWaitRow & { readonly resumeTurnId: string }>`SELECT wait.wait_id AS "waitId",
+        wait.caller_thread_id AS "callerThreadId", wait.caller_turn_id AS "callerTurnId",
+        wait.request_json AS "requestJson", wait.targets_json AS "targetsJson",
+        wait.registered_sequence AS "registeredSequence", wait.created_at AS "createdAt",
+        wait.state, wait.dispatch_json AS "dispatchJson", wait.anchor_turn_id AS "anchorTurnId",
+        turn.turn_id AS "resumeTurnId"
+      FROM agent_gateway_waits AS wait
+      JOIN projection_turns AS turn ON turn.thread_id = wait.caller_thread_id
+        AND turn.pending_message_id = json_extract(wait.dispatch_json, '$.message.messageId')
+        AND turn.turn_id IS NOT NULL
+      WHERE wait.state = 'dispatched'
+        AND json_extract(wait.request_json, '$.until') = 'any'
+        AND json_extract(wait.request_json, '$.auto') IS NULL
+        AND json_extract(wait.request_json, '$.kind') IS NULL
+        AND json_extract(wait.request_json, '$.coordinationRootWaitId') IS NULL
+        AND EXISTS (SELECT 1 FROM json_each(wait.targets_json) AS target
+          WHERE json_type(target.value, '$.result') = 'null')
+        AND NOT EXISTS (SELECT 1 FROM agent_gateway_waits AS next
+          WHERE next.caller_thread_id = wait.caller_thread_id AND next.caller_turn_id = turn.turn_id
+            AND (next.state <> 'waiting'
+              OR json_extract(next.request_json, '$.continuesWaitId') = wait.wait_id))
+        AND NOT EXISTS (SELECT 1 FROM agent_gateway_notices AS notice
+          WHERE notice.dedupe_key = 'wait:' || wait.wait_id || ':continuation-unarmed')
+      ORDER BY wait.created_at, wait.wait_id`;
   const listByCaller = (callerThreadId: string) =>
     sql<GatewayWaitRow>`SELECT ${columns} FROM agent_gateway_waits
       WHERE caller_thread_id = ${callerThreadId} ORDER BY created_at, wait_id`;
@@ -366,6 +420,7 @@ export const makeAwaitRepository = Effect.gen(function* () {
     getById,
     getByScope,
     listByCaller,
+    untilAnyContinuations,
     pending,
     dispatchReceipt,
     reserve,

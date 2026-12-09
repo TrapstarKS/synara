@@ -1173,5 +1173,19 @@
   "peerState_incompatible": "需要更新",
   "peerState_identityMismatch": "身份已变更",
   "peerState_removed": "已移除",
-  "peerThreadPaused": "已暂停（电脑处于睡眠或关机状态）"
+  "peerThreadPaused": "已暂停（电脑处于睡眠或关机状态）",
+  "hubProposal": "Hub 提议",
+  "hubProposalCreate": "创建 Hub",
+  "hubProposalUpdate": "更改 Hub 设置",
+  "hubProposalMove": "移动到其他 Hub",
+  "hubProposalSummary": "一个代理请求了此 Hub 更改。接受前请查看完整更改。",
+  "hubProposalLoading": "正在加载 Hub 提议…",
+  "hubProposalUnavailable": "请在所属电脑上打开 Synara 以查看此提议。",
+  "hubProposalNotPending": "此 Hub 提议已不再待处理。",
+  "hubProposalApplied": "已接受 · 已应用",
+  "hubProposalDismissed": "已忽略",
+  "hubProposalExpired": "已过期",
+  "hubProposalFailed": "未应用：{{value0}}",
+  "hubProposalUnknownError": "未知错误",
+  "hubProposalResolveFailed": "无法处理此提议。"
 }

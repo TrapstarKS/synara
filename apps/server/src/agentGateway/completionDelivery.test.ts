@@ -1,5 +1,6 @@
 import { it } from "@effect/vitest";
 import { Effect, Layer, Option } from "effect";
+import { TestClock } from "effect/testing";
 import { expect } from "vitest";
 import { ThreadId, type OrchestrationCommand } from "@synara/contracts";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
@@ -10,6 +11,10 @@ import { makeCompletionRepository } from "./completionRepository.ts";
 import { makeNoticeRepository } from "./noticeRepository.ts";
 import { fingerprintOrchestrationCommand } from "../orchestration/commandFingerprint.ts";
 import { deliverGatewayCompletions } from "./completionDelivery.ts";
+import {
+  AUTO_CONTINUATIONS_PER_WINDOW,
+  makeAutoContinuationBudget,
+} from "./autoContinuationBudget.ts";
 import type { ProjectionSnapshotQueryShape } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import type { ProjectionTurnRepositoryShape } from "../persistence/Services/ProjectionTurns.ts";
 import type { OrchestrationEngineShape } from "../orchestration/Services/OrchestrationEngine.ts";
@@ -230,7 +235,92 @@ layer("gateway completion outbox", (it) => {
         },
         message: { text: expect.stringContaining(children.join(", ")) },
       });
-      expect(JSON.stringify(commands[0])).not.toContain("untrusted output");
+      const text = (commands[0] as { message: { text: string } }).message.text;
+      expect(text.match(/<\/thread-results>/g)).toHaveLength(1);
+      expect(text.trimEnd().endsWith("</thread-results>")).toBe(true);
+      expect(text.indexOf("untrusted output")).toBeGreaterThan(text.indexOf("<thread-results>"));
+    }),
+  );
+
+  it.effect("wave wake carries bounded summaries", () =>
+    Effect.gen(function* () {
+      const operations = yield* AgentGatewayOperationRepository;
+      const operationId = "outbox-bounded-wave";
+      const children = Array.from({ length: 3 }, (_, index) => `outbox-bounded-${index}`);
+      const creator = ThreadId.makeUnsafe("outbox-bounded-parent");
+      const sourceTurn = "outbox-bounded-source";
+      yield* operations.reserve({
+        operationId,
+        callerThreadId: creator,
+        callerTurnId: sourceTurn,
+        operationKind: "create_threads",
+        requestId: operationId,
+        fingerprint: operationId,
+        requestedCount: children.length,
+        planJson: JSON.stringify(
+          children.map((id) => ({ ids: { threadId: id, messageId: `${id}:initial` } })),
+        ),
+        resumeContextJson: JSON.stringify({
+          provider: "codex",
+          runtimeMode: "approval-required",
+          latestUserMessageAt: now,
+        }),
+        now,
+      });
+      yield* operations.complete({ operationId, resultJson: "{}", now });
+      for (const [index, id] of children.entries()) {
+        yield* operations.completions.saveResult(
+          id,
+          JSON.stringify({
+            completedAt: now,
+            runId: `${id}:run`,
+            status: index === 2 ? "error" : "completed",
+            summary: index === 1 ? "short result" : `${id} `.padEnd(3_000, "y"),
+            summaryTruncated: false,
+            error: index === 2 ? "provider failed" : null,
+          }),
+        );
+        yield* operations.completions.delivered(id, true);
+      }
+      const commands: OrchestrationCommand[] = [];
+      yield* deliverGatewayCompletions({
+        repository: operations.completions,
+        snapshotQuery: {
+          getThreadShellById: () =>
+            Effect.sync(() =>
+              Option.some({
+                id: creator,
+                latestTurn: { turnId: sourceTurn, state: "completed" },
+                session: null,
+                modelSelection: { provider: "codex", model: "test-model" },
+                runtimeMode: "approval-required",
+                latestUserMessageAt: now,
+              }),
+            ),
+        } as unknown as ProjectionSnapshotQueryShape,
+        projectionTurns: {} as ProjectionTurnRepositoryShape,
+        orchestrationEngine: {
+          dispatch: (command: OrchestrationCommand) =>
+            Effect.sync(() => {
+              commands.push(command);
+              return { sequence: commands.length };
+            }),
+        } as unknown as OrchestrationEngineShape,
+      });
+      expect(commands).toHaveLength(1);
+      const text = (commands[0] as { message: { text: string } }).message.text;
+      const block = text.slice(text.indexOf("<thread-results>"));
+      const lines = block.split("\n").filter((line) => line.startsWith("- "));
+      expect(lines).toHaveLength(3);
+      expect(lines[0]).toMatch(
+        /^- outbox-bounded-0, state completed, run outbox-bounded-0:run: outbox-bounded-0 y+ \(cut; full text with synara_read_thread\(\{"threadId":"outbox-bounded-0"\}\)\)$/,
+      );
+      expect(lines[0]!.match(/y/g)!.length).toBeLessThan(400);
+      expect(lines[1]).toBe(
+        "- outbox-bounded-1, state completed, run outbox-bounded-1:run: short result",
+      );
+      expect(lines[2]).toContain("state error, run outbox-bounded-2:run: outbox-bounded-2 y");
+      expect(text.length).toBeLessThan(2_000);
     }),
   );
 
@@ -447,9 +537,84 @@ layer("gateway completion outbox", (it) => {
       ).toMatchObject({ context_consumed: 0 });
     }),
   );
+  it.effect("an over-budget wave wake stays pending and leaves one notice", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const operations = yield* AgentGatewayOperationRepository;
+      const notices = yield* makeNoticeRepository;
+      const operationId = "budget-wake-wave";
+      const child = "budget-wake-child";
+      const creator = ThreadId.makeUnsafe("budget-wake-parent");
+      const sourceTurn = "budget-wake-source";
+      yield* operations.reserve({
+        operationId,
+        callerThreadId: creator,
+        callerTurnId: sourceTurn,
+        operationKind: "create_threads",
+        requestId: operationId,
+        fingerprint: operationId,
+        requestedCount: 1,
+        planJson: JSON.stringify([{ ids: { threadId: child, messageId: `${child}:initial` } }]),
+        resumeContextJson: JSON.stringify({
+          provider: "codex",
+          runtimeMode: "approval-required",
+          latestUserMessageAt: now,
+        }),
+        now,
+      });
+      yield* operations.complete({ operationId, resultJson: "{}", now });
+      yield* operations.completions.saveResult(child, JSON.stringify({ completedAt: now }));
+      yield* operations.completions.delivered(child, true);
+      const recent = new Date(Date.now() - 5 * 60 * 1000).toISOString();
+      for (let index = 0; index < AUTO_CONTINUATIONS_PER_WINDOW; index += 1) {
+        yield* sql`INSERT INTO orchestration_command_receipts
+          (command_id, aggregate_kind, aggregate_id, accepted_at, result_sequence, status, error)
+          VALUES (${`gateway-wake:budget-wake-earlier-${index}`}, 'thread', ${creator}, ${recent}, 1, 'accepted', NULL)`;
+      }
+      const commands: OrchestrationCommand[] = [];
+      const dependencies = {
+        repository: operations.completions,
+        snapshotQuery: {
+          getThreadShellById: () =>
+            Effect.sync(() =>
+              Option.some({
+                id: creator,
+                latestTurn: { turnId: sourceTurn, state: "completed" },
+                session: null,
+                modelSelection: { provider: "codex", model: "test-model" },
+                runtimeMode: "approval-required",
+                latestUserMessageAt: now,
+              }),
+            ),
+        } as unknown as ProjectionSnapshotQueryShape,
+        projectionTurns: {} as ProjectionTurnRepositoryShape,
+        orchestrationEngine: {
+          dispatch: (command: OrchestrationCommand) =>
+            Effect.sync(() => {
+              commands.push(command);
+              return { sequence: commands.length };
+            }),
+        } as unknown as OrchestrationEngineShape,
+        autoBudget: yield* makeAutoContinuationBudget,
+      };
+      yield* deliverGatewayCompletions(dependencies);
+      yield* deliverGatewayCompletions(dependencies);
+      expect(commands).toHaveLength(0);
+      expect(yield* operations.completions.pendingWakes()).toHaveLength(1);
+      expect((yield* notices.listPending(creator)).map((notice) => notice.dedupeKey)).toEqual([
+        `thread:${creator}:auto-budget:${operationId}`,
+      ]);
+      yield* sql`UPDATE orchestration_command_receipts SET accepted_at = ${now}
+        WHERE command_id LIKE 'gateway-wake:budget-wake-earlier-%'`;
+      yield* deliverGatewayCompletions(dependencies);
+      expect(commands).toHaveLength(1);
+      expect(yield* operations.completions.pendingWakes()).toHaveLength(0);
+    }),
+  );
 
   // HUB-23: one finished wave per test, with a creator shell each test can change.
-  const armWave = (name: string) =>
+  // HUB-54: `openChildren` adds children whose initial run has not finished.
+  const armWave = (name: string, openChildren: ReadonlyArray<string> = []) =>
     Effect.gen(function* () {
       const operations = yield* AgentGatewayOperationRepository;
       const child = `${name}-child`;
@@ -460,8 +625,12 @@ layer("gateway completion outbox", (it) => {
         operationKind: "create_threads",
         requestId: name,
         fingerprint: name,
-        requestedCount: 1,
-        planJson: JSON.stringify([{ ids: { threadId: child, messageId: `${child}:initial` } }]),
+        requestedCount: 1 + openChildren.length,
+        planJson: JSON.stringify(
+          [child, ...openChildren].map((id) => ({
+            ids: { threadId: id, messageId: `${id}:initial` },
+          })),
+        ),
         resumeContextJson: JSON.stringify({
           provider: "codex",
           runtimeMode: "approval-required",
@@ -487,7 +656,10 @@ layer("gateway completion outbox", (it) => {
         snapshotQuery: {
           getThreadShellById: () => Effect.sync(() => Option.some({ ...creator })),
         } as unknown as ProjectionSnapshotQueryShape,
-        projectionTurns: {} as ProjectionTurnRepositoryShape,
+        // Open children have no finished run yet.
+        projectionTurns: {
+          listByThreadId: () => Effect.succeed([]),
+        } as unknown as ProjectionTurnRepositoryShape,
         orchestrationEngine: {
           dispatch: (command: OrchestrationCommand) =>
             reject === null
@@ -605,6 +777,79 @@ layer("gateway completion outbox", (it) => {
       yield* wave.deliver;
       expect(wave.commands).toHaveLength(0);
       expect(yield* wave.armed()).toBe(false);
+    }),
+  );
+
+  const finishChild = (id: string) =>
+    Effect.gen(function* () {
+      const { completions } = yield* AgentGatewayOperationRepository;
+      yield* completions.saveResult(id, JSON.stringify({ completedAt: now }));
+      yield* completions.delivered(id, true);
+    });
+  const wakeText = (command: OrchestrationCommand | undefined) =>
+    command?.type === "thread.turn.start" ? command.message.text : "";
+
+  it.effect("a wave wakes with partial results when one child is blocked past the deadline", () =>
+    Effect.gen(function* () {
+      const name = "wave-partial-blocked";
+      const open = `${name}-open`;
+      const wave = yield* armWave(name, [open]);
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`INSERT INTO projection_threads
+        (thread_id, project_id, title, model_selection_json, runtime_mode, interaction_mode,
+          created_at, updated_at)
+        VALUES (${open}, 'project', ${open}, '{}', 'approval-required', 'default', ${now}, ${now})`;
+      yield* sql`INSERT INTO projection_pending_interactions
+        (interaction_kind, request_id, thread_id, turn_id, status, created_at)
+        VALUES ('approval', 'partial-request', ${open}, ${`${open}:run`}, 'pending', ${now})`;
+      yield* TestClock.setTime(Date.parse(now) + 4 * 60_000);
+      yield* wave.deliver;
+      expect(wave.commands).toHaveLength(0);
+      yield* TestClock.setTime(Date.parse(now) + 5 * 60_000);
+      yield* wave.deliver;
+      yield* wave.deliver;
+      expect(wave.commands).toHaveLength(1);
+      expect(wave.commands[0]).toMatchObject({
+        type: "thread.turn.start",
+        commandId: `gateway-wake:${name}:partial`,
+      });
+      const partial = wakeText(wave.commands[0]);
+      expect(partial).toContain("waiting for the user for at least five minutes");
+      expect(partial).toContain(`synara_read_thread: ${name}-child.`);
+      expect(partial).toContain(`Still open: ${open} (waiting for the user)`);
+      expect(yield* wave.notices()).toHaveLength(0);
+      // The wave stays armed: the open child's result brings the single full wake.
+      yield* sql`UPDATE projection_pending_interactions SET status = 'resolved'
+        WHERE thread_id = ${open}`;
+      yield* finishChild(open);
+      yield* wave.deliver;
+      yield* wave.deliver;
+      expect(wave.commands).toHaveLength(2);
+      expect(wave.commands[1]).toMatchObject({ commandId: `gateway-wake:${name}` });
+      expect(wakeText(wave.commands[1])).toContain(`${name}-child, ${open}`);
+      expect(yield* wave.armed()).toBe(false);
+    }),
+  );
+
+  it.effect("a wave past its deadline wakes once with partial results", () =>
+    Effect.gen(function* () {
+      const name = "wave-partial-deadline";
+      const running = `${name}-running`;
+      const wave = yield* armWave(name, [running]);
+      const { completions } = yield* AgentGatewayOperationRepository;
+      yield* TestClock.setTime(Date.parse(now) + 29 * 60_000);
+      yield* wave.deliver;
+      expect(wave.commands).toHaveLength(0);
+      yield* TestClock.setTime(Date.parse(now) + 30 * 60_000);
+      yield* wave.deliver;
+      yield* wave.deliver;
+      expect(wave.commands).toHaveLength(1);
+      const text = wakeText(wave.commands[0]);
+      expect(text).toContain("the wave passed its deadline");
+      expect(text).toContain(`Still open: ${running} (still running)`);
+      expect((yield* completions.pendingWakes()).map((wake) => wake.operationId)).not.toContain(
+        name,
+      );
     }),
   );
 });

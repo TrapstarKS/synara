@@ -1472,6 +1472,16 @@ const makeProjectAgentRepository = Effect.gen(function* () {
           ),
         ),
       ),
+    recordInboxDeliveryFailure: (input) =>
+      sql<{ readonly attempts: number }>`
+        UPDATE project_agent_event_inbox
+        SET delivery_attempts = delivery_attempts + 1
+        WHERE project_id = ${input.projectId} AND inbox_id = ${input.inboxId}
+        RETURNING delivery_attempts AS attempts
+      `.pipe(
+        Effect.mapError(toPersistenceSqlError("ProjectAgentRepository.recordInboxDeliveryFailure")),
+        Effect.map((rows) => rows[0]?.attempts ?? 0),
+      ),
     getInboxEvent: (input) =>
       sql<Record<string, unknown>>`
         SELECT
@@ -1553,7 +1563,7 @@ const makeProjectAgentRepository = Effect.gen(function* () {
     getReceipt: (input) =>
       sql<ProjectAgentReceipt>`
         SELECT request_id AS "requestId", project_id AS "projectId", operation,
-          result_json AS "resultJson", created_at AS "createdAt"
+          result_json AS "resultJson", created_at AS "createdAt", boot_id AS "bootId"
         FROM project_agent_receipts
         WHERE request_id = ${input.requestId} AND project_id = ${input.projectId}
       `.pipe(
@@ -1569,8 +1579,8 @@ const makeProjectAgentRepository = Effect.gen(function* () {
       ),
     saveReceipt: (receipt) =>
       sql`
-        INSERT INTO project_agent_receipts (request_id, project_id, operation, result_json, created_at)
-        VALUES (${receipt.requestId}, ${receipt.projectId}, ${receipt.operation}, ${receipt.resultJson}, ${receipt.createdAt})
+        INSERT INTO project_agent_receipts (request_id, project_id, operation, result_json, created_at, boot_id)
+        VALUES (${receipt.requestId}, ${receipt.projectId}, ${receipt.operation}, ${receipt.resultJson}, ${receipt.createdAt}, ${receipt.bootId ?? null})
         ON CONFLICT (request_id) DO NOTHING
       `.pipe(
         Effect.mapError(toPersistenceSqlError("ProjectAgentRepository.saveReceipt")),

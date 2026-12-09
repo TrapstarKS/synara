@@ -80,6 +80,8 @@ import {
 } from "./secretRequest";
 import {
   ProjectAgentConfigureInput,
+  ProjectAgentListProposalsInput,
+  ProjectAgentResolveProposalInput,
   ProjectAgentLinkProjectInput,
   ProjectAgentUnlinkProjectInput,
   ProjectAgentMoveThreadToHubInput,
@@ -739,6 +741,8 @@ export const WS_METHODS = {
   projectAgentGetOverview: "projectAgent.getOverview",
   projectAgentListSummaries: "projectAgent.listSummaries",
   projectAgentConfigure: "projectAgent.configure",
+  projectAgentResolveProposal: "projectAgent.resolveProposal",
+  projectAgentListProposals: "projectAgent.listProposals",
   projectAgentLinkProject: "projectAgent.linkProject",
   projectAgentUnlinkProject: "projectAgent.unlinkProject",
   projectAgentMoveThreadToHub: "projectAgent.moveThreadToHub",
@@ -1123,6 +1127,8 @@ const WebSocketRequestBody = Schema.Union([
   tagRequestBody(WS_METHODS.projectAgentGetOverview, ProjectAgentGetOverviewInput),
   tagRequestBody(WS_METHODS.projectAgentListSummaries, ProjectAgentListSummariesInput),
   tagRequestBody(WS_METHODS.projectAgentConfigure, ProjectAgentConfigureInput),
+  tagRequestBody(WS_METHODS.projectAgentResolveProposal, ProjectAgentResolveProposalInput),
+  tagRequestBody(WS_METHODS.projectAgentListProposals, ProjectAgentListProposalsInput),
   tagRequestBody(WS_METHODS.projectAgentLinkProject, ProjectAgentLinkProjectInput),
   tagRequestBody(WS_METHODS.projectAgentUnlinkProject, ProjectAgentUnlinkProjectInput),
   tagRequestBody(WS_METHODS.projectAgentMoveThreadToHub, ProjectAgentMoveThreadToHubInput),

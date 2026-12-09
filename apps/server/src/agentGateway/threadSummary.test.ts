@@ -2,7 +2,13 @@ import { assert, describe, it } from "@effect/vitest";
 import type { OrchestrationMessage } from "@synara/contracts";
 import { MessageId, ThreadId, TurnId } from "@synara/contracts";
 
-import { deriveAgentThreadStatus, paginateThreadMessages } from "./threadSummary.ts";
+import {
+  deriveAgentThreadStatus,
+  paginateThreadMessages,
+  renderThreadResultLines,
+  RESUME_SUMMARIES_TOTAL_MAX_CHARS,
+  RESUME_SUMMARY_MAX_CHARS,
+} from "./threadSummary.ts";
 
 function makeMessage(index: number, text = `message ${index}`): OrchestrationMessage {
   return {
@@ -294,5 +300,63 @@ describe("paginateThreadMessages", () => {
     const message = { ...makeMessage(0), dispatchOrigin: "agent" as const };
     const page = paginateThreadMessages({ messages: [message] });
     assert.equal(page.messages[0]?.dispatchOrigin, "agent");
+  });
+});
+
+describe("renderThreadResultLines", () => {
+  const excerptOf = (line: string) => {
+    const body = line.slice(line.indexOf(": ") + 2);
+    const hint = body.indexOf(" (cut; full text with synara_read_thread(");
+    return hint === -1 ? body : body.slice(0, hint);
+  };
+
+  it("summary budget is shared across targets", () => {
+    const long = (id: number) => `${id} `.padEnd(3_000, "x");
+    const twenty = renderThreadResultLines(
+      Array.from({ length: 20 }, (_, id) => ({
+        threadId: `t-${id}`,
+        title: `Task ${id}`,
+        state: "completed",
+        runId: `run-${id}`,
+        summary: long(id),
+      })),
+    ).split("\n");
+    assert.strictEqual(twenty.length, 20);
+    const excerpts = twenty.map(excerptOf);
+    assert.ok(excerpts.every((excerpt) => excerpt.length <= RESUME_SUMMARY_MAX_CHARS));
+    assert.ok(
+      excerpts.reduce((total, excerpt) => total + excerpt.length, 0) <=
+        RESUME_SUMMARIES_TOTAL_MAX_CHARS,
+    );
+    assert.strictEqual(
+      twenty[3],
+      `- Task 3 (t-3), state completed, run run-3: ${excerpts[3]} (cut; full text with synara_read_thread({"threadId":"t-3"}))`,
+    );
+
+    const many = renderThreadResultLines(
+      Array.from({ length: 40 }, (_, id) => ({
+        threadId: `t-${id}`,
+        state: "error",
+        error: long(id),
+      })),
+    )
+      .split("\n")
+      .map(excerptOf);
+    assert.ok(
+      many.reduce((total, excerpt) => total + excerpt.length, 0) <=
+        RESUME_SUMMARIES_TOTAL_MAX_CHARS,
+    );
+    assert.ok(many.every((excerpt) => excerpt.startsWith("Error: ")));
+
+    const short = renderThreadResultLines([
+      { threadId: "a", state: "completed", summary: "  done\n\nall good  " },
+      { threadId: "b", state: "completed", summary: "kept", summaryTruncated: true },
+      { threadId: "c", title: "Pending", state: null },
+    ]).split("\n");
+    assert.deepStrictEqual(short, [
+      "- a, state completed: done all good",
+      '- b, state completed: kept (cut; full text with synara_read_thread({"threadId":"b"}))',
+      "- Pending (c) is still running.",
+    ]);
   });
 });

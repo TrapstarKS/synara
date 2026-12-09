@@ -3,13 +3,18 @@ import { Effect } from "effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
 import { makeCompletionRepository } from "../agentGateway/completionRepository.ts";
-import { makeNoticeRepository } from "../agentGateway/noticeRepository.ts";
+import {
+  CREATOR_DELIVERY_DEAD_NOTICE,
+  makeNoticeRepository,
+} from "../agentGateway/noticeRepository.ts";
 import { makeNativeTurnCompletionReader } from "../agentGateway/pinnedThreadResult.ts";
 import { makeCoordinatorAnswerAuthority } from "../agentGateway/coordinatorAnswerAuthority.ts";
 import { toPersistenceSqlError, type PersistenceSqlError } from "../persistence/Errors.ts";
 import { PROVIDER_COMMAND_REACTOR_CONSUMER } from "../persistence/Services/OrchestrationEventDeliveries.ts";
 
 export const THREAD_AWAIT_DEFERRED = "Await continuation deferred:";
+/** Admission sweeps a dead/uncertain provider delivery may block a wait before the caller is told. */
+export const CREATOR_DELIVERY_STUCK_SWEEPS = 5;
 
 export type ThreadAwaitGuardResult =
   | { readonly status: "ready" }
@@ -31,6 +36,41 @@ export const makeThreadAwaitGuard = Effect.gen(function* () {
   const readNativeCompletion = yield* makeNativeTurnCompletionReader;
   const mayAnswerExecutor = yield* makeCoordinatorAnswerAuthority;
   const notices = yield* makeNoticeRepository;
+
+  /**
+   * Counts one admission sweep blocked by a dead/uncertain provider delivery on the wait's
+   * `delivery_attempts` and, at the limit, leaves the caller one
+   * `wait:<waitId>:creator-delivery-dead` notice. The wait stays active.
+   */
+  const noteStuckDelivery = (
+    threadId: ThreadId,
+    precondition: ThreadAwaitPrecondition,
+    stuckSince: string | null,
+  ) =>
+    Effect.gen(function* () {
+      const counted = yield* sql<{ attempts: number }>`UPDATE agent_gateway_waits
+        SET delivery_attempts = delivery_attempts + 1
+        WHERE wait_id = ${precondition.waitId} AND caller_thread_id = ${threadId}
+          AND state <> 'cancelled'
+          AND delivery_attempts < ${CREATOR_DELIVERY_STUCK_SWEEPS}
+        RETURNING delivery_attempts AS attempts`;
+      const attempts = counted[0]?.attempts;
+      if (attempts !== CREATOR_DELIVERY_STUCK_SWEEPS) return;
+      yield* notices.insert({
+        scope: "wait",
+        scopeId: precondition.waitId,
+        threadId,
+        kind: CREATOR_DELIVERY_DEAD_NOTICE,
+        dedupeKey: `wait:${precondition.waitId}:creator-delivery-dead`,
+        payload: { waitId: precondition.waitId, deliveryAttempts: attempts, stuckSince },
+      });
+      // Ids and counts only: thread content never goes to the log.
+      yield* Effect.logWarning("await continuation blocked by an unsettled provider delivery", {
+        waitId: precondition.waitId,
+        threadId,
+        deliveryAttempts: attempts,
+      });
+    }).pipe(sql.withTransaction);
 
   const check = (
     input: ThreadAwaitGuardInput,
@@ -363,12 +403,29 @@ export const makeThreadAwaitGuard = Effect.gen(function* () {
       ) {
         return { status: "defer", reason: "Claude cache review is pending." };
       }
-      const blockers = yield* sql<{ count: number }>`SELECT count(*) AS count
+      const blockers = yield* sql<{
+        active: number;
+        stuck: number;
+        stuckSince: string | null;
+      }>`SELECT
+          coalesce(sum(state IN ('inflight', 'retry')), 0) AS active,
+          coalesce(sum(state IN ('uncertain', 'dead')), 0) AS stuck,
+          min(CASE WHEN state IN ('uncertain', 'dead') THEN updated_at END) AS "stuckSince"
         FROM orchestration_event_deliveries WHERE thread_id = ${threadId}
           AND consumer_name = ${PROVIDER_COMMAND_REACTOR_CONSUMER}
           AND state IN ('inflight', 'retry', 'uncertain', 'dead')
           AND event_sequence <> ${input.eventSequence ?? -1}`;
-      if ((blockers[0]?.count ?? 0) > 0) {
+      const blocker = blockers[0];
+      if ((blocker?.active ?? 0) > 0) {
+        // Still being retried by the reactor: a plain delay.
+        return { status: "defer", reason: "A previous provider delivery has not been settled." };
+      }
+      if ((blocker?.stuck ?? 0) > 0) {
+        // A dead or uncertain delivery does not settle on its own. Keep deferring, but after
+        // a few admission sweeps leave the caller one notice instead of waiting in silence.
+        if (stage === "admission") {
+          yield* noteStuckDelivery(threadId, precondition, blocker?.stuckSince ?? null);
+        }
         return { status: "defer", reason: "A previous provider delivery has not been settled." };
       }
       return { status: "ready" };

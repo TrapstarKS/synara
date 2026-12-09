@@ -3013,6 +3013,50 @@ describe("deriveMessagesTimelineRows", () => {
     },
   );
 
+  it.each(["synara.thread.wait.blocked", "synara.thread.wait.deadline"])(
+    "keeps a %s notice as its own row outside a folded turn",
+    (activityKind) => {
+      const notice: TimelineEntry = {
+        id: "wait-notice",
+        kind: "work",
+        createdAt: "2026-01-01T00:00:05Z",
+        entry: {
+          id: "wait-notice",
+          createdAt: "2026-01-01T00:00:05Z",
+          label: "Thread wait passed its deadline",
+          detail: "1 waited-on thread(s) have not finished after 30 minutes.",
+          tone: "info",
+          activityKind,
+        },
+      };
+      const rows = deriveMessagesTimelineRows({
+        ...baseInput,
+        collapseFinishedTurns: true,
+        timelineEntries: [
+          userEntry("u1", "2026-01-01T00:00:00Z"),
+          workEntry("w1", "2026-01-01T00:00:01Z", "tool 1"),
+          assistantEntry("a1", "2026-01-01T00:00:03Z", {
+            turnId: "t1",
+            text: "Waiting on the workers.",
+            completedAt: "2026-01-01T00:00:04Z",
+          }),
+          notice,
+        ],
+      });
+      const noticeRow = rows.find(
+        (row): row is Extract<MessagesTimelineRow, { kind: "work" }> =>
+          row.kind === "work" && row.groupedEntries.some((entry) => entry.id === "wait-notice"),
+      );
+      expect(noticeRow?.groupedEntries.map((entry) => entry.id)).toEqual(["wait-notice"]);
+      const assistant = messageRow(rows, "a1")!;
+      expect(
+        (assistant.collapsedTurnItems ?? []).some(
+          (item) => item.kind === "work" && item.entry.id === "wait-notice",
+        ),
+      ).toBe(false);
+    },
+  );
+
   it("keeps a worker-monitor row standalone before an assistant message", () => {
     const rows = deriveMessagesTimelineRows({
       ...baseInput,

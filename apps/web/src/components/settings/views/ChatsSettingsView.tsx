@@ -8,6 +8,7 @@ import {
   type ClaudeDefaultAutoCompactWindow,
   type SidechatExpiry,
   ThreadAutoArchiveDays,
+  WaitDeadlineMinutes,
 } from "@synara/contracts";
 import { Schema } from "effect";
 import {
@@ -53,6 +54,8 @@ const CLAUDE_AUTO_COMPACT_WINDOW_OPTIONS = [
 
 const THREAD_AUTO_ARCHIVE_DAY_OPTIONS = ThreadAutoArchiveDays.literals;
 const ARCHIVED_THREAD_DELETE_DAY_OPTIONS = ArchivedThreadDeleteDays.literals;
+// Presets inside D4's 5–240 minute range; a value set elsewhere is listed too.
+const WAIT_DEADLINE_MINUTE_OPTIONS = [5, 10, 15, 30, 60, 120, 240] as const;
 
 const GITHUB_LINK_OPEN_TARGET_LABELS = {
   app: "settings:inSynara",
@@ -228,6 +231,46 @@ export function ChatsSettingsView(binding: AppSettingsBinding) {
                   {retentionDaysLabel(days)}
                 </SelectItem>
               ))}
+            </SettingsSelectControl>
+          }
+        />
+
+        <SettingsRow
+          id="setting-wait-deadline"
+          title="settings:waitDeadline"
+          description="settings:waitDeadlineDescription"
+          resetAction={
+            settings.waitDeadlineMinutes !== defaults.waitDeadlineMinutes ? (
+              <SettingResetButton
+                label={t("settings:waitDeadline2")}
+                onClick={() =>
+                  updateSettings({ waitDeadlineMinutes: defaults.waitDeadlineMinutes })
+                }
+              />
+            ) : null
+          }
+          control={
+            <SettingsSelectControl
+              value={String(settings.waitDeadlineMinutes)}
+              onValueChange={(value) => {
+                const minutes = Number(value);
+                if (Schema.is(WaitDeadlineMinutes)(minutes)) {
+                  updateSettings({ waitDeadlineMinutes: minutes });
+                }
+              }}
+              ariaLabel={t("settings:waitDeadline")}
+              triggerClassName="w-full sm:w-40"
+              valueContent={t("settings:waitDeadlineMinutes", {
+                count: settings.waitDeadlineMinutes,
+              })}
+            >
+              {[...new Set([...WAIT_DEADLINE_MINUTE_OPTIONS, settings.waitDeadlineMinutes])]
+                .toSorted((left, right) => left - right)
+                .map((minutes) => (
+                  <SelectItem hideIndicator key={minutes} value={String(minutes)}>
+                    {t("settings:waitDeadlineMinutes", { count: minutes })}
+                  </SelectItem>
+                ))}
             </SettingsSelectControl>
           }
         />

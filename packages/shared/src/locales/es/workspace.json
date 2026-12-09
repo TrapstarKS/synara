@@ -1173,5 +1173,19 @@
   "peerState_incompatible": "Necesita actualizarse",
   "peerState_identityMismatch": "La identidad cambió",
   "peerState_removed": "Eliminado",
-  "peerThreadPaused": "En pausa (equipo suspendido o apagado)"
+  "peerThreadPaused": "En pausa (equipo suspendido o apagado)",
+  "hubProposal": "Propuesta de hub",
+  "hubProposalCreate": "Crear un hub",
+  "hubProposalUpdate": "Cambiar la configuración del hub",
+  "hubProposalMove": "Mover a otro hub",
+  "hubProposalSummary": "Un agente pidió este cambio en el hub. Revisa el cambio completo antes de aceptarlo.",
+  "hubProposalLoading": "Cargando la propuesta de hub…",
+  "hubProposalUnavailable": "Abre Synara en el equipo propietario para revisar esta propuesta.",
+  "hubProposalNotPending": "Esta propuesta de hub ya no está pendiente.",
+  "hubProposalApplied": "Aceptada · aplicada",
+  "hubProposalDismissed": "Descartada",
+  "hubProposalExpired": "Caducada",
+  "hubProposalFailed": "No se aplicó: {{value0}}",
+  "hubProposalUnknownError": "error desconocido",
+  "hubProposalResolveFailed": "No se pudo resolver esta propuesta."
 }

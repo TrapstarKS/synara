@@ -78,6 +78,7 @@ function harness(name: string) {
     let shells: OrchestrationThreadShell[] = [];
     let pending: string[] = [];
     let notificationsFail = false;
+    const queuedStarts: string[] = [];
     const dependencies = {
       repository,
       projectAgentRepository,
@@ -95,6 +96,10 @@ function harness(name: string) {
               ? Effect.fail(new ProjectAgentServiceError({ message: "Notification unavailable" }))
               : Effect.void,
           ),
+        notifyQueuedWorkStarted: (input) =>
+          Effect.sync(() => {
+            queuedStarts.push(input.workItemId);
+          }),
       },
       snapshotQuery: { getThreadShellsByIds: () => Effect.succeed(shells) },
       queuedTurnPromotions: {
@@ -127,6 +132,7 @@ function harness(name: string) {
       input,
       messages,
       commandReceipts,
+      queuedStarts,
       failNotifications: () => {
         notificationsFail = true;
       },
@@ -290,6 +296,27 @@ tests("Hub work provenance, ownership and lifecycle", (it) => {
           true,
         );
       }),
+  );
+
+  it.effect("a queued hub task starts and wakes the coordinator when a slot frees", () =>
+    Effect.gen(function* () {
+      const h = yield* harness("slot-frees");
+      yield* h.service.submit(h.input);
+      // Free capacity: the first task starts without a coordinator wake.
+      const first = yield* h.service.claimNext(h.projectId);
+      assert.isNotNull(first);
+      assert.deepEqual(h.queuedStarts, []);
+      yield* h.service.attachWorker({ workItemId: first!.id, workerThreadId: h.workerId });
+      assert.isNull(yield* h.service.claimNext(h.projectId));
+      yield* h.service.setState({ workItemId: first!.id, state: "completed" });
+      const second = yield* h.service.claimNext(h.projectId);
+      assert.equal(second?.state, "starting");
+      assert.notEqual(second?.id, first!.id);
+      assert.deepEqual(h.queuedStarts, [second!.id]);
+      // Nothing else is queued: a later scan neither claims nor wakes again.
+      assert.isNull(yield* h.service.claimNext(h.projectId));
+      assert.deepEqual(h.queuedStarts, [second!.id]);
+    }),
   );
 
   it.effect("freezes one worker per task key across retries, wakes and restarts", () =>

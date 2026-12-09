@@ -1,6 +1,7 @@
 import {
   SYNARA_GATEWAY_MAX_THREADS_PER_OPERATION,
   CommandId,
+  DEFAULT_WAIT_DEADLINE_MINUTES,
   EventId,
   MessageId,
   SynaraAwaitThreadsInput,
@@ -8,6 +9,8 @@ import {
   ThreadId,
   ThreadTurnStartCommand,
   TurnId,
+  WAIT_DEADLINE_MAX_MINUTES,
+  WAIT_DEADLINE_MIN_MINUTES,
   type SynaraAwaitThreadsResult,
 } from "@synara/contracts";
 import { Clock, Effect, Option, Schema } from "effect";
@@ -19,25 +22,33 @@ import { makeThreadAwaitGuard, THREAD_AWAIT_DEFERRED } from "../orchestration/th
 import type { ProjectionTurnRepositoryShape } from "../persistence/Services/ProjectionTurns.ts";
 import {
   awaitIsAuto,
+  awaitIsImplicit,
   awaitUntilAny,
   makeAwaitRepository,
   type GatewayWaitRow,
 } from "./awaitRepository.ts";
+import { makeAutoContinuationBudget } from "./autoContinuationBudget.ts";
 import type { CompletionRepository } from "./completionRepository.ts";
 import { canonicalJson, gatewayIsoNow, stableGatewayDigest } from "./creationUtils.ts";
 import {
   makeNoticeRepository,
   WAIT_BLOCKED_NOTICE,
   WAIT_BLOCKED_WAKE_MARKER,
+  WAIT_DEADLINE_NOTICE,
 } from "./noticeRepository.ts";
 import {
   makePinnedThreadResultReader,
+  WAIT_TARGET_RESTART_CUT_ERROR,
   makeThreadTargetPinner,
   type PinnedThreadTarget,
 } from "./pinnedThreadResult.ts";
 import { mcpToolResultJson } from "./protocol.ts";
 import { compactSummary } from "./threadReadTools.ts";
-import { renderThreadResultData, USER_WROTE_AFTER_WAIT } from "./threadSummary.ts";
+import {
+  renderThreadResultData,
+  renderThreadResultLines,
+  USER_WROTE_AFTER_WAIT,
+} from "./threadSummary.ts";
 import { errorText } from "./toolInput.ts";
 import {
   GatewayToolError,
@@ -51,6 +62,20 @@ interface WaitTarget {
   readonly pin: PinnedThreadTarget;
   readonly result: SynaraWaitedThreadResult | null;
 }
+
+/** HUB-53: a waited target as one budgeted resume line; no result yet means still running. */
+const waitTargetLine = (target: WaitTarget, title: string | null) =>
+  target.result
+    ? {
+        threadId: target.result.threadId,
+        title,
+        state: target.result.state,
+        runId: target.result.runId,
+        summary: target.result.summary,
+        summaryTruncated: target.result.summaryTruncated,
+        error: target.result.error,
+      }
+    : { threadId: target.pin.threadId, title, state: null };
 
 const decodeTargets = Schema.decodeUnknownEffect(
   Schema.fromJsonString(
@@ -119,6 +144,26 @@ const decodeWaitCaller = Schema.decodeUnknownEffect(
 /** D14: a target blocked this long on the user wakes the waiting caller once. */
 export const BLOCKED_TARGET_WAKE_AFTER_MS = 5 * 60_000;
 
+/**
+ * D4: a wait without an explicit `deadline_at` is due this long after `created_at`
+ * unless Settings (`waitDeadlineMinutes`, HUB-93) picks another value in range.
+ */
+export const WAIT_DEFAULT_DEADLINE_MINUTES = DEFAULT_WAIT_DEADLINE_MINUTES;
+
+/** The wait's deadline in epoch ms: `deadline_at` when readable, else `created_at` + default. */
+export const waitDeadlineMs = (
+  row: Pick<GatewayWaitRow, "createdAt" | "deadlineAt">,
+  defaultMinutes = WAIT_DEFAULT_DEADLINE_MINUTES,
+): number => {
+  const explicit = row.deadlineAt ? Date.parse(row.deadlineAt) : Number.NaN;
+  if (Number.isFinite(explicit)) return explicit;
+  const minutes = Math.min(
+    WAIT_DEADLINE_MAX_MINUTES,
+    Math.max(WAIT_DEADLINE_MIN_MINUTES, defaultMinutes),
+  );
+  return Date.parse(row.createdAt) + minutes * 60_000;
+};
+
 /** Decode failures a wait row may accumulate before it is quarantined. */
 export const MAX_WAIT_DELIVERY_ATTEMPTS = 5;
 
@@ -152,13 +197,15 @@ export const makeAwaitRegistration = (input: {
             ),
             tone: "info",
             kind: cancelledReason ? "synara.thread.wait.cancelled" : "synara.thread.waiting",
-            summary: cancelledReason ? "Thread wait cancelled" : "Waiting for thread results",
+            summary: cancelledReason
+              ? "Thread wait cancelled: no automatic continuation"
+              : "Waiting for thread results",
             payload: {
               waitId: row.waitId,
               threadIds: [...new Set(targets.map((target) => target.pin.threadId))],
-              detail:
-                cancelledReason ??
-                "This thread will continue automatically with the results after its current response finishes.",
+              detail: cancelledReason
+                ? `${cancelledReason.trim()} This thread will not continue automatically; send a message to continue it. Delegated threads keep working.`
+                : "This thread will continue automatically with the results after its current response finishes.",
             },
             turnId: callerTurnId,
             createdAt: row.createdAt,
@@ -240,6 +287,8 @@ export const makeAwaitThreads = (input: {
   readonly projectionTurns: ProjectionTurnRepositoryShape;
   readonly completionRepository: CompletionRepository;
   readonly orchestrationEngine: OrchestrationEngineShape;
+  /** HUB-93: the configured default deadline; failures fall back to D4's 30 minutes. */
+  readonly readDefaultDeadlineMinutes?: Effect.Effect<number, unknown>;
   readonly coordination?: {
     readonly handleWaitDelivery: (row: GatewayWaitRow) => Effect.Effect<boolean, unknown>;
     readonly prepareFinalDispatch?: (
@@ -252,6 +301,7 @@ export const makeAwaitThreads = (input: {
     const sql = yield* SqlClient.SqlClient;
     const repository = yield* makeAwaitRepository;
     const notices = yield* makeNoticeRepository;
+    const autoBudget = yield* makeAutoContinuationBudget;
     const { activity } = yield* makeAwaitRegistration(input);
     const guard = yield* makeThreadAwaitGuard;
     const readResult = yield* makePinnedThreadResultReader({
@@ -345,9 +395,9 @@ export const makeAwaitThreads = (input: {
             ...(request.until === "any" ? { until: "any" } : {}),
           });
           let row = yield* repository.getByScope(context.callerThreadId, callerTurnId);
-          if (row && row.requestJson !== requestJson && awaitIsAuto(row.requestJson)) {
-            // Synara already armed an implicit wait for this turn's children; join it
-            // instead of conflicting so the orchestrator is woken once (D6).
+          if (row && row.requestJson !== requestJson && awaitIsImplicit(row.requestJson)) {
+            // Synara already armed an implicit wait for this turn (its children, or the rest of
+            // an until=any wait); join it instead of conflicting so the thread is woken once (D6).
             const autoAny = awaitUntilAny(row.requestJson);
             if (request.until === "any" && !autoAny) {
               return yield* Effect.fail(
@@ -369,7 +419,7 @@ export const makeAwaitThreads = (input: {
               promoteUntilAll: request.until !== "any" && autoAny,
             });
           }
-          if (row && row.requestJson !== requestJson && !awaitIsAuto(row.requestJson)) {
+          if (row && row.requestJson !== requestJson && !awaitIsImplicit(row.requestJson)) {
             return yield* Effect.fail(
               new GatewayToolError(
                 "idempotency_conflict",
@@ -477,6 +527,47 @@ export const makeAwaitThreads = (input: {
         );
 
     /**
+     * HUB-94 (U6): a newly written blocked or deadline notice also leaves one info row
+     * in the caller's timeline. The row is between turns (`turnId: null`) so it stays
+     * visible outside folded work groups; the id derives from the notice dedupe key so
+     * a retried sweep cannot add a second row. A failure only loses the row.
+     */
+    const noticeActivity = (notice: {
+      readonly callerThreadId: ThreadId;
+      readonly dedupeKey: string;
+      readonly kind: "synara.thread.wait.blocked" | "synara.thread.wait.deadline";
+      readonly summary: string;
+      readonly payload: { readonly [key: string]: string | number | ReadonlyArray<string> };
+    }) =>
+      Effect.gen(function* () {
+        const id = `wait-notice:${stableGatewayDigest(notice.dedupeKey)}`;
+        const createdAt = new Date(yield* Clock.currentTimeMillis).toISOString();
+        yield* input.orchestrationEngine.dispatch({
+          type: "thread.activity.append",
+          commandId: CommandId.makeUnsafe(id),
+          threadId: notice.callerThreadId,
+          requireUnarchived: true,
+          activity: {
+            id: EventId.makeUnsafe(id),
+            tone: "info",
+            kind: notice.kind,
+            summary: notice.summary,
+            payload: notice.payload,
+            turnId: null,
+            createdAt,
+          },
+          createdAt,
+        });
+      }).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("gateway wait notice activity skipped", {
+            dedupeKey: notice.dedupeKey,
+            cause,
+          }),
+        ),
+      );
+
+    /**
      * HUB-50 (D14): a target waiting on the user gives the caller one notice per
      * interaction and, once it has been blocked for five minutes while the caller is
      * idle, a single wake per interaction. The wait itself stays active, and no failure
@@ -502,7 +593,7 @@ export const makeAwaitThreads = (input: {
           return { interaction, key: `wait:${row.waitId}:blocked:${interactionId}` };
         });
         for (const { interaction, key } of keyed) {
-          yield* notices.insert({
+          const written = yield* notices.insert({
             scope: "wait",
             scopeId: row.waitId,
             threadId: callerThreadId,
@@ -517,6 +608,20 @@ export const makeAwaitThreads = (input: {
               otherCount: Math.max(0, targetIds.length - 1),
             },
           });
+          if (written) {
+            yield* noticeActivity({
+              callerThreadId,
+              dedupeKey: key,
+              kind: "synara.thread.wait.blocked",
+              summary: "Waited-on thread needs the user",
+              payload: {
+                waitId: row.waitId,
+                threadIds: [interaction.threadId],
+                interactionKind: interaction.interactionKind,
+                detail: `${interaction.title} is waiting for the user (${interaction.interactionKind}). This thread's wait stays active.`,
+              },
+            });
+          }
         }
         if (!callerReady) return;
         const nowMs = yield* Clock.currentTimeMillis;
@@ -586,6 +691,65 @@ export const makeAwaitThreads = (input: {
         ),
       );
 
+    /**
+     * HUB-51 (D4): once the deadline passes with targets still unfinished, the caller
+     * gets one durable notice for its next turn. Nothing is interrupted, no turn is
+     * started, and the wait stays active; no failure here may cancel it.
+     */
+    const noticeDeadline = (row: GatewayWaitRow, targets: ReadonlyArray<WaitTarget>) =>
+      Effect.gen(function* () {
+        const defaultMinutes = input.readDefaultDeadlineMinutes
+          ? yield* input.readDefaultDeadlineMinutes.pipe(
+              Effect.orElseSucceed(() => WAIT_DEFAULT_DEADLINE_MINUTES),
+            )
+          : WAIT_DEFAULT_DEADLINE_MINUTES;
+        const deadlineMs = waitDeadlineMs(row, defaultMinutes);
+        const nowMs = yield* Clock.currentTimeMillis;
+        if (!Number.isFinite(deadlineMs) || nowMs < deadlineMs) return;
+        const dedupeKey = `wait:${row.waitId}:deadline`;
+        if (yield* notices.hasKey(dedupeKey)) return;
+        const threadIds = [
+          ...new Set(
+            targets.flatMap((target) => (target.result === null ? [target.pin.threadId] : [])),
+          ),
+        ];
+        if (threadIds.length === 0) return;
+        const { callerThreadId } = yield* decodeWaitCaller(row);
+        const createdMs = Date.parse(row.createdAt);
+        const minutes = Number.isFinite(createdMs)
+          ? Math.max(0, Math.floor((nowMs - createdMs) / 60_000))
+          : 0;
+        const written = yield* notices.insert({
+          scope: "wait",
+          scopeId: row.waitId,
+          threadId: callerThreadId,
+          kind: WAIT_DEADLINE_NOTICE,
+          dedupeKey,
+          payload: { waitId: row.waitId, minutes, threadIds },
+        });
+        if (written) {
+          yield* noticeActivity({
+            callerThreadId,
+            dedupeKey,
+            kind: "synara.thread.wait.deadline",
+            summary: "Thread wait passed its deadline",
+            payload: {
+              waitId: row.waitId,
+              threadIds,
+              minutes,
+              detail: `${threadIds.length} waited-on thread(s) have not finished after ${minutes} minutes. Nothing was stopped, and the wait stays active.`,
+            },
+          });
+        }
+      }).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("gateway wait deadline notice skipped", {
+            waitId: row.waitId,
+            cause,
+          }),
+        ),
+      );
+
     const deliver = (initial: GatewayWaitRow) =>
       Effect.gen(function* () {
         if (input.coordination && (yield* input.coordination.handleWaitDelivery(initial))) return;
@@ -644,6 +808,28 @@ export const makeAwaitThreads = (input: {
               ? Effect.succeed(target)
               : readResult(target.pin).pipe(Effect.map((result) => ({ pin: target.pin, result }))),
           );
+          const restartCut = results.flatMap((target, index) =>
+            targets[index]!.result === null &&
+            target.result?.state === "interrupted" &&
+            target.result.error === WAIT_TARGET_RESTART_CUT_ERROR
+              ? [target.pin.threadId]
+              : [],
+          );
+          if (restartCut.length > 0) {
+            // Before the result is saved, so the resume that carries it also carries the notice.
+            yield* notices.insert({
+              scope: "wait",
+              scopeId: row.waitId,
+              threadId: row.callerThreadId,
+              kind: "wait.restart",
+              dedupeKey: `wait:${row.waitId}:restart`,
+              payload: {
+                waitId: row.waitId,
+                threadIds: restartCut,
+                reason: "A server restart cut these threads' runs and they were not continued.",
+              },
+            });
+          }
           const targetsJson = JSON.stringify(results);
           if (targetsJson !== row.targetsJson) {
             yield* repository.saveTargets(row.waitId, row.targetsJson, targetsJson);
@@ -655,11 +841,18 @@ export const makeAwaitThreads = (input: {
           const untilAny = awaitUntilAny(row.requestJson);
           const targetsReady = awaitTargetsReady(untilAny, savedTargets);
           if (!targetsReady) {
+            yield* noticeDeadline(row, savedTargets);
             yield* noticeBlockedTargets(row, savedTargets, check.status === "ready");
           }
           if (check.status !== "ready" || !targetsReady) return;
           const caller = Option.getOrNull(yield* input.snapshotQuery.getThreadShellById(threadId));
           if (!caller) return;
+          // D17: over budget, the wait stays pending (not frozen) and the caller gets a notice.
+          const budget = yield* autoBudget.admit({
+            threadId: row.callerThreadId,
+            continuationId: row.waitId,
+          });
+          if (!budget.allowed) return;
           const auto = awaitIsAuto(row.requestJson);
           const userWroteAfter = (yield* guard.userWroteAfter(
             threadId,
@@ -680,21 +873,9 @@ export const makeAwaitThreads = (input: {
                 "Synara child thread update: one or more threads you created finished. Review the outcomes below and continue the existing user-authorized task. Synara keeps notifying you as the remaining children finish; do not poll or register waits for them. Use synara_orchestrator_status or synara_read_thread for more detail.",
                 ...userWroteAfter,
                 renderThreadResultData(
-                  JSON.stringify(
+                  renderThreadResultLines(
                     savedTargets.map((target) =>
-                      target.result
-                        ? {
-                            threadId: target.result.threadId,
-                            title: titles.get(target.result.threadId) ?? null,
-                            state: target.result.state,
-                            summary: compactSummary(target.result.summary),
-                            error: target.result.error,
-                          }
-                        : {
-                            threadId: target.pin.threadId,
-                            title: titles.get(target.pin.threadId) ?? null,
-                            state: "pending",
-                          },
+                      waitTargetLine(target, titles.get(target.pin.threadId) ?? null),
                     ),
                   ),
                 ),
@@ -710,21 +891,19 @@ export const makeAwaitThreads = (input: {
               text:
                 text ??
                 [
-                  "Synara thread wait completed. Continue the existing user-authorized task using the requested results below. Check all outcomes and report failures or missing work honestly. Do not create replacement work or repeat this wait merely because a target failed. Use each readThread reference when a summary is truncated.",
+                  "Results from the threads you were waiting on. Each thread appears once with its latest state.",
                   ...(untilAny
                     ? [
-                        "This was an until=any wait: targets listed as pending are still running. Register a new synara_await_threads wait for them if you still need their results.",
+                        'This was an until="any" wait: the first finished target resumed this thread and the wait keeps tracking the rest. Targets listed as still running are not finished; Synara resumes this thread again when the next one finishes, so do not poll them or register a new wait for them.',
                       ]
                     : []),
                   ...userWroteAfter,
                   renderThreadResultData(
-                    JSON.stringify(
-                      savedTargets.map(
-                        (target) =>
-                          target.result ?? { threadId: target.pin.threadId, state: "pending" },
-                      ),
+                    renderThreadResultLines(
+                      savedTargets.map((target) => waitTargetLine(target, null)),
                     ),
                   ),
+                  "Continue the existing user-authorized task. Report each outcome in at most five sentences, including failures and missing work. Name any decision the user must make. Do not start replacement work for a failed thread unless the task requires it, and do not repeat this wait merely because a target failed.",
                 ].join("\n\n"),
               attachments: [],
             },
@@ -912,7 +1091,7 @@ export const makeAwaitThreads = (input: {
           // Only an implicit wait still waiting can take more children; an explicit wait keeps
           // its own targets (D21), and no row holds more than 20 (D15).
           const joinable =
-            !existing || (existing.state === "waiting" && awaitIsAuto(existing.requestJson));
+            !existing || (existing.state === "waiting" && awaitIsImplicit(existing.requestJson));
           const armed = joinable
             ? pins.slice(0, Math.max(0, SYNARA_GATEWAY_MAX_THREADS_PER_OPERATION - rowTargets))
             : [];
@@ -945,5 +1124,77 @@ export const makeAwaitThreads = (input: {
             yield* noticeUnarmedChildren(orchestratorId, turn.turnId, unarmed, joinable);
         }
       });
-    return { tool, deliverPending, armOrchestratorWaits };
+    /**
+     * HUB-52 (D3): once an explicit until=any resume starts its turn, the targets that were
+     * still pending move to a follow-up wait on that turn, so the wait keeps tracking them
+     * without a new call. If the turn already has a waiting row (the model's own call or an
+     * auto wait), they join it; when they cannot, the caller gets one notice with the list.
+     */
+    const armUntilAnyContinuations = () =>
+      repository.untilAnyContinuations().pipe(
+        Effect.flatMap((sources) =>
+          Effect.forEach(
+            sources,
+            (source) =>
+              Effect.gen(function* () {
+                const pins = (yield* decodeTargets(source.targetsJson))
+                  .filter((target) => target.result === null)
+                  .map((target) => target.pin);
+                if (pins.length === 0) return;
+                const existing = yield* repository.getByScope(
+                  source.callerThreadId,
+                  source.resumeTurnId,
+                );
+                const row = yield* repository
+                  .registerPinned({
+                    callerThreadId: source.callerThreadId,
+                    callerTurnId: source.resumeTurnId,
+                    registeredSequence:
+                      existing?.registeredSequence ??
+                      (yield* input.orchestrationEngine.getEventHighWaterSequence),
+                    createdAt: existing?.createdAt ?? gatewayIsoNow(),
+                    requestJson: canonicalJson({
+                      continuesWaitId: source.waitId,
+                      threadIds: pins.map((pin) => pin.threadId),
+                      runIds: pins.map((pin) => pin.runId),
+                      until: "any",
+                    }),
+                    pins,
+                  })
+                  .pipe(
+                    Effect.catch((error) =>
+                      error instanceof GatewayToolError &&
+                      (error.code === "creation_limit_exceeded" ||
+                        error.code === "operation_failed")
+                        ? notices
+                            .insert({
+                              scope: "wait",
+                              scopeId: source.waitId,
+                              threadId: source.callerThreadId,
+                              kind: "continuation-unarmed",
+                              dedupeKey: `wait:${source.waitId}:continuation-unarmed`,
+                              payload: {
+                                waitId: source.waitId,
+                                threadIds: pins.map((pin) => pin.threadId),
+                              },
+                            })
+                            .pipe(Effect.as(null))
+                        : Effect.fail(error),
+                    ),
+                  );
+                if (row && !existing) yield* activity(row);
+              }).pipe(
+                // One source must not stop the others; ids only, row content is untrusted.
+                Effect.catchCause((cause) =>
+                  Effect.logWarning("gateway until=any continuation deferred", {
+                    waitId: source.waitId,
+                    cause,
+                  }),
+                ),
+              ),
+            { discard: true },
+          ),
+        ),
+      );
+    return { tool, deliverPending, armOrchestratorWaits, armUntilAnyContinuations };
   });

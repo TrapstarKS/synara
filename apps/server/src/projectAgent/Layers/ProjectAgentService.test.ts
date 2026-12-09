@@ -15,6 +15,7 @@ import {
   ThreadId,
   type HubSpec,
   type HubWorkRecord,
+  type ModelSelection,
   type OrchestrationCommand,
   type ProviderKind,
   type ProjectAgentStreamEvent,
@@ -29,6 +30,8 @@ import { TestClock } from "effect/testing";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { AgentGatewayOperationRepository } from "../../agentGateway/Services/AgentGatewayOperationRepository.ts";
 import { AgentGatewayOperationRepositoryLive } from "../../agentGateway/Layers/AgentGatewayOperationRepository.ts";
+import { makeProjectAgentTools } from "../../agentGateway/projectAgentTools.ts";
+import type { ToolContext } from "../../agentGateway/toolRuntime.ts";
 
 import { ServerConfig } from "../../config.ts";
 import { TextGeneration } from "../../git/Services/TextGeneration.ts";
@@ -38,6 +41,7 @@ import { OrchestrationEngineService } from "../../orchestration/Services/Orchest
 import { ProjectionSnapshotQuery } from "../../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { ProjectAgentRepositoryLive } from "../../persistence/Layers/ProjectAgentRepository.ts";
 import { HubWorkRepositoryLive } from "../../persistence/Layers/HubWorkRepository.ts";
+import { ProjectAgentProposalRepositoryLive } from "../../persistence/Layers/ProjectAgentProposalRepository.ts";
 import { HubWorkRepository } from "../../persistence/Services/HubWorkRepository.ts";
 import { SqlitePersistenceMemory } from "../../persistence/Layers/Sqlite.ts";
 import { ProjectAgentRepository } from "../../persistence/Services/ProjectAgentRepository.ts";
@@ -62,7 +66,11 @@ import { ProviderService } from "../../provider/Services/ProviderService.ts";
 import { ProjectionThreadSessionRepository } from "../../persistence/Services/ProjectionThreadSessions.ts";
 import type { ProviderSession } from "@synara/contracts";
 import { ProjectAgentService } from "../Services/ProjectAgentService.ts";
-import { ProjectAgentServiceLive } from "./ProjectAgentService.ts";
+import {
+  HUB_DELIVERY_QUARANTINE_ATTEMPTS,
+  PROJECT_AGENT_BOOT_ID,
+  ProjectAgentServiceLive,
+} from "./ProjectAgentService.ts";
 
 const groupId = ProjectId.makeUnsafe("project-group-1");
 const groupId2 = ProjectId.makeUnsafe("project-group-2");
@@ -216,7 +224,7 @@ function makeTestLayer(options?: {
   }> = [];
   const automationDeletes: string[] = [];
   const runNowCalls: string[] = [];
-  const automationRuns: Array<{ readonly id: string }> = [];
+  const automationRuns: Array<{ readonly id: string; readonly createdAt?: string }> = [];
   const digestGenerationInputs: unknown[] = [];
   let failFirstImport = options?.failFirstImport === true;
   let shellBatchCalls = 0;
@@ -508,6 +516,7 @@ function makeTestLayer(options?: {
       ),
       Layer.provideMerge(ProjectAgentRepositoryLive),
       Layer.provideMerge(HubWorkRepositoryLive),
+      Layer.provideMerge(ProjectAgentProposalRepositoryLive),
       Layer.provideMerge(SqlitePersistenceMemory),
       Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "pa-group-" })),
       Layer.provideMerge(NodeServices.layer),
@@ -919,6 +928,431 @@ it.effect("pickup message is agent-origin", () => {
   }).pipe(Effect.provide(harness.layer));
 });
 
+const proposeGoal = (
+  service: ProjectAgentService["Service"],
+  coordinatorThreadId: ThreadId,
+  expectedRevision: number,
+  requestId: string,
+  extra: { readonly name?: string } = {},
+) =>
+  service.proposeHubChange(
+    {
+      kind: "update",
+      requestId,
+      projectId: groupId,
+      patch: { goal: "Proposed goal", expectedRevision, ...extra },
+    },
+    coordinatorPrincipal(coordinatorThreadId),
+  );
+
+it.effect("an accepted proposal applies once through configure", () => {
+  const harness = makeTestLayer();
+  return Effect.gen(function* () {
+    const service = yield* ProjectAgentService;
+    const repository = yield* ProjectAgentRepository;
+    const overview = yield* configureTestGroup(service, "req-proposal-accept");
+    const config = overview.config!;
+    // The name is cosmetic on the coordinator's own hub and applies now; the goal waits.
+    const proposed = yield* proposeGoal(
+      service,
+      config.coordinatorThreadId,
+      config.revision,
+      "p1",
+      {
+        name: "Renamed Hub",
+      },
+    );
+    assert.deepEqual(proposed.appliedFields, ["name"]);
+    const proposal = proposed.proposal!;
+    assert.equal(proposal.state, "pending");
+    assert.equal(proposal.baseRevision, config.revision + 1);
+    const replayed = yield* proposeGoal(
+      service,
+      config.coordinatorThreadId,
+      config.revision,
+      "p1",
+      {
+        name: "Renamed Hub",
+      },
+    );
+    assert.equal(replayed.proposal?.proposalId, proposal.proposalId);
+    const pending = Option.getOrThrow(yield* repository.getConfig(groupId));
+    assert.equal(pending.coordinatorName, "Renamed Hub");
+    assert.notEqual(pending.goal, "Proposed goal");
+    assert.equal(
+      harness.dispatched.some(
+        (command) =>
+          command.type === "thread.activity.append" &&
+          command.activity.kind === "hub.proposal.created" &&
+          command.threadId === config.coordinatorThreadId,
+      ),
+      true,
+    );
+
+    const first = yield* service.resolveHubProposal(
+      { proposalId: proposal.proposalId, resolution: "accepted" },
+      { kind: "user" },
+    );
+    const second = yield* service.resolveHubProposal(
+      { proposalId: proposal.proposalId, resolution: "accepted" },
+      { kind: "user" },
+    );
+    assert.equal(first.state, "applied");
+    assert.equal(second.state, "applied");
+    const applied = Option.getOrThrow(yield* repository.getConfig(groupId));
+    assert.equal(applied.goal, "Proposed goal");
+    assert.equal(applied.revision, config.revision + 2);
+    const refused = yield* Effect.exit(
+      service.resolveHubProposal(
+        { proposalId: proposal.proposalId, resolution: "accepted" },
+        coordinatorPrincipal(config.coordinatorThreadId),
+      ),
+    );
+    assert.equal(refused._tag, "Failure");
+  }).pipe(Effect.provide(harness.layer));
+});
+
+it.effect("a stale proposal fails without applying", () => {
+  const harness = makeTestLayer();
+  return Effect.gen(function* () {
+    const service = yield* ProjectAgentService;
+    const repository = yield* ProjectAgentRepository;
+    const config = (yield* configureTestGroup(service, "req-proposal-stale")).config!;
+    const { proposal } = yield* proposeGoal(
+      service,
+      config.coordinatorThreadId,
+      config.revision,
+      "p-stale",
+    );
+    yield* configureTestGroup(service, "req-proposal-stale-2", { goal: "Owner goal" });
+    const resolved = yield* service.resolveHubProposal(
+      { proposalId: proposal!.proposalId, resolution: "accepted" },
+      { kind: "user" },
+    );
+    assert.equal(resolved.state, "failed");
+    assert.equal(resolved.failure, "hub changed since the proposal");
+    assert.equal(Option.getOrThrow(yield* repository.getConfig(groupId)).goal, "Owner goal");
+  }).pipe(Effect.provide(harness.layer));
+});
+
+it.effect("a worker proposal is forbidden", () => {
+  const harness = makeTestLayer();
+  return Effect.gen(function* () {
+    const service = yield* ProjectAgentService;
+    const config = (yield* configureTestGroup(service, "req-proposal-worker")).config!;
+    const result = yield* Effect.exit(
+      service.proposeHubChange(
+        {
+          kind: "update",
+          requestId: "p-worker",
+          projectId: groupId,
+          patch: { name: "Mine now", expectedRevision: config.revision },
+        },
+        workerPrincipal(),
+      ),
+    );
+    assert.equal(result._tag, "Failure");
+    if (result._tag === "Failure") {
+      assert.equal(Cause.squash(result.cause) instanceof Error, true);
+      assert.equal((Cause.squash(result.cause) as { code?: string }).code, "forbidden");
+    }
+  }).pipe(Effect.provide(harness.layer));
+});
+
+it.effect("a dismissed proposal leaves config unchanged", () => {
+  const harness = makeTestLayer();
+  return Effect.gen(function* () {
+    const service = yield* ProjectAgentService;
+    const repository = yield* ProjectAgentRepository;
+    const config = (yield* configureTestGroup(service, "req-proposal-dismiss")).config!;
+    const { proposal } = yield* proposeGoal(
+      service,
+      config.coordinatorThreadId,
+      config.revision,
+      "p-dismiss",
+    );
+    const resolved = yield* service.resolveHubProposal(
+      { proposalId: proposal!.proposalId, resolution: "dismissed" },
+      { kind: "user" },
+    );
+    assert.equal(resolved.state, "dismissed");
+    const after = Option.getOrThrow(yield* repository.getConfig(groupId));
+    assert.equal(after.revision, config.revision);
+    assert.notEqual(after.goal, "Proposed goal");
+  }).pipe(Effect.provide(harness.layer));
+});
+
+it.effect("hub proposal audit trail records proposer and resolver", () => {
+  const harness = makeTestLayer();
+  return Effect.gen(function* () {
+    const service = yield* ProjectAgentService;
+    const repository = yield* ProjectAgentRepository;
+    const config = (yield* configureTestGroup(service, "req-proposal-audit")).config!;
+    const coordinatorThreadId = config.coordinatorThreadId;
+    const auditRows = () =>
+      repository.listActivity({ projectId: groupId, limit: 100 }).pipe(
+        Effect.map((rows) =>
+          rows
+            .filter((row) => row.kind === "config-updated" || row.kind.startsWith("proposal-"))
+            .map((row) => ({
+              id: row.id,
+              kind: row.kind,
+              actorKind: row.actorKind,
+              actorThreadId: row.actorThreadId,
+            })),
+        ),
+      );
+    const seen = new Set<string>();
+    // Audit rows added since the previous call, without ids and in kind order.
+    const newAuditRows = () =>
+      auditRows().pipe(
+        Effect.map((rows) => {
+          const fresh = rows.filter((row) => !seen.has(row.id));
+          for (const row of fresh) seen.add(row.id);
+          return fresh
+            .map(({ id: _id, ...row }) => row)
+            .toSorted((a, b) => a.kind.localeCompare(b.kind));
+        }),
+      );
+    yield* newAuditRows();
+
+    // The name applies now (as the coordinator); the goal becomes a proposal.
+    const proposed = yield* proposeGoal(service, coordinatorThreadId, config.revision, "p-audit", {
+      name: "Audited Hub",
+    });
+    assert.deepEqual(yield* newAuditRows(), [
+      { kind: "config-updated", actorKind: "coordinator", actorThreadId: coordinatorThreadId },
+      { kind: "proposal-created", actorKind: "coordinator", actorThreadId: coordinatorThreadId },
+    ]);
+
+    // A replay returns the same proposal and records nothing.
+    const replayed = yield* proposeGoal(service, coordinatorThreadId, config.revision, "p-audit", {
+      name: "Audited Hub",
+    });
+    assert.equal(replayed.proposal?.proposalId, proposed.proposal?.proposalId);
+    assert.deepEqual(yield* newAuditRows(), []);
+
+    // Resolving records the owner once; a second accept adds nothing.
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      yield* service.resolveHubProposal(
+        { proposalId: proposed.proposal!.proposalId, resolution: "accepted" },
+        { kind: "user" },
+      );
+    }
+    assert.deepEqual(yield* newAuditRows(), [
+      { kind: "config-updated", actorKind: "user", actorThreadId: null },
+      { kind: "proposal-resolved", actorKind: "user", actorThreadId: null },
+    ]);
+  }).pipe(Effect.provide(harness.layer));
+});
+
+const runProposeCreateTool = (
+  service: ProjectAgentService["Service"],
+  callerThreadId: string,
+  args: Record<string, unknown>,
+) => {
+  const tool = makeProjectAgentTools({ projectAgent: service }).find(
+    (entry) => entry.definition.name === "synara_hub_propose_create",
+  )!;
+  return tool.handler(args, { callerThreadId } as unknown as ToolContext).pipe(
+    Effect.map((result) => ({
+      isError: result.isError === true,
+      text: (result.content[0] as { text: string }).text,
+    })),
+  );
+};
+
+it.effect("propose_create creates a pending proposal and no project", () => {
+  const harness = makeTestLayer();
+  return Effect.gen(function* () {
+    const service = yield* ProjectAgentService;
+    const config = (yield* configureTestGroup(service, "req-propose-create")).config!;
+    const projectCreatesBefore = harness.dispatched.filter(
+      (command) => command.type === "project.create",
+    ).length;
+    const result = yield* runProposeCreateTool(service, config.coordinatorThreadId, {
+      requestId: "propose-create-1",
+      spec: { name: "Research Hub", coordinatorTarget: modelSelection },
+    });
+    assert.equal(result.isError, false);
+    const body = JSON.parse(result.text) as { proposalId: string; state: string; message: string };
+    assert.equal(body.state, "pending");
+    assert.equal(body.message, "Review the hub proposal card in Synara.");
+    assert.equal(
+      harness.dispatched.filter((command) => command.type === "project.create").length,
+      projectCreatesBefore,
+    );
+
+    // Workers are refused and record nothing.
+    const asWorker = yield* runProposeCreateTool(
+      { ...service, resolvePrincipalForThread: () => Effect.succeed(workerPrincipal()) },
+      "thread-worker",
+      {
+        requestId: "propose-create-worker",
+        spec: { name: "Mine", coordinatorTarget: modelSelection },
+      },
+    );
+    assert.equal(asWorker.isError, true);
+    assert.equal(
+      harness.dispatched.filter((command) => command.type === "project.create").length,
+      projectCreatesBefore,
+    );
+  }).pipe(Effect.provide(harness.layer));
+});
+
+it.effect("propose_create replays by requestId", () => {
+  const harness = makeTestLayer();
+  return Effect.gen(function* () {
+    const service = yield* ProjectAgentService;
+    const config = (yield* configureTestGroup(service, "req-propose-replay")).config!;
+    const args = {
+      requestId: "propose-create-replay",
+      spec: { name: "Replay Hub", coordinatorTarget: modelSelection },
+    };
+    const first = yield* runProposeCreateTool(service, config.coordinatorThreadId, args);
+    const second = yield* runProposeCreateTool(service, config.coordinatorThreadId, args);
+    assert.equal(first.isError, false);
+    assert.equal(
+      (JSON.parse(second.text) as { proposalId: string }).proposalId,
+      (JSON.parse(first.text) as { proposalId: string }).proposalId,
+    );
+    const other = yield* runProposeCreateTool(service, config.coordinatorThreadId, {
+      ...args,
+      requestId: "propose-create-other",
+    });
+    assert.notEqual(
+      (JSON.parse(other.text) as { proposalId: string }).proposalId,
+      (JSON.parse(first.text) as { proposalId: string }).proposalId,
+    );
+    // A replay re-posts the card row under the same deterministic activity id.
+    const proposalRows = new Set(
+      harness.dispatched.flatMap((command) =>
+        command.type === "thread.activity.append" &&
+        command.activity.kind === "hub.proposal.created"
+          ? [command.activity.id]
+          : [],
+      ),
+    );
+    assert.equal(proposalRows.size, 2);
+  }).pipe(Effect.provide(harness.layer));
+});
+
+const proposeCoordinatorTarget = (
+  service: ProjectAgentService["Service"],
+  coordinatorThreadId: ThreadId,
+  expectedRevision: number,
+  requestId: string,
+  coordinatorTarget: ModelSelection,
+) =>
+  service.proposeHubChange(
+    {
+      kind: "update",
+      requestId,
+      projectId: groupId,
+      patch: { coordinatorTarget, expectedRevision },
+    },
+    coordinatorPrincipal(coordinatorThreadId),
+  );
+
+it.effect("accepted coordinator model proposal rebinds with transcript carry", () => {
+  const harness = makeTestLayer();
+  return Effect.gen(function* () {
+    const service = yield* ProjectAgentService;
+    const repository = yield* ProjectAgentRepository;
+    const config = (yield* configureTestGroup(service, "req-proposal-model")).config!;
+    const nextModel = {
+      provider: "claudeAgent" as const,
+      instanceId: "claudeAgent",
+      model: "claude-sonnet-4-6",
+    };
+    const { appliedFields, proposal } = yield* proposeCoordinatorTarget(
+      service,
+      config.coordinatorThreadId,
+      config.revision,
+      "p-model",
+      nextModel,
+    );
+    // A coordinator cannot switch its own model directly: it waits for the owner.
+    assert.deepEqual(appliedFields, []);
+    assert.equal(proposal?.state, "pending");
+    assert.equal(
+      harness.dispatched.some(
+        (command) => command.type === "thread.meta.update" && command.modelSelection !== undefined,
+      ),
+      false,
+    );
+    harness.dispatched.length = 0;
+    harness.runNowCalls.length = 0;
+    harness.automationUpdates.length = 0;
+
+    const resolved = yield* service.resolveHubProposal(
+      { proposalId: proposal!.proposalId, resolution: "accepted" },
+      { kind: "user" },
+    );
+
+    assert.equal(resolved.state, "applied");
+    assert.deepEqual(
+      Option.getOrThrow(yield* repository.getConfig(groupId)).coordinatorModelSelection,
+      nextModel,
+    );
+    // Same block as a Settings save: the stored thread selection is the rebind
+    // signal ProviderCommandReactor turns into a restart with the prior
+    // transcript; no thread.session.stop, which would drop that bootstrap.
+    const metaUpdate = harness.dispatched.find(
+      (command) => command.type === "thread.meta.update" && command.modelSelection !== undefined,
+    );
+    if (metaUpdate?.type !== "thread.meta.update") {
+      assert.fail("expected a thread.meta.update dispatch");
+    }
+    assert.equal(metaUpdate.threadId, config.coordinatorThreadId);
+    assert.deepEqual(metaUpdate.modelSelection, nextModel);
+    assert.equal(
+      harness.dispatched.some((command) => command.type === "thread.session.stop"),
+      false,
+    );
+    assert.deepEqual(harness.automationUpdates, [
+      { id: "automation-1", modelSelection: nextModel },
+    ]);
+    assert.deepEqual(harness.runNowCalls, ["automation-1"]);
+  }).pipe(Effect.provide(harness.layer));
+});
+
+it.effect("disabled provider proposal fails and keeps the old model", () => {
+  const harness = makeTestLayer({ disabledProviders: ["claudeAgent"] });
+  return Effect.gen(function* () {
+    const service = yield* ProjectAgentService;
+    const repository = yield* ProjectAgentRepository;
+    const config = (yield* configureTestGroup(service, "req-proposal-model-off")).config!;
+    const { proposal } = yield* proposeCoordinatorTarget(
+      service,
+      config.coordinatorThreadId,
+      config.revision,
+      "p-model-off",
+      { provider: "claudeAgent" as const, model: "claude-sonnet-4-6" },
+    );
+    harness.dispatched.length = 0;
+    harness.runNowCalls.length = 0;
+    harness.automationUpdates.length = 0;
+
+    const resolved = yield* service.resolveHubProposal(
+      { proposalId: proposal!.proposalId, resolution: "accepted" },
+      { kind: "user" },
+    );
+
+    assert.equal(resolved.state, "failed");
+    assert.match(resolved.failure ?? "", /disabled in Settings > Providers/);
+    const stored = Option.getOrThrow(yield* repository.getConfig(groupId));
+    assert.deepEqual(stored.coordinatorModelSelection, modelSelection);
+    assert.equal(stored.revision, config.revision);
+    assert.equal(
+      harness.dispatched.some((command) => command.type === "thread.meta.update"),
+      false,
+    );
+    assert.deepEqual(harness.automationUpdates, []);
+    assert.deepEqual(harness.runNowCalls, []);
+  }).pipe(Effect.provide(harness.layer));
+});
+
 it.effect("forbids configuring an ordinary project", () => {
   const harness = makeTestLayer();
   return Effect.gen(function* () {
@@ -1288,6 +1722,81 @@ it.effect("scopes memory writes to MEMORY.md and per-thread files", () => {
       ),
     );
     assert.equal(instructions._tag, "Failure");
+  }).pipe(Effect.provide(harness.layer));
+});
+
+it.effect("an accepted move proposal moves the thread once", () => {
+  const harness = makeTestLayer();
+  return Effect.gen(function* () {
+    const service = yield* ProjectAgentService;
+    const repository = yield* ProjectAgentRepository;
+    const target = (yield* configureTestGroup(service, "req-pmove-a")).config!;
+    const source = (yield* configureTestGroup(service, "req-pmove-b", { projectId: groupId2 }))
+      .config!;
+    const proposer = {
+      kind: "coordinator",
+      threadId: source.coordinatorThreadId,
+      projectId: groupId2,
+    } as const;
+    const move = { kind: "thread", threadId: foreignThreadId, toProjectId: groupId } as const;
+
+    // Workers never propose, and a coordinator only moves work out of its own hub.
+    const byWorker = yield* Effect.exit(
+      service.proposeHubChange(
+        { kind: "move", requestId: "pm-worker", move },
+        workerPrincipal(undefined, groupId2),
+      ),
+    );
+    assert.equal(byWorker._tag, "Failure");
+    const foreignWork = yield* Effect.exit(
+      service.proposeHubChange(
+        {
+          kind: "move",
+          requestId: "pm-foreign",
+          move: {
+            kind: "work-item",
+            workItemId: "work-1",
+            fromProjectId: groupId,
+            toProjectId: groupId2,
+          },
+        },
+        proposer,
+      ),
+    );
+    assert.equal(foreignWork._tag, "Failure");
+
+    const proposed = yield* service.proposeHubChange(
+      { kind: "move", requestId: "pm-1", move },
+      proposer,
+    );
+    assert.deepEqual(proposed.appliedFields, []);
+    const proposal = proposed.proposal!;
+    assert.equal(proposal.state, "pending");
+    assert.equal(proposal.targetProjectId, groupId);
+    assert.equal(proposal.callerThreadId, source.coordinatorThreadId);
+    // Nothing moves before the owner accepts.
+    assert.deepEqual(Option.getOrThrow(yield* repository.getConfig(groupId)).linkedProjectIds, []);
+
+    harness.dispatched.length = 0;
+    const pickups = () =>
+      harness.dispatched.filter(
+        (command) =>
+          command.type === "thread.turn.start" && command.threadId === target.coordinatorThreadId,
+      );
+    const first = yield* service.resolveHubProposal(
+      { proposalId: proposal.proposalId, resolution: "accepted" },
+      { kind: "user" },
+    );
+    const second = yield* service.resolveHubProposal(
+      { proposalId: proposal.proposalId, resolution: "accepted" },
+      { kind: "user" },
+    );
+    assert.equal(first.state, "applied");
+    assert.equal(second.state, "applied");
+    assert.deepEqual(Option.getOrThrow(yield* repository.getConfig(groupId)).linkedProjectIds, [
+      ordinaryId,
+    ]);
+    assert.equal(pickups().length, 1);
   }).pipe(Effect.provide(harness.layer));
 });
 
@@ -2323,6 +2832,127 @@ it.effect("adopts the run behind a young claim instead of double-dispatching", (
     const stillFrozen = yield* repository.getCursor(groupId);
     assert.equal(stillFrozen.coordinatorBusy, true);
     assert.equal(stillFrozen.frozenToInboxId, "inbox-claim-2");
+  }).pipe(Effect.provide(harness.layer));
+});
+
+it.effect("a crashed wake claim is reclaimed on boot", () => {
+  const harness = makeTestLayer();
+  return Effect.gen(function* () {
+    const service = yield* ProjectAgentService;
+    const repository = yield* ProjectAgentRepository;
+    yield* configureTestGroup(service, "req-bootclaim-setup");
+    yield* seedInbox(repository, "inbox-boot-1", "boot-1", "2026-09-20T00:03:00.000Z");
+    const receiptId = wakeReceiptRequestId({
+      projectId: groupId,
+      fromInboxId: "inbox-boot-1",
+      toInboxId: "inbox-boot-1",
+    });
+    // A previous process claimed the range and crashed before runNow. The
+    // claim is young, but its boot is gone: waiting out the TTL would leave
+    // the coordinator stuck, so the boot reconcile re-dispatches at once.
+    const claimedAt = new Date().toISOString();
+    yield* repository.saveReceipt({
+      requestId: `${receiptId}:claim`,
+      projectId: groupId,
+      operation: "wake-claim",
+      resultJson: JSON.stringify({ claimedAt }),
+      createdAt: claimedAt,
+      bootId: "crashed-boot",
+    });
+    // An older run belongs to an earlier wake, not to this claim.
+    harness.automationRuns.push({ id: "run-older", createdAt: "2026-09-20T00:00:00.000Z" });
+    yield* repository.saveCursor({
+      projectId: groupId,
+      processedThroughInboxId: null,
+      processedThroughCreatedAt: null,
+      frozenFromInboxId: "inbox-boot-1",
+      frozenToInboxId: "inbox-boot-1",
+      coordinatorBusy: true,
+      coordinatorBusySince: "2026-09-20T00:03:01.000Z",
+      updatedAt: "2026-09-20T00:03:01.000Z",
+    });
+    yield* service.reconcilePendingWakes();
+    assert.equal(harness.runNowCalls.length, 1);
+    const cursor = yield* repository.getCursor(groupId);
+    assert.equal(cursor.coordinatorBusy, false);
+    assert.equal(cursor.processedThroughInboxId, "inbox-boot-1");
+
+    // A crashed claim whose run did start is adopted, not dispatched twice.
+    yield* seedInbox(repository, "inbox-boot-2", "boot-2", "2026-09-20T00:04:00.000Z");
+    const adoptedReceiptId = wakeReceiptRequestId({
+      projectId: groupId,
+      fromInboxId: "inbox-boot-2",
+      toInboxId: "inbox-boot-2",
+    });
+    yield* repository.saveReceipt({
+      requestId: `${adoptedReceiptId}:claim`,
+      projectId: groupId,
+      operation: "wake-claim",
+      resultJson: JSON.stringify({ claimedAt }),
+      createdAt: claimedAt,
+      bootId: "crashed-boot",
+    });
+    harness.automationRuns.unshift({ id: "run-from-crash", createdAt: new Date().toISOString() });
+    yield* repository.saveCursor({
+      projectId: groupId,
+      processedThroughInboxId: "inbox-boot-1",
+      processedThroughCreatedAt: "2026-09-20T00:03:00.000Z",
+      frozenFromInboxId: "inbox-boot-2",
+      frozenToInboxId: "inbox-boot-2",
+      coordinatorBusy: true,
+      coordinatorBusySince: "2026-09-20T00:04:01.000Z",
+      updatedAt: "2026-09-20T00:04:01.000Z",
+    });
+    yield* service.reconcilePendingWakes();
+    assert.equal(harness.runNowCalls.length, 1);
+    const adopted = yield* repository.getReceipt({
+      requestId: adoptedReceiptId,
+      projectId: groupId,
+    });
+    assert.equal(Option.isSome(adopted), true);
+    if (Option.isSome(adopted)) {
+      assert.equal(JSON.parse(adopted.value.resultJson).runId, "run-from-crash");
+    }
+  }).pipe(Effect.provide(harness.layer));
+});
+
+it.effect("a stale running coordinator turn does not block wakes forever", () => {
+  const harness = makeTestLayer();
+  return Effect.gen(function* () {
+    const service = yield* ProjectAgentService;
+    const repository = yield* ProjectAgentRepository;
+    yield* configureTestGroup(service, "req-staleturn-setup");
+    const config = yield* repository.getConfig(groupId);
+    assert.equal(Option.isSome(config), true);
+    if (Option.isNone(config)) return;
+    const setRunningSince = (startedAt: string) => {
+      harness.threadShells[config.value.coordinatorThreadId] = {
+        projectId: groupId,
+        title: "Alpha Coordinator",
+        session: { status: "running", updatedAt: now, lastError: null },
+        latestTurn: { state: "running", startedAt },
+      };
+    };
+    // A fresh running turn is live work: the wake waits.
+    setRunningSince(new Date().toISOString());
+    yield* seedInbox(repository, "inbox-stale-1", "stale-1", "2026-09-20T00:03:00.000Z");
+    yield* service.processPendingWakes(groupId);
+    assert.equal(harness.runNowCalls.length, 0);
+    // A turn left "running" by a crash hours ago no longer holds the gate.
+    setRunningSince("1970-01-01T00:00:00.000Z");
+    yield* service.processPendingWakes(groupId);
+    assert.equal(harness.runNowCalls.length, 1);
+    const receiptId = wakeReceiptRequestId({
+      projectId: groupId,
+      fromInboxId: "inbox-stale-1",
+      toInboxId: "inbox-stale-1",
+    });
+    // The fresh claim records this process's boot.
+    const claim = yield* repository.getReceipt({
+      requestId: `${receiptId}:claim`,
+      projectId: groupId,
+    });
+    assert.equal(Option.isSome(claim) && claim.value.bootId, PROJECT_AGENT_BOOT_ID);
   }).pipe(Effect.provide(harness.layer));
 });
 
@@ -4688,6 +5318,193 @@ it.effect("rolls up one created worker only after its unstarted Hub peers fail o
   }).pipe(Effect.provide(harness.layer));
 });
 
+it.effect("roll-up does not wait for a worker blocked on approval past the deadline", () => {
+  const harness = makeTestLayer();
+  return Effect.gen(function* () {
+    const service = yield* ProjectAgentService;
+    const workRepository = yield* HubWorkRepository;
+    const overview = yield* configureTestGroup(service, "req-hub-partial-setup");
+    const coordinatorThreadId = overview.config!.coordinatorThreadId;
+    const doneThread = ThreadId.makeUnsafe("thread-hub-partial-done");
+    const blockedThread = ThreadId.makeUnsafe("thread-hub-partial-blocked");
+    yield* service.recordManagedWorkerThreads({
+      requestId: "req-hub-partial-record",
+      batchId: "hub-work-batch:partial-request",
+      callerThreadId: coordinatorThreadId,
+      threadIds: [doneThread, blockedThread],
+      titles: ["Alpha", "Beta"],
+    });
+    const makeWork = (id: string, index: number, workerThreadId: ThreadId): HubWorkRecord => ({
+      id,
+      projectId: groupId,
+      targetProjectId: groupId,
+      sourceThreadId: coordinatorThreadId,
+      sourceMessageId: null,
+      title: id,
+      workerThreadId,
+      state: "working",
+      queueReason: null,
+      resultSummary: null,
+      progress: null,
+      requestId: "partial-request",
+      scopeKey: "partial-scope",
+      fingerprint: "partial-plan",
+      taskIndex: index,
+      creationSpec: { prompt: id, target: modelSelection },
+      sourceMessages: [],
+      slotHeld: true,
+      admittedAt: null,
+      admissionCommandId: null,
+      admissionMessageId: null,
+      admissionPreviousState: null,
+      admissionPreviousSlotHeld: false,
+      revision: 0,
+      createdAt: now,
+      updatedAt: now,
+    });
+    yield* workRepository.submit({
+      projectId: groupId,
+      requestId: "partial-request",
+      scopeKey: "partial-scope",
+      fingerprint: "partial-plan",
+      records: [
+        makeWork("hub-partial-done", 0, doneThread),
+        makeWork("hub-partial-blocked", 1, blockedThread),
+      ],
+    });
+    // TestClock starts at the unix epoch: Beta has waited on an approval
+    // since then; Alpha finished a minute later.
+    harness.threadShells[doneThread] = {
+      projectId: groupId,
+      title: "Alpha",
+      session: { status: "ready", updatedAt: "1970-01-01T00:01:00.000Z", lastError: null },
+      latestTurn: { state: "completed", startedAt: "1970-01-01T00:00:00.000Z" },
+    };
+    harness.threadShells[blockedThread] = {
+      projectId: groupId,
+      title: "Beta",
+      session: { status: "ready", updatedAt: "1970-01-01T00:00:00.000Z", lastError: null },
+      latestTurn: { state: "running", startedAt: "1970-01-01T00:00:00.000Z" },
+      hasPendingApprovals: true,
+    };
+    yield* service.ingestSettledThreadEvent({
+      threadId: blockedThread,
+      sourceEventId: "hub-partial-blocked-wait",
+      eventType: "approval.requested",
+      createdAt: "1970-01-01T00:00:00.000Z",
+    });
+    yield* service.ingestSettledThreadEvent({
+      threadId: doneThread,
+      sourceEventId: "hub-partial-done",
+      eventType: "thread.turn-diff-completed",
+      createdAt: "1970-01-01T00:01:00.000Z",
+    });
+    const rollups = () => activityRows(harness, "synara.workers.settled");
+    // Inside the deadline the blocked worker still holds the roll-up.
+    yield* TestClock.adjust("10 minutes");
+    yield* service.inspectWorkerHealth();
+    assert.equal(rollups().length, 0);
+
+    // Past the deadline the partial roll-up goes out without waiting.
+    yield* TestClock.adjust("21 minutes");
+    yield* service.inspectWorkerHealth();
+    assert.equal(rollups().length, 1);
+    const partial = rollups()[0]!;
+    if (partial.type === "thread.activity.append") {
+      assert.equal(
+        partial.activity.summary,
+        "1 of 2 threads are done, 1 needs the user: Beta ⚠ needs the user (waiting for approval), Alpha ✓ — no result filed",
+      );
+      assert.equal(partial.threadId, coordinatorThreadId);
+    }
+    // Later health passes in the same state post nothing new.
+    yield* service.inspectWorkerHealth();
+    assert.equal(rollups().length, 1);
+
+    // Once the blocked worker really finishes, the final roll-up still posts.
+    yield* service.ingestSettledThreadEvent({
+      threadId: blockedThread,
+      sourceEventId: "hub-partial-blocked-done",
+      eventType: "thread.turn-diff-completed",
+      createdAt: "1970-01-01T00:32:00.000Z",
+    });
+    assert.equal(rollups().length, 2);
+    const final = rollups()[1]!;
+    if (final.type === "thread.activity.append") {
+      assert.equal(
+        final.activity.summary,
+        "All 2 threads finished: Beta ✓ — no result filed, Alpha ✓ — no result filed",
+      );
+    }
+  }).pipe(Effect.provide(Layer.merge(harness.layer, TestClock.layer())));
+});
+
+it.effect("a queued Hub task start records one coordinator inbox wake per work item", () => {
+  const harness = makeTestLayer();
+  return Effect.gen(function* () {
+    const service = yield* ProjectAgentService;
+    const repository = yield* ProjectAgentRepository;
+    const workRepository = yield* HubWorkRepository;
+    const overview = yield* configureTestGroup(service, "req-hub-start-setup");
+    const coordinatorThreadId = overview.config!.coordinatorThreadId;
+    yield* workRepository.submit({
+      projectId: groupId,
+      requestId: "start-request",
+      scopeKey: "start-scope",
+      fingerprint: "start-plan",
+      records: [
+        {
+          id: "hub-start-b",
+          projectId: groupId,
+          targetProjectId: groupId,
+          sourceThreadId: coordinatorThreadId,
+          sourceMessageId: null,
+          title: "Beta",
+          workerThreadId: null,
+          state: "starting",
+          queueReason: null,
+          resultSummary: null,
+          progress: null,
+          requestId: "start-request",
+          scopeKey: "start-scope",
+          fingerprint: "start-plan",
+          taskIndex: 0,
+          creationSpec: { prompt: "Beta", target: modelSelection },
+          sourceMessages: [],
+          slotHeld: true,
+          admittedAt: now,
+          admissionCommandId: null,
+          admissionMessageId: null,
+          admissionPreviousState: null,
+          admissionPreviousSlotHeld: false,
+          revision: 0,
+          createdAt: now,
+          updatedAt: now,
+        },
+      ],
+    });
+    harness.dispatched.length = 0;
+    harness.runNowCalls.length = 0;
+    yield* service.notifyQueuedWorkStarted!({ projectId: groupId, workItemId: "hub-start-b" });
+    yield* service.notifyQueuedWorkStarted!({ projectId: groupId, workItemId: "hub-start-b" });
+    const rows = (yield* repository.listInboxAfter({ projectId: groupId, limit: 50 })).filter(
+      (row) => row.eventType === "hub.work-started",
+    );
+    assert.deepEqual(
+      rows.map((row) => [row.sourceEventId, row.eligibleWake, row.sourceThreadId]),
+      [["hub-work-started:hub-start-b", true, coordinatorThreadId]],
+    );
+    const started = activityRows(harness, "synara.hub.work-started");
+    assert.equal(started.length, 1);
+    const row = started[0]!;
+    if (row.type === "thread.activity.append") {
+      assert.equal(row.threadId, coordinatorThreadId);
+      assert.equal(row.activity.summary, "▶ Beta started: a Hub worker slot freed up");
+    }
+    assert.deepEqual(harness.runNowCalls, ["automation-1"]);
+  }).pipe(Effect.provide(harness.layer));
+});
+
 it.effect("flags quiet and overdue workers once per episode", () => {
   const harness = makeTestLayer();
   return Effect.gen(function* () {
@@ -6261,6 +7078,115 @@ it.effect("does not report a settlement after both real monitor CAS writes lose"
       assert.equal(activityRows(harness, "synara.worker.settled").length, 0);
     } finally {
       competing.mockRestore();
+    }
+  }).pipe(Effect.provide(harness.layer));
+});
+
+// HUB-62: a completion whose delivery always fails is quarantined after a
+// bounded number of attempts instead of blocking the Hub inbox forever.
+const seedNonGitCompletion = (repository: RepositoryService, threadId: ThreadId, id: string) =>
+  seedInbox(
+    repository,
+    `inbox-${id}`,
+    `worker-non-git-completed:${id}`,
+    "2026-09-20T02:00:00.000Z",
+    {
+      sourceThreadId: threadId,
+      eventType: "worker.completed",
+    },
+  );
+
+const deliveryAttempts = (inboxId: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ readonly attempts: number }>`
+      SELECT delivery_attempts AS attempts FROM project_agent_event_inbox WHERE inbox_id = ${inboxId}
+    `;
+    return rows[0]?.attempts ?? -1;
+  });
+
+it.effect("a permanently failing hub completion does not block later wakes", () => {
+  const harness = makeTestLayer();
+  return Effect.gen(function* () {
+    const service = yield* ProjectAgentService;
+    const repository = yield* ProjectAgentRepository;
+    const overview = yield* configureTestGroup(service, "req-quarantine-setup");
+    const workerId = ThreadId.makeUnsafe("quarantine-worker");
+    yield* service.recordManagedWorkerThreads({
+      requestId: "quarantine-worker",
+      callerThreadId: overview.config!.coordinatorThreadId,
+      threadIds: [workerId],
+      titles: ["Broken worker"],
+    });
+    yield* seedNonGitCompletion(repository, workerId, "broken");
+    // A corrupt admission receipt fails every delivery attempt.
+    yield* repository.saveReceipt({
+      requestId: "worker-non-git-completed:broken",
+      projectId: groupId,
+      operation: "worker-completion",
+      resultJson: "{not json",
+      createdAt: now,
+    });
+    yield* seedInbox(repository, "inbox-after", "after", "2026-09-20T02:00:01.000Z");
+    harness.runNowCalls.length = 0;
+    harness.dispatched.length = 0;
+    for (let i = 1; i < HUB_DELIVERY_QUARANTINE_ATTEMPTS; i += 1) {
+      yield* service.processPendingWakes(groupId);
+      assert.equal(yield* deliveryAttempts("inbox-broken"), i);
+      assert.equal(harness.runNowCalls.length, 0);
+    }
+    yield* service.processPendingWakes(groupId);
+    assert.equal(harness.runNowCalls.length, 1);
+    const cursor = yield* repository.getCursor(groupId);
+    assert.equal(cursor.processedThroughInboxId, "inbox-after");
+    const notices = activityRows(harness, "synara.worker.stuck");
+    assert.equal(notices.length, 1);
+    const notice = notices[0];
+    assert.ok(notice?.type === "thread.activity.append");
+    assert.equal(notice.threadId, overview.config!.coordinatorThreadId);
+    assert.match(notice.activity.summary, /Broken worker completion could not be delivered/);
+    // Quarantined rows are skipped from then on: no more attempts, no new notice.
+    yield* seedInbox(repository, "inbox-later", "later", "2026-09-20T02:00:02.000Z");
+    yield* service.processPendingWakes(groupId);
+    assert.equal(yield* deliveryAttempts("inbox-broken"), HUB_DELIVERY_QUARANTINE_ATTEMPTS);
+    assert.equal(activityRows(harness, "synara.worker.stuck").length, 1);
+  }).pipe(Effect.provide(harness.layer));
+});
+
+it.effect("a transient failure retries the same row", () => {
+  const harness = makeTestLayer();
+  return Effect.gen(function* () {
+    const service = yield* ProjectAgentService;
+    const repository = yield* ProjectAgentRepository;
+    yield* configureTestGroup(service, "req-transient-setup");
+    yield* seedNonGitCompletion(repository, groupMemberThreadId, "flaky");
+    yield* seedInbox(repository, "inbox-flaky-after", "flaky-after", "2026-09-20T02:00:01.000Z");
+    const getReceipt = repository.getReceipt;
+    const requested: string[] = [];
+    let failures = 1;
+    const fault = vi.spyOn(repository, "getReceipt").mockImplementation((input) => {
+      requested.push(input.requestId);
+      return failures-- > 0
+        ? Effect.fail(new PersistenceSqlError({ operation: "fixture", detail: "busy" }))
+        : getReceipt(input);
+    });
+    try {
+      harness.runNowCalls.length = 0;
+      yield* service.processPendingWakes(groupId);
+      assert.equal(harness.runNowCalls.length, 0);
+      assert.equal(yield* deliveryAttempts("inbox-flaky"), 1);
+      assert.equal((yield* repository.getCursor(groupId)).processedThroughInboxId, null);
+      requested.length = 0;
+      yield* service.processPendingWakes(groupId);
+      assert.equal(requested[0], "worker-non-git-completed:flaky:delivered");
+      assert.equal(harness.runNowCalls.length, 1);
+      assert.equal(
+        (yield* repository.getCursor(groupId)).processedThroughInboxId,
+        "inbox-flaky-after",
+      );
+      assert.equal(activityRows(harness, "synara.worker.stuck").length, 0);
+    } finally {
+      fault.mockRestore();
     }
   }).pipe(Effect.provide(harness.layer));
 });

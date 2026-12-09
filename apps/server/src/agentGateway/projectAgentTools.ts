@@ -1,6 +1,9 @@
 import { randomUUID } from "node:crypto";
 
 import {
+  HubConfigPatch,
+  HubMoveRequest,
+  HubSpec,
   ProjectAgentForgetInput,
   ProjectAgentGetOverviewInput,
   ProjectAgentLibraryAddInput,
@@ -11,7 +14,9 @@ import {
   ProjectAgentReadDocumentInput,
   ProjectAgentRememberInput,
   ProjectAgentReportResultInput,
+  ProjectAgentRequestId,
   ProjectAgentWriteDocumentInput,
+  ProjectId,
   ThreadId,
 } from "@synara/contracts";
 import { Effect, Schema } from "effect";
@@ -25,6 +30,19 @@ import {
   WRITE_TOOL_ANNOTATIONS,
   type ToolEntry,
 } from "./toolRuntime.ts";
+
+const HubProposeCreateInput = Schema.Struct({
+  requestId: ProjectAgentRequestId,
+  spec: HubSpec,
+});
+
+// Flat on purpose: the patch fields sit next to requestId and projectId.
+// Unknown keys (a `delete` flag, for one) are refused instead of dropped.
+const HubProposeUpdateInput = Schema.Struct({
+  requestId: ProjectAgentRequestId,
+  projectId: ProjectId,
+  ...HubConfigPatch.fields,
+});
 
 interface ProjectAgentToolDependencies {
   readonly projectAgent: ProjectAgentServiceShape;
@@ -427,6 +445,181 @@ export function makeProjectAgentTools(
       }).pipe(Effect.catch((error) => Effect.succeed(mcpToolResultError(errorText(error))))),
   };
 
+  const hubProposeCreate: ToolEntry = {
+    requiredCapability: "thread:write",
+    requiresActiveTurn: true,
+    definition: {
+      name: "synara_hub_propose_create",
+      description:
+        "Propose a new hub. Nothing is created until the owner accepts the proposal card in Synara. spec: name, coordinatorTarget (model selection), optional goal, instructions, linkedProjectIds, workerDefaults, maxConcurrentWorkers (1-8), autoMemoryEnabled, pickupThreadId. Retrying with the same requestId returns the same proposal. Workers cannot propose hubs.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          requestId: { type: "string" },
+          spec: {
+            type: "object",
+            properties: {
+              name: { type: "string" },
+              goal: { type: "string" },
+              instructions: { type: "string" },
+              linkedProjectIds: { type: "array", items: { type: "string" } },
+              coordinatorTarget: { type: "object" },
+              workerDefaults: { type: "object" },
+              maxConcurrentWorkers: { type: "integer", minimum: 1, maximum: 8 },
+              autoMemoryEnabled: { type: "boolean" },
+              pickupThreadId: { type: "string" },
+            },
+            required: ["name", "coordinatorTarget"],
+          },
+        },
+        required: ["requestId", "spec"],
+      },
+      annotations: { title: "Propose hub", ...WRITE_TOOL_ANNOTATIONS },
+    },
+    handler: (args, context) =>
+      Effect.gen(function* () {
+        const principal = yield* resolvePrincipal(context.callerThreadId);
+        const input = yield* decodeInput(HubProposeCreateInput, args);
+        const result = yield* projectAgent
+          .proposeHubChange(
+            {
+              kind: "create",
+              requestId: input.requestId,
+              spec: input.spec,
+              ...(context.remoteCaller !== undefined ? { remoteCaller: true } : {}),
+            },
+            principal,
+          )
+          .pipe(Effect.mapError((error) => new ToolInputError(error.message)));
+        if (result.proposal === null) {
+          return yield* Effect.fail(
+            new ToolInputError("The hub proposal was not recorded; nothing was created."),
+          );
+        }
+        return mcpToolResultJson({
+          proposalId: result.proposal.proposalId,
+          state: result.proposal.state,
+          message: "Review the hub proposal card in Synara.",
+        });
+      }).pipe(Effect.catch((error) => Effect.succeed(mcpToolResultError(errorText(error))))),
+  };
+
+  const hubProposeUpdate: ToolEntry = {
+    requiredCapability: "thread:write",
+    requiresActiveTurn: true,
+    definition: {
+      name: "synara_hub_propose_update",
+      description:
+        "Change a hub's settings or lifecycle (pause, resume, archive, unarchive). Only name on your own hub applies now; every other field becomes a proposal the owner accepts in Synara. A stale expectedRevision fails without saving: reload the config and retry. Deleting a hub is not supported.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          requestId: { type: "string" },
+          projectId: { type: "string" },
+          expectedRevision: { type: "number" },
+          name: { type: "string" },
+          goal: { type: "string" },
+          instructions: { type: "string" },
+          linkedProjectIds: { type: "array", items: { type: "string" } },
+          coordinatorTarget: { type: "object" },
+          workerDefaults: { type: "object" },
+          maxConcurrentWorkers: { type: "number" },
+          autoMemoryEnabled: { type: "boolean" },
+          lifecycle: { type: "string", enum: ["pause", "resume", "archive", "unarchive"] },
+        },
+        required: ["requestId", "projectId", "expectedRevision"],
+      },
+      annotations: { title: "Propose hub update", ...WRITE_TOOL_ANNOTATIONS },
+    },
+    handler: (args, context) =>
+      Effect.gen(function* () {
+        const principal = yield* resolvePrincipal(context.callerThreadId);
+        const { requestId, projectId, ...patch } = yield* Effect.try({
+          try: () =>
+            Schema.decodeUnknownSync(HubProposeUpdateInput)(args, { onExcessProperty: "error" }),
+          catch: (error) => new ToolInputError(`Invalid tool input: ${errorText(error)}`),
+        });
+        const result = yield* projectAgent
+          .proposeHubChange(
+            {
+              kind: "update",
+              requestId,
+              projectId,
+              patch,
+              callerThreadId: ThreadId.makeUnsafe(context.callerThreadId),
+              remoteCaller: context.remoteCaller !== undefined,
+            },
+            principal,
+          )
+          .pipe(Effect.mapError((error) => new ToolInputError(error.message)));
+        const proposal = result.proposal;
+        return mcpToolResultJson({
+          appliedFields: result.appliedFields,
+          pendingProposalId: proposal?.proposalId ?? null,
+          pendingFields:
+            proposal?.kind === "update"
+              ? Object.keys(proposal.payload).filter((key) => key !== "expectedRevision")
+              : [],
+          ...(proposal ? { state: proposal.state } : {}),
+          message:
+            proposal === null
+              ? "Applied."
+              : "The pending fields wait for the owner. Review the hub proposal card in Synara.",
+        });
+      }).pipe(Effect.catch((error) => Effect.succeed(mcpToolResultError(errorText(error))))),
+  };
+
+  const hubProposeMove: ToolEntry = {
+    requiredCapability: "thread:write",
+    requiresActiveTurn: true,
+    definition: {
+      name: "synara_hub_propose_move",
+      description:
+        'Coordinator only. Propose moving a queued work item out of your hub (kind "work-item": workItemId, fromProjectId, toProjectId) or a thread into another hub (kind "thread": threadId, toProjectId). Nothing moves until the owner accepts the proposal card; running work cannot move. Replaying requestId returns the same proposal.',
+      inputSchema: {
+        type: "object",
+        properties: {
+          requestId: { type: "string" },
+          kind: { type: "string", enum: ["work-item", "thread"] },
+          workItemId: { type: "string" },
+          fromProjectId: { type: "string" },
+          threadId: { type: "string" },
+          toProjectId: { type: "string" },
+        },
+        required: ["requestId", "kind", "toProjectId"],
+      },
+      annotations: { title: "Propose hub move", ...WRITE_TOOL_ANNOTATIONS },
+    },
+    handler: (args, context) =>
+      Effect.gen(function* () {
+        const principal = yield* resolvePrincipal(context.callerThreadId);
+        const { requestId } = yield* decodeInput(
+          Schema.Struct({ requestId: ProjectAgentRequestId }),
+          args,
+        );
+        const move = yield* decodeInput(HubMoveRequest, args);
+        const result = yield* projectAgent
+          .proposeHubChange(
+            {
+              kind: "move",
+              requestId,
+              callerThreadId: ThreadId.makeUnsafe(context.callerThreadId),
+              move,
+            },
+            principal,
+          )
+          .pipe(Effect.mapError((error) => new ToolInputError(error.message)));
+        if (result.proposal === null) {
+          return mcpToolResultError("The move was not turned into a proposal.");
+        }
+        return mcpToolResultJson({
+          proposalId: result.proposal.proposalId,
+          state: result.proposal.state,
+          message: "Review the hub proposal card in Synara.",
+        });
+      }).pipe(Effect.catch((error) => Effect.succeed(mcpToolResultError(errorText(error))))),
+  };
+
   return [
     getOverview,
     listTasks,
@@ -441,5 +634,8 @@ export function makeProjectAgentTools(
     libraryAdd,
     listThreads,
     hubList,
+    hubProposeCreate,
+    hubProposeUpdate,
+    hubProposeMove,
   ];
 }

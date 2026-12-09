@@ -1134,5 +1134,8 @@
   "peerComputerOfflineTranscript": "Este equipo está sin conexión. La conversación se cargará cuando se vuelva a conectar.",
   "remoteFollowUpSendFailed": "No se pudo enviar el mensaje al otro equipo. Revisa la conversación antes de volver a enviarlo.",
   "remoteFollowUpAttachmentsUnsupported": "Todavía no se pueden enviar adjuntos a otro equipo. Quítalos para enviar.",
-  "remoteFollowUpUncertain": "No se pudo confirmar que el otro equipo recibió el mensaje. Pulsa Enviar cuando vuelva a conectarse para comprobarlo; el mensaje no se enviará dos veces."
+  "remoteFollowUpUncertain": "No se pudo confirmar que el otro equipo recibió el mensaje. Pulsa Enviar cuando vuelva a conectarse para comprobarlo; el mensaje no se enviará dos veces.",
+  "coordinationChildBlockedBadge": "Hijo bloqueado",
+  "coordinationChildNeedsApproval": "Hijo bloqueado: {{title}} necesita aprobación",
+  "coordinationChildNeedsAnswer": "Hijo bloqueado: {{title}} necesita una respuesta"
 }

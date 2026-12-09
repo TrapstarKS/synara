@@ -2816,6 +2816,60 @@ it.effect("adds restart continuation table idempotently", () =>
   }).pipe(Effect.provide(NodeSqliteClient.layerMemory())),
 );
 
+it.effect("restores a backup with project agent rows", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    // A pre-M3 backup: the schema and tracker stop at 168 and hold live hub rows from 109.
+    yield* runMigrations({ toMigrationInclusive: 168 });
+    yield* sql`INSERT INTO project_agent_receipts (request_id, project_id, operation, result_json, created_at)
+        VALUES ('r1', 'p1', 'remember', '{"ok":true}', '2026-12-01T00:00:00.000Z'),
+               ('r2', 'p1', 'report', '{"ok":false}', '2026-12-02T00:00:00.000Z')`;
+    yield* sql`INSERT INTO project_agent_event_inbox
+        (inbox_id, project_id, source_thread_id, source_event_id, event_type, task_id, eligible_wake, created_at)
+        VALUES ('i1', 'p1', 't1', 'e1', 'thread.turn-completed', NULL, 1, '2026-12-01T00:00:00.000Z'),
+               ('i2', 'p1', 't2', 'e2', 'thread.turn-completed', 'task-1', 0, '2026-12-02T00:00:00.000Z')`;
+    yield* sql`INSERT INTO project_agent_cursors
+        (project_id, processed_through_inbox_id, frozen_from_inbox_id, frozen_to_inbox_id, coordinator_busy, updated_at)
+        VALUES ('p1', 'i1', NULL, NULL, 0, '2026-12-02T00:00:00.000Z')`;
+    const oldColumns = Effect.all({
+      receipts: sql`SELECT request_id, project_id, operation, result_json, created_at
+          FROM project_agent_receipts ORDER BY request_id`,
+      inbox: sql`SELECT inbox_id, project_id, source_thread_id, source_event_id, event_type, task_id,
+          eligible_wake, created_at FROM project_agent_event_inbox ORDER BY inbox_id`,
+      cursors: sql`SELECT * FROM project_agent_cursors`,
+    });
+    const before = yield* oldColumns;
+
+    // Restored backup starts on the new build: M3 runs once and leaves old values alone.
+    yield* runMigrations();
+    assert.deepStrictEqual(yield* oldColumns, before);
+    assert.deepStrictEqual(
+      yield* sql`SELECT inbox_id, delivery_attempts FROM project_agent_event_inbox ORDER BY inbox_id`,
+      [
+        { inbox_id: "i1", delivery_attempts: 0 },
+        { inbox_id: "i2", delivery_attempts: 0 },
+      ],
+    );
+
+    // Replay after M3 data exists (tracker behind the schema) keeps new and old values.
+    yield* sql`UPDATE project_agent_receipts SET boot_id = 'boot-1' WHERE request_id = 'r1'`;
+    yield* sql`UPDATE project_agent_event_inbox SET delivery_attempts = 3 WHERE inbox_id = 'i2'`;
+    const full = Effect.all({
+      receipts: sql`SELECT * FROM project_agent_receipts ORDER BY request_id`,
+      inbox: sql`SELECT * FROM project_agent_event_inbox ORDER BY inbox_id`,
+      cursors: sql`SELECT * FROM project_agent_cursors`,
+    });
+    const migrated = yield* full;
+    yield* sql`DELETE FROM effect_sql_migrations WHERE migration_id = 169`;
+    yield* runMigrations();
+    assert.deepStrictEqual(yield* full, migrated);
+    assert.deepStrictEqual(
+      (yield* trackerRows(sql)).find((row) => row.migration_id === 169),
+      { migration_id: 169, name: "ProjectAgentDeliveryAttempts" },
+    );
+  }).pipe(Effect.provide(NodeSqliteClient.layerMemory())),
+);
+
 it.effect("restores a pre-restart-continuation backup and replays across an ID gap", () =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;

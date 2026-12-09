@@ -1,4 +1,7 @@
 import type {
+  HubConfigPatch,
+  HubMoveRequest,
+  HubProposal,
   HubSpec,
   ProjectActivity,
   ProjectAgentBackfillInput,
@@ -47,6 +50,9 @@ import type {
   ProjectAgentReadDocumentResult,
   ProjectAgentRefreshDigestInput,
   ProjectAgentReportResultInput,
+  ProjectAgentListProposalsInput,
+  ProjectAgentListProposalsResult,
+  ProjectAgentResolveProposalInput,
   ProjectAgentResolveWorkerInput,
   ProjectAgentResolveWorkerResult,
   ProjectAgentStartGoalInput,
@@ -68,8 +74,31 @@ import type { Effect, Stream } from "effect";
 import type { ProjectAgentServiceError } from "../Errors.ts";
 import type { ProjectAgentPrincipal } from "../principal.ts";
 
+export type ProposeHubChangeInput = {
+  readonly requestId: string;
+  /** The thread the proposal is reported to; defaults to the principal's thread. */
+  readonly callerThreadId?: ThreadId;
+  readonly remoteCaller?: boolean;
+} & (
+  | { readonly kind: "create"; readonly spec: HubSpec }
+  | { readonly kind: "update"; readonly projectId: ProjectId; readonly patch: HubConfigPatch }
+  | { readonly kind: "move"; readonly move: HubMoveRequest }
+);
+
+export interface ProposeHubChangeResult {
+  /** `HubConfigPatch` keys (or "create") applied without approval. */
+  readonly appliedFields: ReadonlyArray<string>;
+  readonly proposal: HubProposal | null;
+}
+
 export interface ProjectAgentServiceShape {
   readonly notifyWorkItemChanged?: (input: {
+    readonly projectId: ProjectId;
+    readonly workItemId: string;
+  }) => Effect.Effect<void, ProjectAgentServiceError>;
+  /** A queued Hub task took a freed worker slot: records one coordinator inbox
+   * event per work item (deduplicated by its id) and wakes the coordinator. */
+  readonly notifyQueuedWorkStarted?: (input: {
     readonly projectId: ProjectId;
     readonly workItemId: string;
   }) => Effect.Effect<void, ProjectAgentServiceError>;
@@ -103,6 +132,25 @@ export interface ProjectAgentServiceShape {
     options: { readonly requestId: string },
     principal: ProjectAgentPrincipal,
   ) => Effect.Effect<ProjectAgentOverview, ProjectAgentServiceError>;
+  /**
+   * An agent's hub change. `classifyHubChange` decides per field: direct fields
+   * apply now as the user, the rest become one durable proposal only the owner
+   * resolves. Replaying `requestId` from the same thread returns the same proposal.
+   */
+  readonly proposeHubChange: (
+    input: ProposeHubChangeInput,
+    principal: ProjectAgentPrincipal,
+  ) => Effect.Effect<ProposeHubChangeResult, ProjectAgentServiceError>;
+  /** Owner only. Resolves a pending proposal once; accepting applies it as the user. */
+  readonly resolveHubProposal: (
+    input: ProjectAgentResolveProposalInput,
+    principal: ProjectAgentPrincipal,
+  ) => Effect.Effect<HubProposal, ProjectAgentServiceError>;
+  /** Owner only. Pending proposals matching every given filter, oldest first. */
+  readonly listHubProposals: (
+    input: ProjectAgentListProposalsInput,
+    principal: ProjectAgentPrincipal,
+  ) => Effect.Effect<ProjectAgentListProposalsResult, ProjectAgentServiceError>;
   readonly unlinkProject: (
     input: ProjectAgentUnlinkProjectInput,
     principal: ProjectAgentPrincipal,

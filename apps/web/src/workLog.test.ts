@@ -2484,6 +2484,26 @@ describe("deriveWorkLogEntries", () => {
     );
   });
 
+  it("keeps hub proposal activities without turn id", () => {
+    const entries = deriveWorkLogEntries(
+      [
+        makeActivity({
+          id: "hub-proposal",
+          kind: "hub.proposal.created",
+          tone: "info",
+          summary: "Change hub: maxConcurrentWorkers",
+          payload: { proposalId: "hub-proposal-1", state: "pending" },
+        }),
+        makeActivity({ id: "newer", turnId: "turn-2", kind: "tool.started", summary: "Working" }),
+      ],
+      TurnId.makeUnsafe("turn-2"),
+      { visibleTurnIds: new Set([TurnId.makeUnsafe("turn-2")]) },
+    );
+    expect(entries.find((entry) => entry.id === "hub-proposal")?.hubProposalId).toBe(
+      "hub-proposal-1",
+    );
+  });
+
   it("exposes a provider-independent Synara thread creation recap", () => {
     const threads = [
       {
@@ -2660,6 +2680,24 @@ describe("deriveWorkLogEntries", () => {
         projectId: null,
       })),
     });
+  });
+
+  it("keeps the Hub queued-start row outside the visible turns", () => {
+    const entries = deriveWorkLogEntries(
+      [
+        makeActivity({
+          id: "hub-work-started",
+          createdAt: "2026-02-23T00:00:08.000Z",
+          kind: "synara.hub.work-started",
+          summary: "▶ Ship docs started: a Hub worker slot freed up",
+          tone: "info",
+          payload: { source: "worker_monitor", eventType: "hub.work-started" },
+        }),
+      ],
+      TurnId.makeUnsafe("turn-1"),
+      { visibleTurnIds: new Set(["turn-other"]) },
+    );
+    expect(entries.map((entry) => entry.id)).toEqual(["hub-work-started"]);
   });
 
   it("omits checkpoint captured and passive rate-limit refresh entries", () => {

@@ -17,7 +17,9 @@ import {
   authorizeDeviceFrameWebSocketUpgrade,
   canManageExternalMcp,
   createMindMemory,
+  listHubProposalsAsOwner,
   peerRouteSession,
+  resolveHubProposalAsOwner,
 } from "./wsRpc";
 
 it("reserves external MCP management for owner sessions", () => {
@@ -72,6 +74,55 @@ it.effect("saves a Mind memory only for the owner, as the user, within the proje
       input,
     ).pipe(Effect.provideService(CurrentWsSessionRole, "owner"), Effect.flip);
     assert.strictEqual(capped.message, "Project memory cap reached (500).");
+  }),
+);
+
+it.effect("resolveProposal applies as the user", () =>
+  Effect.gen(function* () {
+    const applied = {
+      proposalId: "proposal-1",
+      kind: "update",
+      state: "applied",
+      callerThreadId: "coordinator-thread",
+      targetProjectId: "project-1",
+      payload: { expectedRevision: 1, name: "Renamed" },
+      createdAt: "2026-12-09T00:00:00.000Z",
+      resolvedAt: "2026-12-09T00:01:00.000Z",
+    } as never;
+    const resolveHubProposal = vi.fn((_input: unknown, _principal: unknown) =>
+      Effect.succeed(applied),
+    );
+    const listHubProposals = vi.fn((_input: unknown, _principal: unknown) =>
+      Effect.succeed({ proposals: [] }),
+    );
+    const input = { proposalId: "proposal-1" as never, resolution: "accepted" as const };
+
+    for (const role of ["peer", "client"] as const) {
+      const denied = yield* resolveHubProposalAsOwner({ resolveHubProposal }, input).pipe(
+        Effect.provideService(CurrentWsSessionRole, role),
+        Effect.flip,
+      );
+      assert.include(denied.message, "Owner authorization");
+      const deniedList = yield* listHubProposalsAsOwner({ listHubProposals }, {}).pipe(
+        Effect.provideService(CurrentWsSessionRole, role),
+        Effect.flip,
+      );
+      assert.include(deniedList.message, "Owner authorization");
+    }
+    assert.strictEqual(resolveHubProposal.mock.calls.length, 0);
+    assert.strictEqual(listHubProposals.mock.calls.length, 0);
+
+    const resolved = yield* resolveHubProposalAsOwner({ resolveHubProposal }, input).pipe(
+      Effect.provideService(CurrentWsSessionRole, "owner"),
+    );
+    assert.strictEqual(resolved, applied);
+    assert.deepEqual(resolveHubProposal.mock.calls[0], [input, { kind: "user" }]);
+
+    const filter = { projectId: "project-1" as never };
+    yield* listHubProposalsAsOwner({ listHubProposals }, filter).pipe(
+      Effect.provideService(CurrentWsSessionRole, "owner"),
+    );
+    assert.deepEqual(listHubProposals.mock.calls[0], [filter, { kind: "user" }]);
   }),
 );
 

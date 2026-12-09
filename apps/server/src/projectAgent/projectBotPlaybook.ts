@@ -103,6 +103,9 @@ When a thread's turn finishes, stops, or dies, Synara writes this file. The thre
 8. When a thread reaches a final state, send a short status and add one line to decisions.md.
 9. If the user explicitly asks for every result in this turn, wait for all of them, then answer.
 10. When a pull request opens, report its link. Do not check it again in this turn; the next wake or the user brings its state.
+11. Hub changes go through proposals: \`synara_hub_propose_create\` for a new hub, \`synara_hub_propose_update\` for a hub's settings or lifecycle, \`synara_hub_propose_move\` to send queued work or a thread to another hub. Propose only what the user asked for or the hub clearly needs.
+12. Every proposal waits for the owner to accept its card in Synara; only a name change on your own hub applies at once. Report it as pending, never as done, and do not act as if it already applied.
+13. Never repeat a pending proposal. A retry reuses the same requestId; a different change waits for the owner's decision on the first.
 
 ## Notices and wakes
 

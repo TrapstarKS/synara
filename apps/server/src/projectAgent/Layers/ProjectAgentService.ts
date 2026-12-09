@@ -14,6 +14,7 @@ import {
   PROJECT_AGENT_INITIAL_SUMMARY_THREAD_COUNT,
   ProjectActivityId,
   ProjectAgentConfig,
+  ProjectAgentProposalId,
   ProjectDocumentRevisionId,
   ProjectEvidenceId,
   ProjectGoal,
@@ -28,6 +29,9 @@ import {
   ProjectManagedWorker,
   PROVIDER_DISPLAY_NAMES,
   hubWorkItem,
+  type HubConfigPatch,
+  type HubMoveRequest,
+  type HubProposal,
   type OrchestrationCommand,
   type ProjectActivity,
   type ProjectActivityKind,
@@ -48,6 +52,7 @@ import {
 } from "@synara/contracts";
 import { groupThreadStateLabel, resolveGroupThreadState } from "@synara/shared/groupThreadState";
 import { HubWorkRepository } from "../../persistence/Services/HubWorkRepository";
+import { ProjectAgentProposalRepository } from "../../persistence/Services/ProjectAgentProposalRepository";
 import { coordinatorCheckinTurnReport } from "@synara/shared/coordinatorCheckin";
 import { resolveThreadWorkspaceCwd } from "@synara/shared/threadEnvironment";
 import { isOrdinaryProjectRow } from "@synara/shared/projectContainers";
@@ -147,7 +152,18 @@ import {
 import { ProjectionThreadRepository } from "../../persistence/Services/ProjectionThreads.ts";
 import { LibraryError, ProjectAgentServiceError } from "../Errors.ts";
 import { isAllowedGroupCoordinatorCreateTarget } from "../groupCreateAllowlist.ts";
+import {
+  HUB_PROPOSAL_LIMITS,
+  classifyHubChange,
+  describeHubProposal,
+  hubPatchChanges,
+  proposalQuotaError,
+  proposedValuesError,
+  type HubChangeDecision,
+  type HubPatchKey,
+} from "../hubAdminPolicy.ts";
 import { gateProjectAgentServiceForStable, isServerGroupsEnabled } from "../groupsBetaGate.ts";
+import { makeHubWorkService } from "../hubWorkService.ts";
 import { cleanupGroupWorkspaceRoot } from "../../groupWorkspaceScaffold.ts";
 import {
   hashDocumentContent,
@@ -208,6 +224,7 @@ import {
   WORKER_RECOVERY_REDELIVER_DELAY_MS,
   WORKER_STUCK_RUNNING_QUIET_MS,
   WORKER_STUCK_WAITING_MS,
+  isWorkerBlockedPastRollupDeadline,
   WORKER_TOOL_OVERTIME_MS,
   WORKER_WAKE_EVENT_TYPES,
   workerInboxReportPath,
@@ -230,6 +247,14 @@ const WAKE_CLAIM_TTL_MS = 10 * 60_000;
 // (or awaiting approvals) is live work, not a crash: recovery must not
 // re-dispatch a second continuation on top of it.
 const COORDINATOR_BUSY_LIVE_MS = 15 * 60_000;
+// A coordinator turn still "running" past this age is a crash remnant whose
+// settle the projection never saw; it must not block wakes forever (RC25).
+// ponytail: fixed guess, calibrate against real coordinator turn lengths.
+const COORDINATOR_STALE_TURN_MS = 2 * 60 * 60_000;
+
+// One id per server process. Wake claims record it, so the next boot can tell
+// a claim left by a crashed process from one a live dispatch still holds.
+export const PROJECT_AGENT_BOOT_ID = randomUUID();
 
 // The dispatch claim for a wake range lives on a sibling receipt id —
 // receipts are insert-only, so it is written before runNow and a crash
@@ -240,6 +265,10 @@ const wakeClaimRequestId = (receiptId: string) => `${receiptId}:claim`;
 // index, thread-scoped memories, and user notes are off limits.
 const GROUP_MEMORY_NOTE_PATTERN = /^memory\/\d{4}-\d{2}-\d{2}-[a-z0-9][a-z0-9-]*\.md$/;
 const MEMORY_INDEX_MAX_ENTRIES = 256;
+// HUB-62: a Hub completion that fails this many deliveries is quarantined so
+// it stops blocking every later wake (head-of-queue blocking, D13).
+export const HUB_DELIVERY_QUARANTINE_ATTEMPTS = 5;
+const quarantineReceiptId = (sourceEventId: string) => `${sourceEventId}:quarantined`;
 
 const normalizeMemoryNote = (value: string) =>
   value
@@ -379,6 +408,7 @@ export const makeProjectAgentService = Effect.gen(function* () {
   const repository = yield* ProjectAgentRepository;
   const sql = yield* SqlClient.SqlClient;
   const hubWorkRepository = yield* Effect.serviceOption(HubWorkRepository);
+  const proposalRepository = yield* Effect.serviceOption(ProjectAgentProposalRepository);
   const snapshotQuery = yield* ProjectionSnapshotQuery;
   const projectionThreads = yield* ProjectionThreadRepository;
   const projectionTurns = yield* ProjectionTurnRepository;
@@ -816,9 +846,19 @@ export const makeProjectAgentService = Effect.gen(function* () {
       const peers = input.replayDelivery
         ? batch
         : batch.map((row) => (row.threadId === worker.threadId ? worker : row));
+      const nowMs = yield* Clock.currentTimeMillis;
+      const isHubBatch = worker.batchId.startsWith("hub-work-batch:");
+      const isSettled = (row: ProjectManagedWorker) =>
+        row.settledAt !== null && isTerminalWorkerSettleOutcome(row.settleOutcome);
+      // D4/D14: in a hub batch, a worker blocked on an approval or user input
+      // past the deadline no longer holds the roll-up back — it goes out with
+      // that worker marked "needs the user".
+      const needsUser = (row: ProjectManagedWorker) =>
+        isHubBatch && isWorkerBlockedPastRollupDeadline(row, nowMs);
+      const isRollupReady = (row: ProjectManagedWorker) => isSettled(row) || needsUser(row);
 
       let unstartedWork: ReadonlyArray<{ readonly title: string; readonly state: string }> = [];
-      if (worker.batchId.startsWith("hub-work-batch:")) {
+      if (isHubBatch) {
         if (Option.isNone(hubWorkRepository)) return;
         const anchor = yield* hubWorkRepository.value
           .findByWorker(worker.threadId)
@@ -836,9 +876,7 @@ export const makeProjectAgentService = Effect.gen(function* () {
             if (!record.workerThreadId)
               return record.state !== "failed" && record.state !== "cancelled";
             const peer = peerById.get(record.workerThreadId);
-            return (
-              !peer || peer.settledAt === null || !isTerminalWorkerSettleOutcome(peer.settleOutcome)
-            );
+            return !peer || !isRollupReady(peer);
           })
         )
           return;
@@ -847,12 +885,17 @@ export const makeProjectAgentService = Effect.gen(function* () {
         input.suppressRows !== true &&
         peers.length + unstartedWork.length > 1 &&
         // Waiting on approval/input records a settle row but is not an end
-        // state — the roll-up waits until every worker has really finished.
-        peers.every(
-          (row) => row.settledAt !== null && isTerminalWorkerSettleOutcome(row.settleOutcome),
-        )
+        // state — the roll-up waits until every worker has really finished,
+        // except a hub worker blocked past the deadline (at least one other
+        // worker must have finished for a partial roll-up).
+        peers.every(isRollupReady) &&
+        peers.some(isSettled)
       ) {
-        const signature = peers.map((row) => row.settleOutcome ?? "pending").join("|");
+        // A blocked worker's signature part differs from its later real
+        // outcome, so the final roll-up still posts once it settles.
+        const signature = peers
+          .map((row) => (needsUser(row) ? "needs-user" : (row.settleOutcome ?? "pending")))
+          .join("|");
         const rollupKey = `${worker.batchId}:${signature}`;
         const rollupInserted = yield* repository
           .insertInboxEvent({
@@ -877,16 +920,24 @@ export const makeProjectAgentService = Effect.gen(function* () {
           const prByThread = new Map(
             peerShells.map((peer) => [peer.id, peer.lastKnownPr?.url ?? null]),
           );
-          const threads = peers.map((row) => ({
-            threadId: row.threadId,
-            title: row.title,
-            outcome: row.settleOutcome ?? "failed",
-            result: row.resultSummary,
-            pr:
-              row.threadId === worker.threadId && input.prUrl !== undefined
-                ? prUrl
-                : (prByThread.get(row.threadId) ?? null),
-          }));
+          const threads = peers.map((row) => {
+            const blocked = needsUser(row);
+            return {
+              threadId: row.threadId,
+              title: row.title,
+              outcome: blocked
+                ? row.settleOutcome === "waiting-input"
+                  ? ("waiting-input" as const)
+                  : ("waiting-approval" as const)
+                : (row.settleOutcome ?? "failed"),
+              result: row.resultSummary,
+              pr:
+                row.threadId === worker.threadId && input.prUrl !== undefined
+                  ? prUrl
+                  : (prByThread.get(row.threadId) ?? null),
+              ...(blocked ? { needsUser: true } : {}),
+            };
+          });
           const allFinished = threads.every(
             (thread) => thread.outcome === "completed" || thread.outcome === "stopped",
           );
@@ -919,6 +970,7 @@ export const makeProjectAgentService = Effect.gen(function* () {
   // so a restart mid-episode resumes the same step.
   const inspectManagedWorkerHealth = (input: {
     readonly worker: ProjectManagedWorker;
+    readonly coordinatorThreadId: ThreadId;
     readonly shell: Option.Option<OrchestrationThreadShell>;
     /** Thread ids with a live provider session (connecting/ready/running).
      * null when the live listing failed — the disconnect check is skipped. */
@@ -1493,6 +1545,19 @@ export const makeProjectAgentService = Effect.gen(function* () {
       if (updated !== worker) {
         yield* persistWorkerUpdate({ ...updated, updatedAt: nowIso });
       }
+      // A hub worker still blocked past the roll-up deadline: the rest of its
+      // batch may already be done, so post the partial roll-up now instead of
+      // waiting for a settle event that may never come. Deduped per signature.
+      if (
+        updated.batchId.startsWith("hub-work-batch:") &&
+        isWorkerBlockedPastRollupDeadline(updated, nowMs)
+      ) {
+        yield* postWorkerBatchRollup({
+          worker: updated,
+          coordinatorThreadId: input.coordinatorThreadId,
+          createdAt: nowIso,
+        });
+      }
     });
 
   // A digest left "running" by a crash or restart would block refresh forever;
@@ -1970,6 +2035,7 @@ export const makeProjectAgentService = Effect.gen(function* () {
     projectId: ProjectId,
     operation: string,
     result: unknown,
+    bootId?: string,
   ) =>
     repository
       .saveReceipt({
@@ -1978,6 +2044,7 @@ export const makeProjectAgentService = Effect.gen(function* () {
         operation,
         resultJson: JSON.stringify(result),
         createdAt: isoNow(),
+        ...(bootId ? { bootId } : {}),
       })
       .pipe(Effect.mapError(toServiceError("Failed to persist request receipt.")));
 
@@ -1993,6 +2060,12 @@ export const makeProjectAgentService = Effect.gen(function* () {
       if (
         Option.isSome(
           yield* repository.getReceipt({ projectId: event.projectId, requestId: doneId }),
+        ) ||
+        Option.isSome(
+          yield* repository.getReceipt({
+            projectId: event.projectId,
+            requestId: quarantineReceiptId(event.sourceEventId),
+          }),
         )
       )
         return;
@@ -2103,6 +2176,80 @@ export const makeProjectAgentService = Effect.gen(function* () {
         .pipe(Effect.mapError(toServiceError("Failed to finish worker completion delivery.")));
     }).pipe(Effect.mapError(toServiceError("Failed to deliver worker completion.")));
 
+  // A failed delivery keeps its row at the head so the next wake retries the
+  // same row; after HUB_DELIVERY_QUARANTINE_ATTEMPTS failures the row is
+  // quarantined (skipped from then on) and the coordinator gets one notice.
+  // Returns whether the scan may move past the row.
+  const deliverOrQuarantine = (event: ProjectInboxEvent, config: ProjectAgentConfig) =>
+    finishNonGitDelivery(event, config).pipe(
+      Effect.as(true),
+      Effect.catch((error) =>
+        Effect.gen(function* () {
+          const attempts = yield* repository.recordInboxDeliveryFailure({
+            projectId: event.projectId,
+            inboxId: event.id,
+          });
+          if (attempts < HUB_DELIVERY_QUARANTINE_ATTEMPTS) {
+            yield* Effect.logWarning("failed to deliver Hub worker completion", {
+              projectId: event.projectId,
+              inboxId: event.id,
+              attempts,
+              error: String(error),
+            });
+            return false;
+          }
+          yield* storeReceipt(
+            quarantineReceiptId(event.sourceEventId),
+            event.projectId,
+            "worker-completion-quarantined",
+            { inboxId: event.id, attempts },
+          );
+          yield* Effect.logError("quarantined Hub worker completion", {
+            projectId: event.projectId,
+            inboxId: event.id,
+            attempts,
+            error: String(error),
+          });
+          if (config.pausedAt !== null || config.archivedAt !== null) return true;
+          const worker = yield* repository
+            .findManagedWorkerByThread(event.sourceThreadId)
+            .pipe(Effect.catch(() => Effect.succeed(Option.none())));
+          const title = Option.isSome(worker) ? worker.value.title : "A worker";
+          const phrase = `completion could not be delivered after ${attempts} attempts and was set aside; later Hub events continue`;
+          yield* postWorkerMonitorRow({
+            coordinatorThreadId: config.coordinatorThreadId,
+            sourceKey: `quarantine:${event.sourceEventId}`,
+            tone: "error",
+            kind: "synara.worker.stuck",
+            summary: formatWorkerMonitorRow({ title, marker: "\u2717", phrase }),
+            payload: {
+              source: "worker_monitor",
+              eventType: "worker.delivery-quarantined",
+              marker: "\u2717",
+              phrase,
+              thread: {
+                threadId: event.sourceThreadId,
+                title,
+                outcome: "failed",
+                projectId: event.projectId,
+              },
+            },
+            createdAt: isoNow(),
+          });
+          return true;
+        }).pipe(
+          // Without a durable count or quarantine mark the row stays blocking.
+          Effect.catch((countError) =>
+            Effect.logWarning("failed to record Hub delivery failure", {
+              projectId: event.projectId,
+              inboxId: event.id,
+              error: String(countError),
+            }).pipe(Effect.as(false)),
+          ),
+        ),
+      ),
+    );
+
   interface WakeReceiptResult {
     readonly runId?: string;
     readonly claimedAt?: string;
@@ -2138,7 +2285,20 @@ export const makeProjectAgentService = Effect.gen(function* () {
         .pipe(Effect.mapError(toServiceError("Failed to load wake claim.")));
       if (Option.isSome(claim)) {
         const claimAge = Date.now() - Date.parse(claim.value.createdAt);
-        if (claimAge < WAKE_CLAIM_TTL_MS) {
+        const claimBootId = claim.value.bootId ?? null;
+        if (claimBootId !== null && claimBootId !== PROJECT_AGENT_BOOT_ID) {
+          // A claim from an earlier boot is a crash remnant: nothing in this
+          // process is dispatching it. Adopt the run it launched if one is
+          // visible (automation recovery carries it over), else reclaim now.
+          const runs = yield* automationService
+            .listRunsForDefinition({ automationId: input.automationId, limit: 1 })
+            .pipe(Effect.mapError(toServiceError("Failed to list coordinator runs.")));
+          const run = runs[0];
+          if (run !== undefined && Date.parse(run.createdAt) >= Date.parse(claim.value.createdAt)) {
+            yield* storeReceipt(input.receiptId, input.projectId, "wake", { runId: run.id });
+            return { runId: run.id, dispatched: false as const };
+          }
+        } else if (claimAge < WAKE_CLAIM_TTL_MS) {
           // The earlier dispatch claimed this range — adopt the run it
           // launched rather than queueing a duplicate continuation.
           const runs = yield* automationService
@@ -2154,9 +2314,13 @@ export const makeProjectAgentService = Effect.gen(function* () {
           return { runId, dispatched: false as const };
         }
       }
-      yield* storeReceipt(claimId, input.projectId, "wake-claim", {
-        claimedAt: isoNow(),
-      });
+      yield* storeReceipt(
+        claimId,
+        input.projectId,
+        "wake-claim",
+        { claimedAt: isoNow() },
+        PROJECT_AGENT_BOOT_ID,
+      );
       const run = yield* automationService
         .runNow({ automationId: input.automationId })
         .pipe(Effect.mapError(toServiceError("Failed to dispatch coordinator continuation.")));
@@ -2802,7 +2966,210 @@ export const makeProjectAgentService = Effect.gen(function* () {
       return overview;
     });
 
-  const impl: ProjectAgentServiceShape = {
+  // ===== Hub proposals (D-HMCP-2/3) =====
+
+  const requireProposalRepository = Option.isSome(proposalRepository)
+    ? Effect.succeed(proposalRepository.value)
+    : Effect.fail(fail("Hub proposals are unavailable on this host.", "unconfigured"));
+
+  const HUB_CHANGED_MESSAGE = "hub changed since the proposal";
+
+  type HubActivityActor = {
+    readonly actorKind: "user" | "coordinator";
+    readonly actorThreadId: ThreadId | null;
+  };
+  const USER_ACTIVITY_ACTOR: HubActivityActor = { actorKind: "user", actorThreadId: null };
+
+  // Applies a hub patch as the user, reusing configure, writeDocument, the link
+  // helper and the lifecycle methods. Every step derives its own requestId, and
+  // the whole application stores a receipt, so a replay never applies twice.
+  // Returns the config revision after the change. `actor` is who the
+  // config-updated activity names: the coordinator for a direct change, the
+  // user for an accepted proposal.
+  const applyHubPatch = (
+    projectId: ProjectId,
+    patch: HubConfigPatch,
+    requestId: string,
+    actor: HubActivityActor = USER_ACTIVITY_ACTOR,
+  ) =>
+    Effect.gen(function* () {
+      const replayed = yield* replayReceipt(requestId, projectId, (json) =>
+        Number(JSON.parse(json)),
+      );
+      if (replayed !== null) return replayed;
+      const config = yield* requireConfig(projectId);
+      if (config.revision !== patch.expectedRevision) {
+        return yield* Effect.fail(
+          fail("Hub settings changed. Reload the hub config and retry.", "conflict"),
+        );
+      }
+      // A coordinator target goes through configure's coordinatorModelChanged
+      // block, the same rebind-with-transcript path as Settings; with a turn in
+      // flight it takes effect on the next turn. Check the provider before the
+      // rename so a disabled or missing provider fails the proposal with
+      // nothing applied and the old model kept.
+      if (patch.coordinatorTarget !== undefined) {
+        yield* assertCoordinatorProviderUsable(patch.coordinatorTarget.provider);
+      }
+      const user = { kind: "user" } as const;
+      if (patch.name !== undefined) {
+        yield* orchestrationEngine
+          .dispatch({
+            type: "project.meta.update",
+            commandId: CommandId.makeUnsafe(`${requestId}:title`),
+            projectId,
+            title: patch.name,
+            createWorkspaceRootIfMissing: false,
+          })
+          .pipe(Effect.mapError(toServiceError("Failed to rename the hub.")));
+      }
+      if (
+        patch.name !== undefined ||
+        patch.goal !== undefined ||
+        patch.coordinatorTarget !== undefined ||
+        patch.workerDefaults !== undefined ||
+        patch.maxConcurrentWorkers !== undefined ||
+        patch.autoMemoryEnabled !== undefined
+      ) {
+        yield* impl.configure(
+          {
+            requestId: `${requestId}:configure`,
+            projectId,
+            expectedRevision: config.revision,
+            coordinatorModelSelection: patch.coordinatorTarget ?? config.coordinatorModelSelection,
+            ...(patch.name !== undefined ? { coordinatorName: patch.name } : {}),
+            ...(patch.workerDefaults !== undefined ? { workerRouting: patch.workerDefaults } : {}),
+            ...(patch.maxConcurrentWorkers !== undefined
+              ? { limits: { ...config.limits, maxConcurrentWorkers: patch.maxConcurrentWorkers } }
+              : {}),
+            ...(patch.goal !== undefined ? { goal: patch.goal } : {}),
+            ...(patch.autoMemoryEnabled !== undefined
+              ? { autoMemoryEnabled: patch.autoMemoryEnabled }
+              : {}),
+          },
+          user,
+          actor,
+        );
+      }
+      if (patch.instructions !== undefined) {
+        yield* impl.writeDocument(
+          {
+            requestId: `${requestId}:instructions`,
+            projectId,
+            logicalPath: "instructions.md",
+            content: patch.instructions,
+            sources: [],
+            importExternal: false,
+          },
+          user,
+        );
+      }
+      // Adds the listed repositories; unlinking stays a direct user action.
+      for (const linkedProjectId of new Set(patch.linkedProjectIds ?? [])) {
+        yield* linkProjectIntoGroup({
+          requestId: `${requestId}:link:${linkedProjectId}`,
+          projectId,
+          linkedProjectId,
+          ...actor,
+        });
+      }
+      if (patch.lifecycle !== undefined) {
+        const control = { requestId: `${requestId}:${patch.lifecycle}`, projectId };
+        yield* patch.lifecycle === "pause"
+          ? impl.pauseGroup(control, user)
+          : patch.lifecycle === "resume"
+            ? impl.resumeGroup(control, user)
+            : patch.lifecycle === "archive"
+              ? impl.archiveGroup(control, user)
+              : impl.unarchiveGroup(control, user);
+      }
+      const revision = (yield* requireConfig(projectId)).revision;
+      yield* storeReceipt(requestId, projectId, "applyHubPatch", revision);
+      return revision;
+    });
+
+  const pickPatch = (patch: HubConfigPatch, keys: ReadonlyArray<HubPatchKey>, revision: number) =>
+    ({
+      ...Object.fromEntries(keys.map((key) => [key, patch[key]])),
+      expectedRevision: revision,
+    }) as HubConfigPatch;
+
+  // Only the hub's own coordinator proposes a move; the owner still decides.
+  const proposedMoveError = (
+    move: HubMoveRequest,
+    principal: ProjectAgentPrincipal,
+  ): ProjectAgentServiceError | null => {
+    if (principal.kind !== "coordinator") {
+      return fail("Only a hub coordinator can propose a move between hubs.", "forbidden");
+    }
+    if (move.kind === "work-item" && !isCoordinatorPrincipal(principal, move.fromProjectId)) {
+      return fail("A coordinator can only move work out of its own hub.", "forbidden");
+    }
+    const fromProjectId = move.kind === "work-item" ? move.fromProjectId : principal.projectId;
+    if (move.toProjectId === fromProjectId) {
+      return fail("Choose a different hub as the move target.", "invalid");
+    }
+    return null;
+  };
+
+  // Applies an accepted move as the user through the existing move services,
+  // which replay by requestId.
+  const applyHubMove = (move: HubMoveRequest, requestId: string) =>
+    Effect.gen(function* () {
+      const user = { kind: "user" } as const;
+      if (move.kind === "thread") {
+        yield* impl.moveThreadToHub(
+          { requestId, threadId: move.threadId, toProjectId: move.toProjectId },
+          user,
+        );
+        return;
+      }
+      if (Option.isNone(hubWorkRepository)) {
+        return yield* Effect.fail(fail("Hub work is unavailable on this host.", "unconfigured"));
+      }
+      yield* makeHubWorkService({
+        repository: hubWorkRepository.value,
+        projectAgentRepository: repository,
+        projectAgentService: impl,
+        snapshotQuery,
+      }).moveQueuedWorkItem(
+        {
+          workItemId: move.workItemId,
+          fromProjectId: move.fromProjectId,
+          toProjectId: move.toProjectId,
+          requestId,
+        },
+        user,
+      );
+    });
+
+  // A factual row in the caller's thread; the agent's own text is never echoed back.
+  const postProposalRow = (
+    proposal: HubProposal,
+    stage: "created" | "resolved",
+    summary: string,
+    strict: boolean,
+  ) =>
+    postWorkerMonitorRow({
+      coordinatorThreadId: proposal.callerThreadId,
+      sourceKey: `hub-proposal:${proposal.proposalId}:${stage}`,
+      tone: proposal.state === "failed" ? "error" : "info",
+      kind: `hub.proposal.${stage}`,
+      summary,
+      payload: { proposalId: proposal.proposalId, state: proposal.state },
+      createdAt: isoNow(),
+      strict,
+    });
+
+  // `configure` also takes the actor its config-updated activity names; the
+  // public shape keeps the user-only two-argument form.
+  const impl: Omit<ProjectAgentServiceShape, "configure"> & {
+    readonly configure: (
+      input: Parameters<ProjectAgentServiceShape["configure"]>[0],
+      principal: ProjectAgentPrincipal,
+      actor?: HubActivityActor,
+    ) => ReturnType<ProjectAgentServiceShape["configure"]>;
+  } = {
     notifyWorkItemChanged: (input) =>
       Effect.gen(function* () {
         if (Option.isNone(hubWorkRepository)) return;
@@ -2846,6 +3213,58 @@ export const makeProjectAgentService = Effect.gen(function* () {
               });
           }
         }
+      }),
+    notifyQueuedWorkStarted: (input) =>
+      Effect.gen(function* () {
+        if (Option.isNone(hubWorkRepository)) return;
+        const record = yield* hubWorkRepository.value
+          .get(input.workItemId)
+          .pipe(Effect.mapError(toServiceError("Failed to load started hub work.")));
+        if (!record || record.projectId !== input.projectId) return;
+        const config = yield* repository
+          .getConfig(input.projectId)
+          .pipe(Effect.mapError(toServiceError("Failed to load hub coordinator.")));
+        if (Option.isNone(config)) return;
+        const createdAt = isoNow();
+        // One inbox row per work item: a replayed claim or a second notice for
+        // the same task hits the source_event_id conflict and stays silent.
+        const inserted = yield* repository
+          .insertInboxEvent({
+            id: branded.inbox(),
+            projectId: input.projectId,
+            sourceThreadId: config.value.coordinatorThreadId,
+            sourceEventId: `hub-work-started:${record.id}`,
+            eventType: "hub.work-started",
+            taskId: null,
+            eligibleWake: true,
+            createdAt,
+          })
+          .pipe(Effect.mapError(toServiceError("Failed to record started hub work.")));
+        if (!inserted.inserted) return;
+        if (
+          config.value.enabled &&
+          config.value.pausedAt === null &&
+          config.value.archivedAt === null
+        ) {
+          const phrase = "started: a Hub worker slot freed up";
+          yield* postWorkerMonitorRow({
+            coordinatorThreadId: config.value.coordinatorThreadId,
+            sourceKey: `hub-work-started:${record.id}`,
+            tone: "info",
+            kind: "synara.hub.work-started",
+            summary: formatWorkerMonitorRow({ title: record.title, marker: "▶", phrase }),
+            payload: {
+              source: "worker_monitor",
+              eventType: "hub.work-started",
+              marker: "▶",
+              phrase,
+              workItemId: record.id,
+              title: record.title,
+            },
+            createdAt,
+          });
+        }
+        yield* impl.processPendingWakes(input.projectId);
       }),
     getOverview: (input, principal) =>
       requireProjectAccess(principal, input.projectId).pipe(
@@ -3019,7 +3438,7 @@ export const makeProjectAgentService = Effect.gen(function* () {
         ),
       ),
 
-    configure: (input, principal) =>
+    configure: (input, principal, actor = USER_ACTIVITY_ACTOR) =>
       // Serialized per project: two concurrent first configures would otherwise
       // each create an orphan coordinator thread, and a retry after a partial
       // failure must reuse what the first attempt already made.
@@ -3379,8 +3798,7 @@ export const makeProjectAgentService = Effect.gen(function* () {
           yield* appendActivity({
             projectId: input.projectId,
             kind: "config-updated",
-            actorKind: "user",
-            actorThreadId: null,
+            ...actor,
             goalId: null,
             taskId: null,
             source: null,
@@ -3633,6 +4051,331 @@ export const makeProjectAgentService = Effect.gen(function* () {
 
         yield* storeReceipt(requestId, projectId, "createHubFromSpec", overview);
         return overview;
+      }),
+
+    proposeHubChange: (input, principal) =>
+      Effect.gen(function* () {
+        const proposals = yield* requireProposalRepository;
+        const targetProjectId =
+          input.kind === "update"
+            ? input.projectId
+            : input.kind === "move"
+              ? input.move.toProjectId
+              : null;
+        const units =
+          input.kind === "create"
+            ? [{ key: "create" as const, change: { kind: "create" as const } }]
+            : input.kind === "move"
+              ? [{ key: "move" as const, change: { kind: "move" as const } }]
+              : hubPatchChanges(input.patch);
+        if (units.length === 0) {
+          return yield* Effect.fail(fail("The hub change is empty.", "invalid"));
+        }
+        const decided = units.map((unit) => ({
+          key: unit.key,
+          decision: classifyHubChange({
+            principal,
+            targetProjectId,
+            change: unit.change,
+            remoteCaller: input.remoteCaller === true,
+          }) satisfies HubChangeDecision,
+        }));
+        if (decided.some((unit) => unit.decision === "forbidden")) {
+          return yield* Effect.fail(fail("This thread cannot change hub settings.", "forbidden"));
+        }
+        if (input.kind === "move") {
+          const moveError = proposedMoveError(input.move, principal);
+          if (moveError !== null) return yield* Effect.fail(moveError);
+        } else {
+          const valuesError = proposedValuesError(
+            input.kind === "create" ? input.spec : input.patch,
+            serverConfig.groupsWorkspaceRoot,
+          );
+          if (valuesError !== null) return yield* Effect.fail(fail(valuesError, "invalid"));
+        }
+        const directKeys = decided.filter((unit) => unit.decision === "direct").map((u) => u.key);
+        const pendingKeys = decided
+          .filter((unit) => unit.decision === "needs-approval")
+          .map((unit) => unit.key);
+        const callerThreadId =
+          input.callerThreadId ?? (principal.kind === "user" ? undefined : principal.threadId);
+        const requestKey = `${callerThreadId ?? "user"}:${input.requestId}`;
+
+        let baseRevision: number | undefined;
+        if (input.kind === "move") {
+          // classifyHubChange never applies a move directly.
+        } else if (input.kind === "create") {
+          if (directKeys.length > 0) {
+            yield* impl.createHubFromSpec(input.spec, { requestId: input.requestId }, principal);
+            return { appliedFields: ["create"], proposal: null };
+          }
+        } else if (directKeys.length > 0) {
+          const directPatch = pickPatch(
+            input.patch,
+            directKeys as ReadonlyArray<HubPatchKey>,
+            input.patch.expectedRevision,
+          );
+          baseRevision = yield* applyHubPatch(
+            input.projectId,
+            directPatch,
+            `hub-direct:${requestKey}`,
+            principal.kind === "coordinator"
+              ? { actorKind: "coordinator", actorThreadId: principal.threadId }
+              : USER_ACTIVITY_ACTOR,
+          );
+        }
+        if (pendingKeys.length === 0) return { appliedFields: directKeys, proposal: null };
+        if (callerThreadId === undefined) {
+          return yield* Effect.fail(fail("A hub proposal needs a calling thread.", "invalid"));
+        }
+
+        const proposalId = ProjectAgentProposalId.makeUnsafe(
+          `hub-proposal-${createHash("sha256").update(requestKey).digest("hex").slice(0, 32)}`,
+        );
+        const existing = yield* proposals
+          .get(proposalId)
+          .pipe(Effect.mapError(toServiceError("Failed to load the hub proposal.")));
+        if (Option.isNone(existing)) {
+          if (input.kind === "update" && baseRevision === undefined) {
+            const config = yield* requireConfig(input.projectId);
+            if (config.revision !== input.patch.expectedRevision) {
+              return yield* Effect.fail(
+                fail("Hub settings changed. Reload the hub config and retry.", "conflict"),
+              );
+            }
+            baseRevision = config.revision;
+          }
+          yield* proposals
+            .expireStale(isoNow())
+            .pipe(Effect.mapError(toServiceError("Failed to expire hub proposals.")));
+          const [forThread, forHub] = yield* Effect.all([
+            proposals.listPending({ callerThreadId }),
+            targetProjectId === null
+              ? Effect.succeed([])
+              : proposals.listPending({ targetProjectId }),
+          ]).pipe(Effect.mapError(toServiceError("Failed to count pending hub proposals.")));
+          const quotaError = proposalQuotaError({
+            pendingForCallerThread: forThread.length,
+            pendingForHub: forHub.length,
+          });
+          if (quotaError !== null) return yield* Effect.fail(fail(quotaError, "limit"));
+        }
+        const createdAt = isoNow();
+        const common = {
+          proposalId,
+          state: "pending" as const,
+          callerThreadId,
+          createdAt,
+          ...(baseRevision !== undefined ? { baseRevision } : {}),
+        };
+        const { proposal, created } = Option.isSome(existing)
+          ? { proposal: existing.value, created: false }
+          : yield* proposals
+              .insertOrGet({
+                proposal:
+                  input.kind === "create"
+                    ? { ...common, kind: "create", payload: input.spec }
+                    : input.kind === "move"
+                      ? {
+                          ...common,
+                          kind: "move",
+                          targetProjectId: input.move.toProjectId,
+                          payload: input.move,
+                        }
+                      : {
+                          ...common,
+                          kind: "update",
+                          targetProjectId: input.projectId,
+                          payload: pickPatch(
+                            input.patch,
+                            pendingKeys as ReadonlyArray<HubPatchKey>,
+                            baseRevision ?? input.patch.expectedRevision,
+                          ),
+                        },
+                requestId: input.requestId,
+                expiresAt: new Date(
+                  Date.parse(createdAt) + HUB_PROPOSAL_LIMITS.expiresAfterMs,
+                ).toISOString(),
+              })
+              .pipe(Effect.mapError(toServiceError("Failed to save the hub proposal.")));
+        // A move is audited in both hubs it touches.
+        const activityProjectIds = [
+          ...new Set(
+            [
+              targetProjectId ?? principalProjectId(principal),
+              input.kind === "move" && input.move.kind === "work-item"
+                ? input.move.fromProjectId
+                : null,
+            ].filter((projectId): projectId is ProjectId => projectId !== null),
+          ),
+        ];
+        if (created) {
+          for (const projectId of activityProjectIds) {
+            yield* appendActivity({
+              projectId,
+              kind: "proposal-created",
+              actorKind: principal.kind === "coordinator" ? "coordinator" : "system",
+              actorThreadId: callerThreadId,
+              goalId: null,
+              taskId: null,
+              source: null,
+              summary: `Hub proposal awaiting the owner: ${pendingKeys.join(", ")}.`,
+              createdAt,
+            });
+          }
+        }
+        // Deterministic ids, so a replay re-surfaces the row without duplicating it.
+        if (proposal.state === "pending") {
+          yield* postProposalRow(
+            proposal,
+            "created",
+            input.kind === "create"
+              ? `Create hub: ${input.spec.name}`
+              : input.kind === "move"
+                ? input.move.kind === "work-item"
+                  ? "Move queued hub work to another hub"
+                  : "Move a thread to another hub"
+                : `Change hub: ${pendingKeys.join(", ")}`,
+            true,
+          );
+        }
+        return { appliedFields: directKeys, proposal };
+      }),
+
+    resolveHubProposal: (input, principal) =>
+      Effect.gen(function* () {
+        if (!canConfigureProject(principal)) {
+          return yield* Effect.fail(
+            fail("Only the owner can resolve a hub proposal.", "forbidden"),
+          );
+        }
+        const proposals = yield* requireProposalRepository;
+        const load = proposals.get(input.proposalId).pipe(
+          Effect.mapError(toServiceError("Failed to load the hub proposal.")),
+          Effect.flatMap(
+            Option.match({
+              onNone: () => Effect.fail(fail("Hub proposal not found.", "not-found")),
+              onSome: Effect.succeed,
+            }),
+          ),
+        );
+        yield* proposals
+          .expireStale(isoNow())
+          .pipe(Effect.mapError(toServiceError("Failed to expire hub proposals.")));
+        const proposal = yield* load;
+        // Resolved once: a second accept or dismiss returns the stored outcome.
+        if (proposal.state !== "pending") return proposal;
+        const mark = (from: HubProposal["state"], to: HubProposal["state"], failure?: string) =>
+          proposals
+            .markResolved({
+              proposalId: proposal.proposalId,
+              from,
+              to,
+              resolvedAt: isoNow(),
+              ...(failure !== undefined ? { failure } : {}),
+            })
+            .pipe(Effect.mapError(toServiceError("Failed to resolve the hub proposal.")));
+        const requestId = `proposal:${proposal.proposalId}`;
+        const targetProjectId = proposal.targetProjectId ?? null;
+        const isStale =
+          proposal.kind === "update" &&
+          (targetProjectId === null ||
+            (yield* requireConfig(targetProjectId)).revision !== proposal.baseRevision);
+        let won: boolean;
+        let projectId = targetProjectId;
+        if (input.resolution === "dismissed") {
+          won = yield* mark("pending", "dismissed");
+        } else if (isStale) {
+          won = yield* mark("pending", "failed", HUB_CHANGED_MESSAGE);
+        } else {
+          won = yield* mark("pending", "applied");
+          if (won) {
+            const applied = yield* Effect.exit(
+              proposal.kind === "create"
+                ? impl
+                    .createHubFromSpec(proposal.payload, { requestId }, principal)
+                    .pipe(Effect.map((overview) => overview.projectId))
+                : proposal.kind === "move"
+                  ? applyHubMove(proposal.payload, requestId).pipe(
+                      Effect.as(proposal.payload.toProjectId),
+                    )
+                  : applyHubPatch(targetProjectId!, proposal.payload, requestId).pipe(
+                      Effect.as(targetProjectId),
+                    ),
+            );
+            if (applied._tag === "Success") {
+              projectId = applied.value;
+            } else {
+              const error = Cause.squash(applied.cause);
+              yield* mark(
+                "applied",
+                "failed",
+                error instanceof ProjectAgentServiceError && error.code === "conflict"
+                  ? HUB_CHANGED_MESSAGE
+                  : error instanceof Error
+                    ? error.message
+                    : "The hub change could not be applied.",
+              );
+            }
+          }
+        }
+        const resolved = yield* load;
+        if (!won) return resolved;
+        const resolvedProjectIds = new Set(
+          [
+            projectId,
+            proposal.kind === "move" && proposal.payload.kind === "work-item"
+              ? proposal.payload.fromProjectId
+              : null,
+          ].filter((id): id is ProjectId => id !== null),
+        );
+        for (const resolvedProjectId of resolvedProjectIds) {
+          yield* appendActivity({
+            projectId: resolvedProjectId,
+            kind: "proposal-resolved",
+            actorKind: "user",
+            actorThreadId: null,
+            goalId: null,
+            taskId: null,
+            source: null,
+            summary: `Hub proposal ${resolved.state}.`,
+            createdAt: isoNow(),
+          }).pipe(Effect.catch(() => Effect.void));
+        }
+        yield* postProposalRow(
+          resolved,
+          "resolved",
+          resolved.state === "applied"
+            ? "The owner accepted the hub proposal; it was applied."
+            : resolved.state === "dismissed"
+              ? "The owner dismissed the hub proposal."
+              : `The hub proposal was not applied: ${resolved.failure ?? "unknown error"}.`,
+          false,
+        );
+        return resolved;
+      }),
+
+    listHubProposals: (input, principal) =>
+      Effect.gen(function* () {
+        if (!canConfigureProject(principal)) {
+          return yield* Effect.fail(fail("Only the owner can list hub proposals.", "forbidden"));
+        }
+        const proposals = yield* requireProposalRepository;
+        yield* proposals
+          .expireStale(isoNow())
+          .pipe(Effect.mapError(toServiceError("Failed to expire hub proposals.")));
+        const pending = yield* proposals
+          .listPending({
+            ...(input.projectId !== undefined ? { targetProjectId: input.projectId } : {}),
+            ...(input.threadId !== undefined ? { callerThreadId: input.threadId } : {}),
+          })
+          .pipe(Effect.mapError(toServiceError("Failed to list hub proposals.")));
+        return {
+          proposals: pending,
+          descriptions: Object.fromEntries(
+            pending.map((proposal) => [proposal.proposalId, describeHubProposal(proposal)]),
+          ),
+        };
       }),
 
     linkRepository: (input, principal) =>
@@ -6501,18 +7244,9 @@ export const makeProjectAgentService = Effect.gen(function* () {
             if (pending.length === 0) break;
             const readyPrefix: ProjectInboxEvent[] = [];
             for (const event of pending) {
-              const delivered = yield* finishNonGitDelivery(event, config).pipe(
-                Effect.as(true),
-                // Keep the durable hole pending and materialize other ready
-                // completions without clearing an unrelated frozen continuation.
-                Effect.catch((error) =>
-                  Effect.logWarning("failed to deliver Hub worker completion", {
-                    projectId,
-                    inboxId: event.id,
-                    error: String(error),
-                  }).pipe(Effect.as(false)),
-                ),
-              );
+              // Keep the durable hole pending and materialize other ready
+              // completions without clearing an unrelated frozen continuation.
+              const delivered = yield* deliverOrQuarantine(event, config);
               if (!delivered) deliveryBlocked = true;
               if (!deliveryBlocked) readyPrefix.push(event);
             }
@@ -6697,7 +7431,13 @@ export const makeProjectAgentService = Effect.gen(function* () {
             .getThreadShellById(config.coordinatorThreadId)
             .pipe(Effect.mapError(toServiceError("Failed to load coordinator thread.")));
           if (Option.isSome(coordinator)) {
-            const liveTurn = coordinator.value.latestTurn?.state === "running";
+            const turn = coordinator.value.latestTurn;
+            const liveTurn =
+              turn?.state === "running" &&
+              !(
+                Date.now() - Date.parse(turn.startedAt ?? turn.requestedAt) >
+                COORDINATOR_STALE_TURN_MS
+              );
             const busy = liveTurn || coordinator.value.hasPendingApprovals === true;
             if (busy) return;
           }
@@ -6834,7 +7574,12 @@ export const makeProjectAgentService = Effect.gen(function* () {
               .pipe(Effect.catch(() => Effect.succeed(Option.none())));
             const worker = workerByThread.get(threadId);
             if (worker !== undefined) {
-              yield* inspectManagedWorkerHealth({ worker, shell, liveWorkerThreadIds }).pipe(
+              yield* inspectManagedWorkerHealth({
+                worker,
+                shell,
+                liveWorkerThreadIds,
+                coordinatorThreadId: config.coordinatorThreadId,
+              }).pipe(
                 Effect.catch((error) =>
                   Effect.logWarning("failed to inspect Hub worker", {
                     projectId: config.projectId,

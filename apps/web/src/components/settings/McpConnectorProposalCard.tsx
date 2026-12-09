@@ -6,11 +6,8 @@ import { DisclosureRegion } from "~/components/ui/DisclosureRegion";
 import { ProposalActions } from "~/components/ui/proposal-actions";
 import { MCP_CONNECTORS_QUERY_KEY } from "~/lib/mcpConnectorsReactQuery";
 import { ensureNativeApi } from "~/nativeApi";
-import {
-  MCP_CONNECTOR_CARD_CLASS_NAME,
-  McpConnectorCardHeader,
-  McpConnectorDetails,
-} from "./McpConnectorCard";
+import { ProposalCardFrame } from "~/components/ui/proposal-card";
+import { McpConnectorCardHeader, McpConnectorDetails } from "./McpConnectorCard";
 
 export const MCP_CONNECTOR_PROPOSALS_QUERY_KEY = ["server", "mcpConnectorProposals"] as const;
 export function mcpConnectorProposalsQueryOptions() {
@@ -52,18 +49,46 @@ export function McpConnectorProposalCard({ proposalId }: { proposalId: string })
   const pending = proposal.state === "pending";
   const reviewOpen = pending && reviewingId === proposalId;
   return (
-    <section
-      className={`${MCP_CONNECTOR_CARD_CLASS_NAME} w-full max-w-xl`}
-      aria-label={`${connector.name} connector proposal`}
+    <ProposalCardFrame
+      ariaLabel={`${connector.name} connector proposal`}
+      header={<McpConnectorCardHeader connector={connector} />}
+      pending={pending}
+      summary={
+        proposal.action === "remove"
+          ? `Remove ${connector.name} from Synara and stop access from its chats.`
+          : `Connect ${connector.name} to use its tools in new chats.`
+      }
+      actions={
+        <ProposalActions
+          pending={mutation.isPending}
+          acceptLabel={
+            reviewOpen
+              ? proposal.action === "remove"
+                ? "Remove connector"
+                : "Approve connector"
+              : "Review connection"
+          }
+          onResolve={(resolution) => {
+            if (resolution === "accepted" && !reviewOpen) setReviewingId(proposalId);
+            else mutation.mutate(resolution);
+          }}
+        />
+      }
+      outcome={
+        proposal.state === "accepted"
+          ? proposal.action === "remove"
+            ? "Connector removed"
+            : "Approved · available in new chats after connection"
+          : "Dismissed"
+      }
+      error={
+        mutation.isError
+          ? mutation.error instanceof Error
+            ? mutation.error.message
+            : "Could not apply this proposal."
+          : null
+      }
     >
-      <McpConnectorCardHeader connector={connector} />
-      {pending ? (
-        <p className="mt-4 text-ui-sm text-muted-foreground">
-          {proposal.action === "remove"
-            ? `Remove ${connector.name} from Synara and stop access from its chats.`
-            : `Connect ${connector.name} to use its tools in new chats.`}
-        </p>
-      ) : null}
       {reviewOpen ? (
         <Button
           type="button"
@@ -95,39 +120,6 @@ export function McpConnectorProposalCard({ proposalId }: { proposalId: string })
           ) : null}
         </div>
       </DisclosureRegion>
-      {pending ? (
-        <div className="mt-4 flex justify-end">
-          <ProposalActions
-            pending={mutation.isPending}
-            acceptLabel={
-              reviewOpen
-                ? proposal.action === "remove"
-                  ? "Remove connector"
-                  : "Approve connector"
-                : "Review connection"
-            }
-            onResolve={(resolution) => {
-              if (resolution === "accepted" && !reviewOpen) setReviewingId(proposalId);
-              else mutation.mutate(resolution);
-            }}
-          />
-        </div>
-      ) : (
-        <p className="mt-4 text-ui-sm text-muted-foreground">
-          {proposal.state === "accepted"
-            ? proposal.action === "remove"
-              ? "Connector removed"
-              : "Approved · available in new chats after connection"
-            : "Dismissed"}
-        </p>
-      )}
-      {mutation.isError ? (
-        <p role="alert" className="mt-3 text-ui-sm text-destructive">
-          {mutation.error instanceof Error
-            ? mutation.error.message
-            : "Could not apply this proposal."}
-        </p>
-      ) : null}
-    </section>
+    </ProposalCardFrame>
   );
 }

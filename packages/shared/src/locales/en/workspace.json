@@ -1178,5 +1178,19 @@
   "peerState_incompatible": "Needs an update",
   "peerState_identityMismatch": "Identity changed",
   "peerState_removed": "Removed",
-  "peerThreadPaused": "Paused (computer asleep or turned off)"
+  "peerThreadPaused": "Paused (computer asleep or turned off)",
+  "hubProposal": "Hub proposal",
+  "hubProposalCreate": "Create a hub",
+  "hubProposalUpdate": "Change hub settings",
+  "hubProposalMove": "Move to another hub",
+  "hubProposalSummary": "An agent asked for this hub change. Review the full change before accepting.",
+  "hubProposalLoading": "Loading hub proposal…",
+  "hubProposalUnavailable": "Open Synara on the owning computer to review this proposal.",
+  "hubProposalNotPending": "This hub proposal is no longer pending.",
+  "hubProposalApplied": "Accepted · applied",
+  "hubProposalDismissed": "Dismissed",
+  "hubProposalExpired": "Expired",
+  "hubProposalFailed": "Not applied: {{value0}}",
+  "hubProposalUnknownError": "unknown error",
+  "hubProposalResolveFailed": "Could not resolve this proposal."
 }

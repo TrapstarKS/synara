@@ -277,6 +277,12 @@ export const GENERATED_SETTINGS_SEARCH_ROWS: readonly GeneratedSettingsSearchRow
     description: "settings:deleteArchivedChatsDescription",
   },
   {
+    target: "setting-wait-deadline",
+    section: "behavior",
+    title: "settings:waitDeadline",
+    description: "settings:waitDeadlineDescription",
+  },
+  {
     target: "setting-archive-chats-when-pr-closes",
     section: "behavior",
     title: "settings:archiveChatsWhenPrCloses",

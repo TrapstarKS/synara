@@ -80,6 +80,7 @@ import { ThreadDiagnosticsQuery } from "../../diagnostics/Services/ThreadDiagnos
 import { AgentGateway, type AgentGatewayShape } from "../Services/AgentGateway.ts";
 import { AgentGatewayCredentials } from "../Services/AgentGatewayCredentials.ts";
 import { AgentGatewayOperationRepository } from "../Services/AgentGatewayOperationRepository.ts";
+import { AgentGatewayScanSignal } from "../Services/AgentGatewayScanSignal.ts";
 import { ProviderDiscoveryService } from "../../provider/Services/ProviderDiscoveryService.ts";
 import { ProviderHealth } from "../../provider/Services/ProviderHealth.ts";
 import { ProviderService } from "../../provider/Services/ProviderService.ts";
@@ -122,6 +123,7 @@ import {
   FOLLOW_UP_DISPATCH_DESCRIPTION,
   FOLLOW_UP_MODE_DESCRIPTION,
 } from "../followUpDispatchPolicy.ts";
+import { makeAutoContinuationBudget } from "../autoContinuationBudget.ts";
 import { deliverGatewayCompletions } from "../completionDelivery.ts";
 import { makeAwaitRegistration, makeAwaitThreads } from "../awaitThreads.ts";
 import { makeAwaitedDispatch } from "../awaitedDispatch.ts";
@@ -252,17 +254,19 @@ export const superviseScanStep = <A, E, R>(label: string, step: Effect.Effect<A,
 
 /**
  * Repeat a scan pass every second and record when each pass finished in `lastPassAt`.
+ * `wake`, when given, starts the next pass early; the one-second tick stays as the safety net.
  * Anything that escapes the pass restarts the loop with capped exponential backoff.
  */
 export const superviseScanLoop = <R>(
   label: string,
   pass: Effect.Effect<void, never, R>,
   lastPassAt: Ref.Ref<number | null>,
+  wake?: Effect.Effect<void>,
 ) =>
   pass.pipe(
     Effect.andThen(Clock.currentTimeMillis),
     Effect.flatMap((now) => Ref.set(lastPassAt, now)),
-    Effect.andThen(Effect.sleep(1000)),
+    Effect.andThen(wake ? Effect.race(Effect.sleep(1000), wake) : Effect.sleep(1000)),
     Effect.forever,
     Effect.sandbox,
     Effect.tapError((cause) =>
@@ -417,6 +421,9 @@ export const makeAgentGateway = Effect.gen(function* () {
     projectionTurns,
     completionRepository: operationRepository.completions,
     orchestrationEngine,
+    readDefaultDeadlineMinutes: serverSettings.getSettings.pipe(
+      Effect.map((settings) => settings.waitDeadlineMinutes),
+    ),
     coordination: coordinatorQuestions,
   });
   const coordination = yield* makeThreadCoordination({
@@ -424,6 +431,9 @@ export const makeAgentGateway = Effect.gen(function* () {
     orchestrationEngine,
     questions: coordinatorQuestions,
   });
+
+  const autoBudget = yield* makeAutoContinuationBudget;
+  const scanSignal = Option.getOrUndefined(yield* Effect.serviceOption(AgentGatewayScanSignal));
 
   // ponytail: last pass time is kept here only; expose it on the service when a diagnostic reads it.
   const lastGatewayScanAt = yield* Ref.make<number | null>(null);
@@ -439,6 +449,7 @@ export const makeAgentGateway = Effect.gen(function* () {
               snapshotQuery,
               projectionTurns,
               orchestrationEngine,
+              autoBudget,
             }),
           ),
           superviseScanStep("awaited dispatch scan failed", awaitedDispatch.repairPending()),
@@ -450,11 +461,16 @@ export const makeAgentGateway = Effect.gen(function* () {
             "orchestrator auto-wait scan failed",
             awaitThreads.armOrchestratorWaits(),
           ),
+          superviseScanStep(
+            "until=any continuation scan failed",
+            awaitThreads.armUntilAnyContinuations(),
+          ),
           superviseScanStep("gateway wait scan failed", awaitThreads.deliverPending()),
         ],
         { discard: true },
       ),
       lastGatewayScanAt,
+      scanSignal?.wait,
     ),
   );
 

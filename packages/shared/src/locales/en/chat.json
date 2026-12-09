@@ -1173,5 +1173,8 @@
   "peerComputerOfflineTranscript": "This computer is offline. The conversation will load when it reconnects.",
   "remoteFollowUpSendFailed": "Couldn't send the message to the other computer. Check the conversation before sending again.",
   "remoteFollowUpAttachmentsUnsupported": "Attachments can't be sent to another computer yet. Remove them to send.",
-  "remoteFollowUpUncertain": "Couldn't confirm that the other computer received the message. Press Send once it reconnects to check; the message won't be sent twice."
+  "remoteFollowUpUncertain": "Couldn't confirm that the other computer received the message. Press Send once it reconnects to check; the message won't be sent twice.",
+  "coordinationChildBlockedBadge": "Child blocked",
+  "coordinationChildNeedsApproval": "Child blocked: {{title}} needs approval",
+  "coordinationChildNeedsAnswer": "Child blocked: {{title}} needs an answer"
 }

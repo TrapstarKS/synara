@@ -188,6 +188,7 @@ export interface WorkLogEntry {
   subagentRun?: WorkLogSubagentRun;
   automation?: WorkLogAutomation;
   connectorProposalId?: string;
+  hubProposalId?: string;
   synaraThreadCreation?: WorkLogSynaraThreadCreation;
   // Deterministic coordinator-monitor rows (worker settled / stuck /
   // batch roll-up) render as compact centered pills in the coordinator
@@ -1478,7 +1479,11 @@ function shouldKeepActivityForWorkLog(
 
   // Created-automation milestones are thread-scoped and carry no provider turn id;
   // keep them so the transcript card survives once the thread has turn-stamped messages.
-  if (activity.kind === "automation.created" || activity.kind === "mcp.connector.proposed") {
+  if (
+    activity.kind === "automation.created" ||
+    activity.kind === "mcp.connector.proposed" ||
+    activity.kind === "hub.proposal.created"
+  ) {
     return true;
   }
 
@@ -1507,12 +1512,13 @@ function shouldKeepActivityForWorkLog(
 
   // Coordinator monitor rows are posted server-side with no turn id; a
   // coordinator conversation is all turns, so the turn filter would hide every
-  // settle/stuck/roll-up pill.
+  // settle/stuck/roll-up pill or Hub queue start row.
   if (
     activity.kind === "synara.worker.settled" ||
     activity.kind === "synara.worker.stuck" ||
     activity.kind === "synara.worker.needs-you" ||
-    activity.kind === "synara.workers.settled"
+    activity.kind === "synara.workers.settled" ||
+    activity.kind === "synara.hub.work-started"
   ) {
     return true;
   }
@@ -2351,6 +2357,10 @@ function toDerivedWorkLogEntry(activity: OrchestrationThreadActivity): DerivedWo
   if (activity.kind === "mcp.connector.proposed") {
     const proposalId = asTrimmedString(payload?.proposalId);
     if (proposalId) entry.connectorProposalId = proposalId;
+  }
+  if (activity.kind === "hub.proposal.created") {
+    const proposalId = asTrimmedString(payload?.proposalId);
+    if (proposalId) entry.hubProposalId = proposalId;
   }
   if (activity.kind === INLINE_VISUAL_ACTIVITY_KIND && INLINE_VISUALS_ON) {
     const inlineVisual = Option.getOrUndefined(decodeInlineVisualPayload(activity.payload));
