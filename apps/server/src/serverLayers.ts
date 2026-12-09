@@ -12,6 +12,7 @@ import { AgentGatewayLive } from "./agentGateway/Layers/AgentGateway";
 import { SecretRequestServiceLive } from "./secrets/SecretRequestService";
 import { SecretValueRegistryLive } from "./secrets/secretValueRegistry";
 import { AgentGatewayOperationRepositoryLive } from "./agentGateway/Layers/AgentGatewayOperationRepository";
+import { TrapFastWorkerSlotsLive } from "./agentGateway/Layers/TrapFastWorkerSlots";
 import { AgentGatewayCredentialsWithSecretsLive } from "./agentGateway/Layers/AgentGatewayCredentials";
 import { BrowserAutomationHostLive } from "./browserAutomation/Layers/BrowserAutomationHost";
 import { AutomationRunReactorLive } from "./automation/Layers/AutomationRunReactor";
@@ -340,6 +341,8 @@ export function makeServerRuntimeServicesLayer(
       ),
     ),
     Layer.provideMerge(agentGatewayCredentialsLayer),
+    // ORQ-34: same layer value as the Claude adapter's, so one shared registry.
+    Layer.provideMerge(TrapFastWorkerSlotsLive),
     Layer.provideMerge(automationServiceLayer),
     Layer.provideMerge(projectAgentServiceLayer),
     // The gateway serves the synara_* memory tools over the shared Mind service.

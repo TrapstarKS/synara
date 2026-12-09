@@ -1370,6 +1370,7 @@ function makeHarnessLayer(
             operation.status === "compensating",
         ),
       ),
+    countActiveOrchestraWorkers: () => Effect.succeed(0),
   });
 
   const readProjectionTurn = (threadId: string, turnId: string) => {

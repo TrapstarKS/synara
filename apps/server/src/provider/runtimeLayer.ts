@@ -1,6 +1,7 @@
 import { Effect, Layer } from "effect";
 
 import { AgentGatewayCredentialsWithSecretsLive } from "../agentGateway/Layers/AgentGatewayCredentials";
+import { TrapFastWorkerSlotsLive } from "../agentGateway/Layers/TrapFastWorkerSlots";
 import { ServerSecretStoreLive } from "../auth/Layers/ServerSecretStore";
 import { ServerConfig } from "../config";
 import {
@@ -79,9 +80,11 @@ export function makeServerProviderLayer(
     const codexAdapterLayer = makeCodexAdapterLive(
       nativeEventLogger ? { nativeEventLogger } : undefined,
     ).pipe(Layer.provide(agentGatewayCredentialsLayer));
+    // ORQ-34: the same TrapFastWorkerSlotsLive value the gateway graph uses,
+    // so both sides share one registry.
     const claudeAdapterLayer = makeClaudeAdapterLive(
       nativeEventLogger ? { nativeEventLogger } : undefined,
-    ).pipe(Layer.provide(agentGatewayCredentialsLayer));
+    ).pipe(Layer.provide(agentGatewayCredentialsLayer), Layer.provide(TrapFastWorkerSlotsLive));
     const openCodeAdapterLayer = makeOpenCodeAdapterLive({
       ...(nativeEventLogger ? { nativeEventLogger } : {}),
       resolveServerPassword: resolveProviderServerPassword,

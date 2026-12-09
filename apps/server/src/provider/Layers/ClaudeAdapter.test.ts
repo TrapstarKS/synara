@@ -50,6 +50,10 @@ import { afterEach, beforeEach, vi } from "vitest";
 import { attachmentRelativePath } from "../../attachmentStore.ts";
 import { SYNARA_HARNESS_POLICY_MARKER } from "../../agentGateway/harnessPolicy.ts";
 import {
+  TrapFastWorkerSlots,
+  type TrapFastWorkerSlotsShape,
+} from "../../agentGateway/Services/TrapFastWorkerSlots.ts";
+import {
   AgentGatewayCredentials,
   type AgentGatewayCredentialsShape,
 } from "../../agentGateway/Services/AgentGatewayCredentials.ts";
@@ -5416,6 +5420,47 @@ describe("ClaudeAdapterLive", () => {
       }).pipe(
         Effect.provideService(Random.Random, makeDeterministicRandomService()),
         Effect.provide(harness.layer),
+      );
+    });
+
+    it.effect("native and delegated workers share the two-worker cap under trapfast", () => {
+      const harness = makeHarness();
+      let delegatedWorkers = 1;
+      let slots: TrapFastWorkerSlotsShape | undefined;
+      const native = new Map<string, () => number>();
+      const slotsLayer = Layer.succeed(TrapFastWorkerSlots, {
+        registerNativeSlots: (threadId, _owner, count) => {
+          native.set(threadId, count);
+        },
+        releaseNativeSlots: (threadId) => {
+          native.delete(threadId);
+        },
+        nativeSlots: (threadId) => native.get(threadId)?.() ?? 0,
+        activeDelegatedWorkers: () => Effect.sync(() => delegatedWorkers),
+      } satisfies TrapFastWorkerSlotsShape);
+      return Effect.gen(function* () {
+        slots = yield* TrapFastWorkerSlots;
+        const invoke = yield* startCapHook(harness, true);
+        // One running Orchestra worker leaves one native slot.
+        assert.deepEqual(yield* invoke("PreToolUse", "tool-agent-a"), workerLaunch);
+        assert.deepEqual(yield* invoke("PreToolUse", "tool-agent-b"), {
+          hookSpecificOutput: {
+            ...capDenial.hookSpecificOutput,
+            permissionDecisionReason:
+              "TrapFast mode allows at most 2 subagents running at once. Wait for a running subagent to finish, then launch or resume this one. Running Synara workers this thread delegated (1) count toward the same cap.",
+          },
+        } as HookJSONOutput);
+        // The gateway sees the native slot the adapter holds.
+        assert.equal(slots.nativeSlots(THREAD_ID), 1);
+        delegatedWorkers = 0;
+        assert.deepEqual(yield* invoke("PreToolUse", "tool-agent-b"), workerLaunch);
+        assert.equal(slots.nativeSlots(THREAD_ID), 2);
+        const adapter = yield* ClaudeAdapter;
+        yield* adapter.stopSession(THREAD_ID);
+        assert.equal(slots.nativeSlots(THREAD_ID), 0);
+      }).pipe(
+        Effect.provideService(Random.Random, makeDeterministicRandomService()),
+        Effect.provide(Layer.merge(harness.layer.pipe(Layer.provide(slotsLayer)), slotsLayer)),
       );
     });
 

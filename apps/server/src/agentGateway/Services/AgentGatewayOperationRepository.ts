@@ -160,6 +160,8 @@ export interface AgentGatewayOperationRepositoryShape {
     readonly requestId?: string;
   }) => Effect.Effect<AgentGatewayOperationRecord | null, Error>;
   readonly listNonTerminal: () => Effect.Effect<ReadonlyArray<AgentGatewayOperationRecord>, Error>;
+  /** Orchestra workers of this orchestrator still running; the ORQ-26 concurrency count. */
+  readonly countActiveOrchestraWorkers: (callerThreadId: string) => Effect.Effect<number, Error>;
 }
 
 export class AgentGatewayOperationRepository extends ServiceMap.Service<

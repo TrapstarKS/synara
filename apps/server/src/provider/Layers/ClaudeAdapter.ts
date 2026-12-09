@@ -161,6 +161,10 @@ import {
   shouldAllowSynaraComputerProviderTool,
 } from "../../agentGateway/computerToolPermission.ts";
 import { AgentGatewayCredentials } from "../../agentGateway/Services/AgentGatewayCredentials.ts";
+import {
+  TRAPFAST_MAX_CONCURRENT_WORKERS,
+  TrapFastWorkerSlots,
+} from "../../agentGateway/Services/TrapFastWorkerSlots.ts";
 import { PROVIDER_ADAPTER_RUNTIME_EVENT_BUFFER_CAPACITY } from "../Services/ProviderAdapter.ts";
 import {
   prepareAgentGatewaySessionLease,
@@ -293,14 +297,17 @@ const CLAUDE_READ_ONLY_TOOLS = new Set([
   "ReadMcpResourceTool",
 ]);
 
-// D5 (FAST-41): subagents that may run at once while TrapFast is on. The
-// orchestra mode reuses this cap for its "up to 2 executors" limit.
-export const TRAPFAST_MAX_CONCURRENT_SUBAGENTS = 2;
+// D5 (FAST-41): subagents that may run at once while TrapFast is on. ORQ-34:
+// running Orchestra workers of the same thread take slots under this cap too.
+export const TRAPFAST_MAX_CONCURRENT_SUBAGENTS = TRAPFAST_MAX_CONCURRENT_WORKERS;
 const CLAUDE_SUBAGENT_LAUNCH_TOOLS = new Set(["Agent", "Task"]);
 const SUBAGENT_CAP_HOOK_MATCHER = "Agent|Task|SendMessage";
 
-function trapFastSubagentCapDenial(cap: number): string {
-  return `TrapFast mode allows at most ${cap} subagents running at once. Wait for a running subagent to finish, then launch or resume this one.`;
+function trapFastSubagentCapDenial(cap: number, delegatedWorkers = 0): string {
+  const base = `TrapFast mode allows at most ${cap} subagents running at once. Wait for a running subagent to finish, then launch or resume this one.`;
+  return delegatedWorkers > 0
+    ? `${base} Running Synara workers this thread delegated (${delegatedWorkers}) count toward the same cap.`
+    : base;
 }
 
 const PROVIDER = "claudeAgent" as const;
@@ -2850,6 +2857,11 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
     // present, every session gets the synara_* MCP tools.
     const agentGatewayCredentials = Option.getOrUndefined(
       yield* Effect.serviceOption(AgentGatewayCredentials),
+    );
+    // ORQ-34: optional like the credentials; without it the TrapFast cap
+    // counts native subagents only.
+    const trapFastWorkerSlots = Option.getOrUndefined(
+      yield* Effect.serviceOption(TrapFastWorkerSlots),
     );
     const nativeEventLogger =
       options?.nativeEventLogger ??
@@ -7529,6 +7541,7 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
         if (sessions.get(context.session.threadId) === context) {
           sessions.delete(context.session.threadId);
         }
+        trapFastWorkerSlots?.releaseNativeSlots(context.session.threadId, context);
       });
 
     const stopSessionInternal = (
@@ -8168,11 +8181,19 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
             ? toolUseId
             : sendMessageResumeOwner(root, (hookInput.tool_input as { to?: unknown } | null)?.to);
           if (owner === undefined) return {};
+          // ORQ-34: running Orchestra workers share the cap. Read before the
+          // synchronous check-and-admit below so parallel launches stay atomic.
+          const delegatedWorkers =
+            root.trapFast.active && trapFastWorkerSlots !== undefined
+              ? await Effect.runPromise(
+                  trapFastWorkerSlots.activeDelegatedWorkers(root.session.threadId),
+                ).catch(() => 0)
+              : 0;
           const owners = subagentSlotOwners(root);
           if (
             root.trapFast.active &&
             !owners.has(owner) &&
-            owners.size >= TRAPFAST_MAX_CONCURRENT_SUBAGENTS
+            owners.size + delegatedWorkers >= TRAPFAST_MAX_CONCURRENT_SUBAGENTS
           ) {
             return {
               hookSpecificOutput: {
@@ -8180,6 +8201,7 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
                 permissionDecision: "deny",
                 permissionDecisionReason: trapFastSubagentCapDenial(
                   TRAPFAST_MAX_CONCURRENT_SUBAGENTS,
+                  delegatedWorkers,
                 ),
               },
             };
@@ -8847,6 +8869,12 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
           yield* Effect.gen(function* () {
             yield* Ref.set(contextRef, context);
             sessions.set(threadId, context);
+            // ORQ-34: the gateway counts these slots before delegating a worker.
+            trapFastWorkerSlots?.registerNativeSlots(
+              threadId,
+              context,
+              () => subagentSlotOwners(context).size,
+            );
 
             const sessionStartedStamp = yield* makeEventStamp();
             yield* offerRuntimeEvent(context, {

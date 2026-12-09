@@ -77,6 +77,7 @@ import { AgentGatewayOperationRepository } from "../Services/AgentGatewayOperati
 import { ProviderDiscoveryService } from "../../provider/Services/ProviderDiscoveryService.ts";
 import { ProviderHealth } from "../../provider/Services/ProviderHealth.ts";
 import { ProviderService } from "../../provider/Services/ProviderService.ts";
+import { TrapFastWorkerSlots } from "../Services/TrapFastWorkerSlots.ts";
 import { readProviderUsageForAgents } from "../../providerUsage/agentReader.ts";
 import { collectProviderUsageSnapshots, listProviderUsage } from "../../providerUsage/index.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
@@ -559,6 +560,10 @@ export const makeAgentGateway = Effect.gen(function* () {
   const projectRepository = Option.getOrUndefined(
     yield* Effect.serviceOption(ProjectAgentRepository),
   );
+  // ORQ-34: optional; the Claude adapter publishes native subagent slots here.
+  const trapFastWorkerSlots = Option.getOrUndefined(
+    yield* Effect.serviceOption(TrapFastWorkerSlots),
+  );
   const runCreateThreads = yield* makeCreateThreadsHandler({
     snapshotQuery,
     orchestrationEngine,
@@ -568,6 +573,7 @@ export const makeAgentGateway = Effect.gen(function* () {
     serverConfig,
     loadProviderAvailabilities,
     claudeAutoPool,
+    ...(trapFastWorkerSlots ? { trapFastWorkerSlots } : {}),
     requireThreadShell,
     awaitedDispatch,
     announceWait: awaitRegistration.announceRegistration,

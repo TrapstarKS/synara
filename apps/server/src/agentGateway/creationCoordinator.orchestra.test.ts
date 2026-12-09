@@ -168,6 +168,8 @@ const delegate = Effect.fn(function* (options: {
   /** Delegate again from an earlier case's orchestrator. */
   readonly callerId?: string;
   readonly requestId?: string;
+  /** Native subagent slots the orchestrator's Claude session holds (ORQ-34). */
+  readonly nativeSlots?: number;
 }) {
   const operationRepository = yield* AgentGatewayOperationRepository;
   const commands: OrchestrationCommand[] = [];
@@ -224,6 +226,9 @@ const delegate = Effect.fn(function* (options: {
     serverConfig: { worktreesDir: "/tmp/orchestra-worktrees" } as ServerConfigShape,
     loadProviderAvailabilities: Effect.succeed(new Map()),
     requireThreadShell: () => Effect.succeed(orchestrator),
+    ...(options.nativeSlots !== undefined
+      ? { trapFastWorkerSlots: { nativeSlots: () => options.nativeSlots! } }
+      : {}),
   });
   const input: typeof SynaraCreateThreadsInput.Type = {
     requestId: options.requestId ?? "delegate-1",
@@ -315,6 +320,22 @@ it.layer(AgentGatewayOperationRepositoryLive.pipe(Layer.provideMerge(SqlitePersi
           });
           assert.equal(create!.runtimeMode, runtimeMode);
           assert.equal(start!.runtimeMode, runtimeMode);
+        }),
+      );
+    }
+
+    for (const trapFastMode of [true, false]) {
+      it.effect(`worker inherits trapFastMode (${trapFastMode})`, () =>
+        Effect.gen(function* () {
+          const { start, commands } = yield* delegate({ orchestrator: { trapFastMode } });
+          // FAST-40 copies the mode once at creation: onto the thread and its first turn.
+          assert.equal(start!.trapFastMode, trapFastMode);
+          assert.equal(
+            commands.some(
+              (command) => command.type === "thread.meta.update" && command.trapFastMode === true,
+            ),
+            trapFastMode,
+          );
         }),
       );
     }
@@ -456,6 +477,48 @@ it.layer(AgentGatewayOperationRepositoryLive.pipe(Layer.provideMerge(SqlitePersi
           "Orchestra limit reached (2 running / 2 this request). Integrate results or do the work yourself.",
         );
         assert.equal(outcomes[2]!.created, 0);
+      }),
+    );
+
+    it.effect("native and delegated workers share the two-worker cap under trapfast", () =>
+      Effect.gen(function* () {
+        const callerId = "ceiling-trapfast";
+        // One native subagent running: one Orchestra worker fits, the second does not.
+        const first = yield* delegate({
+          orchestrator: { trapFastMode: true },
+          callerId,
+          requestId: "trapfast-0",
+          nativeSlots: 1,
+        });
+        assert.notEqual(first.results[0]?.isError, true, JSON.stringify(first.results[0]));
+        const second = yield* delegate({
+          orchestrator: { trapFastMode: true },
+          callerId,
+          requestId: "trapfast-1",
+          nativeSlots: 1,
+        });
+        const refused = JSON.stringify(second.results[0]);
+        assert.equal(second.results[0]?.isError, true);
+        assert.include(refused, "concurrency_limited");
+        assert.include(
+          refused,
+          "Orchestra limit reached (1 running / 1 this request). TrapFast mode counts your 1 running subagent(s) toward the same cap of 2.",
+        );
+        assert.equal(second.commands.filter((c) => c.type === "thread.create").length, 0);
+        // Two native subagents leave no room at all.
+        const full = yield* delegate({
+          orchestrator: { trapFastMode: true },
+          requestId: "trapfast-full",
+          nativeSlots: 2,
+        });
+        assert.equal(full.results[0]?.isError, true);
+        // Without TrapFast the native subagents do not count.
+        const off = yield* delegate({
+          orchestrator: { trapFastMode: false },
+          requestId: "trapfast-off",
+          nativeSlots: 2,
+        });
+        assert.notEqual(off.results[0]?.isError, true, JSON.stringify(off.results[0]));
       }),
     );
 
