@@ -55,6 +55,7 @@ import { decodeSubagentReceiverThreadIds } from "@synara/shared/subagents";
 import { spawnProcess } from "@synara/shared/processRuntime";
 import { Effect, Semaphore, ServiceMap } from "effect";
 import { makeKeyedLock } from "./provider/keyedLock.ts";
+import { trapFastMainBlock } from "./provider/trapFastMode.ts";
 
 import {
   CODEX_CLI_UNPARSEABLE_VERSION_MESSAGE,
@@ -414,6 +415,7 @@ export interface CodexAppServerSendTurnInput {
   readonly serviceTier?: string | null;
   readonly effort?: string;
   readonly interactionMode?: ProviderInteractionMode;
+  readonly trapFastMode?: boolean;
 }
 
 type CodexAppServerReviewTarget = ProviderStartReviewInput["target"];
@@ -1000,6 +1002,8 @@ export function buildCodexCollaborationMode(input: {
   readonly gatewayMcpServerName?: string;
   /** Gateway credential and MCP server are both live for this session. */
   readonly gatewayControlAvailable?: boolean;
+  /** Appends the TrapFast block after the host policy; never changes model or effort. */
+  readonly trapFastMode?: boolean;
 }):
   | {
       mode: "default" | "plan";
@@ -1010,7 +1014,11 @@ export function buildCodexCollaborationMode(input: {
       };
     }
   | undefined {
-  if (input.interactionMode === undefined && input.enableComputerControl !== true) {
+  if (
+    input.interactionMode === undefined &&
+    input.enableComputerControl !== true &&
+    input.trapFastMode !== true
+  ) {
     return undefined;
   }
   const model = normalizeCodexModelSlug(input.model) ?? "gpt-5.3-codex";
@@ -1030,14 +1038,18 @@ export function buildCodexCollaborationMode(input: {
           }),
         )
       : baseInstructions;
+  const routedInstructions = input.gatewayMcpServerName
+    ? instructions.replaceAll("mcp__synara__", `mcp__${input.gatewayMcpServerName}__`)
+    : instructions;
   return {
     mode: nativeMode,
     settings: {
       model,
       reasoning_effort: input.effort ?? "medium",
-      developer_instructions: input.gatewayMcpServerName
-        ? instructions.replaceAll("mcp__synara__", `mcp__${input.gatewayMcpServerName}__`)
-        : instructions,
+      developer_instructions:
+        input.trapFastMode === true
+          ? `${routedInstructions}\n\n${trapFastMainBlock({ gatewayControlAvailable })}`
+          : routedInstructions,
     },
   };
 }
@@ -2007,6 +2019,7 @@ export class CodexAppServerManager extends EventEmitter<CodexAppServerManagerEve
       ...(input.interactionMode !== undefined ? { interactionMode: input.interactionMode } : {}),
       ...(normalizedModel !== undefined ? { model: normalizedModel } : {}),
       ...(input.effort !== undefined ? { effort: input.effort } : {}),
+      ...(input.trapFastMode === true ? { trapFastMode: true } : {}),
     });
     if (collaborationMode) {
       if (!turnStartParams.model) {
