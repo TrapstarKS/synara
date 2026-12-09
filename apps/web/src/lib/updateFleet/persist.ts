@@ -12,6 +12,7 @@ import {
   removeLocalStorageItem,
   setLocalStorageItem,
 } from "~/hooks/useLocalStorage";
+import { t } from "~/i18n";
 
 import { planFleetUpdate, type FleetMachine, type FleetPlan } from "./plan";
 import type {
@@ -237,6 +238,98 @@ export async function followRemotesAfterRelaunch(input: {
     }),
   );
   return record;
+}
+
+// ── Result toast (UPD-30) ───────────────────────────────────────────────────
+
+export interface FleetRunResultToast {
+  readonly type: "success" | "warning" | "error";
+  readonly title: string;
+  readonly description: string;
+}
+
+type MachineOutcome = "updated" | "failed" | "not-applied" | "unconfirmed" | "stopped" | "running";
+
+function machineOutcome(machine: PersistedFleetMachine): MachineOutcome {
+  const providers = Object.values(machine.providers);
+  if (providers.some((status) => status === "pending" || status === "running")) return "running";
+  const app = machine.app;
+  if (app !== null) {
+    switch (app.phase) {
+      case "pending":
+      case "preparing":
+      case "prepared":
+      case "waiting-idle":
+        return "running";
+      case "installing":
+        return app.handoff === "timeout" ? "unconfirmed" : "running";
+      case "not-applied":
+        return "not-applied";
+      case "failed":
+        return "failed";
+      case "blocked":
+      case "later":
+      case "cancelled":
+        return "stopped";
+      case "done":
+        break;
+    }
+  }
+  if (providers.includes("failed")) return "failed";
+  if (providers.includes("cancelled")) return "stopped";
+  return "updated";
+}
+
+/**
+ * The toast shown once a run settles after the relaunch: "3 updated, 1 failed", plus one line per
+ * machine whose update did not apply (it came back on the old version, as after a rollback).
+ * Null while any machine is still in flight, or when the record has no machines.
+ * `labelOf` resolves names from the CURRENT inventory; the saved record never stores labels.
+ */
+export function buildFleetRunResultToast(
+  record: PersistedFleetRun,
+  labelOf: (machineId: string) => string | null = () => null,
+): FleetRunResultToast | null {
+  if (record.machines.length === 0) return null;
+  const outcomes = record.machines.map((machine) => ({
+    machine,
+    outcome: machineOutcome(machine),
+  }));
+  if (outcomes.some(({ outcome }) => outcome === "running")) return null;
+
+  const count = (outcome: MachineOutcome) => outcomes.filter((o) => o.outcome === outcome).length;
+  const updated = count("updated");
+  const parts = (
+    [
+      ["updated", "common:updateFleet_resultUpdated"],
+      ["failed", "common:updateFleet_resultFailed"],
+      ["not-applied", "common:updateFleet_resultNotApplied"],
+      ["unconfirmed", "common:updateFleet_resultUnconfirmed"],
+      ["stopped", "common:updateFleet_resultStopped"],
+    ] as const
+  )
+    .map(([outcome, key]) => [count(outcome), key] as const)
+    .filter(([n]) => n > 0)
+    .map(([n, key]) => t(key, { count: n }));
+
+  const notAppliedLines = outcomes
+    .filter(({ outcome }) => outcome === "not-applied")
+    .map(({ machine }) =>
+      t("common:updateFleet_resultMachineNotApplied", {
+        machine: machine.isLocal
+          ? t("common:updateFleet_resultThisComputer")
+          : (labelOf(machine.machineId) ?? t("common:updateFleet_resultUnknownMachine")),
+      }),
+    );
+
+  const description = [parts.join(", "), ...notAppliedLines].join(" · ");
+  if (updated === record.machines.length) {
+    return { type: "success", title: t("common:updateFleet_resultTitleDone"), description };
+  }
+  if (updated === 0) {
+    return { type: "error", title: t("common:updateFleet_resultTitleFailed"), description };
+  }
+  return { type: "warning", title: t("common:updateFleet_resultTitlePartial"), description };
 }
 
 // ── Retry ───────────────────────────────────────────────────────────────────
