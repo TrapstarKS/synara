@@ -16,6 +16,7 @@ interface FooterInput {
   onVoiceToggle?: () => void;
   hasContent?: boolean;
   onResume?: () => void;
+  trapFastMode?: boolean;
 }
 
 function mountFooter(input: FooterInput) {
@@ -31,6 +32,7 @@ function footer(input: FooterInput) {
       contextMeter={null}
       interactionMode="default"
       resetInteractionMode={vi.fn()}
+      trapFastMode={input.trapFastMode}
       sidebarAction={null}
       voice={{
         enabled: input.voiceEnabled ?? false,
@@ -220,5 +222,28 @@ describe("ChatComposerFooter resume control", () => {
     } finally {
       await screen.unmount();
     }
+  });
+});
+
+describe("ChatComposerFooter TrapFast indicator", () => {
+  afterEach(() => {
+    document.body.innerHTML = "";
+  });
+
+  it("shows a read-only indicator only while the thread mode is on", async () => {
+    const screen = await mountFooter({ phase: "ready", connecting: false, trapFastMode: true });
+    const indicator = document.querySelector('[data-chat-composer-trap-fast-mode="true"]');
+    expect(indicator).not.toBeNull();
+    expect(indicator?.getAttribute("title")).toBe("TrapFast mode is on for this thread");
+    expect(indicator?.closest("button")).toBeNull();
+    expect(indicator?.querySelector("button")).toBeNull();
+
+    await screen.rerender(footer({ phase: "ready", connecting: false, trapFastMode: false }));
+    expect(document.querySelector("[data-chat-composer-trap-fast-mode]")).toBeNull();
+  });
+
+  it("stays hidden when the mode is absent", async () => {
+    await mountFooter({ phase: "ready", connecting: false });
+    expect(document.querySelector("[data-chat-composer-trap-fast-mode]")).toBeNull();
   });
 });
