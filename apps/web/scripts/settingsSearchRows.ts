@@ -55,6 +55,10 @@ export const SETTINGS_ROW_SOURCES: ReadonlyArray<{
     owners: { ChatsSettingsView: "behavior" },
   },
   {
+    file: "src/components/settings/views/PrivacySettingsView.tsx",
+    owners: { PrivacySettingsView: "privacy" },
+  },
+  {
     file: "src/components/settings/views/WorktreeDefaultsSection.tsx",
     owners: { WorktreeDefaultsSection: "worktrees" },
   },

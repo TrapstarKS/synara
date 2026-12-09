@@ -8,13 +8,17 @@
 // check here is the session role and nothing else.
 
 import {
+  type ExternalCliSession,
+  type ExternalCliSessionListResult,
+  type ExternalCliSessionStreamEvent,
   type ServerProviderStatus,
   ServerProviderUpdateError,
   type ServerProviderUpdateInput,
   WsRpcError,
 } from "@synara/contracts";
-import { Effect } from "effect";
+import { type Duration, Effect, Stream } from "effect";
 
+import type { ExternalCliSessionScanner } from "./provider/externalCliSessions/scanner";
 import { withoutProviderAccountIdentity } from "./provider/providerStatusCache";
 import { CurrentWsSessionRole, type WsSessionRole } from "./wsConnectionSessions";
 
@@ -61,4 +65,74 @@ export const requireOwnerForProviderUpdate = (
           reason: error.message,
         }),
     ),
+  );
+
+// External CLI sessions (#101, D1): reading other apps' transcripts is owner-only and
+// off until the owner turns `externalCliSessionsEnabled` on. While off, nothing on the
+// file system is touched: the setting is checked before the scanner runs.
+
+export const EXTERNAL_CLI_SESSIONS_POLL_INTERVAL: Duration.Input = "5 seconds";
+
+export interface ExternalCliSessionsDeps {
+  readonly isEnabled: Effect.Effect<boolean, unknown>;
+  /** Provider session ids Synara owns, read only when enabled. */
+  readonly ownedSessionIds: Effect.Effect<ReadonlySet<string>, unknown>;
+  readonly scanner: ExternalCliSessionScanner;
+}
+
+const externalCliSessionsOff = () =>
+  new WsRpcError({
+    message: "External CLI sessions are turned off in Settings.",
+    code: "external-cli-sessions-disabled",
+    retryable: false,
+  });
+
+export const listExternalCliSessions = (
+  deps: ExternalCliSessionsDeps,
+): Effect.Effect<ExternalCliSessionListResult, WsRpcError> =>
+  Effect.gen(function* () {
+    yield* requireOwnerRole;
+    if (!(yield* deps.isEnabled)) return yield* Effect.fail(externalCliSessionsOff());
+    const ownedSessionIds = yield* deps.ownedSessionIds;
+    const sessions = yield* Effect.tryPromise(() =>
+      deps.scanner.scan({ now: Date.now(), ownedSessionIds }),
+    );
+    return { sessions };
+  }).pipe(
+    Effect.mapError((cause) =>
+      cause instanceof WsRpcError
+        ? cause
+        : new WsRpcError({ message: "Failed to list external CLI sessions." }),
+    ),
+  );
+
+/** A snapshot, then upserts/removals per poll. Turning the setting off ends the stream. */
+export const streamExternalCliSessions = (
+  deps: ExternalCliSessionsDeps,
+  interval: Duration.Input = EXTERNAL_CLI_SESSIONS_POLL_INTERVAL,
+): Stream.Stream<ExternalCliSessionStreamEvent, WsRpcError> =>
+  Stream.unwrap(
+    Effect.sync(() => {
+      let previous: Map<string, ExternalCliSession> | null = null;
+      return Stream.tick(interval).pipe(
+        Stream.mapEffect(() => listExternalCliSessions(deps)),
+        Stream.flatMap(({ sessions }) => {
+          const next = new Map(sessions.map((session) => [session.id, session]));
+          const prior = previous;
+          previous = next;
+          if (!prior) return Stream.make({ type: "snapshot" as const, sessions });
+          const events: ExternalCliSessionStreamEvent[] = [];
+          for (const session of sessions) {
+            const old = prior.get(session.id);
+            if (!old || JSON.stringify(old) !== JSON.stringify(session)) {
+              events.push({ type: "session-upserted", session });
+            }
+          }
+          for (const id of prior.keys()) {
+            if (!next.has(id)) events.push({ type: "session-removed", sessionId: id });
+          }
+          return Stream.fromIterable(events);
+        }),
+      );
+    }),
   );

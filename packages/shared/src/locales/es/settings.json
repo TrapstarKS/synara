@@ -1380,5 +1380,10 @@
   "claudeAutoCompact_auto": "Automático",
   "claudeAutoCompact_200k": "200k",
   "claudeAutoCompact_400k": "400k",
-  "claudeAutoCompact_1m": "1M"
+  "claudeAutoCompact_1m": "1M",
+  "onThisComputer": "En este equipo",
+  "externalCliSessions": "Sesiones de Claude Code y Codex",
+  "externalCliSessionsDescription": "Muestra las sesiones de la CLI de Claude Code y Codex que se ejecutan fuera de Synara en este equipo. Synara solo lee la hora y el tipo del último evento de cada sesión y el nombre de su carpeta, nunca prompts ni respuestas. Solo tú las ves; los dispositivos vinculados no. Desactivado de forma predeterminada.",
+  "externalCliSessions2": "sesiones de Claude Code y Codex",
+  "showExternalCliSessions": "Mostrar las sesiones de Claude Code y Codex que se ejecutan fuera de Synara"
 }

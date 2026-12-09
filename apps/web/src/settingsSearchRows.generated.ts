@@ -361,6 +361,12 @@ export const GENERATED_SETTINGS_SEARCH_ROWS: readonly GeneratedSettingsSearchRow
     description: "settings:askBeforeClosingATerminalTabAndClearingIts",
   },
   {
+    target: "setting-external-cli-sessions",
+    section: "privacy",
+    title: "settings:externalCliSessions",
+    description: "settings:externalCliSessionsDescription",
+  },
+  {
     target: "setting-delete-worktree-on-archive",
     section: "worktrees",
     title: "settings:deleteWorktreeOnArchive",

@@ -53,6 +53,7 @@ import {
   WsCompatibilityError,
   WsComputerRpcGroup,
   WsDeviceRpcGroup,
+  WsExternalCliSessionRpcGroup,
   WsFeatureRpcGroup,
   WsProjectAgentRpcGroup,
   WsRpcError,
@@ -309,9 +310,18 @@ import { HostConnectionRegistryService } from "./hostConnections/registry";
 import { makeHostConnectionsPort } from "./hostConnections/port";
 import {
   isOwnerRole,
+  listExternalCliSessions,
   projectProviderStatusesForWsSession,
   requireOwnerForProviderUpdate,
+  streamExternalCliSessions,
+  type ExternalCliSessionsDeps,
 } from "./wsOwnerOnly";
+import {
+  makeExternalCliSessionScanner,
+  ownedSessionIdsFromBindings,
+} from "./provider/externalCliSessions/scanner";
+import { ProviderSessionDirectory } from "./provider/Services/ProviderSessionDirectory";
+import { defaultTranscriptRoots } from "./transcriptUsage";
 import {
   negotiateWsCompatibility,
   parseWsNegotiateSearchParams,
@@ -415,9 +425,11 @@ export function updateServerSettingsForSession(
   settings: Pick<ServerSettingsShape, "updateSettingsView">,
 ) {
   return Effect.gen(function* () {
-    // The shared workspace URL and legacy provider imports are owner-only.
+    // The shared workspace URL, legacy provider imports and reading other CLIs'
+    // transcripts are owner-only.
     if (
       input.hostedWorkspaceUrl !== undefined ||
+      input.externalCliSessionsEnabled !== undefined ||
       input.legacyProviders !== undefined ||
       input.legacyProviderInstances !== undefined
     ) {
@@ -443,6 +455,7 @@ const THREAD_DETAIL_SNAPSHOT_BOOTSTRAP_POLL_MS = 100;
 const AdmittedWsFeatureRpcGroup = WsFeatureRpcGroup.merge(WsDeviceRpcGroup)
   .merge(WsComputerRpcGroup)
   .merge(WsProjectAgentRpcGroup)
+  .merge(WsExternalCliSessionRpcGroup)
   .middleware(WsRequestAdmissionMiddleware);
 
 // Relative subdirectories scaffolded under a freshly created chat container workspace root.
@@ -704,6 +717,16 @@ const makeWsRpcHandlersLayer = () =>
       );
       const agentGateway = Option.getOrUndefined(yield* Effect.serviceOption(AgentGateway));
       const serverSettings = yield* ServerSettingsService;
+      const providerSessionDirectory = yield* ProviderSessionDirectory;
+      const externalCliSessions: ExternalCliSessionsDeps = {
+        isEnabled: serverSettings.getSettings.pipe(
+          Effect.map((settings) => settings.externalCliSessionsEnabled),
+        ),
+        ownedSessionIds: providerSessionDirectory
+          .listBindings()
+          .pipe(Effect.map(ownedSessionIdsFromBindings)),
+        scanner: makeExternalCliSessionScanner(defaultTranscriptRoots(config.homeDir)),
+      };
       const keepAwake = yield* KeepAwakeService;
       const terminalManager = yield* TerminalManager;
       const storageManagement = makeStorageManagement({
@@ -3900,6 +3923,14 @@ const makeWsRpcHandlersLayer = () =>
                 ),
               )
             : Stream.fail(tasksUnavailableError()),
+
+        [WS_METHODS.externalCliSessionsList]: () => listExternalCliSessions(externalCliSessions),
+        [WS_METHODS.subscribeExternalCliSessions]: (_, { clientId }) =>
+          streamAdmission.guard(
+            clientId,
+            { key: "externalCliSessions.events" },
+            streamExternalCliSessions(externalCliSessions),
+          ),
 
         [WS_METHODS.mindList]: (input) =>
           rpcEffect(

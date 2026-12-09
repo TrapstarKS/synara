@@ -2391,7 +2391,7 @@ export const WsSubscribeSecretRequestEventsRpc = Rpc.make(WS_METHODS.subscribeSe
   stream: true,
 });
 
-// Kept out of WsFeatureRpcGroup until the server implements the handlers (FEAT-28).
+// Served beside WsFeatureRpcGroup through the admitted group in apps/server/src/wsRpc.ts.
 export const WsExternalCliSessionRpcGroup = RpcGroup.make(
   WsExternalCliSessionsListRpc,
   WsSubscribeExternalCliSessionsRpc,
