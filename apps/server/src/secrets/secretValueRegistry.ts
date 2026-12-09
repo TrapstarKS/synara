@@ -44,6 +44,31 @@ export function sensitiveSettingsValues(settings: ServerSettings): Set<string> {
   return values;
 }
 
+/** Applies `scrub` to every string in plain JSON-like data; returns the input when nothing changed. */
+export function scrubSecretsInJson(value: unknown, scrub: (text: string) => string): unknown {
+  if (typeof value === "string") return scrub(value);
+  if (Array.isArray(value)) {
+    let changed = false;
+    const next = value.map((item) => {
+      const scrubbed = scrubSecretsInJson(item, scrub);
+      if (scrubbed !== item) changed = true;
+      return scrubbed;
+    });
+    return changed ? next : value;
+  }
+  if (value !== null && typeof value === "object") {
+    const prototype = Object.getPrototypeOf(value);
+    if (prototype !== Object.prototype && prototype !== null) return value;
+    let next: Record<string, unknown> | undefined;
+    for (const [key, item] of Object.entries(value)) {
+      const scrubbed = scrubSecretsInJson(item, scrub);
+      if (scrubbed !== item) (next ??= { ...value })[key] = scrubbed;
+    }
+    return next ?? value;
+  }
+  return value;
+}
+
 export function makeSecretValueRegistry() {
   const registered = new Map<string, number>();
   let fromSettings = new Set<string>();
