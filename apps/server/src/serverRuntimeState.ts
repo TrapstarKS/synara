@@ -50,7 +50,8 @@ export const makePersistedServerRuntimeState = (input: {
   origin: runtimeOriginForConfig(input.config, input.port),
   startedAt: new Date().toISOString(),
   externalMcpRuntimeSecret,
-  // The private runtime file lets local companions follow desktop restarts on Windows.
+  // The private runtime file lets local companions follow desktop restarts without
+  // reading the backend's environment (macOS) or process list (Windows).
   ...(input.config.mode === "desktop" &&
   isLoopbackHost(input.config.host) &&
   !input.config.publicUrl &&

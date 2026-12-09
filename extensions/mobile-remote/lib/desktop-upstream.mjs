@@ -56,13 +56,29 @@ export function parseDesktopEnvironment(output, expectedHome) {
   return { port, token };
 }
 
-export function discoverDesktopUpstream({
+// Before the private runtime file carried the desktop token, macOS read it from the
+// server's environment. Keep that path only behind an explicit compatibility flag.
+export const LEGACY_PROCESS_DISCOVERY_ENV = "SYNARA_MOBILE_LEGACY_PS_DISCOVERY";
+
+export async function discoverDesktopUpstream({
   desktopExecutable = process.env.SYNARA_MOBILE_DESKTOP_EXECUTABLE || DEFAULT_DESKTOP_EXECUTABLE,
   desktopHome = resolve(process.env.SYNARA_MOBILE_DESKTOP_HOME || join(homedir(), ".synara")),
   exec = run,
   platform = process.platform,
+  legacyProcessDiscovery = process.env[LEGACY_PROCESS_DISCOVERY_ENV] === "1",
+  log = console.warn,
+  ...runtimeOptions
 } = {}) {
-  if (platform !== "darwin") return discoverRuntimeUpstream({ desktopHome, platform });
+  try {
+    return await discoverRuntimeUpstream({ ...runtimeOptions, desktopHome, platform });
+  } catch (error) {
+    if (platform !== "darwin" || !legacyProcessDiscovery) throw error;
+    log(`Mobile discovery: using legacy process discovery (${LEGACY_PROCESS_DISCOVERY_ENV}).`);
+    return discoverProcessUpstream({ desktopExecutable, desktopHome, exec });
+  }
+}
+
+export function discoverProcessUpstream({ desktopExecutable, desktopHome, exec = run }) {
   let rows;
   try {
     rows = parseProcessTable(exec("/bin/ps", ["-axo", "pid=,ppid=,command="]), desktopExecutable);
@@ -231,7 +247,7 @@ export function createUpstreamResolver({
         pending = current;
         return current;
       }
-      // Keep the synchronous macOS discovery contract.
+      // Synchronous discover functions are cached directly.
       cached = discovered;
       expiresAt = now() + cacheMs;
       return cached;
