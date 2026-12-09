@@ -1,6 +1,7 @@
 import {
   ThreadId,
   TodoId,
+  TodoMissionId,
   type Todo,
   type TodoListResult,
   type TodoStreamEvent,
@@ -87,6 +88,44 @@ async function mountTodos(id: string, listEnabled = false) {
     current: () => client.getQueryData<TodoListResult>(todoQueryKey)!.todos[0]!,
   };
 }
+
+it("keeps missions from the list and live events through a to-do edit", async () => {
+  const test = await mountTodos("mission-member");
+  const missionId = TodoMissionId.makeUnsafe("mission-live");
+  const mission = {
+    id: missionId,
+    title: "Launch",
+    notes: "",
+    projectId: null,
+    completedAt: null,
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+  };
+  const missions = () => test.client.getQueryData<TodoListResult>(todoQueryKey)!.missions;
+  const pending = test.hook.result.current.updateTodoAsync({ id: test.todo.id, missionId });
+  try {
+    test.emit({ type: "mission-upserted", mission });
+    await vi.waitFor(() => expect(test.current().missionId).toBe(missionId));
+    // A held edit and the optimistic write both keep the mission list.
+    test.emit({
+      type: "todo-upserted",
+      todo: { ...test.todo, updatedAt: "2026-01-01T00:00:01.000Z" },
+    });
+    expect(test.current().missionId).toBe(missionId);
+    expect(missions()).toEqual([mission]);
+    test.reply.resolve({ ...test.todo, missionId, updatedAt: "2026-01-01T00:00:02.000Z" });
+    await pending;
+    expect(missions()).toEqual([mission]);
+
+    test.emit({ type: "mission-deleted", missionId });
+    expect(missions()).toEqual([]);
+  } finally {
+    test.reply.resolve(test.todo);
+    await pending;
+    await test.hook.unmount();
+    test.client.clear();
+  }
+});
 
 it("keeps a newly linked old task in Starting before its mutation reply", async () => {
   const test = await mountTodos("optimistic-link-clock");

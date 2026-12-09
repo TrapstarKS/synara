@@ -1,4 +1,12 @@
-import { ProjectId, ThreadId, type Todo, TodoId, TurnId } from "@synara/contracts";
+import {
+  ProjectId,
+  ThreadId,
+  type Todo,
+  TodoId,
+  type TodoMission,
+  TodoMissionId,
+  TurnId,
+} from "@synara/contracts";
 import { afterEach, describe, expect, it } from "vitest";
 import { setLanguagePreference } from "~/i18n";
 
@@ -11,10 +19,12 @@ import {
   todoPriorityLabel,
   describeTaskMeta,
   formatDueLabel,
+  formatMissionProgress,
   NEEDS_ANSWER_DETAIL,
   pruneSavedTaskText,
   recordSavedTaskText,
   resolveDuePreset,
+  summarizeMissionProgress,
   summarizeTaskList,
   UNSAVED_TODO_UPDATED_AT,
   type TaskRowModel,
@@ -215,6 +225,93 @@ describe("buildTaskSections", () => {
   });
 });
 
+function mission(overrides: Omit<Partial<TodoMission>, "id"> & { id: string }): TodoMission {
+  return {
+    title: overrides.id,
+    notes: "",
+    projectId: null,
+    completedAt: null,
+    createdAt: "2026-09-27T09:00:00.000Z",
+    updatedAt: "2026-09-27T09:00:00.000Z",
+    ...overrides,
+    id: TodoMissionId.makeUnsafe(overrides.id),
+  };
+}
+
+describe("mission sections", () => {
+  const launch = mission({ id: "mission-launch", createdAt: "2026-09-27T09:00:00.000Z" });
+  const cleanup = mission({ id: "mission-cleanup", createdAt: "2026-09-27T08:00:00.000Z" });
+  const inLaunch = (id: string, extra: Omit<Partial<Todo>, "id"> = {}) =>
+    todo({ id, missionId: launch.id, ...extra });
+
+  it("groups a mission's to-dos with progress and leaves the rest in the status sections", () => {
+    const rows = [
+      row(inLaunch("launch-todo"), "todo"),
+      row(inLaunch("launch-needs"), "needs"),
+      row(inLaunch("launch-done", { completedAt: "2026-09-27T12:00:00.000Z" }), "done"),
+      row(todo({ id: "loose" }), "todo"),
+      row(todo({ id: "loose-done", completedAt: "2026-09-27T11:00:00.000Z" }), "done"),
+    ];
+    const { sections, completed, missionSections } = buildTaskSections(rows, undefined, [
+      launch,
+      cleanup,
+    ]);
+
+    expect(sections.map((section) => [section.key, section.rows.map((r) => r.todo.id)])).toEqual([
+      ["todo", ["loose"]],
+    ]);
+    expect(completed.map((r) => r.todo.id)).toEqual(["loose-done"]);
+    expect(
+      missionSections.map((section) => ({
+        id: section.mission.id,
+        rows: section.rows.map((r) => r.todo.id),
+        completed: section.completed.map((r) => r.todo.id),
+        progress: formatMissionProgress(section.progress),
+      })),
+    ).toEqual([
+      // An empty mission still shows, so to-dos can be moved into it.
+      { id: "mission-cleanup", rows: [], completed: [], progress: "0/0" },
+      {
+        id: "mission-launch",
+        rows: ["launch-needs", "launch-todo"],
+        completed: ["launch-done"],
+        progress: "1/3",
+      },
+    ]);
+    expect(summarizeMissionProgress(missionSections)).toEqual({ completed: 1, total: 3 });
+  });
+
+  it("keeps to-dos as today without missions, or when their mission is unknown", () => {
+    const rows = [row(inLaunch("orphan"), "todo"), row(todo({ id: "loose" }), "todo")];
+    const withoutMissions = buildTaskSections(rows);
+    const unknownMission = buildTaskSections(rows, undefined, [cleanup]);
+
+    for (const result of [withoutMissions, unknownMission]) {
+      expect(result.sections.map((section) => section.rows.map((r) => r.todo.id))).toEqual([
+        ["orphan", "loose"],
+      ]);
+    }
+    expect(withoutMissions.missionSections).toEqual([]);
+    expect(unknownMission.missionSections.map((section) => section.mission.id)).toEqual([
+      "mission-cleanup",
+    ]);
+  });
+
+  it("lists open missions before completed ones", () => {
+    const done = mission({
+      id: "mission-done",
+      createdAt: "2026-09-27T07:00:00.000Z",
+      completedAt: "2026-09-27T10:00:00.000Z",
+    });
+    const { missionSections } = buildTaskSections([], undefined, [done, launch, cleanup]);
+    expect(missionSections.map((section) => section.mission.id)).toEqual([
+      "mission-cleanup",
+      "mission-launch",
+      "mission-done",
+    ]);
+  });
+});
+
 function taskStatus(
   kind: TaskRowModel["status"]["kind"],
   extra: Partial<TaskRowModel["status"]> = {},
@@ -330,6 +427,41 @@ describe("applyTodoEvent", () => {
     list = applyTodoEvent(list, { type: "todo-deleted", todoId: older.id });
     list = applyTodoEvent(list, { type: "todo-upserted", todo: newer });
     expect(list.todos).toEqual([]);
+  });
+
+  it("stores missions from snapshots and events, newest copy first, deleted ones for good", () => {
+    const older = mission({ id: "mission-event", title: "Old" });
+    const newer = { ...older, title: "New", updatedAt: "2026-09-27T09:01:00.000Z" };
+    const kept = todo({ id: "todo-kept", missionId: older.id });
+
+    let list = applyTodoEvent(undefined, { type: "snapshot", todos: [kept], missions: [older] });
+    expect(list.missions?.map((item) => item.title)).toEqual(["Old"]);
+
+    list = applyTodoEvent(list, { type: "mission-upserted", mission: newer });
+    list = applyTodoEvent(list, { type: "mission-upserted", mission: older });
+    list = applyTodoEvent(list, { type: "snapshot", todos: [kept], missions: [older] });
+    expect(list.missions?.map((item) => item.title)).toEqual(["New"]);
+
+    // To-do events leave the missions alone.
+    list = applyTodoEvent(list, { type: "todo-upserted", todo: { ...kept, title: "Renamed" } });
+    expect(list.missions).toHaveLength(1);
+
+    list = applyTodoEvent(list, { type: "mission-deleted", missionId: older.id });
+    expect(list.missions).toEqual([]);
+    // The server detaches the to-dos with their own upserts; the to-do itself stays.
+    expect(list.todos.map((item) => item.id)).toEqual(["todo-kept"]);
+
+    list = applyTodoEvent(list, { type: "mission-upserted", mission: newer });
+    list = applyTodoEvent(list, { type: "snapshot", todos: [kept], missions: [newer] });
+    expect(list.missions).toEqual([]);
+  });
+
+  it("keeps the shown missions when a server without missions sends a snapshot", () => {
+    const shown = mission({ id: "mission-shown" });
+    let list = applyTodoEvent(undefined, { type: "mission-upserted", mission: shown });
+    list = applyTodoEvent(list, { type: "snapshot", todos: [] });
+    expect(list.missions?.map((item) => item.id)).toEqual(["mission-shown"]);
+    expect(applyTodoEvent(undefined, { type: "snapshot", todos: [] })).toEqual({ todos: [] });
   });
 });
 
