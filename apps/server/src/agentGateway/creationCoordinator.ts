@@ -24,6 +24,7 @@ import { WORKTREE_BRANCH_PREFIX } from "@synara/shared/git";
 import { parseGitHubRepositoryNameWithOwnerFromPullRequestUrl } from "@synara/shared/githubRepository";
 import {
   autoRuntimeModeSelectionIssue,
+  orchestraWorkerRuntimeMode,
   providerSupportsDelegatedRuntimeMode,
   runtimeModeEscalatesPrivilege,
 } from "@synara/shared/runtimeMode";
@@ -55,6 +56,7 @@ import { mcpToolResultError, mcpToolResultJson, type McpToolCallResult } from ".
 import {
   AgentGatewayTargetError,
   resolveAgentGatewayTarget,
+  resolveOrchestraWorkerTarget,
   type AgentGatewayProviderAvailability,
 } from "./targetResolver.ts";
 import { ToolInputError, errorText } from "./toolInput.ts";
@@ -71,6 +73,41 @@ function interactionModeForGatewayTarget(target: ModelSelection): ProviderIntera
     return "plan";
   }
   return "default";
+}
+
+/** An Orchestra worker uses its target's default mode, but never leaves a planning parent. */
+function orchestraWorkerInteractionMode(
+  target: ModelSelection,
+  parentInteractionMode: ProviderInteractionMode,
+): ProviderInteractionMode {
+  return parentInteractionMode === "plan" ? "plan" : interactionModeForGatewayTarget(target);
+}
+
+/** Where an Orchestra worker runs: the orchestrator's own workspace, or a new worktree. */
+export type OrchestraDelegationIsolation = "shared" | "worktree";
+
+/**
+ * Reduce an Orchestra delegation to the brief alone. The worker target, runtime
+ * mode, project and workspace come from the orchestrator thread, so any other
+ * field the caller sent (target, history, attachments, scope) is dropped here,
+ * and completion is always awaited durably.
+ */
+function normalizeOrchestraDelegationInput(
+  input: typeof SynaraCreateThreadsInput.Type,
+  isolation: OrchestraDelegationIsolation,
+): typeof SynaraCreateThreadsInput.Type {
+  return {
+    requestId: input.requestId,
+    awaitResult: true,
+    threads: input.threads.map((spec) => ({
+      prompt: spec.prompt,
+      ...(spec.title !== undefined ? { title: spec.title } : {}),
+      // Placeholder only: the worker target is resolved from the orchestrator.
+      target: spec.target,
+      environment: isolation === "worktree" ? ("worktree" as const) : ("local" as const),
+      awaitResult: true,
+    })),
+  };
 }
 
 interface PullRequestSelector {
@@ -217,6 +254,20 @@ export type GatewayCreationContext =
         messageId: MessageId,
       ) => Effect.Effect<readonly ChatAttachment[], Error>;
       readonly recordWorker: (threadId: ThreadId) => Effect.Effect<void, Error>;
+    }
+  | {
+      /**
+       * One Orchestra worker for the orchestrator's current turn. The target is
+       * the thread's selected worker (never a caller-provided one), the child
+       * receives only the brief, inherits the parent's runtime mode and is
+       * always awaited.
+       */
+      readonly kind: "orchestra-delegation";
+      readonly callerThreadId: string;
+      readonly callerTurnId: string;
+      readonly isolation: OrchestraDelegationIsolation;
+      readonly assertAuthority: () => Effect.Effect<void, GatewayToolError>;
+      readonly prepareWait: () => Effect.Effect<PinnedWaitScope, unknown>;
     }
   | {
       readonly kind: "external-client";
@@ -387,8 +438,23 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
       );
     });
 
-  const run = (input: typeof SynaraCreateThreadsInput.Type, context: GatewayCreationContext) => {
+  const run = (
+    requestedInput: typeof SynaraCreateThreadsInput.Type,
+    context: GatewayCreationContext,
+  ) => {
+    const isOrchestra = context.kind === "orchestra-delegation";
+    const input = isOrchestra
+      ? normalizeOrchestraDelegationInput(requestedInput, context.isolation)
+      : requestedInput;
     return Effect.gen(function* () {
+      if (isOrchestra && input.threads.length !== 1) {
+        return yield* Effect.fail(
+          new GatewayToolError(
+            "creation_limit_exceeded",
+            "Orchestra delegation creates exactly one worker per request.",
+          ),
+        );
+      }
       if (context.kind === "provider-session" && context.callerTurnId === null) {
         return yield* Effect.fail(
           new GatewayToolError(
@@ -406,7 +472,8 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
         );
       }
       if (
-        (context.kind !== "provider-session" || context.remoteCaller) &&
+        ((context.kind !== "provider-session" && context.kind !== "orchestra-delegation") ||
+          (context.kind === "provider-session" && context.remoteCaller)) &&
         (input.resumeCreatorOnComplete ||
           input.awaitResult === true ||
           input.threads.some((spec) => spec.notifyCreatorOnComplete || spec.awaitResult))
@@ -423,7 +490,9 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
       const hasAwaitedTargets = input.threads.some(shouldAwait);
       if (
         hasAwaitedTargets &&
-        (context.kind !== "provider-session" || !context.prepareWait || !awaitedDispatch)
+        ((context.kind !== "provider-session" && context.kind !== "orchestra-delegation") ||
+          !context.prepareWait ||
+          !awaitedDispatch)
       ) {
         return yield* Effect.fail(
           new GatewayToolError(
@@ -433,11 +502,12 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
         );
       }
       const waitScope =
-        hasAwaitedTargets && context.kind === "provider-session"
+        hasAwaitedTargets &&
+        (context.kind === "provider-session" || context.kind === "orchestra-delegation")
           ? yield* context.prepareWait!()
           : null;
       const callerTurnId =
-        context.kind === "provider-session"
+        context.kind === "provider-session" || context.kind === "orchestra-delegation"
           ? context.callerTurnId!
           : context.kind === "hub-work"
             ? `hub-work:${context.workItemId}`
@@ -463,7 +533,13 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
         {
           ...input,
           threads: input.threads.map(
-            ({ taskKey: _taskKey, routingReason: _routingReason, ...spec }) => spec,
+            ({ taskKey: _taskKey, routingReason: _routingReason, ...spec }) => {
+              if (!isOrchestra) return spec;
+              // The worker target is the orchestrator's selection, not part of the
+              // request identity: a replay returns the same child either way.
+              const { target: _target, ...orchestraSpec } = spec;
+              return orchestraSpec;
+            },
           ),
         },
         64,
@@ -486,7 +562,9 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
                   callerThreadId: context.callerThreadId,
                   callerTurnId: callerTurnId!,
                   operationKind: "create_threads",
-                  ...(context.kind === "provider-session" ? { requestId: input.requestId } : {}),
+                  ...(context.kind === "provider-session" || context.kind === "orchestra-delegation"
+                    ? { requestId: input.requestId }
+                    : {}),
                 }),
               getById: operationRepository.getById,
               reserve: (reservation) =>
@@ -495,7 +573,8 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
                   callerThreadId: context.callerThreadId,
                   callerTurnId: callerTurnId!,
                   operationKind: "create_threads",
-                  allowAdditionalPlans: context.kind === "provider-session",
+                  allowAdditionalPlans:
+                    context.kind === "provider-session" || context.kind === "orchestra-delegation",
                 }),
               markDispatching: operationRepository.markDispatching,
               recordWorktreeCreated: operationRepository.recordWorktreeCreated,
@@ -651,18 +730,34 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
               }),
             ),
           );
-          const providerAvailability = providerAvailabilities.get(spec.target.provider);
-          const target = yield* resolveAgentGatewayTarget({
-            target: inheritCodexInstance({
-              target: spec.target,
-              ...(caller && "modelSelection" in caller
-                ? { parentModelSelection: caller.modelSelection }
-                : {}),
-            }),
-            discovery: providerDiscovery,
-            ...(providerAvailability !== undefined ? { availability: providerAvailability } : {}),
-            cwd: project.workspaceRoot,
-          });
+          const orchestrator = isOrchestra && caller && "id" in caller ? caller : null;
+          const requestedTarget = orchestrator?.orchestraWorker ?? spec.target;
+          const providerAvailability = providerAvailabilities.get(requestedTarget.provider);
+          const target = orchestrator
+            ? yield* resolveOrchestraWorkerTarget({
+                thread: {
+                  orchestraWorker: orchestrator.orchestraWorker ?? null,
+                  runtimeMode: orchestrator.runtimeMode,
+                },
+                discovery: providerDiscovery,
+                ...(providerAvailability !== undefined
+                  ? { availability: providerAvailability }
+                  : {}),
+                cwd: project.workspaceRoot,
+              })
+            : yield* resolveAgentGatewayTarget({
+                target: inheritCodexInstance({
+                  target: spec.target,
+                  ...(caller && "modelSelection" in caller
+                    ? { parentModelSelection: caller.modelSelection }
+                    : {}),
+                }),
+                discovery: providerDiscovery,
+                ...(providerAvailability !== undefined
+                  ? { availability: providerAvailability }
+                  : {}),
+                cwd: project.workspaceRoot,
+              });
           const externalPolicy =
             context.kind === "external-client"
               ? resolveExternalMcpRuntimePolicy({
@@ -671,8 +766,16 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
                   capabilities: context.capabilities,
                 })
               : null;
+          // A shared Orchestra worker runs in the orchestrator's own checkout. In a
+          // worktree it reuses that worktree without owning it, so neither
+          // compensation nor archiving the worker can remove it.
+          const sharedWorktree =
+            orchestrator && spec.environment !== "worktree" && callerIsolatedInWorktree
+              ? { branch: orchestrator.branch, worktreePath: orchestrator.worktreePath }
+              : null;
           const environment =
             externalPolicy?.environment ??
+            (sharedWorktree ? "worktree" : undefined) ??
             spec.environment ??
             (callerIsolatedInWorktree ? "worktree" : "local");
           if (environment === "local" && callerIsolatedInWorktree) {
@@ -696,6 +799,7 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
               : inheritedRuntimeMode;
           const runtimeMode =
             externalPolicy?.runtimeMode ??
+            (orchestrator ? orchestraWorkerRuntimeMode(orchestrator.runtimeMode) : undefined) ??
             spec.runtimeMode ??
             compatibleInheritedRuntimeMode ??
             (context.kind === "external-client" || caller!.runtimeMode === "auto"
@@ -720,6 +824,21 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
               ),
             );
           }
+          const orchestraAutoIssue = orchestrator
+            ? autoRuntimeModeSelectionIssue({ runtimeMode, modelSelection: target })
+            : null;
+          if (orchestraAutoIssue !== null) {
+            return yield* Effect.fail(
+              new GatewayToolError(
+                "runtime_mode_unavailable",
+                `${orchestraAutoIssue} Report this to the user; do not delegate to a different provider or model.`,
+                { provider: target.provider, instanceId: target.instanceId, runtimeMode },
+              ),
+            );
+          }
+          const interactionMode = orchestrator
+            ? orchestraWorkerInteractionMode(target, orchestrator.interactionMode)
+            : interactionModeForGatewayTarget(target);
           if (spec.enableComputerControl === true) {
             if (context.kind !== "external-client") {
               return yield* Effect.fail(
@@ -741,7 +860,7 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
           let worktreeRef: string | null = null;
           let copyChangesFrom: string | null = null;
           let plannedWorktreePath: string | null = null;
-          if (environment === "worktree") {
+          if (environment === "worktree" && sharedWorktree === null) {
             if (spec.baseRef && spec.baseBranch && spec.baseRef !== spec.baseBranch) {
               return yield* Effect.fail(
                 new ToolInputError("baseRef and its deprecated baseBranch alias must match."),
@@ -829,6 +948,8 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
             target,
             environment,
             runtimeMode,
+            interactionMode,
+            sharedWorktree,
             title,
             projectScripts: project.scripts,
             worktreeRef,
@@ -837,7 +958,7 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
             // resolve to the same branch, and recovery reclaims it by name.
             // The 8-hex-digit token keeps it a temporary synara/* branch.
             newBranch:
-              environment === "worktree"
+              environment === "worktree" && sharedWorktree === null
                 ? `${WORKTREE_BRANCH_PREFIX}/${stableGatewayDigest({ operationId, index, resource: "worktree-branch" }, 8)}`
                 : null,
             plannedWorktreePath,
@@ -1106,6 +1227,9 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
                   workspaceRoot: entry.workspaceRoot,
                   environment: entry.environment,
                   runtimeMode: entry.runtimeMode,
+                  ...(entry.sharedWorktree
+                    ? { sharedWorktreePath: entry.sharedWorktree.worktreePath }
+                    : {}),
                   worktreeRef: entry.worktreeRef,
                   newBranch: entry.newBranch,
                   plannedWorktreePath: entry.plannedWorktreePath,
@@ -1251,10 +1375,10 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
               (entry) =>
                 Effect.gen(function* () {
                   yield* context.assertAuthority();
-                  let branch: string | null = null;
-                  let worktreePath: string | null = null;
+                  let branch: string | null = entry.sharedWorktree?.branch ?? null;
+                  let worktreePath: string | null = entry.sharedWorktree?.worktreePath ?? null;
                   let associatedWorktreeRef: string | null = null;
-                  if (entry.environment === "worktree") {
+                  if (entry.environment === "worktree" && entry.sharedWorktree === null) {
                     const { created, trackedWorktree } = yield* Effect.uninterruptible(
                       Effect.gen(function* () {
                         const created = yield* git.createDetachedWorktree({
@@ -1319,7 +1443,7 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
                     associatedWorktreeRef = created.worktree.ref;
                   }
 
-                  const interactionMode = interactionModeForGatewayTarget(entry.target);
+                  const interactionMode = entry.interactionMode;
                   yield* context.assertAuthority();
                   // Remote caller roles were checked by their owning server. Their replay
                   // identity is not a local thread and must not resolve against this DB.
@@ -1352,24 +1476,21 @@ export const makeCreateThreadsHandler = Effect.fn(function* (
                       !(context.kind === "provider-session" && context.remoteCaller)
                         ? {
                             sourceThreadId: ThreadId.makeUnsafe(context.callerThreadId),
-                            ...((
-                              context.kind === "provider-session"
-                                ? callerTurnId
-                                : context.sourceTurnId
-                            )
+                            ...((context.kind === "hub-work" ? context.sourceTurnId : callerTurnId)
                               ? {
                                   sourceTurnId: TurnId.makeUnsafe(
-                                    (context.kind === "provider-session"
-                                      ? callerTurnId
-                                      : context.sourceTurnId)!,
+                                    (context.kind === "hub-work"
+                                      ? context.sourceTurnId
+                                      : callerTurnId)!,
                                   ),
                                 }
                               : {}),
                           }
                         : {}),
+                      ...(isOrchestra ? { orchestraRole: "worker" as const } : {}),
                       gatewayOperationId: operationId,
                       gatewayOperationIndex: entry.index,
-                      ...(worktreePath !== null
+                      ...(worktreePath !== null && entry.sharedWorktree === null
                         ? {
                             associatedWorktreePath: worktreePath,
                             associatedWorktreeBranch: branch,
