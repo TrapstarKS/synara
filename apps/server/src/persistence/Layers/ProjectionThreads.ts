@@ -4,6 +4,7 @@ import { Effect, Layer, Schema, Struct } from "effect";
 import * as SchemaGetter from "effect/SchemaGetter";
 
 import { toPersistenceSqlError } from "../Errors.ts";
+import { OrchestraRoleColumn, OrchestraWorkerJsonColumn } from "../orchestraWorkerColumn.ts";
 import { PullRequestLinksJsonColumn } from "../pullRequestLinksColumn.ts";
 import {
   DeleteProjectionThreadInput,
@@ -53,6 +54,12 @@ const ProjectionThreadDbRow = ProjectionThread.mapFields(
       Schema.NullOr(Schema.fromJsonString(ThreadGoalAchievements)),
     ).pipe(Schema.withDecodingDefault(() => null)),
     modelSelection: Schema.fromJsonString(ModelSelection),
+    orchestraWorker: Schema.optional(OrchestraWorkerJsonColumn).pipe(
+      Schema.withDecodingDefault(() => null),
+    ),
+    orchestraRole: Schema.optional(OrchestraRoleColumn).pipe(
+      Schema.withDecodingDefault(() => null),
+    ),
   }),
 );
 type ProjectionThreadDbRow = typeof ProjectionThreadDbRow.Type;
@@ -118,6 +125,8 @@ const makeProjectionThreadRepository = Effect.gen(function* () {
           archived_at,
           settled_at,
           auto_archive_disabled_at,
+          orchestra_worker_json,
+          orchestra_role,
           trap_fast_mode,
           usage_limit_recovery_source_json,
           usage_limit_recovery_json,
@@ -182,6 +191,8 @@ const makeProjectionThreadRepository = Effect.gen(function* () {
           ${row.archivedAt ?? null},
           ${row.settledAt ?? null},
           ${row.autoArchiveDisabledAt ?? null},
+          ${row.orchestraWorker == null ? null : JSON.stringify(row.orchestraWorker)},
+          ${row.orchestraRole ?? null},
           ${row.trapFastMode ? 1 : 0},
           ${row.usageLimitRecoverySource == null ? null : JSON.stringify(row.usageLimitRecoverySource)},
           ${row.usageLimitRecovery == null ? null : JSON.stringify(row.usageLimitRecovery)},
@@ -265,6 +276,8 @@ const makeProjectionThreadRepository = Effect.gen(function* () {
           archived_at = excluded.archived_at,
           settled_at = excluded.settled_at,
           auto_archive_disabled_at = excluded.auto_archive_disabled_at,
+          orchestra_worker_json = excluded.orchestra_worker_json,
+          orchestra_role = excluded.orchestra_role,
           trap_fast_mode = excluded.trap_fast_mode,
           usage_limit_recovery_source_json = CASE
             WHEN ${row.usageLimitRecoverySource === undefined ? 1 : 0} = 1
@@ -356,6 +369,8 @@ const makeProjectionThreadRepository = Effect.gen(function* () {
           archived_at AS "archivedAt",
           settled_at AS "settledAt",
           auto_archive_disabled_at AS "autoArchiveDisabledAt",
+          orchestra_worker_json AS "orchestraWorker",
+          orchestra_role AS "orchestraRole",
           trap_fast_mode AS "trapFastMode",
           usage_limit_recovery_source_json AS "usageLimitRecoverySource",
           usage_limit_recovery_json AS "usageLimitRecovery",
@@ -429,6 +444,8 @@ const makeProjectionThreadRepository = Effect.gen(function* () {
           archived_at AS "archivedAt",
           settled_at AS "settledAt",
           auto_archive_disabled_at AS "autoArchiveDisabledAt",
+          orchestra_worker_json AS "orchestraWorker",
+          orchestra_role AS "orchestraRole",
           trap_fast_mode AS "trapFastMode",
           usage_limit_recovery_source_json AS "usageLimitRecoverySource",
           usage_limit_recovery_json AS "usageLimitRecovery",
