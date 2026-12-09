@@ -2,8 +2,10 @@ import {
   EXTERNAL_MCP_DEFAULT_WAIT_MS,
   EXTERNAL_MCP_MAX_MESSAGE_CHARS,
   EXTERNAL_MCP_MAX_PROMPT_CHARS,
+  EXTERNAL_MCP_MAX_THREAD_KEY_LENGTH,
   EXTERNAL_MCP_MAX_WAIT_MS,
   ExternalMcpCreateTaskInput,
+  ExternalMcpFindOrCreateThreadInput,
   ExternalMcpReadTaskInput,
   ExternalMcpWaitTaskInput,
   ExternalThreadDigestInput,
@@ -23,6 +25,12 @@ import {
   resolveExternalCreateTaskProject,
 } from "../createTaskDefaults.ts";
 import { makeExternalControlTools } from "../controlTools";
+import {
+  botThreadRequestId,
+  MAX_BOT_THREAD_GENERATIONS,
+  renderBotThreadTitle,
+} from "../findOrCreateThread.ts";
+import { makeKeyedLock } from "../../provider/keyedLock.ts";
 import { makeReadTaskArtifactTool, makeTaskArtifactsTool } from "../taskArtifacts";
 import { ManagedAttachmentRepository } from "../../persistence/Services/ManagedAttachments";
 import { loadExternalCursorKey } from "../externalCursor";
@@ -80,6 +88,7 @@ import {
   ToolInputError,
 } from "../../agentGateway/toolInput.ts";
 import {
+  deriveAgentThreadStatus,
   summarizeThreadDetail,
   summarizeWaitThreadText,
 } from "../../agentGateway/threadSummary.ts";
@@ -203,6 +212,9 @@ export function filterExternalMcpTools(
 }
 
 const decodeExternalCreateTask = Schema.decodeUnknownEffect(ExternalMcpCreateTaskInput);
+const decodeExternalFindOrCreateThread = Schema.decodeUnknownEffect(
+  ExternalMcpFindOrCreateThreadInput,
+);
 const decodeExternalReadTask = Schema.decodeUnknownEffect(ExternalMcpReadTaskInput);
 const decodeExternalWaitTask = Schema.decodeUnknownEffect(ExternalMcpWaitTaskInput);
 const decodeExternalThreadDigest = Schema.decodeUnknownEffect(ExternalThreadDigestInput);
@@ -473,6 +485,102 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
       }).pipe(Effect.catch((error) => Effect.succeed(externalErrorResult(error)))),
   };
 
+  // synara_create_task's path after decoding; BOT-99 creates its keyed threads through it too.
+  const createExternalTask = (input: ExternalMcpCreateTaskInput, context: ExternalToolContext) =>
+    Effect.gen(function* () {
+      const bindings = context.caller?.bindings ?? [];
+      const projectId = yield* Effect.try({
+        try: () => resolveExternalCreateTaskProject(input, bindings),
+        catch: (error) => error,
+      });
+      yield* externalMcp.assertProject(context.client, projectId);
+      yield* assertBotWriteGrant(context, "tasks", projectId);
+      const project = yield* snapshotQuery.getProjectShellById(ProjectId.makeUnsafe(projectId));
+      const resolved = yield* Effect.try({
+        try: () =>
+          resolveExternalCreateTask({
+            request: input,
+            projectId,
+            binding: bindings.find((binding) => binding.projectId === projectId) ?? null,
+            projectDefault: Option.match(project, {
+              onNone: () => null,
+              onSome: (shell) => shell.defaultModelSelection,
+            }),
+          }),
+        catch: (error) => error,
+      });
+      if (resolved.environment === "local" && !context.client.capabilities.has("runtime:local")) {
+        return yield* Effect.fail(
+          new GatewayToolError(
+            "capability_denied",
+            'Local-checkout execution requires the explicit "runtime:local" scope.',
+          ),
+        );
+      }
+      if (
+        resolved.runtimeMode === "full-access" &&
+        !context.client.capabilities.has("runtime:full-access")
+      ) {
+        return yield* Effect.fail(
+          new GatewayToolError(
+            "capability_denied",
+            'Full-access execution requires the explicit "runtime:full-access" scope.',
+          ),
+        );
+      }
+      if (
+        input.enableComputerControl === true &&
+        !context.client.capabilities.has("computer:control")
+      ) {
+        return yield* Effect.fail(
+          new GatewayToolError(
+            "capability_denied",
+            'Computer control requires the explicit "computer:control" scope.',
+          ),
+        );
+      }
+      const response = yield* runCreateThreads(
+        decodeCreateThreadsInput({
+          requestId: input.requestId,
+          threads: [
+            {
+              projectId,
+              prompt: input.prompt,
+              ...(input.title ? { title: input.title } : {}),
+              target: resolved.target,
+              ...(resolved.environment ? { environment: resolved.environment } : {}),
+              ...(resolved.runtimeMode ? { runtimeMode: resolved.runtimeMode } : {}),
+              ...(input.baseRef ? { baseRef: input.baseRef } : {}),
+              ...(input.enableComputerControl === true ? { enableComputerControl: true } : {}),
+            },
+          ],
+        }),
+        {
+          kind: "external-client",
+          integrationId: context.client.integration.integrationId,
+          allowedProjectIds: context.client.allowedProjectIds,
+          capabilities: context.client.capabilities,
+          callerAgentId: context.caller?.agentId ?? null,
+          assertAuthority: context.assertActive,
+        },
+      );
+      const content = response.content[0];
+      if (response.isError || content?.type !== "text") return response;
+      const receipt = JSON.parse(content.text) as SynaraCreateThreadsResult;
+      const task = receipt.threads?.[0];
+      if (typeof receipt.operationId !== "string" || !task) return response;
+      // Replays of pre-messageId receipts use the same IDs as the original dispatch.
+      const { threadId, messageId } = makeAgentCreationIds(receipt.operationId, 0);
+      if (task.threadId !== threadId) return response;
+      return mcpToolResultJson({
+        ...receipt,
+        threads: [{ ...task, messageId }],
+        ...(context.client.capabilities.has("tasks:wait")
+          ? { waitTask: externalMcpMessageWaitCall(threadId, messageId) }
+          : {}),
+      });
+    });
+
   const createTaskTool: ExternalTool = {
     requiredCapability: "tasks:create",
     definition: {
@@ -525,97 +633,152 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
         const input = yield* decodeExternalCreateTask(args).pipe(
           Effect.mapError((cause) => new ToolInputError(errorText(cause))),
         );
+        return yield* createExternalTask(input, context);
+      }).pipe(Effect.catch((error) => Effect.succeed(externalErrorResult(error)))),
+  };
+
+  // One find-or-create at a time per (binding, key) in this server, so a racing second call
+  // finds the first call's thread instead of replaying its creation.
+  const botThreadLock = makeKeyedLock<string>();
+
+  const findOrCreateThreadTool: ExternalTool = {
+    requiredCapability: "tasks:create",
+    definition: {
+      name: "synara_find_or_create_thread",
+      description:
+        'Find or create the thread your bot binding keeps for key, titled by the binding\'s threadTitleTemplate (for example key 11/12/2026 gives "Brainrot 11/12/2026"). The same key returns the same thread with created:false and no message is sent; prompt is only used when the thread is created. An archived thread frees its key for a new one. projectId may be omitted when you are bound to one project.',
+      inputSchema: {
+        type: "object",
+        properties: {
+          key: {
+            type: "string",
+            maxLength: EXTERNAL_MCP_MAX_THREAD_KEY_LENGTH,
+            description: "Single-line key that names the thread, such as a release date.",
+          },
+          prompt: {
+            type: "string",
+            maxLength: EXTERNAL_MCP_MAX_PROMPT_CHARS,
+            description: "First message when the thread has to be created. Ignored otherwise.",
+          },
+          projectId: { type: "string" },
+        },
+        required: ["key"],
+        additionalProperties: false,
+      },
+      annotations: {
+        title: "Find or create a keyed Synara thread",
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: true,
+      },
+    },
+    handler: (args, context) =>
+      Effect.gen(function* () {
+        const input = yield* decodeExternalFindOrCreateThread(args).pipe(
+          Effect.mapError((cause) => new ToolInputError(errorText(cause))),
+        );
         const bindings = context.caller?.bindings ?? [];
         const projectId = yield* Effect.try({
           try: () => resolveExternalCreateTaskProject(input, bindings),
           catch: (error) => error,
         });
         yield* externalMcp.assertProject(context.client, projectId);
-        yield* assertBotWriteGrant(context, "tasks", projectId);
-        const project = yield* snapshotQuery.getProjectShellById(ProjectId.makeUnsafe(projectId));
-        const resolved = yield* Effect.try({
-          try: () =>
-            resolveExternalCreateTask({
-              request: input,
-              projectId,
-              binding: bindings.find((binding) => binding.projectId === projectId) ?? null,
-              projectDefault: Option.match(project, {
-                onNone: () => null,
-                onSome: (shell) => shell.defaultModelSelection,
-              }),
-            }),
-          catch: (error) => error,
-        });
-        if (resolved.environment === "local" && !context.client.capabilities.has("runtime:local")) {
+        const binding = bindings.find((candidate) => candidate.projectId === projectId);
+        if (!binding) {
           return yield* Effect.fail(
             new GatewayToolError(
-              "capability_denied",
-              'Local-checkout execution requires the explicit "runtime:local" scope.',
+              "binding_required",
+              "synara_find_or_create_thread needs your bot binding for this project; its thread title template names the thread.",
             ),
           );
         }
-        if (
-          resolved.runtimeMode === "full-access" &&
-          !context.client.capabilities.has("runtime:full-access")
-        ) {
-          return yield* Effect.fail(
-            new GatewayToolError(
-              "capability_denied",
-              'Full-access execution requires the explicit "runtime:full-access" scope.',
-            ),
-          );
-        }
-        if (
-          input.enableComputerControl === true &&
-          !context.client.capabilities.has("computer:control")
-        ) {
-          return yield* Effect.fail(
-            new GatewayToolError(
-              "capability_denied",
-              'Computer control requires the explicit "computer:control" scope.',
-            ),
-          );
-        }
-        const response = yield* runCreateThreads(
-          decodeCreateThreadsInput({
-            requestId: input.requestId,
-            threads: [
-              {
-                projectId,
-                prompt: input.prompt,
-                ...(input.title ? { title: input.title } : {}),
-                target: resolved.target,
-                ...(resolved.environment ? { environment: resolved.environment } : {}),
-                ...(resolved.runtimeMode ? { runtimeMode: resolved.runtimeMode } : {}),
-                ...(input.baseRef ? { baseRef: input.baseRef } : {}),
-                ...(input.enableComputerControl === true ? { enableComputerControl: true } : {}),
-              },
-            ],
+        const title = renderBotThreadTitle(binding.threadTitleTemplate, input.key);
+        const integrationId = context.client.integration.integrationId;
+        return yield* botThreadLock.withLock(
+          `${integrationId}\u0000${binding.bindingId}\u0000${input.key}`,
+          Effect.gen(function* () {
+            for (let generation = 1; generation <= MAX_BOT_THREAD_GENERATIONS; generation += 1) {
+              const requestId = botThreadRequestId(binding.bindingId, input.key, generation);
+              const operation = yield* externalRepository.getOperationByRequest({
+                integrationId,
+                requestId,
+              });
+              if (operation === null) {
+                if (input.prompt === undefined) {
+                  return yield* Effect.fail(
+                    new GatewayToolError(
+                      "prompt_required",
+                      `No thread exists for key "${input.key}"; pass prompt to create it.`,
+                    ),
+                  );
+                }
+                const createInput = yield* decodeExternalCreateTask({
+                  requestId,
+                  projectId,
+                  prompt: input.prompt,
+                  title,
+                }).pipe(Effect.mapError((cause) => new ToolInputError(errorText(cause))));
+                const response = yield* createExternalTask(createInput, context);
+                const content = response.content[0];
+                if (response.isError || content?.type !== "text") return response;
+                const receipt = JSON.parse(content.text) as {
+                  readonly threads?: ReadonlyArray<{
+                    readonly threadId: string;
+                    readonly messageId?: string;
+                  }>;
+                  readonly waitTask?: unknown;
+                };
+                const created = receipt.threads?.[0];
+                if (!created) return response;
+                return mcpToolResultJson({
+                  threadId: created.threadId,
+                  ...(created.messageId ? { messageId: created.messageId } : {}),
+                  created: true,
+                  projectId,
+                  title,
+                  ...(receipt.waitTask ? { waitTask: receipt.waitTask } : {}),
+                });
+              }
+              const { threadId } = makeAgentCreationIds(operation.operationId, 0);
+              if (operation.status === "failed") {
+                return yield* Effect.fail(
+                  new GatewayToolError(
+                    "operation_failed",
+                    `Creating the thread for key "${input.key}" failed; it will not be recreated automatically.`,
+                    { operationId: operation.operationId },
+                  ),
+                );
+              }
+              if (operation.status !== "completed") {
+                return mcpToolResultJson({ threadId, created: false, state: "creating", title });
+              }
+              const thread = yield* snapshotQuery.getThreadShellById(threadId);
+              if (Option.isNone(thread) || thread.value.archivedAt !== null) continue;
+              // Request ids are shared with synara_create_task; never hand out another project's thread.
+              if (thread.value.projectId !== projectId) {
+                return yield* Effect.fail(
+                  new GatewayToolError(
+                    "idempotency_conflict",
+                    `Request id "${requestId}" already names a thread in another project.`,
+                  ),
+                );
+              }
+              return mcpToolResultJson({
+                threadId,
+                created: false,
+                state: deriveAgentThreadStatus(thread.value),
+                title: thread.value.title,
+              });
+            }
+            return yield* Effect.fail(
+              new GatewayToolError(
+                "key_exhausted",
+                `Key "${input.key}" has had ${MAX_BOT_THREAD_GENERATIONS} archived threads; use a new key.`,
+              ),
+            );
           }),
-          {
-            kind: "external-client",
-            integrationId: context.client.integration.integrationId,
-            allowedProjectIds: context.client.allowedProjectIds,
-            capabilities: context.client.capabilities,
-            callerAgentId: context.caller?.agentId ?? null,
-            assertAuthority: context.assertActive,
-          },
         );
-        const content = response.content[0];
-        if (response.isError || content?.type !== "text") return response;
-        const receipt = JSON.parse(content.text) as SynaraCreateThreadsResult;
-        const task = receipt.threads?.[0];
-        if (typeof receipt.operationId !== "string" || !task) return response;
-        // Replays of pre-messageId receipts use the same IDs as the original dispatch.
-        const { threadId, messageId } = makeAgentCreationIds(receipt.operationId, 0);
-        if (task.threadId !== threadId) return response;
-        return mcpToolResultJson({
-          ...receipt,
-          threads: [{ ...task, messageId }],
-          ...(context.client.capabilities.has("tasks:wait")
-            ? { waitTask: externalMcpMessageWaitCall(threadId, messageId) }
-            : {}),
-        });
       }).pipe(Effect.catch((error) => Effect.succeed(externalErrorResult(error)))),
   };
 
@@ -848,6 +1011,7 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
     capabilitiesTool,
     projectsTool,
     createTaskTool,
+    findOrCreateThreadTool,
     waitTaskTool,
     readTaskTool,
     makeTaskArtifactsTool({ externalMcp, snapshot: snapshotQuery }),

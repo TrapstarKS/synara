@@ -499,6 +499,7 @@ describe("external MCP gateway stdio flow", () => {
           "synara_capabilities",
           "synara_list_allowed_projects",
           "synara_create_task",
+          "synara_find_or_create_thread",
           "synara_wait_for_task",
           "synara_read_task",
           "synara_list_task_artifacts",
@@ -952,6 +953,19 @@ describe("external MCP gateway stdio flow", () => {
   });
 });
 
+// Decodes a synara_find_or_create_thread JSON-RPC response body.
+const findPayload = (body: string) => {
+  const text = (JSON.parse(body) as { result: { content: Array<{ text: string }> } }).result
+    .content[0]!.text;
+  return JSON.parse(text) as {
+    readonly threadId: string;
+    readonly messageId?: string;
+    readonly created: boolean;
+    readonly title?: string;
+    readonly state?: string;
+  };
+};
+
 describe("external MCP gateway caller identity (BOT-95)", () => {
   const ISSUER = "https://bots.traphub.xyz";
   const AUDIENCE = "hub.example.test";
@@ -986,15 +1000,21 @@ describe("external MCP gateway caller identity (BOT-95)", () => {
     }) as unknown as AutomationDefinition;
   const automations = [automationIn(AWS), automationIn(ABC)];
 
-  const snapshotLayer = Layer.succeed(ProjectionSnapshotQuery, {
-    getShellSnapshot: () =>
-      Effect.succeed({ snapshotSequence: 1, projects, threads: [], updatedAt: NOW }),
-    getProjectShellById: (projectId: string) =>
-      Effect.succeed(Option.fromNullishOr(projects.find((project) => project.id === projectId))),
-    getThreadShellById: (threadId: string) =>
-      Effect.succeed(Option.fromNullishOr(threadShells.find((thread) => thread.id === threadId))),
-    getThreadDetailById: () => Effect.succeed(Option.none()),
-  } as never);
+  // `created` holds threads a test's engine stub created; it is per test, never shared.
+  const makeSnapshotLayer = (created: ReadonlyMap<string, OrchestrationThreadShell>) =>
+    Layer.succeed(ProjectionSnapshotQuery, {
+      getShellSnapshot: () =>
+        Effect.succeed({ snapshotSequence: 1, projects, threads: [], updatedAt: NOW }),
+      getProjectShellById: (projectId: string) =>
+        Effect.succeed(Option.fromNullishOr(projects.find((project) => project.id === projectId))),
+      getThreadShellById: (threadId: string) =>
+        Effect.succeed(
+          Option.fromNullishOr(
+            created.get(threadId) ?? threadShells.find((thread) => thread.id === threadId),
+          ),
+        ),
+      getThreadDetailById: () => Effect.succeed(Option.none()),
+    } as never);
   const discoveryLayer = Layer.succeed(ProviderDiscoveryService, {
     listModels: ({ provider }: { readonly provider: string }) =>
       Effect.succeed({
@@ -1026,7 +1046,13 @@ describe("external MCP gateway caller identity (BOT-95)", () => {
     publicUrl: undefined,
   } as never);
 
-  const makeLayer = () => {
+  const makeLayer = (
+    options: {
+      readonly engine?: unknown;
+      readonly created?: ReadonlyMap<string, OrchestrationThreadShell>;
+    } = {},
+  ) => {
+    const snapshotLayer = makeSnapshotLayer(options.created ?? new Map());
     const persistence = SqlitePersistenceMemory;
     const repositoryLayer = ExternalMcpRepositoryLive.pipe(Layer.provideMerge(persistence));
     // Fresh per test, so no secret outlives its test.
@@ -1052,7 +1078,7 @@ describe("external MCP gateway caller identity (BOT-95)", () => {
       Layer.provideMerge(serviceLayer),
       Layer.provideMerge(repositoryLayer),
       Layer.provide(snapshotLayer),
-      Layer.provide(Layer.succeed(OrchestrationEngineService, {} as never)),
+      Layer.provide(Layer.succeed(OrchestrationEngineService, (options.engine ?? {}) as never)),
       Layer.provide(Layer.succeed(GitCore, {} as never)),
       Layer.provide(discoveryLayer),
       Layer.provide(healthLayer),
@@ -1511,6 +1537,150 @@ describe("external MCP gateway caller identity (BOT-95)", () => {
         // The environment came from the binding defaults, not the gateway's worktree default.
         expect(tasks[0]!.planJson).toContain('"environment":"local"');
       }).pipe(Effect.provide(makeLayer())),
+    );
+  });
+
+  it("finds or creates one keyed thread per binding and key, also under concurrency (BOT-99)", async () => {
+    const created = new Map<string, OrchestrationThreadShell>();
+    const dispatched: OrchestrationCommand[] = [];
+    const engine = {
+      dispatch: (command: OrchestrationCommand) =>
+        Effect.sync(() => {
+          dispatched.push(command);
+          if (command.type === "thread.create") {
+            created.set(command.threadId, {
+              id: command.threadId,
+              projectId: command.projectId,
+              title: command.title,
+              archivedAt: null,
+              session: null,
+              latestTurn: null,
+              hasPendingApprovals: false,
+              hasPendingUserInput: false,
+            } as unknown as OrchestrationThreadShell);
+          }
+          return { sequence: dispatched.length };
+        }),
+    };
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const service = yield* ExternalMcpService;
+        const gateway = yield* ExternalMcpGateway;
+        const sql = yield* SqlClient.SqlClient;
+        for (const project of projects) {
+          yield* sql`
+            INSERT INTO projection_projects (
+              project_id, title, workspace_root, scripts_json, created_at, updated_at, deleted_at
+            ) VALUES (
+              ${project.id}, ${project.title}, ${project.workspaceRoot}, '[]', ${NOW}, ${NOW}, NULL
+            )
+          `;
+        }
+        const grant: ExternalMcpCapability[] = ["projects:read", "tasks:create", "runtime:local"];
+        const issued = yield* service.createIntegration({
+          name: "agentes.chat",
+          projectIds: [AWS, ABC],
+          capabilities: grant,
+          expiresInDays: 30,
+        });
+        const integrationId = issued.integration.integrationId;
+        const credential = "syn_mcp_v1_find-or-create-e2e-secret";
+        yield* service.pair(issued.pairingCode, credential);
+        // The stub engine never finishes a run, so every created thread keeps its capacity claim.
+        yield* sql`
+          UPDATE external_mcp_integrations SET concurrency_limit = 5
+          WHERE integration_id = ${integrationId}
+        `;
+        const bcbAbc = binding(integrationId, "agent-bcb", ABC, grant);
+        yield* service.upsertBotBinding({
+          ...bcbAbc,
+          writeGrants: { ...bcbAbc.writeGrants, tasks: { state: "on", expiresAt: null } },
+          // A local checkout keeps the stub-git layer out of the plan.
+          envCeiling: "local",
+          defaults: { provider: "codex", model: "gpt-5.5", environment: "local" },
+          threadTitleTemplate: "Brainrot {key}",
+        });
+        // Radar keeps its tasks grant off: finding is allowed, creating is not.
+        yield* service.upsertBotBinding(binding(integrationId, "agent-radar", AWS, grant));
+        const { generatedSecret } = yield* service.setCallerIdentity(integrationId, {
+          required: true,
+          issuer: ISSUER,
+          audience: AUDIENCE,
+          org: ORG,
+        });
+        const secret = generatedSecret!;
+        let callId = 0;
+        const find = (agent: string, args: Record<string, unknown>) =>
+          gateway
+            .handlePost({
+              authorizationHeader: `Bearer ${credential}`,
+              body: {
+                jsonrpc: "2.0",
+                id: `find-${(callId += 1)}`,
+                method: "tools/call",
+                params: {
+                  _meta: callerMeta(secret, agent),
+                  name: "synara_find_or_create_thread",
+                  arguments: args,
+                },
+              },
+            })
+            .pipe(Effect.map((response) => JSON.stringify(response.body)));
+        const turnStarts = () =>
+          dispatched.filter((command) => command.type === "thread.turn.start").length;
+
+        expect(yield* find("agent-bcb", { key: "line\nbreak", prompt: "x" })).toContain(
+          "single line",
+        );
+        expect(yield* find("agent-bcb", { key: "11/12/2026" })).toContain("prompt_required");
+        expect(yield* find("agent-radar", { key: "11/12/2026", prompt: "x" })).toContain(
+          "write_denied",
+        );
+
+        // Two parallel calls with the same key: one creates, the other finds it.
+        const [first, second] = yield* Effect.all(
+          [
+            find("agent-bcb", { key: "11/12/2026", prompt: "Release notes" }),
+            find("agent-bcb", { key: "11/12/2026", prompt: "A different prompt" }),
+          ],
+          { concurrency: "unbounded" },
+        );
+        const results = [findPayload(first), findPayload(second)];
+        expect(results.map((result) => result.created).toSorted()).toEqual([false, true]);
+        expect(results[0]!.threadId).toBe(results[1]!.threadId);
+        const threadId = results[0]!.threadId;
+        expect(created.get(threadId)?.title).toBe("Brainrot 11/12/2026");
+        expect(created.size).toBe(1);
+        expect(turnStarts()).toBe(1);
+
+        // The same key again sends nothing and reports the thread's state.
+        const again = findPayload(yield* find("agent-bcb", { key: "11/12/2026", prompt: "y" }));
+        expect(again).toMatchObject({ threadId, created: false, state: "idle" });
+        expect(turnStarts()).toBe(1);
+
+        // A different key is a different thread.
+        const other = findPayload(yield* find("agent-bcb", { key: "12/12/2026", prompt: "z" }));
+        expect(other.created).toBe(true);
+        expect(other.threadId).not.toBe(threadId);
+
+        // Archiving frees the key: the next call creates a fresh thread.
+        created.set(threadId, { ...created.get(threadId)!, archivedAt: NOW });
+        const fresh = findPayload(yield* find("agent-bcb", { key: "11/12/2026", prompt: "w" }));
+        expect(fresh.created).toBe(true);
+        expect(fresh.threadId).not.toBe(threadId);
+        expect(findPayload(yield* find("agent-bcb", { key: "11/12/2026" }))).toMatchObject({
+          threadId: fresh.threadId,
+          created: false,
+        });
+
+        const tasks = yield* sql<{ readonly requestId: string; readonly callerAgentId: string }>`
+          SELECT request_id AS "requestId", caller_agent_id AS "callerAgentId"
+          FROM external_mcp_tasks ORDER BY created_at, request_id
+        `;
+        expect(tasks).toHaveLength(3);
+        expect(tasks.every((task) => task.requestId.startsWith("bot:"))).toBe(true);
+        expect(tasks.every((task) => task.callerAgentId === "agent-bcb")).toBe(true);
+      }).pipe(Effect.provide(makeLayer({ engine, created }))),
     );
   });
 });

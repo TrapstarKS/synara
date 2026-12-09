@@ -154,6 +154,28 @@ export const ExternalMcpCreateTaskInput = Schema.Struct({
 }).annotate({ parseOptions: { onExcessProperty: "error" } });
 export type ExternalMcpCreateTaskInput = typeof ExternalMcpCreateTaskInput.Type;
 
+export const EXTERNAL_MCP_MAX_THREAD_KEY_LENGTH = 40;
+
+const isLineBreakOrControl = (char: string) => {
+  const code = char.codePointAt(0)!;
+  return code < 0x20 || code === 0x7f || code === 0x2028 || code === 0x2029;
+};
+
+// BOT-99: the key names one thread of a bot binding (for example a release date). It is
+// rendered into the binding's threadTitleTemplate, so it must stay on a single line.
+export const ExternalMcpFindOrCreateThreadInput = Schema.Struct({
+  key: TrimmedNonEmptyString.check(Schema.isMaxLength(EXTERNAL_MCP_MAX_THREAD_KEY_LENGTH)).check(
+    Schema.makeFilter((key) => ![...key].some(isLineBreakOrControl), {
+      message: "key must be a single line without control characters.",
+    }),
+  ),
+  prompt: Schema.optional(
+    TrimmedNonEmptyString.check(Schema.isMaxLength(EXTERNAL_MCP_MAX_PROMPT_CHARS)),
+  ),
+  projectId: Schema.optional(ProjectId),
+}).annotate({ parseOptions: { onExcessProperty: "error" } });
+export type ExternalMcpFindOrCreateThreadInput = typeof ExternalMcpFindOrCreateThreadInput.Type;
+
 export const ExternalMcpReadTaskInput = Schema.Struct({
   threadId: ThreadId,
   cursor: Schema.optional(Schema.String),
