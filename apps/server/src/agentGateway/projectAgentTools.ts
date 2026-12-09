@@ -17,6 +17,7 @@ import {
 import { Effect, Schema } from "effect";
 
 import type { ProjectAgentServiceShape } from "../projectAgent/Services/ProjectAgentService.ts";
+import { listProjectLibrary, readProjectDocument } from "./projectDocs.ts";
 import { mcpToolResultError, mcpToolResultJson } from "./protocol.ts";
 import { ToolInputError, errorText } from "./toolInput.ts";
 import {
@@ -131,9 +132,7 @@ export function makeProjectAgentTools(
       Effect.gen(function* () {
         const principal = yield* resolvePrincipal(context.callerThreadId);
         const input = yield* decodeInput(ProjectAgentReadDocumentInput, args);
-        const result = yield* projectAgent
-          .readDocument(input, principal)
-          .pipe(Effect.mapError((error) => new ToolInputError(error.message)));
+        const result = yield* readProjectDocument(projectAgent, input, principal);
         return mcpToolResultJson(result);
       }).pipe(Effect.catch((error) => Effect.succeed(mcpToolResultError(errorText(error))))),
   };
@@ -347,9 +346,7 @@ export function makeProjectAgentTools(
       Effect.gen(function* () {
         const principal = yield* resolvePrincipal(context.callerThreadId);
         const input = yield* decodeInput(ProjectAgentLibraryListInput, args);
-        const result = yield* projectAgent
-          .libraryList(input, principal)
-          .pipe(Effect.mapError((error) => new ToolInputError(error.message)));
+        const result = yield* listProjectLibrary(projectAgent, input, principal);
         return mcpToolResultJson(result);
       }).pipe(Effect.catch((error) => Effect.succeed(mcpToolResultError(errorText(error))))),
   };

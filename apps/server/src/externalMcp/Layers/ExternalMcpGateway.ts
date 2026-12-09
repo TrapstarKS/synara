@@ -26,6 +26,8 @@ import { loadExternalCursorKey } from "../externalCursor";
 import { ServerSecretStore } from "../../auth/Services/ServerSecretStore";
 import { ThreadDiagnosticsQuery } from "../../diagnostics/Services/ThreadDiagnosticsQuery";
 import { OrchestrationEventStore } from "../../persistence/Services/OrchestrationEventStore";
+import { makeExternalProjectDocsTools } from "../../agentGateway/projectDocs";
+import { ProjectAgentService } from "../../projectAgent/Services/ProjectAgentService";
 
 import { GitCore } from "../../git/Services/GitCore.ts";
 import { ServerConfig } from "../../config.ts";
@@ -215,6 +217,7 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
   const automationRepository = Option.getOrUndefined(
     yield* Effect.serviceOption(AutomationRepository),
   );
+  const projectAgent = Option.getOrUndefined(yield* Effect.serviceOption(ProjectAgentService));
 
   yield* recoverInterruptedAgentGatewayOperations({
     operationRepository: {
@@ -861,6 +864,7 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
           });
         }),
     }),
+    ...(projectAgent ? makeExternalProjectDocsTools({ externalMcp, projectAgent }) : []),
   ];
   const toolsByName = new Map(tools.map((tool) => [tool.definition.name, tool]));
 
