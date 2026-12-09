@@ -98,3 +98,184 @@ export class RepeatedFailureGuard {
     this.failures = [];
   }
 }
+
+// FAST-63 (D16): green-check memory and watch-mode detection for Bash. Pure
+// classification; the caller decides when the mode applies and owns scoping.
+
+export const WATCH_MODE_DENIAL =
+  "Watch mode blocks the turn; run the check once (e.g. vitest run).";
+export const GREEN_RECHECK_DENIAL =
+  "This check already passed and nothing changed since; reuse the result.";
+
+/** Commands treated as checks. Callers may pass their own list. */
+export const DEFAULT_CHECK_COMMAND_PATTERNS: ReadonlyArray<RegExp> = [
+  /\boxfmt\b.*\s--check\b/,
+  /\boxlint\b/,
+  /\b(?:tsc|tsrs|tsgo)\b.*\s--noEmit\b/,
+  /\bvitest\s+run\b/,
+  /\bbun\s+run\s+(?:--cwd\s+\S+\s+)?(?:test|lint|typecheck|fmt:check)\b/,
+  /\bnpm\s+(?:run\s+)?test\b/,
+];
+
+// Read-only commands that may sit next to a check without making it mutating.
+const READ_ONLY_COMMANDS = new Set([
+  "cat",
+  "cd",
+  "echo",
+  "head",
+  "ls",
+  "printf",
+  "pwd",
+  "rg",
+  "grep",
+  "stat",
+  "tail",
+  "true",
+  "wc",
+  "which",
+]);
+const READ_ONLY_GIT_SUBCOMMANDS = new Set([
+  "diff",
+  "log",
+  "merge-base",
+  "rev-parse",
+  "show",
+  "status",
+]);
+
+const ENV_ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
+
+// Splits on control operators. Quoting is ignored on purpose: a misread only
+// makes a command look mutating or non-check, which never denies a check.
+const commandSegments = (command: string): string[] =>
+  command
+    .split(/&&|\|\||[;|\n]/)
+    .map((segment) => segment.trim())
+    .filter((segment) => segment.length > 0);
+
+// Words of one segment without leading env assignments; a path to a program
+// (node_modules/.bin/vitest) is reduced to its name.
+const segmentWords = (segment: string): string[] => {
+  const words = segment.split(/\s+/);
+  let start = 0;
+  while (start < words.length && ENV_ASSIGNMENT.test(words[start]!)) start += 1;
+  return words.slice(start).map((word) => word.slice(word.lastIndexOf("/") + 1));
+};
+
+const isReadOnlySegment = (segment: string): boolean => {
+  const [program, subcommand] = segmentWords(segment);
+  if (program === undefined) return true;
+  if (program === "git")
+    return subcommand !== undefined && READ_ONLY_GIT_SUBCOMMANDS.has(subcommand);
+  if (program === "sed") return /^sed\s+-n\s/.test(segment) && !/\s-i/.test(segment);
+  return READ_ONLY_COMMANDS.has(program);
+};
+
+/**
+ * A Bash command is a check when every segment is a check or a known read and
+ * at least one is a check. Redirection or substitution disqualifies it.
+ */
+export function isCheckCommand(
+  command: string,
+  patterns: ReadonlyArray<RegExp> = DEFAULT_CHECK_COMMAND_PATTERNS,
+): boolean {
+  if (/[<>`]|\$\(/.test(command)) return false;
+  let checks = 0;
+  for (const segment of commandSegments(command)) {
+    if (patterns.some((pattern) => pattern.test(segment))) checks += 1;
+    else if (!isReadOnlySegment(segment)) return false;
+  }
+  return checks > 0;
+}
+
+/** True when a Bash command is known not to change the tree. */
+export function isReadOnlyCommand(command: string): boolean {
+  if (/[<>`]|\$\(/.test(command)) return false;
+  return commandSegments(command).every(isReadOnlySegment);
+}
+
+const VITEST_ONE_SHOT = new Set([
+  "run",
+  "related",
+  "list",
+  "--run",
+  "--version",
+  "-v",
+  "--help",
+  "-h",
+]);
+
+const isWatchSegment = (segment: string): boolean => {
+  if (isReadOnlySegment(segment)) return false;
+  const words = segmentWords(segment);
+  if (words.some((word) => word === "--watch" || word === "--watchAll")) return true;
+  const vitest = words.indexOf("vitest");
+  if (vitest !== -1 && !words.slice(vitest + 1).some((word) => VITEST_ONE_SHOT.has(word))) {
+    return true;
+  }
+  if (words.some((word) => word === "tsc" || word === "tsgo" || word === "tsdown")) {
+    if (words.includes("-w")) return true;
+  }
+  const vite = words.indexOf("vite");
+  if (
+    vite !== -1 &&
+    !["build", "--version", "-v", "--help", "-h"].includes(words[vite + 1] ?? "")
+  ) {
+    return true;
+  }
+  return /\b(?:bun|npm|pnpm|yarn)\s+run\s+(?:--cwd\s+\S+\s+)?dev(?:[\w:-]*)(?:\s|$)/.test(
+    `${segment} `,
+  );
+};
+
+/** Watch or foreground-server commands; a background run is never one. */
+export function isWatchModeCommand(command: string, runInBackground = false): boolean {
+  return !runInBackground && commandSegments(command).some(isWatchSegment);
+}
+
+/** Normalized signature of a check run: command text and working directory. */
+export function checkSignature(command: string, cwd = ""): string {
+  return digest(JSON.stringify([cwd, command.replace(/\s+/g, " ").trim()]));
+}
+
+/**
+ * Remembers checks that passed with no mutating action since. A check counts
+ * as green only when no mutation started between its start and its success,
+ * so a check racing a parallel edit is never remembered.
+ */
+export class GreenCheckGuard {
+  private readonly greens = new Set<string>();
+  private readonly running = new Map<
+    string,
+    { readonly signature: string; readonly seq: number }
+  >();
+  private mutationSeq = 0;
+
+  /** Call when a check starts; `id` is the tool use id. */
+  startCheck(id: string, signature: string): void {
+    this.running.set(id, { signature, seq: this.mutationSeq });
+  }
+
+  recordSuccess(id: string): void {
+    const run = this.running.get(id);
+    this.running.delete(id);
+    if (run !== undefined && run.seq === this.mutationSeq) this.greens.add(run.signature);
+  }
+
+  /** A failed check is never treated as green. */
+  recordFailure(id: string): void {
+    const run = this.running.get(id);
+    this.running.delete(id);
+    if (run !== undefined) this.greens.delete(run.signature);
+  }
+
+  isGreenRecheck(signature: string): boolean {
+    return this.greens.has(signature);
+  }
+
+  /** Any mutating action, started or finished, forgets every green check. */
+  noteMutation(): void {
+    this.mutationSeq += 1;
+    this.greens.clear();
+  }
+}

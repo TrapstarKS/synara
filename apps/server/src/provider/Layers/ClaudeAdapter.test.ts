@@ -7,6 +7,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import type {
   Options as ClaudeQueryOptions,
   HookInput,
+  HookJSONOutput,
   McpServerConfig,
   McpServerStatus,
   ModelInfo,
@@ -55,6 +56,12 @@ import {
 import { ServerConfig } from "../../config.ts";
 import { MINIMUM_CLAUDE_AUTO_MODE_CLI_VERSION } from "../claudeCliVersion.ts";
 import { claudeCacheForModel } from "../claudeCacheObservation.ts";
+import {
+  TRAPFAST_OFF_BLOCK,
+  TRAPFAST_REMINDER_BLOCK,
+  TRAPFAST_WORKER_BLOCK,
+  trapFastMainBlock,
+} from "../trapFastMode.ts";
 import { ProviderAdapterRequestError, ProviderAdapterValidationError } from "../Errors.ts";
 import {
   makeProviderModelDiscoveryCache,
@@ -5185,6 +5192,351 @@ describe("ClaudeAdapterLive", () => {
         assert.deepEqual(yield* invoke(pre("bun run typecheck")), {});
         assert.deepEqual(yield* invoke(pre("bun run typecheck", "agent-b")), {});
       }).pipe(Effect.provide(harness.layer));
+    });
+  });
+
+  describe("TrapFast check hook", () => {
+    const deny = (reason: string): HookJSONOutput => ({
+      hookSpecificOutput: {
+        hookEventName: "PreToolUse",
+        permissionDecision: "deny",
+        permissionDecisionReason: reason,
+      },
+    });
+    const watchDenial = deny("Watch mode blocks the turn; run the check once (e.g. vitest run).");
+    const greenDenial = deny(
+      "This check already passed and nothing changed since; reuse the result.",
+    );
+    const startCheckHook = (harness: ReturnType<typeof makeHarness>, trapFastMode: boolean) =>
+      Effect.gen(function* () {
+        const adapter = yield* ClaudeAdapter;
+        yield* adapter.startSession({ threadId: THREAD_ID, runtimeMode: "full-access" });
+        yield* adapter.sendTurn({
+          threadId: THREAD_ID,
+          input: "go",
+          attachments: [],
+          trapFastMode,
+        });
+        // The TrapFast check hook is the last unmatched PreToolUse entry and
+        // handles every event it is registered for.
+        const hook = harness.getLastCreateQueryInput()?.options.hooks?.PreToolUse?.at(-1);
+        assert.isUndefined(hook?.matcher);
+        assert.isDefined(hook?.hooks[0]);
+        let nextId = 0;
+        return (
+          event: "PreToolUse" | "PostToolUse" | "PostToolUseFailure",
+          tool: Record<string, unknown>,
+          toolUseId = `tool-check-${(nextId += 1)}`,
+        ) =>
+          Effect.promise(() =>
+            hook!.hooks[0]!(
+              {
+                hook_event_name: event,
+                tool_use_id: toolUseId,
+                session_id: "sdk-session-check",
+                transcript_path: "/tmp/transcript",
+                cwd: "/tmp/repo",
+                ...(event === "PostToolUse" ? { tool_response: {} } : {}),
+                ...(event === "PostToolUseFailure" ? { error: "Exit code 1" } : {}),
+                ...tool,
+              } as HookInput,
+              toolUseId,
+              { signal: new AbortController().signal },
+            ),
+          );
+      });
+    const bash = (command: string, agent_id?: string) => ({
+      tool_name: "Bash",
+      tool_input: { command },
+      ...(agent_id ? { agent_id } : {}),
+    });
+    let checkRuns = 0;
+    const runCheck = (
+      invoke: Effect.Success<ReturnType<typeof startCheckHook>>,
+      command: string,
+      outcome: "PostToolUse" | "PostToolUseFailure",
+      agent_id?: string,
+    ) =>
+      Effect.gen(function* () {
+        checkRuns += 1;
+        const id = `tool-run-${checkRuns}`;
+        const pre = yield* invoke("PreToolUse", bash(command, agent_id), id);
+        yield* invoke(outcome, bash(command, agent_id), id);
+        return pre;
+      });
+
+    it.effect("denies watch mode with mode on", () => {
+      const harness = makeHarness();
+      return Effect.gen(function* () {
+        const invoke = yield* startCheckHook(harness, true);
+        assert.deepEqual(yield* invoke("PreToolUse", bash("vitest")), watchDenial);
+        assert.deepEqual(yield* invoke("PreToolUse", bash("bun run dev")), watchDenial);
+        assert.deepEqual(yield* invoke("PreToolUse", bash("vitest run src/a.test.ts")), {});
+      }).pipe(Effect.provide(harness.layer));
+    });
+
+    it.effect("allows watch mode with mode off", () => {
+      const harness = makeHarness();
+      return Effect.gen(function* () {
+        const invoke = yield* startCheckHook(harness, false);
+        assert.deepEqual(yield* invoke("PreToolUse", bash("vitest")), {});
+        yield* runCheck(invoke, "vitest run x", "PostToolUse");
+        assert.deepEqual(yield* invoke("PreToolUse", bash("vitest run x")), {});
+      }).pipe(Effect.provide(harness.layer));
+    });
+
+    it.effect("denies green recheck on unchanged tree", () => {
+      const harness = makeHarness();
+      return Effect.gen(function* () {
+        const invoke = yield* startCheckHook(harness, true);
+        assert.deepEqual(yield* runCheck(invoke, "vitest run x", "PostToolUse"), {});
+        yield* invoke("PreToolUse", { tool_name: "Read", tool_input: { file_path: "/tmp/a" } });
+        yield* invoke("PostToolUse", bash("git status"));
+        assert.deepEqual(yield* invoke("PreToolUse", bash("vitest run x")), greenDenial);
+        // A check that failed is never denied by this rule.
+        assert.deepEqual(yield* runCheck(invoke, "bun run lint", "PostToolUseFailure"), {});
+        assert.deepEqual(yield* invoke("PreToolUse", bash("bun run lint")), {});
+      }).pipe(Effect.provide(harness.layer));
+    });
+
+    it.effect("edit between checks allows rerun", () => {
+      const harness = makeHarness();
+      return Effect.gen(function* () {
+        const invoke = yield* startCheckHook(harness, true);
+        yield* runCheck(invoke, "vitest run x", "PostToolUse");
+        yield* invoke("PostToolUse", { tool_name: "Edit", tool_input: { file_path: "/tmp/a" } });
+        assert.deepEqual(yield* runCheck(invoke, "vitest run x", "PostToolUse"), {});
+        // An unknown Bash command counts as mutating too.
+        yield* invoke("PostToolUse", bash("node scripts/gen.ts"));
+        assert.deepEqual(yield* invoke("PreToolUse", bash("vitest run x")), {});
+      }).pipe(Effect.provide(harness.layer));
+    });
+
+    it.effect("subagent scope is separate", () => {
+      const harness = makeHarness();
+      return Effect.gen(function* () {
+        const invoke = yield* startCheckHook(harness, true);
+        yield* runCheck(invoke, "vitest run x", "PostToolUse", "agent-a");
+        assert.deepEqual(yield* invoke("PreToolUse", bash("vitest run x", "agent-a")), greenDenial);
+        assert.deepEqual(yield* invoke("PreToolUse", bash("vitest run x")), {});
+        assert.deepEqual(yield* invoke("PreToolUse", bash("vitest run x", "agent-b")), {});
+        // A subagent's edit changes the shared tree for every scope.
+        yield* invoke("PostToolUse", {
+          tool_name: "Write",
+          tool_input: { file_path: "/tmp/b" },
+          agent_id: "agent-b",
+        });
+        assert.deepEqual(yield* invoke("PreToolUse", bash("vitest run x", "agent-a")), {});
+      }).pipe(Effect.provide(harness.layer));
+    });
+  });
+
+  describe("TrapFast subagent cap", () => {
+    const capDenial: HookJSONOutput = {
+      hookSpecificOutput: {
+        hookEventName: "PreToolUse",
+        permissionDecision: "deny",
+        permissionDecisionReason:
+          "TrapFast mode allows at most 2 subagents running at once. Wait for a running subagent to finish, then launch or resume this one.",
+      },
+    };
+    // FAST-42: an admitted launch with the mode on carries the worker block (b).
+    const workerLaunch: HookJSONOutput = {
+      hookSpecificOutput: {
+        hookEventName: "PreToolUse",
+        updatedInput: {
+          description: "Work",
+          prompt: `${TRAPFAST_WORKER_BLOCK}\n\nDo it`,
+        },
+      },
+    };
+    const startCapHook = (harness: ReturnType<typeof makeHarness>, trapFastMode: boolean) =>
+      Effect.gen(function* () {
+        const adapter = yield* ClaudeAdapter;
+        yield* adapter.startSession({ threadId: THREAD_ID, runtimeMode: "full-access" });
+        yield* adapter.sendTurn({
+          threadId: THREAD_ID,
+          input: "go",
+          attachments: [],
+          trapFastMode,
+        });
+        const options = harness.getLastCreateQueryInput()?.options;
+        const find = (event: "PreToolUse" | "PostToolUse" | "PostToolUseFailure") =>
+          options?.hooks?.[event]?.find((entry) => entry.matcher === "Agent|Task|SendMessage")
+            ?.hooks[0];
+        const hooks = {
+          PreToolUse: find("PreToolUse"),
+          PostToolUse: find("PostToolUse"),
+          PostToolUseFailure: find("PostToolUseFailure"),
+        };
+        assert.isDefined(hooks.PreToolUse);
+        assert.isDefined(hooks.PostToolUseFailure);
+        const invoke = (
+          event: keyof typeof hooks,
+          toolUseId: string,
+          extra: Record<string, unknown> = {},
+        ) =>
+          Effect.promise(() =>
+            hooks[event]!(
+              {
+                hook_event_name: event,
+                tool_name: "Agent",
+                tool_input: { description: "Work", prompt: "Do it" },
+                tool_use_id: toolUseId,
+                session_id: "sdk-session-cap",
+                transcript_path: "/tmp/transcript",
+                cwd: "/tmp",
+                ...extra,
+              } as HookInput,
+              toolUseId,
+              { signal: new AbortController().signal },
+            ),
+          );
+        return invoke;
+      });
+    // The stream handler pulls the next SDK message only after handling this one.
+    const emitAndWait = (harness: ReturnType<typeof makeHarness>, message: unknown) =>
+      Effect.gen(function* () {
+        const before = harness.query.iteratorNextCalls;
+        harness.query.emit(message as SDKMessage);
+        for (let i = 0; i < 10_000 && harness.query.iteratorNextCalls <= before; i += 1) {
+          yield* Effect.yieldNow;
+        }
+      });
+
+    it.effect("admits two of three", () => {
+      const harness = makeHarness();
+      return Effect.gen(function* () {
+        const invoke = yield* startCapHook(harness, true);
+        assert.deepEqual(yield* invoke("PreToolUse", "tool-agent-a"), workerLaunch);
+        assert.deepEqual(yield* invoke("PreToolUse", "tool-agent-b"), workerLaunch);
+        assert.deepEqual(yield* invoke("PreToolUse", "tool-agent-c"), capDenial);
+        // A repeated hook call for an admitted launch stays admitted.
+        assert.deepEqual(yield* invoke("PreToolUse", "tool-agent-a"), workerLaunch);
+      }).pipe(
+        Effect.provideService(Random.Random, makeDeterministicRandomService()),
+        Effect.provide(harness.layer),
+      );
+    });
+
+    it.effect("releases on settle", () => {
+      const harness = makeHarness();
+      return Effect.gen(function* () {
+        const invoke = yield* startCapHook(harness, true);
+        assert.deepEqual(yield* invoke("PreToolUse", "tool-agent-a"), workerLaunch);
+        assert.deepEqual(yield* invoke("PreToolUse", "tool-agent-b"), workerLaunch);
+        yield* emitAndWait(harness, {
+          type: "system",
+          subtype: "task_started",
+          task_id: "task-cap-a",
+          tool_use_id: "tool-agent-a",
+          subagent_type: "worker-high",
+          description: "Work",
+          session_id: "sdk-session-cap",
+          uuid: "task-started-cap-a",
+        });
+        // A live run still holds its slot.
+        assert.deepEqual(yield* invoke("PreToolUse", "tool-agent-c"), capDenial);
+        yield* emitAndWait(harness, {
+          type: "system",
+          subtype: "task_notification",
+          task_id: "task-cap-a",
+          status: "completed",
+          output_file: "",
+          summary: "Done",
+          session_id: "sdk-session-cap",
+          uuid: "task-notification-cap-a",
+        });
+        assert.deepEqual(yield* invoke("PreToolUse", "tool-agent-c"), workerLaunch);
+      }).pipe(
+        Effect.provideService(Random.Random, makeDeterministicRandomService()),
+        Effect.provide(harness.layer),
+      );
+    });
+
+    it.effect("releases on pre-start failure", () => {
+      const harness = makeHarness();
+      return Effect.gen(function* () {
+        const invoke = yield* startCapHook(harness, true);
+        assert.deepEqual(yield* invoke("PreToolUse", "tool-agent-a"), workerLaunch);
+        assert.deepEqual(yield* invoke("PreToolUse", "tool-agent-b"), workerLaunch);
+        yield* invoke("PostToolUseFailure", "tool-agent-a", { error: "Agent type not found" });
+        assert.deepEqual(yield* invoke("PreToolUse", "tool-agent-c"), workerLaunch);
+        assert.deepEqual(yield* invoke("PreToolUse", "tool-agent-d"), capDenial);
+      }).pipe(
+        Effect.provideService(Random.Random, makeDeterministicRandomService()),
+        Effect.provide(harness.layer),
+      );
+    });
+
+    it.effect("does not cap subagents without the mode", () => {
+      const harness = makeHarness();
+      return Effect.gen(function* () {
+        const invoke = yield* startCapHook(harness, false);
+        for (const id of ["tool-agent-a", "tool-agent-b", "tool-agent-c"]) {
+          assert.deepEqual(yield* invoke("PreToolUse", id), {});
+        }
+      }).pipe(
+        Effect.provideService(Random.Random, makeDeterministicRandomService()),
+        Effect.provide(harness.layer),
+      );
+    });
+    it.effect("prefixes worker block once", () => {
+      const harness = makeHarness();
+      return Effect.gen(function* () {
+        const invoke = yield* startCapHook(harness, true);
+        assert.deepEqual(yield* invoke("PreToolUse", "tool-agent-a"), workerLaunch);
+        // A prompt that already holds the block is left as is.
+        assert.deepEqual(
+          yield* invoke("PreToolUse", "tool-agent-b", {
+            tool_input: { description: "Work", prompt: `${TRAPFAST_WORKER_BLOCK}\n\nDo it` },
+          }),
+          {},
+        );
+        yield* emitAndWait(harness, {
+          type: "system",
+          subtype: "task_started",
+          task_id: "task-prefix-a",
+          tool_use_id: "tool-agent-a",
+          subagent_type: "worker-high",
+          description: "Work",
+          session_id: "sdk-session-cap",
+          uuid: "task-started-prefix-a",
+        });
+        yield* emitAndWait(harness, {
+          type: "system",
+          subtype: "task_notification",
+          task_id: "task-prefix-a",
+          status: "completed",
+          output_file: "",
+          summary: "Done",
+          session_id: "sdk-session-cap",
+          uuid: "task-notification-prefix-a",
+        });
+        // Resuming the finished run does not repeat the block.
+        assert.deepEqual(
+          yield* invoke("PreToolUse", "tool-send-a", {
+            tool_name: "SendMessage",
+            tool_input: { to: "task-prefix-a", message: "Continue" },
+          }),
+          {},
+        );
+      }).pipe(
+        Effect.provideService(Random.Random, makeDeterministicRandomService()),
+        Effect.provide(harness.layer),
+      );
+    });
+
+    it.effect("no block without mode", () => {
+      const harness = makeHarness();
+      return Effect.gen(function* () {
+        const invoke = yield* startCapHook(harness, false);
+        assert.deepEqual(yield* invoke("PreToolUse", "tool-agent-a"), {});
+        assert.deepEqual(yield* invoke("PreToolUse", "tool-agent-a"), {});
+      }).pipe(
+        Effect.provideService(Random.Random, makeDeterministicRandomService()),
+        Effect.provide(harness.layer),
+      );
     });
   });
 
@@ -18867,3 +19219,214 @@ it.effect(
     }).pipe(Effect.provide(harness.layer), Effect.scoped);
   },
 );
+
+describe("Claude TrapFast prompt blocks", () => {
+  const promptTexts = (
+    iterator: AsyncIterator<SDKUserMessage>,
+    count: number,
+  ): Effect.Effect<ReadonlyArray<string>> =>
+    Effect.promise(async () => {
+      const texts: Array<string> = [];
+      for (let index = 0; index < count; index += 1) {
+        const next = await iterator.next();
+        const content = next.done ? undefined : next.value.message.content[0];
+        texts.push(
+          typeof content === "string" ? content : content?.type === "text" ? content.text : "",
+        );
+      }
+      return texts;
+    });
+
+  it.effect("delivers the main block once, the reminder every turn and the off block once", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+      yield* adapter.startSession({ threadId: THREAD_ID, runtimeMode: "full-access" });
+      const iterator = harness.getLastCreateQueryInput()!.prompt[Symbol.asyncIterator]();
+      const send = (input: string, trapFastMode: boolean) =>
+        adapter.sendTurn({ threadId: THREAD_ID, input, attachments: [], trapFastMode });
+
+      yield* send("one", true);
+      yield* send("two", true);
+      yield* send("three", false);
+      yield* send("four", false);
+      yield* send("five", true);
+      const [one, two, three, four, five] = yield* promptTexts(iterator, 5);
+
+      const main = trapFastMainBlock({ gatewayControlAvailable: false });
+      assert.equal(one, `${main}\n\n${TRAPFAST_REMINDER_BLOCK}\n\none`);
+      assert.equal(two, `${TRAPFAST_REMINDER_BLOCK}\n\ntwo`);
+      assert.equal(three, `${TRAPFAST_OFF_BLOCK}\n\nthree`);
+      assert.equal(four, "four");
+      // Re-enabling resends the main block.
+      assert.equal(five, `${main}\n\n${TRAPFAST_REMINDER_BLOCK}\n\nfive`);
+    }).pipe(
+      Effect.provideService(Random.Random, makeDeterministicRandomService()),
+      Effect.provide(harness.layer),
+    );
+  });
+
+  it.effect("resends the main block after a compaction boundary", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+      yield* adapter.startSession({ threadId: THREAD_ID, runtimeMode: "full-access" });
+      const iterator = harness.getLastCreateQueryInput()!.prompt[Symbol.asyncIterator]();
+      const compacted = yield* adapter.streamEvents.pipe(
+        Stream.filter(
+          (event) => event.type === "thread.state.changed" && event.payload.state === "compacted",
+        ),
+        Stream.take(1),
+        Stream.runDrain,
+        Effect.forkChild,
+      );
+
+      yield* adapter.sendTurn({
+        threadId: THREAD_ID,
+        input: "before",
+        attachments: [],
+        trapFastMode: true,
+      });
+      emitCompactionBoundary(harness.query, "sdk-session-trapfast", "compact-trapfast");
+      yield* Fiber.join(compacted);
+      yield* adapter.sendTurn({
+        threadId: THREAD_ID,
+        input: "after",
+        attachments: [],
+        trapFastMode: true,
+      });
+
+      const [, after] = yield* promptTexts(iterator, 2);
+      assert.isTrue(after!.startsWith(trapFastMainBlock({ gatewayControlAvailable: false })));
+    }).pipe(
+      Effect.provideService(Random.Random, makeDeterministicRandomService()),
+      Effect.provide(harness.layer),
+    );
+  });
+
+  it.effect("owes the off block after resuming a session whose history had the mode on", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+      yield* adapter.startSession({
+        threadId: RESUME_THREAD_ID,
+        resumeCursor: {
+          threadId: "resume-thread-1",
+          resume: "550e8400-e29b-41d4-a716-446655440000",
+          turnCount: 3,
+          trapFastActive: true,
+        },
+        runtimeMode: "full-access",
+      });
+      const turn = yield* adapter.sendTurn({
+        threadId: RESUME_THREAD_ID,
+        input: "continue",
+        attachments: [],
+        trapFastMode: false,
+      });
+      const [text] = yield* promptTexts(
+        harness.getLastCreateQueryInput()!.prompt[Symbol.asyncIterator](),
+        1,
+      );
+      assert.equal(text, `${TRAPFAST_OFF_BLOCK}\n\ncontinue`);
+      assert.notProperty(turn.resumeCursor as object, "trapFastActive");
+    }).pipe(
+      Effect.provideService(Random.Random, makeDeterministicRandomService()),
+      Effect.provide(harness.layer),
+    );
+  });
+
+  it.effect("keeps the Ultrathink prefix and the plan-mode wrapper after the blocks", () => {
+    const harness = makeHarness();
+    const modelSelection = {
+      provider: "claudeAgent",
+      model: "claude-sonnet-4-6",
+      options: { effort: "ultrathink" },
+    } as const;
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+      yield* adapter.startSession({
+        threadId: THREAD_ID,
+        modelSelection,
+        runtimeMode: "full-access",
+      });
+      yield* adapter.sendTurn({
+        threadId: THREAD_ID,
+        input: "Investigate the edge cases",
+        attachments: [],
+        modelSelection,
+        trapFastMode: true,
+      });
+      const [text] = yield* promptTexts(
+        harness.getLastCreateQueryInput()!.prompt[Symbol.asyncIterator](),
+        1,
+      );
+      assert.isTrue(text!.startsWith(trapFastMainBlock({ gatewayControlAvailable: false })));
+      assert.isTrue(
+        text!.endsWith(`${TRAPFAST_REMINDER_BLOCK}\n\nUltrathink:\nInvestigate the edge cases`),
+      );
+    }).pipe(
+      Effect.provideService(Random.Random, makeDeterministicRandomService()),
+      Effect.provide(harness.layer),
+    );
+  });
+
+  for (const { input, known } of [
+    { input: "/compact", known: ["compact"] },
+    { input: "/design a settings screen", known: ["design"] },
+    { input: "/frontend-design:frontend-design hero", known: [] },
+  ]) {
+    it.effect(`keeps native command ${input} intact with the mode on`, () => {
+      const harness = makeHarness();
+      harness.query.supportedCommandList = known.map(fakeSlashCommand);
+      return Effect.gen(function* () {
+        const adapter = yield* ClaudeAdapter;
+        yield* adapter.startSession({
+          threadId: THREAD_ID,
+          runtimeMode: "full-access",
+          // Native compaction needs a known native session.
+          resumeCursor: { resume: "550e8400-e29b-41d4-a716-446655440000" },
+        });
+        const iterator = harness.getLastCreateQueryInput()!.prompt[Symbol.asyncIterator]();
+        yield* adapter.sendTurn({
+          threadId: THREAD_ID,
+          input,
+          attachments: [],
+          interactionMode: "plan",
+          trapFastMode: true,
+        });
+        const [commandText] = yield* promptTexts(iterator, 1);
+        assert.equal(commandText, input);
+      }).pipe(
+        Effect.provideService(Random.Random, makeDeterministicRandomService()),
+        Effect.provide(harness.layer),
+      );
+    });
+  }
+
+  it.effect("sends steers without mode blocks", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+      yield* adapter.startSession({ threadId: THREAD_ID, runtimeMode: "full-access" });
+      const iterator = harness.getLastCreateQueryInput()!.prompt[Symbol.asyncIterator]();
+      yield* adapter.sendTurn({
+        threadId: THREAD_ID,
+        input: "Start the work",
+        attachments: [],
+        trapFastMode: true,
+      });
+      yield* adapter.steerTurn({
+        threadId: THREAD_ID,
+        input: "Actually, focus on the tests",
+        attachments: [],
+        trapFastMode: true,
+      });
+      const [, steer] = yield* promptTexts(iterator, 2);
+      assert.equal(steer, "Actually, focus on the tests");
+    }).pipe(
+      Effect.provideService(Random.Random, makeDeterministicRandomService()),
+      Effect.provide(harness.layer),
+    );
+  });
+});

@@ -190,7 +190,16 @@ import {
   snapshotFromClaudeContextUsage,
 } from "../claudeTokenUsage.ts";
 import { blockingWaitDenial } from "../blockingWaitGuard.ts";
-import { RepeatedFailureGuard } from "../repeatedFailureGuard.ts";
+import {
+  checkSignature,
+  GREEN_RECHECK_DENIAL,
+  GreenCheckGuard,
+  isCheckCommand,
+  isReadOnlyCommand,
+  isWatchModeCommand,
+  RepeatedFailureGuard,
+  WATCH_MODE_DENIAL,
+} from "../repeatedFailureGuard.ts";
 import {
   applyClaudeTaskToolResult,
   claudeTrackedTasksPayload,
@@ -245,6 +254,13 @@ import {
   type ProviderAdapterError,
 } from "../Errors.ts";
 import { extractProposedPlanMarkdown, withProviderPlanModePrompt } from "../planMode.ts";
+import {
+  TRAPFAST_OFF_BLOCK,
+  TRAPFAST_REMINDER_BLOCK,
+  TRAPFAST_WORKER_BLOCK,
+  trapFastMainBlock,
+  withPromptBlocks,
+} from "../trapFastMode.ts";
 import { ClaudeAdapter, type ClaudeAdapterShape } from "../Services/ClaudeAdapter.ts";
 import { type EventNdjsonLogger, makeEventNdjsonLogger } from "./EventNdjsonLogger.ts";
 import {
@@ -259,6 +275,33 @@ export { claudeHomeEnvironment } from "../claudeEnvironment.ts";
 const REPEATED_FAILURE_DENIAL =
   "Same action failed 3 times with the same error; change approach or report the blocker.";
 const CLAUDE_MUTATING_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
+// FAST-63: tools that never change the tree. Any other tool (edits, MCP,
+// subagent launches) counts as a mutation for the green-check memory.
+const CLAUDE_READ_ONLY_TOOLS = new Set([
+  "Read",
+  "Grep",
+  "Glob",
+  "LS",
+  "WebFetch",
+  "WebSearch",
+  "TodoWrite",
+  "ToolSearch",
+  "BashOutput",
+  "TaskOutput",
+  "AskUserQuestion",
+  "ListMcpResourcesTool",
+  "ReadMcpResourceTool",
+]);
+
+// D5 (FAST-41): subagents that may run at once while TrapFast is on. The
+// orchestra mode reuses this cap for its "up to 2 executors" limit.
+export const TRAPFAST_MAX_CONCURRENT_SUBAGENTS = 2;
+const CLAUDE_SUBAGENT_LAUNCH_TOOLS = new Set(["Agent", "Task"]);
+const SUBAGENT_CAP_HOOK_MATCHER = "Agent|Task|SendMessage";
+
+function trapFastSubagentCapDenial(cap: number): string {
+  return `TrapFast mode allows at most ${cap} subagents running at once. Wait for a running subagent to finish, then launch or resume this one.`;
+}
 
 const PROVIDER = "claudeAgent" as const;
 
@@ -332,6 +375,50 @@ interface ClaudeResumeState {
   readonly trackedTasks?: ReadonlyArray<ClaudeTrackedTask>;
   readonly processedTokenTotal?: number;
   readonly tokenAccountingVersion?: 1;
+  // The resumed history holds TrapFast "is on" text, so turning the mode off
+  // still owes the off block after a restart.
+  readonly trapFastActive?: true;
+}
+
+// TrapFast prompt delivery for one Claude session. `mainDelivered` covers the
+// main block (a): once per session, again after compaction or re-enabling.
+// `active` means the history says the mode is on, so turning it off owes (e).
+interface ClaudeTrapFastState {
+  readonly mainDelivered: boolean;
+  readonly active: boolean;
+}
+
+const CLAUDE_TRAPFAST_INITIAL_STATE: ClaudeTrapFastState = {
+  mainDelivered: false,
+  active: false,
+};
+
+interface ClaudeTrapFastPlan {
+  readonly blocks: ReadonlyArray<string>;
+  readonly next: ClaudeTrapFastState;
+}
+
+// Pure: the caller commits `next` only after the turn is accepted, so a failed
+// send never consumes the main or off block.
+function planClaudeTrapFastBlocks(input: {
+  readonly state: ClaudeTrapFastState;
+  readonly enabled: boolean;
+  readonly gatewayControlAvailable: boolean;
+}): ClaudeTrapFastPlan {
+  if (input.enabled) {
+    return {
+      blocks: input.state.mainDelivered
+        ? [TRAPFAST_REMINDER_BLOCK]
+        : [
+            trapFastMainBlock({ gatewayControlAvailable: input.gatewayControlAvailable }),
+            TRAPFAST_REMINDER_BLOCK,
+          ],
+      next: { mainDelivered: true, active: true },
+    };
+  }
+  return input.state.active
+    ? { blocks: [TRAPFAST_OFF_BLOCK], next: CLAUDE_TRAPFAST_INITIAL_STATE }
+    : { blocks: [], next: input.state };
 }
 
 type ClaudeTurnErrorCode = SDKAssistantMessageError | typeof CLAUDE_EDGE_BLOCKED_ERROR_CODE;
@@ -509,6 +596,9 @@ interface ClaudeSessionContext {
   // result of a new process. Until a baseline exists, a result is not one turn.
   resultUsageMayIncludeResumedTotals?: boolean;
   readonly gatewaySessionLease?: AgentGatewaySessionLease;
+  // Spawn-fixed: the system prompt promised the gateway completion wake.
+  readonly gatewayControlAvailable: boolean;
+  trapFast: ClaudeTrapFastState;
   session: ProviderSession;
   readonly lifecycleGeneration?: string;
   readonly cacheProcessId: string;
@@ -672,6 +762,9 @@ interface ClaudeSessionContext {
   // (SendMessage to an existing agent) -> the original Task tool_use_id.
   readonly subagentToolUseIdByTaskId: Map<string, string>;
   readonly subagentToolUseIdAliases: Map<string, string>;
+  // Root only (FAST-41). Admitted subagent launches and resumes that may not
+  // have a live run yet: hook tool_use_id -> Task tool_use_id holding the slot.
+  readonly subagentAdmissions: Map<string, string>;
   // Root only. Non-subagent task id (Bash, Monitor) -> owning subagent's
   // Task tool_use_id; root tasks use the root thread id as owner.
   readonly subagentTaskOwners: Map<string, string>;
@@ -1419,6 +1512,7 @@ function readClaudeResumeState(resumeCursor: unknown): ClaudeResumeState | undef
     processedTokenTotal?: unknown;
     tokenAccountingVersion?: unknown;
     claudeCache?: unknown;
+    trapFastActive?: unknown;
   };
 
   const threadIdCandidate = typeof cursor.threadId === "string" ? cursor.threadId : undefined;
@@ -1461,6 +1555,7 @@ function readClaudeResumeState(resumeCursor: unknown): ClaudeResumeState | undef
     ...(processedTokenTotal !== undefined && cursor.tokenAccountingVersion === 1
       ? { processedTokenTotal, tokenAccountingVersion: 1 as const }
       : {}),
+    ...(cursor.trapFastActive === true ? { trapFastActive: true as const } : {}),
   };
 }
 
@@ -1886,6 +1981,7 @@ function isClaudeNativeSlashCommand(
 function buildPromptText(
   input: ProviderSendTurnInput,
   nativeCommandNames?: ReadonlySet<string>,
+  promptBlocks: ReadonlyArray<string> = [],
 ): string {
   // Native slash commands (`/compact`, `/design`, plugin commands) must start
   // the payload, including in Plan mode or with a prompt-based effort option.
@@ -1904,9 +2000,14 @@ function buildPromptText(
       : requestedEffort && hasEffortLevel(caps, requestedEffort)
         ? requestedEffort
         : null;
-  return withProviderPlanModePrompt({
-    text: applyClaudePromptEffortPrefix(basePrompt, promptEffort),
-    interactionMode: input.interactionMode,
+  // Mode blocks lead the turn text; the `Ultrathink:` prefix and the plan-mode
+  // wrapper stay intact after them.
+  return withPromptBlocks({
+    text: withProviderPlanModePrompt({
+      text: applyClaudePromptEffortPrefix(basePrompt, promptEffort),
+      interactionMode: input.interactionMode,
+    }),
+    blocks: promptBlocks,
   });
 }
 
@@ -1944,10 +2045,12 @@ function buildUserMessageEffect(
     readonly fileSystem: FileSystem.FileSystem;
     readonly attachmentsDir: string;
     readonly nativeCommandNames?: ReadonlySet<string> | undefined;
+    // Turn-start only. Steers never carry mode blocks (D11).
+    readonly promptBlocks?: ReadonlyArray<string> | undefined;
   },
 ): Effect.Effect<SDKUserMessage, ProviderAdapterRequestError> {
   return Effect.gen(function* () {
-    const text = buildPromptText(input, dependencies.nativeCommandNames);
+    const text = buildPromptText(input, dependencies.nativeCommandNames, dependencies.promptBlocks);
     const sdkContent: Array<Record<string, unknown>> = [];
 
     if (text.length > 0) {
@@ -2493,6 +2596,60 @@ function resolveSubagentToolUseId(context: ClaudeSessionContext, toolUseId: stri
   return subagentRootContext(context).subagentToolUseIdAliases.get(toolUseId) ?? toolUseId;
 }
 
+// FAST-41: slots held now. A live run holds one; so does an admitted launch or
+// resume whose run has not started yet. Launches made with the mode off count.
+function subagentSlotOwners(root: ClaudeSessionContext): Set<string> {
+  const owners = new Set(root.subagentRuns.keys());
+  for (const owner of root.subagentAdmissions.values()) owners.add(owner);
+  return owners;
+}
+
+function releaseSubagentAdmissions(root: ClaudeSessionContext, ownerToolUseId: string): void {
+  for (const [toolUseId, owner] of root.subagentAdmissions) {
+    if (owner === ownerToolUseId) root.subagentAdmissions.delete(toolUseId);
+  }
+}
+
+// The Task tool_use_id a SendMessage `to` would resume: a known subagent, by
+// task id or launch name, with no live run. A message to a live run, a peer
+// session or an unknown name takes no new slot.
+function sendMessageResumeOwner(root: ClaudeSessionContext, to: unknown): string | undefined {
+  if (typeof to !== "string" || to.length === 0) return undefined;
+  const byTaskId = root.subagentToolUseIdByTaskId.get(to);
+  if (byTaskId !== undefined) {
+    return root.subagentRuns.has(byTaskId) ? undefined : byTaskId;
+  }
+  for (const run of root.subagentRuns.values()) {
+    if (run.launchTool?.input.name === to) return undefined;
+  }
+  for (const run of root.subagentRunHistory.values()) {
+    if (run.launchTool?.input.name === to) return run.toolUseId;
+  }
+  return undefined;
+}
+
+// FAST-42 (D10): with TrapFast on, an admitted launch gets the worker block (b)
+// prefixed to its prompt. Only launches are rewritten, so a SendMessage resume
+// never repeats it, and withPromptBlocks skips a prompt that already holds it:
+// the block reaches each subagent run once. Mode off leaves the input untouched.
+function trapFastWorkerLaunchOutput(
+  root: ClaudeSessionContext,
+  toolInput: unknown,
+): HookJSONOutput {
+  if (!root.trapFast.active) return {};
+  if (typeof toolInput !== "object" || toolInput === null || Array.isArray(toolInput)) return {};
+  const input = toolInput as Record<string, unknown>;
+  if (typeof input.prompt !== "string") return {};
+  const prompt = withPromptBlocks({ text: input.prompt, blocks: [TRAPFAST_WORKER_BLOCK] });
+  if (prompt === input.prompt) return {};
+  return {
+    hookSpecificOutput: {
+      hookEventName: "PreToolUse",
+      updatedInput: { ...input, prompt },
+    },
+  };
+}
+
 function findInFlightTool(
   context: ClaudeSessionContext,
   toolUseId: string,
@@ -3000,6 +3157,7 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
           ...(context.processedTokenBaselineKnown
             ? { processedTokenTotal: context.processedTokenTotal, tokenAccountingVersion: 1 }
             : {}),
+          ...(context.trapFast.active ? { trapFastActive: true } : {}),
         };
 
         context.session = {
@@ -3886,6 +4044,13 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
         // Only the live turn owns steers. One the CLI still holds runs as its
         // own next turn, where foreground work no longer delays it.
         context.pendingSteers.clear();
+        // An admitted launch that another hook or the permission check denied
+        // never starts and gets no post-tool hook; free its slot at turn end.
+        if (context.subagentRoot === undefined) {
+          for (const [toolUseId, owner] of context.subagentAdmissions) {
+            if (!context.subagentRuns.has(owner)) context.subagentAdmissions.delete(toolUseId);
+          }
+        }
         // A terminal foreground turn cannot retain its root callbacks once the
         // UI can no longer answer them. Agent callbacks remain actionable until
         // their own task has provider-terminal evidence or the session stops;
@@ -4368,6 +4533,9 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
             : undefined,
         context: {
           session: context.session,
+          gatewayControlAvailable: context.gatewayControlAvailable,
+          // Subagent runs never start turns, so they never carry TrapFast blocks.
+          trapFast: CLAUDE_TRAPFAST_INITIAL_STATE,
           commandDiscoveryKey: context.commandDiscoveryKey,
           accountDiscoveryKey: context.accountDiscoveryKey,
           ...(context.lifecycleGeneration === undefined
@@ -4442,6 +4610,7 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
           subagentRunHistory: new Map(),
           subagentToolUseIdByTaskId: new Map(),
           subagentToolUseIdAliases: new Map(),
+          subagentAdmissions: new Map(),
           subagentTaskOwners: new Map(),
           liveWorkflowTaskIds: new Set(),
           knownWorkflowTaskIds: new Set(),
@@ -5183,6 +5352,7 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
         }
         yield* dropPendingSubagentSteers(root, run);
         root.subagentRuns.delete(run.toolUseId);
+        releaseSubagentAdmissions(root, run.toolUseId);
         // Foreground hand-back can settle without a task_notification. Its
         // native task no longer pins an inactive routing/context cache entry.
         if (run.taskId !== undefined) root.terminalTaskIds.add(run.taskId);
@@ -6289,6 +6459,8 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
               context.turnState.explicitCompaction.boundaryObserved = true;
             }
             if (context.turnState) context.turnState.compactionInProgress = false;
+            // The summary may drop the main TrapFast block; resend it next turn.
+            context.trapFast = { ...context.trapFast, mainDelivered: false };
             invalidateClaudeCache(context);
             context.lastKnownTokenUsage = undefined;
             context.tokenUsageState = "skip-compaction-call";
@@ -7248,6 +7420,7 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
         context.subagentToolOwners.clear();
         context.subagentToolUseIdByTaskId.clear();
         context.subagentToolUseIdAliases.clear();
+        context.subagentAdmissions.clear();
         context.subagentTaskOwners.clear();
         context.settledSubagentToolUseIds.clear();
         context.pendingSubagentSteers.clear();
@@ -7566,6 +7739,9 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
         const resumeState = readClaudeResumeState(input.resumeCursor);
         const threadId = input.threadId;
         const existingResumeSessionId = resumeState?.resume;
+        // Only a resumed native session carries the earlier TrapFast history.
+        const trapFastActive =
+          existingResumeSessionId !== undefined && resumeState?.trapFastActive === true;
         const newSessionId =
           existingResumeSessionId === undefined ? yield* Random.nextUUIDv4 : undefined;
         const sessionId = existingResumeSessionId ?? newSessionId;
@@ -7877,6 +8053,139 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
           else if (result.suspicious) scope.blocked.add(key);
           else scope.blocked.delete(key);
           return {};
+        };
+
+        // FAST-63 (D16): with TrapFast on, deny a foreground watch/server
+        // command, and a check that already passed with no mutating action
+        // since. Green memory is per scope (parent "" and each subagent), but a
+        // mutation in any scope forgets every scope's greens: they share a tree.
+        // A failed check is never denied here (#51 handles repeated failures).
+        const greenCheckScopes = new Map<string, GreenCheckGuard>();
+        const trapFastCheckHook = async (hookInput: HookInput): Promise<HookJSONOutput> => {
+          if (hookInput.hook_event_name === "UserPromptSubmit") {
+            greenCheckScopes.clear();
+            return {};
+          }
+          if (
+            hookInput.hook_event_name !== "PreToolUse" &&
+            hookInput.hook_event_name !== "PostToolUse" &&
+            hookInput.hook_event_name !== "PostToolUseFailure"
+          ) {
+            return {};
+          }
+          const root = await Effect.runPromise(Ref.get(contextRef)).catch(() => undefined);
+          if (!root?.trapFast.active) {
+            greenCheckScopes.clear();
+            return {};
+          }
+          const bashInput =
+            hookInput.tool_name === "Bash"
+              ? (hookInput.tool_input as
+                  | { command?: unknown; run_in_background?: unknown }
+                  | null
+                  | undefined)
+              : undefined;
+          const command = typeof bashInput?.command === "string" ? bashInput.command : undefined;
+          const background = bashInput?.run_in_background === true;
+          const deny = (reason: string): HookJSONOutput => ({
+            hookSpecificOutput: {
+              hookEventName: "PreToolUse",
+              permissionDecision: "deny",
+              permissionDecisionReason: reason,
+            },
+          });
+          if (
+            hookInput.hook_event_name === "PreToolUse" &&
+            command !== undefined &&
+            isWatchModeCommand(command, background)
+          ) {
+            return deny(WATCH_MODE_DENIAL);
+          }
+          const isCheck = command !== undefined && isCheckCommand(command);
+          const mutating =
+            command !== undefined
+              ? !isCheck && !isReadOnlyCommand(command)
+              : !CLAUDE_READ_ONLY_TOOLS.has(hookInput.tool_name);
+          if (mutating) {
+            for (const guard of greenCheckScopes.values()) guard.noteMutation();
+            return {};
+          }
+          // A background check reports success at launch, not at completion.
+          if (!isCheck || background) return {};
+          const scopeKey = hookInput.agent_id ?? "";
+          let guard = greenCheckScopes.get(scopeKey);
+          if (!guard) {
+            guard = new GreenCheckGuard();
+            greenCheckScopes.set(scopeKey, guard);
+          }
+          if (hookInput.hook_event_name === "PreToolUse") {
+            const signature = checkSignature(command, hookInput.cwd);
+            if (guard.isGreenRecheck(signature)) return deny(GREEN_RECHECK_DENIAL);
+            guard.startCheck(hookInput.tool_use_id, signature);
+          } else if (hookInput.hook_event_name === "PostToolUse") {
+            guard.recordSuccess(hookInput.tool_use_id);
+          } else {
+            guard.recordFailure(hookInput.tool_use_id);
+          }
+          return {};
+        };
+
+        // FAST-41 (D5): with TrapFast on, deny a launch (Agent/Task) or a
+        // resume (SendMessage to a finished subagent) that would exceed the cap.
+        // The slot frees when the run settles, or on a post-tool hook when the
+        // call failed or never started a run.
+        const subagentCapHook = async (hookInput: HookInput): Promise<HookJSONOutput> => {
+          if (
+            hookInput.hook_event_name !== "PreToolUse" &&
+            hookInput.hook_event_name !== "PostToolUse" &&
+            hookInput.hook_event_name !== "PostToolUseFailure"
+          ) {
+            return {};
+          }
+          const isLaunch = CLAUDE_SUBAGENT_LAUNCH_TOOLS.has(hookInput.tool_name);
+          if (!isLaunch && hookInput.tool_name !== "SendMessage") return {};
+          const root = await Effect.runPromise(Ref.get(contextRef)).catch(() => undefined);
+          if (!root) return {};
+          const toolUseId = hookInput.tool_use_id;
+          if (hookInput.hook_event_name === "PostToolUseFailure") {
+            root.subagentAdmissions.delete(toolUseId);
+            return {};
+          }
+          if (hookInput.hook_event_name === "PostToolUse") {
+            const owner = root.subagentAdmissions.get(toolUseId);
+            const response = hookInput.tool_response as { status?: unknown } | null | undefined;
+            const launched =
+              response?.status === "async_launched" || response?.status === "remote_launched";
+            if (owner !== undefined && !launched && !root.subagentRuns.has(owner)) {
+              root.subagentAdmissions.delete(toolUseId);
+            }
+            return {};
+          }
+          if (root.subagentAdmissions.has(toolUseId)) {
+            return isLaunch ? trapFastWorkerLaunchOutput(root, hookInput.tool_input) : {};
+          }
+          const owner = isLaunch
+            ? toolUseId
+            : sendMessageResumeOwner(root, (hookInput.tool_input as { to?: unknown } | null)?.to);
+          if (owner === undefined) return {};
+          const owners = subagentSlotOwners(root);
+          if (
+            root.trapFast.active &&
+            !owners.has(owner) &&
+            owners.size >= TRAPFAST_MAX_CONCURRENT_SUBAGENTS
+          ) {
+            return {
+              hookSpecificOutput: {
+                hookEventName: "PreToolUse",
+                permissionDecision: "deny",
+                permissionDecisionReason: trapFastSubagentCapDenial(
+                  TRAPFAST_MAX_CONCURRENT_SUBAGENTS,
+                ),
+              },
+            };
+          }
+          root.subagentAdmissions.set(toolUseId, owner);
+          return isLaunch ? trapFastWorkerLaunchOutput(root, hookInput.tool_input) : {};
         };
 
         const canUseTool: CanUseTool = (toolName, toolInput, callbackOptions) =>
@@ -8281,10 +8590,20 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
               { hooks: [subagentSteerHook] },
               { matcher: "Bash", hooks: [blockingWaitHook] },
               { hooks: [repeatedFailureHook] },
+              { matcher: SUBAGENT_CAP_HOOK_MATCHER, hooks: [subagentCapHook] },
+              { hooks: [trapFastCheckHook] },
             ],
-            PostToolUse: [{ hooks: [repeatedFailureHook] }],
-            PostToolUseFailure: [{ hooks: [repeatedFailureHook] }],
-            UserPromptSubmit: [{ hooks: [repeatedFailureHook] }],
+            PostToolUse: [
+              { hooks: [repeatedFailureHook] },
+              { matcher: SUBAGENT_CAP_HOOK_MATCHER, hooks: [subagentCapHook] },
+              { hooks: [trapFastCheckHook] },
+            ],
+            PostToolUseFailure: [
+              { hooks: [repeatedFailureHook] },
+              { matcher: SUBAGENT_CAP_HOOK_MATCHER, hooks: [subagentCapHook] },
+              { hooks: [trapFastCheckHook] },
+            ],
+            UserPromptSubmit: [{ hooks: [repeatedFailureHook] }, { hooks: [trapFastCheckHook] }],
           },
           canUseTool,
           env: withClaudeArtifactOptIn(claudeSdkEnv, providerOptions?.enableArtifacts),
@@ -8421,6 +8740,7 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
                     tokenAccountingVersion: 1,
                   }
                 : {}),
+              ...(trapFastActive ? { trapFastActive: true } : {}),
             },
             createdAt: startedAt,
             updatedAt: startedAt,
@@ -8430,6 +8750,9 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
             ...(initialCacheObservation ? { cacheObservation: initialCacheObservation } : {}),
             ...(existingResumeSessionId ? { resultUsageMayIncludeResumedTotals: true } : {}),
             ...(gatewaySessionLease ? { gatewaySessionLease } : {}),
+            gatewayControlAvailable: agentGatewayCredentials !== undefined,
+            // A restart resends the main block; resumed history may still owe the off block.
+            trapFast: { mainDelivered: false, active: trapFastActive },
             session,
             artifactsEnabled: providerOptions?.enableArtifacts === true,
             ...(input.lifecycleGeneration !== undefined
@@ -8507,6 +8830,7 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
             subagentRunHistory: new Map(),
             subagentToolUseIdByTaskId: new Map(),
             subagentToolUseIdAliases: new Map(),
+            subagentAdmissions: new Map(),
             subagentTaskOwners: new Map(),
             liveWorkflowTaskIds: new Set(),
             knownWorkflowTaskIds: new Set(),
@@ -9154,12 +9478,22 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
           yield* publication;
         }
 
+        // Compaction already validated these commands before turn admission.
+        const turnNativeCommandNames =
+          nativeCommandNames ?? (yield* resolveNativeCommandNames(context, input.input));
+        // Native commands must stay the first token, so they never carry mode blocks.
+        const trapFastPlan = isClaudeNativeSlashCommand(input.input, turnNativeCommandNames)
+          ? undefined
+          : planClaudeTrapFastBlocks({
+              state: context.trapFast,
+              enabled: input.trapFastMode === true,
+              gatewayControlAvailable: context.gatewayControlAvailable,
+            });
         const message = yield* buildUserMessageEffect(input, {
           fileSystem,
           attachmentsDir: serverConfig.attachmentsDir,
-          // Compaction already validated these commands before turn admission.
-          nativeCommandNames:
-            nativeCommandNames ?? (yield* resolveNativeCommandNames(context, input.input)),
+          nativeCommandNames: turnNativeCommandNames,
+          promptBlocks: trapFastPlan?.blocks,
         });
 
         // The prompt queue is unbounded. Check cancellation and admit native
@@ -9187,6 +9521,13 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
         // The first prompt has been dispatched; the CLI's spawn mode is no longer
         // provably its current mode, so subsequent turns re-send unconditionally.
         context.firstTurnSpawnModeAuthoritative = false;
+
+        // Mark TrapFast blocks delivered only now that the turn was accepted.
+        if (trapFastPlan !== undefined && trapFastPlan.next !== context.trapFast) {
+          const activeChanged = trapFastPlan.next.active !== context.trapFast.active;
+          context.trapFast = trapFastPlan.next;
+          if (activeChanged) yield* updateResumeCursor(context);
+        }
 
         return {
           threadId: context.session.threadId,
