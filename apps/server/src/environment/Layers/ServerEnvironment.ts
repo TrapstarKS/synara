@@ -38,6 +38,21 @@ function platformArch(): ExecutionEnvironmentDescriptor["platform"]["arch"] {
   }
 }
 
+/**
+ * The channel this install reports in its descriptor. The peer bridge compares it with
+ * the remote's to refuse pairing across flavors, so both sides must derive it here.
+ */
+export function serverEnvironmentChannel(
+  bundleId: string | undefined,
+): NonNullable<ExecutionEnvironmentDescriptor["channel"]> {
+  const flavor = desktopFlavorFromBundleId(bundleId);
+  return flavor === "production"
+    ? "stable"
+    : flavor === "beta" || flavor === "canary"
+      ? flavor
+      : "dev";
+}
+
 export const makeServerEnvironment = Effect.fn(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -82,14 +97,8 @@ export const makeServerEnvironment = Effect.fn(function* () {
   const environmentId = EnvironmentId.makeUnsafe(environmentIdRaw);
   const machineId = yield* Effect.promise(() => readMachineId());
   const remoteUnavailableReason = remoteConnectionsUnavailableReason(serverConfig.stateDir);
-  const flavor = desktopFlavorFromBundleId(process.env.SYNARA_DESKTOP_BUNDLE_ID);
   const descriptor: ExecutionEnvironmentDescriptor = {
-    channel:
-      flavor === "production"
-        ? "stable"
-        : flavor === "beta" || flavor === "canary"
-          ? flavor
-          : "dev",
+    channel: serverEnvironmentChannel(process.env.SYNARA_DESKTOP_BUNDLE_ID),
     environmentId,
     label: resolveServerEnvironmentLabel({ cwdBaseName: path.basename(serverConfig.cwd) }),
     platform: {

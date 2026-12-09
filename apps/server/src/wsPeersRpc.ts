@@ -15,6 +15,7 @@ import * as Path from "node:path";
 
 import {
   ACCOUNT_NAME_MAX_LENGTH,
+  EnvironmentId,
   PeerSummary,
   type PeersAddInput,
   type PeersListResult,
@@ -136,7 +137,22 @@ export function makeCompanionAdmin(
   };
 }
 
+/**
+ * Live maintenance grant check for bridge session `peerId` (UPD-04/UPD-05).
+ * Fails closed: no companion, an error or any answer but `granted: true` is no grant.
+ */
+export function companionMaintenanceGrants(admin: CompanionAdmin) {
+  return (peerId: string): Effect.Effect<boolean> =>
+    Effect.promise(() =>
+      admin.request("GET", `/maintenance-grant?id=${encodeURIComponent(peerId)}`).then(
+        (response) => response.status === 200 && response.data.granted === true,
+        () => false,
+      ),
+    );
+}
+
 const isPeerSummary = Schema.is(PeerSummary);
+const isEnvironmentId = Schema.is(EnvironmentId);
 
 const text = (value: unknown, max: number) =>
   typeof value === "string" && value.trim() ? value.trim().slice(0, max) : null;
@@ -150,8 +166,8 @@ function toPeerSummary(raw: unknown): PeerSummary | null {
     name: text(peer.name, ACCOUNT_NAME_MAX_LENGTH) ?? text(peer.id, ACCOUNT_NAME_MAX_LENGTH),
     os: text(peer.os, 64),
     route: peer.route === "hub" ? "hub" : "tailnet",
-    // ponytail: the companion does not learn a peer's environment yet; DEV-29/31 fills it.
-    environmentId: null,
+    // Recorded by the peer bridge on first contact (DEV-32); dropped when malformed.
+    environmentId: isEnvironmentId(peer.environmentId) ? peer.environmentId : null,
     state: peer.online === true ? "online" : "offline",
     lastSeenAt:
       typeof peer.lastSeenAt === "number" && Number.isFinite(peer.lastSeenAt)

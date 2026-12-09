@@ -87,6 +87,7 @@ import {
   type ServerSettings,
   type ServerUpdateSettingsInput,
   type HostedWorkspaceOverview,
+  WS_PEER_ROUTE_HEADER,
   WS_SESSION_SCOPE_HEADER,
   WS_SESSION_SCOPE_PEER,
 } from "@synara/contracts";
@@ -297,8 +298,14 @@ import { requireUsageAnalyticsAccess, requireWsOwnerSession } from "./wsOwnerAut
 import { connectorsForPairedClient } from "./mcpConnectors/pairedClientView";
 import {
   WsRequestAdmissionMiddleware,
+  PeerMaintenanceGrants,
   wsRequestAdmissionMiddlewareLayer,
 } from "./wsRequestAdmission";
+import {
+  makeMaintenanceAuditFileSink,
+  makeMaintenanceRelayGuard,
+  PeerMaintenanceRelayGuard,
+} from "./maintenanceAudit";
 import { voiceUploadAdmissionGate } from "./voiceUploadAdmission";
 import {
   withoutWsConnectionSessionHeaders,
@@ -310,7 +317,12 @@ import {
 } from "./wsConnectionSessions";
 import { makeAccountRpcHandlers } from "./wsAccountRpc";
 import { makeHostsRpcHandlers } from "./wsHostsRpc";
-import { companionDirectory, makeCompanionAdmin, makePeersRpcHandlers } from "./wsPeersRpc";
+import {
+  companionDirectory,
+  companionMaintenanceGrants,
+  makeCompanionAdmin,
+  makePeersRpcHandlers,
+} from "./wsPeersRpc";
 import {
   RemoteSessionRegistryService,
   type RemoteSessionRegistry,
@@ -4159,8 +4171,32 @@ const makeWsRpcHandlersLayer = () =>
     ),
   );
 
+const peerMaintenanceGrantsLayer = Layer.effect(
+  PeerMaintenanceGrants,
+  Effect.gen(function* () {
+    const config = yield* ServerConfig;
+    return companionMaintenanceGrants(
+      makeCompanionAdmin(companionDirectory(SERVER_DESKTOP_FLAVOR, config.baseDir)),
+    );
+  }),
+);
+
+// One limiter per server: the install cooldown is per machine, the hourly budget per peer.
+const peerMaintenanceRelayGuardLayer = Layer.effect(
+  PeerMaintenanceRelayGuard,
+  Effect.gen(function* () {
+    const config = yield* ServerConfig;
+    return makeMaintenanceRelayGuard({ audit: makeMaintenanceAuditFileSink(config.logsDir) });
+  }),
+);
+
 export const makeWsRpcLayer = () =>
-  Layer.merge(makeWsRpcHandlersLayer(), wsRequestAdmissionMiddlewareLayer);
+  Layer.merge(
+    makeWsRpcHandlersLayer(),
+    wsRequestAdmissionMiddlewareLayer.pipe(
+      Layer.provide(Layer.merge(peerMaintenanceGrantsLayer, peerMaintenanceRelayGuardLayer)),
+    ),
+  );
 
 const makeRpcWebSocketHttpEffect = Effect.gen(function* () {
   // Keep handler-owned jobs alive for the HTTP server lifetime. Effect.provide
@@ -4258,6 +4294,20 @@ export function authenticateRpcWebSocketUpgrade(input: {
         : input.serverAuth.authenticateWebSocketUpgrade(input.request),
     ),
   );
+}
+
+/**
+ * The peer route header names the companion bridge session behind a `peer`
+ * connection (UPD-04). It counts only once the desktop token downgraded the
+ * connection; on any other role it is ignored, and a malformed value is none.
+ */
+export function peerRouteSession(
+  role: WsSessionRole,
+  routeHeader: string | undefined,
+): { readonly peerId?: string } {
+  return role === "peer" && routeHeader !== undefined && /^[A-Za-z0-9_-]{1,128}$/.test(routeHeader)
+    ? { peerId: routeHeader }
+    : {};
 }
 
 /**
@@ -4363,13 +4413,15 @@ export function makeWebsocketRpcRouteLayer<R>(
           });
 
           if (!authenticatedSession) {
+            const role = localRpcWebSocketSessionRole(
+              config,
+              legacyToken,
+              request.headers[WS_SESSION_SCOPE_HEADER],
+            );
             return yield* runWithConnectionSession(request, {
-              role: localRpcWebSocketSessionRole(
-                config,
-                legacyToken,
-                request.headers[WS_SESSION_SCOPE_HEADER],
-              ),
+              role,
               attachmentPrincipal: LOCAL_LOOPBACK_ATTACHMENT_PRINCIPAL,
+              ...peerRouteSession(role, request.headers[WS_PEER_ROUTE_HEADER]),
             });
           }
 

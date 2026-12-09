@@ -80,6 +80,7 @@ import { hostConnectionRouteLayer } from "./hostConnections/httpRoute";
 import { ExternalMcpGateway } from "./externalMcp/Services/ExternalMcpGateway";
 import { ExternalMcpService } from "./externalMcp/Services/ExternalMcpService";
 import { mcpConnectorsRouteLayer } from "./mcpConnectors/httpRoute";
+import { peerBridgeRouteLayer } from "./peerBridgeRoute";
 import { McpConnectors } from "./mcpConnectors/Services/McpConnectors";
 
 export interface ServerShape {
@@ -290,6 +291,7 @@ export const createEffectServer = Effect.fn(function* (
       ? []
       : [hostRemoteWebSocketRouteLayer, hostConnectionRouteLayer]),
     mcpConnectorsRouteLayer,
+    peerBridgeRouteLayer,
   );
   const httpApp = yield* HttpRouter.toHttpEffect(routesLayer);
   yield* httpServer

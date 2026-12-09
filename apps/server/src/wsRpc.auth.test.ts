@@ -6,6 +6,10 @@ import { vi } from "vitest";
 import { AuthError } from "./auth/Services/ServerAuth";
 import { MindProjectCapReachedError } from "./mind/Errors";
 import { RemoteSessionRegistry } from "./remoteSessions/sessionRegistry";
+import {
+  CurrentDesktopUpdateAuthority,
+  desktopUpdateAuthorityForSession,
+} from "./desktopUpdateRpc";
 import { CurrentWsSessionRole } from "./wsConnectionSessions";
 import { projectProviderStatusesForWsSession, requireOwnerForProviderUpdate } from "./wsOwnerOnly";
 import {
@@ -13,6 +17,7 @@ import {
   authorizeDeviceFrameWebSocketUpgrade,
   canManageExternalMcp,
   createMindMemory,
+  peerRouteSession,
 } from "./wsRpc";
 
 it("reserves external MCP management for owner sessions", () => {
@@ -86,6 +91,41 @@ it.effect("reserves provider updates for owner sessions", () =>
     assert.strictEqual((yield* Effect.flip(guard))._tag, "ServerProviderUpdateError");
   }),
 );
+
+it.effect("lets a peer update providers only with the maintenance authority", () =>
+  Effect.gen(function* () {
+    const guard = requireOwnerForProviderUpdate({ provider: "codex" });
+    const granted = desktopUpdateAuthorityForSession("peer-1", "peer", "peer-1");
+    yield* guard.pipe(
+      Effect.provideService(CurrentWsSessionRole, "peer"),
+      Effect.provideService(CurrentDesktopUpdateAuthority, granted),
+    );
+    // The authority alone does not lift a `client`, and a peer without it stays refused.
+    for (const [role, authority] of [
+      ["client", granted],
+      ["peer", desktopUpdateAuthorityForSession("peer-1", "peer")],
+      ["peer", "owner:someone"],
+    ] as const) {
+      const error = yield* Effect.flip(
+        guard.pipe(
+          Effect.provideService(CurrentWsSessionRole, role),
+          Effect.provideService(CurrentDesktopUpdateAuthority, authority),
+        ),
+      );
+      assert.strictEqual(error._tag, "ServerProviderUpdateError");
+    }
+  }),
+);
+
+it("takes the peer route only on a downgraded peer connection with a well-formed id", () => {
+  const id = "0f8fad5b-d9cb-469f-a165-70867728950e";
+  assert.deepStrictEqual(peerRouteSession("peer", id), { peerId: id });
+  assert.deepStrictEqual(peerRouteSession("owner", id), {});
+  assert.deepStrictEqual(peerRouteSession("client", id), {});
+  assert.deepStrictEqual(peerRouteSession("peer", undefined), {});
+  for (const bad of ["", "a/b", "x".repeat(129), "id?granted=1"])
+    assert.deepStrictEqual(peerRouteSession("peer", bad), {}, bad);
+});
 
 it.effect("reserves provider account labels for owner sessions", () =>
   Effect.gen(function* () {

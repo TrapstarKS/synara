@@ -5,8 +5,10 @@ import { ORCHESTRATION_WS_METHODS, WS_METHODS } from "@synara/contracts";
  * Every key of WS_METHODS and ORCHESTRATION_WS_METHODS is classified here, so
  * adding a method fails typecheck until someone decides. Everything else
  * (computer.*, device.*, coordination.*, unknown names) is denied.
+ * `maintenance` (UPD-04, D-110) is denied unless the companion holds a live
+ * maintenance grant for the session's peer; admission checks it per call.
  */
-export type PeerMethodAccess = "allow" | "deny";
+export type PeerMethodAccess = "allow" | "deny" | "maintenance";
 
 export const PEER_WS_METHOD_ACCESS = {
   agentGatewayCall: "deny",
@@ -82,12 +84,12 @@ export const PEER_WS_METHOD_ACCESS = {
   serverGetRuntimeStatus: "allow",
   serverGetConfig: "deny",
   serverGetEnvironment: "allow",
-  serverDesktopUpdateStatus: "deny",
-  serverDesktopUpdate: "deny",
+  serverDesktopUpdateStatus: "maintenance",
+  serverDesktopUpdate: "maintenance",
   serverGetSettings: "deny",
   serverUpdateSettings: "deny",
   serverRefreshProviders: "deny",
-  serverUpdateProvider: "deny",
+  serverUpdateProvider: "maintenance",
   serverListExternalMcpIntegrations: "deny",
   serverCreateExternalMcpIntegration: "deny",
   serverRevokeExternalMcpIntegration: "deny",
@@ -252,7 +254,7 @@ export const PEER_WS_METHOD_ACCESS = {
   projectAgentResolveWorker: "deny",
   subscribeProjectAgentEvents: "deny",
   projectAgentMoveThreadToHub: "deny",
-  serverGetMaintenanceInventory: "deny",
+  serverGetMaintenanceInventory: "maintenance",
   // Peer registry is the desktop owner's admin surface; a peer never manages peers.
   peersList: "deny",
   peersAdd: "deny",
@@ -295,22 +297,32 @@ export const PEER_ORCHESTRATION_METHOD_ACCESS = {
   unsubscribeThread: "allow",
 } as const satisfies Record<keyof typeof ORCHESTRATION_WS_METHODS, PeerMethodAccess>;
 
-function allowedValues<K extends string>(
+function methodsWith<K extends string>(
   methods: Record<K, string>,
   access: Record<K, PeerMethodAccess>,
+  value: PeerMethodAccess = "allow",
 ): string[] {
   return (Object.keys(access) as K[])
-    .filter((key) => access[key] === "allow")
+    .filter((key) => access[key] === value)
     .map((key) => methods[key]);
 }
 
+const peerMaintenanceMethods: ReadonlySet<string> = new Set(
+  methodsWith(WS_METHODS, PEER_WS_METHOD_ACCESS, "maintenance"),
+);
+
 const peerAllowedMethods: ReadonlySet<string> = new Set([
-  ...allowedValues(WS_METHODS, PEER_WS_METHOD_ACCESS),
+  ...methodsWith(WS_METHODS, PEER_WS_METHOD_ACCESS),
   // dispatchCommand is narrowed per command.type (DEV-23/DEV-25); settleTurnDispatch only settles.
-  ...allowedValues(ORCHESTRATION_WS_METHODS, PEER_ORCHESTRATION_METHOD_ACCESS),
+  ...methodsWith(ORCHESTRATION_WS_METHODS, PEER_ORCHESTRATION_METHOD_ACCESS),
 ]);
 
 /** Default-deny: true only for methods D5 allows a `peer` session to call. */
 export function isPeerMethodAllowed(method: string): boolean {
   return peerAllowedMethods.has(method);
+}
+
+/** True for the `maintenance` class: allowed to a `peer` only with a live grant. */
+export function isPeerMaintenanceMethod(method: string): boolean {
+  return peerMaintenanceMethods.has(method);
 }

@@ -1,11 +1,83 @@
-import { ORCHESTRATION_WS_METHODS, WS_METHODS } from "@synara/contracts";
-import { Deferred, Effect, Fiber, Layer, Logger } from "effect";
+import { ORCHESTRATION_WS_METHODS, WS_METHODS, WsRpcError } from "@synara/contracts";
+import { Deferred, Effect, Exit, Fiber, Layer, Logger, Schema } from "effect";
+import { Headers } from "effect/unstable/http";
+import { Rpc } from "effect/unstable/rpc";
 import { TestClock } from "effect/testing";
 import { describe, expect, it } from "vitest";
 
 import { classifyWsRequest } from "@synara/shared/wsRequestClass";
 
-import { makeWsRequestAdmission, WS_REQUEST_REJECTION_LOG_INTERVAL_MS } from "./wsRequestAdmission";
+import {
+  makeWsRequestAdmission,
+  PEER_METHOD_DENIED,
+  PeerMaintenanceGrants,
+  WS_REQUEST_REJECTION_LOG_INTERVAL_MS,
+  WsRequestAdmissionMiddleware,
+  wsRequestAdmissionMiddlewareLayer,
+} from "./wsRequestAdmission";
+import { CurrentDesktopUpdateAuthority } from "./desktopUpdateRpc";
+import { makeMaintenanceRelayGuard, PeerMaintenanceRelayGuard } from "./maintenanceAudit";
+import {
+  WS_CONNECTION_SESSION_HEADER,
+  WsConnectionSessions,
+  type WsSessionRole,
+} from "./wsConnectionSessions";
+
+const runAdmitted = (
+  role: WsSessionRole,
+  method: string,
+  stream: boolean,
+  peer: { readonly peerId?: string; readonly grantedPeerIds?: readonly string[] } = {},
+  payload: unknown = {},
+) =>
+  Effect.runPromiseExit(
+    Effect.gen(function* () {
+      const middleware = yield* WsRequestAdmissionMiddleware;
+      const rpc = stream
+        ? Rpc.make(method, { success: Schema.String, error: WsRpcError, stream: true })
+        : Rpc.make(method, { success: Schema.String });
+      return yield* middleware(
+        Effect.gen(function* () {
+          const authority = yield* CurrentDesktopUpdateAuthority;
+          return authority ? `handled:${authority}` : "handled";
+        }) as never,
+        {
+          clientId: 1,
+          requestId: 1n as never,
+          rpc,
+          payload,
+          headers: Headers.fromInput({ [WS_CONNECTION_SESSION_HEADER]: "session" }),
+        } as never,
+      );
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        wsRequestAdmissionMiddlewareLayer.pipe(
+          Layer.provide(
+            Layer.succeed(WsConnectionSessions, {
+              register: () => Effect.succeed("session"),
+              lookup: (key) =>
+                key === "session"
+                  ? {
+                      role,
+                      attachmentPrincipal: { ownerKind: "session", ownerId: "peer-test" },
+                      ...(peer.peerId ? { peerId: peer.peerId } : {}),
+                    }
+                  : undefined,
+              onClose: () => true,
+            }),
+          ),
+        ),
+      ),
+      Effect.provideService(PeerMaintenanceGrants, (peerId) =>
+        Effect.succeed(peer.grantedPeerIds?.includes(peerId) === true),
+      ),
+      Effect.provideService(
+        PeerMaintenanceRelayGuard,
+        makeMaintenanceRelayGuard({ audit: () => Effect.void }),
+      ),
+    ),
+  );
 
 describe("WsRequestAdmission", () => {
   it("keeps lightweight shell reads out of the expensive lane", () => {
@@ -160,5 +232,82 @@ describe("WsRequestAdmission", () => {
         });
       }),
     );
+  });
+
+  describe("peer method admission", () => {
+    const cases = [
+      ["ws unary", WS_METHODS.projectsReadFile, WS_METHODS.gitStatus, false],
+      ["ws stream", WS_METHODS.subscribeProjectDevServerEvents, WS_METHODS.gitStatus, true],
+      [
+        "orchestration unary",
+        ORCHESTRATION_WS_METHODS.importThread,
+        ORCHESTRATION_WS_METHODS.getShellSnapshot,
+        false,
+      ],
+      [
+        "orchestration stream",
+        ORCHESTRATION_WS_METHODS.replayEvents,
+        ORCHESTRATION_WS_METHODS.subscribeThread,
+        true,
+      ],
+    ] as const;
+
+    it.each(cases)(
+      "%s: refuses a denied method and admits an allowed one",
+      async (_, denied, allowed, stream) => {
+        const refused = await runAdmitted("peer", denied, stream);
+        expect(Exit.isFailure(refused)).toBe(true);
+        expect(JSON.stringify(refused)).toContain(PEER_METHOD_DENIED);
+        const admitted = await runAdmitted("peer", allowed, stream);
+        expect(admitted).toEqual(Exit.succeed("handled"));
+      },
+    );
+
+    const maintenanceMethods = [
+      WS_METHODS.serverGetMaintenanceInventory,
+      WS_METHODS.serverDesktopUpdateStatus,
+      WS_METHODS.serverDesktopUpdate,
+      WS_METHODS.serverUpdateProvider,
+    ];
+
+    it.each(maintenanceMethods)("%s: refuses a peer without a live grant", async (method) => {
+      for (const peer of [
+        {},
+        { peerId: "peer-1" },
+        { peerId: "peer-1", grantedPeerIds: ["peer-2"] },
+      ]) {
+        const refused = await runAdmitted("peer", method, false, peer);
+        expect(Exit.isFailure(refused)).toBe(true);
+        expect(JSON.stringify(refused)).toContain(PEER_METHOD_DENIED);
+      }
+    });
+
+    it.each(maintenanceMethods)(
+      "%s: admits a granted peer with the maintenance authority",
+      async (method) => {
+        const admitted = await runAdmitted("peer", method, false, {
+          peerId: "peer-1",
+          grantedPeerIds: ["peer-1"],
+        });
+        expect(admitted).toEqual(Exit.succeed("handled:maintenance:peer-1"));
+      },
+    );
+
+    it("applies the maintenance relay guard to a granted peer", async () => {
+      const refused = await runAdmitted(
+        "peer",
+        WS_METHODS.serverDesktopUpdate,
+        false,
+        { peerId: "peer-1", grantedPeerIds: ["peer-1"] },
+        { action: "install", expectedVersion: "1.2.3" },
+      );
+      expect(Exit.isFailure(refused)).toBe(true);
+      expect(JSON.stringify(refused)).toContain("maintenance_confirm_required");
+    });
+
+    it("leaves owner sessions unaffected by the peer policy", async () => {
+      const admitted = await runAdmitted("owner", WS_METHODS.subscribeProjectDevServerEvents, true);
+      expect(admitted).toEqual(Exit.succeed("handled"));
+    });
   });
 });
