@@ -2,41 +2,20 @@ import { randomBytes, randomUUID } from "node:crypto";
 import * as FS from "node:fs/promises";
 import * as Path from "node:path";
 import * as OS from "node:os";
-import type { DesktopHostedSynaraConnectionState } from "@synara/contracts";
+import type { DesktopHostedSynaraConnectionState, ExternalMcpCapability } from "@synara/contracts";
+import { allowedExternalMcpTools } from "@synara/shared/externalMcpToolAccess";
 import { normalizeHostedWorkspaceOrigin } from "@synara/shared/hostedWorkspace";
 
+// D1: least privilege. No tasks:write, automations:*, runtime:* or computer:control.
 const CAPABILITIES = [
   "projects:read",
   "tasks:create",
-  "tasks:wait",
   "tasks:read",
   "tasks:read-project",
-  "tasks:write",
-  "automations:read",
-  "automations:write",
-  "runtime:local",
-  "runtime:full-access",
-];
+  "tasks:wait",
+] as const satisfies readonly ExternalMcpCapability[];
 const ID = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
-const ALLOWED_TOOLS = new Set([
-  "synara_overview",
-  "synara_capabilities",
-  "synara_list_allowed_projects",
-  "synara_create_task",
-  "synara_wait_for_task",
-  "synara_read_task",
-  "synara_list_threads",
-  "synara_send_message",
-  "synara_interrupt_thread",
-  "synara_list_automations",
-  "synara_read_automation",
-  "synara_create_automation",
-  "synara_update_automation",
-  "synara_run_automation",
-  "synara_delete_automation",
-  "synara_cancel_automation",
-  "synara_cancel_automation_run",
-]);
+const ALLOWED_TOOLS = new Set<string>(allowedExternalMcpTools(CAPABILITIES));
 type SavedConnection = {
   origin: string;
   endpoint: string;

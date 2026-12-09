@@ -52,6 +52,7 @@ async function harness(
           ? []
           : [
               { name: "synara_overview", readOnlyHint: true, label: "Overview" },
+              { name: "synara_create_task", readOnlyHint: false, sensitive: true, label: "Create" },
               { name: "synara_send_message", readOnlyHint: false, sensitive: true, label: "Send" },
               { name: "untrusted_other_tool", readOnlyHint: true, label: "Other" },
             ],
@@ -94,6 +95,14 @@ describe("HostedSynaraConnection", () => {
     const h = await harness();
     const state = await h.connection.connect({ url: origin });
     expect(state.status).toBe("connected");
+    const integration = h.local.mock.calls.find(([path]) => path.endsWith("/integrations"))![1];
+    expect(integration.capabilities).toEqual([
+      "projects:read",
+      "tasks:create",
+      "tasks:read",
+      "tasks:read-project",
+      "tasks:wait",
+    ]);
     const paired = h.local.mock.calls.find(([path]) => path.endsWith("/pair"))![1];
     expect(paired.credential).toMatch(/^syn_mcp_v1_[\w-]{43}$/);
     const registration = h.hosted.mock.calls.find(
@@ -103,7 +112,7 @@ describe("HostedSynaraConnection", () => {
     const classification = h.hosted.mock.calls.find(([url]) => String(url).endsWith("/tools"))!;
     expect(JSON.parse(String(classification[1]!.body)).tools).toEqual([
       { name: "synara_overview", label: "Overview", access: "read", confirmed: true },
-      { name: "synara_send_message", label: "Send", access: "approval", confirmed: true },
+      { name: "synara_create_task", label: "Create", access: "approval", confirmed: true },
     ]);
     expect(JSON.stringify(state)).not.toContain(paired.credential);
     expect(await FS.readFile(h.file, "utf8")).not.toContain(paired.credential);
