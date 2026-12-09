@@ -208,12 +208,17 @@ import {
   parseClaudeWorkflowScriptMeta,
 } from "../claudeWorkflowScript.ts";
 import {
+  claudeSubagentTranscriptPath,
   claudeWorkflowRuntimeSnapshots,
+  collectClaudeAgentTranscript,
   collectClaudeWorkflowRuntime,
+  makeClaudeWorkflowAgentAccum,
   makeClaudeWorkflowRuntimeState,
   readClaudeWorkflowOutputText,
+  type ClaudeWorkflowAgentAccum,
   type ClaudeWorkflowRuntimeState,
 } from "../claudeWorkflowRuntime.ts";
+import { findClaudeSessionTranscriptPath } from "../claudeProjectImport.ts";
 import {
   makeClaudeMonitorEventCursor,
   readClaudeMonitorEvents,
@@ -433,6 +438,9 @@ interface ToolInFlight {
   readonly input: Record<string, unknown>;
   readonly partialInputJson: string;
   readonly lastEmittedInputFingerprint?: string;
+  // A Task/Agent launch whose input names no effort: the effort its
+  // subagent's transcript shows it ran with (allowlisted; label only).
+  readonly transcriptEffort?: string;
 }
 
 // One live Task tool spawn. Subagent SDK traffic is keyed by the Task tool_use_id
@@ -461,6 +469,11 @@ interface ClaudeSubagentRun {
   // The last resolved model id surfaced for this subagent (from its assistant
   // messages), so the child thread is updated once per distinct model.
   reportedModel: string | undefined;
+  // Tail of this subagent's own transcript, read only while its launch input
+  // names no effort. `path` is undefined when it cannot be located safely.
+  transcript:
+    | { readonly path: string | undefined; readonly agent: ClaudeWorkflowAgentAccum }
+    | undefined;
 }
 
 type ClaudeTokenUsageState = "current" | "skip-compaction-call" | "awaiting-fresh-assistant";
@@ -1647,7 +1660,7 @@ export function isQuietClaudeSystemSubtype(subtype: string): boolean {
 // can collapse started/updated/completed (and dedupe parallel calls) by tool-call id
 // instead of relying on row adjacency. Mirrors the shape other adapters emit (Pi/Grok).
 function toolLifecycleEventData(
-  tool: Pick<ToolInFlight, "itemId" | "toolName" | "input">,
+  tool: Pick<ToolInFlight, "itemId" | "toolName" | "input" | "transcriptEffort">,
   extra?: Record<string, unknown>,
 ): Record<string, unknown> {
   return {
@@ -1664,21 +1677,16 @@ function toolLifecycleEventData(
 // child thread per receiverThreadId on collab_agent_tool_call items and titles it
 // from these hints (see extractSubagentIdentityHints in @synara/shared/subagents).
 function subagentReceiverData(
-  tool: Pick<ToolInFlight, "itemId" | "input">,
+  tool: Pick<ToolInFlight, "itemId" | "input" | "transcriptEffort">,
 ): Record<string, unknown> {
   const {
     subagent_type: subagentType,
     description,
     prompt,
     model,
-    effort: requestedEffort,
     run_in_background: runInBackground,
   } = tool.input;
-  const effort =
-    claudeSubagentInputEffort(requestedEffort, model) ??
-    (typeof subagentType === "string"
-      ? claudeWorkerEffortFromSubagentType(subagentType)
-      : undefined);
+  const effort = claudeSubagentLaunchEffort(tool) ?? tool.transcriptEffort;
   return {
     receiverThreadId: tool.itemId,
     ...(typeof subagentType === "string" ? { agentType: subagentType } : {}),
@@ -1688,6 +1696,17 @@ function subagentReceiverData(
     ...(effort ? { effort } : {}),
     ...(runInBackground === true ? { background: true } : {}),
   };
+}
+
+// The effort the launch itself names: a valid `effort` input, else the worker tier.
+function claudeSubagentLaunchEffort(tool: Pick<ToolInFlight, "input">): string | undefined {
+  const { subagent_type: subagentType, model, effort } = tool.input;
+  return (
+    claudeSubagentInputEffort(effort, model) ??
+    (typeof subagentType === "string"
+      ? claudeWorkerEffortFromSubagentType(subagentType)
+      : undefined)
+  );
 }
 
 // The Agent tool's `effort` is model output, so it is untrusted: keep it only when
@@ -4277,6 +4296,7 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
         launchTool,
         lastBrief: undefined,
         reportedModel: undefined,
+        transcript: undefined,
         title:
           typeof launchTool?.input.description === "string"
             ? nonEmptyTrimmed(launchTool.input.description)
@@ -6853,6 +6873,96 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
         });
       });
 
+    // A launch that names no effort leaves the child's effort unknown; the CLI
+    // records the effort each assistant line ran with in the subagent's own
+    // transcript (agent-<task_id>.jsonl, task_id being the agent id). Read
+    // until one shows up, then republish the launch so the child row shows it.
+    // A missing or unreadable transcript leaves the effort empty, never the
+    // parent's. ponytail: read on the child's assistant messages only, so a
+    // subagent that answers in one message shows its effort only if the CLI
+    // wrote that line first; add a read at settlement if that proves common.
+    const reportSubagentTranscriptEffort = (
+      root: ClaudeSessionContext,
+      run: ClaudeSubagentRun,
+    ): Effect.Effect<void> =>
+      Effect.gen(function* () {
+        const launcher = subagentLauncherContext(root, run);
+        const inFlightEntry = Array.from(launcher.inFlightTools.entries()).find(
+          ([, tool]) => tool.itemId === run.toolUseId,
+        );
+        const tool = inFlightEntry?.[1] ?? run.launchTool;
+        const sessionId = root.resumeSessionId;
+        if (
+          !tool ||
+          tool.transcriptEffort !== undefined ||
+          claudeSubagentLaunchEffort(tool) !== undefined ||
+          run.taskId === undefined ||
+          !sessionId
+        ) {
+          return;
+        }
+        if (!run.transcript) {
+          const taskId = run.taskId;
+          const sessionTranscriptPath = yield* Effect.tryPromise(() =>
+            findClaudeSessionTranscriptPath({
+              sessionId,
+              ...(root.claudeConfigDir ? { configDir: root.claudeConfigDir } : {}),
+            }),
+          ).pipe(Effect.orElseSucceed(() => undefined));
+          run.transcript = {
+            path: sessionTranscriptPath
+              ? claudeSubagentTranscriptPath(sessionTranscriptPath, sessionId, taskId)
+              : undefined,
+            agent: makeClaudeWorkflowAgentAccum(taskId),
+          };
+        }
+        const { path: transcriptPath, agent } = run.transcript;
+        if (!transcriptPath) {
+          return;
+        }
+        yield* collectClaudeAgentTranscript(fileSystem, transcriptPath, agent);
+        const effort = claudeSubagentInputEffort(
+          agent.effort,
+          run.reportedModel ?? tool.input.model,
+        );
+        if (!effort) {
+          return;
+        }
+        const nextTool: ToolInFlight = { ...tool, transcriptEffort: effort };
+        if (inFlightEntry) {
+          launcher.inFlightTools.set(inFlightEntry[0], nextTool);
+        }
+        if (run.launchTool?.itemId === nextTool.itemId) {
+          run.launchTool = nextTool;
+        }
+        const turnId = inFlightEntry
+          ? launcher.turnState?.turnId
+          : (run.launchTurnId ?? launcher.turnState?.turnId);
+        const stamp = yield* makeEventStamp();
+        yield* offerRuntimeEvent(launcher, {
+          type: "item.updated",
+          eventId: stamp.eventId,
+          provider: PROVIDER,
+          createdAt: stamp.createdAt,
+          threadId: launcher.session.threadId,
+          ...(turnId ? { turnId: asCanonicalTurnId(turnId) } : {}),
+          itemId: asRuntimeItemId(nextTool.itemId),
+          payload: {
+            itemType: nextTool.itemType,
+            status: inFlightEntry ? "inProgress" : "completed",
+            title: nextTool.title,
+            ...(nextTool.detail ? { detail: nextTool.detail } : {}),
+            data: toolLifecycleEventData(nextTool),
+          },
+          providerRefs: nativeProviderRefs(launcher, { providerItemId: nextTool.itemId }),
+          raw: {
+            source: "claude.sdk.message",
+            method: "claude/subagent-transcript/effort",
+            payload: { taskId: run.taskId, effort },
+          },
+        });
+      });
+
     const handleSdkMessage = (
       context: ClaudeSessionContext,
       message: SDKMessage,
@@ -6880,6 +6990,7 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
               return;
             case "assistant":
               yield* reportSubagentResolvedModel(run, message);
+              yield* reportSubagentTranscriptEffort(subagentRootContext(context), run);
               yield* handleAssistantMessage(run.context, message);
               return;
             default:

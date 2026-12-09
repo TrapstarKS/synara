@@ -3456,6 +3456,185 @@ describe("ClaudeAdapterLive", () => {
     );
   });
 
+  // A launch without effort leaves the child's effort to its own transcript:
+  // <projectDir>/<sessionId>/subagents/agent-<task_id>.jsonl.
+  const runSubagentTranscriptEffortCase = (input: {
+    readonly taskId: string;
+    readonly transcriptLines: ReadonlyArray<Record<string, unknown>>;
+    readonly subagentType?: string;
+  }) => {
+    const configDir = mkdtempSync(path.join(os.tmpdir(), "claude-subagent-effort-"));
+    const sessionId = "5c0e4a8e-2b7d-4c1e-9f3a-6d2b8e1f0a47";
+    const projectDir = path.join(configDir, "projects", "-tmp-claude-adapter-test");
+    mkdirSync(path.join(projectDir, sessionId, "subagents"), { recursive: true });
+    writeFileSync(path.join(projectDir, `${sessionId}.jsonl`), "");
+    const transcriptLines = input.transcriptLines.map((line) => `${JSON.stringify(line)}\n`);
+    writeFileSync(
+      path.join(projectDir, sessionId, "subagents", "agent-a7d401caa633109f9.jsonl"),
+      transcriptLines.join(""),
+    );
+    // Planted where a traversing task id would point; it must never be read.
+    writeFileSync(path.join(projectDir, sessionId, "agent-escape.jsonl"), transcriptLines.join(""));
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+      const runtimeEventsFiber = yield* adapter.streamEvents.pipe(
+        Stream.takeUntil(
+          (event) =>
+            event.type === "turn.completed" && event.providerRefs?.providerThreadId === undefined,
+        ),
+        Stream.runCollect,
+        Effect.forkChild,
+      );
+      yield* adapter.startSession({
+        threadId: THREAD_ID,
+        provider: "claudeAgent",
+        providerOptions: { claudeAgent: { environment: { CLAUDE_CONFIG_DIR: configDir } } },
+        runtimeMode: "full-access",
+      });
+      yield* adapter.sendTurn({ threadId: THREAD_ID, input: "delegate this", attachments: [] });
+      harness.query.emit({
+        type: "stream_event",
+        session_id: sessionId,
+        uuid: "stream-subagent-effort-1",
+        parent_tool_use_id: null,
+        event: {
+          type: "content_block_start",
+          index: 0,
+          content_block: {
+            type: "tool_use",
+            id: "tool-task-effort",
+            name: "Task",
+            input: {
+              description: "Review the database layer",
+              prompt: "Audit the SQL changes",
+              subagent_type: input.subagentType ?? "code-reviewer",
+            },
+          },
+        },
+      } as unknown as SDKMessage);
+      harness.query.emit({
+        type: "system",
+        subtype: "task_started",
+        task_id: input.taskId,
+        tool_use_id: "tool-task-effort",
+        task_type: "local_agent",
+        subagent_type: input.subagentType ?? "code-reviewer",
+        description: "Review the database layer",
+        session_id: sessionId,
+        uuid: "subagent-effort-task-started",
+      } as unknown as SDKMessage);
+      for (const uuid of ["subagent-effort-assistant-1", "subagent-effort-assistant-2"]) {
+        harness.query.emit({
+          type: "assistant",
+          session_id: sessionId,
+          uuid,
+          parent_tool_use_id: "tool-task-effort",
+          message: {
+            id: `message-${uuid}`,
+            model: "claude-sonnet-5-5",
+            content: [{ type: "text", text: "Reviewing." }],
+            usage: { input_tokens: 10, output_tokens: 5 },
+          },
+        } as unknown as SDKMessage);
+      }
+      harness.query.emit({
+        type: "result",
+        subtype: "success",
+        is_error: false,
+        errors: [],
+        session_id: sessionId,
+        uuid: "result-subagent-effort-1",
+      } as unknown as SDKMessage);
+      const runtimeEvents = Array.from(yield* Fiber.join(runtimeEventsFiber));
+      return runtimeEvents.filter(
+        (event) =>
+          (event.type === "item.started" || event.type === "item.updated") &&
+          event.itemId === "tool-task-effort" &&
+          (event.payload.data as { effort?: unknown } | undefined)?.effort !== undefined,
+      );
+    }).pipe(
+      Effect.provideService(Random.Random, makeDeterministicRandomService()),
+      Effect.provide(harness.layer),
+      Effect.ensuring(Effect.sync(() => rmSync(configDir, { recursive: true, force: true }))),
+    );
+  };
+
+  const assistantLineWithEffort = {
+    type: "assistant",
+    agentId: "a7d401caa633109f9",
+    effort: "medium",
+    message: { role: "assistant", model: "claude-sonnet-5-5", content: [] },
+    timestamp: "2026-12-08T10:00:00.000Z",
+  };
+
+  it.effect("labels a subagent with the effort its transcript shows", () =>
+    Effect.gen(function* () {
+      const effortEvents = yield* runSubagentTranscriptEffortCase({
+        taskId: "a7d401caa633109f9",
+        transcriptLines: [assistantLineWithEffort],
+      });
+      assert.equal(effortEvents.length, 1);
+      const [event] = effortEvents;
+      assert.equal(event?.type === "item.updated" ? event.payload.status : undefined, "inProgress");
+      assert.include(event?.type === "item.updated" ? event.payload.data : undefined, {
+        receiverThreadId: "tool-task-effort",
+        effort: "medium",
+      });
+    }),
+  );
+
+  it.effect("keeps the launch effort over the transcript's", () =>
+    Effect.gen(function* () {
+      const effortEvents = yield* runSubagentTranscriptEffortCase({
+        taskId: "a7d401caa633109f9",
+        transcriptLines: [assistantLineWithEffort],
+        subagentType: "worker-high",
+      });
+      assert.equal(effortEvents.length > 0, true);
+      assert.equal(
+        effortEvents.every(
+          (event) =>
+            (event.type === "item.started" || event.type === "item.updated") &&
+            (event.payload.data as { effort?: unknown }).effort === "high",
+        ),
+        true,
+      );
+    }),
+  );
+
+  it.effect("leaves the effort empty when the transcript has none or an invalid one", () =>
+    Effect.gen(function* () {
+      const { effort: _effort, ...lineWithoutEffort } = assistantLineWithEffort;
+      assert.deepEqual(
+        yield* runSubagentTranscriptEffortCase({
+          taskId: "a7d401caa633109f9",
+          transcriptLines: [lineWithoutEffort],
+        }),
+        [],
+      );
+      assert.deepEqual(
+        yield* runSubagentTranscriptEffortCase({
+          taskId: "a7d401caa633109f9",
+          transcriptLines: [{ ...assistantLineWithEffort, effort: "ultracode" }],
+        }),
+        [],
+      );
+    }),
+  );
+
+  it.effect("never reads a transcript outside the session's subagents directory", () =>
+    Effect.gen(function* () {
+      assert.deepEqual(
+        yield* runSubagentTranscriptEffortCase({
+          taskId: "x/../../agent-escape",
+          transcriptLines: [assistantLineWithEffort],
+        }),
+        [],
+      );
+    }),
+  );
+
   it.effect("routes subagent-tagged messages to a child provider thread", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {
