@@ -1447,6 +1447,81 @@ it.effect("scopes memory writes to MEMORY.md and per-thread files", () => {
   }).pipe(Effect.provide(harness.layer));
 });
 
+it.effect("an accepted move proposal moves the thread once", () => {
+  const harness = makeTestLayer();
+  return Effect.gen(function* () {
+    const service = yield* ProjectAgentService;
+    const repository = yield* ProjectAgentRepository;
+    const target = (yield* configureTestGroup(service, "req-pmove-a")).config!;
+    const source = (yield* configureTestGroup(service, "req-pmove-b", { projectId: groupId2 }))
+      .config!;
+    const proposer = {
+      kind: "coordinator",
+      threadId: source.coordinatorThreadId,
+      projectId: groupId2,
+    } as const;
+    const move = { kind: "thread", threadId: foreignThreadId, toProjectId: groupId } as const;
+
+    // Workers never propose, and a coordinator only moves work out of its own hub.
+    const byWorker = yield* Effect.exit(
+      service.proposeHubChange(
+        { kind: "move", requestId: "pm-worker", move },
+        workerPrincipal(undefined, groupId2),
+      ),
+    );
+    assert.equal(byWorker._tag, "Failure");
+    const foreignWork = yield* Effect.exit(
+      service.proposeHubChange(
+        {
+          kind: "move",
+          requestId: "pm-foreign",
+          move: {
+            kind: "work-item",
+            workItemId: "work-1",
+            fromProjectId: groupId,
+            toProjectId: groupId2,
+          },
+        },
+        proposer,
+      ),
+    );
+    assert.equal(foreignWork._tag, "Failure");
+
+    const proposed = yield* service.proposeHubChange(
+      { kind: "move", requestId: "pm-1", move },
+      proposer,
+    );
+    assert.deepEqual(proposed.appliedFields, []);
+    const proposal = proposed.proposal!;
+    assert.equal(proposal.state, "pending");
+    assert.equal(proposal.targetProjectId, groupId);
+    assert.equal(proposal.callerThreadId, source.coordinatorThreadId);
+    // Nothing moves before the owner accepts.
+    assert.deepEqual(Option.getOrThrow(yield* repository.getConfig(groupId)).linkedProjectIds, []);
+
+    harness.dispatched.length = 0;
+    const pickups = () =>
+      harness.dispatched.filter(
+        (command) =>
+          command.type === "thread.turn.start" && command.threadId === target.coordinatorThreadId,
+      );
+    const first = yield* service.resolveHubProposal(
+      { proposalId: proposal.proposalId, resolution: "accepted" },
+      { kind: "user" },
+    );
+    const second = yield* service.resolveHubProposal(
+      { proposalId: proposal.proposalId, resolution: "accepted" },
+      { kind: "user" },
+    );
+    assert.equal(first.state, "applied");
+    assert.equal(second.state, "applied");
+    assert.deepEqual(Option.getOrThrow(yield* repository.getConfig(groupId)).linkedProjectIds, [
+      ordinaryId,
+    ]);
+    assert.equal(pickups().length, 1);
+  }).pipe(Effect.provide(harness.layer));
+});
+
 it.effect("move thread to hub links once and wakes the target coordinator", () => {
   const harness = makeTestLayer();
   return Effect.gen(function* () {
