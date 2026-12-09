@@ -865,6 +865,7 @@ managedAttachmentsLegacyLayer("managed attachment migration after private migrat
         [177, "ProjectionThreadsOrchestra"],
         [178, "ProjectAgentProposals"],
         [179, "DecisionResolvers"],
+        [182, "ExternalMcpPushOutbox"],
       ]);
 
       const tracker = yield* trackerRows(sql);
@@ -994,6 +995,7 @@ managedAttachmentsLegacyLayer("managed attachment migration after private migrat
           { migration_id: 177, name: "ProjectionThreadsOrchestra" },
           { migration_id: 178, name: "ProjectAgentProposals" },
           { migration_id: 179, name: "DecisionResolvers" },
+          { migration_id: 182, name: "ExternalMcpPushOutbox" },
         ],
       );
       const groupConfigColumns = yield* sql<{ readonly name: string }>`
@@ -1207,6 +1209,7 @@ agentGatewayRetentionLegacyLayer(
           [177, "ProjectionThreadsOrchestra"],
           [178, "ProjectAgentProposals"],
           [179, "DecisionResolvers"],
+          [182, "ExternalMcpPushOutbox"],
         ]);
 
         const columns = yield* sql<{ readonly name: string }>`
@@ -1379,6 +1382,7 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
         [177, "ProjectionThreadsOrchestra"],
         [178, "ProjectAgentProposals"],
         [179, "DecisionResolvers"],
+        [182, "ExternalMcpPushOutbox"],
       ]);
 
       const tracker = yield* trackerRows(sql);
@@ -1492,6 +1496,7 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
           [177, "ProjectionThreadsOrchestra"],
           [178, "ProjectAgentProposals"],
           [179, "DecisionResolvers"],
+          [182, "ExternalMcpPushOutbox"],
         ],
       );
 
@@ -1659,6 +1664,7 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
         [177, "ProjectionThreadsOrchestra"],
         [178, "ProjectAgentProposals"],
         [179, "DecisionResolvers"],
+        [182, "ExternalMcpPushOutbox"],
       ]);
 
       const tracker = yield* trackerRows(sql);
@@ -1768,6 +1774,7 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
           [177, "ProjectionThreadsOrchestra"],
           [178, "ProjectAgentProposals"],
           [179, "DecisionResolvers"],
+          [182, "ExternalMcpPushOutbox"],
         ],
       );
       const preservedSpaces = yield* sql<{ readonly spaceId: string }>`
@@ -2678,7 +2685,7 @@ it.effect(
           "SELECT type, name, sql FROM sqlite_schema WHERE name NOT LIKE '%decision%' ORDER BY type, name",
         );
       const before = yield* existingSchema();
-      yield* runMigrations();
+      yield* runMigrations({ toMigrationInclusive: 179 });
       yield* DecisionResolversMigration;
       assert.deepStrictEqual(yield* existingSchema(), before);
       assert.deepStrictEqual(yield* tableColumnNames(sql, "decision_resolver_projects"), [
