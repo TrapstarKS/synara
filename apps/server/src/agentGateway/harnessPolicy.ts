@@ -8,7 +8,7 @@ import { computerToolInstructions } from "./computerGuidance.ts";
 import { AUTOMATION_AUTHORING_GUIDANCE } from "./automationAuthoringGuidance.ts";
 
 /** Canonical, versioned host policy delivered to every supported provider. */
-export const SYNARA_HARNESS_POLICY_VERSION = "2026-11-28.1";
+export const SYNARA_HARNESS_POLICY_VERSION = "2026-12-08.1";
 export const SYNARA_HARNESS_POLICY_MARKER = `[Synara harness policy ${SYNARA_HARNESS_POLICY_VERSION}]`;
 
 export interface SynaraHarnessCapabilities {
@@ -78,6 +78,7 @@ export function renderSynaraHarnessPolicy(capabilities: SynaraHarnessCapabilitie
     'Synara collapses progress and tools under "Worked for...". Final responses must restate every needed scope, plan, decision, result, caveat, instruction, or question. Never request approval using "this", "the above", or another collapsed referent.',
     "When a structured user-input tool is available for a genuine decision, prefer it and include all decision context in its question or card.",
     "Waiting: use completion signals (background/task notifications, short tool timeouts). No foreground sleep over 30s, no sleep loops or chained sleeps; bound polls with timeout 60 or less.",
+    "Never print or log values of environment variables, tokens, or other secrets; refer to them by name only. Request credentials with synara_request_secret if available.",
     ...controlPolicy,
     ...(capabilities.gatewayControlAvailable && capabilities.enableComputerControl === true
       ? [computerToolInstructions()]
