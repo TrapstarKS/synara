@@ -13,6 +13,7 @@ import type { OrchestrationThreadActivity, ThreadId } from "@synara/contracts";
 import { pluralize } from "@synara/shared/text";
 
 import { formatContextWindowTokens } from "~/lib/contextWindow";
+import { humanizeMcpToolIdentifier } from "~/lib/toolCallLabel";
 
 import type { WorkLogEntry } from "../../../session-logic";
 import {
@@ -170,7 +171,9 @@ export function formatEnvironmentSubagentMeta(
   }
   const parts = [
     item.isActive && item.isBackground ? "background" : null,
-    item.isActive ? item.lastToolName : null,
+    item.isActive && item.lastToolName
+      ? (humanizeMcpToolIdentifier(item.lastToolName) ?? item.lastToolName)
+      : null,
     item.totalTokens !== null ? `${formatContextWindowTokens(item.totalTokens)} tokens` : null,
     !item.isActive && item.toolUses !== null
       ? `${item.toolUses} ${pluralize(item.toolUses, "tool call")}`

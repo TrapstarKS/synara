@@ -259,6 +259,44 @@ describe("contextWindow", () => {
     expect(afterFreshUsage?.usedTokens).toBe(20_000);
   });
 
+  it("shows usage reported after compaction", () => {
+    const compacted = [
+      makeActivity("pre", "context-window.updated", {
+        provider: "claudeAgent",
+        usedTokens: 190_000,
+        maxTokens: 200_000,
+        tokenAccountingVersion: 1,
+      }),
+      makeActivity("compact", "context-compaction", { state: "compacted" }),
+    ];
+    // Claude reports the post-compaction size right after compact_boundary,
+    // with or without a known budget.
+    const withBudget = deriveLatestContextWindowState([
+      ...compacted,
+      makeActivity("post", "context-window.updated", {
+        provider: "claudeAgent",
+        usedTokens: 20_000,
+        maxTokens: 200_000,
+        tokenAccountingVersion: 1,
+      }),
+    ]);
+    expect(withBudget.invalidatedByCompaction).toBe(false);
+    expect(withBudget.snapshot?.usedTokens).toBe(20_000);
+    expect(withBudget.snapshot?.usedPercentage).toBe(10);
+    expect(withBudget.snapshot?.remainingTokens).toBe(180_000);
+
+    const withoutBudget = deriveLatestContextWindowState([
+      ...compacted,
+      makeActivity("post", "context-window.updated", {
+        provider: "claudeAgent",
+        usedTokens: 20_000,
+        tokenAccountingVersion: 1,
+      }),
+    ]).snapshot;
+    expect(withoutBudget?.usedTokens).toBe(20_000);
+    expect(withoutBudget?.maxTokens).toBeNull();
+  });
+
   it("ignores malformed payloads", () => {
     const snapshot = deriveLatestContextWindowState([
       makeActivity("activity-1", "context-window.updated", {}),

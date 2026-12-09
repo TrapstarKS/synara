@@ -2242,6 +2242,7 @@ const decideCommand = Effect.fn("decideOrchestrationCommand")(function* ({
           ...(command.orchestraWorker !== undefined
             ? { orchestraWorker: command.orchestraWorker }
             : {}),
+          ...(command.trapFastMode !== undefined ? { trapFastMode: command.trapFastMode } : {}),
           ...(command.snoozedUntil !== undefined
             ? { snoozedUntil: command.snoozedUntil, snoozeReminderAt: null }
             : {}),
@@ -2324,6 +2325,7 @@ const decideCommand = Effect.fn("decideOrchestrationCommand")(function* ({
             dispatchOrigin: "user",
             runtimeMode: thread.runtimeMode,
             interactionMode: thread.interactionMode,
+            trapFastMode: command.trapFastMode ?? thread.trapFastMode ?? false,
             createdAt: occurredAt,
           },
         },
@@ -2553,17 +2555,28 @@ const decideCommand = Effect.fn("decideOrchestrationCommand")(function* ({
             detail: `${THREAD_AWAIT_DEFERRED} The requesting thread is still busy.`,
           });
         }
+        // RC4: only the structural checks above are final. A turn mismatch is transient: the
+        // engine's wait guard already ran and owns cancellation (Stop, rollback, archive), and a
+        // newer completed turn re-anchors the wait, so the next delivery retries.
         if (
-          targetThread.latestTurn?.turnId !== command.awaitPrecondition.sourceTurnId ||
+          targetThread.latestTurn?.turnId !==
+            (command.awaitPrecondition.anchorTurnId ?? command.awaitPrecondition.sourceTurnId) ||
           targetThread.latestTurn.state !== "completed"
         ) {
           return yield* new OrchestrationCommandInvariantError({
             commandType: command.type,
-            detail: "The requesting turn did not finish or was superseded.",
+            detail: `${THREAD_AWAIT_DEFERRED} The requesting turn did not finish or was superseded.`,
           });
         }
       }
       const gatewayCompletion = command.gatewayCompletionPrecondition;
+      if (gatewayCompletion !== undefined && targetThread.usageLimitRecovery != null) {
+        // D18: the recovery resumes the creator on its own; the wave waits for it.
+        return yield* new OrchestrationCommandInvariantError({
+          commandType: command.type,
+          detail: `${THREAD_AWAIT_DEFERRED} The creator thread is waiting out a usage limit.`,
+        });
+      }
       // Stop records this turn's cancellation before the provider updates its status.
       if (
         gatewayCompletion !== undefined &&
@@ -2813,6 +2826,8 @@ const decideCommand = Effect.fn("decideOrchestrationCommand")(function* ({
         dispatchOrigin: command.dispatchOrigin ?? "user",
         runtimeMode,
         interactionMode,
+        // Events carry the effective value so replay never re-reads thread state.
+        trapFastMode: command.trapFastMode ?? targetThread.trapFastMode ?? false,
         ...(sourceProposedPlan !== undefined ? { sourceProposedPlan } : {}),
         createdAt: command.createdAt,
       } as const;
@@ -3092,6 +3107,9 @@ const decideCommand = Effect.fn("decideOrchestrationCommand")(function* ({
           dispatchOrigin: command.dispatchOrigin ?? "user",
           runtimeMode: command.runtimeMode,
           interactionMode: command.interactionMode,
+          // ponytail: the dispatch command has no trapFastMode yet, so a queued
+          // turn uses the thread value at dispatch; carry it when the reactor forwards it.
+          trapFastMode: thread.trapFastMode ?? false,
           ...(command.sourceProposedPlan !== undefined
             ? { sourceProposedPlan: command.sourceProposedPlan }
             : {}),

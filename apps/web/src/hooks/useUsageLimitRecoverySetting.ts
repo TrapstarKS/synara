@@ -1,6 +1,7 @@
 // FILE: useUsageLimitRecoverySetting.ts
-// Purpose: Read and toggle this computer's "resume after usage limits" policy.
-// Layer: Server settings hook shared by Settings → Usage and the composer usage-limit popover.
+// Purpose: Read and toggle a boolean policy owned by this computer's server settings
+//          ("resume after usage limits", "continue threads after restart").
+// Layer: Server settings hook shared by Settings and the composer usage-limit popover.
 
 import { WS_USAGE_LIMIT_RECOVERY_CAPABILITY } from "@synara/contracts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -15,11 +16,15 @@ import {
 import { toastManager } from "~/components/ui/toast";
 
 const subscribe = (listener: () => void) => onNativeApiServerCapabilitiesChange(listener);
-const readCapability = () => readNativeApiServerCapability(WS_USAGE_LIMIT_RECOVERY_CAPABILITY);
+const readUsageLimitCapability = () =>
+  readNativeApiServerCapability(WS_USAGE_LIMIT_RECOVERY_CAPABILITY);
 const unavailable = () => false;
+const alwaysSupported = () => true;
 
-export interface UsageLimitRecoverySettingState {
-  /** The connected server can own durable usage-limit waits. */
+export type ServerBooleanSettingKey = "autoResumeAfterUsageLimits" | "continueThreadsAfterRestart";
+
+export interface ServerBooleanSettingState {
+  /** The connected server can act on this setting. */
   readonly supported: boolean;
   readonly enabled: boolean;
   /** Settings are loaded and no update is in flight. */
@@ -28,9 +33,18 @@ export interface UsageLimitRecoverySettingState {
   readonly setEnabled: (enabled: boolean) => Promise<boolean>;
 }
 
-export function useUsageLimitRecoverySetting(): UsageLimitRecoverySettingState {
+export type UsageLimitRecoverySettingState = ServerBooleanSettingState;
+
+export function useServerBooleanSetting(options: {
+  readonly key: ServerBooleanSettingKey;
+  /** Toast title (i18n key) shown when the server rejects the update. */
+  readonly errorTitle: string;
+  /** Stable capability reader; omit when every server that knows the key honors it. */
+  readonly readSupported?: () => boolean;
+}): ServerBooleanSettingState {
+  const { key, errorTitle, readSupported = alwaysSupported } = options;
   const { t } = useTranslation();
-  const supported = useSyncExternalStore(subscribe, readCapability, unavailable);
+  const supported = useSyncExternalStore(subscribe, readSupported, unavailable);
   const queryClient = useQueryClient();
   const settings = useQuery(serverSettingsQueryOptions());
   const mutationInFlight = useRef(false);
@@ -42,15 +56,13 @@ export function useUsageLimitRecoverySetting(): UsageLimitRecoverySettingState {
       mutationInFlight.current = true;
       setPending(true);
       try {
-        const next = await ensureNativeApi().server.updateSettings({
-          autoResumeAfterUsageLimits: enabled,
-        });
+        const next = await ensureNativeApi().server.updateSettings({ [key]: enabled });
         queryClient.setQueryData(serverQueryKeys.settings(), next);
         return true;
       } catch (error) {
         toastManager.add({
           type: "error",
-          title: t("settings:couldNotUpdateUsageLimitRecovery"),
+          title: t(errorTitle),
           description: error instanceof Error ? error.message : undefined,
         });
         await queryClient
@@ -62,13 +74,28 @@ export function useUsageLimitRecoverySetting(): UsageLimitRecoverySettingState {
         setPending(false);
       }
     },
-    [queryClient, t],
+    [errorTitle, key, queryClient, t],
   );
 
   return {
     supported,
-    enabled: settings.data?.autoResumeAfterUsageLimits === true,
+    enabled: settings.data?.[key] === true,
     ready: settings.data !== undefined && !pending,
     setEnabled,
   };
+}
+
+export function useUsageLimitRecoverySetting(): UsageLimitRecoverySettingState {
+  return useServerBooleanSetting({
+    key: "autoResumeAfterUsageLimits",
+    errorTitle: "settings:couldNotUpdateUsageLimitRecovery",
+    readSupported: readUsageLimitCapability,
+  });
+}
+
+export function useContinueThreadsAfterRestartSetting(): ServerBooleanSettingState {
+  return useServerBooleanSetting({
+    key: "continueThreadsAfterRestart",
+    errorTitle: "settings:couldNotUpdateContinueThreadsAfterRestart",
+  });
 }

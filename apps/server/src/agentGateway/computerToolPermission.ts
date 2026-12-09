@@ -241,6 +241,7 @@ const SYNARA_GATEWAY_OWNED_TOOL_NAMES = [
   "synara_project_remember",
   "synara_project_report_result",
   "synara_project_write_document",
+  "synara_hub_list",
   // Browser review tool (browserTools.ts)
   "synara_e2e_review",
   // Coordination tools served by the gateway outside the shared catalog

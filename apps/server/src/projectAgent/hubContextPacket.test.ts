@@ -5,6 +5,7 @@ import { truncateToContextBudget } from "@synara/shared/projectAgent";
 import { PROJECT_AGENT_CONTEXT_BUDGET_CHARS } from "@synara/contracts";
 
 import {
+  describeHubThreadModelDefault,
   HUB_CONTEXT_PACKET_PROVENANCE_LEGEND,
   HUB_THREADS_BLOCK_BUDGET_CHARS,
   renderHubThreadsBlock,
@@ -135,5 +136,17 @@ describe("hub context packet", () => {
     expect(block).toContain("older threads not shown.");
     expect(block).toContain("(thread-499)");
     expect(block.endsWith("</hub_threads>")).toBe(true);
+  });
+
+  it("packet shows worker auto-compact default", () => {
+    const modelSelection = { provider: "claudeAgent", model: "claude-opus-5-5" } as const;
+    expect(describeHubThreadModelDefault(undefined)).toBe("Provider default.");
+    expect(describeHubThreadModelDefault({ modelSelection })).toBe("claudeAgent claude-opus-5-5");
+    expect(describeHubThreadModelDefault({ modelSelection, autoCompactWindow: "400k" })).toBe(
+      "claudeAgent claude-opus-5-5, auto-compact 400k",
+    );
+    expect(describeHubThreadModelDefault({ autoCompactWindow: "auto" })).toBe(
+      "Provider default, auto-compact auto.",
+    );
   });
 });

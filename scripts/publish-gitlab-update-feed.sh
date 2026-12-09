@@ -4,6 +4,8 @@
 # build-desktop-artifact.ts). Usage:
 #   scripts/publish-gitlab-update-feed.sh <assets-dir> [synara|beta]
 # Uses the glab login for gitlab.com; the token is never printed.
+# Windows installers are signed first with scripts/sign-update-artifact.ts
+# (key from SYNARA_UPDATE_SIGNING_PRIVATE_KEY[_FILE], see docs/release.md).
 set -euo pipefail
 
 assets_dir="${1:?usage: publish-gitlab-update-feed.sh <assets-dir> [synara|beta]}"
@@ -23,6 +25,22 @@ if [[ "${#payloads[@]}" -eq 0 ]]; then
   echo "No desktop payloads in $assets_dir." >&2
   exit 1
 fi
+
+# Unsigned Windows builds verify <installer>.sig (D-108). Sign before any
+# upload so a missing key aborts the publish without touching the feed.
+case "$channel" in
+  synara) flavor=production ;;
+  beta) flavor=beta ;;
+  *) echo "Unknown channel '$channel'; expected synara or beta." >&2; exit 1 ;;
+esac
+signatures=()
+for file in "$assets_dir"/*.exe; do
+  if ! node "$(dirname "$0")/sign-update-artifact.ts" "$file" "$flavor"; then
+    echo "Refusing to publish: could not sign $(basename "$file") (see docs/release.md, update signing key)." >&2
+    exit 1
+  fi
+  signatures+=("$file.sig")
+done
 
 # The app requests <channel>*.yml; electron-builder writes latest*.yml.
 manifests=()
@@ -46,8 +64,9 @@ upload() {
     --upload-file "$file" "$feed_url/$name" >/dev/null
 }
 
-# Payloads must exist before a manifest is visible, otherwise an updater can
-# observe a version whose installer is not uploaded yet.
+# Payloads and their signatures must exist before a manifest is visible,
+# otherwise an updater can observe a version it cannot download or verify.
 for file in "${payloads[@]}"; do upload "$file"; done
+for file in ${signatures[@]+"${signatures[@]}"}; do upload "$file"; done
 for file in "${manifests[@]}"; do upload "$file"; done
 echo "Published ${#payloads[@]} payload(s) and ${#manifests[@]} manifest(s) to channel '$channel'."

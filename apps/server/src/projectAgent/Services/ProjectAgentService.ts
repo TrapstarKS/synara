@@ -1,4 +1,5 @@
 import type {
+  HubSpec,
   ProjectActivity,
   ProjectAgentBackfillInput,
   ProjectAgentConfigureInput,
@@ -18,12 +19,16 @@ import type {
   ProjectAgentRememberInput,
   ProjectAgentRememberResult,
   ProjectAgentUnlinkProjectInput,
+  ProjectAgentMoveThreadToHubInput,
+  ProjectAgentMoveThreadToHubResult,
   ProjectAgentContextPacket,
   ProjectAgentCreateTaskInput,
   ProjectAgentExcludeThreadInput,
   ProjectAgentExportDocumentsInput,
   ProjectAgentExportDocumentsResult,
   ProjectAgentGetOverviewInput,
+  ProjectAgentHubConfigView,
+  ProjectAgentListHubsResult,
   ProjectAgentListSummariesInput,
   ProjectAgentListSummariesResult,
   ProjectAgentGoalControlInput,
@@ -72,6 +77,14 @@ export interface ProjectAgentServiceShape {
     input: ProjectAgentGetOverviewInput,
     principal: ProjectAgentPrincipal,
   ) => Effect.Effect<ProjectAgentOverview, ProjectAgentServiceError>;
+  readonly getConfigView: (
+    input: ProjectAgentGetOverviewInput,
+    principal: ProjectAgentPrincipal,
+  ) => Effect.Effect<ProjectAgentHubConfigView, ProjectAgentServiceError>;
+  /** Coordinator only: id, name and status of every non-archived hub (D-HMCP-8). */
+  readonly listHubs: (
+    principal: ProjectAgentPrincipal,
+  ) => Effect.Effect<ProjectAgentListHubsResult, ProjectAgentServiceError>;
   readonly listSummaries: (
     input: ProjectAgentListSummariesInput,
     principal: ProjectAgentPrincipal,
@@ -84,10 +97,20 @@ export interface ProjectAgentServiceShape {
     input: ProjectAgentLinkProjectInput,
     principal: ProjectAgentPrincipal,
   ) => Effect.Effect<ProjectAgentOverview, ProjectAgentServiceError>;
+  /** Creates, configures and links a hub from a spec; replaying `requestId` returns the same hub. */
+  readonly createHubFromSpec: (
+    spec: HubSpec,
+    options: { readonly requestId: string },
+    principal: ProjectAgentPrincipal,
+  ) => Effect.Effect<ProjectAgentOverview, ProjectAgentServiceError>;
   readonly unlinkProject: (
     input: ProjectAgentUnlinkProjectInput,
     principal: ProjectAgentPrincipal,
   ) => Effect.Effect<ProjectAgentOverview, ProjectAgentServiceError>;
+  readonly moveThreadToHub: (
+    input: ProjectAgentMoveThreadToHubInput,
+    principal: ProjectAgentPrincipal,
+  ) => Effect.Effect<ProjectAgentMoveThreadToHubResult, ProjectAgentServiceError>;
   readonly linkRepository: (
     input: ProjectAgentLinkRepositoryInput,
     principal: ProjectAgentPrincipal,

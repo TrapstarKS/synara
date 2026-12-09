@@ -33,6 +33,8 @@ export { providerUsageLabel };
 
 export function ProviderUsagePanelContent(props: {
   provider: ProviderKind | null | undefined;
+  /** Account of the rows; defaults to the provider (its default instance id). */
+  instanceId?: string | undefined;
   rateLimits: ReadonlyArray<ProviderRateLimit>;
   usageLines?: ReadonlyArray<OpenUsageUsageLine> | undefined;
   notice?: string | null | undefined;
@@ -91,7 +93,11 @@ export function ProviderUsagePanelContent(props: {
           <span>{props.notice}</span>
         </p>
       ) : null}
-      <ProviderUsageLimitRows rows={visibleRows} surface="popover" />
+      <ProviderUsageLimitRows
+        rows={visibleRows}
+        surface="popover"
+        instanceId={props.instanceId ?? props.provider ?? undefined}
+      />
       {collapseDetails ? (
         hasDetails ? (
           <div>

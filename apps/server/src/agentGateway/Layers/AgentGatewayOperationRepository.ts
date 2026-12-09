@@ -1,4 +1,5 @@
 import { makeCompletionRepository } from "../completionRepository.ts";
+import { makeNoticeRepository } from "../noticeRepository.ts";
 import { SYNARA_GATEWAY_MAX_THREADS_PER_TURN } from "@synara/contracts";
 import { Effect, Layer } from "effect";
 import { withCommitNotifications } from "../../persistence/commitNotifications.ts";
@@ -34,6 +35,7 @@ const mapSqlError = (operation: string) => (cause: unknown) =>
 export const makeAgentGatewayOperationRepository = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const completions = yield* makeCompletionRepository;
+  const notices = yield* makeNoticeRepository;
 
   const readByScope = (input: {
     readonly callerThreadId: string;
@@ -329,6 +331,7 @@ export const makeAgentGatewayOperationRepository = Effect.gen(function* () {
 
   return {
     completions,
+    notices,
     reserve,
     markDispatching,
     recordWorktreeCreated,

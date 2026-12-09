@@ -1,5 +1,6 @@
 import { PROVIDER_DISPLAY_NAMES, ProjectId } from "@synara/contracts";
 import {
+  MIND_MEMORY_TEXT_MAX_CHARS,
   type MindListResult,
   type MindMemory,
   type MindMemoryType,
@@ -9,7 +10,7 @@ import { pluralize } from "@synara/shared/text";
 import { type VariantProps } from "class-variance-authority";
 import { useDebouncedValue } from "@tanstack/react-pacer";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, useNavigate, useSearch } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import {
@@ -51,10 +52,16 @@ import { formatRelativeTime } from "~/lib/relativeTime";
 import { pinActionLabel, PinStatusIcon } from "~/lib/pin";
 import { cn } from "~/lib/utils";
 import { ELEVATED_HOVER_SURFACE_CLASS_NAME } from "~/surfaceStyles";
+import { useTranslation } from "~/i18n";
 import { ensureNativeApi } from "~/nativeApi";
 import { useStore } from "~/store";
 
 export const Route = createFileRoute("/_chat/mind/")({
+  // `project` scopes the page to one project; the sidebar project menu links here with it.
+  validateSearch: (search: Record<string, unknown>): { project?: string } =>
+    typeof search.project === "string" && search.project.length > 0
+      ? { project: search.project }
+      : {},
   component: MindRouteView,
 });
 
@@ -85,6 +92,85 @@ function provenanceLabel(provenance: MindMemory["provenance"]): string | null {
 }
 
 /**
+ * Text + type editor shared by the row's inline edit and the owner's
+ * "Save memory" form. Drafts live here, so each mount starts from its initial
+ * values. `maxLength` is optional: the create form omits it so text past the
+ * limit reaches the server and its rejection is shown.
+ */
+function MindMemoryEditor({
+  initialText = "",
+  initialType = "semantic",
+  maxLength,
+  placeholder,
+  textLabel,
+  typeLabel,
+  saveLabel,
+  cancelLabel,
+  pending = false,
+  onSave,
+  onCancel,
+}: {
+  readonly initialText?: string;
+  readonly initialType?: MindMemoryType;
+  readonly maxLength?: number;
+  readonly placeholder?: string;
+  readonly textLabel: string;
+  readonly typeLabel: string;
+  readonly saveLabel: string;
+  readonly cancelLabel: string;
+  readonly pending?: boolean;
+  readonly onSave: (input: { readonly text: string; readonly type: MindMemoryType }) => void;
+  readonly onCancel: () => void;
+}) {
+  const [draftText, setDraftText] = useState(initialText);
+  const [draftType, setDraftType] = useState<MindMemoryType>(initialType);
+  return (
+    <span className="flex flex-col gap-1.5 py-0.5">
+      <textarea
+        aria-label={textLabel}
+        value={draftText}
+        onChange={(event) => setDraftText(event.target.value)}
+        rows={3}
+        maxLength={maxLength}
+        placeholder={placeholder}
+        // Inline style: the global `textarea { font-family: mono }` reset in
+        // index.css is unlayered, so no utility class can beat it.
+        style={{ fontFamily: "var(--font-ui-family)" }}
+        className="w-full resize-y rounded-md border border-input bg-background px-2 py-1.5 text-[0.8125rem] text-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring"
+      />
+      <span className="flex items-center gap-1.5">
+        <select
+          aria-label={typeLabel}
+          value={draftType}
+          onChange={(event) =>
+            // SAFETY: the select only offers the four MindMemoryType options
+            // below, so the submitted value is always a valid memory type.
+            setDraftType(event.target.value as MindMemoryType)
+          }
+          className="rounded-md border border-input bg-background px-1.5 py-1 text-ui-sm text-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring"
+        >
+          <option value="semantic">semantic</option>
+          <option value="episodic">episodic</option>
+          <option value="procedural">procedural</option>
+          <option value="decision">decision</option>
+        </select>
+        <Button
+          type="button"
+          size="sm"
+          disabled={pending || draftText.trim().length === 0}
+          onClick={() => onSave({ text: draftText, type: draftType })}
+        >
+          {saveLabel}
+        </Button>
+        <Button type="button" size="sm" variant="ghost" onClick={onCancel}>
+          {cancelLabel}
+        </Button>
+      </span>
+    </span>
+  );
+}
+
+/**
  * Mind list row: a leading type badge, a two-line text/detail stack, and trailing
  * still-true affirm plus edit plus pin toggle plus hover-reveal delete, with an
  * inline editor and a per-row history timeline below. Not clickable —
@@ -109,8 +195,6 @@ function MindListRow({
   const pinLabel = pinActionLabel("memory", memory.pinned);
   const provenance = provenanceLabel(memory.provenance);
   const [isEditing, setIsEditing] = useState(false);
-  const [draftText, setDraftText] = useState(memory.text);
-  const [draftType, setDraftType] = useState<MindMemoryType>(memory.type);
   const [historyOpen, setHistoryOpen] = useState(false);
   const historyQuery = useQuery({
     queryKey: ["mind", "history", memory.memoryId] as const,
@@ -122,11 +206,7 @@ function MindListRow({
     enabled: historyOpen,
     staleTime: 30_000,
   });
-  const openEditor = () => {
-    setDraftText(memory.text);
-    setDraftType(memory.type);
-    setIsEditing(true);
-  };
+  const openEditor = () => setIsEditing(true);
   return (
     <div
       className={cn(
@@ -141,49 +221,20 @@ function MindListRow({
       </span>
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
         {isEditing ? (
-          <span className="flex flex-col gap-1.5 py-0.5">
-            <textarea
-              aria-label="Edit memory text"
-              value={draftText}
-              onChange={(event) => setDraftText(event.target.value)}
-              rows={3}
-              maxLength={500}
-              // Inline style: the global `textarea { font-family: mono }` reset in
-              // index.css is unlayered, so no utility class can beat it.
-              style={{ fontFamily: "var(--font-ui-family)" }}
-              className="w-full resize-y rounded-md border border-input bg-background px-2 py-1.5 text-[0.8125rem] text-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring"
-            />
-            <span className="flex items-center gap-1.5">
-              <select
-                aria-label="Edit memory type"
-                value={draftType}
-                onChange={(event) =>
-                  // SAFETY: the select only offers the four MindMemoryType options
-                  // below, so the submitted value is always a valid memory type.
-                  setDraftType(event.target.value as MindMemoryType)
-                }
-                className="rounded-md border border-input bg-background px-1.5 py-1 text-ui-sm text-foreground outline-none focus-visible:ring-1 focus-visible:ring-ring"
-              >
-                <option value="semantic">semantic</option>
-                <option value="episodic">episodic</option>
-                <option value="procedural">procedural</option>
-                <option value="decision">decision</option>
-              </select>
-              <Button
-                type="button"
-                size="sm"
-                onClick={() => {
-                  onSaveEdit({ text: draftText, type: draftType });
-                  setIsEditing(false);
-                }}
-              >
-                Save
-              </Button>
-              <Button type="button" size="sm" variant="ghost" onClick={() => setIsEditing(false)}>
-                Cancel
-              </Button>
-            </span>
-          </span>
+          <MindMemoryEditor
+            initialText={memory.text}
+            initialType={memory.type}
+            maxLength={MIND_MEMORY_TEXT_MAX_CHARS}
+            textLabel="Edit memory text"
+            typeLabel="Edit memory type"
+            saveLabel="Save"
+            cancelLabel="Cancel"
+            onSave={(input) => {
+              onSaveEdit(input);
+              setIsEditing(false);
+            }}
+            onCancel={() => setIsEditing(false)}
+          />
         ) : (
           <>
             <span className="truncate text-[0.8125rem] text-foreground">{memory.text}</span>
@@ -422,13 +473,21 @@ function MindProfileCard({
 }
 
 function MindRouteView() {
+  const { t } = useTranslation();
   const queryClient = useQueryClient();
   const desktopTopBarTrafficLightGutterClassName = useDesktopTopBarTrafficLightGutterClassName();
   const desktopTopBarWindowControlsGutterClassName =
     useDesktopTopBarWindowControlsGutterClassName();
   const projects = useStore((state) => state.projects);
   const [search, setSearch] = useState("");
-  const [projectFilter, setProjectFilter] = useState<string | null>(null);
+  const navigate = useNavigate();
+  const projectFilter = useSearch({ from: "/_chat/mind/" }).project ?? null;
+  const setProjectFilter = (projectId: string | null) =>
+    void navigate({
+      to: "/mind",
+      search: projectId === null ? {} : { project: projectId },
+      replace: true,
+    });
   const trimmedSearch = search.trim();
   const [debouncedSearch] = useDebouncedValue(trimmedSearch, { wait: MIND_SEARCH_DEBOUNCE_MS });
   const searchActive = debouncedSearch.length > 0;
@@ -580,6 +639,32 @@ function MindRouteView() {
     },
     onError: (error) => {
       void queryClient.invalidateQueries({ queryKey: mindQueryKey });
+      toastManager.add({ type: "error", title: error.message });
+    },
+  });
+  // Owner save into the scoped project. Not optimistic: the server may dedupe
+  // into an existing row or reject (length, secret, cap), so the list only
+  // converges from the refetch. A rejection keeps the draft open.
+  const [createOpen, setCreateOpen] = useState(false);
+  const [createEditorKey, setCreateEditorKey] = useState(0);
+  const createMutation = useMutation({
+    mutationFn: (input: {
+      readonly projectId: ProjectId;
+      readonly text: string;
+      readonly type: MindMemoryType;
+    }) => ensureNativeApi().mind.create(input),
+    onSuccess: (result) => {
+      setCreateOpen(false);
+      void queryClient.invalidateQueries({ queryKey: mindQueryKey });
+      void queryClient.invalidateQueries({ queryKey: ["mind", "search"] });
+      toastManager.add({
+        type: "success",
+        title: result.created
+          ? t("workspace:mindMemorySaved")
+          : t("workspace:mindMemoryReinforced"),
+      });
+    },
+    onError: (error) => {
       toastManager.add({ type: "error", title: error.message });
     },
   });
@@ -791,6 +876,40 @@ function MindRouteView() {
               <p className="px-2 text-ui-sm text-muted-foreground">
                 Select a project to edit its profile.
               </p>
+            ) : null}
+            {profileProjectId !== null ? (
+              <div className="flex flex-col gap-2 px-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="w-fit"
+                  aria-expanded={createOpen}
+                  onClick={() => {
+                    // A fresh key per open resets the editor's drafts.
+                    if (!createOpen) setCreateEditorKey((key) => key + 1);
+                    setCreateOpen((open) => !open);
+                  }}
+                >
+                  <CentralIcon name="plus-medium" className="size-3.5" />
+                  {t("workspace:mindNewMemory")}
+                </Button>
+                <DisclosureRegion open={createOpen}>
+                  <MindMemoryEditor
+                    key={createEditorKey}
+                    placeholder={t("workspace:mindNewMemoryPlaceholder")}
+                    textLabel={t("workspace:mindNewMemoryText")}
+                    typeLabel={t("workspace:mindNewMemoryType")}
+                    saveLabel={t("workspace:mindSaveMemory")}
+                    cancelLabel={t("common:form_cancel")}
+                    pending={createMutation.isPending}
+                    onSave={(input) =>
+                      createMutation.mutate({ projectId: profileProjectId, ...input })
+                    }
+                    onCancel={() => setCreateOpen(false)}
+                  />
+                </DisclosureRegion>
+              </div>
             ) : null}
             {data.memories.length > 0 || searchActive || visibleProjects.length > 1 ? (
               <div className="flex flex-col gap-2 px-2">

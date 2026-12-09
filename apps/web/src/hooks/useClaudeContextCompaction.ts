@@ -63,27 +63,38 @@ export function useClaudeContextCompaction({
   }, [threadId]);
 
   const compact = useCallback(async (): Promise<boolean> => {
-    if (
-      inFlightThreadIdsRef.current.has(threadId) ||
-      disabledReason !== null ||
-      useClaudeCompactionRequests.persist?.hasHydrated() === false
-    )
+    // Every refusal explains itself; a click must never silently do nothing.
+    const refuse = (description: string) => {
+      toastManager.add({
+        type: "warning",
+        title: t("common:cannotCompactYet"),
+        description,
+      });
       return false;
+    };
+    if (inFlightThreadIdsRef.current.has(threadId))
+      return refuse(t("chat:compactBlocked_inProgress"));
+    if (disabledReason !== null) return refuse(disabledReason);
+    if (useClaudeCompactionRequests.persist?.hasHydrated() === false)
+      return refuse(t("chat:compactBlocked_restoring"));
     const api = readNativeApi();
+    if (!api) return refuse(t("chat:compactBlocked_disconnected"));
     const thread = getThreadFromState(useStore.getState(), threadId);
     if (
-      !api ||
       !thread ||
       thread.modelSelection.provider !== "claudeAgent" ||
       thread.session?.provider !== "claudeAgent" ||
-      thread.session.status === "running" ||
-      thread.session.status === "connecting" ||
-      thread.session.activeTurnId != null ||
-      thread.claudeCacheReview != null ||
       thread.archivedAt != null ||
       thread.sidechatExpiredAt != null
     )
-      return false;
+      return refuse(t("chat:compactBlocked_unavailable"));
+    if (
+      thread.session.status === "running" ||
+      thread.session.status === "connecting" ||
+      thread.session.activeTurnId != null
+    )
+      return refuse(t("chat:compactBlocked_waitForClaude"));
+    if (thread.claudeCacheReview != null) return refuse(t("chat:compactBlocked_heldMessage"));
     const latestTurnId = thread.latestTurn?.turnId;
     if (
       thread.hasPendingApprovals === true ||
@@ -95,10 +106,11 @@ export function useClaudeContextCompaction({
       derivePendingUserInputs(thread.activities, thread.pendingInteractions, {
         authoritativeHasPending: thread.hasPendingUserInput,
         latestTurnId,
-      }).length > 0 ||
-      deriveActiveBackgroundTasksState(thread.activities, latestTurnId) !== null
+      }).length > 0
     )
-      return false;
+      return refuse(t("chat:compactBlocked_pendingRequest"));
+    if (deriveActiveBackgroundTasksState(thread.activities, latestTurnId) !== null)
+      return refuse(t("chat:compactBlocked_backgroundTasks"));
 
     const pending = useClaudeCompactionRequests.getState();
     const command = pending.requests[threadId] ?? {

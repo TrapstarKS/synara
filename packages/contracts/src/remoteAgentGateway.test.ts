@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { Schema } from "effect";
-import { RemoteAgentCall, RemoteAgentResult } from "./remoteAgentGateway";
+import {
+  PeerAgentTool,
+  PeerAgentToolTarget,
+  RemoteAgentCall,
+  RemoteAgentResult,
+} from "./remoteAgentGateway";
 
 describe("remote gateway wire contracts", () => {
   it("preserves nested tool arguments through the RPC JSON codec", () => {
@@ -55,5 +60,15 @@ describe("remote gateway wire contracts", () => {
         arguments: {},
       }),
     ).toThrow();
+  });
+  it("keeps computerId optional, credential-free and limited to the four peer tools", () => {
+    const decode = Schema.decodeUnknownSync(PeerAgentToolTarget);
+    expect(decode({})).toEqual({});
+    expect(decode({ computerId: "mini", token: "fake-secret" })).toEqual({ computerId: "mini" });
+    expect(() => decode({ computerId: "" })).toThrow();
+    expect(Schema.decodeUnknownSync(PeerAgentTool)("synara_read_thread")).toBe(
+      "synara_read_thread",
+    );
+    expect(() => Schema.decodeUnknownSync(PeerAgentTool)("computer_click")).toThrow();
   });
 });

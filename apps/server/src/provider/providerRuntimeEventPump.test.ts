@@ -1,4 +1,5 @@
-import { Cause, Deferred, Effect, Fiber, Option, Queue, Stream } from "effect";
+import { Cause, Deferred, Effect, Fiber, Layer, Option, Queue, Stream } from "effect";
+import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { describe, expect, it } from "vitest";
 import {
   EventId,
@@ -14,7 +15,12 @@ import {
   coalesceQueuedContentDeltas,
   makeProviderRuntimeEventPumpHealthRegistry,
   runProviderRuntimeEventPump,
+  scrubRuntimeEventStreamSecrets,
 } from "./providerRuntimeEventPump.ts";
+import { ProviderRuntimeEventRepositoryLive } from "../persistence/Layers/ProviderRuntimeEvents.ts";
+import { SqlitePersistenceMemory } from "../persistence/Layers/Sqlite.ts";
+import { ProviderRuntimeEventRepository } from "../persistence/Services/ProviderRuntimeEvents.ts";
+import { makeSecretValueRegistry } from "../secrets/secretValueRegistry.ts";
 
 const THREAD_ID = ThreadId.makeUnsafe("thread-runtime-pump");
 const TURN_ID = TurnId.makeUnsafe("turn-runtime-pump");
@@ -864,4 +870,82 @@ describe("providerRuntimeEventPump", () => {
       ),
     );
   });
+});
+
+describe("scrubRuntimeEventStreamSecrets", () => {
+  // Fake values only; never a real credential.
+  const SECRET = "sk-fake-0123456789abcdef";
+  const secrets = (() => {
+    const { registry } = makeSecretValueRegistry();
+    Effect.runSync(registry.register(SECRET));
+    return registry;
+  })();
+  const scrubAll = (events: ReadonlyArray<ProviderRuntimeEvent>) =>
+    Effect.runPromise(
+      Stream.fromIterable(events).pipe(
+        (stream) => scrubRuntimeEventStreamSecrets(stream, secrets),
+        Stream.runCollect,
+      ),
+    ).then((chunk) => [...chunk]);
+
+  it("redacts secret split across deltas and keeps text without a secret prefix unheld", async () => {
+    const out = await scrubAll([
+      deltaEvent("d1", "plain text "),
+      deltaEvent("d2", "token sk-fake-0123"),
+      deltaEvent("d3", "456789"),
+      deltaEvent("d4", "abcdef done"),
+      completedEvent("done"),
+    ]);
+    expect(out.map((event) => event.eventId)).toEqual(["d1", "d2", "done"]);
+    expect((out[1] as TextEvent).payload.delta).toBe("token [redacted] done");
+    expect(out[1]?.raw).toBeUndefined();
+    expect(JSON.stringify(out)).not.toContain("0123456789");
+  });
+
+  it("redacts registered values in tool output and raw payloads", async () => {
+    const event: ProviderRuntimeEvent = {
+      ...completedEvent("item"),
+      type: "item.completed",
+      raw: { source: "codex.app-server.notification", payload: { env: `KEY=${SECRET}` } },
+      payload: { itemType: "command_execution", detail: `echo ${SECRET}` },
+    } as ProviderRuntimeEvent;
+    const [scrubbed] = await scrubAll([event]);
+    expect(JSON.stringify(scrubbed)).not.toContain(SECRET);
+    expect(JSON.stringify(scrubbed)).toContain("echo [redacted]");
+  });
+
+  it("releases a held prefix at stream end and before another event of the thread", async () => {
+    const out = await scrubAll([deltaEvent("d1", "ends with sk-"), completedEvent("done")]);
+    expect(out.map((event) => event.eventId)).toEqual(["d1", "done"]);
+    const tail = await scrubAll([deltaEvent("d1", "ends with sk-")]);
+    expect((tail[0] as TextEvent).payload.delta).toBe("ends with sk-");
+  });
+
+  effectIt.effect("persists assistant delta with registered secret redacted in SQLite", () =>
+    Effect.gen(function* () {
+      const journal = yield* ProviderRuntimeEventRepository;
+      yield* Stream.fromIterable([
+        deltaEvent("sql-1", `key ${SECRET.slice(0, 7)}`),
+        deltaEvent("sql-2", `${SECRET.slice(7)} end`),
+        completedEvent("sql-done"),
+      ]).pipe(
+        (stream) => scrubRuntimeEventStreamSecrets(stream, secrets),
+        Stream.runForEach((event) => journal.append(event)),
+      );
+      const sql = yield* SqlClient.SqlClient;
+      const tables = yield* sql<{ readonly name: string }>`
+        SELECT name FROM sqlite_master WHERE type = 'table'
+      `;
+      let dump = "";
+      for (const { name } of tables) {
+        dump += JSON.stringify(yield* sql.unsafe(`SELECT * FROM "${name}"`));
+      }
+      expect(dump).toContain("key [redacted] end");
+      expect(dump).not.toContain(SECRET.slice(7));
+    }).pipe(
+      Effect.provide(
+        ProviderRuntimeEventRepositoryLive.pipe(Layer.provideMerge(SqlitePersistenceMemory)),
+      ),
+    ),
+  );
 });
