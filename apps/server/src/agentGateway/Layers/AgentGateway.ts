@@ -146,6 +146,14 @@ import { LOCAL_LOOPBACK_ATTACHMENT_PRINCIPAL } from "../../managedAttachmentPrin
 
 import { makeAgentGatewayAutomationTools } from "../automationTools.ts";
 import { makeAgentGatewayMemoryTools } from "../memoryTools.ts";
+import { makeDecisionTools } from "../decisionTools.ts";
+import { decisionRoleOf } from "../../decisions/Layers/DecisionService.ts";
+import { DecisionRepository } from "../../decisions/Services/DecisionRepository.ts";
+import {
+  DecisionResolution,
+  type DecisionRequester,
+} from "../../decisions/Services/DecisionResolution.ts";
+import { DecisionService } from "../../decisions/Services/DecisionService.ts";
 import { makeAgentGatewaySecretRequestTools } from "../secretRequestTools.ts";
 import {
   SECRET_REQUESTS_DIRECTORY,
@@ -1621,6 +1629,35 @@ export const makeAgentGateway = Effect.gen(function* () {
     },
   });
   const memoryTools = makeAgentGatewayMemoryTools({ mindService, requireThreadShell });
+  const decisionResolution = Option.getOrUndefined(yield* Effect.serviceOption(DecisionResolution));
+  const decisionRepository = Option.getOrUndefined(yield* Effect.serviceOption(DecisionRepository));
+  const decisionService = Option.getOrUndefined(yield* Effect.serviceOption(DecisionService));
+  // The caller's project and hub role, read from server state on every call.
+  const decisionRequesterFor = (threadId: string) =>
+    Effect.gen(function* () {
+      const thread = yield* requireThreadShell(threadId);
+      const principal = yield* projectAgentService.resolvePrincipalForThread(
+        ThreadId.makeUnsafe(threadId),
+      );
+      const role = decisionRoleOf(principal, thread.projectId);
+      if (role === null) return null;
+      return {
+        kind: "agent",
+        projectId: thread.projectId,
+        role,
+        threadId,
+        humanReachable: true,
+      } satisfies DecisionRequester;
+    });
+  const decisionTools =
+    decisionResolution && decisionRepository && decisionService
+      ? makeDecisionTools({
+          resolution: decisionResolution,
+          repository: decisionRepository,
+          service: decisionService,
+          requesterFor: decisionRequesterFor,
+        })
+      : [];
   const secretRequests = Option.getOrUndefined(yield* Effect.serviceOption(SecretRequestService));
   const secretValues = Option.getOrUndefined(yield* Effect.serviceOption(SecretValueRegistry));
   const secretRequestTools = secretRequests
@@ -2257,6 +2294,7 @@ export const makeAgentGateway = Effect.gen(function* () {
     setThreadGoal,
     ...automationTools,
     ...memoryTools,
+    ...decisionTools,
     ...secretRequestTools,
     ...connectorTools,
     ...browserTools,

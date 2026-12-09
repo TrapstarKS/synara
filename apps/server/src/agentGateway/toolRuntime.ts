@@ -91,6 +91,15 @@ export interface ToolEntry {
    * that does not qualify, since a model can call a tool by name.
    */
   readonly listedFor?: (thread: OrchestrationThreadShell, provider: ProviderKind) => boolean;
+  /**
+   * Like `listedFor`, for a filter that must read server state (for example
+   * whether the caller's project has a decision resolver). A failure hides the
+   * tool. Listing only: the handler still refuses an unqualified caller.
+   */
+  readonly listedForEffect?: (
+    thread: OrchestrationThreadShell,
+    provider: ProviderKind,
+  ) => Effect.Effect<boolean>;
 }
 
 export interface McpToolEntry<Context, Capability extends string> {

@@ -162,33 +162,41 @@ export function makeAgentGatewayMcpTransport(input: {
           );
         case "ping":
           return jsonRpcResult(request.id, {});
-        case "tools/list":
+        case "tools/list": {
           yield* Effect.logDebug("agent_gateway.mcp.catalog_served", {
             provider: context.callerProvider,
             threadId: context.callerThreadId,
           });
+          const listed = filterToolsByCapability(input.tools, context.callerCapabilities)
+            // Discovery-only tools stay callable by exact name — toolsByName
+            // is built from the unfiltered catalog — but do not advertise.
+            .filter((tool) => tool.discoveryOnly !== true)
+            .filter((tool) => tool.hiddenFrom?.has(context.callerProvider) !== true)
+            .filter(
+              (tool) =>
+                tool.listedFor === undefined ||
+                tool.listedFor(callerThread, context.callerProvider),
+            );
+          const served = yield* Effect.filter(listed, (tool) =>
+            tool.listedForEffect === undefined
+              ? Effect.succeed(true)
+              : tool
+                  .listedForEffect(callerThread, context.callerProvider)
+                  .pipe(Effect.orElseSucceed(() => false)),
+          );
           return jsonRpcResult(request.id, {
-            tools: filterToolsByCapability(input.tools, context.callerCapabilities)
-              // Discovery-only tools stay callable by exact name — toolsByName
-              // is built from the unfiltered catalog — but do not advertise.
-              .filter((tool) => tool.discoveryOnly !== true)
-              .filter((tool) => tool.hiddenFrom?.has(context.callerProvider) !== true)
-              .filter(
-                (tool) =>
-                  tool.listedFor === undefined ||
-                  tool.listedFor(callerThread, context.callerProvider),
-              )
-              .map(
-                (tool) =>
-                  servedDefinitionByToolName.get(tool.definition.name) ?? {
-                    ...tool.definition,
-                    inputSchema: sanitizeToolInputSchema(tool.definition.inputSchema) as Record<
-                      string,
-                      unknown
-                    >,
-                  },
-              ),
+            tools: served.map(
+              (tool) =>
+                servedDefinitionByToolName.get(tool.definition.name) ?? {
+                  ...tool.definition,
+                  inputSchema: sanitizeToolInputSchema(tool.definition.inputSchema) as Record<
+                    string,
+                    unknown
+                  >,
+                },
+            ),
           });
+        }
         case "tools/call": {
           const toolName = request.params.name;
           if (typeof toolName !== "string") {

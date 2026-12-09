@@ -11,6 +11,7 @@ export type AgentGatewayCapability =
   | "browser:control"
   | "device:control"
   | "memory:use"
+  | "decision:use"
   | "computer:control"
   | "turn:plan";
 
