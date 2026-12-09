@@ -220,11 +220,11 @@ export const makeThreadCoordination = (input: {
                 id: EventId.makeUnsafe(`${request.waitId}:user-cancel`),
                 kind: "synara.thread.wait.cancelled",
                 tone: "info",
-                summary: "Thread wait cancelled",
+                summary: "Thread wait cancelled: no automatic continuation",
                 payload: {
                   waitId: request.waitId,
                   detail:
-                    "The user cancelled the automatic continuation. Delegated threads can continue working.",
+                    "The wait was cancelled from the coordination panel. This thread will not continue automatically; send a message to continue it. Delegated threads keep working.",
                 },
                 turnId: null,
                 createdAt,

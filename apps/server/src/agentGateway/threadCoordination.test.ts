@@ -3,6 +3,7 @@ import {
   ThreadId,
   ThreadCoordinationListResult,
   type CoordinatorQuestion,
+  type OrchestrationCommand,
   type OrchestrationThreadShell,
 } from "@synara/contracts";
 import { Effect, Schema } from "effect";
@@ -23,6 +24,7 @@ const harness = (prefix: string) =>
     const child = ThreadId.makeUnsafe(`${prefix}:child`);
     const waitId = `${prefix}:wait`;
     const scopes: { threadId: string; waitId: string }[] = [];
+    const dispatched: OrchestrationCommand[] = [];
     let shellReads = 0;
     let questions: readonly CoordinatorQuestion[] = [];
     const childShell = {
@@ -48,7 +50,13 @@ const harness = (prefix: string) =>
             return [childShell];
           }),
       },
-      orchestrationEngine: { dispatch: () => Effect.succeed({ sequence: 0 }) },
+      orchestrationEngine: {
+        dispatch: (command: OrchestrationCommand) =>
+          Effect.sync(() => {
+            dispatched.push(command);
+            return { sequence: 0 };
+          }),
+      },
       questions: {
         list: () => Effect.sync(() => questions),
         answerHuman: () => Effect.succeed({ accepted: true }),
@@ -65,6 +73,7 @@ const harness = (prefix: string) =>
       waitId,
       service,
       scopes,
+      dispatched,
       childShell,
       shellReads: () => shellReads,
       setQuestions: (value: readonly CoordinatorQuestion[]) => {
@@ -128,6 +137,19 @@ layer("thread coordination views", (it) => {
         waitId: h.waitId,
         reason: "the user cancelled the wait from the coordination panel",
       });
+      const activities = h.dispatched.flatMap((command) =>
+        command.type === "thread.activity.append" ? [command.activity] : [],
+      );
+      expect(activities.map(({ summary, payload }) => ({ summary, payload }))).toEqual([
+        {
+          summary: "Thread wait cancelled: no automatic continuation",
+          payload: {
+            waitId: h.waitId,
+            detail:
+              "The wait was cancelled from the coordination panel. This thread will not continue automatically; send a message to continue it. Delegated threads keep working.",
+          },
+        },
+      ]);
     }),
   );
 
