@@ -68,6 +68,8 @@
   "timeline_edited": "Editado",
   "general_editor": "Editor",
   "traitsPicker_effort": "Esfuerzo",
+  "traitsPicker_effortAuto": "Auto",
+  "traitsPicker_effortAutoLocked": "Esfuerzo: Auto, elegido en cada turno",
   "generatedImage_expand": "Expandir",
   "runStatus_failed": "Falló",
   "listed": "Listó",

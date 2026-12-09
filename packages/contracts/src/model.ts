@@ -723,7 +723,11 @@ export const MODEL_OPTIONS_BY_PROVIDER = {
     {
       slug: CLAUDE_AUTO_MODEL_SLUG,
       name: "Auto",
-      capabilities: EMPTY_MODEL_CAPABILITIES,
+      // Effort is routed per turn; the auto-compact window stays a thread override.
+      capabilities: {
+        ...EMPTY_MODEL_CAPABILITIES,
+        autoCompactWindowOptions: CLAUDE_AUTO_COMPACT_WINDOWS,
+      },
     },
     {
       slug: "claude-fable-5-1",

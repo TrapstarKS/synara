@@ -24,6 +24,8 @@
   "timeline_edited": "已编辑",
   "general_editor": "编辑器",
   "traitsPicker_effort": "推理强度",
+  "traitsPicker_effortAuto": "自动",
+  "traitsPicker_effortAutoLocked": "推理强度：自动，每轮自动选择",
   "generatedImage_expand": "展开",
   "runStatus_failed": "失败",
   "toolCallDetails_outputSection": "输出",

@@ -33,6 +33,7 @@ import {
   getOmpModelSelectionIssue,
   type ProviderModelOption,
   type ProviderOptions,
+  withoutUnavailableClaudeAuto,
 } from "../../providerModelOptions";
 import { SearchIcon } from "~/lib/icons";
 import { starredModelInstanceId, starredModelSlotKey } from "~/lib/starredModels";
@@ -393,8 +394,16 @@ export function ComposerModelPicker(props: ComposerModelPickerProps) {
     provider: ProviderKind,
     instanceId: string,
   ): ReadonlyArray<ProviderModelOption> =>
-    props.modelOptionsByProviderInstance?.[instanceId as ProviderInstanceId] ??
-    props.modelOptionsByProvider[provider];
+    withoutUnavailableClaudeAuto(
+      provider,
+      props.modelOptionsByProviderInstance?.[instanceId as ProviderInstanceId] ??
+        props.modelOptionsByProvider[provider],
+      findProviderStatusForInstance({
+        providers: props.providers,
+        provider,
+        instanceId: instanceId as ProviderInstanceId,
+      }),
+    );
 
   // Starred presets mix accounts, so each names its own once a provider has several.
   const accountLabelFor = (instanceId: string) => {
