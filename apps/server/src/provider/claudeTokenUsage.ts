@@ -9,6 +9,7 @@ import {
   getDefaultAutoCompactWindow,
   getModelCapabilities,
   hasAutoCompactWindowOption,
+  parseClaudeAutoCompactWindowTokens,
   stripClaudeContextWindowSuffix,
   trimOrNull,
 } from "@synara/shared/model";
@@ -21,10 +22,10 @@ export const CLAUDE_CONTEXT_WINDOW_MAX_TOKENS = {
   "1m": 1_000_000,
 } as const;
 
+// Presets and custom `"<n>k"` values share the one parser; `"auto"` has no token count.
 function claudeContextWindowTokensForOption(value: string | null): number | undefined {
-  return value !== null && Object.hasOwn(CLAUDE_CONTEXT_WINDOW_MAX_TOKENS, value)
-    ? CLAUDE_CONTEXT_WINDOW_MAX_TOKENS[value as keyof typeof CLAUDE_CONTEXT_WINDOW_MAX_TOKENS]
-    : undefined;
+  const tokens = parseClaudeAutoCompactWindowTokens(value);
+  return typeof tokens === "number" ? tokens : undefined;
 }
 
 const CLAUDE_DEFAULT_CONTEXT_WINDOW_TOKENS = 200_000;
@@ -183,7 +184,8 @@ export function resolveSelectedClaudeAutoCompactWindow(
   // Normalized options omit the default, so a missing value means the default
   // (the user's setting, 200k out of the box). Only "auto" leaves the window to Claude Code's own resolution
   // (server tuning, settings.json, env override).
-  const selected = trimOrNull(selectedAutoCompactWindow) ?? getDefaultAutoCompactWindow(caps);
+  const selected =
+    trimOrNull(selectedAutoCompactWindow) ?? getDefaultAutoCompactWindow(caps, model);
   if (!selected || selected === "auto" || !hasAutoCompactWindowOption(caps, selected)) {
     return undefined;
   }
