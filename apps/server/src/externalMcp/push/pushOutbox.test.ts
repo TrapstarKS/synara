@@ -1,12 +1,17 @@
 import { assert, describe, it } from "@effect/vitest";
 import { EXTERNAL_MCP_PUSH_EVENT_TYPE, ProjectId, ThreadId, TurnId } from "@synara/contracts";
-import { Effect } from "effect";
+import { Duration, Effect } from "effect";
 import { TestClock } from "effect/testing";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
 import { runMigrations } from "../../persistence/Migrations.ts";
 import * as NodeSqliteClient from "../../persistence/NodeSqliteClient.ts";
-import { makePushOutbox, type PushOutboxOptions } from "./pushOutbox.ts";
+import {
+  makePushOutbox,
+  PUSH_OUTBOX_PURGE_AFTER_MS,
+  PUSH_OUTBOX_TTL_MS,
+  type PushOutboxOptions,
+} from "./pushOutbox.ts";
 
 const NOW = new Date("2026-12-09T00:00:00.000Z");
 
@@ -19,7 +24,11 @@ const envelope = (threadId: string, projectId = "p1") => ({
   occurredAt: "2026-12-09T00:00:00.000Z",
 });
 
-const setup = (options: PushOutboxOptions = {}) =>
+/** `effectClock` drops the fixed `now` so the outbox reads Effect's `Clock` (`TestClock`). */
+const setup = ({
+  effectClock = false,
+  ...options
+}: PushOutboxOptions & { readonly effectClock?: boolean } = {}) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     yield* runMigrations();
@@ -30,7 +39,7 @@ const setup = (options: PushOutboxOptions = {}) =>
         ('d2', 'i1', '["p1"]', 'own-threads', 'active', 'c', 'u', 'external-mcp-push:d2')`;
     let ids = 0;
     const outbox = yield* makePushOutbox({
-      now: () => NOW,
+      ...(effectClock ? {} : { now: () => NOW }),
       makeId: () => `del-${++ids}`,
       ...options,
     });
@@ -311,6 +320,174 @@ describe("push outbox", () => {
             (yield* rows).map((row) => row.state),
             ["pending", "pending"],
           );
+        }),
+      );
+    }).pipe(Effect.provide(NodeSqliteClient.layerMemory())),
+  );
+
+  it.effect("attempt cap", () =>
+    Effect.gen(function* () {
+      let clock = NOW.getTime();
+      const { outbox, rows } = yield* setup({ now: () => new Date(clock), maxAttempts: 3 });
+      yield* outbox.enqueue({ destinationId: "d1", dedupeKey: "k1", envelope: envelope("t1") });
+
+      const [first] = yield* outbox.claimBatch("d1", 1);
+      assert.deepEqual(yield* outbox.markAttemptFailed("del-1", first!.claimToken, 5_000), {
+        outcome: "retry",
+        attempts: 1,
+        nextAttemptAt: "2026-12-09T00:00:05.000Z",
+      });
+      // The failure released the claim: a second report with the same token is stale.
+      assert.deepEqual(yield* outbox.markAttemptFailed("del-1", first!.claimToken), {
+        outcome: "stale",
+      });
+      // Not due until the retry delay passes.
+      assert.deepEqual(yield* outbox.claimBatch("d1", 1), []);
+      clock += 5_000;
+      const [second] = yield* outbox.claimBatch("d1", 1);
+      assert.strictEqual(second?.attempts, 1);
+      assert.strictEqual(
+        (yield* outbox.markAttemptFailed("del-1", second!.claimToken)).outcome,
+        "retry",
+      );
+      const [third] = yield* outbox.claimBatch("d1", 1);
+      assert.deepEqual(yield* outbox.markAttemptFailed("del-1", third!.claimToken), {
+        outcome: "failed",
+        attempts: 3,
+      });
+      assert.deepEqual(yield* outbox.claimBatch("d1", 1), []);
+      assert.deepEqual(
+        (yield* rows).map((row) => row.state),
+        ["failed"],
+      );
+      assert.deepEqual(yield* outbox.markAttemptFailed("missing", "token"), { outcome: "stale" });
+    }).pipe(Effect.provide(NodeSqliteClient.layerMemory())),
+  );
+
+  it.effect("the default attempt cap is 8 and a failure past the TTL expires", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      let clock = NOW.getTime();
+      const { outbox, rows } = yield* setup({ now: () => new Date(clock) });
+      yield* outbox.enqueue({ destinationId: "d1", dedupeKey: "k1", envelope: envelope("t1") });
+      yield* outbox.enqueue({ destinationId: "d1", dedupeKey: "k2", envelope: envelope("t2") });
+      yield* sql`UPDATE external_mcp_push_outbox SET attempts = 7 WHERE delivery_id = 'del-1'`;
+      const [capped, late] = yield* outbox.claimBatch("d1", 2);
+      assert.deepEqual(yield* outbox.markAttemptFailed("del-1", capped!.claimToken), {
+        outcome: "failed",
+        attempts: 8,
+      });
+      clock += PUSH_OUTBOX_TTL_MS;
+      assert.deepEqual(yield* outbox.markAttemptFailed("del-2", late!.claimToken), {
+        outcome: "expired",
+        attempts: 1,
+      });
+      assert.deepEqual(
+        (yield* rows).map((row) => row.state),
+        ["failed", "expired"],
+      );
+    }).pipe(Effect.provide(NodeSqliteClient.layerMemory())),
+  );
+
+  it.effect("ttl", () =>
+    Effect.gen(function* () {
+      let clock = NOW.getTime();
+      const { outbox, rows } = yield* setup({ now: () => new Date(clock) });
+      for (const key of ["k1", "k2", "k3", "k4"]) {
+        yield* outbox.enqueue({ destinationId: "d1", dedupeKey: key, envelope: envelope(key) });
+      }
+      clock += 1_000;
+      yield* outbox.enqueue({ destinationId: "d1", dedupeKey: "k5", envelope: envelope("t5") });
+      const [received, sending] = yield* outbox.claimBatch("d1", 2, PUSH_OUTBOX_TTL_MS * 2);
+      assert.isTrue(yield* outbox.markReceived("del-1", received!.claimToken));
+      assert.strictEqual(sending?.deliveryId, "del-2");
+      assert.isTrue(yield* outbox.markDone("d1", "del-3"));
+
+      // Just before the TTL nothing expires.
+      clock = NOW.getTime() + PUSH_OUTBOX_TTL_MS - 1;
+      assert.strictEqual(yield* outbox.expireStale(), 0);
+      clock += 1;
+      // Pending and received rows past the TTL expire; the leased row, the terminal row and the
+      // younger row stay.
+      assert.strictEqual(yield* outbox.expireStale(), 2);
+      assert.deepEqual(
+        (yield* rows).map((row) => [row.deliveryId, row.state]),
+        [
+          ["del-1", "expired"],
+          ["del-2", "sending"],
+          ["del-3", "done"],
+          ["del-4", "expired"],
+          ["del-5", "pending"],
+        ],
+      );
+      // An explicit instant overrides the clock.
+      assert.strictEqual(yield* outbox.expireStale(new Date(clock + 1_000)), 1);
+    }).pipe(Effect.provide(NodeSqliteClient.layerMemory())),
+  );
+
+  it.effect("purge", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      let clock = NOW.getTime();
+      const { outbox, rows } = yield* setup({ now: () => new Date(clock) });
+      for (const key of ["k1", "k2", "k3", "k4", "k5"]) {
+        yield* outbox.enqueue({ destinationId: "d1", dedupeKey: key, envelope: envelope(key) });
+      }
+      yield* outbox.enqueue({
+        destinationId: "d1",
+        dedupeKey: "k6",
+        envelope: envelope("t6", "p9"),
+      });
+      yield* sql`UPDATE external_mcp_push_outbox SET state = 'failed' WHERE delivery_id = 'del-2'`;
+      yield* sql`UPDATE external_mcp_push_outbox SET state = 'expired' WHERE delivery_id = 'del-3'`;
+      yield* sql`UPDATE external_mcp_push_outbox SET state = 'received' WHERE delivery_id = 'del-4'`;
+      assert.isTrue(yield* outbox.markDone("d1", "del-1"));
+
+      clock += PUSH_OUTBOX_PURGE_AFTER_MS;
+      // Exactly 7 days old is kept; the cutoff is strict.
+      assert.strictEqual(yield* outbox.purgeTerminal(), 0);
+      clock += 1;
+      assert.strictEqual(yield* outbox.purgeTerminal(), 4);
+      assert.deepEqual(
+        (yield* rows).map((row) => [row.deliveryId, row.state]),
+        [
+          ["del-4", "received"],
+          ["del-5", "pending"],
+        ],
+      );
+      // A purged fact frees its dedupe key.
+      const again = yield* outbox.enqueue({
+        destinationId: "d1",
+        dedupeKey: "k1",
+        envelope: envelope("k1"),
+      });
+      assert.strictEqual(again.outcome, "enqueued");
+    }).pipe(Effect.provide(NodeSqliteClient.layerMemory())),
+  );
+
+  it.effect("maintenance follows the Effect clock by default", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(NOW.getTime());
+      const { outbox, rows } = yield* setup({ effectClock: true, maintenanceIntervalMs: 60_000 });
+      yield* outbox.enqueue({ destinationId: "d1", dedupeKey: "k1", envelope: envelope("t1") });
+      assert.strictEqual((yield* rows)[0]?.expiresAt, "2026-12-10T00:00:00.000Z");
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* outbox.startMaintenance;
+          yield* TestClock.adjust("1 millis");
+          assert.deepEqual(
+            (yield* rows).map((row) => row.state),
+            ["pending"],
+          );
+          yield* TestClock.adjust(Duration.millis(PUSH_OUTBOX_TTL_MS));
+          assert.deepEqual(
+            (yield* rows).map((row) => row.state),
+            ["expired"],
+          );
+          yield* TestClock.adjust(Duration.millis(PUSH_OUTBOX_PURGE_AFTER_MS));
+          // The next periodic run after the 7-day window purges the expired row.
+          yield* TestClock.adjust("1 minute");
+          assert.deepEqual(yield* rows, []);
         }),
       );
     }).pipe(Effect.provide(NodeSqliteClient.layerMemory())),

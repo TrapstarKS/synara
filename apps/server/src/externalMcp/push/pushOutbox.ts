@@ -15,14 +15,24 @@
  * `sending`; `reclaimExpiredLeases` (run at boot and periodically by `startLeaseReclaimer`)
  * returns rows whose lease passed to `pending`. `markReceived` is CAS-guarded by the claim
  * token so a sender whose lease was reclaimed cannot overwrite a newer claim; `markDone` is the
- * ack transition, scoped to the destination. Attempt counting and backoff are BOT-41.
+ * ack transition, scoped to the destination.
+ *
+ * Retention (BOT-41): `markAttemptFailed` counts a failed send and either reschedules the row
+ * (`pending` with a later `next_attempt_at`) or, at the attempt cap (8), makes it `failed`; a
+ * row already past its TTL becomes `expired` instead. `expireStale` turns `pending`/`received`
+ * rows past `expires_at` (24 h) into `expired`; a `sending` row keeps its lease and expires
+ * after it is reclaimed. `purgeTerminal` deletes terminal rows (`done`, `failed`, `canceled`,
+ * `expired`) last updated before the cutoff (7 days by default); a purged row frees its dedupe
+ * key, which the durable consumer's high-water mark keeps from being replayed.
+ * `startMaintenance` runs both now and then periodically. Every time read goes through the
+ * injected `now` option or, by default, Effect's `Clock` (so `TestClock` drives it).
  *
  * `envelope_json` holds only the content-free `synara.event.v1` envelope.
  */
 import * as Crypto from "node:crypto";
 
 import type { ExternalMcpPushEnvelope } from "@synara/contracts";
-import { Cause, Duration, Effect, Layer, Schedule, type Scope, ServiceMap } from "effect";
+import { Cause, Clock, Duration, Effect, Layer, Schedule, type Scope, ServiceMap } from "effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
 import { ExternalMcpError } from "../Services/ExternalMcpService";
@@ -34,6 +44,22 @@ export const PUSH_OUTBOX_TTL_MS = 24 * 60 * 60 * 1000;
 export const PUSH_OUTBOX_LEASE_MS = 60 * 1000;
 /** Default period of the lease reclaimer. */
 export const PUSH_OUTBOX_RECLAIM_INTERVAL_MS = 30 * 1000;
+/** Failed send attempts after which a row becomes `failed`. */
+export const PUSH_OUTBOX_MAX_ATTEMPTS = 8;
+/** Terminal rows are deleted once they have not changed for this long. */
+export const PUSH_OUTBOX_PURGE_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
+/** Default period of the TTL + purge maintenance loop. */
+export const PUSH_OUTBOX_MAINTENANCE_INTERVAL_MS = 10 * 60 * 1000;
+
+export type PushOutboxAttemptFailedResult =
+  /** Back to `pending`, due again at `nextAttemptAt`. */
+  | { readonly outcome: "retry"; readonly attempts: number; readonly nextAttemptAt: string }
+  /** The attempt cap was reached; the row is terminal. */
+  | { readonly outcome: "failed"; readonly attempts: number }
+  /** The row was already past its TTL; the row is terminal. */
+  | { readonly outcome: "expired"; readonly attempts: number }
+  /** The claim token no longer holds the row (reclaimed, acked or unknown); nothing changed. */
+  | { readonly outcome: "stale" };
 
 export interface PushOutboxEnqueueInput {
   readonly destinationId: string;
@@ -93,8 +119,26 @@ export interface PushOutboxShape {
     destinationId: string,
     deliveryId: string,
   ) => Effect.Effect<boolean, ExternalMcpError>;
+  /**
+   * Records a failed send of a claimed row (CAS on the claim token): `attempts + 1`, then
+   * `failed` at the attempt cap, `expired` past the TTL, else `pending` due after `retryDelayMs`
+   * (default 0; the backoff policy is the caller's).
+   */
+  readonly markAttemptFailed: (
+    deliveryId: string,
+    claimToken: string,
+    retryDelayMs?: number,
+  ) => Effect.Effect<PushOutboxAttemptFailedResult, ExternalMcpError>;
+  /** `pending`/`received` rows with `expires_at <= at` (default: now) → `expired`; the count. */
+  readonly expireStale: (at?: Date) => Effect.Effect<number, ExternalMcpError>;
+  /**
+   * Deletes terminal rows whose `updated_at < before` (default: now − 7 days); the count.
+   */
+  readonly purgeTerminal: (before?: Date) => Effect.Effect<number, ExternalMcpError>;
   /** Runs `reclaimExpiredLeases` now and then every interval, in a fiber owned by the scope. */
   readonly startLeaseReclaimer: Effect.Effect<void, never, Scope.Scope>;
+  /** Runs `expireStale` + `purgeTerminal` now and then every interval, in a scoped fiber. */
+  readonly startMaintenance: Effect.Effect<void, never, Scope.Scope>;
   /** Process-lifetime count of rows expired by the pending cap. */
   readonly expiredByCapCount: Effect.Effect<number>;
 }
@@ -108,6 +152,10 @@ export interface PushOutboxOptions {
   readonly ttlMs?: number;
   readonly leaseMs?: number;
   readonly reclaimIntervalMs?: number;
+  readonly maxAttempts?: number;
+  readonly purgeAfterMs?: number;
+  readonly maintenanceIntervalMs?: number;
+  /** Time source; defaults to Effect's `Clock`. */
   readonly now?: () => Date;
   readonly makeId?: () => string;
 }
@@ -126,12 +174,21 @@ export const makePushOutbox = (options: PushOutboxOptions = {}) =>
     const sql = yield* SqlClient.SqlClient;
     const maxPending = Math.max(1, options.maxPending ?? PUSH_OUTBOX_MAX_PENDING);
     const ttlMs = options.ttlMs ?? PUSH_OUTBOX_TTL_MS;
-    const now = options.now ?? (() => new Date());
+    const injectedNow = options.now;
+    const currentTime: Effect.Effect<Date> = injectedNow
+      ? Effect.sync(injectedNow)
+      : Effect.map(Clock.currentTimeMillis, (millis) => new Date(millis));
     const makeId = options.makeId ?? (() => Crypto.randomUUID());
     const defaultLeaseMs = Math.max(1, options.leaseMs ?? PUSH_OUTBOX_LEASE_MS);
     const reclaimIntervalMs = Math.max(
       1,
       options.reclaimIntervalMs ?? PUSH_OUTBOX_RECLAIM_INTERVAL_MS,
+    );
+    const maxAttempts = Math.max(1, options.maxAttempts ?? PUSH_OUTBOX_MAX_ATTEMPTS);
+    const purgeAfterMs = Math.max(0, options.purgeAfterMs ?? PUSH_OUTBOX_PURGE_AFTER_MS);
+    const maintenanceIntervalMs = Math.max(
+      1,
+      options.maintenanceIntervalMs ?? PUSH_OUTBOX_MAINTENANCE_INTERVAL_MS,
     );
     let expiredByCap = 0;
 
@@ -159,7 +216,7 @@ export const makePushOutbox = (options: PushOutboxOptions = {}) =>
             );
             const state = inScope ? "pending" : "canceled";
             const deliveryId = makeId();
-            const at = now();
+            const at = yield* currentTime;
             const timestamp = at.toISOString();
             const expiresAt = new Date(at.getTime() + ttlMs).toISOString();
             const envelope: ExternalMcpPushEnvelope = { ...input.envelope, deliveryId };
@@ -214,7 +271,7 @@ export const makePushOutbox = (options: PushOutboxOptions = {}) =>
       Effect.gen(function* () {
         const size = Math.max(0, Math.floor(limit));
         if (size === 0) return [];
-        const at = now();
+        const at = yield* currentTime;
         const timestamp = at.toISOString();
         const leaseUntil = new Date(
           at.getTime() + Math.max(1, leaseMs ?? defaultLeaseMs),
@@ -259,7 +316,7 @@ export const makePushOutbox = (options: PushOutboxOptions = {}) =>
       }).pipe(Effect.mapError(storageError));
 
     const reclaimExpiredLeases: PushOutboxShape["reclaimExpiredLeases"] = Effect.gen(function* () {
-      const timestamp = now().toISOString();
+      const timestamp = (yield* currentTime).toISOString();
       const reclaimed = yield* sql<{ readonly deliveryId: string }>`
           UPDATE external_mcp_push_outbox
           SET state = 'pending', claim_owner = NULL, lease_until = NULL, updated_at = ${timestamp}
@@ -277,7 +334,7 @@ export const makePushOutbox = (options: PushOutboxOptions = {}) =>
 
     const markReceived: PushOutboxShape["markReceived"] = (deliveryId, claimToken) =>
       Effect.gen(function* () {
-        const timestamp = now().toISOString();
+        const timestamp = (yield* currentTime).toISOString();
         const updated = yield* sql<{ readonly deliveryId: string }>`
           UPDATE external_mcp_push_outbox
           SET state = 'received', lease_until = NULL, updated_at = ${timestamp}
@@ -289,7 +346,7 @@ export const makePushOutbox = (options: PushOutboxOptions = {}) =>
 
     const markDone: PushOutboxShape["markDone"] = (destinationId, deliveryId) =>
       Effect.gen(function* () {
-        const timestamp = now().toISOString();
+        const timestamp = (yield* currentTime).toISOString();
         const updated = yield* sql<{ readonly deliveryId: string }>`
           UPDATE external_mcp_push_outbox
           SET state = 'done', claim_owner = NULL, lease_until = NULL, updated_at = ${timestamp}
@@ -298,6 +355,107 @@ export const makePushOutbox = (options: PushOutboxOptions = {}) =>
           RETURNING delivery_id AS "deliveryId"`;
         return updated.length > 0;
       }).pipe(Effect.mapError(storageError));
+
+    const markAttemptFailed: PushOutboxShape["markAttemptFailed"] = (
+      deliveryId,
+      claimToken,
+      retryDelayMs,
+    ) =>
+      Effect.gen(function* () {
+        const at = yield* currentTime;
+        const timestamp = at.toISOString();
+        const retryAt = new Date(at.getTime() + Math.max(0, retryDelayMs ?? 0)).toISOString();
+        // SET expressions read the pre-update row, so `attempts + 1` is the new count everywhere.
+        const updated = yield* sql<{
+          readonly state: "pending" | "failed" | "expired";
+          readonly attempts: number;
+          readonly nextAttemptAt: string;
+        }>`
+          UPDATE external_mcp_push_outbox
+          SET attempts = attempts + 1,
+            state = CASE
+              WHEN attempts + 1 >= ${maxAttempts} THEN 'failed'
+              WHEN expires_at <= ${timestamp} THEN 'expired'
+              ELSE 'pending' END,
+            next_attempt_at = CASE
+              WHEN attempts + 1 >= ${maxAttempts} OR expires_at <= ${timestamp}
+                THEN next_attempt_at
+              ELSE ${retryAt} END,
+            claim_owner = NULL, lease_until = NULL, updated_at = ${timestamp}
+          WHERE delivery_id = ${deliveryId} AND state = 'sending'
+            AND claim_owner = ${claimToken}
+          RETURNING state, attempts, next_attempt_at AS "nextAttemptAt"`;
+        const row = updated[0];
+        if (!row) return { outcome: "stale" } as const;
+        if (row.state === "pending") {
+          return {
+            outcome: "retry",
+            attempts: row.attempts,
+            nextAttemptAt: row.nextAttemptAt,
+          } as const;
+        }
+        return { outcome: row.state, attempts: row.attempts } as const;
+      }).pipe(
+        Effect.mapError(storageError),
+        Effect.tap((result) =>
+          result.outcome === "failed"
+            ? Effect.logWarning("external MCP push delivery failed after the attempt cap", {
+                deliveryId,
+                attempts: result.attempts,
+              })
+            : Effect.void,
+        ),
+      );
+
+    const expireStale: PushOutboxShape["expireStale"] = (at) =>
+      Effect.gen(function* () {
+        const timestamp = (at ?? (yield* currentTime)).toISOString();
+        const expired = yield* sql<{ readonly deliveryId: string }>`
+          UPDATE external_mcp_push_outbox
+          SET state = 'expired', claim_owner = NULL, lease_until = NULL,
+            updated_at = ${timestamp}
+          WHERE state IN ('pending', 'received') AND expires_at <= ${timestamp}
+          RETURNING delivery_id AS "deliveryId"`;
+        return expired.length;
+      }).pipe(
+        Effect.mapError(storageError),
+        Effect.tap((count) =>
+          count > 0
+            ? Effect.logInfo("external MCP push outbox expired stale deliveries", { count })
+            : Effect.void,
+        ),
+      );
+
+    const purgeTerminal: PushOutboxShape["purgeTerminal"] = (before) =>
+      Effect.gen(function* () {
+        const cutoff = (
+          before ?? new Date((yield* currentTime).getTime() - purgeAfterMs)
+        ).toISOString();
+        const purged = yield* sql<{ readonly deliveryId: string }>`
+          DELETE FROM external_mcp_push_outbox
+          WHERE state IN ('done', 'failed', 'canceled', 'expired') AND updated_at < ${cutoff}
+          RETURNING delivery_id AS "deliveryId"`;
+        return purged.length;
+      }).pipe(
+        Effect.mapError(storageError),
+        Effect.tap((count) =>
+          count > 0
+            ? Effect.logInfo("external MCP push outbox purged terminal deliveries", { count })
+            : Effect.void,
+        ),
+      );
+
+    const startMaintenance: PushOutboxShape["startMaintenance"] = Effect.forkScoped(
+      expireStale().pipe(
+        Effect.andThen(purgeTerminal()),
+        Effect.catchCause((cause) =>
+          Effect.logWarning("external MCP push outbox maintenance failed", {
+            cause: Cause.pretty(cause),
+          }),
+        ),
+        Effect.repeat(Schedule.spaced(Duration.millis(maintenanceIntervalMs))),
+      ),
+    ).pipe(Effect.asVoid);
 
     const startLeaseReclaimer: PushOutboxShape["startLeaseReclaimer"] = Effect.forkScoped(
       reclaimExpiredLeases.pipe(
@@ -316,7 +474,11 @@ export const makePushOutbox = (options: PushOutboxOptions = {}) =>
       reclaimExpiredLeases,
       markReceived,
       markDone,
+      markAttemptFailed,
+      expireStale,
+      purgeTerminal,
       startLeaseReclaimer,
+      startMaintenance,
       expiredByCapCount: Effect.sync(() => expiredByCap),
     } satisfies PushOutboxShape;
   });
