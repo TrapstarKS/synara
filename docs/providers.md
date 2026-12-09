@@ -265,6 +265,62 @@ If the native system `/bin/sh` is unavailable, Synara logs a warning and uses th
 direct-spawn fallback. These fallback paths can race initial threads/children; actual shell-less
 Linux images and WSL guests without `/bin/sh` have not been verified.
 
+## TrapFast mode and the loop guard
+
+[TrapFast mode](core-concepts.md#trapfast-mode) is a thread flag, off by default. The server
+announces the `trapFastMode` capability in its config; clients send the flag only when it is
+announced. A turn records the effective value when it starts (an explicit value, else the thread's
+value, else off), and a queued turn keeps the value it had when it was queued. Threads created
+through the gateway copy the creator's value once when the create spec omits it; an explicit value
+wins, and later changes on the creator do not propagate.
+
+The mode adds instruction text only. It never changes the model, effort, service tier,
+collaboration mode, or permission mode, and tests require identical provider payloads apart from
+the prompt text with the mode on and off. Native slash commands and steering messages carry no
+TrapFast text. The text counts toward the prompt size budget; when it is what pushes a message over
+the provider limit, the error names TrapFast.
+
+How each provider receives it:
+
+| Provider                                     | Delivery                                                                                                                                                                                                                                                                                   |
+| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Claude                                       | Main block once per session (again after compaction, restart, or turning the mode back on), a short reminder every turn, and an off notice once after it is turned off. Each `Agent`/`Task` subagent launch gets the worker block prepended once; `SendMessage` resumes are not rewritten. |
+| Codex                                        | The main block is appended after the host policy in `developer_instructions`, only on turns that already send a collaboration mode. The flag alone never creates one.                                                                                                                      |
+| Cursor, Droid, Grok, Omp, Devin, Antigravity | A separate text part after the harness policy: main block once per provider session, reminder every turn, off notice once.                                                                                                                                                                 |
+| OpenCode, Pi                                 | The same blocks, recorded as delivered only after the provider accepts the prompt; a rejected prompt sends the main block again.                                                                                                                                                           |
+| Hub coordinator                              | The coordinator packet adds the coordinator block when the coordinator thread's own mode is on.                                                                                                                                                                                            |
+
+The main block uses the completion-wake wording only when gateway control is available. Forked
+native transcripts drop earlier TrapFast blocks, and imported Claude history and discovered session
+titles do not show them.
+
+Claude sessions with the mode on also get two runtime limits from `PreToolUse` hooks:
+
+- At most two subagents run at once. A launch over the limit is denied; a slot frees when its run
+  settles, when the launch fails, or at the end of the root turn for launches that never started.
+- Foreground watch or dev-server commands are denied, and so is a Bash check (for example
+  `vitest run`, `oxlint`, `oxfmt --check`, `tsc --noEmit`, `bun run test`) that already passed with
+  no mutating action since. Each scope (the parent and each subagent) keeps its own passed checks,
+  and a mutation in any scope forgets all of them. A failed check is never denied by this rule.
+
+Other providers receive only the instruction text; these limits are Claude-only.
+
+### Loop guard
+
+The loop guard runs for every thread, with or without TrapFast. It flags the same tool on the same
+target failing with the same error three times within the last eight failures. Errors are compared
+after normalizing temporary paths, durations, and numbers. A successful edit or write resets it.
+
+- **Claude:** a `PreToolUse` hook denies the next identical call, per scope (parent or subagent),
+  until a mutating tool succeeds or a new user prompt starts.
+- **Other providers:** turn ingestion tracks failures per thread turn and adds a
+  **Possible loop** notice to the work log once per failure signature. A hidden note then rides on
+  the next turn start (never on steers or reviews): in `developer_instructions` for Codex (before the message text when the turn sends no collaboration
+  mode), or after
+  the TrapFast blocks for the ACP adapters, OpenCode, and Pi. If the provider accepted that note and
+  another repeated failure is flagged on that thread, Synara interrupts the turn as a system request, which
+  also pauses an active goal, and the work log shows **Loop stopped**.
+
 ## What remains provider-owned
 
 The provider still controls:

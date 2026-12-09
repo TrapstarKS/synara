@@ -512,6 +512,29 @@ updates and elapsed reset times clear the current warning.
 Codex's opt-in unstable-feature startup notice stays in native diagnostics. Actionable runtime and
 configuration errors remain visible.
 
+### TrapFast mode
+
+TrapFast is a per-thread mode, off by default and separate from a provider's paid Fast mode. Turn
+it on or off from the **TrapFast** row in the composer's **+** panel; the row appears only when the
+server announces the capability and the thread exists on the server. While it is on, the composer
+footer shows a read-only **TrapFast** indicator.
+
+The mode only adds instruction text to the provider prompt. It never changes the model, effort,
+service tier, or permission mode. With the mode on, the agent is asked to verify work in three
+levels:
+
+- **Per change:** only the cheapest check that proves it (touched tests, format and lint on changed
+  files, a type check of the touched package); no build, full suite, or watch mode.
+- **Final pass:** once on the final tree, the checks the user asked for plus the repository's
+  required checks. A check that passed on an unchanged tree is not rerun.
+- **Expensive checks:** a full suite, builds, browser suite, or platform checks only when the change
+  class needs them; live provider runs only when the user asks.
+
+Reports list each check as ran, failed, notRun, or skippedOptional. Only checks run on the final tree
+count as verified. See [TrapFast mode and the loop guard](providers.md#trapfast-mode-and-the-loop-guard)
+for how each provider receives the text and which runtime guards apply. Synara makes no claim
+that the mode makes turns faster.
+
 ## Handoffs
 
 A [provider handoff](https://www.trysynara.com/docs/workflows/handoffs) lets another supported
