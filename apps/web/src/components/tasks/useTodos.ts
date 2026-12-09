@@ -1,7 +1,7 @@
 // FILE: useTodos.ts
 // Purpose: React Query access to the Tasks view's to-dos — the cached list, optimistic
-//          create/update/delete mutations, the live event subscription, and the rows
-//          joined with each linked chat's live status.
+//          create/update/delete mutations, the live event subscription (missions
+//          included), and the rows joined with each linked chat's live status.
 // Layer: Tasks UI hooks
 // Exports: useTodoList, useTodoMutations, useTodoEventSubscription, useTaskRows
 
@@ -27,6 +27,7 @@ import { toastManager } from "../ui/toast";
 import {
   applyTodoEvent,
   deriveTaskStatus,
+  EMPTY_MISSION_LIST,
   EMPTY_TODO_LIST,
   isTaskNeedingAttention,
   markTodoDeleted,
@@ -35,6 +36,7 @@ import {
   UNSAVED_TODO_UPDATED_AT,
   unmarkTodoDeleted,
   upsertTodo,
+  withTodos,
 } from "./tasks.logic";
 
 // Creates still on their way to the server, retries included. An update or delete of the
@@ -106,11 +108,12 @@ function applyTodoEventHoldingEdits(
   if (event.type === "todo-deleted") pendingDeletesById.delete(event.todoId);
   const next = applyTodoEvent(prev, event);
   if (pendingUpdatesById.size === 0) return next;
-  return {
-    todos: next.todos.map((todo) =>
+  return withTodos(
+    next,
+    next.todos.map((todo) =>
       (pendingUpdatesById.get(todo.id) ?? []).reduce(applyPendingUpdate, todo),
     ),
-  };
+  );
 }
 
 /** Only request to-dos while the connected server offers Tasks. */
@@ -123,7 +126,7 @@ export function useTodoList(enabled = true) {
     queryFn: async ({ signal }) => {
       const uncertainDeletes = [...pendingDeletesById].filter(([, entry]) => entry.uncertain);
       try {
-        const { todos } = await ensureNativeApi().todo.list();
+        const { todos, missions } = await ensureNativeApi().todo.list();
         if (!signal.aborted && uncertainDeletes.length > 0) {
           const presentIds = new Set(todos.map((todo) => todo.id));
           for (const [id, entry] of uncertainDeletes) {
@@ -136,6 +139,7 @@ export function useTodoList(enabled = true) {
         return applyTodoEventHoldingEdits(queryClient.getQueryData<TodoListResult>(todoQueryKey), {
           type: "snapshot",
           todos,
+          ...(missions === undefined ? {} : { missions }),
         });
       } catch (error) {
         // A server without Tasks (an older server) turns Kanban back on.
@@ -146,8 +150,11 @@ export function useTodoList(enabled = true) {
     retry: (failureCount, error) => !isTasksRefusal(error) && failureCount < 3,
     enabled,
   });
+  const data = query.data ?? EMPTY_TODO_LIST;
   return {
-    todos: (query.data ?? EMPTY_TODO_LIST).todos,
+    todos: data.todos,
+    /** Empty on a server without missions. */
+    missions: data.missions ?? EMPTY_MISSION_LIST,
     isLoading: query.isLoading,
     isError: query.isError,
     refetch: query.refetch,
@@ -187,9 +194,10 @@ export function useTodoMutations() {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const setList = (update: (todos: readonly Todo[]) => Todo[]) =>
-    queryClient.setQueryData<TodoListResult>(todoQueryKey, (prev) => ({
-      todos: update((prev ?? EMPTY_TODO_LIST).todos),
-    }));
+    queryClient.setQueryData<TodoListResult>(todoQueryKey, (prev) => {
+      const base = prev ?? EMPTY_TODO_LIST;
+      return withTodos(base, update(base.todos));
+    });
   const readTodo = (id: TodoId) =>
     queryClient.getQueryData<TodoListResult>(todoQueryKey)?.todos.find((todo) => todo.id === id);
   // An in-flight list fetch would land after the optimistic write and replace it.

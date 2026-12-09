@@ -3,6 +3,10 @@ import type {
   TodoCreateInput,
   TodoDeleteInput,
   TodoListResult,
+  TodoMission,
+  TodoMissionCreateInput,
+  TodoMissionDeleteInput,
+  TodoMissionUpdateInput,
   TodoStreamEvent,
   TodoUpdateInput,
 } from "@synara/contracts";
@@ -17,7 +21,16 @@ export interface TodoServiceShape {
   readonly create: (input: TodoCreateInput) => Effect.Effect<Todo, TodoServiceError>;
   readonly update: (input: TodoUpdateInput) => Effect.Effect<Todo, TodoServiceError>;
   readonly delete: (input: TodoDeleteInput) => Effect.Effect<void, TodoServiceError>;
-  /** A snapshot of every to-do, then each change after it. */
+  /** Idempotent per id, like `create`. */
+  readonly createMission: (
+    input: TodoMissionCreateInput,
+  ) => Effect.Effect<TodoMission, TodoServiceError>;
+  readonly updateMission: (
+    input: TodoMissionUpdateInput,
+  ) => Effect.Effect<TodoMission, TodoServiceError>;
+  /** Deletes the mission and detaches its to-dos (`missionId` back to null); they stay. */
+  readonly deleteMission: (input: TodoMissionDeleteInput) => Effect.Effect<void, TodoServiceError>;
+  /** A snapshot of every to-do and mission, then each change after it. */
   readonly streamChanges: Stream.Stream<TodoStreamEvent, TodoServiceError>;
 }
 
