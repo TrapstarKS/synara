@@ -5787,54 +5787,6 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
         }
       });
 
-    // Task usage totals belong to the agent that spent them: subagent tasks feed the
-    // child thread's token meter, everything else feeds the parent as before. This
-    // also keeps per-task totals off the parent's context-window snapshot.
-    const emitTaskUsageSnapshot = (
-      context: ClaudeSessionContext,
-      message: Extract<SDKMessage, { subtype: "task_progress" | "task_notification" }>,
-    ): Effect.Effect<void> =>
-      Effect.gen(function* () {
-        if (!message.usage) {
-          return;
-        }
-        const run = subagentRunForTask(context, message.tool_use_id, message.task_id);
-        // Usage of work a subagent started (its background Bash) is that
-        // subagent's, never the main conversation's.
-        const owner = resolveTaskEventOwner(context, message.task_id, message.tool_use_id);
-        const target = run?.context ?? owner.run?.context ?? owner.target;
-        if (target.tokenUsageState !== "current") {
-          return;
-        }
-        const normalizedUsage = normalizeClaudeTokenUsage(
-          message.usage,
-          claudeEffectiveContextBudget(target),
-        );
-        if (!normalizedUsage) {
-          return;
-        }
-        target.lastKnownTokenUsage = normalizedUsage;
-        const stamp = yield* makeEventStamp();
-        yield* offerRuntimeEvent(target, {
-          type: "thread.token-usage.updated",
-          eventId: stamp.eventId,
-          provider: PROVIDER,
-          createdAt: stamp.createdAt,
-          threadId: target.session.threadId,
-          ...(target.turnState ? { turnId: asCanonicalTurnId(target.turnState.turnId) } : {}),
-          payload: {
-            usage: normalizedUsage,
-          },
-          providerRefs: nativeProviderRefs(target),
-          raw: {
-            source: "claude.sdk.message",
-            method: sdkNativeMethod(message),
-            messageType: `${message.type}:${message.subtype}`,
-            payload: message,
-          },
-        });
-      });
-
     // Workflow scripts arrive inline: task_started.prompt carries the full text,
     // with the Workflow tool input (`script`, or a resume-style `scriptPath` read
     // best-effort) as fallback. Absence just means no parsed meta on the event.
@@ -6518,7 +6470,6 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
             if (context.terminalTaskIds.has(message.task_id)) {
               return;
             }
-            yield* emitTaskUsageSnapshot(context, message);
             // Workflow progress descriptions arrive as "<phase>: <label>" in agent
             // start order; the label list is what the transcript poller zips
             // against journal starts to attach labels to live snapshots.
@@ -6567,7 +6518,6 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
             return;
           }
           case "task_notification": {
-            yield* emitTaskUsageSnapshot(context, message);
             context.terminalTaskIds.add(message.task_id);
             context.foregroundTasks.delete(message.task_id);
             context.turnEndSettledTaskIds.delete(message.task_id);
