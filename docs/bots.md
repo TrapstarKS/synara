@@ -45,8 +45,11 @@ Google currently labels these servers Developer Preview. Before signing in:
 1. Join the [Google Workspace Developer Preview](https://developers.google.com/workspace/preview).
 2. Create or select a Google Cloud project and enable the APIs and MCP services
    for the products you need, following [Google's setup guide](https://developers.google.com/workspace/guides/configure-mcp-servers).
-3. Configure the OAuth consent screen and add your Google account as a test user
-   if the app remains in testing.
+3. Configure the OAuth consent screen and set its publishing status to **In
+   production** (an unverified app is fine for personal use) or, for a Workspace
+   domain account, **Internal**. An external app left in **Testing** issues
+   refresh tokens that Google revokes after 7 days, forcing a weekly reconnect.
+   Use a dedicated OAuth client for Synara rather than one shared with other tools.
 4. Create a **Web application** OAuth client and select **Use this client for an
    AI-powered agent**.
 5. In Synara, select the service. Copy the displayed redirect URL into the
@@ -62,6 +65,8 @@ so a saved connection can refresh without another hourly login. Gmail uses the
 requesting full-mail access. The desktop's
 callback port can change after a restart: update the registered redirect URI
 before reconnecting if Google reports `redirect_uri_mismatch`.
+If the app was in Testing, publish it and reconnect once to obtain a
+long-lived refresh token.
 
 The connection belongs to the **execution computer**, not the viewing phone or
 remote window. Provider sessions use the connectors enabled on that computer. Hosted agents use their own
