@@ -23,7 +23,7 @@ export const WORKER_NEVER_STARTED_MS = 3 * 60_000;
 // recorded task prompt after REDELIVER_DELAY_MS more quiet; the cap bounds
 // automatic recoveries per thread before it is flagged "Waiting on you".
 export const WORKER_RECOVERY_NUDGE_TEXT =
-  "Automatic check from the coordinator: you have produced no output for 10 minutes. Post a one-line status, then continue or report a blocker.";
+  "Automatic check from Synara's monitor: you have produced no output for 10 minutes. Post a one-line status, then continue or report a blocker.";
 export const WORKER_RECOVERY_REDELIVER_DELAY_MS = 5 * 60_000;
 export const WORKER_RECOVERY_MAX_ATTEMPTS = 2;
 // Orchestration commands the ladder dispatches carry this prefix so the settle
