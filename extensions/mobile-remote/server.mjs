@@ -1132,6 +1132,7 @@ function watchPeer(peer) {
         return;
       }
       link.online = true;
+      link.lastSeenAt = Date.now();
       link.unauthorized = false;
       delete link.error;
       ping = setInterval(() => {
@@ -1147,6 +1148,7 @@ function watchPeer(peer) {
     });
     ws.on("pong", () => {
       alive = true;
+      link.lastSeenAt = Date.now();
     });
     ws.on("message", (data) => {
       const event = peerEvent(peer, String(data));
@@ -1410,11 +1412,14 @@ const admin = http.createServer(async (req, res) => {
     }
     if (req.method === "GET" && req.url === "/peers")
       return json(res, 200, {
-        peers: state.peers.map(({ id, name, origin }) => ({
+        peers: state.peers.map(({ id, name, origin, os }) => ({
           id,
           name,
           origin,
+          os: os ?? null,
+          route: hub.enabled ? "hub" : "tailnet",
           online: Boolean(peerLinks.get(id)?.online),
+          lastSeenAt: peerLinks.get(id)?.lastSeenAt ?? null,
         })),
       });
     if (req.method === "POST" && req.url === "/peers") {
