@@ -133,5 +133,8 @@
   "hostedSynaraFailed": "Could not update the connection. Sign in to the workspace and check Remote Control, then try again.",
   "hostedBotsSettings": "Settings",
   "hostedBotsNoConnector": "Connect the workspace's MCP in Settings to see your bots here.",
-  "hostedBotsOpenSettings": "Open settings"
+  "hostedBotsOpenSettings": "Open settings",
+  "hostedAgentStateNeedsYou": "Needs you",
+  "hostedAgentStateBusy": "Working",
+  "hostedAgentStateIdle": "Idle"
 }

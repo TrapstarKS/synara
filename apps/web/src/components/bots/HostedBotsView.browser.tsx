@@ -19,6 +19,9 @@ vi.mock("~/components/RouteSurface", () => ({
   RouteSurface: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
   RouteSurfaceHeader: ({ children }: { children: React.ReactNode }) => <header>{children}</header>,
 }));
+vi.mock("./useHostedBotsSelectedAgent", () => ({
+  useHostedBotsSelectedAgent: () => [null, () => {}],
+}));
 vi.mock("~/components/HostedWorkspaceSettings", () => ({
   HostedWorkspaceSettingsContent: () => <div data-testid="workspace-settings">Workspace setup</div>,
 }));
@@ -74,7 +77,7 @@ describe("HostedBotsView", () => {
   it("renders the native route from readHostedBots without a webview", async () => {
     await mount();
     await expect.element(page.getByRole("heading", { name: "Bots", level: 1 })).toBeVisible();
-    await expect.element(page.getByRole("region", { name: "Agents" })).toHaveTextContent("1");
+    await expect.element(page.getByRole("region", { name: "Agents" })).toHaveTextContent("Lodi");
     expect(harness.readHostedBots).toHaveBeenCalledWith({ view: "overview", connectorId: "bots" });
     expect(document.querySelector("iframe, webview")).toBeNull();
     expect(page.getByTestId("workspace-settings").elements()).toHaveLength(0);

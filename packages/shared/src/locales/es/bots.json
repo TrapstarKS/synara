@@ -133,5 +133,8 @@
   "hostedSynaraFailed": "No se pudo actualizar la conexión. Inicia sesión en el espacio, comprueba Remote Control e inténtalo de nuevo.",
   "hostedBotsSettings": "Configuración",
   "hostedBotsNoConnector": "Conecta el MCP del espacio en Configuración para ver tus bots aquí.",
-  "hostedBotsOpenSettings": "Abrir configuración"
+  "hostedBotsOpenSettings": "Abrir configuración",
+  "hostedAgentStateNeedsYou": "Te necesita",
+  "hostedAgentStateBusy": "Trabajando",
+  "hostedAgentStateIdle": "Inactivo"
 }
