@@ -66,14 +66,16 @@ const routes = {
   "peer-remove": ["POST", "/peers/remove", { id }],
   "peer-rename": ["POST", "/peers/rename", { id, name: extra }],
   "device-rename": ["POST", "/devices/rename", { id, name: extra }],
+  "peer-requests": id ? ["POST", `/peer-requests/${id}`, { id: extra }] : ["GET", "/peer-requests"],
 };
 if (
   !routes[command] ||
   (["revoke", "peer-remove"].includes(command) && !id) ||
-  (["peer-add", "peer-rename", "device-rename"].includes(command) && (!id || !extra))
+  (["peer-add", "peer-rename", "device-rename"].includes(command) && (!id || !extra)) ||
+  (command === "peer-requests" && id && (!["accept", "decline"].includes(id) || !extra))
 ) {
   console.error(
-    "Usage: node cli.mjs pair | devices | revoke <device-id> | peers | peer-add <name> <pairing-link> | peer-remove <peer-id> | peer-rename <peer-id> <name> | device-rename <device-id> <name> | vps-import <configuration.json|-> | vps-status",
+    "Usage: node cli.mjs pair | devices | revoke <device-id> | peers | peer-add <name> <pairing-link> | peer-remove <peer-id> | peer-rename <peer-id> <name> | device-rename <device-id> <name> | peer-requests [accept|decline <request-id>] | vps-import <configuration.json|-> | vps-status",
   );
   process.exit(1);
 }

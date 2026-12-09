@@ -808,9 +808,30 @@ const server = http.createServer(async (req, res) => {
       if (!verified.ok) return json(res, 403, { error: "Hub did not confirm the request." });
       // A tailnet computer only asks; the owner accepts it here (D2). No token yet.
       const now = Date.now();
-      state.pendingPeers = (state.pendingPeers ?? []).filter(
-        (entry) => entry.expiresAt > now && entry.hubOrigin !== requestingHub.origin,
-      );
+      const requests = (state.pendingPeers ?? []).filter((entry) => entry.expiresAt > now);
+      if (requests.some((entry) => entry.hubOrigin === requestingHub.origin && entry.acceptedAt)) {
+        // The owner accepted: this verified retry redeems it once, so no
+        // credential ever waits in state.json for delivery.
+        const devices = state.devices.filter((entry) => entry.hubOrigin !== requestingHub.origin);
+        if (devices.length + 2 > 32) return json(res, 409, { error: "Device limit reached." });
+        state.devices = devices;
+        state.pendingPeers = requests.filter((entry) => entry.hubOrigin !== requestingHub.origin);
+        const token = secret();
+        // The phone session the hub proxies with; the bridge session is `kind: peer`.
+        const bridge = bridgeCookie({ hubOrigin: requestingHub.origin });
+        state.devices.push({
+          id: randomUUID(),
+          tokenHash: hash(token),
+          kind: "phone",
+          name: String(input.name || "Hub").slice(0, 80),
+          hubOrigin: requestingHub.origin,
+          expiresAt: now + 90 * 86400_000,
+          preferences: { ...defaults },
+        });
+        save();
+        return json(res, 200, { ok: true }, { "Set-Cookie": [cookie(token), bridge] });
+      }
+      state.pendingPeers = requests.filter((entry) => entry.hubOrigin !== requestingHub.origin);
       if (state.pendingPeers.length >= 8)
         return json(res, 429, { error: "Too many pending pairing requests." });
       state.pendingPeers.push({
@@ -1392,6 +1413,40 @@ const admin = http.createServer(async (req, res) => {
       if (paired.origin === publicUrl.origin) throw new Error("This is the hub itself.");
       const peer = upsertPeer(paired);
       return json(res, 200, { id: peer.id, name: peer.name, origin: peer.origin });
+    }
+    if (req.method === "GET" && req.url === "/peer-requests")
+      return json(res, 200, {
+        requests: (state.pendingPeers ?? [])
+          .filter((entry) => entry.expiresAt > Date.now())
+          .map(({ id, name, hubOrigin, requestedAt, expiresAt, acceptedAt }) => ({
+            id,
+            name,
+            origin: hubOrigin,
+            requestedAt,
+            expiresAt,
+            accepted: Boolean(acceptedAt),
+          })),
+      });
+    if (
+      req.method === "POST" &&
+      (req.url === "/peer-requests/accept" || req.url === "/peer-requests/decline")
+    ) {
+      const { id } = await body(req);
+      const request = (state.pendingPeers ?? []).find(
+        (entry) => entry.id === id && entry.expiresAt > Date.now(),
+      );
+      if (!request) return json(res, 404, { error: "Unknown or expired pairing request" });
+      if (req.url === "/peer-requests/decline") {
+        // ponytail: decline only forgets the request; DEV-07 adds the tombstone.
+        state.pendingPeers = state.pendingPeers.filter((entry) => entry !== request);
+      } else {
+        // The computer collects its credentials on its next verified request,
+        // which its discovery backoff sends within ten minutes.
+        request.acceptedAt = Date.now();
+        request.expiresAt = request.acceptedAt + 60 * 60_000;
+      }
+      save();
+      return json(res, 200, { ok: true });
     }
     if (req.method === "POST" && req.url === "/peers/remove") {
       const { id } = await body(req);

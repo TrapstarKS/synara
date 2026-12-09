@@ -453,7 +453,8 @@ test(
   },
 );
 
-test("tailnet peer-pair records a pending request", { timeout: 20_000 }, async (t) => {
+// A companion whose tailnet holds one hub computer that confirms every nonce.
+async function startTailnetCompanion(t) {
   const directory = createPrivateFixtureDirectory("synara-mobile-tailnet-pair-");
   const hubName = "hub.example.ts.net";
   let verifications = 0;
@@ -545,11 +546,34 @@ globalThis.fetch = (input, init) => {
       body: JSON.stringify({ origin: `https://${hubName}:8443`, nonce: "n", name: "Hub", ...body }),
     });
   const readState = async () => JSON.parse(await readFile(join(directory, "state.json"), "utf8"));
+  function admin(path, method = "POST", data = {}) {
+    return new Promise((resolve, reject) => {
+      const req = http.request({ socketPath: adminAddress(directory), path, method }, (res) => {
+        let raw = "";
+        res.on("data", (chunk) => (raw += chunk));
+        res.on("end", () => resolve({ status: res.statusCode, body: JSON.parse(raw) }));
+      });
+      req.on("error", reject);
+      req.end(method === "GET" ? undefined : JSON.stringify(data));
+    });
+  }
+  return {
+    hubName,
+    output: () => output,
+    pair,
+    readState,
+    admin,
+    verifications: () => verifications,
+  };
+}
+
+test("tailnet peer-pair records a pending request", { timeout: 20_000 }, async (t) => {
+  const { hubName, output, pair, readState, verifications } = await startTailnetCompanion(t);
 
   assert.equal((await pair("someone@example.test")).status, 403);
-  assert.equal(verifications, 0);
+  assert.equal(verifications(), 0);
   const pending = await pair("owner@example.test", { kind: "owner" });
-  assert.equal(pending.status, 202, output);
+  assert.equal(pending.status, 202, output());
   assert.deepEqual(await pending.json(), { pending: true });
   assert.equal(pending.headers.getSetCookie().length, 0, "a pending request carries no token");
   // Asking again refreshes the one request instead of piling them up.
@@ -562,3 +586,43 @@ globalThis.fetch = (input, init) => {
   assert.ok(request.expiresAt > Date.now() && request.expiresAt <= Date.now() + 10 * 60_000);
   assert.equal(JSON.stringify(request).includes("token"), false);
 });
+
+test(
+  "admin accepts pending peer",
+  { timeout: 20_000, skip: process.platform === "win32" && "admin pipe needs the token" },
+  async (t) => {
+    const { hubName, pair, readState, admin } = await startTailnetCompanion(t);
+    const hubOrigin = `https://${hubName}:8443`;
+    assert.equal((await pair("owner@example.test")).status, 202);
+    const listed = await admin("/peer-requests", "GET");
+    assert.equal(listed.status, 200);
+    assert.equal(listed.body.requests.length, 1);
+    const [request] = listed.body.requests;
+    assert.equal(request.origin, hubOrigin);
+    assert.equal(request.accepted, false);
+
+    assert.equal((await admin("/peer-requests/accept", "POST", { id: "nope" })).status, 404);
+    assert.equal((await admin("/peer-requests/accept", "POST", { id: request.id })).status, 200);
+    assert.equal((await readState()).devices.length, 0, "credentials wait for the verified retry");
+    const accepted = await pair("owner@example.test");
+    assert.equal(accepted.status, 200);
+    const cookies = accepted.headers.getSetCookie().map((entry) => entry.split("=")[0]);
+    assert.deepEqual(cookies.toSorted(), ["synara-bridge", "synara-mobile"]);
+    let state = await readState();
+    assert.deepEqual(state.devices.map((device) => device.kind).toSorted(), ["peer", "phone"]);
+    assert.ok(state.devices.every((device) => device.hubOrigin === hubOrigin));
+    assert.equal(state.pendingPeers.length, 0, "an acceptance is redeemed once");
+    assert.equal(JSON.stringify(state.pendingPeers).includes("token"), false);
+
+    // Declining forgets the request; the next attempt is a fresh, unaccepted one.
+    assert.equal((await pair("owner@example.test")).status, 202);
+    const [next] = (await admin("/peer-requests", "GET")).body.requests;
+    assert.notEqual(next.id, request.id);
+    assert.equal((await admin("/peer-requests/decline", "POST", { id: next.id })).status, 200);
+    assert.equal((await admin("/peer-requests/accept", "POST", { id: next.id })).status, 404);
+    state = await readState();
+    assert.equal(state.pendingPeers.length, 0);
+    assert.equal(state.devices.length, 2, "declining leaves existing sessions alone");
+    assert.equal((await pair("owner@example.test")).status, 202);
+  },
+);
