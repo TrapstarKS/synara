@@ -12,7 +12,11 @@
  * - Response table: 2xx → item `received`; 401/404/405/3xx → destination
  *   `needs-reconfigure` (item back to `pending`, attempt not counted); 413 → item `failed`
  *   (terminal). Anything else, network errors and timeouts → `retry`: item back to
- *   `pending` with one more attempt. Backoff and Retry-After are BOT-45.
+ *   `pending` with one more attempt.
+ * - Backoff (BOT-45): a retried item is due again at `computeNextAttemptAt`: exponential
+ *   backoff with full jitter, or the server's `Retry-After` (seconds or HTTP-date) on 429/5xx,
+ *   capped so a hostile header cannot park the queue and never past the item's TTL. The
+ *   failure that reaches the attempt cap (`PUSH_OUTBOX_MAX_ATTEMPTS`) is terminal (`failed`).
  * - Nothing logs the URL, the secret or the body.
  */
 import * as Crypto from "node:crypto";
@@ -26,10 +30,74 @@ import {
 } from "../../auth/Services/ServerSecretStore";
 import { ExternalMcpError } from "../Services/ExternalMcpService";
 import { pushSigningSecretName, pushUrlSecretName } from "./destinations";
+import { PUSH_OUTBOX_MAX_ATTEMPTS } from "./pushOutbox";
 
 export const PUSH_SEND_TIMEOUT_MS = 10_000;
 export const PUSH_SIGNATURE_HEADER = "X-Agentes-Signature";
 export const PUSH_IDEMPOTENCY_HEADER = "Idempotency-Key";
+
+/** First backoff window; doubles per failed attempt. */
+export const PUSH_BACKOFF_BASE_MS = 5_000;
+/** Upper bound of the exponential backoff window. */
+export const PUSH_BACKOFF_MAX_MS = 60 * 60 * 1000;
+/** Upper bound honored for `Retry-After`; longer values are clamped. */
+export const PUSH_RETRY_AFTER_MAX_MS = 6 * 60 * 60 * 1000;
+
+/**
+ * `Retry-After` as a delay in ms from `now`: delta-seconds or an HTTP-date. Null when absent,
+ * malformed, negative or already in the past.
+ */
+export function parseRetryAfterMs(header: string | null | undefined, now: Date): number | null {
+  const value = header?.trim();
+  if (!value) return null;
+  if (/^\d+$/.test(value)) {
+    const seconds = Number(value);
+    return Number.isSafeInteger(seconds) ? seconds * 1000 : null;
+  }
+  // Signed or fractional numbers are not valid delta-seconds, and not dates either.
+  if (/^[-+]?[\d.]+$/.test(value)) return null;
+  const at = Date.parse(value);
+  if (Number.isNaN(at)) return null;
+  const delay = at - now.getTime();
+  return delay >= 0 ? delay : null;
+}
+
+export interface NextAttemptInput {
+  /** Failed attempts so far, including the one just made (1-based). */
+  readonly attempt: number;
+  readonly retryAfterHeader?: string | null;
+  readonly now: Date;
+  /** Uniform in [0, 1); injected so tests are deterministic. */
+  readonly random: () => number;
+  readonly baseMs?: number;
+  readonly maxBackoffMs?: number;
+  readonly maxRetryAfterMs?: number;
+}
+
+/**
+ * When a failed delivery is due again. A valid `Retry-After` wins (clamped to
+ * `maxRetryAfterMs`); otherwise full jitter over `min(maxBackoffMs, baseMs * 2^(attempt-1))`.
+ */
+export function computeNextAttemptAt(input: NextAttemptInput): Date {
+  const baseMs = input.baseMs ?? PUSH_BACKOFF_BASE_MS;
+  const maxBackoffMs = input.maxBackoffMs ?? PUSH_BACKOFF_MAX_MS;
+  const maxRetryAfterMs = input.maxRetryAfterMs ?? PUSH_RETRY_AFTER_MAX_MS;
+  const retryAfterMs = parseRetryAfterMs(input.retryAfterHeader, input.now);
+  let delayMs: number;
+  if (retryAfterMs !== null) {
+    delayMs = Math.min(retryAfterMs, maxRetryAfterMs);
+  } else {
+    const exponent = Math.min(Math.max(0, Math.floor(input.attempt) - 1), 30);
+    const window = Math.min(maxBackoffMs, baseMs * 2 ** exponent);
+    const random = Math.min(Math.max(input.random(), 0), 1);
+    delayMs = Math.floor(random * window);
+  }
+  return new Date(input.now.getTime() + delayMs);
+}
+
+/** Statuses whose `Retry-After` is honored. */
+const honorsRetryAfter = (status: number | null) =>
+  status !== null && (status === 429 || (status >= 500 && status < 600));
 
 export type PushResponseClass = "received" | "needs-reconfigure" | "failed" | "retry";
 
@@ -59,6 +127,8 @@ export interface PushSendResult {
   readonly outcome: PushResponseClass;
   /** HTTP status, or null when no response arrived. */
   readonly status: number | null;
+  /** Set when the item went back to `pending`: when it is due again. */
+  readonly nextAttemptAt?: string;
 }
 
 export interface PushSenderShape {
@@ -76,6 +146,12 @@ export interface PushSenderDeps {
   readonly now?: () => Date;
   /** Tests only: accept `http:` on a loopback host so a local server can stand in. */
   readonly allowLoopbackHttp?: boolean;
+  /** Jitter source; defaults to `Math.random`. */
+  readonly random?: () => number;
+  readonly maxAttempts?: number;
+  readonly backoffBaseMs?: number;
+  readonly backoffMaxMs?: number;
+  readonly retryAfterMaxMs?: number;
 }
 
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
@@ -106,6 +182,8 @@ export const makePushSender = (deps: PushSenderDeps) =>
     const timeoutMs = deps.timeoutMs ?? PUSH_SEND_TIMEOUT_MS;
     const now = deps.now ?? (() => new Date());
     const allowLoopbackHttp = deps.allowLoopbackHttp ?? false;
+    const random = deps.random ?? Math.random;
+    const maxAttempts = Math.max(1, deps.maxAttempts ?? PUSH_OUTBOX_MAX_ATTEMPTS);
 
     const storageError = (cause: unknown) =>
       new ExternalMcpError({
@@ -129,7 +207,47 @@ export const makePushSender = (deps: PushSenderDeps) =>
         }),
       );
 
-    const apply = (item: PushSendItem, outcome: PushResponseClass) => {
+    /**
+     * Counts the failed attempt and reschedules it, or makes it terminal at the attempt cap.
+     * The next attempt never goes past `expires_at`; such a row is left to TTL maintenance.
+     */
+    const applyRetry = (item: PushSendItem, at: Date, retryAfterHeader: string | null) =>
+      sql.withTransaction(
+        Effect.gen(function* () {
+          const timestamp = at.toISOString();
+          const [row] = yield* sql<{ readonly attempts: number; readonly expiresAt: string }>`
+            SELECT attempts, expires_at AS "expiresAt" FROM external_mcp_push_outbox
+            WHERE delivery_id = ${item.deliveryId} AND state IN ('pending', 'sending')`;
+          if (!row) return { outcome: "retry" } as const;
+          const attempt = row.attempts + 1;
+          if (attempt >= maxAttempts) {
+            yield* sql`UPDATE external_mcp_push_outbox
+              SET state = 'failed', attempts = attempts + 1, lease_until = NULL,
+                claim_owner = NULL, updated_at = ${timestamp}
+              WHERE delivery_id = ${item.deliveryId} AND state IN ('pending', 'sending')`;
+            return { outcome: "failed" } as const;
+          }
+          const computed = computeNextAttemptAt({
+            attempt,
+            retryAfterHeader,
+            now: at,
+            random,
+            ...(deps.backoffBaseMs === undefined ? {} : { baseMs: deps.backoffBaseMs }),
+            ...(deps.backoffMaxMs === undefined ? {} : { maxBackoffMs: deps.backoffMaxMs }),
+            ...(deps.retryAfterMaxMs === undefined
+              ? {}
+              : { maxRetryAfterMs: deps.retryAfterMaxMs }),
+          }).toISOString();
+          const nextAttemptAt = computed < row.expiresAt ? computed : row.expiresAt;
+          yield* sql`UPDATE external_mcp_push_outbox
+            SET state = 'pending', attempts = attempts + 1, next_attempt_at = ${nextAttemptAt},
+              lease_until = NULL, claim_owner = NULL, updated_at = ${timestamp}
+            WHERE delivery_id = ${item.deliveryId} AND state IN ('pending', 'sending')`;
+          return { outcome: "retry", nextAttemptAt } as const;
+        }),
+      );
+
+    const apply = (item: PushSendItem, outcome: Exclude<PushResponseClass, "retry">) => {
       const timestamp = now().toISOString();
       switch (outcome) {
         case "received":
@@ -142,40 +260,43 @@ export const makePushSender = (deps: PushSenderDeps) =>
             SET state = 'failed', attempts = attempts + 1, lease_until = NULL,
               claim_owner = NULL, updated_at = ${timestamp}
             WHERE delivery_id = ${item.deliveryId} AND state IN ('pending', 'sending')`;
-        case "retry":
-          return sql`UPDATE external_mcp_push_outbox
-            SET state = 'pending', attempts = attempts + 1, lease_until = NULL,
-              claim_owner = NULL, updated_at = ${timestamp}
-            WHERE delivery_id = ${item.deliveryId} AND state IN ('pending', 'sending')`;
         case "needs-reconfigure":
           return markNeedsReconfigure(item, timestamp);
       }
     };
 
     const post = (url: URL, secret: Uint8Array, item: PushSendItem) =>
-      Effect.promise(async (): Promise<number | null> => {
-        const body = encoder.encode(item.envelopeJson);
-        try {
-          const response = await fetchImpl(url, {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              [PUSH_SIGNATURE_HEADER]: signPushBody(secret, body),
-              [PUSH_IDEMPOTENCY_HEADER]: item.deliveryId,
-            },
-            body,
-            redirect: "manual",
-            signal: AbortSignal.timeout(timeoutMs),
-          });
-          // The response body is never read or logged.
-          await response.body?.cancel().catch(() => undefined);
-          // An opaque-redirect response (fetch spec) reports status 0: treat it as a 3xx.
-          return response.status === 0 ? 302 : response.status;
-        } catch {
-          // Network error or timeout. The cause may embed the URL, so it is dropped.
-          return null;
-        }
-      });
+      Effect.promise(
+        async (): Promise<{
+          readonly status: number | null;
+          readonly retryAfter: string | null;
+        }> => {
+          const body = encoder.encode(item.envelopeJson);
+          try {
+            const response = await fetchImpl(url, {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                [PUSH_SIGNATURE_HEADER]: signPushBody(secret, body),
+                [PUSH_IDEMPOTENCY_HEADER]: item.deliveryId,
+              },
+              body,
+              redirect: "manual",
+              signal: AbortSignal.timeout(timeoutMs),
+            });
+            // The response body is never read or logged.
+            await response.body?.cancel().catch(() => undefined);
+            // An opaque-redirect response (fetch spec) reports status 0: treat it as a 3xx.
+            return {
+              status: response.status === 0 ? 302 : response.status,
+              retryAfter: response.headers.get("Retry-After"),
+            };
+          } catch {
+            // Network error or timeout. The cause may embed the URL, so it is dropped.
+            return { status: null, retryAfter: null };
+          }
+        },
+      );
 
     const send: PushSenderShape["send"] = (item) =>
       Effect.gen(function* () {
@@ -194,13 +315,30 @@ export const makePushSender = (deps: PushSenderDeps) =>
           ),
         );
         const url = readUrl(urlBytes, allowLoopbackHttp);
-        const status =
+        const response =
           url && secret && secret.length > 0 ? yield* post(url, secret, item) : undefined;
-        const result: PushSendResult =
-          status === undefined
-            ? { outcome: "needs-reconfigure", status: null }
-            : { outcome: classifyPushResponse(status), status };
-        yield* apply(item, result.outcome).pipe(Effect.mapError(storageError));
+        let result: PushSendResult;
+        if (response === undefined) {
+          yield* apply(item, "needs-reconfigure").pipe(Effect.mapError(storageError));
+          result = { outcome: "needs-reconfigure", status: null };
+        } else {
+          const { status } = response;
+          const outcome = classifyPushResponse(status);
+          if (outcome === "retry") {
+            const retry = yield* applyRetry(
+              item,
+              now(),
+              honorsRetryAfter(status) ? response.retryAfter : null,
+            ).pipe(Effect.mapError(storageError));
+            result =
+              retry.outcome === "retry" && retry.nextAttemptAt !== undefined
+                ? { outcome: "retry", status, nextAttemptAt: retry.nextAttemptAt }
+                : { outcome: retry.outcome, status };
+          } else {
+            result = { outcome, status };
+            yield* apply(item, outcome).pipe(Effect.mapError(storageError));
+          }
+        }
         if (result.outcome !== "received") {
           yield* Effect.logWarning("external MCP push delivery not received", {
             destinationId: item.destinationId,
