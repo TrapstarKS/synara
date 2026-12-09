@@ -952,6 +952,83 @@ it.effect("fetches shells for listSummaries in one query", () => {
   }).pipe(Effect.provide(harness.layer));
 });
 
+it.effect("hub list hides config of other hubs", () => {
+  const harness = makeTestLayer();
+  return Effect.gen(function* () {
+    const service = yield* ProjectAgentService;
+    const own = yield* configureTestGroup(service, "req-hubs-a");
+    yield* configureTestGroup(service, "req-hubs-b", { projectId: groupId2 });
+    const principal = coordinatorPrincipal(own.config!.coordinatorThreadId);
+    const { hubs } = yield* service.listHubs(principal);
+    assert.deepEqual(hubs.map((hub) => hub.projectId).toSorted(), [groupId, groupId2]);
+    for (const hub of hubs) {
+      assert.deepEqual(Object.keys(hub).toSorted(), [
+        "current",
+        "name",
+        "paused",
+        "projectId",
+        "status",
+      ]);
+      assert.equal(hub.current, hub.projectId === groupId);
+    }
+    const foreign = yield* Effect.exit(
+      service.getConfigView({ projectId: groupId2, view: "config" }, principal),
+    );
+    assert.equal(foreign._tag, "Failure");
+  }).pipe(Effect.provide(harness.layer));
+});
+
+it.effect("workers cannot list hubs", () => {
+  const harness = makeTestLayer();
+  return Effect.gen(function* () {
+    const service = yield* ProjectAgentService;
+    yield* configureTestGroup(service, "req-hubs-worker");
+    const result = yield* Effect.exit(
+      service.listHubs({
+        kind: "worker",
+        threadId: ThreadId.makeUnsafe("thread-hubs-worker"),
+        projectId: groupId,
+        taskId: null,
+      }),
+    );
+    assert.equal(result._tag, "Failure");
+  }).pipe(Effect.provide(harness.layer));
+});
+
+it.effect("config view includes revision and per-role windows", () => {
+  const harness = makeTestLayer();
+  return Effect.gen(function* () {
+    const service = yield* ProjectAgentService;
+    const coordinatorModel = {
+      provider: "claudeAgent" as const,
+      model: "claude-opus-4-6",
+      options: { autoCompactWindow: "400k" },
+    };
+    const workerModel = { ...coordinatorModel, options: { autoCompactWindow: "1m" } };
+    const overview = yield* service.configure(
+      {
+        requestId: "req-config-view",
+        projectId: groupId,
+        coordinatorModelSelection: coordinatorModel,
+        workerRouting: { modelSelection: workerModel, runtimeMode: "full-access" },
+      },
+      { kind: "user" },
+    );
+    const view = yield* service.getConfigView(
+      { projectId: groupId, view: "config" },
+      coordinatorPrincipal(overview.config!.coordinatorThreadId),
+    );
+    assert.equal(view.revision, overview.config!.revision);
+    assert.deepEqual(view.coordinator.modelSelection.options, { autoCompactWindow: "400k" });
+    assert.deepEqual(view.workers?.modelSelection?.options, { autoCompactWindow: "1m" });
+    assert.equal(view.workers?.runtimeMode, "full-access");
+    assert.deepEqual(view.limits, overview.config!.limits);
+    assert.equal(JSON.stringify(view).includes("libraryRemoteUrl"), false);
+    assert.equal(view.library.managed, true);
+    assert.equal("path" in view.library, false);
+  }).pipe(Effect.provide(harness.layer));
+});
+
 it.effect("scopes memory writes to MEMORY.md and per-thread files", () => {
   const harness = makeTestLayer();
   return Effect.gen(function* () {

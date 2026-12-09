@@ -46,6 +46,8 @@ export function gateProjectAgentServiceForStable(
   return {
     notifyWorkItemChanged: () => Effect.void,
     getOverview: refuse,
+    getConfigView: refuse,
+    listHubs: refuse,
     listSummaries: () => Effect.succeed({ summaries: [] }),
     configure: refuse,
     linkProject: refuse,

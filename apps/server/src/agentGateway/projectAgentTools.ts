@@ -56,10 +56,13 @@ export function makeProjectAgentTools(
     definition: {
       name: "synara_project_get_overview",
       description:
-        "Read the current hub's coordinator overview: goal, focus, blockers, last summary, and linked repositories. The coordinator may create threads in this hub or any linked repository listed here and in the context packet. Does not include document bodies.",
+        'Read the current hub\'s overview: goal, focus, blockers, last summary, and linked repositories (the coordinator may create threads in any of them). No document bodies. Pass view "config" for the compact hub config instead: models and windows per role, limits, runtime mode, links, memory, library and revision.',
       inputSchema: {
         type: "object",
-        properties: { projectId: { type: "string" } },
+        properties: {
+          projectId: { type: "string" },
+          view: { type: "string", enum: ["overview", "config"] },
+        },
         required: ["projectId"],
       },
       annotations: { title: "Read project overview", ...READ_ONLY_TOOL_ANNOTATIONS },
@@ -68,9 +71,16 @@ export function makeProjectAgentTools(
       Effect.gen(function* () {
         const principal = yield* resolvePrincipal(context.callerThreadId);
         const input = yield* decodeInput(ProjectAgentGetOverviewInput, args);
+        const toToolError = (error: { readonly message: string }) =>
+          new ToolInputError(error.message);
+        if (input.view === "config") {
+          return mcpToolResultJson(
+            yield* projectAgent.getConfigView(input, principal).pipe(Effect.mapError(toToolError)),
+          );
+        }
         const overview = yield* projectAgent
           .getOverview(input, principal)
-          .pipe(Effect.mapError((error) => new ToolInputError(error.message)));
+          .pipe(Effect.mapError(toToolError));
         return mcpToolResultJson(overview);
       }).pipe(Effect.catch((error) => Effect.succeed(mcpToolResultError(errorText(error))))),
   };
@@ -401,6 +411,25 @@ export function makeProjectAgentTools(
       }).pipe(Effect.catch((error) => Effect.succeed(mcpToolResultError(errorText(error))))),
   };
 
+  const hubList: ToolEntry = {
+    requiredCapability: "thread:read",
+    definition: {
+      name: "synara_hub_list",
+      description:
+        'Coordinator only. List every non-archived hub with its id, name, status and paused flag; current marks your own hub. Other hubs\' config is never included: read your own with synara_project_get_overview view "config".',
+      inputSchema: { type: "object", properties: {} },
+      annotations: { title: "List hubs", ...READ_ONLY_TOOL_ANNOTATIONS },
+    },
+    handler: (_args, context) =>
+      Effect.gen(function* () {
+        const principal = yield* resolvePrincipal(context.callerThreadId);
+        const result = yield* projectAgent
+          .listHubs(principal)
+          .pipe(Effect.mapError((error) => new ToolInputError(error.message)));
+        return mcpToolResultJson(result);
+      }).pipe(Effect.catch((error) => Effect.succeed(mcpToolResultError(errorText(error))))),
+  };
+
   return [
     getOverview,
     listTasks,
@@ -414,5 +443,6 @@ export function makeProjectAgentTools(
     libraryList,
     libraryAdd,
     listThreads,
+    hubList,
   ];
 }

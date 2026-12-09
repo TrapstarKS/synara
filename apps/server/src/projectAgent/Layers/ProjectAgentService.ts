@@ -165,6 +165,7 @@ import {
   canWriteUserOwnedDocuments,
   coordinatorStatusFromGoal,
   isCoordinatorPrincipal,
+  principalProjectId,
   isUserPrincipal,
   projectAgentSummariesForPrincipal,
   type ProjectAgentPrincipal,
@@ -2819,6 +2820,73 @@ export const makeProjectAgentService = Effect.gen(function* () {
       requireProjectAccess(principal, input.projectId).pipe(
         Effect.andThen(buildOverview(input.projectId, principal)),
       ),
+
+    getConfigView: (input, principal) =>
+      Effect.gen(function* () {
+        yield* requireProjectAccess(principal, input.projectId);
+        const config = yield* requireConfig(input.projectId);
+        const linkedProjectIds = yield* repository
+          .listLinkedProjectIds(input.projectId)
+          .pipe(Effect.mapError(toServiceError("Failed to load linked projects.")));
+        const coordinatorShell = yield* snapshotQuery
+          .getThreadShellById(config.coordinatorThreadId)
+          .pipe(Effect.catch(() => Effect.succeed(Option.none())));
+        // No disk paths (D-101), and the library remote URL may carry
+        // credentials: only report that one exists.
+        return {
+          projectId: config.projectId,
+          name: config.coordinatorName,
+          meta: {
+            icon: config.icon ?? null,
+            coordinatorIcon: config.coordinatorIcon ?? null,
+            coordinatorColor: config.coordinatorColor ?? null,
+            enabled: config.enabled,
+            pausedAt: config.pausedAt ?? null,
+            archivedAt: config.archivedAt ?? null,
+          },
+          coordinator: {
+            threadId: config.coordinatorThreadId,
+            modelSelection: config.coordinatorModelSelection,
+            providerOptions: config.coordinatorProviderOptions ?? null,
+            runtimeMode: Option.getOrNull(coordinatorShell)?.runtimeMode ?? null,
+          },
+          workers: config.workerRouting ?? null,
+          limits: config.limits,
+          linkedProjectIds,
+          memory: {
+            captureEnabled: config.captureEnabled,
+            autoMemoryEnabled: config.autoMemoryEnabled === true,
+          },
+          library: {
+            managed: config.libraryPath === undefined,
+            remoteConfigured: config.libraryRemoteUrl !== undefined,
+            pushOnChange: config.libraryPushOnChange ?? false,
+          },
+          revision: config.revision,
+        };
+      }),
+
+    listHubs: (principal) =>
+      Effect.gen(function* () {
+        if (principal.kind !== "coordinator" && principal.kind !== "user") {
+          return yield* Effect.fail(fail("Only a hub's coordinator can list hubs.", "forbidden"));
+        }
+        // D-HMCP-8: a coordinator sees id, name and status of every non-archived
+        // hub (to pick a move target); configs stay behind getConfigView.
+        const { summaries } = yield* impl.listSummaries({}, { kind: "user" });
+        const ownProjectId = principalProjectId(principal);
+        return {
+          hubs: summaries
+            .filter((summary) => !summary.archivedAt)
+            .map((summary) => ({
+              projectId: summary.projectId,
+              name: summary.coordinatorName,
+              status: summary.coordinatorStatus,
+              paused: Boolean(summary.pausedAt),
+              current: summary.projectId === ownProjectId,
+            })),
+        };
+      }),
 
     listSummaries: (_input, principal) =>
       repository.listSummaries().pipe(
