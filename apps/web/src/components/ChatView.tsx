@@ -313,6 +313,7 @@ import {
   turnNeedsProviderHandoff,
   type PendingFileUndo,
   resolveChatPeerEnvironmentId,
+  resolveChatThreadControls,
   scopeChatStoreSelector,
   selectChatEnvironmentState,
 } from "./ChatView.logic";
@@ -560,6 +561,9 @@ const EMPTY_KEYBINDINGS: ResolvedKeybindingsConfig = [];
 const COMPOSER_EXTRAS_PANEL_ID = "composer-extras-panel";
 
 const EMPTY_AVAILABLE_EDITORS: EditorId[] = [];
+// Stand-ins for shortcuts whose control a peer thread hides (D8).
+const noopShortcut = () => {};
+const noopProjectScriptShortcut = async () => null;
 
 const EMPTY_TERMINAL_RUNTIME_ENV: Record<string, string> = {};
 const MAX_DISMISSED_PROVIDER_HEALTH_BANNERS = 50;
@@ -706,6 +710,8 @@ export default function ChatView({
   // partition and commands go through its API. Outside one, both are the window's own.
   const environmentApi = useEnvironmentApi();
   const peerEnvironmentId = resolveChatPeerEnvironmentId(environmentApi);
+  // D8: a peer thread hides the controls that would act on this computer or that its server denies.
+  const threadControls = resolveChatThreadControls(peerEnvironmentId);
   const markThreadVisited = useStore((store) => store.markThreadVisited);
   const syncServerShellSnapshot = useStore((store) => store.syncServerShellSnapshot);
   const setStoreThreadError = useStore((store) => store.setError);
@@ -1181,7 +1187,7 @@ export default function ChatView({
     composerDraft.interactionMode ?? activeThread?.interactionMode ?? DEFAULT_INTERACTION_MODE;
   const isServerThread = serverThread !== undefined;
   const isLocalDraftThread = !isServerThread && localDraftThread !== undefined;
-  const canCheckoutPullRequestIntoThread = isLocalDraftThread;
+  const canCheckoutPullRequestIntoThread = isLocalDraftThread && threadControls.pullRequest;
   const diffOpen = rawSearch.panel === "diff";
   const browserOpen = rawSearch.panel === "browser";
   const resolvedDiffOpen = panelState ? panelState.panel === "diff" : diffOpen;
@@ -1368,7 +1374,9 @@ export default function ChatView({
     : activeProject?.name;
   const isChatProject = isContainerLandingProject;
   const activeProjectScripts =
-    activeProject?.kind === "project" ? activeProject.scripts : undefined;
+    activeProject?.kind === "project" && threadControls.terminal
+      ? activeProject.scripts
+      : undefined;
   const activeThreadLineageId = activeThread?.id ?? null;
   const threadLineageThreads = useStore(
     useMemo(
@@ -2272,10 +2280,13 @@ export default function ChatView({
       isCoordinatorThread: isCoordinatorConversation,
       messages: activeThread?.messages ?? EMPTY_MESSAGES,
     });
-  const handoffAvailability = resolveThreadHandoffAvailability({
+  const baseHandoffAvailability = resolveThreadHandoffAvailability({
     isGroupContainer,
     isCoordinatorThread: isCoordinatorConversation,
   });
+  const handoffAvailability = threadControls.handoff
+    ? baseHandoffAvailability
+    : { ...baseHandoffAvailability, providerHandoff: false, workspaceHandoff: false };
   const handoffDisabled = !(
     activeThread &&
     activeProject &&
@@ -2379,8 +2390,8 @@ export default function ChatView({
   // Stable identity: this is forwarded to the memoized MessagesTimeline, so an inline
   // arrow here would defeat its `memo()` and re-derive every row on every keystroke.
   const canPinMessage = useCallback(
-    (messageId: MessageId) => !isPendingSetupBubbleId(messageId),
-    [isPendingSetupBubbleId],
+    (messageId: MessageId) => threadControls.pins && !isPendingSetupBubbleId(messageId),
+    [isPendingSetupBubbleId, threadControls.pins],
   );
   const handleCopyProjectInstructionsToNotes = useCallback(() => {
     if (!activeThreadId) {
@@ -2591,7 +2602,7 @@ export default function ChatView({
     composerCommandPicker,
     providerModelDiscoveryCwd,
     providerOptionsForDispatch,
-    gitCwd,
+    gitCwd: threadControls.files ? gitCwd : null,
     piAgentDir: settings.piAgentDir,
     ompAgentDir: settings.ompAgentDir,
     discoverNativeCompaction:
@@ -2733,6 +2744,7 @@ export default function ChatView({
       selectedMentionCount: selectedComposerMentions.length,
     });
   const canOfferForkCommand =
+    threadControls.fork &&
     isServerThread &&
     activeThread !== undefined &&
     canOfferForkSlashCommand({
@@ -2893,7 +2905,9 @@ export default function ChatView({
     return new Set(nonPersistedComposerImageIds.filter((id) => !durableBlobIds.has(id)));
   }, [durablyPersistedComposerImageIds, nonPersistedComposerImageIds]);
   const keybindings = serverConfigQuery.data?.keybindings ?? EMPTY_KEYBINDINGS;
-  const availableEditors = serverConfigQuery.data?.availableEditors ?? EMPTY_AVAILABLE_EDITORS;
+  const availableEditors = threadControls.editor
+    ? (serverConfigQuery.data?.availableEditors ?? EMPTY_AVAILABLE_EDITORS)
+    : EMPTY_AVAILABLE_EDITORS;
   const { rememberCustomBinaryPathForDispatch, providerStatuses } = useChatProviderStatus({
     activeThread,
     settings,
@@ -2976,9 +2990,11 @@ export default function ChatView({
   });
   // Groups never offers "Initialize Git": its reference folder is ordinary cwd context,
   // so Git actions appear only when that selected folder is already a repository.
-  const showGitActions = isGroupContainer
-    ? Boolean(resolvedThreadWorkingDirectory) && isGitRepo
-    : !isContainerLandingProject || Boolean(resolvedThreadWorktreePath);
+  const showGitActions =
+    threadControls.gitWrite &&
+    (isGroupContainer
+      ? Boolean(resolvedThreadWorkingDirectory) && isGitRepo
+      : !isContainerLandingProject || Boolean(resolvedThreadWorktreePath));
   const repoDiffTotals = useRepoDiffTotals({
     gitCwd: threadWorkspaceCwd,
     isGitRepo,
@@ -3085,7 +3101,8 @@ export default function ChatView({
   // meant for the in-app browser open externally.
   const sidechatHostThreadId = hideHeader ? (activeThread?.sidechatSourceThreadId ?? null) : null;
   const opensPullRequestInCodeReview = hideHeader && standaloneSidechatContext !== null;
-  const openLinkInBrowser = hideHeader ? openExternalLink : openBrowserUrl;
+  const openLinkInBrowser =
+    hideHeader || !threadControls.browserPanel ? openExternalLink : openBrowserUrl;
   const openGitHubItemLink = (url: string) => {
     const item = parseGitHubItemUrl(url);
     if (!item || !activeProjectId) {
@@ -3127,7 +3144,7 @@ export default function ChatView({
   };
   const chatLinkActions: ChatLinkActions = {
     openInBrowserPanel: openLinkInBrowser,
-    openGitHubItem: openGitHubItemLink,
+    ...(threadControls.pullRequest ? { openGitHubItem: openGitHubItemLink } : {}),
     githubLinkOpenTarget: settings.githubLinkOpenTarget,
   };
 
@@ -4437,11 +4454,12 @@ export default function ChatView({
     onProviderModelSelect,
     handleTraitsPickerOpenChange,
     cycleEffort: handleCycleEffort,
-    toggleTerminalVisibility,
-    setTerminalOpen,
+    // D8: a peer thread never opens a terminal on this computer.
+    toggleTerminalVisibility: threadControls.terminal ? toggleTerminalVisibility : noopShortcut,
+    setTerminalOpen: threadControls.terminal ? setTerminalOpen : noopShortcut,
     closeTerminal,
-    createTerminalFromShortcut,
-    openNewFullWidthTerminal,
+    createTerminalFromShortcut: threadControls.terminal ? createTerminalFromShortcut : noopShortcut,
+    openNewFullWidthTerminal: threadControls.terminal ? openNewFullWidthTerminal : noopShortcut,
     closeActiveWorkspaceView,
     setTerminalWorkspaceTab,
     onCloseActiveThreadTab,
@@ -4450,10 +4468,10 @@ export default function ChatView({
     commitAndPushTriggerRef,
     showGitActions,
     isGitRepo,
-    onToggleBrowser,
+    onToggleBrowser: threadControls.browserPanel ? onToggleBrowser : noopShortcut,
     copyThreadIdToClipboard,
     activeProject,
-    runProjectScript,
+    runProjectScript: threadControls.terminal ? runProjectScript : noopProjectScriptShortcut,
     activeThread,
   });
 
@@ -6330,7 +6348,8 @@ export default function ChatView({
       ? { onCheckoutPullRequestRequest: openPullRequestDialog }
       : {}),
   };
-  const showTrailingBranchToolbar = !activeThreadIsSidechat && isGitRepo && !environmentEnabled;
+  const showTrailingBranchToolbar =
+    threadControls.gitWrite && !activeThreadIsSidechat && isGitRepo && !environmentEnabled;
   const showEmptyLandingBranchToolbar =
     isCenteredEmptyLanding && activeProject?.kind === "project" && !isHomeChatContainer;
   // Temporary is chosen while starting a chat. Draft metadata covers local reloads;
@@ -6542,9 +6561,9 @@ export default function ChatView({
     subagentRoster,
     diffDisabledReason,
     diffTotals: repoDiffTotals,
-    branchToolbar: activeThreadIsSidechat ? null : branchToolbarProps,
+    branchToolbar: activeThreadIsSidechat || !threadControls.gitWrite ? null : branchToolbarProps,
     recap: threadRecap,
-    pinnedMessages,
+    pinnedMessages: threadControls.pins ? pinnedMessages : EMPTY_PINNED_MESSAGES,
     pinnedMessageTextById,
     notes: threadNotes,
     activeProjectId,
@@ -6562,7 +6581,7 @@ export default function ChatView({
     onUnpinMessage: handleUnpinMessage,
     onRenamePinnedMessage: handleRenamePinnedMessage,
     onNotesChange: handleNotesChange,
-    onOpenEditorView: viewModeAction?.onClick ?? null,
+    onOpenEditorView: threadControls.editor ? (viewModeAction?.onClick ?? null) : null,
     ...(activeProjectScripts !== undefined
       ? {
           projectActions: {
@@ -7423,7 +7442,7 @@ export default function ChatView({
         status={shouldShowProviderHealthBanner ? visibleActiveProviderStatus : null}
         onDismiss={dismissActiveProviderHealthBanner}
       />
-      {terminalWorkspaceOpen && !isEditorRail ? (
+      {threadControls.terminal && terminalWorkspaceOpen && !isEditorRail ? (
         <TerminalWorkspaceTabs
           activeTab={terminalState.workspaceActiveTab}
           isWorking={isWorking}
@@ -7605,7 +7624,7 @@ export default function ChatView({
                     pinnedMessageIds={pinnedMessageIds}
                     canPinMessage={canPinMessage}
                     onTogglePinMessage={handleTogglePinMessageGuarded}
-                    onForkFromMessage={handleForkFromMessage}
+                    {...(threadControls.fork ? { onForkFromMessage: handleForkFromMessage } : {})}
                     goalAchievements={goalAchievements}
                     enteringUserMessageIds={enteringUserMessageIds}
                     tailAnchorMessageId={
@@ -7774,7 +7793,7 @@ export default function ChatView({
             ) : null}
           </div>
 
-          {terminalWorkspaceOpen ? (
+          {threadControls.terminal && terminalWorkspaceOpen ? (
             <div
               inert={!terminalWorkspaceTerminalTabActive}
               className={cn(

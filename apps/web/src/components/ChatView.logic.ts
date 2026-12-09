@@ -1,3 +1,8 @@
+import {
+  LOCAL_THREAD_CONTROLS,
+  PEER_THREAD_CONTROLS,
+  type PeerThreadControlVisibility,
+} from "@synara/shared/peerSessionPolicy";
 import type { EnvironmentApi } from "../lib/peers/environmentApi";
 import { selectEnvironmentState, type AppState } from "../storeState";
 import {
@@ -2732,4 +2737,15 @@ export function scopeChatStoreSelector<T>(
 ): (state: AppState) => T {
   if (peerEnvironmentId === null) return selector;
   return (state) => selector(selectEnvironmentState(state, peerEnvironmentId));
+}
+
+/**
+ * The chat controls this chat offers (decision D8). A peer thread hides every control the
+ * peer method/command policy denies, such as terminal, files, editor, browser panel, Git
+ * writes, PR, handoff, fork and pins; diffs stay read-only. A local chat keeps all of them.
+ */
+export function resolveChatThreadControls(
+  peerEnvironmentId: EnvironmentId | null,
+): PeerThreadControlVisibility {
+  return peerEnvironmentId === null ? LOCAL_THREAD_CONTROLS : PEER_THREAD_CONTROLS;
 }
