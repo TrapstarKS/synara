@@ -854,6 +854,7 @@ managedAttachmentsLegacyLayer("managed attachment migration after private migrat
         [167, "PullRequestWatchAutoArchive"],
         [168, "AgentGatewayNotices"],
         [173, "ExternalMcpPushDestinations"],
+        [182, "ExternalMcpPushOutbox"],
       ]);
 
       const tracker = yield* trackerRows(sql);
@@ -975,6 +976,7 @@ managedAttachmentsLegacyLayer("managed attachment migration after private migrat
           { migration_id: 167, name: "PullRequestWatchAutoArchive" },
           { migration_id: 168, name: "AgentGatewayNotices" },
           { migration_id: 173, name: "ExternalMcpPushDestinations" },
+          { migration_id: 182, name: "ExternalMcpPushOutbox" },
         ],
       );
       const groupConfigColumns = yield* sql<{ readonly name: string }>`
@@ -1180,6 +1182,7 @@ agentGatewayRetentionLegacyLayer(
           [167, "PullRequestWatchAutoArchive"],
           [168, "AgentGatewayNotices"],
           [173, "ExternalMcpPushDestinations"],
+          [182, "ExternalMcpPushOutbox"],
         ]);
 
         const columns = yield* sql<{ readonly name: string }>`
@@ -1344,6 +1347,7 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
         [167, "PullRequestWatchAutoArchive"],
         [168, "AgentGatewayNotices"],
         [173, "ExternalMcpPushDestinations"],
+        [182, "ExternalMcpPushOutbox"],
       ]);
 
       const tracker = yield* trackerRows(sql);
@@ -1449,6 +1453,7 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
           [167, "PullRequestWatchAutoArchive"],
           [168, "AgentGatewayNotices"],
           [173, "ExternalMcpPushDestinations"],
+          [182, "ExternalMcpPushOutbox"],
         ],
       );
 
@@ -1608,6 +1613,7 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
         [167, "PullRequestWatchAutoArchive"],
         [168, "AgentGatewayNotices"],
         [173, "ExternalMcpPushDestinations"],
+        [182, "ExternalMcpPushOutbox"],
       ]);
 
       const tracker = yield* trackerRows(sql);
@@ -1709,6 +1715,7 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
           [167, "PullRequestWatchAutoArchive"],
           [168, "AgentGatewayNotices"],
           [173, "ExternalMcpPushDestinations"],
+          [182, "ExternalMcpPushOutbox"],
         ],
       );
       const preservedSpaces = yield* sql<{ readonly spaceId: string }>`
