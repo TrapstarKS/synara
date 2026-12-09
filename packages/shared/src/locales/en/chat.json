@@ -519,6 +519,7 @@
   "emptyState_whatToDoIn": "What should we do in",
   "pinned_messageUnavailable": "(message unavailable)",
   "activeContextLimit": "Active context limit:",
+  "autoCompactsAt": "Auto-compacts at",
   "approvalActions_promptCommand": "Approve this command?",
   "callPageWebMCPTool": "Call page WebMCP tool",
   "chooseAnotherWindow": "Choose another window",

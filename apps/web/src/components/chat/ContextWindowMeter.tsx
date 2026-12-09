@@ -272,8 +272,10 @@ export function ContextWindowMeter(props: {
           ) : null}
           {usage.maxTokens !== null ? (
             <div className="text-ui leading-snug text-muted-foreground">
-              {t("chat:activeContextLimit")} {formatContextWindowTokens(usage.maxTokens)}{" "}
-              {t("chat:tokens")}
+              {usage.compactsAutomatically
+                ? t("chat:autoCompactsAt")
+                : t("chat:activeContextLimit")}{" "}
+              {formatContextWindowTokens(usage.maxTokens)} {t("chat:tokens")}
             </div>
           ) : null}
           {props.showClaudeCache && activeWindowLabel ? (

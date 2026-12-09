@@ -622,6 +622,7 @@
   "toggleLibraryPanel": "切换资源库面板",
   "toggleRightSidebar": "切换右侧边栏",
   "activeContextLimit": "当前上下文上限：",
+  "autoCompactsAt": "自动压缩于",
   "callPageWebMCPTool": "调用页面 WebMCP 工具",
   "chooseAnotherWindow": "选择其他窗口",
   "editQueuedFollowUp": "编辑排队中的追问",
