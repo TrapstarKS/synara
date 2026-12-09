@@ -29,6 +29,7 @@ import {
   makeNoticeRepository,
   WAIT_BLOCKED_NOTICE,
   WAIT_BLOCKED_WAKE_MARKER,
+  WAIT_DEADLINE_NOTICE,
 } from "./noticeRepository.ts";
 import {
   makePinnedThreadResultReader,
@@ -118,6 +119,26 @@ const decodeWaitCaller = Schema.decodeUnknownEffect(
 
 /** D14: a target blocked this long on the user wakes the waiting caller once. */
 export const BLOCKED_TARGET_WAKE_AFTER_MS = 5 * 60_000;
+
+/** D4: allowed range for the default wait deadline (HUB-93 makes it configurable). */
+export const WAIT_DEADLINE_MIN_MINUTES = 5;
+export const WAIT_DEADLINE_MAX_MINUTES = 240;
+/** D4: a wait without an explicit `deadline_at` is due this long after `created_at`. */
+export const WAIT_DEFAULT_DEADLINE_MINUTES = 30;
+
+/** The wait's deadline in epoch ms: `deadline_at` when readable, else `created_at` + default. */
+export const waitDeadlineMs = (
+  row: Pick<GatewayWaitRow, "createdAt" | "deadlineAt">,
+  defaultMinutes = WAIT_DEFAULT_DEADLINE_MINUTES,
+): number => {
+  const explicit = row.deadlineAt ? Date.parse(row.deadlineAt) : Number.NaN;
+  if (Number.isFinite(explicit)) return explicit;
+  const minutes = Math.min(
+    WAIT_DEADLINE_MAX_MINUTES,
+    Math.max(WAIT_DEADLINE_MIN_MINUTES, defaultMinutes),
+  );
+  return Date.parse(row.createdAt) + minutes * 60_000;
+};
 
 /** Decode failures a wait row may accumulate before it is quarantined. */
 export const MAX_WAIT_DELIVERY_ATTEMPTS = 5;
@@ -586,6 +607,49 @@ export const makeAwaitThreads = (input: {
         ),
       );
 
+    /**
+     * HUB-51 (D4): once the deadline passes with targets still unfinished, the caller
+     * gets one durable notice for its next turn. Nothing is interrupted, no turn is
+     * started, and the wait stays active; no failure here may cancel it.
+     */
+    const noticeDeadline = (row: GatewayWaitRow, targets: ReadonlyArray<WaitTarget>) =>
+      Effect.gen(function* () {
+        const deadlineMs = waitDeadlineMs(row);
+        const nowMs = yield* Clock.currentTimeMillis;
+        if (!Number.isFinite(deadlineMs) || nowMs < deadlineMs) return;
+        const dedupeKey = `wait:${row.waitId}:deadline`;
+        if (yield* notices.hasKey(dedupeKey)) return;
+        const threadIds = [
+          ...new Set(
+            targets.flatMap((target) => (target.result === null ? [target.pin.threadId] : [])),
+          ),
+        ];
+        if (threadIds.length === 0) return;
+        const { callerThreadId } = yield* decodeWaitCaller(row);
+        const createdMs = Date.parse(row.createdAt);
+        yield* notices.insert({
+          scope: "wait",
+          scopeId: row.waitId,
+          threadId: callerThreadId,
+          kind: WAIT_DEADLINE_NOTICE,
+          dedupeKey,
+          payload: {
+            waitId: row.waitId,
+            minutes: Number.isFinite(createdMs)
+              ? Math.max(0, Math.floor((nowMs - createdMs) / 60_000))
+              : 0,
+            threadIds,
+          },
+        });
+      }).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("gateway wait deadline notice skipped", {
+            waitId: row.waitId,
+            cause,
+          }),
+        ),
+      );
+
     const deliver = (initial: GatewayWaitRow) =>
       Effect.gen(function* () {
         if (input.coordination && (yield* input.coordination.handleWaitDelivery(initial))) return;
@@ -655,6 +719,7 @@ export const makeAwaitThreads = (input: {
           const untilAny = awaitUntilAny(row.requestJson);
           const targetsReady = awaitTargetsReady(untilAny, savedTargets);
           if (!targetsReady) {
+            yield* noticeDeadline(row, savedTargets);
             yield* noticeBlockedTargets(row, savedTargets, check.status === "ready");
           }
           if (check.status !== "ready" || !targetsReady) return;

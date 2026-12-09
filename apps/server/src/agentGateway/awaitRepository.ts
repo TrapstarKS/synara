@@ -23,6 +23,8 @@ export interface GatewayWaitRow {
   readonly dispatchJson: string | null;
   /** D16: the later completed turn this wait resumes after; null until re-anchored. */
   readonly anchorTurnId?: string | null;
+  /** D4: explicit deadline that overrides the default one derived from `createdAt`. */
+  readonly deadlineAt?: string | null;
 }
 
 /** The awaitPrecondition a wait's continuation carries, including any D16 re-anchor. */
@@ -99,7 +101,8 @@ export const makeAwaitRepository = Effect.gen(function* () {
   const columns = sql.literal(`wait_id AS "waitId", caller_thread_id AS "callerThreadId",
     caller_turn_id AS "callerTurnId", request_json AS "requestJson", targets_json AS "targetsJson",
     registered_sequence AS "registeredSequence", created_at AS "createdAt", state,
-    dispatch_json AS "dispatchJson", anchor_turn_id AS "anchorTurnId"`);
+    dispatch_json AS "dispatchJson", anchor_turn_id AS "anchorTurnId",
+    deadline_at AS "deadlineAt"`);
   const getById = (waitId: string) =>
     sql<GatewayWaitRow>`SELECT ${columns} FROM agent_gateway_waits WHERE wait_id = ${waitId}`.pipe(
       Effect.map((rows) => rows[0] ?? null),
