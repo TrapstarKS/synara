@@ -299,6 +299,7 @@ export function makeServerRuntimeServicesLayer(
     Layer.provideMerge(AgentGatewayOperationRepositoryLive),
     Layer.provideMerge(serverSettingsLayer),
     Layer.provideMerge(providerHealthLayer),
+    Layer.provideMerge(mindServiceLayer),
   );
   // Connectors publish their proxies into the same credential registry the
   // provider adapters read, so new sessions pick them up.

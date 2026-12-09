@@ -19,6 +19,8 @@ import { AutomationService } from "../../automation/Services/AutomationService";
 import { OrchestrationCommandReceiptRepository } from "../../persistence/Services/OrchestrationCommandReceipts";
 import { AutomationRepository } from "../../persistence/Services/AutomationRepository";
 import { makeExternalControlTools } from "../controlTools";
+import { makeExternalMemoryTools } from "../memoryExternal.ts";
+import { MindService } from "../../mind/Services/MindService.ts";
 
 import { GitCore } from "../../git/Services/GitCore.ts";
 import { ServerConfig } from "../../config.ts";
@@ -194,6 +196,7 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
   const git = yield* GitCore;
   const serverConfig = yield* ServerConfig;
   const operationRepository = yield* AgentGatewayOperationRepository;
+  const mindService = Option.getOrUndefined(yield* Effect.serviceOption(MindService));
   const automationService = Option.getOrUndefined(yield* Effect.serviceOption(AutomationService));
   const commandReceipts = Option.getOrUndefined(
     yield* Effect.serviceOption(OrchestrationCommandReceiptRepository),
@@ -795,6 +798,7 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
           });
         }),
     }),
+    ...(mindService ? makeExternalMemoryTools({ externalMcp, mindService }) : []),
   ];
   const toolsByName = new Map(tools.map((tool) => [tool.definition.name, tool]));
 

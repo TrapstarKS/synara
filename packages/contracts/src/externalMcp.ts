@@ -24,6 +24,13 @@ export const ExternalMcpCapability = Schema.Literals([
   "runtime:local",
   "runtime:full-access",
   "computer:control",
+  "changes:read",
+  "activity:read",
+  "memory:read",
+  "memory:write",
+  "library:read",
+  "instructions:read",
+  "events:ack",
 ]);
 export type ExternalMcpCapability = typeof ExternalMcpCapability.Type;
 
@@ -85,7 +92,7 @@ export const ExternalMcpCreateIntegrationInput = Schema.Struct({
   projectIds: Schema.optional(Schema.Array(ProjectId).check(Schema.isMaxLength(100))),
   capabilities: Schema.Array(ExternalMcpCapability)
     .check(Schema.isMinLength(1))
-    .check(Schema.isMaxLength(16)),
+    .check(Schema.isMaxLength(18)),
   expiresInDays: Schema.optional(
     Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)).check(Schema.isLessThanOrEqualTo(365)),
   ),
