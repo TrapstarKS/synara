@@ -31,6 +31,9 @@ import { ensureServe, tailnetStatus } from "./lib/tailscale.mjs";
 import {
   readHubOptions,
   hubPeerUrl,
+  hubPeerRoute,
+  hubPeerMcpUrl,
+  createHubRouteLimiter,
   hubPairingFetch,
   hubClientAddress,
   confirmHubDesktopPeer,
@@ -345,10 +348,20 @@ function peerHeaders(req, peer) {
   headers.cookie = [headers.cookie, `${cookieName}=${peer.token}`].filter(Boolean).join("; ");
   return headers;
 }
-function peerUrl(peer, path) {
+function peerUrl(peer, path, method) {
   const requested = new URL(path, publicUrl);
   const route = requested.pathname + requested.search;
-  return hub.enabled ? hubPeerUrl(hub.targets, peer.origin, route) : new URL(route, peer.origin);
+  return hub.enabled
+    ? hubPeerUrl(hub.targets, peer.origin, route, method)
+    : new URL(route, peer.origin);
+}
+const hubRouteLimited = createHubRouteLimiter();
+// Hub only: the forwarded path must be listed, and each client has a budget per route.
+function hubPeerRefusal(req, upgrade = false) {
+  if (!hub.enabled) return 0;
+  const route = hubPeerRoute(req.url, req.method);
+  if (!route || (upgrade && route.name !== "ws")) return 404;
+  return hubRouteLimited(hubClientAddress(req, hub.trustedProxyHops), route) ? 429 : 0;
 }
 const hostedMcpPath = "/mcp/external";
 const hostedMcpBodyLimit = 1024 * 1024;
@@ -509,7 +522,7 @@ async function hostedMcp(req, res, url) {
     }
     const targetConfig = peer ? null : await upstreamResolver.resolve();
     const targetUrl = peer
-      ? peerUrl(peer, hostedMcpPath)
+      ? hubPeerMcpUrl(hub.targets, peer.origin)
       : new URL(hostedMcpPath, targetConfig.origin);
     // Only the fixed external gateway receives this bearer; no desktop owner credential is used.
     await forwardHostedMcp(
@@ -535,7 +548,10 @@ async function hostedMcp(req, res, url) {
 }
 // The peer companion already injects the mobile shell into its HTML.
 function proxyPeer(req, res, peer) {
-  const targetUrl = peerUrl(peer, req.url);
+  const refusal = hubPeerRefusal(req);
+  if (refusal === 404) return json(res, 404, { error: "Not found" });
+  if (refusal) return json(res, 429, { error: "Too many requests" }, { "Retry-After": "60" });
+  const targetUrl = peerUrl(peer, req.url, req.method);
   const target = (targetUrl.protocol === "https:" ? https : http).request(
     targetUrl,
     { method: req.method, headers: peerHeaders(req, peer) },
@@ -952,6 +968,13 @@ server.on("upgrade", async (req, socket, head) => {
   const peerToken = peer?.token;
   let targetUrl, headers;
   if (peer) {
+    const refusal = hubPeerRefusal(req, true);
+    if (refusal) {
+      socket.end(
+        `HTTP/1.1 ${refusal === 404 ? "404 Not Found" : "429 Too Many Requests"}\r\nConnection: close\r\n\r\n`,
+      );
+      return;
+    }
     try {
       targetUrl = peerUrl(peer, req.url);
     } catch {
