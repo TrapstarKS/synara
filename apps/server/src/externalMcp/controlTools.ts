@@ -76,7 +76,7 @@ interface Dependencies {
   readonly activeAutomationRuns?: (
     automationId: AutomationId,
   ) => Effect.Effect<ReadonlyArray<AutomationRun>, unknown>;
-  /** Absent until the push pipeline is wired (BOT-49); ack then reports service_unavailable. */
+  /** Provided by the server (BOT-49); when absent (tests), ack reports service_unavailable. */
   readonly pushOutbox?: Pick<PushOutboxShape, "ackDeliveries">;
   readonly resolveTarget: (
     target: ModelSelection,

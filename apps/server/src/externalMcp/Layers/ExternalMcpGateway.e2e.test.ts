@@ -39,6 +39,7 @@ import { ServerSecretStore } from "../../auth/Services/ServerSecretStore.ts";
 import { ThreadDiagnosticsQueryLive } from "../../diagnostics/Layers/ThreadDiagnosticsQuery.ts";
 import { OrchestrationEventStoreLive } from "../../persistence/Layers/OrchestrationEventStore.ts";
 import { ExternalMcpServiceLive } from "./ExternalMcpService.ts";
+import { PushOutboxLive } from "../push/pushOutbox.ts";
 
 const temporaryDirectories: string[] = [];
 const NOW = "2026-07-20T12:00:00.000Z";
@@ -355,6 +356,8 @@ describe("external MCP gateway stdio flow", () => {
       Layer.provide(configLayer),
     );
     const gatewayLayer = ExternalMcpGatewayLive.pipe(
+      // As in serverLayers (BOT-49): the outbox backs synara_ack_events.
+      Layer.provide(PushOutboxLive.pipe(Layer.provide(SqlitePersistenceMemory))),
       Layer.provideMerge(serviceLayer),
       Layer.provideMerge(repositoryLayer),
       Layer.provide(snapshotLayer),
@@ -917,6 +920,22 @@ describe("external MCP gateway stdio flow", () => {
         expect(
           ackTools.find((tool) => tool.name === "synara_ack_events")?.annotations,
         ).toMatchObject({ readOnlyHint: false, idempotentHint: true });
+        // With the outbox wired, ack answers counts instead of service_unavailable.
+        const ack = yield* gateway.handlePost({
+          authorizationHeader: `Bearer ${ackerCredential}`,
+          body: {
+            jsonrpc: "2.0",
+            id: "ack",
+            method: "tools/call",
+            params: { name: "synara_ack_events", arguments: { deliveryIds: ["del-unknown"] } },
+          },
+        });
+        expect(JSON.stringify(ack.body)).not.toContain("service_unavailable");
+        expect(toolPayload(ack.body as Record<string, unknown>)).toEqual({
+          acked: 0,
+          alreadyDone: 0,
+          unknown: 1,
+        });
       }).pipe(Effect.provide(testLayer)),
     );
   });

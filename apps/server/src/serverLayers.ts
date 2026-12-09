@@ -61,6 +61,10 @@ import { ProjectFaviconResolverLive } from "./project/Layers/ProjectFaviconResol
 import { ExternalMcpRepositoryLive } from "./externalMcp/Layers/ExternalMcpRepository";
 import { ExternalMcpServiceLive } from "./externalMcp/Layers/ExternalMcpService";
 import { ExternalMcpGatewayLive } from "./externalMcp/Layers/ExternalMcpGateway";
+import { PushConsumerLive } from "./externalMcp/push/pushConsumer";
+import { PushOutboxLive } from "./externalMcp/push/pushOutbox";
+import { PushSenderLive } from "./externalMcp/push/pushSender";
+import { ExternalMcpPushLive } from "./externalMcp/push/pushWiring";
 import { McpConnectorsLive } from "./mcpConnectors/Layers/McpConnectors";
 import { ServerEnvironmentLive } from "./environment/Layers/ServerEnvironment";
 import { AutomationRepositoryLive } from "./persistence/Layers/AutomationRepository";
@@ -289,6 +293,8 @@ export function makeServerRuntimeServicesLayer(
     Layer.provideMerge(runtimeServicesLayer),
   );
   const externalMcpGatewayLayer = ExternalMcpGatewayLive.pipe(
+    // One outbox instance (memoized) backs `synara_ack_events` and the push loop.
+    Layer.provideMerge(PushOutboxLive),
     Layer.provideMerge(externalMcpServiceLayer),
     Layer.provideMerge(automationServiceLayer),
     Layer.provideMerge(OrchestrationCommandReceiptRepositoryLive),
@@ -301,6 +307,14 @@ export function makeServerRuntimeServicesLayer(
     Layer.provideMerge(ServerSecretStoreLive),
     Layer.provideMerge(serverSettingsLayer),
     Layer.provideMerge(providerHealthLayer),
+  );
+  // Push consumer + sender fibers, scoped to the server; off unless loopback-only (BOT-49).
+  const externalMcpPushLayer = ExternalMcpPushLive.pipe(
+    Layer.provide(PushConsumerLive),
+    Layer.provide(PushSenderLive),
+    Layer.provide(PushOutboxLive),
+    Layer.provide(ServerSecretStoreLive),
+    Layer.provide(runtimeServicesLayer),
   );
   // Connectors publish their proxies into the same credential registry the
   // provider adapters read, so new sessions pick them up.
@@ -402,6 +416,7 @@ export function makeServerRuntimeServicesLayer(
     ExternalMcpRepositoryLive,
     externalMcpServiceLayer,
     externalMcpGatewayLayer,
+    externalMcpPushLayer,
     mcpConnectorsLayer,
     providerHealthLayer,
     ProjectPullRequestPinsLive,

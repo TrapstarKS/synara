@@ -189,6 +189,10 @@ checkout execution and full-access execution are independent, explicit scopes.
 
 - `/mcp/external` is available only while Synara itself is loopback-only. Configuring remote or
   published access disables the external endpoint instead of exposing it remotely.
+- Push deliveries (`synara.event.v1`) follow the same gate: the consumer and sender run only on a
+  loopback-only server without a public URL, and the consumer runs only while at least one push
+  destination exists. With a public URL nothing is enqueued. Stopping Synara leaves in-flight
+  deliveries to the lease reclaim at the next start; they are never marked failed.
 - External credentials have the fixed `synara.external-mcp` audience. They are opaque, expiring,
   revocable, stored as SHA-256 hashes in the server database, and cannot authenticate browser,
   WebSocket, server-token, or internal provider-session paths.
