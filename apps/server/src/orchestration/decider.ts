@@ -2560,6 +2560,13 @@ const decideCommand = Effect.fn("decideOrchestrationCommand")(function* ({
         }
       }
       const gatewayCompletion = command.gatewayCompletionPrecondition;
+      if (gatewayCompletion !== undefined && targetThread.usageLimitRecovery != null) {
+        // D18: the recovery resumes the creator on its own; the wave waits for it.
+        return yield* new OrchestrationCommandInvariantError({
+          commandType: command.type,
+          detail: `${THREAD_AWAIT_DEFERRED} The creator thread is waiting out a usage limit.`,
+        });
+      }
       // Stop records this turn's cancellation before the provider updates its status.
       if (
         gatewayCompletion !== undefined &&

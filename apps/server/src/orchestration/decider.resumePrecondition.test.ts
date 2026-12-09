@@ -16,6 +16,7 @@ import { describe, expect, it } from "vitest";
 import { decideOrchestrationCommand } from "./decider.ts";
 import { projectEvent } from "./projector.ts";
 import { planQuitResumeTurns } from "./quitResume.ts";
+import { THREAD_AWAIT_DEFERRED } from "./threadAwaitGuard.ts";
 
 const NOW = "2026-07-19T00:00:00.000Z";
 const RECORDED_AT = "2026-07-18T23:00:00.000Z";
@@ -161,6 +162,40 @@ it("admits a delegated continuation only from the original completed turn and mo
       failure: { _tag: "OrchestrationCommandInvariantError" },
     });
   }
+});
+
+it("a usage-limit recovery defers the wave", async () => {
+  const base = resumeTurnStart();
+  if (base.type !== "thread.turn.start") throw new Error("Expected a turn start");
+  const { resumePrecondition: _resumePrecondition, ...command } = base;
+  const result = await Effect.runPromise(
+    Effect.result(
+      decideOrchestrationCommand({
+        command: {
+          ...command,
+          dispatchOrigin: "agent",
+          gatewayCompletionPrecondition: {
+            sourceTurnId: RECORDED_TURN_ID,
+            provider: "codex",
+            runtimeMode: "full-access",
+            latestUserMessageAt: null,
+          },
+        },
+        readModel: withThread(makeReadModel({ latestTurn: makeLatestTurn("error") }), {
+          usageLimitRecovery: {} as NonNullable<
+            OrchestrationReadModel["threads"][number]["usageLimitRecovery"]
+          >,
+        }),
+      }),
+    ),
+  );
+  expect(result).toMatchObject({
+    _tag: "Failure",
+    failure: {
+      _tag: "OrchestrationCommandInvariantError",
+      detail: `${THREAD_AWAIT_DEFERRED} The creator thread is waiting out a usage limit.`,
+    },
+  });
 });
 
 const decide = (readModel: OrchestrationReadModel, recordedTurnId?: TurnId | null) =>
