@@ -13,6 +13,7 @@ import {
   ProjectInboxEventId,
   ProjectTaskId,
   ThreadId,
+  type HubSpec,
   type HubWorkRecord,
   type OrchestrationCommand,
   type ProviderKind,
@@ -195,6 +196,8 @@ function makeTestLayer(options?: {
     }
   > = {};
   const dispatched: OrchestrationCommand[] = [];
+  // Projects the service creates through `project.create` (createHubFromSpec).
+  const createdProjects = new Map<string, { title: string; workspaceRoot: string }>();
   const automationDefinitions: Array<{
     readonly id: string;
     readonly enabled: boolean;
@@ -308,6 +311,23 @@ function makeTestLayer(options?: {
             }),
           );
         }
+        const created = createdProjects.get(projectId);
+        if (created) {
+          return Effect.succeed(
+            Option.some({
+              id: projectId,
+              kind: "group" as const,
+              title: created.title,
+              workspaceRoot: created.workspaceRoot,
+              defaultModelSelection: null,
+              scripts: [],
+              isPinned: false,
+              spaceId: null,
+              createdAt: now,
+              updatedAt: now,
+            }),
+          );
+        }
         return Effect.succeed(Option.none());
       };
       return {
@@ -356,6 +376,12 @@ function makeTestLayer(options?: {
         }
         if (options?.failCommandTypes?.includes(command.type)) {
           return yield* Effect.fail(new Error(`refusing ${command.type}`));
+        }
+        if (command.type === "project.create") {
+          createdProjects.set(command.projectId, {
+            title: command.title,
+            workspaceRoot: command.workspaceRoot,
+          });
         }
       }),
   } as unknown as OrchestrationEngineService["Service"]);
@@ -815,6 +841,81 @@ it.effect("retries first setup after a crash with one thread and one greeting", 
     ) {
       assert.equal(imported[0].messages[0]?.messageId, imported[1].messages[0]?.messageId);
     }
+  }).pipe(Effect.provide(harness.layer));
+});
+
+const hubSpec = (overrides: Partial<HubSpec> = {}): HubSpec => ({
+  name: "Launch Hub",
+  coordinatorTarget: modelSelection,
+  maxConcurrentWorkers: 4,
+  ...overrides,
+});
+
+it.effect("creating a hub twice with one requestId yields one hub", () => {
+  const harness = makeTestLayer({ failFirstImport: true });
+  return Effect.gen(function* () {
+    const service = yield* ProjectAgentService;
+    const spec = hubSpec({ goal: "Ship it", linkedProjectIds: [ordinaryId, ordinaryId] });
+    // The first attempt dies inside configure after the project exists.
+    const failed = yield* Effect.exit(
+      service.createHubFromSpec(spec, { requestId: "req-hub" }, { kind: "user" }),
+    );
+    assert.equal(failed._tag, "Failure");
+    const first = yield* service.createHubFromSpec(
+      spec,
+      { requestId: "req-hub" },
+      { kind: "user" },
+    );
+    const second = yield* service.createHubFromSpec(
+      spec,
+      { requestId: "req-hub" },
+      { kind: "user" },
+    );
+    assert.equal(first.projectId, second.projectId);
+    assert.equal(first.configured, true);
+    assert.equal(first.config?.limits.maxConcurrentWorkers, 4);
+    assert.equal(first.config?.goal, "Ship it");
+    assert.deepEqual(first.config?.linkedProjectIds, [ordinaryId]);
+    const creates = harness.dispatched.filter((command) => command.type === "project.create");
+    assert.equal(creates.length, 1);
+    if (creates[0]?.type === "project.create") {
+      assert.equal(creates[0].kind, "group");
+      assert.equal(creates[0].workspaceRoot.endsWith(`${path.sep}launch-hub`), true);
+    }
+    assert.equal(
+      harness.dispatched.filter((command) => command.type === "thread.create").length,
+      1,
+    );
+  }).pipe(Effect.provide(harness.layer));
+});
+
+it.effect("pickup message is agent-origin", () => {
+  const harness = makeTestLayer();
+  return Effect.gen(function* () {
+    const service = yield* ProjectAgentService;
+    const overview = yield* service.createHubFromSpec(
+      hubSpec({ pickupThreadId: foreignThreadId }),
+      { requestId: "req-hub-pickup" },
+      { kind: "user" },
+    );
+    const pickups = harness.dispatched.filter(
+      (command) =>
+        command.type === "thread.turn.start" &&
+        command.threadId === overview.config?.coordinatorThreadId,
+    );
+    assert.equal(pickups.length, 1);
+    if (pickups[0]?.type === "thread.turn.start") {
+      assert.equal(pickups[0].dispatchOrigin, "agent");
+      assert.equal(pickups[0].message.text.includes(`thread id ${foreignThreadId}`), true);
+    }
+    const refused = yield* Effect.exit(
+      service.createHubFromSpec(
+        hubSpec(),
+        { requestId: "req-hub-worker" },
+        coordinatorPrincipal(overview.config!.coordinatorThreadId),
+      ),
+    );
+    assert.equal(refused._tag, "Failure");
   }).pipe(Effect.provide(harness.layer));
 });
 
