@@ -2,6 +2,9 @@ import importlib.util
 from pathlib import Path
 import unittest
 import asyncio
+import json
+import subprocess
+import sys
 from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location("gmail_source", Path(__file__).with_name("gmail-source.py"))
@@ -44,6 +47,29 @@ class GmailSourceTest(unittest.TestCase):
         with patch.object(source, "api", return_value={"nextPageToken": "more"}):
             with self.assertRaisesRegex(RuntimeError, "cursor preserved"):
                 source.collect_ids(None, {"historyId": "10"}, {"historyId": "20"})
+
+    def test_failure_classes_hide_messages(self):
+        class RefreshError(Exception):
+            pass
+
+        class RequestException(Exception):
+            pass
+
+        self.assertEqual(source.failure_kind(RefreshError("invalid_grant: Token has been expired or revoked.")), "auth_expired")
+        self.assertEqual(source.failure_kind(RefreshError("('Unavailable', 503)")), "transient")
+        self.assertEqual(source.failure_kind(RequestException("401 Client Error")), "transient")
+        self.assertEqual(source.failure_kind(TimeoutError("Gmail poll deadline")), "transient")
+        self.assertEqual(source.failure_kind(source.GmailSourceError("not_connected")), "not_connected")
+        self.assertEqual(source.failure_kind(KeyError("me@example.com")), "failed")
+        self.assertEqual(source.EXIT_CODES, {"auth_expired": 3, "transient": 4, "not_connected": 5})
+
+    def test_cli_failure_reports_only_class(self):
+        # Without the Workspace MCP packages the read fails; output must hold only the class.
+        account = "private.person@example.com"
+        result = subprocess.run([sys.executable, str(Path(__file__).with_name("gmail-source.py")), json.dumps({"account": account, "filters": {"labelsAll": ["INBOX"]}})], capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(json.loads(result.stderr), {"error": "failed"})
+        self.assertNotIn(account, result.stdout + result.stderr)
 
 
 if __name__ == "__main__":

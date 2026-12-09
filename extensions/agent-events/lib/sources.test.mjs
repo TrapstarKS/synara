@@ -121,3 +121,35 @@ test("Gmail helper passes selected account and cursor to existing private contai
   assert.equal(JSON.parse(invocation[1].at(-1)).account, gmail.account);
   assert.equal(invocation[2], "# helper\n");
 });
+
+test("Gmail helper exit codes become failure classes without leaking output", async () => {
+  const gmail = {
+    id: "mail",
+    type: "gmail",
+    account: "me@example.com",
+    container: "workspace",
+    filters: { labelsAll: ["INBOX"] },
+  };
+  for (const [code, kind] of [
+    [3, "auth_expired"],
+    [4, "transient"],
+    [5, "not_connected"],
+    [1, "failed"],
+  ]) {
+    await assert.rejects(
+      readSource(gmail, undefined, {
+        gmailHelper: "# helper",
+        run: () =>
+          runJson(process.execPath, [
+            "-e",
+            `console.error("token me@example.com"); process.exit(${code})`,
+          ]),
+      }),
+      (error) => {
+        assert.equal(error.kind, kind);
+        assert.doesNotMatch(`${error.message} ${error.stack}`, /me@example\.com|token/);
+        return true;
+      },
+    );
+  }
+});
