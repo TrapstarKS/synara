@@ -257,6 +257,8 @@ test(
     assert.equal(call.options.redirect, "error");
     const state = JSON.parse(await readFile(join(source.home, "state.json"), "utf8"));
     assert.equal(state.devices.find((device) => device.id === "hub").hubOrigin, hubOrigin);
+    // A v1 device without `kind` stays a legacy owner; nothing backfills a role.
+    assert.equal(state.devices.find((device) => device.id === "hub").kind, undefined);
     assert.equal(JSON.stringify(state).includes(JSON.parse(call.options.body).nonce), false);
     const desktop = await hub.request("/mobile/api/pair", {
       code: pairCode(paired.url),
