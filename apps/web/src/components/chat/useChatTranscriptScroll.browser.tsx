@@ -1,5 +1,5 @@
 import type { LegendListRef } from "@legendapp/list/react";
-import { ThreadId } from "@synara/contracts";
+import { EnvironmentId, MessageId, ThreadId } from "@synara/contracts";
 import { useLayoutEffect } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { render } from "vitest-browser-react";
@@ -358,6 +358,177 @@ describe("transcript follow when the composer changes height", () => {
     } finally {
       await screen.unmount();
       node.remove();
+    }
+  });
+});
+
+describe("transcript follow with a remote source", () => {
+  const PEER = "peer-computer";
+  const createdAt = "2026-12-09T08:00:00.000Z";
+  const remoteMessage = (index: number): TimelineEntry => ({
+    id: `remote-message-${index}`,
+    kind: "message",
+    createdAt,
+    message: {
+      id: MessageId.makeUnsafe(`remote-message-${index}`),
+      role: "assistant",
+      text: `Remote reply ${index}`,
+      createdAt,
+      streaming: false,
+    },
+  });
+  const remoteMessages = (count: number) =>
+    Array.from({ length: count }, (_, index) => remoteMessage(index + 1));
+  const remoteWorkRow = (detail: string): TimelineEntry => ({
+    kind: "work",
+    id: "remote-reasoning",
+    createdAt,
+    entry: {
+      id: "remote-reasoning",
+      createdAt,
+      tone: "tool",
+      label: "Reasoning trace",
+      toolCallId: "remote-reasoning-item",
+      toolStatus: "running",
+      detail,
+    },
+  });
+
+  function createOverflowingList() {
+    // Detached nodes have no layout, so model an overflowing viewport directly.
+    const node = document.createElement("div");
+    Object.defineProperties(node, {
+      scrollHeight: { value: 1_000 },
+      clientHeight: { value: 200 },
+      scrollTop: { value: 300, writable: true },
+    });
+    const scrollToEnd = vi.fn(async () => {
+      node.scrollTop = 800;
+    });
+    const listRef = {
+      current: {
+        scrollToEnd,
+        getScrollableNode: () => node,
+        getState: () => ({ isAtEnd: false }),
+      } as unknown as LegendListRef,
+    };
+    return { node, scrollToEnd, listRef };
+  }
+
+  function renderHarness(listRef: { current: LegendListRef }) {
+    const state: { controls?: ReturnType<typeof useChatTranscriptScroll> } = {};
+    function Harness({
+      environmentId,
+      threadId = "shared-thread",
+      timelineEntries = EMPTY_TIMELINE,
+      insetPx = 0,
+    }: {
+      environmentId: string | null;
+      threadId?: string;
+      timelineEntries?: TimelineEntry[];
+      insetPx?: number;
+    }) {
+      state.controls = useChatTranscriptScroll({
+        activeThreadId: ThreadId.makeUnsafe(threadId),
+        activeEnvironmentId:
+          environmentId === null ? null : EnvironmentId.makeUnsafe(environmentId),
+        legendListRef: listRef,
+        timelineEntries,
+        hasStreamingAssistantText: false,
+        composerTranscriptInsetPx: insetPx,
+        isInactiveSplitPane: false,
+      });
+      return null;
+    }
+    return { state, Harness };
+  }
+
+  it("follows remote growth at the end and never rearms a detached reader", async () => {
+    const { node, scrollToEnd, listRef } = createOverflowingList();
+    const { state, Harness } = renderHarness(listRef);
+    const screen = await render(
+      <Harness environmentId={PEER} timelineEntries={remoteMessages(1)} />,
+    );
+    try {
+      await waitForFrames();
+      // A reader at the end follows each live remote message.
+      for (const count of [2, 3]) {
+        node.scrollTop = 300;
+        scrollToEnd.mockClear();
+        await screen.rerender(
+          <Harness environmentId={PEER} timelineEntries={remoteMessages(count)} />,
+        );
+        await waitForFrames();
+        expect(scrollToEnd).toHaveBeenCalledTimes(1);
+        expect(node.scrollTop).toBe(800);
+      }
+
+      node.scrollTop = 300;
+      state.controls!.onTranscriptNavigate();
+      await screen.rerender(<Harness environmentId={PEER} timelineEntries={remoteMessages(3)} />);
+      await waitForFrames();
+      expect(state.controls!.isUserScrollDetached).toBe(true);
+      scrollToEnd.mockClear();
+
+      const stillDetached = async (element: Parameters<typeof screen.rerender>[0]) => {
+        await screen.rerender(element);
+        await waitForFrames();
+        expect(scrollToEnd).not.toHaveBeenCalled();
+        expect(state.controls!.isUserScrollDetached).toBe(true);
+        expect(node.scrollTop).toBe(300);
+      };
+      // Batch replay after a gap.
+      await stillDetached(<Harness environmentId={PEER} timelineEntries={remoteMessages(8)} />);
+      // Reconnect snapshot: a fresh full timeline for the same thread.
+      await stillDetached(
+        <Harness environmentId={PEER} timelineEntries={[...remoteMessages(9)]} />,
+      );
+      // A pending approval grows the composer inset.
+      await stillDetached(
+        <Harness environmentId={PEER} timelineEntries={remoteMessages(9)} insetPx={160} />,
+      );
+      // Buffered tool/work output with no new message.
+      for (const detail of ["Buffering remote output", "Still buffering"]) {
+        await stillDetached(
+          <Harness
+            environmentId={PEER}
+            timelineEntries={[...remoteMessages(9), remoteWorkRow(detail)]}
+            insetPx={160}
+          />,
+        );
+      }
+      // The list reporting its content end inside the inset is not the actual bottom.
+      state.controls!.onIsAtEndChange(true);
+      await waitForFrames();
+      expect(state.controls!.isUserScrollDetached).toBe(true);
+      expect(scrollToEnd).not.toHaveBeenCalled();
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it("does not carry scroll between a local and a remote thread that share an id", async () => {
+    const { node, scrollToEnd, listRef } = createOverflowingList();
+    const { state, Harness } = renderHarness(listRef);
+    const screen = await render(<Harness environmentId={null} />);
+    try {
+      await waitForFrames();
+      for (const environmentId of [PEER, null]) {
+        state.controls!.onTranscriptNavigate();
+        await screen.rerender(<Harness environmentId={environmentId === PEER ? null : PEER} />);
+        await waitForFrames();
+        expect(state.controls!.isUserScrollDetached).toBe(true);
+
+        node.scrollTop = 300;
+        scrollToEnd.mockClear();
+        await screen.rerender(<Harness environmentId={environmentId} />);
+        await waitForFrames();
+        expect(state.controls!.isUserScrollDetached).toBe(false);
+        expect(scrollToEnd).toHaveBeenCalledTimes(1);
+        expect(node.scrollTop).toBe(800);
+      }
+    } finally {
+      await screen.unmount();
     }
   });
 });
