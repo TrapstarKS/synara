@@ -247,6 +247,14 @@ const WAKE_CLAIM_TTL_MS = 10 * 60_000;
 // (or awaiting approvals) is live work, not a crash: recovery must not
 // re-dispatch a second continuation on top of it.
 const COORDINATOR_BUSY_LIVE_MS = 15 * 60_000;
+// A coordinator turn still "running" past this age is a crash remnant whose
+// settle the projection never saw; it must not block wakes forever (RC25).
+// ponytail: fixed guess, calibrate against real coordinator turn lengths.
+const COORDINATOR_STALE_TURN_MS = 2 * 60 * 60_000;
+
+// One id per server process. Wake claims record it, so the next boot can tell
+// a claim left by a crashed process from one a live dispatch still holds.
+export const PROJECT_AGENT_BOOT_ID = randomUUID();
 
 // The dispatch claim for a wake range lives on a sibling receipt id —
 // receipts are insert-only, so it is written before runNow and a crash
@@ -2027,6 +2035,7 @@ export const makeProjectAgentService = Effect.gen(function* () {
     projectId: ProjectId,
     operation: string,
     result: unknown,
+    bootId?: string,
   ) =>
     repository
       .saveReceipt({
@@ -2035,6 +2044,7 @@ export const makeProjectAgentService = Effect.gen(function* () {
         operation,
         resultJson: JSON.stringify(result),
         createdAt: isoNow(),
+        ...(bootId ? { bootId } : {}),
       })
       .pipe(Effect.mapError(toServiceError("Failed to persist request receipt.")));
 
@@ -2275,7 +2285,20 @@ export const makeProjectAgentService = Effect.gen(function* () {
         .pipe(Effect.mapError(toServiceError("Failed to load wake claim.")));
       if (Option.isSome(claim)) {
         const claimAge = Date.now() - Date.parse(claim.value.createdAt);
-        if (claimAge < WAKE_CLAIM_TTL_MS) {
+        const claimBootId = claim.value.bootId ?? null;
+        if (claimBootId !== null && claimBootId !== PROJECT_AGENT_BOOT_ID) {
+          // A claim from an earlier boot is a crash remnant: nothing in this
+          // process is dispatching it. Adopt the run it launched if one is
+          // visible (automation recovery carries it over), else reclaim now.
+          const runs = yield* automationService
+            .listRunsForDefinition({ automationId: input.automationId, limit: 1 })
+            .pipe(Effect.mapError(toServiceError("Failed to list coordinator runs.")));
+          const run = runs[0];
+          if (run !== undefined && Date.parse(run.createdAt) >= Date.parse(claim.value.createdAt)) {
+            yield* storeReceipt(input.receiptId, input.projectId, "wake", { runId: run.id });
+            return { runId: run.id, dispatched: false as const };
+          }
+        } else if (claimAge < WAKE_CLAIM_TTL_MS) {
           // The earlier dispatch claimed this range — adopt the run it
           // launched rather than queueing a duplicate continuation.
           const runs = yield* automationService
@@ -2291,9 +2314,13 @@ export const makeProjectAgentService = Effect.gen(function* () {
           return { runId, dispatched: false as const };
         }
       }
-      yield* storeReceipt(claimId, input.projectId, "wake-claim", {
-        claimedAt: isoNow(),
-      });
+      yield* storeReceipt(
+        claimId,
+        input.projectId,
+        "wake-claim",
+        { claimedAt: isoNow() },
+        PROJECT_AGENT_BOOT_ID,
+      );
       const run = yield* automationService
         .runNow({ automationId: input.automationId })
         .pipe(Effect.mapError(toServiceError("Failed to dispatch coordinator continuation.")));
@@ -7404,7 +7431,13 @@ export const makeProjectAgentService = Effect.gen(function* () {
             .getThreadShellById(config.coordinatorThreadId)
             .pipe(Effect.mapError(toServiceError("Failed to load coordinator thread.")));
           if (Option.isSome(coordinator)) {
-            const liveTurn = coordinator.value.latestTurn?.state === "running";
+            const turn = coordinator.value.latestTurn;
+            const liveTurn =
+              turn?.state === "running" &&
+              !(
+                Date.now() - Date.parse(turn.startedAt ?? turn.requestedAt) >
+                COORDINATOR_STALE_TURN_MS
+              );
             const busy = liveTurn || coordinator.value.hasPendingApprovals === true;
             if (busy) return;
           }
