@@ -185,7 +185,6 @@ contextBridge.exposeInMainWorld("desktopBridge", {
   getRemoteComputers: () => ipcRenderer.invoke(IPC.getRemoteComputers),
   openRemoteComputers: (input) => ipcRenderer.invoke(IPC.openRemoteComputers, input),
   hostedWorkspace: {
-    setVisible: (visible) => ipcRenderer.invoke(IPC.hostedWorkspace.setVisible, visible),
     synaraConnection: {
       getState: () => ipcRenderer.invoke(IPC.hostedWorkspace.synaraConnection.getState),
       connect: (input) => ipcRenderer.invoke(IPC.hostedWorkspace.synaraConnection.connect, input),

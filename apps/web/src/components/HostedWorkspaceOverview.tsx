@@ -2,17 +2,15 @@ import { useQuery } from "@tanstack/react-query";
 import { useAppSettings } from "~/appSettings";
 import { Button } from "~/components/ui/button";
 import { Spinner } from "~/components/ui/spinner";
-import { useHostedWorkspaceStore } from "~/hostedWorkspaceStore";
 import { useTranslation } from "~/i18n";
 import { mcpConnectorsQueryOptions } from "~/lib/mcpConnectorsReactQuery";
-import { canEmbedHostedWorkspace, normalizeHostedWorkspaceUrl } from "~/lib/hostedWorkspaceUrl";
+import { normalizeHostedWorkspaceUrl } from "~/lib/hostedWorkspaceUrl";
 import { ensureNativeApi } from "~/nativeApi";
 import { findHostedWorkspaceConnector } from "./bots/useHostedBotsConnector";
 
 export function HostedWorkspaceOverview() {
   const { t } = useTranslation();
   const { settings } = useAppSettings();
-  const currentUrl = useHostedWorkspaceStore((state) => state.currentUrl);
   const saved = normalizeHostedWorkspaceUrl(settings.hostedWorkspaceUrl);
   const connectors = useQuery(mcpConnectorsQueryOptions());
   const connector = findHostedWorkspaceConnector(connectors.data, saved);
@@ -28,14 +26,9 @@ export function HostedWorkspaceOverview() {
   const firstUrl = [...(overview.data?.channels ?? []), ...(overview.data?.tasks ?? [])].find(
     (entry) => entry.url,
   )?.url;
-  const workspaceUrl =
-    firstUrl ??
-    (currentUrl && new URL(currentUrl).origin === new URL(saved).origin ? currentUrl : saved);
+  const workspaceUrl = firstUrl ?? saved;
   const org = /^\/org\/([\w-]+)(?:\/|$)/.exec(new URL(workspaceUrl).pathname)?.[1];
-  const open = (url: string) => {
-    if (canEmbedHostedWorkspace(url)) useHostedWorkspaceStore.getState().show(url);
-    else void ensureNativeApi().shell.openExternal(url);
-  };
+  const open = (url: string) => void ensureNativeApi().shell.openExternal(url);
   const agentUrl = (id: string) =>
     org ? new URL(`/org/${org}/dm/agent/${id}`, saved).href : saved;
 

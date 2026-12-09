@@ -14,14 +14,14 @@ const harness = vi.hoisted(() => ({
   stop: vi.fn(),
   disconnect: vi.fn(),
   listener: null as ((state: DesktopHostedRunnerState) => void) | null,
+  openExternal: vi.fn(async (_url: string) => {}),
 }));
 
 vi.mock("~/nativeApi", () => ({
-  ensureNativeApi: () => ({ server: {} }),
+  ensureNativeApi: () => ({ server: {}, shell: { openExternal: harness.openExternal } }),
 }));
 
 import { APP_SETTINGS_STORAGE_KEY } from "~/appSettingsStorage";
-import { useHostedWorkspaceStore } from "~/hostedWorkspaceStore";
 import { serverQueryKeys } from "~/lib/serverReactQuery";
 import { HostedWorkspaceComputer } from "./HostedWorkspaceComputer";
 
@@ -84,7 +84,8 @@ describe("HostedWorkspaceComputer", () => {
         },
       },
     });
-    useHostedWorkspaceStore.setState({ open: false, targetUrl: null, currentUrl: null });
+    harness.openExternal.mockReset();
+    harness.openExternal.mockResolvedValue(undefined);
   });
 
   afterEach(async () => {
@@ -141,10 +142,7 @@ describe("HostedWorkspaceComputer", () => {
     });
     await expect.element(page.getByText("PAIR-123", { exact: true })).toBeInTheDocument();
     await page.getByRole("button", { name: "Authorize in workspace" }).click();
-    expect(useHostedWorkspaceStore.getState()).toMatchObject({
-      open: true,
-      targetUrl: "https://workspace.example/pair",
-    });
+    expect(harness.openExternal).toHaveBeenCalledExactlyOnceWith("https://workspace.example/pair");
   });
 
   it("offers pause, resume and disconnect only for a paired computer", async () => {

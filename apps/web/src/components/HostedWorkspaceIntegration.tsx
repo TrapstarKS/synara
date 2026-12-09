@@ -4,7 +4,6 @@ import { normalizeHostedWorkspaceOrigin } from "@synara/shared/hostedWorkspace";
 
 import { useAppSettings } from "~/appSettings";
 import { toastManager } from "~/components/ui/toast";
-import { useHostedWorkspaceStore } from "~/hostedWorkspaceStore";
 import { useTranslation } from "~/i18n";
 import { normalizeHostedWorkspaceUrl } from "~/lib/hostedWorkspaceUrl";
 
@@ -31,7 +30,8 @@ export function HostedWorkspaceIntegration() {
       const target = normalizeHostedWorkspaceUrl(url);
       const saved = normalizeHostedWorkspaceUrl(settings.hostedWorkspaceUrl);
       if (!target || !saved || new URL(target).origin !== new URL(saved).origin) return false;
-      useHostedWorkspaceStore.getState().show(target);
+      // The native Bots screen replaced the embedded workspace (BOT-69): deep links and
+      // notifications of the saved workspace land there instead of a webview.
       void navigate({ to: "/bots" });
       return true;
     },
