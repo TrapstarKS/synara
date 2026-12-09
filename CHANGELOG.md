@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [1.0.54] — 2026-12-09
+
+- **Hub tools for coordinators**: a hub coordinator can create and edit hubs directly and message or read another hub's coordinator. Guards: an agent's goal and instructions go to `agent/goal.md` and `agent/instructions.md` (never the owner's), workers stay within the author's runtime and environment, links stay inside the author's projects, at most 3 new hubs per agent a day, and audit rows name the agent, not the owner. See [Hubs](docs/hubs.md).
+- **Hub tools for bots**: with `hubs:read` / `hubs:write` (Settings › Integrations › Advanced permissions) and a **Hubs** grant on the bot link, a bound bot can list, read, create and edit hubs and send a message to a hub coordinator. Bot changes never run as the owner and respect the binding's runtime and environment ceilings. The tool policy moves to version 6, so a saved agentes.chat connection is reapplied. See [External MCP](docs/external-mcp.md).
+- **External MCP scope**: a bound bot's capabilities and runtime ceilings now apply per project binding instead of the union of all its bindings, and `synara_read_task` no longer returns worktree paths or branches.
+- **Hub fixes**: a new hub with an existing name gets a free folder and name (`-2`, `-3`…); a hub created from an accepted proposal gets its folder; replaying a proposal returns the same proposal; moving a work item that already started says why; the owner's steered messages are attached to Hub work by default; the hub context packet is closed before the user's message.
+- **Claude**: auto-compact defaults and keepalive follow settings changes without a server restart; untouched Claude Auto default slots follow the account's current haiku/sonnet models; a model switch that changes the effective auto-compact window restarts the session instead of refusing the message.
+
 ## [1.0.53] — 2026-12-09
 
 - **Decisions from bots**: on a Human resolver with Bound bots on, Settings › Decisions now has **Card thread for bot decisions**: per granted project, the thread where you answer a bound bot's decision. The card names the bot that asked, your answer settles it without queuing anything to that thread's agent, and it is forwarded to agentes.chat like an agent's decision. Without a card thread, `onTimeout` settles it as before. See [Decisions](docs/decisions.md#bots).
