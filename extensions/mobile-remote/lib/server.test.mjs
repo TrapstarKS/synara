@@ -738,3 +738,170 @@ test(
     assert.equal(state.tombstones[0].bridgeToken, peer.bridgeToken, "retried once it is back");
   },
 );
+
+
+test("threads endpoint aggregates peers", { timeout: 20_000 }, async (t) => {
+  const directory = createPrivateFixtureDirectory("synara-mobile-threads-");
+  const peerToken = "peer-device-fixture";
+  const peerRequests = [];
+  const peerServer = http.createServer((req, res) => {
+    peerRequests.push({ url: req.url, cookie: req.headers.cookie });
+    if (
+      !req.url.startsWith("/mobile/api/threads") ||
+      req.headers.cookie !== `synara-mobile=${peerToken}`
+    ) {
+      res.writeHead(401).end();
+      return;
+    }
+    res.setHeader("Content-Type", "application/json");
+    res.end(
+      JSON.stringify({
+        threads: [
+          {
+            id: "t-peer",
+            title: "Peer task",
+            projectId: "p-peer",
+            project: "Peer project",
+            state: "running",
+            approval: true,
+            input: false,
+            updatedAt: "2026-12-08T12:00:00.000Z",
+            transcript: "must not be relayed",
+          },
+          { id: 42, updatedAt: "2026-12-08T12:00:00.000Z" },
+        ],
+      }),
+    );
+  });
+  const peerSockets = new WebSocketServer({ noServer: true });
+  peerServer.on("upgrade", (req, socket, head) => {
+    if (req.url !== "/mobile/events" || req.headers.cookie !== `synara-mobile=${peerToken}`)
+      return socket.destroy();
+    peerSockets.handleUpgrade(req, socket, head, () => {});
+  });
+  peerServer.listen(0, "127.0.0.1");
+  await once(peerServer, "listening");
+  const peerOrigin = `http://127.0.0.1:${peerServer.address().port}`;
+  const reservation = http.createServer().listen(0, "127.0.0.1");
+  await once(reservation, "listening");
+  const port = reservation.address().port;
+  await new Promise((r) => reservation.close(r));
+  const token = "phone-device-fixture";
+  const { writeFileSync } = await import("node:fs");
+  const { hash } = await import("./store.mjs");
+  writeFileSync(
+    join(directory, "state.json"),
+    JSON.stringify({
+      version: 1,
+      devices: [
+        {
+          id: "phone",
+          tokenHash: hash(token),
+          name: "Phone",
+          expiresAt: Date.now() + 86400_000,
+          preferences: { completed: true, failed: true, approval: true, input: true },
+        },
+      ],
+      outbox: [],
+      peers: [{ id: "peer-1", name: "Windows fixture", origin: peerOrigin, token: peerToken }],
+      checkpoint: {
+        version: 1,
+        scope: peerOrigin,
+        initialized: true,
+        startedAt: "2026-12-08T00:00:00.000Z",
+        seen: [],
+        threads: ["t-local", "t-archived"].map((id) => ({
+          id,
+          title: "Local task",
+          projectId: "p-local",
+          turn: "turn-1",
+          state: "completed",
+          approval: false,
+          input: false,
+          archived: id === "t-archived",
+          updatedAt: "2026-12-08T13:00:00.000Z",
+        })),
+      },
+    }),
+    { mode: 0o600 },
+  );
+  const origin = "https://mobile.test:8443";
+  const child = spawn(
+    process.execPath,
+    [fileURLToPath(new URL("../server.mjs", import.meta.url))],
+    {
+      env: {
+        ...process.env,
+        SYNARA_MOBILE_HOME: directory,
+        SYNARA_MOBILE_ORIGIN: origin,
+        SYNARA_MOBILE_NAME: "Mac fixture",
+        // The peer fixture refuses the shell socket, so local threads come from the checkpoint.
+        SYNARA_MOBILE_UPSTREAM: peerOrigin,
+        SYNARA_MOBILE_PORT: String(port),
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    },
+  );
+  let output = "";
+  child.stdout.on("data", (data) => (output += data));
+  child.stderr.on("data", (data) => (output += data));
+  t.after(async () => {
+    child.kill("SIGTERM");
+    if (child.exitCode === null) await once(child, "exit");
+    for (const ws of peerSockets.clients) ws.terminate();
+    peerSockets.close();
+    peerServer.closeAllConnections();
+    await new Promise((r) => peerServer.close(r));
+    await rm(directory, { recursive: true, force: true });
+  });
+  const url = `http://127.0.0.1:${port}/mobile/api/threads`;
+  let response;
+  for (let i = 0; i < 400; i++) {
+    if (child.exitCode !== null) assert.fail(output);
+    try {
+      response = await fetch(url, { headers: { Cookie: `synara-mobile=${token}` } });
+      const { threads } = await response.clone().json();
+      if (threads.some((thread) => thread.computerId === "peer-1")) break;
+    } catch {}
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  assert.equal((await fetch(url)).status, 401, "requires an authenticated device");
+  assert.deepEqual((await response.json()).threads, [
+    {
+      id: "t-local",
+      title: "Local task",
+      projectId: "p-local",
+      project: null,
+      state: "completed",
+      approval: false,
+      input: false,
+      updatedAt: "2026-12-08T13:00:00.000Z",
+      computerId: "local",
+      computer: "Mac fixture",
+      url: "/mobile/host/local?to=%2Ft-local",
+    },
+    {
+      id: "t-peer",
+      title: "Peer task",
+      projectId: "p-peer",
+      project: "Peer project",
+      state: "running",
+      approval: true,
+      input: false,
+      updatedAt: "2026-12-08T12:00:00.000Z",
+      computerId: "peer-1",
+      computer: "Windows fixture",
+      url: "/mobile/host/peer-1?to=%2Ft-peer",
+    },
+  ]);
+  const peerCall = peerRequests.find((request) => request.url.startsWith("/mobile/api/threads"));
+  assert.equal(peerCall.url, "/mobile/api/threads?scope=local", "peers answer for themselves only");
+  assert.equal(peerCall.cookie, `synara-mobile=${peerToken}`, "uses the hub's device session");
+  const scoped = await fetch(`${url}?scope=local`, {
+    headers: { Cookie: `synara-mobile=${token}` },
+  });
+  assert.deepEqual(
+    (await scoped.json()).threads.map((thread) => thread.id),
+    ["t-local"],
+  );
+});

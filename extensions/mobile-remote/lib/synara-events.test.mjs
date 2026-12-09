@@ -581,3 +581,31 @@ test("missing Effect Pong terminates a stalled socket", async (t) => {
   t.mock.timers.tick(20000);
   await wait(() => closed);
 });
+
+test("thread list carries project titles and hides archived and subagent threads", async (t) => {
+  const monitor = createShellMonitor({ onEvent: async () => {} });
+  t.after(() => monitor.stop());
+  await monitor.accept({
+    kind: "snapshot",
+    snapshot: {
+      projects: [{ id: "p-1", title: "Synara" }],
+      threads: [
+        thread("completed", { projectId: "p-1" }),
+        thread("running", { id: "thread-old", archivedAt: time }),
+        thread("running", { id: "subagent:x", projectId: "p-1" }),
+      ],
+    },
+  });
+  await monitor.accept(upsert(thread("running", { id: "thread-b", projectId: "p-2" })));
+  await monitor.accept({ kind: "project-upserted", project: { id: "p-2", title: "Docs" } });
+  assert.deepEqual(
+    monitor.threads().map((item) => [item.id, item.project, item.state]),
+    [
+      ["thread-a", "Synara", "completed"],
+      ["thread-b", "Docs", "running"],
+    ],
+  );
+  assert.equal(JSON.stringify(monitor.threads()).includes("PRIVATE PROMPT"), false);
+  await monitor.accept({ kind: "project-removed", projectId: "p-1" });
+  assert.equal(monitor.threads()[0].project, null);
+});
