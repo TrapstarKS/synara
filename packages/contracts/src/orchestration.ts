@@ -73,6 +73,7 @@ export const ORCHESTRATION_WS_METHODS = {
   listProviderDeliveryBlockers: "orchestration.listProviderDeliveryBlockers",
   reconcileProviderDelivery: "orchestration.reconcileProviderDelivery",
   prepareQuitResume: "orchestration.prepareQuitResume",
+  markThreadSeen: "orchestration.markThreadSeen",
   subscribeShell: "orchestration.subscribeShell",
   unsubscribeShell: "orchestration.unsubscribeShell",
   subscribeThread: "orchestration.subscribeThread",
@@ -1483,12 +1484,23 @@ export const OrchestrationShellStreamEvent = Schema.Union([
 ]);
 export type OrchestrationShellStreamEvent = typeof OrchestrationShellStreamEvent.Type;
 
+// Transient "a client read this thread" signal (#294). Never persisted and never
+// sequenced: it is only delivered live to shell subscribers that opted in with
+// `includeThreadSeen`, so older clients never see the new item kind.
+export const OrchestrationThreadSeenSignal = Schema.Struct({
+  kind: Schema.Literal("thread-seen"),
+  threadId: ThreadId,
+  seenAt: IsoDateTime,
+});
+export type OrchestrationThreadSeenSignal = typeof OrchestrationThreadSeenSignal.Type;
+
 export const OrchestrationShellStreamItem = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal("snapshot"),
     snapshot: OrchestrationShellSnapshot,
   }),
   OrchestrationShellStreamEvent,
+  OrchestrationThreadSeenSignal,
 ]);
 export type OrchestrationShellStreamItem = typeof OrchestrationShellStreamItem.Type;
 
@@ -3502,10 +3514,20 @@ export const OrchestrationPrepareQuitResumeResult = Schema.Struct({
 });
 export type OrchestrationPrepareQuitResumeResult = typeof OrchestrationPrepareQuitResumeResult.Type;
 
-export const OrchestrationSubscribeShellInput = Schema.Struct({});
+export const OrchestrationSubscribeShellInput = Schema.Struct({
+  // Opt in to transient `thread-seen` items. Omitted by older clients, whose
+  // decoders do not know that item kind.
+  includeThreadSeen: Schema.optional(Schema.Boolean),
+});
 export type OrchestrationSubscribeShellInput = typeof OrchestrationSubscribeShellInput.Type;
 
 export const OrchestrationUnsubscribeShellInput = Schema.Struct({});
+
+export const OrchestrationMarkThreadSeenInput = Schema.Struct({
+  threadId: ThreadId,
+  seenAt: IsoDateTime,
+});
+export type OrchestrationMarkThreadSeenInput = typeof OrchestrationMarkThreadSeenInput.Type;
 export type OrchestrationUnsubscribeShellInput = typeof OrchestrationUnsubscribeShellInput.Type;
 
 export const OrchestrationSubscribeThreadInput = Schema.Struct({
@@ -3665,6 +3687,10 @@ export const OrchestrationRpcSchemas = {
   prepareQuitResume: {
     input: OrchestrationPrepareQuitResumeInput,
     output: OrchestrationPrepareQuitResumeResult,
+  },
+  markThreadSeen: {
+    input: OrchestrationMarkThreadSeenInput,
+    output: Schema.Void,
   },
   subscribeShell: {
     input: OrchestrationSubscribeShellInput,

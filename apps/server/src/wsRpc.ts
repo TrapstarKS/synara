@@ -11,6 +11,7 @@ import { RemoteAgentResult } from "@synara/contracts";
 import { parseComputerInvocation } from "@synara/shared/computerInvocation";
 import { normalizeHostedWorkspaceOrigin } from "@synara/shared/hostedWorkspace";
 import { superviseHostConnections } from "./hostConnections/supervisor";
+import { threadSeenHub } from "./threadSeenSignal";
 import { remoteConnectionsUnavailableReason } from "./remoteFeaturePolicy";
 import { accountStateDirectory } from "./accountAuth";
 import { REMOTE_NATIVE_UNAVAILABLE } from "@synara/shared/remoteCapabilities";
@@ -2077,7 +2078,9 @@ const makeWsRpcHandlersLayer = () =>
             }),
             "Failed to reconcile provider delivery",
           ),
-        [ORCHESTRATION_WS_METHODS.subscribeShell]: (_, { clientId }) =>
+        [ORCHESTRATION_WS_METHODS.markThreadSeen]: (input, { clientId }) =>
+          threadSeenHub.publish(clientId, input),
+        [ORCHESTRATION_WS_METHODS.subscribeShell]: (input, { clientId }) =>
           streamAdmission.guard(
             clientId,
             { key: "orchestration.shell" },
@@ -2128,6 +2131,10 @@ const makeWsRpcHandlersLayer = () =>
               Stream.flatMap((item) =>
                 Option.isSome(item) ? Stream.succeed(item.value) : Stream.empty,
               ),
+              (shell) =>
+                input.includeThreadSeen === true
+                  ? Stream.merge(shell, threadSeenHub.subscribe(clientId))
+                  : shell,
             ),
           ),
         [ORCHESTRATION_WS_METHODS.unsubscribeShell]: () => Effect.void,

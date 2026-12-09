@@ -1004,6 +1004,8 @@ export function createWsNativeApi(): NativeApi {
         executionRequest(ORCHESTRATION_WS_METHODS.reconcileProviderDelivery, input),
       prepareQuitResume: (input) =>
         executionRequest(ORCHESTRATION_WS_METHODS.prepareQuitResume, input),
+      markThreadSeen: (input) =>
+        transport.request<void>(ORCHESTRATION_WS_METHODS.markThreadSeen, input),
       subscribeShell: () => transport.request<void>(ORCHESTRATION_WS_METHODS.subscribeShell, {}),
       unsubscribeShell: () =>
         transport.request<void>(ORCHESTRATION_WS_METHODS.unsubscribeShell, {}),

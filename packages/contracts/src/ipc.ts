@@ -446,6 +446,7 @@ import type {
   OrchestrationEvent,
   OrchestrationReadModel,
   OrchestrationShellSnapshot,
+  OrchestrationMarkThreadSeenInput,
   OrchestrationShellStreamItem,
   OrchestrationSubscribeThreadInput,
   OrchestrationThreadStreamItem,
@@ -1758,6 +1759,7 @@ export interface NativeApi {
     prepareQuitResume: (
       input: OrchestrationPrepareQuitResumeInput,
     ) => Promise<OrchestrationPrepareQuitResumeResult>;
+    markThreadSeen: (input: OrchestrationMarkThreadSeenInput) => Promise<void>;
     subscribeShell: () => Promise<void>;
     unsubscribeShell: () => Promise<void>;
     subscribeThread: (input: OrchestrationSubscribeThreadInput) => Promise<void>;

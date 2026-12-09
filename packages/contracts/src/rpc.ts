@@ -695,6 +695,12 @@ export const WsOrchestrationPrepareQuitResumeRpc = Rpc.make(
   },
 );
 
+export const WsOrchestrationMarkThreadSeenRpc = Rpc.make(ORCHESTRATION_WS_METHODS.markThreadSeen, {
+  payload: OrchestrationRpcSchemas.markThreadSeen.input,
+  success: OrchestrationRpcSchemas.markThreadSeen.output,
+  error: WsRpcError,
+});
+
 export const WsOrchestrationSubscribeShellRpc = Rpc.make(ORCHESTRATION_WS_METHODS.subscribeShell, {
   payload: OrchestrationRpcSchemas.subscribeShell.input,
   success: OrchestrationShellStreamItem,
@@ -2712,6 +2718,7 @@ const WsOrchestrationFeatureRpcGroup = RpcGroup.make(
   WsOrchestrationListProviderDeliveryBlockersRpc,
   WsOrchestrationReconcileProviderDeliveryRpc,
   WsOrchestrationPrepareQuitResumeRpc,
+  WsOrchestrationMarkThreadSeenRpc,
   WsOrchestrationSubscribeShellRpc,
   WsOrchestrationUnsubscribeShellRpc,
   WsOrchestrationSubscribeThreadRpc,

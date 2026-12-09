@@ -17,6 +17,7 @@ const reloadSafeMethods = new Set<string>([
   ORCHESTRATION_WS_METHODS.getFullThreadDiff,
   ORCHESTRATION_WS_METHODS.replayEvents,
   ORCHESTRATION_WS_METHODS.listProviderDeliveryBlockers,
+  ORCHESTRATION_WS_METHODS.markThreadSeen,
   ORCHESTRATION_WS_METHODS.subscribeShell,
   ORCHESTRATION_WS_METHODS.unsubscribeShell,
   ORCHESTRATION_WS_METHODS.subscribeThread,
