@@ -9,6 +9,7 @@ import { describe, expect, it, vi } from "vitest";
 import { CurrentManagedAttachmentPrincipal } from "./managedAttachmentPrincipal";
 import { CurrentWsSessionRole } from "./wsConnectionSessions";
 import { McpConnectorError } from "./mcpConnectors/Services/McpConnectors";
+import type { ExternalMcpError } from "./externalMcp/Services/ExternalMcpService";
 import {
   readConfiguredHostedWorkspace,
   readHostedBotsForSession,
@@ -197,14 +198,33 @@ function botsHarness(options: { url?: string; connector?: McpConnector } = {}) {
       ...(options.url !== undefined ? { hostedWorkspaceUrl: options.url } : {}),
     }),
   };
-  return { connectors, settings, result };
+  const synaraThreads = {
+    threads: [
+      {
+        threadId: "thread-1",
+        integrationId: "integration-1",
+        integrationName: "Bots",
+        origin: "created" as const,
+        lastActivityAt: "2026-12-09T00:00:00.000Z",
+      },
+    ],
+  };
+  const externalMcp = {
+    listIntegrationThreads: vi.fn(
+      (_input: { limit: number }): Effect.Effect<typeof synaraThreads, ExternalMcpError> =>
+        Effect.succeed(synaraThreads),
+    ),
+  };
+  return { connectors, settings, result, externalMcp, synaraThreads };
 }
 
 const overviewInput: HostedBotsReadInput = { view: "overview", connectorId: "workspace" };
 
 describe("server.readHostedBots guards", () => {
   it("lets a paired device read the configured workspace, keyed by its principal", async () => {
-    const { connectors, settings, result } = botsHarness({ url: "https://workspace.example" });
+    const { connectors, settings, result, externalMcp } = botsHarness({
+      url: "https://workspace.example",
+    });
     const input: HostedBotsReadInput = {
       view: "conversation",
       connectorId: "workspace",
@@ -213,7 +233,7 @@ describe("server.readHostedBots guards", () => {
     };
     expect(
       await Effect.runPromise(
-        pairedDevice(readHostedBotsForSession(input, false, settings, connectors)),
+        pairedDevice(readHostedBotsForSession(input, false, settings, connectors, externalMcp)),
       ),
     ).toEqual(result);
     expect(connectors.readHostedBots).toHaveBeenCalledExactlyOnceWith(input, {
@@ -227,23 +247,23 @@ describe("server.readHostedBots guards", () => {
     ["a connector on another origin", "https://workspace.example", "https://another.example/mcp"],
     ["a connector without /mcp", "https://workspace.example", "https://workspace.example/other"],
   ])("refuses a paired device for %s", async (_label, url, connectorUrl) => {
-    const { connectors, settings } = botsHarness({
+    const { connectors, settings, externalMcp } = botsHarness({
       url,
       connector: { ...workspaceConnector, url: connectorUrl },
     });
     const error = await Effect.runPromise(
-      pairedDevice(readHostedBotsForSession(overviewInput, false, settings, connectors)).pipe(
-        Effect.flip,
-      ),
+      pairedDevice(
+        readHostedBotsForSession(overviewInput, false, settings, connectors, externalMcp),
+      ).pipe(Effect.flip),
     );
     expect(error.message).toBe("Workspace access is unavailable.");
     expect(connectors.readHostedBots).not.toHaveBeenCalled();
   });
 
   it("refuses an ordinary non-owner session", async () => {
-    const { connectors, settings } = botsHarness({ url: "https://workspace.example" });
+    const { connectors, settings, externalMcp } = botsHarness({ url: "https://workspace.example" });
     const error = await Effect.runPromise(
-      readHostedBotsForSession(overviewInput, false, settings, connectors).pipe(
+      readHostedBotsForSession(overviewInput, false, settings, connectors, externalMcp).pipe(
         Effect.provideService(CurrentManagedAttachmentPrincipal, {
           ownerKind: "session" as const,
           ownerId: "ordinary-session",
@@ -256,25 +276,27 @@ describe("server.readHostedBots guards", () => {
   });
 
   it.each([false, true])("refuses an unknown or write view (owner: %s)", async (isOwner) => {
-    const { connectors, settings } = botsHarness({ url: "https://workspace.example" });
+    const { connectors, settings, externalMcp } = botsHarness({ url: "https://workspace.example" });
     const input = {
       view: "sendToAgent",
       connectorId: "workspace",
     } as unknown as HostedBotsReadInput;
     await Effect.runPromise(
-      pairedDevice(readHostedBotsForSession(input, isOwner, settings, connectors)).pipe(
-        Effect.flip,
-      ),
+      pairedDevice(
+        readHostedBotsForSession(input, isOwner, settings, connectors, externalMcp),
+      ).pipe(Effect.flip),
     );
     expect(connectors.list).not.toHaveBeenCalled();
     expect(connectors.readHostedBots).not.toHaveBeenCalled();
   });
 
   it("lets the owner read any named connector without the shared configuration", async () => {
-    const { connectors, settings, result } = botsHarness();
+    const { connectors, settings, result, externalMcp } = botsHarness();
     const input: HostedBotsReadInput = { view: "wikiList", connectorId: "other-workspace" };
     expect(
-      await Effect.runPromise(readHostedBotsForSession(input, true, settings, connectors)),
+      await Effect.runPromise(
+        readHostedBotsForSession(input, true, settings, connectors, externalMcp),
+      ),
     ).toEqual(result);
     expect(connectors.list).not.toHaveBeenCalled();
     expect(connectors.readHostedBots).toHaveBeenCalledExactlyOnceWith(input, {
@@ -286,29 +308,87 @@ describe("server.readHostedBots guards", () => {
   it.each([false, true])(
     "never exposes the connector URL or token in errors (owner: %s)",
     async (isOwner) => {
-      const { connectors, settings } = botsHarness({ url: "https://workspace.example" });
+      const { connectors, settings, externalMcp } = botsHarness({
+        url: "https://workspace.example",
+      });
       connectors.readHostedBots.mockImplementation(() =>
         Effect.fail(
           new McpConnectorError({ message: "https://workspace.example/mcp?token=private" }),
         ),
       );
       const error = await Effect.runPromise(
-        pairedDevice(readHostedBotsForSession(overviewInput, isOwner, settings, connectors)).pipe(
-          Effect.flip,
-        ),
+        pairedDevice(
+          readHostedBotsForSession(overviewInput, isOwner, settings, connectors, externalMcp),
+        ).pipe(Effect.flip),
       );
       expect(error.message).not.toContain("workspace.example");
       expect(error.message).not.toContain("private");
     },
   );
 
+  const synaraThreadsInput: HostedBotsReadInput = {
+    view: "synaraThreads",
+    connectorId: "workspace",
+  };
+
+  it.each([false, true])(
+    "serves integration threads from Synara, not the connector (owner: %s)",
+    async (isOwner) => {
+      const { connectors, settings, externalMcp, synaraThreads } = botsHarness({
+        url: "https://workspace.example",
+      });
+      expect(
+        await Effect.runPromise(
+          pairedDevice(
+            readHostedBotsForSession(
+              synaraThreadsInput,
+              isOwner,
+              settings,
+              connectors,
+              externalMcp,
+            ),
+          ),
+        ),
+      ).toEqual({ view: "synaraThreads", data: synaraThreads });
+      expect(externalMcp.listIntegrationThreads).toHaveBeenCalledExactlyOnceWith({ limit: 50 });
+      expect(connectors.readHostedBots).not.toHaveBeenCalled();
+    },
+  );
+
+  it("refuses integration threads to a paired device on a divergent origin", async () => {
+    const { connectors, settings, externalMcp } = botsHarness({ url: "https://another.example" });
+    const error = await Effect.runPromise(
+      pairedDevice(
+        readHostedBotsForSession(synaraThreadsInput, false, settings, connectors, externalMcp),
+      ).pipe(Effect.flip),
+    );
+    expect(error.message).toBe("Workspace access is unavailable.");
+    expect(externalMcp.listIntegrationThreads).not.toHaveBeenCalled();
+  });
+
+  it("refuses integration threads to an ordinary non-owner session", async () => {
+    const { connectors, settings, externalMcp } = botsHarness({ url: "https://workspace.example" });
+    await Effect.runPromise(
+      readHostedBotsForSession(synaraThreadsInput, false, settings, connectors, externalMcp).pipe(
+        Effect.provideService(CurrentManagedAttachmentPrincipal, {
+          ownerKind: "session" as const,
+          ownerId: "ordinary-session",
+        }),
+        Effect.flip,
+      ),
+    );
+    expect(externalMcp.listIntegrationThreads).not.toHaveBeenCalled();
+  });
+
   it("reports an owner read timeout as retryable", async () => {
-    const { connectors, settings } = botsHarness();
+    const { connectors, settings, externalMcp } = botsHarness();
     connectors.readHostedBots.mockImplementation(() =>
       Effect.fail(new McpConnectorError({ message: "slow", code: "hosted_read_timeout" })),
     );
     const error = await Effect.runPromise(
-      readHostedBotsForSession(overviewInput, true, settings, connectors).pipe(Effect.flip),
+      readHostedBotsForSession(overviewInput, true, settings, connectors, externalMcp).pipe(
+        Effect.flip,
+      ),
     );
     expect(error).toMatchObject({ code: "hosted_read_timeout", retryable: true });
   });

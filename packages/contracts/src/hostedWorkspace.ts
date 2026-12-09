@@ -137,6 +137,26 @@ export const HostedBotsWikiPage = strict({
 });
 export type HostedBotsWikiPage = typeof HostedBotsWikiPage.Type;
 
+/**
+ * One Synara thread an external MCP integration created (`synara_create_task`) or
+ * continued (`synara_send_message`), aggregated from the gateway's own records and
+ * limited to the integration's project grant (BOT-63). Ids only: the client renders
+ * the row from its own thread state, so no thread text crosses this boundary.
+ */
+export const HostedBotsSynaraThread = strict({
+  threadId: Id,
+  integrationId: Id,
+  integrationName: BotsText,
+  origin: Schema.Literals(["created", "continued"]),
+  lastActivityAt: Schema.String.check(Schema.isMaxLength(64)),
+});
+export type HostedBotsSynaraThread = typeof HostedBotsSynaraThread.Type;
+
+export const HostedBotsSynaraThreads = strict({
+  threads: boundedList(HostedBotsSynaraThread),
+});
+export type HostedBotsSynaraThreads = typeof HostedBotsSynaraThreads.Type;
+
 export const HostedBotsOverviewReadInput = strict({
   view: Schema.Literal("overview"),
   connectorId: Id,
@@ -157,11 +177,27 @@ export const HostedBotsWikiPageReadInput = strict({
   pageId: Id,
 });
 
+/** Synara threads created or continued by external integrations; served by Synara itself. */
+export const HostedBotsSynaraThreadsReadInput = strict({
+  view: Schema.Literal("synaraThreads"),
+  connectorId: Id,
+});
+
+/** Views read from the hosted workspace connector (cached per principal). */
+export const HostedBotsConnectorReadInput = Schema.Union([
+  HostedBotsOverviewReadInput,
+  HostedBotsConversationReadInput,
+  HostedBotsWikiListReadInput,
+  HostedBotsWikiPageReadInput,
+]);
+export type HostedBotsConnectorReadInput = typeof HostedBotsConnectorReadInput.Type;
+
 export const HostedBotsReadInput = Schema.Union([
   HostedBotsOverviewReadInput,
   HostedBotsConversationReadInput,
   HostedBotsWikiListReadInput,
   HostedBotsWikiPageReadInput,
+  HostedBotsSynaraThreadsReadInput,
 ]);
 export type HostedBotsReadInput = typeof HostedBotsReadInput.Type;
 
@@ -171,5 +207,6 @@ export const HostedBotsReadResult = Schema.Union([
   strict({ view: Schema.Literal("conversation"), data: HostedBotsConversationPage }),
   strict({ view: Schema.Literal("wikiList"), data: HostedBotsWikiList }),
   strict({ view: Schema.Literal("wikiPage"), data: HostedBotsWikiPage }),
+  strict({ view: Schema.Literal("synaraThreads"), data: HostedBotsSynaraThreads }),
 ]);
 export type HostedBotsReadResult = typeof HostedBotsReadResult.Type;

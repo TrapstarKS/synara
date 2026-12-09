@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import {
   AutomationCreateInput,
@@ -24,6 +24,7 @@ import {
 import { Effect, Option, Schema } from "effect";
 import { redactDiagnosticText } from "@synara/shared/diagnosticsRedaction";
 import { externalMcpMessageWaitCall } from "./waitForTask";
+import { externalSendDigest } from "./sendCommandId";
 import {
   decodeExternalCursor,
   encodeExternalCursor,
@@ -434,9 +435,10 @@ export function makeExternalControlTools(
                 "Durable thread delivery is unavailable.",
               ),
             );
-          const digest = createHash("sha256")
-            .update(`${context.client.integration.integrationId}\0${input.requestId}`)
-            .digest("hex");
+          const digest = externalSendDigest(
+            context.client.integration.integrationId,
+            input.requestId,
+          );
           const commandId = CommandId.makeUnsafe(`external:${digest}:send`);
           const receipt = yield* deps.receipts.getByCommandId({ commandId });
           const command: OrchestrationCommand = {

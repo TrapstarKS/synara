@@ -17,6 +17,7 @@ import { HostedBotsProjectLinks } from "./HostedBotsProjectLinks";
 import { HostedBotsDestinations } from "./HostedBotsDestinations";
 import { HostedBotsConversation } from "./HostedBotsConversation";
 import { HostedBotsKnowledge } from "./HostedBotsKnowledge";
+import { HostedBotsSynaraThreads } from "./HostedBotsSynaraThreads";
 import { useHostedBotsConnector } from "./useHostedBotsConnector";
 import { useHostedBotsSelectedAgent } from "./useHostedBotsSelectedAgent";
 
@@ -120,13 +121,13 @@ function HostedBotsLoading() {
   );
 }
 
-/** Slots for the board (BOT-58), agents and channels (BOT-59) and detail (BOT-60). */
+/** Slots for the board (BOT-58), agents and channels (BOT-59), Synara threads (BOT-63) and detail (BOT-60). */
 function HostedBotsLayout({
-  connectorId,
   overview,
+  connectorId,
 }: {
-  connectorId: string;
   overview: HostedBotsOverview;
+  connectorId: string;
 }) {
   const { t } = useTranslation();
   const [selectedAgentId, selectAgent] = useHostedBotsSelectedAgent();
@@ -149,6 +150,13 @@ function HostedBotsLayout({
       </HostedBotsSlot>
       <HostedBotsSlot slot="channels" title={t("bots:hostedChannels")}>
         <HostedBotsChannels channels={overview.channels} />
+      </HostedBotsSlot>
+      <HostedBotsSlot
+        slot="synara-threads"
+        title={t("bots:hostedSynaraThreads")}
+        className="lg:col-span-3"
+      >
+        <HostedBotsSynaraThreads connectorId={connectorId} />
       </HostedBotsSlot>
       {selectedAgent ? (
         <HostedBotsAgentDetail

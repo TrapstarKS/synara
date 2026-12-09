@@ -259,7 +259,11 @@ import { UsageAnalyticsQuery } from "./usageAnalyticsStats";
 import { ThreadSearchQuery } from "./threadSearch";
 import { redactSensitiveProcessArgs } from "./processArgumentRedaction";
 import { ServerEnvironment } from "./environment/Services/ServerEnvironment";
-import { ExternalMcpError, ExternalMcpService } from "./externalMcp/Services/ExternalMcpService";
+import {
+  ExternalMcpError,
+  ExternalMcpService,
+  type ExternalMcpServiceShape,
+} from "./externalMcp/Services/ExternalMcpService";
 import {
   McpConnectorError,
   type McpConnectorsShape,
@@ -463,7 +467,11 @@ const HOSTED_BOTS_READ_VIEWS: ReadonlySet<string> = new Set([
   "conversation",
   "wikiList",
   "wikiPage",
+  "synaraThreads",
 ]);
+
+/** Upper bound for the Bots screen's "Synara threads" list (BOT-63). */
+export const HOSTED_BOTS_SYNARA_THREADS_LIMIT = 50;
 
 /** Fixed owner-facing messages; connector URLs and tokens never reach the client. */
 function hostedBotsReadError(cause: unknown): WsRpcError {
@@ -491,6 +499,7 @@ export function readHostedBotsForSession(
   isOwner: boolean,
   settings: Pick<ServerSettingsShape, "getSettings">,
   connectors: Pick<McpConnectorsShape, "enabled" | "list" | "readHostedBots">,
+  externalMcp: Pick<ExternalMcpServiceShape, "listIntegrationThreads">,
 ): Effect.Effect<HostedBotsReadResult, WsRpcError> {
   return Effect.gen(function* () {
     if (!HOSTED_BOTS_READ_VIEWS.has(input.view)) {
@@ -499,6 +508,21 @@ export function readHostedBotsForSession(
           ? new WsRpcError({ message: "This workspace view is not available.", retryable: false })
           : hostedWorkspaceUnavailable(),
       );
+    }
+    if (input.view === "synaraThreads") {
+      // Synara's own records, not a connector read; a remote device still has to
+      // name the configured workspace connector before it sees them.
+      if (!isOwner) {
+        yield* requireConfiguredHostedConnector(input.connectorId, settings, connectors);
+      }
+      const data = yield* externalMcp
+        .listIntegrationThreads({ limit: HOSTED_BOTS_SYNARA_THREADS_LIMIT })
+        .pipe(
+          Effect.mapError((cause) =>
+            isOwner ? hostedBotsReadError(cause) : hostedWorkspaceUnavailable(),
+          ),
+        );
+      return { view: "synaraThreads", data };
     }
     if (isOwner) {
       const principal = yield* CurrentManagedAttachmentPrincipal;
@@ -3222,7 +3246,13 @@ const makeWsRpcHandlersLayer = () =>
                 ),
               ),
               Effect.flatMap((isOwner) =>
-                readHostedBotsForSession(input, isOwner, serverSettings, mcpConnectors),
+                readHostedBotsForSession(
+                  input,
+                  isOwner,
+                  serverSettings,
+                  mcpConnectors,
+                  externalMcp,
+                ),
               ),
             ),
             "Failed to read workspace",

@@ -957,6 +957,7 @@ const WebSocketRequestBody = Schema.Union([
     tagRequestBody(WS_METHODS.serverReadHostedBots, HostedBotsReadInput.members[1]),
     tagRequestBody(WS_METHODS.serverReadHostedBots, HostedBotsReadInput.members[2]),
     tagRequestBody(WS_METHODS.serverReadHostedBots, HostedBotsReadInput.members[3]),
+    tagRequestBody(WS_METHODS.serverReadHostedBots, HostedBotsReadInput.members[4]),
   ]),
   tagRequestBody(WS_METHODS.serverGetMcpConnectorSetup, Schema.Struct({})),
   tagRequestBody(WS_METHODS.serverListWorktrees, Schema.Struct({})),

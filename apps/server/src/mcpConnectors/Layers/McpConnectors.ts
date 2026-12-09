@@ -7,7 +7,7 @@
  *
  * @module mcpConnectors/Layers/McpConnectors
  */
-import type { HostedBotsReadInput, HostedBotsReadResult } from "@synara/contracts";
+import type { HostedBotsConnectorReadInput, HostedBotsReadResult } from "@synara/contracts";
 import { MCP_CONNECTORS_BETA_FEATURE } from "@synara/shared/betaFeatures";
 import { Effect, Layer } from "effect";
 
@@ -42,7 +42,7 @@ const toConnectorError = (fallback: string) => (cause: unknown) =>
   });
 
 /** Cache key arguments for one hosted Bots view (scope, page cursor, ids). */
-const hostedBotsCacheArgs = (input: HostedBotsReadInput) => {
+const hostedBotsCacheArgs = (input: HostedBotsConnectorReadInput) => {
   switch (input.view) {
     case "conversation":
       return { conversationId: input.conversationId, before: input.before ?? null };
@@ -98,7 +98,9 @@ export const makeMcpConnectors = (options: { readonly enabled?: boolean } = {}) 
 
     // Several tabs and paired clients share hosted reads; the principal is in the key.
     const hostedBotsCache = new HostedBotsCache();
-    const loadHostedBots = async (input: HostedBotsReadInput): Promise<HostedBotsReadResult> => {
+    const loadHostedBots = async (
+      input: HostedBotsConnectorReadInput,
+    ): Promise<HostedBotsReadResult> => {
       switch (input.view) {
         case "overview":
           return {

@@ -8,6 +8,7 @@ import type {
   ExternalMcpPairResult,
   ExternalMcpRefreshPairingInput,
   ExternalMcpUpsertBotBindingInput,
+  HostedBotsSynaraThreads,
 } from "@synara/contracts";
 import { Data, ServiceMap } from "effect";
 import type { Effect } from "effect";
@@ -62,6 +63,11 @@ export interface ExternalMcpServiceShape {
     ReadonlyArray<{ readonly id: string; readonly title: string }>,
     ExternalMcpError
   >;
+  // Owner read model for the Bots screen (BOT-63): live threads active integrations
+  // created or continued, each limited to its integration's current project grant.
+  readonly listIntegrationThreads: (input: {
+    readonly limit: number;
+  }) => Effect.Effect<HostedBotsSynaraThreads, ExternalMcpError>;
   readonly revokeIntegration: (integrationId: string) => Effect.Effect<boolean, ExternalMcpError>;
   readonly refreshPairing: (
     input: ExternalMcpRefreshPairingInput,
