@@ -16,7 +16,7 @@ import type { OrchestrationEngineShape } from "../orchestration/Services/Orchest
 import type { ProjectionSnapshotQueryShape } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { makeThreadAwaitGuard, THREAD_AWAIT_DEFERRED } from "../orchestration/threadAwaitGuard.ts";
 import type { ProjectionTurnRepositoryShape } from "../persistence/Services/ProjectionTurns.ts";
-import { makeAwaitRepository, type GatewayWaitRow } from "./awaitRepository.ts";
+import { makeAwaitRepository, waitPrecondition, type GatewayWaitRow } from "./awaitRepository.ts";
 import type { CompletionRepository } from "./completionRepository.ts";
 import { canonicalJson, gatewayIsoNow, stableGatewayDigest } from "./creationUtils.ts";
 import {
@@ -115,13 +115,6 @@ export const awaitTargetsReady = (
   untilAny
     ? targets.some((target) => target.result !== null)
     : targets.every((target) => target.result !== null);
-
-const preconditionFor = (row: GatewayWaitRow) => ({
-  waitId: row.waitId,
-  sourceTurnId: TurnId.makeUnsafe(row.callerTurnId),
-  registeredSequence: row.registeredSequence,
-  ...(row.anchorTurnId ? { anchorTurnId: TurnId.makeUnsafe(row.anchorTurnId) } : {}),
-});
 
 export const makeAwaitRegistration = (input: {
   readonly snapshotQuery: ProjectionSnapshotQueryShape;
@@ -457,7 +450,7 @@ export const makeAwaitThreads = (input: {
         const messageId = MessageId.makeUnsafe(`${row.waitId}:message`);
         const check = yield* guard.check({
           threadId,
-          precondition: preconditionFor(row),
+          precondition: waitPrecondition(row),
           ...(row.dispatchJson === null ? {} : { messageId }),
           stage: "admission",
         });
@@ -512,7 +505,7 @@ export const makeAwaitThreads = (input: {
           const auto = awaitIsAuto(row.requestJson);
           const userWroteAfter = (yield* guard.userWroteAfter(
             threadId,
-            preconditionFor(row),
+            waitPrecondition(row),
             messageId,
           ))
             ? [USER_WROTE_AFTER_NOTICE]
@@ -581,7 +574,7 @@ export const makeAwaitThreads = (input: {
             dispatchOrigin: "agent",
             runtimeMode: caller.runtimeMode,
             interactionMode: caller.interactionMode,
-            awaitPrecondition: preconditionFor(row),
+            awaitPrecondition: waitPrecondition(row),
             createdAt: gatewayIsoNow(),
           } satisfies typeof ThreadTurnStartCommand.Type;
           const prepared = yield* input.coordination?.prepareFinalDispatch
@@ -594,7 +587,11 @@ export const makeAwaitThreads = (input: {
         const command = yield* Schema.decodeUnknownEffect(
           Schema.fromJsonString(ThreadTurnStartCommand),
         )(row.dispatchJson);
-        yield* input.orchestrationEngine.dispatch(command);
+        // The frozen command keeps the anchor it was built with; a later re-anchor must reach the decider.
+        yield* input.orchestrationEngine.dispatch({
+          ...command,
+          awaitPrecondition: waitPrecondition(row),
+        });
         yield* repository.settle(row.waitId, "dispatched", gatewayIsoNow());
       }).pipe(
         Effect.catch((error) =>

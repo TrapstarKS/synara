@@ -189,7 +189,9 @@ it("accepts a saved wait re-anchored on a later completed turn", async () => {
     );
   expect(await decideWait()).toMatchObject({
     _tag: "Failure",
-    failure: { detail: "The requesting turn did not finish or was superseded." },
+    failure: {
+      detail: `${THREAD_AWAIT_DEFERRED} The requesting turn did not finish or was superseded.`,
+    },
   });
   expect(await decideWait(laterTurnId)).toMatchObject({ _tag: "Success" });
 });

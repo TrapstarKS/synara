@@ -2549,6 +2549,9 @@ const decideCommand = Effect.fn("decideOrchestrationCommand")(function* ({
             detail: `${THREAD_AWAIT_DEFERRED} The requesting thread is still busy.`,
           });
         }
+        // RC4: only the structural checks above are final. A turn mismatch is transient: the
+        // engine's wait guard already ran and owns cancellation (Stop, rollback, archive), and a
+        // newer completed turn re-anchors the wait, so the next delivery retries.
         if (
           targetThread.latestTurn?.turnId !==
             (command.awaitPrecondition.anchorTurnId ?? command.awaitPrecondition.sourceTurnId) ||
@@ -2556,7 +2559,7 @@ const decideCommand = Effect.fn("decideOrchestrationCommand")(function* ({
         ) {
           return yield* new OrchestrationCommandInvariantError({
             commandType: command.type,
-            detail: "The requesting turn did not finish or was superseded.",
+            detail: `${THREAD_AWAIT_DEFERRED} The requesting turn did not finish or was superseded.`,
           });
         }
       }
