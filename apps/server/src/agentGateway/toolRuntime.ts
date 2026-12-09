@@ -1,4 +1,8 @@
-import type { ProviderKind, RemoteAgentCallerPolicy } from "@synara/contracts";
+import type {
+  OrchestrationThreadShell,
+  ProviderKind,
+  RemoteAgentCallerPolicy,
+} from "@synara/contracts";
 import type { Effect } from "effect";
 
 import type { AgentGatewayTargetError } from "./targetResolver.ts";
@@ -81,6 +85,12 @@ export interface ToolEntry {
   readonly discoveryOnly?: boolean;
   /** Providers that neither see this tool in `tools/list` nor may call it. */
   readonly hiddenFrom?: ReadonlySet<ProviderKind>;
+  /**
+   * Per-caller `tools/list` filter read from the caller's thread when the
+   * catalog is served. Listing only: the handler must still refuse a caller
+   * that does not qualify, since a model can call a tool by name.
+   */
+  readonly listedFor?: (thread: OrchestrationThreadShell, provider: ProviderKind) => boolean;
 }
 
 export interface McpToolEntry<Context, Capability extends string> {

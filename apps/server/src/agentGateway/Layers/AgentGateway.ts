@@ -124,6 +124,7 @@ import { makeThreadCoordination } from "../threadCoordination.ts";
 import { recoverInterruptedAgentGatewayOperations } from "../startupRecovery.ts";
 import { appendThreadCreationRecap, makeCreateThreadsHandler } from "../creationCoordinator.ts";
 import { makeHubWorkGateway } from "../hubWorkGateway";
+import { makeOrchestraDelegateTool } from "../orchestraDelegateTool.ts";
 import { OrchestrationCommandReceiptRepository } from "../../persistence/Services/OrchestrationCommandReceipts";
 import { QueuedTurnPromotionRepository } from "../../persistence/Services/QueuedTurnPromotions";
 import { HubWorkRepository } from "../../persistence/Services/HubWorkRepository";
@@ -2196,6 +2197,11 @@ export const makeAgentGateway = Effect.gen(function* () {
     ...usageTools,
     createThreads,
     createThread,
+    makeOrchestraDelegateTool({
+      requireThreadShell,
+      createThreads: runCreateThreads,
+      prepareWait: awaitRegistration.prepareRegistration,
+    }),
     awaitThreads.tool,
     ...coordinatorQuestions.tools,
     sendMessage,
