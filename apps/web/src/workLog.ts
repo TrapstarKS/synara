@@ -1498,12 +1498,13 @@ function shouldKeepActivityForWorkLog(
 
   // Coordinator monitor rows are posted server-side with no turn id; a
   // coordinator conversation is all turns, so the turn filter would hide every
-  // settle/stuck/roll-up pill.
+  // settle/stuck/roll-up pill or Hub queue start row.
   if (
     activity.kind === "synara.worker.settled" ||
     activity.kind === "synara.worker.stuck" ||
     activity.kind === "synara.worker.needs-you" ||
-    activity.kind === "synara.workers.settled"
+    activity.kind === "synara.workers.settled" ||
+    activity.kind === "synara.hub.work-started"
   ) {
     return true;
   }

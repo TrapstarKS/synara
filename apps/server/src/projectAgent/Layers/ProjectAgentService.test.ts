@@ -4351,6 +4351,72 @@ it.effect("rolls up one created worker only after its unstarted Hub peers fail o
   }).pipe(Effect.provide(harness.layer));
 });
 
+it.effect("a queued Hub task start records one coordinator inbox wake per work item", () => {
+  const harness = makeTestLayer();
+  return Effect.gen(function* () {
+    const service = yield* ProjectAgentService;
+    const repository = yield* ProjectAgentRepository;
+    const workRepository = yield* HubWorkRepository;
+    const overview = yield* configureTestGroup(service, "req-hub-start-setup");
+    const coordinatorThreadId = overview.config!.coordinatorThreadId;
+    yield* workRepository.submit({
+      projectId: groupId,
+      requestId: "start-request",
+      scopeKey: "start-scope",
+      fingerprint: "start-plan",
+      records: [
+        {
+          id: "hub-start-b",
+          projectId: groupId,
+          targetProjectId: groupId,
+          sourceThreadId: coordinatorThreadId,
+          sourceMessageId: null,
+          title: "Beta",
+          workerThreadId: null,
+          state: "starting",
+          queueReason: null,
+          resultSummary: null,
+          progress: null,
+          requestId: "start-request",
+          scopeKey: "start-scope",
+          fingerprint: "start-plan",
+          taskIndex: 0,
+          creationSpec: { prompt: "Beta", target: modelSelection },
+          sourceMessages: [],
+          slotHeld: true,
+          admittedAt: now,
+          admissionCommandId: null,
+          admissionMessageId: null,
+          admissionPreviousState: null,
+          admissionPreviousSlotHeld: false,
+          revision: 0,
+          createdAt: now,
+          updatedAt: now,
+        },
+      ],
+    });
+    harness.dispatched.length = 0;
+    harness.runNowCalls.length = 0;
+    yield* service.notifyQueuedWorkStarted!({ projectId: groupId, workItemId: "hub-start-b" });
+    yield* service.notifyQueuedWorkStarted!({ projectId: groupId, workItemId: "hub-start-b" });
+    const rows = (yield* repository.listInboxAfter({ projectId: groupId, limit: 50 })).filter(
+      (row) => row.eventType === "hub.work-started",
+    );
+    assert.deepEqual(
+      rows.map((row) => [row.sourceEventId, row.eligibleWake, row.sourceThreadId]),
+      [["hub-work-started:hub-start-b", true, coordinatorThreadId]],
+    );
+    const started = activityRows(harness, "synara.hub.work-started");
+    assert.equal(started.length, 1);
+    const row = started[0]!;
+    if (row.type === "thread.activity.append") {
+      assert.equal(row.threadId, coordinatorThreadId);
+      assert.equal(row.activity.summary, "▶ Beta started: a Hub worker slot freed up");
+    }
+    assert.deepEqual(harness.runNowCalls, ["automation-1"]);
+  }).pipe(Effect.provide(harness.layer));
+});
+
 it.effect("flags quiet and overdue workers once per episode", () => {
   const harness = makeTestLayer();
   return Effect.gen(function* () {

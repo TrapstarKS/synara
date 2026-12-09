@@ -68,6 +68,12 @@ export interface ProjectAgentServiceShape {
     readonly projectId: ProjectId;
     readonly workItemId: string;
   }) => Effect.Effect<void, ProjectAgentServiceError>;
+  /** A queued Hub task took a freed worker slot: records one coordinator inbox
+   * event per work item (deduplicated by its id) and wakes the coordinator. */
+  readonly notifyQueuedWorkStarted?: (input: {
+    readonly projectId: ProjectId;
+    readonly workItemId: string;
+  }) => Effect.Effect<void, ProjectAgentServiceError>;
   readonly getOverview: (
     input: ProjectAgentGetOverviewInput,
     principal: ProjectAgentPrincipal,

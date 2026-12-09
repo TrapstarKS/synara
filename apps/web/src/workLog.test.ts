@@ -2641,6 +2641,24 @@ describe("deriveWorkLogEntries", () => {
     });
   });
 
+  it("keeps the Hub queued-start row outside the visible turns", () => {
+    const entries = deriveWorkLogEntries(
+      [
+        makeActivity({
+          id: "hub-work-started",
+          createdAt: "2026-02-23T00:00:08.000Z",
+          kind: "synara.hub.work-started",
+          summary: "▶ Ship docs started: a Hub worker slot freed up",
+          tone: "info",
+          payload: { source: "worker_monitor", eventType: "hub.work-started" },
+        }),
+      ],
+      TurnId.makeUnsafe("turn-1"),
+      { visibleTurnIds: new Set(["turn-other"]) },
+    );
+    expect(entries.map((entry) => entry.id)).toEqual(["hub-work-started"]);
+  });
+
   it("omits checkpoint captured and passive rate-limit refresh entries", () => {
     const entries = deriveWorkLogEntries(
       [

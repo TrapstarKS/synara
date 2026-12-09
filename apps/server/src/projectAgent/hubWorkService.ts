@@ -42,7 +42,10 @@ type HubWorkDependencies = {
   readonly repository: HubWorkRepositoryShape;
   readonly projectAgentService: Pick<
     ProjectAgentServiceShape,
-    "resolvePrincipalForThread" | "assertCallerMayCreateThreadInProject" | "notifyWorkItemChanged"
+    | "resolvePrincipalForThread"
+    | "assertCallerMayCreateThreadInProject"
+    | "notifyWorkItemChanged"
+    | "notifyQueuedWorkStarted"
   >;
   readonly projectAgentRepository: ProjectAgentRepositoryShape;
   readonly messages?: Pick<ProjectionThreadMessageRepositoryShape, "getByThreadAndMessageId">;
@@ -165,6 +168,35 @@ export function makeHubWorkService(dependencies: HubWorkDependencies): HubWorkSe
       Effect.catch((error) =>
         Effect.logWarning("Hub work notification failed after persistence", {
           workItemId: record.id,
+          error,
+        }),
+      ),
+    );
+
+  // HUB-64: a task that waited in the queue until another task gave its slot
+  // back wakes the coordinator once. A task admitted straight after submit
+  // (free capacity) does not: the coordinator just dispatched it.
+  const wakeIfSlotFreed = (claimed: HubWorkRecord) =>
+    Effect.gen(function* () {
+      if (!projectAgentService.notifyQueuedWorkStarted) return;
+      const records = yield* repository.list(claimed.projectId).pipe(Effect.mapError(serviceError));
+      const slotFreedSinceQueued = records.some(
+        (other) =>
+          other.id !== claimed.id &&
+          other.admittedAt !== null &&
+          other.state !== "queued" &&
+          !other.slotHeld &&
+          other.updatedAt >= claimed.createdAt,
+      );
+      if (!slotFreedSinceQueued) return;
+      yield* projectAgentService.notifyQueuedWorkStarted({
+        projectId: claimed.projectId,
+        workItemId: claimed.id,
+      });
+    }).pipe(
+      Effect.catch((error) =>
+        Effect.logWarning("Hub queued-start wake failed after persistence", {
+          workItemId: claimed.id,
           error,
         }),
       ),
@@ -418,7 +450,10 @@ export function makeHubWorkService(dependencies: HubWorkDependencies): HubWorkSe
         if (!isServerGroupsEnabled()) return null;
         yield* requireConfig(projectId);
         const claimed = yield* repository.claimNext(projectId).pipe(Effect.mapError(serviceError));
-        if (claimed) yield* notify(claimed);
+        if (claimed) {
+          yield* notify(claimed);
+          yield* wakeIfSlotFreed(claimed);
+        }
         return claimed;
       }),
 
