@@ -9,8 +9,10 @@ import { Spinner } from "~/components/ui/spinner";
 import { useTranslation } from "~/i18n";
 import { hostedBotsQueryOptions } from "~/lib/serverReactQuery";
 import { cn } from "~/lib/utils";
+import { HostedBotsAgents, HostedBotsChannels } from "./HostedBotsAgents";
 import { HostedBotsBoard } from "./HostedBotsBoard";
 import { useHostedBotsConnector } from "./useHostedBotsConnector";
+import { useHostedBotsSelectedAgent } from "./useHostedBotsSelectedAgent";
 
 type HostedBotsPane = "overview" | "settings";
 
@@ -113,14 +115,20 @@ function HostedBotsLoading() {
 /** Slots for the board (BOT-58), agents and channels (BOT-59) and detail (BOT-60). */
 function HostedBotsLayout({ overview }: { overview: HostedBotsOverview }) {
   const { t } = useTranslation();
+  const [selectedAgentId, selectAgent] = useHostedBotsSelectedAgent();
   return (
     <div className="grid gap-5 lg:grid-cols-3">
       <HostedBotsBoard tasks={overview.tasks} className="lg:col-span-2" />
       <HostedBotsSlot slot="agents" title={t("bots:hostedAgents")}>
-        {overview.agents.length}
+        <HostedBotsAgents
+          agents={overview.agents}
+          tasks={overview.tasks}
+          selectedAgentId={selectedAgentId}
+          onSelectAgent={selectAgent}
+        />
       </HostedBotsSlot>
       <HostedBotsSlot slot="channels" title={t("bots:hostedChannels")}>
-        {overview.channels.length}
+        <HostedBotsChannels channels={overview.channels} />
       </HostedBotsSlot>
     </div>
   );
@@ -144,7 +152,7 @@ function HostedBotsSlot({
       className={cn("rounded-2xl border border-border/70 bg-background/45 p-4", className)}
     >
       <h2 className="text-ui font-medium">{title}</h2>
-      <p className="mt-2 text-ui-lg font-semibold tabular-nums">{children}</p>
+      <div className="mt-2">{children}</div>
     </section>
   );
 }

@@ -147,5 +147,8 @@
   "hostedTaskStatus_failed": "Falló",
   "hostedTaskStatus_canceled": "Cancelado",
   "hostedTaskOpenExternal": "Abrir en agentes.chat",
-  "hostedTaskOpenExternalNamed": "Abrir {{value0}} en agentes.chat"
+  "hostedTaskOpenExternalNamed": "Abrir {{value0}} en agentes.chat",
+  "hostedAgentStateNeedsYou": "Te necesita",
+  "hostedAgentStateBusy": "Trabajando",
+  "hostedAgentStateIdle": "Inactivo"
 }

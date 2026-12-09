@@ -147,5 +147,8 @@
   "hostedTaskStatus_failed": "失败",
   "hostedTaskStatus_canceled": "已取消",
   "hostedTaskOpenExternal": "在 agentes.chat 中打开",
-  "hostedTaskOpenExternalNamed": "在 agentes.chat 中打开 {{value0}}"
+  "hostedTaskOpenExternalNamed": "在 agentes.chat 中打开 {{value0}}",
+  "hostedAgentStateNeedsYou": "需要你",
+  "hostedAgentStateBusy": "工作中",
+  "hostedAgentStateIdle": "空闲"
 }
