@@ -1,6 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { hostUrl, pairWithPeer, parsePairingLink, peerEvent, safeTarget } from "./peers.mjs";
+import {
+  hostUrl,
+  pairWithPeer,
+  pairWithTailnetPeer,
+  parsePairingLink,
+  peerEvent,
+  safeTarget,
+} from "./peers.mjs";
 
 test("peer pairing links must be HTTPS companion links", () => {
   assert.deepEqual(parsePairingLink("https://pc.tail.ts.net:8443/mobile#pair=abc"), {
@@ -63,4 +70,11 @@ test("an older peer without a bridge session keeps only the phone path", async (
   });
   assert.equal(peer.token, "tok");
   assert.equal("bridgeToken" in peer, false);
+});
+
+test("a tailnet peer awaiting its owner's approval returns pending, not a session", async () => {
+  const result = await pairWithTailnetPeer("https://pc.test:8443", "https://hub.test", "n", "PC", {
+    fetch: async () => new Response('{"pending":true}', { status: 202 }),
+  });
+  assert.deepEqual(result, { pending: true });
 });

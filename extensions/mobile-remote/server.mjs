@@ -765,22 +765,23 @@ const server = http.createServer(async (req, res) => {
         signal: AbortSignal.timeout(10_000),
       });
       if (!verified.ok) return json(res, 403, { error: "Hub did not confirm the request." });
-      state.devices = state.devices.filter((entry) => entry.hubOrigin !== requestingHub.origin);
-      if (state.devices.length + 2 > 32) return json(res, 409, { error: "Device limit reached." });
-      const token = secret();
-      // The phone session the hub proxies with; the bridge session is `kind: peer`.
-      const bridge = bridgeCookie({ hubOrigin: requestingHub.origin });
-      state.devices.push({
+      // A tailnet computer only asks; the owner accepts it here (D2). No token yet.
+      const now = Date.now();
+      state.pendingPeers = (state.pendingPeers ?? []).filter(
+        (entry) => entry.expiresAt > now && entry.hubOrigin !== requestingHub.origin,
+      );
+      if (state.pendingPeers.length >= 8)
+        return json(res, 429, { error: "Too many pending pairing requests." });
+      state.pendingPeers.push({
         id: randomUUID(),
-        tokenHash: hash(token),
-        kind: "phone",
-        name: String(input.name || "Hub").slice(0, 80),
         hubOrigin: requestingHub.origin,
-        expiresAt: Date.now() + 90 * 86400_000,
-        preferences: { ...defaults },
+        name: String(input.name || "Hub").slice(0, 80),
+        requestedAt: now,
+        // Matches the requester's discovery backoff, so an online hub keeps it fresh.
+        expiresAt: now + 10 * 60_000,
       });
       save();
-      return json(res, 200, { ok: true }, { "Set-Cookie": [cookie(token), bridge] });
+      return json(res, 202, { pending: true });
     }
     const device = deviceFor(req);
     if (url.pathname === "/mobile/api/status" && req.method === "GET") {
@@ -1180,6 +1181,8 @@ async function discoverPeers() {
       try {
         const paired = await pairWithTailnetPeer(origin, publicUrl.origin, nonce, computer.name);
         if (stopping) return;
+        // Waiting for that owner's approval: ask again only after the backoff.
+        if (paired.pending) continue;
         upsertPeer({ ...paired, os: computer.os });
         discoveryBackoff.delete(origin);
       } catch {
