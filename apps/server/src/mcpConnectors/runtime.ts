@@ -312,7 +312,12 @@ export interface McpConnectorRuntimeDeps {
   readonly clientVersion: string;
   readonly logWarning: (message: string, fields?: Record<string, unknown>) => void;
   readonly now?: () => number;
+  /** Origin of the configured hosted workspace (agentes.chat), if any. */
+  readonly hostedWorkspaceOrigin?: () => Promise<string | null | undefined>;
 }
+
+/** The hosted workspace connector only reads; its OAuth server knows `read`, `write` and `manage`. */
+const HOSTED_WORKSPACE_OAUTH_SCOPES: readonly string[] = ["read"];
 
 const reconnectMessage = (name: string) =>
   `${name} needs to be reconnected. Ask the user to reconnect it in Synara under Settings → Connectors.`;
@@ -411,7 +416,7 @@ export class McpConnectorRuntime {
       );
     }
     if ("command" in input) return this.connectStdio(input);
-    const target = this.resolveTarget(input);
+    const target = await this.withHostedWorkspaceScopes(this.resolveTarget(input));
     const existing = this.document.connectors.find((entry) => entry.url === target.url);
     if (!existing && this.list().length >= MCP_CONNECTORS_MAX_COUNT) {
       throw new McpConnectorFailure(
@@ -783,6 +788,21 @@ export class McpConnectorRuntime {
 
   private find(connectorId: string): StoredConnector | undefined {
     return this.document.connectors.find((entry) => entry.connectorId === connectorId);
+  }
+
+  /** Asks only for `read` when a custom connector points at the configured hosted workspace. */
+  private async withHostedWorkspaceScopes(target: ConnectorTarget): Promise<ConnectorTarget> {
+    if (target.presetId !== null || target.oauthScopes || !this.deps.hostedWorkspaceOrigin) {
+      return target;
+    }
+    let origin: string | null | undefined;
+    try {
+      origin = await this.deps.hostedWorkspaceOrigin();
+    } catch {
+      return target;
+    }
+    if (!origin || new URL(target.url).origin !== origin) return target;
+    return { ...target, oauthScopes: HOSTED_WORKSPACE_OAUTH_SCOPES };
   }
 
   private resolveTarget(input: McpConnectorConnectInput): ConnectorTarget {

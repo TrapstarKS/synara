@@ -316,6 +316,8 @@ export function makeServerRuntimeServicesLayer(
   // provider adapters read, so new sessions pick them up.
   const mcpConnectorsLayer = McpConnectorsLive.pipe(
     Layer.provideMerge(ServerSecretStoreLive),
+    // Settings name the hosted workspace, whose connector asks only for `read`.
+    Layer.provideMerge(serverSettingsLayer),
     Layer.provideMerge(agentGatewayCredentialsLayer),
   );
   const agentGatewayBaseLayer = AgentGatewayLive.pipe(

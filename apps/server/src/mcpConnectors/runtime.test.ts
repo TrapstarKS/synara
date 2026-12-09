@@ -63,6 +63,7 @@ const call = { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "lis
 function makeRuntime(
   initial: string | null = null,
   saveHook?: (document: string) => Promise<void>,
+  hostedWorkspaceOrigin?: () => Promise<string | null | undefined>,
 ) {
   let saved = initial;
   let failSaves = false;
@@ -85,6 +86,7 @@ function makeRuntime(
       warnings.push(JSON.stringify({ message, fields }));
     },
     now: () => now,
+    ...(hostedWorkspaceOrigin ? { hostedWorkspaceOrigin } : {}),
   });
   return {
     runtime,
@@ -343,6 +345,32 @@ describe("McpConnectorRuntime.connect", () => {
       serverUrl: "https://mcp.supabase.com/mcp",
       scope: "read",
     });
+  });
+
+  it("requests read scope for the hosted workspace connector", async () => {
+    const harness = makeRuntime(null, undefined, async () => "https://workspace.example");
+    await harness.runtime.init();
+    mocks.probe.mockResolvedValue({
+      kind: "oauth",
+      resourceMetadataUrl: undefined,
+      scope: "read write manage",
+    });
+    mocks.auth.mockImplementation(async (provider, options) => {
+      const url = new URL("https://auth.example.com/authorize");
+      url.searchParams.set("state", await provider.state());
+      if (options.scope) url.searchParams.set("scope", options.scope);
+      provider.redirectToAuthorization(url);
+      return "REDIRECT";
+    });
+
+    const hosted = await harness.runtime.connect({ url: "https://workspace.example/mcp" });
+    expect(new URL(hosted.authorizationUrl!).searchParams.get("scope")).toBe("read");
+
+    // Other connectors keep the scope their server asks for.
+    const other = await harness.runtime.connect({ url: "https://mcp.vendor.com/mcp" });
+    expect(new URL(other.authorizationUrl!).searchParams.get("scope")).toBe("read write manage");
+    const preset = await harness.runtime.connect({ presetId: "supabase" });
+    expect(new URL(preset.authorizationUrl!).searchParams.get("scope")).toBe("read write manage");
   });
 
   it("explains vendors that refuse to register Synara", async () => {

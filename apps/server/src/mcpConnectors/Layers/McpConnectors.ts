@@ -8,13 +8,15 @@
  * @module mcpConnectors/Layers/McpConnectors
  */
 import { MCP_CONNECTORS_BETA_FEATURE } from "@synara/shared/betaFeatures";
-import { Effect, Layer } from "effect";
+import { normalizeHostedWorkspaceOrigin } from "@synara/shared/hostedWorkspace";
+import { Effect, Layer, Option } from "effect";
 
 import { version } from "../../../package.json" with { type: "json" };
 import { AgentGatewayCredentials } from "../../agentGateway/Services/AgentGatewayCredentials.ts";
 import { ServerSecretStore } from "../../auth/Services/ServerSecretStore.ts";
 import { isServerBetaFeatureEnabled } from "../../betaFeatureGate.ts";
 import { createLogger } from "../../logger.ts";
+import { ServerSettingsService } from "../../serverSettings.ts";
 import { jsonRpcErrorResult } from "../proxy.ts";
 import { McpConnectorFailure, McpConnectorRuntime } from "../runtime.ts";
 import {
@@ -44,6 +46,7 @@ export const makeMcpConnectors = (options: { readonly enabled?: boolean } = {}) 
     const enabled = options.enabled ?? isServerBetaFeatureEnabled(MCP_CONNECTORS_BETA_FEATURE);
     const secretStore = yield* ServerSecretStore;
     const credentials = yield* AgentGatewayCredentials;
+    const settings = Option.getOrUndefined(yield* Effect.serviceOption(ServerSettingsService));
 
     const runtime = new McpConnectorRuntime({
       ownerActive: (token) => credentials.verifySession(token) !== null,
@@ -61,6 +64,14 @@ export const makeMcpConnectors = (options: { readonly enabled?: boolean } = {}) 
       publish: (registrations) => credentials.setConnectorServers?.(registrations),
       clientVersion: version,
       logWarning: (message, fields) => log.warn(message, fields),
+      ...(settings
+        ? {
+            hostedWorkspaceOrigin: () =>
+              Effect.runPromise(settings.getSettings).then(({ hostedWorkspaceUrl }) =>
+                hostedWorkspaceUrl ? normalizeHostedWorkspaceOrigin(hostedWorkspaceUrl) : null,
+              ),
+          }
+        : {}),
     });
     // Restore only this app's connector document; Stable and Beta have separate homes.
     if (enabled) {
