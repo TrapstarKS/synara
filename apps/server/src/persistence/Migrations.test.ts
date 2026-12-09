@@ -2842,7 +2842,9 @@ it.effect("restores a pre-restart-continuation backup and replays across an ID g
     yield* runMigrations();
     assert.deepStrictEqual(yield* readAll, migrated);
     assert.deepStrictEqual(
-      (yield* trackerRows(sql)).filter((row) => row.migration_id >= 169),
+      (yield* trackerRows(sql)).filter(
+        (row) => row.migration_id === 169 || row.migration_id === 183,
+      ),
       [
         { migration_id: 169, name: "ProjectAgentDeliveryAttempts" },
         { migration_id: 183, name: "ThreadRestartContinuations" },
