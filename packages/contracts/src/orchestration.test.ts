@@ -24,6 +24,7 @@ import {
   THREAD_GOAL_BLOCK_ATTEMPT_LIMIT,
   THREAD_GOAL_MAX_CHARS,
   ThreadMetaUpdatedPayload,
+  OrchestrationThread,
   OrchestrationThreadShell,
   ThreadTurnStartCommand,
   ThreadCreatedPayload,
@@ -1066,5 +1067,68 @@ it.effect("client meta update rejects orchestraRole", () =>
     });
     if (disabled.type !== "thread.meta.update") return;
     assert.strictEqual(disabled.orchestraWorker, null);
+  }),
+);
+
+it.effect("old snapshot reads trapFastMode false", () =>
+  Effect.gen(function* () {
+    const oldShell = {
+      id: "thread-1",
+      projectId: "project-1",
+      title: "Old thread",
+      modelSelection: { provider: "codex", model: "gpt-5.4" },
+      runtimeMode: "full-access",
+      branch: null,
+      worktreePath: null,
+      latestTurn: null,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+      session: null,
+    };
+    assert.strictEqual((yield* decodeOrchestrationThreadShell(oldShell)).trapFastMode, false);
+    assert.strictEqual(
+      (yield* decodeOrchestrationThreadShell({ ...oldShell, trapFastMode: true })).trapFastMode,
+      true,
+    );
+    const oldThread = {
+      ...oldShell,
+      deletedAt: null,
+      messages: [],
+      proposedPlans: [],
+      activities: [],
+      checkpoints: [],
+    };
+    const decodeThread = Schema.decodeUnknownEffect(OrchestrationThread);
+    assert.strictEqual((yield* decodeThread(oldThread)).trapFastMode, false);
+    assert.strictEqual(
+      (yield* decodeThread({ ...oldThread, trapFastMode: true })).trapFastMode,
+      true,
+    );
+  }),
+);
+
+it.effect("thread meta update carries optional trapFastMode", () =>
+  Effect.gen(function* () {
+    const base = { type: "thread.meta.update", commandId: "cmd-fast", threadId: "thread-1" };
+    const absent = yield* decodeClientOrchestrationCommand(base);
+    assert.strictEqual(absent.type === "thread.meta.update" && absent.trapFastMode, undefined);
+    const on = yield* decodeClientOrchestrationCommand({ ...base, trapFastMode: true });
+    assert.strictEqual(on.type === "thread.meta.update" && on.trapFastMode, true);
+
+    assert.strictEqual(
+      (yield* decodeThreadMetaUpdatedPayload({
+        threadId: "thread-1",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      })).trapFastMode,
+      undefined,
+    );
+    assert.strictEqual(
+      (yield* decodeThreadMetaUpdatedPayload({
+        threadId: "thread-1",
+        trapFastMode: false,
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      })).trapFastMode,
+      false,
+    );
   }),
 );
