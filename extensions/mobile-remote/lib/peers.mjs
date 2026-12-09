@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from "node:crypto";
 import { hostname } from "node:os";
 
 // A peer is another computer's companion. This hub pairs with it like a phone
@@ -142,4 +142,76 @@ export function clearTombstone(tombstones, origin) {
 export function mayAutoPair(origin, { peers, tombstones }) {
   const key = originKey(origin);
   return !peers.some((peer) => originKey(peer.origin) === key) && !findTombstone(tombstones, key);
+}
+
+// Peer credentials at rest (S3). The desktop app hands the companion a 32-byte
+// key protected by the OS keychain/DPAPI; without one, state stays plaintext (0600).
+const secretFields = ["token", "bridgeToken"];
+const sealedSuffix = "Sealed";
+
+/** Parses the base64url key the desktop app sends; anything else is no key. */
+export function parseStateKey(value) {
+  const key = Buffer.from(String(value ?? "").trim(), "base64url");
+  return key.length === 32 ? key : undefined;
+}
+
+export function sealSecret(value, key) {
+  const iv = randomBytes(12);
+  const cipher = createCipheriv("aes-256-gcm", key, iv);
+  const body = Buffer.concat([cipher.update(value, "utf8"), cipher.final()]);
+  return "v1." + Buffer.concat([iv, cipher.getAuthTag(), body]).toString("base64url");
+}
+
+/** The plaintext, or undefined for a wrong key, tampering or an unknown format. */
+export function openSecret(sealed, key) {
+  if (typeof sealed !== "string" || !sealed.startsWith("v1.")) return undefined;
+  const raw = Buffer.from(sealed.slice(3), "base64url");
+  try {
+    const decipher = createDecipheriv("aes-256-gcm", key, raw.subarray(0, 12));
+    decipher.setAuthTag(raw.subarray(12, 28));
+    return Buffer.concat([decipher.update(raw.subarray(28)), decipher.final()]).toString("utf8");
+  } catch {
+    return undefined;
+  }
+}
+
+const secretRecords = (state) => [...(state.peers ?? []), ...(state.tombstones ?? [])];
+
+/**
+ * Loaded state: a plaintext field wins (only a version that knew the real
+ * token writes it), else the sealed copy is opened. A sealed copy that cannot
+ * be opened (no key, other key) is kept untouched so a later run still can.
+ */
+export function revealPeerSecrets(state, key) {
+  for (const record of secretRecords(state))
+    for (const field of secretFields) {
+      const sealedField = field + sealedSuffix;
+      if (typeof record[field] === "string") delete record[sealedField];
+      else if (key && record[sealedField] !== undefined) {
+        const value = openSecret(record[sealedField], key);
+        if (value === undefined) continue;
+        record[field] = value;
+        delete record[sealedField];
+      }
+    }
+  return state;
+}
+
+/** Copy of `state` to write: every known peer secret gets a sealed field. */
+export function sealPeerSecrets(state, key) {
+  if (!key) return state;
+  const seal = (record) => {
+    const copy = { ...record };
+    for (const field of secretFields)
+      if (typeof record[field] === "string")
+        copy[field + sealedSuffix] = sealSecret(record[field], key);
+    // ponytail: plaintext kept next to the sealed copy for one release so the
+    // previous version still opens state.json; the next release drops it here.
+    return copy;
+  };
+  return {
+    ...state,
+    ...(state.peers ? { peers: state.peers.map(seal) } : {}),
+    ...(state.tombstones ? { tombstones: state.tombstones.map(seal) } : {}),
+  };
 }

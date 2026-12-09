@@ -2775,6 +2775,38 @@ function getHostedWorkspaceRunner(): HostedWorkspaceRunner {
   return hostedWorkspaceRunner;
 }
 
+/**
+ * The companion runs as plain Node without safeStorage, so this process keeps its
+ * state key sealed by the OS keychain/DPAPI and hands it over stdin. No strong OS
+ * store (Linux basic_text) or an unreadable key leaves peer tokens plaintext (0600).
+ */
+function readMobileCompanionStateKey(): string | undefined {
+  if (
+    !safeStorage.isEncryptionAvailable() ||
+    (process.platform === "linux" && safeStorage.getSelectedStorageBackend() === "basic_text")
+  )
+    return undefined;
+  const path = Path.join(MOBILE_COMPANION_DIRECTORY, "state-key.sealed");
+  try {
+    return safeStorage.decryptString(FS.readFileSync(path));
+  } catch (error) {
+    // Never replace an existing key: tokens sealed with it would be lost for good.
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      writeDesktopLogHeader("mobile companion state key unreadable; peer tokens stay plaintext");
+      return undefined;
+    }
+  }
+  const key = Crypto.randomBytes(32).toString("base64url");
+  try {
+    FS.mkdirSync(MOBILE_COMPANION_DIRECTORY, { recursive: true, mode: 0o700 });
+    FS.writeFileSync(path, safeStorage.encryptString(key), { mode: 0o600, flag: "wx" });
+    return key;
+  } catch {
+    writeDesktopLogHeader("mobile companion state key not saved; peer tokens stay plaintext");
+    return undefined;
+  }
+}
+
 function startDesktopMobileCompanion(): void {
   if (!app.isPackaged || stopMobileCompanion || isQuitting) return;
   stopMobileCompanion = startMobileCompanion({
@@ -2789,6 +2821,7 @@ function startDesktopMobileCompanion(): void {
       process.platform === "win32" ? "chisel.exe" : "chisel",
     ),
     ...(mobileBridgeSecret ? { bridgeSecretFile: mobileBridgeSecret.path } : {}),
+    stateKey: readMobileCompanionStateKey(),
     log: writeDesktopLogHeader,
   });
 }

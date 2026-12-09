@@ -28,6 +28,7 @@ import {
   findTombstone,
   mayAutoPair,
   pairWithPeer,
+  parseStateKey,
   pairWithTailnetPeer,
   peerEvent,
   safeTarget,
@@ -47,6 +48,22 @@ import { readVpsConnection } from "./lib/vps-connection.mjs";
 import { startVpsTunnel } from "./lib/vps-tunnel.mjs";
 
 const root = dirname(fileURLToPath(import.meta.url));
+// The desktop app sends the state key as the first stdin line: never env or argv.
+function readStateKey() {
+  if (process.env.SYNARA_MOBILE_STATE_KEY_STDIN !== "1") return undefined;
+  return new Promise((done) => {
+    let line = "";
+    const finish = () => {
+      process.stdin.off("data", onData).off("end", finish).pause();
+      done(parseStateKey(line.split("\n")[0]));
+    };
+    const onData = (chunk) => {
+      line += chunk;
+      if (line.includes("\n") || line.length > 256) finish();
+    };
+    process.stdin.setEncoding("utf8").on("data", onData).on("end", finish);
+  });
+}
 const hub = readHubOptions();
 const directory = resolve(process.env.SYNARA_MOBILE_HOME ?? join(homedir(), ".synara-mobile"));
 const vpsConnection = hub.enabled ? null : readVpsConnection(directory);
@@ -78,7 +95,7 @@ if (
 ) {
   throw new Error("SYNARA_MOBILE_ORIGIN must be an HTTPS origin");
 }
-const store = openStore(directory);
+const store = openStore(directory, { key: await readStateKey() });
 const lock = join(directory, "server.lock");
 const processLock = acquireProcessLock(lock, { entryPath: fileURLToPath(import.meta.url) });
 process.on("exit", processLock.release);
@@ -1709,6 +1726,8 @@ function shutdown() {
 process.on("SIGTERM", shutdown);
 // When the desktop app owns this process, its exit closes our stdin.
 if (process.env.SYNARA_MOBILE_PARENT_STDIN === "1") {
+  // Reading the state key may already have seen the parent close stdin.
+  if (process.stdin.readableEnded) shutdown();
   process.stdin.on("end", shutdown);
   process.stdin.resume();
 }
