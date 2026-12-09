@@ -562,6 +562,7 @@ globalThis.fetch = (input, init) => {
     origin,
     hubName,
     output: () => output,
+    child,
     pair,
     readState,
     admin,
@@ -593,7 +594,7 @@ test(
   "admin accepts pending peer",
   { timeout: 20_000, skip: process.platform === "win32" && "admin pipe needs the token" },
   async (t) => {
-    const { hubName, pair, readState, admin } = await startTailnetCompanion(t);
+    const { hubName, pair, readState, admin, verifications } = await startTailnetCompanion(t);
     const hubOrigin = `https://${hubName}:8443`;
     assert.equal((await pair("owner@example.test")).status, 202);
     const listed = await admin("/peer-requests", "GET");
@@ -616,7 +617,7 @@ test(
     assert.equal(state.pendingPeers.length, 0, "an acceptance is redeemed once");
     assert.equal(JSON.stringify(state.pendingPeers).includes("token"), false);
 
-    // Declining forgets the request; the next attempt is a fresh, unaccepted one.
+    // Declining tombstones the computer: its next attempt is refused, not re-queued.
     assert.equal((await pair("owner@example.test")).status, 202);
     const [next] = (await admin("/peer-requests", "GET")).body.requests;
     assert.notEqual(next.id, request.id);
@@ -625,7 +626,14 @@ test(
     state = await readState();
     assert.equal(state.pendingPeers.length, 0);
     assert.equal(state.devices.length, 2, "declining leaves existing sessions alone");
-    assert.equal((await pair("owner@example.test")).status, 202);
+    assert.deepEqual(
+      state.tombstones.map(({ origin, reason }) => ({ origin, reason })),
+      [{ origin: hubOrigin, reason: "declined" }],
+    );
+    const before = verifications();
+    assert.equal((await pair("owner@example.test")).status, 403);
+    assert.equal(verifications(), before, "a tombstoned computer is refused before any callback");
+    assert.equal((await readState()).pendingPeers.length, 0);
   },
 );
 
@@ -675,7 +683,17 @@ test(
     const removed = await local.admin("/peers/remove", "POST", { id: peer.id });
     assert.deepEqual(removed.body, { ok: true, revoked: true });
     assert.equal((await closed)[0], 1008);
-    assert.equal((await local.readState()).peers.length, 0);
+    const localState = await local.readState();
+    assert.equal(localState.peers.length, 0);
+    assert.deepEqual(
+      localState.tombstones.map(({ origin, reason, bridgeToken }) => ({
+        origin,
+        reason,
+        bridgeToken,
+      })),
+      [{ origin: remote.base, reason: "removed", bridgeToken: undefined }],
+      "a revoked removal owes nothing",
+    );
     const left = (await remote.readState()).devices;
     assert.deepEqual(
       left.map((device) => device.kind),
@@ -690,5 +708,33 @@ test(
       401,
     );
     assert.equal((await post("/mobile/api/unsubscribe", phoneCookie)).status, 200);
+  },
+);
+
+test(
+  "removing an offline computer keeps its revoke owed in the tombstone",
+  { timeout: 30_000, skip: process.platform === "win32" && "admin pipe needs the token" },
+  async (t) => {
+    const remote = await startTailnetCompanion(t);
+    const local = await startTailnetCompanion(t);
+    const code = new URLSearchParams(
+      new URL((await remote.admin("/pair")).body.url).hash.slice(1),
+    ).get("pair");
+    const added = await local.admin("/peers", "POST", {
+      name: "Remote",
+      link: `${remote.base}/mobile#pair=${code}`,
+    });
+    assert.equal(added.status, 200, local.output());
+    const [peer] = (await local.readState()).peers;
+    remote.child.kill("SIGTERM");
+    await once(remote.child, "exit");
+
+    const removed = await local.admin("/peers/remove", "POST", { id: peer.id });
+    assert.deepEqual(removed.body, { ok: true, revoked: false });
+    const state = await local.readState();
+    assert.equal(state.peers.length, 0);
+    assert.equal(state.tombstones.length, 1);
+    assert.equal(state.tombstones[0].origin, remote.base);
+    assert.equal(state.tombstones[0].bridgeToken, peer.bridgeToken, "retried once it is back");
   },
 );

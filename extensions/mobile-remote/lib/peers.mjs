@@ -103,3 +103,43 @@ export function peerEvent(peer, raw) {
     url: hostUrl(peer.id, event.url),
   };
 }
+
+const originKey = (origin) => {
+  try {
+    return new URL(origin).origin;
+  } catch {
+    return String(origin);
+  }
+};
+
+/**
+ * The tombstone for `origin`: a computer removed or declined here never pairs
+ * again on its own, in either direction, until the owner pairs it by hand (S7).
+ */
+export function findTombstone(tombstones, origin) {
+  const key = originKey(origin);
+  return (tombstones ?? []).find((entry) => originKey(entry.origin) === key);
+}
+
+/** Records or replaces the tombstone for `origin`; returns the new list. */
+export function addTombstone(tombstones, origin, fields) {
+  return [
+    ...(tombstones ?? []).filter((entry) => entry !== findTombstone(tombstones, origin)),
+    { origin: originKey(origin), at: Date.now(), ...fields },
+  ];
+}
+
+/** Drops the tombstone for `origin`; returns the new list. */
+export function clearTombstone(tombstones, origin) {
+  const found = findTombstone(tombstones, origin);
+  return (tombstones ?? []).filter((entry) => entry !== found);
+}
+
+/**
+ * Tailnet discovery only asks an unknown, untombstoned computer. A known peer
+ * that lost its session (401/403) waits for the owner instead of re-pairing.
+ */
+export function mayAutoPair(origin, { peers, tombstones }) {
+  const key = originKey(origin);
+  return !peers.some((peer) => originKey(peer.origin) === key) && !findTombstone(tombstones, key);
+}
