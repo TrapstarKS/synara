@@ -1100,6 +1100,40 @@ describe("deriveOrchestratorChildStripItems", () => {
       ["Done child", false, "completed"],
     ]);
   });
+
+  it("orchestrator children carry provider, model and effort labels", () => {
+    const [item] = deriveOrchestratorChildStripItems([
+      {
+        id: "worker",
+        projectId: "project-1",
+        title: "Worker child",
+        modelSelection: {
+          provider: "claudeAgent",
+          model: "claude-opus-4-6",
+          options: { effort: "high" },
+        },
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdAt: "2026-03-09T10:00:00.000Z",
+        latestUserMessageAt: null,
+        hasPendingApprovals: false,
+        hasPendingUserInput: false,
+        hasActionableProposedPlan: false,
+        hasLiveTailWork: false,
+        pendingBackgroundWorkCount: 0,
+        session: null,
+        latestTurn: null,
+      },
+    ] as never);
+    expect(item).toMatchObject({
+      provider: "claudeAgent",
+      showProviderIcon: true,
+      model: "Opus 4.6",
+      effortLabel: "High",
+      modelLabel: "Opus 4.6 · High",
+    });
+  });
 });
 
 describe("composer subagent strip labels", () => {

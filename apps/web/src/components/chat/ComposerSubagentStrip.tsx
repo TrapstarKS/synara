@@ -26,6 +26,7 @@ import { cn } from "~/lib/utils";
 import { Button } from "../ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { DisclosureRegion } from "../ui/DisclosureRegion";
+import { ProviderIcon } from "../ProviderIcon";
 import type {
   ComposerSubagentStripItem,
   ComposerSubagentStripRow,
@@ -166,6 +167,9 @@ export const ComposerSubagentStrip = function ComposerSubagentStrip({
                     onClick={() => onOpenThread(item.threadId)}
                   >
                     <StatusDot className={subagentStatusDotClassName(item.statusKind)} />
+                    {item.showProviderIcon && item.provider ? (
+                      <ProviderIcon provider={item.provider} className="size-3.5 shrink-0" />
+                    ) : null}
                     <span className="min-w-0 flex-1 truncate text-ui font-medium text-foreground/85">
                       <span>{item.primaryLabel}</span>
                       {item.role ? (
