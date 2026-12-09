@@ -1,6 +1,50 @@
-self.addEventListener("install", () => self.skipWaiting());
+// Do not cache chats, credentials, API responses, or upstream bundles. Only the
+// companion's own settings shell is kept, so a reply can be queued offline (#316).
+const shellCache = "synara-mobile-shell-v1";
+const shell = ["/mobile", "/mobile/app.js", "/mobile/style.css", "/mobile/theme.js"];
+self.addEventListener("install", (event) => {
+  self.skipWaiting();
+  event.waitUntil(
+    caches
+      .open(shellCache)
+      .then((cache) => cache.addAll(shell))
+      .catch(() => {}),
+  );
+});
 self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim()));
-// Do not cache chats, credentials, API responses, or upstream bundles.
+self.addEventListener("fetch", (event) => {
+  const url = new URL(event.request.url);
+  if (event.request.method !== "GET" || url.origin !== self.location.origin) return;
+  if (shell.includes(url.pathname)) event.respondWith(fromNetwork(event.request, url.pathname));
+  else if (event.request.mode === "navigate")
+    event.respondWith(fetch(event.request).catch(() => offlineShell(url)));
+});
+// Network first; the cached copy is only the offline fallback and stays current.
+async function fromNetwork(request, path) {
+  try {
+    const response = await fetch(request);
+    if (response.ok && response.type === "basic") {
+      const copy = response.clone();
+      caches
+        .open(shellCache)
+        .then((cache) => cache.put(path, copy))
+        .catch(() => {});
+    }
+    return response;
+  } catch (error) {
+    const cached = await caches.match(path);
+    if (cached) return cached;
+    throw error;
+  }
+}
+// A conversation link opened offline (for example from a notification) lands on
+// the shell with that thread as the reply target.
+async function offlineShell(url) {
+  const thread = /^\/([\w-]{1,128})$/.exec(url.pathname)?.[1];
+  if (thread && thread !== "mobile" && (await caches.match("/mobile")))
+    return Response.redirect("/mobile?reply=" + encodeURIComponent(thread), 302);
+  return (await caches.match("/mobile")) ?? Response.error();
+}
 self.addEventListener("push", (event) => {
   let data = {};
   try {
