@@ -160,6 +160,8 @@ import type {
   TodoCreateInput,
   TodoDeleteInput,
   TodoListResult,
+  TodoMission,
+  TodoMissionCreateInput,
   TodoStreamEvent,
   TodoUpdateInput,
 } from "./todo";
@@ -2011,6 +2013,7 @@ export interface NativeApi {
     create: (input: TodoCreateInput) => Promise<Todo>;
     update: (input: TodoUpdateInput) => Promise<Todo>;
     delete: (input: TodoDeleteInput) => Promise<void>;
+    missionCreate: (input: TodoMissionCreateInput) => Promise<TodoMission>;
     onEvent: (callback: (event: TodoStreamEvent) => void) => () => void;
   };
   /** Owner-only (#144). The value travels only in `fulfill`; events never carry it. */

@@ -7,14 +7,14 @@
 // Exports: TaskCard
 
 import { GLASS_RAISED_SURFACE_CLASS_NAME } from "~/surfaceStyles";
-import type { ProjectId, Todo, TodoUpdateInput } from "@synara/contracts";
+import type { ProjectId, Todo, TodoMission, TodoUpdateInput } from "@synara/contracts";
 import { useEffect, useRef } from "react";
 
 import { IconButton } from "~/components/ui/icon-button";
 import { XIcon } from "~/lib/icons";
 import { cn } from "~/lib/utils";
 import { RAISED_SURFACE_CHROME_CLASS_NAME } from "../chat/composerPickerStyles";
-import { TaskAgentPanel } from "./TaskAgentPanel";
+import { TaskAgentPanel, TaskRecordedResult } from "./TaskAgentPanel";
 import { TaskCardProperties } from "./TaskCardProperties";
 import { TaskActionRow, TaskPillButton, TaskWell } from "./TaskCardPrimitives";
 import { TaskHandOff } from "./TaskHandOff";
@@ -43,6 +43,7 @@ export function TaskCard({
   onClose,
   autoFocusNotes = false,
   className,
+  missions,
 }: {
   row: TaskRowModel;
   projectNameById: ReadonlyMap<string, string>;
@@ -55,6 +56,8 @@ export function TaskCard({
   /** Opens with the cursor in the note (a task just added with Tab). */
   autoFocusNotes?: boolean;
   className?: string;
+  /** Where the card can move the to-do; omitted where missions aren't shown. */
+  missions?: readonly TodoMission[] | undefined;
 }) {
   const { t } = useTranslation();
 
@@ -115,20 +118,24 @@ export function TaskCard({
         todo={todo}
         projectNameById={projectNameById}
         projectOptions={projectOptions}
+        missions={missions}
         now={now}
         onUpdate={onUpdate}
       />
 
       {/* Done first: a finished delegated to-do still has its chat, and needs the way back. */}
       {status.kind === "done" ? (
-        <TaskActionRow>
-          {thread ? (
-            <TaskPillButton onClick={openChat}>{t("common:openChat")}</TaskPillButton>
-          ) : null}
-          <TaskPillButton onClick={() => onUpdate({ id: todo.id, completed: false })}>
-            {t("common:markAsNotDone")}
-          </TaskPillButton>
-        </TaskActionRow>
+        <>
+          <TaskRecordedResult result={todo.result} />
+          <TaskActionRow>
+            {thread ? (
+              <TaskPillButton onClick={openChat}>{t("common:openChat")}</TaskPillButton>
+            ) : null}
+            <TaskPillButton onClick={() => onUpdate({ id: todo.id, completed: false })}>
+              {t("common:markAsNotDone")}
+            </TaskPillButton>
+          </TaskActionRow>
+        </>
       ) : thread ? (
         <TaskAgentPanel
           key={thread.id}

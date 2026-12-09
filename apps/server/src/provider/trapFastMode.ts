@@ -48,7 +48,27 @@ export function withPromptBlocks(input: {
   return [...leading, ...missing, ...(rest.length > 0 ? [rest] : [])].join("\n\n");
 }
 
+/**
+ * Removes every `<tag>…</tag>` block that starts a line, with the blank line that
+ * `withPromptBlocks` put after it. The rest of the text is returned unchanged.
+ */
+export function stripPromptBlocks(text: string, tag: string): string {
+  if (!PROMPT_BLOCK_TAG.test(tag)) {
+    throw new Error(`Invalid prompt block tag: ${tag}`);
+  }
+  if (!text.includes(`<${tag}>`)) return text;
+  return text.replace(
+    new RegExp(`(?<=^|\\n)<${tag}>\\n[\\s\\S]*?\\n</${tag}>(?:\\n\\n|$)`, "g"),
+    "",
+  );
+}
+
 export const TRAPFAST_PROMPT_BLOCK_TAG = "synara_trapfast";
+
+/** Removes TrapFast blocks so they never reach a fork or an imported transcript. */
+export function stripTrapFastBlocks(text: string): string {
+  return stripPromptBlocks(text, TRAPFAST_PROMPT_BLOCK_TAG);
+}
 
 const MAIN_HEAD = `TrapFast mode is on. Plan, debug or goal instructions and host policy in this turn take precedence over this block.`;
 // Gateway host policy already asks for batched reads, so this line is only sent without a gateway.

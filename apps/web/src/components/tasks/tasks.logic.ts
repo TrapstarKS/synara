@@ -12,7 +12,7 @@ import {
   type TodoDueDate,
   type TodoListResult,
   type TodoMission,
-  type TodoMissionId,
+  TodoMissionId,
   type TodoPriority,
   type TodoStreamEvent,
   type TodoUpdateInput,
@@ -531,6 +531,28 @@ export function newTodoId(): TodoId {
   return TodoId.makeUnsafe(`todo:${crypto.randomUUID()}`);
 }
 
+/** As for to-dos: the client picks a mission's id, so a retried create stays one mission. */
+export function newMissionId(): TodoMissionId {
+  return TodoMissionId.makeUnsafe(`mission:${crypto.randomUUID()}`);
+}
+
+/**
+ * Where a to-do can move from the mission it is in (`null`: none): every other mission
+ * that is still open, in list order, and whether it can leave its current one.
+ */
+export function missionMoveTargets(
+  missions: readonly TodoMission[],
+  currentMissionId: TodoMissionId | null,
+): { destinations: TodoMission[]; canRemove: boolean } {
+  return {
+    destinations: missions
+      .filter((mission) => mission.id !== currentMissionId && mission.completedAt === null)
+      .toSorted(compareMissions),
+    // Even from a mission this list doesn't know (deleted elsewhere), so the link can be cleared.
+    canRemove: currentMissionId !== null,
+  };
+}
+
 // ── Due dates ────────────────────────────────────────────────────────
 
 export function toLocalDueDate(date: Date): TodoDueDate {
@@ -667,11 +689,18 @@ function mergeMissionSnapshot(
   // A server without missions sends none; nothing to keep for it.
   if (snapshot === undefined) return previous;
   const previousById = new Map((previous ?? []).map((mission) => [mission.id, mission]));
-  return snapshot.flatMap((mission) => {
-    if (deletedMissionIds.has(mission.id)) return [];
-    const shown = previousById.get(mission.id);
-    return [shown && !isSameOrNewer(mission.updatedAt, shown.updatedAt) ? shown : mission];
-  });
+  const snapshotIds = new Set(snapshot.map((mission) => mission.id));
+  return [
+    ...snapshot.flatMap((mission) => {
+      if (deletedMissionIds.has(mission.id)) return [];
+      const shown = previousById.get(mission.id);
+      return [shown && !isSameOrNewer(mission.updatedAt, shown.updatedAt) ? shown : mission];
+    }),
+    // As for to-dos: a create still on its way isn't in the server's list yet; keep it.
+    ...(previous ?? []).filter(
+      (mission) => mission.updatedAt === UNSAVED_TODO_UPDATED_AT && !snapshotIds.has(mission.id),
+    ),
+  ];
 }
 
 /** The list with `todos` replaced and its missions carried over unchanged. */
@@ -679,7 +708,10 @@ export function withTodos(base: TodoListResult, todos: Todo[]): TodoListResult {
   return base.missions === undefined ? { todos } : { todos, missions: base.missions };
 }
 
-function withMissions(base: TodoListResult, missions: readonly TodoMission[]): TodoListResult {
+export function withMissions(
+  base: TodoListResult,
+  missions: readonly TodoMission[],
+): TodoListResult {
   return { todos: base.todos, missions };
 }
 

@@ -14,6 +14,8 @@ import {
   TRAPFAST_OFF_BLOCK,
   TRAPFAST_REMINDER_BLOCK,
   TRAPFAST_WORKER_BLOCK,
+  stripPromptBlocks,
+  stripTrapFastBlocks,
   trapFastMainBlock,
   withPromptBlocks,
   wrapPromptBlock,
@@ -132,6 +134,22 @@ describe("prompt block composer", () => {
     expect(withPromptBlocks({ text: once, blocks: [TRAPFAST_REMINDER_BLOCK, other] })).toBe(once);
     expect(withPromptBlocks({ text: "", blocks: [other] })).toBe(other);
     expect(withPromptBlocks({ text: "hi", blocks: [] })).toBe("hi");
+  });
+
+  it("strips composed TrapFast blocks and keeps the user's text and other blocks", () => {
+    const other = wrapPromptBlock("synara_orq", "orchestra");
+    const main = trapFastMainBlock({ gatewayControlAvailable: true });
+    const composed = withPromptBlocks({
+      text: "Do the task",
+      blocks: [main, TRAPFAST_REMINDER_BLOCK, other],
+    });
+    expect(stripTrapFastBlocks(composed)).toBe(`${other}\n\nDo the task`);
+    expect(stripPromptBlocks(stripTrapFastBlocks(composed), "synara_orq")).toBe("Do the task");
+    expect(stripTrapFastBlocks(TRAPFAST_OFF_BLOCK)).toBe("");
+    expect(stripTrapFastBlocks("Explain <synara_trapfast> tags")).toBe(
+      "Explain <synara_trapfast> tags",
+    );
+    expect(() => stripPromptBlocks("text", "x>y")).toThrow();
   });
 });
 

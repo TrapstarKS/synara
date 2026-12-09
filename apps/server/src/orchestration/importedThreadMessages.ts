@@ -6,6 +6,8 @@
 import type { SessionMessage as ClaudeSessionMessage } from "@anthropic-ai/claude-agent-sdk";
 import { MessageId, type ThreadHandoffImportedMessage, type ThreadId } from "@synara/contracts";
 
+import { stripTrapFastBlocks } from "../provider/trapFastMode.ts";
+
 function readTranscriptTextParts(value: unknown): ReadonlyArray<string> {
   if (!Array.isArray(value)) return [];
 
@@ -167,7 +169,9 @@ export function mapClaudeSessionMessages(input: {
     (message, messageIndex): ReadonlyArray<PendingImportMessage> => {
       if (message.type !== "user" && message.type !== "assistant") return [];
 
-      const text = readClaudeSessionMessageText(message.message);
+      const rawText = readClaudeSessionMessageText(message.message);
+      // Synara-sent turns lead with TrapFast blocks; the user never wrote them.
+      const text = message.type === "user" ? stripTrapFastBlocks(rawText) : rawText;
       if (text.trim().length === 0) return [];
       const sourceId = message.uuid.length > 0 ? message.uuid : String(messageIndex);
 

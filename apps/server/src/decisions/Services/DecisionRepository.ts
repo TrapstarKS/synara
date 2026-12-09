@@ -150,6 +150,12 @@ export interface DecisionRepositoryShape {
   readonly monthUsage: (
     monthStart: string,
   ) => Effect.Effect<ReadonlyArray<DecisionResolverMonthUsageRecord>, DecisionRepositoryError>;
+  /** Requests created at or after `since` for a project, optionally one caller thread. */
+  readonly countRequests: (input: {
+    readonly projectId: string;
+    readonly since: string;
+    readonly callerThreadId?: string;
+  }) => Effect.Effect<number, DecisionRepositoryError>;
   /** Newest first, keyed by (createdAt, decisionId). */
   readonly listRequests: (
     projectId: string,

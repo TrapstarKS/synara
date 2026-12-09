@@ -13609,6 +13609,81 @@ describe("ProviderCommandReactor", () => {
     expect(sentTrapFastMode(2)).toBe(true);
   });
 
+  it.each([
+    {
+      label: "codex fast tier",
+      modelSelection: {
+        provider: "codex",
+        model: "gpt-5.3-codex",
+        options: { reasoningEffort: "high", fastMode: true },
+      },
+    },
+    {
+      label: "claude fast mode",
+      modelSelection: {
+        provider: "claudeAgent",
+        model: "claude-opus-4-6",
+        options: { effort: "high", fastMode: true },
+      },
+    },
+    {
+      label: "codex standard tier",
+      modelSelection: {
+        provider: "codex",
+        model: "gpt-5.3-codex",
+        options: { reasoningEffort: "low" },
+      },
+    },
+  ] as const)(
+    "never changes tier, effort, model or interaction mode with trapFastMode ($label)",
+    async ({ modelSelection }) => {
+      const now = new Date().toISOString();
+      const run = async (trapFastMode: boolean) => {
+        const harness = await createHarness({ threadModelSelection: modelSelection });
+        await Effect.runPromise(
+          harness.engine.dispatch({
+            type: "thread.turn.start",
+            commandId: CommandId.makeUnsafe("cmd-trapfast-guard"),
+            threadId: ThreadId.makeUnsafe("thread-1"),
+            message: {
+              messageId: asMessageId("trapfast-guard"),
+              role: "user",
+              text: "Verify the fix with the focused test",
+              attachments: [],
+            },
+            modelSelection,
+            trapFastMode,
+            runtimeMode: "approval-required",
+            interactionMode: "plan",
+            createdAt: now,
+          }),
+        );
+        await waitFor(() => harness.sendTurn.mock.calls.length === 1);
+        const { trapFastMode: sentTrapFastMode, ...sendTurnInput } = harness.sendTurn.mock
+          .calls[0]![0] as { trapFastMode?: boolean };
+        const thread = await readHarnessThread(harness);
+        return {
+          sentTrapFastMode,
+          payload: {
+            startSession: harness.startSession.mock.calls.map((call) => call[1]),
+            sendTurn: sendTurnInput,
+            threadModelSelection: thread?.modelSelection,
+            threadInteractionMode: thread?.interactionMode,
+          },
+        };
+      };
+
+      const off = await run(false);
+      const on = await run(true);
+
+      expect(on.sentTrapFastMode).toBe(true);
+      expect(off.sentTrapFastMode).not.toBe(true);
+      // Only the flag differs; the reactor never writes tier, effort, model or interaction mode.
+      expect(on.payload).toEqual(off.payload);
+      expect(on.payload.sendTurn).toMatchObject({ modelSelection, interactionMode: "plan" });
+    },
+  );
+
   it("rejects an input near the provider max when the TrapFast block cannot fit", async () => {
     const harness = await createHarness();
     const now = new Date().toISOString();

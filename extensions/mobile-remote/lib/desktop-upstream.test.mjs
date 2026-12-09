@@ -1,9 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { resolve } from "node:path";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { createHmac } from "node:crypto";
+import { createPrivateFixtureDirectory } from "./test-private-directory.mjs";
 import {
   createUpstreamResolver,
   discoverDesktopUpstream,
+  discoverProcessUpstream,
   parseDesktopEnvironment,
   parseProcessTable,
 } from "./desktop-upstream.mjs";
@@ -44,11 +48,10 @@ test("desktop discovery verifies that the candidate owns its advertised listener
     throw new Error("unexpected command");
   };
   assert.deepEqual(
-    await discoverDesktopUpstream({
+    await discoverProcessUpstream({
       desktopExecutable: executable,
       desktopHome: home,
       exec,
-      platform: "darwin",
     }),
     {
       origin: "http://127.0.0.1:56673",
@@ -62,10 +65,9 @@ test("desktop discovery verifies that the candidate owns its advertised listener
   );
   await assert.rejects(
     () =>
-      discoverDesktopUpstream({
+      discoverProcessUpstream({
         desktopExecutable: executable,
         desktopHome: home,
-        platform: "darwin",
         exec: (command, args) =>
           command === "/bin/ps" && args.includes("-axo")
             ? table
@@ -199,18 +201,21 @@ test("invalidation detaches older work without replacing a new pending discovery
   assert.equal(calls, 2);
 });
 
-test("discovery uses the explicit app executable without crossing into Stable", async (t) => {
+test("legacy discovery uses the explicit app executable without crossing into Stable", async (t) => {
   const previous = process.env.SYNARA_MOBILE_DESKTOP_EXECUTABLE;
   t.after(() => {
     if (previous === undefined) delete process.env.SYNARA_MOBILE_DESKTOP_EXECUTABLE;
     else process.env.SYNARA_MOBILE_DESKTOP_EXECUTABLE = previous;
   });
   const beta = "/Applications/Synara Beta.app/Contents/MacOS/Synara Beta";
-  const betaHome = "/Users/test/.synara-beta";
+  const betaHome = createPrivateFixtureDirectory("synara-mobile-beta-");
+  t.after(() => rmSync(betaHome, { recursive: true, force: true }));
   process.env.SYNARA_MOBILE_DESKTOP_EXECUTABLE = beta;
   const result = await discoverDesktopUpstream({
     desktopHome: betaHome,
     platform: "darwin",
+    legacyProcessDiscovery: true,
+    log: () => {},
     exec: (command, args) => {
       if (args.includes("-axo"))
         return (
@@ -226,4 +231,67 @@ test("discovery uses the explicit app executable without crossing into Stable", 
   });
   assert.equal(result.origin, "http://127.0.0.1:58010");
   assert.equal(result.scope, `desktop:${resolve(betaHome)}`);
+});
+
+test("macOS discovery reads the private runtime file and never inspects processes", async (t) => {
+  const directory = createPrivateFixtureDirectory("synara-mobile-darwin-");
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const exec = () => assert.fail("macOS discovery must not run ps or lsof");
+  const options = { desktopHome: directory, platform: "darwin", exec, log: () => {} };
+  await assert.rejects(discoverDesktopUpstream(options), /updated Synara desktop/);
+
+  mkdirSync(join(directory, "userdata"), { mode: 0o700 });
+  const secret = "s".repeat(48);
+  writeFileSync(
+    join(directory, "userdata", "server-runtime.json"),
+    JSON.stringify({
+      version: 1,
+      pid: process.pid,
+      port: 4567,
+      origin: "http://127.0.0.1:4567",
+      desktopAuthToken: token,
+      externalMcpRuntimeSecret: secret,
+    }),
+    { mode: 0o600 },
+  );
+  const fetchImpl = async (_url, init) => ({
+    ok: true,
+    json: async () => ({
+      proof: createHmac("sha256", secret)
+        .update("synara.external-mcp.runtime\0")
+        .update(init.headers["x-synara-runtime-challenge"])
+        .digest("base64url"),
+    }),
+  });
+  assert.deepEqual(await discoverDesktopUpstream({ ...options, fetchImpl }), {
+    origin: "http://127.0.0.1:4567",
+    token,
+    scope: `desktop:${resolve(directory)}`,
+  });
+});
+
+test("legacy process discovery runs only behind its compatibility flag and is logged", async (t) => {
+  const directory = createPrivateFixtureDirectory("synara-mobile-legacy-");
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const logs = [];
+  const exec = (command, args) => {
+    if (args.includes("-axo")) return table;
+    if (command === "/bin/ps")
+      return `${executable} SYNARA_MODE=desktop SYNARA_PORT=56673 SYNARA_HOME=${directory} SYNARA_AUTH_TOKEN=${token}`;
+    return "41\n";
+  };
+  const options = {
+    desktopExecutable: executable,
+    desktopHome: directory,
+    platform: "darwin",
+    exec,
+    log: (line) => logs.push(line),
+  };
+  await assert.rejects(discoverDesktopUpstream(options), /updated Synara desktop/);
+  assert.deepEqual(logs, []);
+  const result = await discoverDesktopUpstream({ ...options, legacyProcessDiscovery: true });
+  assert.equal(result.token, token);
+  assert.equal(logs.length, 1);
+  assert.match(logs[0], /SYNARA_MOBILE_LEGACY_PS_DISCOVERY/);
+  assert.ok(!logs[0].includes(token));
 });

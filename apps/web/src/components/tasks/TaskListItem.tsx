@@ -2,11 +2,11 @@
 // Purpose: One row of the floating Tasks list: the status circle (tap to finish), the title,
 //          one quiet word for its due day or what its agent is doing, and the agent's mark.
 //          Clicking the row opens the task card; right-click has the rest (rename, open or
-//          unlink the chat, delegate, delete).
+//          unlink the chat, delegate, move between missions, delete).
 // Layer: Tasks UI component
 // Exports: TaskListItem
 
-import type { TodoUpdateInput } from "@synara/contracts";
+import type { TodoMission, TodoUpdateInput } from "@synara/contracts";
 import { formatModelDisplayName } from "@synara/shared/model";
 import type { MouseEvent } from "react";
 
@@ -18,7 +18,7 @@ import { ELEVATED_HOVER_SURFACE_CLASS_NAME } from "../../surfaceStyles";
 import { TASK_META_TONE_CLASS } from "./TaskCardPrimitives";
 import { TaskPriorityGlyph, TaskStatusGlyph } from "./TaskGlyphs";
 import { TaskRowTitle, useTaskRename } from "./TaskRowTitle";
-import { buildTaskRowContextMenu } from "./taskRowContextMenu";
+import { buildTaskRowContextMenu, missionIdOfMenuAction } from "./taskRowContextMenu";
 import {
   describeTaskMeta,
   taskStatusPresentation,
@@ -37,6 +37,7 @@ export function TaskListItem({
   now,
   onUpdate,
   onDelete,
+  missions,
 }: {
   row: TaskRowModel;
   selected: boolean;
@@ -45,6 +46,8 @@ export function TaskListItem({
   now: Date;
   onUpdate: (input: TodoUpdateInput) => void;
   onDelete: () => void;
+  /** Where the row's menu can move it; omitted where missions aren't shown. */
+  missions?: readonly TodoMission[] | undefined;
 }) {
   const { t, formatLocale } = useTranslation();
 
@@ -82,12 +85,18 @@ export function TaskListItem({
             isDone,
             hasLink: todo.threadId !== null,
             canUnlink,
+            missions,
+            missionId: todo.missionId ?? null,
           },
           t,
         ),
         { x: event.clientX, y: event.clientY },
       );
-      if (clicked === "rename") rename.startEditing();
+      if (!clicked) return;
+      const targetMissionId = missionIdOfMenuAction(clicked);
+      if (targetMissionId) onUpdate({ id: todo.id, missionId: targetMissionId });
+      else if (clicked === "remove-from-mission") onUpdate({ id: todo.id, missionId: null });
+      else if (clicked === "rename") rename.startEditing();
       else if (clicked === "open-chat") openChat();
       else if (clicked === "unlink-chat") onUpdate(unlinkChatInput(todo));
       else if (clicked === "delegate") onSelect();

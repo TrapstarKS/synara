@@ -1020,11 +1020,9 @@ export function buildCodexCollaborationMode(input: {
       };
     }
   | undefined {
-  if (
-    input.interactionMode === undefined &&
-    input.enableComputerControl !== true &&
-    input.trapFastMode !== true
-  ) {
+  // trapFastMode never builds a collaboration mode by itself: that would inject the
+  // default model, effort and mode below into a turn that set none (FAST-35).
+  if (input.interactionMode === undefined && input.enableComputerControl !== true) {
     return undefined;
   }
   const model = normalizeCodexModelSlug(input.model) ?? "gpt-5.3-codex";

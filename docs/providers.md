@@ -321,6 +321,83 @@ after normalizing temporary paths, durations, and numbers. A successful edit or 
   another repeated failure is flagged on that thread, Synara interrupts the turn as a system request, which
   also pauses an active goal, and the work log shows **Loop stopped**.
 
+## Secrets in agent sessions
+
+Sessions that receive Synara's harness policy are told never to print or log the values of
+environment variables, tokens, or other secrets, and to refer to them by name only. Where the
+session can use Synara's gateway tools, the policy also points the agent to
+`synara_request_secret`.
+
+### Masking known secret values
+
+Synara keeps a list of known secret values in server memory only; the list is never logged,
+persisted, or serialized. It holds the values of provider environment variables marked sensitive
+and of sensitive provider config fields from Settings, and it follows changes to them. Values sent
+through a secret request are added too and stay on the list until Synara restarts. Values shorter
+than 8 characters are ignored, and matching is exact: there is no pattern-based guessing.
+
+Each known value is replaced with `[redacted]`, longest value first, in:
+
+- Provider runtime events, before they reach the runtime journal, logs, SQLite, or orchestration
+  events. A delta that ends with the start of a known value is held and joined with the next delta
+  of the same stream, so a value split across deltas is still caught.
+- Arguments of Synara gateway tool calls, before any tool runs, so an agent that echoes a secret
+  into a tool such as `synara_remember` cannot store it.
+- Responses of an allowlist of read RPCs: orchestration snapshots, search, replay, shell and
+  thread subscriptions, domain events, and terminal open/restart.
+
+Live terminal output is not rewritten, because its flow control counts the bytes it sent. A secret
+Synara does not know about, such as one typed straight into a chat, is not masked.
+
+### Asking the user for a secret
+
+An agent with the gateway tools can call `synara_request_secret` with a short label and a reason
+during an active turn. The chat's composer then shows a secure card with the label, the reason, and
+a masked field. The label and reason are written by the agent: they are displayed as text and do
+not authorize anything. The request expires after 10 minutes, and the call is refused when no owner
+window is connected.
+
+- **Send** hands the value to the server through the owner-only `secretRequest.fulfill` RPC; the
+  field is cleared on send and the value is limited to 8 KiB. **Cancel** ends the request.
+- The server writes the value to a new file readable only by its owner (`0600`) in the
+  `secret-requests` folder of the app's private state directory, then returns only
+  `{status: "fulfilled", path}` to the agent. A cancelled or expired request returns that status and
+  no path.
+- The file is deleted at the end of the turn, on cancel, on expiry, and on shutdown, and the folder
+  is emptied when Synara starts. Stable and Beta use their own state directories. On Windows,
+  Synara relies on the state directory being private rather than setting a separate ACL.
+- The value never passes through the conversation, an orchestration command or event, SQLite,
+  memory, diagnostics, or the browser's storage. The request itself is kept in server memory only.
+- Paired phones and remote controllers cannot answer a secret request; only the owner on this
+  computer can.
+
+## Claude Code and Codex sessions outside Synara
+
+Settings → Devices can list Claude Code and Codex CLI sessions running on this computer outside
+Synara. The list is off by default; turn on **Claude Code and Codex sessions** in Settings →
+Privacy. While it is off, Synara does not read any transcript files.
+
+When it is on, Synara checks the Claude Code projects folder and Codex's `sessions` and
+`archived_sessions` folders (under `CODEX_HOME` when it is set) every 5 seconds. It reads only the
+last 64 KiB of recently written transcripts and keeps three things per session: the kind and time
+of the last event and the basename of the working folder. Prompts, replies, and full paths are not
+kept or sent to the window; a session's id is a hash of its transcript path. Sessions Synara itself
+runs, Claude subagent transcripts, and sessions quiet for more than 30 minutes are left out. Cursor
+sessions are not included.
+
+A session shows as **Working** while a tool call has waited less than 10 minutes for its result or
+the model has been thinking or streaming for less than 3 minutes; otherwise it shows as **Done**
+after 3 minutes without a new event.
+
+**Import as thread** imports a listed session through
+[project import](./project-import.md). The window sends only the session id; the server rescans,
+resolves the id to the transcript it listed, and imports it with the same project matching and
+duplicate check as project import. A session the provider's history does not contain yet is
+refused with a message to try again shortly.
+
+The list, its live updates, and import are owner-only: paired devices and remote controllers
+cannot see or use them.
+
 ## What remains provider-owned
 
 The provider still controls:

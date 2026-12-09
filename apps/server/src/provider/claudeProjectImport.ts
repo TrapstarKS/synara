@@ -6,6 +6,7 @@ import path from "node:path";
 
 import { loadClaudeAgentSdk } from "./claudeAgentSdk.ts";
 import type { NativeProjectImportCatalog } from "./projectImportTypes.ts";
+import { stripTrapFastBlocks, TRAPFAST_PROMPT_BLOCK_TAG } from "./trapFastMode.ts";
 
 const SESSION_FILE_NAME = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.jsonl$/i;
 const MAX_METADATA_BYTES = 32 * 1024 * 1024;
@@ -135,6 +136,13 @@ function claudeConfigDir(configDir?: string): string {
   );
 }
 
+// The SDK falls back to the first prompt, which may lead with TrapFast blocks.
+// A prompt cut inside a block has no closing tag left to strip, so it gives no title.
+function sessionSummaryTitle(summary: string): string {
+  const title = stripTrapFastBlocks(summary).trim();
+  return title.startsWith(`<${TRAPFAST_PROMPT_BLOCK_TAG}>`) ? "" : title;
+}
+
 export async function findClaudeSessionTranscriptPath(input: {
   readonly sessionId: string;
   readonly configDir?: string;
@@ -195,7 +203,8 @@ export async function discoverClaudeProjects(
         projects.set(cwd, { id: cwd, title: path.basename(cwd) || cwd, roots: [cwd] });
         sessions.push({
           id: info.sessionId,
-          title: info.customTitle?.trim() || info.summary.trim() || path.basename(cwd),
+          title:
+            info.customTitle?.trim() || sessionSummaryTitle(info.summary) || path.basename(cwd),
           cwd,
           projectId: cwd,
           createdAt,

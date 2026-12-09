@@ -53,6 +53,7 @@ import {
   hubContextPacketSectionLabel,
   type HubContextPacketProvenance,
 } from "../hubContextPacket.ts";
+import { TRAPFAST_COORDINATOR_BLOCK } from "../../provider/trapFastMode.ts";
 import {
   PROJECT_BOT_HEARTBEAT_PROMPT,
   PROJECT_BOT_PLAYBOOK,
@@ -139,6 +140,7 @@ function makeTestLayer(options?: {
       envMode?: string;
       creationSource?: "synara_mcp";
       sourceThreadId?: ThreadId;
+      trapFastMode?: boolean;
     }
   > = {
     [groupMemberThreadId]: {
@@ -184,6 +186,7 @@ function makeTestLayer(options?: {
         creationSource: row.creationSource ?? null,
         sourceThreadId: row.sourceThreadId ?? null,
         lastKnownPr: row.lastKnownPr ?? null,
+        trapFastMode: row.trapFastMode === true,
         createdAt: now,
         updatedAt: row.updatedAt ?? now,
       }),
@@ -4748,6 +4751,41 @@ it.effect("gives the coordinator thread its playbook packet on every turn", () =
     assert.equal(memberPacket.includes("Hub context packet"), true);
     assert.equal(memberPacket.includes(sectionHeading("Playbook", "host-policy")), false);
     assert.equal(memberPacket.includes(sectionHeading("Hub tools", "host-policy")), true);
+  }).pipe(Effect.provide(harness.layer));
+});
+
+it.effect("adds the TrapFast coordinator block only when the hub thread has the mode", () => {
+  const harness = makeTestLayer();
+  return Effect.gen(function* () {
+    const service = yield* ProjectAgentService;
+    const overview = yield* configureTestGroup(service, "req-trapfast-packet");
+    const coordinatorThreadId = overview.config!.coordinatorThreadId!;
+    const heading = sectionHeading("TrapFast", "host-policy");
+
+    const off = yield* service.formatContextPacketForTurn(coordinatorThreadId);
+    assert.equal(off.includes(TRAPFAST_COORDINATOR_BLOCK), false);
+    assert.equal(off.includes(heading), false);
+
+    harness.threadShells[coordinatorThreadId] = {
+      projectId: groupId,
+      title: "Coordinator",
+      session: { status: "ready", updatedAt: now, lastError: null },
+      trapFastMode: true,
+    };
+    const on = yield* service.formatContextPacketForTurn(coordinatorThreadId);
+    assert.equal(on.includes(`${heading}\n${TRAPFAST_COORDINATOR_BLOCK}`), true);
+    // The block lands right after the playbook, ahead of the truncated tail.
+    assert.isBelow(on.indexOf(heading), on.indexOf(sectionHeading("Watch", "host-policy")));
+    // Only the one section is added; the rest of the budgeted packet is unchanged.
+    assert.equal(on.length - off.length, `${heading}\n${TRAPFAST_COORDINATOR_BLOCK}\n\n`.length);
+
+    // A member thread with the mode on still never gets the coordinator block.
+    harness.threadShells[groupMemberThreadId] = {
+      ...harness.threadShells[groupMemberThreadId]!,
+      trapFastMode: true,
+    };
+    const member = yield* service.formatContextPacketForTurn(groupMemberThreadId);
+    assert.equal(member.includes(TRAPFAST_COORDINATOR_BLOCK), false);
   }).pipe(Effect.provide(harness.layer));
 });
 

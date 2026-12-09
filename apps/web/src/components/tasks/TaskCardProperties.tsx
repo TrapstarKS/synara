@@ -1,18 +1,23 @@
 // FILE: TaskCardProperties.tsx
-// Purpose: The task card's row of property pills — due day, project, priority — each one
+// Purpose: The task card's row of property pills — due day, project, priority, mission — each one
 //          opening the same picker the rest of Tasks uses. A property that is set shows its
 //          value; an unset one is just its icon, so an empty to-do stays quiet.
 // Layer: Tasks UI component
 // Exports: TaskCardProperties
 
-import type { ProjectId, Todo, TodoUpdateInput } from "@synara/contracts";
+import type { ProjectId, Todo, TodoMission, TodoUpdateInput } from "@synara/contracts";
 
-import { CalendarIcon, FolderIcon } from "~/lib/icons";
+import { CalendarIcon, FolderIcon, GoalIcon } from "~/lib/icons";
 import { cn } from "~/lib/utils";
 import { TaskPillButton } from "./TaskCardPrimitives";
 import { TaskPriorityGlyph } from "./TaskGlyphs";
-import { TaskDueMenu, TaskPriorityMenu, TaskProjectMenu } from "./TaskPropertyMenus";
-import { formatDueLabel, todoPriorityLabel } from "./tasks.logic";
+import {
+  TaskDueMenu,
+  TaskMissionMenu,
+  TaskPriorityMenu,
+  TaskProjectMenu,
+} from "./TaskPropertyMenus";
+import { formatDueLabel, missionMoveTargets, todoPriorityLabel } from "./tasks.logic";
 import { useTranslation } from "~/i18n";
 
 const PILL_ICON_CLASS = "size-3.5 shrink-0 opacity-70";
@@ -23,12 +28,15 @@ export function TaskCardProperties({
   todo,
   projectNameById,
   projectOptions,
+  missions = [],
   now,
   onUpdate,
 }: {
   todo: Todo;
   projectNameById: ReadonlyMap<string, string>;
   projectOptions: ReadonlyArray<{ id: ProjectId; name: string }>;
+  /** None where missions aren't shown: the mission pill stays away then. */
+  missions?: readonly TodoMission[] | undefined;
   now: Date;
   onUpdate: (input: TodoUpdateInput) => void;
 }) {
@@ -36,6 +44,13 @@ export function TaskCardProperties({
 
   const due = todo.dueDate ? formatDueLabel(todo.dueDate, now, t, formatLocale) : null;
   const projectName = todo.projectId ? (projectNameById.get(todo.projectId) ?? null) : null;
+  const missionId = todo.missionId ?? null;
+  const missionTitle = missionId
+    ? (missions.find((mission) => mission.id === missionId)?.title ?? null)
+    : null;
+  // Only once there is somewhere to move it, or a mission to leave.
+  const showsMission =
+    missionId !== null || missionMoveTargets(missions, missionId).destinations.length > 0;
 
   return (
     <div className="flex flex-wrap gap-1.5">
@@ -88,6 +103,27 @@ export function TaskCardProperties({
         <TaskPriorityGlyph priority={todo.priority} />
         {todo.priority === "none" ? null : todoPriorityLabel(todo.priority, t)}
       </TaskPriorityMenu>
+      {showsMission ? (
+        <TaskMissionMenu
+          missionId={missionId}
+          missions={missions}
+          onChange={(next) => onUpdate({ id: todo.id, missionId: next })}
+          trigger={
+            <TaskPillButton
+              aria-label={
+                missionTitle
+                  ? t("common:task_missionNamed", { value0: missionTitle })
+                  : t("common:task_moveToMission")
+              }
+              title={missionTitle ? undefined : t("common:task_mission")}
+              className={cn(!missionTitle && EMPTY_PILL_CLASS)}
+            />
+          }
+        >
+          <GoalIcon aria-hidden className={PILL_ICON_CLASS} />
+          {missionTitle ? <span className="max-w-40 truncate">{missionTitle}</span> : null}
+        </TaskMissionMenu>
+      ) : null}
     </div>
   );
 }

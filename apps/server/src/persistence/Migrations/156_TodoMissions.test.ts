@@ -45,4 +45,31 @@ describe("156_TodoMissions", () => {
       assert.strictEqual(indexes.length, 1);
     }).pipe(Effect.provide(NodeSqliteClient.layerMemory())),
   );
+
+  // Lineage replay (a lower ID merged later) deletes tracker rows from the gap on and re-runs 175.
+  it.effect("keeps populated missions and results when the migrator replays it", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* runMigrations({ toMigrationInclusive: 175 });
+      yield* sql`INSERT INTO todo_missions (mission_id, title, notes, project_id, completed_at, created_at, updated_at)
+        VALUES ('m-1', 'Mission', 'n', 'p-1', NULL, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`;
+      yield* sql`INSERT INTO todos (todo_id, title, notes, priority, created_at, updated_at,
+        mission_id, result_summary, result_turn_id, result_recorded_at)
+        VALUES ('todo-1', 'Done', '', 'low', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z',
+        'm-1', 'Shipped', 'turn-1', '2026-01-03T00:00:00.000Z')`;
+      const snapshot = Effect.all([
+        sql`SELECT * FROM todo_missions`,
+        sql`SELECT * FROM todos`,
+        sql`SELECT name, sql FROM sqlite_master WHERE tbl_name IN ('todos', 'todo_missions') ORDER BY name`,
+      ]);
+      const before = yield* snapshot;
+
+      for (let run = 0; run < 2; run++) {
+        yield* sql`DELETE FROM effect_sql_migrations WHERE migration_id >= 169`;
+        yield* runMigrations({ toMigrationInclusive: 175 });
+      }
+
+      assert.deepStrictEqual(yield* snapshot, before);
+    }).pipe(Effect.provide(NodeSqliteClient.layerMemory())),
+  );
 });

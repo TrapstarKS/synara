@@ -73,6 +73,7 @@ import { ServerEnvironmentLive } from "./environment/Layers/ServerEnvironment";
 import { AutomationRepositoryLive } from "./persistence/Layers/AutomationRepository";
 import { MindRepositoryLive } from "./persistence/Layers/MindRepository";
 import { TodoRepositoryLive } from "./persistence/Layers/TodoRepository";
+import { TodoResultReactorLive } from "./todo/Layers/TodoResultReactor";
 import { TodoServiceLive } from "./todo/Layers/TodoService";
 import { ProjectAgentRepositoryLive } from "./persistence/Layers/ProjectAgentRepository";
 import { ProjectAgentReactorLive } from "./projectAgent/Layers/ProjectAgentReactor";
@@ -292,6 +293,10 @@ export function makeServerRuntimeServicesLayer(
     Layer.provideMerge(DecisionRepositoryLive),
     Layer.provide(ServerSecretStoreLive),
   );
+  const todoResultReactorLayer = TodoResultReactorLive.pipe(
+    Layer.provideMerge(todoServiceLayer),
+    Layer.provideMerge(runtimeServicesLayer),
+  );
   const automationSchedulerLayer = AutomationSchedulerLive.pipe(
     Layer.provideMerge(automationServiceLayer),
     Layer.provideMerge(AutomationRepositoryLive),
@@ -424,6 +429,7 @@ export function makeServerRuntimeServicesLayer(
     mindServiceLayer,
     todoServiceLayer,
     decisionServiceLayer,
+    todoResultReactorLayer,
     ProjectAgentRepositoryLive,
     projectAgentServiceLayer,
     projectAgentReactorLayer,
