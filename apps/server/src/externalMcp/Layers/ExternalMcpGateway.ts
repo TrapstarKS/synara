@@ -488,7 +488,7 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
       annotations: {
         title: "Create one Synara task",
         readOnlyHint: false,
-        destructiveHint: true,
+        destructiveHint: false,
         idempotentHint: true,
         openWorldHint: true,
       },
