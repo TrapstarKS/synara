@@ -19,6 +19,8 @@ export interface GatewayWaitRow {
   readonly createdAt: string;
   readonly state: "waiting" | "dispatching" | "dispatched" | "cancelled";
   readonly dispatchJson: string | null;
+  /** D16: the later completed turn this wait resumes after; null until re-anchored. */
+  readonly anchorTurnId?: string | null;
 }
 
 export interface GatewayWaitTarget {
@@ -68,7 +70,7 @@ export const makeAwaitRepository = Effect.gen(function* () {
   const columns = sql.literal(`wait_id AS "waitId", caller_thread_id AS "callerThreadId",
     caller_turn_id AS "callerTurnId", request_json AS "requestJson", targets_json AS "targetsJson",
     registered_sequence AS "registeredSequence", created_at AS "createdAt", state,
-    dispatch_json AS "dispatchJson"`);
+    dispatch_json AS "dispatchJson", anchor_turn_id AS "anchorTurnId"`);
   const getById = (waitId: string) =>
     sql<GatewayWaitRow>`SELECT ${columns} FROM agent_gateway_waits WHERE wait_id = ${waitId}`.pipe(
       Effect.map((rows) => rows[0] ?? null),
@@ -106,7 +108,7 @@ export const makeAwaitRepository = Effect.gen(function* () {
         );
       }
     });
-  const reserve = (input: Omit<GatewayWaitRow, "state" | "dispatchJson">) =>
+  const reserve = (input: Omit<GatewayWaitRow, "state" | "dispatchJson" | "anchorTurnId">) =>
     sql.withTransaction(
       Effect.gen(function* () {
         const existing = yield* getByScope(input.callerThreadId, input.callerTurnId);
@@ -126,7 +128,7 @@ export const makeAwaitRepository = Effect.gen(function* () {
           (wait_id, caller_thread_id, caller_turn_id, request_json, targets_json, registered_sequence, created_at)
           VALUES (${input.waitId}, ${input.callerThreadId}, ${input.callerTurnId}, ${input.requestJson},
             ${input.targetsJson}, ${input.registeredSequence}, ${input.createdAt})`;
-        return { ...input, state: "waiting" as const, dispatchJson: null };
+        return { ...input, state: "waiting" as const, dispatchJson: null, anchorTurnId: null };
       }),
     );
   /** Persistence only; callers establish authority and may compose this with

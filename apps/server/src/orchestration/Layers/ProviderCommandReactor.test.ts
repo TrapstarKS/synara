@@ -3754,7 +3754,7 @@ describe("ProviderCommandReactor", () => {
       expect(h.sendTurn).toHaveBeenCalledTimes(1);
     });
 
-    it.each(["stop", "archive-unarchive", "new-message"] as const)(
+    it.each(["stop", "archive-unarchive"] as const)(
       "rejects a stale admitted plan after %s commits",
       async (change) => {
         const h = await createHarness({ startReactor: false });
@@ -3794,12 +3794,6 @@ describe("ProviderCommandReactor", () => {
               threadId: a.command.threadId,
             }),
           );
-        } else {
-          await dispatchHarnessUserTurn(h, {
-            messageId: "new-user-work",
-            text: "Change the task",
-            createdAt: new Date().toISOString(),
-          });
         }
         await expect(Effect.runPromise(h.engine.dispatch(a.command))).rejects.toThrow(
           /superseded|unavailable/,
@@ -3810,6 +3804,24 @@ describe("ProviderCommandReactor", () => {
         ).toHaveLength(0);
       },
     );
+
+    it("defers an admitted plan while a newer user turn runs (D1)", async () => {
+      const h = await createHarness({ startReactor: false });
+      const a = await seedAwait(h);
+      await a.finish();
+      await dispatchHarnessUserTurn(h, {
+        messageId: "new-user-work",
+        text: "Change the task",
+        createdAt: new Date().toISOString(),
+      });
+      await expect(Effect.runPromise(h.engine.dispatch(a.command))).rejects.toThrow(
+        THREAD_AWAIT_DEFERRED,
+      );
+      expect(
+        await Effect.runPromise(h.sql`SELECT state FROM agent_gateway_waits
+          WHERE wait_id = ${a.command.awaitPrecondition.waitId}`),
+      ).not.toContainEqual({ state: "cancelled" });
+    });
 
     it("recovers an old unclaimed wake once and keeps its receipt idempotent", async () => {
       const h = await createHarness({ startReactor: false });
