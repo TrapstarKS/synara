@@ -11,6 +11,7 @@ import {
   ExternalThreadActivityInput,
   MessageId,
   ProjectId,
+  ThreadCreationSource,
   ThreadId,
   type AutomationDefinition,
   type AutomationRun,
@@ -59,7 +60,10 @@ interface ControlContext {
   readonly assertActive: () => Effect.Effect<void, GatewayToolError>;
 }
 interface Dependencies {
-  readonly externalMcp: Pick<ExternalMcpServiceShape, "assertProject" | "assertTaskRead">;
+  readonly externalMcp: Pick<
+    ExternalMcpServiceShape,
+    "assertProject" | "assertTaskRead" | "listOwnedTaskThreadIds"
+  >;
   readonly diagnostics: Pick<ThreadDiagnosticsQueryShape, "getActivityCoverage" | "listActivities">;
   readonly events: ChangesFeedDependencies["events"];
   readonly snapshot: Pick<
@@ -97,6 +101,9 @@ const ListThreads = Schema.Struct({
     ]),
   ),
   includeArchived: Schema.optional(Schema.Boolean),
+  // Only threads this agent created (this integration's, without caller identity).
+  createdByMe: Schema.optional(Schema.Boolean),
+  creationSource: Schema.optional(ThreadCreationSource),
   limit: optionalLimit,
   cursor: Schema.optional(Schema.String.check(Schema.isMaxLength(2048))),
 });
@@ -341,7 +348,7 @@ export function makeExternalControlTools(
   return [
     tool(
       "synara_list_threads",
-      "Discover existing threads in granted projects. Returns bounded metadata, never the transcript; use synara_read_task for selected history. Pass nextCursor back as cursor, with the same filters, to read the next page.",
+      "Discover existing threads in granted projects. Returns bounded metadata, never the transcript; use synara_read_task for selected history. createdByMe keeps only the threads you created; creationSource keeps one origin (external_mcp, synara_mcp, provider_native, automation_run). Pass nextCursor back as cursor, with the same filters, to read the next page.",
       "tasks:read-project",
       ListThreads,
       false,
@@ -355,8 +362,15 @@ export function makeExternalControlTools(
             titleContains: input.titleContains ?? null,
             status: input.status ?? null,
             includeArchived: input.includeArchived ? "true" : null,
+            createdByMe: input.createdByMe ? "true" : null,
+            creationSource: input.creationSource ?? null,
           });
           const key = input.cursor === undefined ? undefined : yield* deps.cursorKey;
+          const ownThreadIds = input.createdByMe
+            ? yield* deps.externalMcp
+                .listOwnedTaskThreadIds(context.client)
+                .pipe(Effect.mapError((error) => new GatewayToolError(error.code, error.message)))
+            : null;
           const after = key
             ? decodeExternalCursor(key, input.cursor, integrationId, fingerprint)?.position
             : undefined;
@@ -372,7 +386,9 @@ export function makeExternalControlTools(
                   entry.title
                     .toLocaleLowerCase()
                     .includes(input.titleContains.toLocaleLowerCase())) &&
-                (!input.status || deriveAgentThreadStatus(entry) === input.status),
+                (!input.status || deriveAgentThreadStatus(entry) === input.status) &&
+                (ownThreadIds === null || ownThreadIds.has(entry.id)) &&
+                (!input.creationSource || entry.creationSource === input.creationSource),
             )
             .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id));
           const remaining = after

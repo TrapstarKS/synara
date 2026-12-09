@@ -71,6 +71,9 @@ function harness(
     activeRuns?: ReadonlyArray<AutomationRun>;
     extraThreads?: OrchestrationThreadShell[];
     integrationId?: string;
+    callerAgentId?: string;
+    // Thread ids per creating agent ("" = tasks of the integration without caller identity).
+    ownedTasks?: Record<string, string[]>;
   } = {},
 ) {
   const thread = { ...target, ...options.target };
@@ -107,6 +110,9 @@ function harness(
       integration: { integrationId: options.integrationId ?? "one" },
       capabilities: new Set(options.capabilities ?? capabilities),
       allowedProjectIds: new Set([projectId]),
+      ...(options.callerAgentId
+        ? { caller: { agentId: options.callerAgentId, bindings: [] } }
+        : {}),
     } as unknown as ExternalMcpVerifiedClient,
     assertActive: () =>
       options.revoked ? Effect.fail(new GatewayToolError("revoked", "Revoked")) : Effect.void,
@@ -123,6 +129,13 @@ function harness(
         id === thread.id
           ? Effect.void
           : Effect.fail(new ExternalMcpError({ code: "task_denied", message: "Denied task" })),
+      listOwnedTaskThreadIds: (client) => {
+        const owned = options.ownedTasks ?? {};
+        const agent = client.caller?.agentId;
+        return Effect.succeed(
+          new Set(agent === undefined ? Object.values(owned).flat() : (owned[agent] ?? [])),
+        );
+      },
     },
     diagnostics: {
       getActivityCoverage: () =>
@@ -260,6 +273,45 @@ describe("external Synara control", () => {
     expect(result.value.threads[0].threadId).toBe("existing");
     expect(JSON.stringify(result.value)).not.toMatch(/workspaceRoot|worktreePath|"branch"/);
     expect((await h.call("synara_list_threads", { projectId: "denied" })).isError).toBe(true);
+  });
+  it("list_threads filters by creating agent and creation source", async () => {
+    const extraThreads = [
+      { ...target, id: ThreadId.makeUnsafe("bcb-1"), creationSource: "external_mcp" },
+      { ...target, id: ThreadId.makeUnsafe("bcb-2"), creationSource: "external_mcp" },
+      { ...target, id: ThreadId.makeUnsafe("radar-1"), creationSource: "external_mcp" },
+      { ...target, id: ThreadId.makeUnsafe("run-1"), creationSource: "automation_run" },
+    ] as unknown as OrchestrationThreadShell[];
+    const ownedTasks = { "agent-bcb": ["bcb-1", "bcb-2"], "agent-radar": ["radar-1"] };
+    const ids = (result: { value: { threads: Array<{ threadId: string }> } }) =>
+      result.value.threads.map((entry) => entry.threadId).toSorted();
+
+    const bcb = harness({ extraThreads, ownedTasks, callerAgentId: "agent-bcb" });
+    expect(ids(await bcb.call("synara_list_threads", { createdByMe: true }))).toEqual([
+      "bcb-1",
+      "bcb-2",
+    ]);
+    expect(ids(await bcb.call("synara_list_threads"))).toHaveLength(5);
+    expect(
+      ids(await bcb.call("synara_list_threads", { creationSource: "automation_run" })),
+    ).toEqual(["run-1"]);
+    // Without caller identity "mine" is every task of the integration.
+    const integration = harness({ extraThreads, ownedTasks });
+    expect(ids(await integration.call("synara_list_threads", { createdByMe: true }))).toEqual([
+      "bcb-1",
+      "bcb-2",
+      "radar-1",
+    ]);
+    expect((await bcb.call("synara_list_threads", { creationSource: "unknown" })).isError).toBe(
+      true,
+    );
+
+    // The filters belong to the cursor: a page cannot be continued with createdByMe dropped.
+    const first = await bcb.call("synara_list_threads", { createdByMe: true, limit: 1 });
+    const next = first.value.nextCursor as string;
+    expect(
+      ids(await bcb.call("synara_list_threads", { createdByMe: true, limit: 1, cursor: next })),
+    ).toHaveLength(1);
+    expect((await bcb.call("synara_list_threads", { limit: 1, cursor: next })).isError).toBe(true);
   });
   it("list_threads cursor is stable", async () => {
     // Shared updatedAt values force the threadId tie-breaker across page boundaries.

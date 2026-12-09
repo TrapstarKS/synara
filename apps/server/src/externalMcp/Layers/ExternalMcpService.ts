@@ -480,6 +480,30 @@ export const makeExternalMcpService = Effect.gen(function* () {
           ),
         );
 
+  const taskDenied = (threadId: string) =>
+    Effect.fail(
+      toExternalMcpError(
+        "task_denied",
+        `This integration is not authorized to read task "${threadId}".`,
+        403,
+      ),
+    );
+
+  // Reading a task the caller did not create takes `tasks:read-project` on the task's project.
+  // A bound caller needs it on that project's own binding, not just on any of its bindings.
+  const canReadProjectTasks = (client: ExternalMcpVerifiedClient, projectId: string) => {
+    if (!client.capabilities.has("tasks:read-project")) return false;
+    if (!client.allowedProjectIds.has(projectId)) return false;
+    const bindings = client.caller?.bindings ?? [];
+    return (
+      bindings.length === 0 ||
+      bindings.some(
+        (binding) =>
+          binding.projectId === projectId && binding.capabilities.includes("tasks:read-project"),
+      )
+    );
+  };
+
   const assertTaskRead: ExternalMcpServiceShape["assertTaskRead"] = (client, threadId) =>
     repository.getTask({ integrationId: client.integration.integrationId, threadId }).pipe(
       Effect.mapError((cause) =>
@@ -489,46 +513,51 @@ export const makeExternalMcpService = Effect.gen(function* () {
         // Ownership does not disappear merely because compensation marked the
         // durable task failed. If cleanup is incomplete, the issuing integration
         // must retain read/wait authority over its stranded thread.
-        if (task !== null) return Effect.void;
-        if (client.capabilities.has("tasks:read-project")) {
-          return snapshotQuery.getThreadShellById(ThreadId.makeUnsafe(threadId)).pipe(
-            Effect.mapError((cause) =>
-              toExternalMcpError(
-                "repository_error",
-                "Could not verify the task project.",
-                500,
-                cause,
-              ),
-            ),
-            Effect.flatMap(
-              Option.match({
-                onNone: () =>
-                  Effect.fail(
-                    toExternalMcpError("task_not_found", `Task "${threadId}" was not found.`, 404),
-                  ),
-                onSome: (thread) =>
-                  client.allowedProjectIds.has(thread.projectId)
-                    ? Effect.void
-                    : Effect.fail(
-                        toExternalMcpError(
-                          "task_denied",
-                          `This integration is not authorized to read task "${threadId}".`,
-                          403,
-                        ),
-                      ),
-              }),
-            ),
-          );
+        if (task !== null) {
+          // A legacy task (no creating agent) and a call without caller identity keep the
+          // integration-wide ownership; otherwise only the creating agent owns the task.
+          const owner = task.callerAgentId;
+          if (owner === null || client.caller === undefined || owner === client.caller.agentId) {
+            return Effect.void;
+          }
+          return canReadProjectTasks(client, task.projectId) ? Effect.void : taskDenied(threadId);
         }
-        return Effect.fail(
-          toExternalMcpError(
-            "task_denied",
-            `This integration is not authorized to read task "${threadId}".`,
-            403,
+        if (!client.capabilities.has("tasks:read-project")) return taskDenied(threadId);
+        return snapshotQuery.getThreadShellById(ThreadId.makeUnsafe(threadId)).pipe(
+          Effect.mapError((cause) =>
+            toExternalMcpError(
+              "repository_error",
+              "Could not verify the task project.",
+              500,
+              cause,
+            ),
+          ),
+          Effect.flatMap(
+            Option.match({
+              onNone: () =>
+                Effect.fail(
+                  toExternalMcpError("task_not_found", `Task "${threadId}" was not found.`, 404),
+                ),
+              onSome: (thread) =>
+                canReadProjectTasks(client, thread.projectId) ? Effect.void : taskDenied(threadId),
+            }),
           ),
         );
       }),
     );
+
+  const listOwnedTaskThreadIds: ExternalMcpServiceShape["listOwnedTaskThreadIds"] = (client) =>
+    repository
+      .listTaskThreadIds({
+        integrationId: client.integration.integrationId,
+        ...(client.caller ? { callerAgentId: client.caller.agentId } : {}),
+      })
+      .pipe(
+        Effect.map((threadIds) => new Set(threadIds)),
+        Effect.mapError((cause) =>
+          toExternalMcpError("repository_error", "Could not list the caller's tasks.", 500, cause),
+        ),
+      );
 
   const beginAudit: ExternalMcpServiceShape["beginAudit"] = (client, metadata) =>
     Effect.gen(function* () {
@@ -903,6 +932,7 @@ export const makeExternalMcpService = Effect.gen(function* () {
     assertActive,
     assertProject,
     assertTaskRead,
+    listOwnedTaskThreadIds,
     beginAudit,
     upsertBotBinding,
     setCallerIdentity,

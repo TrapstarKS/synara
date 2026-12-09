@@ -155,8 +155,11 @@ export function resolveExternalMcpCallerScope(
     ...(claims.user ? { user: claims.user } : {}),
     bindings,
   };
+  // Task ownership (assertTaskRead, createdByMe) follows the agent, not the integration.
+  const clientCaller = { agentId: claims.agent, bindings };
   if (bindings.length === 0) {
-    if (!verified.required) return { client, caller, unbound: false };
+    if (!verified.required)
+      return { client: { ...client, caller: clientCaller }, caller, unbound: false };
     return {
       client: {
         integration: client.integration,
@@ -166,6 +169,7 @@ export function resolveExternalMcpCallerScope(
           ),
         ),
         allowedProjectIds: new Set(),
+        caller: clientCaller,
       },
       caller,
       unbound: true,
@@ -182,6 +186,7 @@ export function resolveExternalMcpCallerScope(
       allowedProjectIds: new Set(
         [...client.allowedProjectIds].filter((projectId) => boundProjectIds.has(projectId)),
       ),
+      caller: clientCaller,
     },
     caller,
     unbound: false,

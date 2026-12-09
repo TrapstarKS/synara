@@ -25,6 +25,14 @@ export interface ExternalMcpVerifiedClient {
   readonly integration: ExternalMcpIntegrationRecord;
   readonly capabilities: ReadonlySet<ExternalMcpIntegrationRecord["capabilities"][number]>;
   readonly allowedProjectIds: ReadonlySet<string>;
+  /** The verified bot agent behind this call; absent without caller identity. */
+  readonly caller?: ExternalMcpClientCaller;
+}
+
+// Task ownership is per agent once a caller is verified (BOT-100).
+export interface ExternalMcpClientCaller {
+  readonly agentId: string;
+  readonly bindings: ReadonlyArray<ExternalMcpBotBinding>;
 }
 
 // A verified `chat.agentes/caller` statement and the caller's bindings in its org.
@@ -81,10 +89,18 @@ export interface ExternalMcpServiceShape {
     client: ExternalMcpVerifiedClient,
     projectId: string,
   ) => Effect.Effect<void, ExternalMcpError>;
+  // A task created by this integration is readable by its creating agent. Another agent (or a
+  // task from another integration) needs `tasks:read-project` on the task's project; a task
+  // without a creating agent (legacy, or no caller identity) stays readable by the integration.
   readonly assertTaskRead: (
     client: ExternalMcpVerifiedClient,
     threadId: string,
   ) => Effect.Effect<void, ExternalMcpError>;
+  // Thread ids of the tasks the caller created: the agent's own with a verified caller,
+  // else every task of the integration.
+  readonly listOwnedTaskThreadIds: (
+    client: ExternalMcpVerifiedClient,
+  ) => Effect.Effect<ReadonlySet<string>, ExternalMcpError>;
   readonly beginAudit: (
     client: ExternalMcpVerifiedClient,
     metadata: ExternalMcpAuditMetadata,

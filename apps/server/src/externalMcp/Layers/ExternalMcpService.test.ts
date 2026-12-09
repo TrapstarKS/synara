@@ -318,6 +318,99 @@ describe("ExternalMcpService", () => {
         Effect.map((error) => error.code),
       );
 
+    it("owns tasks per agent: another agent reads only with tasks:read-project on the project", async () => {
+      await run(
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          const { service, integrationId, client } = yield* pairedClient([
+            "projects:read",
+            "tasks:read",
+            "tasks:read-project",
+          ]);
+          const now = "2026-07-20T00:01:00.000Z";
+          for (const [threadId, callerAgentId] of [
+            ["thread-bcb", "agent-bcb"],
+            ["thread-legacy", null],
+          ] as const) {
+            yield* sql`
+              INSERT INTO external_mcp_operations (
+                operation_id, integration_id, request_id, fingerprint, requested_count,
+                plan_json, status, result_json, error_json, created_at, updated_at
+              ) VALUES (
+                ${`op-${threadId}`}, ${integrationId}, ${`req-${threadId}`}, ${threadId}, 1,
+                '[]', 'completed', NULL, NULL, ${now}, ${now}
+              )
+            `;
+            yield* sql`
+              INSERT INTO external_mcp_tasks (
+                integration_id, operation_id, request_id, thread_id, project_id, status,
+                caller_agent_id, created_at, updated_at
+              ) VALUES (
+                ${integrationId}, ${`op-${threadId}`}, ${`req-${threadId}`}, ${threadId},
+                ${project.id}, 'created', ${callerAgentId}, ${now}, ${now}
+              )
+            `;
+          }
+          const binding = (projectId: string, capabilities: ReadonlyArray<string>) =>
+            ({ projectId, capabilities }) as never;
+          const asAgent = (
+            agentId: string,
+            capabilities: ReadonlyArray<string>,
+            bindings: ReadonlyArray<never>,
+          ) => ({
+            ...client,
+            capabilities: new Set(capabilities) as typeof client.capabilities,
+            caller: { agentId, bindings },
+          });
+          const readCode = (target: typeof client, threadId: string) =>
+            service.assertTaskRead(target, threadId).pipe(
+              Effect.as("ok"),
+              Effect.catch((error) => Effect.succeed(error.code)),
+            );
+
+          const bcb = asAgent(
+            "agent-bcb",
+            ["projects:read", "tasks:read"],
+            [binding(project.id, ["projects:read", "tasks:read"])],
+          );
+          const radarReadOnly = asAgent(
+            "agent-radar",
+            ["projects:read", "tasks:read"],
+            [binding(project.id, ["projects:read", "tasks:read"])],
+          );
+          // The project grant sits on another project's binding: it does not reach this one.
+          const radarElsewhere = asAgent(
+            "agent-radar",
+            ["projects:read", "tasks:read", "tasks:read-project"],
+            [
+              binding(project.id, ["projects:read", "tasks:read"]),
+              binding("project-other", ["tasks:read-project"]),
+            ],
+          );
+          const radarProject = asAgent(
+            "agent-radar",
+            ["projects:read", "tasks:read", "tasks:read-project"],
+            [binding(project.id, ["tasks:read", "tasks:read-project"])],
+          );
+
+          expect(yield* readCode(bcb, "thread-bcb")).toBe("ok");
+          expect(yield* readCode(radarReadOnly, "thread-bcb")).toBe("task_denied");
+          expect(yield* readCode(radarElsewhere, "thread-bcb")).toBe("task_denied");
+          expect(yield* readCode(radarProject, "thread-bcb")).toBe("ok");
+          // Legacy tasks and calls without caller identity keep integration ownership.
+          expect(yield* readCode(radarReadOnly, "thread-legacy")).toBe("ok");
+          expect(yield* readCode(client, "thread-bcb")).toBe("ok");
+
+          expect([...(yield* service.listOwnedTaskThreadIds(bcb))]).toEqual(["thread-bcb"]);
+          expect([...(yield* service.listOwnedTaskThreadIds(radarProject))]).toEqual([]);
+          expect([...(yield* service.listOwnedTaskThreadIds(client))].toSorted()).toEqual([
+            "thread-bcb",
+            "thread-legacy",
+          ]);
+        }),
+      );
+    });
+
     it("stores a binding inside the binding ceiling even when the integration grants less", async () => {
       await run(
         Effect.gen(function* () {
