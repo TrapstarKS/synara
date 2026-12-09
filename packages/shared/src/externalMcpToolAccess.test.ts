@@ -21,8 +21,8 @@ const MUTATIONS = [
 ];
 
 describe("externalMcpToolAccess", () => {
-  it("covers the 19 external tools with valid capabilities and a positive version", () => {
-    expect(Object.keys(EXTERNAL_MCP_TOOL_ACCESS)).toHaveLength(19);
+  it("covers the 20 external tools with valid capabilities and a positive version", () => {
+    expect(Object.keys(EXTERNAL_MCP_TOOL_ACCESS)).toHaveLength(20);
     for (const entry of Object.values(EXTERNAL_MCP_TOOL_ACCESS)) {
       expect(ExternalMcpCapability.literals).toContain(entry.capability);
     }
@@ -36,7 +36,7 @@ describe("externalMcpToolAccess", () => {
       (name) => externalMcpToolAccess(name) === "read",
     );
     expect(reads.filter((name) => MUTATIONS.includes(name))).toEqual([]);
-    expect(reads).toHaveLength(19 - MUTATIONS.length);
+    expect(reads).toHaveLength(20 - MUTATIONS.length);
   });
 
   it("treats unknown tools as off", () => {
