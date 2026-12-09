@@ -127,6 +127,49 @@ describe("resolveClaudeAutoPool", () => {
     }),
   );
 
+  it.effect("default slots follow the account's family aliases when their model is gone", () =>
+    Effect.gen(function* () {
+      // An account on a newer generation lists only aliases resolved to new ids.
+      const aliases: Record<string, string> = {
+        default: "claude-opus-5-5",
+        opus: "claude-opus-5-5",
+        sonnet: "claude-sonnet-5-5",
+        haiku: "claude-haiku-5-5",
+      };
+      const discovery = {
+        listModels: () =>
+          Effect.succeed({
+            source: "test",
+            models: Object.entries(aliases).map(([slug, resolvedModel]) =>
+              Object.assign(model(slug), { resolvedModel }),
+            ),
+          }),
+      } as unknown as ProviderDiscoveryServiceShape;
+      const pool = yield* resolve({ discovery });
+      assert.deepStrictEqual(pool.slots, [
+        { slot: "light", model: "claude-haiku-5-5", effort: "low", maxEffort: "medium" },
+        { slot: "standard", model: "claude-sonnet-5-5", effort: "medium", maxEffort: "high" },
+        { slot: "heavy", model: "claude-opus-5-5", effort: "high", maxEffort: "xhigh" },
+      ]);
+      assert.deepStrictEqual(pool.reasons, ["slot-fallback:light", "slot-fallback:standard"]);
+
+      // A model the user picked is never replaced by the alias.
+      const picked = yield* resolve({
+        discovery,
+        settings: settings({
+          providers: {
+            claudeAgent: { autoRouting: { slots: { standard: { model: "claude-sonnet-4-6" } } } },
+          },
+        }),
+      });
+      assert.deepStrictEqual(
+        picked.slots.map((slot) => slot.model),
+        ["claude-haiku-5-5", "claude-opus-5-5"],
+      );
+      assert.deepStrictEqual(picked.reasons, ["slot-fallback:light", "slot-unavailable:standard"]);
+    }),
+  );
+
   it.effect("an empty catalog yields an empty pool instead of the provider default", () =>
     Effect.gen(function* () {
       const pool = yield* resolve({ slugs: [] });

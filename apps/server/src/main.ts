@@ -90,7 +90,11 @@ import { ProviderSessionReaperLive } from "./provider/Layers/ProviderSessionReap
 import { ProviderRuntimeReconcilerLive } from "./provider/Layers/ProviderRuntimeReconciler";
 import { Server } from "./effectServer";
 import { ServerLoggerLive } from "./serverLogger";
-import { ServerSettingsService, withoutNewThreadDefaultsOnlyChanges } from "./serverSettings";
+import {
+  followServerSettings,
+  ServerSettingsService,
+  withoutNewThreadDefaultsOnlyChanges,
+} from "./serverSettings";
 import { formatHostForUrl, isLoopbackHost, isWildcardHost } from "./startupAccess";
 import { startHostConnectivity } from "./hostConnectivity";
 import { remoteTlsIdentityPath } from "./remoteTransport/certificates";
@@ -699,32 +703,17 @@ const makeServerProgram = (input: CliInput) =>
           }),
         ),
       );
-    // Attach before reading the initial snapshot. The settings PubSub does not
-    // replay, so reading first could miss a disable/path update in the small
-    // window before the stream consumer subscribes.
-    const claudeKeepaliveSettingsChanges = yield* withoutNewThreadDefaultsOnlyChanges(
-      serverSettings.streamChanges,
-    ).pipe(Stream.toQueue({ capacity: "unbounded" }));
-    yield* reconcileClaudeKeepalive(yield* serverSettings.getSettings);
-    yield* Stream.fromQueue(claudeKeepaliveSettingsChanges).pipe(
-      Stream.runForEach(reconcileClaudeKeepalive),
-      Effect.ensuring(Effect.promise(() => claudeKeepalive.stop())),
-      Effect.forkChild,
-    );
+    yield* followServerSettings(serverSettings, reconcileClaudeKeepalive, {
+      changes: (changes) => withoutNewThreadDefaultsOnlyChanges(changes),
+      onStop: Effect.promise(() => claudeKeepalive.stop()),
+    });
 
-    // Claude's default auto-compact window follows the user setting. Subscribe
-    // before reading the snapshot for the same no-replay reason as above.
-    const autoCompactDefaultChanges = yield* serverSettings.streamChanges.pipe(
-      Stream.toQueue({ capacity: "unbounded" }),
-    );
-    const applyAutoCompactDefaults = (settings: ServerSettings) => {
-      setAutoCompactWindowDefaultOverride(settings.claudeDefaultAutoCompactWindow);
-      setAutoCompactWindowModelDefaults(settings.providers.claudeAgent.modelSettings);
-    };
-    applyAutoCompactDefaults(yield* serverSettings.getSettings);
-    yield* Stream.fromQueue(autoCompactDefaultChanges).pipe(
-      Stream.runForEach((settings) => Effect.sync(() => applyAutoCompactDefaults(settings))),
-      Effect.forkChild,
+    // Claude's default auto-compact window follows the user setting.
+    yield* followServerSettings(serverSettings, (settings) =>
+      Effect.sync(() => {
+        setAutoCompactWindowDefaultOverride(settings.claudeDefaultAutoCompactWindow);
+        setAutoCompactWindowModelDefaults(settings.providers.claudeAgent.modelSettings);
+      }),
     );
 
     yield* Effect.logInfo("Synara running", makeServerStartupLogData(config));

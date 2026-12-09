@@ -12,6 +12,7 @@ import {
   type ServerProviderUsageSnapshot,
   type ServerSettings,
 } from "@synara/contracts";
+import { stripClaudeContextWindowSuffix } from "@synara/shared/model";
 import { deriveProviderInstances } from "@synara/shared/providerInstances";
 import { Effect, Option, Schema } from "effect";
 
@@ -28,6 +29,13 @@ const SLOT_ORDER = ["light", "standard", "heavy"] as const satisfies ModelAutoRo
 // D-163: Light is Haiku when the account lists it, else Sonnet 5 at low effort.
 const DEFAULT_SLOTS = Schema.decodeSync(ClaudeAutoRoutingSettings)({}).slots;
 const LIGHT_FALLBACK = { model: DEFAULT_SLOTS.standard.model, effort: "low" } as const;
+// D-163 names concrete models, but an account serving a newer generation lists only
+// the family alias resolved to another id. An untouched default slot follows it.
+const DEFAULT_SLOT_FAMILY = {
+  light: "haiku",
+  standard: "sonnet",
+  heavy: "opus",
+} as const satisfies Record<ModelAutoRoutingSlot, string>;
 
 export interface ClaudeAutoPoolSlot {
   readonly slot: ModelAutoRoutingSlot;
@@ -124,6 +132,11 @@ export function resolveClaudeAutoPool(input: {
       instanceId,
     });
     const discovered = catalog.available && catalog.models.length > 0;
+    // The account's current model for a family alias (`haiku` → `claude-haiku-5-5`).
+    const accountFamilyModel = (alias: string): string | undefined => {
+      const resolved = catalog.models.find((model) => model.slug === alias)?.resolvedModel;
+      return resolved ? stripClaudeContextWindowSuffix(resolved) : undefined;
+    };
     const accepts = (model: string, effort: ClaudeAutoEffort) =>
       resolveAgentGatewayTarget({
         target: { provider: PROVIDER, instanceId, model, options: { effort } },
@@ -139,18 +152,30 @@ export function resolveClaudeAutoPool(input: {
         const reasons: ClaudeAutoPoolReason[] = [];
         if (!discovered) return { slot: null, reasons: [`slot-unavailable:${slot}` as const] };
         const configured = claude.autoRouting.slots[slot];
-        let candidate: ClaudeAutoPoolSlot = { slot, ...configured };
-        if (!(yield* accepts(candidate.model, candidate.effort))) {
-          const fallback =
-            slot === "light" && configured.model === DEFAULT_SLOTS.light.model
-              ? { ...candidate, ...LIGHT_FALLBACK }
-              : null;
-          if (!fallback || !(yield* accepts(fallback.model, fallback.effort))) {
-            return { slot: null, reasons: [`slot-unavailable:${slot}` as const] };
+        const configuredCandidate: ClaudeAutoPoolSlot = { slot, ...configured };
+        // Only an untouched default slot may fall back; a model the user picked never is.
+        const fallbacks: ClaudeAutoPoolSlot[] = [];
+        if (configured.model === DEFAULT_SLOTS[slot].model) {
+          const family = accountFamilyModel(DEFAULT_SLOT_FAMILY[slot]);
+          if (family) fallbacks.push({ ...configuredCandidate, model: family });
+          if (slot === "light") {
+            fallbacks.push({ ...configuredCandidate, ...LIGHT_FALLBACK });
+            const sonnet = accountFamilyModel(DEFAULT_SLOT_FAMILY.standard);
+            if (sonnet)
+              fallbacks.push({ ...configuredCandidate, ...LIGHT_FALLBACK, model: sonnet });
           }
-          candidate = fallback;
-          reasons.push(`slot-fallback:${slot}`);
         }
+        let candidate: ClaudeAutoPoolSlot | undefined;
+        for (const option of [configuredCandidate, ...fallbacks]) {
+          if (option !== configuredCandidate && option.model === configuredCandidate.model)
+            continue;
+          if (yield* accepts(option.model, option.effort)) {
+            candidate = option;
+            break;
+          }
+        }
+        if (!candidate) return { slot: null, reasons: [`slot-unavailable:${slot}` as const] };
+        if (candidate !== configuredCandidate) reasons.push(`slot-fallback:${slot}`);
         if (
           candidate.maxEffort !== candidate.effort &&
           !(yield* accepts(candidate.model, candidate.maxEffort))
