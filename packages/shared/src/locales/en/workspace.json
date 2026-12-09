@@ -1080,5 +1080,12 @@
   "childThreadsDoneCount_other": "+{{count}} done",
   "introducingSynaraForIphone": "Introducing Synara for iPhone",
   "iosBetaAnnouncementDescription": "Follow and steer your agents from your phone whenever your computer is awake. Now in beta.",
-  "joinTheBeta": "Join the beta"
+  "joinTheBeta": "Join the beta",
+  "mindNewMemory": "New memory",
+  "mindNewMemoryText": "New memory text",
+  "mindNewMemoryType": "New memory type",
+  "mindNewMemoryPlaceholder": "E.g. Releases are cut from the main branch.",
+  "mindSaveMemory": "Save memory",
+  "mindMemorySaved": "Memory saved",
+  "mindMemoryReinforced": "Already saved; memory reinforced"
 }

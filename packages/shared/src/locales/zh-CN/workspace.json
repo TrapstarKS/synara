@@ -1075,5 +1075,12 @@
   "childThreadsWorking_one": "{{count}} 个运行中",
   "childThreadsWorking_other": "{{count}} 个运行中",
   "childThreadsDoneCount_one": "+{{count}} 个已完成",
-  "childThreadsDoneCount_other": "+{{count}} 个已完成"
+  "childThreadsDoneCount_other": "+{{count}} 个已完成",
+  "mindNewMemory": "新建记忆",
+  "mindNewMemoryText": "新记忆文本",
+  "mindNewMemoryType": "新记忆类型",
+  "mindNewMemoryPlaceholder": "例如：版本从主分支发布。",
+  "mindSaveMemory": "保存记忆",
+  "mindMemorySaved": "记忆已保存",
+  "mindMemoryReinforced": "已保存过；记忆已加强"
 }

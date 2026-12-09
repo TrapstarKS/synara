@@ -1075,5 +1075,12 @@
   "childThreadsWorking_one": "{{count}} en curso",
   "childThreadsWorking_other": "{{count}} en curso",
   "childThreadsDoneCount_one": "+{{count}} terminada",
-  "childThreadsDoneCount_other": "+{{count}} terminadas"
+  "childThreadsDoneCount_other": "+{{count}} terminadas",
+  "mindNewMemory": "Nueva memoria",
+  "mindNewMemoryText": "Texto de la nueva memoria",
+  "mindNewMemoryType": "Tipo de la nueva memoria",
+  "mindNewMemoryPlaceholder": "P. ej., las versiones se publican desde la rama principal.",
+  "mindSaveMemory": "Guardar memoria",
+  "mindMemorySaved": "Memoria guardada",
+  "mindMemoryReinforced": "Ya estaba guardada; memoria reforzada"
 }
