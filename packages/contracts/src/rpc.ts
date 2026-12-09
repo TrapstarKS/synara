@@ -2343,13 +2343,6 @@ export const WsTodoMissionDeleteRpc = Rpc.make(WS_METHODS.todoMissionDelete, {
   error: WsRpcError,
 });
 
-// Kept out of WsFeatureRpcGroup until the server implements the handlers (FEAT-18).
-export const WsTodoMissionRpcGroup = RpcGroup.make(
-  WsTodoMissionCreateRpc,
-  WsTodoMissionUpdateRpc,
-  WsTodoMissionDeleteRpc,
-);
-
 export const WsMindSetPinnedRpc = Rpc.make(WS_METHODS.mindSetPinned, {
   payload: MindSetPinnedInput,
   success: MindMemory,
@@ -2896,6 +2889,9 @@ const WsAutomationMindFeatureRpcGroup = RpcGroup.make(
   WsTodoCreateRpc,
   WsTodoUpdateRpc,
   WsTodoDeleteRpc,
+  WsTodoMissionCreateRpc,
+  WsTodoMissionUpdateRpc,
+  WsTodoMissionDeleteRpc,
   WsSubscribeTodoEventsRpc,
 );
 

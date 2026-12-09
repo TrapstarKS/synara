@@ -4,17 +4,21 @@
 //          reducer for the live to-do event stream, and the text a delegation sends.
 // Layer: UI logic (no React, no stores) so the task math stays unit-testable.
 // Exports: deriveTaskStatus, buildTaskSections, applyTodoEvent, due-date helpers,
-//          priority metadata.
+//          priority metadata, mission sections and progress.
 
 import {
   TodoId,
   type Todo,
   type TodoDueDate,
   type TodoListResult,
+  type TodoMission,
+  type TodoMissionId,
   type TodoPriority,
   type TodoStreamEvent,
   type TodoUpdateInput,
 } from "@synara/contracts";
+
+import { missionProgress } from "@synara/shared/todo";
 
 import { formatRelativeTime, formatRelativeTimeAgo } from "~/lib/relativeTime";
 import { t, getFormatLocale } from "~/i18n";
@@ -406,17 +410,52 @@ function compareOpenRows(left: TaskRowModel, right: TaskRowModel): number {
   return left.todo.createdAt.localeCompare(right.todo.createdAt);
 }
 
-/** Open to-dos grouped by what they need from the user; empty sections are dropped. */
+export interface TaskMissionProgress {
+  readonly completed: number;
+  readonly total: number;
+}
+
+/** One mission's to-dos: open rows ordered like the status sections, then the done ones. */
+export interface TaskMissionSection {
+  mission: TodoMission;
+  rows: TaskRowModel[];
+  completed: TaskRowModel[];
+  progress: TaskMissionProgress;
+}
+
+const SECTION_RANK: Record<TaskSectionKey, number> = { needs: 0, running: 1, todo: 2 };
+
+function sortCompletedRows(rows: TaskRowModel[]): TaskRowModel[] {
+  return rows.sort((left, right) =>
+    (right.todo.completedAt ?? "").localeCompare(left.todo.completedAt ?? ""),
+  );
+}
+
+/**
+ * Open to-dos grouped by what they need from the user; empty sections are dropped.
+ * With `missions`, a to-do in one of them goes to that mission's section instead. A to-do
+ * whose mission isn't known (deleted, or not loaded yet) stays in the status sections.
+ */
 export function buildTaskSections(
   rows: readonly TaskRowModel[],
   translate: typeof t = t,
+  missions: readonly TodoMission[] = [],
 ): {
   sections: TaskSection[];
   completed: TaskRowModel[];
+  missionSections: TaskMissionSection[];
 } {
   const bySection = new Map<TaskSectionKey, TaskRowModel[]>();
+  const byMission = new Map<TodoMissionId, TaskRowModel[]>(
+    missions.map((mission) => [mission.id, []]),
+  );
   const completed: TaskRowModel[] = [];
   for (const row of rows) {
+    const missionRows = row.todo.missionId ? byMission.get(row.todo.missionId) : undefined;
+    if (missionRows) {
+      missionRows.push(row);
+      continue;
+    }
     if (row.status.kind === "done") {
       completed.push(row);
       continue;
@@ -438,10 +477,53 @@ export function buildTaskSections(
         ]
       : [];
   });
-  completed.sort((left, right) =>
-    (right.todo.completedAt ?? "").localeCompare(left.todo.completedAt ?? ""),
+  // Every known mission gets a section, even an empty one, so it can be filled.
+  const missionSections = missions.toSorted(compareMissions).map((mission): TaskMissionSection => {
+    const missionRows = byMission.get(mission.id) ?? [];
+    const open = missionRows.filter((row) => row.status.kind !== "done");
+    return {
+      mission,
+      rows: open.toSorted(
+        (left, right) => sectionRankOf(left) - sectionRankOf(right) || compareOpenRows(left, right),
+      ),
+      completed: sortCompletedRows(missionRows.filter((row) => row.status.kind === "done")),
+      progress: missionProgress(
+        missionRows.map((row) => row.todo),
+        mission.id,
+      ),
+    };
+  });
+  return { sections, completed: sortCompletedRows(completed), missionSections };
+}
+
+function sectionRankOf(row: TaskRowModel): number {
+  return row.status.kind === "done"
+    ? SECTION_ORDER.length
+    : SECTION_RANK[SECTION_BY_STATUS[row.status.kind]];
+}
+
+/** Open missions first, each group oldest first. */
+function compareMissions(left: TodoMission, right: TodoMission): number {
+  const byDone = Number(left.completedAt !== null) - Number(right.completedAt !== null);
+  return byDone || left.createdAt.localeCompare(right.createdAt);
+}
+
+/** A mission's progress across its to-dos ("2/3"), counted, never judged by a model. */
+export function formatMissionProgress(progress: TaskMissionProgress): string {
+  return `${progress.completed}/${progress.total}`;
+}
+
+/** Done and total to-dos across every mission, for a summary beside the page's. */
+export function summarizeMissionProgress(
+  missionSections: readonly TaskMissionSection[],
+): TaskMissionProgress {
+  return missionSections.reduce(
+    (sum, section) => ({
+      completed: sum.completed + section.progress.completed,
+      total: sum.total + section.progress.total,
+    }),
+    { completed: 0, total: 0 },
   );
-  return { sections, completed };
 }
 
 /** The client picks a to-do's id, so its optimistic row and a retried create stay one. */
@@ -522,6 +604,7 @@ export function formatDueLabel(
 
 export const todoQueryKey = ["todos"] as const;
 export const EMPTY_TODO_LIST: TodoListResult = { todos: [] };
+export const EMPTY_MISSION_LIST: readonly TodoMission[] = [];
 
 /**
  * Ids deleted during this session. A late upsert (an update that raced the delete)
@@ -562,6 +645,44 @@ export function upsertTodo(todos: readonly Todo[], incoming: Todo): Todo[] {
   return todos.map((todo) => (todo.id === incoming.id ? incoming : todo));
 }
 
+const deletedMissionIds = new Set<TodoMissionId>();
+
+/** Newer copies win, and a deleted mission can't come back (ids are never reused). */
+export function upsertMission(
+  missions: readonly TodoMission[],
+  incoming: TodoMission,
+): TodoMission[] {
+  if (deletedMissionIds.has(incoming.id)) return [...missions];
+  const existing = missions.find((mission) => mission.id === incoming.id);
+  if (!existing) return [...missions, incoming];
+  if (!isSameOrNewer(incoming.updatedAt, existing.updatedAt)) return [...missions];
+  return missions.map((mission) => (mission.id === incoming.id ? incoming : mission));
+}
+
+/** A snapshot's missions, each kept at the newer of its copy and the one already shown. */
+function mergeMissionSnapshot(
+  previous: readonly TodoMission[] | undefined,
+  snapshot: readonly TodoMission[] | undefined,
+): readonly TodoMission[] | undefined {
+  // A server without missions sends none; nothing to keep for it.
+  if (snapshot === undefined) return previous;
+  const previousById = new Map((previous ?? []).map((mission) => [mission.id, mission]));
+  return snapshot.flatMap((mission) => {
+    if (deletedMissionIds.has(mission.id)) return [];
+    const shown = previousById.get(mission.id);
+    return [shown && !isSameOrNewer(mission.updatedAt, shown.updatedAt) ? shown : mission];
+  });
+}
+
+/** The list with `todos` replaced and its missions carried over unchanged. */
+export function withTodos(base: TodoListResult, todos: Todo[]): TodoListResult {
+  return base.missions === undefined ? { todos } : { todos, missions: base.missions };
+}
+
+function withMissions(base: TodoListResult, missions: readonly TodoMission[]): TodoListResult {
+  return { todos: base.todos, missions };
+}
+
 export function applyTodoEvent(
   prev: TodoListResult | undefined,
   event: TodoStreamEvent,
@@ -571,33 +692,39 @@ export function applyTodoEvent(
     case "snapshot": {
       const previousById = new Map(base.todos.map((todo) => [todo.id, todo]));
       const snapshotIds = new Set(event.todos.map((todo) => todo.id));
-      return {
-        todos: [
-          ...event.todos.flatMap((todo) => {
-            if (deletedTodosById.has(todo.id)) return [];
-            const previous = previousById.get(todo.id);
-            // Snapshots are reconciliation data: a newer live copy keeps winning.
-            return [
-              previous && !isSameOrNewer(todo.updatedAt, previous.updatedAt) ? previous : todo,
-            ];
-          }),
-          // A create still on its way isn't in the server's list yet; keep it. Its reply
-          // (or its failure) settles it.
-          ...base.todos.filter(
-            (todo) => todo.updatedAt === UNSAVED_TODO_UPDATED_AT && !snapshotIds.has(todo.id),
-          ),
-        ],
-      };
+      const todos = [
+        ...event.todos.flatMap((todo) => {
+          if (deletedTodosById.has(todo.id)) return [];
+          const previous = previousById.get(todo.id);
+          // Snapshots are reconciliation data: a newer live copy keeps winning.
+          return [previous && !isSameOrNewer(todo.updatedAt, previous.updatedAt) ? previous : todo];
+        }),
+        // A create still on its way isn't in the server's list yet; keep it. Its reply
+        // (or its failure) settles it.
+        ...base.todos.filter(
+          (todo) => todo.updatedAt === UNSAVED_TODO_UPDATED_AT && !snapshotIds.has(todo.id),
+        ),
+      ];
+      const missions = mergeMissionSnapshot(base.missions, event.missions);
+      return missions === undefined ? { todos } : { todos, missions };
     }
     case "todo-upserted":
-      return { todos: upsertTodo(base.todos, event.todo) };
+      return withTodos(base, upsertTodo(base.todos, event.todo));
     case "todo-deleted":
       markTodoDeleted(event.todoId, true);
-      return { todos: base.todos.filter((todo) => todo.id !== event.todoId) };
-    // ponytail: missions aren't kept client-side yet; FEAT-21 stores them.
+      return withTodos(
+        base,
+        base.todos.filter((todo) => todo.id !== event.todoId),
+      );
     case "mission-upserted":
+      return withMissions(base, upsertMission(base.missions ?? [], event.mission));
+    // Its to-dos are detached by their own upserts; until then an unknown mission reads as none.
     case "mission-deleted":
-      return base;
+      deletedMissionIds.add(event.missionId);
+      return withMissions(
+        base,
+        (base.missions ?? []).filter((mission) => mission.id !== event.missionId),
+      );
   }
 }
 

@@ -583,6 +583,7 @@
   "fastModeIsUnavailable": "Fast mode is unavailable",
   "importTheme": "Import {{variant}} theme",
   "loadingStashDetails": "Loading stash details...",
+  "missionProgress": "{{value0}} of {{value1}} done",
   "nothingOnTheBoardYet": "Nothing on the board yet",
   "readBrowserDiagnostics": "Read browser diagnostics",
   "shareDetailsRequired": "Share details (required)",
