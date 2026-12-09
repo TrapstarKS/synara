@@ -19,7 +19,8 @@ import {
   TurnId,
 } from "./baseSchemas";
 import { ModelSelection, ProviderStartOptions } from "./orchestration";
-import { HubWorkItem } from "./hubWork";
+import { HubWorkItem, NEW_HUB_MAX_CONCURRENT_WORKERS } from "./hubWork";
+import { ClaudeDefaultAutoCompactWindow } from "./settings";
 
 export const PROJECT_AGENT_DOCUMENT_MAX_BYTES = 256 * 1024;
 export const PROJECT_AGENT_CONTEXT_BUDGET_CHARS = 32_000;
@@ -55,6 +56,8 @@ export const ProjectAgentWorkerRouting = Schema.Struct({
   providerOptions: Schema.optional(ProviderStartOptions),
   environment: Schema.optional(Schema.Literals(["local", "worktree"])),
   runtimeMode: Schema.optional(Schema.Literals(["approval-required", "full-access"])),
+  // Worker auto-compact window; only `claudeAgent` targets use it. Absent follows the global default.
+  autoCompactWindow: Schema.optional(ClaudeDefaultAutoCompactWindow),
 });
 export type ProjectAgentWorkerRouting = typeof ProjectAgentWorkerRouting.Type;
 
@@ -269,6 +272,8 @@ export const ProjectActivityKind = Schema.Literals([
   "wake-enqueued",
   "wake-skipped",
   "coordinator-checkin",
+  "proposal-created",
+  "proposal-resolved",
   "error",
 ]);
 export type ProjectActivityKind = typeof ProjectActivityKind.Type;
@@ -584,6 +589,105 @@ export const ProjectAgentConfigureInput = Schema.Struct({
   libraryPushOnChange: Schema.optional(Schema.Boolean),
 });
 export type ProjectAgentConfigureInput = typeof ProjectAgentConfigureInput.Type;
+
+export const HUB_SPEC_MAX_LINKED_PROJECTS = 16;
+export const HUB_SPEC_MAX_CONCURRENT_WORKERS = 8;
+
+const HubName = TrimmedNonEmptyString.check(Schema.isMaxLength(160));
+const HubGoal = Schema.String.check(Schema.isMaxLength(8_000));
+const HubInstructions = Schema.String.check(Schema.isMaxLength(PROJECT_AGENT_DOCUMENT_MAX_BYTES));
+const HubLinkedProjectIds = Schema.Array(ProjectId).check(
+  Schema.isMaxLength(HUB_SPEC_MAX_LINKED_PROJECTS),
+);
+const HubMaxConcurrentWorkers = PositiveInt.check(
+  Schema.isLessThanOrEqualTo(HUB_SPEC_MAX_CONCURRENT_WORKERS),
+);
+
+/** A hub an agent asks to create. The coordinator window lives in `coordinatorTarget.options`. */
+export const HubSpec = Schema.Struct({
+  name: HubName,
+  goal: Schema.optional(HubGoal),
+  instructions: Schema.optional(HubInstructions),
+  linkedProjectIds: Schema.optional(HubLinkedProjectIds),
+  coordinatorTarget: ModelSelection,
+  workerDefaults: Schema.optional(ProjectAgentWorkerRouting),
+  maxConcurrentWorkers: Schema.optional(HubMaxConcurrentWorkers).pipe(
+    Schema.withDecodingDefault(() => NEW_HUB_MAX_CONCURRENT_WORKERS),
+  ),
+  autoMemoryEnabled: Schema.optional(Schema.Boolean),
+  pickupThreadId: Schema.optional(ThreadId),
+});
+export type HubSpec = typeof HubSpec.Type;
+
+export const HubLifecycleAction = Schema.Literals(["pause", "resume", "archive", "unarchive"]);
+export type HubLifecycleAction = typeof HubLifecycleAction.Type;
+
+/** A change to an existing hub; `pickupThreadId` only applies at creation. */
+export const HubConfigPatch = Schema.Struct({
+  name: Schema.optional(HubName),
+  goal: Schema.optional(HubGoal),
+  instructions: Schema.optional(HubInstructions),
+  linkedProjectIds: Schema.optional(HubLinkedProjectIds),
+  coordinatorTarget: Schema.optional(ModelSelection),
+  workerDefaults: Schema.optional(ProjectAgentWorkerRouting),
+  maxConcurrentWorkers: Schema.optional(HubMaxConcurrentWorkers),
+  autoMemoryEnabled: Schema.optional(Schema.Boolean),
+  lifecycle: Schema.optional(HubLifecycleAction),
+  expectedRevision: ProjectAgentRevision,
+});
+export type HubConfigPatch = typeof HubConfigPatch.Type;
+
+export const HubMoveRequest = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("work-item"),
+    workItemId: TrimmedNonEmptyString,
+    fromProjectId: ProjectId,
+    toProjectId: ProjectId,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("thread"),
+    threadId: ThreadId,
+    toProjectId: ProjectId,
+  }),
+]);
+export type HubMoveRequest = typeof HubMoveRequest.Type;
+
+export const ProjectAgentProposalId = TrimmedNonEmptyString.check(Schema.isMaxLength(256));
+export type ProjectAgentProposalId = typeof ProjectAgentProposalId.Type;
+
+export const HubProposalState = Schema.Literals([
+  "pending",
+  "applied",
+  "dismissed",
+  "expired",
+  "failed",
+]);
+export type HubProposalState = typeof HubProposalState.Type;
+
+const hubProposalFields = {
+  proposalId: ProjectAgentProposalId,
+  state: HubProposalState,
+  callerThreadId: ThreadId,
+  targetProjectId: Schema.optional(ProjectId),
+  baseRevision: Schema.optional(ProjectAgentRevision),
+  failure: Schema.optional(Schema.String.check(Schema.isMaxLength(2_000))),
+  createdAt: IsoDateTime,
+  resolvedAt: Schema.optional(IsoDateTime),
+};
+
+/** A durable agent request that only the owner can apply; `kind` fixes the payload shape. */
+export const HubProposal = Schema.Union([
+  Schema.Struct({ ...hubProposalFields, kind: Schema.Literal("create"), payload: HubSpec }),
+  Schema.Struct({ ...hubProposalFields, kind: Schema.Literal("update"), payload: HubConfigPatch }),
+  Schema.Struct({ ...hubProposalFields, kind: Schema.Literal("move"), payload: HubMoveRequest }),
+]);
+export type HubProposal = typeof HubProposal.Type;
+
+export const ProjectAgentResolveProposalInput = Schema.Struct({
+  proposalId: ProjectAgentProposalId,
+  resolution: Schema.Literals(["accepted", "dismissed"]),
+});
+export type ProjectAgentResolveProposalInput = typeof ProjectAgentResolveProposalInput.Type;
 
 export const ProjectAgentLinkProjectInput = Schema.Struct({
   requestId: ProjectAgentRequestId,
