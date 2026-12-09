@@ -561,4 +561,19 @@ describe("desktop updater RPC authorization", () => {
       expect(error).toMatchObject({ code: refusal, message: "Refused by host." });
     },
   );
+
+  it("forwards prepare while chats run and never asks for a restart token", async () => {
+    const handlers = makeDesktopUpdateRpcHandlers(
+      Effect.succeed({ busy: true, activeThreadCount: 2 }),
+    );
+    const result = await Effect.runPromise(
+      provideWsConnectionSession(handlers.action({ action: "prepare" }), ownerSession),
+    );
+    expect(result.accepted).toBe(true);
+    expect(result.restartToken).toBeUndefined();
+    expect(vi.mocked(requestDesktopUpdate).mock.calls.map(([request]) => request.action)).toEqual([
+      "status",
+      "prepare",
+    ]);
+  });
 });

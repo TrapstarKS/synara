@@ -54,6 +54,8 @@ function fixture(
     downloadedVersion: version,
   };
   const install = vi.fn(async () => undefined);
+  const check = vi.fn(async () => {});
+  const download = vi.fn(async () => {});
   attachDesktopUpdateControl(child as unknown as ChildProcess, {
     isPackaged: options.isPackaged ?? true,
     platform: options.platform ?? "darwin",
@@ -63,8 +65,8 @@ function fixture(
     getState: () => state,
     getInstallBlockedReason: () => installBlockedReason,
     getNotAppliedVersion: () => options.notAppliedVersion ?? null,
-    check: async () => {},
-    download: async () => {},
+    check,
+    download,
     install,
   });
   let nextId = 0;
@@ -83,6 +85,8 @@ function fixture(
     child,
     responses,
     callbacks,
+    check,
+    download,
     install,
     request,
     retire: () => {
@@ -271,5 +275,40 @@ describe("desktop updater control", () => {
     const prepared = f.request({});
     expect(prepared).toMatchObject({ accepted: true });
     expect(prepared?.refusal).toBeUndefined();
+  });
+
+  it("prepares by checking then downloading, without a token or install", async () => {
+    const f = fixture();
+    f.setState({ status: "idle", downloadedVersion: null });
+    f.check.mockImplementationOnce(async () => {
+      f.setState({ status: "available", availableVersion: "1.0.1-remote.1" });
+    });
+    f.download.mockImplementationOnce(async () => {
+      f.setState({ status: "downloaded", downloadedVersion: "1.0.1-remote.1" });
+    });
+    const prepared = f.request({ action: "prepare", expectedVersion: undefined });
+    expect(prepared).toMatchObject({ accepted: true });
+    expect(prepared?.restartToken).toBeUndefined();
+    await vi.waitFor(() => expect(f.download).toHaveBeenCalledTimes(1));
+    expect(f.check).toHaveBeenCalledTimes(1);
+    const status = f.request({ action: "status" });
+    expect(status?.status.state).toMatchObject({
+      status: "downloaded",
+      downloadedVersion: "1.0.1-remote.1",
+    });
+    f.callbacks.forEach((callback) => callback());
+    expect(f.install).not.toHaveBeenCalled();
+  });
+
+  it("prepare skips the download when nothing is available and refuses while downloading", async () => {
+    const f = fixture();
+    expect(f.request({ action: "prepare" })?.accepted).toBe(true);
+    await vi.waitFor(() => expect(f.check).toHaveBeenCalledTimes(1));
+    expect(f.download).not.toHaveBeenCalled();
+    f.resumeDownload();
+    expect(f.request({ action: "prepare" })).toMatchObject({
+      accepted: false,
+      refusal: "already_updating",
+    });
   });
 });
