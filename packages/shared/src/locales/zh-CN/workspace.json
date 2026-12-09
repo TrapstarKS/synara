@@ -1102,5 +1102,6 @@
   "peerState_expired": "配对已过期",
   "peerState_incompatible": "需要更新",
   "peerState_identityMismatch": "身份已变更",
-  "peerState_removed": "已移除"
+  "peerState_removed": "已移除",
+  "peerThreadPaused": "已暂停（电脑处于睡眠或关机状态）"
 }

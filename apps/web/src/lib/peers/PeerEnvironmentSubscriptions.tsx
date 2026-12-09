@@ -24,6 +24,7 @@ import {
 } from "./environmentRegistry";
 import { PeerConnectionTracker, type PeerConnectionState } from "./peerConnectionState";
 import { PeerSubscriptionManager, type PeerSubscriptionStore } from "./peerSubscriptions";
+import { isPeerThreadPaused, selectPeerThreadSession } from "./peerThreadPause";
 
 export const appPeerSubscriptionStore: PeerSubscriptionStore = {
   syncShellSnapshot: (environmentId, snapshot) =>
@@ -189,4 +190,24 @@ export function usePeerThreadSubscription(
     if (!peerEnvironmentId || !threadId) return;
     return getPeerSubscriptionManager().openThread(peerEnvironmentId, threadId);
   }, [peerEnvironmentId, threadId]);
+}
+
+/**
+ * True while the open peer thread shows as paused (#431): its computer is offline
+ * and the thread was working. Derived only; nothing is resent when the peer returns.
+ */
+export function usePeerThreadPaused(
+  environmentId: EnvironmentId | null | undefined,
+  threadId: ThreadId | null | undefined,
+): boolean {
+  const peerEnvironmentId = resolvePeerEnvironmentId(environmentId);
+  const peerState = usePeerConnectionState(peerEnvironmentId);
+  return useStore((state) =>
+    peerEnvironmentId && threadId
+      ? isPeerThreadPaused(
+          peerState,
+          selectPeerThreadSession(selectEnvironmentState(state, peerEnvironmentId), threadId),
+        )
+      : false,
+  );
 }
