@@ -508,6 +508,7 @@ import {
   PeersListRequestsResult,
   PeersDecideRequestInput,
   PeersSetMaintenanceGrantInput,
+  PeersSetAgentsAllowedInput,
   PeerSummary,
   WS_METHODS,
 } from "./ws";
@@ -2497,6 +2498,12 @@ export const WsPeersSetMaintenanceGrantRpc = Rpc.make(WS_METHODS.peersSetMainten
   error: WsRpcError,
 });
 
+export const WsPeersSetAgentsAllowedRpc = Rpc.make(WS_METHODS.peersSetAgentsAllowed, {
+  payload: PeersSetAgentsAllowedInput,
+  success: Schema.Void,
+  error: WsRpcError,
+});
+
 export const WsPeersRpcGroup = RpcGroup.make(
   WsPeersListRpc,
   WsPeersAddRpc,
@@ -2507,6 +2514,7 @@ export const WsPeersRpcGroup = RpcGroup.make(
   WsPeersDeclineRequestRpc,
   WsPeersMaintenanceListRpc,
   WsPeersSetMaintenanceGrantRpc,
+  WsPeersSetAgentsAllowedRpc,
 );
 
 // Served beside WsFeatureRpcGroup through the admitted group in apps/server/src/wsRpc.ts.

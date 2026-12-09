@@ -1465,5 +1465,7 @@
   "devicesMaintenanceToggle": "Permitir que {{name}} actualice esta computadora",
   "devicesMaintenanceGranted": "{{name}} puede actualizar esta computadora durante 30 días",
   "devicesMaintenanceRevoked": "{{name}} ya no puede actualizar esta computadora",
-  "devicesMaintenanceFailed": "No se pudo cambiar el permiso de actualización"
+  "devicesMaintenanceFailed": "No se pudo cambiar el permiso de actualización",
+  "devicesAgentsAllowed": "Los agentes pueden trabajar aquí",
+  "devicesAgentsAllowedFailed": "No se pudo cambiar el acceso de los agentes"
 }

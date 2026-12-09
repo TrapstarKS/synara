@@ -1521,5 +1521,7 @@
   "devicesMaintenanceToggle": "Let {{name}} update this computer",
   "devicesMaintenanceGranted": "{{name}} can update this computer for 30 days",
   "devicesMaintenanceRevoked": "{{name}} can no longer update this computer",
-  "devicesMaintenanceFailed": "Couldn't change the update permission"
+  "devicesMaintenanceFailed": "Couldn't change the update permission",
+  "devicesAgentsAllowed": "Agents may work here",
+  "devicesAgentsAllowedFailed": "Couldn't change agent access"
 }

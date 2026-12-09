@@ -6,7 +6,8 @@
 //          (a local label, DEV-67), and each computer's full environment ID can be copied; no key
 //          material ever reaches this page. The computers holding a bridge session into this one
 //          get a "may update this computer" switch (UPD-31, D-110): granted only here, on the
-//          target, for 30 days.
+//          target, for 30 days. Each peer also has the "agents may work here" permission
+//          (#121, DEV-75), off by default.
 // Layer: Route UI component
 // Exports: DevicesPage, peersAddInputFromText, PEERS_LIST_QUERY_KEY, PEER_REQUESTS_QUERY_KEY,
 //          PEERS_MAINTENANCE_QUERY_KEY
@@ -195,6 +196,18 @@ export function DevicesPage() {
     },
     onSettled: () => queryClient.invalidateQueries({ queryKey: PEERS_LIST_QUERY_KEY }),
   });
+  const setAgentsAllowed = useMutation({
+    mutationFn: ({ peer, allowed }: { peer: PeerSummary; allowed: boolean }) =>
+      peersApi().setAgentsAllowed({ peerId: peer.id, allowed }),
+    onError: (error) => {
+      toastManager.add({
+        type: "error",
+        title: t("settings:devicesAgentsAllowedFailed"),
+        ...(error instanceof Error ? { description: error.message } : {}),
+      });
+    },
+    onSettled: () => queryClient.invalidateQueries({ queryKey: PEERS_LIST_QUERY_KEY }),
+  });
   const localEnvironmentId = useEnvironmentRegistry((state) => state.local?.environmentId ?? null);
 
   const submitPairing = (event: FormEvent) => {
@@ -276,7 +289,24 @@ export function DevicesPage() {
                   title={peer.name}
                   description={<PeerDescription peer={peer} />}
                   actions={
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-3">
+                      <span className="flex items-center gap-2 text-ui-sm text-muted-foreground">
+                        {t("settings:devicesAgentsAllowed")}
+                        <Switch
+                          aria-label={t("settings:devicesAgentsAllowed")}
+                          checked={
+                            setAgentsAllowed.isPending &&
+                            setAgentsAllowed.variables?.peer.id === peer.id
+                              ? setAgentsAllowed.variables.allowed
+                              : peer.agentsAllowed === true
+                          }
+                          disabled={
+                            setAgentsAllowed.isPending &&
+                            setAgentsAllowed.variables?.peer.id === peer.id
+                          }
+                          onCheckedChange={(allowed) => setAgentsAllowed.mutate({ peer, allowed })}
+                        />
+                      </span>
                       {peer.environmentId ? (
                         <CopyTextButton
                           iconOnly

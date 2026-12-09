@@ -9,6 +9,7 @@ import { WS_METHODS } from "@synara/contracts";
 import { Effect } from "effect";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
+import { makeCompanionPeerAgentPermission } from "./agentGateway/peerAgentTools";
 import { provideWsConnectionSession } from "./wsConnectionSessions";
 import { companionDirectory, makeCompanionAdmin, makePeersRpcHandlers } from "./wsPeersRpc";
 
@@ -110,8 +111,6 @@ async function startFakeAdmin() {
         return body.id === "missing"
           ? reply(404, { error: "Unknown computer session" })
           : reply(200, { ok: true, grant: null });
-      if (req.method === "POST" && req.url === "/peers/remove")
-        return reply(200, { ok: true, revoked: true });
       if (req.method === "GET" && req.url === "/peer-requests")
         return reply(200, {
           requests: [
@@ -133,6 +132,16 @@ async function startFakeAdmin() {
         return body.id === "request-1"
           ? reply(200, { ok: true })
           : reply(404, { error: "Unknown or expired pairing request" });
+      if (req.method === "POST" && req.url === "/peers/remove") {
+        peers = peers.filter((peer) => peer.id !== body.id);
+        return reply(200, { ok: true, revoked: true });
+      }
+      if (req.method === "POST" && req.url === "/peers/agents") {
+        const peer = peers.find((entry) => entry.id === body.id);
+        if (!peer) return reply(404, { error: "Unknown computer" });
+        peer.agentsAllowed = body.allowed;
+        return reply(200, { id: body.id, agentsAllowed: body.allowed });
+      }
       return reply(404, { error: "Unknown command" });
     });
   });
@@ -162,6 +171,7 @@ describe("peers RPCs over the companion admin socket", () => {
           environmentId: null,
           state: "online",
           lastSeenAt: "2026-12-01T00:00:00.000Z",
+          agentsAllowed: false,
         },
       ],
     });
@@ -267,6 +277,46 @@ describe("peers RPCs over the companion admin socket", () => {
     expect(expired.message).toBe("Unknown or expired pairing request");
   });
 
+  it("agents permission is off by default; turning it off blocks the next command", async () => {
+    await startFakeAdmin();
+    const permission = makeCompanionPeerAgentPermission(makeCompanionAdmin(directory, "darwin"));
+    expect(await permission.isAllowed("peer-1")).toBe(false);
+
+    await run(handlers()[WS_METHODS.peersSetAgentsAllowed]({ peerId: "peer-1", allowed: true }));
+    expect(requests.at(-1)).toEqual({
+      method: "POST",
+      url: "/peers/agents",
+      body: { id: "peer-1", allowed: true },
+    });
+    expect((await run(handlers()[WS_METHODS.peersList]())).peers[0]?.agentsAllowed).toBe(true);
+    expect(await permission.isAllowed("peer-1")).toBe(true);
+
+    await run(handlers()[WS_METHODS.peersSetAgentsAllowed]({ peerId: "peer-1", allowed: false }));
+    expect(await permission.isAllowed("peer-1")).toBe(false);
+
+    // Removing the computer drops the permission with its record.
+    await run(handlers()[WS_METHODS.peersSetAgentsAllowed]({ peerId: "peer-1", allowed: true }));
+    await run(handlers()[WS_METHODS.peersRemove]({ peerId: "peer-1" }));
+    expect(await permission.isAllowed("peer-1")).toBe(false);
+  });
+
+  it("matches the permission by recorded environmentId and refuses a truthy non-boolean", async () => {
+    peers = [
+      { id: "peer-1", name: "Studio Mac", environmentId: "env-studio", agentsAllowed: true },
+      { id: "peer-2", name: "Laptop", agentsAllowed: "true" },
+    ];
+    await startFakeAdmin();
+    const permission = makeCompanionPeerAgentPermission(makeCompanionAdmin(directory, "darwin"));
+    expect(await permission.isAllowed("env-studio")).toBe(true);
+    expect(await permission.isAllowed("peer-2")).toBe(false);
+    expect(await permission.isAllowed("env-unknown")).toBe(false);
+  });
+
+  it("refuses agents when the companion is unreachable", async () => {
+    const permission = makeCompanionPeerAgentPermission(makeCompanionAdmin(directory, "darwin"));
+    expect(await permission.isAllowed("peer-1")).toBe(false);
+  });
+
   it("fails add and remove with a coded error when the companion is absent", async () => {
     const error = await run(
       handlers()[WS_METHODS.peersRemove]({ peerId: "peer-1" }).pipe(Effect.flip),
@@ -337,6 +387,7 @@ describe("peers RPCs over the companion admin socket", () => {
       all[WS_METHODS.peersDeclineRequest]({ requestId: "request-1" }),
       all[WS_METHODS.peersMaintenanceList](),
       all[WS_METHODS.peersSetMaintenanceGrant]({ sessionId: "bridge-1", granted: true }),
+      all[WS_METHODS.peersSetAgentsAllowed]({ peerId: "peer-1", allowed: true }),
     ]) {
       const error = await run(
         Effect.flip(effect as Effect.Effect<unknown, { message: string }>),

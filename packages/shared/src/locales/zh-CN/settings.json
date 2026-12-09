@@ -1465,5 +1465,7 @@
   "devicesMaintenanceToggle": "允许 {{name}} 更新此电脑",
   "devicesMaintenanceGranted": "{{name}} 可在 30 天内更新此电脑",
   "devicesMaintenanceRevoked": "{{name}} 不再能更新此电脑",
-  "devicesMaintenanceFailed": "无法更改更新权限"
+  "devicesMaintenanceFailed": "无法更改更新权限",
+  "devicesAgentsAllowed": "允许智能体在此工作",
+  "devicesAgentsAllowedFailed": "无法更改智能体访问权限"
 }

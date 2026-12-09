@@ -356,6 +356,11 @@ export const PeerSummary = Schema.Struct({
   environmentId: Schema.NullOr(EnvironmentId),
   state: PeerState,
   lastSeenAt: Schema.NullOr(IsoDateTime),
+  /**
+   * "Agents may work here" (#121, DEV-75): this computer's agents may run tools on the
+   * peer. Off by default; absent means off.
+   */
+  agentsAllowed: Schema.optional(Schema.Boolean),
 });
 export type PeerSummary = typeof PeerSummary.Type;
 
@@ -443,6 +448,12 @@ export const PeersSetMaintenanceGrantInput = Schema.Struct({
   granted: Schema.Boolean,
 });
 export type PeersSetMaintenanceGrantInput = typeof PeersSetMaintenanceGrantInput.Type;
+/** Turns a peer's "agents may work here" permission on or off; off takes effect on the next tool call. */
+export const PeersSetAgentsAllowedInput = Schema.Struct({
+  peerId: PeerId,
+  allowed: Schema.Boolean,
+});
+export type PeersSetAgentsAllowedInput = typeof PeersSetAgentsAllowedInput.Type;
 
 // ── Peer Session Scope ───────────────────────────────────────────────
 
@@ -671,6 +682,7 @@ export const WS_METHODS = {
   peersDeclineRequest: "peers.declineRequest",
   peersMaintenanceList: "peers.maintenanceList",
   peersSetMaintenanceGrant: "peers.setMaintenanceGrant",
+  peersSetAgentsAllowed: "peers.setAgentsAllowed",
 
   // Automation methods
   automationList: "automation.list",

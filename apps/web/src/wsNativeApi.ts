@@ -1047,6 +1047,7 @@ export function createWsNativeApi(): NativeApi {
       declineRequest: (input) => transport.request(WS_METHODS.peersDeclineRequest, input),
       maintenanceList: () => transport.request(WS_METHODS.peersMaintenanceList, {}),
       setMaintenanceGrant: (input) => transport.request(WS_METHODS.peersSetMaintenanceGrant, input),
+      setAgentsAllowed: (input) => transport.request(WS_METHODS.peersSetAgentsAllowed, input),
     },
     coordination: {
       list: (input = {}) => transport.request(COORDINATION_WS_METHODS.list, input),
