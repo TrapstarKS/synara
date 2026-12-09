@@ -7,6 +7,14 @@ import { makeNoticeRepository } from "./noticeRepository.ts";
 export const AUTO_CONTINUATIONS_PER_WINDOW = 3;
 export const AUTO_CONTINUATION_WINDOW_MS = 60 * 60 * 1000;
 /**
+ * Child updates (the implicit waits Synara arms for the children a thread created) have
+ * their own hourly cap. Each one carries at least one finished child run, so the cap only
+ * stops a creator/child ping-pong; a hub coordinator with many workers stays informed
+ * instead of being held for up to an hour after the third update. Child updates do not
+ * count against the cap of other continuations, and those do not count against this one.
+ */
+export const AUTO_CHILD_UPDATES_PER_WINDOW = 30;
+/**
  * D17: creator→child depth at which automatic continuations stop. A thread the user
  * started is depth 0, a child it created is 1, and that child's child is 2.
  */
@@ -44,13 +52,21 @@ export const makeAutoContinuationBudget = Effect.gen(function* () {
     );
 
   /** Continuations already started for the thread in the window, plus any still in flight. */
-  const recentCount = (threadId: string, continuationId: string, cutoff: string) =>
+  const recentCount = (
+    threadId: string,
+    continuationId: string,
+    cutoff: string,
+    childUpdate: boolean,
+  ) =>
     sql<{ count: number }>`SELECT
         (SELECT count(*) FROM agent_gateway_waits
           WHERE caller_thread_id = ${threadId} AND wait_id <> ${continuationId}
+            AND (CASE WHEN json_valid(request_json)
+              THEN json_extract(request_json, '$.auto') IS 1 ELSE 0 END) = ${childUpdate ? 1 : 0}
             AND ((state = 'dispatched' AND settled_at >= ${cutoff}) OR state = 'dispatching'))
         + (SELECT count(*) FROM orchestration_command_receipts
-          WHERE aggregate_kind = 'thread' AND aggregate_id = ${threadId}
+          WHERE ${childUpdate ? 0 : 1} = 1
+            AND aggregate_kind = 'thread' AND aggregate_id = ${threadId}
             AND command_id LIKE 'gateway-wake:%' AND command_id <> ${`gateway-wake:${continuationId}`}
             AND status = 'accepted' AND accepted_at >= ${cutoff}) AS count`.pipe(
       Effect.map((rows) => rows[0]?.count ?? 0),
@@ -64,9 +80,15 @@ export const makeAutoContinuationBudget = Effect.gen(function* () {
     readonly threadId: string;
     readonly continuationId: string;
     readonly now?: Date;
+    /** An implicit child-update wait: counted against its own hourly cap. */
+    readonly childUpdate?: boolean;
   }) =>
     Effect.gen(function* () {
       const now = input.now ?? new Date();
+      const childUpdate = input.childUpdate === true;
+      const limitPerHour = childUpdate
+        ? AUTO_CHILD_UPDATES_PER_WINDOW
+        : AUTO_CONTINUATIONS_PER_WINDOW;
       const depth = yield* depthOf(input.threadId);
       const recent =
         depth >= AUTO_CONTINUATION_MAX_DEPTH
@@ -75,13 +97,10 @@ export const makeAutoContinuationBudget = Effect.gen(function* () {
               input.threadId,
               input.continuationId,
               new Date(now.getTime() - AUTO_CONTINUATION_WINDOW_MS).toISOString(),
+              childUpdate,
             );
       const reason =
-        depth >= AUTO_CONTINUATION_MAX_DEPTH
-          ? "depth"
-          : recent >= AUTO_CONTINUATIONS_PER_WINDOW
-            ? "rate"
-            : null;
+        depth >= AUTO_CONTINUATION_MAX_DEPTH ? "depth" : recent >= limitPerHour ? "rate" : null;
       if (reason === null) return { allowed: true } as AutoContinuationVerdict;
       const inserted = yield* notices.insert({
         scope: "thread",
@@ -95,7 +114,7 @@ export const makeAutoContinuationBudget = Effect.gen(function* () {
           depth,
           maxDepth: AUTO_CONTINUATION_MAX_DEPTH,
           recentContinuations: recent,
-          limitPerHour: AUTO_CONTINUATIONS_PER_WINDOW,
+          limitPerHour,
           detail:
             reason === "depth"
               ? "Synara does not resume a thread this deep in a delegation chain automatically. Its results are kept until the user continues the thread."

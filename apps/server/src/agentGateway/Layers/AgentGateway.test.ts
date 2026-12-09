@@ -1178,6 +1178,7 @@ function makeHarnessLayer(
       hasKey: () => Effect.succeed(false),
       pendingInteractions: () => Effect.succeed([]),
       listPending: () => Effect.succeed([]),
+      listPayloadsByKind: () => Effect.succeed([]),
       markConsumed: () => Effect.succeed([]),
       claim: () => Effect.succeed(""),
       settle: () => Effect.void,

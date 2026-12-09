@@ -30,6 +30,11 @@ import type { ProjectAgentServiceShape } from "../projectAgent/Services/ProjectA
 import type { makeCreateThreadsHandler } from "./creationCoordinator";
 import { stableGatewayDigest } from "./creationUtils";
 import { cloneDelegatedAttachments } from "./delegatedAttachments";
+import {
+  hubListWorkDescription,
+  hubListWorkInputSchema,
+  selectHubWorkItems,
+} from "./hubWorkListFilter";
 import { renderHubWorkPrompt, resolveHubWorkSource } from "./hubWorkSource";
 import { mcpToolResultError, mcpToolResultJson } from "./protocol";
 import { errorText, readStringArg, ToolInputError } from "./toolInput";
@@ -304,19 +309,22 @@ export function makeHubWorkGateway(dependencies: {
       requiredCapability: "thread:read",
       definition: {
         name: "synara_hub_list_work",
-        description:
-          "Read durable Hub task cards, queue state and progress revisions for your Hub.",
-        inputSchema: { type: "object", properties: {}, additionalProperties: false },
+        description: hubListWorkDescription,
+        inputSchema: hubListWorkInputSchema,
         annotations: { title: "Read Hub work", ...READ_ONLY_TOOL_ANNOTATIONS },
       },
-      handler: (_args, context) =>
+      handler: (args, context) =>
         Effect.gen(function* () {
           const principal = yield* principalFor(context);
           if (principal.kind === "user" || principal.kind === "unmanaged")
             return yield* Effect.fail(new ToolInputError("This thread does not belong to a Hub."));
-          return mcpToolResultJson({
-            workItems: yield* service.list(principal.projectId, principal),
-          });
+          const items = yield* service.list(principal.projectId, principal);
+          return mcpToolResultJson(
+            yield* Effect.try({
+              try: () => selectHubWorkItems(items, args),
+              catch: (error) => error,
+            }),
+          );
         }).pipe(Effect.catch((error) => Effect.succeed(mcpToolResultError(errorText(error))))),
     },
     {

@@ -733,8 +733,9 @@ A thread that waits on other threads (a coordinator, or any agent using `synara_
 keeps its wait when you write to it or start another turn. Only Stop, archive, delete, rollback,
 revert, edit-and-resend or a provider handoff end the wait, and the agent is told once when that
 happens. A wait that runs past its 30-minute deadline only tells the agent once; it is not
-stopped. Synara resumes one thread on its own at most 3 times per hour, and never two levels down
-a delegation chain. [Waiting on other threads](./hubs.md#waiting-on-other-threads) has the full
+stopped. Synara resumes one thread on its own at most 3 times per hour (updates about the
+threads it created have a separate limit of 30 per hour), and never two levels down a delegation
+chain. [Waiting on other threads](./hubs.md#waiting-on-other-threads) has the full
 list.
 
 ## Orchestra mode

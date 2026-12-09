@@ -160,6 +160,17 @@ export const makeNoticeRepository = Effect.gen(function* () {
     WHERE thread_id = ${threadId} AND consumed_turn_id IS NULL
     ORDER BY created_at, rowid`.pipe(Effect.map((rows) => rows));
 
+  /** Payloads of every notice or marker of these kinds for the thread, consumed or not. */
+  const listPayloadsByKind = (threadId: string, kinds: ReadonlyArray<string>) =>
+    kinds.length === 0
+      ? Effect.succeed<ReadonlyArray<string>>([])
+      : sql<{ payloadJson: string }>`
+        SELECT payload_json AS "payloadJson" FROM agent_gateway_notices
+        WHERE thread_id = ${threadId} AND kind IN ${sql.in(kinds)}
+        ORDER BY created_at, rowid`.pipe(
+          Effect.map((rows): ReadonlyArray<string> => rows.map((row) => row.payloadJson)),
+        );
+
   /**
    * Marks still-pending notices consumed by `turnId` and returns the ids it claimed.
    * Run it inside the transaction of the dispatch that delivers them, so a rollback
@@ -311,7 +322,16 @@ export const makeNoticeRepository = Effect.gen(function* () {
       : sql`UPDATE agent_gateway_notices SET consumed_turn_id = NULL
           WHERE consumed_turn_id = ${eventMarker(eventSequence)}`.pipe(Effect.asVoid);
 
-  return { insert, hasKey, pendingInteractions, listPending, markConsumed, claim, settle };
+  return {
+    insert,
+    hasKey,
+    pendingInteractions,
+    listPending,
+    listPayloadsByKind,
+    markConsumed,
+    claim,
+    settle,
+  };
 });
 
 /** The request text of an approval (`detail`) or question (`questions[].question`). */
