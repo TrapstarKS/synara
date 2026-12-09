@@ -1,9 +1,15 @@
-import { ProjectId } from "@synara/contracts";
-import { Effect, Layer } from "effect";
+import { createHmac } from "node:crypto";
+
+import { ProjectId, type ExternalMcpUpsertBotBindingInput } from "@synara/contracts";
+import { Effect, Layer, Option } from "effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { describe, expect, it } from "vitest";
 
+import { ServerSecretStore } from "../../auth/Services/ServerSecretStore.ts";
 import { ServerConfig } from "../../config.ts";
+import { ProviderDiscoveryService } from "../../provider/Services/ProviderDiscoveryService.ts";
+import { ProviderHealth } from "../../provider/Services/ProviderHealth.ts";
+import { ServerSettingsService } from "../../serverSettings.ts";
 import { ProjectionSnapshotQuery } from "../../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { SqlitePersistenceMemory } from "../../persistence/Layers/Sqlite.ts";
 import { ExternalMcpRepositoryLive } from "./ExternalMcpRepository.ts";
@@ -29,6 +35,8 @@ const insertProject = (input: typeof project) =>
     `;
   });
 
+const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
+
 const loadServiceWithProject = Effect.gen(function* () {
   yield* insertProject(project);
   return yield* ExternalMcpService;
@@ -41,13 +49,57 @@ const layer = ExternalMcpServiceLive.pipe(
     Layer.succeed(ProjectionSnapshotQuery, {
       getShellSnapshot: () => Effect.die("project authorization must not hydrate a shell snapshot"),
       getThreadShellById: () => Effect.succeed({ _tag: "None" }),
+      getProjectShellById: (projectId: string) =>
+        Effect.succeed(
+          projectId === project.id
+            ? Option.some({ id: project.id, workspaceRoot: project.workspaceRoot })
+            : Option.none(),
+        ),
     } as never),
+  ),
+  Layer.provide(
+    Layer.succeed(ProviderDiscoveryService, {
+      listModels: ({ provider }: { readonly provider: string }) =>
+        Effect.succeed({
+          models: provider === "codex" ? [{ slug: "gpt-5.5", name: "GPT-5.5" }] : [],
+          source: "test",
+        }),
+    } as never),
+  ),
+  Layer.provide(
+    Layer.succeed(ProviderHealth, {
+      getStatuses: Effect.succeed([
+        {
+          provider: "codex",
+          instanceId: "codex",
+          driver: "codex",
+          status: "ready",
+          available: true,
+          authStatus: "authenticated",
+          checkedAt: "2026-07-20T00:00:00.000Z",
+        },
+      ]),
+    } as never),
+  ),
+  Layer.provide(ServerSettingsService.layerTest()),
+  // Fresh per run, so no secret outlives its test.
+  Layer.provideMerge(
+    Layer.sync(ServerSecretStore, () => {
+      const secrets = new Map<string, Uint8Array>();
+      return {
+        get: (name: string) => Effect.succeed(secrets.get(name) ?? null),
+        set: (name: string, value: Uint8Array) => Effect.sync(() => void secrets.set(name, value)),
+        getOrCreateRandom: () => Effect.die("not used"),
+        remove: (name: string) => Effect.sync(() => void secrets.delete(name)),
+      };
+    }),
   ),
   Layer.provide(Layer.succeed(ServerConfig, { baseDir: "/tmp/synara-test" } as never)),
 );
 
-const run = <A, E>(effect: Effect.Effect<A, E, ExternalMcpService | SqlClient.SqlClient>) =>
-  Effect.runPromise(effect.pipe(Effect.provide(layer)));
+const run = <A, E>(
+  effect: Effect.Effect<A, E, ExternalMcpService | SqlClient.SqlClient | ServerSecretStore>,
+) => Effect.runPromise(effect.pipe(Effect.provide(layer)));
 
 describe("ExternalMcpService", () => {
   it("keeps browser, server, and provider-session tokens outside the MCP audience", async () => {
@@ -190,5 +242,209 @@ describe("ExternalMcpService", () => {
         yield* sql`DROP TRIGGER reject_external_mcp_audit_finish`;
       }),
     );
+  });
+
+  describe("bot bindings and caller identity", () => {
+    const ISSUER = "https://bots.traphub.xyz";
+    const AUDIENCE = "hub.example.test";
+    const ORG = "org-pessoal";
+
+    const pairedClient = (capabilities: ExternalMcpUpsertBotBindingInput["capabilities"]) =>
+      Effect.gen(function* () {
+        const service = yield* loadServiceWithProject;
+        const created = yield* service.createIntegration({
+          name: "agentes.chat",
+          projectIds: [ProjectId.makeUnsafe(project.id)],
+          capabilities,
+        });
+        const integrationId = created.integration.integrationId;
+        const paired = yield* service.pair(created.pairingCode, `syn_mcp_v1_${integrationId}`);
+        return {
+          service,
+          integrationId,
+          client: yield* service.verifyCredential(paired.credential),
+        };
+      });
+
+    const bindingInput = (
+      integrationId: string,
+      overrides: Partial<ExternalMcpUpsertBotBindingInput> = {},
+    ): ExternalMcpUpsertBotBindingInput => {
+      const off = { state: "off", expiresAt: null } as const;
+      return {
+        integrationId,
+        callerOrg: ORG,
+        callerAgentId: "agent-bcb",
+        agentLabel: "BCB",
+        projectId: ProjectId.makeUnsafe(project.id),
+        capabilities: ["projects:read", "tasks:create", "runtime:local", "runtime:full-access"],
+        writeGrants: { tasks: off, interrupt: off, automations: off, memory: off },
+        runtimeCeiling: "full-access",
+        envCeiling: "local",
+        defaults: { provider: "codex", model: "gpt-5.5", environment: "local" },
+        threadTitleTemplate: "Brainrot {key}",
+        docPaths: ["PROJECT_NOTES_2.luau", "UpdateLogs/"],
+        ownerNotes: "",
+        ...overrides,
+      };
+    };
+
+    const sign = (secret: string, claims: Record<string, unknown>) => {
+      const unsigned = `${encode({ alg: "HS256", typ: "JWT" })}.${encode(claims)}`;
+      return `${unsigned}.${createHmac("sha256", Buffer.from(secret, "utf8")).update(unsigned).digest("base64url")}`;
+    };
+    let jtiCounter = 0;
+    const statement = (secret: string, agent = "agent-bcb") => {
+      const iat = Math.floor(Date.now() / 1000);
+      jtiCounter += 1;
+      return {
+        "chat.agentes/caller": sign(secret, {
+          iss: ISSUER,
+          aud: AUDIENCE,
+          org: ORG,
+          agent,
+          conn: "conn-1",
+          iat,
+          exp: iat + 60,
+          jti: `jti-${Date.now()}-${jtiCounter}`,
+          channel: "extra-claim-is-ignored",
+        }),
+      };
+    };
+
+    const failureCode = <A>(effect: Effect.Effect<A, { readonly code: string }, never>) =>
+      effect.pipe(
+        Effect.flip,
+        Effect.map((error) => error.code),
+      );
+
+    it("stores a binding inside the binding ceiling even when the integration grants less", async () => {
+      await run(
+        Effect.gen(function* () {
+          const { service, integrationId } = yield* pairedClient(["projects:read"]);
+          const stored = yield* service.upsertBotBinding(bindingInput(integrationId));
+          expect(stored.bindingId).toMatch(/^mcp_bind_/);
+          expect(stored.capabilities).toContain("tasks:create");
+          const updated = yield* service.upsertBotBinding(
+            bindingInput(integrationId, { bindingId: stored.bindingId, agentLabel: "BCB 2" }),
+          );
+          expect(updated.agentLabel).toBe("BCB 2");
+          expect(yield* failureCode(service.upsertBotBinding(bindingInput(integrationId)))).toBe(
+            "binding_conflict",
+          );
+        }),
+      );
+    });
+
+    it("rejects bindings that reach past the grant, ceilings, catalog or project root", async () => {
+      await run(
+        Effect.gen(function* () {
+          const { service, integrationId } = yield* pairedClient(["projects:read"]);
+          const reject = (overrides: Partial<ExternalMcpUpsertBotBindingInput>) =>
+            failureCode(service.upsertBotBinding(bindingInput(integrationId, overrides)));
+          yield* insertProject({ id: "project-other", title: "Other", workspaceRoot: "/tmp/o" });
+          expect(yield* reject({ projectId: ProjectId.makeUnsafe("project-other") })).toBe(
+            "project_denied",
+          );
+          expect(yield* reject({ capabilities: ["projects:read", "computer:control"] })).toBe(
+            "capability_denied",
+          );
+          expect(yield* reject({ capabilities: ["projects:read", "runtime:local"] })).toBe(
+            "invalid_binding",
+          );
+          expect(
+            yield* reject({
+              runtimeCeiling: "approval-required",
+              defaults: { runtimeMode: "full-access" },
+            }),
+          ).toBe("invalid_binding");
+          expect(yield* reject({ envCeiling: "worktree" })).toBe("invalid_binding");
+          for (const docPath of ["../secrets", "/etc/passwd", "C:\\x", "~/notes", "a/../../b"]) {
+            expect(yield* reject({ docPaths: [docPath] })).toBe("invalid_binding");
+          }
+          expect(yield* reject({ defaults: { provider: "codex", model: "no-such-model" } })).toBe(
+            "invalid_binding_defaults",
+          );
+          expect(yield* reject({ defaults: { model: "gpt-5.5" } })).toBe("invalid_binding");
+        }),
+      );
+    });
+
+    it("keeps the caller secret in the secret store only and verifies signed statements", async () => {
+      await run(
+        Effect.gen(function* () {
+          const { service, integrationId, client } = yield* pairedClient(["projects:read"]);
+          const secrets = yield* ServerSecretStore;
+          const sql = yield* SqlClient.SqlClient;
+          yield* service.upsertBotBinding(bindingInput(integrationId));
+
+          expect(yield* service.verifyCaller(client, statement("x".repeat(43)))).toBeNull();
+
+          const set = yield* service.setCallerIdentity(integrationId, {
+            required: true,
+            issuer: ISSUER,
+            audience: AUDIENCE.toUpperCase(),
+            org: ORG,
+          });
+          const secret = set.generatedSecret!;
+          expect(secret).toMatch(/^[A-Za-z0-9_-]{43}$/);
+          expect(set.config.audience).toBe(AUDIENCE);
+          const stored = yield* secrets.get(`external-mcp-caller:${integrationId}`);
+          expect(new TextDecoder().decode(stored!)).toBe(secret);
+          const dump = yield* sql<{ readonly row: string }>`
+            SELECT caller_identity_json AS row FROM external_mcp_integrations
+          `;
+          expect(JSON.stringify(dump)).not.toContain(secret);
+
+          const meta = statement(secret);
+          const verified = yield* service.verifyCaller(client, meta);
+          expect(verified?.claims.agent).toBe("agent-bcb");
+          expect(verified?.bindings.map((binding) => binding.callerOrg)).toEqual([ORG]);
+          expect(yield* failureCode(service.verifyCaller(client, meta))).toBe("caller_required");
+          expect(yield* failureCode(service.verifyCaller(client, undefined))).toBe(
+            "caller_required",
+          );
+          expect(
+            (yield* service.verifyCaller(client, statement(secret, "agent-x")))?.bindings,
+          ).toEqual([]);
+
+          const rotated = yield* service.rotateCallerSecret(integrationId);
+          expect(rotated.generatedSecret).not.toBe(secret);
+          expect(yield* failureCode(service.verifyCaller(client, statement(secret)))).toBe(
+            "caller_required",
+          );
+
+          yield* service.disableCallerIdentity(integrationId);
+          expect(yield* secrets.get(`external-mcp-caller:${integrationId}`)).toBeNull();
+          expect(yield* service.verifyCaller(client, undefined)).toBeNull();
+        }),
+      );
+    });
+
+    it("accepts a pasted host secret without echoing it and refuses weak ones", async () => {
+      await run(
+        Effect.gen(function* () {
+          const { service, integrationId, client } = yield* pairedClient(["projects:read"]);
+          const pasted = "pasted-host-secret-0123456789-abcdefghij";
+          const set = yield* service.setCallerIdentity(integrationId, {
+            required: false,
+            issuer: ISSUER,
+            audience: AUDIENCE,
+            org: ORG,
+            secret: pasted,
+          });
+          expect(set.generatedSecret).toBeUndefined();
+          expect(JSON.stringify(set)).not.toContain(pasted);
+          expect((yield* service.verifyCaller(client, statement(pasted)))?.claims.org).toBe(ORG);
+          // Optional identity: a bad statement falls back to the integration scope.
+          expect(yield* service.verifyCaller(client, statement("wrong".repeat(10)))).toBeNull();
+          for (const weak of ["short", `${"a".repeat(32)},b`, `${"a".repeat(32)} b`]) {
+            expect(yield* failureCode(service.rotateCallerSecret(integrationId, weak))).toBe(
+              "invalid_caller_secret",
+            );
+          }
+        }),
+      );
+    });
   });
 });
