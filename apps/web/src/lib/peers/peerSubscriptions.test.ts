@@ -26,6 +26,7 @@ import {
 import { createPeerEnvironmentApi, type EnvironmentTransport } from "./environmentApi";
 import { registerLocalEnvironment, resetEnvironmentRegistry } from "./environmentRegistry";
 import { appPeerSubscriptionStore } from "./PeerEnvironmentSubscriptions";
+import type { WsTransportState } from "../../wsTransportEvents";
 import { PeerSubscriptionManager } from "./peerSubscriptions";
 
 const LOCAL = EnvironmentId.makeUnsafe("env-local");
@@ -37,11 +38,14 @@ interface FakeTransport extends EnvironmentTransport {
   readonly requests: Array<{ method: string; params: unknown }>;
   listenerCount(channel: string): number;
   push(channel: string, data: unknown): void;
+  setState(state: WsTransportState): void;
   disposed: boolean;
 }
 
 function createFakeTransport(): FakeTransport {
   const listeners = new Map<string, Set<(message: unknown) => void>>();
+  const stateListeners = new Set<(state: WsTransportState) => void>();
+  let state: WsTransportState = "connecting";
   const requests: Array<{ method: string; params: unknown }> = [];
   const transport: FakeTransport = {
     requests,
@@ -65,8 +69,19 @@ function createFakeTransport(): FakeTransport {
       set.add(listener);
       return () => set.delete(listener);
     }) as unknown as EnvironmentTransport["subscribe"],
-    onStateChange: (() => () => undefined) as unknown as EnvironmentTransport["onStateChange"],
-    getState: (() => "open") as unknown as EnvironmentTransport["getState"],
+    setState: (next) => {
+      state = next;
+      for (const listener of stateListeners) listener(next);
+    },
+    onStateChange: ((
+      listener: (next: WsTransportState) => void,
+      options?: { readonly replayCurrent?: boolean },
+    ) => {
+      stateListeners.add(listener);
+      if (options?.replayCurrent) listener(state);
+      return () => stateListeners.delete(listener);
+    }) as EnvironmentTransport["onStateChange"],
+    getState: (() => state) as EnvironmentTransport["getState"],
     dispose: async () => {
       transport.disposed = true;
     },
@@ -104,6 +119,7 @@ const threadSnapshot = (
 describe("PeerSubscriptionManager", () => {
   let transports: Map<EnvironmentId, FakeTransport[]>;
   let manager: PeerSubscriptionManager;
+  let transportStates: Array<[EnvironmentId, WsTransportState | null]>;
 
   const latest = (environmentId: EnvironmentId): FakeTransport => {
     const list = transports.get(environmentId);
@@ -124,6 +140,7 @@ describe("PeerSubscriptionManager", () => {
     registerLocalEnvironment(LOCAL);
     useStore.setState(makeState(makeThread({ id: THREAD, title: "Local" })));
     transports = new Map();
+    transportStates = [];
     const apis = new Map<EnvironmentId, ReturnType<typeof createPeerEnvironmentApi>>();
     manager = new PeerSubscriptionManager({
       getApi: (environmentId) => {
@@ -140,6 +157,7 @@ describe("PeerSubscriptionManager", () => {
       },
       store: appPeerSubscriptionStore,
       pendingEventLimit: 3,
+      onTransportState: (environmentId, state) => transportStates.push([environmentId, state]),
     });
   });
 
@@ -287,6 +305,84 @@ describe("PeerSubscriptionManager", () => {
     });
     transport.push(ORCHESTRATION_WS_CHANNELS.threadEvent, threadSnapshot(4));
     expect(peerThreadMessages(PEER_A)).toEqual([]);
+  });
+
+  it("rebuilds a reconnect from the peer's cursor and never resends commands", () => {
+    manager.syncOnlinePeers([PEER_A]);
+    manager.openThread(PEER_A, THREAD);
+    const transport = latest(PEER_A);
+    transport.push(ORCHESTRATION_WS_CHANNELS.threadEvent, threadSnapshot(4));
+    transport.push(ORCHESTRATION_WS_CHANNELS.threadEvent, {
+      kind: "event",
+      event: messageSent(5, "before the drop"),
+    } satisfies OrchestrationThreadStreamItem);
+    const sentBefore = transport.requests.length;
+
+    // The relay drops and comes back: the transport restarts its own streams.
+    transport.setState("closed");
+    transport.setState("connecting");
+    expect(manager.buildThreadSubscribeInput(PEER_A, THREAD)).toEqual({
+      threadId: THREAD,
+      afterSequence: 5,
+      batchReplay: true,
+    });
+    transport.setState("open");
+    transport.push(ORCHESTRATION_WS_CHANNELS.threadEvent, {
+      kind: "replay",
+      events: [messageSent(5, "before the drop"), messageSent(6, "while away")],
+    } satisfies OrchestrationThreadStreamItem);
+
+    expect(peerThreadMessages(PEER_A)).toEqual(["before the drop", "while away"]);
+    // Building the input is not a request: nothing was sent, let alone a command.
+    expect(transport.requests).toHaveLength(sentBefore);
+    expect(transportStates.filter(([id]) => id === PEER_A).map(([, state]) => state)).toEqual([
+      "connecting",
+      "closed",
+      "connecting",
+      "open",
+    ]);
+  });
+
+  it("asks for a full snapshot of a thread it does not hold", () => {
+    expect(manager.buildThreadSubscribeInput(PEER_A, THREAD)).toEqual({ threadId: THREAD });
+  });
+
+  it("keeps the cached thread, approvals included, while the peer is away", () => {
+    manager.syncOnlinePeers([PEER_A]);
+    manager.openThread(PEER_A, THREAD);
+    latest(PEER_A).push(ORCHESTRATION_WS_CHANNELS.threadEvent, threadSnapshot(4));
+    latest(PEER_A).push(ORCHESTRATION_WS_CHANNELS.threadEvent, {
+      kind: "event",
+      event: messageSent(5, "kept"),
+    } satisfies OrchestrationThreadStreamItem);
+    const detailBefore = createThreadRefSelector({ environmentId: PEER_A, threadId: THREAD })(
+      useStore.getState(),
+    );
+
+    manager.syncOnlinePeers([]);
+    expect(transportStates.at(-1)).toEqual([PEER_A, null]);
+    expect(
+      createThreadRefSelector({ environmentId: PEER_A, threadId: THREAD })(useStore.getState()),
+    ).toBe(detailBefore);
+    expect(peerThreadMessages(PEER_A)).toEqual(["kept"]);
+  });
+
+  it("drops the peer's cursors when its server instance changes", () => {
+    manager.syncOnlinePeers([PEER_A]);
+    manager.openThread(PEER_A, THREAD);
+    const transport = latest(PEER_A);
+    transport.push(ORCHESTRATION_WS_CHANNELS.threadEvent, threadSnapshot(9));
+
+    manager.resetPeerCursors(PEER_A);
+    expect(manager.buildThreadSubscribeInput(PEER_A, THREAD)).toEqual({ threadId: THREAD });
+    // The new journal's events wait for its snapshot instead of landing on the old detail.
+    transport.push(ORCHESTRATION_WS_CHANNELS.threadEvent, {
+      kind: "event",
+      event: messageSent(2, "new journal"),
+    } satisfies OrchestrationThreadStreamItem);
+    expect(peerThreadMessages(PEER_A)).toEqual([]);
+    transport.push(ORCHESTRATION_WS_CHANNELS.threadEvent, threadSnapshot(1));
+    expect(peerThreadMessages(PEER_A)).toEqual(["new journal"]);
   });
 
   it("leaves no listeners or transports behind after dispose", () => {

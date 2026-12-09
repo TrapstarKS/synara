@@ -1098,5 +1098,14 @@
   "mindNewMemoryPlaceholder": "E.g. Releases are cut from the main branch.",
   "mindSaveMemory": "Save memory",
   "mindMemorySaved": "Memory saved",
-  "mindMemoryReinforced": "Already saved; memory reinforced"
+  "mindMemoryReinforced": "Already saved; memory reinforced",
+  "peerState_connecting": "Connecting…",
+  "peerState_online": "Online",
+  "peerState_offline": "Offline",
+  "peerState_reconnecting": "Reconnecting…",
+  "peerState_unauthorized": "Not authorized",
+  "peerState_expired": "Pairing expired",
+  "peerState_incompatible": "Needs an update",
+  "peerState_identityMismatch": "Identity changed",
+  "peerState_removed": "Removed"
 }

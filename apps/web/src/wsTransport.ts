@@ -59,6 +59,7 @@ import {
   type GitHubProjectProvisionResult,
   type OrchestrationEvent,
   type OrchestrationShellStreamItem,
+  type OrchestrationSubscribeThreadInput,
   type OrchestrationThreadStreamItem,
   type ProjectAgentStreamEvent,
   type ProjectDevServerEvent,
@@ -122,6 +123,21 @@ import {
   clearThreadDetailResumeCursor,
 } from "./threadDetailResumeCursors";
 import { trackWsTurnSettlement, type WsTransportState } from "./wsTransportEvents";
+
+/**
+ * Where a transport reads and drops thread resume cursors. The window's own
+ * transport uses the local journal's cursors; a peer transport passes its
+ * peer's, since sequences only compare within the journal that issued them.
+ */
+export interface WsThreadResumeCursors {
+  build(threadId: ThreadId): OrchestrationSubscribeThreadInput;
+  clear(threadId: ThreadId): void;
+}
+
+const LOCAL_THREAD_RESUME_CURSORS: WsThreadResumeCursors = {
+  build: buildThreadSubscribeInput,
+  clear: clearThreadDetailResumeCursor,
+};
 
 type PushListener<C extends WsPushChannel> = (message: WsPushMessage<C>) => void;
 
@@ -1265,6 +1281,8 @@ export class WsTransport {
     private readonly options: {
       onGenerationChanged?: () => void;
       readonly protocolOpenTimeoutMs?: number;
+      /** Cursor source for transport-managed thread restarts; the local journal's by default. */
+      readonly threadResumeCursors?: WsThreadResumeCursors;
     } = {},
   ) {
     this.explicitUrl = rawSocketUrl(url ?? null);
@@ -2867,6 +2885,10 @@ export class WsTransport {
     );
   }
 
+  private resumeCursors(): WsThreadResumeCursors {
+    return this.options?.threadResumeCursors ?? LOCAL_THREAD_RESUME_CURSORS;
+  }
+
   /**
    * Rebuilds a subscribed thread's stream input from the current resume-cursor
    * state and stores it as the desired input. Transport-managed restarts
@@ -2878,7 +2900,7 @@ export class WsTransport {
   private refreshThreadSubscriptionInput(threadId: string): unknown {
     if (!this.threadSubscriptions.has(threadId)) return undefined;
     const existingInput = this.threadSubscriptions.get(threadId);
-    const rebuiltInput: unknown = buildThreadSubscribeInput(ThreadId.makeUnsafe(threadId));
+    const rebuiltInput: unknown = this.resumeCursors().build(ThreadId.makeUnsafe(threadId));
     const input = threadStreamInputsEqual(existingInput, rebuiltInput)
       ? existingInput
       : rebuiltInput;
@@ -3073,7 +3095,7 @@ export class WsTransport {
                 // the cursor's coherence invariant is preserved.
                 const threadId = threadIdFromStreamKey(key);
                 if (threadId !== null) {
-                  clearThreadDetailResumeCursor(ThreadId.makeUnsafe(threadId));
+                  this.resumeCursors().clear(ThreadId.makeUnsafe(threadId));
                 }
               }
               this.clearStreamCapacityRetryTimer(key);

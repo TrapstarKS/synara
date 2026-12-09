@@ -576,6 +576,40 @@ it("recovers a failed thread subscription on a responsive session using its late
   }
 });
 
+it("rebuilds a restarted thread stream from the transport's own cursor source, not the local one", async () => {
+  vi.useFakeTimers();
+  bindWindowTimersToCurrentGlobals();
+  const { internals } = makeBareTransport();
+  const threadId = ThreadId.makeUnsafe("peer-thread-cursor");
+  const peerCursors = {
+    build: vi.fn((id: ThreadId) => ({ threadId: id, afterSequence: 7, batchReplay: true })),
+    clear: vi.fn(),
+  };
+  Object.assign(internals, { options: { threadResumeCursors: peerCursors } });
+  // A local cursor for the same id must never reach the peer.
+  advanceThreadDetailResumeCursor(threadId, 99);
+  const input = { threadId };
+  const subscribe = vi
+    .fn()
+    .mockReturnValueOnce(Stream.fail(new Error("transport blip")))
+    .mockReturnValue(Stream.never);
+  const client = { [ORCHESTRATION_WS_METHODS.subscribeThread]: subscribe };
+  Object.assign(internals, { getClient: async () => client, emit: vi.fn() });
+  internals.threadSubscriptions.set(threadId, input);
+  try {
+    await internals.startThreadStream(client, threadId, input);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(subscribe).toHaveBeenCalledTimes(2);
+    expect(subscribe).toHaveBeenLastCalledWith({ threadId, afterSequence: 7, batchReplay: true });
+    expect(peerCursors.build).toHaveBeenCalledWith(threadId);
+  } finally {
+    internals.disposed = true;
+    await internals.stopStream(`orchestration.thread:${threadId}`);
+    resetThreadDetailResumeCursorsForTests();
+    vi.useRealTimers();
+  }
+});
+
 it.each([false, true])(
   "recovers a half-open feature socket after prolonged silence (probe pending: %s)",
   async (probePending) => {

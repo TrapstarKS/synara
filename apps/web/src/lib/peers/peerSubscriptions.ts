@@ -20,6 +20,7 @@ import {
   type OrchestrationThreadStreamItem,
   type ThreadId,
 } from "@synara/contracts";
+import type { WsTransportState } from "../../wsTransportEvents";
 import type { PeerEnvironmentApi } from "./environmentApi";
 
 type ReadModelThread = OrchestrationReadModel["threads"][number];
@@ -39,6 +40,11 @@ export interface PeerSubscriptionManagerOptions {
   readonly store: PeerSubscriptionStore;
   /** Events held before the first snapshot. Overflow asks for a fresh snapshot. */
   readonly pendingEventLimit?: number;
+  /** Relay transport state of each subscribed peer; `null` once its streams stop. */
+  readonly onTransportState?: (
+    environmentId: EnvironmentId,
+    state: WsTransportState | null,
+  ) => void;
 }
 
 interface ThreadSubscription {
@@ -53,6 +59,7 @@ interface PeerSubscription {
   readonly api: PeerEnvironmentApi;
   readonly release: () => void;
   readonly removeListeners: () => void;
+  readonly removeStateListener: () => void;
   shellFence: number | undefined;
   shellPending: OrchestrationShellStreamEvent[];
 }
@@ -118,6 +125,46 @@ export class PeerSubscriptionManager {
     };
   }
 
+  /**
+   * Input for a transport-managed restart (reconnect, stream retry) of a peer
+   * thread stream: this peer's cursor when its detail is still cached, else a
+   * full snapshot. Only subscriptions are rebuilt; commands are never resent.
+   */
+  buildThreadSubscribeInput(
+    environmentId: EnvironmentId,
+    threadId: ThreadId,
+  ): OrchestrationSubscribeThreadInput {
+    const subscription = this.activeThread(environmentId, threadId);
+    const cursor = this.readCursor(environmentId, threadId);
+    if (subscription) {
+      // The fence follows the input: without a cursor, events wait for the snapshot.
+      if (cursor === undefined) subscription.fence = undefined;
+      subscription.pending = [];
+    }
+    return cursor === undefined
+      ? { threadId }
+      : { threadId, afterSequence: cursor, batchReplay: true };
+  }
+
+  /** Drops one thread's cursor so its next restart asks for a full snapshot. */
+  clearThreadCursor(environmentId: EnvironmentId, threadId: ThreadId): void {
+    this.cursors.get(environmentId)?.delete(threadId);
+  }
+
+  /**
+   * The peer now answers from a different server instance, whose journal may
+   * number events differently: every cursor of that peer is dropped. Cached
+   * details (and their pending approvals) stay until the new snapshots land.
+   */
+  resetPeerCursors(environmentId: EnvironmentId): void {
+    this.cursors.delete(environmentId);
+    for (const subscription of this.threads.get(environmentId)?.values() ?? []) {
+      if (!subscription.active) continue;
+      subscription.fence = undefined;
+      subscription.pending = [];
+    }
+  }
+
   isPeerSubscribed(environmentId: EnvironmentId): boolean {
     return this.peers.has(environmentId);
   }
@@ -144,6 +191,12 @@ export class PeerSubscriptionManager {
     const removeThread = api.subscribe(ORCHESTRATION_WS_CHANNELS.threadEvent, (message) =>
       this.handleThreadItem(environmentId, message.data),
     );
+    const onTransportState = this.options.onTransportState;
+    const removeStateListener = onTransportState
+      ? api.onStateChange((state) => onTransportState(environmentId, state), {
+          replayCurrent: true,
+        })
+      : () => undefined;
     const peer: PeerSubscription = {
       api,
       release,
@@ -151,6 +204,7 @@ export class PeerSubscriptionManager {
         removeShell();
         removeThread();
       },
+      removeStateListener,
       shellFence: undefined,
       shellPending: [],
     };
@@ -178,6 +232,8 @@ export class PeerSubscriptionManager {
         .catch(ignoreFailure);
     }
     void peer.api.request(ORCHESTRATION_WS_METHODS.unsubscribeShell, {}).catch(ignoreFailure);
+    peer.removeStateListener();
+    this.options.onTransportState?.(environmentId, null);
     peer.release();
   }
 
