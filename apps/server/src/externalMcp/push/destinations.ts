@@ -46,6 +46,7 @@ import {
   type ExternalMcpRepositoryShape,
 } from "../Services/ExternalMcpRepository";
 import { normalizeHostedWorkspaceOrigin } from "@synara/shared/hostedWorkspace";
+import { cancelPendingForDestination } from "./pushOutbox";
 
 export const PUSH_ORIGIN_FILTER_OWN_THREADS = "own-threads" as const;
 export type ExternalMcpPushOriginFilter = typeof PUSH_ORIGIN_FILTER_OWN_THREADS;
@@ -440,6 +441,104 @@ export const makePushDestinations = (deps: PushDestinationsDeps) =>
 
     return { create, list, get, rotateSecret, remove } satisfies PushDestinationsShape;
   });
+
+export interface PushDestinationCascadeResult {
+  /** Deliveries moved from pending/sending/received to `canceled`. */
+  readonly canceledDeliveries: number;
+  /** Destinations whose row, cursor and secrets were removed. */
+  readonly removedDestinations: number;
+  /** Destinations kept because their secrets could not be removed; retried on boot. */
+  readonly retainedDestinations: number;
+}
+
+const cascadeRemoveDestinations = (
+  secretStore: Pick<ServerSecretStoreShape, "remove">,
+  select: { readonly integrationId: string } | { readonly revokedOnly: true },
+  now: () => string,
+) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const destinationIds = (yield* "integrationId" in select
+      ? sql<{ readonly destinationId: string }>`
+          SELECT destination_id AS "destinationId" FROM external_mcp_push_destinations
+          WHERE integration_id = ${select.integrationId}
+          ORDER BY destination_id ASC`
+      : sql<{ readonly destinationId: string }>`
+          SELECT d.destination_id AS "destinationId" FROM external_mcp_push_destinations d
+          WHERE NOT EXISTS (
+            SELECT 1 FROM external_mcp_integrations i
+            WHERE i.integration_id = d.integration_id AND i.revoked_at IS NULL
+          )
+          ORDER BY d.destination_id ASC`).map((row) => row.destinationId);
+
+    // Stop delivery first, so nothing is sent even when a secret removal fails below.
+    let canceledDeliveries = 0;
+    for (const destinationId of destinationIds) {
+      canceledDeliveries += yield* cancelPendingForDestination(destinationId, now());
+    }
+
+    let removedDestinations = 0;
+    let retainedDestinations = 0;
+    for (const destinationId of destinationIds) {
+      // Secrets go before the row: the row is the only record that a retry is needed.
+      const secretsRemoved = yield* Effect.all(
+        [
+          secretStore.remove(pushUrlSecretName(destinationId)),
+          secretStore.remove(pushSigningSecretName(destinationId)),
+        ],
+        { discard: true },
+      ).pipe(
+        Effect.as(true),
+        Effect.catch(() =>
+          // Log the id only: never the URL, the secret or the store error text.
+          Effect.logWarning("external MCP push destination secrets not removed; retry on boot", {
+            destinationId,
+          }).pipe(Effect.as(false)),
+        ),
+      );
+      if (!secretsRemoved) {
+        retainedDestinations += 1;
+        continue;
+      }
+      yield* sql.withTransaction(
+        Effect.gen(function* () {
+          // Cancel again inside the transaction to catch anything enqueued meanwhile.
+          canceledDeliveries += yield* cancelPendingForDestination(destinationId, now());
+          yield* sql`DELETE FROM external_mcp_push_destinations
+            WHERE destination_id = ${destinationId}`;
+          yield* sql`DELETE FROM orchestration_consumer_state
+            WHERE consumer_name = ${pushCursorConsumerName(destinationId)}`;
+        }),
+      );
+      removedDestinations += 1;
+    }
+    return {
+      canceledDeliveries,
+      removedDestinations,
+      retainedDestinations,
+    } satisfies PushDestinationCascadeResult;
+  });
+
+/**
+ * Revocation cascade (BOT-48): cancels the non-terminal deliveries of every destination of
+ * the integration, then removes each destination's secrets, row and cursor. Idempotent. A
+ * destination whose secrets cannot be removed keeps its row (delivery stays canceled and
+ * enqueue refuses it) so `sweepRevokedPushDestinations` retries it on boot.
+ */
+export const removeDestinationsForIntegration = (
+  secretStore: Pick<ServerSecretStoreShape, "remove">,
+  integrationId: string,
+  now: () => string = () => new Date().toISOString(),
+) => cascadeRemoveDestinations(secretStore, { integrationId }, now);
+
+/**
+ * Boot retry for the revocation cascade: removes destinations whose integration is revoked
+ * or gone, together with their secrets, cursor and non-terminal deliveries.
+ */
+export const sweepRevokedPushDestinations = (
+  secretStore: Pick<ServerSecretStoreShape, "remove">,
+  now: () => string = () => new Date().toISOString(),
+) => cascadeRemoveDestinations(secretStore, { revokedOnly: true }, now);
 
 export const PushDestinationsLive = Layer.effect(
   PushDestinations,

@@ -261,10 +261,16 @@ export const makePushOutbox = (options: PushOutboxOptions = {}) =>
       sql
         .withTransaction(
           Effect.gen(function* () {
+            // A destination left behind by a revoked integration (its secret removal is
+            // still pending a retry, BOT-48) counts as missing: nothing new is enqueued.
             const destinations = yield* sql<{ readonly projectIdsJson: string }>`
-              SELECT project_ids_json AS "projectIdsJson"
-              FROM external_mcp_push_destinations
-              WHERE destination_id = ${input.destinationId}`;
+              SELECT d.project_ids_json AS "projectIdsJson"
+              FROM external_mcp_push_destinations d
+              WHERE d.destination_id = ${input.destinationId}
+                AND NOT EXISTS (
+                  SELECT 1 FROM external_mcp_integrations i
+                  WHERE i.integration_id = d.integration_id AND i.revoked_at IS NOT NULL
+                )`;
             const destination = destinations[0];
             if (!destination) return { outcome: "destination-missing" } as const;
 
@@ -607,3 +613,22 @@ export const makePushOutbox = (options: PushOutboxOptions = {}) =>
   });
 
 export const PushOutboxLive = Layer.effect(PushOutbox, makePushOutbox());
+
+/** Outbox states that may still be delivered; revocation moves them to `canceled`. */
+const NON_TERMINAL_PUSH_STATES = ["pending", "sending", "received"] as const;
+
+/**
+ * Cancels the pending/sending/received deliveries of one destination (BOT-48). Clears the
+ * lease so a sender holding a claim cannot complete it. Returns the number canceled.
+ */
+export const cancelPendingForDestination = (destinationId: string, updatedAt: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ readonly deliveryId: string }>`
+      UPDATE external_mcp_push_outbox
+      SET state = 'canceled', lease_until = NULL, claim_owner = NULL, updated_at = ${updatedAt}
+      WHERE destination_id = ${destinationId}
+        AND state IN ${sql.in(NON_TERMINAL_PUSH_STATES)}
+      RETURNING delivery_id AS "deliveryId"`;
+    return rows.length;
+  });

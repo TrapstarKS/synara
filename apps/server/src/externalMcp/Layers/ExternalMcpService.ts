@@ -10,7 +10,9 @@ import {
   ThreadId,
 } from "@synara/contracts";
 import { Effect, Layer, Option } from "effect";
+import * as SqlClient from "effect/unstable/sql/SqlClient";
 
+import { ServerSecretStore } from "../../auth/Services/ServerSecretStore.ts";
 import { ServerConfig } from "../../config.ts";
 import { ProjectionSnapshotQuery } from "../../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { ExternalMcpRepository } from "../Services/ExternalMcpRepository.ts";
@@ -22,6 +24,10 @@ import {
 } from "../Services/ExternalMcpService.ts";
 import type { ExternalMcpIntegrationRecord } from "../Services/ExternalMcpRepository.ts";
 import { externalMcpLauncher, externalMcpShellCommand } from "../launcher.ts";
+import {
+  removeDestinationsForIntegration,
+  sweepRevokedPushDestinations,
+} from "../push/destinations.ts";
 
 const DEFAULT_EXPIRY_DAYS = 30;
 const PAIRING_TTL_MS = 10 * 60 * 1_000;
@@ -56,6 +62,21 @@ export const makeExternalMcpService = Effect.gen(function* () {
   const repository = yield* ExternalMcpRepository;
   const snapshotQuery = yield* ProjectionSnapshotQuery;
   const config = yield* ServerConfig;
+  const secretStore = yield* ServerSecretStore;
+  const sql = yield* SqlClient.SqlClient;
+
+  // Boot retry of the revocation cascade (BOT-48): destinations of revoked integrations
+  // whose secrets could not be removed earlier. A failure must not block the server.
+  yield* sweepRevokedPushDestinations(secretStore).pipe(
+    Effect.tap((result) =>
+      result.removedDestinations + result.retainedDestinations > 0
+        ? Effect.logInfo("external MCP push revocation sweep", { ...result })
+        : Effect.void,
+    ),
+    Effect.catchCause((cause) =>
+      Effect.logWarning("external MCP push revocation sweep failed", { cause }),
+    ),
+  );
 
   const loadProjectsById = () =>
     repository.listActiveProjects().pipe(
@@ -253,19 +274,27 @@ export const makeExternalMcpService = Effect.gen(function* () {
       ),
     );
 
+  // Revoking twice is safe: the second call returns false and re-runs the cascade, which
+  // retries any destination whose secrets could not be removed the first time.
   const revokeIntegration: ExternalMcpServiceShape["revokeIntegration"] = (integrationId) =>
-    repository
-      .revokeIntegration({ integrationId, revokedAt: new Date().toISOString() })
-      .pipe(
-        Effect.mapError((cause) =>
-          toExternalMcpError(
-            "repository_error",
-            "Could not revoke the external MCP integration.",
-            500,
-            cause,
-          ),
+    Effect.gen(function* () {
+      const revoked = yield* repository.revokeIntegration({
+        integrationId,
+        revokedAt: new Date().toISOString(),
+      });
+      yield* removeDestinationsForIntegration(secretStore, integrationId);
+      return revoked;
+    }).pipe(
+      Effect.provideService(SqlClient.SqlClient, sql),
+      Effect.mapError((cause) =>
+        toExternalMcpError(
+          "repository_error",
+          "Could not revoke the external MCP integration.",
+          500,
+          cause,
         ),
-      );
+      ),
+    );
 
   const refreshPairing: ExternalMcpServiceShape["refreshPairing"] = ({ integrationId }) =>
     Effect.gen(function* () {
