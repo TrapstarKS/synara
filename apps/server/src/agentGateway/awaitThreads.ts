@@ -31,7 +31,6 @@ import {
   makeThreadTargetPinner,
   type PinnedThreadTarget,
 } from "./pinnedThreadResult.ts";
-import { makeNoticeRepository } from "./noticeRepository.ts";
 import { mcpToolResultJson } from "./protocol.ts";
 import { compactSummary } from "./threadReadTools.ts";
 import { renderThreadResultData } from "./threadSummary.ts";
