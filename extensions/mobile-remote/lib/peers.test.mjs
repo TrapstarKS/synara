@@ -1,7 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  addTombstone,
+  clearTombstone,
+  findTombstone,
   hostUrl,
+  mayAutoPair,
   pairWithPeer,
   pairWithTailnetPeer,
   parsePairingLink,
@@ -77,4 +81,31 @@ test("a tailnet peer awaiting its owner's approval returns pending, not a sessio
     fetch: async () => new Response('{"pending":true}', { status: 202 }),
   });
   assert.deepEqual(result, { pending: true });
+});
+
+test("discovery skips tombstoned origin", () => {
+  const origin = "https://pc.tail.ts.net:443";
+  let tombstones = addTombstone(undefined, origin, { reason: "removed" });
+  assert.equal(tombstones[0].origin, "https://pc.tail.ts.net");
+  assert.ok(findTombstone(tombstones, "https://pc.tail.ts.net"));
+  assert.equal(mayAutoPair(origin, { peers: [], tombstones }), false);
+  assert.equal(mayAutoPair("https://other.tail.ts.net:443", { peers: [], tombstones }), true);
+  // Declining again replaces the entry instead of piling up.
+  tombstones = addTombstone(tombstones, "https://pc.tail.ts.net", { reason: "declined" });
+  assert.deepEqual(
+    tombstones.map((entry) => entry.reason),
+    ["declined"],
+  );
+  // Only pairing by hand clears it.
+  assert.equal(
+    mayAutoPair(origin, { peers: [], tombstones: clearTombstone(tombstones, origin) }),
+    true,
+  );
+});
+
+test("403 does not trigger re-pair", () => {
+  // A known computer that lost its session is never asked again by discovery.
+  const peers = [{ id: "a", origin: "https://pc.tail.ts.net:443" }];
+  assert.equal(mayAutoPair("https://pc.tail.ts.net:443", { peers }), false);
+  assert.equal(mayAutoPair("https://pc.tail.ts.net", { peers, tombstones: [] }), false);
 });

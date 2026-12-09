@@ -23,6 +23,10 @@ import {
   hostCookieName,
   bridgeCookieName,
   hostUrl,
+  addTombstone,
+  clearTombstone,
+  findTombstone,
+  mayAutoPair,
   pairWithPeer,
   pairWithTailnetPeer,
   peerEvent,
@@ -757,6 +761,9 @@ const server = http.createServer(async (req, res) => {
         input.nonce.length > 128
       )
         return json(res, 403, { error: "Not a computer of this Tailscale owner." });
+      // Declined or removed here: only the owner pairs it again, by hand (S7).
+      if (findTombstone(state.tombstones, requestingHub.origin))
+        return json(res, 403, { error: "This computer was removed. Pair it with an owner code." });
       const verified = await fetch(new URL("/mobile/api/peer-verify", requestingHub.origin), {
         method: "POST",
         headers: { "Content-Type": "application/json", Origin: requestingHub.origin },
@@ -1174,6 +1181,10 @@ function upsertPeer(paired) {
       })
     : paired;
   if (!existing) state.peers.push(peer);
+  // Pairing by hand lifts the tombstone; sessions it still owed a revoke go now.
+  const tombstone = findTombstone(state.tombstones, peer.origin);
+  if (tombstone?.bridgeToken) void selfRevoke(tombstone);
+  state.tombstones = clearTombstone(state.tombstones, peer.origin);
   save();
   watchPeer(peer);
   return peer;
@@ -1211,7 +1222,8 @@ async function discoverPeers() {
         known.os = computer.os;
         save();
       }
-      if (known && !peerLinks.get(known.id)?.unauthorized) continue;
+      // Never a known computer (even one that answered 401/403) or a tombstone.
+      if (!mayAutoPair(origin, state)) continue;
       if ((discoveryBackoff.get(origin) ?? 0) > Date.now()) continue;
       discoveryBackoff.set(origin, Date.now() + 10 * 60_000);
       const nonce = secret();
@@ -1246,7 +1258,7 @@ function selfRevoke(peer) {
     try {
       url = peerUrl(peer, "/mobile/api/peer/self-revoke");
     } catch {
-      return resolve(false);
+      return resolve(0);
     }
     const request = (url.protocol === "https:" ? https : http).request(
       url,
@@ -1262,11 +1274,11 @@ function selfRevoke(peer) {
       },
       (response) => {
         response.resume();
-        resolve(response.statusCode === 200);
+        resolve(response.statusCode);
       },
     );
     request.on("timeout", () => request.destroy());
-    request.on("error", () => resolve(false));
+    request.on("error", () => resolve(0));
     request.end();
   });
 }
@@ -1283,6 +1295,24 @@ function stopPeer(id) {
   peerLinks.delete(id);
 }
 for (const peer of state.peers) watchPeer(peer);
+let retryingRevocations = false;
+// A computer removed while offline revokes our sessions once it is back. 401
+// means the sessions are already gone (revoked or expired there).
+async function retryRevocations() {
+  if (retryingRevocations || stopping) return;
+  retryingRevocations = true;
+  try {
+    for (const tombstone of state.tombstones ?? []) {
+      if (!tombstone.bridgeToken) continue;
+      if (![200, 401].includes(await selfRevoke(tombstone)) || stopping) continue;
+      delete tombstone.bridgeToken;
+      save();
+    }
+  } finally {
+    retryingRevocations = false;
+  }
+}
+const revocationTimer = setInterval(() => void retryRevocations(), 60_000);
 // Discovery only makes sense on a real tailnet name, never in local fixtures.
 const discoveryTimer =
   !hub.enabled && !vpsConnection && publicUrl.hostname.endsWith(".ts.net")
@@ -1421,9 +1451,12 @@ const admin = http.createServer(async (req, res) => {
       );
       if (!request) return json(res, 404, { error: "Unknown or expired pairing request" });
       if (req.url === "/peer-requests/decline") {
-        // ponytail: decline only forgets the request; DEV-07 adds the tombstone.
         state.pendingPeers = state.pendingPeers.filter((entry) => entry !== request);
+        state.tombstones = addTombstone(state.tombstones, request.hubOrigin, {
+          reason: "declined",
+        });
       } else {
+        state.tombstones = clearTombstone(state.tombstones, request.hubOrigin);
         // The computer collects its credentials on its next verified request,
         // which its discovery backoff sends within ten minutes.
         request.acceptedAt = Date.now();
@@ -1436,9 +1469,15 @@ const admin = http.createServer(async (req, res) => {
       const { id } = await body(req);
       const peer = state.peers.find((entry) => entry.id === id);
       stopPeer(id);
-      // ponytail: a failed self-revoke only drops the local side; DEV-07 retries it from a tombstone.
-      const revoked = Boolean(peer?.bridgeToken) && (await selfRevoke(peer));
+      const revoked = Boolean(peer?.bridgeToken) && (await selfRevoke(peer)) === 200;
       state.peers = state.peers.filter((entry) => entry.id !== id);
+      if (peer)
+        // An unreachable computer keeps the bridge credential here until
+        // retryRevocations reaches it.
+        state.tombstones = addTombstone(state.tombstones, peer.origin, {
+          reason: "removed",
+          ...(peer.bridgeToken && !revoked ? { bridgeToken: peer.bridgeToken } : {}),
+        });
       save();
       return json(res, 200, { ok: true, revoked });
     }
@@ -1455,6 +1494,7 @@ function shutdown() {
   stopping = true;
   clearInterval(expiryTimer);
   clearInterval(discoveryTimer);
+  clearInterval(revocationTimer);
   clearInterval(tailnetOriginTimer);
   stopMonitor();
   stopVpsTunnel();
