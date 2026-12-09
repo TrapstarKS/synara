@@ -476,6 +476,7 @@ describe("external MCP gateway stdio flow", () => {
           "synara_read_task",
           "synara_list_task_artifacts",
           "synara_thread_digest",
+          "synara_read_task_artifact",
         ]);
         expect(listedTools.map((tool) => tool.name).toSorted()).toEqual(
           allowedExternalMcpTools([
