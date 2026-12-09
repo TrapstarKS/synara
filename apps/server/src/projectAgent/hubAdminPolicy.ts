@@ -2,6 +2,7 @@ import path from "node:path";
 
 import {
   PROJECT_AGENT_DOCUMENT_MAX_BYTES,
+  type HubConfigPatch,
   type ProjectAgentConfigureInput,
   type ProjectId,
 } from "@synara/contracts";
@@ -62,6 +63,38 @@ export function classifyHubChange(input: {
     return "direct";
   }
   return "needs-approval";
+}
+
+export type HubPatchKey = Exclude<keyof HubConfigPatch, "expectedRevision">;
+
+const PATCH_CONFIGURE_FIELDS = {
+  name: "title",
+  goal: "goal",
+  instructions: "importedInstructions",
+  coordinatorTarget: "coordinatorModelSelection",
+  workerDefaults: "workerRouting",
+  maxConcurrentWorkers: "limits",
+  autoMemoryEnabled: "autoMemoryEnabled",
+} as const satisfies Partial<Record<HubPatchKey, HubConfigField>>;
+
+/** One policy unit per set patch key, so direct and approval-only keys can be split. */
+export function hubPatchChanges(
+  patch: HubConfigPatch,
+): ReadonlyArray<{ readonly key: HubPatchKey; readonly change: HubChange }> {
+  const changes: Array<{ readonly key: HubPatchKey; readonly change: HubChange }> = [];
+  for (const [key, field] of Object.entries(PATCH_CONFIGURE_FIELDS) as Array<
+    [keyof typeof PATCH_CONFIGURE_FIELDS, HubConfigField]
+  >) {
+    if (patch[key] !== undefined)
+      changes.push({ key, change: { kind: "configure", fields: [field] } });
+  }
+  if (patch.linkedProjectIds !== undefined) {
+    changes.push({ key: "linkedProjectIds", change: { kind: "link-repository" } });
+  }
+  if (patch.lifecycle !== undefined) {
+    changes.push({ key: "lifecycle", change: { kind: "lifecycle", action: patch.lifecycle } });
+  }
+  return changes;
 }
 
 // An approved proposal becomes an owner-authored document, so agent-proposed

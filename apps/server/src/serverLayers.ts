@@ -4,6 +4,7 @@ import { ProjectionThreadMessageRepositoryLive } from "./persistence/Layers/Proj
 import { OrchestrationCommandReceiptRepositoryLive } from "./persistence/Layers/OrchestrationCommandReceipts";
 import { QueuedTurnPromotionRepositoryLive } from "./persistence/Layers/QueuedTurnPromotions";
 import { HubWorkRepositoryLive } from "./persistence/Layers/HubWorkRepository";
+import { ProjectAgentProposalRepositoryLive } from "./persistence/Layers/ProjectAgentProposalRepository";
 import { ManagedAttachmentRepositoryLive } from "./persistence/Layers/ManagedAttachments";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { Layer } from "effect";
@@ -195,6 +196,7 @@ export function makeServerRuntimeServicesLayer(
   const projectAgentServiceLayer = ProjectAgentServiceLive.pipe(
     Layer.provideMerge(agentGatewayCredentialsLayer),
     Layer.provideMerge(HubWorkRepositoryLive),
+    Layer.provideMerge(ProjectAgentProposalRepositoryLive),
     Layer.provideMerge(ProjectAgentRepositoryLive),
     Layer.provideMerge(automationServiceLayer),
     Layer.provideMerge(TextGenerationLayerLive),

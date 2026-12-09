@@ -14,6 +14,7 @@ import {
   PROJECT_AGENT_INITIAL_SUMMARY_THREAD_COUNT,
   ProjectActivityId,
   ProjectAgentConfig,
+  ProjectAgentProposalId,
   ProjectDocumentRevisionId,
   ProjectEvidenceId,
   ProjectGoal,
@@ -28,6 +29,8 @@ import {
   ProjectManagedWorker,
   PROVIDER_DISPLAY_NAMES,
   hubWorkItem,
+  type HubConfigPatch,
+  type HubProposal,
   type OrchestrationCommand,
   type ProjectActivity,
   type ProjectActivityKind,
@@ -48,6 +51,7 @@ import {
 } from "@synara/contracts";
 import { groupThreadStateLabel, resolveGroupThreadState } from "@synara/shared/groupThreadState";
 import { HubWorkRepository } from "../../persistence/Services/HubWorkRepository";
+import { ProjectAgentProposalRepository } from "../../persistence/Services/ProjectAgentProposalRepository";
 import { coordinatorCheckinTurnReport } from "@synara/shared/coordinatorCheckin";
 import { resolveThreadWorkspaceCwd } from "@synara/shared/threadEnvironment";
 import { isOrdinaryProjectRow } from "@synara/shared/projectContainers";
@@ -147,6 +151,15 @@ import {
 import { ProjectionThreadRepository } from "../../persistence/Services/ProjectionThreads.ts";
 import { LibraryError, ProjectAgentServiceError } from "../Errors.ts";
 import { isAllowedGroupCoordinatorCreateTarget } from "../groupCreateAllowlist.ts";
+import {
+  HUB_PROPOSAL_LIMITS,
+  classifyHubChange,
+  hubPatchChanges,
+  proposalQuotaError,
+  proposedValuesError,
+  type HubChangeDecision,
+  type HubPatchKey,
+} from "../hubAdminPolicy.ts";
 import { gateProjectAgentServiceForStable, isServerGroupsEnabled } from "../groupsBetaGate.ts";
 import { cleanupGroupWorkspaceRoot } from "../../groupWorkspaceScaffold.ts";
 import {
@@ -383,6 +396,7 @@ export const makeProjectAgentService = Effect.gen(function* () {
   const repository = yield* ProjectAgentRepository;
   const sql = yield* SqlClient.SqlClient;
   const hubWorkRepository = yield* Effect.serviceOption(HubWorkRepository);
+  const proposalRepository = yield* Effect.serviceOption(ProjectAgentProposalRepository);
   const snapshotQuery = yield* ProjectionSnapshotQuery;
   const projectionThreads = yield* ProjectionThreadRepository;
   const projectionTurns = yield* ProjectionTurnRepository;
@@ -2886,6 +2900,131 @@ export const makeProjectAgentService = Effect.gen(function* () {
       return overview;
     });
 
+  // ===== Hub proposals (D-HMCP-2/3) =====
+
+  const requireProposalRepository = Option.isSome(proposalRepository)
+    ? Effect.succeed(proposalRepository.value)
+    : Effect.fail(fail("Hub proposals are unavailable on this host.", "unconfigured"));
+
+  const HUB_CHANGED_MESSAGE = "hub changed since the proposal";
+
+  // Applies a hub patch as the user, reusing configure, writeDocument, the link
+  // helper and the lifecycle methods. Every step derives its own requestId, and
+  // the whole application stores a receipt, so a replay never applies twice.
+  // Returns the config revision after the change.
+  const applyHubPatch = (projectId: ProjectId, patch: HubConfigPatch, requestId: string) =>
+    Effect.gen(function* () {
+      const replayed = yield* replayReceipt(requestId, projectId, (json) =>
+        Number(JSON.parse(json)),
+      );
+      if (replayed !== null) return replayed;
+      const config = yield* requireConfig(projectId);
+      if (config.revision !== patch.expectedRevision) {
+        return yield* Effect.fail(
+          fail("Hub settings changed. Reload the hub config and retry.", "conflict"),
+        );
+      }
+      const user = { kind: "user" } as const;
+      if (patch.name !== undefined) {
+        yield* orchestrationEngine
+          .dispatch({
+            type: "project.meta.update",
+            commandId: CommandId.makeUnsafe(`${requestId}:title`),
+            projectId,
+            title: patch.name,
+            createWorkspaceRootIfMissing: false,
+          })
+          .pipe(Effect.mapError(toServiceError("Failed to rename the hub.")));
+      }
+      if (
+        patch.name !== undefined ||
+        patch.goal !== undefined ||
+        patch.coordinatorTarget !== undefined ||
+        patch.workerDefaults !== undefined ||
+        patch.maxConcurrentWorkers !== undefined ||
+        patch.autoMemoryEnabled !== undefined
+      ) {
+        yield* impl.configure(
+          {
+            requestId: `${requestId}:configure`,
+            projectId,
+            expectedRevision: config.revision,
+            coordinatorModelSelection: patch.coordinatorTarget ?? config.coordinatorModelSelection,
+            ...(patch.name !== undefined ? { coordinatorName: patch.name } : {}),
+            ...(patch.workerDefaults !== undefined ? { workerRouting: patch.workerDefaults } : {}),
+            ...(patch.maxConcurrentWorkers !== undefined
+              ? { limits: { ...config.limits, maxConcurrentWorkers: patch.maxConcurrentWorkers } }
+              : {}),
+            ...(patch.goal !== undefined ? { goal: patch.goal } : {}),
+            ...(patch.autoMemoryEnabled !== undefined
+              ? { autoMemoryEnabled: patch.autoMemoryEnabled }
+              : {}),
+          },
+          user,
+        );
+      }
+      if (patch.instructions !== undefined) {
+        yield* impl.writeDocument(
+          {
+            requestId: `${requestId}:instructions`,
+            projectId,
+            logicalPath: "instructions.md",
+            content: patch.instructions,
+            sources: [],
+            importExternal: false,
+          },
+          user,
+        );
+      }
+      // Adds the listed repositories; unlinking stays a direct user action.
+      for (const linkedProjectId of new Set(patch.linkedProjectIds ?? [])) {
+        yield* linkProjectIntoGroup({
+          requestId: `${requestId}:link:${linkedProjectId}`,
+          projectId,
+          linkedProjectId,
+          actorKind: "user",
+          actorThreadId: null,
+        });
+      }
+      if (patch.lifecycle !== undefined) {
+        const control = { requestId: `${requestId}:${patch.lifecycle}`, projectId };
+        yield* patch.lifecycle === "pause"
+          ? impl.pauseGroup(control, user)
+          : patch.lifecycle === "resume"
+            ? impl.resumeGroup(control, user)
+            : patch.lifecycle === "archive"
+              ? impl.archiveGroup(control, user)
+              : impl.unarchiveGroup(control, user);
+      }
+      const revision = (yield* requireConfig(projectId)).revision;
+      yield* storeReceipt(requestId, projectId, "applyHubPatch", revision);
+      return revision;
+    });
+
+  const pickPatch = (patch: HubConfigPatch, keys: ReadonlyArray<HubPatchKey>, revision: number) =>
+    ({
+      ...Object.fromEntries(keys.map((key) => [key, patch[key]])),
+      expectedRevision: revision,
+    }) as HubConfigPatch;
+
+  // A factual row in the caller's thread; the agent's own text is never echoed back.
+  const postProposalRow = (
+    proposal: HubProposal,
+    stage: "created" | "resolved",
+    summary: string,
+    strict: boolean,
+  ) =>
+    postWorkerMonitorRow({
+      coordinatorThreadId: proposal.callerThreadId,
+      sourceKey: `hub-proposal:${proposal.proposalId}:${stage}`,
+      tone: proposal.state === "failed" ? "error" : "info",
+      kind: `hub.proposal.${stage}`,
+      summary,
+      payload: { proposalId: proposal.proposalId, state: proposal.state },
+      createdAt: isoNow(),
+      strict,
+    });
+
   const impl: ProjectAgentServiceShape = {
     notifyWorkItemChanged: (input) =>
       Effect.gen(function* () {
@@ -3717,6 +3856,258 @@ export const makeProjectAgentService = Effect.gen(function* () {
 
         yield* storeReceipt(requestId, projectId, "createHubFromSpec", overview);
         return overview;
+      }),
+
+    proposeHubChange: (input, principal) =>
+      Effect.gen(function* () {
+        const proposals = yield* requireProposalRepository;
+        const targetProjectId = input.kind === "update" ? input.projectId : null;
+        const units =
+          input.kind === "create"
+            ? [{ key: "create" as const, change: { kind: "create" as const } }]
+            : hubPatchChanges(input.patch);
+        if (units.length === 0) {
+          return yield* Effect.fail(fail("The hub change is empty.", "invalid"));
+        }
+        const decided = units.map((unit) => ({
+          key: unit.key,
+          decision: classifyHubChange({
+            principal,
+            targetProjectId,
+            change: unit.change,
+            remoteCaller: input.remoteCaller === true,
+          }) satisfies HubChangeDecision,
+        }));
+        if (decided.some((unit) => unit.decision === "forbidden")) {
+          return yield* Effect.fail(fail("This thread cannot change hub settings.", "forbidden"));
+        }
+        const valuesError = proposedValuesError(
+          input.kind === "create" ? input.spec : input.patch,
+          serverConfig.groupsWorkspaceRoot,
+        );
+        if (valuesError !== null) return yield* Effect.fail(fail(valuesError, "invalid"));
+        const directKeys = decided.filter((unit) => unit.decision === "direct").map((u) => u.key);
+        const pendingKeys = decided
+          .filter((unit) => unit.decision === "needs-approval")
+          .map((unit) => unit.key);
+        const callerThreadId =
+          input.callerThreadId ?? (principal.kind === "user" ? undefined : principal.threadId);
+        const requestKey = `${callerThreadId ?? "user"}:${input.requestId}`;
+
+        let baseRevision: number | undefined;
+        if (input.kind === "create") {
+          if (directKeys.length > 0) {
+            yield* impl.createHubFromSpec(input.spec, { requestId: input.requestId }, principal);
+            return { appliedFields: ["create"], proposal: null };
+          }
+        } else if (directKeys.length > 0) {
+          const directPatch = pickPatch(
+            input.patch,
+            directKeys as ReadonlyArray<HubPatchKey>,
+            input.patch.expectedRevision,
+          );
+          baseRevision = yield* applyHubPatch(
+            input.projectId,
+            directPatch,
+            `hub-direct:${requestKey}`,
+          );
+        }
+        if (pendingKeys.length === 0) return { appliedFields: directKeys, proposal: null };
+        if (callerThreadId === undefined) {
+          return yield* Effect.fail(fail("A hub proposal needs a calling thread.", "invalid"));
+        }
+
+        const proposalId = ProjectAgentProposalId.makeUnsafe(
+          `hub-proposal-${createHash("sha256").update(requestKey).digest("hex").slice(0, 32)}`,
+        );
+        const existing = yield* proposals
+          .get(proposalId)
+          .pipe(Effect.mapError(toServiceError("Failed to load the hub proposal.")));
+        if (Option.isNone(existing)) {
+          if (input.kind === "update" && baseRevision === undefined) {
+            const config = yield* requireConfig(input.projectId);
+            if (config.revision !== input.patch.expectedRevision) {
+              return yield* Effect.fail(
+                fail("Hub settings changed. Reload the hub config and retry.", "conflict"),
+              );
+            }
+            baseRevision = config.revision;
+          }
+          yield* proposals
+            .expireStale(isoNow())
+            .pipe(Effect.mapError(toServiceError("Failed to expire hub proposals.")));
+          const [forThread, forHub] = yield* Effect.all([
+            proposals.listPending({ callerThreadId }),
+            targetProjectId === null
+              ? Effect.succeed([])
+              : proposals.listPending({ targetProjectId }),
+          ]).pipe(Effect.mapError(toServiceError("Failed to count pending hub proposals.")));
+          const quotaError = proposalQuotaError({
+            pendingForCallerThread: forThread.length,
+            pendingForHub: forHub.length,
+          });
+          if (quotaError !== null) return yield* Effect.fail(fail(quotaError, "limit"));
+        }
+        const createdAt = isoNow();
+        const common = {
+          proposalId,
+          state: "pending" as const,
+          callerThreadId,
+          createdAt,
+          ...(baseRevision !== undefined ? { baseRevision } : {}),
+        };
+        const { proposal, created } = Option.isSome(existing)
+          ? { proposal: existing.value, created: false }
+          : yield* proposals
+              .insertOrGet({
+                proposal:
+                  input.kind === "create"
+                    ? { ...common, kind: "create", payload: input.spec }
+                    : {
+                        ...common,
+                        kind: "update",
+                        targetProjectId: input.projectId,
+                        payload: pickPatch(
+                          input.patch,
+                          pendingKeys as ReadonlyArray<HubPatchKey>,
+                          baseRevision ?? input.patch.expectedRevision,
+                        ),
+                      },
+                requestId: input.requestId,
+                expiresAt: new Date(
+                  Date.parse(createdAt) + HUB_PROPOSAL_LIMITS.expiresAfterMs,
+                ).toISOString(),
+              })
+              .pipe(Effect.mapError(toServiceError("Failed to save the hub proposal.")));
+        const activityProjectId = targetProjectId ?? principalProjectId(principal);
+        if (created && activityProjectId !== null) {
+          yield* appendActivity({
+            projectId: activityProjectId,
+            kind: "proposal-created",
+            actorKind: principal.kind === "coordinator" ? "coordinator" : "system",
+            actorThreadId: callerThreadId,
+            goalId: null,
+            taskId: null,
+            source: null,
+            summary: `Hub proposal awaiting the owner: ${pendingKeys.join(", ")}.`,
+            createdAt,
+          });
+        }
+        // Deterministic ids, so a replay re-surfaces the row without duplicating it.
+        if (proposal.state === "pending") {
+          yield* postProposalRow(
+            proposal,
+            "created",
+            input.kind === "create"
+              ? `Create hub: ${input.spec.name}`
+              : `Change hub: ${pendingKeys.join(", ")}`,
+            true,
+          );
+        }
+        return { appliedFields: directKeys, proposal };
+      }),
+
+    resolveHubProposal: (input, principal) =>
+      Effect.gen(function* () {
+        if (!canConfigureProject(principal)) {
+          return yield* Effect.fail(
+            fail("Only the owner can resolve a hub proposal.", "forbidden"),
+          );
+        }
+        const proposals = yield* requireProposalRepository;
+        const load = proposals.get(input.proposalId).pipe(
+          Effect.mapError(toServiceError("Failed to load the hub proposal.")),
+          Effect.flatMap(
+            Option.match({
+              onNone: () => Effect.fail(fail("Hub proposal not found.", "not-found")),
+              onSome: Effect.succeed,
+            }),
+          ),
+        );
+        yield* proposals
+          .expireStale(isoNow())
+          .pipe(Effect.mapError(toServiceError("Failed to expire hub proposals.")));
+        const proposal = yield* load;
+        // Resolved once: a second accept or dismiss returns the stored outcome.
+        if (proposal.state !== "pending") return proposal;
+        const mark = (from: HubProposal["state"], to: HubProposal["state"], failure?: string) =>
+          proposals
+            .markResolved({
+              proposalId: proposal.proposalId,
+              from,
+              to,
+              resolvedAt: isoNow(),
+              ...(failure !== undefined ? { failure } : {}),
+            })
+            .pipe(Effect.mapError(toServiceError("Failed to resolve the hub proposal.")));
+        const requestId = `proposal:${proposal.proposalId}`;
+        const targetProjectId = proposal.targetProjectId ?? null;
+        const isStale =
+          proposal.kind === "update" &&
+          (targetProjectId === null ||
+            (yield* requireConfig(targetProjectId)).revision !== proposal.baseRevision);
+        let won: boolean;
+        let projectId = targetProjectId;
+        if (input.resolution === "dismissed") {
+          won = yield* mark("pending", "dismissed");
+        } else if (proposal.kind === "move") {
+          won = yield* mark("pending", "failed", "Moving work between hubs is not supported yet.");
+        } else if (isStale) {
+          won = yield* mark("pending", "failed", HUB_CHANGED_MESSAGE);
+        } else {
+          won = yield* mark("pending", "applied");
+          if (won) {
+            const applied = yield* Effect.exit(
+              proposal.kind === "create"
+                ? impl
+                    .createHubFromSpec(proposal.payload, { requestId }, principal)
+                    .pipe(Effect.map((overview) => overview.projectId))
+                : applyHubPatch(targetProjectId!, proposal.payload, requestId).pipe(
+                    Effect.as(targetProjectId),
+                  ),
+            );
+            if (applied._tag === "Success") {
+              projectId = applied.value;
+            } else {
+              const error = Cause.squash(applied.cause);
+              yield* mark(
+                "applied",
+                "failed",
+                error instanceof ProjectAgentServiceError && error.code === "conflict"
+                  ? HUB_CHANGED_MESSAGE
+                  : error instanceof Error
+                    ? error.message
+                    : "The hub change could not be applied.",
+              );
+            }
+          }
+        }
+        const resolved = yield* load;
+        if (!won) return resolved;
+        if (projectId !== null) {
+          yield* appendActivity({
+            projectId,
+            kind: "proposal-resolved",
+            actorKind: "user",
+            actorThreadId: null,
+            goalId: null,
+            taskId: null,
+            source: null,
+            summary: `Hub proposal ${resolved.state}.`,
+            createdAt: isoNow(),
+          }).pipe(Effect.catch(() => Effect.void));
+        }
+        yield* postProposalRow(
+          resolved,
+          "resolved",
+          resolved.state === "applied"
+            ? "The owner accepted the hub proposal; it was applied."
+            : resolved.state === "dismissed"
+              ? "The owner dismissed the hub proposal."
+              : `The hub proposal was not applied: ${resolved.failure ?? "unknown error"}.`,
+          false,
+        );
+        return resolved;
       }),
 
     linkRepository: (input, principal) =>
