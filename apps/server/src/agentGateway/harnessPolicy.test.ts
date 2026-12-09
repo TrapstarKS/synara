@@ -6,6 +6,7 @@ import {
 
 import { PROJECT_BOT_HEARTBEAT_PROMPT } from "../projectAgent/projectBotPlaybook.ts";
 import { AUTOMATION_AUTHORING_GUIDANCE } from "./automationAuthoringGuidance.ts";
+import { SYNARA_E2E_REVIEW_GUIDANCE } from "./e2eReviewGuidance.ts";
 
 import {
   orchestraModeActive,
@@ -241,6 +242,16 @@ describe("Synara harness policy", () => {
       renderSynaraHarnessPolicy({ gatewayControlAvailable: false }),
       "Hub roles come from the server",
     );
+  });
+
+  it("defers delegation to the Orchestra block in Orchestra mode", () => {
+    const policy = renderSynaraHarnessPolicy({ gatewayControlAvailable: true });
+    assert.include(
+      policy,
+      "In Orchestra mode, follow the <synara_orchestra> block for delegation.",
+    );
+    assert.include(SYNARA_HARNESS_POLICY_MARKER, "2026-12-09.3");
+    assert.include(SYNARA_E2E_REVIEW_GUIDANCE, "in Orchestra mode, use synara_delegate instead");
   });
 
   it("keeps the gateway policy below its prompt budget", () => {

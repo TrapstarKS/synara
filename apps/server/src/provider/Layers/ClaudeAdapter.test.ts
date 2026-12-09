@@ -827,6 +827,13 @@ describe("Claude Synara harness policy", () => {
     assert.notInclude(text, "Synara MCP control is unavailable");
   });
 
+  it("system prompt does not claim shared limits for other providers", () => {
+    const text = buildEmbeddedClaudeSystemPromptAppend(true);
+    assert.notInclude(text, "whichever model it runs");
+    assert.include(text, "native subagents share this conversation's limits");
+    assert.include(text, "Synara threads on another provider use that provider's limits");
+  });
+
   it("stays truthful when scoped MCP credentials are absent", () => {
     const text = buildEmbeddedClaudeSystemPromptAppend(false);
     assert.include(text, SYNARA_HARNESS_POLICY_MARKER);
