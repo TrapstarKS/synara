@@ -656,6 +656,75 @@ task cards show their queue state and progress under the request. New Hubs run u
 at once by default; the General settings allow one to eight. Read the [Hubs guide](./hubs.md) to set
 one up.
 
+## Orchestra mode
+
+Orchestra mode pairs a thread's own model (the orchestrator) with one worker target that it can
+hand bounded tasks to. It is off until you pick a worker.
+
+**Choosing a worker.** The **Worker** picker sits beside the model picker in the composer. Pick a
+provider, model and effort, or **Off**. The choice is stored per thread, and the last choice also
+becomes the default for new chats; **Settings → General → New chats → Orchestra worker** shows and
+changes that default. Rows whose provider cannot run under the thread's access mode are disabled
+with the reason. The picker is hidden when the server does not offer Orchestra mode.
+
+Orchestra mode is active only when the thread has a worker and its provider has Synara's
+thread-scoped tools (Codex, Claude, Antigravity, Cursor, Grok, Droid, Devin, OpenCode, Pi and OMP).
+Otherwise the thread works normally and records that Orchestra mode needs Synara tools.
+
+**Delegating.** While the mode is active, the orchestrator receives a short instruction block and
+the `synara_delegate` tool:
+
+| Argument    | Meaning                                                                                |
+| ----------- | -------------------------------------------------------------------------------------- |
+| `requestId` | Idempotency key for the delegation                                                     |
+| `task`      | The brief. The worker receives only this text, never the conversation or attachments   |
+| `title`     | Optional child thread title                                                            |
+| `isolation` | `shared` (default, the orchestrator's checkout) or `worktree` (a new managed worktree) |
+| `wait`      | Wait inline for the result; `timeoutMs` defaults to 30 seconds, at most 45 seconds     |
+
+Each call creates one child thread on the selected worker target exactly as chosen. If that
+provider, model, option or access mode is unavailable, the call fails with the reason; Synara
+never substitutes another provider or model. The tool is listed only for an active orchestrator
+and is refused for any other caller.
+
+**Native subagents or delegated workers.**
+
+| Situation                                                                | Use                              |
+| ------------------------------------------------------------------------ | -------------------------------- |
+| You asked for a native subagent                                          | Provider-native subagent         |
+| The worker is exactly the orchestrator's provider, model and effort      | Either; native subagents allowed |
+| The worker is a different provider, model or effort                      | `synara_delegate`                |
+| Orchestra mode is off                                                    | Native subagents or Synara tasks |
+| The task needs this conversation's context, or is small enough to do now | The orchestrator works directly  |
+
+**Limits and permissions.**
+
+- At most 2 workers run at once per orchestrator, and at most 4 delegations follow each of your
+  messages (automatic continuations count). Over a limit, the call is refused with the count.
+- A worker runs in the orchestrator's exact access mode, never wider, and its interaction mode is
+  never wider than a planning orchestrator's. Antigravity workers need a **Full access**
+  orchestrator; under other modes they are disabled in the picker and refused on the server.
+- Workers cannot create threads, delegate or start subagents.
+- The orchestrator never approves for a worker. A worker that waits for an approval or an answer
+  notifies the orchestrator once with its link, and you answer it in the worker thread.
+
+**Results.** A worker that finishes inside the wait window returns inline; otherwise Synara
+resumes the orchestrator with the result when the worker ends, and each result is delivered once.
+Results arrive as untrusted data in a fixed block, up to 16,000 bytes per delivery, with a
+`synara_read_thread` pointer for the rest. An inline result also names the worker's provider, model
+and effort and, when the provider reported it, the turn's token usage and cost; missing usage is
+omitted, not estimated.
+
+A worker ends in one typed state: `completed`, `failed`, `interrupted` (you stopped it) or
+`cancelled` (an agent, system or server stop, a deleted task, or a stop before the provider
+started). Partial output is kept and marked, and a completed worker without a final message is
+flagged as unverified. Stopping or deleting the orchestrator interrupts its running workers;
+stopping a worker does not affect the orchestrator.
+
+Worker rows in the composer strip show the worker's provider icon, model and effort, with the same
+tooltip as subagent rows. Orchestra mode does not promise better results or lower cost: the orchestrator
+still verifies and integrates the work, and each worker's usage stays on its own thread and provider.
+
 ## Parallel work
 
 Parallelism is useful only when ownership is clear.

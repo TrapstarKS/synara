@@ -651,6 +651,19 @@ Codex runtime preparation preserves an unchanged private configuration file so r
 session starts do not generate unnecessary config-change notifications. Changed content,
 linked files, and overly broad file permissions still use atomic replacement.
 
+### Orchestra workers
+
+[Orchestra mode](./core-concepts.md#orchestra-mode) lets a thread delegate bounded tasks to a
+worker on another provider, model or effort through `synara_delegate`. It needs Synara's
+thread-scoped tools on the orchestrator's provider. The worker target is used exactly as selected:
+an unavailable provider, model or access mode fails with the reason, with no fallback. Workers run
+in the orchestrator's access mode, never wider; Antigravity workers therefore need a **Full access**
+orchestrator because Antigravity has no per-call approval gate. Each worker's usage stays on its
+own thread and provider.
+
+Native subagents remain the provider's own feature. In Orchestra mode the orchestrator uses them
+only when you ask or when the worker is exactly its own provider, model and effort.
+
 ### Claude Auto / 200k / 1M selection
 
 The auto-compact selector chooses an override, not a measured context limit. Auto leaves the
