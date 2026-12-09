@@ -315,6 +315,16 @@ export interface ProjectionSnapshotQueryShape {
   ) => Effect.Effect<ReadonlyArray<OrchestrationThreadShell>, ProjectionRepositoryError>;
 
   /**
+   * Ids of the live (not archived, not deleted) Orchestra workers an
+   * orchestrator created: `orchestra_role = 'worker'` and
+   * `source_thread_id = parentThreadId`. Used to cascade a user Stop or
+   * delete of the orchestrator to its workers.
+   */
+  readonly listOrchestraWorkerThreadIds: (
+    parentThreadId: ThreadId,
+  ) => Effect.Effect<ReadonlyArray<ThreadId>, ProjectionRepositoryError>;
+
+  /**
    * True when the thread id is already bound to an aggregate, including
    * soft-deleted threads that the active-only reads above hide.
    *

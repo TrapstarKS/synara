@@ -2171,6 +2171,22 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
       `,
   });
 
+  const listOrchestraWorkerIdRows = SqlSchema.findAll({
+    Request: ThreadIdLookupInput,
+    Result: ProjectionThreadIdLookupRowSchema,
+    execute: ({ threadId }) =>
+      sql`
+        SELECT
+          thread_id AS "threadId"
+        FROM projection_threads
+        WHERE source_thread_id = ${threadId}
+          AND orchestra_role = 'worker'
+          AND archived_at IS NULL
+          AND deleted_at IS NULL
+        ORDER BY created_at ASC, thread_id ASC
+      `,
+  });
+
   const getThreadRowById = SqlSchema.findOneOption({
     Request: ThreadIdLookupInput,
     Result: ProjectionThreadDbRowSchema,
@@ -4115,6 +4131,18 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
       });
     });
 
+  const listOrchestraWorkerThreadIds: ProjectionSnapshotQueryShape["listOrchestraWorkerThreadIds"] =
+    (parentThreadId) =>
+      listOrchestraWorkerIdRows({ threadId: parentThreadId }).pipe(
+        Effect.mapError(
+          toPersistenceSqlOrDecodeError(
+            "ProjectionSnapshotQuery.listOrchestraWorkerThreadIds:query",
+            "ProjectionSnapshotQuery.listOrchestraWorkerThreadIds:decodeRow",
+          ),
+        ),
+        Effect.map((rows) => rows.map((row) => row.threadId)),
+      );
+
   const threadIdExistsIncludingDeleted: ProjectionSnapshotQueryShape["threadIdExistsIncludingDeleted"] =
     (threadId) =>
       getAnyThreadIdRowById({ threadId }).pipe(
@@ -4730,6 +4758,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
     getThreadShellById,
     getThreadShellsByIds,
     threadIdExistsIncludingDeleted,
+    listOrchestraWorkerThreadIds,
     findSyntheticSubagentParentThread,
     getThreadDetailById,
     getThreadDetailWithoutActivitiesById,

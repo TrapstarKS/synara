@@ -8910,6 +8910,63 @@ const make = Effect.gen(function* () {
     return yield* Effect.failCause(result.cause);
   });
 
+  // ORQ-28 (D-ORQ-10): a user Stop or delete of an Orchestra orchestrator
+  // stops the running workers it created. (Archive needs nothing here: the
+  // decider archives the gateway-created subtree with it, and each archived
+  // worker gets its own session stop below.) Interrupting a worker
+  // also ends its native subagents. Only user-originated stops cascade: an
+  // agent stop (`synara_interrupt_thread`) or a system stop reaches its target
+  // alone, and stopping a worker never reaches its orchestrator. The command id
+  // is keyed by the parent event so a replayed event cannot interrupt twice.
+  // The orchestrator's pending waits on these workers are already cancelled
+  // (with one notice each) by the await guard on the same parent event.
+  const interruptOrchestraWorkers = (input: {
+    readonly parentThreadId: ThreadId;
+    readonly parentEventId: EventId;
+    readonly createdAt: string;
+  }) =>
+    Effect.gen(function* () {
+      const workerIds = yield* projectionSnapshotQuery.listOrchestraWorkerThreadIds(
+        input.parentThreadId,
+      );
+      if (workerIds.length === 0) return;
+      const workers = yield* projectionSnapshotQuery.getThreadShellsByIds(workerIds);
+      for (const worker of workers) {
+        const running =
+          worker.session?.status === "starting" ||
+          worker.session?.status === "running" ||
+          (worker.session?.activeTurnId ?? null) !== null ||
+          worker.latestTurn?.state === "running";
+        if (!running) continue;
+        yield* orchestrationEngine
+          .dispatch({
+            type: "thread.turn.interrupt",
+            commandId: CommandId.makeUnsafe(
+              `server:orchestra-stop-cascade:${input.parentEventId}:${worker.id}`,
+            ),
+            threadId: worker.id,
+            requestedBy: "system",
+            createdAt: input.createdAt,
+          })
+          .pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("orchestra worker interrupt failed", {
+                parentThreadId: input.parentThreadId,
+                workerThreadId: worker.id,
+                cause: Cause.pretty(cause),
+              }),
+            ),
+          );
+      }
+    }).pipe(
+      Effect.catchCause((cause) =>
+        Effect.logWarning("orchestra worker cascade failed", {
+          parentThreadId: input.parentThreadId,
+          cause: Cause.pretty(cause),
+        }),
+      ),
+    );
+
   const processTurnInterruptRequested = Effect.fnUntraced(function* (
     event: Extract<ProviderIntentEvent, { type: "thread.turn-interrupt-requested" }>,
   ) {
@@ -8958,6 +9015,13 @@ const make = Effect.gen(function* () {
         : {}),
       intentionalQuit: event.commandId?.startsWith("quit-resume-interrupt:") === true,
     });
+    if (event.payload.requestedBy === "user") {
+      yield* interruptOrchestraWorkers({
+        parentThreadId: event.payload.threadId,
+        parentEventId: event.eventId,
+        createdAt: event.payload.createdAt,
+      });
+    }
   });
 
   const processTaskStopRequested = Effect.fnUntraced(function* (
@@ -10329,6 +10393,11 @@ const make = Effect.gen(function* () {
           rememberSessionModelSelection(event.payload.threadId, event.payload.modelSelection);
           return;
         case "thread.deleted":
+          yield* interruptOrchestraWorkers({
+            parentThreadId: event.payload.threadId,
+            parentEventId: event.eventId,
+            createdAt: event.payload.deletedAt,
+          });
           // Cancel any queued/promoting turns for the deleted thread BEFORE
           // clearing runtime caches so a concurrent drain cannot resurrect them
           // (see cancelThread). Best-effort: the event stays unclaimed either way.
