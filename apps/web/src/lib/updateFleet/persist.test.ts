@@ -12,6 +12,7 @@ import {
 import {
   FLEET_RUN_PERSIST_TTL_MS,
   buildFleetRetry,
+  buildFleetRunResultToast,
   clearFleetRun,
   fleetRunStateFromPersisted,
   fleetRunStorageKey,
@@ -362,5 +363,124 @@ describe("runner hook", () => {
       persist,
     });
     expect(persist).not.toHaveBeenCalled();
+  });
+});
+
+describe("buildFleetRunResultToast", () => {
+  const machine = (
+    machineId: string,
+    app: PersistedFleetRun["machines"][number]["app"],
+    providers: PersistedFleetRun["machines"][number]["providers"] = {},
+    isLocal = false,
+  ): PersistedFleetRun["machines"][number] => ({
+    machineId,
+    isLocal,
+    expectedVersion: app === null ? null : "1.2.0",
+    app,
+    providers,
+  });
+  const record = (machines: PersistedFleetRun["machines"]): PersistedFleetRun => ({
+    flavor: "production",
+    savedAt: NOW,
+    mode: "now",
+    machines,
+  });
+  const labels: Record<string, string> = { pc: "PC-4060", mini: "Mac mini" };
+  const labelOf = (id: string) => labels[id] ?? null;
+
+  it("summarizes a fully updated run as success", () => {
+    const toast = buildFleetRunResultToast(
+      record([
+        machine("local", { phase: "done" }, {}, true),
+        machine("pc", { phase: "done" }),
+        machine("mini", null, { claude: "done" }),
+      ]),
+      labelOf,
+    );
+    expect(toast).toEqual({ type: "success", title: "Updates finished", description: "3 updated" });
+  });
+
+  it("counts failures and names the machine whose update did not apply", () => {
+    const toast = buildFleetRunResultToast(
+      record([
+        machine("local", { phase: "done" }, {}, true),
+        machine("a", { phase: "done" }),
+        machine("b", { phase: "done" }),
+        machine("mini", { phase: "failed", reason: "download" }),
+        machine("pc", { phase: "not-applied" }),
+      ]),
+      labelOf,
+    );
+    expect(toast).toEqual({
+      type: "warning",
+      title: "Some updates did not finish",
+      description: "3 updated, 1 failed, 1 did not apply · PC-4060: the update did not apply",
+    });
+  });
+
+  it("names this computer when its own update rolled back, and errors when nothing updated", () => {
+    const toast = buildFleetRunResultToast(
+      record([
+        machine("local", { phase: "not-applied" }, {}, true),
+        machine("gone", { phase: "not-applied" }),
+      ]),
+      labelOf,
+    );
+    expect(toast).toEqual({
+      type: "error",
+      title: "Updates did not finish",
+      description:
+        "2 did not apply · This computer: the update did not apply · A machine: the update did not apply",
+    });
+  });
+
+  it("reports handoff timeouts, stopped rows and failed providers", () => {
+    const toast = buildFleetRunResultToast(
+      record([
+        machine("local", { phase: "blocked" }, {}, true),
+        machine("pc", { phase: "installing", handoff: "timeout" }),
+        machine("mini", { phase: "done" }, { codex: "failed" }),
+        machine("x", null, { claude: "done", codex: "cancelled" }),
+      ]),
+    );
+    expect(toast).toEqual({
+      type: "error",
+      title: "Updates did not finish",
+      description: "1 failed, 1 not confirmed, 2 stopped",
+    });
+  });
+
+  it("waits while any machine is still in flight", () => {
+    expect(
+      buildFleetRunResultToast(
+        record([
+          machine("local", { phase: "done" }, {}, true),
+          machine("pc", { phase: "installing" }),
+        ]),
+      ),
+    ).toBeNull();
+    expect(
+      buildFleetRunResultToast(record([machine("pc", null, { claude: "running" })])),
+    ).toBeNull();
+    expect(buildFleetRunResultToast(record([]))).toBeNull();
+  });
+
+  it("settles to a toast after the relaunch follow-up", async () => {
+    const saved = record([
+      machine("local", { phase: "installing" }, {}, true),
+      machine("pc", { phase: "installing" }),
+    ]);
+    const settled = settleFleetRunByVersions(saved, new Map([["local", "1.2.0"]]));
+    expect(buildFleetRunResultToast(settled, labelOf)).toBeNull();
+    const followed = await followRemotesAfterRelaunch({
+      record: settled,
+      waitForHandoff: async () => "not-applied",
+      signal: new AbortController().signal,
+    });
+    expect(buildFleetRunResultToast(followed, labelOf)).toEqual({
+      type: "warning",
+      title: "Some updates did not finish",
+      description: "1 updated, 1 did not apply · PC-4060: the update did not apply",
+    });
   });
 });
