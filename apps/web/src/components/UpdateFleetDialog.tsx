@@ -1,16 +1,24 @@
 // FILE: UpdateFleetDialog.tsx
 // Purpose: "Update N computers?" confirmation for the fleet update (UPD-27).
-// Layer: Presentation only. The plan comes from planFleetUpdate (UPD-22); the caller runs
-// runFleetUpdate (UPD-24/25) with the mode passed to onUpdate. Every label and version shown here
-// came from another machine and is displayed as data only.
+// Layer: Presentation only. The plan comes from planFleetUpdate (UPD-22); the caller runs the
+// plan and mode passed to onUpdate (`startFleetUpdate`, UPD-36). Each row can be left out
+// (D-113), and only the owner gets "Update now", which interrupts running threads (D-109).
+// Every label and version shown here came from another machine and is displayed as data only.
 
 import { PROVIDER_DISPLAY_NAMES } from "@synara/contracts";
 import { useId, useState } from "react";
 
 import { useTranslation } from "~/i18n";
-import type { FleetPlan, FleetPlanRow, FleetSkipReason } from "~/lib/updateFleet/plan";
+import { cn } from "~/lib/utils";
+import {
+  excludeFleetMachines,
+  type FleetPlan,
+  type FleetPlanRow,
+  type FleetSkipReason,
+} from "~/lib/updateFleet/plan";
 import { DEFAULT_FLEET_RUN_MODE, type FleetRunMode } from "~/lib/updateFleet/run";
 import { Button } from "./ui/button";
+import { Checkbox } from "./ui/checkbox";
 import {
   Dialog,
   DialogDescription,
@@ -29,8 +37,13 @@ export interface UpdateFleetDialogProps {
   readonly plan: FleetPlan;
   /** True while some machines are still being read ("Checking more…"). */
   readonly checkingMore: boolean;
-  /** "Update" always asks for the per-machine idle wait (D-109); "now" is UPD-36. */
-  readonly onUpdate: (mode: FleetRunMode) => void;
+  /**
+   * "Update" asks for the per-machine idle wait (D-109); "Update now" for "now". `plan` leaves out
+   * the rows the owner unchecked.
+   */
+  readonly onUpdate: (input: { readonly mode: FleetRunMode; readonly plan: FleetPlan }) => void;
+  /** Only the owner may interrupt running threads (D-109); false hides "Update now". */
+  readonly canUpdateNow?: boolean;
   /** Disables "Update" while the caller is starting the run. */
   readonly starting?: boolean;
 }
@@ -51,13 +64,51 @@ function sharedTargetVersion(rows: readonly FleetPlanRow[]): {
 }
 
 export function UpdateFleetDialog(props: UpdateFleetDialogProps) {
-  const { open, onOpenChange, plan, checkingMore, onUpdate, starting = false } = props;
+  const {
+    open,
+    onOpenChange,
+    plan: fullPlan,
+    checkingMore,
+    onUpdate,
+    starting = false,
+    canUpdateNow = false,
+  } = props;
   const { t } = useTranslation();
   const [skippedOpen, setSkippedOpen] = useState(false);
+  const [excluded, setExcluded] = useState<ReadonlySet<string>>(() => new Set());
+  const [wasOpen, setWasOpen] = useState(open);
   const skippedId = useId();
 
+  // Each opening starts with every machine checked.
+  if (open !== wasOpen) {
+    setWasOpen(open);
+    if (open && excluded.size > 0) setExcluded(new Set());
+  }
+
+  const plan = excludeFleetMachines(fullPlan, excluded);
   const count = plan.rows.length;
   const target = sharedTargetVersion(plan.rows);
+  const setIncluded = (machineId: string, included: boolean) =>
+    setExcluded((current) => {
+      const next = new Set(current);
+      if (included) next.delete(machineId);
+      else next.add(machineId);
+      return next;
+    });
+
+  let updateNowLabel: string;
+  if (plan.runningThreads === 0) {
+    updateNowLabel = t("workspace:updateFleet_updateNow");
+  } else if (plan.resumableThreads === 0) {
+    updateNowLabel = t("workspace:updateFleet_updateNowInterrupts", {
+      count: plan.runningThreads,
+    });
+  } else {
+    updateNowLabel = t("workspace:updateFleet_updateNowInterruptsResume", {
+      count: plan.runningThreads,
+      resume: plan.resumableThreads,
+    });
+  }
 
   const subtitle: string[] = [];
   if (target.version) {
@@ -116,11 +167,14 @@ export function UpdateFleetDialog(props: UpdateFleetDialogProps) {
           ) : null}
         </DialogHeader>
         <DialogPanel className="flex flex-col gap-3">
-          {count > 0 ? (
+          {fullPlan.rows.length > 0 ? (
             <table className="w-full border-collapse text-left text-ui-sm">
               <caption className="sr-only">{t("workspace:updateFleet_tableCaption")}</caption>
               <thead className="text-muted-foreground">
                 <tr className="border-b border-[color:var(--color-border-light)]">
+                  <th scope="col" className="w-0 py-1.5 pe-2 font-medium">
+                    <span className="sr-only">{t("workspace:updateFleet_columnInclude")}</span>
+                  </th>
                   <th scope="col" className="py-1.5 pe-3 font-medium">
                     {t("workspace:updateFleet_columnMachine")}
                   </th>
@@ -136,16 +190,33 @@ export function UpdateFleetDialog(props: UpdateFleetDialogProps) {
                 </tr>
               </thead>
               <tbody>
-                {plan.rows.map((row) => {
+                {fullPlan.rows.map((row) => {
                   const running = row.restarts
                     ? (row.machine.inventory?.activeThreadCount ?? 0)
                     : 0;
+                  const included = !excluded.has(row.machine.id);
                   return (
                     <tr
                       key={row.machine.id}
-                      className="border-b border-[color:var(--color-border-light)] align-top last:border-b-0"
+                      className={cn(
+                        "border-b border-[color:var(--color-border-light)] align-top last:border-b-0",
+                        !included && "text-muted-foreground",
+                      )}
                     >
-                      <th scope="row" className="py-2 pe-3 font-medium text-foreground">
+                      <td className="py-2 pe-2">
+                        <Checkbox
+                          checked={included}
+                          disabled={starting}
+                          aria-label={t("workspace:updateFleet_includeMachine", {
+                            machine: row.machine.label,
+                          })}
+                          onCheckedChange={(checked) => setIncluded(row.machine.id, checked)}
+                        />
+                      </td>
+                      <th
+                        scope="row"
+                        className={cn("py-2 pe-3 font-medium", included && "text-foreground")}
+                      >
                         <span className="block break-words">{row.machine.label}</span>
                         {row.isLocal ? (
                           <span className="block font-normal text-muted-foreground text-ui-xs">
@@ -248,10 +319,21 @@ export function UpdateFleetDialog(props: UpdateFleetDialogProps) {
           <Button variant="outline" size="sm" onClick={() => onOpenChange(false)}>
             {t("common:form_cancel")}
           </Button>
+          {canUpdateNow && plan.restartingMachines > 0 ? (
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={count === 0 || starting}
+              data-testid="update-fleet-update-now"
+              onClick={() => onUpdate({ mode: "now", plan })}
+            >
+              {updateNowLabel}
+            </Button>
+          ) : null}
           <Button
             size="sm"
             disabled={count === 0 || starting}
-            onClick={() => onUpdate(DEFAULT_FLEET_RUN_MODE)}
+            onClick={() => onUpdate({ mode: DEFAULT_FLEET_RUN_MODE, plan })}
           >
             {t("workspace:updateFleet_update")}
           </Button>

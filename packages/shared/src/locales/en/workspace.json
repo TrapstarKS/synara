@@ -1143,5 +1143,12 @@
   "updateFleet_footnoteNoThreads": "No threads are running. Each computer restarts once its update is ready.",
   "updateFleet_footnoteWaits_one": "{{count}} thread is running. Its computer waits for it to finish before restarting.",
   "updateFleet_footnoteWaits_other": "{{count}} threads are running. Each computer waits for its threads to finish before restarting.",
-  "updateFleet_update": "Update"
+  "updateFleet_update": "Update",
+  "updateFleet_columnInclude": "Update",
+  "updateFleet_includeMachine": "Update {{machine}}",
+  "updateFleet_updateNow": "Update now",
+  "updateFleet_updateNowInterrupts_one": "Update now (interrupts {{count}})",
+  "updateFleet_updateNowInterrupts_other": "Update now (interrupts {{count}})",
+  "updateFleet_updateNowInterruptsResume_one": "Update now (interrupts {{count}}, {{resume}} resume)",
+  "updateFleet_updateNowInterruptsResume_other": "Update now (interrupts {{count}}, {{resume}} resume)"
 }

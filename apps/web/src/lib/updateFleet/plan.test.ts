@@ -1,7 +1,7 @@
 import type { MaintenanceInventory } from "@synara/contracts";
 import { describe, expect, it } from "vitest";
 
-import { type FleetMachine, planFleetUpdate } from "./plan";
+import { excludeFleetMachines, type FleetMachine, planFleetUpdate } from "./plan";
 
 type Update = NonNullable<MaintenanceInventory["desktopUpdate"]>;
 
@@ -195,5 +195,29 @@ describe("planFleetUpdate Stable/Beta isolation (D-111)", () => {
     const plan = planFleetUpdate({ local: unknownLocal, machines: [machine("m")] });
     expect(plan.rows).toEqual([]);
     expect(plan.skipped.map((entry) => entry.reason)).toEqual(["unsupported", "unsupported"]);
+  });
+});
+
+describe("excludeFleetMachines", () => {
+  const busy = machine("pc", { activeThreadCount: 3, continuesThreads: true });
+  const mini = machine("mini", { activeThreadCount: 2 });
+  const self = machine("local", { activeThreadCount: 1 });
+  const full = planFleetUpdate({ local: self, machines: [busy, mini] });
+
+  it("returns the same plan when nothing is left out", () => {
+    expect(excludeFleetMachines(full, new Set())).toBe(full);
+  });
+
+  it("drops the unchecked rows, keeps this app last and recomputes the totals", () => {
+    expect(full.runningThreads).toBe(6);
+    const plan = excludeFleetMachines(full, new Set(["pc"]));
+    expect(plan.rows.map((row) => row.machine.id)).toEqual(["mini", "local"]);
+    expect(plan.rows.at(-1)?.restartsLast).toBe(true);
+    expect(plan).toMatchObject({
+      restartingMachines: 2,
+      runningThreads: 3,
+      resumableThreads: 0,
+      skipped: full.skipped,
+    });
   });
 });

@@ -1138,5 +1138,12 @@
   "updateFleet_footnoteNoThreads": "No hay hilos en curso. Cada equipo se reinicia cuando su actualización está lista.",
   "updateFleet_footnoteWaits_one": "Hay {{count}} hilo en curso. Su equipo espera a que termine antes de reiniciarse.",
   "updateFleet_footnoteWaits_other": "Hay {{count}} hilos en curso. Cada equipo espera a que terminen sus hilos antes de reiniciarse.",
-  "updateFleet_update": "Actualizar"
+  "updateFleet_update": "Actualizar",
+  "updateFleet_columnInclude": "Actualizar",
+  "updateFleet_includeMachine": "Actualizar {{machine}}",
+  "updateFleet_updateNow": "Actualizar ahora",
+  "updateFleet_updateNowInterrupts_one": "Actualizar ahora (interrumpe {{count}})",
+  "updateFleet_updateNowInterrupts_other": "Actualizar ahora (interrumpe {{count}})",
+  "updateFleet_updateNowInterruptsResume_one": "Actualizar ahora (interrumpe {{count}}, {{resume}} se reanudan)",
+  "updateFleet_updateNowInterruptsResume_other": "Actualizar ahora (interrumpe {{count}}, {{resume}} se reanudan)"
 }

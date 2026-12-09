@@ -1138,5 +1138,12 @@
   "updateFleet_footnoteNoThreads": "没有正在运行的线程。每台电脑在更新就绪后重启。",
   "updateFleet_footnoteWaits_one": "有 {{count}} 个线程正在运行。所在电脑会等它完成后再重启。",
   "updateFleet_footnoteWaits_other": "有 {{count}} 个线程正在运行。每台电脑会等自己的线程完成后再重启。",
-  "updateFleet_update": "更新"
+  "updateFleet_update": "更新",
+  "updateFleet_columnInclude": "更新",
+  "updateFleet_includeMachine": "更新 {{machine}}",
+  "updateFleet_updateNow": "立即更新",
+  "updateFleet_updateNowInterrupts_one": "立即更新（中断 {{count}} 个）",
+  "updateFleet_updateNowInterrupts_other": "立即更新（中断 {{count}} 个）",
+  "updateFleet_updateNowInterruptsResume_one": "立即更新（中断 {{count}} 个，{{resume}} 个可恢复）",
+  "updateFleet_updateNowInterruptsResume_other": "立即更新（中断 {{count}} 个，{{resume}} 个可恢复）"
 }
