@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { type ProviderKind } from "@synara/contracts";
+import { MODEL_OPTIONS_BY_PROVIDER, type ProviderKind } from "@synara/contracts";
 
 import {
   normalizeStarredModels,
@@ -18,7 +18,7 @@ import {
   resolveStarredTraits,
 } from "./ComposerModelPicker.logic";
 import { getComposerTraitSelection } from "./composerTraits";
-import { type ProviderModelOption } from "../../providerModelOptions";
+import { type ProviderModelOption, withoutUnavailableClaudeAuto } from "../../providerModelOptions";
 
 const CODEX_HIGH_FAST: StarredModel = {
   provider: "codex",
@@ -193,6 +193,27 @@ describe("OMP picker rows", () => {
       selectableModel: "role:custom",
       selected: true,
     });
+  });
+
+  it("lists the catalog Claude Auto row first only when the pool is available", () => {
+    const rowsFor = (autoAvailable: boolean | undefined) =>
+      buildProviderTabRows({
+        provider: "claudeAgent",
+        options: withoutUnavailableClaudeAuto(
+          "claudeAgent",
+          MODEL_OPTIONS_BY_PROVIDER.claudeAgent,
+          autoAvailable === undefined ? undefined : { autoAvailable },
+        ),
+        query: "",
+        selectedModel: null,
+      });
+    expect(rowsFor(true)[0]).toMatchObject({
+      model: "auto",
+      selectableModel: "auto",
+      name: "Auto",
+    });
+    expect(rowsFor(false).some((row) => row.model === "auto")).toBe(false);
+    expect(rowsFor(undefined).some((row) => row.model === "auto")).toBe(false);
   });
 
   it("selects the concrete catalog model on its own account without carrying role metadata", () => {

@@ -26,6 +26,7 @@ import {
   patchCustomModels,
 } from "~/appSettings";
 import { useProviderModelCatalog } from "~/hooks/useProviderModelCatalog";
+import { isClaudeAutoModel } from "~/providerModelOptions";
 import { PlusIcon, XIcon } from "~/lib/icons";
 import { resolveProviderDiscoveryCwd } from "~/lib/providerDiscovery";
 import { serverConfigQueryOptions } from "~/lib/serverReactQuery";
@@ -165,12 +166,15 @@ export function ModelsSettingsPanel({
         !settings.disabledProviders.includes(instance.provider) &&
         (instance.enabled || instance.instanceId === currentGitTextGenerationInstanceId) &&
         GIT_TEXT_GENERATION_PROVIDERS.includes(instance.provider as GitTextGenerationProvider)
-          ? (gitWritingCatalogOptionsByInstance[instance.instanceId] ?? []).map((option) => ({
-              key: `${instance.instanceId}:${instance.provider}:${option.slug}`,
-              value: `${instance.instanceId}:${instance.provider}:${option.slug}`,
-              instance,
-              option: { ...option, provider: instance.provider },
-            }))
+          ? (gitWritingCatalogOptionsByInstance[instance.instanceId] ?? [])
+              // Git writing has no router, so Claude Auto is not a text generation model.
+              .filter((option) => !isClaudeAutoModel(instance.provider, option.slug))
+              .map((option) => ({
+                key: `${instance.instanceId}:${instance.provider}:${option.slug}`,
+                value: `${instance.instanceId}:${instance.provider}:${option.slug}`,
+                instance,
+                option: { ...option, provider: instance.provider },
+              }))
           : [],
       ),
     [

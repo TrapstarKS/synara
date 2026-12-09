@@ -340,6 +340,22 @@ describe("TraitsPicker (Claude)", () => {
     },
   );
 
+  it("effort shows Auto and is locked", async () => {
+    await using _ = await mountClaudePicker({ model: "auto" });
+
+    await expect.element(page.getByRole("button")).toHaveTextContent("Auto");
+    await page.getByRole("button").click();
+    await expect
+      .element(page.getByRole("menuitemradio", { name: "Auto", exact: true }))
+      .toHaveAttribute("aria-disabled", "true");
+    // Auto-compact stays an explicit thread override under Auto.
+    await page.getByRole("menuitemradio", { name: "1M" }).click();
+    expect(
+      useComposerDraftStore.getState().draftsByThreadId[CLAUDE_THREAD_ID]?.modelSelectionByProvider
+        .claudeAgent,
+    ).toMatchObject({ model: "auto", options: { autoCompactWindow: "1m" } });
+  });
+
   it("keeps the Claude auto-compact budget per-thread instead of sticky", async () => {
     await using _ = await mountClaudePicker({
       model: "claude-opus-4-6",
