@@ -97,6 +97,10 @@ describe("externalMcpRead", () => {
     for (const name of ["agents.md", "../AGENTS.md", ".env", "README.md"]) {
       bad(ExternalInstructionFileInput, { projectId: "p1", name });
     }
+    ok(ExternalInstructionFileInput, { projectId: "p1", path: "UpdateLogs/2026.md" });
+    bad(ExternalInstructionFileInput, { projectId: "p1" });
+    bad(ExternalInstructionFileInput, { projectId: "p1", name: "AGENTS.md", path: "notes.md" });
+    bad(ExternalInstructionFileInput, { projectId: "p1", path: "a".repeat(241) });
   });
 
   it("library list/read: paginated and capped", () => {

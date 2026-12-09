@@ -7,9 +7,13 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import type { ExternalMcpVerifiedClient } from "../externalMcp/Services/ExternalMcpService.ts";
 import {
+  DOC_DIRECTORY_MAX_ENTRIES,
+  DOC_FILE_MAX_BYTES,
+  type DocPathBinding,
   INSTRUCTION_FILE_MAX_BYTES,
   MEMORY_FILE_MAX_BYTES,
   MEMORY_FILE_MAX_LINES,
+  matchBindingDocPath,
   providerHomeRoots,
   readExternalInstructionFile,
   readRootInstructionFile,
@@ -168,5 +172,176 @@ describe("readExternalInstructionFile", () => {
     expect(await fail({ projectId: "project-granted", name: "../AGENTS.md" })).toBeInstanceOf(
       ToolInputError,
     );
+  });
+});
+
+describe("readExternalInstructionFile with binding docPaths (BOT-102)", () => {
+  const client = {
+    allowedProjectIds: new Set(["project-granted"]),
+  } as unknown as ExternalMcpVerifiedClient;
+  const deps = () => ({
+    externalMcp: {
+      assertProject: (c: ExternalMcpVerifiedClient, projectId: string) =>
+        c.allowedProjectIds.has(projectId)
+          ? Effect.void
+          : Effect.fail(new Error(projectId) as never),
+    },
+    snapshotQuery: {
+      getProjectShellById: () => Effect.succeed(Option.some({ workspaceRoot: root } as never)),
+    },
+    deniedRoots: [providerHome],
+  });
+  const bindings = [
+    { projectId: "project-granted", docPaths: ["PROJECT_NOTES_2.luau", "UpdateLogs/"] },
+    { projectId: "project-other", docPaths: ["secrets.md"] },
+  ] as unknown as ReadonlyArray<DocPathBinding>;
+  const readPath = (docPath: string, withBindings = bindings) =>
+    Effect.runPromise(
+      readExternalInstructionFile(
+        deps(),
+        client,
+        { projectId: "project-granted", path: docPath },
+        withBindings,
+      ),
+    );
+  const failPath = (docPath: string, withBindings = bindings) =>
+    Effect.runPromise(
+      Effect.flip(
+        readExternalInstructionFile(
+          deps(),
+          client,
+          { projectId: "project-granted", path: docPath },
+          withBindings,
+        ),
+      ),
+    );
+
+  it("reads an exact allowlisted file and a file under an allowlisted directory", async () => {
+    fs.writeFileSync(path.join(root, "PROJECT_NOTES_2.luau"), "-- notes");
+    fs.mkdirSync(path.join(root, "UpdateLogs"));
+    fs.writeFileSync(path.join(root, "UpdateLogs", "v1.md"), "log");
+    await expect(readPath("PROJECT_NOTES_2.luau")).resolves.toEqual({
+      untrusted: true,
+      projectId: "project-granted",
+      path: "PROJECT_NOTES_2.luau",
+      kind: "file",
+      exists: true,
+      content: "-- notes",
+      truncated: false,
+    });
+    const nested = await readPath("UpdateLogs/v1.md");
+    expect(nested).toMatchObject({ untrusted: true, kind: "file", content: "log" });
+    expect(JSON.stringify(nested)).not.toContain(baseDir);
+    await expect(readPath("UpdateLogs/missing.md")).resolves.toMatchObject({
+      kind: "file",
+      exists: false,
+      content: "",
+    });
+  });
+
+  it("refuses a path outside the allowlist, another project's entry and an unbound caller", async () => {
+    fs.writeFileSync(path.join(root, "secrets.md"), "s");
+    fs.writeFileSync(path.join(root, "UpdateLogsX.md"), "x");
+    for (const docPath of [
+      "secrets.md",
+      "UpdateLogsX.md",
+      "UpdateLogs/../secrets.md",
+      "/etc/passwd",
+      "~/notes.md",
+    ]) {
+      const error = await failPath(docPath);
+      expect(error, docPath).toBeInstanceOf(ToolInputError);
+      expect(error.message, docPath).toContain("docPaths");
+    }
+    expect(await failPath("PROJECT_NOTES_2.luau", [])).toBeInstanceOf(ToolInputError);
+    const both = await Effect.runPromise(
+      Effect.flip(
+        readExternalInstructionFile(
+          deps(),
+          client,
+          { projectId: "project-granted", name: "AGENTS.md", path: "PROJECT_NOTES_2.luau" },
+          bindings,
+        ),
+      ),
+    );
+    expect(both).toBeInstanceOf(ToolInputError);
+  });
+
+  it("refuses a symlink that leaves the root or the allowlisted directory", async () => {
+    fs.writeFileSync(path.join(baseDir, "outside.md"), "outside");
+    fs.symlinkSync(path.join(baseDir, "outside.md"), path.join(root, "PROJECT_NOTES_2.luau"));
+    expect(await failPath("PROJECT_NOTES_2.luau")).toBeInstanceOf(ToolInputError);
+
+    fs.mkdirSync(path.join(root, "UpdateLogs"));
+    fs.writeFileSync(path.join(root, ".env"), "TOKEN=fake");
+    fs.symlinkSync(path.join(root, ".env"), path.join(root, "UpdateLogs", "env.md"));
+    expect(await failPath("UpdateLogs/env.md")).toBeInstanceOf(ToolInputError);
+  });
+
+  it("never reads a provider home reached through an allowlisted link", async () => {
+    fs.writeFileSync(path.join(providerHome, "CLAUDE.md"), "provider");
+    fs.symlinkSync(providerHome, path.join(root, "UpdateLogs"));
+    expect(await failPath("UpdateLogs/CLAUDE.md")).toBeInstanceOf(ToolInputError);
+  });
+
+  it("caps files at 64 KiB with a truncation flag", async () => {
+    fs.writeFileSync(path.join(root, "PROJECT_NOTES_2.luau"), "n".repeat(DOC_FILE_MAX_BYTES + 3));
+    const result = await readPath("PROJECT_NOTES_2.luau");
+    expect(result).toMatchObject({ kind: "file", truncated: true });
+    expect("content" in result && result.content).toHaveLength(DOC_FILE_MAX_BYTES);
+  });
+
+  it("lists a directory with names and sizes, at most 50 entries, without recursion", async () => {
+    const logs = path.join(root, "UpdateLogs");
+    fs.mkdirSync(path.join(logs, "nested"), { recursive: true });
+    fs.writeFileSync(path.join(logs, "nested", "deep.md"), "deep");
+    for (let index = 0; index < DOC_DIRECTORY_MAX_ENTRIES + 5; index += 1) {
+      fs.writeFileSync(
+        path.join(logs, `log-${String(index).padStart(3, "0")}.md`),
+        "x".repeat(index),
+      );
+    }
+    const result = await readPath("UpdateLogs");
+    if (!("entries" in result)) throw new Error("expected a directory listing");
+    expect(result.kind).toBe("directory");
+    expect(result.truncated).toBe(true);
+    expect(result.entries).toHaveLength(DOC_DIRECTORY_MAX_ENTRIES);
+    expect(result.entries[0]).toEqual({ name: "log-000.md", kind: "file", size: 0 });
+    expect(result.entries[3]).toEqual({ name: "log-003.md", kind: "file", size: 3 });
+    expect(JSON.stringify(result)).not.toContain("deep.md");
+
+    fs.rmSync(logs, { recursive: true });
+    fs.mkdirSync(path.join(logs, "nested"), { recursive: true });
+    fs.writeFileSync(path.join(logs, "a.md"), "ab");
+    await expect(readPath("UpdateLogs/")).resolves.toMatchObject({
+      kind: "directory",
+      truncated: false,
+      entries: [
+        { name: "a.md", kind: "file", size: 2 },
+        { name: "nested", kind: "directory" },
+      ],
+    });
+  });
+});
+
+describe("matchBindingDocPath", () => {
+  const bindings = [
+    { projectId: "p1", docPaths: ["docs", "docs/private/notes.md", "./Notes\\Today.md"] },
+  ] as unknown as ReadonlyArray<DocPathBinding>;
+
+  it("matches exact entries and directory prefixes, preferring the narrowest", () => {
+    expect(matchBindingDocPath(bindings, "p1", "docs")).toBe("docs");
+    expect(matchBindingDocPath(bindings, "p1", "docs/a/b.md")).toBe("docs");
+    expect(matchBindingDocPath(bindings, "p1", "docs/private/notes.md")).toBe(
+      "docs/private/notes.md",
+    );
+    expect(matchBindingDocPath(bindings, "p1", "Notes/Today.md")).toBe("Notes/Today.md");
+  });
+
+  it("rejects siblings, traversal, absolute paths and other projects", () => {
+    expect(matchBindingDocPath(bindings, "p1", "docsX/a.md")).toBeNull();
+    expect(matchBindingDocPath(bindings, "p1", "docs/../secret.md")).toBeNull();
+    expect(matchBindingDocPath(bindings, "p1", "/docs/a.md")).toBeNull();
+    expect(matchBindingDocPath(bindings, "p2", "docs/a.md")).toBeNull();
   });
 });
