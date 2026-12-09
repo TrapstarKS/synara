@@ -130,5 +130,8 @@
   "hostedSynaraDisconnect": "断开 Synara",
   "hostedSynaraConnected": "已连接此 Synara",
   "hostedSynaraDisconnected": "尚未连接此 Synara",
-  "hostedSynaraFailed": "无法更新连接。请登录工作区并检查远程控制，然后重试。"
+  "hostedSynaraFailed": "无法更新连接。请登录工作区并检查远程控制，然后重试。",
+  "hostedBotsSettings": "设置",
+  "hostedBotsNoConnector": "在设置中连接工作区的 MCP，即可在此查看你的机器人。",
+  "hostedBotsOpenSettings": "打开设置"
 }

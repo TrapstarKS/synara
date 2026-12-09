@@ -130,5 +130,8 @@
   "hostedSynaraDisconnect": "Disconnect Synara",
   "hostedSynaraConnected": "Connected to this Synara",
   "hostedSynaraDisconnected": "Not connected to this Synara",
-  "hostedSynaraFailed": "Could not update the connection. Sign in to the workspace and check Remote Control, then try again."
+  "hostedSynaraFailed": "Could not update the connection. Sign in to the workspace and check Remote Control, then try again.",
+  "hostedBotsSettings": "Settings",
+  "hostedBotsNoConnector": "Connect the workspace's MCP in Settings to see your bots here.",
+  "hostedBotsOpenSettings": "Open settings"
 }
