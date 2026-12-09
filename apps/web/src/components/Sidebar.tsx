@@ -671,6 +671,7 @@ const DebugFeatureFlagsMenu = import.meta.env.DEV
 type ProjectContextMenuId =
   | "open-in-finder"
   | "open-in-kanban"
+  | "open-in-mind"
   | "copy-path"
   | "relocate"
   | "start-dev"
@@ -4629,6 +4630,10 @@ export default function Sidebar() {
       }
       if (clicked === "open-in-kanban") {
         void navigate({ to: "/kanban/$projectId", params: { projectId } });
+        return;
+      }
+      if (clicked === "open-in-mind") {
+        void navigate({ to: "/mind", search: { project: projectId } });
         return;
       }
       if (clicked === "copy-path") {
@@ -9178,6 +9183,20 @@ export default function Sidebar() {
               >
                 <ProjectContextMenuIcon icon={KanbanIcon} />
                 <span>{t("workspace:project_openInKanban")}</span>
+              </MenuItem>
+              <MenuItem
+                className={PROJECT_CONTEXT_MENU_ITEM_CLASS_NAME}
+                onClick={() =>
+                  void handleProjectContextMenuAction(
+                    projectContextMenuState.projectId,
+                    "open-in-mind",
+                  )
+                }
+              >
+                <span className={PROJECT_CONTEXT_MENU_ICON_CLASS_NAME}>
+                  <MindIcon />
+                </span>
+                <span>{t("workspace:project_openInMind")}</span>
               </MenuItem>
               <MenuItem
                 className={PROJECT_CONTEXT_MENU_ITEM_CLASS_NAME}

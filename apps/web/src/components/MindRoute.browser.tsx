@@ -22,10 +22,23 @@ const api = vi.hoisted(() => ({
   create: vi.fn(),
 }));
 
+const ONE_PROJECT = [{ id: "project-1", name: "Synara" }];
+
+const router = vi.hoisted(() => ({
+  projects: [] as { id: string; name: string }[],
+  search: {} as { project?: string },
+  navigate: vi.fn(),
+}));
+
+vi.mock("@tanstack/react-router", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@tanstack/react-router")>()),
+  useSearch: () => router.search,
+  useNavigate: () => router.navigate,
+}));
 vi.mock("~/nativeApi", () => ({ ensureNativeApi: () => ({ mind: api }) }));
 vi.mock("~/store", () => ({
   useStore: (select: (state: { projects: { id: string; name: string }[] }) => unknown) =>
-    select({ projects: [{ id: "project-1", name: "Synara" }] }),
+    select({ projects: router.projects }),
 }));
 vi.mock("~/components/SidebarHeaderNavigationControls", () => ({
   SidebarHeaderNavigationControls: () => null,
@@ -55,6 +68,9 @@ async function mount() {
 }
 
 beforeEach(() => {
+  router.projects = ONE_PROJECT;
+  router.search = {};
+  router.navigate.mockReset();
   api.memories = [];
   api.list.mockImplementation(async () => ({
     memories: api.memories,
@@ -95,6 +111,20 @@ afterEach(async () => {
 });
 
 describe("Mind route", () => {
+  it("opens filtered to the project from the project menu link", async () => {
+    // Chips only render with more than one project to choose from.
+    router.projects = [...ONE_PROJECT, { id: "project-2", name: "Other" }];
+    router.search = { project: "project-1" };
+    await mount();
+
+    await expect.element(page.getByRole("button", { name: "Synara", pressed: true })).toBeVisible();
+    expect(api.list).toHaveBeenCalledWith({ projectId: PROJECT_ID });
+
+    // Clearing the filter rewrites the URL instead of holding a local copy.
+    await page.getByRole("button", { name: "All", pressed: false }).click();
+    expect(router.navigate).toHaveBeenCalledWith({ to: "/mind", search: {}, replace: true });
+  });
+
   it("saves a memory and shows it", async () => {
     await mount();
     await page.getByRole("button", { name: "New memory" }).click();

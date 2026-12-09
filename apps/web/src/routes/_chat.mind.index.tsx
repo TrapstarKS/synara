@@ -10,7 +10,7 @@ import { pluralize } from "@synara/shared/text";
 import { type VariantProps } from "class-variance-authority";
 import { useDebouncedValue } from "@tanstack/react-pacer";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, useNavigate, useSearch } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import {
@@ -57,6 +57,11 @@ import { ensureNativeApi } from "~/nativeApi";
 import { useStore } from "~/store";
 
 export const Route = createFileRoute("/_chat/mind/")({
+  // `project` scopes the page to one project; the sidebar project menu links here with it.
+  validateSearch: (search: Record<string, unknown>): { project?: string } =>
+    typeof search.project === "string" && search.project.length > 0
+      ? { project: search.project }
+      : {},
   component: MindRouteView,
 });
 
@@ -475,7 +480,14 @@ function MindRouteView() {
     useDesktopTopBarWindowControlsGutterClassName();
   const projects = useStore((state) => state.projects);
   const [search, setSearch] = useState("");
-  const [projectFilter, setProjectFilter] = useState<string | null>(null);
+  const navigate = useNavigate();
+  const projectFilter = useSearch({ from: "/_chat/mind/" }).project ?? null;
+  const setProjectFilter = (projectId: string | null) =>
+    void navigate({
+      to: "/mind",
+      search: projectId === null ? {} : { project: projectId },
+      replace: true,
+    });
   const trimmedSearch = search.trim();
   const [debouncedSearch] = useDebouncedValue(trimmedSearch, { wait: MIND_SEARCH_DEBOUNCE_MS });
   const searchActive = debouncedSearch.length > 0;
