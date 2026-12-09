@@ -500,6 +500,7 @@ import {
   resolveThreadProjectLabel,
   resolveThreadRowAriaLabel,
   resolveThreadRowClassName,
+  resolvePeerThreadRowStatus,
   resolveThreadStatusPill,
   type ThreadStatusPill,
   resolveThreadStatusTrailingIndicator,
@@ -5288,6 +5289,7 @@ export default function Sidebar() {
   // Paired peers (companion relay) add one computer group each, next to built-in hosts.
   const registeredPeers = useEnvironmentRegistry((state) => state.peers);
   const peerStateByEnvironmentId = useStore((store) => store.peerStateByEnvironmentId);
+  // A peer that is not online shows its link state on its group and rows (#46), live as it changes.
   const peerConnectionStates = usePeerConnectionStates((state) => state.byEnvironmentId);
   const peerActivity = useMemo(
     () => peerActivityRows({ peers: registeredPeers, peerStateByEnvironmentId }),
@@ -5365,12 +5367,13 @@ export default function Sidebar() {
     for (const thread of peerActivity.threads) {
       const peer = peerActivity.peerById.get(thread.id);
       if (!peer) continue;
+      const connectionState = peerConnectionStates[peer.environmentId] ?? "connecting";
       rows.set(thread.id, {
         hostName: peer.hostName,
         computerKey: `peer:${peer.environmentId}`,
         // Cached threads (and their pending approvals) stay listed while the peer is away.
-        connectionState: peerConnectionStates[peer.environmentId] ?? "connecting",
-        status: resolveThreadStatusForSidebar(thread),
+        connectionState,
+        status: resolvePeerThreadRowStatus(resolveThreadStatusForSidebar(thread), connectionState),
         onOpen: () =>
           void navigate({ href: peerThreadRoutePath(peer.environmentId, peer.threadId) }),
       });
