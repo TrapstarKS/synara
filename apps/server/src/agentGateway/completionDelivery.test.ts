@@ -1,5 +1,6 @@
 import { it } from "@effect/vitest";
 import { Effect, Layer, Option } from "effect";
+import { TestClock } from "effect/testing";
 import { expect } from "vitest";
 import { ThreadId, type OrchestrationCommand } from "@synara/contracts";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
@@ -449,7 +450,8 @@ layer("gateway completion outbox", (it) => {
   );
 
   // HUB-23: one finished wave per test, with a creator shell each test can change.
-  const armWave = (name: string) =>
+  // HUB-54: `openChildren` adds children whose initial run has not finished.
+  const armWave = (name: string, openChildren: ReadonlyArray<string> = []) =>
     Effect.gen(function* () {
       const operations = yield* AgentGatewayOperationRepository;
       const child = `${name}-child`;
@@ -460,8 +462,12 @@ layer("gateway completion outbox", (it) => {
         operationKind: "create_threads",
         requestId: name,
         fingerprint: name,
-        requestedCount: 1,
-        planJson: JSON.stringify([{ ids: { threadId: child, messageId: `${child}:initial` } }]),
+        requestedCount: 1 + openChildren.length,
+        planJson: JSON.stringify(
+          [child, ...openChildren].map((id) => ({
+            ids: { threadId: id, messageId: `${id}:initial` },
+          })),
+        ),
         resumeContextJson: JSON.stringify({
           provider: "codex",
           runtimeMode: "approval-required",
@@ -487,7 +493,10 @@ layer("gateway completion outbox", (it) => {
         snapshotQuery: {
           getThreadShellById: () => Effect.sync(() => Option.some({ ...creator })),
         } as unknown as ProjectionSnapshotQueryShape,
-        projectionTurns: {} as ProjectionTurnRepositoryShape,
+        // Open children have no finished run yet.
+        projectionTurns: {
+          listByThreadId: () => Effect.succeed([]),
+        } as unknown as ProjectionTurnRepositoryShape,
         orchestrationEngine: {
           dispatch: (command: OrchestrationCommand) =>
             reject === null
@@ -605,6 +614,79 @@ layer("gateway completion outbox", (it) => {
       yield* wave.deliver;
       expect(wave.commands).toHaveLength(0);
       expect(yield* wave.armed()).toBe(false);
+    }),
+  );
+
+  const finishChild = (id: string) =>
+    Effect.gen(function* () {
+      const { completions } = yield* AgentGatewayOperationRepository;
+      yield* completions.saveResult(id, JSON.stringify({ completedAt: now }));
+      yield* completions.delivered(id, true);
+    });
+  const wakeText = (command: OrchestrationCommand | undefined) =>
+    command?.type === "thread.turn.start" ? command.message.text : "";
+
+  it.effect("a wave wakes with partial results when one child is blocked past the deadline", () =>
+    Effect.gen(function* () {
+      const name = "wave-partial-blocked";
+      const open = `${name}-open`;
+      const wave = yield* armWave(name, [open]);
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`INSERT INTO projection_threads
+        (thread_id, project_id, title, model_selection_json, runtime_mode, interaction_mode,
+          created_at, updated_at)
+        VALUES (${open}, 'project', ${open}, '{}', 'approval-required', 'default', ${now}, ${now})`;
+      yield* sql`INSERT INTO projection_pending_interactions
+        (interaction_kind, request_id, thread_id, turn_id, status, created_at)
+        VALUES ('approval', 'partial-request', ${open}, ${`${open}:run`}, 'pending', ${now})`;
+      yield* TestClock.setTime(Date.parse(now) + 4 * 60_000);
+      yield* wave.deliver;
+      expect(wave.commands).toHaveLength(0);
+      yield* TestClock.setTime(Date.parse(now) + 5 * 60_000);
+      yield* wave.deliver;
+      yield* wave.deliver;
+      expect(wave.commands).toHaveLength(1);
+      expect(wave.commands[0]).toMatchObject({
+        type: "thread.turn.start",
+        commandId: `gateway-wake:${name}:partial`,
+      });
+      const partial = wakeText(wave.commands[0]);
+      expect(partial).toContain("waiting for the user for at least five minutes");
+      expect(partial).toContain(`synara_read_thread: ${name}-child.`);
+      expect(partial).toContain(`Still open: ${open} (waiting for the user)`);
+      expect(yield* wave.notices()).toHaveLength(0);
+      // The wave stays armed: the open child's result brings the single full wake.
+      yield* sql`UPDATE projection_pending_interactions SET status = 'resolved'
+        WHERE thread_id = ${open}`;
+      yield* finishChild(open);
+      yield* wave.deliver;
+      yield* wave.deliver;
+      expect(wave.commands).toHaveLength(2);
+      expect(wave.commands[1]).toMatchObject({ commandId: `gateway-wake:${name}` });
+      expect(wakeText(wave.commands[1])).toContain(`${name}-child, ${open}`);
+      expect(yield* wave.armed()).toBe(false);
+    }),
+  );
+
+  it.effect("a wave past its deadline wakes once with partial results", () =>
+    Effect.gen(function* () {
+      const name = "wave-partial-deadline";
+      const running = `${name}-running`;
+      const wave = yield* armWave(name, [running]);
+      const { completions } = yield* AgentGatewayOperationRepository;
+      yield* TestClock.setTime(Date.parse(now) + 29 * 60_000);
+      yield* wave.deliver;
+      expect(wave.commands).toHaveLength(0);
+      yield* TestClock.setTime(Date.parse(now) + 30 * 60_000);
+      yield* wave.deliver;
+      yield* wave.deliver;
+      expect(wave.commands).toHaveLength(1);
+      const text = wakeText(wave.commands[0]);
+      expect(text).toContain("the wave passed its deadline");
+      expect(text).toContain(`Still open: ${running} (still running)`);
+      expect((yield* completions.pendingWakes()).map((wake) => wake.operationId)).not.toContain(
+        name,
+      );
     }),
   );
 });

@@ -7,6 +7,8 @@ import { THREAD_AWAIT_DEFERRED } from "../orchestration/threadAwaitGuard.ts";
 import type { ProjectionTurnRepositoryShape } from "../persistence/Services/ProjectionTurns.ts";
 import {
   type CompletionRepository,
+  type GatewayCompletionWake,
+  gatewayPartialWakeCommandId,
   gatewayWakeCommandId,
   WAVE_DISCARD_REASONS,
 } from "./completionRepository.ts";
@@ -18,6 +20,30 @@ interface CompletionDeliveryDependencies {
   readonly projectionTurns: ProjectionTurnRepositoryShape;
   readonly orchestrationEngine: OrchestrationEngineShape;
 }
+
+/**
+ * HUB-54: the partial-wake prompt lists finished and still-open children by id only;
+ * child output is read through synara_read_thread as data.
+ */
+const partialWaveText = (
+  wake: GatewayCompletionWake,
+  finished: ReadonlyArray<string>,
+  pending: ReadonlyArray<string>,
+) => {
+  const blocked = new Set(JSON.parse(wake.blockedChildThreadIdsJson) as string[]);
+  const reason =
+    blocked.size > 0
+      ? "a delegated thread has been waiting for the user for at least five minutes"
+      : "the wave passed its deadline";
+  const open = pending
+    .map((id) => (blocked.has(id) ? `${id} (waiting for the user)` : `${id} (still running)`))
+    .join(", ");
+  const read =
+    finished.length > 0
+      ? `Read these finished results with synara_read_thread: ${finished.join(", ")}.`
+      : "No initial result has finished yet.";
+  return `The delegated wave has partial results because ${reason}. ${read} Still open: ${open}. Continue with what is available and end your response; Synara wakes you once more when the open threads finish. Do not answer for the user or poll the open threads.`;
+};
 
 /** Re-read durable state on every pass; no in-memory terminal-event ownership. */
 export const deliverGatewayCompletions = (dependencies: CompletionDeliveryDependencies) =>
@@ -170,6 +196,13 @@ export const deliverGatewayCompletions = (dependencies: CompletionDeliveryDepend
         if (receipt === "accepted") return yield* repository.finishWake(wake.operationId);
         if (receipt !== null)
           return yield* repository.discardWake(wake, WAVE_DISCARD_REASONS.rejected);
+        // HUB-54: open children make this the wave's single partial wake.
+        const pendingChildThreadIds = (
+          JSON.parse(wake.pendingChildThreadIdsJson) as string[]
+        ).toSorted();
+        const partial = pendingChildThreadIds.length > 0;
+        if (partial && (yield* repository.wakeReceiptStatus(wake.operationId, true)) !== null)
+          return yield* repository.finishPartialWake(wake);
         const parent = Option.getOrUndefined(yield* snapshotQuery.getThreadShellById(threadId));
         // HUB-23: only a deleted or archived creator, or an explicit Stop, rollback or
         // handoff, ends the wave. A later user message, snooze or busy turn only delays it.
@@ -203,7 +236,11 @@ export const deliverGatewayCompletions = (dependencies: CompletionDeliveryDepend
         const latestUserMessageAt = parent.latestUserMessageAt ?? null;
         const userWroteAfter = latestUserMessageAt !== wake.latestUserMessageAt;
         const childThreadIds = (JSON.parse(wake.childThreadIdsJson) as string[]).toSorted();
-        const commandId = CommandId.makeUnsafe(gatewayWakeCommandId(wake.operationId));
+        const commandId = CommandId.makeUnsafe(
+          partial
+            ? gatewayPartialWakeCommandId(wake.operationId)
+            : gatewayWakeCommandId(wake.operationId),
+        );
         // The durable command is admitted before provider work starts, with a CAS
         // against the original parent turn. Only IDs enter the follow-up prompt.
         const outcome = yield* orchestrationEngine
@@ -225,7 +262,7 @@ export const deliverGatewayCompletions = (dependencies: CompletionDeliveryDepend
             message: {
               messageId: MessageId.makeUnsafe(`${commandId}:message`),
               role: "user",
-              text: `The delegated wave reached a terminal state. Read these initial results with synara_read_thread and continue the original task: ${childThreadIds.join(", ")}.${userWroteAfter ? `\n${USER_WROTE_AFTER_WAIT}` : ""}`,
+              text: `${partial ? partialWaveText(wake, childThreadIds, pendingChildThreadIds) : `The delegated wave reached a terminal state. Read these initial results with synara_read_thread and continue the original task: ${childThreadIds.join(", ")}.`}${userWroteAfter ? `\n${USER_WROTE_AFTER_WAIT}` : ""}`,
               attachments: [],
             },
             createdAt: wake.createdAt,
@@ -244,6 +281,11 @@ export const deliverGatewayCompletions = (dependencies: CompletionDeliveryDepend
                 Effect.succeed("rejected" as const),
             }),
           );
+        // A partial wake is sent at most once; either way the wave waits for its full wake.
+        if (partial) {
+          if (outcome !== "deferred") yield* repository.finishPartialWake(wake);
+          return;
+        }
         if (outcome === "accepted") yield* repository.finishWake(wake.operationId);
         if (outcome === "rejected")
           yield* repository.discardWake(wake, WAVE_DISCARD_REASONS.rejected);

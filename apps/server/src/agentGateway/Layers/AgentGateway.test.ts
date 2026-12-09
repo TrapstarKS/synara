@@ -1151,6 +1151,7 @@ function makeHarnessLayer(
       delivered: () => Effect.void,
       pendingWakes: () => Effect.succeed([]),
       finishWake: () => Effect.void,
+      finishPartialWake: () => Effect.void,
       wakeRevocation: () => Effect.succeed(null),
       wakeReceiptStatus: () => Effect.succeed(null),
       discardWake: () => Effect.void,

@@ -24,6 +24,8 @@ export interface GatewayNoticeInput {
 export const WAIT_BLOCKED_NOTICE = "wait.blocked";
 /** Marker kind recording the single wake sent for one blocked interaction. */
 export const WAIT_BLOCKED_WAKE_MARKER = "wait.blocked-wake";
+/** Marker kind recording the single partial wake of a wave (HUB-54). */
+export const WAVE_PARTIAL_WAKE_MARKER = "wave.partial-wake";
 /** Notice kind for a wait whose targets passed the D4 deadline (HUB-51); it never wakes. */
 export const WAIT_DEADLINE_NOTICE = "wait.deadline";
 
