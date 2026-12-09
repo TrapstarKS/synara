@@ -11,6 +11,7 @@ import {
   type SynaraAwaitThreadsResult,
 } from "@synara/contracts";
 import { Effect, Option, Schema } from "effect";
+import * as SqlClient from "effect/unstable/sql/SqlClient";
 
 import type { OrchestrationEngineShape } from "../orchestration/Services/OrchestrationEngine.ts";
 import type { ProjectionSnapshotQueryShape } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
@@ -30,6 +31,7 @@ import {
   makeThreadTargetPinner,
   type PinnedThreadTarget,
 } from "./pinnedThreadResult.ts";
+import { makeNoticeRepository } from "./noticeRepository.ts";
 import { mcpToolResultJson } from "./protocol.ts";
 import { compactSummary } from "./threadReadTools.ts";
 import { renderThreadResultData } from "./threadSummary.ts";
@@ -55,8 +57,8 @@ const decodeTargets = Schema.decodeUnknownEffect(
     Schema.Array(
       Schema.Struct({
         pin: Schema.Struct({
-          threadId: Schema.String,
-          runId: Schema.NullOr(Schema.String),
+          threadId: ThreadId,
+          runId: Schema.NullOr(TurnId),
           messageId: Schema.NullOr(Schema.String),
         }),
         result: Schema.NullOr(SynaraWaitedThreadResult),
@@ -109,9 +111,17 @@ export const awaitTargetsReady = (
     ? targets.some((target) => target.result !== null)
     : targets.every((target) => target.result !== null);
 
-const preconditionFor = (row: GatewayWaitRow) => ({
+/** Row ids are decoded, never branded unchecked: a malformed row fails instead of throwing. */
+const decodeWaitCaller = Schema.decodeUnknownEffect(
+  Schema.Struct({ callerThreadId: ThreadId, callerTurnId: TurnId }),
+);
+
+/** Decode failures a wait row may accumulate before it is quarantined. */
+export const MAX_WAIT_DELIVERY_ATTEMPTS = 5;
+
+const preconditionFor = (row: GatewayWaitRow, sourceTurnId: TurnId) => ({
   waitId: row.waitId,
-  sourceTurnId: TurnId.makeUnsafe(row.callerTurnId),
+  sourceTurnId,
   registeredSequence: row.registeredSequence,
 });
 
@@ -122,13 +132,15 @@ export const makeAwaitRegistration = (input: {
   Effect.gen(function* () {
     const repository = yield* makeAwaitRepository;
     const activity = (row: GatewayWaitRow, cancelledReason?: string) =>
-      input.orchestrationEngine
-        .dispatch({
+      Effect.gen(function* () {
+        const { callerThreadId, callerTurnId } = yield* decodeWaitCaller(row);
+        const targets = yield* decodeTargets(row.targetsJson);
+        return yield* input.orchestrationEngine.dispatch({
           type: "thread.activity.append",
           commandId: CommandId.makeUnsafe(
             `${row.waitId}:${cancelledReason ? "cancelled" : `registered:${stableGatewayDigest(row.targetsJson)}`}`,
           ),
-          threadId: ThreadId.makeUnsafe(row.callerThreadId),
+          threadId: callerThreadId,
           requireUnarchived: true,
           activity: {
             id: EventId.makeUnsafe(
@@ -139,26 +151,20 @@ export const makeAwaitRegistration = (input: {
             summary: cancelledReason ? "Thread wait cancelled" : "Waiting for thread results",
             payload: {
               waitId: row.waitId,
-              threadIds: [
-                ...new Set(
-                  (JSON.parse(row.targetsJson) as WaitTarget[]).map(
-                    (target) => target.pin.threadId,
-                  ),
-                ),
-              ],
+              threadIds: [...new Set(targets.map((target) => target.pin.threadId))],
               detail:
                 cancelledReason ??
                 "This thread will continue automatically with the results after its current response finishes.",
             },
-            turnId: TurnId.makeUnsafe(row.callerTurnId),
+            turnId: callerTurnId,
             createdAt: row.createdAt,
           },
           createdAt: row.createdAt,
-        })
-        .pipe(
-          Effect.catch(() => Effect.void),
-          Effect.asVoid,
-        );
+        });
+      }).pipe(
+        Effect.catch(() => Effect.void),
+        Effect.asVoid,
+      );
 
     const prepareRegistration = (context: ToolContext) =>
       Effect.gen(function* () {
@@ -239,6 +245,7 @@ export const makeAwaitThreads = (input: {
   };
 }) =>
   Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
     const repository = yield* makeAwaitRepository;
     const notices = yield* makeNoticeRepository;
     const { activity } = yield* makeAwaitRegistration(input);
@@ -433,6 +440,38 @@ export const makeAwaitThreads = (input: {
         .settle(row.waitId, "cancelled", gatewayIsoNow())
         .pipe(Effect.andThen(activity(row, reason)));
 
+    /** Counts a decode failure; at the limit the row stops being delivered and the caller gets a notice. */
+    const recordMalformed = (row: GatewayWaitRow) =>
+      sql
+        .withTransaction(
+          Effect.gen(function* () {
+            const attempts = yield* repository.recordDeliveryFailure(row.waitId);
+            // Row content is untrusted and may hold chat text: log ids and counts only.
+            yield* Effect.logWarning("gateway thread wait row failed to decode", {
+              waitId: row.waitId,
+              deliveryAttempts: attempts,
+            });
+            if (attempts < MAX_WAIT_DELIVERY_ATTEMPTS) return;
+            yield* repository.settle(row.waitId, "cancelled", gatewayIsoNow());
+            yield* notices.insert({
+              scope: "wait",
+              scopeId: row.waitId,
+              threadId: row.callerThreadId,
+              kind: "quarantined",
+              dedupeKey: `wait:${row.waitId}:quarantined`,
+              payload: { waitId: row.waitId, deliveryAttempts: attempts },
+            });
+          }),
+        )
+        .pipe(
+          Effect.catch((error) =>
+            Effect.logWarning("gateway thread wait quarantine deferred", {
+              waitId: row.waitId,
+              error,
+            }),
+          ),
+        );
+
     const deliver = (initial: GatewayWaitRow) =>
       Effect.gen(function* () {
         if (input.coordination && (yield* input.coordination.handleWaitDelivery(initial))) return;
@@ -447,11 +486,11 @@ export const makeAwaitThreads = (input: {
           yield* cancel(row, "The continuation was rejected by the thread's current state.");
           return;
         }
-        const threadId = ThreadId.makeUnsafe(row.callerThreadId);
+        const { callerThreadId: threadId, callerTurnId } = yield* decodeWaitCaller(row);
         const messageId = MessageId.makeUnsafe(`${row.waitId}:message`);
         const check = yield* guard.check({
           threadId,
-          precondition: preconditionFor(row),
+          precondition: preconditionFor(row, callerTurnId),
           ...(row.dispatchJson === null ? {} : { messageId }),
           stage: "admission",
         });
@@ -466,8 +505,8 @@ export const makeAwaitThreads = (input: {
             target.result === null && target.pin.runId !== null
               ? [
                   {
-                    threadId: ThreadId.makeUnsafe(target.pin.threadId),
-                    turnId: TurnId.makeUnsafe(target.pin.runId),
+                    threadId: target.pin.threadId,
+                    turnId: target.pin.runId,
                   },
                 ]
               : [],
@@ -575,7 +614,7 @@ export const makeAwaitThreads = (input: {
             dispatchOrigin: "agent",
             runtimeMode: caller.runtimeMode,
             interactionMode: caller.interactionMode,
-            awaitPrecondition: preconditionFor(row),
+            awaitPrecondition: preconditionFor(row, callerTurnId),
             createdAt: gatewayIsoNow(),
           } satisfies typeof ThreadTurnStartCommand.Type;
           const prepared = yield* input.coordination?.prepareFinalDispatch
@@ -604,10 +643,12 @@ export const makeAwaitThreads = (input: {
               )) ||
             error._tag === "OrchestrationCommandIdentityCollisionError")
             ? cancel(initial, errorText(error))
-            : Effect.logWarning("gateway thread wait delivery deferred", {
-                waitId: initial.waitId,
-                error,
-              }),
+            : Schema.isSchemaError(error)
+              ? recordMalformed(initial)
+              : Effect.logWarning("gateway thread wait delivery deferred", {
+                  waitId: initial.waitId,
+                  error,
+                }),
         ),
       );
     const deliverPending = () =>
@@ -703,7 +744,11 @@ export const makeAwaitThreads = (input: {
           const delivered = new Set<string>();
           const tracked = new Set<string>();
           for (const previous of yield* repository.listByCaller(orchestratorId)) {
-            for (const target of yield* decodeTargets(previous.targetsJson)) {
+            // A malformed earlier row is quarantined by delivery; it must not stop arming.
+            const previousTargets = yield* decodeTargets(previous.targetsJson).pipe(
+              Effect.orElseSucceed(() => []),
+            );
+            for (const target of previousTargets) {
               if (previous.callerTurnId === turn.turnId) {
                 covered.add(target.pin.threadId);
                 rowTargets += 1;

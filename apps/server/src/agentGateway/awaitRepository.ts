@@ -310,6 +310,13 @@ export const makeAwaitRepository = Effect.gen(function* () {
   const settle = (waitId: string, state: "dispatched" | "cancelled", now: string) =>
     sql`UPDATE agent_gateway_waits SET state = ${state}, settled_at = ${now}
       WHERE wait_id = ${waitId} AND state IN ('waiting', 'dispatching')`.pipe(Effect.asVoid);
+  /** Counts one failed decode of the row and returns the new total (0 when the row is gone). */
+  const recordDeliveryFailure = (waitId: string) =>
+    sql<{ attempts: number }>`UPDATE agent_gateway_waits
+      SET delivery_attempts = delivery_attempts + 1
+      WHERE wait_id = ${waitId} RETURNING delivery_attempts AS attempts`.pipe(
+      Effect.map((rows) => rows[0]?.attempts ?? 0),
+    );
   const listByCaller = (callerThreadId: string) =>
     sql<GatewayWaitRow>`SELECT ${columns} FROM agent_gateway_waits
       WHERE caller_thread_id = ${callerThreadId} ORDER BY created_at, wait_id`;
@@ -326,6 +333,7 @@ export const makeAwaitRepository = Effect.gen(function* () {
     saveTargets,
     prepareDispatch,
     settle,
+    recordDeliveryFailure,
   };
 });
 

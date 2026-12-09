@@ -25,7 +25,11 @@ import {
   ProviderRuntimeEventRepository,
 } from "../persistence/Services/ProviderRuntimeEvents.ts";
 import { makeAwaitRepository } from "./awaitRepository.ts";
-import { AUTO_ARM_UNARMED_NOTICE, makeAwaitThreads } from "./awaitThreads.ts";
+import {
+  AUTO_ARM_UNARMED_NOTICE,
+  makeAwaitThreads,
+  MAX_WAIT_DELIVERY_ATTEMPTS,
+} from "./awaitThreads.ts";
 import { makeCompletionRepository } from "./completionRepository.ts";
 import { makeNoticeRepository } from "./noticeRepository.ts";
 import type { ToolContext } from "./toolRuntime.ts";
@@ -521,6 +525,42 @@ layer("await and continue", (it) => {
         );
       expect(h.starts()).toHaveLength(1);
       expect(h.starts()[0]!.threadId).toBe(h.caller);
+    }),
+  );
+
+  it.effect("a malformed targets row is quarantined without blocking later waits", () =>
+    Effect.gen(function* () {
+      const bad = yield* harness("quarantine-bad");
+      yield* bad.register();
+      yield* bad.sql`UPDATE agent_gateway_waits
+        SET targets_json = '{"broken"', created_at = '2000-01-01T00:00:00.000Z'
+        WHERE caller_thread_id = ${bad.caller}`;
+      const h = yield* harness("quarantine-ok");
+      yield* h.register();
+      yield* h.finish(h.caller, "waiting");
+      yield* h.finish(h.children[0]!, "done");
+      const broken = () =>
+        h.sql<{ state: string; attempts: number }>`SELECT state, delivery_attempts AS attempts
+          FROM agent_gateway_waits WHERE caller_thread_id = ${bad.caller}`.pipe(
+          Effect.map((rows) => rows[0]),
+        );
+      for (let pass = 1; pass < MAX_WAIT_DELIVERY_ATTEMPTS; pass++)
+        yield* h.service.deliverPending();
+      expect(h.starts()).toHaveLength(1);
+      expect(yield* broken()).toEqual({
+        state: "waiting",
+        attempts: MAX_WAIT_DELIVERY_ATTEMPTS - 1,
+      });
+      yield* h.service.deliverPending();
+      expect(yield* broken()).toEqual({ state: "cancelled", attempts: MAX_WAIT_DELIVERY_ATTEMPTS });
+      const notices = yield* h.sql<{ kind: string; dedupeKey: string }>`
+        SELECT kind, dedupe_key AS "dedupeKey" FROM agent_gateway_notices
+        WHERE thread_id = ${bad.caller}`;
+      expect(notices).toHaveLength(1);
+      expect(notices[0]!.kind).toBe("quarantined");
+      expect(notices[0]!.dedupeKey).toMatch(/^wait:gateway-await:.+:quarantined$/);
+      yield* h.service.deliverPending();
+      expect(h.starts()).toHaveLength(1);
     }),
   );
 
