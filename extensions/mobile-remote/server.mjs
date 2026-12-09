@@ -1282,6 +1282,7 @@ function watchPeer(peer) {
         return;
       }
       link.online = true;
+      link.lastSeenAt = Date.now();
       link.unauthorized = false;
       delete link.error;
       ping = setInterval(() => {
@@ -1297,6 +1298,7 @@ function watchPeer(peer) {
     });
     ws.on("pong", () => {
       alive = true;
+      link.lastSeenAt = Date.now();
     });
     ws.on("message", (data) => {
       const event = peerEvent(peer, String(data));
@@ -1591,12 +1593,15 @@ const admin = http.createServer(async (req, res) => {
     }
     if (req.method === "GET" && req.url === "/peers")
       return json(res, 200, {
-        peers: state.peers.map(({ id, name, origin }) => ({
+        peers: state.peers.map(({ id, name, origin, os }) => ({
           id,
           name,
           origin,
+          os: os ?? null,
+          route: hub.enabled ? "hub" : "tailnet",
           online: Boolean(peerLinks.get(id)?.online),
           expired: Boolean(peerLinks.get(id)?.expired),
+          lastSeenAt: peerLinks.get(id)?.lastSeenAt ?? null,
         })),
       });
     // The owner renews an expired computer: discovery asks it again, and that
