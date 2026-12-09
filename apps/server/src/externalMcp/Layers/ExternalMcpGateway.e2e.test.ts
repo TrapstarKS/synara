@@ -700,6 +700,8 @@ describe("external MCP gateway stdio flow", () => {
           })}\n`,
         );
         yield* Effect.promise(() => waitForOutput(outputLines, 4));
+        expect(toolPayload(outputLines[3]!)).not.toHaveProperty("worktreePath");
+        expect(toolPayload(outputLines[3]!)).not.toHaveProperty("branch");
         const summaryMessages = toolPayload(outputLines[3]!).messages as Array<{
           index: number;
           messageId: string;
@@ -1327,6 +1329,29 @@ describe("external MCP gateway caller identity (BOT-95)", () => {
             ),
           ),
         ).toEqual([AWS]);
+
+        // Dual: one binding's tasks:create does not apply in the other bound project.
+        yield* service.upsertBotBinding(binding(integrationId, "agent-dual", ABC, grant));
+        yield* service.upsertBotBinding(
+          binding(integrationId, "agent-dual", AWS, ["projects:read"]),
+        );
+        const dualCreate = yield* call(
+          "dual-create",
+          "synara_create_task",
+          { requestId: "dual-1", projectId: AWS, prompt: "x" },
+          callerMeta(secret, "agent-dual"),
+        );
+        expect(JSON.stringify(dualCreate.body)).toContain("project_denied");
+        expect(
+          allowedProjects(
+            yield* call(
+              "dual-list",
+              "synara_list_allowed_projects",
+              {},
+              callerMeta(secret, "agent-dual"),
+            ),
+          ),
+        ).toEqual([ABC, AWS].toSorted());
 
         // BCB: ABC binding with the full grant.
         const bcbAbc = yield* call(

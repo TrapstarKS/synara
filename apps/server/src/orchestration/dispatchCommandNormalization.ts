@@ -8,7 +8,7 @@ import type { FileSystem, Path } from "effect";
 import { Effect, Schedule } from "effect";
 
 import { createAttachmentId } from "../attachmentStore";
-import { slugifyGroupTitle } from "../groupWorkspaceScaffold";
+import { pickGroupWorkspaceSlot, slugifyGroupTitle } from "../groupWorkspaceScaffold";
 
 /**
  * A remote device cannot grant computer access (the dispatch handler refuses its
@@ -149,16 +149,13 @@ export function makeDispatchCommandNormalizer<E>(options: DispatchCommandNormali
       const takenDirNames = new Set(
         directoryNames.map((name) => name.toLowerCase()).filter((name) => name !== ownDirName),
       );
-      for (let suffix = 1; ; suffix += 1) {
-        const slug = suffix === 1 ? baseSlug : `${baseSlug}-${suffix}`;
-        const candidateRoot = options.path.join(groupsWorkspaceRoot, slug);
-        const claimedByProject = takenRoots.some((root) =>
-          workspaceRootsEqual(root, candidateRoot),
-        );
-        if (!claimedByProject && !takenDirNames.has(slug.toLowerCase())) {
-          return candidateRoot;
-        }
-      }
+      return pickGroupWorkspaceSlot({
+        groupsWorkspaceRoot,
+        baseSlug,
+        takenRoots,
+        takenDirNames,
+        join: options.path.join,
+      }).workspaceRoot;
     });
   };
 

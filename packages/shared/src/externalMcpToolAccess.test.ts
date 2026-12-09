@@ -23,11 +23,18 @@ const MUTATIONS = [
   "synara_confirm_memory",
   "synara_forget_memory",
 ];
-const WRITES = ["synara_ack_events", "synara_decide", "synara_resolve_decision"];
+const WRITES = [
+  "synara_ack_events",
+  "synara_decide",
+  "synara_resolve_decision",
+  "synara_hub_create",
+  "synara_hub_update",
+  "synara_hub_send_message",
+];
 
 describe("externalMcpToolAccess", () => {
-  it("covers the 37 external tools with valid capabilities and a positive version", () => {
-    expect(Object.keys(EXTERNAL_MCP_TOOL_ACCESS)).toHaveLength(37);
+  it("covers the 42 external tools with valid capabilities and a positive version", () => {
+    expect(Object.keys(EXTERNAL_MCP_TOOL_ACCESS)).toHaveLength(42);
     for (const entry of Object.values(EXTERNAL_MCP_TOOL_ACCESS)) {
       expect(ExternalMcpCapability.literals).toContain(entry.capability);
     }
@@ -43,7 +50,7 @@ describe("externalMcpToolAccess", () => {
     expect(reads.filter((name) => MUTATIONS.includes(name))).toEqual([]);
     for (const name of WRITES) expect(externalMcpToolAccess(name)).toBe("write");
     expect(reads.filter((name) => WRITES.includes(name))).toEqual([]);
-    expect(reads).toHaveLength(37 - MUTATIONS.length - WRITES.length);
+    expect(reads).toHaveLength(42 - MUTATIONS.length - WRITES.length);
   });
 
   it("lists the memory and library reads; memory:write is approval only (BOT-20, BOT-26, D6)", () => {
@@ -60,7 +67,7 @@ describe("externalMcpToolAccess", () => {
       "synara_forget_memory",
     ]);
     for (const name of memoryWrites) expect(externalMcpToolAccess(name)).toBe("approval");
-    expect(EXTERNAL_MCP_TOOL_POLICY_VERSION).toBe(5);
+    expect(EXTERNAL_MCP_TOOL_POLICY_VERSION).toBe(6);
   });
 
   it("lists the instruction file read under instructions:read (BOT-20, BOT-24, BOT-102)", () => {
@@ -92,6 +99,12 @@ describe("externalMcpToolAccess", () => {
       "synara_decide",
       "synara_get_decision",
       "synara_resolve_decision",
+    ]);
+    expect(allowedExternalMcpTools(["hubs:read"])).toEqual(["synara_hub_list", "synara_hub_read"]);
+    expect(allowedExternalMcpTools(["hubs:write"])).toEqual([
+      "synara_hub_create",
+      "synara_hub_update",
+      "synara_hub_send_message",
     ]);
     expect(allowedExternalMcpTools(ExternalMcpCapability.literals)).toEqual(
       Object.keys(EXTERNAL_MCP_TOOL_ACCESS),

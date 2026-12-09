@@ -53,6 +53,7 @@ import { providerHomeRoots } from "../../agentGateway/instructionFiles.ts";
 import { makeExternalDecisionTools } from "../decisionsExternal.ts";
 import { decisionRequestedCommand } from "../../decisions/activities.ts";
 import { AgentesChatDecisionForwarder } from "../../decisions/forwardAgentesChat.ts";
+import { makeExternalHubTools } from "../hubsExternal.ts";
 import { DecisionDelivery } from "../../decisions/Services/DecisionDelivery.ts";
 import { DecisionRepository } from "../../decisions/Services/DecisionRepository.ts";
 import { DecisionResolution } from "../../decisions/Services/DecisionResolution.ts";
@@ -222,6 +223,43 @@ export function resolveExternalMcpCallerScope(
     caller,
     unbound: false,
   };
+}
+
+/**
+ * Narrows a bound caller's projects to those whose own binding grants `capability`. The scope's
+ * capability set is a union over bindings, so without this a capability one project's binding
+ * grants would also apply in every other bound project. Without bindings the client is unchanged.
+ */
+export function narrowExternalMcpClientToCapability(
+  client: ExternalMcpVerifiedClient,
+  capability: ExternalMcpCapability,
+): ExternalMcpVerifiedClient {
+  const bindings = client.caller?.bindings ?? [];
+  if (bindings.length === 0) return client;
+  return {
+    ...client,
+    allowedProjectIds: new Set(
+      [...client.allowedProjectIds].filter((projectId) =>
+        bindingGrantsCapability(client, capability, projectId),
+      ),
+    ),
+  };
+}
+
+/** Whether `capability` applies in `projectId`: on the project's own binding when bound. */
+export function bindingGrantsCapability(
+  client: ExternalMcpVerifiedClient,
+  capability: ExternalMcpCapability,
+  projectId: string,
+): boolean {
+  if (!client.capabilities.has(capability)) return false;
+  const bindings = client.caller?.bindings ?? [];
+  return (
+    bindings.length === 0 ||
+    bindings.some(
+      (binding) => binding.projectId === projectId && binding.capabilities.includes(capability),
+    )
+  );
 }
 
 type ExternalTool = McpToolEntry<ExternalToolContext, ExternalMcpCapability>;
@@ -572,7 +610,7 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
       }
       if (
         input.enableComputerControl === true &&
-        !context.client.capabilities.has("computer:control")
+        !bindingGrantsCapability(context.client, "computer:control", projectId)
       ) {
         return yield* Effect.fail(
           new GatewayToolError(
@@ -899,18 +937,22 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
             }),
           ),
         );
-        return mcpToolResultJson(
-          summarizeThreadDetail({
-            thread: detail,
-            cursor: input.cursor,
-            messageLimit: input.messageLimit,
-            maxMessageChars: input.maxMessageChars,
-            messageIndex: input.messageIndex,
-            messageOffsetChars: input.messageOffsetChars,
-            messageId: input.messageId,
-            messageVersion: input.messageVersion,
-          }),
-        );
+        // External integrations never see the owner's disk layout (as in synara_list_threads).
+        const {
+          branch: _branch,
+          worktreePath: _worktreePath,
+          ...summary
+        } = summarizeThreadDetail({
+          thread: detail,
+          cursor: input.cursor,
+          messageLimit: input.messageLimit,
+          maxMessageChars: input.maxMessageChars,
+          messageIndex: input.messageIndex,
+          messageOffsetChars: input.messageOffsetChars,
+          messageId: input.messageId,
+          messageVersion: input.messageVersion,
+        });
+        return mcpToolResultJson(summary);
       }).pipe(Effect.catch((error) => Effect.succeed(externalErrorResult(error)))),
   };
 
@@ -1147,6 +1189,8 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
         return card.pipe(Effect.andThen(forward));
       },
     }),
+    // Always listed for `hubs:*`; without the project agent service a call is `unavailable`.
+    ...makeExternalHubTools({ externalMcp, projectAgent: projectAgent ?? null }),
   ];
   const toolsByName = new Map(tools.map((tool) => [tool.definition.name, tool]));
 
@@ -1284,7 +1328,7 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
           integrationId: client.integration.integrationId,
           name: client.integration.name,
         },
-        client: effectiveClient,
+        client: narrowExternalMcpClientToCapability(effectiveClient, tool.requiredCapability),
         caller: scope.caller,
         jsonRpcRequestId: request.id,
         assertActive,

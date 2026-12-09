@@ -484,6 +484,10 @@ describe("ExternalMcpService", () => {
           // Legacy tasks and calls without caller identity keep integration ownership.
           expect(yield* readCode(radarReadOnly, "thread-legacy")).toBe("ok");
           expect(yield* readCode(client, "thread-bcb")).toBe("ok");
+          // A project no longer granted closes its tasks, even to the agent that created them.
+          const ungranted = { allowedProjectIds: new Set<string>() };
+          expect(yield* readCode({ ...bcb, ...ungranted }, "thread-bcb")).toBe("task_denied");
+          expect(yield* readCode({ ...client, ...ungranted }, "thread-legacy")).toBe("task_denied");
 
           expect([...(yield* service.listOwnedTaskThreadIds(bcb))]).toEqual(["thread-bcb"]);
           expect([...(yield* service.listOwnedTaskThreadIds(radarProject))]).toEqual([]);

@@ -6,6 +6,7 @@ import {
   AutomationId,
   type AutomationDefinition,
   type AutomationRun,
+  type ExternalMcpBotBinding,
   type ExternalMcpCapability,
   type OrchestrationCommand,
   type OrchestrationThreadShell,
@@ -77,6 +78,8 @@ function harness(
     // Thread ids per creating agent ("" = tasks of the integration without caller identity).
     ownedTasks?: Record<string, string[]>;
     caller?: BotWriteGrantContext["caller"];
+    // The verified caller's full bindings on the client (runtime and environment ceilings).
+    clientBindings?: ReadonlyArray<Partial<ExternalMcpBotBinding>>;
   } = {},
 ) {
   const thread = { ...target, ...options.target };
@@ -134,8 +137,13 @@ function harness(
       integration: { integrationId: options.integrationId ?? "one" },
       capabilities: new Set(options.capabilities ?? capabilities),
       allowedProjectIds: new Set([projectId]),
-      ...(options.callerAgentId
-        ? { caller: { agentId: options.callerAgentId, bindings: [] } }
+      ...(options.callerAgentId || options.clientBindings
+        ? {
+            caller: {
+              agentId: options.callerAgentId ?? "agent-bound",
+              bindings: options.clientBindings ?? [],
+            },
+          }
         : {}),
     } as unknown as ExternalMcpVerifiedClient,
     caller: options.caller ?? null,
@@ -522,6 +530,56 @@ describe("external Synara control", () => {
       ).isError,
     ).not.toBe(true);
     expect(h.commands[0]).toMatchObject({ runtimeMode: "full-access" });
+  });
+  it("keeps a bound bot within its project binding's runtime ceiling", async () => {
+    const on = { state: "on", expiresAt: null } as const;
+    const caller: BotWriteGrantContext["caller"] = {
+      agentId: "agent-bound",
+      bindings: [
+        {
+          projectId,
+          writeGrants: { tasks: on, interrupt: on, automations: on, memory: on },
+        },
+      ],
+    };
+    // Another project's binding lends runtime:full-access and runtime:local to the scope union;
+    // this project's own binding stays at approval-required in a worktree.
+    const options = {
+      caller,
+      capabilities: [...capabilities, "runtime:local", "runtime:full-access"] as const,
+      clientBindings: [
+        { projectId, runtimeCeiling: "approval-required", envCeiling: "worktree" },
+        {
+          projectId: ProjectId.makeUnsafe("other"),
+          runtimeCeiling: "full-access",
+          envCeiling: "local",
+        },
+      ] as const,
+    };
+    const send = { threadId: "existing", requestId: "one", message: "Work" };
+    for (const patch of [{ runtimeMode: "full-access" as const }, { worktreePath: null }]) {
+      const h = harness({ ...options, capabilities: [...options.capabilities], target: patch });
+      expect((await h.call("synara_send_message", send)).value.error.code).toBe("runtime_denied");
+      expect((await h.call("synara_interrupt_thread", { threadId: "existing" })).isError).toBe(
+        true,
+      );
+      expect(h.commands).toHaveLength(0);
+    }
+    const h = harness({ ...options, capabilities: [...options.capabilities] });
+    const created = await h.call("synara_create_automation", {
+      projectId: "allowed",
+      name: "Check game releases",
+      prompt: "Check new releases only",
+      schedule: { type: "interval", everySeconds: 3600 },
+      modelSelection: target.modelSelection,
+      runtimeMode: "full-access",
+      worktreeMode: "worktree",
+    });
+    expect(created.value.error.code).toBe("runtime_denied");
+    expect(h.create).not.toHaveBeenCalled();
+    // Within the ceiling the same caller still drives the thread.
+    expect((await h.call("synara_send_message", send)).isError).not.toBe(true);
+    expect(h.commands).toHaveLength(1);
   });
   it("does not interrupt active persistent goals", async () => {
     const h = harness({ target: { goal: "Finish the game", goalPausedAt: null } });

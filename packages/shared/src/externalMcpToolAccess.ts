@@ -14,7 +14,7 @@ export interface ExternalMcpToolPolicy {
 }
 
 /** Bump whenever an entry's access or capability changes. */
-export const EXTERNAL_MCP_TOOL_POLICY_VERSION = 5;
+export const EXTERNAL_MCP_TOOL_POLICY_VERSION = 6;
 
 export const EXTERNAL_MCP_TOOL_ACCESS = {
   synara_overview: { access: "read", capability: "projects:read" },
@@ -54,6 +54,14 @@ export const EXTERNAL_MCP_TOOL_ACCESS = {
   synara_get_decision: { access: "read", capability: "decisions:use" },
   // The person already chose in agentes.chat; the bot only relays that answer (DEC-22).
   synara_resolve_decision: { access: "write", capability: "decisions:use" },
+  // Owner decision 2026-12-09: a bot with hubs:write creates and edits hubs directly; asking a
+  // person first is up to the bot in agentes.chat. Deleting a hub is not offered.
+  synara_hub_list: { access: "read", capability: "hubs:read" },
+  synara_hub_read: { access: "read", capability: "hubs:read" },
+  synara_hub_create: { access: "write", capability: "hubs:write" },
+  synara_hub_update: { access: "write", capability: "hubs:write" },
+  // Queue only, framed as a bot's untrusted message; never steers or speaks as the owner.
+  synara_hub_send_message: { access: "write", capability: "hubs:write" },
   synara_remember: { access: "approval", capability: "memory:write" },
   synara_confirm_memory: { access: "approval", capability: "memory:write" },
   synara_forget_memory: { access: "approval", capability: "memory:write" },

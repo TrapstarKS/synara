@@ -117,6 +117,15 @@ describe("external MCP guided setup", () => {
     );
   });
 
+  it("names the hub permissions; editing implies reading", () => {
+    expect(describeExternalMcpPermissions(["projects:read", "hubs:read"])).toBe(
+      "Create and follow its own tasks · Read hubs",
+    );
+    expect(describeExternalMcpPermissions(["hubs:read", "hubs:write"])).toBe(
+      "Create and follow its own tasks · Create and edit hubs",
+    );
+  });
+
   it("describes existing chat and automation scopes", () => {
     expect(
       describeExternalMcpPermissions(["tasks:write", "automations:read", "automations:write"]),

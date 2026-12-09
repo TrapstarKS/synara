@@ -3,6 +3,8 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 
+import * as NodeServices from "@effect/platform-node/NodeServices";
+
 import {
   AutomationId,
   CommandId,
@@ -32,6 +34,7 @@ import {
   type HubConfigPatch,
   type HubMoveRequest,
   type HubProposal,
+  type HubSpec,
   type OrchestrationCommand,
   type ProjectActivity,
   type ProjectActivityKind,
@@ -154,18 +157,32 @@ import { ProjectionThreadRepository } from "../../persistence/Services/Projectio
 import { LibraryError, ProjectAgentServiceError } from "../Errors.ts";
 import { isAllowedGroupCoordinatorCreateTarget } from "../groupCreateAllowlist.ts";
 import {
+  AGENT_HUB_CREATE_LIMITS,
+  AGENT_SET_HUB_DOCUMENTS,
   HUB_PROPOSAL_LIMITS,
+  agentHubChangeScopeError,
+  agentSetHubDocument,
+  classifyDirectHubChange,
   classifyHubChange,
   describeHubProposal,
   hubPatchChanges,
   proposalQuotaError,
   proposedValuesError,
+  type AgentHubChangeScope,
   type HubChangeDecision,
   type HubPatchKey,
 } from "../hubAdminPolicy.ts";
 import { gateProjectAgentServiceForStable, isServerGroupsEnabled } from "../groupsBetaGate.ts";
-import { makeHubWorkService } from "../hubWorkService.ts";
-import { cleanupGroupWorkspaceRoot } from "../../groupWorkspaceScaffold.ts";
+import { hubWorkMoveRefusal, makeHubWorkService } from "../hubWorkService.ts";
+import {
+  makeHubCoordinatorMessaging,
+  type SendToCoordinatorResult,
+} from "../hubCoordinatorMessaging.ts";
+import {
+  cleanupGroupWorkspaceRoot,
+  pickGroupWorkspaceSlot,
+  prepareGroupWorkspaceRoot,
+} from "../../groupWorkspaceScaffold.ts";
 import {
   hashDocumentContent,
   materializeDocumentPath,
@@ -240,6 +257,10 @@ const fail = (message: string, code?: ProjectAgentServiceError["code"]) =>
   new ProjectAgentServiceError({ message, ...(code ? { code } : {}) });
 
 const isoNow = () => new Date().toISOString();
+
+/** createHubFromSpec derives the hub id from its requestId, so a replay finds the same hub. */
+const hubProjectIdForRequest = (requestId: string) =>
+  ProjectId.makeUnsafe(`hub-${createHash("sha256").update(requestId).digest("hex").slice(0, 32)}`);
 
 // A wake claim stays fresh long enough to cover crash-vs-slow dispatch; an
 // expired claim means the earlier runNow threw and the range is re-dispatched.
@@ -2049,6 +2070,48 @@ export const makeProjectAgentService = Effect.gen(function* () {
       })
       .pipe(Effect.mapError(toServiceError("Failed to persist request receipt.")));
 
+  // A hub created on the server gets the folder the UI would pick (the slug,
+  // then -2, -3…) and the same number on its name when another live hub already
+  // uses that name, so two hubs never share a folder or a name. The pick is
+  // pinned in a receipt: a replay after a partial failure reuses it instead of
+  // seeing its own folder as taken and moving on to the next suffix.
+  const reserveHubSlot = (requestId: string, projectId: ProjectId, name: string) =>
+    Effect.gen(function* () {
+      const slotRequestId = `${requestId}:slot`;
+      const decode = (json: string) => JSON.parse(json) as { workspaceRoot: string; title: string };
+      const pinned = yield* replayReceipt(slotRequestId, projectId, decode);
+      if (pinned) return pinned;
+      const readModel = yield* snapshotQuery
+        .getCommandReadModel()
+        .pipe(Effect.mapError(toServiceError("Failed to list hubs.")));
+      const liveHubs = readModel.projects.filter(
+        (project) => project.kind === "group" && project.deletedAt === null,
+      );
+      const takenTitles = new Set(liveHubs.map((project) => project.title.trim().toLowerCase()));
+      const groupsWorkspaceRoot = serverConfig.groupsWorkspaceRoot;
+      const directoryNames = yield* Effect.tryPromise(() => fs.readdir(groupsWorkspaceRoot)).pipe(
+        Effect.catch(() => Effect.succeed([] as string[])),
+      );
+      const trimmedName = name.trim();
+      const titleFor = (suffix: number) =>
+        suffix === 1 ? trimmedName : `${trimmedName} ${suffix}`;
+      const { workspaceRoot, suffix } = pickGroupWorkspaceSlot({
+        groupsWorkspaceRoot,
+        baseSlug: slugifyGroupTitle(trimmedName),
+        takenRoots: liveHubs.map((project) => project.workspaceRoot),
+        takenDirNames: new Set(directoryNames.map((entry) => entry.toLowerCase())),
+        join: path.join,
+        isTaken: (candidate) => takenTitles.has(titleFor(candidate).toLowerCase()),
+      });
+      yield* storeReceipt(slotRequestId, projectId, "createHubFromSpec:slot", {
+        workspaceRoot,
+        title: titleFor(suffix),
+      });
+      // Read back: a concurrent replay may have pinned its pick first.
+      const stored = yield* replayReceipt(slotRequestId, projectId, decode);
+      return stored ?? { workspaceRoot, title: titleFor(suffix) };
+    });
+
   // Replay only the already-admitted completion; never mutate a newer attempt.
   const finishNonGitDelivery = (event: ProjectInboxEvent, config: ProjectAgentConfig) =>
     Effect.gen(function* () {
@@ -2681,8 +2744,14 @@ export const makeProjectAgentService = Effect.gen(function* () {
       catch: () => "unreachable",
     }).pipe(Effect.catch(() => Effect.succeed(false)));
 
-  const requireUserLifecycleAction = (action: string, principal: ProjectAgentPrincipal) =>
-    isUserPrincipal(principal)
+  // An external bot's hub change (hubs:write). Deliberately not a ProjectAgentPrincipal: only
+  // the hub-config gates below (configure, lifecycle, createHubFromSpec, applyHubPatch) accept
+  // it, so the bot never acts as the owner and reaches no other service path.
+  type ExternalBotWriter = { readonly kind: "external-bot"; readonly label: string };
+  type HubWriter = ProjectAgentPrincipal | ExternalBotWriter;
+
+  const requireUserLifecycleAction = (action: string, principal: HubWriter) =>
+    principal.kind === "external-bot" || isUserPrincipal(principal)
       ? Effect.void
       : Effect.fail(fail(`${action} is a user action.`, "forbidden"));
 
@@ -2914,7 +2983,7 @@ export const makeProjectAgentService = Effect.gen(function* () {
     readonly requestId: string;
     readonly projectId: ProjectId;
     readonly linkedProjectId: ProjectId;
-    readonly actorKind: "user" | "coordinator";
+    readonly actorKind: "user" | "coordinator" | "system";
     readonly actorThreadId: ThreadId | null;
   }) =>
     Effect.gen(function* () {
@@ -2976,10 +3045,17 @@ export const makeProjectAgentService = Effect.gen(function* () {
   const HUB_CHANGED_MESSAGE = "hub changed since the proposal";
 
   type HubActivityActor = {
-    readonly actorKind: "user" | "coordinator";
+    // "system" names a bound bot's direct change; it is never the owner.
+    readonly actorKind: "user" | "coordinator" | "system";
     readonly actorThreadId: ThreadId | null;
   };
   const USER_ACTIVITY_ACTOR: HubActivityActor = { actorKind: "user", actorThreadId: null };
+  const EXTERNAL_ACTIVITY_ACTOR: HubActivityActor = { actorKind: "system", actorThreadId: null };
+
+  const canWriteHubConfig = (writer: HubWriter) =>
+    writer.kind === "external-bot" || canConfigureProject(writer);
+  const writerActor = (writer: HubWriter, fallback: HubActivityActor) =>
+    writer.kind === "external-bot" ? EXTERNAL_ACTIVITY_ACTOR : fallback;
 
   // Applies a hub patch as the user, reusing configure, writeDocument, the link
   // helper and the lifecycle methods. Every step derives its own requestId, and
@@ -2992,6 +3068,7 @@ export const makeProjectAgentService = Effect.gen(function* () {
     patch: HubConfigPatch,
     requestId: string,
     actor: HubActivityActor = USER_ACTIVITY_ACTOR,
+    writer: HubWriter = { kind: "user" },
   ) =>
     Effect.gen(function* () {
       const replayed = yield* replayReceipt(requestId, projectId, (json) =>
@@ -3012,7 +3089,6 @@ export const makeProjectAgentService = Effect.gen(function* () {
       if (patch.coordinatorTarget !== undefined) {
         yield* assertCoordinatorProviderUsable(patch.coordinatorTarget.provider);
       }
-      const user = { kind: "user" } as const;
       if (patch.name !== undefined) {
         yield* orchestrationEngine
           .dispatch({
@@ -3048,11 +3124,18 @@ export const makeProjectAgentService = Effect.gen(function* () {
               ? { autoMemoryEnabled: patch.autoMemoryEnabled }
               : {}),
           },
-          user,
+          writer,
           actor,
         );
       }
       if (patch.instructions !== undefined) {
+        // applyHubChange holds an agent's instructions back (agent/instructions.md), so a bot
+        // writer never gets here; refuse rather than write the owner's document for it.
+        if (writer.kind === "external-bot") {
+          return yield* Effect.fail(
+            fail("A bot cannot write the owner's hub instructions.", "forbidden"),
+          );
+        }
         yield* impl.writeDocument(
           {
             requestId: `${requestId}:instructions`,
@@ -3062,7 +3145,7 @@ export const makeProjectAgentService = Effect.gen(function* () {
             sources: [],
             importExternal: false,
           },
-          user,
+          writer,
         );
       }
       // Adds the listed repositories; unlinking stays a direct user action.
@@ -3077,12 +3160,12 @@ export const makeProjectAgentService = Effect.gen(function* () {
       if (patch.lifecycle !== undefined) {
         const control = { requestId: `${requestId}:${patch.lifecycle}`, projectId };
         yield* patch.lifecycle === "pause"
-          ? impl.pauseGroup(control, user)
+          ? impl.pauseGroup(control, writer)
           : patch.lifecycle === "resume"
-            ? impl.resumeGroup(control, user)
+            ? impl.resumeGroup(control, writer)
             : patch.lifecycle === "archive"
-              ? impl.archiveGroup(control, user)
-              : impl.unarchiveGroup(control, user);
+              ? impl.archiveGroup(control, writer)
+              : impl.unarchiveGroup(control, writer);
       }
       const revision = (yield* requireConfig(projectId)).revision;
       yield* storeReceipt(requestId, projectId, "applyHubPatch", revision);
@@ -3158,18 +3241,167 @@ export const makeProjectAgentService = Effect.gen(function* () {
       kind: `hub.proposal.${stage}`,
       summary,
       payload: { proposalId: proposal.proposalId, state: proposal.state },
-      createdAt: isoNow(),
+      // The command id is deterministic and createdAt is part of its
+      // fingerprint: a fresh timestamp makes a requestId replay collide.
+      createdAt: stage === "created" ? proposal.createdAt : (proposal.resolvedAt ?? isoNow()),
       strict,
     });
 
+  // A coordinator's direct hub changes stay within its own hub: the worker
+  // runtime its workers already get (routing, else the coordinator's mode)
+  // and its hub plus linked repositories.
+  const coordinatorHubChangeScope = (principal: ProjectAgentPrincipal) =>
+    Effect.gen(function* () {
+      if (principal.kind !== "coordinator") {
+        return yield* Effect.fail(fail("Only a hub coordinator has a hub scope.", "forbidden"));
+      }
+      const own = yield* requireConfig(principal.projectId);
+      const coordinator = yield* snapshotQuery
+        .getThreadShellById(own.coordinatorThreadId)
+        .pipe(Effect.catch(() => Effect.succeed(Option.none())));
+      const runtime =
+        own.workerRouting?.runtimeMode ??
+        (Option.isSome(coordinator) && coordinator.value.runtimeMode === "full-access"
+          ? "full-access"
+          : "approval-required");
+      const linked = yield* repository
+        .listLinkedProjectIds(principal.projectId)
+        .pipe(Effect.mapError(toServiceError("Failed to load linked projects.")));
+      return {
+        runtimeCeiling: runtime,
+        environmentCeiling: own.workerRouting?.environment ?? "worktree",
+        allowedProjectIds: new Set<ProjectId>([principal.projectId, ...linked]),
+      } satisfies AgentHubChangeScope;
+    });
+
+  // Durable for coordinators (their audit rows); in memory for bots, which
+  // have no hub of their own to hold the count.
+  const botHubCreates = new Map<string, number[]>();
+  const assertAgentHubCreateQuota = (input: {
+    readonly principal: ProjectAgentPrincipal;
+    readonly bot: { readonly label: string } | null;
+    readonly requestKey: string;
+  }) =>
+    Effect.gen(function* () {
+      const { maxPerAuthorPerWindow, windowMs } = AGENT_HUB_CREATE_LIMITS;
+      const since = Date.now() - windowMs;
+      const refusal = fail(
+        `Hub creation limit: at most ${maxPerAuthorPerWindow} hubs per agent in 24 hours. Ask the owner for more.`,
+        "limit",
+      );
+      if (input.bot !== null) {
+        // Durable: count this bot's creation audit rows across hubs (no migration). The
+        // in-memory list covers creations whose audit row is not written yet.
+        const key = input.bot.label;
+        const marker = `created directly by bot "${key}" through`;
+        const rows = yield* repository
+          .listSummaries()
+          .pipe(Effect.mapError(toServiceError("Failed to count hub creations.")));
+        let durable = 0;
+        for (const row of rows) {
+          const activity = yield* repository
+            .listActivity({ projectId: row.projectId, limit: 50 })
+            .pipe(Effect.mapError(toServiceError("Failed to count hub creations.")));
+          durable += activity.filter(
+            (entry) =>
+              entry.kind === "config-updated" &&
+              entry.actorKind === "system" &&
+              entry.summary.includes(marker) &&
+              Date.parse(entry.createdAt) > since,
+          ).length;
+        }
+        const recent = (botHubCreates.get(key) ?? []).filter((at) => at > since);
+        if (Math.max(durable, recent.length) >= maxPerAuthorPerWindow) {
+          return yield* Effect.fail(refusal);
+        }
+        botHubCreates.set(key, [...recent, Date.now()]);
+        return;
+      }
+      if (input.principal.kind !== "coordinator") return;
+      const { threadId, projectId } = input.principal;
+      const rows = yield* repository
+        .listActivity({ projectId, limit: 500 })
+        .pipe(Effect.mapError(toServiceError("Failed to count hub creations.")));
+      const created = rows.filter(
+        (row) =>
+          row.kind === "config-updated" &&
+          row.actorThreadId === threadId &&
+          row.summary.includes(") created directly by ") &&
+          Date.parse(row.createdAt) > since,
+      );
+      if (created.length >= maxPerAuthorPerWindow) return yield* Effect.fail(refusal);
+    });
+
+  // Agent -> coordinator messages ride the same thread.turn.start the hub
+  // pickup uses; the helper owns policy, framing, caps and the rate window.
+  const coordinatorMessaging = makeHubCoordinatorMessaging({
+    getConfig: (projectId) =>
+      repository
+        .getConfig(projectId)
+        .pipe(Effect.mapError(toServiceError("Failed to load the hub."))),
+    getActiveGoalStatus: (projectId) =>
+      repository.getActiveGoal(projectId).pipe(
+        Effect.map((goal) => (Option.isSome(goal) ? goal.value.status : null)),
+        Effect.mapError(toServiceError("Failed to load the hub goal.")),
+      ),
+    getThreadShell: (threadId) =>
+      snapshotQuery
+        .getThreadShellById(threadId)
+        .pipe(Effect.mapError(toServiceError("Failed to load the thread."))),
+    getRecentMessages: (threadId, limit) =>
+      snapshotQuery.getThreadMentionContextById(threadId, { messageLimit: limit }).pipe(
+        Effect.map((context) => (Option.isSome(context) ? context.value.messages : [])),
+        Effect.mapError(toServiceError("Failed to load the coordinator messages.")),
+      ),
+    listWork: (projectId) =>
+      Option.isNone(hubWorkRepository)
+        ? Effect.succeed([])
+        : hubWorkRepository.value.list(projectId).pipe(
+            Effect.map((records) => records.map(hubWorkItem)),
+            Effect.mapError(toServiceError("Failed to load hub work.")),
+          ),
+    dispatchTurn: (command) =>
+      orchestrationEngine
+        .dispatch(command)
+        .pipe(Effect.asVoid, Effect.mapError(toServiceError("Failed to message the coordinator."))),
+    replayReceipt: (requestId, projectId) =>
+      replayReceipt(requestId, projectId, (json) => JSON.parse(json) as SendToCoordinatorResult),
+    storeReceipt: (requestId, projectId, result) =>
+      storeReceipt(requestId, projectId, "sendToCoordinator", result),
+  });
+
   // `configure` also takes the actor its config-updated activity names; the
   // public shape keeps the user-only two-argument form.
-  const impl: Omit<ProjectAgentServiceShape, "configure"> & {
+  // The hub-config methods also accept an external bot writer (see HubWriter); the public
+  // shape keeps ProjectAgentPrincipal.
+  type HubWriterMethod<K extends "pauseGroup" | "resumeGroup" | "archiveGroup" | "unarchiveGroup"> =
+    (
+      input: Parameters<ProjectAgentServiceShape[K]>[0],
+      principal: HubWriter,
+    ) => ReturnType<ProjectAgentServiceShape[K]>;
+  const impl: Omit<
+    ProjectAgentServiceShape,
+    | "configure"
+    | "pauseGroup"
+    | "resumeGroup"
+    | "archiveGroup"
+    | "unarchiveGroup"
+    | "createHubFromSpec"
+  > & {
     readonly configure: (
       input: Parameters<ProjectAgentServiceShape["configure"]>[0],
-      principal: ProjectAgentPrincipal,
+      principal: HubWriter,
       actor?: HubActivityActor,
     ) => ReturnType<ProjectAgentServiceShape["configure"]>;
+    readonly createHubFromSpec: (
+      spec: HubSpec,
+      options: { readonly requestId: string },
+      principal: HubWriter,
+    ) => ReturnType<ProjectAgentServiceShape["createHubFromSpec"]>;
+    readonly pauseGroup: HubWriterMethod<"pauseGroup">;
+    readonly resumeGroup: HubWriterMethod<"resumeGroup">;
+    readonly archiveGroup: HubWriterMethod<"archiveGroup">;
+    readonly unarchiveGroup: HubWriterMethod<"unarchiveGroup">;
   } = {
     notifyWorkItemChanged: (input) =>
       Effect.gen(function* () {
@@ -3439,14 +3671,14 @@ export const makeProjectAgentService = Effect.gen(function* () {
         ),
       ),
 
-    configure: (input, principal, actor = USER_ACTIVITY_ACTOR) =>
+    configure: (input, principal, actor = writerActor(principal, USER_ACTIVITY_ACTOR)) =>
       // Serialized per project: two concurrent first configures would otherwise
       // each create an orphan coordinator thread, and a retry after a partial
       // failure must reuse what the first attempt already made.
       withProjectLock(
         input.projectId,
         Effect.gen(function* () {
-          if (!canConfigureProject(principal)) {
+          if (!canWriteHubConfig(principal)) {
             return yield* Effect.fail(
               fail("Only the user can configure Project Coordinator.", "forbidden"),
             );
@@ -3925,13 +4157,12 @@ export const makeProjectAgentService = Effect.gen(function* () {
     // finishes the same hub instead of creating a second one.
     createHubFromSpec: (spec, options, principal) =>
       Effect.gen(function* () {
-        if (!canConfigureProject(principal)) {
+        if (!canWriteHubConfig(principal)) {
           return yield* Effect.fail(fail("Only the user can create a hub.", "forbidden"));
         }
+        const createActor = writerActor(principal, USER_ACTIVITY_ACTOR);
         const requestId = options.requestId;
-        const projectId = ProjectId.makeUnsafe(
-          `hub-${createHash("sha256").update(requestId).digest("hex").slice(0, 32)}`,
-        );
+        const projectId = hubProjectIdForRequest(requestId);
         const finished = yield* replayReceipt(
           requestId,
           projectId,
@@ -3976,17 +4207,21 @@ export const makeProjectAgentService = Effect.gen(function* () {
           .getProjectShellById(projectId)
           .pipe(Effect.mapError(toServiceError("Failed to load project.")));
         if (Option.isNone(existingProject)) {
+          const { workspaceRoot, title } = yield* reserveHubSlot(requestId, projectId, spec.name);
+          // An internal dispatch skips the client normalizer that creates the
+          // folder, and the coordinator cannot start in a missing directory.
+          yield* prepareGroupWorkspaceRoot(workspaceRoot).pipe(
+            Effect.provide(NodeServices.layer),
+            Effect.mapError(toServiceError("Failed to create the hub workspace.")),
+          );
           yield* orchestrationEngine
             .dispatch({
               type: "project.create",
               commandId: CommandId.makeUnsafe(`hub-create:${requestId}:project`),
               projectId,
               kind: "group",
-              title: spec.name,
-              workspaceRoot: path.join(
-                serverConfig.groupsWorkspaceRoot,
-                slugifyGroupTitle(spec.name),
-              ),
+              title,
+              workspaceRoot,
               createWorkspaceRootIfMissing: true,
               createdAt: startedAt,
             })
@@ -4017,8 +4252,7 @@ export const makeProjectAgentService = Effect.gen(function* () {
             requestId: `${requestId}:link:${linkedProjectId}`,
             projectId,
             linkedProjectId,
-            actorKind: "user",
-            actorThreadId: null,
+            ...createActor,
           });
         }
 
@@ -4087,6 +4321,18 @@ export const makeProjectAgentService = Effect.gen(function* () {
         if (input.kind === "move") {
           const moveError = proposedMoveError(input.move, principal);
           if (moveError !== null) return yield* Effect.fail(moveError);
+          // Refuse a move the owner could never apply: a started item stays put.
+          if (input.move.kind === "work-item" && Option.isSome(hubWorkRepository)) {
+            const record = yield* hubWorkRepository.value
+              .get(input.move.workItemId)
+              .pipe(Effect.mapError(toServiceError("Failed to load hub work.")));
+            // An item of another hub stays opaque here; the apply step reports it.
+            const refusal =
+              record === null || record.projectId !== input.move.fromProjectId
+                ? null
+                : hubWorkMoveRefusal(record);
+            if (refusal !== null) return yield* Effect.fail(fail(refusal, "conflict"));
+          }
         } else {
           const valuesError = proposedValuesError(
             input.kind === "create" ? input.spec : input.patch,
@@ -4226,6 +4472,8 @@ export const makeProjectAgentService = Effect.gen(function* () {
           }
         }
         // Deterministic ids, so a replay re-surfaces the row without duplicating it.
+        // Only the first post is strict: a replay already has its row, and a row
+        // stored with other content (pre-fix timestamps) must not fail the replay.
         if (proposal.state === "pending") {
           yield* postProposalRow(
             proposal,
@@ -4237,11 +4485,205 @@ export const makeProjectAgentService = Effect.gen(function* () {
                   ? "Move queued hub work to another hub"
                   : "Move a thread to another hub"
                 : `Change hub: ${pendingKeys.join(", ")}`,
-            true,
+            created,
           );
         }
         return { appliedFields: directKeys, proposal };
       }),
+
+    applyHubChange: (input, principal) =>
+      Effect.gen(function* () {
+        const units =
+          input.kind === "create"
+            ? [{ key: "create" as const, change: { kind: "create" as const } }]
+            : hubPatchChanges(input.patch);
+        if (units.length === 0) {
+          return yield* Effect.fail(fail("The hub change is empty.", "invalid"));
+        }
+        if (
+          units.some(
+            (unit) => classifyDirectHubChange({ principal, change: unit.change }) === "forbidden",
+          )
+        ) {
+          return yield* Effect.fail(
+            fail("Only a hub coordinator or the owner can change hubs directly.", "forbidden"),
+          );
+        }
+        const valuesError = proposedValuesError(
+          input.kind === "create" ? input.spec : input.patch,
+          serverConfig.groupsWorkspaceRoot,
+        );
+        if (valuesError !== null) return yield* Effect.fail(fail(valuesError, "invalid"));
+        const bot = input.origin?.kind === "bot" ? input.origin : null;
+        const botWriter: ExternalBotWriter | null =
+          bot === null ? null : { kind: "external-bot", label: bot.label };
+        // An agent author (coordinator or bound bot) never acts with the
+        // owner's scope: its own ceilings bound the change and its goal and
+        // instructions stay agent-labeled.
+        const isAgent = principal.kind === "coordinator" || bot !== null;
+        const actor: HubActivityActor =
+          bot !== null
+            ? { actorKind: "system", actorThreadId: null }
+            : principal.kind === "coordinator"
+              ? { actorKind: "coordinator", actorThreadId: principal.threadId }
+              : USER_ACTIVITY_ACTOR;
+        const authorKey =
+          bot !== null
+            ? `bot:${bot.label}`
+            : principal.kind === "user"
+              ? "user"
+              : principal.threadId;
+        const requestKey = `${authorKey}:${input.requestId}`;
+        const author =
+          bot !== null
+            ? `bot "${bot.label}" through Synara's MCP server`
+            : principal.kind === "coordinator"
+              ? `the coordinator of hub ${principal.projectId} (thread ${principal.threadId})`
+              : "the owner";
+        const auditRequestId = `hub-apply:${requestKey}:audit`;
+        const targetForReplay =
+          input.kind === "update"
+            ? input.projectId
+            : hubProjectIdForRequest(`hub-apply:${requestKey}`);
+        const alreadyAudited =
+          (yield* replayReceipt(auditRequestId, targetForReplay, () => true)) !== null;
+
+        const agentText: { goal?: string; instructions?: string } = {};
+        if (isAgent && !alreadyAudited) {
+          const scope: AgentHubChangeScope =
+            bot !== null
+              ? {
+                  runtimeCeiling: bot.runtimeCeiling,
+                  environmentCeiling: bot.environmentCeiling,
+                  allowedProjectIds: new Set(bot.allowedProjectIds),
+                }
+              : yield* coordinatorHubChangeScope(principal);
+          const workerDefaults =
+            input.kind === "create" ? input.spec.workerDefaults : input.patch.workerDefaults;
+          const linkedProjectIds =
+            input.kind === "create" ? input.spec.linkedProjectIds : input.patch.linkedProjectIds;
+          const pickupThreadId = input.kind === "create" ? input.spec.pickupThreadId : undefined;
+          const pickupThreadProjectId =
+            pickupThreadId === undefined
+              ? undefined
+              : Option.match(
+                  yield* snapshotQuery
+                    .getThreadShellById(pickupThreadId)
+                    .pipe(Effect.mapError(toServiceError("Failed to load the thread to pick up."))),
+                  {
+                    onNone: () => ProjectId.makeUnsafe(`missing:${pickupThreadId}`),
+                    onSome: (shell) => shell.projectId,
+                  },
+                );
+          const scopeError = agentHubChangeScopeError({
+            scope,
+            workerDefaults,
+            linkedProjectIds,
+            pickupThreadProjectId,
+          });
+          if (scopeError !== null) return yield* Effect.fail(fail(scopeError, "forbidden"));
+          if (input.kind === "create") {
+            yield* assertAgentHubCreateQuota({ principal, bot, requestKey });
+          }
+          const source = input.kind === "create" ? input.spec : input.patch;
+          if (source.goal !== undefined) agentText.goal = source.goal;
+          if (source.instructions !== undefined) agentText.instructions = source.instructions;
+        }
+
+        let projectId: ProjectId;
+        let revision: number;
+        if (input.kind === "create") {
+          // createHubFromSpec is the owner's path; the checks above are the
+          // gate, and an agent's goal and instructions are held back from it.
+          const spec: HubSpec = isAgent
+            ? (({ goal: _goal, instructions: _instructions, ...rest }) => rest)(input.spec)
+            : input.spec;
+          // A bot never runs as the owner: its writer passes only the hub-config gates.
+          const overview = yield* impl.createHubFromSpec(
+            spec,
+            { requestId: `hub-apply:${requestKey}` },
+            botWriter ?? { kind: "user" },
+          );
+          projectId = overview.projectId;
+          revision = overview.config?.revision ?? 0;
+        } else {
+          projectId = input.projectId;
+          const patch: HubConfigPatch = isAgent
+            ? (({ goal: _goal, instructions: _instructions, ...rest }) => rest)(input.patch)
+            : input.patch;
+          if (hubPatchChanges(patch).length > 0) {
+            revision = yield* applyHubPatch(
+              input.projectId,
+              patch,
+              `hub-apply:${requestKey}`,
+              actor,
+              botWriter ?? { kind: "user" },
+            );
+          } else {
+            const config = yield* requireConfig(input.projectId);
+            if (!alreadyAudited && config.revision !== patch.expectedRevision) {
+              return yield* Effect.fail(
+                fail("Hub settings changed. Reload the hub config and retry.", "conflict"),
+              );
+            }
+            revision = config.revision;
+          }
+        }
+        const appliedFields = units.map((unit) => unit.key);
+        // Audit once per request, in the changed hub and in the author's hub.
+        const audited = yield* replayReceipt(auditRequestId, projectId, () => true);
+        if (audited === null) {
+          const createdAt = isoNow();
+          for (const field of ["goal", "instructions"] as const) {
+            const text = agentText[field];
+            if (text === undefined) continue;
+            yield* upsertSystemDocument({
+              projectId,
+              logicalPath: AGENT_SET_HUB_DOCUMENTS[field],
+              content: agentSetHubDocument({ field, author, text, at: createdAt }),
+              authorThreadId: actor.actorThreadId,
+            });
+          }
+          const agentTextNote =
+            Object.keys(agentText).length > 0
+              ? ` ${Object.keys(agentText).join(" and ")} saved as agent-set context, not as the owner's.`
+              : "";
+          const summary =
+            input.kind === "create"
+              ? `Hub "${input.spec.name}" (${projectId}) created directly by ${author}.${agentTextNote}`
+              : `Hub ${projectId} changed directly by ${author}: ${appliedFields.join(", ")}.${agentTextNote}`;
+          for (const auditProjectId of new Set([projectId, principalProjectId(principal)])) {
+            if (auditProjectId === null) continue;
+            yield* appendActivity({
+              projectId: auditProjectId,
+              kind: "config-updated",
+              actorKind: actor.actorKind,
+              actorThreadId: actor.actorThreadId,
+              goalId: null,
+              taskId: null,
+              source: null,
+              summary,
+              createdAt,
+            }).pipe(Effect.catch(() => Effect.void));
+          }
+          yield* storeReceipt(auditRequestId, projectId, "applyHubChange:audit", true);
+        }
+        return {
+          projectId,
+          appliedFields,
+          revision,
+          ...(Object.keys(agentText).length > 0
+            ? {
+                agentSetDocuments: Object.keys(agentText).map(
+                  (field) => AGENT_SET_HUB_DOCUMENTS[field as keyof typeof AGENT_SET_HUB_DOCUMENTS],
+                ),
+              }
+            : {}),
+        };
+      }),
+
+    sendToCoordinator: coordinatorMessaging.sendToCoordinator,
+    readCoordinator: coordinatorMessaging.readCoordinator,
 
     resolveHubProposal: (input, principal) =>
       Effect.gen(function* () {
@@ -4311,7 +4753,11 @@ export const makeProjectAgentService = Effect.gen(function* () {
               yield* mark(
                 "applied",
                 "failed",
-                error instanceof ProjectAgentServiceError && error.code === "conflict"
+                // Only a patch conflicts on the hub revision; a move or create
+                // conflict carries its own reason (e.g. the item already runs).
+                proposal.kind === "update" &&
+                  error instanceof ProjectAgentServiceError &&
+                  error.code === "conflict"
                   ? HUB_CHANGED_MESSAGE
                   : error instanceof Error
                     ? error.message
@@ -6281,6 +6727,19 @@ export const makeProjectAgentService = Effect.gen(function* () {
                 })
                 .pipe(Effect.catch(() => Effect.succeed([])))
             : [];
+        // Goal and instructions an agent set directly: shown as another
+        // agent's context, never under the owner's instructions.
+        const agentSetDocuments = yield* repository
+          .readDocumentRevisions({
+            projectId: principal.projectId,
+            logicalPaths: [AGENT_SET_HUB_DOCUMENTS.goal, AGENT_SET_HUB_DOCUMENTS.instructions],
+          })
+          .pipe(Effect.catch(() => Effect.succeed([])));
+        const agentSetText = agentSetDocuments
+          .toSorted((left, right) => left.logicalPath.localeCompare(right.logicalPath))
+          .map((document) => document.content.trim())
+          .filter((content) => content.length > 0)
+          .join("\n\n");
         const memoryByPath = new Map(
           memoryDocuments.map((document) => [document.logicalPath, document.content] as const),
         );
@@ -6341,6 +6800,9 @@ export const makeProjectAgentService = Effect.gen(function* () {
             : []),
           ...(groupGoal
             ? [{ label: sectionLabel("Objective", "user-instructions"), text: groupGoal }]
+            : []),
+          ...(agentSetText
+            ? [{ label: sectionLabel("Set by an agent", "agent-report"), text: agentSetText }]
             : []),
           // An active goal restating the group objective is shown once, as
           // Objective — not under both labels.

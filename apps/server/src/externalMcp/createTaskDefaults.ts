@@ -64,6 +64,33 @@ const RUNTIME_RANK: Record<RuntimeMode, number> = {
 const ENVIRONMENT_RANK: Record<Environment, number> = { worktree: 0, local: 1 };
 
 /**
+ * Why `binding` refuses this environment or runtime mode, or null when both are within its
+ * ceilings. Unset values count as the gateway defaults (worktree, approval-required).
+ */
+export function bindingCeilingError(
+  binding: Pick<ExternalMcpBotBinding, "envCeiling" | "runtimeCeiling">,
+  request: {
+    readonly environment?: Environment | undefined;
+    readonly runtimeMode?: RuntimeMode | undefined;
+  },
+): GatewayToolError | null {
+  const { environment, runtimeMode } = request;
+  if (ENVIRONMENT_RANK[environment ?? "worktree"] > ENVIRONMENT_RANK[binding.envCeiling]) {
+    return new GatewayToolError(
+      "runtime_denied",
+      `Environment "${environment}" is above this bot binding's ceiling "${binding.envCeiling}".`,
+    );
+  }
+  if (RUNTIME_RANK[runtimeMode ?? "approval-required"] > RUNTIME_RANK[binding.runtimeCeiling]) {
+    return new GatewayToolError(
+      "runtime_denied",
+      `Runtime mode "${runtimeMode}" is above this bot binding's ceiling "${binding.runtimeCeiling}".`,
+    );
+  }
+  return null;
+}
+
+/**
  * BOT-98 steps 2-3. Model, provider and options come from input > binding.defaults > the
  * project's defaultModelSelection; a source only counts when its provider matches the one
  * already chosen. environment/runtimeMode come from input > binding.defaults and stay within the
@@ -122,18 +149,8 @@ export function resolveExternalCreateTask(input: {
   const environment = request.environment ?? defaults?.environment;
   const runtimeMode = request.runtimeMode ?? defaults?.runtimeMode;
   if (binding !== null) {
-    if (ENVIRONMENT_RANK[environment ?? "worktree"] > ENVIRONMENT_RANK[binding.envCeiling]) {
-      throw new GatewayToolError(
-        "runtime_denied",
-        `Environment "${environment}" is above this bot binding's ceiling "${binding.envCeiling}".`,
-      );
-    }
-    if (RUNTIME_RANK[runtimeMode ?? "approval-required"] > RUNTIME_RANK[binding.runtimeCeiling]) {
-      throw new GatewayToolError(
-        "runtime_denied",
-        `Runtime mode "${runtimeMode}" is above this bot binding's ceiling "${binding.runtimeCeiling}".`,
-      );
-    }
+    const ceilingError = bindingCeilingError(binding, { environment, runtimeMode });
+    if (ceilingError !== null) throw ceilingError;
   }
   return {
     projectId: input.projectId,

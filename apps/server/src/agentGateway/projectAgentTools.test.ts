@@ -59,7 +59,7 @@ describe("project agent tool surface", () => {
       expect(tool?.requiredCapability).toBe(capability);
       expect(tool?.requiresActiveTurn).toBe(activeTurn);
     }
-    expect(tools.length).toBe(16);
+    expect(tools.length).toBe(20);
   });
 
   it("declares the documented inputs for each new tool", () => {
@@ -449,5 +449,108 @@ describe("synara_hub_propose_update", () => {
     );
     expect(calls[0]?.remoteCaller).toBe(true);
     expect(JSON.stringify(result)).toContain("hub-proposal-1");
+  });
+});
+
+describe("hub messaging and direct hub tools", () => {
+  it("routes send/read with the caller as sender and marks peers as remote", async () => {
+    const sends: unknown[] = [];
+    const reads: unknown[] = [];
+    const service = {
+      ...stubService,
+      resolvePrincipalForThread: () =>
+        Effect.succeed({
+          kind: "worker",
+          threadId: ThreadId.makeUnsafe("thread-1"),
+          projectId: ProjectId.makeUnsafe("hub-1"),
+          taskId: null,
+        }),
+      sendToCoordinator: (input: unknown) => {
+        sends.push(input);
+        return Effect.succeed({ messageId: "m" });
+      },
+      readCoordinator: (input: unknown) => {
+        reads.push(input);
+        return Effect.succeed({ state: "idle" });
+      },
+    } as unknown as ProjectAgentServiceShape;
+    const entries = new Map(
+      makeProjectAgentTools({ projectAgent: service }).map((tool) => [tool.definition.name, tool]),
+    );
+    const send = entries.get("synara_hub_send_message")!;
+    const read = entries.get("synara_hub_read_coordinator")!;
+    expect(send.requiredCapability).toBe("thread:write");
+    expect(send.requiresActiveTurn).toBe(true);
+    expect(read.requiredCapability).toBe("thread:read");
+    const local = { callerThreadId: "thread-1" } as unknown as ToolContext;
+    const remote = { callerThreadId: "thread-1", remoteCaller: {} } as unknown as ToolContext;
+    await Effect.runPromise(send.handler({ projectId: "hub-1", text: "hi" }, local));
+    await Effect.runPromise(
+      send.handler({ projectId: "hub-1", text: "hi", mode: "steer", idempotencyKey: "k" }, remote),
+    );
+    const invalid = await Effect.runPromise(
+      send.handler({ projectId: "hub-1", text: "hi", mode: "now" }, local),
+    );
+    expect(JSON.stringify(invalid)).toContain("Invalid tool input");
+    expect(sends).toEqual([
+      expect.objectContaining({ mode: "queue", sender: { kind: "agent" } }),
+      expect.objectContaining({
+        mode: "steer",
+        idempotencyKey: "k",
+        sender: { kind: "remote-agent" },
+      }),
+    ]);
+    await Effect.runPromise(read.handler({ projectId: "hub-1", limit: 3 }, local));
+    expect(reads).toEqual([expect.objectContaining({ projectId: "hub-1", limit: 3 })]);
+  });
+
+  it("applies synara_hub_create and synara_hub_update through applyHubChange", async () => {
+    const calls: Array<{ kind: string }> = [];
+    const service = {
+      ...stubService,
+      applyHubChange: (input: { kind: string }) => {
+        calls.push(input);
+        return Effect.succeed({ projectId: "hub-1", appliedFields: ["goal"], revision: 2 });
+      },
+    } as unknown as ProjectAgentServiceShape;
+    const entries = new Map(
+      makeProjectAgentTools({ projectAgent: service }).map((tool) => [tool.definition.name, tool]),
+    );
+    const context = { callerThreadId: "thread-1" } as unknown as ToolContext;
+    await Effect.runPromise(
+      entries
+        .get("synara_hub_update")!
+        .handler({ requestId: "r", projectId: "hub-1", expectedRevision: 1, goal: "g" }, context),
+    );
+    const withDelete = await Effect.runPromise(
+      entries
+        .get("synara_hub_update")!
+        .handler(
+          { requestId: "r", projectId: "hub-1", expectedRevision: 1, delete: true },
+          context,
+        ),
+    );
+    expect(JSON.stringify(withDelete)).toContain("Invalid tool input");
+    await Effect.runPromise(
+      entries.get("synara_hub_create")!.handler(
+        {
+          requestId: "c",
+          spec: {
+            name: "Hub",
+            coordinatorTarget: { provider: "codex", instanceId: "codex", model: "gpt-5" },
+          },
+        },
+        context,
+      ),
+    );
+    expect(calls).toEqual([
+      {
+        kind: "update",
+        requestId: "r",
+        projectId: "hub-1",
+        patch: { goal: "g", expectedRevision: 1 },
+      },
+      expect.objectContaining({ kind: "create", requestId: "c" }),
+    ]);
   });
 });

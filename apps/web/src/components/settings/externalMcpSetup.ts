@@ -219,6 +219,11 @@ export function describeExternalMcpPermissions(
   if (capabilities.includes("decisions:use")) {
     descriptions.push(translate("settings:externalPermission_decisions"));
   }
+  if (capabilities.includes("hubs:write")) {
+    descriptions.push(translate("settings:externalPermission_manageHubs"));
+  } else if (capabilities.includes("hubs:read")) {
+    descriptions.push(translate("settings:externalPermission_readHubs"));
+  }
   if (capabilities.includes("runtime:local")) {
     descriptions.push(translate("settings:externalPermission_local"));
   }

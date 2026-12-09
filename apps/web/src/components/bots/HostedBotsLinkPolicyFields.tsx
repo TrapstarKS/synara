@@ -44,6 +44,7 @@ const GRANT_LABEL_KEYS = {
   automations: "bots:hostedProjectLinkGrant_automations",
   memory: "bots:hostedProjectLinkGrant_memory",
   decisions: "bots:hostedProjectLinkGrant_decisions",
+  hubs: "bots:hostedProjectLinkGrant_hubs",
 } as const;
 
 const DOC_PATH_ISSUE_KEYS = {

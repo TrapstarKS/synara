@@ -18,6 +18,30 @@ function isHuman(message: OrchestrationMessage): boolean {
   );
 }
 
+const MAX_SOURCE_MESSAGES = 16;
+
+/**
+ * The message that opened the turn plus the owner's messages steered into it
+ * (`startsNewTurn: false`), in thread order. The turn row only records the
+ * opening message, so without the steers a coordinator acting on the owner's
+ * latest words would hand the worker the earlier request instead. Stops at the
+ * next message that opens a turn; agent or automation steers are skipped.
+ */
+function withSteeredHumanMessages(
+  messages: readonly OrchestrationMessage[],
+  pendingMessageId: string | null,
+): Array<OrchestrationMessage | undefined> {
+  const start = messages.findIndex((message) => message.id === pendingMessageId);
+  if (start === -1) return [undefined];
+  const steers: OrchestrationMessage[] = [];
+  for (const message of messages.slice(start + 1)) {
+    if (message.role !== "user") continue;
+    if (message.startsNewTurn !== false) break;
+    if (isHuman(message)) steers.push(message);
+  }
+  return [messages[start], ...steers.slice(-(MAX_SOURCE_MESSAGES - 1))];
+}
+
 /** Resolve provenance from durable human messages, never from model-supplied text. */
 export function resolveHubWorkSource(input: {
   readonly snapshotQuery: Pick<ProjectionSnapshotQueryShape, "getThreadDetailById">;
@@ -34,7 +58,10 @@ export function resolveHubWorkSource(input: {
       return yield* Effect.fail(new ToolInputError("Source thread was not found."));
     const messages = detail.value.messages;
     const ids = input.contextMessageIds;
-    if (ids && (ids.length === 0 || new Set(ids).size !== ids.length || ids.length > 16)) {
+    if (
+      ids &&
+      (ids.length === 0 || new Set(ids).size !== ids.length || ids.length > MAX_SOURCE_MESSAGES)
+    ) {
       return yield* Effect.fail(
         new ToolInputError("contextMessageIds must contain 1–16 distinct human message IDs."),
       );
@@ -61,7 +88,7 @@ export function resolveHubWorkSource(input: {
     const selected = ids
       ? ids.map((id) => messages.find((message) => message.id === id))
       : input.projectionTurns
-        ? [messages.find((message) => message.id === pendingMessageId)]
+        ? withSteeredHumanMessages(messages, pendingMessageId)
         : [
             messages.findLast(
               (message) =>
