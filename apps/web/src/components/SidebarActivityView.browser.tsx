@@ -28,6 +28,7 @@ import {
   type ThreadStatusPill,
 } from "./Sidebar.logic";
 import { DEFAULT_PROJECT_ICON, type ProjectAppearance } from "../lib/projectAppearance";
+import type { PeerConnectionState } from "../lib/peers/peerConnectionState";
 import { SidebarActivityView } from "./SidebarActivityView";
 import type { ActivityGroupMode, ActivityScopeSelection } from "./SidebarActivityView.logic";
 import type { WorkspaceNavigation, WorkspaceSidebarActions } from "../lib/hosts/workspaceFrame";
@@ -151,6 +152,8 @@ function renderActivity(input: {
     ThreadId,
     {
       hostName: string;
+      computerKey?: string;
+      connectionState?: PeerConnectionState;
       onOpen: () => void;
       status: ThreadStatusPill | null;
       entry?: WorkspaceThreadEntry;
@@ -1296,6 +1299,69 @@ describe("SidebarActivityView", () => {
     await toggle.click();
     expect(toggle.element().getAttribute("aria-expanded")).toBe("false");
     expect(localStorage.getItem("synara:activity-sections:v1")).toContain('"computer:local":false');
+    await mounted.unmount();
+  });
+
+  it("badges a paired computer's approval and question rows and shows its group offline", async () => {
+    const local = makeThread(80);
+    const approval = makeThread(81, {
+      id: ThreadId.makeUnsafe('peer:["env-peer-a","thread-81"]'),
+      hasPendingApprovals: true,
+    });
+    const question = makeThread(82, {
+      id: ThreadId.makeUnsafe('peer:["env-peer-a","thread-82"]'),
+      hasPendingUserInput: true,
+    });
+    const online = makeThread(83, { id: ThreadId.makeUnsafe('peer:["env-peer-b","thread-83"]') });
+    const peerRow = (
+      thread: SidebarThreadSummary,
+      hostName: string,
+      environmentId: string,
+      connectionState: PeerConnectionState,
+    ) =>
+      [
+        thread.id,
+        {
+          hostName,
+          computerKey: `peer:${environmentId}`,
+          connectionState,
+          onOpen: () => {},
+          status: realThreadStatus(thread),
+        },
+      ] as const;
+    const mounted = await render(
+      renderActivity({
+        threads: [local, approval, question, online],
+        resolveThreadStatus: realThreadStatus,
+        externalRows: new Map([
+          peerRow(approval, "Studio Mac", "env-peer-a", "offline"),
+          peerRow(question, "Studio Mac", "env-peer-a", "offline"),
+          peerRow(online, "Laptop", "env-peer-b", "online"),
+        ]),
+      }),
+    );
+
+    // The remote rows wear the same pills as local ones, kept while their computer is away.
+    const approvalRow = page.getByTestId(`activity-thread-${approval.id}`).element();
+    expect(
+      approvalRow.parentElement!.querySelector('[role="img"][aria-label="Pending approval"]'),
+    ).not.toBeNull();
+    const questionRow = page.getByTestId(`activity-thread-${question.id}`).element();
+    expect(
+      questionRow.parentElement!.querySelector('[role="img"][aria-label="Awaiting Input"]'),
+    ).not.toBeNull();
+
+    await page.getByRole("button", { name: "Activity options", exact: true }).click();
+    await page.getByRole("menuitemradio", { name: "Computer" }).click();
+    await userEvent.keyboard("{Escape}");
+    const states = [
+      ...document.querySelectorAll<HTMLElement>('[data-slot="section-connection-state"]'),
+    ];
+    // Only the offline peer's group says so; online peers and this computer stay quiet.
+    expect(states.map((state) => [state.dataset.state, state.textContent])).toEqual([
+      ["offline", "Offline"],
+    ]);
+    expect(states[0]!.closest('[data-slot="section-toggle"]')?.textContent).toContain("Studio Mac");
     await mounted.unmount();
   });
 

@@ -1,5 +1,7 @@
 import type { LegendListRef } from "@legendapp/list/react";
 
+import type { ThreadRef } from "../../storeState";
+
 export type TranscriptScrollTarget = Pick<LegendListRef, "scrollToEnd">;
 export type TranscriptScrollCancellationTarget = Pick<
   LegendListRef,
@@ -72,4 +74,15 @@ export async function scrollTranscriptToSettledEnd(input: {
   input.beforeFinalScroll?.();
   await input.target.scrollToEnd({ animated: false });
   return input.isCurrent();
+}
+
+/**
+ * Identifies whose scroll state a transcript holds. Thread ids from different
+ * computers can collide, so follow, detach and pending-send ownership are keyed
+ * by the thread's environment too: switching between a local thread and a
+ * remote one never inherits the other's scroll. A missing environment is local.
+ */
+export function transcriptScrollKey(ref: ThreadRef | null): string | null {
+  if (ref === null) return null;
+  return JSON.stringify([ref.environmentId ?? null, ref.threadId]);
 }

@@ -46,3 +46,8 @@ export async function fetchRemoteComputers(signal?: AbortSignal): Promise<Remote
 export function remoteComputerUrl(computerId: string): string {
   return `/mobile/host/${encodeURIComponent(computerId)}?to=/`;
 }
+
+/** Leaves the proxied page for another computer's page on the same hub. */
+export function openRemoteComputer(computerId: string): void {
+  window.location.assign(remoteComputerUrl(computerId));
+}

@@ -240,6 +240,7 @@ import { OpenInEditorInput } from "./editor";
 import {
   ServerConfigUpdatedPayload,
   ServerEditKeybindingsInput,
+  ServerReadAttachmentInput,
   ServerReadThreadDiagnosticsInput,
   ServerGenerateAutomationIntentInput,
   ServerGenerateComposerPredictionInput,
@@ -356,6 +357,13 @@ export const PeerSummary = Schema.Struct({
   environmentId: Schema.NullOr(EnvironmentId),
   state: PeerState,
   lastSeenAt: Schema.NullOr(IsoDateTime),
+  /**
+   * "Agents may work here" (#121, DEV-75): this computer's agents may run tools on the
+   * peer. Off by default; absent means off.
+   */
+  agentsAllowed: Schema.optional(Schema.Boolean),
+  /** The owner opted this computer into the hub fallback when its tailnet fails (DEV-35). */
+  hubBridge: Schema.optional(Schema.Boolean),
 });
 export type PeerSummary = typeof PeerSummary.Type;
 
@@ -363,6 +371,8 @@ export const PeersListResult = Schema.Struct({
   peers: Schema.Array(PeerSummary),
   /** Set when the list is empty because the companion could not be reached. */
   unavailableReason: Schema.optional(Schema.Literal("companion-unavailable")),
+  /** This computer has a configured hub, so a computer can opt into the hub bridge. */
+  hubBridgeAvailable: Schema.optional(Schema.Boolean),
 });
 export type PeersListResult = typeof PeersListResult.Type;
 
@@ -381,6 +391,77 @@ export type PeersAddInput = typeof PeersAddInput.Type;
 
 export const PeersRemoveInput = Schema.Struct({ peerId: PeerId });
 export type PeersRemoveInput = typeof PeersRemoveInput.Type;
+
+/** Same limit as the companion's `/peers/rename` route. */
+export const PEER_NAME_MAX_LENGTH = 40;
+
+/** Renames a peer's local label; identity stays on `peerId` and `environmentId`. */
+export const PeersRenameInput = Schema.Struct({
+  peerId: PeerId,
+  name: boundedTrimmedNonEmptyString(PEER_NAME_MAX_LENGTH),
+});
+export type PeersRenameInput = typeof PeersRenameInput.Type;
+/**
+ * A tailnet computer asking to pair with this one (DEV-04). It holds no
+ * credential: the owner accepts or declines it here (D2).
+ */
+export const PeerPairingRequest = Schema.Struct({
+  id: PeerId,
+  name: boundedTrimmedNonEmptyString(ACCOUNT_NAME_MAX_LENGTH),
+  /** Host of the requesting computer, so the owner can tell who is asking. */
+  host: boundedTrimmedNonEmptyString(256),
+  requestedAt: IsoDateTime,
+  expiresAt: IsoDateTime,
+  /** Accepted and waiting for the computer to collect its credentials. */
+  accepted: Schema.Boolean,
+});
+export type PeerPairingRequest = typeof PeerPairingRequest.Type;
+
+export const PeersListRequestsResult = Schema.Struct({
+  requests: Schema.Array(PeerPairingRequest),
+  /** Set when the list is empty because the companion could not be reached. */
+  unavailableReason: Schema.optional(Schema.Literal("companion-unavailable")),
+});
+export type PeersListRequestsResult = typeof PeersListRequestsResult.Type;
+
+export const PeersDecideRequestInput = Schema.Struct({ requestId: PeerId });
+export type PeersDecideRequestInput = typeof PeersDecideRequestInput.Type;
+/** "May update this computer" (UPD-05, D-110): 30 days, granted only on the target. */
+export const PeerMaintenanceGrant = Schema.Struct({
+  grantedAt: IsoDateTime,
+  expiresAt: IsoDateTime,
+  grantedBy: Schema.Literals(["local", "owner-device"]),
+});
+export type PeerMaintenanceGrant = typeof PeerMaintenanceGrant.Type;
+
+/** A computer holding a bridge session into this one, with its live grant (expired reads as null). */
+export const PeerMaintenanceAccess = Schema.Struct({
+  sessionId: PeerId,
+  name: boundedTrimmedNonEmptyString(ACCOUNT_NAME_MAX_LENGTH),
+  grant: Schema.NullOr(PeerMaintenanceGrant),
+});
+export type PeerMaintenanceAccess = typeof PeerMaintenanceAccess.Type;
+
+export const PeersMaintenanceListResult = Schema.Struct({
+  computers: Schema.Array(PeerMaintenanceAccess),
+  unavailableReason: Schema.optional(Schema.Literal("companion-unavailable")),
+});
+export type PeersMaintenanceListResult = typeof PeersMaintenanceListResult.Type;
+
+export const PeersSetMaintenanceGrantInput = Schema.Struct({
+  sessionId: PeerId,
+  granted: Schema.Boolean,
+});
+export type PeersSetMaintenanceGrantInput = typeof PeersSetMaintenanceGrantInput.Type;
+/** Turns a peer's "agents may work here" permission on or off; off takes effect on the next tool call. */
+export const PeersSetAgentsAllowedInput = Schema.Struct({
+  peerId: PeerId,
+  allowed: Schema.Boolean,
+});
+export type PeersSetAgentsAllowedInput = typeof PeersSetAgentsAllowedInput.Type;
+/** Owner-only opt-in to reach a computer through this computer's hub (DEV-35). */
+export const PeersSetHubBridgeInput = Schema.Struct({ peerId: PeerId, enabled: Schema.Boolean });
+export type PeersSetHubBridgeInput = typeof PeersSetHubBridgeInput.Type;
 
 // ── Peer Session Scope ───────────────────────────────────────────────
 
@@ -485,6 +566,7 @@ export const WS_METHODS = {
   serverGetRuntimeStatus: "server.getRuntimeStatus",
   serverGetConfig: "server.getConfig",
   serverGetEnvironment: "server.getEnvironment",
+  serverReadAttachment: "server.readAttachment",
   serverDesktopUpdateStatus: "server.desktopUpdateStatus",
   serverDesktopUpdate: "server.desktopUpdate",
   serverGetMaintenanceInventory: "server.getMaintenanceInventory",
@@ -603,6 +685,14 @@ export const WS_METHODS = {
   peersList: "peers.list",
   peersAdd: "peers.add",
   peersRemove: "peers.remove",
+  peersRename: "peers.rename",
+  peersListRequests: "peers.listRequests",
+  peersAcceptRequest: "peers.acceptRequest",
+  peersDeclineRequest: "peers.declineRequest",
+  peersMaintenanceList: "peers.maintenanceList",
+  peersSetMaintenanceGrant: "peers.setMaintenanceGrant",
+  peersSetAgentsAllowed: "peers.setAgentsAllowed",
+  peersSetHubBridge: "peers.setHubBridge",
 
   // Automation methods
   automationList: "automation.list",
@@ -875,6 +965,7 @@ const WebSocketRequestBody = Schema.Union([
   tagRequestBody(WS_METHODS.serverGetRuntimeStatus, Schema.Struct({})),
   tagRequestBody(WS_METHODS.serverGetConfig, Schema.Struct({})),
   tagRequestBody(WS_METHODS.serverGetEnvironment, Schema.Struct({})),
+  tagRequestBody(WS_METHODS.serverReadAttachment, ServerReadAttachmentInput),
   tagRequestBody(WS_METHODS.serverDesktopUpdateStatus, Schema.Struct({})),
   tagRequestBody(WS_METHODS.serverDesktopUpdate, ServerDesktopUpdateInput),
   tagRequestBody(WS_METHODS.serverGetMaintenanceInventory, Schema.Struct({})),

@@ -10,7 +10,12 @@ import * as OS from "node:os";
 import * as Path from "node:path";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { AuthSessionId, WS_METHODS } from "@synara/contracts";
+import {
+  AuthSessionId,
+  WS_BOOTSTRAP_METHOD,
+  WS_METHODS,
+  WS_TURN_DISPATCH_SETTLEMENT_CAPABILITY,
+} from "@synara/contracts";
 import { Effect, Exit, Layer, Scope } from "effect";
 import { HttpRouter } from "effect/unstable/http";
 import { afterEach, describe, expect, it } from "vitest";
@@ -29,7 +34,10 @@ import { MAINTENANCE_BRIDGE_ALLOWLIST } from "./maintenanceAudit";
 import { makeBoundedNodeHttpServer } from "./nodeHttpServer";
 import {
   bindPeerIdentityInCompanion,
+  decodePeerAttachmentImage,
+  peerAttachmentIdParam,
   MOBILE_BRIDGE_SECRET_HEADER,
+  peerBridgeLinkUrl,
   makePeerBridgeRouteLayer,
   type PeerBridgeTarget,
   type PeerIdentityResult,
@@ -54,6 +62,8 @@ interface FakeBridge {
   readonly links: WebSocket[];
   /** Every `server.getEnvironment` request the remote received. */
   readonly probes: Array<Record<string, unknown>>;
+  /** Every `server.readAttachment` request the remote received. */
+  readonly attachmentReads: Array<Record<string, unknown>>;
 }
 
 /** A remote Synara's descriptor, as `server.getEnvironment` encodes it. */
@@ -67,6 +77,20 @@ const remoteDescriptor = (overrides: Record<string, unknown> = {}) => ({
   ...overrides,
 });
 
+/** The remote's negotiation answer, as its bootstrap socket encodes it. */
+const remoteNegotiation = {
+  protocolEpoch: 1,
+  negotiatedRevision: 3,
+  serverBuild: "0.0.0",
+  serverInstanceId: "remote-instance",
+  capabilities: ["rpc.typed-errors", WS_TURN_DISPATCH_SETTLEMENT_CAPABILITY],
+};
+
+/** The renderer's HTTP negotiation query, as `makeNegotiateHttpUrl` builds it. */
+const NEGOTIATE_QUERY =
+  "x-synara-client-build=0.0.0&x-synara-protocol-epoch=1&x-synara-protocol-min-revision=1" +
+  "&x-synara-protocol-max-revision=3&x-synara-required-capability=rpc.typed-errors";
+
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).toReversed()) await cleanup();
@@ -77,17 +101,24 @@ afterEach(async () => {
  * with the remote Synara behind it answering `server.getEnvironment` with `descriptor`
  * (`null` stays silent).
  */
-async function startFakeBridge(descriptor: unknown = remoteDescriptor()): Promise<FakeBridge> {
+async function startFakeBridge(
+  descriptor: unknown = remoteDescriptor(),
+  negotiation: unknown = { _tag: "Success", value: remoteNegotiation },
+  attachment: unknown = null,
+): Promise<FakeBridge> {
   const upgrades: http.IncomingMessage[] = [];
   const links: WebSocket[] = [];
   const probes: Array<Record<string, unknown>> = [];
+  const attachmentReads: Array<Record<string, unknown>> = [];
   const server = new WebSocketServer({
     host: "127.0.0.1",
     port: 0,
     verifyClient: ({ req }, done) => {
       upgrades.push(req);
       if (req.headers[MOBILE_BRIDGE_SECRET_HEADER] !== SECRET) return done(false, 401);
-      if (req.url !== "/mobile/bridge/peer-1/ws") return done(false, 404);
+      const path = req.url?.split("?")[0];
+      if (path !== "/mobile/bridge/peer-1/ws" && path !== "/mobile/bridge/peer-1/ws/bootstrap")
+        return done(false, 404);
       done(true);
     },
   });
@@ -97,14 +128,34 @@ async function startFakeBridge(descriptor: unknown = remoteDescriptor()): Promis
     socket.once("message", (data) => {
       const request = JSON.parse(String(data)) as Record<string, unknown>;
       probes.push(request);
-      if (descriptor === null) return;
-      socket.send(
-        JSON.stringify({
-          _tag: "Exit",
-          requestId: request.id,
-          exit: { _tag: "Success", value: descriptor },
-        }),
-      );
+      // The bootstrap socket serves only negotiation; the feature socket the descriptor.
+      const exit =
+        request.tag === WS_BOOTSTRAP_METHOD
+          ? negotiation
+          : descriptor === null
+            ? null
+            : { _tag: "Success", value: descriptor };
+      if (exit === null) return;
+      socket.send(JSON.stringify({ _tag: "Exit", requestId: request.id, exit }));
+      // After the probe, the remote answers only `server.readAttachment` (`null` stays silent).
+      socket.on("message", (next) => {
+        let read: Record<string, unknown>;
+        try {
+          read = JSON.parse(String(next)) as Record<string, unknown>;
+        } catch {
+          return;
+        }
+        if (read.tag !== "server.readAttachment") return;
+        attachmentReads.push(read);
+        if (attachment === null) return;
+        socket.send(
+          JSON.stringify({
+            _tag: "Exit",
+            requestId: read.id,
+            exit: { _tag: "Success", value: attachment },
+          }),
+        );
+      });
     });
   });
   cleanups.push(async () => {
@@ -113,7 +164,7 @@ async function startFakeBridge(descriptor: unknown = remoteDescriptor()): Promis
   });
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("Expected TCP");
-  return { server, port: address.port, upgrades, links, probes };
+  return { server, port: address.port, upgrades, links, probes, attachmentReads };
 }
 
 const auth = {
@@ -256,6 +307,121 @@ describe("peer bridge route admission", () => {
       targetFor(bridge, { bridgeUrl: () => "ws://127.0.0.1:9/mobile/bridge/peer-1/ws" }),
     );
     expect((await handshake(`${down}/peers/env-1/ws`)).status).toBe(502);
+  });
+});
+
+// Real PNG signature plus filler: the remote's bytes are sniffed, never trusted by name.
+const PNG_BYTES = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
+const pngAnswer = { mimeType: "image/png", dataBase64: PNG_BYTES.toString("base64") };
+const httpBase = (wsBase: string) => wsBase.replace(/^ws:/, "http:");
+
+describe("peer bridge attachment read (DEV-54)", () => {
+  it("allowlists only a plain attachment id", () => {
+    expect(peerAttachmentIdParam({ attachmentId: "att_v2_abc-123" })).toBe("att_v2_abc-123");
+    for (const refused of [
+      undefined,
+      "",
+      "..",
+      "a.png",
+      "a%2Fb",
+      "..%2F..%2Fstate.sqlite",
+      "%E0%A4%A",
+      "a b",
+      "x".repeat(257),
+    ])
+      expect(peerAttachmentIdParam({ attachmentId: refused })).toBeNull();
+  });
+
+  it("accepts only a raster image whose bytes match its declared type and size", () => {
+    expect(decodePeerAttachmentImage(pngAnswer)).toEqual({
+      mimeType: "image/png",
+      bytes: new Uint8Array(PNG_BYTES),
+    });
+    const html = Buffer.from("<html><script>alert(1)</script></html>").toString("base64");
+    for (const refused of [
+      null,
+      "image",
+      { mimeType: "image/png", dataBase64: html },
+      { mimeType: "image/svg+xml", dataBase64: html },
+      { mimeType: "text/html", dataBase64: html },
+      { mimeType: "image/jpeg", dataBase64: pngAnswer.dataBase64 },
+      { mimeType: "image/png", dataBase64: "" },
+      { mimeType: "image/png", dataBase64: "not base64!" },
+      { mimeType: "image/png", dataBase64: "A".repeat(14 * 1024 * 1024) },
+    ])
+      expect(decodePeerAttachmentImage(refused)).toBeNull();
+  });
+
+  it("serves the remote image from this origin with no-sniff, sandboxed headers", async () => {
+    const bridge = await startFakeBridge(remoteDescriptor(), undefined, pngAnswer);
+    const base = httpBase(await startBackend(targetFor(bridge)));
+    const response = await fetch(`${base}/peers/env-1/attachments/att-1`);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toBe("image/png");
+    expect(response.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(response.headers.get("content-security-policy")).toContain("sandbox");
+    expect(response.headers.get("cache-control")).toBe("private, no-store");
+    expect(Buffer.from(await response.arrayBuffer())).toEqual(PNG_BYTES);
+    expect(bridge.attachmentReads).toEqual([
+      {
+        _tag: "Request",
+        id: expect.any(String),
+        tag: "server.readAttachment",
+        payload: { attachmentId: "att-1" },
+        headers: [],
+      },
+    ]);
+    // The identity is proved on every link, the attachment link included; the backend
+    // negotiates on a bootstrap link first, as the remote `/ws` requires.
+    expect(bridge.probes.map((probe) => probe.tag)).toEqual([
+      WS_BOOTSTRAP_METHOD,
+      "server.getEnvironment",
+    ]);
+  });
+
+  it("refuses other paths, bad ids and non-owners before contacting the companion", async () => {
+    const bridge = await startFakeBridge(remoteDescriptor(), undefined, pngAnswer);
+    const base = httpBase(await startBackend(targetFor(bridge)));
+    for (const path of [
+      "/peers/env-1/attachments/a.png",
+      "/peers/env-1/attachments/..%2F..%2Fstate.sqlite",
+      "/peers/env-1/attachments/att-1/extra",
+      "/peers/env-1/files/att-1",
+      "/peers/env-1/api/attachments/upload",
+      "/peers/env-unknown/attachments/att-1",
+    ])
+      expect((await fetch(`${base}${path}`)).status, path).toBe(404);
+    expect(
+      (
+        await fetch(`${base}/peers/env-1/attachments/att-1`, {
+          headers: { authorization: "Bearer client" },
+        })
+      ).status,
+    ).toBe(403);
+    expect(bridge.upgrades).toHaveLength(0);
+  });
+
+  it("answers 404 when the remote sends something that is not the image it declared", async () => {
+    const html = Buffer.from("<svg onload=alert(1)>").toString("base64");
+    const bridge = await startFakeBridge(remoteDescriptor(), undefined, {
+      mimeType: "image/png",
+      dataBase64: html,
+    });
+    const base = httpBase(await startBackend(targetFor(bridge)));
+    const response = await fetch(`${base}/peers/env-1/attachments/att-1`);
+    expect(response.status).toBe(404);
+    expect(response.headers.get("content-type")).not.toContain("image");
+  });
+
+  it("refuses a remote of another flavor before asking for the image", async () => {
+    const bridge = await startFakeBridge(
+      remoteDescriptor({ channel: "beta" }),
+      undefined,
+      pngAnswer,
+    );
+    const base = httpBase(await startBackend(targetFor(bridge)));
+    expect((await fetch(`${base}/peers/env-1/attachments/att-1`)).status).toBe(403);
+    expect(bridge.attachmentReads).toHaveLength(0);
   });
 });
 
@@ -493,5 +659,135 @@ describe("maintenance bridge allowlist (UPD-06)", () => {
       if (isPeerMaintenanceMethod(method))
         expect(MAINTENANCE_BRIDGE_ALLOWLIST.has(method)).toBe(true);
     }
+  });
+});
+
+describe("peer negotiation (DEV-51)", () => {
+  it("answers with the remote's negotiation over its bootstrap socket", async () => {
+    const bridge = await startFakeBridge();
+    const base = await startBackend(targetFor(bridge));
+    const response = await fetch(
+      `${httpBase(base)}/peers/env-1/ws/negotiate?token=fixture-local&${NEGOTIATE_QUERY}`,
+    );
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    // The settlement capability reaches the renderer, so a lost send can be settled.
+    expect(await response.json()).toEqual(remoteNegotiation);
+    const [upgrade] = bridge.upgrades;
+    expect(upgrade?.url).toBe("/mobile/bridge/peer-1/ws/bootstrap");
+    // Built here from the parsed query: no renderer frame or credential crosses.
+    expect(bridge.probes).toEqual([
+      {
+        _tag: "Request",
+        id: expect.any(String),
+        tag: WS_BOOTSTRAP_METHOD,
+        payload: {
+          protocolEpoch: 1,
+          minRevision: 1,
+          maxRevision: 3,
+          clientBuild: "0.0.0",
+          requiredCapabilities: ["rpc.typed-errors"],
+        },
+        headers: [],
+      },
+    ]);
+  });
+
+  it("passes the remote's typed refusal on as 426", async () => {
+    const refusal = {
+      _tag: "WsCompatibilityError",
+      message: "The server is missing required WebSocket capabilities: rpc.typed-errors.",
+      code: "WS_CAPABILITIES_INCOMPATIBLE",
+      retryable: false,
+      action: "update-server",
+      serverBuild: "0.0.0",
+      protocolEpoch: 1,
+      minRevision: 1,
+      maxRevision: 3,
+    };
+    const bridge = await startFakeBridge(remoteDescriptor(), {
+      _tag: "Failure",
+      cause: [{ _tag: "Fail", error: refusal }],
+    });
+    const base = await startBackend(targetFor(bridge));
+    const response = await fetch(`${httpBase(base)}/peers/env-1/ws/negotiate?${NEGOTIATE_QUERY}`);
+    expect(response.status).toBe(426);
+    expect(await response.json()).toEqual(refusal);
+  });
+
+  it("answers 502 for an unreadable or silent remote answer", async () => {
+    const unreadable = await startFakeBridge(remoteDescriptor(), {
+      _tag: "Success",
+      value: { capabilities: "all" },
+    });
+    const base = await startBackend(targetFor(unreadable));
+    expect(
+      (await fetch(`${httpBase(base)}/peers/env-1/ws/negotiate?${NEGOTIATE_QUERY}`)).status,
+    ).toBe(502);
+    const defect = await startFakeBridge(remoteDescriptor(), {
+      _tag: "Failure",
+      cause: [{ _tag: "Die", defect: "boom" }],
+    });
+    const defectBase = await startBackend(targetFor(defect));
+    expect(
+      (await fetch(`${httpBase(defectBase)}/peers/env-1/ws/negotiate?${NEGOTIATE_QUERY}`)).status,
+    ).toBe(502);
+  });
+
+  it("applies the relay's admission before contacting the companion", async () => {
+    const bridge = await startFakeBridge();
+    const base = httpBase(await startBackend(targetFor(bridge)));
+    const negotiate = (path: string, headers: Record<string, string> = {}) =>
+      fetch(`${base}${path}`, { headers }).then((response) => response.status);
+    expect(
+      await negotiate(`/peers/env-1/ws/negotiate?${NEGOTIATE_QUERY}`, {
+        authorization: "Bearer client",
+      }),
+    ).toBe(403);
+    expect(
+      await negotiate(`/peers/env-1/ws/negotiate?${NEGOTIATE_QUERY}`, {
+        authorization: "Bearer bogus",
+      }),
+    ).toBe(401);
+    expect(
+      await negotiate(`/peers/env-1/ws/negotiate?${NEGOTIATE_QUERY}`, {
+        origin: "https://evil.example",
+      }),
+    ).toBe(403);
+    expect(await negotiate(`/peers/env-unknown/ws/negotiate?${NEGOTIATE_QUERY}`)).toBe(404);
+    // A malformed query is refused here like the local `/ws/negotiate` does.
+    expect(await negotiate("/peers/env-1/ws/negotiate")).toBe(426);
+    expect(bridge.upgrades).toHaveLength(0);
+  });
+});
+
+describe("peer feature link query", () => {
+  it("forwards only the negotiated compatibility query to the companion", async () => {
+    const bridge = await startFakeBridge();
+    const base = await startBackend(targetFor(bridge));
+    const { status } = await handshake(
+      `${base}/peers/env-1/ws?token=fixture-local&x-synara-client-build=0.0.0` +
+        "&x-synara-protocol-epoch=1&x-synara-protocol-revision=3" +
+        "&x-synara-server-instance=remote-instance&other=fixture",
+    );
+    expect(status).toBe(101);
+    const forwarded = new URL(bridge.upgrades[0]!.url!, "http://companion.invalid");
+    expect(forwarded.pathname).toBe("/mobile/bridge/peer-1/ws");
+    expect(Object.fromEntries(forwarded.searchParams)).toEqual({
+      "x-synara-client-build": "0.0.0",
+      "x-synara-protocol-epoch": "1",
+      "x-synara-protocol-revision": "3",
+      "x-synara-server-instance": "remote-instance",
+    });
+  });
+
+  it("builds the bootstrap link without any query", () => {
+    expect(
+      peerBridgeLinkUrl(
+        "ws://127.0.0.1:1/mobile/bridge/peer-1/ws",
+        "bootstrap",
+        new URLSearchParams("x-synara-client-build=0.0.0&token=fixture"),
+      ),
+    ).toBe("ws://127.0.0.1:1/mobile/bridge/peer-1/ws/bootstrap");
   });
 });

@@ -813,6 +813,29 @@ export type ServerGetSettingsResult = typeof ServerGetSettingsResult.Type;
 export const ServerGetEnvironmentResult = ExecutionEnvironmentDescriptor;
 export type ServerGetEnvironmentResult = typeof ServerGetEnvironmentResult.Type;
 
+/**
+ * A paired computer reads one conversation image of this one through its bridge (DEV-54).
+ * The bridge carries only WebSocket frames, so the bytes travel base64-encoded in one
+ * response; the ceiling keeps that frame below the bridge's 16 MiB payload limit.
+ */
+export const SERVER_READ_ATTACHMENT_MAX_BYTES = 10 * 1024 * 1024;
+/** Raster image types only: the reading computer serves these bytes from its own origin. */
+export const SERVER_READ_ATTACHMENT_MIME_TYPES = [
+  "image/png",
+  "image/jpeg",
+  "image/gif",
+  "image/webp",
+] as const;
+export const ServerReadAttachmentInput = Schema.Struct({
+  attachmentId: Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_-]{1,256}$/)),
+});
+export type ServerReadAttachmentInput = typeof ServerReadAttachmentInput.Type;
+export const ServerReadAttachmentResult = Schema.Struct({
+  mimeType: Schema.Literals(SERVER_READ_ATTACHMENT_MIME_TYPES),
+  dataBase64: Schema.String,
+});
+export type ServerReadAttachmentResult = typeof ServerReadAttachmentResult.Type;
+
 export const ServerUpdateSettingsInput = Schema.Struct({
   ...ServerSettingsPatch.fields,
   /** Import provider defaults and explicit instances from the owner's legacy browser settings. */

@@ -22,6 +22,19 @@ import type {
   ExternalCliSessionImportInput,
   ExternalCliSessionListResult,
 } from "./externalCliSession";
+import type {
+  PeersAddInput,
+  PeersListResult,
+  PeersRemoveInput,
+  PeersRenameInput,
+  PeersDecideRequestInput,
+  PeersListRequestsResult,
+  PeersMaintenanceListResult,
+  PeersSetMaintenanceGrantInput,
+  PeersSetAgentsAllowedInput,
+  PeersSetHubBridgeInput,
+  PeerSummary,
+} from "./ws";
 import { Schema } from "effect";
 import type {
   ThreadCoordinationListInput,
@@ -453,7 +466,7 @@ import type {
   OrchestrationUnsubscribeThreadInput,
 } from "./orchestration";
 import type { EditorId } from "./editor";
-import type { ThreadId } from "./baseSchemas";
+import type { EnvironmentId, ThreadId } from "./baseSchemas";
 import type {
   ProviderComposerCapabilities,
   ProviderGetComposerCapabilitiesInput,
@@ -904,9 +917,14 @@ export interface DesktopNotificationInput {
    * replay or a second window on the same host cannot raise a duplicate alert.
    */
   notificationId?: string;
+  /**
+   * Peer computer the thread runs on, for threads the main window follows over the peer
+   * relay. Omitted for this computer's own threads.
+   */
+  environmentId?: EnvironmentId;
 }
 
-/** Restricted bridge for the remote-computer renderer; no local machine access. */
+/** The notification slice of the desktop bridge the web notifier depends on. */
 export type DesktopNotificationBridge = Pick<DesktopBridge, "notifications" | "onMenuAction">;
 
 export interface DesktopWindowState {
@@ -1239,7 +1257,6 @@ export interface DesktopBridge {
   openExternal: (url: string) => Promise<boolean>;
   showInFolder: (path: string) => Promise<void>;
   getRemoteComputers?: () => Promise<RemoteComputerDirectory>;
-  openRemoteComputers?: (input?: { readonly computerId?: string }) => Promise<void>;
   hostedWorkspace?: {
     setVisible: (visible: boolean) => Promise<void>;
     synaraConnection?: {
@@ -1775,6 +1792,22 @@ export interface NativeApi {
     list: () => Promise<ExternalCliSessionListResult>;
     /** Copies the session into a thread through the project import route (D9). */
     import: (input: ExternalCliSessionImportInput) => Promise<ImportProjectResult>;
+  };
+  /** Owner-only companion peer registry (DEV-34). No method returns a peer credential. */
+  peers?: {
+    list: () => Promise<PeersListResult>;
+    add: (input: PeersAddInput) => Promise<PeerSummary>;
+    remove: (input: PeersRemoveInput) => Promise<void>;
+    rename: (input: PeersRenameInput) => Promise<PeerSummary>;
+    /** Pending tailnet pairing requests the owner accepts or declines (DEV-69). */
+    listRequests: () => Promise<PeersListRequestsResult>;
+    acceptRequest: (input: PeersDecideRequestInput) => Promise<void>;
+    declineRequest: (input: PeersDecideRequestInput) => Promise<void>;
+    /** Computers with a bridge session into this one and their "may update" grant (UPD-31). */
+    maintenanceList: () => Promise<PeersMaintenanceListResult>;
+    setMaintenanceGrant: (input: PeersSetMaintenanceGrantInput) => Promise<void>;
+    setAgentsAllowed: (input: PeersSetAgentsAllowedInput) => Promise<void>;
+    setHubBridge: (input: PeersSetHubBridgeInput) => Promise<void>;
   };
   coordination?: {
     list: (input?: ThreadCoordinationListInput) => Promise<ThreadCoordinationListResult>;

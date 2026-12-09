@@ -59,6 +59,7 @@ import {
   type GitHubProjectProvisionResult,
   type OrchestrationEvent,
   type OrchestrationShellStreamItem,
+  type OrchestrationSubscribeThreadInput,
   type OrchestrationThreadStreamItem,
   type ProjectAgentStreamEvent,
   type ProjectDevServerEvent,
@@ -122,6 +123,21 @@ import {
   clearThreadDetailResumeCursor,
 } from "./threadDetailResumeCursors";
 import { trackWsTurnSettlement, type WsTransportState } from "./wsTransportEvents";
+
+/**
+ * Where a transport reads and drops thread resume cursors. The window's own
+ * transport uses the local journal's cursors; a peer transport passes its
+ * peer's, since sequences only compare within the journal that issued them.
+ */
+export interface WsThreadResumeCursors {
+  build(threadId: ThreadId): OrchestrationSubscribeThreadInput;
+  clear(threadId: ThreadId): void;
+}
+
+const LOCAL_THREAD_RESUME_CURSORS: WsThreadResumeCursors = {
+  build: buildThreadSubscribeInput,
+  clear: clearThreadDetailResumeCursor,
+};
 
 type PushListener<C extends WsPushChannel> = (message: WsPushMessage<C>) => void;
 
@@ -478,6 +494,11 @@ export class RemoteConnectionUnavailableError extends Error {
   }
 }
 
+/** A peer computer's relay on this server (`/peers/<environmentId>/ws`). */
+function isPeerRelayPath(pathname: string): boolean {
+  return /^\/peers\/[^/]+\/ws$/.test(pathname);
+}
+
 /** Bounded so a stalled negotiate falls back to bootstrap instead of hanging. */
 const NEGOTIATE_HTTP_TIMEOUT_MS = 5_000;
 
@@ -498,8 +519,12 @@ export async function negotiateOverHttp(
   // never runs and the transport wedges; the legacy socket path got that
   // backstop for free from the browser's WS handshake timeout. The caller's
   // lifetime signal is composed in so disposal aborts the request too.
-  const remote = new URL(rawSocketUrl(explicitUrl)).pathname.startsWith("/ws/remote/");
-  const deadline = AbortSignal.timeout(remote ? 60_000 : NEGOTIATE_HTTP_TIMEOUT_MS);
+  const pathname = new URL(rawSocketUrl(explicitUrl)).pathname;
+  const remote = pathname.startsWith("/ws/remote/");
+  // A peer's negotiation opens a link through both companions before the remote
+  // answers, so it gets the relayed budget too (DEV-51).
+  const relayed = remote || isPeerRelayPath(pathname);
+  const deadline = AbortSignal.timeout(relayed ? 60_000 : NEGOTIATE_HTTP_TIMEOUT_MS);
   const signal = lifetimeSignal ? AbortSignal.any([lifetimeSignal, deadline]) : deadline;
   let response: Response;
   try {
@@ -1265,6 +1290,8 @@ export class WsTransport {
     private readonly options: {
       onGenerationChanged?: () => void;
       readonly protocolOpenTimeoutMs?: number;
+      /** Cursor source for transport-managed thread restarts; the local journal's by default. */
+      readonly threadResumeCursors?: WsThreadResumeCursors;
     } = {},
   ) {
     this.explicitUrl = rawSocketUrl(url ?? null);
@@ -1886,7 +1913,9 @@ export class WsTransport {
   private async negotiateCompatibility(): Promise<WsBootstrapNegotiateResult> {
     const httpResult = await negotiateOverHttp(this.explicitUrl, this.lifetime.signal);
     if (httpResult) return httpResult;
-    if (new URL(this.explicitUrl!).pathname.startsWith("/ws/remote/"))
+    // Relayed endpoints serve only the HTTP negotiation, never a bootstrap socket.
+    const pathname = new URL(this.explicitUrl!).pathname;
+    if (pathname.startsWith("/ws/remote/") || isPeerRelayPath(pathname))
       throw new Error("Remote host negotiation unavailable");
     // dispose() may have run while the request was in flight; it captured a
     // null runtime and returned, so building one here would strand it.
@@ -2867,6 +2896,10 @@ export class WsTransport {
     );
   }
 
+  private resumeCursors(): WsThreadResumeCursors {
+    return this.options?.threadResumeCursors ?? LOCAL_THREAD_RESUME_CURSORS;
+  }
+
   /**
    * Rebuilds a subscribed thread's stream input from the current resume-cursor
    * state and stores it as the desired input. Transport-managed restarts
@@ -2878,7 +2911,7 @@ export class WsTransport {
   private refreshThreadSubscriptionInput(threadId: string): unknown {
     if (!this.threadSubscriptions.has(threadId)) return undefined;
     const existingInput = this.threadSubscriptions.get(threadId);
-    const rebuiltInput: unknown = buildThreadSubscribeInput(ThreadId.makeUnsafe(threadId));
+    const rebuiltInput: unknown = this.resumeCursors().build(ThreadId.makeUnsafe(threadId));
     const input = threadStreamInputsEqual(existingInput, rebuiltInput)
       ? existingInput
       : rebuiltInput;
@@ -3073,7 +3106,7 @@ export class WsTransport {
                 // the cursor's coherence invariant is preserved.
                 const threadId = threadIdFromStreamKey(key);
                 if (threadId !== null) {
-                  clearThreadDetailResumeCursor(ThreadId.makeUnsafe(threadId));
+                  this.resumeCursors().clear(ThreadId.makeUnsafe(threadId));
                 }
               }
               this.clearStreamCapacityRetryTimer(key);

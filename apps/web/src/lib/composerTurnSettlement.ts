@@ -1,6 +1,7 @@
 import {
   OrchestrationSettleTurnDispatchInput,
   MessageId,
+  type EnvironmentId,
   type NativeApi,
   type ThreadId,
 } from "@synara/contracts";
@@ -9,12 +10,27 @@ import { Schema } from "effect";
 import type { ComposerThreadDraftState } from "../composerDraftDomain";
 import { flushComposerDraftStorage, useComposerDraftStore } from "../composerDraftStore";
 import { useStore } from "../store";
+import { selectEnvironmentState } from "../storeState";
 import { getThreadFromState } from "../threadDerivation";
 import { executionKey } from "./hosts/executionContext";
 import { executionSessionStorage, executionStorage } from "./hosts/executionStorage";
 import { isRequestOutcomeUnknown } from "./requestOutcome";
 
 type ClientThreadTurnStartCommand = typeof OrchestrationSettleTurnDispatchInput.Type.command;
+
+/**
+ * The orchestration calls a composer turn needs: the window's NativeApi, or a peer's relay
+ * (DEV-51), which sends and settles on that computer without a NativeApi.
+ */
+export interface ComposerTurnApi {
+  readonly orchestration: Pick<
+    NativeApi["orchestration"],
+    "dispatchCommand" | "settleTurnDispatch"
+  >;
+}
+
+/** The peer partition a turn belongs to; null for this window's own server. */
+type TurnEnvironment = EnvironmentId | null;
 
 type PendingComposerTurn = {
   readonly command: ClientThreadTurnStartCommand;
@@ -48,8 +64,9 @@ export function composerTurnMayHaveBeenSent(error: unknown): boolean {
 }
 
 const activeClaims = new Set<string>();
-const storageKey = (threadId: ThreadId) =>
-  `synara:composer-turn-settlement:${encodeURIComponent(threadId)}`;
+// Thread ids from different computers can collide, so a peer's record carries its environment.
+const storageKey = (threadId: ThreadId, environmentId: TurnEnvironment = null) =>
+  `synara:composer-turn-settlement:${environmentId === null ? "" : `peer:${encodeURIComponent(environmentId)}:`}${encodeURIComponent(threadId)}`;
 const acceptedQueuePrefix = (threadId: ThreadId) => `${storageKey(threadId)}:accepted:`;
 const acceptedQueueKey = (threadId: ThreadId, queuedTurnId: string) =>
   `${acceptedQueuePrefix(threadId)}${encodeURIComponent(queuedTurnId)}`;
@@ -57,8 +74,9 @@ const acceptedQueueKey = (threadId: ThreadId, queuedTurnId: string) =>
 async function claimComposerTurn<A>(
   threadId: ThreadId,
   run: (hasSharedLock: boolean) => Promise<A>,
+  environmentId: TurnEnvironment = null,
 ): Promise<A> {
-  const key = executionKey(storageKey(threadId));
+  const key = executionKey(storageKey(threadId, environmentId));
   if (activeClaims.has(key)) throw new ComposerTurnOwnershipError();
   activeClaims.add(key);
   try {
@@ -78,10 +96,11 @@ async function claimComposerTurn<A>(
 function readPendingComposerTurn(
   threadId: ThreadId,
   messageId?: MessageId,
+  environmentId: TurnEnvironment = null,
 ): PendingComposerTurn | null {
   try {
     for (const storage of [executionStorage, executionSessionStorage]) {
-      const stored = storage.getItem(storageKey(threadId));
+      const stored = storage.getItem(storageKey(threadId, environmentId));
       if (stored === null) continue;
       const pending = decodePendingComposerTurn(JSON.parse(stored));
       if (pending.command.threadId !== threadId) throw new ComposerTurnOwnershipError();
@@ -98,15 +117,24 @@ function writePendingComposerTurn(
   threadId: ThreadId,
   pending: PendingComposerTurn,
   remove = false,
+  environmentId: TurnEnvironment = null,
 ) {
   const storage = pending.queuedTurnId !== undefined ? executionStorage : executionSessionStorage;
-  const key = storageKey(threadId);
+  const key = storageKey(threadId, environmentId);
   if (remove) storage.removeItem(key);
   else storage.setItem(key, JSON.stringify(pending));
 }
 
-function hasAcceptedMessage(threadId: ThreadId, messageId: MessageId): boolean {
-  const thread = getThreadFromState(useStore.getState(), threadId);
+function hasAcceptedMessage(
+  threadId: ThreadId,
+  messageId: MessageId,
+  environmentId: TurnEnvironment = null,
+): boolean {
+  const state = useStore.getState();
+  const thread = getThreadFromState(
+    environmentId === null ? state : selectEnvironmentState(state, environmentId),
+    threadId,
+  );
   return (
     thread?.claudeCacheReview?.messageId === messageId ||
     (thread?.messages.some((message) => message.role === "user" && message.id === messageId) ??
@@ -130,31 +158,48 @@ function draftSignature(draft: ComposerThreadDraftState): string {
   ]);
 }
 
-export function ownsUnsettledComposerTurn(threadId: ThreadId, messageId: MessageId): boolean {
+export function ownsUnsettledComposerTurn(
+  threadId: ThreadId,
+  messageId: MessageId,
+  environmentId: TurnEnvironment = null,
+): boolean {
   try {
-    return readPendingComposerTurn(threadId, messageId) !== null;
+    return readPendingComposerTurn(threadId, messageId, environmentId) !== null;
   } catch {
     return false;
   }
 }
 
-export function rememberRestoredComposerTurn(threadId: ThreadId, messageId: MessageId) {
+export function rememberRestoredComposerTurn(
+  threadId: ThreadId,
+  messageId: MessageId,
+  environmentId: TurnEnvironment = null,
+) {
   try {
-    const pending = readPendingComposerTurn(threadId, messageId);
+    const pending = readPendingComposerTurn(threadId, messageId, environmentId);
     const draft = useComposerDraftStore.getState().draftsByThreadId[threadId];
     if (
       pending?.queuedTurnId === undefined &&
       pending?.command.message.messageId === messageId &&
       draft
     ) {
-      writePendingComposerTurn(threadId, { ...pending, restoredDraft: draftSignature(draft) });
+      writePendingComposerTurn(
+        threadId,
+        { ...pending, restoredDraft: draftSignature(draft) },
+        false,
+        environmentId,
+      );
     }
   } catch {
     // Preserve the live draft when its recovery metadata cannot be persisted.
   }
 }
 
-function commitAcceptedComposerTurn(threadId: ThreadId, pending: PendingComposerTurn) {
+function commitAcceptedComposerTurn(
+  threadId: ThreadId,
+  pending: PendingComposerTurn,
+  environmentId: TurnEnvironment = null,
+) {
   const { command, queuedTurnId, restoredDraft } = pending;
   const draftStore = useComposerDraftStore.getState();
   const draft = draftStore.draftsByThreadId[threadId];
@@ -168,46 +213,56 @@ function commitAcceptedComposerTurn(threadId: ThreadId, pending: PendingComposer
     }
     // Persist consumption before retiring the original delivery identity.
     flushComposerDraftStorage();
-    writePendingComposerTurn(threadId, pending, true);
+    writePendingComposerTurn(threadId, pending, true, environmentId);
   } catch {
     // Keep the receipt owner until a later settlement can persist consumption.
   }
 }
 
 export function dispatchOwnedComposerTurn(
-  api: NativeApi,
+  api: ComposerTurnApi,
   command: ClientThreadTurnStartCommand,
   queuedTurnId?: string,
+  environmentId: TurnEnvironment = null,
 ) {
   const { threadId, message } = command;
-  return claimComposerTurn(threadId, async () => {
-    if (
-      readPendingComposerTurn(threadId) ||
-      (queuedTurnId !== undefined &&
-        executionStorage.getItem(acceptedQueueKey(threadId, queuedTurnId)))
-    ) {
-      throw new ComposerTurnOwnershipError();
-    }
-    const pending = { command, queuedTurnId, dispatchInProgress: true };
-    writePendingComposerTurn(threadId, pending);
-    try {
-      await api.orchestration.dispatchCommand(command);
-    } catch (error) {
-      if (!hasAcceptedMessage(threadId, message.messageId)) {
-        if (!isRequestOutcomeUnknown(error, { requireSent: true })) {
-          writePendingComposerTurn(threadId, pending, true);
-        } else {
-          try {
-            writePendingComposerTurn(threadId, { ...pending, dispatchInProgress: false });
-          } catch {
-            // The earlier record remains owned and can still be checked after reconnect.
-          }
-        }
-        throw error;
+  return claimComposerTurn(
+    threadId,
+    async () => {
+      if (
+        readPendingComposerTurn(threadId, undefined, environmentId) ||
+        (queuedTurnId !== undefined &&
+          executionStorage.getItem(acceptedQueueKey(threadId, queuedTurnId)))
+      ) {
+        throw new ComposerTurnOwnershipError();
       }
-    }
-    commitAcceptedComposerTurn(threadId, pending);
-  });
+      const pending = { command, queuedTurnId, dispatchInProgress: true };
+      writePendingComposerTurn(threadId, pending, false, environmentId);
+      try {
+        await api.orchestration.dispatchCommand(command);
+      } catch (error) {
+        if (!hasAcceptedMessage(threadId, message.messageId, environmentId)) {
+          if (!isRequestOutcomeUnknown(error, { requireSent: true })) {
+            writePendingComposerTurn(threadId, pending, true, environmentId);
+          } else {
+            try {
+              writePendingComposerTurn(
+                threadId,
+                { ...pending, dispatchInProgress: false },
+                false,
+                environmentId,
+              );
+            } catch {
+              // The earlier record remains owned and can still be checked after reconnect.
+            }
+          }
+          throw error;
+        }
+      }
+      commitAcceptedComposerTurn(threadId, pending, environmentId);
+    },
+    environmentId,
+  );
 }
 
 type ComposerTurnSettlement =
@@ -215,41 +270,46 @@ type ComposerTurnSettlement =
   | { status: "accepted"; queuedTurnId: string | undefined; messageId: MessageId };
 
 export async function settlePendingComposerTurn(
-  api: NativeApi,
+  api: ComposerTurnApi,
   threadId: ThreadId,
   queuedTurnId?: string,
+  environmentId: TurnEnvironment = null,
 ): Promise<ComposerTurnSettlement> {
   try {
-    return await claimComposerTurn(threadId, async (hasSharedLock) => {
-      if (queuedTurnId !== undefined) {
-        const receipt = executionStorage.getItem(acceptedQueueKey(threadId, queuedTurnId));
-        if (receipt !== null) {
-          useComposerDraftStore.getState().removeQueuedTurn(threadId, queuedTurnId);
-          flushComposerDraftStorage();
-          return { status: "accepted", queuedTurnId, messageId: MessageId.makeUnsafe(receipt) };
+    return await claimComposerTurn(
+      threadId,
+      async (hasSharedLock) => {
+        if (queuedTurnId !== undefined) {
+          const receipt = executionStorage.getItem(acceptedQueueKey(threadId, queuedTurnId));
+          if (receipt !== null) {
+            useComposerDraftStore.getState().removeQueuedTurn(threadId, queuedTurnId);
+            flushComposerDraftStorage();
+            return { status: "accepted", queuedTurnId, messageId: MessageId.makeUnsafe(receipt) };
+          }
         }
-      }
-      const pending = readPendingComposerTurn(threadId);
-      if (!pending) return { status: "none" };
-      const { command } = pending;
-      if (!hasAcceptedMessage(threadId, command.message.messageId)) {
-        if (!hasSharedLock && pending.queuedTurnId !== undefined && pending.dispatchInProgress) {
-          return { status: "unknown" };
+        const pending = readPendingComposerTurn(threadId, undefined, environmentId);
+        if (!pending) return { status: "none" };
+        const { command } = pending;
+        if (!hasAcceptedMessage(threadId, command.message.messageId, environmentId)) {
+          if (!hasSharedLock && pending.queuedTurnId !== undefined && pending.dispatchInProgress) {
+            return { status: "unknown" };
+          }
+          const result = await api.orchestration.settleTurnDispatch?.({ command });
+          if (!result) return { status: "unknown" };
+          if (result.status === "rejected") {
+            writePendingComposerTurn(threadId, pending, true, environmentId);
+            return { status: "rejected" };
+          }
         }
-        const result = await api.orchestration.settleTurnDispatch?.({ command });
-        if (!result) return { status: "unknown" };
-        if (result.status === "rejected") {
-          writePendingComposerTurn(threadId, pending, true);
-          return { status: "rejected" };
-        }
-      }
-      commitAcceptedComposerTurn(threadId, pending);
-      return {
-        status: "accepted",
-        queuedTurnId: pending.queuedTurnId,
-        messageId: command.message.messageId,
-      };
-    });
+        commitAcceptedComposerTurn(threadId, pending, environmentId);
+        return {
+          status: "accepted",
+          queuedTurnId: pending.queuedTurnId,
+          messageId: command.message.messageId,
+        };
+      },
+      environmentId,
+    );
   } catch {
     return { status: "unknown" };
   }

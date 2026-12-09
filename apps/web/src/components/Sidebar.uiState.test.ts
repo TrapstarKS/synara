@@ -128,6 +128,18 @@ describe("Sidebar.uiState", () => {
     });
   });
 
+  it("round-trips the environment of a remembered peer thread route", () => {
+    persistSidebarUiState({
+      ...readSidebarUiState(),
+      lastThreadRoute: { threadId: "thread-123", environmentId: "env-peer" },
+    });
+
+    expect(readSidebarUiState().lastThreadRoute).toEqual({
+      threadId: "thread-123",
+      environmentId: "env-peer",
+    });
+  });
+
   it("ignores malformed persisted thread list paging entries", () => {
     window.localStorage.setItem(
       "synara:sidebar-ui:v1",

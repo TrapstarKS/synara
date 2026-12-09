@@ -619,6 +619,10 @@
     "./decisions/normalize": {
       "types": "./src/decisions/normalize.ts",
       "import": "./src/decisions/normalize.ts"
+    },
+    "./peerSessionPolicy": {
+      "types": "./src/peerSessionPolicy.ts",
+      "import": "./src/peerSessionPolicy.ts"
     }
   },
   "scripts": {

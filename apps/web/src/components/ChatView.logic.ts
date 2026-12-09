@@ -1,11 +1,23 @@
 import {
+  LOCAL_THREAD_CONTROLS,
+  PEER_THREAD_CONTROLS,
+  type PeerThreadControlVisibility,
+} from "@synara/shared/peerSessionPolicy";
+import type { EnvironmentApi } from "../lib/peers/environmentApi";
+import { selectEnvironmentState, type AppState } from "../storeState";
+import {
   resolveComputerControlMode,
   type ComposerComputerControlMode,
 } from "../computerControlMode";
 import {
   ProjectId,
   ThreadId,
+  type ApprovalRequestId,
   type AssistantDeliveryMode,
+  type ClientOrchestrationCommand,
+  type CommandId,
+  type EnvironmentId,
+  type MessageId,
   type GitWorktreeSetupPhase,
   type GitWorktreeSetupProgressEvent,
   type ModelSelection,
@@ -17,6 +29,7 @@ import {
   type ProviderKind,
   type ProviderRequestKind,
   type ProviderStartOptions,
+  type ProviderUserInputAnswers,
   type RuntimeMode,
   type ServerProviderAuthStatus,
   type ThreadId as ThreadIdType,
@@ -823,7 +836,7 @@ export function resolveActiveTurnLiveDiffState(input: {
   };
 }
 
-export type ThreadDetailHydration = "ready" | "loading" | "failed";
+export type ThreadDetailHydration = "ready" | "loading" | "failed" | "offline";
 
 /**
  * A server thread's shell row alone cannot distinguish "no messages" from
@@ -835,10 +848,13 @@ export function resolveThreadDetailHydration(input: {
   readonly isServerThread: boolean;
   readonly hasTimelineEntries: boolean;
   readonly detailSyncState: "synced" | "failed" | null;
+  /** The thread belongs to a peer computer that is offline, so no snapshot can arrive. */
+  readonly peerOffline?: boolean;
 }): ThreadDetailHydration {
   if (!input.isServerThread || input.hasTimelineEntries || input.detailSyncState === "synced") {
     return "ready";
   }
+  if (input.peerOffline) return "offline";
   return input.detailSyncState === "failed" ? "failed" : "loading";
 }
 
@@ -1042,6 +1058,35 @@ export function revokeBlobPreviewUrl(previewUrl: string | undefined): void {
     return;
   }
   URL.revokeObjectURL(previewUrl);
+}
+
+/**
+ * A peer thread's images point at this computer's bridge read (`/peers/<id>/attachments/<id>`)
+ * instead of the local `/attachments` route, which would look them up on this computer.
+ * Returns the same message when nothing changes, so unchanged rows keep their identity.
+ */
+export function withPeerAttachmentPreviews(
+  message: ChatMessage,
+  toPreviewUrl: (attachmentId: string) => string,
+): ChatMessage {
+  if (!message.attachments?.some((attachment) => attachment.type === "image")) return message;
+  let changed = false;
+  const attachments = message.attachments.map((attachment) => {
+    if (attachment.type !== "image") return attachment;
+    // A blob preview is this window's own (an optimistic send); keep it.
+    if (attachment.previewUrl?.startsWith("blob:")) return attachment;
+    let previewUrl: string | undefined;
+    try {
+      previewUrl = toPreviewUrl(attachment.id);
+    } catch {
+      previewUrl = undefined;
+    }
+    if (attachment.previewUrl === previewUrl) return attachment;
+    changed = true;
+    const { previewUrl: _localPreviewUrl, ...rest } = attachment;
+    return previewUrl === undefined ? rest : { ...rest, previewUrl };
+  });
+  return changed ? { ...message, attachments } : message;
 }
 
 export function revokeUserMessagePreviewUrls(message: ChatMessage): void {
@@ -2698,4 +2743,172 @@ export function resolveClaudeCompactDisabledReason(input: {
   if (input.hasPendingRequest) return "compactBlocked_pendingRequest";
   if (input.activeBackgroundTasks !== null) return "compactBlocked_backgroundTasks";
   return null;
+}
+
+// ── Environment scope (DEV-47) ───────────────────────────────────────
+// A chat opened inside a peer `EnvironmentApiProvider` reads that peer's store partition
+// and talks to it through the provider's API. Outside one, nothing changes.
+
+/** The peer partition a chat reads: the peer API's environment, or null for this window. */
+export function resolveChatPeerEnvironmentId(
+  api: Pick<EnvironmentApi, "kind" | "environmentId">,
+): EnvironmentId | null {
+  return api.kind === "peer" ? api.environmentId : null;
+}
+
+/**
+ * Whether a peer chat's computer is offline: listed as offline, or absent from the peer list
+ * while its cached shell is shown. Local chats (`null`) are never offline here.
+ */
+export function isChatPeerComputerOffline(
+  peerEnvironmentId: EnvironmentId | null,
+  peer: { readonly state: "online" | "offline" } | undefined,
+): boolean {
+  return peerEnvironmentId !== null && peer?.state !== "online";
+}
+
+/** One environment's state, with the local environment reading the store as is. */
+export function selectChatEnvironmentState<S extends AppState>(
+  state: S,
+  peerEnvironmentId: EnvironmentId | null,
+): S | AppState {
+  return peerEnvironmentId === null ? state : selectEnvironmentState(state, peerEnvironmentId);
+}
+
+/**
+ * Scopes a store selector to the chat's environment. The local environment gets the selector
+ * itself back, so local reads keep their identity and memoization.
+ */
+export function scopeChatStoreSelector<T>(
+  selector: (state: AppState) => T,
+  peerEnvironmentId: EnvironmentId | null,
+): (state: AppState) => T {
+  if (peerEnvironmentId === null) return selector;
+  return (state) => selector(selectEnvironmentState(state, peerEnvironmentId));
+}
+
+/**
+ * The chat controls this chat offers (decision D8). A peer thread hides every control the
+ * peer method/command policy denies, such as terminal, files, editor, browser panel, Git
+ * writes, PR, handoff, fork and pins; diffs stay read-only. A local chat keeps all of them.
+ */
+export function resolveChatThreadControls(
+  peerEnvironmentId: EnvironmentId | null,
+): PeerThreadControlVisibility {
+  return peerEnvironmentId === null ? LOCAL_THREAD_CONTROLS : PEER_THREAD_CONTROLS;
+}
+
+// ── Remote follow-up (DEV-50) ────────────────────────────────────────
+
+/**
+ * The `thread.turn.start` a peer chat's composer sends. Text only: no attachments, skills,
+ * mentions or model choice. The peer keeps the thread's own model, runtime and interaction
+ * modes, and its server sanitizes the command (DEV-26/27). The command id is fresh per send.
+ */
+export function buildRemoteFollowUpTurnStart(input: {
+  readonly threadId: ThreadIdType;
+  readonly text: string;
+  readonly runtimeMode: RuntimeMode;
+  readonly interactionMode: ProviderInteractionMode;
+  readonly dispatchMode: "queue" | "steer";
+  readonly commandId: CommandId;
+  readonly messageId: MessageId;
+  readonly createdAt: string;
+}): Extract<ClientOrchestrationCommand, { type: "thread.turn.start" }> | null {
+  const text = input.text.trim();
+  if (text.length === 0) return null;
+  return {
+    type: "thread.turn.start",
+    commandId: input.commandId,
+    threadId: input.threadId,
+    message: { messageId: input.messageId, role: "user", text, attachments: [] },
+    dispatchMode: input.dispatchMode,
+    runtimeMode: input.runtimeMode,
+    interactionMode: input.interactionMode,
+    createdAt: input.createdAt,
+  };
+}
+
+// ── Remote approvals and questions (DEV-52) ──────────────────────────
+
+/**
+ * "Always allow" is a session-wide grant a peer may not give (decision D5): the peer server
+ * refuses it, so a remote approval card never offers it.
+ */
+export function canOfferApprovalSessionGrant(remote: boolean): boolean {
+  return !remote;
+}
+
+/**
+ * The `thread.approval.respond` a chat sends. A remote answer always carries the pending
+ * row's lifecycle generation and never "Always allow"; without either it is not sent (the
+ * peer server refuses both anyway). Null means nothing may be sent.
+ */
+export function buildThreadApprovalRespondCommand(input: {
+  readonly remote: boolean;
+  readonly threadId: ThreadIdType;
+  readonly requestId: ApprovalRequestId;
+  readonly decision: ProviderApprovalDecision;
+  readonly lifecycleGeneration: string | undefined;
+  readonly commandId: CommandId;
+  readonly createdAt: string;
+}): Extract<ClientOrchestrationCommand, { type: "thread.approval.respond" }> | null {
+  if (input.remote) {
+    if (input.lifecycleGeneration === undefined || input.decision === "acceptForSession") {
+      return null;
+    }
+  }
+  return {
+    type: "thread.approval.respond",
+    commandId: input.commandId,
+    threadId: input.threadId,
+    requestId: input.requestId,
+    decision: input.decision,
+    ...(input.lifecycleGeneration !== undefined
+      ? { lifecycleGeneration: input.lifecycleGeneration }
+      : {}),
+    createdAt: input.createdAt,
+  };
+}
+
+/** The `thread.user-input.respond` a chat sends; a remote answer needs the lifecycle generation. */
+export function buildThreadUserInputRespondCommand(input: {
+  readonly remote: boolean;
+  readonly threadId: ThreadIdType;
+  readonly requestId: ApprovalRequestId;
+  readonly answers: ProviderUserInputAnswers;
+  readonly lifecycleGeneration: string | undefined;
+  readonly commandId: CommandId;
+  readonly createdAt: string;
+}): Extract<ClientOrchestrationCommand, { type: "thread.user-input.respond" }> | null {
+  if (input.remote && input.lifecycleGeneration === undefined) return null;
+  return {
+    type: "thread.user-input.respond",
+    commandId: input.commandId,
+    threadId: input.threadId,
+    requestId: input.requestId,
+    answers: input.answers,
+    ...(input.lifecycleGeneration !== undefined
+      ? { lifecycleGeneration: input.lifecycleGeneration }
+      : {}),
+    createdAt: input.createdAt,
+  };
+}
+
+/**
+ * The runtime mode to persist locally after an approval decision. A remote thread's runtime
+ * mode belongs to that computer, so it is never switched to full-access from here.
+ */
+export function resolveRuntimeModeAfterEnvironmentApprovalDecision(input: {
+  readonly remote: boolean;
+  readonly currentRuntimeMode: RuntimeMode;
+  readonly decision: ProviderApprovalDecision;
+  readonly requestKind?: ProviderRequestKind | undefined;
+}): RuntimeMode | null {
+  if (input.remote) return null;
+  return resolveRuntimeModeAfterApprovalDecision(
+    input.currentRuntimeMode,
+    input.decision,
+    input.requestKind,
+  );
 }

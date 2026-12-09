@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
 
-import { ProjectId, ThreadId } from "@synara/contracts";
+import { EnvironmentId, ProjectId, ThreadId } from "@synara/contracts";
 
-import type { SidebarThreadSummary } from "../../types";
+import type { Project, SidebarThreadSummary } from "../../types";
 import {
   DEVICES_WORKING_GRACE_MS,
   buildDevicesThreadsModel,
+  devicesThreadHref,
+  poolDevicesThreads,
   rememberWorkingThreads,
   resolveDevicesThreadState,
 } from "./devicesThreads";
@@ -199,6 +201,18 @@ describe("buildDevicesThreadsModel", () => {
     ]);
     expect(model.totals.waiting).toBe(1);
   });
+
+  it("reads the wait from the shell's waitingOnChildren by default", () => {
+    const waiting = makeThread("w", "idle", PROJECT_A, {
+      waitingOnChildren: [ThreadId.makeUnsafe("child")],
+    });
+    expect(resolveDevicesThreadState(waiting)).toBe("waiting");
+    expect(resolveDevicesThreadState({ ...waiting, waitingOnChildren: [] })).toBe("idle");
+    const blockedOnUser = makeThread("n", "needsYou", PROJECT_A, {
+      waitingOnChildren: [ThreadId.makeUnsafe("child")],
+    });
+    expect(resolveDevicesThreadState(blockedOnUser)).toBe("needsYou");
+  });
 });
 
 describe("working grace", () => {
@@ -232,5 +246,47 @@ describe("working grace", () => {
     const seen = rememberWorkingThreads(new Map(), [working], nowMs);
     expect(rememberWorkingThreads(seen, [stopped], nowMs + 1)).toBe(seen);
     expect(rememberWorkingThreads(seen, [stopped], nowMs + DEVICES_WORKING_GRACE_MS).size).toBe(0);
+  });
+});
+
+describe("poolDevicesThreads", () => {
+  const STUDIO = EnvironmentId.makeUnsafe("env-studio");
+  const project = (id: ProjectId) => ({ id, kind: "project" }) as Project;
+
+  it("keeps each row's owner even when thread ids repeat across computers", () => {
+    const local = makeThread("same", "idle", PROJECT_A, { updatedAt: "2026-08-01T10:00:00.000Z" });
+    const remote = makeThread("same", "working", PROJECT_B, {
+      updatedAt: "2026-08-01T12:00:00.000Z",
+    });
+    const pool = poolDevicesThreads([
+      { environmentId: null, hostName: null, threads: [local], projects: [project(PROJECT_A)] },
+      {
+        environmentId: STUDIO,
+        hostName: "Studio",
+        threads: [remote],
+        projects: [project(PROJECT_B)],
+      },
+    ]);
+
+    expect(pool.threads).toEqual([remote, local]);
+    expect(pool.ownerOf(remote)).toEqual({ environmentId: STUDIO, hostName: "Studio" });
+    expect(pool.ownerOf(local)).toEqual({ environmentId: null, hostName: null });
+    expect([...pool.projectById.keys()]).toEqual([PROJECT_A, PROJECT_B]);
+
+    const model = buildDevicesThreadsModel({
+      threads: pool.threads,
+      hostNameOf: (thread) => pool.ownerOf(thread).hostName,
+      isRealProject,
+    });
+    expect(model.computers.map((computer) => [computer.key, computer.counts.total])).toEqual([
+      ["computer:local", 1],
+      ["computer:Studio", 1],
+    ]);
+  });
+
+  it("addresses a peer thread by environment and thread id", () => {
+    expect(devicesThreadHref(STUDIO, ThreadId.makeUnsafe("t/1"))).toBe(
+      "/computers/env-studio/t%2F1",
+    );
   });
 });

@@ -639,3 +639,106 @@ export function isNotificationRuntimeFreshTimestamp(
   }
   return candidateMs > runtimeStartedAtMs;
 }
+
+/** At most this many system alerts per peer computer inside one burst window. */
+export const PEER_NOTIFICATION_BURST_LIMIT = 3;
+export const PEER_NOTIFICATION_BURST_WINDOW_MS = 30_000;
+
+/**
+ * Caps system alerts per peer computer. A peer that reconnects can settle many threads in
+ * one shell batch; past the limit its alerts are dropped until the window slides, so a
+ * single computer cannot flood the notification center.
+ */
+export function createPeerNotificationBurstLimiter(
+  limit: number = PEER_NOTIFICATION_BURST_LIMIT,
+  windowMs: number = PEER_NOTIFICATION_BURST_WINDOW_MS,
+): (environmentId: string, nowMs: number) => boolean {
+  const sentAtByEnvironmentId = new Map<string, number[]>();
+  return (environmentId, nowMs) => {
+    const recent = (sentAtByEnvironmentId.get(environmentId) ?? []).filter(
+      (sentAt) => nowMs - sentAt < windowMs,
+    );
+    if (recent.length >= limit) {
+      sentAtByEnvironmentId.set(environmentId, recent);
+      return false;
+    }
+    recent.push(nowMs);
+    sentAtByEnvironmentId.set(environmentId, recent);
+    return true;
+  };
+}
+
+const PEER_THREAD_MENU_ACTION_PREFIX = "notification-open-peer-thread:";
+
+/** Parses the desktop menu action a clicked peer-thread alert sends to the main window. */
+export function parsePeerThreadMenuAction(
+  action: string,
+): { environmentId: string; threadId: string } | null {
+  if (!action.startsWith(PEER_THREAD_MENU_ACTION_PREFIX)) return null;
+  const parts = action.slice(PEER_THREAD_MENU_ACTION_PREFIX.length).split("/");
+  if (parts.length !== 2) return null;
+  try {
+    const environmentId = decodeURIComponent(parts[0]!).trim();
+    const threadId = decodeURIComponent(parts[1]!).trim();
+    return environmentId && threadId ? { environmentId, threadId } : null;
+  } catch {
+    return null;
+  }
+}
+
+export interface PeerThreadAlert {
+  readonly copy: { title: string; body: string };
+  readonly threadId: Thread["id"];
+  /** Event identity within the thread, for the `host|thread|event` ledger identity. */
+  readonly eventId: string;
+}
+
+/**
+ * New completions and input requests of one peer's threads between two shell flushes.
+ * `notifiedKeys` is shared across flushes and keyed by environment, so a reconnect that
+ * replays the same turn or request does not alert again, and equal thread ids on two
+ * computers never mask each other.
+ */
+export function collectPeerThreadAlerts(
+  environmentId: string,
+  previousThreads: readonly Thread[],
+  nextThreads: readonly Thread[],
+  options: {
+    readonly waitForSubagents: boolean;
+    readonly runtimeStartedAtMs: number;
+    readonly notifiedKeys: Set<string>;
+  },
+): PeerThreadAlert[] {
+  if (previousThreads === nextThreads) return [];
+  const alerts: PeerThreadAlert[] = [];
+  const claim = (key: string, timestamp: string): boolean => {
+    const scopedKey = `${environmentId}|${key}`;
+    if (
+      !isNotificationRuntimeFreshTimestamp(timestamp, options.runtimeStartedAtMs) ||
+      options.notifiedKeys.has(scopedKey)
+    ) {
+      return false;
+    }
+    options.notifiedKeys.add(scopedKey);
+    return true;
+  };
+  for (const completion of collectCompletedThreadCandidates(previousThreads, nextThreads, {
+    waitForSubagents: options.waitForSubagents,
+  })) {
+    if (!claim(completedThreadNotificationKey(completion), completion.completedAt)) continue;
+    alerts.push({
+      copy: buildTaskCompletionCopy(completion),
+      threadId: completion.threadId,
+      eventId: `turn:${completion.turnId}`,
+    });
+  }
+  for (const candidate of collectInputNeededThreadCandidates(previousThreads, nextThreads)) {
+    if (!claim(`${candidate.threadId}:${candidate.requestId}`, candidate.createdAt)) continue;
+    alerts.push({
+      copy: buildInputNeededCopy(candidate),
+      threadId: candidate.threadId,
+      eventId: `request:${candidate.requestId}`,
+    });
+  }
+  return alerts;
+}

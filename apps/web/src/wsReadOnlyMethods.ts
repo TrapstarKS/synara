@@ -25,6 +25,8 @@ const reloadSafeMethods = new Set<string>([
   COORDINATION_WS_METHODS.list,
   WS_METHODS.externalCliSessionsList,
   WS_METHODS.peersList,
+  WS_METHODS.peersListRequests,
+  WS_METHODS.peersMaintenanceList,
   WS_METHODS.projectsDiscoverScripts,
   WS_METHODS.projectsListDirectories,
   WS_METHODS.projectsSearchEntries,

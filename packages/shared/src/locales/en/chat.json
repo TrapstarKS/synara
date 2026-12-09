@@ -1168,5 +1168,10 @@
   "autoRoutedReason_R9": "Effort raised for this turn",
   "autoRoutedReason_sticky": "Kept the previous model",
   "autoRoutedReason_fallback": "Router failed, so the default slot was used",
-  "autoRoutedReason_classifier": "Picked by the classifier"
+  "autoRoutedReason_classifier": "Picked by the classifier",
+  "peerComputerOfflineReadOnly": "{{computer}} is offline. This thread is read-only until it reconnects.",
+  "peerComputerOfflineTranscript": "This computer is offline. The conversation will load when it reconnects.",
+  "remoteFollowUpSendFailed": "Couldn't send the message to the other computer. Check the conversation before sending again.",
+  "remoteFollowUpAttachmentsUnsupported": "Attachments can't be sent to another computer yet. Remove them to send.",
+  "remoteFollowUpUncertain": "Couldn't confirm that the other computer received the message. Press Send once it reconnects to check; the message won't be sent twice."
 }

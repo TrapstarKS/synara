@@ -1129,5 +1129,10 @@
   "autoRoutedReason_R9": "本轮提高了推理强度",
   "autoRoutedReason_sticky": "沿用上一个模型",
   "autoRoutedReason_fallback": "路由失败，已使用默认档位",
-  "autoRoutedReason_classifier": "由分类器选择"
+  "autoRoutedReason_classifier": "由分类器选择",
+  "peerComputerOfflineReadOnly": "{{computer}} 已离线。重新连接前，此对话为只读。",
+  "peerComputerOfflineTranscript": "此电脑已离线。重新连接后将加载对话。",
+  "remoteFollowUpSendFailed": "无法将消息发送到另一台电脑。再次发送前请先检查对话。",
+  "remoteFollowUpAttachmentsUnsupported": "暂不支持向另一台电脑发送附件。请移除附件后再发送。",
+  "remoteFollowUpUncertain": "无法确认另一台电脑是否已收到这条消息。重新连接后按“发送”进行检查，消息不会重复发送。"
 }

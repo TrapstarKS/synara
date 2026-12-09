@@ -148,6 +148,8 @@ import {
   isTrustedLocalServerToken,
   runWithRemoteAdmission,
 } from "./auth/remoteAccess";
+import { readAttachmentImage } from "./attachmentRead";
+import { ManagedAttachmentRepository } from "./persistence/Services/ManagedAttachments";
 import {
   ServerAuth,
   AuthError,
@@ -229,6 +231,7 @@ import {
 } from "./orchestration/Errors";
 import {
   makeDispatchCommandNormalizer,
+  stripPeerDispatchCommandPrivileges,
   withoutRemoteResumeComputerGrant,
 } from "./orchestration/dispatchCommandNormalization";
 import { sanitizeOrchestrationEventProviderOptions } from "./orchestration/providerOptionsSecurity";
@@ -238,6 +241,7 @@ import { makeImportThreadHandler } from "./orchestration/importThreadRoute";
 import { makeProjectImportHandlers } from "./orchestration/projectImportRoute";
 import { makeProjectImportRepository } from "./persistence/projectImportRepository";
 import { OrchestrationEngineService } from "./orchestration/Services/OrchestrationEngine";
+import { ProjectionPendingInteractionRepository } from "./persistence/Services/ProjectionPendingInteractions";
 import { ProviderCommandReactor } from "./orchestration/Services/ProviderCommandReactor";
 import { SidechatExpiryReactor } from "./orchestration/Services/SidechatExpiryReactor";
 import { ProjectionStateIncompleteError } from "./persistence/Errors";
@@ -308,6 +312,7 @@ import {
 } from "./maintenanceAudit";
 import { voiceUploadAdmissionGate } from "./voiceUploadAdmission";
 import {
+  CurrentWsSessionRole,
   withoutWsConnectionSessionHeaders,
   WS_CONNECTION_SESSION_HEADER,
   WsConnectionSessions,
@@ -338,6 +343,11 @@ import {
   streamExternalCliSessions,
   type ExternalCliSessionsDeps,
 } from "./wsOwnerOnly";
+import {
+  limitPeerSettleCommand,
+  requirePeerCommandTypeAllowed,
+  sanitizePeerDispatchCommand,
+} from "./peerSessionPolicy";
 import {
   makeExternalCliSessionScanner,
   ownedSessionIdsFromBindings,
@@ -683,6 +693,7 @@ const makeWsRpcHandlersLayer = () =>
       yield* Effect.addFinalizer(() => Effect.sync(() => editorLanguages.dispose()));
       const devServerManager = yield* DevServerManager;
       const fileSystem = yield* FileSystem.FileSystem;
+      const managedAttachments = yield* ManagedAttachmentRepository;
       const externalMcp = yield* ExternalMcpService;
       const mcpConnectors = yield* McpConnectors;
       const git = yield* GitCore;
@@ -694,6 +705,10 @@ const makeWsRpcHandlersLayer = () =>
       const open = yield* Open;
       const orchestrationEngine = yield* OrchestrationEngineService;
       const gateway = Option.getOrUndefined(yield* Effect.serviceOption(AgentGateway));
+      // Peer approval answers are checked against the durable row (DEV-27); absent → refused.
+      const pendingInteractions = Option.getOrUndefined(
+        yield* Effect.serviceOption(ProjectionPendingInteractionRepository),
+      );
       const providerCommandReactor = yield* ProviderCommandReactor;
       const sidechatExpiryReactor = yield* SidechatExpiryReactor;
       const path = yield* Path.Path;
@@ -1893,7 +1908,11 @@ const makeWsRpcHandlersLayer = () =>
         [ORCHESTRATION_WS_METHODS.settleTurnDispatch]: ({ command }) =>
           rpcEffect(
             Effect.gen(function* () {
-              const { command: normalizedCommand } = yield* normalizeDispatchCommand({ command });
+              // A peer settles the command its dispatch produced (DEV-51); reconcileProviderDelivery
+              // stays denied to it.
+              const { command: normalizedCommand } = yield* normalizeDispatchCommand({
+                command: yield* limitPeerSettleCommand(command),
+              });
               const attachmentPrincipal = yield* CurrentManagedAttachmentPrincipal;
               return yield* runtimeStartup
                 .enqueueCommand(
@@ -1911,9 +1930,14 @@ const makeWsRpcHandlersLayer = () =>
             }),
             "Failed to resolve the original message delivery.",
           ),
-        [ORCHESTRATION_WS_METHODS.dispatchCommand]: (command) =>
+        [ORCHESTRATION_WS_METHODS.dispatchCommand]: (requestedCommand) =>
           rpcEffect(
             Effect.gen(function* () {
+              yield* requirePeerCommandTypeAllowed(requestedCommand);
+              const command = yield* sanitizePeerDispatchCommand(
+                requestedCommand,
+                pendingInteractions?.getByIdentity,
+              );
               const principal = yield* CurrentManagedAttachmentPrincipal;
               if (
                 principal.ownerId.startsWith("remote-device:") &&
@@ -1934,7 +1958,10 @@ const makeWsRpcHandlersLayer = () =>
               }
               const { command: normalizedCommand, prepareWorkspaceRoot } =
                 yield* normalizeDispatchCommand({
-                  command: withoutRemoteResumeComputerGrant(command, principal.ownerId),
+                  command:
+                    (yield* CurrentWsSessionRole) === "peer"
+                      ? stripPeerDispatchCommandPrivileges(command)
+                      : withoutRemoteResumeComputerGrant(command, principal.ownerId),
                 });
               // A paused/archived group's coordinator must not run turns —
               // the picker filters them out, but the server enforces it.
@@ -3044,6 +3071,28 @@ const makeWsRpcHandlersLayer = () =>
           rpcEffect(loadServerConfig, "Failed to load server config"),
         [WS_METHODS.serverGetEnvironment]: () =>
           rpcEffect(serverEnvironment.getDescriptor, "Failed to load server environment"),
+        // A paired computer's only way to show this computer's images (DEV-54).
+        [WS_METHODS.serverReadAttachment]: (input) =>
+          readAttachmentImage(input).pipe(
+            Effect.provideService(ServerConfig, config),
+            Effect.provideService(FileSystem.FileSystem, fileSystem),
+            Effect.provideService(ManagedAttachmentRepository, managedAttachments),
+            Effect.flatMap((read) =>
+              "result" in read
+                ? Effect.succeed(read.result)
+                : Effect.fail(
+                    new WsRpcError({
+                      message:
+                        read.refusal === "too-large"
+                          ? "The image is too large to show on another computer."
+                          : read.refusal === "unsupported-type"
+                            ? "Only images can be shown on another computer."
+                            : "Attachment not found.",
+                      retryable: false,
+                    }),
+                  ),
+            ),
+          ),
         [WS_METHODS.serverDesktopUpdateStatus]: () => desktopUpdates.status,
         [WS_METHODS.serverDesktopUpdate]: (input) => desktopUpdates.action(input),
         [WS_METHODS.serverGetMaintenanceInventory]: () => desktopUpdates.inventory,

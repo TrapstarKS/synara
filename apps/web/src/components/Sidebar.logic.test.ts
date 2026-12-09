@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  THREAD_STATUS_LABEL_KEYS,
+  resolvePeerThreadRowStatus,
+  resolvePeerThreadStatusPill,
   buildProjectThreadTree,
   derivePinnedProjectIdsForSidebar,
   derivePinnedThreadIdsForSidebar,
@@ -53,6 +56,7 @@ import {
   resolveThreadHoverCardMetadata,
   resolveThreadRowAriaLabel,
   resolveThreadStatusPill,
+  describeWaitingOnThreadStatus,
   resolveThreadStatusTrailingIndicator,
   type ThreadStatusPill,
   shouldShowDebugFeatureFlagsMenu,
@@ -2813,5 +2817,132 @@ describe("collectAgentCreatedDescendants", () => {
       collectAgentCreatedDescendants(tid("p"), childrenByParent).map((thread) => thread.id),
     ).toEqual([tid("c1"), tid("c2"), tid("g")]);
     expect(collectAgentCreatedDescendants(tid("p"), null)).toEqual([]);
+  });
+});
+
+describe("resolvePeerThreadStatusPill", () => {
+  it("shows nothing for an online or unknown computer, so the thread's own status stays", () => {
+    expect(resolvePeerThreadStatusPill("online")).toBeNull();
+    expect(resolvePeerThreadStatusPill(undefined)).toBeNull();
+  });
+
+  it("maps connecting and reconnecting to live pills", () => {
+    expect(resolvePeerThreadStatusPill("connecting")).toMatchObject({
+      label: "Connecting",
+      pulse: true,
+      dismissible: false,
+      peerState: "connecting",
+    });
+    expect(resolvePeerThreadStatusPill("reconnecting")).toMatchObject({
+      label: "Reconnecting",
+      pulse: true,
+      dismissible: false,
+      peerState: "reconnecting",
+    });
+  });
+
+  it("reads offline and every refusal as Offline, keeping the exact state", () => {
+    for (const state of [
+      "offline",
+      "unauthorized",
+      "expired",
+      "incompatible",
+      "identity-mismatch",
+      "removed",
+    ] as const) {
+      expect(resolvePeerThreadStatusPill(state)).toMatchObject({
+        label: "Offline",
+        pulse: false,
+        dismissible: false,
+        peerState: state,
+      });
+    }
+  });
+
+  it("labels the new pills with the peer state texts", () => {
+    expect(THREAD_STATUS_LABEL_KEYS.Reconnecting).toBe("workspace:peerState_reconnecting");
+    expect(THREAD_STATUS_LABEL_KEYS.Offline).toBe("workspace:peerState_offline");
+  });
+});
+
+describe("resolvePeerThreadRowStatus", () => {
+  it("keeps an approval or question badge while the computer is away", () => {
+    const approval = statusPill("Pending Approval");
+    const question = statusPill("Awaiting Input");
+    expect(resolvePeerThreadRowStatus(approval, "offline")).toBe(approval);
+    expect(resolvePeerThreadRowStatus(question, "reconnecting")).toBe(question);
+  });
+
+  it("replaces any other status with the link pill until the computer is online", () => {
+    expect(resolvePeerThreadRowStatus(statusPill("Working"), "offline")).toMatchObject({
+      label: "Offline",
+      peerState: "offline",
+    });
+    expect(resolvePeerThreadRowStatus(null, "connecting")).toMatchObject({ label: "Connecting" });
+    const working = statusPill("Working");
+    expect(resolvePeerThreadRowStatus(working, "online")).toBe(working);
+    expect(resolvePeerThreadRowStatus(null, "online")).toBeNull();
+  });
+});
+
+describe("Waiting on Thread status", () => {
+  const child = ThreadId.makeUnsafe("child-1");
+  const sibling = ThreadId.makeUnsafe("child-2");
+  const idleThread = {
+    interactionMode: "default" as const,
+    latestTurn: null,
+    lastVisitedAt: undefined,
+    session: null,
+    updatedAt: "2026-10-01T10:00:00.000Z",
+  };
+  const pill = (
+    thread: Parameters<typeof resolveThreadStatusPill>[0]["thread"],
+    approvals = false,
+  ) =>
+    resolveThreadStatusPill({ thread, hasPendingApprovals: approvals, hasPendingUserInput: false });
+
+  it("shows the wait with the waited-on threads, apart from Working", () => {
+    expect(pill({ ...idleThread, waitingOnChildren: [child, sibling] })).toMatchObject({
+      label: "Waiting on Thread",
+      pulse: false,
+      dismissible: false,
+      waitingOnThreadIds: [child, sibling],
+    });
+    expect(pill({ ...idleThread, waitingOnChildren: [] })).toBeNull();
+    expect(pill({ ...idleThread, waitingOnChildren: [child], hasLiveTailWork: true })?.label).toBe(
+      "Working",
+    );
+  });
+
+  it("never hides a request that waits on the user", () => {
+    const session = {
+      provider: "codex" as const,
+      status: "ready" as const,
+      createdAt: "2026-10-01T10:00:00.000Z",
+      updatedAt: "2026-10-01T10:00:00.000Z",
+      orchestrationStatus: "ready" as const,
+    };
+    expect(pill({ ...idleThread, session, waitingOnChildren: [child] }, true)?.label).toBe(
+      "Pending Approval",
+    );
+  });
+
+  it("names the first waited-on thread and counts the rest", () => {
+    const titles = new Map([[child, "  Fix the login flow "]]);
+    const titleOf = (id: ThreadId) => titles.get(id);
+    expect(describeWaitingOnThreadStatus([child], titleOf)).toEqual({
+      key: "workspace:threadStatusWaitingOnNamedThread",
+      values: { title: "Fix the login flow" },
+    });
+    expect(describeWaitingOnThreadStatus([child, sibling], titleOf)).toEqual({
+      key: "workspace:threadStatusWaitingOnNamedThreads",
+      values: { title: "Fix the login flow", count: 1 },
+    });
+    expect(describeWaitingOnThreadStatus([sibling, child], titleOf)).toEqual({
+      key: "workspace:threadStatusWaitingOnThread",
+    });
+    expect(describeWaitingOnThreadStatus([], titleOf)).toEqual({
+      key: "workspace:threadStatusWaitingOnThread",
+    });
   });
 });

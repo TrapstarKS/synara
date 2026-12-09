@@ -516,3 +516,7 @@ export function summarizeThreadDetail(input: {
     ...(page.messagePage !== undefined ? { messagePage: page.messagePage } : {}),
   };
 }
+
+/** Appendix A.4: appended to a resume or wave wake when the user wrote after registration. */
+export const USER_WROTE_AFTER_WAIT =
+  "The user wrote after you registered this wait, so check whether these results still fit the user's latest message.";

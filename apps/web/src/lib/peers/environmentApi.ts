@@ -2,9 +2,17 @@
 // transport and NativeApi unchanged; a peer handle owns its own `WsTransport`
 // against the local server's `/peers/<environmentId>/ws` relay. The renderer
 // never sees peer credentials: the relay authenticates on the server side.
-import type { EnvironmentId, NativeApi } from "@synara/contracts";
+import {
+  ORCHESTRATION_WS_METHODS,
+  type ClientOrchestrationCommand,
+  type EnvironmentId,
+  type NativeApi,
+  type OrchestrationSettleTurnDispatchResult,
+  type ThreadId,
+} from "@synara/contracts";
+import type { ComposerTurnApi } from "../composerTurnSettlement";
 import { readNativeApi } from "../../nativeApi";
-import { WsTransport, rawSocketUrl } from "../../wsTransport";
+import { WsTransport, rawSocketUrl, type WsThreadResumeCursors } from "../../wsTransport";
 import { getConnectionClients } from "../hosts/connectionClients";
 
 /** The transport surface an environment handle exposes. */
@@ -44,8 +52,44 @@ export function peerEnvironmentSocketUrl(
   return url.toString();
 }
 
+/**
+ * What a peer transport asks the window about its peer's journal: the resume
+ * cursors of that peer's threads (never the local ones) and a server instance
+ * change, after which those cursors no longer apply.
+ */
+export interface PeerTransportHooks {
+  buildThreadSubscribeInput: (
+    environmentId: EnvironmentId,
+    threadId: ThreadId,
+  ) => ReturnType<WsThreadResumeCursors["build"]>;
+  clearThreadCursor: (environmentId: EnvironmentId, threadId: ThreadId) => void;
+  onGenerationChanged: (environmentId: EnvironmentId) => void;
+}
+
+let peerTransportHooks: PeerTransportHooks | null = null;
+
+/** Installs the window's hooks; returns a cleanup that removes them if still current. */
+export function setPeerTransportHooks(hooks: PeerTransportHooks): () => void {
+  peerTransportHooks = hooks;
+  return () => {
+    if (peerTransportHooks === hooks) peerTransportHooks = null;
+  };
+}
+
+/** Peer cursors for one environment. Without hooks a restart asks for a full snapshot. */
+export function peerThreadResumeCursors(environmentId: EnvironmentId): WsThreadResumeCursors {
+  return {
+    build: (threadId) =>
+      peerTransportHooks?.buildThreadSubscribeInput(environmentId, threadId) ?? { threadId },
+    clear: (threadId) => peerTransportHooks?.clearThreadCursor(environmentId, threadId),
+  };
+}
+
 export const createDefaultPeerTransport: CreatePeerTransport = (environmentId) =>
-  new WsTransport(peerEnvironmentSocketUrl(environmentId));
+  new WsTransport(peerEnvironmentSocketUrl(environmentId), {
+    threadResumeCursors: peerThreadResumeCursors(environmentId),
+    onGenerationChanged: () => peerTransportHooks?.onGenerationChanged(environmentId),
+  });
 
 /** The current API, untouched. Its transport is resolved on each call, never eagerly. */
 export const LOCAL_ENVIRONMENT_API: EnvironmentApi = Object.freeze({
@@ -59,6 +103,47 @@ export const LOCAL_ENVIRONMENT_API: EnvironmentApi = Object.freeze({
   onStateChange: ((...args) =>
     getConnectionClients().execution.onStateChange(...args)) as WsTransport["onStateChange"],
 });
+
+export type EnvironmentDispatchCommand = (
+  command: ClientOrchestrationCommand,
+) => Promise<{ sequence: number }>;
+
+/**
+ * Dispatches an orchestration command to the environment the API belongs to: the window's
+ * NativeApi for local, the peer relay socket for a peer. Null while the local API is not ready.
+ * Sends exactly once; a transport failure reaches the caller and is never re-sent here.
+ */
+export function readEnvironmentDispatchCommand(
+  api: EnvironmentApi,
+): EnvironmentDispatchCommand | null {
+  if (api.kind === "local") {
+    const nativeApi = api.readNativeApi();
+    return nativeApi ? (command) => nativeApi.orchestration.dispatchCommand(command) : null;
+  }
+  return (command) =>
+    api.request<{ sequence: number }>(ORCHESTRATION_WS_METHODS.dispatchCommand, { command });
+}
+
+/**
+ * The composer-turn calls for the environment (DEV-51): the window's NativeApi for local, the
+ * peer relay socket for a peer. A peer's transport settles a send whose acknowledgement was
+ * lost when that computer offers settlement; `settleTurnDispatch` only resolves the original
+ * command and never starts a turn. Null while the local API is not ready.
+ */
+export function readEnvironmentComposerTurnApi(api: EnvironmentApi): ComposerTurnApi | null {
+  if (api.kind === "local") return api.readNativeApi() ?? null;
+  return {
+    orchestration: {
+      dispatchCommand: (command) =>
+        api.request<{ sequence: number }>(ORCHESTRATION_WS_METHODS.dispatchCommand, { command }),
+      settleTurnDispatch: (input) =>
+        api.request<OrchestrationSettleTurnDispatchResult>(
+          ORCHESTRATION_WS_METHODS.settleTurnDispatch,
+          input,
+        ),
+    },
+  };
+}
 
 /**
  * A peer handle whose transport opens on first use, so building one has no side

@@ -1129,5 +1129,10 @@
   "autoRoutedReason_R9": "Esfuerzo aumentado en este turno",
   "autoRoutedReason_sticky": "Se mantuvo el modelo anterior",
   "autoRoutedReason_fallback": "El enrutador falló, así que se usó el espacio predeterminado",
-  "autoRoutedReason_classifier": "Elegido por el clasificador"
+  "autoRoutedReason_classifier": "Elegido por el clasificador",
+  "peerComputerOfflineReadOnly": "{{computer}} está sin conexión. Esta conversación es de solo lectura hasta que se vuelva a conectar.",
+  "peerComputerOfflineTranscript": "Este equipo está sin conexión. La conversación se cargará cuando se vuelva a conectar.",
+  "remoteFollowUpSendFailed": "No se pudo enviar el mensaje al otro equipo. Revisa la conversación antes de volver a enviarlo.",
+  "remoteFollowUpAttachmentsUnsupported": "Todavía no se pueden enviar adjuntos a otro equipo. Quítalos para enviar.",
+  "remoteFollowUpUncertain": "No se pudo confirmar que el otro equipo recibió el mensaje. Pulsa Enviar cuando vuelva a conectarse para comprobarlo; el mensaje no se enviará dos veces."
 }

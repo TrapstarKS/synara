@@ -3,13 +3,20 @@
 // Layer: Sidebar UI primitive
 
 import { StatusDot } from "~/components/ui/status-chip";
-import { ClockIcon, PencilIcon } from "~/lib/icons";
+import { ClockIcon, LinkIcon, PencilIcon } from "~/lib/icons";
 import { cn } from "~/lib/utils";
-import { THREAD_STATUS_LABEL_KEYS, type ThreadStatusPill } from "./Sidebar.logic";
+import type { ThreadId } from "@synara/contracts";
+import {
+  describeWaitingOnThreadStatus,
+  THREAD_STATUS_LABEL_KEYS,
+  type ThreadStatusPill,
+} from "./Sidebar.logic";
 import { ThreadBackgroundWorkSpinner, ThreadRunningSpinner } from "./ThreadRunningSpinner";
 import { useTranslation } from "~/i18n";
 import { useAppSettings } from "~/appSettings";
 import { formatShortTimestamp } from "~/timestampFormat";
+import { peerConnectionStateLabel } from "~/lib/peers/peerConnectionStateLabel";
+import { useStore } from "../store";
 
 export function SidebarUnreadCompletionGlyph({ className }: { className?: string }) {
   const { t } = useTranslation();
@@ -56,8 +63,22 @@ export function SidebarStatusTrailingGlyph({ status }: { status: ThreadStatusPil
       </span>
     );
   }
+  if (status.peerState !== undefined) {
+    // A paired computer that is not online: name its exact link state on hover.
+    const label = peerConnectionStateLabel(status.peerState);
+    return status.pulse ? (
+      <span role="img" aria-label={label} title={label} className="inline-flex shrink-0">
+        <ThreadRunningSpinner />
+      </span>
+    ) : (
+      <StatusDot role="img" aria-label={label} title={label} className={status.dotClass} />
+    );
+  }
   if (status.label === "Usage Limit") {
     return <SidebarUsageLimitGlyph resetAt={status.resetAt} />;
+  }
+  if (status.label === "Waiting on Thread") {
+    return <SidebarWaitingOnThreadGlyph waitingOnThreadIds={status.waitingOnThreadIds ?? []} />;
   }
   if (status.label === "In Background") {
     const count = status.backgroundTaskCount ?? 0;
@@ -123,6 +144,36 @@ function SidebarUsageLimitGlyph({ resetAt }: { resetAt: string | undefined }) {
       className="inline-flex shrink-0 text-amber-600 dark:text-amber-300/90"
     >
       <ClockIcon className="size-3" aria-hidden />
+    </span>
+  );
+}
+
+const NO_WAITED_ON_TITLE = "";
+
+/** A thread whose gateway wait still waits on other threads; the label names the first one. */
+function SidebarWaitingOnThreadGlyph({
+  waitingOnThreadIds,
+}: {
+  waitingOnThreadIds: ReadonlyArray<ThreadId>;
+}) {
+  const { t } = useTranslation();
+  const firstId = waitingOnThreadIds[0];
+  const firstTitle = useStore((state) =>
+    firstId === undefined
+      ? NO_WAITED_ON_TITLE
+      : (state.sidebarThreadSummaryById[firstId]?.title ?? NO_WAITED_ON_TITLE),
+  );
+  const description = describeWaitingOnThreadStatus(waitingOnThreadIds, () => firstTitle);
+  const label =
+    "values" in description ? t(description.key, description.values) : t(description.key);
+  return (
+    <span
+      role="img"
+      aria-label={label}
+      title={label}
+      className="inline-flex shrink-0 text-teal-600 dark:text-teal-300/90"
+    >
+      <LinkIcon className="size-3" aria-hidden />
     </span>
   );
 }

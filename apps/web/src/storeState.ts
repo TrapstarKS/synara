@@ -176,3 +176,22 @@ export function removeEnvironmentState(
   const { [peerEnvironmentId]: _removed, ...rest } = partitions;
   return { ...state, peerStateByEnvironmentId: rest };
 }
+
+/** Prefix of the per-thread keys that belong to a peer environment. */
+export const PEER_THREAD_KEY_PREFIX = "peer:";
+
+/**
+ * Key for client-side per-thread records (composer drafts, terminal state, prewarm
+ * retains) that are indexed by thread id. The local environment (`null`) keeps the bare
+ * thread id, so existing local keys and persisted data stay valid without a migration.
+ * A peer thread is prefixed with its environment, so the same thread id on two
+ * computers never shares a record. Local thread ids are generated ids and never start
+ * with the prefix.
+ */
+export function threadRefStorageKey(
+  peerEnvironmentId: EnvironmentId | null,
+  threadId: ThreadId,
+): ThreadId {
+  if (peerEnvironmentId === null) return threadId;
+  return `${PEER_THREAD_KEY_PREFIX}${peerEnvironmentId}/${threadId}` as ThreadId;
+}

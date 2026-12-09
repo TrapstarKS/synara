@@ -26,7 +26,7 @@ it("imports a verified portable archive from a path containing a drive colon", (
     writeFileSync(join(directory, "bun.lock"), "fixture lockfile");
   }
   for (const path of [
-    ...["main", "preload", "remotePreload", "guestPreload", "cuaDriverHostStandalone"].map(
+    ...["main", "preload", "guestPreload", "cuaDriverHostStandalone"].map(
       (name) => `apps/desktop/dist-electron/${name}.js`,
     ),
     ...[

@@ -1,12 +1,19 @@
-import { ProjectId, ThreadId } from "@synara/contracts";
+import { EnvironmentId, ProjectId, ThreadId } from "@synara/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { selectComposerThreadDraft } from "./composerDraftDomain";
 import { runComposerSendOnce } from "./lib/composerSendOwnership";
 import {
+  composerDraftKeyForThreadRef,
   finalizePromotedDraftThreads,
   markPromotedDraftThreads,
+  partializeComposerDraftStoreState,
   useComposerDraftStore,
 } from "./composerDraftStore";
+import { normalizeCurrentPersistedComposerDraftStoreState } from "./composerDraftPersistence";
+import {
+  registerLocalEnvironment,
+  resetEnvironmentRegistry,
+} from "./lib/peers/environmentRegistry";
 import {
   makeImage,
   makeQueuedChatTurn,
@@ -595,5 +602,75 @@ describe("composerDraftStore runtime and interaction settings", () => {
     store.setInteractionMode(threadId, null);
 
     expect(useComposerDraftStore.getState().draftsByThreadId[threadId]).toBeUndefined();
+  });
+});
+
+describe("composerDraftStore drafts per environment", () => {
+  const LOCAL = EnvironmentId.makeUnsafe("env-local");
+  const PEER = EnvironmentId.makeUnsafe("env-peer");
+  const OTHER_PEER = EnvironmentId.makeUnsafe("env-peer-2");
+  const sharedThreadId = ThreadId.makeUnsafe("thread-shared");
+
+  beforeEach(() => {
+    resetComposerDraftStore();
+    resetEnvironmentRegistry();
+    registerLocalEnvironment(LOCAL);
+  });
+
+  afterEach(() => {
+    resetEnvironmentRegistry();
+  });
+
+  it("keeps the bare thread id as the local draft key", () => {
+    expect(composerDraftKeyForThreadRef({ threadId: sharedThreadId })).toBe(sharedThreadId);
+    expect(composerDraftKeyForThreadRef({ environmentId: null, threadId: sharedThreadId })).toBe(
+      sharedThreadId,
+    );
+    expect(composerDraftKeyForThreadRef({ environmentId: LOCAL, threadId: sharedThreadId })).toBe(
+      sharedThreadId,
+    );
+  });
+
+  it("separates drafts of the same thread id on different computers", () => {
+    const localKey = composerDraftKeyForThreadRef({
+      environmentId: LOCAL,
+      threadId: sharedThreadId,
+    });
+    const peerKey = composerDraftKeyForThreadRef({ environmentId: PEER, threadId: sharedThreadId });
+    const otherPeerKey = composerDraftKeyForThreadRef({
+      environmentId: OTHER_PEER,
+      threadId: sharedThreadId,
+    });
+    expect(new Set([localKey, peerKey, otherPeerKey]).size).toBe(3);
+
+    const store = useComposerDraftStore.getState();
+    store.setPrompt(localKey, "local draft");
+    store.setPrompt(peerKey, "remote draft");
+
+    const state = useComposerDraftStore.getState();
+    expect(selectComposerThreadDraft(state, localKey).prompt).toBe("local draft");
+    expect(selectComposerThreadDraft(state, peerKey).prompt).toBe("remote draft");
+    expect(selectComposerThreadDraft(state, otherPeerKey).prompt).toBe("");
+
+    useComposerDraftStore.getState().clearComposerContent(peerKey);
+    expect(selectComposerThreadDraft(useComposerDraftStore.getState(), localKey).prompt).toBe(
+      "local draft",
+    );
+  });
+
+  it("persists local and remote drafts under separate keys", () => {
+    const peerKey = composerDraftKeyForThreadRef({ environmentId: PEER, threadId: sharedThreadId });
+    const store = useComposerDraftStore.getState();
+    store.setPrompt(sharedThreadId, "local draft");
+    store.setPrompt(peerKey, "remote draft");
+
+    const persisted = normalizeCurrentPersistedComposerDraftStoreState(
+      JSON.parse(
+        JSON.stringify(partializeComposerDraftStoreState(useComposerDraftStore.getState())),
+      ),
+    );
+
+    expect(persisted.draftsByThreadId[sharedThreadId]?.prompt).toBe("local draft");
+    expect(persisted.draftsByThreadId[peerKey]?.prompt).toBe("remote draft");
   });
 });

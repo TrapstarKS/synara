@@ -1,4 +1,5 @@
 import { execFile, execFileSync } from "node:child_process";
+import { win32 } from "node:path";
 
 function invocation(script, environment) {
   return [
@@ -18,6 +19,33 @@ function invocation(script, environment) {
       stdio: ["ignore", "pipe", "pipe"],
     },
   ];
+}
+
+const windowsSystemRoot = (env) =>
+  env.SystemRoot?.trim() || env.SYSTEMROOT?.trim() || "C:\\Windows";
+
+/** System `taskkill.exe`, resolved from SystemRoot like the shared platform runtime, never PATH. */
+export function windowsTaskkillPath(env = process.env) {
+  return win32.join(windowsSystemRoot(env), "System32", "taskkill.exe");
+}
+
+/**
+ * Terminates an owned process and all of its descendants (`taskkill /T /F`). Synchronous
+ * so it also works from an `exit` handler. Returns false when the tree could not be stopped.
+ */
+export function killWindowsProcessTree(pid, { run = execFileSync, env = process.env } = {}) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    run(windowsTaskkillPath(env), ["/pid", String(pid), "/T", "/F"], {
+      windowsHide: true,
+      timeout: 5_000,
+      stdio: "ignore",
+      env: { SystemRoot: windowsSystemRoot(env), WINDIR: windowsSystemRoot(env) },
+    });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function powershell(script, environment = {}) {

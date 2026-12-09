@@ -427,6 +427,8 @@ import {
   ServerGenerateThreadRecapInput,
   ServerGenerateThreadRecapResult,
   ServerGetEnvironmentResult,
+  ServerReadAttachmentInput,
+  ServerReadAttachmentResult,
   ServerConsumeCodexResetCreditInput,
   ServerConsumeCodexResetCreditResult,
   ServerGetProviderUsageSnapshotInput,
@@ -502,7 +504,14 @@ import {
   HostsUpdateInput,
   PeersAddInput,
   PeersListResult,
+  PeersMaintenanceListResult,
   PeersRemoveInput,
+  PeersRenameInput,
+  PeersListRequestsResult,
+  PeersDecideRequestInput,
+  PeersSetMaintenanceGrantInput,
+  PeersSetAgentsAllowedInput,
+  PeersSetHubBridgeInput,
   PeerSummary,
   WS_METHODS,
 } from "./ws";
@@ -1541,6 +1550,12 @@ export const WsServerGetEnvironmentRpc = Rpc.make(WS_METHODS.serverGetEnvironmen
   error: WsRpcError,
 });
 
+export const WsServerReadAttachmentRpc = Rpc.make(WS_METHODS.serverReadAttachment, {
+  payload: ServerReadAttachmentInput,
+  success: ServerReadAttachmentResult,
+  error: WsRpcError,
+});
+
 export const WsServerDesktopUpdateStatusRpc = Rpc.make(WS_METHODS.serverDesktopUpdateStatus, {
   payload: Schema.Struct({}),
   success: ServerDesktopUpdateStatus,
@@ -2455,8 +2470,68 @@ export const WsPeersRemoveRpc = Rpc.make(WS_METHODS.peersRemove, {
   error: WsRpcError,
 });
 
+export const WsPeersRenameRpc = Rpc.make(WS_METHODS.peersRename, {
+  payload: PeersRenameInput,
+  success: PeerSummary,
+  error: WsRpcError,
+});
+
+export const WsPeersSetHubBridgeRpc = Rpc.make(WS_METHODS.peersSetHubBridge, {
+  payload: PeersSetHubBridgeInput,
+  success: Schema.Void,
+  error: WsRpcError,
+});
+
 // Kept out of WsFeatureRpcGroup until the server implements the handlers (DEV-34).
-export const WsPeersRpcGroup = RpcGroup.make(WsPeersListRpc, WsPeersAddRpc, WsPeersRemoveRpc);
+export const WsPeersListRequestsRpc = Rpc.make(WS_METHODS.peersListRequests, {
+  payload: Schema.Struct({}),
+  success: PeersListRequestsResult,
+  error: WsRpcError,
+});
+
+export const WsPeersAcceptRequestRpc = Rpc.make(WS_METHODS.peersAcceptRequest, {
+  payload: PeersDecideRequestInput,
+  success: Schema.Void,
+  error: WsRpcError,
+});
+
+export const WsPeersDeclineRequestRpc = Rpc.make(WS_METHODS.peersDeclineRequest, {
+  payload: PeersDecideRequestInput,
+  success: Schema.Void,
+  error: WsRpcError,
+});
+
+export const WsPeersMaintenanceListRpc = Rpc.make(WS_METHODS.peersMaintenanceList, {
+  payload: Schema.Struct({}),
+  success: PeersMaintenanceListResult,
+  error: WsRpcError,
+});
+
+export const WsPeersSetMaintenanceGrantRpc = Rpc.make(WS_METHODS.peersSetMaintenanceGrant, {
+  payload: PeersSetMaintenanceGrantInput,
+  success: Schema.Void,
+  error: WsRpcError,
+});
+
+export const WsPeersSetAgentsAllowedRpc = Rpc.make(WS_METHODS.peersSetAgentsAllowed, {
+  payload: PeersSetAgentsAllowedInput,
+  success: Schema.Void,
+  error: WsRpcError,
+});
+
+export const WsPeersRpcGroup = RpcGroup.make(
+  WsPeersListRpc,
+  WsPeersAddRpc,
+  WsPeersRemoveRpc,
+  WsPeersRenameRpc,
+  WsPeersListRequestsRpc,
+  WsPeersAcceptRequestRpc,
+  WsPeersDeclineRequestRpc,
+  WsPeersMaintenanceListRpc,
+  WsPeersSetMaintenanceGrantRpc,
+  WsPeersSetAgentsAllowedRpc,
+  WsPeersSetHubBridgeRpc,
+);
 
 // Served beside WsFeatureRpcGroup through the admitted group in apps/server/src/wsRpc.ts.
 export const WsExternalCliSessionRpcGroup = RpcGroup.make(
@@ -2803,6 +2878,7 @@ const WsServerProviderFeatureRpcGroup = RpcGroup.make(
   WsServerGetRuntimeStatusRpc,
   WsServerGetConfigRpc,
   WsServerGetEnvironmentRpc,
+  WsServerReadAttachmentRpc,
   WsServerDesktopUpdateStatusRpc,
   WsServerDesktopUpdateRpc,
   WsServerGetMaintenanceInventoryRpc,

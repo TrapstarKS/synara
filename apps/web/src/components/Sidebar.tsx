@@ -8,6 +8,7 @@ import {
 } from "../lib/hosts/workspaceFrame";
 import { WorkspaceProjectItem, WorkspaceThreadRow } from "./hosts/WorkspaceProjects";
 import { RemoteComputerPicker } from "./hosts/RemoteComputerPicker";
+import { RemoteComputersMenuEntry } from "./hosts/RemoteComputersMenuEntry";
 import { SidebarProjectRowContent } from "./SidebarProjectRowContent";
 import { installLongPressContextMenu } from "./sidebarThreadRowGestures";
 import {
@@ -15,6 +16,15 @@ import {
   useWorkspaceSessions,
   type WorkspaceSession,
 } from "../lib/hosts/workspaceSessions";
+import { useEnvironmentRegistry } from "../lib/peers/environmentRegistry";
+import type { PeerConnectionState } from "../lib/peers/peerConnectionState";
+import { usePeerConnectionStates } from "../lib/peers/PeerEnvironmentSubscriptions";
+import {
+  parsePeerThreadRoutePath,
+  peerActivityRows,
+  peerScopedThreadId,
+  peerThreadRoutePath,
+} from "../lib/peers/peerSidebar";
 import {
   workspaceActivityRows,
   workspaceThreadKey,
@@ -49,7 +59,6 @@ import {
   CodeReviewIcon,
   CopyIcon,
   CustomizeIcon,
-  DeviceLaptopIcon,
   FeedbackIcon,
   GitBranchIcon,
   ExternalLinkIcon,
@@ -134,6 +143,7 @@ import {
   type AutomationDefinition,
   MAX_PINNED_PROJECTS,
   type DesktopUpdateState,
+  EnvironmentId,
   type OrchestrationShellSnapshot,
   type OrchestrationThreadPullRequest,
   PROVIDER_DISPLAY_NAMES,
@@ -192,7 +202,7 @@ import { isOrdinarySpaceProject } from "../lib/spaces";
 import { expandProjectHomePath, joinProjectPath } from "../lib/projectPaths";
 import { reconcileDeletedThreadsFromClient } from "../lib/deletedThreadClientReconciliation";
 import { deleteProjectFromClient } from "../lib/projectDelete";
-import { persistAppStateNow, useStore } from "../store";
+import { persistAppStateNow, resolvePeerEnvironmentId, useStore } from "../store";
 import { deepEqualJson } from "../storeNormalization";
 import { useThreadIdsWithPendingDraft } from "../composerDraftStore";
 import { getThreadFromState } from "../threadDerivation";
@@ -495,7 +505,9 @@ import {
   resolveThreadProjectLabel,
   resolveThreadRowAriaLabel,
   resolveThreadRowClassName,
+  resolvePeerThreadRowStatus,
   resolveThreadStatusPill,
+  type ThreadStatusPill,
   resolveThreadStatusTrailingIndicator,
   type SidebarDerivedProjectData,
   type SidebarProjectEntry,
@@ -1116,15 +1128,7 @@ function SidebarHelpMenu({
           </MenuGroup>
           <MenuSeparator />
           <MenuGroup>
-            {window.desktopBridge?.openRemoteComputers ? (
-              <MenuItem
-                className={SIDEBAR_CONTEXT_MENU_ITEM_CLASS_NAME}
-                onClick={() => void window.desktopBridge?.openRemoteComputers?.()}
-              >
-                <SidebarContextMenuIcon icon={DeviceLaptopIcon} />
-                <span>Remote computers</span>
-              </MenuItem>
-            ) : null}
+            <RemoteComputersMenuEntry />
             {onCustomizeSidebar ? (
               <MenuItem
                 className={SIDEBAR_CONTEXT_MENU_ITEM_CLASS_NAME}
@@ -1612,6 +1616,15 @@ export default function Sidebar() {
     strict: false,
     select: (params) => (params.threadId ? ThreadId.makeUnsafe(params.threadId) : null),
   });
+  // Set only on `/computers/$environmentId/$threadId`; a local id stays out of the remembered
+  // route so local routes keep their saved shape.
+  const routePeerEnvironmentId = useParams({
+    strict: false,
+    select: (params) =>
+      typeof params.environmentId === "string" && params.environmentId.length > 0
+        ? resolvePeerEnvironmentId(EnvironmentId.makeUnsafe(params.environmentId))
+        : null,
+  });
   const pendingThreadRowAnchorRef = useRef<{
     threadId: ThreadId;
     row: HTMLElement;
@@ -1765,7 +1778,8 @@ export default function Sidebar() {
     shortcutLabelForCommand(keybindings, "sidebar.addProject") ??
     (isMacNavigatorPlatform() ? t("workspace:o") : t("workspace:ctrlShiftO"));
   const usageSettingsShortcutLabel = shortcutLabelForCommand(keybindings, "settings.usage");
-  const { activeProjectId: focusedProjectId } = useFocusedChatContext();
+  const { activeProjectId: focusedProjectId, activeProject: focusedProject } =
+    useFocusedChatContext();
   const latestProjectId = useLatestProjectStore((state) => state.latestProjectId);
   // Shared with the composer project picker, which opens this same dialog.
   const createProjectDialogOpen = useCreateProjectDialogStore((state) => state.isOpen);
@@ -5279,6 +5293,15 @@ export default function Sidebar() {
     () => workspaceActivityRows(workspaceSessions),
     [workspaceSessions],
   );
+  // Paired peers (companion relay) add one computer group each, next to built-in hosts.
+  const registeredPeers = useEnvironmentRegistry((state) => state.peers);
+  const peerStateByEnvironmentId = useStore((store) => store.peerStateByEnvironmentId);
+  // A peer that is not online shows its link state on its group and rows (#46), live as it changes.
+  const peerConnectionStates = usePeerConnectionStates((state) => state.byEnvironmentId);
+  const peerActivity = useMemo(
+    () => peerActivityRows({ peers: registeredPeers, peerStateByEnvironmentId }),
+    [peerStateByEnvironmentId, registeredPeers],
+  );
   const activitySettledOverrideByThreadId = useMemo(
     () =>
       workspaceActivity.settledOverrideByThreadId.size === 0
@@ -5302,12 +5325,15 @@ export default function Sidebar() {
       ...workspaceActivity.threads.filter((thread) =>
         isSidebarThreadVisible(thread, { hideAutomationRunThreads, includeSnoozed: true }),
       ),
+      ...peerActivity.threads.filter((thread) =>
+        isSidebarThreadVisible(thread, { hideAutomationRunThreads, includeSnoozed: true }),
+      ),
     ],
-    [activityNonGroupSidebarThreads, workspaceActivity, hideAutomationRunThreads],
+    [activityNonGroupSidebarThreads, workspaceActivity, peerActivity, hideAutomationRunThreads],
   );
   const activityProjectById = useMemo(
-    () => new Map([...projectById, ...workspaceActivity.projectById]),
-    [projectById, workspaceActivity],
+    () => new Map([...projectById, ...workspaceActivity.projectById, ...peerActivity.projectById]),
+    [projectById, workspaceActivity, peerActivity],
   );
   const workspaceActivityThreadById = useMemo(
     () => new Map(workspaceActivity.threads.map((thread) => [thread.id, thread])),
@@ -5325,25 +5351,59 @@ export default function Sidebar() {
       ? (anchorId: string) => renderThreadHoverCardPopup(summary, anchorId, false)
       : undefined;
   };
-  const externalActivityRows = useMemo(
-    () =>
-      new Map(
-        [...workspaceActivity.remoteById].map(([id, entry]) => [
-          id,
-          {
-            entry,
-            hostName: entry.session!.host.hostName,
-            status: entry.thread.status,
-            onOpen: () => openWorkspacePath(entry.session!, `/${entry.thread.id}`),
-          },
-        ]),
-      ),
-    [workspaceActivity],
-  );
+  const externalActivityRows = useMemo(() => {
+    const rows = new Map<
+      ThreadId,
+      {
+        entry?: WorkspaceThreadEntry;
+        hostName: string;
+        computerKey?: string;
+        connectionState?: PeerConnectionState;
+        status: ThreadStatusPill | null;
+        onOpen: () => void;
+      }
+    >();
+    for (const [id, entry] of workspaceActivity.remoteById) {
+      rows.set(id, {
+        entry,
+        hostName: entry.session!.host.hostName,
+        status: entry.thread.status,
+        onOpen: () => openWorkspacePath(entry.session!, `/${entry.thread.id}`),
+      });
+    }
+    for (const thread of peerActivity.threads) {
+      const peer = peerActivity.peerById.get(thread.id);
+      if (!peer) continue;
+      const connectionState = peerConnectionStates[peer.environmentId] ?? "connecting";
+      rows.set(thread.id, {
+        hostName: peer.hostName,
+        computerKey: `peer:${peer.environmentId}`,
+        // Cached threads (and their pending approvals) stay listed while the peer is away.
+        connectionState,
+        status: resolvePeerThreadRowStatus(resolveThreadStatusForSidebar(thread), connectionState),
+        onOpen: () =>
+          void navigate({ href: peerThreadRoutePath(peer.environmentId, peer.threadId) }),
+      });
+    }
+    return rows;
+  }, [
+    navigate,
+    peerActivity,
+    peerConnectionStates,
+    resolveThreadStatusForSidebar,
+    workspaceActivity,
+  ]);
   const handleWorkspaceActivityVisibleThreadIdsChange = useCallback(
     (ids: readonly ThreadId[]) => handleActivityVisibleThreadIdsChange(ids),
     [handleActivityVisibleThreadIdsChange],
   );
+  const activePeerRoute = parsePeerThreadRoutePath(pathname);
+  const activePeerActivityThreadId = activePeerRoute
+    ? peerScopedThreadId(
+        EnvironmentId.makeUnsafe(activePeerRoute.environmentId),
+        activePeerRoute.threadId,
+      )
+    : null;
   const activityActiveThreadId =
     pathname === "/remote"
       ? ([...workspaceActivity.remoteById].find(
@@ -5352,7 +5412,7 @@ export default function Sidebar() {
               activeWorkspaceParams.get("environment") &&
             `/${entry.thread.id}` === activeWorkspaceParams.get("path")?.split("?")[0],
         )?.[0] ?? null)
-      : activeSidebarThreadId;
+      : (activePeerActivityThreadId ?? activeSidebarThreadId);
   // Activity folds agent-created threads under their creator with the project list's state.
   const activityChildThreadNesting = useMemo(
     () =>
@@ -5831,15 +5891,18 @@ export default function Sidebar() {
       return;
     }
 
-    const nextLastThreadRoute = {
-      threadId: routeThreadId,
-      ...(routeSearch.splitViewId ? { splitViewId: routeSearch.splitViewId } : {}),
-    };
+    const nextLastThreadRoute: LastThreadRoute = routePeerEnvironmentId
+      ? { threadId: routeThreadId, environmentId: routePeerEnvironmentId }
+      : {
+          threadId: routeThreadId,
+          ...(routeSearch.splitViewId ? { splitViewId: routeSearch.splitViewId } : {}),
+        };
     const settle = window.setTimeout(() => {
       setLastThreadRoute((current) => {
         if (
           current?.threadId === nextLastThreadRoute.threadId &&
-          current?.splitViewId === nextLastThreadRoute.splitViewId
+          current?.splitViewId === nextLastThreadRoute.splitViewId &&
+          current?.environmentId === nextLastThreadRoute.environmentId
         ) {
           return current;
         }
@@ -5847,7 +5910,7 @@ export default function Sidebar() {
       });
     }, 0);
     return () => window.clearTimeout(settle);
-  }, [isOnSettings, routeSearch.splitViewId, routeThreadId]);
+  }, [isOnSettings, routePeerEnvironmentId, routeSearch.splitViewId, routeThreadId]);
 
   const handleThreadClick = useCallback(
     (
@@ -8636,7 +8699,7 @@ export default function Sidebar() {
         ) : null}
         <div className={isMobile ? "flex min-h-0 min-w-0 flex-1 flex-col" : "contents"}>
           <SidebarContent ref={setSidebarContentElement} className="gap-0 font-system-ui">
-            <RemoteComputerPicker />
+            <RemoteComputerPicker sourceProject={focusedProject} />
             {showArm64IntelBuildWarning && arm64IntelBuildWarningDescription ? (
               <SidebarGroup className="px-2 pt-2 pb-0">
                 <Alert variant="warning" className="rounded-2xl border-warning/40 bg-warning/8">

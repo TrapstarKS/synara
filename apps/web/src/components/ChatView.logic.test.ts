@@ -1,5 +1,8 @@
 import {
+  ApprovalRequestId,
   CheckpointRef,
+  CommandId,
+  EnvironmentId,
   EventId,
   MessageId,
   ThreadId,
@@ -14,9 +17,25 @@ import { describe, expect, it, vi } from "vitest";
 import type { QueuedComposerChatTurn } from "../composerDraftStore";
 import type { WorkLogEntry } from "../session-logic";
 import { AppSettingsSchema } from "../appSettings";
-import type { Thread } from "../types";
+import type { ChatMessage, Thread } from "../types";
+import { LOCAL_ENVIRONMENT_API, createPeerEnvironmentApi } from "../lib/peers/environmentApi";
+import { createThreadSelector } from "../storeSelectors";
+import { syncServerThreadDetail } from "../storeProjection";
+import { updateEnvironmentState } from "../storeState";
+import { makeReadModelThread, makeState, makeThread } from "../storeTestFixtures";
 
 import {
+  buildRemoteFollowUpTurnStart,
+  withPeerAttachmentPreviews,
+  buildThreadApprovalRespondCommand,
+  buildThreadUserInputRespondCommand,
+  canOfferApprovalSessionGrant,
+  resolveRuntimeModeAfterEnvironmentApprovalDecision,
+  resolveChatPeerEnvironmentId,
+  isChatPeerComputerOffline,
+  resolveChatThreadControls,
+  scopeChatStoreSelector,
+  selectChatEnvironmentState,
   resolveClaudeCompactDisabledReason,
   accessModeModelSelectionToPersist,
   appendVoiceTranscriptToPrompt,
@@ -94,6 +113,73 @@ import {
   modelSelectionsEqual,
   worktreeSetupHasError,
 } from "./ChatView.logic";
+
+const toPeer = (id: string) => `http://127.0.0.1:4111/peers/env-1/attachments/${id}`;
+
+describe("peer attachment previews (DEV-54)", () => {
+  it("points a peer thread's images at the bridge read and keeps other rows untouched", () => {
+    const text = {
+      id: MessageId.makeUnsafe("m-text"),
+      role: "user",
+      text: "hi",
+      createdAt: "2026-12-09T00:00:00.000Z",
+      streaming: false,
+    } as ChatMessage;
+    expect(withPeerAttachmentPreviews(text, toPeer)).toBe(text);
+    const withImages = {
+      ...text,
+      id: MessageId.makeUnsafe("m-img"),
+      attachments: [
+        {
+          type: "image",
+          id: "att-1",
+          name: "a.png",
+          mimeType: "image/png",
+          sizeBytes: 3,
+          previewUrl: "http://127.0.0.1:4111/attachments/att-1",
+        },
+        {
+          type: "image",
+          id: "att-2",
+          name: "b.png",
+          mimeType: "image/png",
+          sizeBytes: 3,
+          previewUrl: "blob:local",
+        },
+        { type: "file", id: "f-1", name: "c.pdf", mimeType: "application/pdf", sizeBytes: 3 },
+      ],
+    } as ChatMessage;
+    const rewritten = withPeerAttachmentPreviews(withImages, toPeer);
+    expect(rewritten.attachments?.map((a) => (a.type === "image" ? a.previewUrl : a.type))).toEqual(
+      [toPeer("att-1"), "blob:local", "file"],
+    );
+    expect(withPeerAttachmentPreviews(rewritten, toPeer)).toBe(rewritten);
+  });
+
+  it("drops the local preview when the bridge URL cannot be built", () => {
+    const message = {
+      id: MessageId.makeUnsafe("m-img"),
+      role: "user",
+      text: "",
+      createdAt: "2026-12-09T00:00:00.000Z",
+      streaming: false,
+      attachments: [
+        {
+          type: "image",
+          id: "att-1",
+          name: "a.png",
+          mimeType: "image/png",
+          sizeBytes: 3,
+          previewUrl: "/attachments/att-1",
+        },
+      ],
+    } as ChatMessage;
+    const rewritten = withPeerAttachmentPreviews(message, () => {
+      throw new Error("no backend");
+    });
+    expect(rewritten.attachments?.[0]).not.toHaveProperty("previewUrl");
+  });
+});
 
 describe("model selection equality", () => {
   it("treats the provider instance as part of the durable selection", () => {
@@ -3170,6 +3256,26 @@ describe("thread detail hydration", () => {
       resolveThreadDetailHydration({ isServerThread, hasTimelineEntries, detailSyncState }),
     ).toBe(expected);
   });
+
+  it("an offline peer thread without history shows offline instead of loading forever", () => {
+    expect(
+      resolveThreadDetailHydration({
+        isServerThread: true,
+        hasTimelineEntries: false,
+        detailSyncState: null,
+        peerOffline: true,
+      }),
+    ).toBe("offline");
+    // The last snapshot in memory stays on screen.
+    expect(
+      resolveThreadDetailHydration({
+        isServerThread: true,
+        hasTimelineEntries: true,
+        detailSyncState: "synced",
+        peerOffline: true,
+      }),
+    ).toBe("ready");
+  });
 });
 
 describe("turn dispatch settings", () => {
@@ -3564,5 +3670,226 @@ describe("resolveClaudeCompactDisabledReason", () => {
         activeBackgroundTasks: tasks,
       }),
     ).toBe("compactBlocked_pendingRequest");
+  });
+});
+
+describe("chat environment scope", () => {
+  const PEER = EnvironmentId.makeUnsafe("env-peer");
+
+  function stateWithPeerThread() {
+    const local = makeThread({ title: "Local" });
+    const state = updateEnvironmentState(makeState(local), PEER, (environmentState) =>
+      syncServerThreadDetail(
+        environmentState,
+        makeReadModelThread({ id: local.id, title: "Peer" }),
+      ),
+    );
+    return { state, threadId: local.id };
+  }
+
+  it("reads the peer partition only inside a peer API", () => {
+    const peerApi = createPeerEnvironmentApi(PEER, () => {
+      throw new Error("building the handle must not open a transport");
+    });
+    expect(resolveChatPeerEnvironmentId(LOCAL_ENVIRONMENT_API)).toBeNull();
+    expect(resolveChatPeerEnvironmentId(peerApi)).toBe(PEER);
+  });
+
+  it("treats a peer chat as offline unless its computer is listed online", () => {
+    expect(isChatPeerComputerOffline(null, undefined)).toBe(false);
+    expect(isChatPeerComputerOffline(PEER, { state: "online" })).toBe(false);
+    expect(isChatPeerComputerOffline(PEER, { state: "offline" })).toBe(true);
+    // Unlisted but shown from the cache.
+    expect(isChatPeerComputerOffline(PEER, undefined)).toBe(true);
+  });
+
+  it("scopes a thread selector to the peer partition when ids collide", () => {
+    const { state, threadId } = stateWithPeerThread();
+    const selector = createThreadSelector(threadId);
+    expect(scopeChatStoreSelector(selector, PEER)(state)?.title).toBe("Peer");
+    expect(scopeChatStoreSelector(selector, null)(state)?.title).toBe("Local");
+  });
+
+  it("keeps local selectors and state untouched", () => {
+    const { state, threadId } = stateWithPeerThread();
+    const selector = createThreadSelector(threadId);
+    expect(scopeChatStoreSelector(selector, null)).toBe(selector);
+    expect(selectChatEnvironmentState(state, null)).toBe(state);
+  });
+
+  it("reads an unknown peer as empty instead of falling back to local", () => {
+    const { state, threadId } = stateWithPeerThread();
+    const unknown = EnvironmentId.makeUnsafe("env-unknown");
+    expect(scopeChatStoreSelector(createThreadSelector(threadId), unknown)(state)).toBeUndefined();
+    expect(selectChatEnvironmentState(state, unknown).projects).toEqual([]);
+  });
+});
+
+describe("chat thread controls (D8)", () => {
+  it("keeps every control on a local chat", () => {
+    const controls = resolveChatThreadControls(null);
+    expect(Object.values(controls).every(Boolean)).toBe(true);
+  });
+
+  it("hides the local-only and denied controls on a peer thread", () => {
+    expect(resolveChatThreadControls(EnvironmentId.makeUnsafe("env-peer"))).toEqual({
+      terminal: false,
+      files: false,
+      editor: false,
+      browserPanel: false,
+      gitWrite: false,
+      pullRequest: false,
+      handoff: false,
+      fork: false,
+      pins: false,
+    });
+  });
+});
+
+describe("buildRemoteFollowUpTurnStart", () => {
+  const base = {
+    threadId: ThreadId.makeUnsafe("thread-peer"),
+    runtimeMode: "approval-required" as RuntimeMode,
+    interactionMode: "default" as const,
+    dispatchMode: "queue" as const,
+    commandId: CommandId.makeUnsafe("cmd-1"),
+    messageId: MessageId.makeUnsafe("msg-1"),
+    createdAt: "2026-12-09T00:00:00.000Z",
+  };
+
+  it("builds a text-only turn start that keeps the peer thread's own modes", () => {
+    expect(buildRemoteFollowUpTurnStart({ ...base, text: "  keep going \n" })).toEqual({
+      type: "thread.turn.start",
+      commandId: base.commandId,
+      threadId: base.threadId,
+      message: { messageId: base.messageId, role: "user", text: "keep going", attachments: [] },
+      dispatchMode: "queue",
+      runtimeMode: "approval-required",
+      interactionMode: "default",
+      createdAt: base.createdAt,
+    });
+  });
+
+  it("never carries a model, workspace path or provider option to the peer", () => {
+    const command = buildRemoteFollowUpTurnStart({ ...base, text: "hi", dispatchMode: "steer" });
+    expect(command?.dispatchMode).toBe("steer");
+    expect(Object.keys(command ?? {}).toSorted()).toEqual(
+      [
+        "commandId",
+        "createdAt",
+        "dispatchMode",
+        "interactionMode",
+        "message",
+        "runtimeMode",
+        "threadId",
+        "type",
+      ].toSorted(),
+    );
+  });
+
+  it("sends nothing for blank text", () => {
+    expect(buildRemoteFollowUpTurnStart({ ...base, text: "  \n " })).toBeNull();
+  });
+});
+
+describe("remote approvals and questions (DEV-52)", () => {
+  const base = {
+    threadId: ThreadId.makeUnsafe("thread-peer"),
+    requestId: ApprovalRequestId.makeUnsafe("request-1"),
+    commandId: CommandId.makeUnsafe("cmd-1"),
+    createdAt: "2026-12-09T00:00:00.000Z",
+  };
+
+  it("offers Always allow only on a local thread", () => {
+    expect(canOfferApprovalSessionGrant(false)).toBe(true);
+    expect(canOfferApprovalSessionGrant(true)).toBe(false);
+  });
+
+  it("sends a remote accept or decline with the current lifecycle generation", () => {
+    for (const decision of ["accept", "decline", "cancel"] as const) {
+      expect(
+        buildThreadApprovalRespondCommand({
+          ...base,
+          remote: true,
+          decision,
+          lifecycleGeneration: "gen-2",
+        }),
+      ).toEqual({
+        type: "thread.approval.respond",
+        commandId: base.commandId,
+        threadId: base.threadId,
+        requestId: base.requestId,
+        decision,
+        lifecycleGeneration: "gen-2",
+        createdAt: base.createdAt,
+      });
+    }
+  });
+
+  it("never sends a remote answer without a generation or with Always allow", () => {
+    expect(
+      buildThreadApprovalRespondCommand({
+        ...base,
+        remote: true,
+        decision: "accept",
+        lifecycleGeneration: undefined,
+      }),
+    ).toBeNull();
+    expect(
+      buildThreadApprovalRespondCommand({
+        ...base,
+        remote: true,
+        decision: "acceptForSession",
+        lifecycleGeneration: "gen-2",
+      }),
+    ).toBeNull();
+    expect(
+      buildThreadUserInputRespondCommand({
+        ...base,
+        remote: true,
+        answers: { q1: "yes" },
+        lifecycleGeneration: undefined,
+      }),
+    ).toBeNull();
+  });
+
+  it("keeps local answers unchanged, generation optional", () => {
+    expect(
+      buildThreadApprovalRespondCommand({
+        ...base,
+        remote: false,
+        decision: "acceptForSession",
+        lifecycleGeneration: undefined,
+      }),
+    ).toEqual({
+      type: "thread.approval.respond",
+      commandId: base.commandId,
+      threadId: base.threadId,
+      requestId: base.requestId,
+      decision: "acceptForSession",
+      createdAt: base.createdAt,
+    });
+    expect(
+      buildThreadUserInputRespondCommand({
+        ...base,
+        remote: true,
+        answers: { q1: "yes" },
+        lifecycleGeneration: "gen-3",
+      }),
+    ).toMatchObject({ type: "thread.user-input.respond", lifecycleGeneration: "gen-3" });
+  });
+
+  it("never switches a remote thread to full-access locally", () => {
+    const input = {
+      currentRuntimeMode: "approval-required" as RuntimeMode,
+      decision: "acceptForSession" as const,
+      requestKind: "command" as const,
+    };
+    expect(resolveRuntimeModeAfterEnvironmentApprovalDecision({ ...input, remote: true })).toBe(
+      null,
+    );
+    expect(resolveRuntimeModeAfterEnvironmentApprovalDecision({ ...input, remote: false })).toBe(
+      "full-access",
+    );
   });
 });

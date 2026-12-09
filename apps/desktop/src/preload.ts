@@ -183,7 +183,6 @@ contextBridge.exposeInMainWorld("desktopBridge", {
   },
   showInFolder: (path: string) => ipcRenderer.invoke(IPC.showInFolder, path),
   getRemoteComputers: () => ipcRenderer.invoke(IPC.getRemoteComputers),
-  openRemoteComputers: (input) => ipcRenderer.invoke(IPC.openRemoteComputers, input),
   hostedWorkspace: {
     setVisible: (visible) => ipcRenderer.invoke(IPC.hostedWorkspace.setVisible, visible),
     synaraConnection: {

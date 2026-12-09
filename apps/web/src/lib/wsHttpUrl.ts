@@ -157,7 +157,7 @@ export function resolveExecutionResource(resource: RemoteResource): string {
 // Purpose: Resolves server HTTP URLs from the active WebSocket bridge so desktop <img>/download
 // requests carry the same legacy startup token already used for the WS connection.
 // Layer: Web utility
-// Exports: resolveWsHttpUrl, toAttachmentPreviewUrl
+// Exports: resolveWsHttpUrl, toAttachmentPreviewUrl, toPeerAttachmentPreviewUrl
 
 // Build a fully-qualified HTTP URL for `rawPath` against the same server the WS connection uses.
 // On desktop the page is served from a custom protocol scheme, so <img>/<a download> with a
@@ -223,6 +223,17 @@ export function resolveWsHttpUrl(
   } catch {
     return resolveFallback();
   }
+}
+
+/**
+ * A peer chat's image, read through this computer's server (`/peers/<id>/attachments/<id>`,
+ * DEV-54). The other computer's URL never reaches the DOM, and no peer credential does:
+ * the local server fetches the bytes over its bridge link.
+ */
+export function toPeerAttachmentPreviewUrl(environmentId: string, attachmentId: string): string {
+  return resolveWsHttpUrl(
+    `/peers/${encodeURIComponent(environmentId)}/attachments/${encodeURIComponent(attachmentId)}`,
+  );
 }
 
 export function toAttachmentPreviewUrl(rawUrl: string): string {

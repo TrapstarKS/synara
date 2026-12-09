@@ -39,6 +39,7 @@ function makeApproval(overrides: Partial<PendingApproval> = {}): PendingApproval
 async function mountApprovalPanel(input?: {
   approval?: PendingApproval;
   isResponding?: boolean;
+  allowSessionApproval?: boolean;
   onRespond?: ApprovalResponder;
 }) {
   const onRespond =
@@ -58,6 +59,9 @@ async function mountApprovalPanel(input?: {
       approval={approval}
       pendingCount={1}
       isResponding={isResponding}
+      {...(input?.allowSessionApproval !== undefined
+        ? { allowSessionApproval: input.allowSessionApproval }
+        : {})}
       onRespond={onRespond}
     />
   );
@@ -177,6 +181,30 @@ describe("ComposerPendingApprovalPanel", () => {
       await expect
         .element(page.getByRole("button", { name: /Always allow this session/u }))
         .not.toBeInTheDocument();
+    } finally {
+      await mounted.cleanup();
+    }
+  });
+
+  it("hides session approval on a remote thread and still answers with the generation", async () => {
+    const mounted = await mountApprovalPanel({
+      approval: makeApproval({ lifecycleGeneration: "generation-remote" }),
+      allowSessionApproval: false,
+    });
+
+    try {
+      await expect
+        .element(page.getByRole("button", { name: /Always allow this session/u }))
+        .not.toBeInTheDocument();
+      await page.getByRole("button", { name: /Decline/u }).click();
+      await vi.waitFor(() =>
+        expect(mounted.onRespond).toHaveBeenCalledWith(
+          expect.anything(),
+          "decline",
+          "generation-remote",
+          expect.anything(),
+        ),
+      );
     } finally {
       await mounted.cleanup();
     }

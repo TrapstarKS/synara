@@ -371,7 +371,13 @@ export function useWorkspaceSidebarControls() {
   );
 }
 
-/** Each connected execution owns a permanent realm: async callbacks cannot change destinations. */
+/**
+ * Each connected execution owns a permanent realm: async callbacks cannot change destinations.
+ *
+ * Kept on purpose (DEV-85): this frame is the only viewer for hosts opened from Settings →
+ * Connections, and it stays off unless the controller reports `remoteConnections` (never in
+ * Stable without an account URL). See docs/remote-connections-v2.md.
+ */
 export function WorkspacePanels() {
   const sessions = useWorkspaceSessions();
   const controller =

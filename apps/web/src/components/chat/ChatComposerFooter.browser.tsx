@@ -16,6 +16,7 @@ interface FooterInput {
   onVoiceToggle?: () => void;
   hasContent?: boolean;
   onResume?: () => void;
+  readOnly?: boolean;
 }
 
 function mountFooter(input: FooterInput) {
@@ -61,6 +62,7 @@ function footer(input: FooterInput) {
         onInterrupt: input.onInterrupt ?? vi.fn(),
         onImplementInNewThread: vi.fn(),
         ...(input.onResume ? { onResume: input.onResume } : {}),
+        ...(input.readOnly ? { readOnly: true, expired: true } : {}),
       }}
     />
   );
@@ -217,6 +219,30 @@ describe("ChatComposerFooter resume control", () => {
       await new Promise((resolve) => setTimeout(resolve, 550));
       await resume.click();
       expect(onResume).toHaveBeenCalledOnce();
+    } finally {
+      await screen.unmount();
+    }
+  });
+});
+
+describe("ChatComposerFooter read-only (offline computer)", () => {
+  afterEach(() => {
+    document.body.innerHTML = "";
+  });
+
+  it("renders no send, stop or voice control", async () => {
+    const screen = await mountFooter({
+      phase: "running",
+      connecting: false,
+      hasContent: true,
+      voiceEnabled: true,
+      readOnly: true,
+    });
+    try {
+      expect(document.querySelector('button[type="submit"]')).toBeNull();
+      expect(document.querySelector('button[aria-label="Send message"]')).toBeNull();
+      expect(document.querySelector('button[aria-label="Stop generation"]')).toBeNull();
+      expect(document.querySelector('[data-chat-composer-actions="right"] button')).toBeNull();
     } finally {
       await screen.unmount();
     }

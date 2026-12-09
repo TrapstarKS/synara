@@ -576,6 +576,40 @@ it("recovers a failed thread subscription on a responsive session using its late
   }
 });
 
+it("rebuilds a restarted thread stream from the transport's own cursor source, not the local one", async () => {
+  vi.useFakeTimers();
+  bindWindowTimersToCurrentGlobals();
+  const { internals } = makeBareTransport();
+  const threadId = ThreadId.makeUnsafe("peer-thread-cursor");
+  const peerCursors = {
+    build: vi.fn((id: ThreadId) => ({ threadId: id, afterSequence: 7, batchReplay: true })),
+    clear: vi.fn(),
+  };
+  Object.assign(internals, { options: { threadResumeCursors: peerCursors } });
+  // A local cursor for the same id must never reach the peer.
+  advanceThreadDetailResumeCursor(threadId, 99);
+  const input = { threadId };
+  const subscribe = vi
+    .fn()
+    .mockReturnValueOnce(Stream.fail(new Error("transport blip")))
+    .mockReturnValue(Stream.never);
+  const client = { [ORCHESTRATION_WS_METHODS.subscribeThread]: subscribe };
+  Object.assign(internals, { getClient: async () => client, emit: vi.fn() });
+  internals.threadSubscriptions.set(threadId, input);
+  try {
+    await internals.startThreadStream(client, threadId, input);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(subscribe).toHaveBeenCalledTimes(2);
+    expect(subscribe).toHaveBeenLastCalledWith({ threadId, afterSequence: 7, batchReplay: true });
+    expect(peerCursors.build).toHaveBeenCalledWith(threadId);
+  } finally {
+    internals.disposed = true;
+    await internals.stopStream(`orchestration.thread:${threadId}`);
+    resetThreadDetailResumeCursorsForTests();
+    vi.useRealTimers();
+  }
+});
+
 it.each([false, true])(
   "recovers a half-open feature socket after prolonged silence (probe pending: %s)",
   async (probePending) => {
@@ -1332,6 +1366,115 @@ describe("WsTransport", () => {
       }
     },
   );
+
+  it("negotiates a peer relay at its own path and settles its lost send there (DEV-51)", async () => {
+    useFakeClock();
+    const peerUrl = "ws://localhost:3020/peers/env-1/ws?token=fixture-local";
+    const negotiated: URL[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string) => {
+        const url = new URL(input);
+        negotiated.push(url);
+        return url.pathname === "/peers/env-1/ws/negotiate"
+          ? jsonResponse(200, {
+              ...NEGOTIATION_RESULT,
+              serverInstanceId: "remote-instance",
+              capabilities: [
+                ...NEGOTIATION_RESULT.capabilities,
+                WS_TURN_DISPATCH_SETTLEMENT_CAPABILITY,
+              ],
+            })
+          : jsonResponse(404, null);
+      }),
+    );
+    const transport = new WsTransport(peerUrl);
+    const command = {
+      type: "thread.turn.start",
+      commandId: CommandId.makeUnsafe("peer-lost-ack-command"),
+      threadId: ThreadId.makeUnsafe("peer-lost-ack-thread"),
+      message: {
+        messageId: MessageId.makeUnsafe("peer-lost-ack-message"),
+        role: "user",
+        text: "hello",
+        attachments: [],
+      },
+      runtimeMode: "approval-required",
+      interactionMode: "default",
+      createdAt: "2026-12-09T12:00:00.000Z",
+    } satisfies ClientOrchestrationCommand;
+    try {
+      await waitForSockets(1);
+      expect(negotiated[0]?.pathname).toBe("/peers/env-1/ws/negotiate");
+      expect(negotiated[0]?.searchParams.get("token")).toBe("fixture-local");
+      const featureUrl = new URL(sockets[0]!.url);
+      expect(featureUrl.pathname).toBe("/peers/env-1/ws");
+      expect(featureUrl.searchParams.get("x-synara-server-instance")).toBe("remote-instance");
+      sockets[0]!.onSend = (data) => {
+        const frame = JSON.parse(data);
+        if (frame._tag === "Ping") sockets[0]!.receive(JSON.stringify({ _tag: "Pong" }));
+        if (frame._tag === "Request" && frame.tag === ORCHESTRATION_WS_METHODS.dispatchCommand) {
+          queueMicrotask(() => sockets[0]!.close(1006, "lost acknowledgement"));
+        } else if (frame._tag === "Request") {
+          sockets[0]!.receive(
+            JSON.stringify({
+              _tag: "Exit",
+              requestId: frame.id,
+              exit: { _tag: "Success", value: null },
+            }),
+          );
+        }
+      };
+      sockets[0]!.open();
+      const send = transport.request(ORCHESTRATION_WS_METHODS.dispatchCommand, { command });
+      const verdict = expect(send).resolves.toEqual({ sequence: 7 });
+      await waitUntil(() => expect(sockets.length).toBe(2));
+      const recovered = sockets[1]!;
+      expect(new URL(recovered.url).pathname).toBe("/peers/env-1/ws");
+      recovered.onSend = (data) => {
+        const frame = JSON.parse(data);
+        if (frame._tag === "Ping") recovered.receive(JSON.stringify({ _tag: "Pong" }));
+        if (frame._tag !== "Request") return;
+        const value =
+          frame.tag === ORCHESTRATION_WS_METHODS.settleTurnDispatch
+            ? { status: "accepted", sequence: 7 }
+            : null;
+        recovered.receive(
+          JSON.stringify({ _tag: "Exit", requestId: frame.id, exit: { _tag: "Success", value } }),
+        );
+      };
+      recovered.open();
+      await settleWithClock(verdict);
+      const requests = sockets
+        .flatMap((socket) => socket.sent.map((data) => JSON.parse(String(data))))
+        .filter((frame) => frame._tag === "Request");
+      expect(
+        requests.filter((frame) => frame.tag === ORCHESTRATION_WS_METHODS.dispatchCommand),
+      ).toHaveLength(1);
+      expect(
+        requests.find((frame) => frame.tag === ORCHESTRATION_WS_METHODS.settleTurnDispatch)?.payload
+          .command,
+      ).toMatchObject(command);
+    } finally {
+      await transport.dispose();
+    }
+  });
+
+  it("never opens a bootstrap socket on a peer relay whose negotiation is unavailable", async () => {
+    vi.useFakeTimers();
+    bindWindowTimersToCurrentGlobals();
+    const fetch = vi.fn(async () => jsonResponse(502, null));
+    vi.stubGlobal("fetch", fetch);
+    const transport = new WsTransport("ws://localhost:3020/peers/env-1/ws");
+    try {
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(fetch).toHaveBeenCalled();
+      expect(sockets).toHaveLength(0);
+    } finally {
+      await transport.dispose();
+      vi.useRealTimers();
+    }
+  });
 
   it("replaces a failed feature socket even when no streams are subscribed", async () => {
     useFakeClock();

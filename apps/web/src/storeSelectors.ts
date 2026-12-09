@@ -2,7 +2,7 @@
 // Purpose: Stable Zustand selectors for entity lookups and lightweight sidebar projections.
 // Exports: Selector factories used by routes and sidebar-heavy components.
 
-import type { ProjectId, ThreadEnvironmentMode, ThreadId } from "@synara/contracts";
+import type { EnvironmentId, ProjectId, ThreadEnvironmentMode, ThreadId } from "@synara/contracts";
 import { isAutomationRunThread } from "@synara/shared/automationMode";
 import { isSidechatThread, sidechatContextMatchesGitHubItem } from "@synara/shared/sidechatThread";
 import { collectSubagentDescendants } from "@synara/shared/threadHierarchy";
@@ -171,6 +171,41 @@ export function createNotificationThreadsSelector(): (state: AppState) => readon
     previousActivityByThreadId = state.activityByThreadId;
     previousThreads = getThreadsFromState(state);
     return previousThreads;
+  };
+}
+
+/**
+ * Notification threads of every peer partition (DEV-39/42), by environment. Each peer keeps
+ * its own memoized `createNotificationThreadsSelector`, and the map reference stays stable
+ * while no peer's threads change, so the notification effect only reruns on real changes.
+ */
+export function createPeerNotificationThreadsSelector(): (
+  state: AppState,
+) => ReadonlyMap<EnvironmentId, readonly Thread[]> {
+  const selectorByEnvironmentId = new Map<EnvironmentId, (state: AppState) => readonly Thread[]>();
+  let previous: ReadonlyMap<EnvironmentId, readonly Thread[]> = new Map();
+
+  return (state) => {
+    const partitions = state.peerStateByEnvironmentId ?? {};
+    const environmentIds = Object.keys(partitions) as EnvironmentId[];
+    for (const environmentId of selectorByEnvironmentId.keys()) {
+      if (!(environmentId in partitions)) selectorByEnvironmentId.delete(environmentId);
+    }
+    let changed = environmentIds.length !== previous.size;
+    const next = new Map<EnvironmentId, readonly Thread[]>();
+    for (const environmentId of environmentIds) {
+      let select = selectorByEnvironmentId.get(environmentId);
+      if (!select) {
+        select = createNotificationThreadsSelector();
+        selectorByEnvironmentId.set(environmentId, select);
+      }
+      const threads = select(partitions[environmentId]!);
+      if (previous.get(environmentId) !== threads) changed = true;
+      next.set(environmentId, threads);
+    }
+    if (!changed) return previous;
+    previous = next;
+    return previous;
   };
 }
 

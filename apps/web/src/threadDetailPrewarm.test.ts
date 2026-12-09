@@ -2,9 +2,9 @@
 // Purpose: Verifies short-lived prewarming for fast thread-detail navigation.
 // Layer: Web subscription utility test
 
-import { ThreadId } from "@synara/contracts";
+import { EnvironmentId, ThreadId } from "@synara/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createThreadDetailPrewarmController } from "./threadDetailPrewarm";
+import { createThreadDetailPrewarmController, type PeerThreadRef } from "./threadDetailPrewarm";
 import {
   resetThreadDetailResumeCursorsForTests,
   setThreadDetailResumeCursor,
@@ -219,5 +219,70 @@ describe("thread detail prewarm", () => {
 
     controller.dispose();
     expect(retain.releasedThreadIds.toSorted()).toEqual([cached, cold].toSorted());
+  });
+});
+
+describe("thread detail prewarm per environment", () => {
+  const LOCAL = EnvironmentId.makeUnsafe("env-local");
+  const PEER = EnvironmentId.makeUnsafe("env-peer");
+  const resolvePeerEnvironmentId = (environmentId: EnvironmentId | null | undefined) =>
+    !environmentId || environmentId === LOCAL ? null : environmentId;
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("never prewarms a peer thread through the local subscription", () => {
+    vi.useFakeTimers();
+    const retain = makeRetainSpy();
+    const shared = threadId("thread-shared");
+    const controller = createThreadDetailPrewarmController({
+      retainThreadDetailSubscription: retain.retainThreadDetailSubscription,
+      canPrewarmThreadDetail: () => true,
+      resolvePeerEnvironmentId,
+      releaseMs: 1000,
+    });
+
+    controller.prewarmThreadDetail({ environmentId: PEER, threadId: shared });
+    controller.prewarmThreadDetailForActivation({ environmentId: PEER, threadId: shared });
+    controller.prewarmThreadDetails([{ environmentId: PEER, threadId: shared }]);
+
+    expect(retain.retainedThreadIds).toEqual([]);
+    controller.dispose();
+  });
+
+  it("keeps retains for the same thread id on two computers apart", () => {
+    vi.useFakeTimers();
+    const retain = makeRetainSpy();
+    const peerRetained: PeerThreadRef[] = [];
+    const peerReleased: PeerThreadRef[] = [];
+    const shared = threadId("thread-shared");
+    const controller = createThreadDetailPrewarmController({
+      retainThreadDetailSubscription: retain.retainThreadDetailSubscription,
+      canPrewarmThreadDetail: () => true,
+      retainPeerThreadDetailSubscription: (ref) => {
+        peerRetained.push(ref);
+        return () => peerReleased.push(ref);
+      },
+      canPrewarmPeerThreadDetail: () => true,
+      resolvePeerEnvironmentId,
+      releaseMs: 1000,
+    });
+
+    controller.prewarmThreadDetail(shared);
+    controller.prewarmThreadDetail({ environmentId: LOCAL, threadId: shared });
+    controller.prewarmThreadDetail({ environmentId: PEER, threadId: shared });
+
+    // The local ref and the bare id are the same thread; the peer is a different one.
+    expect(retain.retainedThreadIds).toEqual([shared]);
+    expect(peerRetained).toEqual([{ environmentId: PEER, threadId: shared }]);
+
+    // Keeping only the local thread releases the peer retain and not the local one.
+    controller.prewarmThreadDetails([shared]);
+    expect(peerReleased).toEqual([{ environmentId: PEER, threadId: shared }]);
+    expect(retain.releasedThreadIds).toEqual([]);
+
+    controller.dispose();
+    expect(retain.releasedThreadIds).toEqual([shared]);
   });
 });

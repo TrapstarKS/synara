@@ -8,13 +8,14 @@ import {
   composerTurnMayHaveBeenSent,
   dispatchOwnedComposerTurn,
   ownsUnsettledComposerTurn,
+  rememberRestoredComposerTurn,
   settlePendingComposerTurn,
 } from "~/lib/composerTurnSettlement";
 
 import type { Dispatch, RefObject, SetStateAction } from "react";
 import { useCallback } from "react";
 import { newCommandId, newMessageId, newThreadId, randomUUID } from "~/lib/utils";
-import { readNativeApi } from "~/nativeApi";
+import { readEnvironmentComposerTurnApi, type EnvironmentApi } from "~/lib/peers/environmentApi";
 import { ProviderHandoffBackgroundTasksError } from "~/lib/threadHandoff";
 import { useComposerDraftStore } from "../../composerDraftStore";
 import { formatOutgoingComposerPrompt } from "../../lib/composerSend";
@@ -46,6 +47,7 @@ import {
   threadSettingsDispatchFields,
   turnNeedsProviderHandoff,
   turnStartDispatchFields,
+  buildRemoteFollowUpTurnStart,
   type QueuedSteerGate,
   type TurnDispatchSettings,
 } from "../ChatView.logic";
@@ -63,6 +65,8 @@ import { toastManager } from "../ui/toast";
 
 import type { LateComposerSendHandlers, PlanFollowUpSubmission } from "./chatSendTypes";
 interface ChatTurnFollowUpsInput {
+  /** The open thread's environment: a peer chat sends to that computer, never to this one. */
+  environmentApi: EnvironmentApi;
   threadId: ThreadId;
   activeThread: Thread | undefined;
   isServerThread: boolean;
@@ -121,6 +125,7 @@ interface ChatTurnFollowUpsInput {
 }
 
 export function useChatTurnFollowUps({
+  environmentApi,
   threadId,
   activeThread,
   isServerThread,
@@ -170,7 +175,7 @@ export function useChatTurnFollowUps({
     queuedTurn,
     resumeQueueAfterSend: preparedQueueResume,
   }: PlanFollowUpSubmission): Promise<boolean> {
-    const api = readNativeApi();
+    const api = environmentApi.readNativeApi();
     if (
       !api ||
       !activeThread ||
@@ -387,7 +392,7 @@ export function useChatTurnFollowUps({
 
   const editUserMessage = useCallback(
     async (messageId: MessageId, text: string): Promise<boolean> => {
-      const api = readNativeApi();
+      const api = environmentApi.readNativeApi();
       if (!api || !activeThread || !isServerThread || isRevertingCheckpoint) {
         return false;
       }
@@ -461,6 +466,7 @@ export function useChatTurnFollowUps({
         });
     },
     [
+      environmentApi,
       sendInFlightRef,
       setIsRevertingCheckpoint,
       activeThread,
@@ -488,7 +494,7 @@ export function useChatTurnFollowUps({
   // failed latest turn. Neither adds a chat message. A model picked meanwhile
   // is saved first, through the provider handoff when it changes provider.
   const onResumeTurn = useCallback(async (): Promise<boolean> => {
-    const api = readNativeApi();
+    const api = environmentApi.readNativeApi();
     const current = getThreadFromState(useStore.getState(), threadId);
     if (
       !api ||
@@ -545,6 +551,7 @@ export function useChatTurnFollowUps({
       return false;
     }
   }, [
+    environmentApi,
     threadId,
     isServerThread,
     sendInFlightRef,
@@ -597,7 +604,7 @@ export function useChatTurnFollowUps({
   ]);
 
   const implementPlanInNewThread = useCallback(async () => {
-    const api = readNativeApi();
+    const api = environmentApi.readNativeApi();
     if (
       !api ||
       !activeThread ||
@@ -739,6 +746,7 @@ export function useChatTurnFollowUps({
       })
       .then(finish, finish);
   }, [
+    environmentApi,
     planSidebarOpenOnNextThreadRef,
     sendInFlightRef,
     activeProject,
@@ -775,7 +783,90 @@ export function useChatTurnFollowUps({
     if (isRendererReloadPending()) return Promise.resolve(false);
     return runRendererOperation(() => submitPlanFollowUp(input));
   };
+  /**
+   * Sends a peer chat's composer text as one `thread.turn.start` to that computer. A failure
+   * is shown on the thread and never re-sent: the person decides whether to send again.
+   *
+   * It reuses the local composer-turn ownership (DEV-51): a send whose outcome the transport
+   * could not learn stays `uncertain` and keeps the text. The next Send settles that original
+   * command with `settleTurnDispatch` before anything new goes out, so a message the other
+   * computer already accepted is never sent twice.
+   */
+  const sendRemoteFollowUp = useCallback(
+    async (input: {
+      readonly text: string;
+      readonly dispatchMode: "queue" | "steer";
+      readonly failureMessage: string;
+      readonly uncertainMessage: string;
+    }): Promise<boolean> => {
+      if (environmentApi.kind !== "peer") return false;
+      const turnApi = readEnvironmentComposerTurnApi(environmentApi);
+      if (!turnApi || !activeThread || !isServerThread || sendInFlightRef.current) return false;
+      const environmentId = environmentApi.environmentId;
+      const threadIdForSend = activeThread.id;
+      sendInFlightRef.current = true;
+      try {
+        const previous = await settlePendingComposerTurn(
+          turnApi,
+          threadIdForSend,
+          undefined,
+          environmentId,
+        );
+        if (previous.status === "unknown") {
+          setThreadError(threadIdForSend, input.uncertainMessage);
+          return false;
+        }
+        if (previous.status === "accepted") {
+          // The earlier send arrived; this press only confirmed it.
+          setThreadError(threadIdForSend, null);
+          return false;
+        }
+      } finally {
+        sendInFlightRef.current = false;
+      }
+      const command = buildRemoteFollowUpTurnStart({
+        threadId: activeThread.id,
+        text: input.text,
+        runtimeMode: activeThread.runtimeMode,
+        interactionMode: activeThread.interactionMode,
+        dispatchMode: input.dispatchMode,
+        commandId: newCommandId(),
+        messageId: newMessageId(),
+        createdAt: new Date().toISOString(),
+      });
+      if (!command) return false;
+      sendInFlightRef.current = true;
+      try {
+        await dispatchOwnedComposerTurn(turnApi, command, undefined, environmentId);
+        setThreadError(threadIdForSend, null);
+        return true;
+      } catch (error) {
+        if (composerTurnMayHaveBeenSent(error)) {
+          // Keep the text. If the peer later confirms the send, an unchanged draft is cleared.
+          rememberRestoredComposerTurn(threadIdForSend, command.message.messageId, environmentId);
+          setThreadError(threadIdForSend, input.uncertainMessage);
+          return false;
+        }
+        setThreadError(
+          threadIdForSend,
+          error instanceof Error && error.message ? error.message : input.failureMessage,
+        );
+        return false;
+      } finally {
+        sendInFlightRef.current = false;
+      }
+    },
+    [activeThread, environmentApi, isServerThread, sendInFlightRef, setThreadError],
+  );
+  const onSendRemoteFollowUp = useCallback(
+    (input: Parameters<typeof sendRemoteFollowUp>[0]) => {
+      if (isRendererReloadPending()) return Promise.resolve(false);
+      return runRendererOperation(() => sendRemoteFollowUp(input));
+    },
+    [sendRemoteFollowUp],
+  );
   return {
+    onSendRemoteFollowUp,
     onSubmitPlanFollowUp,
     onResumeTurn,
     onEditUserMessage,

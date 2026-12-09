@@ -1,5 +1,5 @@
 import type { LegendListRef } from "@legendapp/list/react";
-import { ThreadId } from "@synara/contracts";
+import type { EnvironmentId, ThreadId } from "@synara/contracts";
 import { Debouncer } from "@tanstack/react-pacer";
 import type { RefObject } from "react";
 import {
@@ -21,10 +21,13 @@ import { buildTranscriptAutoFollowSignal, buildTranscriptTailKey } from "../Chat
 import {
   scrollTranscriptToSettledEnd,
   stopTranscriptScrollAtCurrentOffset,
+  transcriptScrollKey,
 } from "./transcriptScroll";
 
 interface ChatTranscriptScrollInput {
   activeThreadId: ThreadId | null;
+  /** The computer the thread lives on; `null` or omitted is the local one. */
+  activeEnvironmentId?: EnvironmentId | null;
   legendListRef: RefObject<LegendListRef | null>;
   timelineEntries: readonly TimelineEntry[];
   hasStreamingAssistantText: boolean;
@@ -41,6 +44,7 @@ interface TranscriptScrollGesture {
 
 export function useChatTranscriptScroll({
   activeThreadId,
+  activeEnvironmentId = null,
   legendListRef,
   timelineEntries,
   hasStreamingAssistantText,
@@ -49,8 +53,15 @@ export function useChatTranscriptScroll({
 }: ChatTranscriptScrollInput) {
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
 
+  // Scroll state belongs to one thread on one computer: a local and a remote
+  // thread can share an id, and neither may inherit the other's follow state.
+  const scrollKey = transcriptScrollKey(
+    activeThreadId === null
+      ? null
+      : { environmentId: activeEnvironmentId, threadId: activeThreadId },
+  );
   const isAtEndRef = useRef(true);
-  const autoFollowThreadIdRef = useRef<ThreadId | null>(null);
+  const autoFollowScrollKeyRef = useRef<string | null>(null);
   const pendingInteractionAnchorRef = useRef<{
     element: HTMLElement;
     top: number;
@@ -121,7 +132,7 @@ export function useChatTranscriptScroll({
     pendingScrollGestureFrameRef.current = null;
     pendingScrollGestureRef.current = null;
   }, []);
-  useEffect(() => cancelPendingScrollGesture, [activeThreadId, cancelPendingScrollGesture]);
+  useEffect(() => cancelPendingScrollGesture, [scrollKey, cancelPendingScrollGesture]);
   // The arrow's smooth jump is followed by one exact settle after LegendList
   // has measured the tail. A user gesture invalidates that pending settle.
   const settledScrollRequestRef = useRef(0);
@@ -139,20 +150,29 @@ export function useChatTranscriptScroll({
     (targetThreadId: ThreadId, animated = false) => {
       cancelPendingScrollGesture();
       cancelPendingFollowCorrection();
-      autoFollowThreadIdRef.current = targetThreadId;
+      // A send arms follow for a thread in this transcript's environment.
+      autoFollowScrollKeyRef.current = transcriptScrollKey({
+        environmentId: activeEnvironmentId,
+        threadId: targetThreadId,
+      });
       animateNextAutoFollowScrollRef.current = animated;
       isAtEndRef.current = true;
       setTranscriptScrollDetached(false);
       showScrollDebouncer.current.cancel();
       setShowScrollToBottom(false);
     },
-    [cancelPendingScrollGesture, cancelPendingFollowCorrection, setTranscriptScrollDetached],
+    [
+      activeEnvironmentId,
+      cancelPendingScrollGesture,
+      cancelPendingFollowCorrection,
+      setTranscriptScrollDetached,
+    ],
   );
   const clearTranscriptAutoFollow = useCallback(() => {
     cancelPendingScrollGesture();
     cancelPendingFollowCorrection();
     const scrollTarget = settledScrollInFlightRef.current ? legendListRef.current : null;
-    autoFollowThreadIdRef.current = null;
+    autoFollowScrollKeyRef.current = null;
     animateNextAutoFollowScrollRef.current = false;
     settledScrollRequestRef.current += 1;
     settledScrollInFlightRef.current = false;
@@ -596,10 +616,10 @@ export function useChatTranscriptScroll({
     showScrollDebouncer.current.cancel();
     const settle = window.setTimeout(() => setShowScrollToBottom(false), 0);
     return () => window.clearTimeout(settle);
-  }, [activeThreadId, cancelPendingFollowCorrection, setTranscriptScrollDetached]);
+  }, [scrollKey, cancelPendingFollowCorrection, setTranscriptScrollDetached]);
   useLayoutEffect(() => {
     const shouldFollowPendingTurn =
-      activeThreadId !== null && autoFollowThreadIdRef.current === activeThreadId;
+      scrollKey !== null && autoFollowScrollKeyRef.current === scrollKey;
     if (isUserScrollDetachedRef.current || (!isAtEndRef.current && !shouldFollowPendingTurn)) {
       return;
     }
@@ -619,7 +639,7 @@ export function useChatTranscriptScroll({
     return () => {
       window.cancelAnimationFrame(frameId);
     };
-  }, [activeThreadId, scrollToEnd, transcriptAutoFollowSignal]);
+  }, [scrollKey, scrollToEnd, transcriptAutoFollowSignal]);
 
   // A composer that grows (attachments, approval cards, queued turns) eats into the
   // transcript's bottom content inset, which would push the tail behind the frosted
@@ -631,17 +651,16 @@ export function useChatTranscriptScroll({
   // the new padding is already in the DOM, so the pre-resize viewport is simply the
   // current one with the inset delta backed out.
   const previousComposerTranscriptInsetRef = useRef({
-    threadId: activeThreadId ?? null,
+    scrollKey,
     insetPx: composerTranscriptInsetPx,
   });
   useLayoutEffect(() => {
-    const threadId = activeThreadId ?? null;
     const previous = previousComposerTranscriptInsetRef.current;
     previousComposerTranscriptInsetRef.current = {
-      threadId,
+      scrollKey,
       insetPx: composerTranscriptInsetPx,
     };
-    if (previous.threadId !== threadId) return;
+    if (previous.scrollKey !== scrollKey) return;
 
     const insetDeltaPx = composerTranscriptInsetPx - previous.insetPx;
     if (isInactiveSplitPane || Math.abs(insetDeltaPx) < 0.5) return;
@@ -661,7 +680,7 @@ export function useChatTranscriptScroll({
     // land a composer-growth short of the tail.
     programmaticScrollUntilRef.current = performance.now() + 200;
     scrollContainer.scrollTop += insetDeltaPx;
-  }, [legendListRef, activeThreadId, composerTranscriptInsetPx, isInactiveSplitPane]);
+  }, [legendListRef, scrollKey, composerTranscriptInsetPx, isInactiveSplitPane]);
 
   const onScrollToBottom = useCallback(() => {
     cancelPendingScrollGesture();
@@ -712,20 +731,20 @@ export function useChatTranscriptScroll({
     setTranscriptScrollDetached,
   ]);
 
-  const previousThreadIdRef = useRef(activeThreadId);
-  const pendingStreamingThreadRef = useRef<ThreadId | null>(null);
+  const previousScrollKeyRef = useRef(scrollKey);
+  const pendingStreamingScrollKeyRef = useRef<string | null>(null);
   useEffect(() => {
-    if (previousThreadIdRef.current !== activeThreadId) {
-      previousThreadIdRef.current = activeThreadId;
-      pendingStreamingThreadRef.current = activeThreadId;
+    if (previousScrollKeyRef.current !== scrollKey) {
+      previousScrollKeyRef.current = scrollKey;
+      pendingStreamingScrollKeyRef.current = scrollKey;
     }
     if (
-      activeThreadId === null ||
+      scrollKey === null ||
       !hasStreamingAssistantText ||
-      pendingStreamingThreadRef.current !== activeThreadId
+      pendingStreamingScrollKeyRef.current !== scrollKey
     )
       return;
-    pendingStreamingThreadRef.current = null;
+    pendingStreamingScrollKeyRef.current = null;
 
     // The replacement list can expand after its first end-scroll as virtual rows
     // acquire their measured heights. Keep the live response at the end while
@@ -763,7 +782,7 @@ export function useChatTranscriptScroll({
       cancelled = true;
       window.cancelAnimationFrame(frameId);
     };
-  }, [activeThreadId, hasStreamingAssistantText, legendListRef]);
+  }, [scrollKey, hasStreamingAssistantText, legendListRef]);
 
   return {
     showScrollToBottom,

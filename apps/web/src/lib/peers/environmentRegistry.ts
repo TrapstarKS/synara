@@ -64,6 +64,18 @@ export function registerLocalEnvironmentFromExecutionContext(): ComputerRef | nu
   return useEnvironmentRegistry.getState().local;
 }
 
+/**
+ * The local environment id: the registered one, else the window's frozen execution context.
+ * `null` before either exists.
+ */
+export function readLocalEnvironmentId(): EnvironmentId | null {
+  return (
+    useEnvironmentRegistry.getState().local?.environmentId ??
+    readExecutionContext()?.execution.environmentId ??
+    null
+  );
+}
+
 function toPeerEnvironment(peer: PeerSummary): PeerEnvironment | null {
   // A peer that has not reported its environment cannot be addressed yet.
   if (!peer.environmentId) return null;

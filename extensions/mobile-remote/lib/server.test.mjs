@@ -251,8 +251,8 @@ test(
       await fetch(base + "/mobile/api/status", { headers: { Cookie: bridgeCookieValue } })
     ).json();
     assert.notEqual(bridgeStatus.paired, true);
-    const bridgeSocket = (headers) => {
-      const ws = new WebSocket(base.replace("http:", "ws:") + "/mobile/peer/ws?token=forged", {
+    const bridgeSocket = (headers, path = "/mobile/peer/ws?token=forged") => {
+      const ws = new WebSocket(base.replace("http:", "ws:") + path, {
         headers: { Origin: origin, Host: "mobile.test:8443", ...headers },
       });
       ws.on("error", () => {});
@@ -292,6 +292,67 @@ test(
     bridged.send("bridge");
     assert.equal(String((await bridgedEcho)[0]), "bridge");
     bridged.terminate();
+    // bridge credential cannot open /ws: replayed as the phone cookie, it is
+    // refused on /ws*, alerts and proxied HTTP instead of acting as an owner.
+    const bridgeAsPhone = `synara-mobile=${bridgeCookieValue.slice("synara-bridge=".length)}`;
+    const upgradeStatus = (path) => {
+      const ws = new WebSocket(base.replace("http:", "ws:") + path, {
+        headers: { Cookie: bridgeAsPhone, Origin: origin, Host: "mobile.test:8443" },
+      });
+      ws.on("error", () => {});
+      return new Promise((resolve) => {
+        ws.once("open", () => {
+          ws.terminate();
+          resolve("open");
+        });
+        ws.once("unexpected-response", (_req, response) => {
+          response.resume();
+          ws.terminate();
+          resolve(response.statusCode);
+        });
+      });
+    };
+    const upgradesBefore = upgradeUrls.length;
+    assert.equal(await upgradeStatus("/ws"), 403);
+    assert.equal(await upgradeStatus("/ws/negotiate"), 403);
+    assert.equal(await upgradeStatus("/mobile/events"), 403);
+    assert.equal(upgradeUrls.length, upgradesBefore);
+    for (const path of ["/", "/headers", "/mobile/api/threads", "/mobile/api/status"])
+      assert.equal(
+        (await fetch(base + path, { headers: { Cookie: bridgeAsPhone, Origin: origin } })).status,
+        403,
+        path,
+      );
+    assert.equal((await post("/mobile/api/preferences", preferences, bridgeAsPhone)).status, 403);
+    // Only the negotiated compatibility query crosses to Synara's `/ws` (DEV-51).
+    const negotiated = await bridgeSocket(
+      { ...route, Cookie: bridgeCookieValue },
+      "/mobile/peer/ws?token=forged&x-synara-protocol-revision=3&x-synara-server-instance=fixture&other=1",
+    );
+    assert.equal(typeof negotiated, "object");
+    const negotiatedUrl = new URL(upgradeUrls.at(-1), "http://local");
+    assert.equal(negotiatedUrl.pathname, "/ws");
+    assert.deepEqual(Object.fromEntries(negotiatedUrl.searchParams), {
+      "x-synara-protocol-revision": "3",
+      "x-synara-server-instance": "fixture",
+      token: "desktop-secret",
+    });
+    negotiated.terminate();
+    // The negotiation socket is reached the same way, with nothing from the client.
+    const bootstrap = await bridgeSocket(
+      { ...route, Cookie: bridgeCookieValue },
+      "/mobile/peer/ws/bootstrap?x-synara-protocol-revision=3",
+    );
+    assert.equal(typeof bootstrap, "object");
+    const bootstrapUrl = new URL(upgradeUrls.at(-1), "http://local");
+    assert.equal(bootstrapUrl.pathname, "/ws/bootstrap");
+    assert.deepEqual(Object.fromEntries(bootstrapUrl.searchParams), { token: "desktop-secret" });
+    assert.equal(upgradeHeaders.at(-1)["x-synara-session-scope"], "peer");
+    bootstrap.terminate();
+    assert.equal(
+      await bridgeSocket({ ...route, Cookie: bridgeCookieValue }, "/mobile/peer/ws/x"),
+      403,
+    );
     if (process.platform !== "win32") {
       assert.equal((await stat(join(directory, "state.json"))).mode & 0o777, 0o600);
       assert.equal((await stat(join(directory, "admin.sock"))).mode & 0o777, 0o600);
@@ -389,6 +450,13 @@ test(
       });
       const listed = (await admin("/peers", "GET")).peers.find((item) => item.id === peer.id);
       assert.equal(listed.name, "Studio");
+      assert.equal(listed.hubBridge, false);
+      assert.equal((await admin("/peers", "GET")).hubBridgeAvailable, false);
+      assert.match(
+        (await admin("/peers/hub-bridge", "POST", { id: peer.id, enabled: true })).error,
+        /no configured hub/,
+        "the hub bridge needs this computer's hub",
+      );
       const saved = JSON.parse(await readFile(join(directory, "state.json"), "utf8"));
       assert.equal(saved.peers.find((item) => item.id === peer.id).name, "Studio");
       const [device] = (await admin("/devices", "GET")).devices;
@@ -398,6 +466,29 @@ test(
       );
       await admin("/devices/rename", "POST", { id: device.id, name: "iPad" });
       assert.equal((await admin("/devices", "GET")).devices[0].name, "iPad");
+    });
+    await t.test("agents permission is off by default and revocable", async () => {
+      const listedPeer = async () =>
+        (await admin("/peers", "GET")).peers.find((item) => item.id === peer.id);
+      const savedPeer = async () =>
+        JSON.parse(await readFile(join(directory, "state.json"), "utf8")).peers.find(
+          (item) => item.id === peer.id,
+        );
+      assert.equal((await listedPeer()).agentsAllowed, false);
+      assert.match(
+        (await admin("/peers/agents", "POST", { id: peer.id, allowed: "yes" })).error,
+        /boolean/,
+      );
+      assert.equal(
+        (await admin("/peers/agents", "POST", { id: "nope", allowed: true })).error,
+        "Unknown computer",
+      );
+      await admin("/peers/agents", "POST", { id: peer.id, allowed: true });
+      assert.equal((await listedPeer()).agentsAllowed, true);
+      assert.equal((await savedPeer()).agentsAllowed, true);
+      await admin("/peers/agents", "POST", { id: peer.id, allowed: false });
+      assert.equal((await listedPeer()).agentsAllowed, false);
+      assert.equal("agentsAllowed" in (await savedPeer()), false);
     });
     await admin("/peers/remove", "POST", { id: peer.id });
     assert.equal(
@@ -1035,10 +1126,14 @@ test(
     const peerServer = http.createServer((_req, res) => res.writeHead(404).end());
     const peerWss = new WebSocketServer({ noServer: true });
     const peerUpgrades = [];
+    const peerUrls = [];
     const peerClosed = [];
     peerServer.on("upgrade", (req, socket, head) => {
-      if (req.url !== "/mobile/peer/ws") return socket.destroy();
+      const path = req.url.split("?")[0];
+      if (path !== "/mobile/peer/ws" && path !== "/mobile/peer/ws/bootstrap")
+        return socket.destroy();
       peerUpgrades.push(req.headers);
+      peerUrls.push(req.url);
       peerWss.handleUpgrade(req, socket, head, (ws) => {
         ws.send("from-peer");
         ws.on("message", (data, binary) =>
@@ -1180,5 +1275,44 @@ test(
     for (let i = 0; peerClosed.length === peerSawClose && i < 200; i++)
       await new Promise((r) => setTimeout(r, 10));
     assert.equal(peerClosed.at(-1), 1000);
+    // The feature link carries only the compatibility query on; the bootstrap link none (DEV-51).
+    const negotiated = await open(
+      "/mobile/bridge/peer-1/ws?x-synara-client-build=0.0.0&x-synara-server-instance=fixture&token=forged",
+      withSecret,
+    );
+    await negotiated.firstMessage;
+    assert.equal(
+      peerUrls.at(-1),
+      "/mobile/peer/ws?x-synara-client-build=0.0.0&x-synara-server-instance=fixture",
+    );
+    negotiated.ws.terminate();
+    const bootstrap = await open(
+      "/mobile/bridge/peer-1/ws/bootstrap?x-synara-client-build=0.0.0",
+      withSecret,
+    );
+    await bootstrap.firstMessage;
+    assert.equal(peerUrls.at(-1), "/mobile/peer/ws/bootstrap");
+    assert.equal(peerUpgrades.at(-1).cookie, "synara-bridge=bridge-fixture");
+    bootstrap.ws.terminate();
+    // Peer link states reach the backend through the same gate (DEV-30).
+    assert.equal(await open("/mobile/bridge/events"), 401);
+    assert.equal(
+      await open("/mobile/bridge/events", { ...withSecret, "x-forwarded-for": "203.0.113.9" }),
+      403,
+    );
+    const events = await open("/mobile/bridge/events", withSecret);
+    assert.equal(typeof events, "object", output);
+    const snapshot = JSON.parse(String((await events.firstMessage)[0]));
+    assert.equal(snapshot.type, "peer.snapshot");
+    assert.deepEqual(
+      snapshot.peers.map(({ peerId }) => peerId),
+      ["peer-1"],
+    );
+    // This fixture refuses `/mobile/events`, so the link is never online.
+    assert.ok(
+      ["connecting", "offline", "reconnecting"].includes(snapshot.peers[0].state),
+      snapshot.peers[0].state,
+    );
+    events.ws.terminate();
   },
 );

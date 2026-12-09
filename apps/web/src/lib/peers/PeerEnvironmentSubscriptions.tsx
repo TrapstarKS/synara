@@ -1,4 +1,5 @@
-// Wires PeerSubscriptionManager to the window: the environment registry is
+// Wires PeerSubscriptionManager to the window: cached peer shells are restored
+// at boot (offline computers stay visible), the environment registry is
 // loaded from `peers.list` at boot and refreshed periodically, shell streams
 // follow its online peers, and `usePeerThreadSubscription` holds the
 // open peer thread's stream for as long as the caller stays mounted.
@@ -9,15 +10,22 @@ import {
   type ThreadId,
 } from "@synara/contracts";
 import { useEffect } from "react";
+import { create } from "zustand";
 import { resolvePeerEnvironmentId, selectEnvironmentState, useStore } from "../../store";
-import { LOCAL_ENVIRONMENT_API, getSharedPeerEnvironmentApi } from "./environmentApi";
+import {
+  LOCAL_ENVIRONMENT_API,
+  getSharedPeerEnvironmentApi,
+  setPeerTransportHooks,
+} from "./environmentApi";
 import {
   applyPeersList,
   registerLocalEnvironmentFromExecutionContext,
   useEnvironmentRegistry,
   type EnvironmentRegistryState,
 } from "./environmentRegistry";
+import { PeerConnectionTracker, type PeerConnectionState } from "./peerConnectionState";
 import { PeerSubscriptionManager, type PeerSubscriptionStore } from "./peerSubscriptions";
+import { isPeerThreadPaused, selectPeerThreadSession } from "./peerThreadPause";
 
 export const appPeerSubscriptionStore: PeerSubscriptionStore = {
   syncShellSnapshot: (environmentId, snapshot) =>
@@ -31,22 +39,80 @@ export const appPeerSubscriptionStore: PeerSubscriptionStore = {
   hasSyncedThreadDetail: (environmentId, threadId) =>
     selectEnvironmentState(useStore.getState(), environmentId).threadDetailSyncById?.[threadId] ===
     "synced",
+  markThreadDetailFailed: (environmentId, threadId) =>
+    useStore.getState().markEnvironmentThreadDetailSyncFailed({ environmentId, threadId }),
+  clearThreadDetailFailure: (environmentId, threadId) =>
+    useStore.getState().clearEnvironmentThreadDetailSyncFailure({ environmentId, threadId }),
 };
 
-let windowManager: PeerSubscriptionManager | null = null;
-
-export function getPeerSubscriptionManager(): PeerSubscriptionManager {
-  windowManager ??= new PeerSubscriptionManager({
-    getApi: getSharedPeerEnvironmentApi,
-    store: appPeerSubscriptionStore,
-  });
-  return windowManager;
+export interface PeerConnectionStatesState {
+  readonly byEnvironmentId: Readonly<Record<EnvironmentId, PeerConnectionState>>;
 }
 
-/** Disposes the window's manager. For tests and window teardown. */
+/** Each known peer's connection state for this window (DEV-44). */
+export const usePeerConnectionStates = create<PeerConnectionStatesState>(() => ({
+  byEnvironmentId: {},
+}));
+
+/** The peer's connection state, or `undefined` for the local environment and unknown ids. */
+export function usePeerConnectionState(
+  environmentId: EnvironmentId | null | undefined,
+): PeerConnectionState | undefined {
+  return usePeerConnectionStates((state) =>
+    environmentId ? state.byEnvironmentId[environmentId] : undefined,
+  );
+}
+
+let windowTracker: PeerConnectionTracker | null = null;
+
+export function getPeerConnectionTracker(): PeerConnectionTracker {
+  windowTracker ??= new PeerConnectionTracker({
+    onChange: (environmentId, state) =>
+      usePeerConnectionStates.setState((current) => ({
+        byEnvironmentId: { ...current.byEnvironmentId, [environmentId]: state },
+      })),
+  });
+  return windowTracker;
+}
+
+let windowManager: PeerSubscriptionManager | null = null;
+let removeWindowTransportHooks: (() => void) | null = null;
+
+export function getPeerSubscriptionManager(): PeerSubscriptionManager {
+  if (windowManager) return windowManager;
+  const manager = new PeerSubscriptionManager({
+    getApi: getSharedPeerEnvironmentApi,
+    store: appPeerSubscriptionStore,
+    onTransportState: (environmentId, state) =>
+      getPeerConnectionTracker().observeTransport(environmentId, state),
+  });
+  windowManager = manager;
+  // Peer transports rebuild thread streams from this peer's cursors, never the local ones.
+  removeWindowTransportHooks = setPeerTransportHooks({
+    buildThreadSubscribeInput: (environmentId, threadId) =>
+      manager.buildThreadSubscribeInput(environmentId, threadId),
+    clearThreadCursor: (environmentId, threadId) =>
+      manager.clearThreadCursor(environmentId, threadId),
+    onGenerationChanged: (environmentId) => manager.resetPeerCursors(environmentId),
+  });
+  return manager;
+}
+
+/** Disposes the window's manager and tracker. For tests and window teardown. */
 export function resetPeerSubscriptionManager(): void {
+  removeWindowTransportHooks?.();
+  removeWindowTransportHooks = null;
   windowManager?.dispose();
   windowManager = null;
+  windowTracker?.dispose();
+  windowTracker = null;
+  usePeerConnectionStates.setState(usePeerConnectionStates.getInitialState(), true);
+}
+
+function syncPeerConnectionTracker(state: EnvironmentRegistryState): void {
+  getPeerConnectionTracker().syncPeers(
+    state.peers.map((peer) => ({ environmentId: peer.ref.environmentId, link: peer.state })),
+  );
 }
 
 export function selectOnlinePeerEnvironmentIds(state: EnvironmentRegistryState): EnvironmentId[] {
@@ -101,14 +167,18 @@ export function PeerEnvironmentSubscriptions() {
     } catch {
       // A different id is already registered; the window keeps it until reload.
     }
+    // After the local id is known, so the local environment is never restored as a peer.
+    useStore.getState().restoreCachedPeerEnvironments();
     return startPeersListSync(listPeersOverLocalServer);
   }, []);
   useEffect(() => {
     const manager = getPeerSubscriptionManager();
-    manager.syncOnlinePeers(selectOnlinePeerEnvironmentIds(useEnvironmentRegistry.getState()));
-    const unsubscribe = useEnvironmentRegistry.subscribe((state) =>
-      manager.syncOnlinePeers(selectOnlinePeerEnvironmentIds(state)),
-    );
+    const sync = (state: EnvironmentRegistryState) => {
+      syncPeerConnectionTracker(state);
+      manager.syncOnlinePeers(selectOnlinePeerEnvironmentIds(state));
+    };
+    sync(useEnvironmentRegistry.getState());
+    const unsubscribe = useEnvironmentRegistry.subscribe(sync);
     return () => {
       unsubscribe();
       manager.syncOnlinePeers([]);
@@ -127,4 +197,29 @@ export function usePeerThreadSubscription(
     if (!peerEnvironmentId || !threadId) return;
     return getPeerSubscriptionManager().openThread(peerEnvironmentId, threadId);
   }, [peerEnvironmentId, threadId]);
+}
+
+/** The chat's retry for an open peer thread: a fresh snapshot from that peer, never the local server. */
+export function retryPeerThreadDetailSync(environmentId: EnvironmentId, threadId: ThreadId): void {
+  getPeerSubscriptionManager().retryThread(environmentId, threadId);
+}
+
+/**
+ * True while the open peer thread shows as paused (#431): its computer is offline
+ * and the thread was working. Derived only; nothing is resent when the peer returns.
+ */
+export function usePeerThreadPaused(
+  environmentId: EnvironmentId | null | undefined,
+  threadId: ThreadId | null | undefined,
+): boolean {
+  const peerEnvironmentId = resolvePeerEnvironmentId(environmentId);
+  const peerState = usePeerConnectionState(peerEnvironmentId);
+  return useStore((state) =>
+    peerEnvironmentId && threadId
+      ? isPeerThreadPaused(
+          peerState,
+          selectPeerThreadSession(selectEnvironmentState(state, peerEnvironmentId), threadId),
+        )
+      : false,
+  );
 }
