@@ -71,7 +71,8 @@ const EMPTY: InstructionFileContent = { exists: false, content: "", truncated: f
 
 /** Provider homes an instruction read must never reach, even through a project root. */
 export function providerHomeRoots(input: {
-  readonly stateDir: string;
+  /** Synara's state dir; its provider-homes are denied when it is known. */
+  readonly stateDir: string | undefined;
   readonly homeDir?: string;
   readonly env?: NodeJS.ProcessEnv;
 }): ReadonlyArray<string> {
@@ -82,7 +83,7 @@ export function providerHomeRoots(input: {
     path.join(home, ".codex"),
     env.CLAUDE_CONFIG_DIR?.trim(),
     env.CODEX_HOME?.trim(),
-    path.join(input.stateDir, "provider-homes"),
+    input.stateDir ? path.join(input.stateDir, "provider-homes") : undefined,
   ].filter((root): root is string => Boolean(root));
 }
 

@@ -48,6 +48,8 @@ import { OrchestrationEventStore } from "../../persistence/Services/Orchestratio
 import { makeExternalProjectDocsTools } from "../../agentGateway/projectDocs";
 import { ProjectAgentService } from "../../projectAgent/Services/ProjectAgentService";
 import { makeExternalMemoryTools } from "../memoryExternal";
+import { makeExternalInstructionFileTool } from "../instructionFileExternal.ts";
+import { providerHomeRoots } from "../../agentGateway/instructionFiles.ts";
 import { makeExternalDecisionTools } from "../decisionsExternal.ts";
 import { DecisionDelivery } from "../../decisions/Services/DecisionDelivery.ts";
 import { DecisionRepository } from "../../decisions/Services/DecisionRepository.ts";
@@ -1104,6 +1106,11 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
     }),
     ...(projectAgent ? makeExternalProjectDocsTools({ externalMcp, projectAgent }) : []),
     ...(mindService ? makeExternalMemoryTools({ externalMcp, mindService }) : []),
+    makeExternalInstructionFileTool({
+      externalMcp,
+      snapshotQuery,
+      deniedRoots: providerHomeRoots({ stateDir: serverConfig.stateDir }),
+    }),
     // Always listed for `decisions:use`; without the decision services a call is `unavailable`.
     ...makeExternalDecisionTools({
       externalMcp,
