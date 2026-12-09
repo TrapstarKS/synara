@@ -3880,6 +3880,58 @@ describe("ProviderCommandReactor", () => {
       expect(h.sendTurn).toHaveBeenCalledTimes(1);
     });
 
+    it("a reactor-side cancellation leaves one notice", async () => {
+      const h = await createHarness({ startReactor: false });
+      const a = await seedAwait(h);
+      await a.finish();
+      await Effect.runPromise(h.engine.dispatch(a.command));
+      await Effect.runPromise(
+        h.engine.dispatch({
+          type: "thread.turn.interrupt",
+          commandId: CommandId.makeUnsafe("await-stop-before-delivery"),
+          threadId: a.command.threadId,
+          createdAt: new Date().toISOString(),
+        }),
+      );
+      await h.startReactor();
+      await h.drain();
+      expect(h.sendTurn).not.toHaveBeenCalled();
+      // A second final cancellation of the same wait must not add another notice.
+      await Effect.runPromise(
+        a.guard.cancel({
+          threadId: a.command.threadId,
+          precondition: a.command.awaitPrecondition,
+          reason: "repeat",
+        }),
+      );
+      const notices = await Effect.runPromise(h.sql<{
+        dedupeKey: string;
+        threadId: string;
+        payloadJson: string;
+      }>`SELECT dedupe_key AS "dedupeKey", thread_id AS "threadId", payload_json AS "payloadJson"
+        FROM agent_gateway_notices`);
+      expect(notices).toHaveLength(1);
+      expect(notices[0]).toMatchObject({
+        dedupeKey: "wait:await-test-wait:cancelled",
+        threadId: a.command.threadId,
+      });
+      expect(JSON.parse(notices[0]!.payloadJson)).toMatchObject({ waitId: "await-test-wait" });
+      expect(
+        (
+          await Effect.runPromise(
+            h.sql<{
+              state: string;
+            }>`SELECT state FROM agent_gateway_waits WHERE wait_id = 'await-test-wait'`,
+          )
+        )[0]?.state,
+      ).toBe("cancelled");
+      expect(
+        (await readHarnessThread(h, a.command.threadId))?.activities.some(
+          (activity) => activity.summary === "Automatic continuation cancelled",
+        ),
+      ).toBe(true);
+    });
+
     it("defers the wake behind a user message that arrives during provider startup", async () => {
       const h = await createHarness({ startReactor: false });
       const a = await seedAwait(h);
