@@ -17,6 +17,9 @@ const STARTUP_GRACE_MS = 120_000;
 const HEALTH_INTERVAL_MS = 15_000;
 const MAX_HEALTH_FAILURES = 3;
 
+/** Path to the owner-private bridge secret file; the secret itself never enters an env. */
+export const MOBILE_BRIDGE_SECRET_FILE_ENV = "SYNARA_MOBILE_BRIDGE_SECRET_FILE";
+
 export interface MobileCompanionOptions {
   readonly entry: string;
   readonly directory?: string;
@@ -24,6 +27,7 @@ export interface MobileCompanionOptions {
   readonly desktopExecutable?: string;
   readonly port?: number;
   readonly tunnelPath?: string;
+  readonly bridgeSecretFile?: string;
   readonly log: (message: string) => void;
 }
 
@@ -57,26 +61,30 @@ export function startMobileCompanion(options: MobileCompanionOptions): () => Pro
     const startedAt = Date.now();
     let current: ChildProcess;
     try {
+      const env: NodeJS.ProcessEnv = {
+        ...process.env,
+        ELECTRON_RUN_AS_NODE: "1",
+        SYNARA_MOBILE_PARENT_STDIN: "1",
+        ...(options.directory ? { SYNARA_MOBILE_HOME: options.directory } : {}),
+        ...(options.desktopHome ? { SYNARA_MOBILE_DESKTOP_HOME: options.desktopHome } : {}),
+        ...(options.desktopExecutable
+          ? { SYNARA_MOBILE_DESKTOP_EXECUTABLE: options.desktopExecutable }
+          : {}),
+        ...(options.port !== undefined ? { SYNARA_MOBILE_PORT: String(options.port) } : {}),
+        SYNARA_MOBILE_CHISEL_PATH:
+          process.env.SYNARA_MOBILE_CHISEL_PATH ||
+          options.tunnelPath ||
+          join(
+            dirname(options.entry),
+            "bin",
+            process.platform === "win32" ? "chisel.exe" : "chisel",
+          ),
+      };
+      // Never forward an inherited path: only this launch's file is trusted.
+      delete env[MOBILE_BRIDGE_SECRET_FILE_ENV];
+      if (options.bridgeSecretFile) env[MOBILE_BRIDGE_SECRET_FILE_ENV] = options.bridgeSecretFile;
       current = spawnProcess(process.execPath, [options.entry], {
-        env: {
-          ...process.env,
-          ELECTRON_RUN_AS_NODE: "1",
-          SYNARA_MOBILE_PARENT_STDIN: "1",
-          ...(options.directory ? { SYNARA_MOBILE_HOME: options.directory } : {}),
-          ...(options.desktopHome ? { SYNARA_MOBILE_DESKTOP_HOME: options.desktopHome } : {}),
-          ...(options.desktopExecutable
-            ? { SYNARA_MOBILE_DESKTOP_EXECUTABLE: options.desktopExecutable }
-            : {}),
-          ...(options.port !== undefined ? { SYNARA_MOBILE_PORT: String(options.port) } : {}),
-          SYNARA_MOBILE_CHISEL_PATH:
-            process.env.SYNARA_MOBILE_CHISEL_PATH ||
-            options.tunnelPath ||
-            join(
-              dirname(options.entry),
-              "bin",
-              process.platform === "win32" ? "chisel.exe" : "chisel",
-            ),
-        },
+        env,
         // Stdin stays open: EOF stops the companion if this process dies.
         stdio: ["pipe", "ignore", "pipe"],
       });

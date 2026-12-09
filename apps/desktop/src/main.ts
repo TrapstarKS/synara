@@ -413,7 +413,8 @@ import {
 import { AUDIO_TRAIL_BETA_FEATURE, isBetaFeatureEnabled } from "@synara/shared/betaFeatures";
 import { hardenBrowserAnnotationWebviewPreferences } from "./browserAnnotations/webviewSecurity";
 import { LOCAL_HTML_PREVIEW_SCHEME } from "./localHtmlPreviewProtocol";
-import { startMobileCompanion } from "./mobileCompanion";
+import { createMobileBridgeSecretFile, type MobileBridgeSecretFile } from "./mobileBridgeSecret";
+import { MOBILE_BRIDGE_SECRET_FILE_ENV, startMobileCompanion } from "./mobileCompanion";
 import {
   getRemoteComputerDirectory,
   getHostedSynaraEndpoint,
@@ -689,6 +690,7 @@ let backendPort = 0;
 let backendAuthToken = "";
 let backendHttpUrl = "";
 let stopMobileCompanion: (() => Promise<void>) | undefined;
+let mobileBridgeSecret: MobileBridgeSecretFile | null = null;
 let updateRuntimeRetirement: ReturnType<typeof retireUpdateRuntimes> | null = null;
 let updateRuntimeRecovery: Promise<void> | null = null;
 let backendWsUrl = "";
@@ -894,6 +896,12 @@ function safeConsoleError(...args: Parameters<typeof console.error>): void {
       throw error;
     }
   }
+}
+
+// Bridge logs carry no paths: report the errno code or error name only.
+function mobileBridgeErrorCode(error: unknown): string {
+  const code = (error as NodeJS.ErrnoException | null)?.code;
+  return typeof code === "string" ? code : error instanceof Error ? error.name : "unknown";
 }
 
 function formatErrorMessage(error: unknown): string {
@@ -2756,6 +2764,7 @@ function startDesktopMobileCompanion(): void {
       "mobile-tunnel",
       process.platform === "win32" ? "chisel.exe" : "chisel",
     ),
+    ...(mobileBridgeSecret ? { bridgeSecretFile: mobileBridgeSecret.path } : {}),
     log: writeDesktopLogHeader,
   });
 }
@@ -4837,6 +4846,9 @@ function backendEnv(): NodeJS.ProcessEnv {
         ? { SYNARA_CLOUDFLARED_PATH: process.env.SYNARA_CLOUDFLARED_PATH }
         : {}),
   };
+  // Only this launch's private file is trusted; never forward an inherited path.
+  delete env[MOBILE_BRIDGE_SECRET_FILE_ENV];
+  if (mobileBridgeSecret) env[MOBILE_BRIDGE_SECRET_FILE_ENV] = mobileBridgeSecret.path;
   // The backend runs the same login-shell probe at startup and does not begin listening
   // until it returns, so an unmarked child serializes a second ~1s hydration behind ours.
   // Written explicitly in both directions: an inherited marker must never suppress a
@@ -5659,6 +5671,14 @@ async function shutdownDesktopRuntime(reason: string): Promise<void> {
     stopBackendAndWaitForExit(),
     async () => {
       await companionStopped;
+      try {
+        mobileBridgeSecret?.dispose();
+      } catch (error) {
+        writeDesktopLogHeader(
+          `${reason} mobile bridge secret removal failed code=${mobileBridgeErrorCode(error)}`,
+        );
+      }
+      mobileBridgeSecret = null;
       await hostedWorkspaceRunner?.dispose();
       clearUpdateBackgroundBlurTimer();
       clearUpdateCheckTimeoutTimer();
@@ -7314,6 +7334,12 @@ async function bootstrap(browserNetworkGuardReady: Promise<void>): Promise<void>
     console.warn("[Synara browser] Failed to start browser host pipe", error);
   }
   await startCuaHost();
+  try {
+    mobileBridgeSecret = await createMobileBridgeSecretFile(Path.join(BASE_DIR, "mobile-bridge"));
+  } catch (error) {
+    // The local mobile bridge stays closed without its secret; the rest of the app runs.
+    writeDesktopLogHeader(`mobile bridge secret unavailable code=${mobileBridgeErrorCode(error)}`);
+  }
   startBackend();
   writeDesktopLogHeader("bootstrap backend start requested");
   startDesktopMobileCompanion();

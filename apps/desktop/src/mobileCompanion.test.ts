@@ -239,6 +239,26 @@ describe("mobile companion recovery", () => {
     expect(environment.SYNARA_MOBILE_CHISEL_PATH).toBe("/app/mobile-tunnel/chisel");
   });
 
+  it("drops an inherited bridge secret path", () => {
+    vi.stubEnv("SYNARA_MOBILE_BRIDGE_SECRET_FILE", "/tmp/attacker-secret");
+    stop = startMobileCompanion({ entry: "/app/mobile-remote/server.mjs", log });
+    expect(mocks.spawn.mock.calls[0]![2].env).not.toHaveProperty(
+      "SYNARA_MOBILE_BRIDGE_SECRET_FILE",
+    );
+  });
+
+  it("passes this launch's bridge secret path instead of the secret", () => {
+    vi.stubEnv("SYNARA_MOBILE_BRIDGE_SECRET_FILE", "/tmp/attacker-secret");
+    stop = startMobileCompanion({
+      entry: "/app/mobile-remote/server.mjs",
+      bridgeSecretFile: "/private/synara/mobile-bridge/secret",
+      log,
+    });
+    expect(mocks.spawn.mock.calls[0]![2].env.SYNARA_MOBILE_BRIDGE_SECRET_FILE).toBe(
+      "/private/synara/mobile-bridge/secret",
+    );
+  });
+
   it("probes the isolated port passed by the desktop instead of an inherited port", async () => {
     vi.stubEnv("SYNARA_MOBILE_PORT", "58091");
     reply = (probe) => probe.respond();
