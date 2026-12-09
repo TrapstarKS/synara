@@ -190,7 +190,16 @@ import {
   snapshotFromClaudeContextUsage,
 } from "../claudeTokenUsage.ts";
 import { blockingWaitDenial } from "../blockingWaitGuard.ts";
-import { RepeatedFailureGuard } from "../repeatedFailureGuard.ts";
+import {
+  checkSignature,
+  GREEN_RECHECK_DENIAL,
+  GreenCheckGuard,
+  isCheckCommand,
+  isReadOnlyCommand,
+  isWatchModeCommand,
+  RepeatedFailureGuard,
+  WATCH_MODE_DENIAL,
+} from "../repeatedFailureGuard.ts";
 import {
   applyClaudeTaskToolResult,
   claudeTrackedTasksPayload,
@@ -266,6 +275,23 @@ export { claudeHomeEnvironment } from "../claudeEnvironment.ts";
 const REPEATED_FAILURE_DENIAL =
   "Same action failed 3 times with the same error; change approach or report the blocker.";
 const CLAUDE_MUTATING_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
+// FAST-63: tools that never change the tree. Any other tool (edits, MCP,
+// subagent launches) counts as a mutation for the green-check memory.
+const CLAUDE_READ_ONLY_TOOLS = new Set([
+  "Read",
+  "Grep",
+  "Glob",
+  "LS",
+  "WebFetch",
+  "WebSearch",
+  "TodoWrite",
+  "ToolSearch",
+  "BashOutput",
+  "TaskOutput",
+  "AskUserQuestion",
+  "ListMcpResourcesTool",
+  "ReadMcpResourceTool",
+]);
 
 // D5 (FAST-41): subagents that may run at once while TrapFast is on. The
 // orchestra mode reuses this cap for its "up to 2 executors" limit.
@@ -8029,6 +8055,81 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
           return {};
         };
 
+        // FAST-63 (D16): with TrapFast on, deny a foreground watch/server
+        // command, and a check that already passed with no mutating action
+        // since. Green memory is per scope (parent "" and each subagent), but a
+        // mutation in any scope forgets every scope's greens: they share a tree.
+        // A failed check is never denied here (#51 handles repeated failures).
+        const greenCheckScopes = new Map<string, GreenCheckGuard>();
+        const trapFastCheckHook = async (hookInput: HookInput): Promise<HookJSONOutput> => {
+          if (hookInput.hook_event_name === "UserPromptSubmit") {
+            greenCheckScopes.clear();
+            return {};
+          }
+          if (
+            hookInput.hook_event_name !== "PreToolUse" &&
+            hookInput.hook_event_name !== "PostToolUse" &&
+            hookInput.hook_event_name !== "PostToolUseFailure"
+          ) {
+            return {};
+          }
+          const root = await Effect.runPromise(Ref.get(contextRef)).catch(() => undefined);
+          if (!root?.trapFast.active) {
+            greenCheckScopes.clear();
+            return {};
+          }
+          const bashInput =
+            hookInput.tool_name === "Bash"
+              ? (hookInput.tool_input as
+                  | { command?: unknown; run_in_background?: unknown }
+                  | null
+                  | undefined)
+              : undefined;
+          const command = typeof bashInput?.command === "string" ? bashInput.command : undefined;
+          const background = bashInput?.run_in_background === true;
+          const deny = (reason: string): HookJSONOutput => ({
+            hookSpecificOutput: {
+              hookEventName: "PreToolUse",
+              permissionDecision: "deny",
+              permissionDecisionReason: reason,
+            },
+          });
+          if (
+            hookInput.hook_event_name === "PreToolUse" &&
+            command !== undefined &&
+            isWatchModeCommand(command, background)
+          ) {
+            return deny(WATCH_MODE_DENIAL);
+          }
+          const isCheck = command !== undefined && isCheckCommand(command);
+          const mutating =
+            command !== undefined
+              ? !isCheck && !isReadOnlyCommand(command)
+              : !CLAUDE_READ_ONLY_TOOLS.has(hookInput.tool_name);
+          if (mutating) {
+            for (const guard of greenCheckScopes.values()) guard.noteMutation();
+            return {};
+          }
+          // A background check reports success at launch, not at completion.
+          if (!isCheck || background) return {};
+          const scopeKey = hookInput.agent_id ?? "";
+          let guard = greenCheckScopes.get(scopeKey);
+          if (!guard) {
+            guard = new GreenCheckGuard();
+            greenCheckScopes.set(scopeKey, guard);
+          }
+          if (hookInput.hook_event_name === "PreToolUse") {
+            const signature = checkSignature(command, hookInput.cwd);
+            if (guard.isGreenRecheck(signature)) return deny(GREEN_RECHECK_DENIAL);
+            guard.startCheck(hookInput.tool_use_id, signature);
+          } else if (hookInput.hook_event_name === "PostToolUse") {
+            guard.recordSuccess(hookInput.tool_use_id);
+          } else {
+            guard.recordFailure(hookInput.tool_use_id);
+          }
+          return {};
+        };
+
         // FAST-41 (D5): with TrapFast on, deny a launch (Agent/Task) or a
         // resume (SendMessage to a finished subagent) that would exceed the cap.
         // The slot frees when the run settles, or on a post-tool hook when the
@@ -8490,16 +8591,19 @@ function makeClaudeAdapter(options?: ClaudeAdapterLiveOptions) {
               { matcher: "Bash", hooks: [blockingWaitHook] },
               { hooks: [repeatedFailureHook] },
               { matcher: SUBAGENT_CAP_HOOK_MATCHER, hooks: [subagentCapHook] },
+              { hooks: [trapFastCheckHook] },
             ],
             PostToolUse: [
               { hooks: [repeatedFailureHook] },
               { matcher: SUBAGENT_CAP_HOOK_MATCHER, hooks: [subagentCapHook] },
+              { hooks: [trapFastCheckHook] },
             ],
             PostToolUseFailure: [
               { hooks: [repeatedFailureHook] },
               { matcher: SUBAGENT_CAP_HOOK_MATCHER, hooks: [subagentCapHook] },
+              { hooks: [trapFastCheckHook] },
             ],
-            UserPromptSubmit: [{ hooks: [repeatedFailureHook] }],
+            UserPromptSubmit: [{ hooks: [repeatedFailureHook] }, { hooks: [trapFastCheckHook] }],
           },
           canUseTool,
           env: withClaudeArtifactOptIn(claudeSdkEnv, providerOptions?.enableArtifacts),

@@ -5195,6 +5195,142 @@ describe("ClaudeAdapterLive", () => {
     });
   });
 
+  describe("TrapFast check hook", () => {
+    const deny = (reason: string): HookJSONOutput => ({
+      hookSpecificOutput: {
+        hookEventName: "PreToolUse",
+        permissionDecision: "deny",
+        permissionDecisionReason: reason,
+      },
+    });
+    const watchDenial = deny("Watch mode blocks the turn; run the check once (e.g. vitest run).");
+    const greenDenial = deny(
+      "This check already passed and nothing changed since; reuse the result.",
+    );
+    const startCheckHook = (harness: ReturnType<typeof makeHarness>, trapFastMode: boolean) =>
+      Effect.gen(function* () {
+        const adapter = yield* ClaudeAdapter;
+        yield* adapter.startSession({ threadId: THREAD_ID, runtimeMode: "full-access" });
+        yield* adapter.sendTurn({
+          threadId: THREAD_ID,
+          input: "go",
+          attachments: [],
+          trapFastMode,
+        });
+        // The TrapFast check hook is the last unmatched PreToolUse entry and
+        // handles every event it is registered for.
+        const hook = harness.getLastCreateQueryInput()?.options.hooks?.PreToolUse?.at(-1);
+        assert.isUndefined(hook?.matcher);
+        assert.isDefined(hook?.hooks[0]);
+        let nextId = 0;
+        return (
+          event: "PreToolUse" | "PostToolUse" | "PostToolUseFailure",
+          tool: Record<string, unknown>,
+          toolUseId = `tool-check-${(nextId += 1)}`,
+        ) =>
+          Effect.promise(() =>
+            hook!.hooks[0]!(
+              {
+                hook_event_name: event,
+                tool_use_id: toolUseId,
+                session_id: "sdk-session-check",
+                transcript_path: "/tmp/transcript",
+                cwd: "/tmp/repo",
+                ...(event === "PostToolUse" ? { tool_response: {} } : {}),
+                ...(event === "PostToolUseFailure" ? { error: "Exit code 1" } : {}),
+                ...tool,
+              } as HookInput,
+              toolUseId,
+              { signal: new AbortController().signal },
+            ),
+          );
+      });
+    const bash = (command: string, agent_id?: string) => ({
+      tool_name: "Bash",
+      tool_input: { command },
+      ...(agent_id ? { agent_id } : {}),
+    });
+    let checkRuns = 0;
+    const runCheck = (
+      invoke: Effect.Success<ReturnType<typeof startCheckHook>>,
+      command: string,
+      outcome: "PostToolUse" | "PostToolUseFailure",
+      agent_id?: string,
+    ) =>
+      Effect.gen(function* () {
+        checkRuns += 1;
+        const id = `tool-run-${checkRuns}`;
+        const pre = yield* invoke("PreToolUse", bash(command, agent_id), id);
+        yield* invoke(outcome, bash(command, agent_id), id);
+        return pre;
+      });
+
+    it.effect("denies watch mode with mode on", () => {
+      const harness = makeHarness();
+      return Effect.gen(function* () {
+        const invoke = yield* startCheckHook(harness, true);
+        assert.deepEqual(yield* invoke("PreToolUse", bash("vitest")), watchDenial);
+        assert.deepEqual(yield* invoke("PreToolUse", bash("bun run dev")), watchDenial);
+        assert.deepEqual(yield* invoke("PreToolUse", bash("vitest run src/a.test.ts")), {});
+      }).pipe(Effect.provide(harness.layer));
+    });
+
+    it.effect("allows watch mode with mode off", () => {
+      const harness = makeHarness();
+      return Effect.gen(function* () {
+        const invoke = yield* startCheckHook(harness, false);
+        assert.deepEqual(yield* invoke("PreToolUse", bash("vitest")), {});
+        yield* runCheck(invoke, "vitest run x", "PostToolUse");
+        assert.deepEqual(yield* invoke("PreToolUse", bash("vitest run x")), {});
+      }).pipe(Effect.provide(harness.layer));
+    });
+
+    it.effect("denies green recheck on unchanged tree", () => {
+      const harness = makeHarness();
+      return Effect.gen(function* () {
+        const invoke = yield* startCheckHook(harness, true);
+        assert.deepEqual(yield* runCheck(invoke, "vitest run x", "PostToolUse"), {});
+        yield* invoke("PreToolUse", { tool_name: "Read", tool_input: { file_path: "/tmp/a" } });
+        yield* invoke("PostToolUse", bash("git status"));
+        assert.deepEqual(yield* invoke("PreToolUse", bash("vitest run x")), greenDenial);
+        // A check that failed is never denied by this rule.
+        assert.deepEqual(yield* runCheck(invoke, "bun run lint", "PostToolUseFailure"), {});
+        assert.deepEqual(yield* invoke("PreToolUse", bash("bun run lint")), {});
+      }).pipe(Effect.provide(harness.layer));
+    });
+
+    it.effect("edit between checks allows rerun", () => {
+      const harness = makeHarness();
+      return Effect.gen(function* () {
+        const invoke = yield* startCheckHook(harness, true);
+        yield* runCheck(invoke, "vitest run x", "PostToolUse");
+        yield* invoke("PostToolUse", { tool_name: "Edit", tool_input: { file_path: "/tmp/a" } });
+        assert.deepEqual(yield* runCheck(invoke, "vitest run x", "PostToolUse"), {});
+        // An unknown Bash command counts as mutating too.
+        yield* invoke("PostToolUse", bash("node scripts/gen.ts"));
+        assert.deepEqual(yield* invoke("PreToolUse", bash("vitest run x")), {});
+      }).pipe(Effect.provide(harness.layer));
+    });
+
+    it.effect("subagent scope is separate", () => {
+      const harness = makeHarness();
+      return Effect.gen(function* () {
+        const invoke = yield* startCheckHook(harness, true);
+        yield* runCheck(invoke, "vitest run x", "PostToolUse", "agent-a");
+        assert.deepEqual(yield* invoke("PreToolUse", bash("vitest run x", "agent-a")), greenDenial);
+        assert.deepEqual(yield* invoke("PreToolUse", bash("vitest run x")), {});
+        assert.deepEqual(yield* invoke("PreToolUse", bash("vitest run x", "agent-b")), {});
+        // A subagent's edit changes the shared tree for every scope.
+        yield* invoke("PostToolUse", {
+          tool_name: "Write",
+          tool_input: { file_path: "/tmp/b" },
+          agent_id: "agent-b",
+        });
+        assert.deepEqual(yield* invoke("PreToolUse", bash("vitest run x", "agent-a")), {});
+      }).pipe(Effect.provide(harness.layer));
+    });
+  });
+
   describe("TrapFast subagent cap", () => {
     const capDenial: HookJSONOutput = {
       hookSpecificOutput: {
