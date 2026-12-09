@@ -1129,5 +1129,11 @@
   "autoRoutedReason_R9": "本轮提高了推理强度",
   "autoRoutedReason_sticky": "沿用上一个模型",
   "autoRoutedReason_fallback": "路由失败，已使用默认档位",
-  "autoRoutedReason_classifier": "由分类器选择"
+  "autoRoutedReason_classifier": "由分类器选择",
+  "orchestraWorker_label": "执行者",
+  "orchestraWorker_off": "关闭",
+  "orchestraWorker_offDescription": "无执行者：此线程不委派任务",
+  "orchestraWorker_change": "更改编排执行者",
+  "orchestraWorker_needsFullAccess": "需要完全访问权限",
+  "orchestraWorker_unavailableInMode": "在此访问模式下不可用"
 }

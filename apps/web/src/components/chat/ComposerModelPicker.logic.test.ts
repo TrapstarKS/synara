@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   MODEL_OPTIONS_BY_PROVIDER,
+  type ModelSlug,
   type OrchestrationThreadActivity,
   type ProviderKind,
 } from "@synara/contracts";
@@ -19,8 +20,10 @@ import {
   composerAutoRoutedModelLabel,
   composerModelDisplayName,
   deriveLastAutoRoutedModel,
+  disableIncompatibleWorkerRows,
   formatStarredTraitsLabel,
   modelPickerShortcutRowIndex,
+  orchestraWorkerTargetIssue,
   resolveStarredTraits,
 } from "./ComposerModelPicker.logic";
 import { getComposerTraitSelection } from "./composerTraits";
@@ -370,5 +373,36 @@ describe("Claude Auto trigger label", () => {
         autoRoutedModel: "claude-sonnet-5",
       }),
     ).toBe("Opus 4.7");
+  });
+});
+
+describe("Orchestra worker targets", () => {
+  const row = (provider: ProviderKind) => ({
+    key: provider,
+    provider,
+    model: "m",
+    selectableModel: "m" as ModelSlug,
+    name: "M",
+    detail: null,
+    selected: true,
+    groupLabel: null,
+    preset: null,
+  });
+
+  it("disables only targets the orchestrator's mode cannot run, with the reason", () => {
+    const rows = disableIncompatibleWorkerRows([row("codex"), row("antigravity")], (provider) =>
+      orchestraWorkerTargetIssue("approval-required", provider),
+    );
+    expect(rows[0]).toEqual(row("codex"));
+    expect(rows[1]).toMatchObject({
+      selectableModel: null,
+      selected: false,
+      detail: "Needs Full access",
+    });
+  });
+
+  it("accepts every target under a full-access orchestrator", () => {
+    expect(orchestraWorkerTargetIssue("full-access", "antigravity")).toBeNull();
+    expect(orchestraWorkerTargetIssue("auto", "cursor")).toBe("Not available in this access mode");
   });
 });
