@@ -107,6 +107,7 @@ export function createShellMonitor({
   checkpoint,
   scope = "",
   onEvent,
+  onSeen = () => {},
   saveCheckpoint = async () => {},
   now = Date.now,
   completionDelayMs = COMPLETION_SETTLE_DELAY_MS,
@@ -246,6 +247,15 @@ export function createShellMonitor({
       return serialize(async () => {
         if (stopped) return;
         if (!record(item)) throw new Incompatible("Invalid Synara shell stream.");
+        // #294: another client read this thread. Transient, so it never touches the checkpoint.
+        if (item.kind === "thread-seen") {
+          if (!text(item.threadId) || !date(item.seenAt)) return;
+          const current = state.threads.find((thread) => thread.id === item.threadId);
+          if (current && Date.parse(item.seenAt) >= Date.parse(current.updatedAt))
+            cancelCompletion(item.threadId);
+          onSeen(item.threadId);
+          return;
+        }
         const snapshot = item.kind === "snapshot";
         if (snapshot && (!record(item.snapshot) || !Array.isArray(item.snapshot.threads)))
           throw new Incompatible("Invalid Synara shell snapshot.");
@@ -351,6 +361,7 @@ export function watchSynara({
   scope,
   onDisconnect = () => {},
   onEvent,
+  onSeen,
   onStatus = () => {},
   checkpoint,
   saveCheckpoint,
@@ -406,6 +417,7 @@ export function watchSynara({
       }
       await onEvent({ ...event, ...notificationCopy(event, detail) });
     },
+    ...(onSeen === undefined ? {} : { onSeen }),
     saveCheckpoint,
     ...(completionDelayMs === undefined ? {} : { completionDelayMs }),
     ...(maxCompletionAttempts === undefined ? {} : { maxCompletionAttempts }),
@@ -502,7 +514,8 @@ export function watchSynara({
             _tag: "Request",
             id: "1",
             tag: "orchestration.subscribeShell",
-            payload: {},
+            // Older servers ignore the unknown field and never send thread-seen.
+            payload: { includeThreadSeen: true },
             headers: [],
           }),
         );

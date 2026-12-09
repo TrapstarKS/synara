@@ -312,6 +312,7 @@ test("negotiated Effect socket acknowledges chunks, reconnects, recovers latest 
           return;
         }
         assert.equal(frame.tag, "orchestration.subscribeShell");
+        assert.deepEqual(frame.payload, { includeThreadSeen: true });
         const value = thread(connections === 1 ? "running" : "completed", {
           updatedAt: new Date().toISOString(),
         });
@@ -580,4 +581,26 @@ test("missing Effect Pong terminates a stalled socket", async (t) => {
   await wait(() => pings === 1);
   t.mock.timers.tick(20000);
   await wait(() => closed);
+});
+
+test("thread-seen signal reaches onSeen, cancels a pending completion and leaves the checkpoint alone", async (t) => {
+  const events = [];
+  const seen = [];
+  const saves = [];
+  const monitor = createShellMonitor({
+    completionDelayMs: 50,
+    onEvent: (event) => events.push(event),
+    onSeen: (threadId) => seen.push(threadId),
+    saveCheckpoint: async (checkpoint) => saves.push(checkpoint),
+  });
+  t.after(() => monitor.stop());
+  await monitor.accept(snapshot(thread()));
+  await monitor.accept(upsert(thread("completed")));
+  const savesBefore = saves.length;
+  await monitor.accept({ kind: "thread-seen", threadId: "thread-a", seenAt: time });
+  await monitor.accept({ kind: "thread-seen", threadId: "", seenAt: time });
+  assert.deepEqual(seen, ["thread-a"]);
+  assert.equal(saves.length, savesBefore);
+  await new Promise((r) => realSetTimeout(r, 120));
+  assert.equal(events.length, 0);
 });
