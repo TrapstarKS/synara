@@ -99,6 +99,7 @@ import { resolveAuxiliaryTextGenerationSelection } from "~/lib/textGenerationCap
 import { resolveInheritedThreadContext } from "~/lib/threadBootstrap";
 import { cn, isMacNavigatorPlatform, newCommandId, newThreadId, randomUUID } from "~/lib/utils";
 import { useEnvironmentApi } from "~/lib/peers/EnvironmentApiProvider";
+import { retryPeerThreadDetailSync } from "~/lib/peers/PeerEnvironmentSubscriptions";
 import { dispatchThreadSnoozedUntil, resolveSnoozeDeadline } from "~/lib/threadSnooze";
 import {
   ChatLinkActionsContext,
@@ -2424,8 +2425,13 @@ export default function ChatView({
   const hasPendingThreadWork =
     isWorking || (activeLatestTurnState === "running" && !latestTurnSettled);
   const handleRetryThreadDetailSync = useCallback(() => {
+    // A peer thread's stream belongs to the peer manager; the local retry would ask this server.
+    if (peerEnvironmentId) {
+      retryPeerThreadDetailSync(peerEnvironmentId, threadId);
+      return;
+    }
     void retryThreadDetailSync(threadId).catch(() => undefined);
-  }, [threadId]);
+  }, [peerEnvironmentId, threadId]);
   const activeThreadIsSidechat = Boolean(activeThread && isSidechatThread(activeThread));
   // Stable identity: this element is forwarded to the memoized MessagesTimeline, so
   // building it inline in JSX would defeat its `memo()` on every keystroke.

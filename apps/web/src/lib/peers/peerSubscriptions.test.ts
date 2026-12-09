@@ -38,6 +38,8 @@ interface FakeTransport extends EnvironmentTransport {
   listenerCount(channel: string): number;
   push(channel: string, data: unknown): void;
   disposed: boolean;
+  /** Methods whose next requests reject, as a refused relay call would. */
+  readonly rejecting: Set<string>;
 }
 
 function createFakeTransport(): FakeTransport {
@@ -46,6 +48,7 @@ function createFakeTransport(): FakeTransport {
   const transport: FakeTransport = {
     requests,
     disposed: false,
+    rejecting: new Set(),
     listenerCount: (channel) => listeners.get(channel)?.size ?? 0,
     push: (channel, data) => {
       for (const listener of listeners.get(channel) ?? []) {
@@ -54,6 +57,7 @@ function createFakeTransport(): FakeTransport {
     },
     request: ((method: string, params: unknown) => {
       requests.push({ method, params });
+      if (transport.rejecting.has(method)) return Promise.reject(new Error("refused"));
       return Promise.resolve(undefined);
     }) as EnvironmentTransport["request"],
     subscribe: ((channel: string, listener: (message: unknown) => void) => {
@@ -287,6 +291,55 @@ describe("PeerSubscriptionManager", () => {
     });
     transport.push(ORCHESTRATION_WS_CHANNELS.threadEvent, threadSnapshot(4));
     expect(peerThreadMessages(PEER_A)).toEqual([]);
+  });
+
+  it("marks a refused thread stream failed and retries it from a fresh snapshot", async () => {
+    const detailState = () =>
+      selectEnvironmentState(useStore.getState(), PEER_A).threadDetailSyncById?.[THREAD];
+    manager.syncOnlinePeers([PEER_A]);
+    const transport = latest(PEER_A);
+    // A resumable cursor first, so the retry has one to drop.
+    const close = manager.openThread(PEER_A, THREAD);
+    transport.push(ORCHESTRATION_WS_CHANNELS.threadEvent, threadSnapshot(5));
+    close();
+
+    transport.rejecting.add(ORCHESTRATION_WS_METHODS.subscribeThread);
+    manager.openThread(PEER_A, THREAD);
+    await vi.waitFor(() => expect(detailState()).toBe("failed"));
+    // Only the peer partition reports the failure.
+    expect(useStore.getState().threadDetailSyncById?.[THREAD]).not.toBe("failed");
+
+    transport.rejecting.clear();
+    manager.retryThread(PEER_A, THREAD);
+    expect(detailState()).toBeUndefined();
+    expect(transport.requests.at(-1)).toEqual({
+      method: ORCHESTRATION_WS_METHODS.subscribeThread,
+      params: { threadId: THREAD },
+    });
+    transport.push(ORCHESTRATION_WS_CHANNELS.threadEvent, threadSnapshot(9, "Fresh"));
+    transport.push(ORCHESTRATION_WS_CHANNELS.threadEvent, {
+      kind: "event",
+      event: messageSent(10, "live"),
+    } satisfies OrchestrationThreadStreamItem);
+    expect(detailState()).toBe("synced");
+    expect(peerThreadMessages(PEER_A)).toEqual(["live"]);
+  });
+
+  it("ignores a refusal that arrives after the thread closed", async () => {
+    manager.syncOnlinePeers([PEER_A]);
+    const transport = latest(PEER_A);
+    transport.rejecting.add(ORCHESTRATION_WS_METHODS.subscribeThread);
+    const close = manager.openThread(PEER_A, THREAD);
+    close();
+    // Let the rejection settle.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(
+      selectEnvironmentState(useStore.getState(), PEER_A).threadDetailSyncById?.[THREAD],
+    ).toBeUndefined();
+    // Retrying a thread that is no longer open sends nothing.
+    const sent = transport.requests.length;
+    manager.retryThread(PEER_A, THREAD);
+    expect(transport.requests).toHaveLength(sent);
   });
 
   it("leaves no listeners or transports behind after dispose", () => {

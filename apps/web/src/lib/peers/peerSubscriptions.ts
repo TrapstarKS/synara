@@ -32,6 +32,10 @@ export interface PeerSubscriptionStore {
   applyThreadEvents(environmentId: EnvironmentId, events: ReadonlyArray<OrchestrationEvent>): void;
   /** True while the partition still holds the thread's synced detail (a cursor is only valid then). */
   hasSyncedThreadDetail(environmentId: EnvironmentId, threadId: ThreadId): boolean;
+  /** The thread stream was refused; the chat shows its failed transcript state. */
+  markThreadDetailFailed(environmentId: EnvironmentId, threadId: ThreadId): void;
+  /** A retry is under way; the chat goes back to its loading state. */
+  clearThreadDetailFailure(environmentId: EnvironmentId, threadId: ThreadId): void;
 }
 
 export interface PeerSubscriptionManagerOptions {
@@ -47,6 +51,8 @@ interface ThreadSubscription {
   fence: number | undefined;
   pending: OrchestrationEvent[];
   active: boolean;
+  /** Bumped on every subscribe, so a late rejection of an older request is ignored. */
+  attempt: number;
 }
 
 interface PeerSubscription {
@@ -98,7 +104,7 @@ export class PeerSubscriptionManager {
     }
     let subscription = byThread.get(threadId);
     if (!subscription) {
-      subscription = { leases: 0, fence: undefined, pending: [], active: false };
+      subscription = { leases: 0, fence: undefined, pending: [], active: false, attempt: 0 };
       byThread.set(threadId, subscription);
     }
     subscription.leases++;
@@ -116,6 +122,21 @@ export class PeerSubscriptionManager {
       byThread.delete(threadId);
       if (byThread.size === 0) this.threads.delete(environmentId);
     };
+  }
+
+  /**
+   * Re-subscribes an open thread from a full snapshot (D9), dropping its cursor.
+   * Used by the chat's retry after a failed or stalled load. An offline peer's
+   * thread resumes on its own when the peer returns, so nothing is sent then.
+   */
+  retryThread(environmentId: EnvironmentId, threadId: ThreadId): void {
+    if (this.disposed) return;
+    const subscription = this.threads.get(environmentId)?.get(threadId);
+    const peer = this.peers.get(environmentId);
+    if (!subscription || !peer) return;
+    this.cursors.get(environmentId)?.delete(threadId);
+    this.options.store.clearThreadDetailFailure(environmentId, threadId);
+    this.startThread(environmentId, threadId, subscription, peer);
   }
 
   isPeerSubscribed(environmentId: EnvironmentId): boolean {
@@ -192,9 +213,22 @@ export class PeerSubscriptionManager {
     subscription.pending = [];
     // With a valid cursor the server replays only the gap, so events past it apply directly.
     subscription.fence = cursor;
+    const attempt = ++subscription.attempt;
     const input: OrchestrationSubscribeThreadInput =
       cursor === undefined ? { threadId } : { threadId, afterSequence: cursor, batchReplay: true };
-    void peer.api.request(ORCHESTRATION_WS_METHODS.subscribeThread, input).catch(ignoreFailure);
+    void peer.api.request(ORCHESTRATION_WS_METHODS.subscribeThread, input).catch(() => {
+      // Only the latest request of a still-open thread on a still-online peer reports.
+      if (
+        this.disposed ||
+        !subscription.active ||
+        subscription.attempt !== attempt ||
+        this.peers.get(environmentId) !== peer ||
+        this.threads.get(environmentId)?.get(threadId) !== subscription
+      ) {
+        return;
+      }
+      this.options.store.markThreadDetailFailed(environmentId, threadId);
+    });
   }
 
   private stopThread(

@@ -31,6 +31,10 @@ export const appPeerSubscriptionStore: PeerSubscriptionStore = {
   hasSyncedThreadDetail: (environmentId, threadId) =>
     selectEnvironmentState(useStore.getState(), environmentId).threadDetailSyncById?.[threadId] ===
     "synced",
+  markThreadDetailFailed: (environmentId, threadId) =>
+    useStore.getState().markEnvironmentThreadDetailSyncFailed({ environmentId, threadId }),
+  clearThreadDetailFailure: (environmentId, threadId) =>
+    useStore.getState().clearEnvironmentThreadDetailSyncFailure({ environmentId, threadId }),
 };
 
 let windowManager: PeerSubscriptionManager | null = null;
@@ -127,4 +131,9 @@ export function usePeerThreadSubscription(
     if (!peerEnvironmentId || !threadId) return;
     return getPeerSubscriptionManager().openThread(peerEnvironmentId, threadId);
   }, [peerEnvironmentId, threadId]);
+}
+
+/** The chat's retry for an open peer thread: a fresh snapshot from that peer, never the local server. */
+export function retryPeerThreadDetailSync(environmentId: EnvironmentId, threadId: ThreadId): void {
+  getPeerSubscriptionManager().retryThread(environmentId, threadId);
 }

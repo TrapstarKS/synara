@@ -404,6 +404,8 @@ interface AppStore extends AppState {
     events: ReadonlyArray<OrchestrationEvent>,
   ) => void;
   evictEnvironmentThreadDetail: (ref: ThreadRef) => void;
+  markEnvironmentThreadDetailSyncFailed: (ref: ThreadRef) => void;
+  clearEnvironmentThreadDetailSyncFailure: (ref: ThreadRef) => void;
   removePeerEnvironment: (environmentId: EnvironmentId) => void;
 }
 
@@ -514,6 +516,24 @@ export const useStore = create<AppStore>((set) => ({
         state,
         resolvePeerEnvironmentId(ref.environmentId),
         (environmentState) => evictThreadDetailFromClientState(environmentState, ref.threadId),
+      ),
+    ),
+  markEnvironmentThreadDetailSyncFailed: (ref) =>
+    set((state) =>
+      updateEnvironmentState(
+        state,
+        resolvePeerEnvironmentId(ref.environmentId),
+        (environmentState) =>
+          markThreadDetailSyncFailedInClientState(environmentState, ref.threadId),
+      ),
+    ),
+  clearEnvironmentThreadDetailSyncFailure: (ref) =>
+    set((state) =>
+      updateEnvironmentState(
+        state,
+        resolvePeerEnvironmentId(ref.environmentId),
+        (environmentState) =>
+          clearThreadDetailSyncFailureInClientState(environmentState, ref.threadId),
       ),
     ),
   removePeerEnvironment: (environmentId) =>
