@@ -16,6 +16,7 @@ import {
   type WorkspaceSession,
 } from "../lib/hosts/workspaceSessions";
 import { useEnvironmentRegistry } from "../lib/peers/environmentRegistry";
+import { usePeerConnectionStates } from "../lib/peers/PeerEnvironmentSubscriptions";
 import {
   parsePeerThreadRoutePath,
   peerActivityRows,
@@ -498,6 +499,7 @@ import {
   resolveThreadProjectLabel,
   resolveThreadRowAriaLabel,
   resolveThreadRowClassName,
+  resolvePeerThreadStatusPill,
   resolveThreadStatusPill,
   type ThreadStatusPill,
   resolveThreadStatusTrailingIndicator,
@@ -5286,6 +5288,8 @@ export default function Sidebar() {
   // Paired peers (companion relay) add one computer group each, next to built-in hosts.
   const registeredPeers = useEnvironmentRegistry((state) => state.peers);
   const peerStateByEnvironmentId = useStore((store) => store.peerStateByEnvironmentId);
+  // A peer that is not online shows its link state on its rows (#46), live as it changes.
+  const peerConnectionStates = usePeerConnectionStates((state) => state.byEnvironmentId);
   const peerActivity = useMemo(
     () => peerActivityRows({ peers: registeredPeers, peerStateByEnvironmentId }),
     [peerStateByEnvironmentId, registeredPeers],
@@ -5364,13 +5368,21 @@ export default function Sidebar() {
       rows.set(thread.id, {
         hostName: peer.hostName,
         computerKey: `peer:${peer.environmentId}`,
-        status: resolveThreadStatusForSidebar(thread),
+        status:
+          resolvePeerThreadStatusPill(peerConnectionStates[peer.environmentId]) ??
+          resolveThreadStatusForSidebar(thread),
         onOpen: () =>
           void navigate({ href: peerThreadRoutePath(peer.environmentId, peer.threadId) }),
       });
     }
     return rows;
-  }, [navigate, peerActivity, resolveThreadStatusForSidebar, workspaceActivity]);
+  }, [
+    navigate,
+    peerActivity,
+    peerConnectionStates,
+    resolveThreadStatusForSidebar,
+    workspaceActivity,
+  ]);
   const handleWorkspaceActivityVisibleThreadIdsChange = useCallback(
     (ids: readonly ThreadId[]) => handleActivityVisibleThreadIdsChange(ids),
     [handleActivityVisibleThreadIdsChange],

@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  THREAD_STATUS_LABEL_KEYS,
+  resolvePeerThreadStatusPill,
   buildProjectThreadTree,
   derivePinnedProjectIdsForSidebar,
   derivePinnedThreadIdsForSidebar,
@@ -2813,5 +2815,50 @@ describe("collectAgentCreatedDescendants", () => {
       collectAgentCreatedDescendants(tid("p"), childrenByParent).map((thread) => thread.id),
     ).toEqual([tid("c1"), tid("c2"), tid("g")]);
     expect(collectAgentCreatedDescendants(tid("p"), null)).toEqual([]);
+  });
+});
+
+describe("resolvePeerThreadStatusPill", () => {
+  it("shows nothing for an online or unknown computer, so the thread's own status stays", () => {
+    expect(resolvePeerThreadStatusPill("online")).toBeNull();
+    expect(resolvePeerThreadStatusPill(undefined)).toBeNull();
+  });
+
+  it("maps connecting and reconnecting to live pills", () => {
+    expect(resolvePeerThreadStatusPill("connecting")).toMatchObject({
+      label: "Connecting",
+      pulse: true,
+      dismissible: false,
+      peerState: "connecting",
+    });
+    expect(resolvePeerThreadStatusPill("reconnecting")).toMatchObject({
+      label: "Reconnecting",
+      pulse: true,
+      dismissible: false,
+      peerState: "reconnecting",
+    });
+  });
+
+  it("reads offline and every refusal as Offline, keeping the exact state", () => {
+    for (const state of [
+      "offline",
+      "unauthorized",
+      "expired",
+      "incompatible",
+      "identity-mismatch",
+      "removed",
+    ] as const) {
+      expect(resolvePeerThreadStatusPill(state)).toMatchObject({
+        label: "Offline",
+        pulse: false,
+        dismissible: false,
+        peerState: state,
+      });
+    }
+  });
+
+  it("labels the new pills with the peer state texts", () => {
+    expect(THREAD_STATUS_LABEL_KEYS.Reconnecting).toBe("workspace:peerState_reconnecting");
+    expect(THREAD_STATUS_LABEL_KEYS.Offline).toBe("workspace:peerState_offline");
   });
 });

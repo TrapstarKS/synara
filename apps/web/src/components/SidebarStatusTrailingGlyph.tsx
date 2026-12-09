@@ -10,6 +10,7 @@ import { ThreadBackgroundWorkSpinner, ThreadRunningSpinner } from "./ThreadRunni
 import { useTranslation } from "~/i18n";
 import { useAppSettings } from "~/appSettings";
 import { formatShortTimestamp } from "~/timestampFormat";
+import { peerConnectionStateLabel } from "~/lib/peers/peerConnectionStateLabel";
 
 export function SidebarUnreadCompletionGlyph({ className }: { className?: string }) {
   const { t } = useTranslation();
@@ -54,6 +55,17 @@ export function SidebarStatusTrailingGlyph({ status }: { status: ThreadStatusPil
       >
         <ClockIcon className="size-3" aria-hidden />
       </span>
+    );
+  }
+  if (status.peerState !== undefined) {
+    // A paired computer that is not online: name its exact link state on hover.
+    const label = peerConnectionStateLabel(status.peerState);
+    return status.pulse ? (
+      <span role="img" aria-label={label} title={label} className="inline-flex shrink-0">
+        <ThreadRunningSpinner />
+      </span>
+    ) : (
+      <StatusDot role="img" aria-label={label} title={label} className={status.dotClass} />
     );
   }
   if (status.label === "Usage Limit") {
