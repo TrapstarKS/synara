@@ -53,7 +53,16 @@ import {
 import { ServerConfig } from "../../config.ts";
 import { MINIMUM_CLAUDE_AUTO_MODE_CLI_VERSION } from "../claudeCliVersion.ts";
 import { claudeCacheForModel } from "../claudeCacheObservation.ts";
-import { TRAPFAST_OFF_BLOCK, TRAPFAST_REMINDER_BLOCK, trapFastMainBlock } from "../trapFastMode.ts";
+import {
+  TRAPFAST_COORDINATOR_BLOCK,
+  TRAPFAST_MAIN_WITH_WAKE_BLOCK,
+  TRAPFAST_MAIN_WITHOUT_WAKE_BLOCK,
+  TRAPFAST_OFF_BLOCK,
+  TRAPFAST_PROMPT_BLOCK_TAG,
+  TRAPFAST_REMINDER_BLOCK,
+  TRAPFAST_WORKER_BLOCK,
+  trapFastMainBlock,
+} from "../trapFastMode.ts";
 import { ProviderAdapterRequestError, ProviderAdapterValidationError } from "../Errors.ts";
 import {
   makeProviderModelDiscoveryCache,
@@ -18470,5 +18479,152 @@ describe("Claude TrapFast prompt blocks", () => {
       Effect.provideService(Random.Random, makeDeterministicRandomService()),
       Effect.provide(harness.layer),
     );
+  });
+});
+
+/** JSON-safe view of the SDK query options; callbacks and live handles are dropped. */
+const serializableOptions = (options: ClaudeQueryOptions): Record<string, unknown> => {
+  const kept: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(options)) {
+    if (typeof value === "function") continue;
+    try {
+      kept[key] = JSON.parse(JSON.stringify(value) ?? "null");
+    } catch {
+      // Circular SDK handles (MCP servers, abort controllers) carry no tier, effort or model.
+    }
+  }
+  return kept;
+};
+
+const promptTextOf = (message: SDKUserMessage): string => {
+  const content = message.message.content;
+  if (typeof content === "string") return content;
+  const first = content[0];
+  return first?.type === "text" ? first.text : "";
+};
+
+const withoutPromptText = (message: SDKUserMessage): unknown => {
+  const content = message.message.content;
+  return {
+    ...message,
+    message: {
+      ...message.message,
+      content:
+        typeof content === "string"
+          ? "<text>"
+          : content.map((part) => (part.type === "text" ? { ...part, text: "<text>" } : part)),
+    },
+  };
+};
+
+describe("Claude TrapFast tier, effort and model guard", () => {
+  const OPUS_FAST = {
+    provider: "claudeAgent",
+    model: "claude-opus-4-6",
+    options: { effort: "high", fastMode: true },
+  } as const;
+  const SONNET_MAX = {
+    provider: "claudeAgent",
+    model: "claude-sonnet-4-6",
+    options: { effort: "max" },
+  } as const;
+
+  /** Runs the same session with the mode forced to `mode` on the two mode-on turns. */
+  const runSession = (mode: boolean) => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+      yield* adapter.startSession({
+        threadId: THREAD_ID,
+        provider: "claudeAgent",
+        modelSelection: OPUS_FAST,
+        runtimeMode: "full-access",
+      });
+      const iterator = harness.getLastCreateQueryInput()!.prompt[Symbol.asyncIterator]();
+      yield* adapter.sendTurn({
+        threadId: THREAD_ID,
+        input: "Verify the fix with the focused test",
+        attachments: [],
+        modelSelection: OPUS_FAST,
+        interactionMode: "plan",
+        trapFastMode: mode,
+      });
+      yield* adapter.sendTurn({
+        threadId: THREAD_ID,
+        input: "Run the checks again",
+        attachments: [],
+        modelSelection: SONNET_MAX,
+        interactionMode: "default",
+        trapFastMode: mode,
+      });
+      // Turning the mode off sends the off block; the payload must still match.
+      yield* adapter.sendTurn({
+        threadId: THREAD_ID,
+        input: "Summarize",
+        attachments: [],
+        modelSelection: OPUS_FAST,
+        interactionMode: "default",
+        trapFastMode: false,
+      });
+      const messages: Array<SDKUserMessage> = [];
+      for (let index = 0; index < 3; index += 1) {
+        const next = yield* Effect.promise(() => iterator.next());
+        if (!next.done) messages.push(next.value);
+      }
+      const query = harness.query;
+      return {
+        texts: messages.map(promptTextOf),
+        payload: {
+          options: serializableOptions(harness.getLastCreateQueryInput()!.options),
+          messages: messages.map(withoutPromptText),
+          setModelCalls: [...query.setModelCalls],
+          setPermissionModeCalls: [...query.setPermissionModeCalls],
+          setMaxThinkingTokensCalls: [...query.setMaxThinkingTokensCalls],
+          applyFlagSettingsCalls: [...query.applyFlagSettingsCalls],
+        },
+      };
+    }).pipe(
+      Effect.provideService(Random.Random, makeDeterministicRandomService()),
+      Effect.provide(harness.layer),
+    );
+  };
+
+  it.effect(
+    "sends the same tier, effort, model and permission mode with and without the mode",
+    () =>
+      Effect.gen(function* () {
+        const off = yield* runSession(false);
+        const on = yield* runSession(true);
+
+        // Only the prompt text may differ.
+        assert.deepEqual(on.payload, off.payload);
+        assert.notDeepEqual(on.texts, off.texts);
+        assert.notInclude(off.texts.join("\n"), TRAPFAST_PROMPT_BLOCK_TAG);
+        for (const [index, text] of on.texts.entries()) {
+          assert.include(text, TRAPFAST_PROMPT_BLOCK_TAG);
+          assert.isTrue(text.endsWith(off.texts[index]!));
+        }
+        // The fixture really exercises tier, effort and model writes.
+        assert.equal(off.payload.options.model, "claude-opus-4-6");
+        assert.isNotEmpty(off.payload.setModelCalls);
+        assert.isNotEmpty(off.payload.applyFlagSettingsCalls);
+      }),
+  );
+
+  it("TrapFast verification text never changes tier/effort/model", () => {
+    // Claude reads in-prompt thinking keywords as an effort request, and slash
+    // commands as native commands; the mode text must carry neither.
+    for (const block of [
+      TRAPFAST_MAIN_WITH_WAKE_BLOCK,
+      TRAPFAST_MAIN_WITHOUT_WAKE_BLOCK,
+      TRAPFAST_WORKER_BLOCK,
+      TRAPFAST_COORDINATOR_BLOCK,
+      TRAPFAST_REMINDER_BLOCK,
+      TRAPFAST_OFF_BLOCK,
+    ]) {
+      assert.notMatch(block, /ultrathink|think (?:hard|harder|deeply)|megathink/i);
+      assert.notMatch(block, /^\s*\//m);
+      assert.notMatch(block, /\b(?:fastMode|serviceTier|ultrafastMode|reasoning_effort)\b/);
+    }
   });
 });
