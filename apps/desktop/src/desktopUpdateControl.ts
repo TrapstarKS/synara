@@ -227,7 +227,12 @@ export function attachDesktopUpdateControl(
         }
         void input
           .install()
-          .catch(() => {})
+          .catch((error: unknown) => {
+            // The canonical updater publishes the state; keep the cause in the log too.
+            console.error(
+              `[desktop-update-control] Remote install failed: ${error instanceof Error ? error.message : String(error)}`,
+            );
+          })
           .finally(() => {
             committed = false;
           });

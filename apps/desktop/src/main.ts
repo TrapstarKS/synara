@@ -356,6 +356,7 @@ import {
 } from "./updateArtifactIdentity";
 import { resolveUpdateReleasesPageUrl } from "./githubUpdateFeed";
 import { isArm64HostRunningIntelBuild, resolveDesktopRuntimeInfo } from "./runtimeArch";
+import { describeUpdateInstallRefusal, resolveQuitAndInstallArgs } from "./updateInstallAdmission";
 import { MacUpdateInstallHandoff, RELAUNCH_REQUIRED_MESSAGE } from "./macUpdateInstallHandoff";
 import { BROWSER_SESSION_PARTITION, DesktopBrowserManager } from "./browserManager";
 import { BrowserSessionRestore } from "./browserAutomation/browserSessionRestore";
@@ -4624,7 +4625,11 @@ async function runDownloadedUpdateInstall(
     if (macUpdateInstallHandoff !== null) {
       macUpdateInstallHandoff.quitAndInstall();
     } else if (loadedElectronUpdater) {
-      loadedElectronUpdater.autoUpdater.quitAndInstall();
+      const { isSilent, isForceRunAfter } = resolveQuitAndInstallArgs(process.platform);
+      console.info(
+        `[desktop-updater] Handing ${versionToInstall} to the installer (silent=${isSilent}, relaunch=${isForceRunAfter}).`,
+      );
+      loadedElectronUpdater.autoUpdater.quitAndInstall(isSilent, isForceRunAfter);
     } else {
       throw new Error("Desktop updater runtime is not loaded.");
     }
@@ -4660,15 +4665,22 @@ async function installDownloadedUpdate(source: UpdateInstallSource = "desktop"):
     return { accepted: false, completed: false };
   }
   // A recheck can replace electron-updater's selected payload before its transfer starts.
-  if (
-    isQuitting ||
-    updateRuntimeRecovery !== null ||
-    liveUiUpdates?.isBusy() ||
-    !updaterConfigured ||
-    updateCheckInFlight ||
-    updateDownloadInFlight ||
-    updateState.status !== "downloaded"
-  ) {
+  const refusal = describeUpdateInstallRefusal({
+    isQuitting,
+    runtimeRecoveryActive: updateRuntimeRecovery !== null,
+    interfaceUpdateBusy: liveUiUpdates?.isBusy() ?? false,
+    updaterConfigured,
+    checkInFlight: updateCheckInFlight,
+    downloadInFlight: updateDownloadInFlight,
+    status: updateState.status,
+  });
+  if (refusal !== null) {
+    // A silent refusal left remote and fleet installs stuck at "updating 0 of 1" with nothing
+    // logged; always say why the verified update was not handed to the installer.
+    console.warn(`[desktop-updater] Install not started (${source}): ${refusal}`);
+    if (!isQuitting && updateState.status === "downloaded") {
+      setUpdateState({ message: refusal, errorContext: "install", canRetry: true });
+    }
     return { accepted: false, completed: false };
   }
   const preparationAttempt = updateInstallPreparation.begin();
