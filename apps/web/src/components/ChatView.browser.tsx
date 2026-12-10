@@ -4815,6 +4815,30 @@ describe("ChatView transcript geometry (full app)", () => {
     }
   });
 
+  it("opens the Devices page from its rail item and marks it current", async () => {
+    const mounted = await mountChatView({
+      viewport: DEFAULT_VIEWPORT,
+      snapshot: createSnapshotForTargetUser({
+        targetMessageId: MessageId.makeUnsafe("rail-devices"),
+        targetText: "Rail devices",
+      }),
+    });
+    try {
+      const devices = page
+        .getByRole("navigation", { name: "Primary" })
+        .getByRole("button", { name: "Devices", exact: true });
+      await devices.click();
+      await vi.waitFor(() => {
+        expect(mounted.router.state.location.pathname).toBe("/devices");
+      });
+      await expect.element(page.getByRole("heading", { name: "Devices", level: 1 })).toBeVisible();
+      await expect.element(devices).toHaveAttribute("aria-current", "page");
+    } finally {
+      await mounted.cleanup();
+      useRailShellStore.getState().selectPanelItem("home");
+    }
+  });
+
   it("preserves the hidden board slot when Tasks replaces Kanban in the rail", async () => {
     localStorage.setItem("synara:app-settings:v1", JSON.stringify({ hiddenRailItems: ["kanban"] }));
     const mounted = await mountChatView({

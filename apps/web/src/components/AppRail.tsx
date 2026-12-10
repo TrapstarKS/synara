@@ -24,6 +24,7 @@ import {
   ClockIcon,
   BotIcon,
   CodeReviewIcon,
+  DeviceLaptopIcon,
   FoldersIcon,
   HomeIcon,
   HubIcon,
@@ -97,6 +98,7 @@ type SingleGlyphRailItemId =
   | "pullRequests"
   | "automations"
   | "bots"
+  | "devices"
   | "tasks"
   | "spaces"
   | "studio"
@@ -108,6 +110,8 @@ const RAIL_SINGLE_GLYPHS: Record<SingleGlyphRailItemId, AppRailGlyphs> = {
   pullRequests: sameGlyphs(CodeReviewIcon),
   automations: sameGlyphs(ClockIcon),
   bots: sameGlyphs(BotIcon),
+  // The same laptop the Help menu's "Remote computers" entry shows.
+  devices: sameGlyphs(DeviceLaptopIcon),
   tasks: sameGlyphs(TasksIcon),
   spaces: sameGlyphs(FoldersIcon),
   // Hubs (stored id "studio"): the Hugeicons `dashboard-circle` circles.
@@ -184,6 +188,7 @@ export const APP_RAIL_LABEL_KEYS = {
   pullRequests: "workspace:codeReview",
   automations: "automation:detail_breadcrumb",
   bots: "bots:title",
+  devices: "settings:devicesTitle",
   studio: "common:hubs",
   mind: "workspace:railMind",
   mates: "mates:railLabel",
