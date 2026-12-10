@@ -1717,7 +1717,9 @@ describe("EventRouter scoped orchestration sync", () => {
         expect(maxHeldDetailSnapshotResponses).toBeLessThanOrEqual(2);
         expect(getThreadDetailSnapshotRequestCount).toBe(expectedLeases);
         expect([...hydrated]).toContain(THREAD_ID);
-        for (const thread of threads.slice(expectedLeases)) {
+        // Upstream ecf522cf2 hands the lease budget to the most recently retained
+        // threads, so check the threads that got no lease rather than a fixed slice.
+        for (const thread of threads.filter((entry) => !hydrated.has(entry.id))) {
           expect(useStore.getState().threadDetailSyncById?.[thread.id]).not.toBe("synced");
         }
       } finally {
@@ -1766,14 +1768,17 @@ describe("EventRouter scoped orchestration sync", () => {
           heldDetailSnapshotResponses.some((pending) => pending.threadId === thirdThreadId),
         ).toBe(true),
       );
-      expect(useStore.getState().threadDetailSyncById?.[THREAD_ID]).not.toBe("synced");
+      // Upstream ecf522cf2 keeps a visited chat's lease on navigation, so its held
+      // read still applies; the budget above is what must hold.
+      expect(useStore.getState().threadDetailSyncById?.[THREAD_ID]).toBe("synced");
       for (const pending of heldDetailSnapshotResponses.splice(0)) {
         sendEffectRpcExit(pending.client, pending.requestId, pending.result);
       }
       await vi.waitFor(() =>
         expect(useStore.getState().threadDetailSyncById?.[thirdThreadId]).toBe("synced"),
       );
-      expect(useStore.getState().threadDetailSyncById?.[secondThreadId]).not.toBe("synced");
+      // Also a visited chat that keeps its lease (upstream ecf522cf2).
+      expect(useStore.getState().threadDetailSyncById?.[secondThreadId]).toBe("synced");
       expect(maxHeldDetailSnapshotResponses).toBe(2);
     } finally {
       await mounted.cleanup();

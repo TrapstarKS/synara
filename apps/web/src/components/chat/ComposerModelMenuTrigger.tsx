@@ -55,6 +55,9 @@ export function ComposerModelMenuTrigger(props: {
   fastModeNotice?: FastModeNotice | null | undefined;
   /** Narrow footer: the account name collapses to its colored dot. */
   collapseAccountName?: boolean | undefined;
+  /** Fork narrow picker (`hideModelLabel`): the title names the model too, since the
+   *  visible name may be ellipsized. */
+  modelLabelInTitle?: boolean | undefined;
   /** Narrow footer: the context-window label ("1M") hides. */
   hideContextWindowLabel?: boolean | undefined;
   disabled?: boolean | undefined;
@@ -95,6 +98,7 @@ export function ComposerModelMenuTrigger(props: {
     props.provider === null ? null : PROVIDER_ICON_COMPONENT_BY_PROVIDER[props.provider];
   const hiddenTriggerTitle = [
     props.accountLabel,
+    props.modelLabelInTitle ? props.modelLabel : null,
     props.hideContextWindowLabel ? props.contextWindowLabel : null,
   ]
     .filter((part): part is string => typeof part === "string" && part.length > 0)
