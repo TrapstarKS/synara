@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [1.0.60] — 2026-12-10
+
+- **Upstream v2.0.0 merged**: a Mate's notification comes from the Mate (its name, mascot picture and the first line of its reply), the heart mascot shape, the Mate message menu, Copy as PNG kept inside the user gesture, and the imported scoped-auth repair (fork migration 192; databases already on the fork lineage are unchanged).
+- **Images from another computer's threads load**: the peer image route now allows the app to embed and download them, so the tile, full-screen view and Download work on Windows for Mac threads.
+- **Messages you type on another computer are yours**: a message sent from Windows into a Mac thread is recorded as a person's message, with the same priority, queue, steer and notifications as one typed on the Mac, instead of "sent by agent". Agent tools that act on another computer stay marked as agent.
+- **Stop and background subagents from another computer**: the Subagents and Background tasks lists on a paired computer's thread show Stop and Background, run on the owning computer.
+- **Recap of another computer's thread**: the owning computer writes the recap with its own providers.
+- **Usage shows the owning computer's accounts**: a paired computer's thread shows that computer's account usage (windows, percentages, resets) without emails, organizations or ids.
+- **Windows updates install**: installing a downloaded update on Windows runs the installer silently and reopens Synara; when an install cannot start, the reason is shown and logged instead of staying at "updating 0 of 1". Computers still on 1.0.59 or older need to run the new installer once.
+
 ## [1.0.59] — 2026-12-10
 
 - **Orchestra delegates for real**: the orchestrator now hands implementation, investigation, refactors and tests to the chosen worker by default and keeps only planning, briefs, integration, validation and trivial edits. `synara_delegate` is always loaded, and Claude's prompt no longer tells it to do the work itself in Orchestra mode.
