@@ -278,8 +278,9 @@ export function ContextWindowMeter(props: {
                 : t(`chat:contextWindowWarning${display.warningLevel}`)}
             </div>
           ) : null}
-          {/* The usage line already ends in the limit ("30k / 367k"). */}
-          {usage.maxTokens !== null && !display.hasReliableTokenRatio ? (
+          {/* Fork (BUG-20): always name the limit, as "Auto-compacts at X" when the
+              session compacts automatically; upstream hid it next to a reliable ratio. */}
+          {usage.maxTokens !== null ? (
             <div className="text-ui leading-snug text-muted-foreground">
               {usage.compactsAutomatically
                 ? t("chat:autoCompactsAt")

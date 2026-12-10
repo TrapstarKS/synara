@@ -10,7 +10,7 @@ import {
 } from "~/lib/contextWindow";
 import { ContextWindowMeter } from "./ContextWindowMeter";
 
-it("shows Auto as the 1M it resolved to, with the 967k threshold once and no pending Auto", async () => {
+it("shows Auto as the 1M it resolved to, with the 967k threshold and no pending Auto", async () => {
   const activities: OrchestrationThreadActivity[] = [
     {
       id: EventId.makeUnsafe("config"),
@@ -48,9 +48,8 @@ it("shows Auto as the 1M it resolved to, with the 967k threshold once and no pen
   await page.getByRole("button", { name: "Context window 52% used" }).click();
   await expect.element(page.getByText("Auto-compact target: 1M")).toBeVisible();
   await expect.element(page.getByText("500k/967k", { exact: false })).toBeVisible();
-  await expect
-    .element(page.getByText("Active context limit:", { exact: false }))
-    .not.toBeInTheDocument();
+  // Fork (BUG-20) keeps naming the limit next to the usage ratio.
+  await expect.element(page.getByText("Active context limit: 967k tokens")).toBeVisible();
   await expect.element(page.getByText("Next turn:", { exact: false })).not.toBeInTheDocument();
 });
 
