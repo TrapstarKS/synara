@@ -131,6 +131,7 @@ function serverSettings(overrides: Partial<ServerSettings["providers"]> = {}): S
     },
     providerInstances: {},
     skills: { disabled: [] },
+    mates: { enabled: false },
     newThreadDefaults: {
       modelSelectionByProvider: {},
       activeProvider: null,

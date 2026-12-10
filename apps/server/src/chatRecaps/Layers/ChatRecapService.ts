@@ -54,7 +54,7 @@ import { resolveTextGenerationInputForSelection } from "../../git/textGeneration
 import {
   checkServerAltoAccess,
   onServerAltoAccessRevoked,
-  requiresServerAlto,
+  requiresServerAltoForChatRecaps,
 } from "../../mates/matesGate.ts";
 import { OrchestrationEngineService } from "../../orchestration/Services/OrchestrationEngine.ts";
 import { ProjectionSnapshotQuery } from "../../orchestration/Services/ProjectionSnapshotQuery.ts";
@@ -524,13 +524,15 @@ export const makeChatRecapService = (options?: {
 export const ChatRecapServiceLive = Layer.effect(
   ChatRecapService,
   Effect.gen(function* () {
-    // Alto on Stable, free on Beta, Canary and Dev: the same gate and flavors as Mates.
+    // Alto everywhere but Canary and Dev (Mates in the fork use mates.enabled instead).
     const service = yield* makeChatRecapService({
       hasAccess: Effect.suspend(() =>
-        requiresServerAlto() ? Effect.promise(checkServerAltoAccess) : Effect.succeed(true),
+        requiresServerAltoForChatRecaps()
+          ? Effect.promise(checkServerAltoAccess)
+          : Effect.succeed(true),
       ),
       onAccessRevoked: (listener) =>
-        requiresServerAlto() ? onServerAltoAccessRevoked(listener) : () => undefined,
+        requiresServerAltoForChatRecaps() ? onServerAltoAccessRevoked(listener) : () => undefined,
     });
     if (isServerBetaFeatureEnabled(CHAT_RECAPS_BETA_FEATURE)) {
       const orchestrationEngine = yield* OrchestrationEngineService;

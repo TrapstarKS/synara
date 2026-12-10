@@ -250,6 +250,14 @@ export const SkillsServerSettings = Schema.Struct({
 });
 export type SkillsServerSettings = typeof SkillsServerSettings.Type;
 
+// Fork (BOTN-S11): Mates run only on a host whose owner turned them on in settings.json
+// (`"mates": { "enabled": true }`), a desktop or a headless server alike. Read when the server
+// starts; deliberately absent from ServerSettingsPatch, so no client RPC can switch it.
+export const MatesServerSettings = Schema.Struct({
+  enabled: Schema.Boolean.pipe(Schema.withDecodingDefault(() => false)),
+});
+export type MatesServerSettings = typeof MatesServerSettings.Type;
+
 // Keep-awake behaviour for macOS `caffeinate`. "agent" keeps the machine awake
 // only while at least one agent turn is running.
 // Days without activity before a chat is archived automatically, and days a chat
@@ -372,6 +380,7 @@ export const ServerSettings = Schema.Struct({
   }).pipe(Schema.withDecodingDefault(() => ({}))),
   providerInstances: ProviderInstanceConfigMap.pipe(Schema.withDecodingDefault(() => ({}))),
   skills: SkillsServerSettings.pipe(Schema.withDecodingDefault(() => ({}))),
+  mates: MatesServerSettings.pipe(Schema.withDecodingDefault(() => ({}))),
   newThreadDefaults: NewThreadDefaults.pipe(Schema.withDecodingDefault(() => ({}))),
   // When the first-run welcome tour was completed or skipped. Server-backed so a
   // browser-storage reset does not replay setup on an already configured install.

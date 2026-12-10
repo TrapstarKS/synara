@@ -74,8 +74,9 @@ historical name is kept). `isBetaFeatureEnabled` turns a listed feature off only
 for the `production` desktop flavor; Remote, Cua, Canary, development, and
 non-desktop hosts keep it. In this fork the list holds `accountProfileSync`,
 `accountInbox` (account-saved Inbox history) and `chinese-ui`, so they stay off in
-Stable. Mates and Inbox chat recaps keep their Beta label and Alto requirement in
-Stable. SSH Hosts are also
+Stable. Mates keep their Beta label in Stable and run only where the server's
+`mates.enabled` setting is on (off by default, no Alto). Inbox chat recaps keep their
+Beta label and Alto requirement in Stable. SSH Hosts are also
 labeled Beta in Stable, with the same local-only setup and SSH authentication.
 Remote does not ship the SSH runtime.
 

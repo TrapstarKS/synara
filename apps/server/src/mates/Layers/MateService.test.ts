@@ -247,7 +247,9 @@ function makeLayer(world: World) {
     Layer.provide(projectAgent),
     Layer.provide(
       Layer.succeed(ServerSettingsService, {
-        getSettings: Effect.succeed(DEFAULT_SERVER_SETTINGS),
+        start: Effect.void,
+        // The fork gate (BOTN-S11) loads `mates.enabled` from here when the service is built.
+        getSettings: Effect.succeed({ ...DEFAULT_SERVER_SETTINGS, mates: { enabled: true } }),
       } as unknown as ServerSettingsService["Service"]),
     ),
     Layer.provide(

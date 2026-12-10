@@ -541,6 +541,7 @@ describe("wsNativeApi", () => {
         },
         providerInstances: {},
         skills: { disabled: [] },
+        mates: { enabled: false },
         newThreadDefaults: {
           modelSelectionByProvider: {},
           activeProvider: null,

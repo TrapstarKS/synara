@@ -3,12 +3,14 @@
 Mates are a layer above every chat. You talk to **SynMate**, the main mate; it hands work to **mates**, each mate
 starts **tasks** in their own worktree, and when the work is done you get one short recap.
 
-> **Synara Alto.** Mates need a Synara Alto (Pro) subscription in Synara Stable and when Synara
-> runs from the command line. Mates carry a Beta label in Synara. They run next to [Hubs](hubs.md) and are
-> listed here, not in the Hubs sidebar section. Without Alto you can still stop mates that are
-> running, and work that was already running still settles; its report reaches the mate that asked
-> once Alto is back. If Synara can't reach your account for a moment, Mates keep working for up
-> to a minute before it locks.
+> **Turning Mates on (this fork).** Mates are off until the host's owner turns them on in the
+> server's `settings.json` (for example `~/.synara/userdata/settings.json`):
+> `"settings": { "mates": { "enabled": true } }`. The same key turns them on for a headless server
+> (for example on a VPS). Synara reads it when the server starts, so restart after changing it.
+> No client can switch it over the network, and no Synara Alto subscription, account sign-in or
+> usage report is involved. Mates also need [Hubs](hubs.md). Mates carry a Beta label in Synara and
+> are listed here, not in the Hubs sidebar section. While Mates are off you can still stop mates
+> that are running.
 
 ## Mates
 
@@ -108,7 +110,7 @@ CI test steps removed) are always shown. A mate never merges: only your press do
 ## On the iPhone
 
 On an iPhone build that supports Mates, the **Mate** tab uses the capability reported by the
-connected host and follows that host’s Alto requirement.
+connected host and follows that host’s `mates.enabled` setting.
 
 ## Mascot artwork
 

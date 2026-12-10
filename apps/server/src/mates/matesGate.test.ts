@@ -1,5 +1,8 @@
+import { DEFAULT_SERVER_SETTINGS, ServerSettingsError } from "@synara/contracts";
+import { Effect } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import * as proRegistry from "../proEntitlementRegistry";
 import {
   emitProEntitlementChange,
   registerProEntitlement,
@@ -7,7 +10,7 @@ import {
   type ProEntitlementSource,
 } from "../proEntitlementRegistry";
 
-const state = vi.hoisted(() => ({ flavor: "production" as string }));
+const state = vi.hoisted(() => ({ flavor: "production" as string, groups: true }));
 
 vi.mock("../betaFeatureGate", () => ({
   get SERVER_DESKTOP_FLAVOR() {
@@ -17,10 +20,140 @@ vi.mock("../betaFeatureGate", () => ({
 }));
 
 vi.mock("../projectAgent/groupsBetaGate", () => ({
-  isServerGroupsEnabled: () => true,
+  isServerGroupsEnabled: () => state.groups,
 }));
 
-import { checkServerAltoAccess, onServerAltoAccessRevoked, requiresServerAlto } from "./matesGate";
+// The shared Pro decision, spied through: every read the gate makes is counted.
+vi.mock("../proEntitlementRegistry", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../proEntitlementRegistry")>();
+  return {
+    ...actual,
+    currentProEntitlement: vi.fn(actual.currentProEntitlement),
+    settledProEntitlement: vi.fn(actual.settledProEntitlement),
+    onProEntitlementChange: vi.fn(actual.onProEntitlementChange),
+  };
+});
+
+import {
+  checkServerAltoAccess,
+  isServerMatesEnabled,
+  onServerAltoAccessRevoked,
+  requiresServerAlto,
+  requiresServerAltoForChatRecaps,
+  syncServerMatesSetting,
+} from "./matesGate";
+
+/** A settings service as the gate sees it, holding `mates.enabled`. */
+function settingsWith(enabled: boolean) {
+  const start = vi.fn();
+  return {
+    start,
+    service: {
+      start: Effect.sync(() => start()),
+      getSettings: Effect.succeed({ ...DEFAULT_SERVER_SETTINGS, mates: { enabled } }),
+    },
+  };
+}
+
+const load = (enabled: boolean) =>
+  Effect.runPromise(syncServerMatesSetting(settingsWith(enabled).service));
+
+describe("fork Mates gate (mates.enabled)", () => {
+  beforeEach(async () => {
+    state.flavor = "production";
+    state.groups = true;
+    await load(false);
+    vi.mocked(proRegistry.currentProEntitlement).mockClear();
+    vi.mocked(proRegistry.settledProEntitlement).mockClear();
+    vi.mocked(proRegistry.onProEntitlementChange).mockClear();
+  });
+  afterEach(async () => {
+    await load(false);
+  });
+
+  it("is off by default, before and after loading the default settings", async () => {
+    vi.resetModules();
+    const fresh = await import("./matesGate");
+    expect(fresh.isServerMatesEnabled()).toBe(false);
+    expect(DEFAULT_SERVER_SETTINGS.mates.enabled).toBe(false);
+    await Effect.runPromise(
+      fresh.syncServerMatesSetting({
+        start: Effect.void,
+        getSettings: Effect.succeed(DEFAULT_SERVER_SETTINGS),
+      }),
+    );
+    expect(fresh.isServerMatesEnabled()).toBe(false);
+  });
+
+  it("starts the settings, then follows mates.enabled", async () => {
+    const on = settingsWith(true);
+    expect(await Effect.runPromise(syncServerMatesSetting(on.service))).toBe(true);
+    expect(on.start).toHaveBeenCalledTimes(1);
+    expect(isServerMatesEnabled()).toBe(true);
+    await load(false);
+    expect(isServerMatesEnabled()).toBe(false);
+  });
+
+  it("needs Hubs as well", async () => {
+    await load(true);
+    state.groups = false;
+    expect(isServerMatesEnabled()).toBe(false);
+  });
+
+  it("leaves Mates off when the settings cannot be read", async () => {
+    await load(true);
+    const failure = new ServerSettingsError({ settingsPath: "settings.json", detail: "broken" });
+    const enabled = await Effect.runPromise(
+      syncServerMatesSetting({ start: Effect.fail(failure), getSettings: Effect.fail(failure) }),
+    );
+    expect(enabled).toBe(false);
+    expect(isServerMatesEnabled()).toBe(false);
+  });
+
+  it.each(["production", "unknown", "remote", "canary", "development", "cua"])(
+    "turns on by config alone on the %s flavor (desktop or headless), never asking for Alto",
+    async (flavor) => {
+      state.flavor = flavor;
+      await load(true);
+      expect(isServerMatesEnabled()).toBe(true);
+      expect(requiresServerAlto()).toBe(false);
+    },
+  );
+
+  it("fork gate does not call the Account API", async () => {
+    let reads = 0;
+    registerProEntitlement({
+      current: () => {
+        reads += 1;
+        return { pro: false, reason: "not-subscribed", validUntil: null };
+      },
+      refresh: async () => {
+        reads += 1;
+      },
+      signedOut: () => undefined,
+      observe: () => undefined,
+      settled: async () => {
+        reads += 1;
+      },
+    });
+    try {
+      for (const flavor of ["production", "unknown", "remote"]) {
+        state.flavor = flavor;
+        await load(true);
+        expect(isServerMatesEnabled()).toBe(true);
+        expect(requiresServerAlto()).toBe(false);
+        await load(false);
+        expect(isServerMatesEnabled()).toBe(false);
+      }
+      expect(reads).toBe(0);
+      expect(proRegistry.currentProEntitlement).not.toHaveBeenCalled();
+      expect(proRegistry.settledProEntitlement).not.toHaveBeenCalled();
+      expect(proRegistry.onProEntitlementChange).not.toHaveBeenCalled();
+    } finally {
+      registerProEntitlement(undefined);
+    }
+  });
+});
 
 const PRO: ProEntitlement = { pro: true, reason: "pro", validUntil: "2026-12-31T00:00:00.000Z" };
 const LOCKED: ProEntitlement = { pro: false, reason: "not-subscribed", validUntil: null };
@@ -59,7 +192,7 @@ function fakeMonitor(initial: ProEntitlement) {
   };
 }
 
-describe("matesGate on the shared Pro decision", () => {
+describe("chat recaps keep the upstream Alto rule", () => {
   beforeEach(() => {
     state.flavor = "production";
   });
@@ -67,19 +200,16 @@ describe("matesGate on the shared Pro decision", () => {
     registerProEntitlement(undefined);
   });
 
-  it.each(["canary", "development"])(
-    "leaves Mates and chat recaps free on the %s flavor",
-    (flavor) => {
-      state.flavor = flavor;
-      expect(requiresServerAlto()).toBe(false);
-    },
-  );
+  it.each(["canary", "development"])("leaves chat recaps free on the %s flavor", (flavor) => {
+    state.flavor = flavor;
+    expect(requiresServerAltoForChatRecaps()).toBe(false);
+  });
 
   it.each(["production", "unknown", "remote", "beta"])(
-    "requires Alto on the %s flavor",
+    "requires Alto for chat recaps on the %s flavor",
     (flavor) => {
       state.flavor = flavor;
-      expect(requiresServerAlto()).toBe(true);
+      expect(requiresServerAltoForChatRecaps()).toBe(true);
     },
   );
 

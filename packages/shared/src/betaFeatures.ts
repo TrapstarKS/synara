@@ -63,8 +63,8 @@ export const NATIVE_EDITOR_BETA_FEATURE = "native-editor";
 /**
  * SynMate (Stable and Beta): mates built on Hubs, the main SynMate that routes work between them,
  * delegations, mate cards and the merge proof. Not Beta-only: the server's own gate
- * (apps/server/src/mates/matesGate.ts) requires Synara Alto on every host but the Beta, Canary
- * and Dev flavors. See docs/plans/mates.md.
+ * (apps/server/src/mates/matesGate.ts) needs Hubs and the owner's server setting `mates.enabled`
+ * (off by default) on every flavor, with no Synara Alto. See docs/mates.md.
  */
 export const MATES_BETA_FEATURE = "mates";
 
@@ -81,8 +81,8 @@ export const SSH_HOSTS_BETA_FEATURE = "ssh-hosts";
 /**
  * Inbox chat recaps (Stable and Beta, with a Beta label): the short AI recap the server writes
  * when a chat's turn ends, its `inbox_chat_recaps` table, the `inbox.recaps.*` RPCs and the Inbox
- * chat where they arrive as messages. Not Beta-only: like Mates, the server requires Synara Alto
- * on every host but Beta, Canary and Dev (apps/server/src/mates/matesGate.ts).
+ * chat where they arrive as messages. Not Beta-only: the server requires Synara Alto on every
+ * host but Canary and Dev (requiresServerAltoForChatRecaps in apps/server/src/mates/matesGate.ts).
  */
 export const CHAT_RECAPS_BETA_FEATURE = "chat-recaps";
 

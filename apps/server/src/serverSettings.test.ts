@@ -48,6 +48,45 @@ describe("ServerSettingsService", () => {
     expect(Schema.decodeSync(ServerSettingsSchema)({})).not.toHaveProperty("hostedWorkspaceUrl");
   });
 
+  it("keeps mates.enabled off by default and out of client patches (BOTN-S11)", () => {
+    expect(Schema.decodeSync(ServerSettingsSchema)({}).mates).toEqual({ enabled: false });
+    const patch = Schema.decodeUnknownSync(ServerUpdateSettingsInput)({
+      mates: { enabled: true },
+      githubInboxIncludeUpstreams: true,
+    });
+    expect(patch).not.toHaveProperty("mates");
+  });
+
+  it("loads mates.enabled from settings.json and keeps it through client updates", async () => {
+    const result = await runWithSettings(
+      Effect.gen(function* () {
+        const service = yield* ServerSettingsService;
+        const { settingsPath } = yield* ServerConfig;
+        const fs = yield* FileSystem.FileSystem;
+        yield* fs.makeDirectory(dirname(settingsPath), { recursive: true });
+        yield* fs.writeFileString(
+          settingsPath,
+          JSON.stringify({
+            revision: 3,
+            migrationVersion: 5,
+            settings: { mates: { enabled: true } },
+          }),
+        );
+        yield* service.start;
+        const loaded = yield* service.getSettings;
+        const updated = yield* service.updateSettings({ githubInboxIncludeUpstreams: true });
+        const persisted = JSON.parse(yield* fs.readFileString(settingsPath)) as {
+          settings: { mates?: { enabled?: boolean } };
+        };
+        return { loaded, updated, persisted };
+      }),
+    );
+
+    expect(result.loaded.mates.enabled).toBe(true);
+    expect(result.updated.mates.enabled).toBe(true);
+    expect(result.persisted.settings.mates?.enabled).toBe(true);
+  });
+
   it("persists only the shared workspace origin and reloads it", async () => {
     const result = await runWithSettings(
       Effect.gen(function* () {

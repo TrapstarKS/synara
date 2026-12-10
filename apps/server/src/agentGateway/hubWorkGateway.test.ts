@@ -7,6 +7,7 @@ import {
   type OrchestrationThread,
   type RuntimeMode,
   type SynaraCreateThreadsInput,
+  DEFAULT_SERVER_SETTINGS,
 } from "@synara/contracts";
 import { Deferred, Effect, Layer, Option } from "effect";
 
@@ -18,6 +19,7 @@ import { ProjectAgentRepository } from "../persistence/Services/ProjectAgentRepo
 import { HubWorkRepositoryLive } from "../persistence/Layers/HubWorkRepository";
 import { ProjectAgentRepositoryLive } from "../persistence/Layers/ProjectAgentRepository";
 import { SqlitePersistenceMemory } from "../persistence/Layers/Sqlite";
+import { syncServerMatesSetting } from "../mates/matesGate";
 import { registerProEntitlement } from "../proEntitlementRegistry";
 import type { ProjectAgentServiceShape } from "../projectAgent/Services/ProjectAgentService";
 import { makeHubWorkGateway } from "./hubWorkGateway";
@@ -220,14 +222,26 @@ function harness(
   });
 }
 
+/** Switches the fork's `mates.enabled` as a server start with that settings.json would. */
+const setMates = (enabled: boolean) =>
+  syncServerMatesSetting({
+    start: Effect.void,
+    getSettings: Effect.succeed({ ...DEFAULT_SERVER_SETTINGS, mates: { enabled } }),
+  });
+
 tests("Hub work gateway integration", (it) => {
-  it.effect("pauses Mate work during an Alto lapse and lets ordinary Hubs continue", () =>
+  it.effect("pauses Mate work while mates.enabled is off and lets ordinary Hubs continue", () =>
     Effect.gen(function* () {
-      let pro = false;
+      // The fork gate (BOTN-S11) never asks the shared Pro decision: a monitor that counts its
+      // reads stays at zero however Mates are switched.
+      let proReads = 0;
       yield* Effect.acquireRelease(
         Effect.sync(() =>
           registerProEntitlement({
-            current: () => ({ pro, reason: pro ? "pro" : "not-subscribed", validUntil: null }),
+            current: () => {
+              proReads += 1;
+              return { pro: true, reason: "pro", validUntil: null };
+            },
             refresh: async () => undefined,
             signedOut: () => undefined,
             observe: () => undefined,
@@ -235,19 +249,20 @@ tests("Hub work gateway integration", (it) => {
         ),
         () => Effect.sync(() => registerProEntitlement(undefined)),
       );
-      const mate = yield* harness("alto-mate", { mate: true });
+      yield* Effect.acquireRelease(setMates(false), () => setMates(false));
+      const mate = yield* harness("gated-mate", { mate: true });
       const hub = yield* harness("regular-hub");
 
       const denied = yield* mate.gateway.submit(mate.input, mate.context);
       assert.equal(denied?.isError, true);
-      assert.match(toolText(denied!), /require an active Synara Alto/);
+      assert.match(toolText(denied!), /aren't available on this host/);
       assert.deepEqual(yield* mate.repository.list(mate.projectId), []);
 
-      pro = true;
+      yield* setMates(true);
       assert.equal((yield* mate.gateway.submit(mate.input, mate.context))?.isError, undefined);
       assert.equal((yield* hub.gateway.submit(hub.input, hub.context))?.isError, undefined);
       assert.equal((yield* mate.gateway.service.claimNext(mate.projectId))?.state, "starting");
-      pro = false;
+      yield* setMates(false);
       yield* mate.gateway.tick;
       assert.deepEqual(
         (yield* mate.repository.list(mate.projectId)).map((record) => record.state),
@@ -255,7 +270,7 @@ tests("Hub work gateway integration", (it) => {
       );
       assert.equal((yield* hub.repository.list(hub.projectId))[0]?.state, "working");
 
-      pro = true;
+      yield* setMates(true);
       yield* mate.gateway.tick;
       const mateWorker = (yield* mate.repository.list(mate.projectId))[0]!;
       const hubWorker = (yield* hub.repository.list(hub.projectId))[0]!;
@@ -264,23 +279,24 @@ tests("Hub work gateway integration", (it) => {
       yield* mate.gateway.service.setState({ workItemId: mateWorker.id, state: "completed" });
       yield* hub.gateway.service.setState({ workItemId: hubWorker.id, state: "completed" });
 
-      pro = false;
+      yield* setMates(false);
       const deniedFollowup = yield* Effect.flip(mate.gateway.service.admitFollowup(mateTurn));
-      assert.match(deniedFollowup.message, /require an active Synara Alto/);
+      assert.match(deniedFollowup.message, /aren't available on this host/);
       assert.equal((yield* mate.repository.get(mateWorker.id))?.state, "completed");
       assert.equal(
         (yield* hub.gateway.service.admitFollowup(followup(hubWorker.workerThreadId!)))?.state,
         "starting",
       );
 
-      pro = true;
+      yield* setMates(true);
       assert.equal((yield* mate.gateway.service.admitFollowup(mateTurn))?.state, "starting");
-      pro = false;
+      yield* setMates(false);
       // The same admission may finish dispatching after a lapse without taking a second slot.
       assert.equal(
         (yield* mate.gateway.service.admitFollowup(mateTurn))?.admissionCommandId,
         mateTurn.commandId,
       );
+      assert.equal(proReads, 0);
     }),
   );
 

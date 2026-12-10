@@ -132,6 +132,7 @@ import {
   isServerMatesEnabled,
   onServerAltoAccessRevoked,
   requiresServerAlto,
+  syncServerMatesSetting,
 } from "../matesGate.ts";
 
 const USER = { kind: "user" } as const;
@@ -256,6 +257,8 @@ const make = Effect.gen(function* () {
   const serverConfig = yield* ServerConfig;
   const providerHealth = yield* ProviderHealth;
   const serverSettings = yield* ServerSettingsService;
+  // Fork gate (BOTN-S11): load `mates.enabled` before the loops below read isServerMatesEnabled.
+  yield* syncServerMatesSetting(serverSettings);
   const git = yield* GitCore;
   const fileSystem = yield* FileSystem.FileSystem;
   const pathService = yield* Path.Path;
