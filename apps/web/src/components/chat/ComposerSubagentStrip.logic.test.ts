@@ -1296,8 +1296,9 @@ describe("buildSubagentTooltipModel", () => {
       modelSelection: { provider: "claudeAgent", model: "opus" },
     });
 
+    // The inherited model is shown; the parent's effort and speed are not.
     const model = tooltipFor(child);
-    expect(model).toEqual({ provider: "Claude", status: "Running" });
+    expect(model).toEqual({ provider: "Claude", model: "Opus", status: "Running" });
     expect(model).not.toHaveProperty("effort");
     expect(model).not.toHaveProperty("speed");
   });

@@ -2458,6 +2458,7 @@ function persistedSubagentToWorkLogSubagent(
     ...(thread.subagentAgentId ? { agentId: thread.subagentAgentId } : {}),
     ...(thread.subagentNickname ? { nickname: thread.subagentNickname } : {}),
     ...(thread.subagentRole ? { role: thread.subagentRole } : {}),
+    model: thread.modelSelection.model,
     ...(effort ? { effort } : {}),
     rawStatus: thread.latestTurn?.state ?? thread.session?.status,
     ...(latestUpdate ? { latestUpdate } : {}),
@@ -2682,7 +2683,9 @@ export function enrichSubagentWorkEntries(
         nextSubagent.resolvedThreadId = matchedThread.id;
         const selection = matchedThread.modelSelection;
         // Until its own model is observed, a child projects its parent's
-        // provider and model; keep the requested alias (or nothing) instead.
+        // provider and model. A requested alias from the receipt wins; without
+        // one the child inherits the parent's model, so show that model, but
+        // not the parent's speed options.
         const parentSelection = matchedThread.parentThreadId
           ? threadById.get(matchedThread.parentThreadId)?.modelSelection
           : undefined;
@@ -2694,6 +2697,8 @@ export function enrichSubagentWorkEntries(
           nextSubagent.model = selection.model;
           const speed = persistedSubagentSpeed(selection);
           if (speed) nextSubagent.speed = speed;
+        } else if (!subagent.model) {
+          nextSubagent.model = selection.model;
         }
         nextSubagent.provider = selection.provider;
         const cwd = matchedThread.worktreePath ?? matchedThread.workingDirectory;

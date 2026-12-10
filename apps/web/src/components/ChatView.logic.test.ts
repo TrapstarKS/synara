@@ -409,7 +409,7 @@ describe("persisted native subagent work-log fallback", () => {
   });
 
   it.each(["gpt-5.6-sol", undefined] as const)(
-    "no observed model shows requested alias or nothing (%s)",
+    "no observed model shows the requested alias or the inherited model (%s)",
     (requested) => {
       // The child still projects its parent's provider and model.
       const child = makeSubagentTestThread({
@@ -431,7 +431,8 @@ describe("persisted native subagent work-log fallback", () => {
 
       const [enriched] = enrichSubagentWorkEntries([source], [parent, child], parentThreadId);
       expect(enriched?.subagents?.[0]?.resolvedThreadId).toBe(child.id);
-      expect(enriched?.subagents?.[0]?.model).toBe(requested);
+      // Without an alias the child inherits the parent's model, so that model is shown.
+      expect(enriched?.subagents?.[0]?.model).toBe(requested ?? child.modelSelection.model);
     },
   );
 
