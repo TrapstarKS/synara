@@ -13,27 +13,52 @@ import {
 } from "./lib/service-config.mjs";
 
 const [command, ...args] = process.argv.slice(2);
-if (
-  !["darwin", "win32"].includes(process.platform) ||
-  !["install", "uninstall", "status", ...(process.platform === "win32" ? ["run"] : [])].includes(
-    command,
-  )
-) {
+const linux = process.platform === "linux";
+const commands = [
+  "install",
+  "uninstall",
+  "status",
+  ...(process.platform === "win32" ? ["run"] : []),
+];
+if (!["darwin", "win32", "linux"].includes(process.platform) || !commands.includes(command)) {
   console.error(
-    "macOS/Windows usage: node service.mjs install [--origin https://COMPUTER.ts.net:8443] | status | uninstall",
+    linux
+      ? "Linux usage: sudo node service.mjs install [--flavor production|beta|remote|canary|cua|development] [--user synara-host] [--origin https://HOST] [--node /path/to/node] [--server-entry /path/to/synara/dist/index.mjs] | status | uninstall"
+      : "macOS/Windows usage: node service.mjs install [--origin https://COMPUTER.ts.net:8443] | status | uninstall",
   );
   process.exit(1);
 }
+const allowedOptions = linux
+  ? ["--origin", "--flavor", "--user", "--node", "--server-entry"]
+  : ["--origin"];
 const options = {};
 for (let i = 0; i < args.length; i += 2) {
-  if (args[i] !== "--origin" || !args[i + 1]) throw new Error("Unknown or missing option");
+  if (!allowedOptions.includes(args[i]) || !args[i + 1])
+    throw new Error("Unknown or missing option");
   options[args[i]] = args[i + 1];
 }
 const root = dirname(fileURLToPath(import.meta.url));
 const repo = resolve(root, "../..");
-if (command === "install") {
+if (command === "install" && !linux) {
   const connection = readVpsConnection(mobileDirectory(process.env, homedir()));
   options["--origin"] ??= connection?.publicOrigin;
+}
+if (linux) {
+  // A Linux host runs the headless server and this companion as systemd units
+  // under a dedicated unprivileged account (BOTN-D02).
+  const { linuxService } = await import("./lib/linux-service.mjs");
+  await linuxService({
+    command,
+    flavor: options["--flavor"],
+    user: options["--user"],
+    origin: options["--origin"],
+    nodePath: options["--node"] ?? process.execPath,
+    serverEntry: options["--server-entry"] ?? join(repo, "apps/server/dist/index.mjs"),
+    companionEntry: join(root, "server.mjs"),
+    // The companion already defaults to bin/chisel beside server.mjs.
+    chiselPath: process.env.SYNARA_MOBILE_CHISEL_PATH || undefined,
+  });
+  process.exit(0);
 }
 if (process.platform === "win32") {
   // The task runs under the logged-in user and follows the already running desktop.

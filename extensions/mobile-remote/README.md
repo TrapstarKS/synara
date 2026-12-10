@@ -165,6 +165,27 @@ To keep a computer reachable, leave Synara open and turn on **Settings → Gener
 
 To remove the login services, run `node extensions/mobile-remote/service.mjs uninstall`. Saved data and Tailscale configuration are preserved. Disable only this HTTPS listener with `tailscale serve --https=8443 off` if you also want to remove remote access.
 
+### Keep it running on a Linux host
+
+A Linux computer that should run Synara around the clock gets two systemd units per flavor: the headless server (`--mode web`, loopback only, no public URL) and this companion. Both run as a dedicated unprivileged account, never root, and never as the hub's `synara-hub`/`synara-tunnel` accounts. Create the account once, then install as root:
+
+```sh
+sudo useradd --system --create-home --home-dir /var/lib/synara-host --shell /usr/sbin/nologin synara-host
+sudo node extensions/mobile-remote/service.mjs install [--flavor beta] [--origin https://HOST] [--node /path/to/node] [--server-entry /path/to/synara/dist/index.mjs]
+node extensions/mobile-remote/service.mjs status [--flavor beta]
+```
+
+| Flavor | Units                                                                   | Data home        | Companion home          | Server / companion port |
+| ------ | ----------------------------------------------------------------------- | ---------------- | ----------------------- | ----------------------- |
+| Stable | `synara-host-server.service`, `synara-host-companion.service`           | `~/.synara`      | `~/.synara-mobile`      | 58191 / 58091           |
+| Beta   | `synara-host-beta-server.service`, `synara-host-beta-companion.service` | `~/.synara-beta` | `~/.synara-beta/mobile` | 58192 / 58092           |
+
+Other flavors follow the same pattern (`-remote`, `-canary`, `-cua`, `-dev`) with the desktop's ports. `~` is the service account's home. The units set `NoNewPrivileges`, `ProtectSystem=strict`, `ProtectHome=tmpfs` with only the service home bound back, `ReadWritePaths` limited to that home, and `PrivateTmp`. The node executable and entry files must be owned by root or the service account and must not be group- or world-writable. Without `--node` and `--server-entry`, the installer uses the node running it and this checkout's built `apps/server/dist/index.mjs`. Without `--origin`, the companion uses an imported `vps-connection.json` or the host's MagicDNS name; a reinstall keeps the previous origin.
+
+A unit that is already running is never restarted, because restarting the server stops its agents. A reinstall that changes a running unit writes the new file and tells you to run `sudo systemctl restart <unit>` when no agent is working. The installer refuses unit files it did not write, units defined elsewhere, and a port held by another process.
+
+Provider logins stay on the host: run `sudo -u synara-host -H claude login` yourself; Synara never copies credentials from another computer. Pair with `sudo -u synara-host -H env SYNARA_MOBILE_HOME=<companion home> node extensions/mobile-remote/cli.mjs pair`. `sudo node extensions/mobile-remote/service.mjs uninstall [--flavor …]` stops and removes the units and keeps the account, its data and its logins.
+
 ## Configuration
 
 | Environment variable               | Default                                        | Meaning                                                              |
