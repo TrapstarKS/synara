@@ -1,5 +1,6 @@
 import type {
   ClientOrchestrationCommand,
+  MessageDispatchOrigin,
   OrchestrationCommand,
   ProjectId,
 } from "@synara/contracts";
@@ -44,6 +45,13 @@ const PEER_STRIPPED_COMMAND_FIELDS = [
  * contract's default runtime mode is full-access. So a peer never sends
  * provider options or computer-control grants, and its threads and turns run
  * approval-required. Owner sessions never reach this.
+ *
+ * A peer's thread.turn.start is recorded as `dispatchOrigin: "agent"` (BOTN-D08). The
+ * bridge relays a person's composer and another computer's agent tools alike, and the
+ * client command carries no origin, so a peer message would otherwise count as the
+ * owner's own words (a mate's `humanRooted`, a Hub's human provenance). An attested
+ * human actor from a peer is BOTN-D10's to restore. Dispatch and settlement both pass
+ * here, so a peer's send and its settlement keep the same fingerprint.
  */
 export function stripPeerDispatchCommandPrivileges(
   command: ClientOrchestrationCommand,
@@ -54,6 +62,10 @@ export function stripPeerDispatchCommandPrivileges(
   }
   if (command.type === "thread.create" || command.type === "thread.turn.start") {
     sanitized.runtimeMode = "approval-required";
+  }
+  if (command.type === "thread.turn.start") {
+    // Server-only field (absent from the client schema): it survives normalization.
+    sanitized.dispatchOrigin = "agent" satisfies MessageDispatchOrigin;
   }
   return sanitized as ClientOrchestrationCommand;
 }

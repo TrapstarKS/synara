@@ -16,6 +16,7 @@ import { Effect } from "effect";
 import type { FileSystem, Path } from "effect";
 import { describe, expect, it } from "vitest";
 
+import { isHumanMessage } from "../agentGateway/hubWorkSource";
 import {
   stripPeerDispatchCommandPrivileges,
   withoutRemoteResumeComputerGrant,
@@ -530,6 +531,37 @@ describe("stripPeerDispatchCommandPrivileges", () => {
       expect(sanitized).toMatchObject({ type: "thread.create", runtimeMode: "approval-required" });
     },
   );
+
+  it("records a peer turn as agent-dispatched, even over a smuggled user origin (BOTN-D08)", () => {
+    expect(stripPeerDispatchCommandPrivileges(turnStart)).toMatchObject({
+      dispatchOrigin: "agent",
+    });
+    const smuggled = {
+      ...turnStart,
+      dispatchOrigin: "user",
+    } as unknown as ClientOrchestrationCommand;
+    expect(stripPeerDispatchCommandPrivileges(smuggled)).toMatchObject({
+      dispatchOrigin: "agent",
+    });
+    expect("dispatchOrigin" in stripPeerDispatchCommandPrivileges(threadCreate)).toBe(false);
+  });
+
+  it("keeps the agent origin through normalization, so the message is never the owner's", async () => {
+    const normalizer = makeDispatchCommandNormalizer<Error>({
+      attachmentsDir: "/tmp/attachments",
+      fileSystem: {} as FileSystem.FileSystem,
+      path: {} as Path.Path,
+      canonicalizeProjectWorkspaceRoot: (workspaceRoot) => Effect.succeed(workspaceRoot),
+    });
+    const { command } = await Effect.runPromise(
+      normalizer({ command: stripPeerDispatchCommandPrivileges(turnStart) }),
+    );
+    expect(command).toMatchObject({ type: "thread.turn.start", dispatchOrigin: "agent" });
+    const dispatchOrigin = "dispatchOrigin" in command ? command.dispatchOrigin : undefined;
+    expect(
+      isHumanMessage({ role: "user", dispatchOrigin } as Parameters<typeof isHumanMessage>[0]),
+    ).toBe(false);
+  });
 
   it("drops a smuggled providerOptions on thread.create", () => {
     const sanitized = stripPeerDispatchCommandPrivileges({

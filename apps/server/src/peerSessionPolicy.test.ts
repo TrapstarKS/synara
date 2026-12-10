@@ -377,7 +377,7 @@ describe("settleTurnDispatch guard (DEV-51)", () => {
   it("a peer settles the same limited command its dispatch fingerprinted", () => {
     const settled = run("peer");
     expect(settled).toEqual(stripPeerDispatchCommandPrivileges(turnStart));
-    expect(settled).toMatchObject({ runtimeMode: "approval-required" });
+    expect(settled).toMatchObject({ runtimeMode: "approval-required", dispatchOrigin: "agent" });
   });
 
   it("owner and client settle the command unchanged", () => {
