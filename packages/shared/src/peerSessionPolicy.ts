@@ -122,6 +122,11 @@ export const PEER_WS_METHOD_ACCESS = {
   serverStopLocalServer: "deny",
   serverGetProviderUsageSnapshot: "deny",
   serverListProviderUsage: "deny",
+  // Usage windows, percentages, reset times and display labels of this computer's provider
+  // accounts, with identity (email, organization, ids), credentials, paths and banked-reset
+  // ids removed on the server, so the Usage section of a thread of this computer matches the
+  // one shown here (owner decision, 2026-12-10).
+  serverReadProviderUsageSummary: "allow",
   serverConsumeCodexResetCredit: "deny",
   statsGetProfileStats: "deny",
   statsGetProfileTokenStats: "deny",
@@ -133,7 +138,10 @@ export const PEER_WS_METHOD_ACCESS = {
   serverReadThreadDiagnostics: "allow",
   serverPrewarmVoice: "deny",
   serverTranscribeVoice: "deny",
-  serverGenerateThreadRecap: "deny",
+  // The recap of a thread the peer already reads, generated here with this computer's own
+  // accounts. For a peer the server derives the folder and model from the thread and ignores
+  // the request's cwd, provider options, codex home and model fields (owner decision, 2026-12-10).
+  serverGenerateThreadRecap: "allow",
   serverGenerateComposerPrediction: "deny",
   serverGenerateAutomationIntent: "deny",
   serverUpsertKeybinding: "deny",

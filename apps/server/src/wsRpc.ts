@@ -214,6 +214,11 @@ import {
 } from "./auth/Services/SessionCredentialService";
 import { CheckpointDiffQuery } from "./checkpointing/Services/CheckpointDiffQuery";
 import { resolveThreadWorkspaceCwd } from "./checkpointing/Utils";
+import { buildProviderUsageSummary } from "./providerUsageSummary";
+import {
+  resolveThreadRecapRequest,
+  THREAD_RECAP_NEEDS_WORKSPACE_MESSAGE,
+} from "./threadRecapRequest";
 import { ServerConfig, type ServerConfigShape } from "./config";
 import { realpathNearestExisting } from "./realpathNearestExisting";
 import { isGroupContainerKind } from "@synara/shared/projectContainers";
@@ -383,6 +388,7 @@ import {
 } from "./maintenanceAudit";
 import { voiceUploadAdmissionGate } from "./voiceUploadAdmission";
 import {
+  CurrentWsPeerActor,
   CurrentWsSessionRole,
   withoutWsConnectionSessionHeaders,
   WS_CONNECTION_SESSION_HEADER,
@@ -2530,7 +2536,7 @@ const makeWsRpcHandlersLayer = () =>
                   command:
                     (yield* CurrentWsSessionRole) === "peer"
                       ? yield* keepPeerTurnRuntimeMode(
-                          stripPeerDispatchCommandPrivileges(command),
+                          stripPeerDispatchCommandPrivileges(command, yield* CurrentWsPeerActor),
                           peerThreadRuntimeMode,
                         )
                       : withoutRemoteResumeComputerGrant(command, principal.ownerId),
@@ -3865,6 +3871,15 @@ const makeWsRpcHandlersLayer = () =>
           rpcEffect(getProviderUsageSnapshot(input), "Failed to load provider usage"),
         [WS_METHODS.serverListProviderUsage]: (input) =>
           rpcEffect(listProviderUsage(input), "Failed to load provider usage"),
+        // A paired computer's Usage section for a thread of this computer: windows and labels
+        // only (see buildProviderUsageSummary). Never forces a refresh on behalf of a peer.
+        [WS_METHODS.serverReadProviderUsageSummary]: (input) =>
+          rpcEffect(
+            listProviderUsage(input.provider ? { provider: input.provider } : {}).pipe(
+              Effect.map((snapshots) => ({ accounts: buildProviderUsageSummary(snapshots) })),
+            ),
+            "Failed to load provider usage",
+          ),
         [WS_METHODS.serverConsumeCodexResetCredit]: (input) =>
           rpcEffect(consumeCodexResetCreditEffect(input), "Failed to use Codex reset"),
         [WS_METHODS.serverGetDiagnostics]: () =>
@@ -3982,13 +3997,42 @@ const makeWsRpcHandlersLayer = () =>
           rpcEffect(
             Effect.gen(function* () {
               const settings = yield* serverSettings.getSettings;
-              const routing = resolveTextGenerationRouting(settings, input);
+              // A peer names a thread of this computer; the folder and model come from it,
+              // never from the request (see resolveThreadRecapRequest).
+              const thread =
+                input.threadId === undefined
+                  ? undefined
+                  : yield* Effect.gen(function* () {
+                      const shell = yield* projectionReadModelQuery.getThreadShellById(
+                        input.threadId!,
+                      );
+                      if (Option.isNone(shell)) return undefined;
+                      const project = yield* projectionReadModelQuery.getProjectShellById(
+                        shell.value.projectId,
+                      );
+                      return {
+                        cwd: resolveThreadWorkspaceCwd({
+                          thread: shell.value,
+                          projects: Option.isSome(project) ? [project.value] : [],
+                        }),
+                        modelSelection: shell.value.modelSelection,
+                      };
+                    });
+              const request = resolveThreadRecapRequest({
+                role: yield* CurrentWsSessionRole,
+                request: input,
+                thread,
+              });
+              if (!request?.cwd) {
+                return yield* new WsRpcError({ message: THREAD_RECAP_NEEDS_WORKSPACE_MESSAGE });
+              }
+              const routing = resolveTextGenerationRouting(settings, request.routingInput);
               return yield* textGeneration.generateThreadRecap({
-                cwd: input.cwd,
+                cwd: request.cwd,
                 newMaterial: input.newMaterial,
                 ...(input.previousRecap ? { previousRecap: input.previousRecap } : {}),
                 ...(input.currentState ? { currentState: input.currentState } : {}),
-                ...(input.codexHomePath ? { codexHomePath: input.codexHomePath } : {}),
+                ...(request.codexHomePath ? { codexHomePath: request.codexHomePath } : {}),
                 model: routing.model,
                 ...(routing.modelSelection ? { modelSelection: routing.modelSelection } : {}),
                 ...(routing.providerOptions ? { providerOptions: routing.providerOptions } : {}),

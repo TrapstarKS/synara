@@ -546,6 +546,37 @@ describe("stripPeerDispatchCommandPrivileges", () => {
     expect("dispatchOrigin" in stripPeerDispatchCommandPrivileges(threadCreate)).toBe(false);
   });
 
+  it("records an attested human peer's turn like one typed on this computer (BOTN-D10)", () => {
+    // A person's composer on the paired computer: no origin at all, so the decider records `user`
+    // and the message counts as the owner's, with the same queue/steer and notification handling.
+    expect("dispatchOrigin" in stripPeerDispatchCommandPrivileges(turnStart, "human")).toBe(false);
+    for (const smuggled of ["agent", "automation", "user"]) {
+      const command = {
+        ...turnStart,
+        dispatchOrigin: smuggled,
+      } as unknown as ClientOrchestrationCommand;
+      expect(
+        "dispatchOrigin" in stripPeerDispatchCommandPrivileges(command, "human"),
+        smuggled,
+      ).toBe(false);
+    }
+    // The privilege limits do not depend on the actor.
+    expect(stripPeerDispatchCommandPrivileges(turnStart, "human")).toMatchObject({
+      runtimeMode: "approval-required",
+    });
+    for (const field of ["providerOptions", "enableComputerControl", "computerControlMode"]) {
+      expect(field in stripPeerDispatchCommandPrivileges(turnStart, "human")).toBe(false);
+    }
+  });
+
+  it("keeps an agent actor, or none attested, on the agent origin", () => {
+    for (const actor of ["agent", undefined] as const) {
+      expect(stripPeerDispatchCommandPrivileges(turnStart, actor)).toMatchObject({
+        dispatchOrigin: "agent",
+      });
+    }
+  });
+
   it("keeps the agent origin through normalization, so the message is never the owner's", async () => {
     const normalizer = makeDispatchCommandNormalizer<Error>({
       attachmentsDir: "/tmp/attachments",

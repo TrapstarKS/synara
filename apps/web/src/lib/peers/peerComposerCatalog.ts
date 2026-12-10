@@ -28,6 +28,7 @@ import type {
   ProviderModelPickerInstance,
 } from "../../components/chat/ProviderModelPicker";
 import { mergeDynamicModelOptions, type ProviderModelOption } from "../../providerModelOptions";
+import { peerComposerCatalogQueryOptions } from "./peerCatalogQueries";
 import type { PeerRequest } from "./peerThreadCreate";
 
 /** The composer draft that holds a paired computer's model, effort and worker choices. */
@@ -202,17 +203,9 @@ export function usePeerComposerCatalog(
   online: boolean,
   readRequest: (environmentId: EnvironmentId) => PeerRequest,
 ): PeerComposerCatalog {
-  const catalogQuery = useQuery({
-    queryKey: ["peer-composer-catalog", environmentId],
-    enabled: Boolean(environmentId && online),
-    retry: 1,
-    staleTime: 60_000,
-    queryFn: () =>
-      readRequest(environmentId!)<ServerGetComposerCatalogResult>(
-        WS_METHODS.serverGetComposerCatalog,
-        {},
-      ),
-  });
+  const catalogQuery = useQuery(
+    peerComposerCatalogQueryOptions(environmentId, online, readRequest),
+  );
   const catalog = catalogQuery.data ?? EMPTY_CATALOG;
   const providers = useMemo(() => peerProviderStatuses(catalog), [catalog]);
   const providerInstances = useMemo(() => peerProviderInstances(catalog), [catalog]);

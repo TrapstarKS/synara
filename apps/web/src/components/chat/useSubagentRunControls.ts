@@ -7,27 +7,33 @@
 import type { ThreadId } from "@synara/contracts";
 import { useCallback } from "react";
 
+import { useEnvironmentApi } from "~/lib/peers/EnvironmentApiProvider";
+import { readEnvironmentDispatchCommand } from "~/lib/peers/environmentApi";
 import { newCommandId } from "~/lib/utils";
-import { readNativeApi } from "~/nativeApi";
 import { useStore } from "../../store";
+import { selectEnvironmentState } from "../../storeState";
 import { getThreadFromState } from "../../threadDerivation";
 
 import { toastManager } from "../ui/toast";
 
 import { localSubagentThreadId } from "../ChatView.selectors";
+import { resolveChatPeerEnvironmentId } from "../ChatView.logic";
 import type { ComposerSubagentStripItem } from "./ComposerSubagentStrip.logic";
 
 type SubagentRunTarget = Pick<ComposerSubagentStripItem, "providerThreadId">;
 
+// In a chat on a paired computer the commands go through the peer relay to the owner, whose
+// provider runtime performs them, and the owning thread is read from that computer's partition.
 export function useSubagentRunControls(stripSourceThreadId: ThreadId | null) {
+  const environmentApi = useEnvironmentApi();
   const backgroundSubagent = useCallback(
     async (item: SubagentRunTarget) => {
-      const api = readNativeApi();
+      const dispatchCommand = readEnvironmentDispatchCommand(environmentApi);
       // The Task tool_use lives on the strip source thread (the parent while a
       // subagent thread is open), so route the command there.
-      if (!api || !stripSourceThreadId) return;
+      if (!dispatchCommand || !stripSourceThreadId) return;
       try {
-        await api.orchestration.dispatchCommand({
+        await dispatchCommand({
           type: "thread.task.background",
           commandId: newCommandId(),
           threadId: stripSourceThreadId,
@@ -43,7 +49,7 @@ export function useSubagentRunControls(stripSourceThreadId: ThreadId | null) {
         });
       }
     },
-    [stripSourceThreadId],
+    [environmentApi, stripSourceThreadId],
   );
 
   // Devin tasks can outlive the parent turn and use the existing task-stop command.
@@ -53,10 +59,13 @@ export function useSubagentRunControls(stripSourceThreadId: ThreadId | null) {
   // resolution lags, which the server would reject as an unknown thread.
   const stopSubagent = useCallback(
     async (item: SubagentRunTarget) => {
-      const api = readNativeApi();
-      if (!api || !stripSourceThreadId) return;
+      const dispatchCommand = readEnvironmentDispatchCommand(environmentApi);
+      if (!dispatchCommand || !stripSourceThreadId) return;
       try {
-        const snapshot = useStore.getState();
+        const snapshot = selectEnvironmentState(
+          useStore.getState(),
+          resolveChatPeerEnvironmentId(environmentApi),
+        );
         let owner = getThreadFromState(snapshot, stripSourceThreadId);
         const visited = new Set<ThreadId>();
         while (owner && !owner.session && owner.parentThreadId && !visited.has(owner.id)) {
@@ -65,7 +74,7 @@ export function useSubagentRunControls(stripSourceThreadId: ThreadId | null) {
         }
         const provider = owner?.session?.provider;
         if (provider === "devin") {
-          await api.orchestration.dispatchCommand({
+          await dispatchCommand({
             type: "thread.task.stop",
             commandId: newCommandId(),
             threadId: owner?.id ?? stripSourceThreadId,
@@ -74,7 +83,7 @@ export function useSubagentRunControls(stripSourceThreadId: ThreadId | null) {
           });
           return;
         }
-        await api.orchestration.dispatchCommand({
+        await dispatchCommand({
           type: "thread.turn.interrupt",
           requestedBy: "user",
           commandId: newCommandId(),
@@ -90,7 +99,7 @@ export function useSubagentRunControls(stripSourceThreadId: ThreadId | null) {
         });
       }
     },
-    [stripSourceThreadId],
+    [environmentApi, stripSourceThreadId],
   );
 
   return { backgroundSubagent, stopSubagent };

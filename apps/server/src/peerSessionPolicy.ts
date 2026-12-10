@@ -13,7 +13,7 @@ import { Effect, Option, Schema } from "effect";
 
 import { stripPeerDispatchCommandPrivileges as limitPeerCommandPayload } from "./orchestration/dispatchCommandNormalization";
 import type { ProjectionPendingInteractionRepositoryShape } from "./persistence/Services/ProjectionPendingInteractions";
-import { CurrentWsSessionRole } from "./wsConnectionSessions";
+import { CurrentWsPeerActor, CurrentWsSessionRole } from "./wsConnectionSessions";
 
 // The peer policy lives in @synara/shared so the web client hides the controls it denies (DEV-53).
 export {
@@ -64,8 +64,11 @@ export const PEER_COMMAND_TYPE_ACCESS = {
   "thread.turn.resume": "deny",
   "thread.claude-cache.respond": "deny",
   "thread.turn.interrupt": "allow",
+  // Stop and send-to-background of the owner's subagents and background tasks (owner decision,
+  // 2026-12-10). The commands carry only a thread id and a task/tool-use id; the owner's
+  // provider runtime performs them.
   "thread.task.stop": "allow",
-  "thread.task.background": "deny",
+  "thread.task.background": "allow",
   "thread.approval.respond": "allow",
   "thread.user-input.respond": "allow",
   "thread.checkpoint.revert": "deny",
@@ -203,8 +206,9 @@ export function sanitizePeerDispatchCommand<C extends ClientOrchestrationCommand
  * settleTurnDispatch guard (DEV-51). Settlement finds the original send by its command
  * fingerprint, and a peer's send was fingerprinted after the D5 payload limits (no provider
  * or computer-control fields, approval-required runtime mode). A peer settles that same
- * limited command, so a message its computer already accepted resolves as accepted instead
- * of an identity mismatch. Settlement never starts a turn. Owner and client pass unchanged.
+ * limited command (same attested actor, so the same origin), so a message its computer already
+ * accepted resolves as accepted instead of an identity mismatch. Settlement never starts a
+ * turn. Owner and client pass unchanged.
  */
 export function limitPeerSettleCommand<C extends ClientOrchestrationCommand>(
   command: C,
@@ -212,7 +216,7 @@ export function limitPeerSettleCommand<C extends ClientOrchestrationCommand>(
   return Effect.gen(function* () {
     if ((yield* CurrentWsSessionRole) !== "peer") return command;
     yield* requirePeerCommandTypeAllowed(command);
-    return limitPeerCommandPayload(command) as C;
+    return limitPeerCommandPayload(command, yield* CurrentWsPeerActor) as C;
   });
 }
 

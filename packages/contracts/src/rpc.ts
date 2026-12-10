@@ -574,6 +574,8 @@ import {
   ServerGetProviderUsageSnapshotResult,
   ServerListProviderUsageInput,
   ServerListProviderUsageResult,
+  ServerReadProviderUsageSummaryInput,
+  ServerReadProviderUsageSummaryResult,
   ServerLifecycleStreamEvent,
   ServerGetSettingsResult,
   ServerKeepAwakeUpdatedPayload,
@@ -2042,6 +2044,15 @@ export const WsServerListProviderUsageRpc = Rpc.make(WS_METHODS.serverListProvid
   error: WsRpcError,
 });
 
+export const WsServerReadProviderUsageSummaryRpc = Rpc.make(
+  WS_METHODS.serverReadProviderUsageSummary,
+  {
+    payload: ServerReadProviderUsageSummaryInput,
+    success: ServerReadProviderUsageSummaryResult,
+    error: WsRpcError,
+  },
+);
+
 export const WsServerConsumeCodexResetCreditRpc = Rpc.make(
   WS_METHODS.serverConsumeCodexResetCredit,
   {
@@ -3416,6 +3427,7 @@ const WsServerProviderFeatureRpcGroup = RpcGroup.make(
   WsServerStopLocalServerRpc,
   WsServerGetProviderUsageSnapshotRpc,
   WsServerListProviderUsageRpc,
+  WsServerReadProviderUsageSummaryRpc,
   WsServerConsumeCodexResetCreditRpc,
   WsStatsGetProfileStatsRpc,
   WsStatsGetProfileTokenStatsRpc,

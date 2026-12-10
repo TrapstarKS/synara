@@ -1,8 +1,11 @@
-import type {
-  ClientOrchestrationCommand,
-  MessageDispatchOrigin,
-  OrchestrationCommand,
-  ProjectId,
+import {
+  type ClientOrchestrationCommand,
+  type MessageDispatchOrigin,
+  type OrchestrationCommand,
+  type ProjectId,
+  WS_PEER_ACTOR_AGENT,
+  WS_PEER_ACTOR_HUMAN,
+  type WsPeerActor,
 } from "@synara/contracts";
 import { isWorkspaceRootWithin, workspaceRootsEqual } from "@synara/shared/threadWorkspace";
 import type { FileSystem, Path } from "effect";
@@ -70,15 +73,21 @@ const PEER_STRIPPED_COMMAND_FIELDS = [
  * provider options or computer-control grants, and its threads and turns run
  * approval-required. Owner sessions never reach this.
  *
- * A peer's thread.turn.start is recorded as `dispatchOrigin: "agent"` (BOTN-D08). The
- * bridge relays a person's composer and another computer's agent tools alike, and the
- * client command carries no origin, so a peer message would otherwise count as the
- * owner's own words (a mate's `humanRooted`, a Hub's human provenance). An attested
- * human actor from a peer is BOTN-D10's to restore. Dispatch and settlement both pass
- * here, so a peer's send and its settlement keep the same fingerprint.
+ * A peer's thread.turn.start is recorded by who drove the peer session (BOTN-D09). The bridge
+ * relays a person's composer and another computer's agent tools alike, and the client command
+ * carries no origin, so the origin comes from the actor the paired computer's desktop attested
+ * on the connection (`CurrentWsPeerActor`, fixed at upgrade, never from the command):
+ *  - `agent` (the default, also for an absent or forged attestation): `dispatchOrigin: "agent"`,
+ *    so the message never counts as the owner's own words (a mate's `humanRooted`, a Hub's
+ *    human provenance, queue/steer and notification handling of an agent brief);
+ *  - `human` (the computer's own window): the origin is left absent, exactly what a message typed
+ *    on this computer carries, so the decider records it as `user`. A smuggled origin is dropped.
+ * Dispatch and settlement both pass here with the same actor, so a peer's send and its settlement
+ * keep the same fingerprint.
  */
 export function stripPeerDispatchCommandPrivileges(
   command: ClientOrchestrationCommand,
+  actor: WsPeerActor = WS_PEER_ACTOR_AGENT,
 ): ClientOrchestrationCommand {
   const sanitized: Record<string, unknown> = { ...command };
   for (const field of PEER_STRIPPED_COMMAND_FIELDS) {
@@ -95,8 +104,10 @@ export function stripPeerDispatchCommandPrivileges(
     }
   }
   if (command.type === "thread.turn.start") {
-    // Server-only field (absent from the client schema): it survives normalization.
-    sanitized.dispatchOrigin = "agent" satisfies MessageDispatchOrigin;
+    // Server-only field (absent from the client schema): it survives normalization, so it is
+    // always decided here, never read from the command.
+    if (actor === WS_PEER_ACTOR_HUMAN) delete sanitized.dispatchOrigin;
+    else sanitized.dispatchOrigin = "agent" satisfies MessageDispatchOrigin;
   }
   return sanitized as ClientOrchestrationCommand;
 }

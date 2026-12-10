@@ -22,6 +22,7 @@ import { HttpRouter } from "effect/unstable/http";
 import { afterEach, describe, expect, it } from "vitest";
 import WebSocket, { type RawData, WebSocketServer } from "ws";
 
+import { SYNARA_DESKTOP_ORIGIN } from "@synara/shared/desktopIdentity";
 import { ServerSecretStoreLive } from "./auth/Layers/ServerSecretStore";
 import { SessionCredentialServiceLive } from "./auth/Layers/SessionCredentialService";
 import {
@@ -362,6 +363,9 @@ describe("peer bridge attachment read (DEV-54)", () => {
     expect(response.headers.get("x-content-type-options")).toBe("nosniff");
     expect(response.headers.get("content-security-policy")).toContain("sandbox");
     expect(response.headers.get("cache-control")).toBe("private, no-store");
+    // The desktop renderer (`synara://app`) loads this over http, which is cross-origin: a
+    // `same-origin` policy makes Chromium block every peer image (verified in Electron).
+    expect(response.headers.get("cross-origin-resource-policy")).toBe("cross-origin");
     expect(Buffer.from(await response.arrayBuffer())).toEqual(PNG_BYTES);
     expect(bridge.attachmentReads).toEqual([
       {
@@ -378,6 +382,22 @@ describe("peer bridge attachment read (DEV-54)", () => {
       WS_BOOTSTRAP_METHOD,
       "server.getEnvironment",
     ]);
+  });
+
+  it("answers the desktop renderer's CORS download of an image, and no untrusted origin", async () => {
+    const bridge = await startFakeBridge(remoteDescriptor(), undefined, pngAnswer);
+    const base = httpBase(await startBackend(targetFor(bridge)));
+    const desktop = await fetch(`${base}/peers/env-1/attachments/att-1`, {
+      headers: { origin: SYNARA_DESKTOP_ORIGIN },
+    });
+    expect(desktop.status).toBe(200);
+    expect(desktop.headers.get("access-control-allow-origin")).toBe(SYNARA_DESKTOP_ORIGIN);
+    expect(desktop.headers.get("vary")).toBe("Origin");
+    const stranger = await fetch(`${base}/peers/env-1/attachments/att-1`, {
+      headers: { origin: "https://example.test" },
+    });
+    expect(stranger.status).toBe(403);
+    expect(stranger.headers.get("access-control-allow-origin")).toBeNull();
   });
 
   it("refuses other paths, bad ids and non-owners before contacting the companion", async () => {

@@ -2,8 +2,8 @@
 // Purpose: Environment panel sections for a thread that lives on another paired computer
 //          ("peer"). That chat has no right dock, so the lists the dock would open (Subagents,
 //          Background tasks, Images) render inline, collapsible, with the same list components
-//          and the peer's own data. They are read-only: stop and background act on the other
-//          computer's runtime, which a paired window cannot command.
+//          and the peer's own data. Stop and send-to-background are relayed to the computer that
+//          owns the thread, like the same controls of a local chat.
 // Layer: Environment panel UI
 
 import type { EnvironmentId, ThreadId } from "@synara/contracts";
@@ -17,7 +17,8 @@ import { cn } from "~/lib/utils";
 import { BackgroundTasksList } from "../BackgroundTasksDockPane";
 import { ThreadImagesPanel } from "../ImagesPanel";
 import { SubagentsList } from "../SubagentsDockPane";
-import { useThreadBackgroundTasks } from "../useThreadBackgroundTasks";
+import { useStopBackgroundTask, useThreadBackgroundTasks } from "../useThreadBackgroundTasks";
+import { useSubagentRunControls } from "../useSubagentRunControls";
 import { useThreadSubagentRoster } from "../useSubagentStripSource";
 import { countBackgroundTasks } from "../backgroundTaskRow.logic";
 import { EnvironmentCollapsibleSection, EnvironmentSectionDivider } from "./EnvironmentRow";
@@ -58,6 +59,7 @@ export function EnvironmentPeerSubagentsSection({
 }) {
   const { t } = useTranslation();
   const { roster, source } = useThreadSubagentRoster(threadId);
+  const { backgroundSubagent, stopSubagent } = useSubagentRunControls(source.stripSourceThreadId);
   const hasLive = roster.active.length > 0;
   const hasSettledClock = roster.previous.some((item) => item.settledAt !== null);
   const nowMs = useNowMs(hasLive || hasSettledClock, hasLive ? 1_000 : 60_000);
@@ -74,8 +76,8 @@ export function EnvironmentPeerSubagentsSection({
             parent={source.subagentParentRow}
             nowMs={nowMs}
             onOpen={onOpenThread}
-            onBackground={null}
-            onStop={null}
+            onBackground={(item) => void backgroundSubagent(item)}
+            onStop={(item) => void stopSubagent(item)}
             className={cn(EMBEDDED_LIST_CLASS_NAME, "pb-1")}
           />
         </EnvironmentCollapsibleSection>
@@ -93,7 +95,7 @@ function subagentsLabel(
   return [title, [label, doneLabel].filter(Boolean).join(", ")].filter(Boolean).join(" · ");
 }
 
-/** The peer thread's background tasks, listed inline without a Stop control. */
+/** The peer thread's background tasks, listed inline; Stop is relayed to the owner. */
 export function EnvironmentPeerBackgroundTasksSection({
   threadId,
 }: {
@@ -101,6 +103,7 @@ export function EnvironmentPeerBackgroundTasksSection({
 }) {
   const { t } = useTranslation();
   const tasks = useThreadBackgroundTasks(threadId);
+  const stopBackgroundTask = useStopBackgroundTask(threadId);
   const nowMs = useNowMs(tasks.length > 0, BACKGROUND_TASKS_TIME_REFRESH_MS);
   if (tasks.length === 0) return null;
   const counts = countBackgroundTasks(tasks);
@@ -120,7 +123,7 @@ export function EnvironmentPeerBackgroundTasksSection({
           <BackgroundTasksList
             tasks={tasks}
             nowMs={nowMs}
-            onStop={null}
+            onStop={stopBackgroundTask}
             className={cn(EMBEDDED_LIST_CLASS_NAME, "pb-1")}
           />
         </EnvironmentCollapsibleSection>

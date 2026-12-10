@@ -1,29 +1,47 @@
 // FILE: EnvironmentPeerListSections.browser.tsx
 // Purpose: Browser tests for the Environment panel lists of a thread on another paired
 //          computer: the same Subagents rows the owner shows (status, model, tool, tokens)
-//          from the peer's store partition, read-only, opening a subagent on that computer.
+//          from the peer's store partition, opening a subagent on that computer, and the same
+//          Stop / Background controls, which dispatch to the owner through the peer relay.
 // Layer: Vitest browser tests
 
 import "../../../index.css";
 
-import { EnvironmentId, ThreadId, TurnId } from "@synara/contracts";
+import { EnvironmentId, ORCHESTRATION_WS_METHODS, ThreadId, TurnId } from "@synara/contracts";
+import { page } from "vitest/browser";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { cleanup, render } from "vitest-browser-react";
 
 import { useStore } from "../../../store";
 import type { AppState } from "../../../storeState";
 import { makeActivity, makeState, makeThread } from "../../../storeTestFixtures";
+import type { WorkLogBackgroundTask } from "../../../workLog";
 import { localSubagentThreadId } from "../../ChatView.selectors";
 
 const PEER = EnvironmentId.makeUnsafe("env-peer");
+const hoisted = vi.hoisted(() => ({
+  request: vi.fn(async (_method: string, _params?: unknown) => ({ sequence: 1 })),
+  tasks: [] as WorkLogBackgroundTask[],
+}));
 vi.mock("~/lib/peers/EnvironmentApiProvider", () => ({
-  useEnvironmentApi: () => ({ kind: "peer", environmentId: "env-peer" }),
+  useEnvironmentApi: () => ({
+    kind: "peer",
+    environmentId: "env-peer",
+    request: hoisted.request,
+  }),
+}));
+vi.mock("../useThreadBackgroundTasks", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../useThreadBackgroundTasks")>()),
+  useThreadBackgroundTasks: () => hoisted.tasks,
 }));
 vi.mock("~/lib/peers/PeerEnvironmentSubscriptions", () => ({
   getPeerSubscriptionManager: () => ({ openThread: () => () => undefined }),
 }));
 
-import { EnvironmentPeerSubagentsSection } from "./EnvironmentPeerListSections";
+import {
+  EnvironmentPeerBackgroundTasksSection,
+  EnvironmentPeerSubagentsSection,
+} from "./EnvironmentPeerListSections";
 
 const parentId = ThreadId.makeUnsafe("peer-parent");
 const runningId = localSubagentThreadId(parentId, "scout");
@@ -92,6 +110,8 @@ function seedPeerPartition() {
 
 beforeEach(() => {
   useStore.setState(useStore.getInitialState(), true);
+  hoisted.request.mockClear();
+  hoisted.tasks = [];
 });
 
 afterEach(async () => {
@@ -109,7 +129,7 @@ it("renders nothing while the peer thread has no subagents", async () => {
   ).toBeNull();
 });
 
-it("lists running and done subagents read-only and opens one", async () => {
+it("lists running and done subagents with the owner's controls and opens one", async () => {
   seedPeerPartition();
   const onOpenThread = vi.fn();
   const screen = await render(
@@ -124,9 +144,70 @@ it("lists running and done subagents read-only and opens one", async () => {
   await expect.element(section).toHaveTextContent("Active · 1");
   await expect.element(section).toHaveTextContent("Done · 1");
   await expect.element(section).toHaveTextContent("Running");
-  expect(section.element().querySelector("[aria-label^='Stop subagent']")).toBeNull();
-  expect(section.element().querySelector("[aria-label*='in background']")).toBeNull();
+  // Only the running subagent offers controls; the done one does not.
+  expect(section.element().querySelectorAll("[aria-label^='Stop subagent']")).toHaveLength(1);
+  expect(section.element().querySelectorAll("[aria-label*='in background']")).toHaveLength(1);
 
   await screen.getByTestId("subagents-pane-active-row").click();
   expect(onOpenThread).toHaveBeenCalledWith(runningId);
+});
+
+it("sends a running subagent to the background and stops it on the owner's computer", async () => {
+  seedPeerPartition();
+  await render(
+    <div className="w-72">
+      <EnvironmentPeerSubagentsSection threadId={parentId} onOpenThread={vi.fn()} />
+    </div>,
+  );
+
+  await page.getByTestId("subagents-pane-active-row").hover();
+  await page.getByRole("button", { name: "Run Scout the repo in background" }).click();
+  expect(hoisted.request).toHaveBeenLastCalledWith(ORCHESTRATION_WS_METHODS.dispatchCommand, {
+    command: expect.objectContaining({
+      type: "thread.task.background",
+      threadId: parentId,
+      toolUseId: "scout",
+    }),
+  });
+
+  await page.getByRole("button", { name: "Stop subagent Scout the repo" }).click();
+  expect(hoisted.request).toHaveBeenLastCalledWith(ORCHESTRATION_WS_METHODS.dispatchCommand, {
+    command: expect.objectContaining({
+      type: "thread.turn.interrupt",
+      threadId: runningId,
+    }),
+  });
+});
+
+const runningTask: WorkLogBackgroundTask = {
+  taskId: "task-dev",
+  taskType: "local_bash",
+  description: null,
+  command: "bun run dev:server",
+  status: "running",
+  startedAt: "2026-10-10T00:00:00.000Z",
+  completedAt: null,
+  exitCode: null,
+};
+
+it("stops a running background task on the owner's computer", async () => {
+  hoisted.tasks = [runningTask];
+  await render(
+    <div className="w-72">
+      <EnvironmentPeerBackgroundTasksSection threadId={parentId} />
+    </div>,
+  );
+
+  await page.getByText("running", { exact: true }).hover();
+  await page.getByRole("button", { name: /^Stop background task/ }).click();
+  expect(hoisted.request).toHaveBeenCalledExactlyOnceWith(
+    ORCHESTRATION_WS_METHODS.dispatchCommand,
+    {
+      command: expect.objectContaining({
+        type: "thread.task.stop",
+        threadId: parentId,
+        taskId: "task-dev",
+      }),
+    },
+  );
 });

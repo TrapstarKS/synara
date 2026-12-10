@@ -277,13 +277,21 @@ export function decodePeerAttachmentImage(value: unknown): PeerAttachmentImage |
   return sniffed && sniffed === result.mimeType ? { mimeType: sniffed, bytes } : null;
 }
 
-/** Headers of a peer image served from this origin: never cached, never sniffed, never run. */
+/**
+ * Headers of a peer image served from this origin: never cached, never sniffed, never run.
+ *
+ * The desktop renderer is `synara://app` and this server is `http://127.0.0.1:<port>`, so the
+ * `<img>` load is cross-origin. `Cross-Origin-Resource-Policy: same-origin` (the previous value)
+ * makes Chromium block it (ERR_BLOCKED_BY_RESPONSE.NotSameOrigin), which showed every peer
+ * image as broken. The route is session/token gated and returns only sniffed raster bytes, so
+ * `cross-origin` exposes nothing a caller without the credential could read.
+ */
 export const PEER_ATTACHMENT_RESPONSE_HEADERS = {
   "Cache-Control": "private, no-store",
   Pragma: "no-cache",
   "X-Content-Type-Options": "nosniff",
   "Content-Security-Policy": "default-src 'none'; sandbox",
-  "Cross-Origin-Resource-Policy": "same-origin",
+  "Cross-Origin-Resource-Policy": "cross-origin",
 } as const;
 
 export type PeerIdentityRefusal =
@@ -597,7 +605,17 @@ export const makePeerBridgeRouteLayer = (
           if (!attachmentId) return HttpServerResponse.text("Not Found", { status: 404 });
           const admission = yield* admitPeer;
           if (admission._tag === "Refused") return admission.response;
-          const { authenticated, peerId, secret } = admission;
+          const { authenticated, peerId, secret, url } = admission;
+          // The viewer's download fetches this URL (a CORS request from `synara://app`), like
+          // the negotiation route's answer.
+          const corsOrigin = normalizeCorsOrigin(
+            (yield* HttpServerRequest.HttpServerRequest).headers.origin,
+          );
+          const corsHeaders =
+            corsOrigin &&
+            isTrustedAppOrigin({ origin: corsOrigin, requestOrigin: url.origin, config })
+              ? { "Access-Control-Allow-Origin": corsOrigin, Vary: "Origin" }
+              : {};
           const read = Effect.scoped(
             Effect.gen(function* () {
               const featureQuery = yield* negotiatedFeatureQuery(
@@ -635,7 +653,7 @@ export const makePeerBridgeRouteLayer = (
                 ? HttpServerResponse.uint8Array(image.bytes, {
                     status: 200,
                     contentType: image.mimeType,
-                    headers: PEER_ATTACHMENT_RESPONSE_HEADERS,
+                    headers: { ...PEER_ATTACHMENT_RESPONSE_HEADERS, ...corsHeaders },
                   })
                 : HttpServerResponse.text("Not Found", {
                     status: 404,

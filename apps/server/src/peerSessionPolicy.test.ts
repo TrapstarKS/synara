@@ -36,7 +36,11 @@ import {
 } from "./peerSessionPolicy";
 import { stripPeerDispatchCommandPrivileges } from "./orchestration/dispatchCommandNormalization";
 import type { ProjectionPendingInteraction } from "./persistence/Services/ProjectionPendingInteractions";
-import { CurrentWsSessionRole, type WsSessionRole } from "./wsConnectionSessions";
+import {
+  CurrentWsPeerActor,
+  CurrentWsSessionRole,
+  type WsSessionRole,
+} from "./wsConnectionSessions";
 
 describe("peerSessionPolicy", () => {
   it("every ws method is classified", () => {
@@ -87,6 +91,9 @@ describe("peerSessionPolicy", () => {
         WS_METHODS.matesMergeProof,
         // The composer catalog, seen state and Hub reads (owner decision, 2026-12-10).
         WS_METHODS.serverGetComposerCatalog,
+        // Owner usage windows without identity, and the owner's own recap generation (2026-12-10).
+        WS_METHODS.serverReadProviderUsageSummary,
+        WS_METHODS.serverGenerateThreadRecap,
         ORCHESTRATION_WS_METHODS.markThreadSeen,
         WS_METHODS.projectAgentGetOverview,
         WS_METHODS.projectAgentListSummaries,
@@ -142,6 +149,7 @@ describe("peerSessionPolicy", () => {
         "thread.pinned-message.done.set",
         "thread.pinned-message.label.set",
         "thread.task.stop",
+        "thread.task.background",
         "thread.session.stop",
       ].toSorted(),
     );
@@ -441,6 +449,18 @@ describe("settleTurnDispatch guard (DEV-51)", () => {
     const settled = run("peer");
     expect(settled).toEqual(stripPeerDispatchCommandPrivileges(turnStart));
     expect(settled).toMatchObject({ runtimeMode: "approval-required", dispatchOrigin: "agent" });
+  });
+
+  it("a human peer settles the command its human dispatch fingerprinted (no origin)", () => {
+    const settled = Effect.runSync(
+      limitPeerSettleCommand(turnStart).pipe(
+        Effect.provideService(CurrentWsSessionRole, "peer"),
+        Effect.provideService(CurrentWsPeerActor, "human"),
+      ),
+    );
+    expect(settled).toEqual(stripPeerDispatchCommandPrivileges(turnStart, "human"));
+    expect(settled).toMatchObject({ runtimeMode: "approval-required" });
+    expect("dispatchOrigin" in settled).toBe(false);
   });
 
   it("owner and client settle the command unchanged", () => {

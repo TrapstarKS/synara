@@ -455,6 +455,42 @@ export type ServerListProviderUsageInput = typeof ServerListProviderUsageInput.T
 export const ServerListProviderUsageResult = Schema.Array(ServerProviderUsageSnapshot);
 export type ServerListProviderUsageResult = typeof ServerListProviderUsageResult.Type;
 
+/**
+ * One provider account's usage as a paired computer may read it: the windows, percentages,
+ * reset times and display labels the Usage section draws, never account identity (email,
+ * organization, account or key ids), credentials, paths or banked-reset ids.
+ */
+export const ServerProviderUsageSummaryLine = Schema.Struct({
+  label: TrimmedNonEmptyString,
+  value: TrimmedNonEmptyString,
+  subtitle: Schema.optional(TrimmedNonEmptyString),
+});
+export type ServerProviderUsageSummaryLine = typeof ServerProviderUsageSummaryLine.Type;
+
+export const ServerProviderUsageSummary = Schema.Struct({
+  provider: ProviderKind,
+  instanceId: ProviderInstanceId,
+  updatedAt: IsoDateTime,
+  limits: Schema.Array(ServerProviderUsageLimit),
+  usageLines: Schema.Array(ServerProviderUsageSummaryLine),
+  status: Schema.optional(ProviderUsageStatus),
+  planName: Schema.optional(TrimmedNonEmptyString),
+  detail: Schema.optional(TrimmedNonEmptyString),
+  stale: Schema.optional(Schema.Boolean),
+});
+export type ServerProviderUsageSummary = typeof ServerProviderUsageSummary.Type;
+
+/** `server.readProviderUsageSummary`: this computer's accounts of one provider (or all). */
+export const ServerReadProviderUsageSummaryInput = Schema.Struct({
+  provider: Schema.optional(ProviderKind),
+});
+export type ServerReadProviderUsageSummaryInput = typeof ServerReadProviderUsageSummaryInput.Type;
+
+export const ServerReadProviderUsageSummaryResult = Schema.Struct({
+  accounts: Schema.Array(ServerProviderUsageSummary),
+});
+export type ServerReadProviderUsageSummaryResult = typeof ServerReadProviderUsageSummaryResult.Type;
+
 export const ServerLocalServerAddress = Schema.Struct({
   host: TrimmedNonEmptyString,
   port: PositiveInt,
@@ -572,8 +608,14 @@ export type ServerVoiceTranscriptionResult = typeof ServerVoiceTranscriptionResu
 
 // Compact, stateless recap generation. The caller owns debounce/cache policy so
 // this endpoint never participates in the hot transcript projection path.
+//
+// A paired computer asks for a recap of a thread it reads from the owner: it sends `threadId`
+// and the text it already shows, and the owner generates with its own accounts. For such a
+// request the owner takes the working directory and model from the thread and ignores
+// `cwd`, `codexHomePath`, `providerOptions` and the model fields.
 export const ServerGenerateThreadRecapInput = Schema.Struct({
-  cwd: TrimmedNonEmptyString,
+  cwd: Schema.optional(TrimmedNonEmptyString),
+  threadId: Schema.optional(ThreadId.check(Schema.isMaxLength(256))),
   previousRecap: Schema.optional(Schema.String.check(Schema.isMaxLength(1_000))),
   newMaterial: Schema.String.check(Schema.isMaxLength(16_000)),
   currentState: Schema.optional(Schema.String.check(Schema.isMaxLength(4_000))),
