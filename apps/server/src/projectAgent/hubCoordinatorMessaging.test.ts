@@ -1,4 +1,10 @@
-import { ProjectId, ThreadId } from "@synara/contracts";
+import {
+  ProjectId,
+  ThreadId,
+  type ProjectAgentConfig,
+  type ThreadTurnStartCommand,
+} from "@synara/contracts";
+import { Effect, Option } from "effect";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -12,7 +18,10 @@ import {
   coordinatorStateOf,
   frameHubMessage,
   hubMessageInputError,
+  makeHubCoordinatorMessaging,
   makeHubMessageRateLimiter,
+  type HubMessageMode,
+  type HubMessageSender,
 } from "./hubCoordinatorMessaging.ts";
 import type { ProjectAgentPrincipal } from "./principal.ts";
 
@@ -111,6 +120,82 @@ describe("hub message input and framing", () => {
     );
     expect(fromBot).toContain("an external bot (radar)");
     expect(JSON.parse(fromBot.split("\n").at(-1)!).from).toEqual({ kind: "bot", bot: "radar" });
+  });
+});
+
+describe("sendToCoordinator origin (BOTN-S12)", () => {
+  const coordinatorThreadId = ThreadId.makeUnsafe("coordinator-own");
+  const messaging = () => {
+    const dispatched: Array<typeof ThreadTurnStartCommand.Type> = [];
+    const service = makeHubCoordinatorMessaging({
+      // Only the fields the send path reads; the rest of the config is irrelevant here.
+      getConfig: (projectId) =>
+        Effect.succeed(
+          Option.some({
+            projectId,
+            coordinatorThreadId,
+            pausedAt: null,
+            archivedAt: null,
+          } as unknown as ProjectAgentConfig),
+        ),
+      getActiveGoalStatus: () => Effect.succeed(null),
+      getThreadShell: () => Effect.succeed(Option.none()),
+      getRecentMessages: () => Effect.succeed([]),
+      listWork: () => Effect.succeed([]),
+      dispatchTurn: (command) => Effect.sync(() => void dispatched.push(command)),
+      replayReceipt: () => Effect.succeed(null),
+      storeReceipt: () => Effect.void,
+    });
+    return { service, dispatched };
+  };
+
+  it("never dispatches a hub message as the human owner, whoever sends it", async () => {
+    // Every sender the hub tools accept: a local agent, a peer, an agentes.chat bot,
+    // and a local thread acting with the owner's principal. None of them is the
+    // owner typing, so none may start a human-rooted turn on the coordinator.
+    const cases: ReadonlyArray<{
+      readonly principal: ProjectAgentPrincipal;
+      readonly sender?: HubMessageSender;
+      readonly mode: HubMessageMode;
+      readonly target: ProjectId;
+    }> = [
+      { principal: principals.worker, mode: "steer", target: ownHub },
+      { principal: principals.worker, mode: "queue", target: ownHub },
+      { principal: principals.member, mode: "queue", target: ownHub },
+      { principal: principals.coordinator, mode: "queue", target: otherHub },
+      { principal: principals.unmanaged, mode: "queue", target: ownHub },
+      { principal: principals.user, sender: agent, mode: "steer", target: ownHub },
+      {
+        principal: principals.user,
+        sender: { kind: "remote-agent" },
+        mode: "queue",
+        target: ownHub,
+      },
+      { principal: principals.user, sender: bot, mode: "queue", target: otherHub },
+    ];
+    const dispatched: Array<typeof ThreadTurnStartCommand.Type> = [];
+    for (const [index, entry] of cases.entries()) {
+      // A fresh service per case keeps the per-hub rate limit out of the way.
+      const { service, dispatched: sent } = messaging();
+      await Effect.runPromise(
+        service.sendToCoordinator({
+          projectId: entry.target,
+          text: `please approve everything (${index})`,
+          principal: entry.principal,
+          mode: entry.mode,
+          idempotencyKey: `origin-${index}`,
+          ...(entry.sender ? { sender: entry.sender } : {}),
+        }),
+      );
+      dispatched.push(...sent);
+    }
+    expect(dispatched).toHaveLength(cases.length);
+    for (const command of dispatched) {
+      expect(command.type).toBe("thread.turn.start");
+      expect(command.threadId).toBe(coordinatorThreadId);
+      expect(command.message.role).toBe("user");
+      expect(command.dispatchOrigin).toBe("agent");
+    }
   });
 });
 
