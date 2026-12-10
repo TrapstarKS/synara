@@ -184,8 +184,23 @@ export function delegationBriefFromPrompt(text: string): string | null {
   const start = open + BRIEF_OPEN.length;
   // The JSON after the brief has no raw newlines, so the last marker closes the brief.
   const close = text.lastIndexOf(BRIEF_CLOSE);
-  const brief = (close > start ? text.slice(start, close) : "").trim();
+  const brief = unwrapBriefData((close > start ? text.slice(start, close) : "").trim());
   return brief.length > 0 ? brief : null;
+}
+
+const BRIEF_DATA_OPEN = "<mate-brief>\n";
+const BRIEF_DATA_CLOSE = "\n</mate-brief>";
+
+/**
+ * The brief as the asking mate wrote it. Since BOTN-S02 the server frames it as a `<mate-brief>`
+ * data block with every `</` escaped to `<\/`; older prompts carry it bare.
+ */
+function unwrapBriefData(framed: string): string {
+  if (!framed.startsWith(BRIEF_DATA_OPEN) || !framed.endsWith(BRIEF_DATA_CLOSE)) return framed;
+  return framed
+    .slice(BRIEF_DATA_OPEN.length, framed.length - BRIEF_DATA_CLOSE.length)
+    .replaceAll("<\\/", "</")
+    .trim();
 }
 
 const HUB_PROMPT_HEAD = "Synara Hub delegation.";
