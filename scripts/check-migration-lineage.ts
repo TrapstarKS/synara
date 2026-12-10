@@ -142,6 +142,8 @@ const HANDLED_RELEASED_DIVERGENCES: readonly MigrationLineageAllowance[] = [
   { id: 149, name: "SynMateMessageState" },
   { id: 150, name: "SynMateApprovalRules" },
   { id: 151, name: "InboxChatRecaps" },
+  // Upstream v2.0.0 appended 152; the fork carries it at 192 (guarded, idempotent).
+  { id: 152, name: "ImportedScopedAuth" },
 ];
 
 const entriesBlockPattern = /export const migrationEntries\s*=\s*\[([\s\S]*?)\]\s*as const;/u;

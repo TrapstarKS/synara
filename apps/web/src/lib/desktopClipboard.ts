@@ -1,7 +1,7 @@
 // FILE: desktopClipboard.ts
 // Purpose: Clipboard image/file writes from scoped downloads, with bounded transfers.
 // Layer: Web desktop bridge utility
-// Exports: image/file clipboard helpers and their scoped resource source.
+// Exports: image/file clipboard helpers (hasDesktopPngClipboard among them) and their scoped resource source.
 
 import { MAX_DESKTOP_CLIPBOARD_FILE_BYTES } from "@synara/contracts";
 import { LOCAL_IMAGE_ROUTE_PATH } from "@synara/shared/localPreviewFiles";
@@ -183,11 +183,14 @@ async function imageBlobToPng(blob: Blob): Promise<Blob> {
   }
 }
 
+const desktopPngWriter = () =>
+  typeof window === "undefined" ? undefined : window.desktopBridge?.clipboard?.writeImagePngDataUrl;
+
+/** Whether the desktop app can write PNGs itself, without the page's focus or a user gesture. */
+export const hasDesktopPngClipboard = () => desktopPngWriter() !== undefined;
+
 export async function copyPngBlobToDesktopClipboard(blob: Blob): Promise<boolean> {
-  const writeImagePngDataUrl =
-    typeof window === "undefined"
-      ? undefined
-      : window.desktopBridge?.clipboard?.writeImagePngDataUrl;
+  const writeImagePngDataUrl = desktopPngWriter();
   if (!writeImagePngDataUrl) {
     return false;
   }

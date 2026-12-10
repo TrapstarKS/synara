@@ -207,6 +207,7 @@ import SynMateMigration from "./Migrations/148_SynMate.ts";
 import SynMateMessageStateMigration from "./Migrations/149_SynMateMessageState.ts";
 import SynMateApprovalRulesMigration from "./Migrations/150_SynMateApprovalRules.ts";
 import InboxChatRecapsMigration from "./Migrations/151_InboxChatRecaps.ts";
+import ImportedScopedAuthMigration from "./Migrations/152_ImportedScopedAuth.ts";
 
 /**
  * Migration loader with all migrations defined inline.
@@ -430,6 +431,8 @@ export const migrationEntries = [
   [189, "SynMateMessageState", SynMateMessageStateMigration],
   [190, "SynMateApprovalRules", SynMateApprovalRulesMigration],
   [191, "InboxChatRecaps", InboxChatRecapsMigration],
+  // Upstream 152 (v2.0.0), guarded by column checks so the 185.. replay stays a no-op.
+  [192, "ImportedScopedAuth", ImportedScopedAuthMigration],
 ] as const;
 
 export const makeMigrationLoader = (throughId?: number) =>

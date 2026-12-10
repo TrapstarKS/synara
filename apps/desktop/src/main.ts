@@ -51,6 +51,7 @@ import { ProductAnalytics } from "./productAnalytics";
 import { attachBackendReliability } from "./backendReliability";
 import { attachProductAnalyticsIpc } from "./productAnalyticsIpc";
 import { parseAttentionBadgeCount, resolveAppBadgeCount } from "./appBadge";
+import { readNotificationIconDataUrl } from "./notificationIcon";
 import { createDesktopNotificationRetainer } from "./notificationRetention";
 import { registerComputerDesktopLifecycle } from "./computerDesktopLifecycle";
 import { COMPUTER_PERMISSION_KINDS } from "@synara/shared/computerGrants";
@@ -2904,6 +2905,8 @@ function showDesktopNotification(input: {
   ledgerThread?: string;
   targetWindow?: BrowserWindow;
   activate?: () => void;
+  /** The sender's picture (a mate's mascot) as a PNG data URL, in place of the app icon. */
+  iconDataUrl?: string;
 }): boolean {
   const title = typeof input.title === "string" ? input.title.trim() : "";
   const body = typeof input.body === "string" ? input.body.trim() : "";
@@ -2923,12 +2926,15 @@ function showDesktopNotification(input: {
     return false;
   }
 
-  const iconPath = resolveNotificationIconPath();
+  // macOS always draws the app icon itself; a sender's picture becomes the notification's
+  // image attachment there, and replaces the app icon on Windows and Linux.
+  const senderIcon = input.iconDataUrl ? nativeImage.createFromDataURL(input.iconDataUrl) : null;
+  const icon = senderIcon && !senderIcon.isEmpty() ? senderIcon : resolveNotificationIconPath();
   const notification = new Notification({
     title,
     body,
     silent: input.silent === true,
-    ...(iconPath ? { icon: iconPath } : {}),
+    ...(icon ? { icon } : {}),
   });
   notification.on("click", () => {
     if (input.activate) {
@@ -6972,6 +6978,7 @@ function registerIpcHandlers(waitForBrowserSessionReady?: () => Promise<void>): 
             threadId?: unknown;
             notificationId?: unknown;
             environmentId?: unknown;
+            icon?: unknown;
           }
         | null
         | undefined,
@@ -6986,12 +6993,14 @@ function registerIpcHandlers(waitForBrowserSessionReady?: () => Promise<void>): 
           ? input.threadId.trim()
           : undefined;
       const peerEnvironmentId = target.environmentId;
+      const iconDataUrl = readNotificationIconDataUrl(input?.icon);
       return showDesktopNotification({
         title: typeof input?.title === "string" ? input.title.slice(0, 256) : "",
         body: typeof input?.body === "string" ? input.body.slice(0, 4096) : "",
         silent: input?.silent === true,
         suppressWhenForeground: input?.suppressWhenForeground === true,
         ...(threadId ? { threadId } : {}),
+        ...(iconDataUrl ? { iconDataUrl } : {}),
         ...(typeof input?.notificationId === "string"
           ? { notificationId: `${target.scope}|${input.notificationId.slice(0, 512)}` }
           : {}),

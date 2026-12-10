@@ -892,6 +892,7 @@ managedAttachmentsLegacyLayer("managed attachment migration after private migrat
         [189, "SynMateMessageState"],
         [190, "SynMateApprovalRules"],
         [191, "InboxChatRecaps"],
+        [192, "ImportedScopedAuth"],
       ]);
 
       const tracker = yield* trackerRows(sql);
@@ -1029,6 +1030,7 @@ managedAttachmentsLegacyLayer("managed attachment migration after private migrat
           { migration_id: 189, name: "SynMateMessageState" },
           { migration_id: 190, name: "SynMateApprovalRules" },
           { migration_id: 191, name: "InboxChatRecaps" },
+          { migration_id: 192, name: "ImportedScopedAuth" },
         ],
       );
       const groupConfigColumns = yield* sql<{ readonly name: string }>`
@@ -1250,6 +1252,7 @@ agentGatewayRetentionLegacyLayer(
           [189, "SynMateMessageState"],
           [190, "SynMateApprovalRules"],
           [191, "InboxChatRecaps"],
+          [192, "ImportedScopedAuth"],
         ]);
 
         const columns = yield* sql<{ readonly name: string }>`
@@ -1430,6 +1433,7 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
         [189, "SynMateMessageState"],
         [190, "SynMateApprovalRules"],
         [191, "InboxChatRecaps"],
+        [192, "ImportedScopedAuth"],
       ]);
 
       const tracker = yield* trackerRows(sql);
@@ -1551,6 +1555,7 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
           [189, "SynMateMessageState"],
           [190, "SynMateApprovalRules"],
           [191, "InboxChatRecaps"],
+          [192, "ImportedScopedAuth"],
         ],
       );
 
@@ -1726,6 +1731,7 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
         [189, "SynMateMessageState"],
         [190, "SynMateApprovalRules"],
         [191, "InboxChatRecaps"],
+        [192, "ImportedScopedAuth"],
       ]);
 
       const tracker = yield* trackerRows(sql);
@@ -1843,6 +1849,7 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
           [189, "SynMateMessageState"],
           [190, "SynMateApprovalRules"],
           [191, "InboxChatRecaps"],
+          [192, "ImportedScopedAuth"],
         ],
       );
       const preservedSpaces = yield* sql<{ readonly spaceId: string }>`
@@ -2963,6 +2970,10 @@ const upstreamMateMigrations = [
   [191, "InboxChatRecaps"],
 ] as const;
 
+// Upstream v2.0.0 appended ImportedScopedAuth (upstream 152); the fork carries it at 192.
+const migrationsAfterMates = [[192, "ImportedScopedAuth"]] as const;
+const upstreamMateMigrationsThroughLatest = [...upstreamMateMigrations, ...migrationsAfterMates];
+
 const insertClaimedAttachment = (sql: SqlClient.SqlClient) =>
   sql`INSERT INTO managed_attachment_blobs (
       attachment_id, owner_thread_id, owner_kind, owner_id, kind, original_name, mime_type,
@@ -3033,7 +3044,7 @@ describe("upstream Mates migrations 187-191", () => {
       const trackerBefore = yield* trackerRows(sql);
 
       const executed = yield* runMigrations();
-      assert.deepStrictEqual(executed, upstreamMateMigrations);
+      assert.deepStrictEqual(executed, upstreamMateMigrationsThroughLatest);
       assert.deepStrictEqual(yield* readExisting, existingBefore);
       assert.deepStrictEqual(
         yield* sql`SELECT thumbnail_bytes FROM managed_attachment_blobs WHERE attachment_id = 'att-1'`,
@@ -3041,7 +3052,10 @@ describe("upstream Mates migrations 187-191", () => {
       );
       assert.deepStrictEqual(yield* trackerRows(sql), [
         ...trackerBefore,
-        ...upstreamMateMigrations.map(([migration_id, name]) => ({ migration_id, name })),
+        ...upstreamMateMigrationsThroughLatest.map(([migration_id, name]) => ({
+          migration_id,
+          name,
+        })),
       ]);
 
       // Nothing re-runs, and the Mates tables accept rows.
@@ -3066,7 +3080,7 @@ describe("upstream Mates migrations 187-191", () => {
       const executed = yield* runMigrations();
       assert.deepStrictEqual(executed, [
         [184, "DecisionRequestOutcome"],
-        ...upstreamMateMigrations,
+        ...upstreamMateMigrationsThroughLatest,
       ]);
       assert.deepStrictEqual(yield* readMateRows(sql), before);
       assert.deepStrictEqual(
@@ -3095,14 +3109,18 @@ describe("upstream Mates migrations 187-191", () => {
 
       // 187 now names a different migration, so the tracker is replayed from 187;
       // all five are idempotent, so the replay keeps every row.
-      assert.deepStrictEqual(yield* runMigrations(), upstreamMateMigrations);
+      assert.deepStrictEqual(yield* runMigrations(), upstreamMateMigrationsThroughLatest);
       assert.deepStrictEqual(yield* readMateRows(sql), before);
       const tracker = (yield* trackerRows(sql)).map((row) => [row.migration_id, row.name]);
       // 185/186 keep their stale names until hub messaging claims those IDs; that divergence
       // replays from 185 again, which these idempotent migrations tolerate.
       assert.deepStrictEqual(
         tracker.filter(([id]) => (id as number) >= 185),
-        [[185, "ManagedAttachmentThumbnailQuota"], [186, "SynMate"], ...upstreamMateMigrations],
+        [
+          [185, "ManagedAttachmentThumbnailQuota"],
+          [186, "SynMate"],
+          ...upstreamMateMigrationsThroughLatest,
+        ],
       );
       assert.deepStrictEqual(yield* runMigrations(), []);
     }).pipe(Effect.provide(NodeSqliteClient.layerMemory())),
