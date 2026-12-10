@@ -214,10 +214,11 @@ test("Linux flavors keep the desktop's companion home and port", () => {
   assert.equal(stable.mobileHome, "/var/lib/synara-host/.synara-mobile");
   assert.equal(stable.units.server.name, "synara-host-server.service");
   assert.equal(stable.units.companion.name, "synara-host-companion.service");
-  const beta = linuxHostLayout({ flavor: "beta", account: hostAccount });
-  assert.equal(beta.dataHome, "/var/lib/synara-host/.synara-beta");
-  assert.equal(beta.mobileHome, "/var/lib/synara-host/.synara-beta/mobile");
-  assert.equal(beta.units.server.name, "synara-host-beta-server.service");
+  const remote = linuxHostLayout({ flavor: "remote", account: hostAccount });
+  assert.equal(remote.dataHome, "/var/lib/synara-host/.synara-remote");
+  assert.equal(remote.mobileHome, "/var/lib/synara-host/.synara-remote/mobile");
+  assert.equal(remote.units.server.name, "synara-host-remote-server.service");
+  assert.throws(() => linuxHostLayout({ flavor: "beta", account: hostAccount }), /Unknown flavor/);
   const ports = Object.keys(LINUX_HOST_FLAVORS).flatMap((flavor) => {
     const layout = linuxHostLayout({ flavor, account: hostAccount });
     return [layout.serverPort, layout.companionPort];

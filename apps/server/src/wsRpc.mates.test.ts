@@ -28,7 +28,8 @@ const asRole =
     effect.pipe(Effect.provideService(CurrentWsSessionRole, role));
 
 // Every card in these tests is a delegation card, the kind a paired computer may answer (BOTN-D08).
-const delegationCards: PeerMateCardKindLookup = () => Effect.succeed(Option.some("delegation-start"));
+const delegationCards: PeerMateCardKindLookup = () =>
+  Effect.succeed(Option.some("delegation-start"));
 
 const threadId = "thread-1" as never;
 const mateId = "mate-1" as never;

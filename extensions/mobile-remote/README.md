@@ -153,7 +153,6 @@ Each installed app owns its companion, devices and port, and the bridge refuses 
 | Installation | Companion home            | Port  |
 | ------------ | ------------------------- | ----- |
 | Stable       | `~/.synara-mobile`        | 58091 |
-| Beta         | `~/.synara-beta/mobile`   | 58092 |
 | Remote       | `~/.synara-remote/mobile` | 58093 |
 | Canary       | `~/.synara-canary/mobile` | 58094 |
 | CUA          | `~/.synara-cua/mobile`    | 58095 |
@@ -182,16 +181,16 @@ A Linux computer that should run Synara around the clock gets two systemd units 
 
 ```sh
 sudo useradd --system --create-home --home-dir /var/lib/synara-host --shell /usr/sbin/nologin synara-host
-sudo node extensions/mobile-remote/service.mjs install [--flavor beta] [--origin https://HOST] [--node /path/to/node] [--server-entry /path/to/synara/dist/index.mjs]
-node extensions/mobile-remote/service.mjs status [--flavor beta]
+sudo node extensions/mobile-remote/service.mjs install [--flavor remote] [--origin https://HOST] [--node /path/to/node] [--server-entry /path/to/synara/dist/index.mjs]
+node extensions/mobile-remote/service.mjs status [--flavor remote]
 ```
 
-| Flavor | Units                                                                   | Data home        | Companion home          | Server / companion port |
-| ------ | ----------------------------------------------------------------------- | ---------------- | ----------------------- | ----------------------- |
-| Stable | `synara-host-server.service`, `synara-host-companion.service`           | `~/.synara`      | `~/.synara-mobile`      | 58191 / 58091           |
-| Beta   | `synara-host-beta-server.service`, `synara-host-beta-companion.service` | `~/.synara-beta` | `~/.synara-beta/mobile` | 58192 / 58092           |
+| Flavor | Units                                                                       | Data home          | Companion home            | Server / companion port |
+| ------ | --------------------------------------------------------------------------- | ------------------ | ------------------------- | ----------------------- |
+| Stable | `synara-host-server.service`, `synara-host-companion.service`               | `~/.synara`        | `~/.synara-mobile`        | 58191 / 58091           |
+| Remote | `synara-host-remote-server.service`, `synara-host-remote-companion.service` | `~/.synara-remote` | `~/.synara-remote/mobile` | 58193 / 58093           |
 
-Other flavors follow the same pattern (`-remote`, `-canary`, `-cua`, `-dev`) with the desktop's ports. `~` is the service account's home. The units set `NoNewPrivileges`, `ProtectSystem=strict`, `ProtectHome=tmpfs` with only the service home bound back, `ReadWritePaths` limited to that home, and `PrivateTmp`. The node executable and entry files must be owned by root or the service account and must not be group- or world-writable. Without `--node` and `--server-entry`, the installer uses the node running it and this checkout's built `apps/server/dist/index.mjs`. Without `--origin`, the companion uses an imported `vps-connection.json` or the host's MagicDNS name; a reinstall keeps the previous origin.
+Other flavors follow the same pattern (`-canary`, `-cua`, `-dev`) with the desktop's ports. `~` is the service account's home. The units set `NoNewPrivileges`, `ProtectSystem=strict`, `ProtectHome=tmpfs` with only the service home bound back, `ReadWritePaths` limited to that home, and `PrivateTmp`. The node executable and entry files must be owned by root or the service account and must not be group- or world-writable. Without `--node` and `--server-entry`, the installer uses the node running it and this checkout's built `apps/server/dist/index.mjs`. Without `--origin`, the companion uses an imported `vps-connection.json` or the host's MagicDNS name; a reinstall keeps the previous origin.
 
 A unit that is already running is never restarted, because restarting the server stops its agents. A reinstall that changes a running unit writes the new file and tells you to run `sudo systemctl restart <unit>` when no agent is working. The installer refuses unit files it did not write, units defined elsewhere, and a port held by another process.
 

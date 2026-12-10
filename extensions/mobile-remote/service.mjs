@@ -23,7 +23,7 @@ const commands = [
 if (!["darwin", "win32", "linux"].includes(process.platform) || !commands.includes(command)) {
   console.error(
     linux
-      ? "Linux usage: sudo node service.mjs install [--flavor production|beta|remote|canary|cua|development] [--user synara-host] [--origin https://HOST] [--node /path/to/node] [--server-entry /path/to/synara/dist/index.mjs] | status | uninstall"
+      ? "Linux usage: sudo node service.mjs install [--flavor production|remote|canary|cua|development] [--user synara-host] [--origin https://HOST] [--node /path/to/node] [--server-entry /path/to/synara/dist/index.mjs] | status | uninstall"
       : "macOS/Windows usage: node service.mjs install [--origin https://COMPUTER.ts.net:8443] | status | uninstall",
   );
   process.exit(1);

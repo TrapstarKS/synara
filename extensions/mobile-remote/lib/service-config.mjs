@@ -148,7 +148,7 @@ export function resolveServiceSettings({
  */
 export const LINUX_HOST_FLAVORS = Object.freeze({
   production: { unitSuffix: "", label: "Stable", homeName: ".synara", companionPort: 58091 },
-  beta: { unitSuffix: "-beta", label: "Beta", homeName: ".synara-beta", companionPort: 58092 },
+  // Synara Beta is retired: no Beta host units (58092 stays unassigned).
   remote: {
     unitSuffix: "-remote",
     label: "Remote",
