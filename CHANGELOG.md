@@ -2,9 +2,12 @@
 
 ## [Unreleased]
 
-### Changed
+## [1.0.55] — 2026-12-10
 
-- Merge upstream Synara through 1.8.1 (entries below, from 1.7.0), preserving every fork feature. Upstream adds Mates/SynMate, Inbox chat recaps, SSH hosts, Synara Design, chat handoff between paired computers and retires the Synara Beta app; its migrations 147–151 run as fork ids 185–189.
+- **Upstream Synara through 1.8.1**: merged from 1.7.0 with every fork feature kept. Upstream adds Mates/SynMate, Inbox chat recaps, SSH hosts, Synara Design and chat handoff between paired computers, and retires the Synara Beta app. Its migrations 147–151 run as fork ids 187–191; 185 and 186 stay reserved.
+- **Mates in the fork**: Mates run on Hubs and turn on with the server setting `mates.enabled` (off by default, read at server start), on every flavor, without Synara Alto. Mates management (settings, creating, editing, removing, merging, applying, rules and the cards that create mates or run `git init`) is owner-only; a paired computer may read, chat, stop and answer delegation cards. A mate's full control needs a turn started by your own message in its chat, and the runtime privilege and worktree guards still apply. Messages from bots, the hub commander, other agents or a paired computer never count as yours. A delegation brief reaches the other mate as data. Mate hubs stay out of the common hub tools. See [Mates](docs/mates.md).
+- **Mates host on Linux**: the headless server has a host companion mode, `service.mjs install` sets up hardened systemd units for the server and companion, and a Linux host bundle with SHA-256 is packaged. The computer bridge now attests whether a peer call comes from a human or an agent. See [Mates on another computer](docs/mates.md#mates-on-another-computer).
+- **Restored fork behavior**: the first-launch app tour, coachmarks and launch sheets are back, and the Codex conversation import makes the native copy again by default. See [Project import](docs/project-import.md).
 
 ## [1.0.54] — 2026-12-09
 
