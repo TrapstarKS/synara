@@ -215,6 +215,7 @@ describe("DevicesThreadsSection", () => {
     );
     await studio.getByRole("button", { name: "Pair again", exact: true }).click();
     expect(pairAgain).toHaveBeenCalledTimes(1);
+    expect(pairAgain).toHaveBeenCalledWith(expect.objectContaining({ peerId: "peer-studio" }));
   });
 
   it("heads each computer with its status, counters and actions", async () => {

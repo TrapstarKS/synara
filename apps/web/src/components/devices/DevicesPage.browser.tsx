@@ -30,6 +30,9 @@ const backend = vi.hoisted(() => ({
   failAgentsAllowed: false,
   hubBridgeAvailable: false,
   hubBridge: [] as Array<{ peerId: string; enabled: boolean }>,
+  // How the companion answers "pair again": it asks that computer, or it needs a new code.
+  renewResult: "requested" as "requested" | "needs-code" | "fail",
+  renewed: [] as string[],
 }));
 
 vi.mock("~/nativeApi", () => ({
@@ -118,6 +121,11 @@ vi.mock("~/nativeApi", () => ({
           peer.id === input.peerId ? { ...peer, hubBridge: input.enabled } : peer,
         );
       },
+      renew: async ({ peerId }: { peerId: string }) => {
+        backend.renewed.push(peerId);
+        if (backend.renewResult === "fail") throw new Error("Unknown computer");
+        return { result: backend.renewResult };
+      },
     },
   }),
 }));
@@ -179,6 +187,8 @@ describe("DevicesPage", () => {
     backend.failAgentsAllowed = false;
     backend.hubBridgeAvailable = false;
     backend.hubBridge = [];
+    backend.renewResult = "requested";
+    backend.renewed = [];
     resetEnvironmentRegistry();
   });
   afterEach(async () => {
@@ -230,8 +240,43 @@ describe("DevicesPage", () => {
     );
     expect(useEnvironmentRegistry.getState().unboundPeerIds).toEqual([]);
 
+    // The companion asks that computer to renew; the owner accepts it there.
+    const toast = vi.spyOn(toastManager, "add");
+    await page.getByRole("button", { name: "Pair again", exact: true }).click();
+    await vi.waitFor(() =>
+      expect(toast).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: "success",
+          title: "Request sent — accept it on Old laptop",
+        }),
+      ),
+    );
+    expect(backend.renewed).toEqual(["peer-2"]);
+    await expect
+      .element(page.getByRole("textbox", { name: "Pairing code or link" }))
+      .not.toHaveFocus();
+  });
+
+  it("leads to the pairing-code field when the computer cannot renew its pairing", async () => {
+    backend.peers = [{ ...DESKTOP, environmentId: null, bridgeReady: false }];
+    backend.renewResult = "needs-code";
+    await mount();
     await page.getByRole("button", { name: "Pair again", exact: true }).click();
     await expect.element(page.getByRole("textbox", { name: "Pairing code or link" })).toHaveFocus();
+
+    // A companion without renewal (or any failure) falls back to the same field.
+    backend.renewResult = "fail";
+    const field = page.getByRole("textbox", { name: "Pairing code or link" });
+    (field.element() as HTMLElement).blur();
+    const toast = vi.spyOn(toastManager, "add");
+    await page.getByRole("button", { name: "Pair again", exact: true }).click();
+    await vi.waitFor(() =>
+      expect(toast).toHaveBeenCalledWith(
+        expect.objectContaining({ type: "error", description: "Unknown computer" }),
+      ),
+    );
+    await expect.element(field).toHaveFocus();
+    expect(backend.renewed).toEqual(["peer-1", "peer-1"]);
   });
 
   it("adds a computer by pairing code and by link", async () => {

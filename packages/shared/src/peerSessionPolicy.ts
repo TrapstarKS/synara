@@ -278,6 +278,7 @@ export const PEER_WS_METHOD_ACCESS = {
   peersSetMaintenanceGrant: "deny",
   peersSetAgentsAllowed: "deny",
   peersSetHubBridge: "deny",
+  peersRenew: "deny",
   subscribePeers: "deny",
   mindCreate: "deny",
   todoMissionCreate: "deny",

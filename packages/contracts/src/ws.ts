@@ -555,6 +555,20 @@ export type PeersSetAgentsAllowedInput = typeof PeersSetAgentsAllowedInput.Type;
 /** Owner-only opt-in to reach a computer through this computer's hub (DEV-35). */
 export const PeersSetHubBridgeInput = Schema.Struct({ peerId: PeerId, enabled: Schema.Boolean });
 export type PeersSetHubBridgeInput = typeof PeersSetHubBridgeInput.Type;
+/**
+ * Asks a paired computer to pair again over the tailnet (the companion's `/peers/renew`): an
+ * expired computer, or one paired before the bridge credential existed (`bridgeReady: false`).
+ */
+export const PeersRenewInput = Schema.Struct({ peerId: PeerId });
+export type PeersRenewInput = typeof PeersRenewInput.Type;
+/**
+ * `requested`: the computer was asked again and its owner must accept the request there.
+ * `needs-code`: it cannot be reached that way, so it needs a new pairing code or link.
+ */
+export const PeersRenewResult = Schema.Struct({
+  result: Schema.Literals(["requested", "needs-code"]),
+});
+export type PeersRenewResult = typeof PeersRenewResult.Type;
 /** Resume `peers.subscribe` from the cursor of the last event the client applied. */
 export const PeersSubscribeInput = Schema.Struct({
   cursor: Schema.optional(boundedTrimmedNonEmptyString(128)),
@@ -838,6 +852,7 @@ export const WS_METHODS = {
   peersSetMaintenanceGrant: "peers.setMaintenanceGrant",
   peersSetAgentsAllowed: "peers.setAgentsAllowed",
   peersSetHubBridge: "peers.setHubBridge",
+  peersRenew: "peers.renew",
   subscribePeers: "peers.subscribe",
 
   // Automation methods
