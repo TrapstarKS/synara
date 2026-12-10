@@ -742,6 +742,7 @@ it.effect(
         // Not human-rooted, so no full control even with the setting on.
         const control = yield* mates.fullControlFor({
           callerThreadId: MAIN.threadId,
+          callerTurnId: turnId,
           targetThreadId: ThreadId.makeUnsafe("thread-user-chat"),
         });
         assert.strictEqual(control, null);
