@@ -42,6 +42,8 @@ export type ComposerMenuPanelRow = {
   /** Right-aligned metadata (path, scope, shortcut, chevron, check). */
   trailing?: ReactNode;
   disabled?: boolean;
+  /** Hover text, e.g. why a disabled row is unavailable. */
+  tooltip?: string;
 };
 
 export type ComposerMenuPanelGroup = {
@@ -141,6 +143,7 @@ const ComposerMenuPanelItem = memo(function ComposerMenuPanelItem({
       ref={rowRef}
       value={row.id}
       disabled={row.disabled ?? false}
+      title={row.tooltip}
       className={cn(
         COMPOSER_COMMAND_MENU_ITEM_CLASS_NAME,
         isActive && COMPOSER_COMMAND_MENU_ITEM_ACTIVE_CLASS_NAME,

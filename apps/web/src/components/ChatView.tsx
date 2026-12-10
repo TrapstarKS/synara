@@ -108,7 +108,11 @@ import { resolveAuxiliaryTextGenerationSelection } from "~/lib/textGenerationCap
 import { cn, isMacNavigatorPlatform, newCommandId, newThreadId, randomUUID } from "~/lib/utils";
 import { useEnvironmentApi } from "~/lib/peers/EnvironmentApiProvider";
 import { findPeerEnvironment, useEnvironmentRegistry } from "~/lib/peers/environmentRegistry";
-import { readEnvironmentDispatchCommand } from "~/lib/peers/environmentApi";
+import {
+  getSharedPeerEnvironmentApi,
+  readEnvironmentComposerTurnApi,
+  readEnvironmentDispatchCommand,
+} from "~/lib/peers/environmentApi";
 import { retryPeerThreadDetailSync } from "~/lib/peers/PeerEnvironmentSubscriptions";
 import { dispatchThreadSnoozedUntil, resolveSnoozeDeadline } from "~/lib/threadSnooze";
 import {
@@ -443,6 +447,13 @@ import {
 } from "./chat/MessagesTimeline.logic";
 import { NewChatComputerPicker } from "./hosts/ComputerPicker";
 import { ProjectPicker } from "./chat/ProjectPicker";
+import {
+  ComposerDevicePicker,
+  ComposerPeerModelPicker,
+  useComposerPeerTarget,
+} from "./chat/ComposerPeerControls";
+import { pressSendToPeer } from "./chat/composerPeerSend";
+import { chooseComposerPeerProject } from "../lib/peers/composerPeerTarget";
 import { ProviderHealthBanner } from "./chat/ProviderHealthBanner";
 import { resolveProviderModelLabel } from "./chat/ProviderModelPicker";
 import { isMissingCheckpointBaselineActivity } from "../workLog";
@@ -1784,9 +1795,15 @@ export default function ChatView({
     serverModelSelection: serverThread?.modelSelection,
     composerModelSelection: selectedModelSelection,
   });
+  // A new chat may be sent to a paired computer instead (null: this computer).
+  const composerPeerTarget = useComposerPeerTarget(
+    isLocalDraftThread && !peerEnvironmentId ? threadId : null,
+    selectedModelSelection,
+  );
   useDraftProviderPrewarm({
     threadId,
     enabled:
+      composerPeerTarget === null &&
       isLocalDraftThread &&
       (resolvedThreadEnvMode ?? "local") === "local" &&
       resolvedThreadWorktreePath === null &&
@@ -5455,11 +5472,61 @@ export default function ChatView({
   const onResumeFromComposer = useCallback(() => {
     void onResumeTurn();
   }, [onResumeTurn]);
+  /**
+   * Sends this new chat to the paired computer chosen in the device chip: the thread is
+   * created there and opened here on its computer route. Each press sends at most one
+   * `thread.create` and one message; nothing is resent on its own, and a press after an
+   * unconfirmed send settles or replays the same commands instead of duplicating them.
+   */
+  const sendNewChatToPeerComputer = useCallback(
+    async (target: NonNullable<typeof composerPeerTarget>): Promise<boolean> => {
+      const draftThreadId = threadId;
+      // pressSendToPeer ignores a second press while this draft's send is in flight.
+      const result = await pressSendToPeer({
+        target,
+        text: composerEditorRef.current?.readSnapshot().value ?? promptRef.current,
+        hasAttachments: composerImages.length > 0 || composerFiles.length > 0,
+        api: readEnvironmentComposerTurnApi(
+          getSharedPeerEnvironmentApi(target.selection.environmentId),
+        ),
+        t,
+      });
+      if (result.kind === "ignored") return false;
+      if (result.kind === "error") {
+        setThreadError(draftThreadId, result.message);
+        return false;
+      }
+      setThreadError(draftThreadId, null);
+      clearComposerInput(draftThreadId);
+      void navigate({
+        to: "/computers/$environmentId/$threadId",
+        params: { environmentId: result.environmentId, threadId: result.threadId },
+      });
+      return true;
+    },
+    [
+      clearComposerInput,
+      composerEditorRef,
+      composerFiles.length,
+      composerImages.length,
+      navigate,
+      promptRef,
+      setThreadError,
+      t,
+      threadId,
+    ],
+  );
   const onSend = useCallback(
     async (...args: Parameters<typeof submitComposerTurn>) => {
       if (isNativeSubagentMessagingUnavailable || isPeerComputerOffline) {
         args[0]?.preventDefault();
         return false;
+      }
+      if (composerPeerTarget) {
+        // Only a person pressing Send starts a chat on another computer, never a queue drain.
+        args[0]?.preventDefault();
+        if (args[2] !== undefined) return false;
+        return sendNewChatToPeerComputer(composerPeerTarget);
       }
       if (peerEnvironmentId) {
         // A peer chat sends its text once, through the peer. Queue drains never send to it:
@@ -5505,6 +5572,7 @@ export default function ChatView({
       composerEditorRef,
       composerFiles.length,
       composerImages.length,
+      composerPeerTarget,
       composerReply,
       hasLiveTurn,
       isNativeSubagentMessagingUnavailable,
@@ -5513,6 +5581,7 @@ export default function ChatView({
       onSendRemoteFollowUp,
       peerEnvironmentId,
       promptRef,
+      sendNewChatToPeerComputer,
       setThreadError,
       settings.followUpBehavior,
       showComposerResume,
@@ -5693,7 +5762,10 @@ export default function ChatView({
       shortcutLabel={modelPickerShortcutLabel}
     />
   );
-  const composerPickerControls = (
+  // While a paired computer is chosen, its models replace this computer's pickers.
+  const composerPickerControls = composerPeerTarget ? (
+    <ComposerPeerModelPicker target={composerPeerTarget} compact={isComposerFooterCompact} />
+  ) : (
     <>
       {showProviderInstancePicker ? (
         showComposerModelBootstrapSkeleton ? (
@@ -6650,8 +6722,16 @@ export default function ChatView({
       <RuntimeUsageControls {...runtimeUsageControlsProps} className="shrink-0" />
     </div>
   ) : null;
+  // The new-chat heading names the project the chat will run in, on whichever computer.
+  const landingProjectDisplayName = composerPeerTarget
+    ? (composerPeerTarget.project?.name ?? null)
+    : activeProjectDisplayName;
+  // Branch, worktree and temporary controls belong to this computer's project.
   const showEmptyLandingBranchToolbar =
-    isCenteredEmptyLanding && activeProject?.kind === "project" && !isHomeChatContainer;
+    isCenteredEmptyLanding &&
+    activeProject?.kind === "project" &&
+    !isHomeChatContainer &&
+    composerPeerTarget === null;
   // Temporary is chosen while starting a chat. Draft metadata covers local reloads;
   // the in-memory marker keeps the badge + auto-delete alive through promotion.
   const isThreadTemporary = draftThread?.isTemporary === true || hasTemporaryThreadMarker;
@@ -6697,7 +6777,22 @@ export default function ChatView({
       className="@container flex min-h-8 w-full min-w-0 flex-nowrap items-center gap-x-1.5 overflow-hidden px-1 pb-1 pt-0.5 sm:min-h-7"
     >
       {isLocalDraftThread ? <NewChatComputerPicker /> : null}
-      {showContainerChatWorkspacePicker ? (
+      {isLocalDraftThread && !peerEnvironmentId ? (
+        <ComposerDevicePicker draftThreadId={threadId} disabled={isSendBusy} />
+      ) : null}
+      {composerPeerTarget ? (
+        <ProjectPicker
+          align="start"
+          side="top"
+          triggerVariant="ghost"
+          triggerClassName={COMPOSER_TOOLBAR_CHIP_TRIGGER_CLASS_NAME}
+          selectionMode="project"
+          peerEnvironmentId={composerPeerTarget.selection.environmentId}
+          selectedProjectId={composerPeerTarget.selection.projectId}
+          emptyTriggerLabel={t("workspace:peerComposer_chooseProject")}
+          onSelectProject={(projectId) => chooseComposerPeerProject(threadId, projectId)}
+        />
+      ) : showContainerChatWorkspacePicker ? (
         <ProjectPicker
           align="start"
           side="top"
@@ -7400,6 +7495,11 @@ export default function ChatView({
                         fastModeEnabled={composerTraitSelection.fastModeEnabled}
                         threadId={threadId}
                         onAddAttachments={addComposerAttachments}
+                        attachmentsUnavailableReason={
+                          composerPeerTarget
+                            ? t("workspace:peerComposer_attachmentsUnavailable")
+                            : undefined
+                        }
                         onToggleFastMode={toggleFastMode}
                         trapFastMode={
                           trapFastMode === undefined
@@ -7889,7 +7989,7 @@ export default function ChatView({
                         isEmptyChatLanding
                           ? undefined
                           : t("chat:whatShouldWeDoIn", {
-                              value0: activeProjectDisplayName ?? t("chat:emptyState_thisFolder"),
+                              value0: landingProjectDisplayName ?? t("chat:emptyState_thisFolder"),
                             })
                       }
                       className="text-[26px] font-normal leading-[1.15] tracking-[-0.015em] text-foreground sm:text-[30px]"
@@ -7900,32 +8000,33 @@ export default function ChatView({
                         <Translation
                           message="chat:emptyLandingProjectHeading"
                           components={{
-                            project: showEmptyLandingProjectPicker ? (
-                              <ProjectPicker
-                                align="center"
-                                side="bottom"
-                                selectionMode="project"
-                                selectedProjectId={activeProject.id}
-                                selectedWorkspaceRoot={activeProject.cwd}
-                                showResetToHome
-                                onSelectProject={handleSelectProjectForEmptyDraft}
-                                onCreateProjectFromPath={handleCreateProjectFromPickerPath}
-                                onResetToHome={handleResetWorkspaceToHome}
-                                renderTrigger={
-                                  <button
-                                    type="button"
-                                    data-testid="empty-landing-heading-project-trigger"
-                                    className="cursor-pointer rounded-sm text-inherit underline decoration-dotted decoration-[1.5px] underline-offset-[6px] transition-colors duration-150 ease-out hover:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 motion-reduce:transition-none"
-                                  >
-                                    {activeProjectDisplayName ?? t("chat:emptyState_thisFolder")}
-                                  </button>
-                                }
-                              />
-                            ) : (
-                              <span className="text-inherit">
-                                {activeProjectDisplayName ?? t("chat:emptyState_thisFolder")}
-                              </span>
-                            ),
+                            project:
+                              showEmptyLandingProjectPicker && !composerPeerTarget ? (
+                                <ProjectPicker
+                                  align="center"
+                                  side="bottom"
+                                  selectionMode="project"
+                                  selectedProjectId={activeProject.id}
+                                  selectedWorkspaceRoot={activeProject.cwd}
+                                  showResetToHome
+                                  onSelectProject={handleSelectProjectForEmptyDraft}
+                                  onCreateProjectFromPath={handleCreateProjectFromPickerPath}
+                                  onResetToHome={handleResetWorkspaceToHome}
+                                  renderTrigger={
+                                    <button
+                                      type="button"
+                                      data-testid="empty-landing-heading-project-trigger"
+                                      className="cursor-pointer rounded-sm text-inherit underline decoration-dotted decoration-[1.5px] underline-offset-[6px] transition-colors duration-150 ease-out hover:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 motion-reduce:transition-none"
+                                    >
+                                      {activeProjectDisplayName ?? t("chat:emptyState_thisFolder")}
+                                    </button>
+                                  }
+                                />
+                              ) : (
+                                <span className="text-inherit">
+                                  {landingProjectDisplayName ?? t("chat:emptyState_thisFolder")}
+                                </span>
+                              ),
                           }}
                         />
                       )}

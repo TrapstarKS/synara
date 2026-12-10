@@ -70,6 +70,8 @@ export function ComposerExtrasPanel(props: {
   fastModeEnabled: boolean;
   threadId?: ThreadId;
   onAddAttachments: (files: File[]) => void;
+  /** Why files and windows cannot be attached here; set, their rows are disabled with it as tooltip. */
+  attachmentsUnavailableReason?: string | undefined;
   onToggleFastMode: () => void;
   /** Present only when the server announces the TrapFast capability for a server thread. */
   trapFastMode?: { readonly enabled: boolean; readonly onToggle: () => void } | undefined;
@@ -112,7 +114,7 @@ export function ComposerExtrasPanel(props: {
     setActiveRowId(ROW_WINDOW);
   };
 
-  const groups: ComposerMenuPanelGroup[] =
+  const builtGroups: ComposerMenuPanelGroup[] =
     view === "windows"
       ? [
           {
@@ -222,6 +224,24 @@ export function ComposerExtrasPanel(props: {
             ],
           },
         ];
+
+  const attachmentsUnavailableReason = props.attachmentsUnavailableReason;
+  // Files and windows stay listed but disabled, with the reason on hover.
+  const groups: ComposerMenuPanelGroup[] = attachmentsUnavailableReason
+    ? builtGroups.map((group) => ({
+        ...group,
+        rows: group.rows.map((row) =>
+          row.id === ROW_FILES || row.id === ROW_WINDOW
+            ? {
+                ...row,
+                disabled: true,
+                tooltip: attachmentsUnavailableReason,
+                trailing: null,
+              }
+            : row,
+        ),
+      }))
+    : builtGroups;
 
   const selectableRowIds = groups.flatMap((group) =>
     group.rows.filter((row) => !row.disabled).map((row) => row.id),
