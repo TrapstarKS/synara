@@ -131,12 +131,11 @@ const HANDLED_RELEASED_DIVERGENCES: readonly MigrationLineageAllowance[] = [
   { id: 145, name: "ProjectionThreadSessionSteering" },
   { id: 146, name: "AgentGatewayOperationWaves" },
   // Upstream v1.7.0–v1.8.1 appended 147–151 while the fork already owned those
-  // slots; the fork carries them at 185–189. Same mechanism: an official
-  // tracker already diverges from the fork far below 147 (at 104), reconciliation
-  // truncates from the first divergence and the idempotent fork lineage replays.
-  // The five upstream migrations are additive and idempotent (IF NOT EXISTS
-  // tables/indexes, a column guarded by columnExists), so their replay at
-  // 185–189 is a no-op on such a database.
+  // slots; the fork carries them at 187–191. An official tracker that recorded them
+  // also records AccountUsageSync at 136, which `classifyAccountMigrationLineage`
+  // rejects before any tracker change, so such a database fails closed. The five are
+  // additive and idempotent (IF NOT EXISTS tables/indexes, a column guarded by
+  // columnExists), so a fork-lineage replay from 185 is a no-op.
   { id: 147, name: "ManagedAttachmentThumbnailQuota" },
   { id: 148, name: "SynMate" },
   { id: 149, name: "SynMateMessageState" },

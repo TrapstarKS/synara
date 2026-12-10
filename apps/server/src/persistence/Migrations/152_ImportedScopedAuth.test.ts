@@ -62,3 +62,27 @@ it.effect(
       assert.strictEqual((yield* pairing.get(scope, "new-invite"))?.id, "new-invite");
     }).pipe(Effect.provide(NodeSqliteClient.layerMemory())),
 );
+
+it.effect("is a no-op when the fork lineage replays from 185 over live auth rows", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* runMigrations();
+    yield* sql`INSERT INTO auth_sessions (session_id, method, role, subject, access_origin, issued_at, expires_at)
+      VALUES ('live-session', 'bearer-session-token', 'client', 'test-owner', 'remote', '2026-12-10', '2027-01-01')`;
+    const readAuth = Effect.all({
+      sessions: sql`SELECT * FROM auth_sessions`,
+      links: sql`SELECT * FROM auth_pairing_links`,
+    });
+    const before = yield* readAuth;
+
+    // Hub messaging landing at 185/186 later truncates the tracker there and replays 185..192.
+    yield* sql`DELETE FROM effect_sql_migrations WHERE migration_id >= 185`;
+    yield* runMigrations();
+
+    assert.deepStrictEqual(yield* readAuth, before);
+    assert.deepStrictEqual(
+      yield* sql`SELECT name FROM sqlite_master WHERE name LIKE 'imported_scoped_%'`,
+      [],
+    );
+  }).pipe(Effect.provide(NodeSqliteClient.layerMemory())),
+);

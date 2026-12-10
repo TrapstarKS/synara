@@ -424,8 +424,9 @@ export const migrationEntries = [
   // 185 and 186 are reserved for hub messaging. When they land, the tracker gap makes
   // reconcileMigrationLineage replay 185.. on databases that already ran 187-191, so these
   // five must stay idempotent (CREATE ... IF NOT EXISTS, guarded ADD COLUMN).
-  // An upstream-lineage database needs no alias here: it already diverges at 104 and takes
-  // the replay path, which re-runs these five at their fork IDs.
+  // An upstream v1.5+ database records AccountUsageSync at 136, which
+  // classifyAccountMigrationLineage rejects before any tracker change, so it fails closed
+  // instead of replaying these at their fork IDs. The same holds for 192.
   [187, "ManagedAttachmentThumbnailQuota", ManagedAttachmentThumbnailQuotaMigration],
   [188, "SynMate", SynMateMigration],
   [189, "SynMateMessageState", SynMateMessageStateMigration],
