@@ -201,6 +201,39 @@ describe("DevicesPage", () => {
     );
   });
 
+  it("asks to pair again only when the companion says the bridge is not ready", async () => {
+    backend.peers = [
+      { ...DESKTOP },
+      {
+        ...DESKTOP,
+        id: "peer-2",
+        name: "Old laptop",
+        environmentId: null,
+        state: "online",
+        bridgeReady: false,
+      },
+    ];
+    await mount();
+    await expect.element(page.getByText("Old laptop")).toBeVisible();
+    // One hint, for the computer that reported `bridgeReady: false`; unknown stays silent.
+    await expect
+      .element(page.getByText("Pair again to see this computer's chats here"))
+      .toBeVisible();
+    expect(page.getByText("Pair again to see this computer's chats here").elements()).toHaveLength(
+      1,
+    );
+    // Not contacted through a bridge it does not have.
+    await vi.waitFor(() =>
+      expect(useEnvironmentRegistry.getState().peers.map((peer) => peer.peerId)).toEqual([
+        "peer-1",
+      ]),
+    );
+    expect(useEnvironmentRegistry.getState().unboundPeerIds).toEqual([]);
+
+    await page.getByRole("button", { name: "Pair again", exact: true }).click();
+    await expect.element(page.getByRole("textbox", { name: "Pairing code or link" })).toHaveFocus();
+  });
+
   it("adds a computer by pairing code and by link", async () => {
     await mount();
     const field = page.getByRole("textbox", { name: "Pairing code or link" });

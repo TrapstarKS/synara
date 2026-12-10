@@ -1448,6 +1448,8 @@
   "devicesRouteHub": "Hub",
   "devicesLastSeen": "Visto {{value}}",
   "devicesNotConnectedYet": "Esperando su primera conexión",
+  "devicesBridgeNotReady": "Vuelve a emparejarlo para ver aquí los chats de este ordenador",
+  "devicesBridgeNotReadyAction": "Emparejar de nuevo",
   "devicesEmpty": "Aún no hay otras computadoras. Agrega una con su código o enlace de emparejamiento.",
   "devicesCompanionUnavailable": "El companion no está en ejecución, así que no se pueden listar otras computadoras.",
   "devicesLoadFailed": "No se pudieron cargar las computadoras",

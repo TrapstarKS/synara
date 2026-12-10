@@ -184,6 +184,39 @@ describe("DevicesThreadsSection", () => {
     await expect.element(local.getByText("Thread local-idle-web")).toBeVisible();
   });
 
+  it("asks to pair again in the header of a computer whose bridge is not ready", async () => {
+    seedTwoComputers();
+    applyPeersList({
+      peers: [
+        {
+          id: "peer-studio",
+          name: "Studio",
+          os: "Windows",
+          route: "hub",
+          environmentId: STUDIO_ENV,
+          state: "online",
+          lastSeenAt: null,
+          bridgeReady: false,
+        },
+      ],
+    });
+    const pairAgain = vi.fn();
+    mounted = await render(
+      <DevicesThreadsSection onOpenThread={openThread} onPairAgain={pairAgain} />,
+    );
+
+    const local = page.getByTestId("devices-computer-computer:local");
+    const studio = page.getByTestId("devices-computer-computer:Studio");
+    await expect
+      .element(studio.getByText("Pair again to see this computer's chats here"))
+      .toBeVisible();
+    expect(local.getByText("Pair again to see this computer's chats here").elements()).toHaveLength(
+      0,
+    );
+    await studio.getByRole("button", { name: "Pair again", exact: true }).click();
+    expect(pairAgain).toHaveBeenCalledTimes(1);
+  });
+
   it("heads each computer with its status, counters and actions", async () => {
     seedTwoComputers();
     await mount();
