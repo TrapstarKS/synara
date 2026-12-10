@@ -344,6 +344,10 @@
       "types": "./src/agentMentions.ts",
       "import": "./src/agentMentions.ts"
     },
+    "./untrustedText": {
+      "types": "./src/untrustedText.ts",
+      "import": "./src/untrustedText.ts"
+    },
     "./automationCompletionPolicy": {
       "types": "./src/automationCompletionPolicy.ts",
       "import": "./src/automationCompletionPolicy.ts"
