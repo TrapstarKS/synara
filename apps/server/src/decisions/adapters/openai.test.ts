@@ -246,3 +246,383 @@ describe("resolveWithOpenAi", () => {
     expect(outcome).toEqual({ ok: false, code: "timeout", reason: "timeout" });
   });
 });
+
+const reply = (answers: unknown, extra: Record<string, unknown> = {}) =>
+  new Response(
+    JSON.stringify({
+      model: "gpt-6-luna",
+      answers,
+      usage: {
+        input_tokens: 1_000_000,
+        input_tokens_details: { cached_tokens: 0, cache_write_tokens: 0 },
+        output_tokens: 0,
+        output_tokens_details: { reasoning_tokens: 0 },
+        total_tokens: 1_000_000,
+      },
+      ...extra,
+    }),
+    { status: 200, headers: { "content-type": "application/json" } },
+  );
+const choiceReply = (probabilities: ReadonlyArray<[string, number]>, choice: string) => ({
+  type: "choice",
+  name: "decision",
+  choice,
+  confidence: 0.8,
+  probabilities: probabilities.map(([value, probability]) => ({ value, probability })),
+});
+const bodyOf = (fetch: ReturnType<typeof vi.fn<DecisionFetch>>) =>
+  JSON.parse(fetch.mock.calls[0]![1].body as string) as Record<string, any>;
+
+const predicate = (name: string, probability: number) => ({
+  type: "predicate",
+  name,
+  probability,
+});
+const score = (levels: number, hot: number) => ({
+  type: "score",
+  name: "decision",
+  score: hot,
+  confidence: 0.6,
+  probabilities: Array.from({ length: levels }, (_, value) => ({
+    value,
+    label: `L${value}`,
+    probability: value === hot ? 0.7 : 0.3 / (levels - 1),
+  })),
+});
+
+// OpenAI Decisions API: POST /v1/decisions with typed predicate, choice and score questions.
+describe("resolveWithOpenAi on the Decisions API", () => {
+  const decisions = {
+    kind: "openai",
+    api: "decisions",
+    model: "gpt-6-luna",
+    pricePerMInput: 0.1,
+    pricePerMOutput: 0,
+  } as const;
+  const three = [...options, { id: "c", label: "C" }];
+
+  const run = (
+    spec: DecisionSpec,
+    fetch: DecisionFetch,
+    overrides: Partial<Parameters<typeof resolveWithOpenAi>[0]> = {},
+  ) =>
+    resolveWithOpenAi({
+      config: decisions,
+      key: KEY,
+      question: "Which?",
+      context: "ctx",
+      spec,
+      fetch,
+      timeoutMs: 10_000,
+      ...overrides,
+    });
+  it("posts model, input and typed questions to /decisions and decodes a choice", async () => {
+    const fetch = vi.fn<DecisionFetch>(async () =>
+      reply([
+        choiceReply(
+          [
+            ["a", 0.1],
+            ["b", 0.7],
+            ["c", 0.2],
+          ],
+          "b",
+        ),
+      ]),
+    );
+    const outcome = await run({ type: "single_choice", options: three }, fetch);
+    expect(outcome).toEqual({
+      ok: true,
+      value: {
+        value: { type: "single_choice", optionId: "b" },
+        probabilities: { a: 0.1, b: 0.7, c: 0.2 },
+        confidence: 0.8,
+        model: "gpt-6-luna",
+        // 1M input tokens at US$ 0.10/M; output is not charged.
+        costNanoUsd: 100_000_000,
+        inputTokens: 1_000_000,
+        outputTokens: 0,
+      },
+    });
+    const [url, init] = fetch.mock.calls[0]!;
+    expect(url).toBe("https://api.openai.com/v1/decisions");
+    expect((init.headers as Record<string, string>).authorization).toBe(`Bearer ${KEY}`);
+    expect(init.redirect).toBe("error");
+    const body = bodyOf(fetch);
+    expect(Object.keys(body).toSorted()).toEqual(["input", "model", "questions"]);
+    expect(body.model).toBe("gpt-6-luna");
+    expect(JSON.parse(body.input)).toEqual({ question: "Which?", context: "ctx" });
+    expect(body.questions).toHaveLength(1);
+    expect(body.questions[0]).toMatchObject({ type: "choice", name: "decision" });
+    expect(body.questions[0].choices.map((c: { value: string }) => c.value)).toEqual([
+      "a",
+      "b",
+      "c",
+    ]);
+  });
+
+  it("honours the base URL override", async () => {
+    const fetch = vi.fn<DecisionFetch>(async () =>
+      reply([
+        choiceReply(
+          [
+            ["a", 0.6],
+            ["b", 0.4],
+          ],
+          "a",
+        ),
+      ]),
+    );
+    await run({ type: "single_choice", options }, fetch, {
+      config: { ...decisions, baseUrl: "https://gateway.test/v1/" },
+    });
+    expect(fetch.mock.calls[0]![0]).toBe("https://gateway.test/v1/decisions");
+  });
+
+  it("reads split, ranking, boolean, percent, multi, scale and number", async () => {
+    const probs: Array<[string, number]> = [
+      ["a", 0.5],
+      ["b", 0.3],
+      ["c", 0.2],
+    ];
+    const cases: Array<[DecisionSpec, unknown[], unknown]> = [
+      [
+        { type: "weighted_split", options: three },
+        [choiceReply(probs, "a")],
+        { type: "weighted_split", weights: { a: 50, b: 30, c: 20 } },
+      ],
+      [
+        { type: "ranking", options: three },
+        [choiceReply(probs, "a")],
+        { type: "ranking", order: ["a", "b", "c"] },
+      ],
+      [
+        { type: "boolean", trueCriteria: "yes", falseCriteria: "no" },
+        [predicate("decision", 0.9)],
+        { type: "boolean", value: true },
+      ],
+      [{ type: "percent" }, [predicate("decision", 0.42)], { type: "percent", value: 42 }],
+      [
+        { type: "multi_choice", options },
+        [predicate("option:a", 0.9), predicate("option:b", 0.1)],
+        { type: "multi_choice", optionIds: ["a"] },
+      ],
+      [{ type: "scale", levels: 5 }, [score(5, 3)], { type: "scale", level: 4 }],
+      [{ type: "number", min: 0, max: 8, step: 1 }, [score(9, 8)], { type: "number", value: 8 }],
+    ];
+    for (const [spec, answers, value] of cases) {
+      const outcome = await run(spec, async () => reply(answers));
+      expect(outcome, spec.type).toMatchObject({ ok: true, value: { value } });
+    }
+  });
+
+  it("asks one predicate per option and folds boolean criteria into the instructions", async () => {
+    const fetch = vi.fn<DecisionFetch>(async () => reply([]));
+    await run({ type: "multi_choice", options }, fetch);
+    expect(
+      bodyOf(fetch).questions.map((q: { type: string; name: string }) => [q.type, q.name]),
+    ).toEqual([
+      ["predicate", "option:a"],
+      ["predicate", "option:b"],
+    ]);
+    const second = vi.fn<DecisionFetch>(async () => reply([]));
+    await run({ type: "boolean", trueCriteria: "ships today", falseCriteria: "waits" }, second);
+    const [question] = bodyOf(second).questions;
+    expect(question.type).toBe("predicate");
+    expect(question.instructions).toContain("ships today");
+    expect(question.instructions).toContain("waits");
+  });
+
+  it("refuses structured, and a score over 10 levels, before any fetch", async () => {
+    const fetch = vi.fn<DecisionFetch>(async () => reply([]));
+    const structured = SPECS.find((spec) => spec.type === "structured")!;
+    expect(await run(structured, fetch)).toMatchObject({
+      ok: false,
+      code: "unsupported_type",
+      reason: "unsupported_type",
+    });
+    expect(await run({ type: "scale", levels: 11 }, fetch)).toMatchObject({
+      ok: false,
+      code: "unsupported_type",
+    });
+    expect(await run({ type: "number", min: 0, max: 11, step: 1 }, fetch)).toMatchObject({
+      ok: false,
+      code: "unsupported_type",
+    });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("decodes strictly: anything outside the spec is invalid_answer, keeping the cost", async () => {
+    const spec: DecisionSpec = { type: "single_choice", options };
+    const good = choiceReply(
+      [
+        ["a", 0.6],
+        ["b", 0.4],
+      ],
+      "a",
+    );
+    const bad: Array<[string, unknown]> = [
+      ["not an array", { answers: [] }],
+      ["no answers", []],
+      ["too many answers", [good, good]],
+      ["wrong name", [{ ...good, name: "other" }]],
+      ["wrong type", [{ type: "predicate", name: "decision", probability: 0.5 }]],
+      ["a choice that is not an option", [{ ...good, choice: "z" }]],
+      ["a boolean choice", [{ ...good, choice: true }]],
+      [
+        "probability above 1",
+        [
+          choiceReply(
+            [
+              ["a", 1.5],
+              ["b", 0],
+            ],
+            "a",
+          ),
+        ],
+      ],
+      [
+        "probability as text",
+        [
+          choiceReply(
+            [
+              ["a", "0.9" as never],
+              ["b", 0.1],
+            ],
+            "a",
+          ),
+        ],
+      ],
+      [
+        "a repeated value",
+        [
+          choiceReply(
+            [
+              ["a", 0.5],
+              ["a", 0.5],
+            ],
+            "a",
+          ),
+        ],
+      ],
+      ["null", [null]],
+    ];
+    for (const [label, answers] of bad) {
+      const outcome = await run(spec, async () => reply(answers));
+      expect(outcome, label).toMatchObject({
+        ok: false,
+        code: "invalid_answer",
+        reason: "invalid_answer",
+        costNanoUsd: 100_000_000,
+      });
+    }
+    const missingAnswers = await run(spec, async () => reply(undefined));
+    expect(missingAnswers).toMatchObject({ ok: false, code: "invalid_answer" });
+    expect(await run(spec, async () => new Response("not json", { status: 200 }))).toMatchObject({
+      ok: false,
+      code: "invalid_answer",
+    });
+  });
+
+  it("never invents a level from a score without probabilities", async () => {
+    // The probability-weighted score is an average, not a level.
+    for (const score of [1.4, 9]) {
+      const outcome = await run({ type: "scale", levels: 3 }, async () =>
+        reply([{ type: "score", name: "decision", score, confidence: 0.5, probabilities: [] }]),
+      );
+      expect(outcome).toMatchObject({ ok: false, code: "invalid_answer" });
+    }
+  });
+
+  it("turns a refusal into a failure that keeps the cost", async () => {
+    const outcome = await run({ type: "single_choice", options }, async () =>
+      reply([{ type: "refusal", name: "decision" }]),
+    );
+    expect(outcome).toMatchObject({
+      ok: false,
+      code: "invalid_answer",
+      reason: "refusal",
+      costNanoUsd: 100_000_000,
+    });
+  });
+
+  it("classifies provider errors without echoing the key or the body", async () => {
+    const spec: DecisionSpec = { type: "boolean", trueCriteria: "y", falseCriteria: "n" };
+    const status = (code: number, body = "{}", headers: Record<string, string> = {}) =>
+      run(spec, async () => new Response(body, { status: code, headers }));
+    expect(await status(401)).toMatchObject({ ok: false, reason: "invalid_key" });
+    expect(await status(403)).toMatchObject({ ok: false, reason: "invalid_key" });
+    expect(await status(402)).toMatchObject({ ok: false, reason: "no_credit" });
+    expect(await status(429, '{"error":{"code":"insufficient_quota"}}')).toMatchObject({
+      ok: false,
+      reason: "no_credit",
+    });
+    expect(await status(429, '{"error":{"code":"promo_credits_now"}}')).toMatchObject({
+      reason: "no_credit",
+    });
+    expect(await status(429, "{}", { "retry-after": "3" })).toMatchObject({
+      ok: false,
+      code: "rate_limited",
+      retryAfterMs: 3_000,
+    });
+    expect(
+      await status(400, '{"error":{"code":"refusal","refusal_reason":"content_policy"}}'),
+    ).toMatchObject({
+      ok: false,
+      code: "invalid_answer",
+      reason: "refusal",
+    });
+    expect(await status(400, '{"error":{"code":"invalid_parameter"}}')).toMatchObject({
+      ok: false,
+      code: "resolver_down",
+      reason: "down",
+    });
+    expect(await status(500)).toMatchObject({ ok: false, reason: "down" });
+    const leaked = await status(401, `bad key ${KEY}`);
+    expect(JSON.stringify(leaked)).not.toContain(KEY);
+    expect(JSON.stringify(leaked)).not.toContain("bad key");
+  });
+
+  it("fails without a key, on a network error and on an elapsed deadline", async () => {
+    const spec: DecisionSpec = { type: "percent" };
+    const fetch = vi.fn<DecisionFetch>(async () => reply([]));
+    expect(await run(spec, fetch, { key: null })).toMatchObject({
+      ok: false,
+      reason: "missing_key",
+    });
+    expect(fetch).not.toHaveBeenCalled();
+    const down = await run(spec, async () => {
+      throw new Error("offline");
+    });
+    expect(down).toMatchObject({ ok: false, reason: "down" });
+    const slow = await run(
+      spec,
+      (_url, init) =>
+        new Promise((_resolve, reject) => {
+          init.signal?.addEventListener("abort", () => reject(new Error("aborted")));
+        }),
+      { timeoutMs: 20 },
+    );
+    expect(slow).toMatchObject({ ok: false, code: "timeout" });
+  });
+
+  it("refuses a body above 256 KiB", async () => {
+    const outcome = await run(
+      { type: "percent" },
+      async () => new Response("x".repeat(OPENAI_MAX_RESPONSE_BYTES + 1), { status: 200 }),
+    );
+    expect(outcome).toMatchObject({ ok: false, code: "invalid_answer" });
+  });
+
+  it("keeps a resolver saved without `api` on the Responses API", async () => {
+    const fetch = vi.fn<DecisionFetch>(async () => textResponse('{"value":true}'));
+    await resolveWithOpenAi({
+      config,
+      key: KEY,
+      question: "q",
+      spec: { type: "boolean", trueCriteria: "y", falseCriteria: "n" },
+      fetch,
+      timeoutMs: 10_000,
+    });
+    expect(fetch.mock.calls[0]![0]).toBe("https://api.openai.com/v1/responses");
+  });
+});

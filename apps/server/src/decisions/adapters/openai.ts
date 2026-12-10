@@ -6,6 +6,11 @@ import type {
 } from "@synara/contracts";
 import { responseJsonSchemaOf } from "@synara/shared/decisions/decisionSchema";
 import { normalizeResponse } from "@synara/shared/decisions/normalize";
+import {
+  fromOpenAiDecisionAnswers,
+  hasOpenAiDecisionRefusal,
+  openAiDecisionQuestionsOf,
+} from "@synara/shared/decisions/openaiDecisions";
 
 import { decisionCostNanoUsd } from "../budget.ts";
 import {
@@ -20,18 +25,29 @@ import {
 } from "./http.ts";
 
 /**
- * OpenAI Responses decision resolver (D-140): `POST {baseUrl}/responses` with
- * `text.format = { type: "json_schema", name: "decision", strict: true,
- * schema: responseJsonSchemaOf(spec) }`. Covers every type, including the
- * `number` and `structured` decisions Jev does not. The base URL is
- * configurable for compatible endpoints.
+ * OpenAI decision resolver (D-140). Two APIs, chosen by `config.api`:
  *
- * The model reports no probabilities, so `confidence` stays absent and a
- * `minConfidence` request escalates (DEC-13). A refusal or anything outside
- * the schema is `invalid_answer`. The response body is never logged.
+ * - `decisions` (new resolvers): `POST {baseUrl}/decisions` with
+ *   `{ model, input, questions }`, the typed `predicate`/`choice`/`score` product
+ *   (https://developers.openai.com/api/docs/guides/decisions). The questions are the
+ *   ones the Jev resolver asks (`openAiDecisionQuestionsOf`), the answers carry real
+ *   probabilities and are decoded by `fromOpenAiDecisionAnswers`. `structured`, and a
+ *   `number` or `scale` that needs more than 10 levels, are `unsupported_type`; those
+ *   specs go to a `responses` resolver or another kind.
+ * - `responses` (absent `api`, resolvers saved earlier): `POST {baseUrl}/responses` with
+ *   `text.format = { type: "json_schema", name: "decision", strict: true,
+ *   schema: responseJsonSchemaOf(spec) }`. Covers every type. The model reports no
+ *   probabilities, so `confidence` stays absent and a `minConfidence` request escalates
+ *   (DEC-13).
+ *
+ * The base URL is configurable for compatible endpoints. A refusal or anything outside
+ * the spec is `invalid_answer`. The response body is never logged.
  */
 
 export const OPENAI_DEFAULT_BASE_URL = "https://api.openai.com/v1";
+export const OPENAI_DECISIONS_DEFAULT_MODEL = "gpt-6-luna";
+/** US$ per million uncached input tokens of `gpt-6-luna` on Decisions; output is not charged. */
+export const OPENAI_DECISIONS_PRICE_PER_M_INPUT = 0.1;
 export const OPENAI_MAX_TIMEOUT_MS = 20_000;
 export const OPENAI_MAX_OUTPUT_TOKENS = 1_024;
 export const OPENAI_MAX_RESPONSE_BYTES = 256 * 1024;
@@ -49,10 +65,13 @@ export type OpenAiFailureReason =
   | "down"
   | "timeout"
   | "refusal"
+  | "unsupported_type"
   | "invalid_answer";
 
 export interface OpenAiAnswer {
   readonly value: DecisionValue;
+  readonly probabilities?: Readonly<Record<string, number>>;
+  readonly confidence?: number;
   readonly rationale?: string;
   readonly model: string;
   readonly costNanoUsd: number;
@@ -139,7 +158,113 @@ export const buildOpenAiRequestBody = (
   store: false,
 });
 
-export const resolveWithOpenAi = async ({
+export const buildOpenAiDecisionsRequestBody = (
+  config: OpenAiConfig,
+  question: string,
+  context: string | undefined,
+  questions: ReadonlyArray<unknown>,
+) => ({
+  model: config.model,
+  // The agent's text travels as one JSON string, so it reads as data, not as instructions.
+  input: JSON.stringify({ question, ...(context === undefined ? {} : { context }) }),
+  questions,
+});
+
+/** Error codes that mean the account has no credit left, not a rate limit to wait out. */
+const NO_CREDIT_CODES = /insufficient_quota|promo_credits_now/;
+
+const resolveViaDecisions = async ({
+  config,
+  key,
+  question,
+  context,
+  spec,
+  fetch = globalThis.fetch as DecisionFetch,
+  timeoutMs,
+  signal,
+  now = Date.now,
+}: ResolveWithOpenAiInput & { readonly key: string }): Promise<OpenAiOutcome> => {
+  const questions = openAiDecisionQuestionsOf(spec);
+  if (!questions.ok) return fail(questions.code, "unsupported_type");
+  const base = (config.baseUrl ?? OPENAI_DEFAULT_BASE_URL).replace(/\/+$/, "");
+  const deadline = deadlineSignal(Math.max(1, Math.min(timeoutMs, OPENAI_MAX_TIMEOUT_MS)), signal);
+
+  let response: Response;
+  try {
+    response = await fetch(`${base}/decisions`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json",
+        authorization: `Bearer ${key}`,
+      },
+      body: JSON.stringify(
+        buildOpenAiDecisionsRequestBody(config, question, context, questions.value),
+      ),
+      redirect: "error",
+      signal: deadline,
+    });
+  } catch {
+    return deadline.aborted ? fail("timeout", "timeout") : fail("resolver_down", "down");
+  }
+
+  if (!response.ok) {
+    const status = response.status;
+    // Only the short error `code` is read; the message and the body are never kept.
+    let text = "";
+    if (status === 400 || status === 402 || status === 429) {
+      text = await readCappedText(response, 4_096).catch(() => "");
+    } else {
+      await response.body?.cancel().catch(() => undefined);
+    }
+    if (status === 402 || (status === 429 && NO_CREDIT_CODES.test(text))) {
+      return fail("resolver_down", "no_credit");
+    }
+    if (status === 429) {
+      return fail("rate_limited", "rate_limited", { retryAfterMs: retryAfterMs(response, now()) });
+    }
+    if (status === 400 && text.includes('"refusal"')) return fail("invalid_answer", "refusal");
+    if (status === 401 || status === 403) return fail("resolver_down", "invalid_key");
+    return fail("resolver_down", "down");
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = parseJsonOrUndefined(await readCappedText(response, OPENAI_MAX_RESPONSE_BYTES));
+  } catch (error) {
+    if (error instanceof ResponseTooLargeError) return fail("invalid_answer", "invalid_answer");
+    return deadline.aborted ? fail("timeout", "timeout") : fail("resolver_down", "down");
+  }
+  if (!isRecord(parsed)) return fail("invalid_answer", "invalid_answer");
+
+  const usage = isRecord(parsed.usage) ? parsed.usage : {};
+  const inputTokens = nonNegativeInt(usage.input_tokens);
+  const outputTokens = nonNegativeInt(usage.output_tokens);
+  const costNanoUsd = decisionCostNanoUsd(config, { inputTokens, outputTokens });
+
+  if (hasOpenAiDecisionRefusal(parsed.answers))
+    return fail("invalid_answer", "refusal", { costNanoUsd });
+  const answer = fromOpenAiDecisionAnswers(spec, parsed.answers);
+  if (!answer.ok) return fail(answer.code, "invalid_answer", { costNanoUsd });
+
+  const model =
+    typeof parsed.model === "string" && parsed.model.trim()
+      ? parsed.model.trim().slice(0, 128)
+      : config.model;
+  return {
+    ok: true,
+    value: { ...answer.value, model, costNanoUsd, inputTokens, outputTokens },
+  };
+};
+
+export const resolveWithOpenAi = async (input: ResolveWithOpenAiInput): Promise<OpenAiOutcome> => {
+  if (input.key === null || input.key.length === 0) return fail("resolver_down", "missing_key");
+  return input.config.api === "decisions"
+    ? resolveViaDecisions({ ...input, key: input.key })
+    : resolveViaResponses(input);
+};
+
+const resolveViaResponses = async ({
   config,
   key,
   question,

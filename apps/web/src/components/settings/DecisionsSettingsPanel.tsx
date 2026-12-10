@@ -43,8 +43,24 @@ const PROJECTS_QUERY_KEY = ["orchestration", "decisionResolverProjects"] as cons
 const MIN_KEY_CHARS = 8;
 const NANO_USD = 1_000_000_000;
 
-const KIND_OPTIONS: ReadonlyArray<{ value: DecisionResolverKind; label: string }> = [
+/** The type picker adds Clef, a preset of the Jev kind on Experiential Labs' gateway. */
+type ResolverChoice = DecisionResolverKind | "clef";
+type JevVia = Extract<DecisionResolverConfig, { kind: "jev" }>["via"];
+type OpenAiApi = NonNullable<Extract<DecisionResolverConfig, { kind: "openai" }>["api"]>;
+
+const CLEF_MODEL = "clef";
+const JEV_MODEL = "jev-latest";
+const OPENAI_DECISIONS_MODEL = "gpt-6-luna";
+/** The default model of each provider; switching provider swaps only a default, never a typed id. */
+const JEV_DEFAULT_MODELS: Record<JevVia, string> = {
+  typesafe: JEV_MODEL,
+  experiential: JEV_MODEL,
+  openrouter: `~typesafe/${JEV_MODEL}`,
+};
+
+const KIND_OPTIONS: ReadonlyArray<{ value: ResolverChoice; label: string }> = [
   { value: "jev", label: "settings:decisions_kind_jev" },
+  { value: "clef", label: "settings:decisions_kind_clef" },
   { value: "openai", label: "settings:decisions_kind_openai" },
   { value: "custom-http", label: "settings:decisions_kind_customHttp" },
   { value: "rule", label: "settings:decisions_kind_rule" },
@@ -58,6 +74,11 @@ const ROLE_OPTIONS: ReadonlyArray<{ value: DecisionResolverRole; label: string }
 const VIA_OPTIONS = [
   { value: "typesafe", label: "settings:decisions_via_typesafe" },
   { value: "openrouter", label: "settings:decisions_via_openrouter" },
+  { value: "experiential", label: "settings:decisions_via_experiential" },
+] as const;
+const OPENAI_API_OPTIONS = [
+  { value: "decisions", label: "settings:decisions_api_decisions" },
+  { value: "responses", label: "settings:decisions_api_responses" },
 ] as const;
 const SEED_MODE_OPTIONS = [
   { value: "random", label: "settings:decisions_seed_random" },
@@ -70,8 +91,15 @@ const STATE_LABELS: Record<DecisionResolverView["state"], string> = {
   invalid: "settings:decisions_state_invalid",
 };
 
-const kindLabel = (kind: DecisionResolverKind) =>
+const kindLabel = (kind: ResolverChoice) =>
   KIND_OPTIONS.find((option) => option.value === kind)?.label ?? kind;
+/** What the type picker and the list show: Clef is a Jev resolver on Experiential. */
+const choiceOf = (
+  kind: DecisionResolverKind,
+  via: JevVia | undefined,
+  model: string | undefined,
+): ResolverChoice =>
+  kind === "jev" && via === "experiential" && model?.trim() === CLEF_MODEL ? "clef" : kind;
 const takesKey = (kind: DecisionResolverKind) => kind === "jev" || kind === "openai";
 
 function errorDescription(error: unknown): string | undefined {
@@ -82,7 +110,9 @@ function errorDescription(error: unknown): string | undefined {
 interface ResolverDraft {
   name: string;
   kind: DecisionResolverKind;
-  via: "typesafe" | "openrouter";
+  via: JevVia;
+  /** Absent on resolvers saved before the Decisions API: those use the Responses API. */
+  api: OpenAiApi;
   model: string;
   priceInput: string;
   priceOutput: string;
@@ -106,7 +136,13 @@ function draftFor(resolver: DecisionResolverView | null): ResolverDraft {
     name: resolver?.name ?? "",
     kind: resolver?.kind ?? "jev",
     via: config?.kind === "jev" ? config.via : "typesafe",
-    model: config?.kind === "jev" || config?.kind === "openai" ? config.model : "",
+    api: config?.kind === "openai" ? (config.api ?? "responses") : "decisions",
+    model:
+      config?.kind === "jev" || config?.kind === "openai"
+        ? config.model
+        : resolver === null
+          ? JEV_MODEL
+          : "",
     priceInput: config?.kind === "openai" ? String(config.pricePerMInput) : "",
     priceOutput: config?.kind === "openai" ? String(config.pricePerMOutput) : "",
     baseUrl: config?.kind === "openai" ? (config.baseUrl ?? "") : "",
@@ -128,6 +164,38 @@ function draftFor(resolver: DecisionResolverView | null): ResolverDraft {
   };
 }
 
+const viewChoice = (resolver: DecisionResolverView): ResolverChoice =>
+  resolver.config.kind === "jev"
+    ? choiceOf("jev", resolver.config.via, resolver.config.model)
+    : resolver.kind;
+
+/** The fields a type choice prefills: the endpoint, model and prices its provider documents. */
+function presetFor(choice: ResolverChoice, draft: ResolverDraft): Partial<ResolverDraft> {
+  switch (choice) {
+    case "clef":
+      return {
+        kind: "jev",
+        via: "experiential",
+        model: CLEF_MODEL,
+        name: draft.name.trim() ? draft.name : "Clef",
+        key: "",
+      };
+    case "jev":
+      return { kind: "jev", via: "typesafe", model: JEV_MODEL, key: "" };
+    case "openai":
+      return {
+        kind: "openai",
+        api: "decisions",
+        model: OPENAI_DECISIONS_MODEL,
+        priceInput: "0.1",
+        priceOutput: "0",
+        key: "",
+      };
+    default:
+      return { kind: choice, key: "" };
+  }
+}
+
 const nonNegative = (value: string): number | null => {
   if (value.trim() === "") return null;
   const parsed = Number(value);
@@ -145,6 +213,8 @@ export function buildDecisionResolverConfig(draft: ResolverDraft): DecisionResol
       if (!draft.model.trim() || input === null || output === null) return null;
       return {
         kind: "openai",
+        // Omitted for the Responses API, so a resolver saved before this field is unchanged.
+        ...(draft.api === "decisions" ? { api: "decisions" as const } : {}),
         model: draft.model.trim(),
         pricePerMInput: input,
         pricePerMOutput: output,
@@ -330,14 +400,14 @@ function ResolverForm(props: {
         }
         control={
           <SettingsSelectControl
-            value={draft.kind}
+            value={choiceOf(draft.kind, draft.via, draft.model)}
             disabled={editing !== null}
             ariaLabel={t("settings:decisions_kind")}
             triggerClassName="w-full sm:w-56"
-            valueContent={t(kindLabel(draft.kind))}
+            valueContent={t(kindLabel(choiceOf(draft.kind, draft.via, draft.model)))}
             onValueChange={(value) => {
               const option = KIND_OPTIONS.find((candidate) => candidate.value === value);
-              if (option) update({ kind: option.value, key: "" });
+              if (option) update(presetFor(option.value, draft));
             }}
           >
             {KIND_OPTIONS.map((option) => (
@@ -357,7 +427,35 @@ function ResolverForm(props: {
               value={draft.via}
               options={VIA_OPTIONS}
               ariaLabel={t("settings:decisions_via")}
-              onValueChange={(via) => update({ via })}
+              onValueChange={(via) =>
+                update({
+                  via,
+                  // A default model follows the provider; a model the owner typed stays.
+                  ...(Object.values(JEV_DEFAULT_MODELS).includes(draft.model.trim())
+                    ? { model: JEV_DEFAULT_MODELS[via] }
+                    : {}),
+                })
+              }
+            />
+          }
+        />
+      ) : null}
+      {draft.kind === "openai" ? (
+        <SettingsRow
+          title="settings:decisions_api"
+          description="settings:decisions_apiDescription"
+          control={
+            <SettingsSegmentedControl
+              value={draft.api}
+              options={OPENAI_API_OPTIONS}
+              ariaLabel={t("settings:decisions_api")}
+              onValueChange={(api) =>
+                update({
+                  api,
+                  // Decisions serves one model; the Responses API takes any the owner names.
+                  ...(api === "decisions" ? { model: OPENAI_DECISIONS_MODEL } : {}),
+                })
+              }
             />
           }
         />
@@ -371,6 +469,9 @@ function ResolverForm(props: {
               className="w-full sm:w-64"
               value={draft.model}
               maxLength={128}
+              placeholder={
+                draft.kind === "openai" ? OPENAI_DECISIONS_MODEL : JEV_DEFAULT_MODELS[draft.via]
+              }
               aria-label={t("settings:decisions_model")}
               onChange={(event) => update({ model: event.target.value })}
             />
@@ -677,7 +778,7 @@ function ResolverRow(props: {
           <div className="flex items-center gap-2">
             <StatusDot state={resolver.state} />
             <span>
-              {t(kindLabel(resolver.kind))} · {t(STATE_LABELS[resolver.state])}
+              {t(kindLabel(viewChoice(resolver)))} · {t(STATE_LABELS[resolver.state])}
               {resolver.enabled ? null : ` · ${t("settings:decisions_disabled")}`}
             </span>
           </div>

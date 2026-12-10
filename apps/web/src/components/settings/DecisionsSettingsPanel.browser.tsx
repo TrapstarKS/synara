@@ -211,6 +211,99 @@ describe("DecisionsSettingsPanel", () => {
     });
   });
 
+  it("registers an OpenAI resolver on the Decisions API with its documented defaults", async () => {
+    await renderPanel();
+    await page.getByRole("textbox", { name: "Name" }).fill("Luna");
+    await page.getByRole("combobox", { name: "Type" }).click();
+    await page.getByRole("option", { name: "OpenAI" }).click();
+    await expect.element(page.getByRole("radio", { name: "Decisions" })).toBeChecked();
+    await expect.element(page.getByRole("textbox", { name: "Model" })).toHaveValue("gpt-6-luna");
+    await expect.element(page.getByRole("textbox", { name: "Input" })).toHaveValue("0.1");
+    await expect.element(page.getByRole("textbox", { name: "Output" })).toHaveValue("0");
+    await page.getByLabelText("API key").fill(FAKE_KEY);
+    await page.getByRole("textbox", { name: "Monthly cap" }).fill("3");
+    await page.getByRole("button", { name: "Save resolver" }).click();
+
+    await vi.waitFor(() => expect(fixture.saveResolver).toHaveBeenCalledTimes(1));
+    expect(fixture.saveResolver.mock.calls[0]?.[0]).toMatchObject({
+      name: "Luna",
+      config: {
+        kind: "openai",
+        api: "decisions",
+        model: "gpt-6-luna",
+        pricePerMInput: 0.1,
+        pricePerMOutput: 0,
+      },
+      monthlyCapUsd: 3,
+      secret: FAKE_KEY,
+    });
+    expect(fixture.saveResolver.mock.calls[0]?.[0].config).not.toHaveProperty("baseUrl");
+  });
+
+  it("keeps a resolver saved before the Decisions API on Responses until the owner switches", async () => {
+    fakeSave({
+      name: "Old OpenAI",
+      config: { kind: "openai", model: "gpt-x", pricePerMInput: 1, pricePerMOutput: 2 },
+      secret: FAKE_KEY,
+    });
+    await renderPanel();
+    await page.getByRole("button", { name: "Edit" }).click();
+    await expect.element(page.getByRole("radio", { name: "Responses" })).toBeChecked();
+    await expect.element(page.getByRole("textbox", { name: "Model" })).toHaveValue("gpt-x");
+
+    // Saving without a change sends no new configuration.
+    await page.getByRole("button", { name: "Save resolver" }).click();
+    await vi.waitFor(() => expect(fixture.saveResolver).toHaveBeenCalledTimes(1));
+    expect(fixture.saveResolver.mock.calls[0]?.[0]).not.toHaveProperty("config");
+
+    await page.getByRole("button", { name: "Edit" }).click();
+    await page.getByRole("radio", { name: "Decisions" }).click();
+    await expect.element(page.getByRole("textbox", { name: "Model" })).toHaveValue("gpt-6-luna");
+    await page.getByRole("button", { name: "Save resolver" }).click();
+    await vi.waitFor(() => expect(fixture.saveResolver).toHaveBeenCalledTimes(2));
+    expect(fixture.saveResolver.mock.calls[1]?.[0].config).toEqual({
+      kind: "openai",
+      api: "decisions",
+      model: "gpt-6-luna",
+      pricePerMInput: 1,
+      pricePerMOutput: 2,
+    });
+  });
+
+  it("offers Experiential Labs for Jev and prefilled Clef", async () => {
+    await renderPanel();
+    await page.getByRole("textbox", { name: "Name" }).fill("Jev on Experiential");
+    await page.getByRole("radio", { name: "Experiential Labs" }).click();
+    await expect.element(page.getByRole("textbox", { name: "Model" })).toHaveValue("jev-latest");
+    await page.getByLabelText("API key").fill(FAKE_KEY);
+    await page.getByRole("textbox", { name: "Monthly cap" }).fill("5");
+    await page.getByRole("button", { name: "Save resolver" }).click();
+    await vi.waitFor(() => expect(fixture.saveResolver).toHaveBeenCalledTimes(1));
+    expect(fixture.saveResolver.mock.calls[0]?.[0].config).toEqual({
+      kind: "jev",
+      via: "experiential",
+      model: "jev-latest",
+    });
+
+    await page.getByRole("textbox", { name: "Name" }).fill("");
+    await page.getByRole("combobox", { name: "Type" }).click();
+    await page.getByRole("option", { name: "Clef (Experiential Labs)" }).click();
+    await expect.element(page.getByRole("textbox", { name: "Name" })).toHaveValue("Clef");
+    await expect.element(page.getByRole("radio", { name: "Experiential Labs" })).toBeChecked();
+    await expect.element(page.getByRole("textbox", { name: "Model" })).toHaveValue("clef");
+    await page.getByLabelText("API key").fill(FAKE_KEY);
+    await page.getByRole("button", { name: "Save resolver" }).click();
+    await vi.waitFor(() => expect(fixture.saveResolver).toHaveBeenCalledTimes(2));
+    expect(fixture.saveResolver.mock.calls[1]?.[0]).toMatchObject({
+      name: "Clef",
+      config: { kind: "jev", via: "experiential", model: "clef" },
+      secret: FAKE_KEY,
+    });
+    await expect
+      .element(page.getByTestId("decision-resolver-r-2"))
+      .toHaveTextContent("Clef (Experiential Labs)");
+  });
+
   it("shows the generated custom-http secret once", async () => {
     await renderPanel();
     await page.getByRole("textbox", { name: "Name" }).fill("My webhook");

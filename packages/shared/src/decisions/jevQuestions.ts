@@ -222,6 +222,10 @@ export const fromJevAnswers = (
     case "boolean":
     case "percent": {
       const p = answerOf(answers, DECISION_KEY, "noul")?.noul;
+      // Experiential Labs documents a `noul` as "true"/"false" text. A verdict says nothing
+      // about how likely it is, so only a `boolean` takes it; a `percent` never invents one.
+      if (spec.type === "boolean" && (p === "true" || p === "false"))
+        return withValue(normalizeAnswer(spec, p === "true"), {});
       if (!isProbability(p)) return invalid;
       const raw = spec.type === "boolean" ? p >= 0.5 : Math.round(p * 100);
       return withValue(normalizeAnswer(spec, raw), {

@@ -3,9 +3,12 @@ import { describe, expect, it, vi } from "vitest";
 
 import type { DecisionFetch } from "./http.ts";
 import {
+  CLEF_MODEL,
   JEV_DOWN_COOLDOWN_MS,
+  JEV_EXPERIENTIAL_BASE_URL,
   JEV_INVALID_KEY_COOLDOWN_MS,
   JEV_OPENROUTER_URL,
+  jevFallbackPricePerMInput,
   makeJevCircuit,
   resolveWithJev,
   type JevOutcome,
@@ -342,5 +345,137 @@ describe("makeJevCircuit", () => {
     });
     circuit.record("r", down);
     expect(circuit.check("r")).toBeNull();
+  });
+});
+
+// Experiential Labs gateway: POST /v1/systemone, serving jev-latest and clef.
+describe("resolveWithJev on Experiential Labs", () => {
+  const EXPERIENTIAL_KEY = "exp-test-key-not-real";
+  const experiential = { kind: "jev", via: "experiential", model: "jev-latest" } as const;
+  const spec: DecisionSpec = { type: "single_choice", options };
+  const answer = async () => json(choiceAnswer({ a: 0.2, b: 0.8, c: 0 }));
+  const run = (
+    fetch: DecisionFetch,
+    overrides: Partial<Parameters<typeof resolveWithJev>[0]> = {},
+  ) =>
+    resolveWithJev({
+      config: experiential,
+      key: EXPERIENTIAL_KEY,
+      question: "Which map?",
+      spec,
+      fetch,
+      ...overrides,
+    });
+
+  it("posts to the Experiential /v1/systemone endpoint with the saved model and the key", async () => {
+    const fetch = vi.fn<DecisionFetch>(answer);
+    const outcome = await run(fetch);
+    expect(outcome.ok).toBe(true);
+    const [url, init] = fetch.mock.calls[0]!;
+    expect(url).toBe(`${JEV_EXPERIENTIAL_BASE_URL}/systemone`);
+    expect(url).toBe("https://api.experientiallabs.ai/v1/systemone");
+    expect((init.headers as Record<string, string>).authorization).toBe(
+      `Bearer ${EXPERIENTIAL_KEY}`,
+    );
+    expect((init.headers as Record<string, string>)["x-title"]).toBeUndefined();
+    const body = JSON.parse(init.body as string);
+    expect(body.model).toBe("jev-latest");
+    expect(body.state).toEqual({ question: "Which map?" });
+    expect(Object.keys(body).toSorted()).toEqual(["model", "questions", "state"]);
+  });
+
+  it("never reroutes an sk-or- key to OpenRouter and keeps the model id as typed", async () => {
+    const fetch = vi.fn<DecisionFetch>(answer);
+    await run(fetch, { key: OPENROUTER_KEY });
+    const [url, init] = fetch.mock.calls[0]!;
+    expect(url).toBe(`${JEV_EXPERIENTIAL_BASE_URL}/systemone`);
+    expect(JSON.parse(init.body as string).model).toBe("jev-latest");
+  });
+
+  it("asks Clef with the same questions and uses the cost Experiential reports", async () => {
+    const fetch = vi.fn<DecisionFetch>(async () =>
+      json({
+        id: "decision_1",
+        model: "clef",
+        answers: {
+          decision: {
+            type: "choice",
+            choice: "a",
+            probabilities: { a: 0.9, b: 0.1, c: 0 },
+            confidence: 0.9,
+          },
+        },
+        usage: { input_tokens: 74, output_tokens: 0, cost: 0.0000178, is_byok: false },
+        provider: "experiential",
+      }),
+    );
+    const outcome = await run(fetch, { config: { ...experiential, model: "clef" } });
+    expect(outcome).toEqual({
+      ok: true,
+      value: {
+        value: { type: "single_choice", optionId: "a" },
+        probabilities: { a: 0.9, b: 0.1, c: 0 },
+        confidence: 0.9,
+        model: "clef",
+        costNanoUsd: 17_800,
+        inputTokens: 74,
+        outputTokens: 0,
+      },
+    });
+    expect(JSON.parse(fetch.mock.calls[0]![1].body as string).model).toBe("clef");
+  });
+
+  it("prices Clef at US$ 0.24/M when no cost is reported", async () => {
+    const outcome = await run(async () => json(choiceAnswer({ a: 0.2, b: 0.8, c: 0 })), {
+      config: { ...experiential, model: CLEF_MODEL },
+    });
+    expect(outcome.ok && outcome.value.costNanoUsd).toBe(240_000_000);
+    expect(jevFallbackPricePerMInput({ ...experiential, model: "jev-latest" })).toBe(0.042);
+  });
+
+  it("reads a true/false noul as a boolean, and never invents a percent from it", async () => {
+    const verdict = async () =>
+      json({
+        model: "jev-latest",
+        answers: { decision: { type: "noul", noul: "true" } },
+        usage: {},
+      });
+    const boolean = await run(verdict, {
+      spec: { type: "boolean", trueCriteria: "yes", falseCriteria: "no" },
+    });
+    expect(boolean.ok && boolean.value.value).toEqual({ type: "boolean", value: true });
+    const percent = await run(verdict, { spec: { type: "percent" } });
+    expect(percent).toMatchObject({ ok: false, code: "invalid_answer" });
+    const unknown = await run(
+      async () => json({ answers: { decision: { type: "noul", noul: "unknown" } } }),
+      { spec: { type: "boolean", trueCriteria: "yes", falseCriteria: "no" } },
+    );
+    expect(unknown).toMatchObject({ ok: false, code: "invalid_answer" });
+  });
+
+  it("separates a missing balance from a rate limit on 429", async () => {
+    const limited = (code: string, headers: Record<string, string> = {}) =>
+      run(
+        async () =>
+          new Response(
+            JSON.stringify({ error: { code, message: `no balance for ${EXPERIENTIAL_KEY}` } }),
+            {
+              status: 429,
+              headers,
+            },
+          ),
+      );
+    expect(await limited("insufficient_quota")).toMatchObject({ ok: false, reason: "no_credit" });
+    expect(await limited("promo_credits_now")).toMatchObject({ ok: false, reason: "no_credit" });
+    expect(await limited("rate_limit_exceeded", { "retry-after": "7" })).toMatchObject({
+      ok: false,
+      code: "rate_limited",
+      retryAfterMs: 7_000,
+    });
+    const refused = await run(async () => new Response("{}", { status: 402 }));
+    expect(refused).toMatchObject({ ok: false, reason: "no_credit" });
+    const badKey = await run(async () => new Response("{}", { status: 401 }));
+    expect(badKey).toMatchObject({ ok: false, reason: "invalid_key" });
+    expect(JSON.stringify(await limited("insufficient_quota"))).not.toContain(EXPERIENTIAL_KEY);
   });
 });

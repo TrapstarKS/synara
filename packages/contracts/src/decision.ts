@@ -379,11 +379,15 @@ const UsdPerMillionTokens = Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)
 export const DecisionResolverConfig = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal("jev"),
-    via: Schema.Literals(["typesafe", "openrouter"]),
+    // `experiential` is Experiential Labs' gateway (`/v1/systemone`), which serves Jev and Clef.
+    via: Schema.Literals(["typesafe", "openrouter", "experiential"]),
     model: boundedTrimmedNonEmptyString(128),
   }).annotate(closed),
   Schema.Struct({
     kind: Schema.Literal("openai"),
+    // Which OpenAI API answers. `decisions` is `POST /v1/decisions`; absent means `responses`
+    // (the Responses API with a JSON Schema), which is what resolvers saved earlier use.
+    api: Schema.optional(Schema.Literals(["decisions", "responses"])),
     model: boundedTrimmedNonEmptyString(128),
     pricePerMInput: UsdPerMillionTokens,
     pricePerMOutput: UsdPerMillionTokens,

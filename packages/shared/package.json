@@ -36,6 +36,10 @@
       "types": "./src/turnStopActivity.ts",
       "import": "./src/turnStopActivity.ts"
     },
+    "./coordinationWaits": {
+      "types": "./src/coordinationWaits.ts",
+      "import": "./src/coordinationWaits.ts"
+    },
     "./turnResume": {
       "types": "./src/turnResume.ts",
       "import": "./src/turnResume.ts"
@@ -659,6 +663,10 @@
     "./decisions/jevQuestions": {
       "types": "./src/decisions/jevQuestions.ts",
       "import": "./src/decisions/jevQuestions.ts"
+    },
+    "./decisions/openaiDecisions": {
+      "types": "./src/decisions/openaiDecisions.ts",
+      "import": "./src/decisions/openaiDecisions.ts"
     },
     "./decisions/normalize": {
       "types": "./src/decisions/normalize.ts",

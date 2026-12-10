@@ -1,7 +1,7 @@
 # Decisions
 
 An agent can hand a typed choice to a **resolver** instead of picking alone: a
-calibrated judge, an OpenAI model, your own HTTP endpoint, a seeded rule, or you. The
+calibrated judge (Jev or Clef), OpenAI Decisions, your own HTTP endpoint, a seeded rule, or you. The
 agent only chooses among options it was already allowed to take. A decision never grants
 a permission, an approval, a runtime mode or a secret, and the answer reaches the agent as
 untrusted data.
@@ -11,23 +11,46 @@ without a flag.
 
 ## Resolvers and types
 
-| Type             | What the agent asks for                               | Jev | OpenAI | Custom HTTP | Rule | Human |
-| ---------------- | ----------------------------------------------------- | :-: | :----: | :---------: | :--: | :---: |
-| `single_choice`  | One option, optionally a free "other" answer          |  ✓  |   ✓    |      ✓      |  ✓   |   ✓   |
-| `multi_choice`   | Several options, with optional `min`/`max`            |  ✓  |   ✓    |      ✓      |  ✓   |   ✓   |
-| `boolean`        | Yes or no, each with its criteria                     |  ✓  |   ✓    |      ✓      |  ✓   |   ✓   |
-| `scale`          | A level from 1 to `levels` (2–11)                     |  ✓  |   ✓    |      ✓      |  –   |   ✓   |
-| `percent`        | A value from 0 to 100                                 |  ✓  |   ✓    |      ✓      |  –   |   ✓   |
-| `weighted_split` | Whole-number weights over the options, summing to 100 |  ✓  |   ✓    |      ✓      |  ✓   |   ✓   |
-| `ranking`        | Every option, in order                                |  ✓  |   ✓    |      ✓      |  ✓   |   ✓   |
-| `number`         | A value between `min` and `max`, snapped to `step`    |  ✓  |   ✓    |      ✓      |  ✓   |   ✓   |
-| `structured`     | JSON matching a small JSON Schema subset              |  –  |   ✓    |      ✓      |  –   |   ✓   |
+| Type             | What the agent asks for                               |   Jev / Clef   | OpenAI Decisions | OpenAI Responses | Custom HTTP | Rule | Human |
+| ---------------- | ----------------------------------------------------- | :------------: | :--------------: | :--------------: | :---------: | :--: | :---: |
+| `single_choice`  | One option, optionally a free "other" answer          |       ✓        |        ✓         |        ✓         |      ✓      |  ✓   |   ✓   |
+| `multi_choice`   | Several options, with optional `min`/`max`            |       ✓        |        ✓         |        ✓         |      ✓      |  ✓   |   ✓   |
+| `boolean`        | Yes or no, each with its criteria                     |       ✓        |        ✓         |        ✓         |      ✓      |  ✓   |   ✓   |
+| `scale`          | A level from 1 to `levels` (2–11)                     |       ✓        |   2–10 levels    |        ✓         |      ✓      |  –   |   ✓   |
+| `percent`        | A value from 0 to 100                                 |       ✓        |        ✓         |        ✓         |      ✓      |  –   |   ✓   |
+| `weighted_split` | Whole-number weights over the options, summing to 100 |       ✓        |        ✓         |        ✓         |      ✓      |  ✓   |   ✓   |
+| `ranking`        | Every option, in order                                |       ✓        |        ✓         |        ✓         |      ✓      |  ✓   |   ✓   |
+| `number`         | A value between `min` and `max`, snapped to `step`    | up to 32 steps |  up to 10 steps  |        ✓         |      ✓      |  ✓   |   ✓   |
+| `structured`     | JSON matching a small JSON Schema subset              |       –        |        –         |        ✓         |      ✓      |  –   |   ✓   |
 
-- **Jev** is TypeSafe's calibrated decision model. It runs on TypeSafe directly, or
-  through OpenRouter when the key starts with `sk-or-` or the provider is set to
-  OpenRouter. A split or ranking comes from Jev's option probabilities.
-- **OpenAI** uses the Responses API with a strict JSON Schema for the answer. You set
-  the model and the input and output prices per million tokens.
+A resolver that cannot answer a type is skipped for it (`unsupported_type` when you name
+it); nothing is faked.
+
+- **Jev** is TypeSafe's calibrated decision model (`POST /v1/systemone`). It runs on
+  TypeSafe directly, on Experiential Labs, or through OpenRouter when the key starts with
+  `sk-or-` or the provider is set to OpenRouter. A split or ranking comes from Jev's option
+  probabilities.
+- **Experiential Labs** is a provider of the Jev type. It serves the same System One
+  protocol at `https://api.experientiallabs.ai/v1/systemone`, with the model ids
+  `jev-latest` (default), `jev-1.14.0`, `jev-preview` and `clef`. Pick the provider
+  **Experiential Labs** and paste your Experiential key; it is not OpenAI chat
+  completions, and Jev and Clef are not chat models.
+- **Clef (Experiential Labs)** is the same Jev type with the Experiential provider and the
+  model `clef` prefilled: a 27B decision model that turns a state and typed questions into
+  probabilities in one pass (US$ 0.24 per million input tokens, output free). It uses the
+  same questions and strict decoding as Jev, so it supports the same types.
+- **OpenAI** has two APIs. New resolvers use **Decisions** (`POST /v1/decisions`, model
+  `gpt-6-luna`, the only one it serves): Synara sends the question and context as `input`
+  and typed `predicate`, `choice` and `score` questions, and reads real probabilities
+  back. A refusal is not an answer. It cannot return free JSON, so `structured` is not
+  offered, and a `scale` or `number` that needs more than 10 levels is
+  `unsupported_type`. Input costs US$ 0.10 per million tokens and output is not charged;
+  Settings prefills those prices. **Responses** (`POST /responses` with a strict JSON
+  Schema) is what resolvers saved before the Decisions API use; they keep working
+  unchanged and you can switch them in their edit form. It answers every type but
+  reports no probabilities. You set the model and the input and output prices per
+  million tokens. The optional base URL (https only) also accepts a service that speaks
+  the same API, for example `https://api.experientiallabs.ai/v1` for Decisions.
 - **Custom HTTP** posts each decision, signed, to your endpoint (see
   [Custom HTTP contract](#custom-http-contract)).
 - **Rule** is free and local: a seeded random pick. A fixed seed makes results
@@ -46,7 +69,7 @@ saved with a project list by an older version ignore it:
 - **Roles**: coordinators, workers and single threads. All three are on by default.
 - **Bound bots**: off by default. See [Bots](#bots).
 - **Monthly cap**: US$ per calendar month. It is required for a paid OpenAI resolver
-  and for every Custom HTTP resolver. Jev defaults to US$ 5 per month.
+  and for every Custom HTTP resolver. Jev and Clef default to US$ 5 per month.
 - **On**: turn a resolver off to keep it without letting agents use it.
 
 API keys go to this computer's secret store and are never shown again; the list shows
@@ -106,7 +129,7 @@ overdue requests and retries owed deliveries, including after a restart.
   resolver runs (`rate_limited`).
 - Monthly caps per resolver (`budget_exceeded` falls through to the next resolver).
 - Spend is computed from reported token usage and your configured prices; Jev uses
-  US$ 0.042 per million input tokens. Settings shows this month's spend and count per
+  the cost its provider reports, or US$ 0.042 per million input tokens (Clef: US$ 0.24). Settings shows this month's spend and count per
   resolver. Rule and Human cost nothing.
 
 ## Privacy

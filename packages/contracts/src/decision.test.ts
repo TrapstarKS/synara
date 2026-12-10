@@ -220,6 +220,36 @@ describe("decision contracts", () => {
     rejects(DecisionResolverConfig, { kind: "rule", seedMode: "fixed" });
   });
 
+  it("keeps resolvers saved before the Decisions API and the Experiential provider valid", () => {
+    // A resolver saved with the Responses API has no `api`; it must still decode.
+    accepts(DecisionResolverConfig, {
+      kind: "openai",
+      model: "gpt-5",
+      pricePerMInput: 1,
+      pricePerMOutput: 2,
+    });
+    for (const api of ["decisions", "responses"]) {
+      accepts(DecisionResolverConfig, {
+        kind: "openai",
+        api,
+        model: "gpt-6-luna",
+        pricePerMInput: 0.1,
+        pricePerMOutput: 0,
+      });
+    }
+    rejects(DecisionResolverConfig, {
+      kind: "openai",
+      api: "chat",
+      model: "gpt-6-luna",
+      pricePerMInput: 0.1,
+      pricePerMOutput: 0,
+    });
+    for (const via of ["typesafe", "openrouter", "experiential"]) {
+      accepts(DecisionResolverConfig, { kind: "jev", via, model: "clef" });
+    }
+    rejects(DecisionResolverConfig, { kind: "jev", via: "other", model: "clef" });
+  });
+
   it("ties result status to value and error", () => {
     const base = { decisionId: "d-1", resolvedBy: { kind: "rule", resolverId: "res-1" } };
     accepts(DecisionResult, {

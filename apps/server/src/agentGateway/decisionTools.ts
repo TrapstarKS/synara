@@ -8,7 +8,7 @@ import {
 import { Effect, Schema, SchemaIssue } from "effect";
 
 import { tokensCostNanoUsd } from "../decisions/adapters/http.ts";
-import { JEV_DEFAULT_PRICE_PER_M_INPUT } from "../decisions/adapters/jev.ts";
+import { jevFallbackPricePerMInput } from "../decisions/adapters/jev.ts";
 import { resolverSupportsType } from "../decisions/resolution.ts";
 import type {
   DecisionRepositoryShape,
@@ -60,7 +60,7 @@ export interface DecisionToolDependencies {
 export const approximateDecisionCostUsd = (config: DecisionResolverConfig): number | null => {
   switch (config.kind) {
     case "jev":
-      return tokensCostNanoUsd(TYPICAL_INPUT_TOKENS, JEV_DEFAULT_PRICE_PER_M_INPUT) / 1e9;
+      return tokensCostNanoUsd(TYPICAL_INPUT_TOKENS, jevFallbackPricePerMInput(config)) / 1e9;
     case "openai":
       return (
         (tokensCostNanoUsd(TYPICAL_INPUT_TOKENS, config.pricePerMInput) +
@@ -201,7 +201,9 @@ export const describeDecisionResolvers = (
       resolverId: resolver.resolverId,
       name: resolver.name,
       kind: resolver.kind,
-      types: DECISION_TYPES.filter((type) => resolverSupportsType(resolver.kind, type)),
+      types: DECISION_TYPES.filter((type) =>
+        resolverSupportsType(resolver.kind, type, resolver.config),
+      ),
       approxCostUsd: approximateDecisionCostUsd(resolver.config),
     })),
   });

@@ -6,6 +6,7 @@ import {
   type DecisionErrorCode,
   type DecisionId,
   type DecisionResolvedBy,
+  type DecisionResolverConfig,
   type DecisionResolverId,
   type DecisionResolverKind,
   type DecisionResult,
@@ -106,10 +107,17 @@ export type ApiResolverKind = Exclude<DecisionResolverKind, "human">;
 export type DecisionAdapters = Readonly<Record<ApiResolverKind, DecisionAdapter>>;
 
 /** Whether a resolver kind can answer a type at all (the adapter may still refuse). */
-export const resolverSupportsType = (kind: DecisionResolverKind, type: DecisionType): boolean => {
+export const resolverSupportsType = (
+  kind: DecisionResolverKind,
+  type: DecisionType,
+  config?: DecisionResolverConfig,
+): boolean => {
   switch (kind) {
     case "jev":
       return type !== "structured";
+    case "openai":
+      // The Decisions API answers predicate, choice and score only, never free JSON.
+      return !(config?.kind === "openai" && config.api === "decisions" && type === "structured");
     case "rule":
       return type !== "scale" && type !== "percent" && type !== "structured";
     default:
@@ -458,7 +466,8 @@ export const makeDecisionResolution = (options: DecisionResolutionOptions = {}) 
           ? granted.find((resolver) => resolver.kind === "human" && ownsCard(resolver))
           : undefined;
         const apis = granted.filter(
-          (resolver) => resolver.kind !== "human" && resolverSupportsType(resolver.kind, type),
+          (resolver) =>
+            resolver.kind !== "human" && resolverSupportsType(resolver.kind, type, resolver.config),
         );
         let primary: DecisionResolverRecord | undefined;
         if (input.resolverId !== undefined && input.resolverId !== "auto") {
@@ -469,7 +478,7 @@ export const makeDecisionResolution = (options: DecisionResolutionOptions = {}) 
               `Resolver ${input.resolverId} is not granted to you.`,
             );
           }
-          if (!resolverSupportsType(primary.kind, type)) {
+          if (!resolverSupportsType(primary.kind, type, primary.config)) {
             return yield* refuse(
               "unsupported_type",
               `Resolver ${primary.name} cannot answer a ${type} decision.`,

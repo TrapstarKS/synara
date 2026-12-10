@@ -22,6 +22,12 @@ import {
  * Jev decision resolver (TypeSafe's typed decision model, D-140/D-141).
  *
  * - TypeSafe direct: `POST {base}/systemone` (base `https://api.typesafe.ai/v1`).
+ * - Experiential Labs (`via: "experiential"`): `POST {base}/systemone` on
+ *   `https://api.experientiallabs.ai/v1`, the same body and answers, serving
+ *   `jev-latest` and `clef` (https://docs.experientiallabs.ai/reference/create-system-one-decision).
+ *   Its `usage.cost` is the US$ charged to the account. It is a gateway, so a
+ *   `429` can also mean no credit (`insufficient_quota`), which the adapter
+ *   reads from the short error code.
  * - OpenRouter Decisions: a `sk-or-` key (or `via: "openrouter"`) goes to
  *   `POST https://openrouter.ai/api/alpha/decisions` with generic attribution
  *   headers ("Synara"); nothing identifies the owner or the project.
@@ -37,11 +43,16 @@ import {
  */
 
 export const JEV_TYPESAFE_BASE_URL = "https://api.typesafe.ai/v1";
+export const JEV_EXPERIENTIAL_BASE_URL = "https://api.experientiallabs.ai/v1";
+export const JEV_EXPERIENTIAL_DEFAULT_MODEL = "jev-latest";
+export const CLEF_MODEL = "clef";
 export const JEV_OPENROUTER_URL = "https://openrouter.ai/api/alpha/decisions";
 export const JEV_OPENROUTER_DEFAULT_MODEL = "~typesafe/jev-latest";
 export const JEV_DEFAULT_TIMEOUT_MS = 4_000;
 /** US$ per million input tokens when the provider reports no cost (editable per call). */
 export const JEV_DEFAULT_PRICE_PER_M_INPUT = 0.042;
+/** Clef on Experiential Labs: US$ 0.24 per million input tokens, output free. */
+export const CLEF_PRICE_PER_M_INPUT = 0.24;
 export const JEV_MAX_RESPONSE_BYTES = 256 * 1024;
 export const JEV_INVALID_KEY_COOLDOWN_MS = 30 * 60_000;
 export const JEV_DOWN_COOLDOWN_MS = 60_000;
@@ -94,7 +105,7 @@ export interface ResolveWithJevInput {
   readonly timeoutMs?: number;
   readonly signal?: AbortSignal;
   readonly pricePerMInput?: number;
-  /** TypeSafe base URL override (tests, self-hosted Jev). */
+  /** Base URL override for the TypeSafe or Experiential endpoint (tests, self-hosted Jev). */
   readonly typesafeBaseUrl?: string;
   readonly now?: () => number;
 }
@@ -105,9 +116,14 @@ const fail = (code: DecisionErrorCode, reason: JevFailureReason, retryAfter?: nu
     : { ok: false, code, reason, retryAfterMs: retryAfter };
 
 export const usesOpenRouter = (config: JevConfig, key: string): boolean =>
-  config.via === "openrouter" || key.startsWith("sk-or-");
+  config.via === "openrouter" || (config.via === "typesafe" && key.startsWith("sk-or-"));
+
+/** The price used when a provider reports no cost: Clef is dearer than Jev. */
+export const jevFallbackPricePerMInput = (config: JevConfig): number =>
+  config.model === CLEF_MODEL ? CLEF_PRICE_PER_M_INPUT : JEV_DEFAULT_PRICE_PER_M_INPUT;
 
 const CREDIT_WORDS = /credit|insufficient|balance|payment|billing|quota/i;
+const NO_CREDIT_CODES = /insufficient_quota|promo_credits_now/;
 
 const costOf = (usage: unknown, pricePerMInput: number) => {
   const record = isRecord(usage) ? usage : {};
@@ -132,8 +148,8 @@ export const resolveWithJev = async ({
   fetch = globalThis.fetch as DecisionFetch,
   timeoutMs = JEV_DEFAULT_TIMEOUT_MS,
   signal,
-  pricePerMInput = JEV_DEFAULT_PRICE_PER_M_INPUT,
-  typesafeBaseUrl = JEV_TYPESAFE_BASE_URL,
+  pricePerMInput = jevFallbackPricePerMInput(config),
+  typesafeBaseUrl,
   now = Date.now,
 }: ResolveWithJevInput): Promise<JevOutcome> => {
   if (key === null || key.length === 0) return fail("resolver_down", "missing_key");
@@ -141,7 +157,10 @@ export const resolveWithJev = async ({
   if (!questions.ok) return fail(questions.code, "unsupported_type");
 
   const openRouter = usesOpenRouter(config, key);
-  const url = openRouter ? JEV_OPENROUTER_URL : `${typesafeBaseUrl.replace(/\/+$/, "")}/systemone`;
+  const base =
+    typesafeBaseUrl ??
+    (config.via === "experiential" ? JEV_EXPERIENTIAL_BASE_URL : JEV_TYPESAFE_BASE_URL);
+  const url = openRouter ? JEV_OPENROUTER_URL : `${base.replace(/\/+$/, "")}/systemone`;
   const model =
     openRouter && !config.model.includes("/") ? JEV_OPENROUTER_DEFAULT_MODEL : config.model;
   const body = JSON.stringify({
@@ -178,12 +197,16 @@ export const resolveWithJev = async ({
   if (!response.ok) {
     const status = response.status;
     let text = "";
-    if (status === 400 || status === 402 || status === 403) {
+    if (status === 400 || status === 402 || status === 403 || status === 429) {
       text = await readCappedText(response, 4_096).catch(() => "");
     } else {
       await response.body?.cancel().catch(() => undefined);
     }
-    if (status === 402 || CREDIT_WORDS.test(text)) return fail("resolver_down", "no_credit");
+    if (status === 402 || (status !== 429 && CREDIT_WORDS.test(text))) {
+      return fail("resolver_down", "no_credit");
+    }
+    // A gateway answers an empty balance with 429 too; only its short code tells (Experiential).
+    if (status === 429 && NO_CREDIT_CODES.test(text)) return fail("resolver_down", "no_credit");
     if (status === 401 || status === 403) return fail("resolver_down", "invalid_key");
     if (status === 429) return fail("rate_limited", "rate_limited", retryAfterMs(response, now()));
     return fail("resolver_down", "down");
