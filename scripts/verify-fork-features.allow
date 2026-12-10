@@ -1,0 +1,7 @@
+# Intentional fork losses accepted during an upstream merge, read by
+# scripts/verify-fork-features.sh. One per line, with the reason in a comment above:
+#   LOST_FILE path
+#   LOST_TEST path::title        (or LOST_TEST path for every title in the file)
+#   DROPPED_FORK_TEST path::title
+#   LOST_EXPORT path::name
+#   MISSING path
