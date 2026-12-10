@@ -33,6 +33,7 @@ import {
   WS_BOOTSTRAP_METHOD,
   WS_COMPATIBILITY_QUERY,
   WS_METHODS,
+  WS_PEER_ACTOR_HUMAN,
   WS_PROTOCOL_EPOCH,
   WS_PROTOCOL_MAX_REVISION,
   WS_PROTOCOL_MIN_REVISION,
@@ -385,7 +386,8 @@ const refuse = (response: HttpServerResponse.HttpServerResponse): PeerAdmission 
 /** Opens the companion link, mapping a refusal to the status the renderer sees. */
 const acquireBridgeLink = (url: string, secret: string) =>
   Effect.acquireRelease(
-    Effect.tryPromise(() => openPeerBridgeSocket(url, secret)),
+    // Every link here serves the owner's own window, so the remote sees a human (BOTN-D09).
+    Effect.tryPromise(() => openPeerBridgeSocket(url, secret, WS_PEER_ACTOR_HUMAN)),
     (socket) => Effect.sync(() => socket.terminate()),
   ).pipe(
     Effect.catch((failure) => {

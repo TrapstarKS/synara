@@ -55,6 +55,8 @@ import {
   superviseBridgeLink,
 } from "./lib/bridge.mjs";
 import {
+  attestedPeerActor,
+  WS_PEER_ACTOR_HEADER,
   WS_PEER_ROUTE_HEADER,
   WS_SESSION_SCOPE_HEADER,
   WS_SESSION_SCOPE_PEER,
@@ -397,6 +399,8 @@ function proxyHeaders(req, target) {
       )
       .join(";");
   delete headers.forwarded;
+  // Only a bridge hop attests a peer actor, rebuilding it from scratch (BOTN-D09).
+  delete headers[WS_PEER_ACTOR_HEADER];
   for (const key of Object.keys(headers))
     if (key.startsWith("x-forwarded-") || key.startsWith("tailscale-")) delete headers[key];
   return headers;
@@ -1273,6 +1277,8 @@ server.on("upgrade", async (req, socket, head) => {
           origin: new URL(targetConfig.origin).origin,
           [WS_SESSION_SCOPE_HEADER]: WS_SESSION_SCOPE_PEER,
           [WS_PEER_ROUTE_HEADER]: peerRoute,
+          // Only `human` or `agent` reach Synara; anything else is `agent` (BOTN-D09).
+          [WS_PEER_ACTOR_HEADER]: attestedPeerActor(req.headers[WS_PEER_ACTOR_HEADER]),
         }
       : proxyHeaders(req, targetConfig);
   }
@@ -1403,6 +1409,7 @@ async function openLocalBridge(req, socket, head, peerId) {
     return;
   }
   const bridgeToken = peer.bridgeToken;
+  const actor = attestedPeerActor(req.headers[WS_PEER_ACTOR_HEADER]);
   // Tailnet first; the hub only for an opted-in computer whose tailnet link failed (D4).
   // The hub relays only the feature socket, so a bootstrap link stays on the tailnet (DEV-51).
   const linkPath = bridgeLinkPath(req.url);
@@ -1426,13 +1433,15 @@ async function openLocalBridge(req, socket, head, peerId) {
     }
     targetUrl.protocol = targetUrl.protocol === "https:" ? "wss:" : "ws:";
     if (socket.destroyed) return;
-    // Built from scratch: nothing from the local client reaches the peer.
+    // Built from scratch: nothing from the local client reaches the peer but its re-checked actor.
     const attempt = new WebSocket(targetUrl, {
       headers: {
         host: origin.host,
         origin: origin.origin,
         cookie: `${bridgeCookieName}=${bridgeToken}`,
         [WS_PEER_ROUTE_HEADER]: route,
+        // The backend proved itself with the bridge secret, so its actor is carried on.
+        [WS_PEER_ACTOR_HEADER]: actor,
         ...(computer ? { [HUB_BRIDGE_TARGET_HEADER]: computer } : {}),
       },
       maxPayload: BRIDGE_MAX_PAYLOAD,

@@ -19,6 +19,7 @@ import {
   ORCHESTRATION_WS_METHODS,
   PEER_AGENT_TOOLS,
   ProviderKind,
+  WS_PEER_ACTOR_AGENT,
 } from "@synara/contracts";
 import { parseComputerInvocation } from "@synara/shared/computerInvocation";
 import { Effect, Schema } from "effect";
@@ -95,7 +96,10 @@ const revoked = () =>
     "This computer is no longer paired. Pair it again in Synara Settings.",
   );
 
-/** Bridge client over the companion: only the bridge secret header leaves this process. */
+/**
+ * Bridge client over the companion: only the bridge secret and the fixed `agent` actor
+ * leave this process, so the other computer never treats an agent tool as its owner.
+ */
 export function makePeerAgentBridge(target: PeerBridgeConnector): PeerAgentBridge {
   return {
     open: async (computerId) => {
@@ -104,7 +108,8 @@ export function makePeerAgentBridge(target: PeerBridgeConnector): PeerAgentBridg
       const peerId = await target.resolvePeerId(computerId);
       if (!peerId) throw revoked();
       try {
-        return await openPeerBridgeSocket(target.bridgeUrl(peerId), secret);
+        // An agent tool is never a human on the other computer (BOTN-D09).
+        return await openPeerBridgeSocket(target.bridgeUrl(peerId), secret, WS_PEER_ACTOR_AGENT);
       } catch (error) {
         // 404: no such peer or no bridge credential; 403: removed or re-paired mid-handshake.
         if (error instanceof PeerBridgeRefused && (error.status === 404 || error.status === 403))

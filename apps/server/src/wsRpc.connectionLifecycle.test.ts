@@ -23,6 +23,7 @@ import {
   type AuthSessionId,
   type ComputerEvent,
   type WsBootstrapNegotiateResult,
+  WS_PEER_ACTOR_HEADER,
   WS_SESSION_SCOPE_HEADER,
   WS_SESSION_SCOPE_PEER,
 } from "@synara/contracts";
@@ -57,7 +58,9 @@ import {
   WS_CONNECTION_SESSION_HEADER,
   WsConnectionSessions,
   type WsConnectionSessionsShape,
+  CurrentWsPeerActor,
   CurrentWsSessionRole,
+  provideWsConnectionSession,
   withoutWsConnectionSessionHeaders,
 } from "./wsConnectionSessions";
 import {
@@ -1546,10 +1549,11 @@ describe("websocketRpcRouteLayer connection lifecycle", () => {
       searchParams.set("token", token);
       return `${server.origin}/ws?${searchParams.toString()}`;
     };
-    const roleOf = async (socket: Promise<WebSocket>) => {
+    const sessionOf = async (socket: Promise<WebSocket>) => {
       await socket;
-      return server.connectionSessions.lookup(server.observedConnectionSessionKeys.at(-1))?.role;
+      return server.connectionSessions.lookup(server.observedConnectionSessionKeys.at(-1));
     };
+    const roleOf = async (socket: Promise<WebSocket>) => (await sessionOf(socket))?.role;
     try {
       // owner: the desktop token alone keeps the local owner role.
       expect(await roleOf(connect(localUrl("force-session-auth")))).toBe("owner");
@@ -1557,6 +1561,37 @@ describe("websocketRpcRouteLayer connection lifecycle", () => {
       expect(await roleOf(connect(localUrl("force-session-auth"), { headers: scope }))).toBe(
         "peer",
       );
+      // The companion's actor attestation is fixed on a peer session: only the exact
+      // `human` is a human, absent or forged is `agent` (BOTN-D09).
+      for (const [presented, expected] of [
+        [undefined, "agent"],
+        ["agent", "agent"],
+        ["human", "human"],
+        ["Human", "agent"],
+        ["owner", "agent"],
+      ] as const) {
+        const headers =
+          presented === undefined ? scope : { ...scope, [WS_PEER_ACTOR_HEADER]: presented };
+        const session = await sessionOf(connect(localUrl("force-session-auth"), { headers }));
+        expect(session?.role).toBe("peer");
+        expect(session?.peerActor).toBe(expected);
+        expect(
+          await Effect.runPromise(
+            provideWsConnectionSession(Effect.service(CurrentWsPeerActor), session),
+          ),
+        ).toBe(expected);
+      }
+      // An owner session never carries an actor, whatever it sends.
+      const ownerSession = await sessionOf(
+        connect(localUrl("force-session-auth"), { headers: { [WS_PEER_ACTOR_HEADER]: "human" } }),
+      );
+      expect(ownerSession?.role).toBe("owner");
+      expect(ownerSession?.peerActor).toBeUndefined();
+      expect(
+        await Effect.runPromise(
+          provideWsConnectionSession(Effect.service(CurrentWsPeerActor), ownerSession),
+        ),
+      ).toBe("agent");
       // Forged header without the desktop token neither elevates nor downgrades.
       await expect(connect(localUrl("wrong-token"), { headers: scope })).rejects.toMatchObject({
         statusCode: 401,

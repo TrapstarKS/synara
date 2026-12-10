@@ -18,6 +18,7 @@ import {
   canManageExternalMcp,
   createMindMemory,
   listHubProposalsAsOwner,
+  peerActorSession,
   peerRouteSession,
   resolveHubProposalAsOwner,
 } from "./wsRpc";
@@ -176,6 +177,17 @@ it("takes the peer route only on a downgraded peer connection with a well-formed
   assert.deepStrictEqual(peerRouteSession("peer", undefined), {});
   for (const bad of ["", "a/b", "x".repeat(129), "id?granted=1"])
     assert.deepStrictEqual(peerRouteSession("peer", bad), {}, bad);
+});
+
+it("attests a human peer only from the exact header on a downgraded peer connection", () => {
+  assert.deepStrictEqual(peerActorSession("peer", "human"), { peerActor: "human" });
+  assert.deepStrictEqual(peerActorSession("peer", "agent"), { peerActor: "agent" });
+  // Absent or forged is an agent, never a human (BOTN-D09).
+  for (const forged of [undefined, "", "Human", "human ", "owner", "human,human"])
+    assert.deepStrictEqual(peerActorSession("peer", forged), { peerActor: "agent" }, forged);
+  // Only a `peer` session carries an actor.
+  assert.deepStrictEqual(peerActorSession("owner", "human"), {});
+  assert.deepStrictEqual(peerActorSession("client", "human"), {});
 });
 
 it.effect("reserves provider account labels for owner sessions", () =>

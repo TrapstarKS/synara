@@ -1,5 +1,6 @@
 import type * as Http from "node:http";
 
+import { WS_PEER_ACTOR_HEADER } from "@synara/contracts";
 import { Effect } from "effect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type WebSocket, WebSocketServer } from "ws";
@@ -230,6 +231,8 @@ describe("makePeerAwareTools", () => {
     // Only the bridge secret header crosses: no authorization, cookie, origin or local token.
     const [headers] = companion.headers;
     expect(headers?.[MOBILE_BRIDGE_SECRET_HEADER]).toBe(BRIDGE_SECRET);
+    // An agent tool is never a human on the other computer (BOTN-D09).
+    expect(headers?.[WS_PEER_ACTOR_HEADER]).toBe("agent");
     expect(headers).not.toHaveProperty("authorization");
     expect(headers).not.toHaveProperty("cookie");
     expect(headers).not.toHaveProperty("origin");

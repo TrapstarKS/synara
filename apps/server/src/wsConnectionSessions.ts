@@ -9,6 +9,7 @@
 // admission middleware resolves it back into handler-scoped services. Logical
 // request headers are filtered before the RPC transport adds this trusted key.
 import { randomUUID } from "node:crypto";
+import { WS_PEER_ACTOR_AGENT, type WsPeerActor } from "@synara/contracts";
 import { CurrentDesktopUpdateAuthority } from "./desktopUpdateRpc";
 
 import { Effect, Layer, Scope, ServiceMap } from "effect";
@@ -30,12 +31,24 @@ export const CurrentWsSessionRole = ServiceMap.Reference<WsSessionRole>(
   { defaultValue: () => "client" },
 );
 
+/**
+ * Who drives a `peer` session, as the paired computer's desktop attested it on the
+ * bridge (BOTN-D09): its owner's window (`human`) or one of its agents (`agent`).
+ * Fixed for the connection at upgrade, never from a request; `agent` unless a `peer`
+ * session carried the exact `human` attestation. Meaningful only with role `peer`.
+ */
+export const CurrentWsPeerActor = ServiceMap.Reference<WsPeerActor>("synara/ws/CurrentPeerActor", {
+  defaultValue: () => WS_PEER_ACTOR_AGENT,
+});
+
 export interface WsConnectionSession {
   readonly role: WsSessionRole;
   readonly attachmentPrincipal: ManagedAttachmentPrincipal;
   readonly desktopUpdateAuthority?: string | undefined;
   /** Companion bridge session id behind a `peer` connection (UPD-04); set only with that role. */
   readonly peerId?: string | undefined;
+  /** Attested actor behind a `peer` connection (BOTN-D09); ignored on any other role. */
+  readonly peerActor?: WsPeerActor | undefined;
 }
 
 /**
@@ -161,6 +174,12 @@ export function provideWsConnectionSession<A, E, R>(
         Effect.provideService(CurrentWsSessionRole, session.role),
         Effect.provideService(CurrentManagedAttachmentPrincipal, session.attachmentPrincipal),
         Effect.provideService(CurrentDesktopUpdateAuthority, session.desktopUpdateAuthority),
+        Effect.provideService(
+          CurrentWsPeerActor,
+          session.role === "peer"
+            ? (session.peerActor ?? WS_PEER_ACTOR_AGENT)
+            : WS_PEER_ACTOR_AGENT,
+        ),
       )
     : effect;
 }

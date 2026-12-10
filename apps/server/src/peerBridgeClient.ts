@@ -5,12 +5,18 @@
 //          agent tools run on a paired computer (DEV-74).
 // Layer: server transport
 //
-// Only the bridge secret header leaves this process; the companion holds the
-// peer credential, so no peer or local credential crosses here.
+// Only the bridge secret and the attested actor (BOTN-D09) leave this process; the
+// companion holds the peer credential, so no peer or local credential crosses here.
+// The actor is fixed by the caller's code path, never read from a client frame: the
+// owner's renderer relay is `human`, an agent tool run on a paired computer `agent`.
 
 import * as FS from "node:fs/promises";
 
-import type { ExecutionEnvironmentDescriptor } from "@synara/contracts";
+import {
+  type ExecutionEnvironmentDescriptor,
+  WS_PEER_ACTOR_HEADER,
+  type WsPeerActor,
+} from "@synara/contracts";
 import { desktopFlavorFromBundleId } from "@synara/shared/betaFeatures";
 import {
   SYNARA_DESKTOP_BUNDLE_ID_ENV,
@@ -160,11 +166,15 @@ export class PeerBridgeRefused extends Error {
  * Opens the companion link: before the renderer is upgraded (so refusals stay HTTP),
  * and for agent tools run on a paired computer (DEV-74).
  */
-export function openPeerBridgeSocket(url: string, secret: string): Promise<WebSocket> {
+export function openPeerBridgeSocket(
+  url: string,
+  secret: string,
+  actor: WsPeerActor,
+): Promise<WebSocket> {
   return new Promise((resolve, reject) => {
     // Built from scratch: no Origin (the companion refuses one) and nothing from the renderer.
     const target = new WebSocket(url, {
-      headers: { [MOBILE_BRIDGE_SECRET_HEADER]: secret },
+      headers: { [MOBILE_BRIDGE_SECRET_HEADER]: secret, [WS_PEER_ACTOR_HEADER]: actor },
       maxPayload: PEER_BRIDGE_MAX_PAYLOAD,
       handshakeTimeout: BRIDGE_HANDSHAKE_TIMEOUT_MS,
       perMessageDeflate: false,

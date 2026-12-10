@@ -282,6 +282,8 @@ test(
     const forwarded = upgradeHeaders.at(-1);
     assert.equal(forwarded["x-synara-session-scope"], "peer");
     assert.equal(forwarded["x-synara-peer-route"], "hub");
+    // No attestation is an agent, never a human (BOTN-D09).
+    assert.equal(forwarded["x-synara-peer-actor"], "agent");
     assert.equal(forwarded.origin, `http://127.0.0.1:${upstream.address().port}`);
     assert.equal(forwarded.cookie, undefined);
     assert.equal(forwarded["x-forwarded-for"], undefined);
@@ -292,6 +294,22 @@ test(
     bridged.send("bridge");
     assert.equal(String((await bridgedEcho)[0]), "bridge");
     bridged.terminate();
+    // The actor is rebuilt from scratch: only the exact `human` crosses, a forged value is `agent`.
+    for (const [presented, expected] of [
+      ["human", "human"],
+      ["agent", "agent"],
+      ["owner", "agent"],
+      ["Human", "agent"],
+    ]) {
+      const attested = await bridgeSocket({
+        ...route,
+        Cookie: bridgeCookieValue,
+        "x-synara-peer-actor": presented,
+      });
+      assert.equal(typeof attested, "object");
+      assert.equal(upgradeHeaders.at(-1)["x-synara-peer-actor"], expected, presented);
+      attested.terminate();
+    }
     // bridge credential cannot open /ws: replayed as the phone cookie, it is
     // refused on /ws*, alerts and proxied HTTP instead of acting as an owner.
     const bridgeAsPhone = `synara-mobile=${bridgeCookieValue.slice("synara-bridge=".length)}`;
@@ -1258,6 +1276,8 @@ test(
     assert.equal(forwarded.host, new URL(peerOrigin).host);
     assert.equal(forwarded["x-synara-bridge-secret"], undefined);
     assert.equal(forwarded["x-synara-session-scope"], undefined);
+    // A backend link without an attestation reaches the peer as an agent (BOTN-D09).
+    assert.equal(forwarded["x-synara-peer-actor"], "agent");
     const echo = once(bridged.ws, "message");
     bridged.ws.send(Buffer.from([1, 2, 3]), { binary: true });
     const [data, binary] = await echo;
@@ -1275,6 +1295,20 @@ test(
     for (let i = 0; peerClosed.length === peerSawClose && i < 200; i++)
       await new Promise((r) => setTimeout(r, 10));
     assert.equal(peerClosed.at(-1), 1000);
+    // The backend's attested actor is carried on, re-checked: only the exact `human` survives.
+    for (const [presented, expected] of [
+      ["human", "human"],
+      ["agent", "agent"],
+      ["owner", "agent"],
+    ]) {
+      const attested = await open("/mobile/bridge/peer-1/ws", {
+        ...withSecret,
+        "x-synara-peer-actor": presented,
+      });
+      await attested.firstMessage;
+      assert.equal(peerUpgrades.at(-1)["x-synara-peer-actor"], expected, presented);
+      attested.ws.terminate();
+    }
     // The feature link carries only the compatibility query on; the bootstrap link none (DEV-51).
     const negotiated = await open(
       "/mobile/bridge/peer-1/ws?x-synara-client-build=0.0.0&x-synara-server-instance=fixture&token=forged",

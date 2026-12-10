@@ -14,6 +14,7 @@ import {
   AuthSessionId,
   WS_BOOTSTRAP_METHOD,
   WS_METHODS,
+  WS_PEER_ACTOR_HEADER,
   WS_TURN_DISPATCH_SETTLEMENT_CAPABILITY,
 } from "@synara/contracts";
 import { Effect, Exit, Layer, Scope } from "effect";
@@ -444,6 +445,8 @@ describe("peer bridge relay", () => {
     expect(upgrade?.headers.origin).toBeUndefined();
     expect(upgrade?.headers.cookie).toBeUndefined();
     expect(upgrade?.headers.authorization).toBeUndefined();
+    // The owner's window relay attests a human on the other computer (BOTN-D09).
+    expect(upgrade?.headers[WS_PEER_ACTOR_HEADER]).toBe("human");
     expect(upgrade?.url).toBe("/mobile/bridge/peer-1/ws");
     const link = bridge.links[0]!;
     // The identity probe went first and was answered before the renderer was upgraded.

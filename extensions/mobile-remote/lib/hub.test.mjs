@@ -178,7 +178,22 @@ test("hub bridge forwards only the bridge credential to the fixed route", () => 
     origin: "https://mac.example.test",
     cookie: `synara-bridge=${"b".repeat(43)}`,
     "x-synara-peer-route": "hub",
+    "x-synara-peer-actor": "agent",
   });
+  // Only the exact `human` attestation crosses the hub; anything else is `agent` (BOTN-D09).
+  for (const [presented, expected] of [
+    ["human", "human"],
+    ["owner", "agent"],
+    ["HUMAN", "agent"],
+  ])
+    assert.equal(
+      hubBridgeRequest(
+        targets,
+        request("/mobile/peer/ws", { "x-synara-peer-actor": presented }),
+        "b".repeat(43),
+      ).headers["x-synara-peer-actor"],
+      expected,
+    );
   for (const path of ["/mcp/external", "/api/auth/pairing-token", "/ws", "/mobile/peer/ws/x"])
     assert.throws(() => hubBridgeRequest(targets, request(path), "b".repeat(43)), {
       status: 404,
@@ -364,6 +379,8 @@ test(
     assert.equal(forwarded.headers["x-synara-peer-route"], "hub");
     assert.equal(forwarded.headers["x-synara-peer-target"], undefined);
     assert.equal(forwarded.headers["x-synara-session-scope"], undefined);
+    // The hub rebuilds the actor too: absent stays `agent` (BOTN-D09).
+    assert.equal(forwarded.headers["x-synara-peer-actor"], "agent");
     const echo = once(ws, "message");
     ws.send(Buffer.from([7, 8]), { binary: true });
     assert.deepEqual([...(await echo)[0]], [7, 8]);

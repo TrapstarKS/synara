@@ -127,9 +127,13 @@ import {
   type HostedBotsReadInput,
   type HostedBotsReadResult,
   type HostedWorkspaceOverview,
+  WS_PEER_ACTOR_AGENT,
+  WS_PEER_ACTOR_HEADER,
+  WS_PEER_ACTOR_HUMAN,
   WS_PEER_ROUTE_HEADER,
   WS_SESSION_SCOPE_HEADER,
   WS_SESSION_SCOPE_PEER,
+  type WsPeerActor,
 } from "@synara/contracts";
 import { clamp } from "effect/Number";
 import {
@@ -5012,6 +5016,21 @@ export function peerRouteSession(
 }
 
 /**
+ * The actor header the companion attested on a `peer` connection (BOTN-D09). Like the
+ * route header it counts only once the desktop token downgraded the connection, and
+ * only the exact `human` value is a human: absent or forged is `agent`.
+ */
+export function peerActorSession(
+  role: WsSessionRole,
+  actorHeader: string | undefined,
+): { readonly peerActor?: WsPeerActor } {
+  if (role !== "peer") return {};
+  return {
+    peerActor: actorHeader === WS_PEER_ACTOR_HUMAN ? WS_PEER_ACTOR_HUMAN : WS_PEER_ACTOR_AGENT,
+  };
+}
+
+/**
  * Role of an unauthenticated local connection. Only the desktop's private
  * token can downgrade it to `peer`; the scope header alone has no effect.
  */
@@ -5123,6 +5142,7 @@ export function makeWebsocketRpcRouteLayer<R>(
               role,
               attachmentPrincipal: LOCAL_LOOPBACK_ATTACHMENT_PRINCIPAL,
               ...peerRouteSession(role, request.headers[WS_PEER_ROUTE_HEADER]),
+              ...peerActorSession(role, request.headers[WS_PEER_ACTOR_HEADER]),
             });
           }
 

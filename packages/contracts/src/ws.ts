@@ -581,6 +581,16 @@ export const WS_SESSION_SCOPE_HEADER = "x-synara-session-scope";
 export const WS_SESSION_SCOPE_PEER = "peer";
 /** Header naming the peer route the bridge forwarded the request through. */
 export const WS_PEER_ROUTE_HEADER = "x-synara-peer-route";
+/**
+ * Header attesting who drives a `peer` session (BOTN-D09): the owner's own window
+ * relay (`human`) or an agent tool run on the other computer (`agent`). Only the
+ * desktop backend sets it, each companion hop rebuilds it from scratch, and the
+ * receiving server reads it only on a `peer` session; any other value is `agent`.
+ */
+export const WS_PEER_ACTOR_HEADER = "x-synara-peer-actor";
+export const WS_PEER_ACTOR_HUMAN = "human";
+export const WS_PEER_ACTOR_AGENT = "agent";
+export type WsPeerActor = typeof WS_PEER_ACTOR_HUMAN | typeof WS_PEER_ACTOR_AGENT;
 
 // ── WebSocket RPC Method Names ───────────────────────────────────────
 

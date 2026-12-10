@@ -1,6 +1,6 @@
 import http from "node:http";
 import { isIP } from "node:net";
-import { WS_PEER_ROUTE_HEADER } from "./peer-scope.mjs";
+import { attestedPeerActor, WS_PEER_ACTOR_HEADER, WS_PEER_ROUTE_HEADER } from "./peer-scope.mjs";
 import { bridgeCookieName } from "./peers.mjs";
 
 export function readHubOptions(env = process.env) {
@@ -148,7 +148,8 @@ const notFound = () => Object.assign(new Error("Not found"), { status: 404 });
 /**
  * Hub side of the bridge: the fixed `/mobile/peer/ws` of a mapped computer, never the
  * requested path or query, so admin and `/mcp/external` stay out of reach. Headers are
- * built from scratch: only the bridge credential crosses, never a phone or host cookie.
+ * built from scratch: only the bridge credential and the re-checked actor (`human` or
+ * `agent`, BOTN-D09) cross, never a phone or host cookie.
  */
 export function hubBridgeRequest(targets, request, bridgeToken) {
   const route = hubPeerRoute(request.url, request.method, {
@@ -171,6 +172,7 @@ export function hubBridgeRequest(targets, request, bridgeToken) {
       origin: identity.origin,
       cookie: `${bridgeCookieName}=${bridgeToken}`,
       [WS_PEER_ROUTE_HEADER]: HUB_BRIDGE_ROUTE,
+      [WS_PEER_ACTOR_HEADER]: attestedPeerActor(request.headers[WS_PEER_ACTOR_HEADER]),
     },
   };
 }
