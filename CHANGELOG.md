@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [1.0.56] — 2026-12-10
+
+- **Update button with paired computers**: on a Mac paired with other computers, the rail's update button installs the downloaded update again. The local window now has owner authority for the update inventory, and when the fleet plan has nothing else to update the dialog closes and runs the local install. While it is still checking, the dialog reads "Checking more…" instead of "Nothing to update".
+- **Wait card and the docked side panel**: the "Waiting for thread results" card keeps the same right inset as the transcript and composer, so it no longer runs under a docked Environment, Project or Library card.
+- **Decision resolvers in any project**: Settings > Decisions no longer has a Projects picker. Resolvers match by role, bots and state in every project; saved project lists are ignored and cleared on save. See [Decisions](docs/decisions.md).
+
 ## [1.0.55] — 2026-12-10
 
 - **Upstream Synara through 1.8.1**: merged from 1.7.0 with every fork feature kept. Upstream adds Mates/SynMate, Inbox chat recaps, SSH hosts, Synara Design and chat handoff between paired computers, and retires the Synara Beta app. Its migrations 147–151 run as fork ids 187–191; 185 and 186 stay reserved.
