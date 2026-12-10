@@ -43,6 +43,7 @@ import { CopyTextButton } from "../ui/copyTextButton";
 import { Input } from "../ui/input";
 import { Switch } from "../ui/switch";
 import { toastManager } from "../ui/toast";
+import { DevicesBotsSection } from "./DevicesBotsSection";
 import { PeerStatusText } from "./DevicesComputerHeader";
 import { DevicesThreadsSection, type DevicesThreadOpenTarget } from "./DevicesThreadsSection";
 import {
@@ -422,6 +423,7 @@ export function DevicesPage({
                 ))}
               </SettingsSection>
             ) : null}
+            <DevicesBotsSection />
             <DevicesThreadsSection
               onOpenThread={onOpenThread}
               removingPeerId={removingPeerId}

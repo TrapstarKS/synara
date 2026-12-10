@@ -33,6 +33,8 @@ const backend = vi.hoisted(() => ({
 }));
 
 vi.mock("~/nativeApi", () => ({
+  readNativeApi: () => undefined,
+  readNativeApiServerCapability: () => false,
   ensureNativeApi: () => ({
     dialogs: { confirm: async () => backend.confirm },
     peers: {
@@ -191,6 +193,7 @@ describe("DevicesPage", () => {
     await expect.element(page.getByText("This computer")).toBeVisible();
     await expect.element(page.getByText("Studio desktop")).toBeVisible();
     await expect.element(page.getByText(/Offline · Hub · Windows · Seen/)).toBeVisible();
+    await expect.element(page.getByRole("heading", { name: "Bots", exact: true })).toBeVisible();
     await vi.waitFor(() =>
       expect(useEnvironmentRegistry.getState().peers.map((peer) => peer.peerId)).toEqual([
         "peer-1",
@@ -368,7 +371,11 @@ describe("DevicesPage", () => {
   it("offers the hub fallback switch, off by default, only with a configured hub", async () => {
     await mount();
     await expect.element(page.getByText("Studio desktop")).toBeVisible();
-    expect(page.getByRole("switch").elements()).toHaveLength(0);
+    expect(
+      page
+        .getByRole("switch", { name: "Reach Studio desktop through the hub if the tailnet fails" })
+        .elements(),
+    ).toHaveLength(0);
     await mounted?.unmount();
 
     backend.hubBridgeAvailable = true;

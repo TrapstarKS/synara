@@ -31,6 +31,11 @@ it("exposes only preference and bounded navigation/notification callbacks", asyn
   });
   await bridge.synaraConnection!.disconnect();
   expect(ipc.invoke).toHaveBeenCalledWith(IPC.hostedWorkspace.synaraConnection.disconnect);
+  await bridge.bots!.list();
+  expect(ipc.invoke).toHaveBeenCalledWith(IPC.hostedWorkspace.bots.list);
+  const move = { agentId: "agent", machineId: "machine" };
+  await bridge.bots!.move(move);
+  expect(ipc.invoke).toHaveBeenCalledWith(IPC.hostedWorkspace.bots.move, move);
   await bridge.runner.getState();
   expect(ipc.invoke).toHaveBeenCalledWith(IPC.hostedWorkspace.runner.getState);
   const configuration = {
