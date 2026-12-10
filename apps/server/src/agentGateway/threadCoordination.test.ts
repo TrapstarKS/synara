@@ -98,6 +98,35 @@ layer("thread coordination views", (it) => {
     }),
   );
 
+  it.effect("shows a re-delegated thread once and keeps overlapping waits to one live card", () =>
+    Effect.gen(function* () {
+      const h = yield* harness("dedupe-view");
+      const pin = (messageId: string) => ({
+        pin: { threadId: h.child, runId: null, messageId },
+        result: null,
+      });
+      // Three follow-ups to the same worker landed in one wait as separate pins.
+      yield* h.sql`UPDATE agent_gateway_waits SET targets_json = ${JSON.stringify([
+        pin("dedupe-view:request"),
+        pin("dedupe-view:follow-up-1"),
+        pin("dedupe-view:follow-up-2"),
+      ])} WHERE wait_id = ${h.waitId}`;
+      // An older, already frozen continuation still lists the same thread as unfinished.
+      yield* h.sql`INSERT INTO agent_gateway_waits
+        (wait_id, caller_thread_id, caller_turn_id, request_json, targets_json, registered_sequence,
+          created_at, state, dispatch_json)
+        VALUES ('dedupe-view:resume', ${h.caller}, 'dedupe-view:older-turn', '{"threadIds":[]}',
+          ${JSON.stringify([pin("dedupe-view:old-request"), pin("dedupe-view:old-follow-up")])}, 0,
+          '2026-10-01T09:00:00.000Z', 'dispatching', '{"message":{"messageId":"dedupe-view:wake"}}')`;
+      const view = yield* h.service.list({ threadId: h.caller });
+      expect(view.waits.map((wait) => [wait.waitId, wait.targets.length])).toEqual([[h.waitId, 1]]);
+      expect(view.waits[0]!.targets[0]).toMatchObject({
+        threadId: h.child,
+        messageId: "dedupe-view:follow-up-2",
+      });
+    }),
+  );
+
   it.effect("keeps internal answer waits private and allows only the exact caller to cancel", () =>
     Effect.gen(function* () {
       const h = yield* harness("scoped-view");

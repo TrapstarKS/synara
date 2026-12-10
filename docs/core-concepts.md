@@ -824,7 +824,11 @@ happens. A wait that runs past its 30-minute deadline only tells the agent once;
 stopped. Synara resumes one thread on its own at most 3 times per hour (updates about the
 threads it created have a separate limit of 30 per hour), and never two levels down a delegation
 chain. [Waiting on other threads](./hubs.md#waiting-on-other-threads) has the full
-list.
+list. A wait card lists each thread once: a follow-up, re-delegation or requeue to a thread
+already in the wait replaces its older, unfinished pin, and a thread still unfinished shows only
+on the card that is still waiting for it. A collapsed wait card stays collapsed when you leave
+the thread and come back or reload; the choice is remembered per thread and wait, and forgotten
+once the wait settles.
 
 ## Decisions
 

@@ -7,6 +7,7 @@ import { ThreadCoordinationPanelContent } from "./ThreadCoordinationPanel";
 import { ENVIRONMENT_DOCKED_CONTENT_INSET_PX } from "./environment/EnvironmentPanel";
 import { SidePanelOverlay } from "./SidePanelOverlay";
 import { useAsyncUserInputDraftStore } from "./asyncUserInputDraftStore";
+import { useWaitCardCollapsedStore } from "../../waitCardCollapsedStore";
 
 const threadId = ThreadId.makeUnsafe("coordinator-ui");
 const childId = ThreadId.makeUnsafe("executor-ui");
@@ -57,7 +58,10 @@ const data: ThreadCoordinationListResult = {
 };
 
 describe("ThreadCoordinationPanel", () => {
-  afterEach(() => useAsyncUserInputDraftStore.setState({ drafts: {}, inFlight: new Set() }));
+  afterEach(() => {
+    useAsyncUserInputDraftStore.setState({ drafts: {}, inFlight: new Set() });
+    useWaitCardCollapsedStore.setState(useWaitCardCollapsedStore.getInitialState(), true);
+  });
 
   it("shows exact task progress, opens the selected thread and prevents duplicate cancellation", async () => {
     let accept!: () => void;
@@ -92,6 +96,76 @@ describe("ThreadCoordinationPanel", () => {
     await expect
       .element(screen.getByRole("button", { name: "Cancel wait", exact: true }))
       .toBeEnabled();
+  });
+
+  it("keeps a collapsed wait card collapsed after leaving the thread, and forgets settled waits", async () => {
+    const props = {
+      data: { ...data, questions: [] },
+      onOpenThread: vi.fn(),
+      onCancel: vi.fn(),
+      onAnswer: vi.fn(),
+    };
+    const first = await render(<ThreadCoordinationPanelContent {...props} threadId={threadId} />);
+    await expect.element(first.getByText("Run focused tests")).toBeVisible();
+    await first.getByText("1/2 finished").click();
+    await expect.element(first.getByText("Run focused tests")).not.toBeInTheDocument();
+    await first.unmount();
+
+    // Coming back to the thread restores the collapsed card instead of expanding it.
+    const again = await render(<ThreadCoordinationPanelContent {...props} threadId={threadId} />);
+    await expect.element(again.getByText("1/2 finished")).toBeVisible();
+    await expect.element(again.getByText("Run focused tests")).not.toBeInTheDocument();
+    expect(useWaitCardCollapsedStore.getState().collapsedWaitIdsByThreadId).toEqual({
+      [threadId]: ["wait-ui"],
+    });
+
+    // Another thread's wait with the same id is unaffected, and expanding is remembered too.
+    await again.getByText("1/2 finished").click();
+    await expect.element(again.getByText("Run focused tests")).toBeVisible();
+    expect(useWaitCardCollapsedStore.getState().collapsedWaitIdsByThreadId).toEqual({});
+
+    // Once the wait settles, its remembered state is dropped.
+    await again.getByText("1/2 finished").click();
+    await again.rerender(
+      <ThreadCoordinationPanelContent
+        {...props}
+        data={{ ...props.data, waits: [] }}
+        threadId={threadId}
+      />,
+    );
+    await vi.waitFor(() =>
+      expect(useWaitCardCollapsedStore.getState().collapsedWaitIdsByThreadId).toEqual({}),
+    );
+  });
+
+  it("shows a re-delegated thread once with a count of distinct threads", async () => {
+    const [first, done] = data.waits[0]!.targets;
+    const screen = await render(
+      <ThreadCoordinationPanelContent
+        data={{
+          ...data,
+          questions: [],
+          waits: [
+            {
+              ...data.waits[0]!,
+              targets: [
+                { ...first!, state: "pending", messageId: "m1" as never },
+                { ...first!, state: "running", messageId: "m2" as never },
+                { ...first!, state: "queued", messageId: "m3" as never },
+                done!,
+              ],
+            },
+          ],
+        }}
+        threadId={threadId}
+        onOpenThread={vi.fn()}
+        onCancel={vi.fn()}
+        onAnswer={vi.fn()}
+      />,
+    );
+    await expect.element(screen.getByText("1/2 finished")).toBeVisible();
+    await expect.element(screen.getByRole("button", { name: /^Open thread: / })).toHaveLength(2);
+    await expect.element(screen.getByText("Queued", { exact: true })).toBeVisible();
   });
 
   it("shows a waited-on child blocked on approval in the wait header and its row", async () => {

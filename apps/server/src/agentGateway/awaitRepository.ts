@@ -73,11 +73,57 @@ const PinnedWaitTarget = Schema.Struct({
   result: Schema.NullOr(SynaraWaitedThreadResult),
   deliveredInline: Schema.optionalKey(Schema.Literal(true)),
 });
+/**
+ * A follow-up, re-delegation or requeue to a thread already in a wait adds a newer pin for
+ * it. Superseded pins stay stored until the next delivery sweep compacts them, so a stored
+ * row may briefly hold more pins than the 20 distinct threads a wait can track.
+ */
+export const STORED_WAIT_TARGETS_LIMIT = SYNARA_GATEWAY_MAX_THREADS_PER_OPERATION * 3;
 const PinnedWaitTargets = Schema.Array(PinnedWaitTarget).check(
-  Schema.isMaxLength(SYNARA_GATEWAY_MAX_THREADS_PER_OPERATION),
+  Schema.isMaxLength(STORED_WAIT_TARGETS_LIMIT),
 );
-const decodePinnedTargets = Schema.decodeUnknownEffect(PinnedWaitTargets);
+const decodePinnedTargets = Schema.decodeUnknownEffect(
+  Schema.Array(PinnedWaitTarget).check(
+    Schema.isMaxLength(SYNARA_GATEWAY_MAX_THREADS_PER_OPERATION),
+  ),
+);
 const decodeStoredTargets = Schema.decodeUnknownEffect(Schema.fromJsonString(PinnedWaitTargets));
+
+/**
+ * A wait tracks a thread once: its newest pin. An older pin of the same thread that has no
+ * outcome yet was overtaken by a follow-up, re-delegation or requeue and can never be what
+ * the caller still needs, so it no longer counts. Pins that already hold an outcome stay,
+ * because that outcome is still owed to the caller.
+ */
+export const dropSupersededWaitTargets = <
+  T extends { readonly pin: { readonly threadId: string }; readonly result: unknown },
+>(
+  targets: ReadonlyArray<T>,
+): T[] => {
+  const newest = new Map<string, number>();
+  targets.forEach((target, index) => newest.set(target.pin.threadId, index));
+  return targets.filter(
+    (target, index) => target.result !== null || newest.get(target.pin.threadId) === index,
+  );
+};
+
+/**
+ * What one resume reports: a thread once, with its newest outcome (else its newest pin),
+ * in the order the threads were first awaited.
+ */
+export const collapseWaitTargetsForResume = <
+  T extends { readonly pin: { readonly threadId: string }; readonly result: unknown },
+>(
+  targets: ReadonlyArray<T>,
+): T[] => {
+  const chosen = new Map<string, T>();
+  for (const target of targets) {
+    const current = chosen.get(target.pin.threadId);
+    if (!current || target.result !== null || current.result === null)
+      chosen.set(target.pin.threadId, target);
+  }
+  return [...chosen.values()];
+};
 /** Wait rows store the canonical request; "any" waits resume on the first finished target. */
 export const awaitUntilAny = (requestJson: string): boolean => {
   try {
@@ -224,7 +270,10 @@ export const makeAwaitRepository = Effect.gen(function* () {
           keys.add(pinKey(target.pin));
           targets.push(target);
         }
-        if (targets.length > SYNARA_GATEWAY_MAX_THREADS_PER_OPERATION) {
+        if (
+          targets.length > STORED_WAIT_TARGETS_LIMIT ||
+          dropSupersededWaitTargets(targets).length > SYNARA_GATEWAY_MAX_THREADS_PER_OPERATION
+        ) {
           return yield* Effect.fail(
             new GatewayToolError(
               "creation_limit_exceeded",
@@ -269,7 +318,10 @@ export const makeAwaitRepository = Effect.gen(function* () {
           keys.add(key);
           targets.push(target);
         }
-        if (targets.length > SYNARA_GATEWAY_MAX_THREADS_PER_OPERATION) {
+        if (
+          targets.length > STORED_WAIT_TARGETS_LIMIT ||
+          dropSupersededWaitTargets(targets).length > SYNARA_GATEWAY_MAX_THREADS_PER_OPERATION
+        ) {
           return yield* Effect.fail(
             new GatewayToolError(
               "creation_limit_exceeded",
@@ -365,7 +417,7 @@ export const makeAwaitRepository = Effect.gen(function* () {
         const row = yield* getByScope(input.callerThreadId, input.callerTurnId);
         if (!row) return false;
         const targets = yield* decodeStoredTargets(row.targetsJson);
-        const index = targets.findIndex((target) => target.pin.threadId === input.threadId);
+        const index = targets.findLastIndex((target) => target.pin.threadId === input.threadId);
         if (index < 0) return false;
         if (targets[index]!.deliveredInline) return true;
         if (row.state !== "waiting" || row.dispatchJson !== null) return false;

@@ -6,7 +6,9 @@ import {
   type ThreadCoordinationWait,
 } from "@synara/contracts";
 import { useQueryClient } from "@tanstack/react-query";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+
+import { dedupeCoordinationWaits } from "@synara/shared/coordinationWaits";
 
 import { ensureNativeApi } from "../../nativeApi";
 import { cn } from "../../lib/utils";
@@ -22,6 +24,7 @@ import {
   threadCoordinationQueryKey,
   useThreadCoordination,
 } from "../../lib/threadCoordinationQuery";
+import { selectWaitCardCollapsed, useWaitCardCollapsedStore } from "../../waitCardCollapsedStore";
 import { ProviderIcon } from "../ProviderIcon";
 import { Button } from "../ui/button";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
@@ -39,6 +42,8 @@ function WaitCard({
   onCancel: (waitId: string) => Promise<void>;
   disabled: boolean;
 }) {
+  const collapsed = useWaitCardCollapsedStore(selectWaitCardCollapsed(wait.threadId, wait.waitId));
+  const setCollapsed = useWaitCardCollapsedStore((state) => state.setWaitCardCollapsed);
   const [cancelling, setCancelling] = useState(false);
   const inFlight = useRef(false);
   const [error, setError] = useState<string | null>(null);
@@ -59,7 +64,8 @@ function WaitCard({
   const blocked = coordinationBlockedTarget(wait) !== null;
   return (
     <Collapsible
-      defaultOpen
+      open={!collapsed}
+      onOpenChange={(open) => setCollapsed(wait.threadId, wait.waitId, !open)}
       className={cn(
         "rounded-xl border",
         blocked ? "border-amber-500/30 bg-amber-500/5" : "border-border bg-muted/20",
@@ -242,7 +248,17 @@ export function ThreadCoordinationPanelContent({
    */
   contentInsetRightPx?: number | undefined;
 }) {
-  const waits = data.waits.filter((wait) => wait.threadId === threadId);
+  const threadWaits = data.waits.filter((wait) => wait.threadId === threadId);
+  // Re-delegations to one thread and overlapping waits show as one card per thread's work.
+  const waits = dedupeCoordinationWaits(threadWaits);
+  const pruneWaitCards = useWaitCardCollapsedStore((state) => state.pruneWaitCards);
+  const liveWaitIds = threadWaits.map((wait) => wait.waitId).join("\u0000");
+  // Settled or removed waits drop their remembered collapsed state; only a complete, fresh
+  // list may decide that.
+  useEffect(() => {
+    if (stale || data.hasMore) return;
+    pruneWaitCards(threadId, liveWaitIds === "" ? [] : liveWaitIds.split("\u0000"));
+  }, [data.hasMore, liveWaitIds, pruneWaitCards, stale, threadId]);
   const questions = data.questions.filter(
     (question) =>
       question.coordinatorThreadId === threadId &&

@@ -49,7 +49,7 @@ import {
 import { makeCompletionRepository } from "./completionRepository.ts";
 import { makeNoticeRepository } from "./noticeRepository.ts";
 import { ORCHESTRA_RESULT_BUDGET_BYTES, UNTRUSTED_CHILD_OUTPUT_HEADER } from "./orchestraResult.ts";
-import { WAIT_TARGET_RESTART_CUT_ERROR } from "./pinnedThreadResult.ts";
+import { STALE_RESULT_GRACE_MS, WAIT_TARGET_RESTART_CUT_ERROR } from "./pinnedThreadResult.ts";
 import type { ToolContext } from "./toolRuntime.ts";
 
 const now = "2026-09-30T22:00:00.000Z";
@@ -357,6 +357,79 @@ layer("await and continue", (it) => {
       expect(text).toContain(`Child ${h.children[0]}`);
       expect(text).toContain("child zero done");
       expect(text).toContain("is still running.");
+      yield* h.service.deliverPending();
+      expect(h.starts()).toHaveLength(1);
+    }),
+  );
+
+  it.effect("a follow-up to a worker replaces its stuck older pin and the wait resolves once", () =>
+    Effect.gen(function* () {
+      const h = yield* harness("followup-supersede", 2);
+      const [worker, other] = h.children as [ThreadId, ThreadId];
+      // The worker's first delegation is an older run that never reaches an outcome.
+      const stuck = TurnId.makeUnsafe("followup-supersede:stuck-run");
+      yield* h.sql`INSERT INTO projection_turns
+        (thread_id, turn_id, pending_message_id, state, requested_at, started_at, checkpoint_files_json)
+        VALUES (${worker}, ${stuck}, 'followup-supersede:first', 'running', ${now}, ${now}, '[]')`;
+      expect(
+        (yield* h.service.tool.handler(
+          { threadIds: [worker, other], runIds: [stuck, null] },
+          h.context,
+        )).isError,
+      ).not.toBe(true);
+      const row = (yield* h.repository.getByScope(h.caller, h.context.callerTurnId!))!;
+      // The follow-up pins the worker's current run in the same wait (what an auto-arm or a
+      // second awaited send does), so the wait now holds two pins for one thread.
+      yield* h.repository.registerPinned({
+        callerThreadId: h.caller,
+        callerTurnId: row.callerTurnId,
+        registeredSequence: row.registeredSequence,
+        createdAt: row.createdAt,
+        pins: [{ threadId: worker, runId: `${worker}:run`, messageId: `${worker}:request` }],
+      });
+      yield* h.finish(h.caller, "waiting");
+      yield* h.finish(worker, "follow-up answer");
+      yield* h.finish(other, "other answer");
+      yield* h.service.deliverPending();
+      expect(h.starts()).toHaveLength(1);
+      const text = h.starts()[0]!.message.text;
+      expect(text).toContain("follow-up answer");
+      expect(text.split("follow-up answer").length - 1).toBe(1);
+      expect(text).not.toContain("is still running");
+      yield* h.service.deliverPending();
+      expect(h.starts()).toHaveLength(1);
+      expect((yield* h.repository.getById(row.waitId))?.state).toBe("dispatched");
+    }),
+  );
+
+  it.effect("a thread's superseded pins never wake an until=any wait by themselves", () =>
+    Effect.gen(function* () {
+      const h = yield* harness("followup-any", 2);
+      const [worker] = h.children as [ThreadId, ThreadId];
+      expect((yield* h.register({ until: "any" })).isError).not.toBe(true);
+      const row = (yield* h.repository.getByScope(h.caller, h.context.callerTurnId!))!;
+      const stuck = TurnId.makeUnsafe("followup-any:stuck-run");
+      yield* h.sql`INSERT INTO projection_turns
+        (thread_id, turn_id, pending_message_id, state, requested_at, started_at, checkpoint_files_json)
+        VALUES (${worker}, ${stuck}, 'followup-any:first', 'running', ${now}, ${now}, '[]')`;
+      // Replace the worker's stored pin with an older stuck one, then add the current pin after it.
+      const targets = JSON.parse(row.targetsJson) as Array<{ pin: { runId: string | null } }>;
+      targets[0]!.pin.runId = stuck;
+      yield* h.repository.saveTargets(row.waitId, row.targetsJson, JSON.stringify(targets));
+      yield* h.repository.registerPinned({
+        callerThreadId: h.caller,
+        callerTurnId: row.callerTurnId,
+        registeredSequence: row.registeredSequence,
+        createdAt: row.createdAt,
+        pins: [{ threadId: worker, runId: `${worker}:run`, messageId: `${worker}:request` }],
+      });
+      yield* h.finish(h.caller, "waiting");
+      yield* h.service.deliverPending();
+      const saved = JSON.parse((yield* h.repository.getById(row.waitId))!.targetsJson) as unknown[];
+      // The stuck pin was compacted away; only the live pins remain, one per thread.
+      expect(saved).toHaveLength(2);
+      expect(h.starts()).toHaveLength(0);
+      yield* h.finish(worker, "done");
       yield* h.service.deliverPending();
       expect(h.starts()).toHaveLength(1);
     }),
@@ -1418,8 +1491,34 @@ layer("await and continue", (it) => {
       return runId;
     });
 
+  it.effect("a restart continuation that never starts stops holding the wait", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse(now));
+      const h = yield* harness("restart-lost");
+      const child = h.children[0]!;
+      yield* h.register();
+      yield* h.finish(h.caller, "waiting");
+      yield* cutByRestart(h, child);
+      yield* h.sql`INSERT INTO orchestration_events
+        (event_id, aggregate_kind, stream_id, stream_version, event_type, occurred_at, command_id, actor_kind, payload_json, metadata_json)
+        VALUES ('restart-lost-continue', 'thread', ${child}, 2, 'thread.goal-continuation-requested', ${now},
+          ${`restart-continuation:boot-1:${child}`}, 'server',
+          ${JSON.stringify({ threadId: child, sourceTurnId: `${child}:run`, trigger: "manual-resume" })}, '{}')`;
+      yield* h.service.deliverPending();
+      expect(h.starts()).toHaveLength(0);
+      // The continuation never produced a turn: after the grace period the wait reports the cut run.
+      yield* TestClock.setTime(Date.parse(now) + STALE_RESULT_GRACE_MS + 1_000);
+      yield* h.service.deliverPending();
+      expect(h.starts()).toHaveLength(1);
+      expect(h.starts()[0]!.message.text).toContain("interrupted");
+    }),
+  );
+
   it.effect("a wait spanning a restart resumes once", () =>
     Effect.gen(function* () {
+      // The clock is shared by the tests of this layer; a continuation that never started only
+      // counts as lost once the run ended long ago, so this test pins "now" to its fixture time.
+      yield* TestClock.setTime(Date.parse(now));
       const h = yield* harness("restart-span");
       const child = h.children[0]!;
       yield* h.register();

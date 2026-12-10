@@ -1,6 +1,6 @@
 import { ThreadId, TurnId, type SynaraWaitedThreadResult } from "@synara/contracts";
 import { TURN_RESUME_MESSAGE_ID_PREFIX } from "@synara/shared/turnResume";
-import { Effect, Option, Schema } from "effect";
+import { Clock, Effect, Option, Schema } from "effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
 import { isRestartContinuationHeld } from "../orchestration/restartContinuationHolds.ts";
@@ -24,6 +24,15 @@ export const AWAITED_QUEUED_TASK_CANCELLED =
   "Awaited queued task was cancelled or removed before provider start.";
 export const AWAITED_TASK_CANCELLED_BEFORE_START =
   "Awaited task was cancelled before provider start.";
+export const AWAITED_MESSAGE_SUPERSEDED =
+  "Awaited message never started a run of its own; the thread moved on to a later request.";
+
+/**
+ * How long a run that already ended may wait for Synara's own bookkeeping (streaming flags,
+ * the provider completion record, a continuation that never started) before the wait
+ * reports what the thread's transcript holds instead of waiting on it forever.
+ */
+export const STALE_RESULT_GRACE_MS = 5 * 60_000;
 
 export interface PinnedThreadTarget {
   readonly threadId: string;
@@ -234,6 +243,40 @@ export const makePinnedThreadResultReader = (
           ? live
           : undefined;
       });
+    const endedLongAgo = (turn: { completedAt: string | null; requestedAt: string }) =>
+      Effect.gen(function* () {
+        const endedMs = Date.parse(turn.completedAt ?? turn.requestedAt);
+        return (
+          Number.isFinite(endedMs) &&
+          (yield* Clock.currentTimeMillis) - endedMs > STALE_RESULT_GRACE_MS
+        );
+      });
+    // A queued message that was merged or dropped never opens a turn of its own. Once the
+    // thread has started later work and nothing still holds the message in its queue, no
+    // run is coming for it.
+    const messageSuperseded = (threadId: ThreadId, messageId: string) =>
+      Effect.gen(function* () {
+        const message = (yield* sql<{ createdAt: string }>`
+          SELECT created_at AS "createdAt" FROM projection_thread_messages
+          WHERE thread_id = ${threadId} AND message_id = ${messageId} AND role = 'user'
+        `)[0];
+        if (!message) return false;
+        const createdMs = Date.parse(message.createdAt);
+        if (
+          !Number.isFinite(createdMs) ||
+          (yield* Clock.currentTimeMillis) - createdMs <= STALE_RESULT_GRACE_MS
+        )
+          return false;
+        const held = (yield* sql<{ count: number }>`
+          SELECT count(*) AS count FROM queued_turn_promotions
+          WHERE thread_id = ${threadId} AND message_id = ${messageId}
+            AND state IN ('queued', 'promoting')
+        `)[0]?.count;
+        if (held !== 0) return false;
+        return (yield* dependencies.projectionTurns.listByThreadId({ threadId })).some(
+          (entry) => entry.turnId !== null && entry.requestedAt > message.createdAt,
+        );
+      });
     const read = (
       pin: PinnedThreadTarget,
       hops: number,
@@ -322,6 +365,9 @@ export const makePinnedThreadResultReader = (
           if (queued && (queued.cancelled === 1 || queued.removed === 1 || queued.stopped === 1)) {
             return result("interrupted", null, AWAITED_QUEUED_TASK_CANCELLED);
           }
+          if (pin.messageId !== null && (yield* messageSuperseded(threadId, pin.messageId))) {
+            return result("interrupted", null, AWAITED_MESSAGE_SUPERSEDED);
+          }
           if (!(yield* dependencies.repository.isOutputSettled(threadId))) return null;
           const failure =
             pin.messageId !== null
@@ -384,7 +430,8 @@ export const makePinnedThreadResultReader = (
               return yield* read({ threadId, runId: next.turnId, messageId }, hops + 1);
             }
             // Requested but not started yet; once the thread moves on without it, deliver.
-            if (child.latestTurn?.turnId === turn.turnId) return null;
+            if (child.latestTurn?.turnId === turn.turnId && !(yield* endedLongAgo(turn)))
+              return null;
           }
           restartCut =
             (yield* sql<{ cut: number }>`
@@ -417,7 +464,8 @@ export const makePinnedThreadResultReader = (
         if (
           state === "completed" &&
           terminal?.state !== "completed" &&
-          !(yield* dependencies.repository.hasCompletedRun(threadId, turn.turnId))
+          !(yield* dependencies.repository.hasCompletedRun(threadId, turn.turnId)) &&
+          !(yield* endedLongAgo(turn))
         ) {
           return null;
         }
@@ -454,7 +502,10 @@ export const makePinnedThreadResultReader = (
         const messages = detail.messages.filter(
           (message) => message.role === "assistant" && message.turnId === turn.turnId,
         );
-        if (messages.some((message) => message.streaming)) return null;
+        // A flag still marking an ended run's message as streaming must not hold the wait for
+        // good: after the grace period the transcript's final assistant message is the result.
+        const staleRun = yield* endedLongAgo(turn);
+        if (messages.some((message) => message.streaming) && !staleRun) return null;
         const storedRow = (yield* sql`
           SELECT message.text, message.text_json AS "encodedText",
             ${selectPinnedMessageTextChunks(sql, "message")},
@@ -472,7 +523,7 @@ export const makePinnedThreadResultReader = (
         const stored = storedRow
           ? yield* Schema.decodeUnknownEffect(PersistedAssistantResult)(storedRow)
           : null;
-        if (stored?.hasStreaming === 1) return null;
+        if (stored?.hasStreaming === 1 && !staleRun) return null;
         const error =
           state === "error"
             ? (terminal?.error ??

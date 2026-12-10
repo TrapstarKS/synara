@@ -180,26 +180,28 @@ it.layer(SqlitePersistenceMemory)("automatic pinned wait registration", (it) => 
     }),
   );
   it.effect(
-    "retains distinct queued messages and enforces the aggregate limit before mutation",
+    "counts superseded pins of one thread once and enforces the distinct-thread limit before mutation",
     () =>
       Effect.gen(function* () {
         const repository = yield* makeAwaitRepository;
         const input = request("append-bound", []);
-        const pins = Array.from({ length: 20 }, (_, index) =>
+        // Many queued messages to one worker are one tracked thread, not twenty.
+        const samePins = Array.from({ length: 20 }, (_, index) =>
           pin("same-child", `message-${index}`),
         );
-        const first = yield* repository.registerPinned({ ...input, pins });
-        expect(targets(first).map((target) => target.pin.messageId)).toEqual(
-          pins.map((pin) => pin.messageId),
-        );
-        expect((yield* repository.registerPinned({ ...input, pins: [pins[0]!] })).waitId).toBe(
+        const first = yield* repository.registerPinned({ ...input, pins: samePins });
+        expect((yield* repository.registerPinned({ ...input, pins: [samePins[0]!] })).waitId).toBe(
           first.waitId,
         );
+        const distinct = Array.from({ length: 19 }, (_, index) => pin(`child-${index}`));
+        const full = yield* repository.registerPinned({ ...input, pins: distinct });
+        expect(full.waitId).toBe(first.waitId);
+        const before = yield* repository.getById(first.waitId);
         const error = yield* repository
           .registerPinned({ ...input, pins: [pin("twenty-first")] })
           .pipe(Effect.flip);
         expect(error).toMatchObject({ code: "creation_limit_exceeded" });
-        expect(yield* repository.getById(first.waitId)).toEqual(first);
+        expect(yield* repository.getById(first.waitId)).toEqual(before);
       }),
   );
   it.effect("rejects appended transitive and self cycles without changing saved targets", () =>

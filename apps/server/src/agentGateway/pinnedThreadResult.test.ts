@@ -44,7 +44,12 @@ import {
 } from "../persistence/Services/ProviderRuntimeEvents.ts";
 import { QueuedTurnPromotionRepository } from "../persistence/Services/QueuedTurnPromotions.ts";
 import { makeCompletionRepository } from "./completionRepository.ts";
-import { makePinnedThreadResultReader, makeThreadTargetPinner } from "./pinnedThreadResult.ts";
+import {
+  AWAITED_MESSAGE_SUPERSEDED,
+  makePinnedThreadResultReader,
+  makeThreadTargetPinner,
+  STALE_RESULT_GRACE_MS,
+} from "./pinnedThreadResult.ts";
 
 const now = "2026-09-30T20:00:00.000Z";
 const later = "2026-09-30T20:01:00.000Z";
@@ -548,6 +553,69 @@ layer("pinned thread results", (it) => {
       }),
     );
   }
+
+  it.effect(
+    "reports an ended run whose completion record never arrived after the grace period",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* makeHarness("result-stale-record");
+        yield* h.setTurn("stale-record-run", "completed");
+        h.setMessages("stale-record-run", "final answer");
+        const pin = yield* h.pin({ threadId: h.threadId });
+        yield* TestClock.setTime(Date.parse(later) + STALE_RESULT_GRACE_MS - 1_000);
+        expect(yield* h.read(pin)).toBeNull();
+        yield* TestClock.setTime(Date.parse(later) + STALE_RESULT_GRACE_MS + 1_000);
+        expect(yield* h.read(pin)).toMatchObject({
+          state: "completed",
+          terminal: true,
+          runId: "stale-record-run",
+          summary: "final answer",
+        });
+      }),
+  );
+
+  it.effect("reports an ended run whose message still looks streaming after the grace period", () =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness("result-stale-streaming");
+      yield* h.setTurn("stale-streaming-run", "completed");
+      yield* h.native("stale-streaming-run");
+      yield* h.ack;
+      h.setMessages("stale-streaming-run", "last assistant text", true);
+      const pin = yield* h.pin({ threadId: h.threadId });
+      yield* TestClock.setTime(Date.parse(later) + 1_000);
+      expect(yield* h.read(pin)).toBeNull();
+      yield* TestClock.setTime(Date.parse(later) + STALE_RESULT_GRACE_MS + 1_000);
+      expect(yield* h.read(pin)).toMatchObject({
+        state: "completed",
+        runId: "stale-streaming-run",
+        summary: "last assistant text",
+      });
+    }),
+  );
+
+  it.effect("settles a message that never opened a run once the thread moved on", () =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness("result-superseded-message");
+      yield* h.sql`
+        INSERT INTO projection_thread_messages (
+          thread_id, message_id, turn_id, role, text, is_streaming, source, sequence,
+          starts_new_turn, created_at, updated_at
+        ) VALUES (${h.threadId}, 'merged-message', NULL, 'user', 'follow-up', 0, 'native', 1,
+          1, ${now}, ${now})
+      `;
+      const pin = { threadId: h.threadId, runId: null, messageId: "merged-message" };
+      yield* h.append("thread.turn-start-requested", { messageId: "merged-message" }, now);
+      yield* TestClock.setTime(Date.parse(now) + STALE_RESULT_GRACE_MS * 2);
+      // Nothing started after the message: its run may still be coming.
+      expect(yield* h.read(pin)).toBeNull();
+      yield* h.setTurn("later-run", "running", "later-message", later);
+      expect(yield* h.read(pin)).toMatchObject({
+        state: "interrupted",
+        terminal: true,
+        error: AWAITED_MESSAGE_SUPERSEDED,
+      });
+    }),
+  );
 
   for (const goalDuringRun of [false, true]) {
     it.effect(

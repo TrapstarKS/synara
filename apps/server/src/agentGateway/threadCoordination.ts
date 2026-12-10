@@ -13,6 +13,7 @@ import {
   type ThreadCoordinationTarget,
   type ThreadCoordinationWait,
 } from "@synara/contracts";
+import { dedupeCoordinationWaits } from "@synara/shared/coordinationWaits";
 import { Effect, Schema } from "effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 
@@ -121,60 +122,64 @@ export const makeThreadCoordination = (input: {
           turns.map((turn) => [`${turn.threadId}\u0000${turn.messageId}`, turn]),
         );
         return {
-          waits: waits.map(({ row, targets }) => ({
-            waitId: row.waitId,
-            threadId: row.threadId,
-            createdAt: row.createdAt,
-            state: row.state,
-            cancellable: true,
-            targets: targets.map(({ pin, result }): ThreadCoordinationTarget => {
-              const shell = shellById.get(pin.threadId);
-              const turn =
-                pin.runId !== null
-                  ? turnByRun.get(`${pin.threadId}\u0000${pin.runId}`)
-                  : turnByMessage.get(`${pin.threadId}\u0000${pin.messageId}`);
-              const runId = result?.runId ?? turn?.runId ?? pin.runId;
-              const currentRun = runId !== null && runId === shell?.latestTurn?.turnId;
-              const question = questions.some(
-                (entry) =>
-                  entry.coordinatorThreadId === row.threadId &&
-                  entry.executorThreadId === pin.threadId &&
-                  entry.state !== "answered" &&
-                  entry.state !== "cancelled",
-              );
-              const state: ThreadCoordinationTarget["state"] = question
-                ? "question"
-                : result?.terminal
-                  ? result.state === "completed"
-                    ? "completed"
-                    : result.state === "error"
-                      ? "error"
-                      : "interrupted"
-                  : !shell
-                    ? "unavailable"
-                    : currentRun && shell.hasPendingApprovals
-                      ? "approval"
-                      : currentRun && (shell.hasPendingUserInput || shell.hasPendingAsyncUserInput)
-                        ? "input"
-                        : turn?.state === "running"
-                          ? "running"
-                          : turn?.state === "error"
-                            ? "error"
-                            : turn?.state === "interrupted"
-                              ? "interrupted"
-                              : runId === null && shell.session?.activeTurnId
-                                ? "queued"
-                                : "pending";
-              return {
-                threadId: pin.threadId,
-                title: shell?.title ?? "Unavailable thread",
-                provider: shell?.modelSelection.provider ?? null,
-                runId: runId === null ? null : TurnId.makeUnsafe(runId),
-                messageId: pin.messageId === null ? null : MessageId.makeUnsafe(pin.messageId),
-                state,
-              };
-            }),
-          })),
+          // Each thread once per card, and an unfinished thread only on the card still waiting for it.
+          waits: dedupeCoordinationWaits(
+            waits.map(({ row, targets }) => ({
+              waitId: row.waitId,
+              threadId: row.threadId,
+              createdAt: row.createdAt,
+              state: row.state,
+              cancellable: true,
+              targets: targets.map(({ pin, result }): ThreadCoordinationTarget => {
+                const shell = shellById.get(pin.threadId);
+                const turn =
+                  pin.runId !== null
+                    ? turnByRun.get(`${pin.threadId}\u0000${pin.runId}`)
+                    : turnByMessage.get(`${pin.threadId}\u0000${pin.messageId}`);
+                const runId = result?.runId ?? turn?.runId ?? pin.runId;
+                const currentRun = runId !== null && runId === shell?.latestTurn?.turnId;
+                const question = questions.some(
+                  (entry) =>
+                    entry.coordinatorThreadId === row.threadId &&
+                    entry.executorThreadId === pin.threadId &&
+                    entry.state !== "answered" &&
+                    entry.state !== "cancelled",
+                );
+                const state: ThreadCoordinationTarget["state"] = question
+                  ? "question"
+                  : result?.terminal
+                    ? result.state === "completed"
+                      ? "completed"
+                      : result.state === "error"
+                        ? "error"
+                        : "interrupted"
+                    : !shell
+                      ? "unavailable"
+                      : currentRun && shell.hasPendingApprovals
+                        ? "approval"
+                        : currentRun &&
+                            (shell.hasPendingUserInput || shell.hasPendingAsyncUserInput)
+                          ? "input"
+                          : turn?.state === "running"
+                            ? "running"
+                            : turn?.state === "error"
+                              ? "error"
+                              : turn?.state === "interrupted"
+                                ? "interrupted"
+                                : runId === null && shell.session?.activeTurnId
+                                  ? "queued"
+                                  : "pending";
+                return {
+                  threadId: pin.threadId,
+                  title: shell?.title ?? "Unavailable thread",
+                  provider: shell?.modelSelection.provider ?? null,
+                  runId: runId === null ? null : TurnId.makeUnsafe(runId),
+                  messageId: pin.messageId === null ? null : MessageId.makeUnsafe(pin.messageId),
+                  state,
+                };
+              }),
+            })),
+          ),
           questions: [...questions],
           hasMore: rows.length > MAX_VISIBLE_WAITS || questions.length >= 200,
         };

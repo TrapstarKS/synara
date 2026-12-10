@@ -4,7 +4,11 @@ import { expect } from "vitest";
 
 import { SqlitePersistenceMemory } from "../persistence/Layers/Sqlite.ts";
 import migration from "../persistence/Migrations/118_GatewayWaits.ts";
-import { makeAwaitRepository } from "./awaitRepository.ts";
+import {
+  collapseWaitTargetsForResume,
+  dropSupersededWaitTargets,
+  makeAwaitRepository,
+} from "./awaitRepository.ts";
 
 const now = "2026-09-30T22:00:00.000Z";
 const wait = (caller: string, targets: string[], turn = `${caller}-turn`) => ({
@@ -47,6 +51,67 @@ it.layer(SqlitePersistenceMemory)("durable thread waits", (it) => {
       expect(yield* restarted.getById(request.waitId)).toEqual(rows[0]);
     }),
   );
+
+  it.effect("tracks each thread once however many follow-ups pinned it", () =>
+    Effect.gen(function* () {
+      const repository = yield* makeAwaitRepository;
+      const scope = {
+        callerThreadId: "follow-caller",
+        callerTurnId: "follow-turn",
+        registeredSequence: 1,
+        createdAt: now,
+      };
+      const threads = Array.from({ length: 20 }, (_, index) => `follow-child-${index}`);
+      for (const round of [1, 2, 3]) {
+        yield* repository.registerPinned({
+          ...scope,
+          pins: threads.map((threadId) => ({
+            threadId,
+            runId: null,
+            messageId: `${threadId}:message-${round}`,
+          })),
+        });
+      }
+      const row = (yield* repository.getByScope(scope.callerThreadId, scope.callerTurnId))!;
+      const stored = JSON.parse(row.targetsJson) as Array<{
+        pin: { threadId: string; messageId: string };
+        result: null;
+      }>;
+      expect(stored).toHaveLength(60);
+      const live = dropSupersededWaitTargets(stored);
+      expect(live).toHaveLength(20);
+      expect(new Set(live.map((target) => target.pin.threadId)).size).toBe(20);
+      expect(live.every((target) => target.pin.messageId.endsWith("message-3"))).toBe(true);
+      // A 21st distinct thread is still refused.
+      const refused = yield* repository
+        .registerPinned({
+          ...scope,
+          pins: [{ threadId: "follow-child-extra", runId: null, messageId: "extra" }],
+        })
+        .pipe(Effect.flip);
+      expect(refused.message).toContain("at most 20");
+    }),
+  );
+
+  it("keeps outcomes owed to the caller and reports a thread once on resume", () => {
+    const result = (state: string) => ({ state }) as never;
+    const targets = [
+      { pin: { threadId: "a", runId: "r1", messageId: null }, result: result("completed") },
+      { pin: { threadId: "a", runId: "r2", messageId: null }, result: null },
+      { pin: { threadId: "b", runId: "r3", messageId: null }, result: null },
+      { pin: { threadId: "b", runId: "r4", messageId: null }, result: null },
+    ];
+    expect(dropSupersededWaitTargets(targets).map((target) => target.pin.runId)).toEqual([
+      "r1",
+      "r2",
+      "r4",
+    ]);
+    expect(
+      collapseWaitTargetsForResume(dropSupersededWaitTargets(targets)).map(
+        (target) => target.pin.runId,
+      ),
+    ).toEqual(["r1", "r4"]);
+  });
 
   it.effect("rejects direct and transitive cycles atomically", () =>
     Effect.gen(function* () {

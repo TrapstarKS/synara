@@ -24,6 +24,8 @@ import {
   awaitIsAuto,
   awaitIsImplicit,
   awaitUntilAny,
+  collapseWaitTargetsForResume,
+  dropSupersededWaitTargets,
   makeAwaitRepository,
   type GatewayWaitRow,
 } from "./awaitRepository.ts";
@@ -858,7 +860,9 @@ export const makeAwaitThreads = (input: {
           return;
         }
         if (row.state === "waiting") {
-          const targets = yield* decodeTargets(row.targetsJson);
+          // A follow-up, re-delegation or requeue supersedes the thread's older unfinished pins:
+          // they are dropped here, so a pin that can no longer finish never holds the wait open.
+          const targets = dropSupersededWaitTargets(yield* decodeTargets(row.targetsJson));
           // Pending exact runs share one state read; terminal results keep every settlement check.
           const unresolvedRuns = targets.flatMap((target) =>
             target.result === null && target.pin.runId !== null
@@ -919,9 +923,9 @@ export const makeAwaitThreads = (input: {
           if (!current || current.state !== "waiting") return;
           row = current;
           // ORQ-24: results already returned inline to the caller never resume it again.
-          const savedTargets = (yield* decodeTargets(row.targetsJson)).filter(
-            (target) => !target.deliveredInline,
-          );
+          const savedTargets = dropSupersededWaitTargets(
+            yield* decodeTargets(row.targetsJson),
+          ).filter((target) => !target.deliveredInline);
           const untilAny = awaitUntilAny(row.requestJson);
           if (savedTargets.length === 0) {
             if (check.status !== "ready") return;
@@ -945,9 +949,11 @@ export const makeAwaitThreads = (input: {
           });
           if (!budget.allowed) return;
           const auto = awaitIsAuto(row.requestJson);
+          // One line per thread in the resume, even when follow-ups gave it several pins.
+          const resumeTargets = collapseWaitTargetsForResume(savedTargets);
           // ORQ-27: Orchestra workers report a typed end state and Synara's reason.
           const workerOutcomes = new Map<string, OrchestraWorkerOutcome>();
-          for (const target of savedTargets) {
+          for (const target of resumeTargets) {
             if (!target.result) continue;
             const child = Option.getOrNull(
               yield* input.snapshotQuery.getThreadShellById(target.result.threadId),
@@ -971,7 +977,7 @@ export const makeAwaitThreads = (input: {
             ? [USER_WROTE_AFTER_WAIT]
             : [];
           const workers = new Map<string, OrchestraWorkerShell>();
-          for (const target of savedTargets) {
+          for (const target of resumeTargets) {
             const shell = Option.getOrNull(
               yield* input.snapshotQuery.getThreadShellById(target.pin.threadId),
             );
@@ -990,7 +996,7 @@ export const makeAwaitThreads = (input: {
                 ...workerNotes,
                 ...userWroteAfter,
                 ...renderWaitResults(
-                  savedTargets,
+                  resumeTargets,
                   (threadId) => titles.get(threadId) ?? null,
                   workers,
                   workerOutcomes,
@@ -1015,7 +1021,7 @@ export const makeAwaitThreads = (input: {
                     : []),
                   ...workerNotes,
                   ...userWroteAfter,
-                  ...renderWaitResults(savedTargets, () => null, workers, workerOutcomes),
+                  ...renderWaitResults(resumeTargets, () => null, workers, workerOutcomes),
                   "Continue the existing user-authorized task. Report each outcome in at most five sentences, including failures and missing work. Name any decision the user must make. Do not start replacement work for a failed thread unless the task requires it, and do not repeat this wait merely because a target failed.",
                 ].join("\n\n"),
               attachments: [],
@@ -1342,7 +1348,7 @@ export const makeAwaitThreads = (input: {
             sources,
             (source) =>
               Effect.gen(function* () {
-                const pins = (yield* decodeTargets(source.targetsJson))
+                const pins = dropSupersededWaitTargets(yield* decodeTargets(source.targetsJson))
                   .filter((target) => target.result === null)
                   .map((target) => target.pin);
                 if (pins.length === 0) return;
