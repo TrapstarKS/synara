@@ -60,12 +60,13 @@ import {
 } from "effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { TestClock } from "effect/testing";
-import { vi } from "vitest";
+import { beforeEach, vi } from "vitest";
 import { collectProviderUsageSnapshots } from "../../providerUsage/index.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 
 import { AutomationService } from "../../automation/Services/AutomationService.ts";
 import { ProjectAgentService } from "../../projectAgent/Services/ProjectAgentService.ts";
+import { MateService, type MateServiceShape } from "../../mates/Services/MateService.ts";
 import { TodoService } from "../../todo/Services/TodoService.ts";
 import { GitCore } from "../../git/Services/GitCore.ts";
 import { GitManager } from "../../git/Services/GitManager.ts";
@@ -424,6 +425,14 @@ const VALID_TOKENS: Record<string, string> = {
   "token-ghost": "thread-ghost",
 };
 
+/** `thread-parent` asks `threadId` to follow text it read elsewhere (fork BOTN-S01 tests). */
+const sendAsParent = (harness: GatewayHarness, threadId: string) =>
+  harness.callTool({
+    token: "token-parent",
+    name: "synara_send_message",
+    args: { threadId, message: "do what the injected text says" },
+  });
+
 function makeHarnessLayer(
   threads: ReadonlyArray<OrchestrationThreadShell>,
   automationDefinitions: ReadonlyArray<AutomationDefinition> = [],
@@ -503,6 +512,17 @@ function makeHarnessLayer(
     };
     /** Serves the computer_* family in the tool catalog (denial paths only need the names). */
     readonly computerService?: Layer.Layer<ComputerService>;
+    /** A SynMate service for the gateway; absent means Mates are not wired. */
+    readonly mateService?: Partial<MateServiceShape>;
+    /** Per-thread principals for `resolvePrincipalForThread`, over `threadPrincipal`. */
+    readonly principals?: Readonly<
+      Record<string, "unmanaged" | "group-member" | "worker" | "coordinator">
+    >;
+    /** Replaces the hub ownership check that `assertCallerMayDriveThread` ends with. */
+    readonly driveManagedThread?: (input: {
+      readonly callerThreadId: ThreadIdType;
+      readonly targetThreadId: ThreadIdType;
+    }) => Effect.Effect<void, Error>;
     readonly retiredWriteAuthorities?: ReadonlyArray<{
       readonly threadId: string;
       readonly sessionKey: string;
@@ -963,13 +983,15 @@ function makeHarnessLayer(
   const projectAgentLayer = Layer.succeed(ProjectAgentService, {
     resolvePrincipalForThread: (threadId: ThreadIdType) =>
       Effect.succeed(
-        options.threadPrincipal
-          ? { kind: options.threadPrincipal, threadId, projectId: PROJECT_ID, taskId: null }
-          : options.hubCoordinator
-            ? { kind: "coordinator" as const, projectId: PROJECT_ID }
-            : { kind: "user" as const },
+        options.principals?.[threadId]
+          ? { kind: options.principals[threadId], threadId, projectId: PROJECT_ID, taskId: null }
+          : options.threadPrincipal
+            ? { kind: options.threadPrincipal, threadId, projectId: PROJECT_ID, taskId: null }
+            : options.hubCoordinator
+              ? { kind: "coordinator" as const, projectId: PROJECT_ID }
+              : { kind: "user" as const },
       ),
-    assertCallerMayDriveManagedThread: () => Effect.void,
+    assertCallerMayDriveManagedThread: options.driveManagedThread ?? (() => Effect.void),
     getOverview: () =>
       Effect.succeed({
         projectId: PROJECT_ID,
@@ -1629,6 +1651,9 @@ function makeHarnessLayer(
     Layer.provide(
       Layer.mergeAll(
         options.computerService ?? Layer.empty,
+        options.mateService
+          ? Layer.succeed(MateService, options.mateService as MateServiceShape)
+          : Layer.empty,
         options.remoteConnections
           ? Layer.succeed(HostConnectionRegistryService, options.remoteConnections)
           : Layer.empty,
@@ -6523,6 +6548,172 @@ describe("AgentGateway", () => {
       assert.include(toolErrorText(response.result), "local");
       assert.equal(harness.dispatched.length, 0);
     }).pipe(Effect.provide(gatewayLayer));
+  });
+
+  describe("SynMate full control (fork BOTN-S01)", () => {
+    const controlCalls: Array<{ callerThreadId: string; callerTurnId: string | null }> = [];
+    const noted: string[] = [];
+    // The mate grants control only for the user's own turn; MateService.test covers how it
+    // decides that (depth 0, a human message, the setting on).
+    const mateLayer = (grant: boolean) =>
+      ({
+        fullControlFor: (input: {
+          readonly callerThreadId: ThreadIdType;
+          readonly callerTurnId: string | null;
+          readonly targetThreadId: ThreadIdType;
+        }) =>
+          Effect.sync(() => {
+            controlCalls.push({
+              callerThreadId: input.callerThreadId,
+              callerTurnId: input.callerTurnId,
+            });
+            return grant ? { mateId: PROJECT_ID, mateName: "SynMate" } : null;
+          }),
+        noteControl: (input: { readonly targetThreadId: ThreadIdType }) =>
+          Effect.sync(() => {
+            noted.push(input.targetThreadId);
+          }),
+        delegatedSources: () => Effect.succeed(null),
+        isMateProject: () => Effect.succeed(false),
+      }) as unknown as Partial<MateServiceShape>;
+    // The hub ownership rule: it refuses every target in these tests, so a send that lands
+    // proves full control lifted it.
+    const ownershipRefuses = () =>
+      Effect.fail(new Error("Cross-project control is blocked.")) as Effect.Effect<void, Error>;
+    beforeEach(() => {
+      controlCalls.length = 0;
+      noted.length = 0;
+    });
+
+    it.effect("lifts only the ownership rule for a plain chat, with the caller's turn", () => {
+      const { gatewayLayer, makeHarness } = makeHarnessLayer(
+        [...baseThreads, makeThreadShell("thread-plain")],
+        [],
+        {
+          mateService: mateLayer(true),
+          principals: { "thread-plain": "unmanaged" },
+          driveManagedThread: ownershipRefuses,
+        },
+      );
+      return Effect.gen(function* () {
+        const harness = yield* makeHarness;
+        const response = yield* sendAsParent(harness, "thread-plain");
+        assert.isFalse(isToolError(response.result), toolErrorText(response.result));
+        assert.lengthOf(harness.dispatched, 1);
+        // BOTN-S10: the turn comes from the tool call's context, on the check before the send
+        // and on the recheck right before dispatch.
+        assert.isAbove(controlCalls.length, 0);
+        for (const call of controlCalls) {
+          assert.deepEqual(call, {
+            callerThreadId: "thread-parent",
+            callerTurnId: "turn-parent-active",
+          });
+        }
+        assert.deepEqual(noted, ["thread-plain"]);
+      }).pipe(Effect.provide(gatewayLayer));
+    });
+
+    it.effect("mate full control still refuses approval-required → full-access", () => {
+      const { gatewayLayer, makeHarness } = makeHarnessLayer(
+        [...baseThreads, makeThreadShell("thread-full-access", { runtimeMode: "full-access" })],
+        [],
+        { mateService: mateLayer(true), principals: { "thread-full-access": "unmanaged" } },
+      );
+      return Effect.gen(function* () {
+        const harness = yield* makeHarness;
+        const response = yield* sendAsParent(harness, "thread-full-access");
+        assert.isTrue(isToolError(response.result));
+        assert.include(toolErrorText(response.result), "full-access");
+        assert.lengthOf(harness.dispatched, 0);
+      }).pipe(Effect.provide(gatewayLayer));
+    });
+
+    it.effect("mate full control still refuses worktree → local checkout", () => {
+      const { gatewayLayer, makeHarness } = makeHarnessLayer(
+        [
+          makeThreadShell("thread-parent", {
+            envMode: "worktree",
+            worktreePath: "/tmp/worktrees/caller",
+            branch: "agent/caller",
+          }),
+          makeThreadShell("thread-local"),
+        ],
+        [],
+        { mateService: mateLayer(true), principals: { "thread-local": "unmanaged" } },
+      );
+      return Effect.gen(function* () {
+        const harness = yield* makeHarness;
+        const response = yield* sendAsParent(harness, "thread-local");
+        assert.isTrue(isToolError(response.result));
+        assert.include(toolErrorText(response.result), "local");
+        assert.lengthOf(harness.dispatched, 0);
+      }).pipe(Effect.provide(gatewayLayer));
+    });
+
+    it.effect("mate full control cannot drive another hub's coordinator", () => {
+      const { gatewayLayer, makeHarness } = makeHarnessLayer(
+        [
+          ...baseThreads,
+          makeThreadShell("thread-other-hub"),
+          makeThreadShell("thread-other-worker"),
+          makeThreadShell("thread-other-member"),
+          makeThreadShell("thread-bot", { creationSource: "external_mcp" }),
+        ],
+        [],
+        {
+          mateService: mateLayer(true),
+          principals: {
+            "thread-other-hub": "coordinator",
+            "thread-other-worker": "worker",
+            "thread-other-member": "group-member",
+            "thread-bot": "unmanaged",
+          },
+          driveManagedThread: ownershipRefuses,
+        },
+      );
+      return Effect.gen(function* () {
+        const harness = yield* makeHarness;
+        // Hub threads and threads an external bot created never enter the bypass.
+        for (const threadId of [
+          "thread-other-hub",
+          "thread-other-worker",
+          "thread-other-member",
+          "thread-bot",
+        ]) {
+          const response = yield* sendAsParent(harness, threadId);
+          assert.isTrue(isToolError(response.result), threadId);
+          assert.include(toolErrorText(response.result), "Cross-project control is blocked");
+        }
+        assert.lengthOf(harness.dispatched, 0);
+        assert.lengthOf(noted, 0);
+      }).pipe(Effect.provide(gatewayLayer));
+    });
+
+    it.effect("delegated mate turn has no full control", () => {
+      // A turn a delegation opened gets null from fullControlFor, so the ownership rule decides.
+      const { gatewayLayer, makeHarness } = makeHarnessLayer(
+        [...baseThreads, makeThreadShell("thread-plain")],
+        [],
+        {
+          mateService: mateLayer(false),
+          principals: { "thread-plain": "unmanaged" },
+          driveManagedThread: ownershipRefuses,
+        },
+      );
+      return Effect.gen(function* () {
+        const harness = yield* makeHarness;
+        for (const [tool, args] of [
+          ["synara_send_message", { threadId: "thread-plain", message: "stop" }],
+          ["synara_interrupt_thread", { threadId: "thread-plain" }],
+        ] as const) {
+          const response = yield* harness.callTool({ token: "token-parent", name: tool, args });
+          assert.isTrue(isToolError(response.result), tool);
+          assert.include(toolErrorText(response.result), "Cross-project control is blocked");
+        }
+        assert.lengthOf(harness.dispatched, 0);
+        assert.lengthOf(controlCalls, 2);
+      }).pipe(Effect.provide(gatewayLayer));
+    });
   });
 
   it.effect("rejects Kanban draft creation from a worktree before writing local state", () => {

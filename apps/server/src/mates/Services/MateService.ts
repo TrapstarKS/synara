@@ -167,12 +167,15 @@ export interface MateServiceShape {
     MateServiceError
   >;
   /**
-   * Whether `callerThreadId` may write to or stop `targetThreadId` without the usual privilege
-   * and ownership checks: the caller is a mate, the user allows it in Settings, and the caller's
-   * running turn traces back to a human message. Returns the mate to label the action with.
+   * Whether `callerThreadId` may write to or stop `targetThreadId` without the usual hub
+   * ownership check: the caller is a mate, the user allows it in Settings, and the turn
+   * `callerTurnId` was opened by a human message in the mate's own chat (depth 0; a delegated
+   * turn never qualifies). Fork (BOTN-S01/S10): the runtime privilege and worktree→local guards
+   * still apply, and a missing turn grants nothing. Returns the mate to label the action with.
    */
   readonly fullControlFor: (input: {
     readonly callerThreadId: ThreadId;
+    readonly callerTurnId: string | null;
     readonly targetThreadId: ThreadId;
   }) => Effect.Effect<
     { readonly mateId: ProjectId; readonly mateName: string } | null,

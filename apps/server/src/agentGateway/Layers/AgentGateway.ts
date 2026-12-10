@@ -546,6 +546,31 @@ export const makeAgentGateway = Effect.gen(function* () {
       });
     });
 
+  // Fork (BOTN-S01): a mate's full control lifts only the ordinary ownership rule, and only for a
+  // plain chat. Threads a fork hub manages (its coordinator, workers and members) and threads an
+  // external bot created never enter the bypass; the ownership check decides those as usual.
+  const mateFullControlCovers = (
+    callerId: string,
+    target: { readonly id: string; readonly creationSource?: string | null | undefined },
+    callerTurnId: string | null,
+  ) =>
+    Effect.gen(function* () {
+      if (!matesOn() || callerTurnId === null || callerId === target.id) return false;
+      if (target.creationSource === "external_mcp") return false;
+      const principal = yield* projectAgentService
+        .resolvePrincipalForThread(ThreadId.makeUnsafe(target.id))
+        .pipe(Effect.orElseSucceed(() => null));
+      if (principal?.kind !== "unmanaged") return false;
+      const control = yield* mateService!
+        .fullControlFor({
+          callerThreadId: ThreadId.makeUnsafe(callerId),
+          callerTurnId,
+          targetThreadId: ThreadId.makeUnsafe(target.id),
+        })
+        .pipe(Effect.orElseSucceed(() => null));
+      return control !== null;
+    });
+
   // Privilege boundary shared by every tool that makes another thread execute
   // work or mutates another thread's state: a caller must not drive a thread
   // that runs with more privileges than the user granted the caller itself —
@@ -560,12 +585,17 @@ export const makeAgentGateway = Effect.gen(function* () {
       readonly id: string;
       readonly runtimeMode: RuntimeMode;
       readonly envMode?: string | null | undefined;
+      readonly creationSource?: string | null | undefined;
+    },
+    options?: {
+      /** The caller's turn from the ToolContext; only a turn can carry a mate's full control. */
+      readonly callerTurnId?: string | null | undefined;
     },
   ) =>
     Effect.gen(function* () {
       // Fork (BOTN-S01): upstream let a SynMate "full control" turn return here before every
-      // check below. In the fork the privilege, worktree→local and hub-thread ownership guards
-      // always run, for mates too; full control never bypasses them.
+      // check below. In the fork the privilege and worktree→local guards always run, for mates
+      // too; full control can only lift the hub ownership rule further down.
       if (runtimeModeEscalatesPrivilege(caller.runtimeMode, target.runtimeMode)) {
         return yield* Effect.fail(
           new ToolInputError(
@@ -581,6 +611,7 @@ export const makeAgentGateway = Effect.gen(function* () {
         );
       }
       if (!caller.id) return; // Remote callers have no local coordinator identity.
+      if (yield* mateFullControlCovers(caller.id, target, options?.callerTurnId ?? null)) return;
       yield* projectAgentService
         .assertCallerMayDriveManagedThread({
           callerThreadId: ThreadId.makeUnsafe(caller.id),
@@ -1066,7 +1097,7 @@ export const makeAgentGateway = Effect.gen(function* () {
         const waitScope = awaited ? yield* awaitRegistration.prepareRegistration(context) : null;
         const caller = context.remoteCaller ?? (yield* requireThreadShell(context.callerThreadId));
         const target = yield* requireThreadShell(threadId);
-        yield* assertCallerMayDriveThread(caller, target);
+        yield* assertCallerMayDriveThread(caller, target, context);
         if (awaited && waitScope) {
           return mcpToolResultJson(
             yield* awaitedDispatch.send({
@@ -1154,6 +1185,7 @@ export const makeAgentGateway = Effect.gen(function* () {
         yield* assertCallerMayDriveThread(
           context.remoteCaller ?? (yield* requireThreadShell(context.callerThreadId)),
           yield* requireThreadShell(threadId),
+          context,
         );
         const followupCommandId = CommandId.makeUnsafe(`agent:${suffix}:send`);
         const admission =
@@ -1262,7 +1294,7 @@ export const makeAgentGateway = Effect.gen(function* () {
         const caller = context.remoteCaller ?? (yield* requireThreadShell(context.callerThreadId));
         const target = yield* requireThreadShell(threadId);
         // Stopping a higher-privileged thread's work is still driving it.
-        yield* assertCallerMayDriveThread(caller, target);
+        yield* assertCallerMayDriveThread(caller, target, context);
         if ((target.goal ?? "").trim().length > 0 && target.goalPausedAt == null) {
           return yield* Effect.fail(
             new ToolInputError(
@@ -1325,7 +1357,7 @@ export const makeAgentGateway = Effect.gen(function* () {
         const title = readStringArg(args, "title", { required: true })!;
         const caller = context.remoteCaller ?? (yield* requireThreadShell(context.callerThreadId));
         const target = yield* requireThreadShell(threadId);
-        yield* assertCallerMayDriveThread(caller, target);
+        yield* assertCallerMayDriveThread(caller, target, context);
         yield* context.assertCallerTurnActive();
         yield* orchestrationEngine
           .dispatch({
@@ -1391,7 +1423,7 @@ export const makeAgentGateway = Effect.gen(function* () {
         const reference = readStringArg(args, "reference", { required: true })!;
         const caller = context.remoteCaller ?? (yield* requireThreadShell(context.callerThreadId));
         const target = yield* requireThreadShell(threadId);
-        yield* assertCallerMayDriveThread(caller, target);
+        yield* assertCallerMayDriveThread(caller, target, context);
         const cwd = yield* resolveThreadGitWorkspace(target);
 
         const { pullRequest } = yield* gitManager
@@ -1460,7 +1492,7 @@ export const makeAgentGateway = Effect.gen(function* () {
         const url = readStringArg(args, "url", { required: true })!;
         const caller = context.remoteCaller ?? (yield* requireThreadShell(context.callerThreadId));
         const target = yield* requireThreadShell(threadId);
-        yield* assertCallerMayDriveThread(caller, target);
+        yield* assertCallerMayDriveThread(caller, target, context);
         const wasLinked = visiblePullRequestLinks(target.pullRequests).some(
           (link) => pullRequestLinkKey(link.pullRequest.url) === pullRequestLinkKey(url),
         );
@@ -1506,7 +1538,7 @@ export const makeAgentGateway = Effect.gen(function* () {
         }
         const caller = context.remoteCaller ?? (yield* requireThreadShell(context.callerThreadId));
         const target = yield* requireThreadShell(threadId);
-        yield* assertCallerMayDriveThread(caller, target);
+        yield* assertCallerMayDriveThread(caller, target, context);
         if (archived && (target.goal ?? "").trim().length > 0 && target.goalPausedAt == null) {
           return yield* Effect.fail(
             new ToolInputError(
@@ -1596,7 +1628,7 @@ export const makeAgentGateway = Effect.gen(function* () {
         const goal = achieved || blocked ? "" : readThreadGoalArg(args);
         const caller = context.remoteCaller ?? (yield* requireThreadShell(context.callerThreadId));
         const target = yield* requireThreadShell(threadId);
-        yield* assertCallerMayDriveThread(caller, target);
+        yield* assertCallerMayDriveThread(caller, target, context);
         if (!("id" in caller) || target.id !== caller.id) {
           const settingFreshGoal =
             !achieved && !blocked && goal.length > 0 && (target.goal ?? "").trim().length === 0;

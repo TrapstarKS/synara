@@ -7,6 +7,7 @@ import {
   MATE_DELEGATION_MESSAGE_PREFIX,
   MateCard,
   MATE_REPORT_MESSAGE_PREFIX,
+  DEFAULT_MATE_SETTINGS,
   DEFAULT_PROJECT_AGENT_LIMITS,
   DEFAULT_SERVER_SETTINGS,
   MessageId,
@@ -589,7 +590,31 @@ it.effect("enforces the chain rules and asks before starting when the mate says 
   }).pipe(Effect.provide(makeLayer(world)));
 });
 
-it.effect("grants full control only to user-rooted mate turns while the setting is on", () => {
+it.effect("controlWithoutAsking defaults off", () => {
+  const world = makeWorld();
+  return Effect.gen(function* () {
+    yield* seed;
+    userTurn(world);
+    const mates = yield* MateService;
+    // Fork (BOTN-S01/BOTN-03): a fresh install starts with full control off.
+    assert.strictEqual(DEFAULT_MATE_SETTINGS.controlWithoutAsking, false);
+    assert.strictEqual((yield* mates.snapshot()).settings.controlWithoutAsking, false);
+    assert.strictEqual(
+      yield* mates.fullControlFor({
+        callerThreadId: MAIN.threadId,
+        callerTurnId: "turn-user",
+        targetThreadId: ThreadId.makeUnsafe("thread-user-chat"),
+      }),
+      null,
+    );
+    // A choice the user saved is kept, and an update that leaves it out does not reset it.
+    yield* mates.updateSettings({ controlWithoutAsking: true });
+    yield* mates.updateSettings({ recapMode: DEFAULT_MATE_SETTINGS.recapMode });
+    assert.strictEqual((yield* mates.snapshot()).settings.controlWithoutAsking, true);
+  }).pipe(Effect.provide(makeLayer(world)));
+});
+
+it.effect("grants full control only to the user's own turn in the mate chat", () => {
   const world = makeWorld();
   return Effect.gen(function* () {
     yield* seed;
@@ -600,29 +625,76 @@ it.effect("grants full control only to user-rooted mate turns while the setting 
     });
     const mates = yield* MateService;
     const target = ThreadId.makeUnsafe("thread-user-chat");
-    // Fork (BOTN-S01): full control is off until the user turns it on.
-    const offByDefault = yield* mates.fullControlFor({
-      callerThreadId: MAIN.threadId,
-      targetThreadId: target,
-    });
-    assert.strictEqual(offByDefault, null);
+    const controlFor = (callerThreadId: ThreadId, callerTurnId: string | null) =>
+      mates.fullControlFor({ callerThreadId, callerTurnId, targetThreadId: target });
     yield* mates.updateSettings({ controlWithoutAsking: true });
-    const granted = yield* mates.fullControlFor({
-      callerThreadId: MAIN.threadId,
-      targetThreadId: target,
-    });
+    const granted = yield* controlFor(MAIN.threadId, "turn-user");
     assert.strictEqual(granted?.mateName, "SynMate");
+
+    // Fork (BOTN-S10): the turn comes from the tool call. Without one there is no control, even
+    // while the chat's shell still shows the user's turn as active.
+    assert.strictEqual(yield* controlFor(MAIN.threadId, null), null);
+    // A turn that no human message opened gets nothing from the shell's active turn either.
+    putTurn(world, MAIN.threadId, "turn-wake", "msg-unknown", null);
+    assert.strictEqual(yield* controlFor(MAIN.threadId, "turn-wake"), null);
+
+    // Fork (BOTN-S01): a delegated turn keeps its human root for tasks, never for control.
+    const toFrontend = yield* mates.delegate({
+      caller: yield* mainCaller(mates),
+      targetMateId: FRONTEND.projectId,
+      brief: "Add multiply()",
+      requestId: "frontend",
+    });
+    putTurn(world, FRONTEND.threadId, "turn-frontend", delegationMessage(toFrontend.id), null);
+    const frontend = (yield* mates.resolveCaller({
+      threadId: FRONTEND.threadId,
+      turnId: "turn-frontend",
+    }))!;
+    assert.strictEqual(frontend.humanRooted, true);
+    assert.strictEqual(yield* controlFor(FRONTEND.threadId, "turn-frontend"), null);
+
+    // Its own chat is never a target, and chats that are not mates never get control.
+    assert.strictEqual(
+      yield* mates.fullControlFor({
+        callerThreadId: MAIN.threadId,
+        callerTurnId: "turn-user",
+        targetThreadId: MAIN.threadId,
+      }),
+      null,
+    );
+    assert.strictEqual(
+      yield* mates.fullControlFor({
+        callerThreadId: target,
+        callerTurnId: "turn-user",
+        targetThreadId: MAIN.threadId,
+      }),
+      null,
+    );
+
     yield* mates.updateSettings({ controlWithoutAsking: false });
-    const refused = yield* mates.fullControlFor({
-      callerThreadId: MAIN.threadId,
-      targetThreadId: target,
-    });
-    assert.strictEqual(refused, null);
-    const notABot = yield* mates.fullControlFor({
-      callerThreadId: target,
-      targetThreadId: MAIN.threadId,
-    });
-    assert.strictEqual(notABot, null);
+    assert.strictEqual(yield* controlFor(MAIN.threadId, "turn-user"), null);
+  }).pipe(Effect.provide(makeLayer(world)));
+});
+
+it.effect("delegate without a turn is refused", () => {
+  const world = makeWorld();
+  return Effect.gen(function* () {
+    yield* seed;
+    userTurn(world);
+    const mates = yield* MateService;
+    // Fork (BOTN-S10): the service refuses on its own, not only behind the gateway's turn check,
+    // so the per-turn limit can never be skipped with a null turn.
+    const turnless = { ...(yield* mainCaller(mates)), turnId: null };
+    const refused = yield* Effect.flip(
+      mates.delegate({
+        caller: turnless,
+        targetMateId: FRONTEND.projectId,
+        brief: "Add multiply()",
+        requestId: "no-turn",
+      }),
+    );
+    assert.strictEqual(refused.code, "forbidden");
+    assert.lengthOf(turnStarts(world, FRONTEND.threadId), 0);
   }).pipe(Effect.provide(makeLayer(world)));
 });
 
@@ -1427,7 +1499,11 @@ it.effect("turns in chats that are not mates never reach the Alto check", () => 
       assert.strictEqual(yield* mates.formatContextForTurn({ threadId, messageId: "m-1" }), "");
       assert.strictEqual(yield* mates.resolveCaller({ threadId, turnId: null }), null);
       assert.strictEqual(
-        yield* mates.fullControlFor({ callerThreadId: threadId, targetThreadId: MAIN.threadId }),
+        yield* mates.fullControlFor({
+          callerThreadId: threadId,
+          callerTurnId: null,
+          targetThreadId: MAIN.threadId,
+        }),
         null,
       );
       yield* mates.noteControl({

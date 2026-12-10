@@ -1102,6 +1102,12 @@ const make = Effect.gen(function* () {
       yield* repository
         .putSettings(next)
         .pipe(Effect.mapError(toServiceError("Could not save Mates settings.")));
+      if (next.controlWithoutAsking !== current.controlWithoutAsking) {
+        // Fork (BOTN-S01): turning full control on or off is recorded.
+        yield* Effect.logInfo("Mates: control without asking changed", {
+          controlWithoutAsking: next.controlWithoutAsking,
+        });
+      }
       yield* publish({ type: "settings-updated", settings: next });
       return next;
     });
@@ -1434,6 +1440,13 @@ const make = Effect.gen(function* () {
           ),
         );
       }
+      // Fork (BOTN-S10): the per-turn limit needs a turn; a call without one is refused here
+      // too, not only by the gateway's active-turn check.
+      if (caller.turnId === null) {
+        return yield* Effect.fail(
+          fail("Delegation needs an active turn; ask the user in this chat first.", "forbidden"),
+        );
+      }
       if (caller.sourceMessages.length === 0) {
         return yield* Effect.fail(
           fail(
@@ -1513,7 +1526,7 @@ const make = Effect.gen(function* () {
           fromTurnId: caller.turnId,
         })
         .pipe(Effect.mapError(toServiceError("Could not load delegations.")));
-      if (caller.turnId !== null && siblings.length >= MATE_DELEGATIONS_PER_TURN) {
+      if (siblings.length >= MATE_DELEGATIONS_PER_TURN) {
         return yield* Effect.fail(
           fail(`At most ${MATE_DELEGATIONS_PER_TURN} delegations per turn.`, "limit"),
         );
@@ -2443,14 +2456,19 @@ const make = Effect.gen(function* () {
       if (!isServerMatesEnabled()) return null;
       const settings = yield* getSettings();
       if (!settings.controlWithoutAsking) return null;
-      const shell = yield* threadShellOption(input.callerThreadId);
-      if (Option.isNone(shell)) return null;
-      const turnId = shell.value.session?.activeTurnId ?? shell.value.latestTurn?.turnId ?? null;
+      // Fork (BOTN-S10): the turn comes from the tool call, never from the thread shell, so a
+      // later turn cannot borrow an earlier one's authorization; without a turn there is none.
+      if (input.callerTurnId === null || input.callerThreadId === input.targetThreadId) return null;
       // Only a mate's own chat reaches the Alto check, inside resolveCaller.
-      const caller = yield* resolveCaller({ threadId: input.callerThreadId, turnId }).pipe(
-        Effect.orElseSucceed(() => null),
-      );
-      if (!caller || !caller.humanRooted) return null;
+      const caller = yield* resolveCaller({
+        threadId: input.callerThreadId,
+        turnId: input.callerTurnId,
+      }).pipe(Effect.orElseSucceed(() => null));
+      // Fork (BOTN-S01): control needs the user's own message in this mate's chat. A delegated
+      // turn keeps its human root for creating tasks, but never carries control along the chain.
+      if (!caller || !caller.humanRooted || caller.depth !== 0 || caller.delegationId !== null) {
+        return null;
+      }
       return { mateId: caller.mate.id, mateName: caller.mate.name };
     });
 
