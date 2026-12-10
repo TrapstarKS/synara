@@ -75,6 +75,7 @@ export function DevicesThreadsSection({
   removingPeerId = null,
   onRenamePeer,
   renamingPeerId = null,
+  onPairAgain,
 }: {
   onOpenThread: (target: DevicesThreadOpenTarget) => void;
   /** The page's remove handler, offered in each peer's header. */
@@ -83,6 +84,8 @@ export function DevicesThreadsSection({
   /** The page's rename handler, offered in each peer's header. */
   onRenamePeer?: (peer: PeerEnvironment) => void;
   renamingPeerId?: string | null;
+  /** The page's re-pair action, offered by a peer that must be paired again. */
+  onPairAgain?: () => void;
 }) {
   const { t } = useTranslation();
   const localThreadById = useStore((state) => state.sidebarThreadSummaryById);
@@ -315,6 +318,7 @@ export function DevicesThreadsSection({
                   {...(peer && onRemovePeer ? { onRemove: () => onRemovePeer(peer) } : {})}
                   renaming={peer !== null && renamingPeerId === peer.peerId}
                   {...(peer && onRenamePeer ? { onRename: () => onRenamePeer(peer) } : {})}
+                  {...(onPairAgain ? { onPairAgain } : {})}
                 />
                 {computer.states.map(({ state, threads }) => {
                   const stateKey = `${computer.key}:${state}`;

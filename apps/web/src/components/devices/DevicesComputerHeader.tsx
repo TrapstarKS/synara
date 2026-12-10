@@ -4,7 +4,7 @@
 //          computer's actions (copy id, rename, remove). Also the peer status line the Computers
 //          list shares with it.
 // Layer: Route UI component
-// Exports: DevicesComputerHeader, PeerStatusText, peerStatusParts
+// Exports: DevicesComputerHeader, PeerStatusText, PeerBridgeHint, peerStatusParts
 
 import type { PeerRoute } from "@synara/contracts";
 
@@ -56,6 +56,24 @@ export function PeerStatusText({ peer }: { peer: PeerStatusInput }) {
   return <span data-peer-state={peer.state}>{peerStatusParts(peer, t).join(" · ")}</span>;
 }
 
+/**
+ * Shown when the companion cannot relay a computer's chats (`bridgeReady === false`): it has
+ * to be paired again. The action leads to the page's pairing-code field.
+ */
+export function PeerBridgeHint({ onPairAgain }: { onPairAgain?: (() => void) | undefined }) {
+  const { t } = useTranslation();
+  return (
+    <span className="flex flex-wrap items-center gap-x-2 gap-y-1" data-slot="peer-bridge-hint">
+      <span>{t("settings:devicesBridgeNotReady")}</span>
+      {onPairAgain ? (
+        <Button size="xs" variant="outline" onClick={onPairAgain}>
+          {t("settings:devicesBridgeNotReadyAction")}
+        </Button>
+      ) : null}
+    </span>
+  );
+}
+
 export function DevicesComputerHeader({
   title,
   peer,
@@ -64,6 +82,7 @@ export function DevicesComputerHeader({
   onRemove,
   renaming = false,
   onRename,
+  onPairAgain,
 }: {
   title: string;
   /** Null for this computer, or for a peer no longer in the registry. */
@@ -75,6 +94,8 @@ export function DevicesComputerHeader({
   renaming?: boolean;
   /** The page's rename handler (it opens the rename dialog, DEV-67). */
   onRename?: () => void;
+  /** Leads to the page's pairing-code field, for a computer that must be paired again. */
+  onPairAgain?: () => void;
 }) {
   const { t } = useTranslation();
   const trackedState = usePeerConnectionState(peer?.ref.environmentId);
@@ -110,6 +131,11 @@ export function DevicesComputerHeader({
         >
           {status}
         </p>
+        {peer?.bridgeReady === false ? (
+          <div className="text-ui-sm text-muted-foreground">
+            <PeerBridgeHint onPairAgain={onPairAgain} />
+          </div>
+        ) : null}
         <ul
           aria-label={t("settings:devicesComputerCounts", { name: title })}
           className="flex flex-wrap gap-x-3 text-ui-xs text-muted-foreground"

@@ -1647,6 +1647,8 @@ export default function Sidebar() {
     workspaceSurfacePath === "/canvas" || workspaceSurfacePath.startsWith("/canvas/");
   const isOnInbox = workspaceSurfacePath.startsWith("/inbox");
   const isOnMates = workspaceSurfacePath.startsWith("/mates");
+  const isOnDevices =
+    workspaceSurfacePath === "/devices" || workspaceSurfacePath.startsWith("/devices/");
   // SynMate's rail badge: mates waiting on the user.
   const matesNeedsYou = useMatesStore((store) => matesNeedsYouCount(store.data));
   // Cmd-K finds mates by name and starts a new one.
@@ -8445,6 +8447,7 @@ export default function Sidebar() {
     !isOnBots &&
     !isOnInbox &&
     !isOnMates &&
+    !isOnDevices &&
     !isOnCanvas;
   const sidebarHelpMenuProps = {
     onOpenShortcuts: () => void navigate({ to: "/settings", search: { section: "shortcuts" } }),
@@ -8521,6 +8524,18 @@ export default function Sidebar() {
         },
       };
     }
+    if (id === "devices") {
+      return {
+        ...base,
+        badge: null,
+        active: railActiveItem === "devices",
+        onSelect: () => {
+          selectRailRouteItem("devices");
+          void navigate({ to: "/devices" });
+          if (isMobile) setOpenMobile(false);
+        },
+      };
+    }
     if (id === "mates") {
       return {
         ...base,
@@ -8566,7 +8581,7 @@ export default function Sidebar() {
   });
   const railItems: AppRailItem[] = railVisibleItemIds.map(railItemFor);
   const searchPaletteNavigationActions: SidebarSearchAction[] = (
-    ["inbox", "mates", "kanban", "studio", "bots", "automations"] as const
+    ["inbox", "mates", "devices", "kanban", "studio", "bots", "automations"] as const
   )
     .filter((id) => isRailItemAvailable(id, railAvailability))
     .map((id) => {

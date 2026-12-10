@@ -41,13 +41,17 @@ export interface PeerEnvironmentApi extends EnvironmentApi {
 
 export type CreatePeerTransport = (environmentId: EnvironmentId) => EnvironmentTransport;
 
-/** The relay URL on the window's own server, keeping its origin and query. */
+/**
+ * The relay URL on the window's own server, keeping its origin and query. The relay names a
+ * computer by its environmentId, or by its companion id until the first contact records the
+ * environmentId (`peerFirstContact.ts`).
+ */
 export function peerEnvironmentSocketUrl(
-  environmentId: EnvironmentId,
+  address: string,
   baseUrl: string = rawSocketUrl(null),
 ): string {
   const url = new URL(baseUrl);
-  url.pathname = `/peers/${encodeURIComponent(environmentId)}/ws`;
+  url.pathname = `/peers/${encodeURIComponent(address)}/ws`;
   url.hash = "";
   return url.toString();
 }

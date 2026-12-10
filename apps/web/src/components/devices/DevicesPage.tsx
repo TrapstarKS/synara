@@ -24,7 +24,7 @@ import {
   type PeerSummary,
 } from "@synara/contracts";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, useEffect, useState } from "react";
+import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
 
 import { RenameDialog } from "~/components/RenameDialog";
 import { RouteInsetSurface } from "~/components/RouteInsetSurface";
@@ -44,7 +44,7 @@ import { Input } from "../ui/input";
 import { Switch } from "../ui/switch";
 import { toastManager } from "../ui/toast";
 import { DevicesBotsSection } from "./DevicesBotsSection";
-import { PeerStatusText } from "./DevicesComputerHeader";
+import { PeerBridgeHint, PeerStatusText } from "./DevicesComputerHeader";
 import { DevicesThreadsSection, type DevicesThreadOpenTarget } from "./DevicesThreadsSection";
 import {
   SettingsEmptyState,
@@ -156,6 +156,14 @@ export function DevicesPage({
   });
 
   const [pairingText, setPairingText] = useState("");
+  const pairingInputRef = useRef<HTMLInputElement>(null);
+  // "Pair again" for a computer whose chats cannot be relayed: the pairing-code field below.
+  const focusPairingInput = useCallback(() => {
+    const input = pairingInputRef.current;
+    if (!input) return;
+    input.scrollIntoView({ block: "center" });
+    input.focus({ preventScroll: true });
+  }, []);
   const addPeer = useMutation({
     mutationFn: (input: PeersAddInput) => peersApi().add(input),
     onSuccess: (peer) => {
@@ -312,7 +320,7 @@ export function DevicesPage({
                 <SettingsListRow
                   key={peer.id}
                   title={peer.name}
-                  description={<PeerDescription peer={peer} />}
+                  description={<PeerDescription peer={peer} onPairAgain={focusPairingInput} />}
                   actions={
                     <div className="flex items-center gap-3">
                       <span className="flex items-center gap-2 text-ui-sm text-muted-foreground">
@@ -436,6 +444,7 @@ export function DevicesPage({
                 const peer = peers.find((candidate) => candidate.id === environment.peerId);
                 if (peer) setRenaming(peer);
               }}
+              onPairAgain={focusPairingInput}
             />
             <SettingsSection title="settings:devicesAddSection">
               <SettingsListRow
@@ -444,6 +453,7 @@ export function DevicesPage({
                 actions={
                   <form className="flex w-full items-center gap-2" onSubmit={submitPairing}>
                     <Input
+                      ref={pairingInputRef}
                       aria-label={t("settings:devicesAddPlaceholder")}
                       placeholder={t("settings:devicesAddPlaceholder")}
                       value={pairingText}
@@ -504,9 +514,9 @@ function formatGrantExpiry(iso: string): string {
   return new Intl.DateTimeFormat(getFormatLocale(), { dateStyle: "medium" }).format(new Date(iso));
 }
 
-function PeerDescription({ peer }: { peer: PeerSummary }) {
+function PeerDescription({ peer, onPairAgain }: { peer: PeerSummary; onPairAgain: () => void }) {
   const trackedState = usePeerConnectionState(peer.environmentId);
-  return (
+  const status = (
     <PeerStatusText
       peer={{
         os: peer.os,
@@ -516,5 +526,13 @@ function PeerDescription({ peer }: { peer: PeerSummary }) {
         connected: peer.environmentId !== null,
       }}
     />
+  );
+  // Unknown (absent) stays silent: only a companion that says so asks for a new pairing.
+  if (peer.bridgeReady !== false) return status;
+  return (
+    <span className="flex flex-col gap-1">
+      {status}
+      <PeerBridgeHint onPairAgain={onPairAgain} />
+    </span>
   );
 }

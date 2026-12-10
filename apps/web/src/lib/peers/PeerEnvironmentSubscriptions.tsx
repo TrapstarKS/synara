@@ -1,8 +1,9 @@
 // Wires PeerSubscriptionManager to the window: cached peer shells are restored
 // at boot (offline computers stay visible), the environment registry is
 // loaded from `peers.list` at boot and refreshed periodically, shell streams
-// follow its online peers, and `usePeerThreadSubscription` holds the
-// open peer thread's stream for as long as the caller stays mounted.
+// follow its online peers, online peers not yet bound to an environment get
+// their first contact (`peerFirstContact.ts`), and `usePeerThreadSubscription`
+// holds the open peer thread's stream for as long as the caller stays mounted.
 import {
   WS_METHODS,
   type EnvironmentId,
@@ -24,6 +25,7 @@ import {
   type EnvironmentRegistryState,
 } from "./environmentRegistry";
 import { PeerConnectionTracker, type PeerConnectionState } from "./peerConnectionState";
+import { PeerFirstContact, openDefaultPeerProbe } from "./peerFirstContact";
 import { PeerSubscriptionManager, type PeerSubscriptionStore } from "./peerSubscriptions";
 import { isPeerThreadPaused, selectPeerThreadSession } from "./peerThreadPause";
 
@@ -173,14 +175,21 @@ export function PeerEnvironmentSubscriptions() {
   }, []);
   useEffect(() => {
     const manager = getPeerSubscriptionManager();
+    // A newly paired computer becomes addressable once this server first relays to it.
+    const firstContact = new PeerFirstContact({
+      openProbe: openDefaultPeerProbe,
+      onSettled: () => void listPeersOverLocalServer().then(applyPeersList, () => undefined),
+    });
     const sync = (state: EnvironmentRegistryState) => {
       syncPeerConnectionTracker(state);
       manager.syncOnlinePeers(selectOnlinePeerEnvironmentIds(state));
+      firstContact.sync(state.unboundPeerIds);
     };
     sync(useEnvironmentRegistry.getState());
     const unsubscribe = useEnvironmentRegistry.subscribe(sync);
     return () => {
       unsubscribe();
+      firstContact.dispose();
       manager.syncOnlinePeers([]);
     };
   }, []);

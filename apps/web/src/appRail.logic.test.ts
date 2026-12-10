@@ -27,6 +27,7 @@ describe("rail item order", () => {
       "home",
       "mates",
       "inbox",
+      "devices",
       "canvas",
       "spaces",
       "kanban",
@@ -43,6 +44,7 @@ describe("rail item order", () => {
       "home",
       "mates",
       "inbox",
+      "devices",
       "spaces",
       "canvas",
       "tasks",
@@ -55,6 +57,22 @@ describe("rail item order", () => {
       "home",
       "mates",
       "spaces",
+      "inbox",
+    ]);
+  });
+
+  it("slots Devices after Inbox in orders saved before it shipped, then keeps its place", () => {
+    expect(normalizeRailItemOrder(["home", "canvas", "inbox"]).slice(0, 5)).toEqual([
+      "home",
+      "mates",
+      "canvas",
+      "inbox",
+      "devices",
+    ]);
+    expect(normalizeRailItemOrder(["devices", "home", "inbox"]).slice(0, 4)).toEqual([
+      "devices",
+      "home",
+      "mates",
       "inbox",
     ]);
   });
@@ -74,7 +92,16 @@ describe("rail item order", () => {
         inboxAvailable: false,
         matesAvailable: false,
       }),
-    ).toEqual(["home", "canvas", "kanban", "tasks", "pullRequests", "automations", "bots"]);
+    ).toEqual([
+      "home",
+      "devices",
+      "canvas",
+      "kanban",
+      "tasks",
+      "pullRequests",
+      "automations",
+      "bots",
+    ]);
     expect(
       buildRailItemOrder({
         order,
@@ -91,6 +118,7 @@ describe("rail item order", () => {
     const stable = { studioAvailable: false, inboxAvailable: false, matesAvailable: false };
     expect(RAIL_ORDERABLE_ITEM_IDS.filter((id) => isRailItemAvailable(id, stable))).toEqual([
       "home",
+      "devices",
       "canvas",
       "spaces",
       "kanban",
@@ -174,7 +202,7 @@ describe("railItemShowsPanel", () => {
     expect(railItemShowsPanel("pullRequests")).toBe(false);
     expect(railItemShowsPanel("inbox")).toBe(false);
     expect(railItemShowsPanel("bots")).toBe(false);
-    for (const id of ["home", "spaces", "automations", "studio", "settings"] as const) {
+    for (const id of ["home", "spaces", "automations", "studio", "devices", "settings"] as const) {
       expect(railItemShowsPanel(id)).toBe(true);
     }
   });
@@ -189,6 +217,8 @@ describe("railItemForPathname", () => {
     expect(railItemForPathname("/automations")).toBe("automations");
     expect(railItemForPathname("/bots")).toBe("bots");
     expect(railItemForPathname("/botsish")).toBeNull();
+    expect(railItemForPathname("/devices")).toBe("devices");
+    expect(railItemForPathname("/devicesish")).toBeNull();
     expect(railItemForPathname("/studio/abc")).toBe("studio");
     expect(railItemForPathname("/groups")).toBe("studio");
     expect(railItemForPathname("/hubs")).toBe("studio");

@@ -1532,6 +1532,8 @@
   "devicesRouteHub": "Hub",
   "devicesLastSeen": "Seen {{value}}",
   "devicesNotConnectedYet": "Waiting for its first connection",
+  "devicesBridgeNotReady": "Pair again to see this computer's chats here",
+  "devicesBridgeNotReadyAction": "Pair again",
   "devicesEmpty": "No other computers yet. Add one with its pairing code or link.",
   "devicesCompanionUnavailable": "The companion isn't running, so other computers can't be listed.",
   "devicesLoadFailed": "Couldn't load computers",

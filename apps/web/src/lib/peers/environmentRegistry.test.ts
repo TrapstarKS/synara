@@ -78,6 +78,37 @@ describe("environmentRegistry", () => {
     expect(state().peers.map((entry) => entry.peerId)).toEqual(["a"]);
   });
 
+  it("lists online peers without an environment as unbound, until they report one", () => {
+    applyPeersList({
+      peers: [
+        peer("new", null),
+        peer("asleep", null, { state: "offline" }),
+        peer("new", null),
+        peer("a", PEER_A),
+      ],
+    });
+    expect(state().unboundPeerIds).toEqual(["new"]);
+    expect(state().peers.map((entry) => entry.peerId)).toEqual(["a"]);
+
+    applyPeersList({ peers: [peer("new", PEER_B), peer("a", PEER_A)] });
+    expect(state().unboundPeerIds).toEqual([]);
+    expect(state().peers.map((entry) => entry.peerId)).toEqual(["new", "a"]);
+  });
+
+  it("keeps the bridge readiness the companion reported, and never contacts a peer without one", () => {
+    applyPeersList({
+      peers: [
+        peer("old", null, { bridgeReady: false }),
+        peer("a", PEER_A, { bridgeReady: false }),
+        peer("b", PEER_B),
+      ],
+    });
+
+    expect(state().unboundPeerIds).toEqual([]);
+    expect(findPeerEnvironment(state(), PEER_A)?.bridgeReady).toBe(false);
+    expect(findPeerEnvironment(state(), PEER_B)).not.toHaveProperty("bridgeReady");
+  });
+
   it("replaces peers on every list and keeps the unavailable reason", () => {
     applyPeersList({ peers: [peer("a", PEER_A)] });
     applyPeersList({ peers: [], unavailableReason: "companion-unavailable" });
@@ -117,13 +148,21 @@ describe("environmentRegistry", () => {
     expect(registerLocalEnvironmentFromExecutionContext()).toEqual({ environmentId: LOCAL });
   });
 
-  it("reset clears local, peers and the unavailable reason", () => {
+  it("reset clears local, peers, unbound peers and the unavailable reason", () => {
     registerLocalEnvironment(LOCAL);
-    applyPeersList({ peers: [peer("a", PEER_A)], unavailableReason: "companion-unavailable" });
+    applyPeersList({
+      peers: [peer("a", PEER_A), peer("new", null)],
+      unavailableReason: "companion-unavailable",
+    });
 
     resetEnvironmentRegistry();
 
-    expect(state()).toEqual({ local: null, peers: [], unavailableReason: null });
+    expect(state()).toEqual({
+      local: null,
+      peers: [],
+      unboundPeerIds: [],
+      unavailableReason: null,
+    });
     expect(selectComputerRefs(state())).toEqual([]);
     registerLocalEnvironment(PEER_B);
     expect(state().local).toEqual({ environmentId: PEER_B });
