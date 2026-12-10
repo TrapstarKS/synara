@@ -415,7 +415,10 @@ import {
 } from "./wsOwnerOnly";
 import {
   limitPeerSettleCommand,
+  makePeerMateCardKindLookup,
+  type PeerMateCardKindLookup,
   requirePeerCommandTypeAllowed,
+  requirePeerMateCardActionAllowed,
   sanitizePeerDispatchCommand,
 } from "./peerSessionPolicy";
 import {
@@ -524,7 +527,10 @@ export function listHubProposalsAsOwner(
  * `ensureMain` stays open because the Mates screen calls it on open; it only creates SynMate
  * once with fixed defaults.
  */
-export function makeMatesRpcHandlers(mateService: MateServiceShape | undefined) {
+export function makeMatesRpcHandlers(
+  mateService: MateServiceShape | undefined,
+  peerMateCardKindLookup?: PeerMateCardKindLookup,
+) {
   const withMates = <A>(
     use: (mates: MateServiceShape) => Effect.Effect<A, unknown>,
     fallbackMessage: string,
@@ -553,10 +559,15 @@ export function makeMatesRpcHandlers(mateService: MateServiceShape | undefined) 
       ownerOnly((mates) => mates.remove(input), "Failed to remove the mate"),
     [WS_METHODS.matesUpdateSettings]: (input: MatesUpdateSettingsInput) =>
       ownerOnly((mates) => mates.updateSettings(input), "Failed to save Mates settings"),
+    // A paired computer answers only delegation cards (BOTN-D08); the rest is management.
     [WS_METHODS.matesCardAction]: (input: MatesCardActionInput) =>
       isOwnerOnlyMatesCardOption(input.optionId)
         ? ownerOnly((mates) => mates.cardAction(input), "Failed to answer the card")
-        : withMates((mates) => mates.cardAction(input), "Failed to answer the card"),
+        : requirePeerMateCardActionAllowed(input, peerMateCardKindLookup).pipe(
+            Effect.andThen(
+              withMates((mates) => mates.cardAction(input), "Failed to answer the card"),
+            ),
+          ),
     [WS_METHODS.matesSuggest]: (input: MatesSuggestInput) =>
       withMates((mates) => mates.suggest(input), "Failed to suggest mates"),
     [WS_METHODS.matesCancelDelegation]: (input: MatesCancelDelegationInput) =>
@@ -1111,6 +1122,9 @@ const makeWsRpcHandlersLayer = () =>
       const usageAnalyticsQuery = yield* UsageAnalyticsQuery;
       const threadSearchQuery = yield* ThreadSearchQuery;
       const projectionReadModelQuery = yield* ProjectionSnapshotQuery;
+      const peerMateCardKindLookup = makePeerMateCardKindLookup(
+        projectionReadModelQuery.getThreadDetailById,
+      );
       const lifecycleEvents = yield* ServerLifecycleEvents;
       const runtimeStartup = yield* ServerRuntimeStartup;
       const serverEnvironment = yield* ServerEnvironment;
@@ -4596,7 +4610,7 @@ const makeWsRpcHandlersLayer = () =>
               .streamEvents(input)
               .pipe(Stream.mapError((cause) => toWsRpcError(cause, "Project event stream failed"))),
           ),
-        ...makeMatesRpcHandlers(mateService),
+        ...makeMatesRpcHandlers(mateService, peerMateCardKindLookup),
         [WS_METHODS.subscribeMatesEvents]: (_, { clientId }) =>
           mateService
             ? streamAdmission.guard(

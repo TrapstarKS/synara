@@ -3,8 +3,10 @@ import {
   COORDINATION_WS_METHODS,
   ClientOrchestrationCommand,
   DEVICE_WS_METHODS,
+  MateCardKind,
   ORCHESTRATION_WS_METHODS,
   OrchestrationCommand,
+  ThreadId,
   WS_METHODS,
 } from "@synara/contracts";
 import { Effect, Exit, Option, Schema } from "effect";
@@ -12,6 +14,12 @@ import { describe, expect, it } from "vitest";
 
 import {
   isPeerCommandTypeAllowed,
+  isPeerHumanOnlyMethod,
+  makePeerMateCardKindLookup,
+  PEER_MATE_CARD_DENIED_MESSAGE,
+  PEER_MATE_CARD_KIND_ACCESS,
+  type PeerMateCardKindLookup,
+  requirePeerMateCardActionAllowed,
   limitPeerSettleCommand,
   isPeerMaintenanceMethod,
   isPeerMethodAllowed,
@@ -66,6 +74,15 @@ describe("peerSessionPolicy", () => {
         ORCHESTRATION_WS_METHODS.listProviderDeliveryBlockers,
         ORCHESTRATION_WS_METHODS.dispatchCommand,
         ORCHESTRATION_WS_METHODS.settleTurnDispatch,
+        // BOTN-D08: Mates reading, chat and stopping work.
+        WS_METHODS.matesList,
+        WS_METHODS.subscribeMatesEvents,
+        WS_METHODS.matesMarkRead,
+        WS_METHODS.matesReact,
+        WS_METHODS.matesCardAction,
+        WS_METHODS.matesCancelDelegation,
+        WS_METHODS.matesStopAll,
+        WS_METHODS.matesMergeProof,
       ].toSorted(),
     );
   });
@@ -394,3 +411,127 @@ function literalTypes(node: unknown): string[] {
   const s = node as { members?: readonly unknown[]; fields?: { type: { literal: string } } };
   return s.members ? s.members.flatMap(literalTypes) : [s.fields!.type.literal];
 }
+
+const activity = (kind: string, payload: unknown) => ({ kind, payload });
+
+describe("Mates policy (BOTN-D08)", () => {
+  const MANAGEMENT = [
+    WS_METHODS.matesEnsureMain,
+    WS_METHODS.matesCreate,
+    WS_METHODS.matesUpdate,
+    WS_METHODS.matesRemove,
+    WS_METHODS.matesUpdateSettings,
+    WS_METHODS.matesSuggest,
+    WS_METHODS.matesMerge,
+    WS_METHODS.matesUpdateBranch,
+    WS_METHODS.matesApplyLocal,
+    WS_METHODS.matesAddRule,
+    WS_METHODS.matesRemoveRule,
+  ];
+
+  it("classifies every mates.* method as allow or human, never left unreviewed", () => {
+    const mates = Object.entries(WS_METHODS).filter(([, method]) => method.startsWith("mates."));
+    expect(mates.length).toBeGreaterThan(0);
+    for (const [key, method] of mates) {
+      const access = PEER_WS_METHOD_ACCESS[key as keyof typeof WS_METHODS];
+      expect(["allow", "human"], method).toContain(access);
+    }
+  });
+
+  it("puts exactly the Mates management methods in the human-only class, denied to a peer", () => {
+    const humanOnly = [
+      ...Object.values(WS_METHODS),
+      ...Object.values(ORCHESTRATION_WS_METHODS),
+    ].filter(isPeerHumanOnlyMethod);
+    expect(humanOnly.toSorted()).toEqual(MANAGEMENT.toSorted());
+    for (const method of humanOnly) {
+      expect(isPeerMethodAllowed(method), method).toBe(false);
+      expect(isPeerMaintenanceMethod(method), method).toBe(false);
+    }
+  });
+
+  it("classifies every card kind and lets a peer answer only delegation cards", () => {
+    expect(Object.keys(PEER_MATE_CARD_KIND_ACCESS).toSorted()).toEqual(
+      [...MateCardKind.literals].toSorted(),
+    );
+    expect(
+      Object.entries(PEER_MATE_CARD_KIND_ACCESS)
+        .filter(([, access]) => access === "allow")
+        .map(([kind]) => kind),
+    ).toEqual(["delegation-start"]);
+  });
+
+  describe("cardAction guard", () => {
+    const input = { threadId: ThreadId.makeUnsafe("thread-mate"), cardId: "card-1" };
+    const lookupOf =
+      (kind: MateCardKind | null): PeerMateCardKindLookup =>
+      () =>
+        Effect.succeed(kind ? Option.some(kind) : Option.none());
+    const run = (role: WsSessionRole, lookup: PeerMateCardKindLookup | undefined) =>
+      Effect.runSyncExit(
+        requirePeerMateCardActionAllowed(input, lookup).pipe(
+          Effect.provideService(CurrentWsSessionRole, role),
+        ),
+      );
+    const expectDenied = (exit: Exit.Exit<void, unknown>, label: string) => {
+      expect(Exit.isFailure(exit), label).toBe(true);
+      expect(JSON.stringify(exit), label).toContain(PEER_MATE_CARD_DENIED_MESSAGE);
+    };
+
+    it("lets a peer start or turn down a delegation", () => {
+      expect(Exit.isSuccess(run("peer", lookupOf("delegation-start")))).toBe(true);
+    });
+
+    it.each(["mate-suggestions", "mate-proposal", "git-init"] as const)(
+      "refuses a peer answering a %s card",
+      (kind) => {
+        expectDenied(run("peer", lookupOf(kind)), kind);
+      },
+    );
+
+    it("fails closed on an unknown card, a missing lookup or a failed read", () => {
+      expectDenied(run("peer", lookupOf(null)), "unknown card");
+      expectDenied(run("peer", undefined), "no lookup");
+      expectDenied(
+        run("peer", () => Effect.fail(new Error("read failed"))),
+        "failed read",
+      );
+    });
+
+    it("does not narrow owner or client sessions, nor read the card for them", () => {
+      const lookup: PeerMateCardKindLookup = () => Effect.die("must not be called");
+      expect(Exit.isSuccess(run("owner", lookup))).toBe(true);
+      expect(Exit.isSuccess(run("client", lookup))).toBe(true);
+    });
+  });
+
+  describe("card kind lookup", () => {
+    const threadId = ThreadId.makeUnsafe("thread-mate");
+    const lookupWith = (activities: ReadonlyArray<{ kind: string; payload: unknown }>) =>
+      makePeerMateCardKindLookup(() => Effect.succeed(Option.some({ activities } as never)));
+    const read = (lookup: PeerMateCardKindLookup, cardId: string) =>
+      Effect.runSync(lookup(threadId, cardId));
+
+    it("reads the kind of the matching mates.card activity", () => {
+      const lookup = lookupWith([
+        activity("mates.card", { id: "card-a", kind: "git-init" }),
+        activity("mates.card", { id: "card-b", kind: "delegation-start" }),
+      ]);
+      expect(read(lookup, "card-b")).toEqual(Option.some("delegation-start"));
+      expect(read(lookup, "card-a")).toEqual(Option.some("git-init"));
+    });
+
+    it("ignores other activity kinds, unknown kinds and missing cards or threads", () => {
+      const lookup = lookupWith([
+        activity("tool.completed", { id: "card-a", kind: "delegation-start" }),
+        activity("mates.card", { id: "card-b", kind: "something-else" }),
+        activity("mates.card", null),
+      ]);
+      expect(read(lookup, "card-a")).toEqual(Option.none());
+      expect(read(lookup, "card-b")).toEqual(Option.none());
+      expect(read(lookup, "card-c")).toEqual(Option.none());
+      const noThread = makePeerMateCardKindLookup(() => Effect.succeed(Option.none()));
+      expect(read(noThread, "card-a")).toEqual(Option.none());
+    });
+  });
+});

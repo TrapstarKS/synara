@@ -1,10 +1,15 @@
 import {
+  MATE_CARD_ACTIVITY_KIND,
+  MateCardKind,
   WsRpcError,
   type ClientOrchestrationCommand,
+  type MatesCardActionInput,
   type OrchestrationCommand,
+  type OrchestrationThread,
+  type ThreadId,
 } from "@synara/contracts";
 import type { PeerMethodAccess } from "@synara/shared/peerSessionPolicy";
-import { Effect, Option } from "effect";
+import { Effect, Option, Schema } from "effect";
 
 import { stripPeerDispatchCommandPrivileges as limitPeerCommandPayload } from "./orchestration/dispatchCommandNormalization";
 import type { ProjectionPendingInteractionRepositoryShape } from "./persistence/Services/ProjectionPendingInteractions";
@@ -12,6 +17,7 @@ import { CurrentWsSessionRole } from "./wsConnectionSessions";
 
 // The peer policy lives in @synara/shared so the web client hides the controls it denies (DEV-53).
 export {
+  isPeerHumanOnlyMethod,
   isPeerMaintenanceMethod,
   isPeerMethodAllowed,
   PEER_ORCHESTRATION_METHOD_ACCESS,
@@ -204,5 +210,71 @@ export function limitPeerSettleCommand<C extends ClientOrchestrationCommand>(
     if ((yield* CurrentWsSessionRole) !== "peer") return command;
     yield* requirePeerCommandTypeAllowed(command);
     return limitPeerCommandPayload(command) as C;
+  });
+}
+
+/**
+ * mates.cardAction policy for `peer` sessions per card kind (BOTN-D08). Starting or turning down
+ * a delegation is answering the mate, as a chat reply is. Creating mates from a suggestion or
+ * proposal and initializing a repository are management, `human` until BOTN-D10.
+ */
+export const PEER_MATE_CARD_KIND_ACCESS = {
+  "delegation-start": "allow",
+  "mate-suggestions": "human",
+  "mate-proposal": "human",
+  "git-init": "human",
+} as const satisfies Record<MateCardKind, PeerMethodAccess>;
+
+export const PEER_MATE_CARD_DENIED_MESSAGE =
+  "Only the owner of this computer can answer this card.";
+
+/** Reads the kind of card `cardId` in thread `threadId`; none when the card is not there. */
+export type PeerMateCardKindLookup = (
+  threadId: ThreadId,
+  cardId: string,
+) => Effect.Effect<Option.Option<MateCardKind>, unknown>;
+
+const isMateCardKind = Schema.is(MateCardKind);
+
+/** Card-kind lookup over the thread detail snapshot, the same activities MateService reads. */
+export function makePeerMateCardKindLookup(
+  getThreadDetailById: (
+    threadId: ThreadId,
+  ) => Effect.Effect<Option.Option<Pick<OrchestrationThread, "activities">>, unknown>,
+): PeerMateCardKindLookup {
+  return (threadId, cardId) =>
+    getThreadDetailById(threadId).pipe(
+      Effect.map((detail) => {
+        if (Option.isNone(detail)) return Option.none();
+        const activity = detail.value.activities.find(
+          (entry) =>
+            entry.kind === MATE_CARD_ACTIVITY_KIND &&
+            (entry.payload as { id?: unknown } | null)?.id === cardId,
+        );
+        const kind = (activity?.payload as { kind?: unknown } | null | undefined)?.kind;
+        return isMateCardKind(kind) ? Option.some(kind) : Option.none();
+      }),
+    );
+}
+
+/**
+ * mates.cardAction guard (BOTN-D08). Only `peer` sessions are narrowed; owner and client pass
+ * unchanged. A peer may answer only the card kinds PEER_MATE_CARD_KIND_ACCESS allows. An unknown
+ * card, a missing lookup or a failed read is refused: fail closed.
+ */
+export function requirePeerMateCardActionAllowed(
+  input: Pick<MatesCardActionInput, "threadId" | "cardId">,
+  lookupCardKind: PeerMateCardKindLookup | undefined,
+): Effect.Effect<void, WsRpcError> {
+  return Effect.gen(function* () {
+    if ((yield* CurrentWsSessionRole) !== "peer") return;
+    const kind = lookupCardKind
+      ? yield* lookupCardKind(input.threadId, input.cardId).pipe(
+          Effect.orElseSucceed(() => Option.none<MateCardKind>()),
+        )
+      : Option.none<MateCardKind>();
+    if (Option.isNone(kind) || PEER_MATE_CARD_KIND_ACCESS[kind.value] !== "allow") {
+      return yield* denyPeer(PEER_MATE_CARD_DENIED_MESSAGE);
+    }
   });
 }

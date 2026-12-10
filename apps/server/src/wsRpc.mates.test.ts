@@ -1,8 +1,9 @@
 import { assert, it } from "@effect/vitest";
 import { WS_METHODS } from "@synara/contracts";
-import { Effect } from "effect";
+import { Effect, Option } from "effect";
 
 import type { MateServiceShape } from "./mates/Services/MateService";
+import type { PeerMateCardKindLookup } from "./peerSessionPolicy";
 import { type WsSessionRole, CurrentWsSessionRole } from "./wsConnectionSessions";
 import { makeMatesRpcHandlers } from "./wsRpc";
 
@@ -25,6 +26,9 @@ const asRole =
   (role: WsSessionRole) =>
   <A, E>(effect: Effect.Effect<A, E, never>) =>
     effect.pipe(Effect.provideService(CurrentWsSessionRole, role));
+
+// Every card in these tests is a delegation card, the kind a paired computer may answer (BOTN-D08).
+const delegationCards: PeerMateCardKindLookup = () => Effect.succeed(Option.some("delegation-start"));
 
 const threadId = "thread-1" as never;
 const mateId = "mate-1" as never;
@@ -115,9 +119,29 @@ it.effect("client and peer sessions may still read, chat and stop mates", () =>
     for (const role of ["client", "peer"] as const) {
       for (const [label, method, run] of openCalls) {
         const { calls, service } = fakeMateService();
-        yield* run(makeMatesRpcHandlers(service)).pipe(asRole(role));
+        yield* run(makeMatesRpcHandlers(service, delegationCards)).pipe(asRole(role));
         assert.deepEqual(calls, [method], `${role} ${label}`);
       }
+    }
+  }),
+);
+
+it.effect("peer sessions may not answer management cards or unknown cards", () =>
+  Effect.gen(function* () {
+    const lookups: ReadonlyArray<readonly [string, PeerMateCardKindLookup | undefined]> = [
+      ["mate-suggestions", () => Effect.succeed(Option.some("mate-suggestions"))],
+      ["unknown card", () => Effect.succeed(Option.none())],
+      ["no lookup", undefined],
+    ];
+    for (const [label, lookup] of lookups) {
+      const { calls, service } = fakeMateService();
+      const denied = yield* call(WS_METHODS.matesCardAction, {
+        threadId,
+        cardId: "c",
+        optionId: "dismiss",
+      })(makeMatesRpcHandlers(service, lookup)).pipe(asRole("peer"), Effect.flip);
+      assert.include(String((denied as Error).message), "owner of this computer", label);
+      assert.deepEqual(calls, [], `${label} must not reach the service`);
     }
   }),
 );

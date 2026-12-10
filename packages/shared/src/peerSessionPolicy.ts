@@ -11,8 +11,10 @@ import {
  * (computer.*, device.*, coordination.*, unknown names) is denied.
  * `maintenance` (UPD-04, D-110) is denied unless the companion holds a live
  * maintenance grant for the session's peer; admission checks it per call.
+ * `human` (BOTN-D08) marks management a peer may only do for an attested human
+ * actor (BOTN-D10). Until that attestation exists it is denied like `deny`.
  */
-export type PeerMethodAccess = "allow" | "deny" | "maintenance";
+export type PeerMethodAccess = "allow" | "deny" | "maintenance" | "human";
 
 export const PEER_WS_METHOD_ACCESS = {
   agentGatewayCall: "deny",
@@ -308,7 +310,7 @@ export const PEER_WS_METHOD_ACCESS = {
   serverReadExternalMcpPushDeliveryStatus: "deny",
   // BOT-50: same guard as serverReadHostedWorkspace (owner-only hosted workspace reads).
   serverReadHostedBots: "deny",
-  // Upstream 1.8 methods (remote handoff, design canvas, Mates, Inbox recaps, secret answers,
+  // Upstream 1.8 methods (remote handoff, design canvas, Inbox recaps, secret answers,
   // connector proposals): owner-only for peers until each one is reviewed against D5.
   remoteThreadHandoff: "deny",
   remoteThreadHandoffExport: "deny",
@@ -342,25 +344,28 @@ export const PEER_WS_METHOD_ACCESS = {
   canvasSubmitRender: "deny",
   canvasSetChatSelection: "deny",
   secretRequestAnswer: "deny",
-  matesList: "deny",
-  matesEnsureMain: "deny",
-  matesCreate: "deny",
-  matesUpdate: "deny",
-  matesRemove: "deny",
-  matesUpdateSettings: "deny",
-  matesCardAction: "deny",
-  matesSuggest: "deny",
-  matesCancelDelegation: "deny",
-  matesMergeProof: "deny",
-  matesMerge: "deny",
-  matesUpdateBranch: "deny",
-  matesApplyLocal: "deny",
-  matesStopAll: "deny",
-  matesReact: "deny",
-  matesMarkRead: "deny",
-  matesAddRule: "deny",
-  matesRemoveRule: "deny",
-  subscribeMatesEvents: "deny",
+  // BOTN-D08 (absorbs BOTN-30): Mates on a paired computer. Reading, chat and stopping work are
+  // open; the chat itself goes through dispatchCommand. cardAction is narrowed per card kind on
+  // the server (only delegation Start/Not now). Management is `human` (BOTN-D10).
+  matesList: "allow",
+  subscribeMatesEvents: "allow",
+  matesMarkRead: "allow",
+  matesReact: "allow",
+  matesCardAction: "allow",
+  matesCancelDelegation: "allow",
+  matesStopAll: "allow",
+  matesMergeProof: "allow",
+  matesEnsureMain: "human",
+  matesCreate: "human",
+  matesUpdate: "human",
+  matesRemove: "human",
+  matesUpdateSettings: "human",
+  matesSuggest: "human",
+  matesMerge: "human",
+  matesUpdateBranch: "human",
+  matesApplyLocal: "human",
+  matesAddRule: "human",
+  matesRemoveRule: "human",
   inboxRecapsList: "deny",
   inboxRecapsMarkRead: "deny",
   inboxRecapsMarkAllRead: "deny",
@@ -412,6 +417,10 @@ const peerMaintenanceMethods: ReadonlySet<string> = new Set(
   methodsWith(WS_METHODS, PEER_WS_METHOD_ACCESS, "maintenance"),
 );
 
+const peerHumanOnlyMethods: ReadonlySet<string> = new Set(
+  methodsWith(WS_METHODS, PEER_WS_METHOD_ACCESS, "human"),
+);
+
 const peerAllowedMethods: ReadonlySet<string> = new Set([
   ...methodsWith(WS_METHODS, PEER_WS_METHOD_ACCESS),
   // dispatchCommand is narrowed per command.type (DEV-23/DEV-25); settleTurnDispatch only settles.
@@ -426,6 +435,14 @@ export function isPeerMethodAllowed(method: string): boolean {
 /** True for the `maintenance` class: allowed to a `peer` only with a live grant. */
 export function isPeerMaintenanceMethod(method: string): boolean {
   return peerMaintenanceMethods.has(method);
+}
+
+/**
+ * True for the `human` class (BOTN-D08): management a `peer` may do only for an attested human
+ * actor (BOTN-D10). Admission denies these to every `peer` until that attestation exists.
+ */
+export function isPeerHumanOnlyMethod(method: string): boolean {
+  return peerHumanOnlyMethods.has(method);
 }
 
 /**
