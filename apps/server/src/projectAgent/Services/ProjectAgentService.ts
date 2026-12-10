@@ -213,6 +213,11 @@ export interface ProjectAgentServiceShape {
   readonly readCoordinator: (
     input: ReadCoordinatorInput,
   ) => Effect.Effect<ReadCoordinatorResult, ProjectAgentServiceError>;
+  /**
+   * Hubs owned by Mates (BOTN-04). The common hub tools, internal and external, leave
+   * them out; empty when the server runs without Mates.
+   */
+  readonly listMateHubIds: () => Effect.Effect<ReadonlySet<ProjectId>, ProjectAgentServiceError>;
   readonly unlinkProject: (
     input: ProjectAgentUnlinkProjectInput,
     principal: ProjectAgentPrincipal,

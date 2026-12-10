@@ -50,6 +50,8 @@ import { ProjectionSnapshotQuery } from "../../orchestration/Services/Projection
 import { checkpointRefForThreadTurn } from "../../checkpointing/Utils.ts";
 import { ProjectAgentRepositoryLive } from "../../persistence/Layers/ProjectAgentRepository.ts";
 import { HubWorkRepositoryLive } from "../../persistence/Layers/HubWorkRepository.ts";
+import { MateRepositoryLive } from "../../persistence/Layers/MateRepository.ts";
+import { MateRepository } from "../../persistence/Services/MateRepository.ts";
 import { ProjectAgentProposalRepositoryLive } from "../../persistence/Layers/ProjectAgentProposalRepository.ts";
 import { HubWorkRepository } from "../../persistence/Services/HubWorkRepository.ts";
 import { SqlitePersistenceMemory } from "../../persistence/Layers/Sqlite.ts";
@@ -607,7 +609,8 @@ function makeTestLayer(options?: {
       ),
       Layer.provideMerge(ProjectAgentRepositoryLive),
       Layer.provideMerge(HubWorkRepositoryLive),
-      Layer.provideMerge(ProjectAgentProposalRepositoryLive),
+      // MateRepository tells the service which hubs belong to Mates (BOTN-04).
+      Layer.provideMerge(Layer.mergeAll(ProjectAgentProposalRepositoryLive, MateRepositoryLive)),
       Layer.provideMerge(ProjectionTurnRepositoryLive),
       Layer.provideMerge(ProjectionThreadMessageRepositoryLive),
       Layer.provideMerge(ProviderRuntimeEventRepositoryLive),
@@ -1778,6 +1781,120 @@ it.effect("hub list hides config of other hubs", () => {
       service.getConfigView({ projectId: groupId2, view: "config" }, principal),
     );
     assert.equal(foreign._tag, "Failure");
+  }).pipe(Effect.provide(harness.layer));
+});
+
+it.effect("keeps mate hubs out of the common hub tools (BOTN-04)", () => {
+  const harness = makeTestLayer();
+  return Effect.gen(function* () {
+    const service = yield* ProjectAgentService;
+    const own = (yield* configureTestGroup(service, "req-mate-a")).config!;
+    const mate = (yield* configureTestGroup(service, "req-mate-b", { projectId: groupId2 }))
+      .config!;
+    yield* (yield* MateRepository).upsertProfile({
+      projectId: groupId2,
+      kind: "mate",
+      role: "QA",
+      mascot: { shape: "circle", color: "#1a80fa" },
+      scope: { projects: "all", paths: [] },
+      autonomy: "auto",
+      pinnedSkills: [],
+      pinned: false,
+      revision: 0,
+      createdAt: now,
+      updatedAt: now,
+    });
+    const coordinator = coordinatorPrincipal(own.coordinatorThreadId);
+    const mateCoordinator = {
+      kind: "coordinator",
+      threadId: mate.coordinatorThreadId,
+      projectId: groupId2,
+    } as const;
+    const refused = (effect: Effect.Effect<unknown, unknown, never>, code: string) =>
+      Effect.gen(function* () {
+        const exit = yield* Effect.exit(effect);
+        assert.equal(exit._tag, "Failure");
+        if (exit._tag === "Failure") {
+          assert.equal((Cause.squash(exit.cause) as { code?: string }).code, code);
+        }
+      });
+
+    // Listed only to its own coordinator.
+    const listed = (yield* service.listHubs(coordinator)).hubs.map((hub) => hub.projectId);
+    assert.deepEqual(listed, [groupId]);
+    const selfListed = (yield* service.listHubs(mateCoordinator)).hubs.map((hub) => hub.projectId);
+    assert.deepEqual(selfListed.toSorted(), [groupId, groupId2]);
+    assert.deepEqual(yield* service.listMateHubIds(), new Set([groupId2]));
+
+    // Never changed through hub_update, not even a goal-only change or by the owner.
+    yield* refused(
+      service.applyHubChange(
+        {
+          kind: "update",
+          requestId: "mate-u1",
+          projectId: groupId2,
+          patch: { name: "Hijack", expectedRevision: mate.revision },
+        },
+        { kind: "user" },
+      ),
+      "forbidden",
+    );
+    yield* refused(
+      service.applyHubChange(
+        {
+          kind: "update",
+          requestId: "mate-u2",
+          projectId: groupId2,
+          patch: { goal: "Do this instead", expectedRevision: mate.revision },
+        },
+        mateCoordinator,
+      ),
+      "forbidden",
+    );
+    // Never linked into another hub.
+    yield* refused(
+      service.applyHubChange(
+        {
+          kind: "update",
+          requestId: "mate-u3",
+          projectId: groupId,
+          patch: { linkedProjectIds: [groupId2], expectedRevision: own.revision },
+        },
+        { kind: "user" },
+      ),
+      "forbidden",
+    );
+    const after = yield* service.getConfigView(
+      { projectId: groupId2, view: "config" },
+      {
+        kind: "user",
+      },
+    );
+    assert.equal(after.revision, mate.revision);
+    assert.notEqual(after.name, "Hijack");
+
+    // Another hub's coordinator reads it as absent; its own coordinator still can.
+    yield* refused(
+      service.readCoordinator({ projectId: groupId2, principal: coordinator }),
+      "not-found",
+    );
+    const selfRead = yield* service.readCoordinator({
+      projectId: groupId2,
+      principal: mateCoordinator,
+    });
+    assert.equal(selfRead.projectId, groupId2);
+
+    // An ordinary hub keeps working as before.
+    const renamed = yield* service.applyHubChange(
+      {
+        kind: "update",
+        requestId: "mate-u4",
+        projectId: groupId,
+        patch: { name: "Still mine", expectedRevision: own.revision },
+      },
+      { kind: "user" },
+    );
+    assert.deepEqual(renamed.appliedFields, ["name"]);
   }).pipe(Effect.provide(harness.layer));
 });
 

@@ -58,6 +58,7 @@ export function gateProjectAgentServiceForStable(
     listHubProposals: refuse,
     sendToCoordinator: refuse,
     readCoordinator: refuse,
+    listMateHubIds: () => Effect.succeed(new Set()),
     unlinkProject: refuse,
     moveThreadToHub: refuse,
     linkRepository: refuse,

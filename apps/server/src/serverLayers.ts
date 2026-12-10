@@ -212,6 +212,8 @@ export function makeServerRuntimeServicesLayer(
   );
   const projectAgentServiceLayer = ProjectAgentServiceLive.pipe(
     Layer.provideMerge(agentGatewayCredentialsLayer),
+    // Optional: tells the common hub tools which hubs belong to Mates (BOTN-04).
+    Layer.provideMerge(MateRepositoryLive),
     Layer.provideMerge(HubWorkRepositoryLive),
     Layer.provideMerge(ProjectAgentProposalRepositoryLive),
     Layer.provideMerge(ProjectAgentRepositoryLive),

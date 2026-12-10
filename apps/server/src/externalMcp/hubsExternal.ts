@@ -6,14 +6,15 @@
 //          bot's own business in agentes.chat). Deleting a hub is not offered.
 // Layer: external MCP tools
 //
-// Scope: a hub is visible only when its own project id is inside the (caller-narrowed)
-// project grant; a hidden hub and a missing one read the same. Linked projects named in a
-// write must be granted too, and only granted linked ids are ever returned. Responses carry
-// no disk paths and no provider start options (which hold binary and home paths); a write
-// cannot set provider start options at all, and a worker default that runs locally or
-// with full access needs the matching `runtime:*` capability. Writes are rate limited per
-// integration, idempotent per requestId (namespaced by integration and agent) and named in
-// the hub activity as the bot; the external MCP audit row records the tool and agent.
+// Scope: a hub is visible only when its own project id is inside the (caller-narrowed) project
+// grant; a hidden hub and a missing one read the same. A mate hub (BOTN-04) is always hidden:
+// Mates manage it, so it is never listed, read, changed or messaged here. Linked projects named
+// in a write must be granted too, and only granted linked ids are ever returned. Responses carry
+// no disk paths and no provider start options (which hold binary and home paths); a write cannot
+// set provider start options at all, and a worker default that runs locally or with full access
+// needs the matching `runtime:*` capability. Writes are rate limited per integration, idempotent
+// per requestId (namespaced by integration and agent) and named in the hub activity as the bot;
+// the external MCP audit row records the tool and agent.
 
 import { createHash } from "node:crypto";
 
@@ -87,10 +88,13 @@ export interface HubToolContext {
 export interface ExternalHubDependencies {
   readonly externalMcp: Pick<ExternalMcpServiceShape, "assertProject" | "assertTaskRead">;
   /** Null when the server runs without hubs; every call then reports `unavailable`. */
-  readonly projectAgent: Pick<
-    ProjectAgentServiceShape,
-    "listSummaries" | "getConfigView" | "applyHubChange" | "sendToCoordinator"
-  > | null;
+  readonly projectAgent:
+    | (Pick<
+        ProjectAgentServiceShape,
+        "listSummaries" | "getConfigView" | "applyHubChange" | "sendToCoordinator"
+      > &
+        Partial<Pick<ProjectAgentServiceShape, "listMateHubIds">>)
+    | null;
   readonly now?: () => number;
 }
 
@@ -425,7 +429,11 @@ export function makeExternalHubTools(
       Effect.mapError((error) => new ToolInputError(`Invalid arguments: ${error.message}`)),
     );
 
-  // A hub outside the grant, an unconfigured project and a missing one read the same.
+  // Mate hubs are managed by Mates, never through these tools (BOTN-04).
+  const mateHubIds = (projectAgent: NonNullable<ExternalHubDependencies["projectAgent"]>) =>
+    projectAgent.listMateHubIds?.() ?? Effect.succeed(new Set<string>() as ReadonlySet<string>);
+
+  // A hub outside the grant, an unconfigured project, a mate hub and a missing one read the same.
   const readVisibleHub = (
     projectAgent: NonNullable<ExternalHubDependencies["projectAgent"]>,
     context: HubToolContext,
@@ -437,6 +445,10 @@ export function makeExternalHubTools(
         context.client,
         rawProjectId,
       ).pipe(Effect.mapError(() => new GatewayToolError("hub_not_found", HUB_NOT_AVAILABLE)));
+      // A mate hub reads as absent, like a hub outside the grant.
+      if ((yield* mateHubIds(projectAgent)).has(projectId)) {
+        return yield* Effect.fail(new GatewayToolError("hub_not_found", HUB_NOT_AVAILABLE));
+      }
       return yield* projectAgent
         .getConfigView({ projectId, view: "config" }, { kind: "user" })
         .pipe(Effect.mapError(() => new GatewayToolError("hub_not_found", HUB_NOT_AVAILABLE)));
@@ -474,13 +486,17 @@ export function makeExternalHubTools(
     },
     handler: (_args, context) =>
       run(EXTERNAL_HUB_READ_CAPABILITY, context, (projectAgent) =>
-        projectAgent.listSummaries({}, { kind: "user" }).pipe(
-          Effect.map(({ summaries }) => {
+        Effect.all([
+          projectAgent.listSummaries({}, { kind: "user" }),
+          mateHubIds(projectAgent),
+        ]).pipe(
+          Effect.map(([{ summaries }, mates]) => {
             const hubs = summaries
               .filter(
                 (summary) =>
                   summary.configured &&
                   !summary.archivedAt &&
+                  !mates.has(summary.projectId) &&
                   context.client.allowedProjectIds.has(summary.projectId),
               )
               .map((summary) => ({

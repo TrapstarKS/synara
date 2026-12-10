@@ -513,4 +513,38 @@ describe("external hub tools", () => {
     );
     expect((await withWorkers({ runtimeMode: "full-access" }, open)).isError).toBe(false);
   });
+
+  it("hides a mate hub from list, read, update and send, even inside the grant (BOTN-04)", async () => {
+    const [mateList, mateRead, , mateUpdate, mateSend] = makeExternalHubTools({
+      now: () => clock,
+      externalMcp: {
+        assertProject: (c, projectId) =>
+          c.allowedProjectIds.has(projectId) ? Effect.void : Effect.fail(new Error("no") as never),
+        assertTaskRead: () => Effect.void,
+      },
+      projectAgent: {
+        ...projectAgent,
+        listMateHubIds: () => Effect.succeed(new Set(["hub-granted"]) as never),
+      },
+    });
+    expect((await call(mateList, {})).body).toEqual({ hubs: [] });
+    const hiddenMate = await call(mateRead, { projectId: "hub-granted" });
+    const outsideGrant = await call(read, { projectId: "hub-hidden" });
+    expect(hiddenMate.isError).toBe(true);
+    // A mate hub reads exactly like a hub outside the grant.
+    expect(hiddenMate.text).toBe(outsideGrant.text);
+    const change = await call(
+      mateUpdate,
+      { requestId: "m1", projectId: "hub-granted", expectedRevision: 7, name: "Hijack" },
+      WRITE,
+    );
+    expect(change.text).toContain("hub_not_found");
+    const message = await call(mateSend, { projectId: "hub-granted", text: "hi" }, WRITE);
+    expect(message.text).toContain("hub_not_found");
+    expect(applyCalls).toHaveLength(0);
+    expect(sent).toHaveLength(0);
+
+    // A server without Mates keeps every hub as before.
+    expect((await call(list, {})).body.hubs).toHaveLength(1);
+  });
 });

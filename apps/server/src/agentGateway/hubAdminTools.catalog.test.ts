@@ -49,6 +49,13 @@ describe("hub admin tool catalog", () => {
     expect(total).toBeLessThanOrEqual(MAX_TOTAL_DESCRIPTION_CHARS);
   });
 
+  it("tells the coordinator that mate hubs stay out of hub_list and hub_update (BOTN-04)", () => {
+    const description = (name: string) =>
+      tools.find((tool) => tool.definition.name === name)?.definition.description ?? "";
+    expect(description("synara_hub_list")).toContain("Mate hubs are left out.");
+    expect(description("synara_hub_update")).toContain("Mate hubs are refused.");
+  });
+
   it("keeps hub admin guidance out of the harness policy", () => {
     // The guidance belongs in the coordinator playbook, not the always-on policy.
     for (const options of [

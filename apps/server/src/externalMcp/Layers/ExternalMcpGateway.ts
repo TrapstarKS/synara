@@ -1127,6 +1127,7 @@ export const makeExternalMcpGateway = Effect.gen(function* () {
       receipts: commandReceipts,
       automations: automationService,
       ...(pushOutbox ? { pushOutbox } : {}),
+      ...(projectAgent ? { mateHubIds: () => projectAgent.listMateHubIds() } : {}),
       ...(automationRepository
         ? {
             activeAutomationRuns: (automationId) =>

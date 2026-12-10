@@ -60,6 +60,7 @@ import {
   resolveGroupThreadState,
 } from "@synara/shared/groupThreadState";
 import { HubWorkRepository } from "../../persistence/Services/HubWorkRepository";
+import { MateRepository } from "../../persistence/Services/MateRepository";
 import { ProjectAgentProposalRepository } from "../../persistence/Services/ProjectAgentProposalRepository";
 import { coordinatorCheckinTurnReport } from "@synara/shared/coordinatorCheckin";
 import { resolveThreadWorkspaceCwd } from "@synara/shared/threadEnvironment";
@@ -458,6 +459,9 @@ export const makeProjectAgentService = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const hubWorkRepository = yield* Effect.serviceOption(HubWorkRepository);
   const proposalRepository = yield* Effect.serviceOption(ProjectAgentProposalRepository);
+  // Mate hubs (BOTN-04) are managed by Mates, so the common hub tools leave them out.
+  // Absent when the server runs without Mates: then no hub is a mate hub.
+  const mateRepository = yield* Effect.serviceOption(MateRepository);
   const snapshotQuery = yield* ProjectionSnapshotQuery;
   const projectionThreads = yield* ProjectionThreadRepository;
   const projectionTurns = yield* ProjectionTurnRepository;
@@ -3352,6 +3356,32 @@ export const makeProjectAgentService = Effect.gen(function* () {
   const writerActor = (writer: HubWriter, fallback: HubActivityActor) =>
     writer.kind === "external-bot" ? EXTERNAL_ACTIVITY_ACTOR : fallback;
 
+  // Mate hubs stay out of the common hub tools (BOTN-04): never listed for another
+  // hub, never read through another hub's coordinator tools, never changed through
+  // hub_update or a hub proposal, never linked into another hub. A storage error
+  // fails the call rather than treating the hub as an ordinary one.
+  const listMateHubIds = (): Effect.Effect<ReadonlySet<ProjectId>, ProjectAgentServiceError> =>
+    Option.match(mateRepository, {
+      onNone: () => Effect.succeed(new Set<ProjectId>()),
+      onSome: (mates) =>
+        mates.listProfiles().pipe(
+          Effect.map((profiles) => new Set(profiles.map((profile) => profile.projectId))),
+          Effect.mapError(toServiceError("Failed to load the Mates.")),
+        ),
+    });
+
+  const refuseMateHubs = (projectIds: Iterable<ProjectId | null | undefined>) =>
+    Effect.gen(function* () {
+      const ids = [...projectIds].filter((id): id is ProjectId => id != null);
+      if (ids.length === 0 || Option.isNone(mateRepository)) return;
+      const mateHubIds = yield* listMateHubIds();
+      if (ids.some((id) => mateHubIds.has(id))) {
+        return yield* Effect.fail(
+          fail("Mate hubs are managed in Mates, not through the hub tools.", "forbidden"),
+        );
+      }
+    });
+
   // Applies a hub patch as the user, reusing configure, writeDocument, the link
   // helper and the lifecycle methods. Every step derives its own requestId, and
   // the whole application stores a receipt, so a replay never applies twice.
@@ -3370,6 +3400,7 @@ export const makeProjectAgentService = Effect.gen(function* () {
         Number(JSON.parse(json)),
       );
       if (replayed !== null) return replayed;
+      yield* refuseMateHubs([projectId, ...(patch.linkedProjectIds ?? [])]);
       const config = yield* requireConfig(projectId);
       if (config.revision !== patch.expectedRevision) {
         return yield* Effect.fail(
@@ -4026,9 +4057,15 @@ export const makeProjectAgentService = Effect.gen(function* () {
         // hub (to pick a move target); configs stay behind getConfigView.
         const { summaries } = yield* impl.listSummaries({}, { kind: "user" });
         const ownProjectId = principalProjectId(principal);
+        // A mate hub is listed only to its own coordinator (BOTN-04).
+        const mateHubIds = yield* listMateHubIds();
         return {
           hubs: summaries
-            .filter((summary) => !summary.archivedAt)
+            .filter(
+              (summary) =>
+                !summary.archivedAt &&
+                (!mateHubIds.has(summary.projectId) || summary.projectId === ownProjectId),
+            )
             .map((summary) => ({
               projectId: summary.projectId,
               name: summary.coordinatorName,
@@ -4765,6 +4802,23 @@ export const makeProjectAgentService = Effect.gen(function* () {
         if (decided.some((unit) => unit.decision === "forbidden")) {
           return yield* Effect.fail(fail("This thread cannot change hub settings.", "forbidden"));
         }
+        yield* refuseMateHubs([
+          targetProjectId,
+          ...(input.kind === "move" && input.move.kind === "work-item"
+            ? [input.move.fromProjectId]
+            : []),
+          ...(input.kind === "move" && input.move.kind === "thread"
+            ? [
+                Option.getOrNull(
+                  yield* snapshotQuery
+                    .getThreadShellById(input.move.threadId)
+                    .pipe(Effect.mapError(toServiceError("Failed to load the thread to move."))),
+                )?.projectId,
+              ]
+            : []),
+          ...((input.kind === "create" ? input.spec : input.kind === "update" ? input.patch : {})
+            .linkedProjectIds ?? []),
+        ]);
         if (input.kind === "move") {
           const moveError = proposedMoveError(input.move, principal);
           if (moveError !== null) return yield* Effect.fail(moveError);
@@ -4961,6 +5015,11 @@ export const makeProjectAgentService = Effect.gen(function* () {
           serverConfig.groupsWorkspaceRoot,
         );
         if (valuesError !== null) return yield* Effect.fail(fail(valuesError, "invalid"));
+        // Before any audit or agent-set document: a goal-only change skips applyHubPatch.
+        yield* refuseMateHubs([
+          input.kind === "update" ? input.projectId : null,
+          ...((input.kind === "create" ? input.spec : input.patch).linkedProjectIds ?? []),
+        ]);
         const bot = input.origin?.kind === "bot" ? input.origin : null;
         const botWriter: ExternalBotWriter | null =
           bot === null ? null : { kind: "external-bot", label: bot.label };
@@ -5130,7 +5189,18 @@ export const makeProjectAgentService = Effect.gen(function* () {
       }),
 
     sendToCoordinator: coordinatorMessaging.sendToCoordinator,
-    readCoordinator: coordinatorMessaging.readCoordinator,
+    // Another hub's coordinator never reads a mate hub (BOTN-04); it looks absent.
+    readCoordinator: (input) =>
+      Effect.gen(function* () {
+        if (input.projectId !== principalProjectId(input.principal)) {
+          const mateHubIds = yield* listMateHubIds();
+          if (mateHubIds.has(input.projectId)) {
+            return yield* Effect.fail(fail("Hub was not found.", "not-found"));
+          }
+        }
+        return yield* coordinatorMessaging.readCoordinator(input);
+      }),
+    listMateHubIds,
 
     resolveHubProposal: (input, principal) =>
       Effect.gen(function* () {

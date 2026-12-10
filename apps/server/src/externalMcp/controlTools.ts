@@ -97,6 +97,11 @@ interface Dependencies {
   ) => Effect.Effect<ModelSelection, unknown>;
   /** HMAC key for opaque pagination cursors (see externalCursor.ts). */
   readonly cursorKey: Effect.Effect<Uint8Array, unknown>;
+  /**
+   * Hubs owned by Mates (BOTN-04); their threads stay out of synara_list_threads. Absent
+   * when the server runs without hubs (and in tests): then nothing is left out.
+   */
+  readonly mateHubIds?: () => Effect.Effect<ReadonlySet<string>, unknown>;
 }
 const text = (max = 256) => Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(max));
 const optionalLimit = Schema.optional(
@@ -410,11 +415,21 @@ export function makeExternalControlTools(
             ? decodeExternalCursor(key, input.cursor, integrationId, fingerprint)?.position
             : undefined;
           const snapshot = yield* deps.snapshot.getShellSnapshot();
+          const mateHubIds = deps.mateHubIds
+            ? yield* deps
+                .mateHubIds()
+                .pipe(
+                  Effect.mapError(
+                    () => new GatewayToolError("unavailable", "Could not list threads right now."),
+                  ),
+                )
+            : null;
           // Keyset order: newest updatedAt first, thread id breaks ties.
           const matches = snapshot.threads
             .filter(
               (entry) =>
                 context.client.allowedProjectIds.has(entry.projectId) &&
+                !mateHubIds?.has(entry.projectId) &&
                 (!input.projectId || entry.projectId === input.projectId) &&
                 (input.includeArchived || !entry.archivedAt) &&
                 (!input.titleContains ||

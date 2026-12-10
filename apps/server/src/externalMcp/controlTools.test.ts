@@ -80,6 +80,8 @@ function harness(
     caller?: BotWriteGrantContext["caller"];
     // The verified caller's full bindings on the client (runtime and environment ceilings).
     clientBindings?: ReadonlyArray<Partial<ExternalMcpBotBinding>>;
+    // Hubs owned by Mates (BOTN-04); absent keeps the server without Mates.
+    mateHubIds?: ReadonlyArray<string>;
   } = {},
 ) {
   const thread = { ...target, ...options.target };
@@ -237,6 +239,9 @@ function harness(
     ...(options.pushOutbox === false ? {} : { pushOutbox: { ackDeliveries } }),
     resolveTarget,
     cursorKey: Effect.succeed(new Uint8Array(32).fill(3)),
+    ...(options.mateHubIds
+      ? { mateHubIds: () => Effect.succeed(new Set(options.mateHubIds)) }
+      : {}),
   });
   const call = async (name: string, args: Record<string, unknown> = {}) => {
     const entry = tools.find((candidate) => candidate.definition.name === name)!;
@@ -319,6 +324,14 @@ describe("external Synara control", () => {
     expect(result.value.threads[0].threadId).toBe("existing");
     expect(JSON.stringify(result.value)).not.toMatch(/workspaceRoot|worktreePath|"branch"/);
     expect((await h.call("synara_list_threads", { projectId: "denied" })).isError).toBe(true);
+  });
+  it("list_threads leaves out the threads of a mate hub (BOTN-04)", async () => {
+    const mates = harness({ mateHubIds: [projectId] });
+    expect((await mates.call("synara_list_threads")).value.threads).toHaveLength(0);
+    expect((await mates.call("synara_list_threads", { projectId })).value.threads).toHaveLength(0);
+    // Another hub's threads stay listed.
+    const others = harness({ mateHubIds: ["some-mate-hub"] });
+    expect((await others.call("synara_list_threads")).value.threads).toHaveLength(1);
   });
   it("list_threads filters by creating agent and creation source", async () => {
     const extraThreads = [

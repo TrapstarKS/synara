@@ -453,7 +453,7 @@ export function makeProjectAgentTools(
     definition: {
       name: "synara_hub_list",
       description:
-        'Coordinator only. List every non-archived hub with its id, name, status and paused flag; current marks your own hub. Other hubs\' config is never included: read your own with synara_project_get_overview view "config".',
+        'Coordinator only. List every non-archived hub with its id, name, status and paused flag; current marks your own hub. Other hubs\' config is never included: read your own with synara_project_get_overview view "config". Mate hubs are left out.',
       inputSchema: { type: "object", properties: {} },
       annotations: { title: "List hubs", ...READ_ONLY_TOOL_ANNOTATIONS },
     },
@@ -693,7 +693,7 @@ export function makeProjectAgentTools(
     definition: {
       name: "synara_hub_update",
       description:
-        "Coordinator only. Change a hub's settings or lifecycle now, no proposal; the log names you. Same fields as synara_hub_propose_update. goal and instructions are saved as agent-set context; worker runtime, environment and links stay within your own hub. A stale expectedRevision fails: reload and retry. Deleting a hub is not supported.",
+        "Coordinator only. Change a hub's settings or lifecycle now, no proposal; the log names you. Same fields as synara_hub_propose_update. goal and instructions are saved as agent-set context; worker runtime, environment and links stay within your own hub. A stale expectedRevision fails: reload and retry. Deleting a hub is not supported. Mate hubs are refused.",
       inputSchema: {
         type: "object",
         properties: {
