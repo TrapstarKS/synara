@@ -1,3 +1,4 @@
+import { FEATURE_TOUR_STORAGE_KEY } from "../featureTour/store";
 import {
   buildStalePendingRequestFailureDetail,
   pendingRequestInstanceKey,
@@ -118,6 +119,7 @@ import {
 } from "../test/effectRpcWebSocketMock";
 import { makeActivity, makeDomainEvent } from "../storeTestFixtures";
 import {
+  acknowledgeStartupAnnouncementsForTest,
   createBrowserTestServerConfig,
   createBrowserTestServerSettings,
   createFullscreenTestHost,
@@ -2797,6 +2799,7 @@ describe("ChatView transcript geometry (full app)", () => {
     localStorage.clear();
     sessionStorage.clear();
     useOpenThreadTabsStore.setState({ threadIds: [] });
+    acknowledgeStartupAnnouncementsForTest(createBaseServerConfig());
     // Clearing localStorage does not reset the live Zustand dock state.
     useRightDockStore.setState({ dockStateByThreadId: {} });
     useProjectEnvironmentStore.setState({ envModeByProjectId: {} });
@@ -4126,22 +4129,36 @@ describe("ChatView transcript geometry (full app)", () => {
     },
   );
 
-  it("does not start the app tour by itself and replays it from Settings", async () => {
+  it("offers the unseen app tour once on a configured installation and keeps chat usable after dismissal", async () => {
+    localStorage.removeItem(FEATURE_TOUR_STORAGE_KEY);
     const snapshot = createSnapshotWithLongAssistantResponse();
     const mounted = await mountChatView({ viewport: DEFAULT_VIEWPORT, snapshot });
+    try {
+      await expect
+        .element(page.getByRole("dialog", { name: "Start a chat with any agent" }))
+        .toBeVisible();
+      expect(document.querySelectorAll('[role="dialog"]').length).toBe(1);
+      await page.getByRole("button", { name: "Close tour" }).click();
+      expect(JSON.parse(localStorage.getItem(FEATURE_TOUR_STORAGE_KEY) ?? "[]")).toEqual([
+        createBaseServerConfig().worktreesDir,
+      ]);
+    } finally {
+      await mounted.cleanup();
+    }
+    const remounted = await mountChatView({ viewport: DEFAULT_VIEWPORT, snapshot });
     try {
       await new Promise((resolve) => setTimeout(resolve, 500));
       expect(document.querySelector("[data-feature-tour]")).toBeNull();
       await page.getByTestId("composer-editor").click();
       // The app tour lives under Settings › General › Getting started.
-      await mounted.router.navigate({ to: "/settings", search: { section: "general" } });
+      await remounted.router.navigate({ to: "/settings", search: { section: "general" } });
       await page.getByRole("button", { name: "Replay tour" }).click();
       await expect
         .element(page.getByRole("dialog", { name: "Start a chat with any agent" }))
         .toBeVisible();
       await page.getByRole("button", { name: "Close tour" }).click();
     } finally {
-      await mounted.cleanup();
+      await remounted.cleanup();
     }
   });
 

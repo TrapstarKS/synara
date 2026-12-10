@@ -15,6 +15,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 
+import { TasksCoachmark } from "./OneTimeCoachmark";
 import type { RailItemId } from "~/appRail.logic";
 import { useEditorRailStore, type EditorRailItem } from "~/editorRailStore";
 import { createCentralIconComponent } from "~/lib/central-icons";
@@ -209,7 +210,7 @@ function AppRailButton({ item }: { item: AppRailItem }) {
       iconClassName={APP_RAIL_GLYPH_CLASS_NAME}
       label={label}
       size="lg"
-      tooltip={label}
+      tooltip={item.id === "tasks" ? undefined : label}
       tooltipSide="right"
       aria-current={item.active ? "page" : undefined}
       className={appRailButtonClassName(item.active)}
@@ -221,7 +222,7 @@ function AppRailButton({ item }: { item: AppRailItem }) {
   return (
     // The app tour finds rail destinations by their item id.
     <div className="relative shrink-0" data-app-tour={item.id}>
-      {button}
+      {item.id === "tasks" ? <TasksCoachmark tooltip={label}>{button}</TasksCoachmark> : button}
       {/* Same corner dot as the Activity bell's unread marker; the count is in the tooltip. */}
       {item.badge ? (
         <span

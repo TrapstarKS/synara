@@ -768,6 +768,7 @@
   "onlyPartOfThisFileSWorkingTreeDiff": "Only part of this file's working-tree diff is available. Change markers may be incomplete.",
   "continueInYourExistingThreadsABlockedThreadMay": "Continue in your existing threads. A blocked thread may still require its explicit Unblock action.",
   "automaticInstallationHasFailedTimesDownloadManuallyToFinish": "Automatic installation has failed {{value0}} times. Download {{value1}} manually to finish updating.",
+  "bringYourClaudeCodeAndCodexProjectsIntoSynara": "Bring your Claude Code and Codex projects into Synara and continue their chats right where you left off.",
   "theFolderMovedOrIsMissingLinkItsNew": "The folder moved or is missing. Link its new location to continue these conversations, or import the history alone.",
   "threadsContextAndMemoryForTheHubLiveIn": "Threads, context, and memory for the hub live in this folder after you set up the coordinator. Setup does not launch a model.",
   "multiFolderProjectHint": "Chats in a multi-folder project run with Codex, Claude or Antigravity. A worktree isolates only the primary folder; the other folders are edited directly. Git actions and file undo cover only the primary folder.",
