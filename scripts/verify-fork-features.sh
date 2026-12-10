@@ -26,6 +26,8 @@
 #   --tests-only         skip the static check
 #   --browser            also run web *.browser.tsx tests (needs Playwright Chromium)
 #   --feature NAME       restrict tests to a feature (repeatable); --list shows names
+#   --package DIR        restrict tests to a package dir, e.g. apps/server (repeatable)
+#   --chunk N            test files per vitest process (default 40)
 #   --install            run `bun install --frozen-lockfile` first
 #   --list               print features and test counts, then exit
 #   --out DIR            report directory (default: $TMPDIR/verify-fork-features)
@@ -46,6 +48,8 @@ UPSTREAM_REF="${UPSTREAM_REF:-upstream/main}"
 
 static=1 tests=1 browser=0 install=0 list=0
 features=()
+packages=()
+CHUNK=40
 OUT="${TMPDIR:-/tmp}/verify-fork-features"
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -53,10 +57,12 @@ while [ $# -gt 0 ]; do
     --tests-only) static=0 ;;
     --browser) browser=1 ;;
     --feature) features+=("$2"); shift ;;
+    --package) packages+=("$2"); shift ;;
+    --chunk) CHUNK="$2"; shift ;;
     --install) install=1 ;;
     --list) list=1 ;;
     --out) OUT="$2"; shift ;;
-    -h|--help) sed -n '2,35p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,37p' "$0"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
   shift
@@ -79,7 +85,7 @@ if [ -z "${BASE_REF:-}" ]; then
   BASE_REF="$(git merge-base "$FORK_REF" "$UPSTREAM_REF")"
 fi
 mkdir -p "$OUT"
-rm -f "$OUT"/*.json "$OUT"/*.log "$OUT"/*.txt 2>/dev/null
+rm -f "$OUT"/*.json "$OUT"/*.log "$OUT"/*.txt "$OUT"/chunk-* 2>/dev/null
 echo "tree=$(git rev-parse --short HEAD) fork=$FORK_REF base=$(git rev-parse --short "$BASE_REF") upstream=$UPSTREAM_REF out=$OUT"
 
 ANALYZER="$OUT/analyzer.mjs"
@@ -119,7 +125,7 @@ if (mode === "report") {
   const failures = [];
   for (const report of rest) {
     if (!fs.existsSync(report)) continue;
-    const pkg = path.basename(report, ".json").replaceAll("__", "/");
+    const pkg = path.basename(report, ".json");
     let json;
     try { json = JSON.parse(fs.readFileSync(report, "utf8")); } catch { continue; }
     for (const r of json.testResults ?? []) {
@@ -233,36 +239,48 @@ if [ "$tests" = 1 ]; then
   fi
   [ -d node_modules ] || { echo "node_modules missing; rerun with --install" >&2; exit 2; }
   node "$ANALYZER" select "$FORK_REF" "$BASE_REF" "$UPSTREAM_REF" "$MANIFEST" "$ALLOW" "$OUT" "$browser" ${features[@]+"${features[@]}"} >"$OUT/selection.txt" || exit 2
+  if [ ${#packages[@]} -gt 0 ]; then
+    awk -F'\t' -v keep=" ${packages[*]} " 'index(keep, " " $1 " ")' "$OUT/selection.txt" >"$OUT/selection.filtered" \
+      && mv "$OUT/selection.filtered" "$OUT/selection.txt"
+  fi
   reports=()
   for pkg in $(cut -f1 "$OUT/selection.txt" | sort -u); do
     key="${pkg//\//__}"
     for kind in unit browser; do
       if [ "$kind" = unit ]; then
-        files=$(awk -F'\t' -v p="$pkg" '$1==p && $2 !~ /\.browser\.tsx?$/ {print $2}' "$OUT/selection.txt")
+        awk -F'\t' -v p="$pkg" '$1==p && $2 !~ /\.browser\.tsx?$/ {print $2}' "$OUT/selection.txt" >"$OUT/files.txt"
       else
-        files=$(awk -F'\t' -v p="$pkg" '$1==p && $2 ~ /\.browser\.tsx?$/ {print $2}' "$OUT/selection.txt")
+        awk -F'\t' -v p="$pkg" '$1==p && $2 ~ /\.browser\.tsx?$/ {print $2}' "$OUT/selection.txt" >"$OUT/files.txt"
       fi
-      [ -n "$files" ] || continue
-      n=$(printf '%s\n' "$files" | wc -l | tr -d ' ')
-      report="$OUT/${key}.json"
-      [ "$kind" = browser ] && report="$OUT/${key}__browser.json"
-      echo "== $pkg ($kind): $n test files"
-      args=(run --reporter=dot --reporter=json --outputFile="$report")
-      case "$pkg:$kind" in
-        apps/server:unit) args+=(--maxWorkers=1 --no-file-parallelism) ;;
-        apps/web:unit) args+=(--sequence.shuffle) ;;
-        apps/web:browser) args+=(--config vitest.browser.config.ts) ;;
-      esac
-      # shellcheck disable=SC2086
-      (cd "$pkg" && bun x vitest "${args[@]}" $files) >"$OUT/${key}-${kind}.log" 2>&1 \
-        || echo "   vitest exited non-zero (log: $OUT/${key}-${kind}.log)"
-      reports+=("$report")
+      [ -s "$OUT/files.txt" ] || continue
+      echo "== $pkg ($kind): $(wc -l <"$OUT/files.txt" | tr -d ' ') test files, chunks of $CHUNK"
+      # One vitest process per chunk: a single process over hundreds of server files
+      # dies without a report on a 16 GB Mac.
+      split -l "$CHUNK" "$OUT/files.txt" "$OUT/chunk-${key}-${kind}-"
+      for chunk in "$OUT"/chunk-"${key}"-"${kind}"-*; do
+        name="$(basename "$chunk")"
+        report="$OUT/${name}.json"
+        args=(run --reporter=dot --reporter=json --outputFile="$report")
+        case "$pkg:$kind" in
+          apps/server:unit) args+=(--maxWorkers=1 --no-file-parallelism) ;;
+          apps/web:unit) args+=(--sequence.shuffle) ;;
+          apps/web:browser) args+=(--config vitest.browser.config.ts) ;;
+        esac
+        # shellcheck disable=SC2046
+        (cd "$pkg" && bun x vitest "${args[@]}" $(cat "$chunk")) >"$OUT/${name}.log" 2>&1
+        code=$?
+        [ "$code" = 0 ] || echo "   $name: vitest exit $code (log: $OUT/${name}.log)"
+        reports+=("$report")
+      done
+      rm -f "$OUT/files.txt"
     done
   done
   echo "== results by feature"
   node "$ANALYZER" report "$FORK_REF" "$BASE_REF" "$UPSTREAM_REF" "$MANIFEST" "$ALLOW" "$OUT" ${reports[@]+"${reports[@]}"} || status=1
   # A package whose vitest crashed before writing a report is a failure too.
-  for r in ${reports[@]+"${reports[@]}"}; do [ -s "$r" ] || { echo "NO REPORT: $r (vitest crashed; see logs)"; status=1; }; done
+  for r in ${reports[@]+"${reports[@]}"}; do
+    [ -s "$r" ] || { echo "NO REPORT: ${r%.json} (vitest crashed; files: ${r%.json}, log: ${r%.json}.log)"; status=1; }
+  done
 fi
 
 [ "$status" = 0 ] && echo "OK: no fork regression detected" || echo "FAIL: see $OUT"
