@@ -155,12 +155,15 @@ const TITLE = /(?:^|[^\w.$])(?:it|test|describe|bench)(?:\.(?:only|skip|concurre
 const titles = (src) => new Map(src ? [...src.matchAll(TITLE)].map((m) => [m[2].replace(/\s+/g, " ").trim(), m.index]) : []);
 // Whitespace-normalized body of the test starting at idx, up to its closing "})" at the same indent.
 const block = (src, idx) => {
-  const ls = src.slice(idx).split("\n");
-  const indent = (src.slice(0, idx + 1).split("\n").pop() + ls[0]).match(/^\s*/)[0];
+  // idx is the match start, one char before the keyword unless the match began at ^.
+  const kw = /[\w]/.test(src[idx]) ? idx : idx + 1;
+  const lineStart = src.lastIndexOf("\n", kw - 1) + 1;
+  const indent = src.slice(lineStart, kw).match(/^\s*/)[0];
+  const ls = src.slice(lineStart).split("\n");
   const out = [ls[0]];
   for (let i = 1; i < ls.length && i < 400; i++) {
     out.push(ls[i]);
-    if (ls[i].startsWith(indent + "})") || ls[i].startsWith(indent + "}, ")) break;
+    if (ls[i].startsWith(indent + "})") || ls[i].startsWith(indent + "}, ") || ls[i].startsWith(indent + ")")) break;
   }
   return out.join("\n").replace(/\s+/g, " ");
 };
@@ -216,7 +219,13 @@ for (const f of forkChanged) {
     for (const e of forkE) if (!baseE.has(e) && !targetE.has(e)) add("LOST_EXPORT", `${f}::${e}`);
   }
 }
-for (const [, file] of manifest) if (!fs.existsSync(file)) add("MISSING", file);
+const forkChangedSet = new Set(forkChanged);
+for (const [, file] of manifest) {
+  if (fs.existsSync(file)) continue;
+  // A base test the fork never touched that upstream deleted is upstream's call.
+  if (!forkChangedSet.has(file) && show(base, file) !== null) info.push(`UPSTREAM_DROPPED_FILE\t${file}`);
+  else add("MISSING", file);
+}
 
 fs.writeFileSync(path.join(outDir, "static-findings.txt"), findings.join("\n") + (findings.length ? "\n" : ""));
 fs.writeFileSync(path.join(outDir, "static-info.txt"), info.join("\n") + (info.length ? "\n" : ""));
