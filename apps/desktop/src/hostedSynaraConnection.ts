@@ -9,6 +9,7 @@ import {
   externalMcpToolAccess,
 } from "@synara/shared/externalMcpToolAccess";
 import { normalizeHostedWorkspaceOrigin } from "@synara/shared/hostedWorkspace";
+import { HostedWorkspaceHttpError, requestHostedWorkspaceJson } from "./hostedWorkspaceRequest";
 
 // D1: least privilege, reads only. No tasks:write, automations:*, runtime:*, computer:control,
 // memory:write (D6) or events:ack.
@@ -148,35 +149,15 @@ export class HostedSynaraConnection {
   }
 
   private async hosted(origin: string, path: string, method = "GET", body?: unknown): Promise<any> {
-    const response = await this.options.hostedFetch(new URL(path, origin), {
-      method,
-      credentials: "include",
-      redirect: "error",
-      signal: AbortSignal.timeout(30_000),
-      headers: {
-        Origin: origin,
-        ...(body === undefined ? {} : { "Content-Type": "application/json" }),
-      },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-    });
-    if (!response.ok) {
-      if (response.status === 401) throw new Error("Sign in to agentes.chat inside Synara first.");
-      if (response.status === 403)
-        throw new Error("Your workspace account cannot manage connections.");
-      throw new Error(`The workspace connection failed (${response.status}).`);
-    }
-    if (response.status === 204) return null;
-    let text = "";
-    const decoder = new TextDecoder();
-    for await (const chunk of response.body ?? []) {
-      text += decoder.decode(chunk, { stream: true });
-      if (text.length > 2 * 1024 * 1024) throw new Error("Workspace response exceeds the limit.");
-    }
-    text += decoder.decode();
     try {
-      return JSON.parse(text);
-    } catch {
-      throw new Error("Invalid workspace response.");
+      return await requestHostedWorkspaceJson(this.options.hostedFetch, origin, path, method, body);
+    } catch (error) {
+      if (!(error instanceof HostedWorkspaceHttpError)) throw error;
+      if (error.status === 401)
+        throw new Error("Sign in to agentes.chat inside Synara first.", { cause: error });
+      if (error.status === 403)
+        throw new Error("Your workspace account cannot manage connections.", { cause: error });
+      throw new Error(`The workspace connection failed (${error.status}).`, { cause: error });
     }
   }
 
@@ -185,6 +166,17 @@ export class HostedSynaraConnection {
     return current?.origin === origin
       ? (/^\/org\/([^/]+)(?:\/|$)/.exec(current.pathname)?.[1] ?? null)
       : null;
+  }
+
+  /**
+   * The workspace org Synara is looking at for `origin`: the one open in the workspace view,
+   * else the saved connection's. Null when neither says (the caller may ask `/api/app/me`).
+   */
+  async workspaceOrg(origin: string): Promise<string | null> {
+    const current = this.currentOrg(origin);
+    if (current && ID.test(current)) return current;
+    const saved = await this.saved().catch(() => null);
+    return saved && saved.origin === origin ? saved.orgId : null;
   }
 
   /** The live local integration behind `saved`, or null when it or its remote connector is gone. */

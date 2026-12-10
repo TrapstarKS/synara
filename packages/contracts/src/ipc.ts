@@ -1322,6 +1322,56 @@ export interface DesktopHostedSynaraConnectionState {
   projects?: readonly { projectId: string; title: string }[];
 }
 
+/** A bot (agent) of the signed-in agentes.chat workspace; display data only. */
+export interface DesktopHostedWorkspaceBot {
+  readonly id: string;
+  readonly name: string;
+  readonly handle: string | null;
+  /** The computer that keeps the bot's AI sign-in. */
+  readonly machineId: string | null;
+  /** Where its tools run; null follows `machineId`. */
+  readonly workMachineId: string | null;
+}
+
+/** A computer signed in to the agentes.chat workspace. */
+export interface DesktopHostedWorkspaceMachine {
+  readonly id: string;
+  readonly name: string;
+  /** Null when the workspace did not say. */
+  readonly online: boolean | null;
+  readonly hostname: string | null;
+}
+
+/** A workspace custom connector labelled `Synara · <hostname>` (label and status only). */
+export interface DesktopHostedWorkspaceSynaraConnector {
+  readonly label: string;
+  readonly status: string;
+}
+
+export type DesktopHostedWorkspaceBotsUnavailableReason =
+  /** No HTTPS agentes.chat address is saved in Synara. */
+  | "no-workspace"
+  /** The Synara workspace view has no agentes.chat session (401). */
+  | "signed-out"
+  /** The account cannot read the workspace's bots or computers (403). */
+  | "forbidden"
+  /** Several workspaces and none open in Synara's workspace view. */
+  | "no-organization"
+  | "failed";
+
+export type DesktopHostedWorkspaceBotsState =
+  | { readonly status: "unavailable"; readonly reason: DesktopHostedWorkspaceBotsUnavailableReason }
+  | {
+      readonly status: "ready";
+      readonly agents: readonly DesktopHostedWorkspaceBot[];
+      readonly machines: readonly DesktopHostedWorkspaceMachine[];
+      readonly synaraConnectors: readonly DesktopHostedWorkspaceSynaraConnector[];
+    };
+
+export type DesktopHostedWorkspaceBotMoveResult =
+  | { readonly status: "moved" }
+  | { readonly status: "signed-out" | "forbidden" | "failed" };
+
 export interface DesktopBridge {
   productAnalytics?: DesktopProductAnalyticsBridge;
   /** Mirrors the renderer language onto native menus and startup dialogs; absent on older builds. */
@@ -1392,6 +1442,15 @@ export interface DesktopBridge {
       disconnect: () => Promise<DesktopHostedSynaraConnectionState>;
       /** Recreates the grant with the current tool policy and revokes the old one; absent on older builds. */
       reapply?: () => Promise<DesktopHostedSynaraConnectionState>;
+    };
+    /** The workspace's bots and the computer each works on; absent on older builds. */
+    bots?: {
+      list: () => Promise<DesktopHostedWorkspaceBotsState>;
+      /** Moves where the bot's tools run (`workOnly`); its AI sign-in stays put. */
+      move: (input: {
+        agentId: string;
+        machineId: string;
+      }) => Promise<DesktopHostedWorkspaceBotMoveResult>;
     };
     runner: {
       getState: () => Promise<DesktopHostedRunnerState>;

@@ -21,6 +21,7 @@ import { attachHostedWorkspaceGuest, hardenHostedWorkspacePreferences } from "./
 import { HostedWorkspaceRunner } from "./hostedWorkspaceRunner";
 import { retireUpdateRuntimes } from "./updateRuntimeRetirement";
 import { HostedSynaraConnection } from "./hostedSynaraConnection";
+import { HostedWorkspaceBots, registerHostedWorkspaceBotsIpc } from "./hostedWorkspaceBots";
 import { createLocalControllerRequest } from "./localControllerRequest";
 import {
   HostedWorkspaceNotifications,
@@ -761,6 +762,7 @@ let hostedWorkspaceNotifications: HostedWorkspaceNotifications | null = null;
 let hostedWorkspaceRunner: HostedWorkspaceRunner | null = null;
 let hostedRunnerStopGeneration = 0;
 let hostedSynaraConnection: HostedSynaraConnection | null = null;
+let hostedWorkspaceBots: HostedWorkspaceBots | null = null;
 const hostedWorkspaceNavigation = new PendingHostedWorkspaceNavigation();
 const annotationGuestPreload = Path.join(__dirname, "guestPreload.js");
 const browserOsKeyStore = {
@@ -3077,24 +3079,38 @@ async function retireDesktopRuntimesForUpdate(): Promise<void> {
   await updateRuntimeRetirement.stopped;
 }
 
+async function configuredHostedWorkspaceOrigin(): Promise<string | null> {
+  const settingsPath = Path.join(BASE_DIR, isDevelopment ? "dev" : "userdata", "settings.json");
+  const raw = JSON.parse(await FS.promises.readFile(settingsPath, "utf8"));
+  return normalizeHostedWorkspaceOrigin((raw.settings ?? raw).hostedWorkspaceUrl ?? "");
+}
+
+function hostedWorkspaceFetch(url: string | URL | Request, init?: RequestInit) {
+  return session
+    .fromPartition(HOSTED_WORKSPACE_PARTITION)
+    .fetch(url instanceof URL ? url.href : url, init);
+}
+
+function getHostedWorkspaceBots(): HostedWorkspaceBots {
+  hostedWorkspaceBots ??= new HostedWorkspaceBots({
+    configuredOrigin: configuredHostedWorkspaceOrigin,
+    workspaceOrg: (origin) => getHostedSynaraConnection().workspaceOrg(origin),
+    hostedFetch: hostedWorkspaceFetch,
+  });
+  return hostedWorkspaceBots;
+}
+
 function getHostedSynaraConnection(): HostedSynaraConnection {
   hostedSynaraConnection ??= new HostedSynaraConnection({
     file: Path.join(STATE_DIR, "hosted-synara-connection.json"),
-    configuredOrigin: async () => {
-      const settingsPath = Path.join(BASE_DIR, isDevelopment ? "dev" : "userdata", "settings.json");
-      const raw = JSON.parse(await FS.promises.readFile(settingsPath, "utf8"));
-      return normalizeHostedWorkspaceOrigin((raw.settings ?? raw).hostedWorkspaceUrl ?? "");
-    },
+    configuredOrigin: configuredHostedWorkspaceOrigin,
     endpoint: () =>
       getHostedSynaraEndpoint({
         directory: MOBILE_COMPANION_DIRECTORY,
         port: MOBILE_COMPANION_PORT,
         log: writeDesktopLogHeader,
       }),
-    hostedFetch: (url, init) =>
-      session
-        .fromPartition(HOSTED_WORKSPACE_PARTITION)
-        .fetch(url instanceof URL ? url.href : url, init),
+    hostedFetch: hostedWorkspaceFetch,
     localRequest: createLocalControllerRequest({
       controller: () =>
         backendHttpUrl && backendAuthToken && backendProcess
@@ -6383,6 +6399,11 @@ function registerIpcHandlers(waitForBrowserSessionReady?: () => Promise<void>): 
       return connection[method]();
     });
   }
+  registerHostedWorkspaceBotsIpc(ipcMain, {
+    isTrustedSender: (event) =>
+      event.sender === mainWindow?.webContents && event.senderFrame === event.sender.mainFrame,
+    bots: getHostedWorkspaceBots,
+  });
   for (const method of ["getState", "connect", "pause", "resume", "stop", "disconnect"] as const) {
     ipcMain.removeHandler(IPC.hostedWorkspace.runner[method]);
     ipcMain.handle(IPC.hostedWorkspace.runner[method], (event, input: unknown) => {

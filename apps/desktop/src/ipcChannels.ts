@@ -29,6 +29,10 @@ export const DESKTOP_IPC_CHANNELS = {
       disconnect: "desktop:hosted-synara-disconnect",
       reapply: "desktop:hosted-synara-reapply",
     },
+    bots: {
+      list: "desktop:hosted-bots-list",
+      move: "desktop:hosted-bots-move",
+    },
     runner: {
       getState: "desktop:hosted-runner-state",
       connect: "desktop:hosted-runner-connect",
