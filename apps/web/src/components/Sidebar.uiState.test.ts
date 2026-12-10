@@ -79,6 +79,33 @@ describe("Sidebar.uiState", () => {
     }
   });
 
+  it("keeps the All devices view across a reload and never together with Activity", () => {
+    persistSidebarUiState({ ...readSidebarUiState(), allDevicesViewEnabled: true });
+    expect(readSidebarUiState()).toMatchObject({
+      activityViewEnabled: false,
+      allDevicesViewEnabled: true,
+    });
+
+    // Both views replace the project list; a stored pair keeps Activity.
+    persistSidebarUiState({
+      ...readSidebarUiState(),
+      activityViewEnabled: true,
+      allDevicesViewEnabled: true,
+    });
+    expect(readSidebarUiState()).toMatchObject({
+      activityViewEnabled: true,
+      allDevicesViewEnabled: false,
+    });
+    window.localStorage.setItem(
+      "synara:sidebar-ui:v1",
+      JSON.stringify({ activityViewEnabled: true, allDevicesViewEnabled: true }),
+    );
+    expect(readSidebarUiState()).toMatchObject({
+      activityViewEnabled: true,
+      allDevicesViewEnabled: false,
+    });
+  });
+
   it("defaults collapsed sidebar UI state with no thread list paging", () => {
     expect(readSidebarUiState()).toEqual({
       chatSectionExpanded: false,
@@ -87,6 +114,7 @@ describe("Sidebar.uiState", () => {
       dismissedThreadStatusKeyByThreadId: {},
       lastThreadRoute: null,
       activityViewEnabled: false,
+      allDevicesViewEnabled: false,
       activityScope: null,
       activityGroupMode: "time",
     });
@@ -109,6 +137,7 @@ describe("Sidebar.uiState", () => {
         splitViewId: "split-456",
       },
       activityViewEnabled: true,
+      allDevicesViewEnabled: false,
       activityScope: "project-123" as ActivityScopeSelection,
       activityGroupMode: "project",
     });
@@ -129,6 +158,7 @@ describe("Sidebar.uiState", () => {
         splitViewId: "split-456",
       },
       activityViewEnabled: true,
+      allDevicesViewEnabled: false,
       activityScope: "project-123",
       activityGroupMode: "project",
     });
@@ -186,6 +216,7 @@ describe("Sidebar.uiState", () => {
         threadId: "thread-123",
       },
       activityViewEnabled: false,
+      allDevicesViewEnabled: false,
       activityScope: null,
       activityGroupMode: "time",
     });
@@ -248,6 +279,7 @@ describe("Sidebar.uiState", () => {
       dismissedThreadStatusKeyByThreadId: {},
       lastThreadRoute: null,
       activityViewEnabled: false,
+      allDevicesViewEnabled: false,
       activityScope: null,
       activityGroupMode: "time",
     });

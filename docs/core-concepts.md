@@ -41,6 +41,15 @@ decoration pauses while its chat is hidden.
   place while you work through them, and read rows stay until **Clear read from Priority** in
   the Activity options or until the view reopens. Other chats follow under Today, Yesterday,
   and Earlier.
+  The **All devices** view (the computer button beside the bell) lists the chats of this
+  computer and of every paired one in a single list: **Needs you** (an approval, a question or
+  an unseen failure), **Working** (newest start first, with how long it has run), **Recent**
+  (pinned, unread, then the latest others, up to eight), and a folded **Settled** with the rest.
+  Each row reads project and status or time, then the title, then the computer and provider. A
+  computer that is away keeps its rows with their last state, dimmed, and names its link state.
+  Chips at the top narrow the list to one computer once a second one has chats. All devices and
+  Activity replace the same project list, so turning one on turns the other off; the choice
+  persists across reloads.
   Open saved threads appear as tabs across the top of the chat. Unsent drafts stay out of
   the tab strip until they become saved threads on the first send. Saved tabs remain
   available to return to while an unsent draft is on screen, including in the editor view.
@@ -753,9 +762,18 @@ by branch discovery or command recognition.
 
 Each computer runs its own Synara and its bundled mobile companion. **Help (?) → Remote
 computers** opens the **Devices** page, which lists this computer and the paired ones with their
-status and route (Tailnet or Hub), adds one by pairing code or link, and removes one. A thread
-on another computer opens in the main window at `/computers/<environmentId>/<threadId>` and still
-runs on that computer, with its repositories and provider login.
+status and route (Tailnet or Hub), adds one by pairing code or link, and removes one. A build
+without built-in remote access (Stable) shows the same management under **Settings → Devices**:
+pending requests, the computers with rename, remove, **Agents may work here** and the hub
+fallback, Bots, and the pairing-code field. The rail has no Devices item; the sidebar's
+**All devices** view lists every computer's chats. A thread on another computer opens in the main
+window at `/computers/<environmentId>/<threadId>` and still runs on that computer, with its
+repositories and provider login.
+
+When the companion cannot relay a computer's chats, its row offers **Pair again**. That first
+asks the companion to renew the pairing (`peers.renew`); the computer's owner accepts the request
+there. Only when the computer cannot be reached, or the companion refuses, does it lead to the
+pairing-code field for a new code.
 
 - **Bridge.** The main window reaches a paired computer through the local backend and companion,
   which relay to the other computer's companion with a bridge-only credential. The renderer never

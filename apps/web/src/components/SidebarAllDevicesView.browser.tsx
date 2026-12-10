@@ -1,0 +1,315 @@
+// FILE: SidebarAllDevicesView.browser.tsx
+// Purpose: Browser coverage for the sidebar's All devices view: sections across computers,
+//          the three-line row, a paired computer's row (opens its route, dimmed while away),
+//          the per-computer filter, folding Settled, and the visible ids it publishes.
+// Layer: Sidebar UI test
+
+import "../index.css";
+
+import { ProjectId, ThreadId } from "@synara/contracts";
+import { page } from "vitest/browser";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { render } from "vitest-browser-react";
+
+import type { Project, SidebarThreadSummary } from "../types";
+import type { PeerConnectionState } from "../lib/peers/peerConnectionState";
+import { resolveThreadStatusPill, type ThreadStatusPill } from "./Sidebar.logic";
+import type { ExternalActivityRow } from "./SidebarActivityView";
+import { SidebarAllDevicesButton, SidebarAllDevicesView } from "./SidebarAllDevicesView";
+
+const PROJECT = ProjectId.makeUnsafe("all-devices-project");
+const PEER_PROJECT = ProjectId.makeUnsafe("peer:[env-studio,project-1]");
+const NOW = Date.UTC(2026, 11, 10, 12, 0);
+
+function project(id: ProjectId, name: string): Project {
+  return {
+    id,
+    kind: "project",
+    name,
+    remoteName: name,
+    folderName: name,
+    localName: null,
+    cwd: `/tmp/${name}`,
+    defaultModelSelection: null,
+    expanded: true,
+    scripts: [],
+  };
+}
+
+type Kind = "approval" | "working" | "unread" | "read" | "settled";
+
+function thread(
+  id: string,
+  kind: Kind,
+  minutesAgo: number,
+  extra: Partial<SidebarThreadSummary> = {},
+): SidebarThreadSummary {
+  const at = new Date(NOW - minutesAgo * 60_000).toISOString();
+  const running = kind === "working";
+  return {
+    id: ThreadId.makeUnsafe(id),
+    projectId: PROJECT,
+    title: `Thread ${id}`,
+    modelSelection: { provider: "codex", model: "gpt-5" },
+    interactionMode: "default",
+    branch: null,
+    worktreePath: null,
+    session: running
+      ? ({
+          provider: "codex",
+          status: "running",
+          createdAt: at,
+          updatedAt: at,
+          orchestrationStatus: "running",
+        } as SidebarThreadSummary["session"])
+      : kind === "approval"
+        ? ({
+            provider: "codex",
+            status: "ready",
+            createdAt: at,
+            updatedAt: at,
+            orchestrationStatus: "ready",
+          } as SidebarThreadSummary["session"])
+        : null,
+    createdAt: "2026-12-01T09:00:00.000Z",
+    archivedAt: null,
+    settledAt: kind === "settled" ? at : null,
+    latestTurn: {
+      turnId: `turn-${id}`,
+      state: running ? "running" : "completed",
+      requestedAt: at,
+      startedAt: at,
+      completedAt: running ? null : at,
+    } as SidebarThreadSummary["latestTurn"],
+    lastVisitedAt: kind === "unread" ? undefined : new Date(NOW + 60_000).toISOString(),
+    parentThreadId: null,
+    latestUserMessageAt: null,
+    latestHumanMessageAt: null,
+    hasPendingApprovals: kind === "approval",
+    hasPendingUserInput: false,
+    hasActionableProposedPlan: false,
+    hasLiveTailWork: running,
+    pendingBackgroundWorkCount: 0,
+    ...extra,
+  } satisfies SidebarThreadSummary;
+}
+
+const statusOf = (row: SidebarThreadSummary): ThreadStatusPill | null =>
+  resolveThreadStatusPill({
+    thread: row,
+    hasPendingApprovals: row.hasPendingApprovals,
+    hasPendingUserInput: row.hasPendingUserInput,
+  });
+
+let mounted: Awaited<ReturnType<typeof render>> | null = null;
+
+function peerRow(connectionState: PeerConnectionState, onOpen: () => void): ExternalActivityRow {
+  return {
+    hostName: "Studio",
+    computerKey: "peer:env-studio",
+    connectionState,
+    status: null,
+    onOpen,
+  };
+}
+
+async function renderView(input: {
+  threads: readonly SidebarThreadSummary[];
+  externalRows?: ReadonlyMap<ThreadId, ExternalActivityRow>;
+  onOpenThread?: (threadId: ThreadId) => void;
+  onVisibleThreadIdsChange?: (threadIds: readonly ThreadId[]) => void;
+}) {
+  mounted = await render(
+    <SidebarAllDevicesView
+      threads={input.threads}
+      projectById={
+        new Map([
+          [PROJECT, project(PROJECT, "synara")],
+          [PEER_PROJECT, project(PEER_PROJECT, "website")],
+        ])
+      }
+      externalRows={input.externalRows}
+      localHostName="MacBook"
+      activeThreadId={null}
+      pinnedThreadIdSet={new Set()}
+      settledOverrideByThreadId={new Map()}
+      threadsHydrated
+      resolveThreadStatus={statusOf}
+      prByThreadId={new Map()}
+      threadJumpLabelByThreadId={new Map()}
+      onOpenThread={input.onOpenThread ?? (() => {})}
+      onOpenThreadPullRequest={() => {}}
+      onRenameThread={() => {}}
+      onThreadRenamePointerUp={() => {}}
+      onThreadContextMenu={() => {}}
+      renderThreadHoverCard={() => null}
+      onVisibleThreadIdsChange={input.onVisibleThreadIdsChange ?? (() => {})}
+    />,
+  );
+}
+
+/** Section labels ("# Label") and row ids in document order, folded rows excluded. */
+function layout(): string[] {
+  return [
+    ...document.querySelectorAll(
+      '[data-slot="activity-section-label"], [data-slot="section-toggle"], [data-testid^="all-devices-thread-"]',
+    ),
+  ]
+    .filter((element) => !element.closest('[aria-hidden="true"], [inert]'))
+    .map((element) =>
+      element.hasAttribute("data-testid")
+        ? element.getAttribute("data-testid")!.replace("all-devices-thread-", "")
+        : `# ${element.textContent}`,
+    );
+}
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(NOW);
+  localStorage.clear();
+});
+afterEach(async () => {
+  await mounted?.unmount();
+  mounted = null;
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  localStorage.clear();
+});
+
+describe("SidebarAllDevicesView", () => {
+  it("lists every computer's threads in Needs you, Working, Recent and Settled", async () => {
+    const peerWorking = thread("peer:[env-studio,t1]", "working", 22, {
+      projectId: PEER_PROJECT,
+    });
+    await renderView({
+      threads: [
+        thread("ask", "approval", 5),
+        thread("local-work", "working", 3),
+        peerWorking,
+        thread("unread", "unread", 40),
+        thread("done", "settled", 2),
+      ],
+      externalRows: new Map([[peerWorking.id, peerRow("online", () => {})]]),
+    });
+
+    await expect.element(page.getByTestId("all-devices-thread-ask")).toBeVisible();
+    expect(layout()).toEqual([
+      "# Needs you1",
+      "ask",
+      "# Working2",
+      "local-work",
+      "peer:[env-studio,t1]",
+      "# Recent",
+      "unread",
+      "# Settled1",
+    ]);
+  });
+
+  it("reads project and status, then title, then computer and provider", async () => {
+    const peerWorking = thread("peer:[env-studio,t1]", "working", 22, {
+      projectId: PEER_PROJECT,
+    });
+    await renderView({
+      threads: [thread("ask", "approval", 5), peerWorking],
+      externalRows: new Map([[peerWorking.id, peerRow("online", () => {})]]),
+    });
+
+    const local = page.getByTestId("all-devices-thread-ask").element().parentElement!;
+    expect(local.textContent).toContain("synara");
+    expect(local.querySelector('[data-slot="all-devices-status"]')?.textContent).toBe(
+      "Pending approval",
+    );
+    expect(local.querySelector('[data-slot="all-devices-title"]')?.textContent).toBe("Thread ask");
+    expect(local.querySelector('[data-slot="all-devices-computer"]')?.textContent).toBe("MacBook");
+
+    const peer = page
+      .getByTestId("all-devices-thread-peer:[env-studio,t1]")
+      .element().parentElement!;
+    expect(peer.textContent).toContain("website");
+    expect(peer.querySelector('[data-slot="all-devices-status"]')?.textContent).toBe("Working 22m");
+    expect(peer.querySelector('[data-slot="all-devices-computer"]')?.textContent).toBe("Studio");
+  });
+
+  it("opens a paired computer's row through its route and dims it with its last state while away", async () => {
+    const openPeer = vi.fn();
+    const openLocal = vi.fn();
+    const peerWorking = thread("peer:[env-studio,t1]", "working", 22, {
+      projectId: PEER_PROJECT,
+    });
+    await renderView({
+      threads: [thread("local", "read", 1), peerWorking],
+      externalRows: new Map([[peerWorking.id, peerRow("offline", openPeer)]]),
+      onOpenThread: openLocal,
+    });
+
+    const peerButton = page.getByTestId("all-devices-thread-peer:[env-studio,t1]");
+    const peerRowElement = peerButton.element().parentElement!;
+    // Away, the row keeps its place in Working with its last state, dimmed.
+    expect(peerRowElement.getAttribute("data-away")).toBe("true");
+    expect(
+      peerRowElement.querySelector('[data-slot="all-devices-computer-state"]')?.textContent,
+    ).toBe("· Offline");
+    expect(layout()).toContain("# Working1");
+
+    await peerButton.click();
+    expect(openPeer).toHaveBeenCalledTimes(1);
+    expect(openLocal).not.toHaveBeenCalled();
+
+    await page.getByTestId("all-devices-thread-local").click();
+    expect(openLocal).toHaveBeenCalledWith("local");
+  });
+
+  it("filters to one computer and keeps the choice across a remount", async () => {
+    const peerRead = thread("peer:[env-studio,t2]", "read", 10, { projectId: PEER_PROJECT });
+    const input = {
+      threads: [thread("local", "read", 1), peerRead],
+      externalRows: new Map([[peerRead.id, peerRow("online", () => {})]]),
+    };
+    await renderView(input);
+
+    await expect.element(page.getByTestId("all-devices-filter-all")).toHaveTextContent("All2");
+    await page.getByTestId("all-devices-filter-computer:peer:env-studio").click();
+    await expect.element(page.getByTestId("all-devices-thread-local")).not.toBeInTheDocument();
+    await expect.element(page.getByTestId("all-devices-thread-peer:[env-studio,t2]")).toBeVisible();
+
+    await mounted!.unmount();
+    await renderView(input);
+    await expect
+      .element(page.getByTestId("all-devices-filter-computer:peer:env-studio"))
+      .toHaveAttribute("aria-pressed", "true");
+    await expect.element(page.getByTestId("all-devices-thread-local")).not.toBeInTheDocument();
+  });
+
+  it("folds Settled by default and publishes only the rows it shows", async () => {
+    const visible = vi.fn();
+    await renderView({
+      threads: [thread("recent", "read", 1), thread("done", "settled", 2)],
+      onVisibleThreadIdsChange: visible,
+    });
+    await vi.waitFor(() => expect(visible).toHaveBeenLastCalledWith(["recent"]));
+
+    await page.getByRole("button", { name: /Settled/ }).click();
+    await vi.waitFor(() => expect(visible).toHaveBeenLastCalledWith(["recent", "done"]));
+  });
+
+  it("says when there is nothing yet", async () => {
+    await renderView({ threads: [] });
+    await expect.element(page.getByText("No activity yet")).toBeVisible();
+  });
+});
+
+describe("SidebarAllDevicesButton", () => {
+  it("names the switch and reports whether the view is on", async () => {
+    const onClick = vi.fn();
+    mounted = await render(<SidebarAllDevicesButton active={false} onClick={onClick} />);
+    const button = page.getByRole("button", { name: "Show threads from all devices" });
+    await expect.element(button).toHaveAttribute("aria-pressed", "false");
+    await button.click();
+    expect(onClick).toHaveBeenCalledTimes(1);
+
+    await mounted.rerender(<SidebarAllDevicesButton active onClick={onClick} />);
+    await expect
+      .element(page.getByRole("button", { name: "Back to projects" }))
+      .toHaveAttribute("aria-pressed", "true");
+  });
+});
