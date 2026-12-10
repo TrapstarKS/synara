@@ -1,51 +1,83 @@
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 
 import { describe, expect, it } from "vitest";
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 const turbo = fileURLToPath(new URL("../node_modules/turbo/bin/turbo", import.meta.url));
+const execFileAsync = promisify(execFile);
 
-function taskGraph(task: string, filter: string, env: NodeJS.ProcessEnv = process.env) {
-  return JSON.parse(
-    execFileSync(process.execPath, [turbo, "run", task, `--filter=${filter}`, "--dry=json"], {
+/**
+ * Every task `<package>#<task>` waits for. `turbo query` reads the same task
+ * graph as `turbo run` without hashing inputs; a dry run hashes every input of
+ * every task in the graph, several seconds of CPU per call.
+ */
+function taskDependencies(packageName: string, task: string): string[] {
+  const query = `query { package(name: ${JSON.stringify(packageName)}) { tasks { items { fullName allDependencies { items { fullName } } } } } }`;
+  const result = JSON.parse(
+    execFileSync(process.execPath, [turbo, "query", query], {
       cwd: repoRoot,
-      env,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
-      // The compatibility inputs appear for each build task. The current graph
-      // is over 2 MiB, so Node's 1 MiB default truncates valid dry-run JSON.
-      maxBuffer: 8 * 1024 * 1024,
     }),
-  ) as { tasks: Array<{ taskId: string; hash: string; inputs: Record<string, string> }> };
+  ) as {
+    data: {
+      package: {
+        tasks: {
+          items: Array<{ fullName: string; allDependencies: { items: { fullName: string }[] } }>;
+        };
+      };
+    };
+  };
+  const entry = result.data.package.tasks.items.find(
+    (item) => item.fullName === `${packageName}#${task}`,
+  );
+  expect(entry, `${packageName}#${task}`).toBeDefined();
+  return entry!.allDependencies.items.map((dependency) => dependency.fullName);
+}
+
+/** The cache hash turbo would give `<package>#build` under `env`. */
+async function buildHash(packageName: string, env: NodeJS.ProcessEnv) {
+  // --only leaves the dependencies' builds out of the graph, so turbo hashes
+  // the inputs of one task instead of three. Environment handling is global.
+  const { stdout } = await execFileAsync(
+    process.execPath,
+    [turbo, "run", "build", `--filter=${packageName}`, "--only", "--dry=json"],
+    // The dry-run JSON lists every input file and exceeds Node's 1 MiB default.
+    { cwd: repoRoot, env, encoding: "utf8", maxBuffer: 8 * 1024 * 1024 },
+  );
+  const { tasks } = JSON.parse(stdout) as { tasks: Array<{ taskId: string; hash: string }> };
+  return tasks.find((task) => task.taskId === `${packageName}#build`)?.hash;
 }
 
 describe("build pipeline", () => {
   it("runs source tests without compiling the production web/desktop bundles", () => {
-    const taskIds = taskGraph("test", "@synara/cli").tasks.map((task) => task.taskId);
-    expect(taskIds).toContain("@synara/cli#test");
-    expect(taskIds).toContain("@synara/contracts#build");
-    expect(taskIds).not.toContain("@synara/web#build");
-    expect(taskIds).not.toContain("@synara/desktop#build");
+    const dependencies = taskDependencies("@synara/cli", "test");
+    expect(dependencies).toContain("@synara/contracts#build");
+    expect(dependencies).not.toContain("@synara/web#build");
+    expect(dependencies).not.toContain("@synara/desktop#build");
   });
 
   it("still builds the web client before packaging the server", () => {
-    expect(taskGraph("build", "@synara/cli").tasks.map((task) => task.taskId)).toContain(
-      "@synara/web#build",
-    );
+    expect(taskDependencies("@synara/cli", "build")).toContain("@synara/web#build");
   });
 
-  it("reuses builds across runtime port changes but invalidates the embedded publisher", () => {
+  it("reuses builds across runtime port changes but invalidates the embedded publisher", async () => {
     const hash = (port: string, publisher: string) =>
-      taskGraph("build", "@synara/desktop", {
+      buildHash("@synara/desktop", {
         ...process.env,
         PORT: port,
         AZURE_TRUSTED_SIGNING_SUBJECT_DN: publisher,
-      }).tasks.find((task) => task.taskId === "@synara/desktop#build")?.hash;
+      });
 
-    const original = hash("5733", "CN=Synara");
+    const [original, otherPort, otherPublisher] = await Promise.all([
+      hash("5733", "CN=Synara"),
+      hash("5734", "CN=Synara"),
+      hash("5733", "CN=Changed Publisher"),
+    ]);
     expect(original).toBeTruthy();
-    expect(hash("5734", "CN=Synara")).toBe(original);
-    expect(hash("5733", "CN=Changed Publisher")).not.toBe(original);
+    expect(otherPort).toBe(original);
+    expect(otherPublisher).not.toBe(original);
   });
 });
