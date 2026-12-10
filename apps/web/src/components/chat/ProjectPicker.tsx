@@ -17,9 +17,15 @@ import {
   type ComponentProps,
   type ReactElement,
 } from "react";
-import { type ProjectDirectoryEntry, type ProjectId, type SpaceId } from "@synara/contracts";
+import {
+  type EnvironmentId,
+  type ProjectDirectoryEntry,
+  type ProjectId,
+  type SpaceId,
+} from "@synara/contracts";
 import { readNativeApi } from "../../nativeApi";
 import { useStore } from "../../store";
+import { selectEnvironmentState } from "../../storeState";
 import { PlusIcon, XIcon, FolderIcon } from "~/lib/icons";
 import { getLocalFoldersGroupLabel } from "~/lib/localFoldersGroupLabel";
 import type { ProjectAppearance } from "~/lib/projectAppearance";
@@ -80,6 +86,11 @@ interface ProjectPickerProps {
   addActionLabel?: string;
   resetActionLabel?: string;
   searchPlaceholder?: string;
+  /**
+   * Lists that paired computer's projects (from its shell snapshot) instead of this computer's.
+   * Only choosing one of them is offered: nothing is added, browsed or reset over there.
+   */
+  peerEnvironmentId?: EnvironmentId | null;
 }
 
 interface ActiveFolderOption {
@@ -167,6 +178,7 @@ export const ProjectPicker = memo(function ProjectPicker({
   addActionLabel,
   resetActionLabel: resetActionLabelProp,
   searchPlaceholder: searchPlaceholderProp,
+  peerEnvironmentId: peerEnvironmentIdProp,
 }: ProjectPickerProps) {
   const { t } = useTranslation();
 
@@ -179,8 +191,10 @@ export const ProjectPicker = memo(function ProjectPicker({
   const emptyTriggerLabel = emptyTriggerLabelProp ?? t("workspace:projectPicker_workInProject");
   const resetActionLabel = resetActionLabelProp ?? t("workspace:projectPicker_dontWorkInProject");
   const searchPlaceholder = searchPlaceholderProp ?? t("workspace:projectPicker_searchProjects");
-  const projects = useStore((state) => state.projects);
-  const spaces = useStore((state) => state.spaces);
+  const peerEnvironmentId = peerEnvironmentIdProp ?? null;
+  const isPeerPicker = peerEnvironmentId !== null;
+  const projects = useStore((state) => selectEnvironmentState(state, peerEnvironmentId).projects);
+  const spaces = useStore((state) => selectEnvironmentState(state, peerEnvironmentId).spaces);
   const activeSpaceId = useSpacesUiStore((state) => state.activeSpaceId);
   const voidSpace = useVoidSpace();
   const homeDir = useWorkspacePathsStore((state) => state.homeDir);
@@ -194,7 +208,8 @@ export const ProjectPicker = memo(function ProjectPicker({
   const [resetTriggerFocused, setResetTriggerFocused] = useState(false);
   const resetInFlightRef = useRef(false);
   const openCreateProjectDialog = useCreateProjectDialogStore((state) => state.setOpen);
-  const isProjectSelectionMode = selectionMode === "project";
+  // Another computer's folders are never browsed from here: a peer picker selects projects only.
+  const isProjectSelectionMode = selectionMode === "project" || isPeerPicker;
 
   const activeFolderOptions = useMemo(() => {
     const seen = new Set<string>();
@@ -545,9 +560,12 @@ export const ProjectPicker = memo(function ProjectPicker({
     }
   }, [onResetToHome, t]);
 
-  const shouldShowResetToHome = showResetToHome || isProjectSelectionMode;
+  const shouldShowResetToHome = !isPeerPicker && (showResetToHome || isProjectSelectionMode);
   const canResetFromTrigger =
-    renderTrigger === undefined && selectedFolderOption !== null && onResetToHome !== undefined;
+    !isPeerPicker &&
+    renderTrigger === undefined &&
+    selectedFolderOption !== null &&
+    onResetToHome !== undefined;
   const addProjectLabel =
     addActionLabel ??
     (isProjectSelectionMode
@@ -573,7 +591,8 @@ export const ProjectPicker = memo(function ProjectPicker({
         )}
       >
         <div className="flex min-w-0 items-center gap-2">
-          {folder.projectId ? (
+          {/* Another computer's favicon is not readable here, so its rows keep the folder. */}
+          {folder.projectId && !isPeerPicker ? (
             <span className="relative inline-flex size-3.5 shrink-0 items-center justify-center text-[var(--color-text-foreground-tertiary)]">
               <ProjectSidebarIcon
                 cwd={folder.cwd}
@@ -700,37 +719,42 @@ export const ProjectPicker = memo(function ProjectPicker({
             />
           }
           footer={
-            <>
-              <button
-                type="button"
-                className={cn(
-                  PICKER_PANEL_ACTION_ROW_CLASS_NAME,
-                  "disabled:cursor-not-allowed disabled:opacity-60",
+            // A peer picker has no actions, so it has no footer unless it reports an error.
+            isPeerPicker && !errorMessage ? null : (
+              <>
+                {isPeerPicker ? null : (
+                  <button
+                    type="button"
+                    className={cn(
+                      PICKER_PANEL_ACTION_ROW_CLASS_NAME,
+                      "disabled:cursor-not-allowed disabled:opacity-60",
+                    )}
+                    onClick={() => void handleAddNewProject()}
+                    disabled={isPicking}
+                  >
+                    <PlusIcon className={PICKER_PANEL_ROW_ICON_CLASS_NAME} />
+                    <span className="truncate">
+                      {isPicking ? loadingAddProjectLabel : addProjectLabel}
+                    </span>
+                  </button>
                 )}
-                onClick={() => void handleAddNewProject()}
-                disabled={isPicking}
-              >
-                <PlusIcon className={PICKER_PANEL_ROW_ICON_CLASS_NAME} />
-                <span className="truncate">
-                  {isPicking ? loadingAddProjectLabel : addProjectLabel}
-                </span>
-              </button>
-              {shouldShowResetToHome ? (
-                <button
-                  type="button"
-                  className={PICKER_PANEL_ACTION_ROW_CLASS_NAME}
-                  onClick={handleResetToHome}
-                >
-                  <XIcon className={PICKER_PANEL_ROW_ICON_CLASS_NAME} />
-                  <span className="truncate">{resetActionLabel}</span>
-                </button>
-              ) : null}
-              {errorMessage ? (
-                <div className="px-2 pb-1 text-destructive text-ui leading-snug">
-                  {errorMessage}
-                </div>
-              ) : null}
-            </>
+                {shouldShowResetToHome ? (
+                  <button
+                    type="button"
+                    className={PICKER_PANEL_ACTION_ROW_CLASS_NAME}
+                    onClick={handleResetToHome}
+                  >
+                    <XIcon className={PICKER_PANEL_ROW_ICON_CLASS_NAME} />
+                    <span className="truncate">{resetActionLabel}</span>
+                  </button>
+                ) : null}
+                {errorMessage ? (
+                  <div className="px-2 pb-1 text-destructive text-ui leading-snug">
+                    {errorMessage}
+                  </div>
+                ) : null}
+              </>
+            )
           }
         >
           <ComboboxEmpty>

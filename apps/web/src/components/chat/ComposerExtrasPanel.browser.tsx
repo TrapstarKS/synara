@@ -124,6 +124,7 @@ async function mountMenu(props?: {
   supportsFastMode?: boolean;
   threadId?: ThreadId;
   trapFastModeEnabled?: boolean;
+  attachmentsUnavailableReason?: string;
 }) {
   const onAddAttachments = vi.fn();
   const onToggleFastMode = vi.fn();
@@ -141,6 +142,7 @@ async function mountMenu(props?: {
       fastModeEnabled={props?.fastModeEnabled ?? false}
       {...(props?.threadId !== undefined ? { threadId: props.threadId } : {})}
       onAddAttachments={onAddAttachments}
+      attachmentsUnavailableReason={props?.attachmentsUnavailableReason}
       onToggleFastMode={onToggleFastMode}
       {...(props?.trapFastModeEnabled !== undefined
         ? {
@@ -249,6 +251,30 @@ describe("ComposerExtrasPanel", () => {
     await using _ = await mountMenu({ trapFastModeEnabled: true });
 
     await expect.element(page.getByText("Turn TrapFast off", { exact: true })).toBeVisible();
+  });
+
+  it("disables files and windows with the reason on hover when attaching is unavailable", async () => {
+    setDesktopBridge(appSnapBridge({}));
+    const reason = "Attachments can't be sent to another computer yet.";
+    await using menu = await mountMenu({ threadId, attachmentsUnavailableReason: reason });
+
+    await expect.element(page.getByText("Attach Ghostty")).toBeVisible();
+    const filesRow = page.getByText("Files and folders").element().closest("[title]");
+    const windowRow = page.getByText("Attach Ghostty").element().closest("[title]");
+    expect(filesRow?.getAttribute("title")).toBe(reason);
+    expect(windowRow?.getAttribute("title")).toBe(reason);
+    expect(otherWindowsButton().query()).toBeNull();
+
+    const clickFileInput = vi.spyOn(HTMLInputElement.prototype, "click");
+    (filesRow as HTMLElement | null)?.click();
+    (windowRow as HTMLElement | null)?.click();
+    expect(clickFileInput).not.toHaveBeenCalled();
+    expect(harness.insertAppSnapCaptureIntoDraft).not.toHaveBeenCalled();
+    expect(menu.onClose).not.toHaveBeenCalled();
+    // The other rows stay usable.
+    await page.getByText("Plan mode", { exact: true }).click();
+    expect(menu.onInteractionModeChange).toHaveBeenCalledWith("plan");
+    clickFileInput.mockRestore();
   });
 
   it("hides the AppSnap window picker without a desktop bridge", async () => {
