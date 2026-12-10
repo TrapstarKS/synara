@@ -26,6 +26,7 @@ import { ProviderIcon } from "../ProviderIcon";
 import { Button } from "../ui/button";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 import { AsyncUserInputCard } from "./AsyncUserInputCard";
+import { ENVIRONMENT_CONTENT_INSET_MOTION_CLASS } from "./composerPickerStyles";
 
 function WaitCard({
   wait,
@@ -227,6 +228,7 @@ export function ThreadCoordinationPanelContent({
   onCancel,
   onAnswer,
   stale = false,
+  contentInsetRightPx,
 }: {
   data: ThreadCoordinationListResult;
   threadId: ThreadId;
@@ -234,6 +236,11 @@ export function ThreadCoordinationPanelContent({
   onCancel: (waitId: string) => Promise<void>;
   onAnswer: (questionId: string, answer: string) => Promise<void>;
   stale?: boolean;
+  /**
+   * Right inset reserved for the docked side panel (Environment, Project, Library) and the
+   * preview rail, matching the transcript and composer so the cards stop at the panel's edge.
+   */
+  contentInsetRightPx?: number | undefined;
 }) {
   const waits = data.waits.filter((wait) => wait.threadId === threadId);
   const questions = data.questions.filter(
@@ -247,7 +254,11 @@ export function ThreadCoordinationPanelContent({
     <section
       aria-label="Thread coordination"
       data-scroll-anchor-ignore
-      className="max-h-[40vh] shrink-0 space-y-2 overflow-y-auto overscroll-contain px-4 py-2"
+      className={cn(
+        "max-h-[40vh] shrink-0 space-y-2 overflow-y-auto overscroll-contain px-4 py-2",
+        ENVIRONMENT_CONTENT_INSET_MOTION_CLASS,
+      )}
+      style={contentInsetRightPx ? { paddingRight: contentInsetRightPx } : undefined}
     >
       {stale && (
         <p role="alert" className="text-ui-sm text-destructive">
@@ -285,10 +296,12 @@ export function ThreadCoordinationPanel({
   threadId: rawThreadId,
   onOpenThread,
   enabled = true,
+  contentInsetRightPx,
 }: {
   threadId: string;
   onOpenThread: (threadId: ThreadId) => void;
   enabled?: boolean;
+  contentInsetRightPx?: number | undefined;
 }) {
   const threadId = ThreadId.makeUnsafe(rawThreadId);
   const query = useThreadCoordination(threadId, enabled);
@@ -301,6 +314,7 @@ export function ThreadCoordinationPanel({
       threadId={threadId}
       onOpenThread={onOpenThread}
       stale={query.isError}
+      contentInsetRightPx={contentInsetRightPx}
       onCancel={async (waitId) => {
         const api = ensureNativeApi().coordination;
         if (!api) throw new Error("Thread coordination is unavailable in this app version.");

@@ -4,6 +4,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { render } from "vitest-browser-react";
 import { page } from "vitest/browser";
 import { ThreadCoordinationPanelContent } from "./ThreadCoordinationPanel";
+import { ENVIRONMENT_DOCKED_CONTENT_INSET_PX } from "./environment/EnvironmentPanel";
+import { SidePanelOverlay } from "./SidePanelOverlay";
 import { useAsyncUserInputDraftStore } from "./asyncUserInputDraftStore";
 
 const threadId = ThreadId.makeUnsafe("coordinator-ui");
@@ -182,5 +184,40 @@ describe("ThreadCoordinationPanel", () => {
     await page.screenshot({
       path: "__screenshots__/ThreadCoordinationPanel.browser.tsx/compact.png",
     });
+  });
+
+  it("stops the wait card at the docked side panel's edge", async () => {
+    const screen = await render(
+      <div className="relative" style={{ width: 1000, height: 480 }}>
+        <ThreadCoordinationPanelContent
+          data={{ ...data, questions: [] }}
+          threadId={threadId}
+          onOpenThread={vi.fn()}
+          onCancel={vi.fn()}
+          onAnswer={vi.fn()}
+          contentInsetRightPx={ENVIRONMENT_DOCKED_CONTENT_INSET_PX}
+        />
+        <SidePanelOverlay open variant="docked" cardClassName="h-80 w-72">
+          <div data-testid="side-panel-card" className="h-full" />
+        </SidePanelOverlay>
+      </div>,
+    );
+    await expect.element(screen.getByText("1/2 finished")).toBeVisible();
+    const card = screen.getByTestId("side-panel-card").element().parentElement!;
+    const panelLeft = card.getBoundingClientRect().left;
+    const controls = [
+      screen.getByText("1/2 finished").element(),
+      screen.getByRole("button", { name: "Cancel wait" }).element(),
+      ...screen
+        .getByRole("button", { name: /^Open thread: / })
+        .elements()
+        .map((element) => element as HTMLElement),
+    ];
+    expect(controls).toHaveLength(4);
+    for (const control of controls) {
+      expect(control.getBoundingClientRect().right).toBeLessThanOrEqual(panelLeft);
+    }
+    const waitCard = screen.getByText("1/2 finished").element().closest(".rounded-xl")!;
+    expect(waitCard.getBoundingClientRect().right).toBeLessThanOrEqual(panelLeft);
   });
 });

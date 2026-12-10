@@ -7965,6 +7965,7 @@ export default function ChatView({
                     key={activeThread.id}
                     threadId={activeThread.id}
                     onOpenThread={onNavigateToThread}
+                    contentInsetRightPx={contentInsetRightPx}
                     enabled={
                       !isMateChat &&
                       !isThreadTemporary &&
