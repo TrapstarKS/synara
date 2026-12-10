@@ -3,7 +3,12 @@ import {
   HostConnectionRegistryService,
 } from "../../hostConnections/registry";
 import { ServerEnvironment } from "../../environment/Services/ServerEnvironment";
-import { EnvironmentId, type HostConnection, type RemoteAgentCall } from "@synara/contracts";
+import {
+  DEFAULT_SERVER_SETTINGS,
+  EnvironmentId,
+  type HostConnection,
+  type RemoteAgentCall,
+} from "@synara/contracts";
 import { assert, describe, it } from "@effect/vitest";
 import type { ModelInfo, Options as ClaudeQueryOptions } from "@anthropic-ai/claude-agent-sdk";
 import type {
@@ -60,13 +65,14 @@ import {
 } from "effect";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { TestClock } from "effect/testing";
-import { beforeEach, vi } from "vitest";
+import { afterEach, beforeEach, vi } from "vitest";
 import { collectProviderUsageSnapshots } from "../../providerUsage/index.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 
 import { AutomationService } from "../../automation/Services/AutomationService.ts";
 import { ProjectAgentService } from "../../projectAgent/Services/ProjectAgentService.ts";
 import { MateService, type MateServiceShape } from "../../mates/Services/MateService.ts";
+import { syncServerMatesSetting } from "../../mates/matesGate.ts";
 import { TodoService } from "../../todo/Services/TodoService.ts";
 import { GitCore } from "../../git/Services/GitCore.ts";
 import { GitManager } from "../../git/Services/GitManager.ts";
@@ -6580,9 +6586,21 @@ describe("AgentGateway", () => {
     // proves full control lifted it.
     const ownershipRefuses = () =>
       Effect.fail(new Error("Cross-project control is blocked.")) as Effect.Effect<void, Error>;
+    // Mates are on only with the owner's `mates.enabled` (BOTN-S11), as a server start reads it.
+    const setMates = (enabled: boolean) =>
+      Effect.runSync(
+        syncServerMatesSetting({
+          start: Effect.void,
+          getSettings: Effect.succeed({ ...DEFAULT_SERVER_SETTINGS, mates: { enabled } }),
+        }),
+      );
     beforeEach(() => {
       controlCalls.length = 0;
       noted.length = 0;
+      setMates(true);
+    });
+    afterEach(() => {
+      setMates(false);
     });
 
     it.effect("lifts only the ownership rule for a plain chat, with the caller's turn", () => {
