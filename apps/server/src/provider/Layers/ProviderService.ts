@@ -4430,12 +4430,17 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
               );
             }
             yield* ensureProviderEnabled(input.provider, operation);
+            // Codex copies are made in the account's native CODEX_HOME by default, so
+            // they stay visible to the Codex CLI and app. Only a caller that names the
+            // source rollout (`codexImportSource`) opts into Synara's private import store.
             const codexImportHome =
-              input.provider === "codex" ? options?.codexImportHome : undefined;
-            if (input.provider === "codex" && (!codexImportHome || !input.codexImportSource)) {
+              input.provider === "codex" && input.codexImportSource
+                ? options?.codexImportHome
+                : undefined;
+            if (input.provider === "codex" && input.codexImportSource && !codexImportHome) {
               return yield* toValidationError(
                 operation,
-                "Synara's Codex import storage or the selected rollout is unavailable.",
+                "Synara's Codex import storage is unavailable.",
               );
             }
             const resolved = yield* resolveLaunchProviderInstance({
@@ -4478,8 +4483,9 @@ const makeProviderService = (options?: ProviderServiceLiveOptions) =>
             // An earlier interrupted import may still own a subprocess even when
             // it never managed to persist a directory binding.
             yield* adapter.stopSession(input.threadId);
-            // Codex imports fork inside the native CODEX_HOME, so there is no
-            // shared overlay generation to establish or require here.
+            // Native Codex imports fork inside CODEX_HOME, so there is no shared
+            // overlay generation to establish or require; a private import prepares
+            // (and pins) the generation of Synara's import store instead.
             const importContinuationIdentity = yield* Effect.tryPromise({
               try: () =>
                 prepareProviderContinuationIdentityForImport(

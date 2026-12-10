@@ -3986,6 +3986,172 @@ routing.layer("ProviderServiceLive routing", (it) => {
     }),
   );
 
+  it.effect("imports a native copy once and preserves it across runtime stop and retries", () =>
+    Effect.gen(function* () {
+      const provider = yield* ProviderService;
+      const directory = yield* ProviderSessionDirectory;
+      const threadId = asThreadId("external-import-native-copy");
+      const forkCallCount = routing.codex.forkThread.mock.calls.length;
+      const starts = routing.codex.startSession.mock.calls.length;
+      const importRoot = fs.mkdtempSync(path.join(os.tmpdir(), "synara-provider-import-"));
+      const codexHome = path.join(importRoot, "codex-home");
+      fs.mkdirSync(codexHome, { recursive: true });
+      fs.writeFileSync(path.join(codexHome, "config.toml"), "", "utf8");
+      const importEnvironment = {
+        SYNARA_HOME: path.join(importRoot, "synara-runtime"),
+      };
+      const input = {
+        threadId,
+        provider: "codex" as const,
+        externalThreadId: "external-original",
+        sourceCwd: "/repo/original",
+        cwd: "/repo/original",
+        modelSelection: { provider: "codex" as const, model: "gpt-5.4" },
+        providerOptions: {
+          codex: {
+            homePath: codexHome,
+            binaryPath: "/custom/bin/codex",
+            environment: importEnvironment,
+          },
+        },
+        runtimeMode: "full-access" as const,
+      };
+      routing.codex.forkThread.mockImplementationOnce(() =>
+        Effect.succeed({
+          threadId,
+          resumeCursor: { threadId: "independent-copy" },
+        }),
+      );
+      const first = yield* provider.importExternalThread!(input);
+      const firstBinding = Option.getOrThrow(yield* directory.getBinding(threadId));
+      assert.equal(typeof firstBinding.lifecycleGeneration, "string");
+      // Codex forks inside the native CODEX_HOME, so no overlay generation is
+      // established or forwarded to the native fork.
+      assert.deepEqual(routing.codex.forkThread.mock.calls.at(-1)?.[0], {
+        threadId,
+        sourceThreadId: asThreadId("external-original"),
+        sourceResumeCursor: { threadId: "external-original" },
+        sourceCwd: input.sourceCwd,
+        cwd: input.cwd,
+        // The copy is made in the resolved account.
+        modelSelection: { ...input.modelSelection, instanceId: "codex" },
+        providerOptions: input.providerOptions,
+        providerInstanceId: "codex",
+        runtimeMode: input.runtimeMode,
+        lifecycleGeneration: firstBinding.lifecycleGeneration,
+        requireCompletedSource: true,
+      });
+      yield* provider.stopRuntimeSession!({ threadId });
+      const second = yield* provider.importExternalThread!(input);
+      assert.deepEqual(second, first);
+      assert.equal(routing.codex.forkThread.mock.calls.length - forkCallCount, 1);
+      assert.equal(routing.codex.startSession.mock.calls.length, starts);
+      const stopped = Option.getOrThrow(yield* directory.getBinding(threadId));
+      assert.equal(stopped.status, "stopped");
+      assert.deepEqual(stopped.resumeCursor, {
+        threadId: "independent-copy",
+      });
+      assert.equal(asRuntimePayloadRecord(stopped.runtimePayload).cwd, input.cwd);
+      // Runtime environments never persist; the binding keeps the redacted copy.
+      assert.deepEqual(asRuntimePayloadRecord(stopped.runtimePayload).providerOptions, {
+        codex: { ...input.providerOptions.codex, environment: {} },
+      });
+      // The copy records the launch identity a normal start would, so it can resume.
+      assert.equal(asRuntimePayloadRecord(stopped.runtimePayload).providerInstanceId, "codex");
+      assert.match(
+        String(asRuntimePayloadRecord(stopped.runtimePayload).continuationIdentity),
+        /^codex:native-v1:/,
+      );
+      const mismatch = yield* Effect.result(
+        provider.importExternalThread!({
+          ...input,
+          externalThreadId: "different-source",
+        }),
+      );
+      assert.equal(mismatch._tag, "Failure");
+      yield* provider.stopSession({ threadId });
+      fs.rmSync(importRoot, { recursive: true, force: true });
+    }),
+  );
+
+  it.effect(
+    "imports into the native Codex home without minting an overlay generation and repeats on retry",
+    () =>
+      Effect.gen(function* () {
+        const provider = yield* ProviderService;
+        const directory = yield* ProviderSessionDirectory;
+        const threadId = asThreadId("external-import-native-retry");
+        const importRoot = fs.mkdtempSync(path.join(os.tmpdir(), "synara-provider-import-retry-"));
+        const codexHome = path.join(importRoot, "codex-home");
+        fs.mkdirSync(codexHome, { recursive: true });
+        fs.writeFileSync(path.join(codexHome, "config.toml"), "", "utf8");
+        const importEnvironment = {
+          SYNARA_HOME: path.join(importRoot, "synara-runtime"),
+        };
+        const sourceHome = {
+          env: { ...process.env, ...importEnvironment },
+          homePath: codexHome,
+        };
+        const input = {
+          threadId,
+          provider: "codex" as const,
+          externalThreadId: "external-original",
+          sourceCwd: "/repo/original",
+          modelSelection: { provider: "codex" as const, model: "gpt-5.4" },
+          providerOptions: {
+            codex: { homePath: codexHome, environment: importEnvironment },
+          },
+          runtimeMode: "full-access" as const,
+        };
+        // The fork launches Codex natively from CODEX_HOME: importing never
+        // prepares shared overlay continuation state.
+        assert.equal(isCodexSharedContinuationStatePrepared(sourceHome), false);
+        const forkCallCount = routing.codex.forkThread.mock.calls.length;
+        routing.codex.forkThread
+          .mockImplementationOnce((forkInput) =>
+            Effect.succeed({
+              threadId: forkInput.threadId,
+              resumeCursor: { threadId: "independent-copy-first" },
+            }),
+          )
+          .mockImplementationOnce((forkInput) =>
+            Effect.succeed({
+              threadId: forkInput.threadId,
+              resumeCursor: { threadId: "independent-copy-second" },
+            }),
+          );
+
+        yield* provider.importExternalThread!(input);
+        assert.equal(isCodexSharedContinuationStatePrepared(sourceHome), false);
+        assert.equal(readCodexSharedContinuationGeneration(sourceHome), undefined);
+        assert.equal(
+          routing.codex.forkThread.mock.calls.at(-1)?.[0].expectedCodexContinuationGeneration,
+          undefined,
+        );
+        const binding = Option.getOrThrow(yield* directory.getBinding(threadId));
+        assert.match(
+          String(asRuntimePayloadRecord(binding.runtimePayload).continuationIdentity),
+          /^codex:native-v1:/,
+        );
+
+        // Retrying after the first binding is discarded forks again from the
+        // same native home.
+        yield* provider.stopRuntimeSession!({ threadId });
+        yield* directory.remove(threadId);
+        yield* provider.importExternalThread!(input);
+        assert.equal(
+          routing.codex.forkThread.mock.calls.at(-1)?.[0].expectedCodexContinuationGeneration,
+          undefined,
+        );
+        assert.deepEqual(Option.getOrThrow(yield* directory.getBinding(threadId)).resumeCursor, {
+          threadId: "independent-copy-second",
+        });
+        assert.equal(routing.codex.forkThread.mock.calls.length - forkCallCount, 2);
+
+        yield* provider.stopSession({ threadId });
+        fs.rmSync(importRoot, { recursive: true, force: true });
+      }),
+  );
   it.effect("keeps a Codex import private after a failed provider switch", () =>
     Effect.gen(function* () {
       const provider = yield* ProviderService;
@@ -4235,6 +4401,57 @@ routing.layer("ProviderServiceLive routing", (it) => {
       const provider = yield* ProviderService;
       const directory = yield* ProviderSessionDirectory;
       const threadId = asThreadId("external-import-damaged-continuation");
+      const fixture = yield* Effect.promise(() => makeSharedCodexContinuationFixture(["imported"]));
+      fs.rmSync(path.join(fixture.homePath, "sessions"), {
+        recursive: true,
+        force: true,
+      });
+      const forkCallCount = routing.codex.forkThread.mock.calls.length;
+      routing.codex.forkThread.mockImplementationOnce((forkInput) =>
+        Effect.succeed({
+          threadId: forkInput.threadId,
+          resumeCursor: { threadId: "independent-copy-damaged" },
+        }),
+      );
+
+      // Codex reads the native CODEX_HOME directly, so a damaged overlay
+      // continuation source does not gate the import.
+      yield* provider.importExternalThread!({
+        threadId,
+        provider: "codex",
+        externalThreadId: "external-original",
+        sourceCwd: "/repo/original",
+        modelSelection: { provider: "codex", model: "gpt-5.4" },
+        providerOptions: {
+          codex: {
+            homePath: fixture.homePath,
+            shadowHomePath: fixture.shadowHomePath("imported"),
+            accountId: "imported",
+            environment: fixture.environment,
+          },
+        },
+        runtimeMode: "full-access",
+      });
+
+      assert.equal(routing.codex.forkThread.mock.calls.length - forkCallCount, 1);
+      const binding = Option.getOrThrow(yield* directory.getBinding(threadId));
+      assert.deepEqual(binding.resumeCursor, {
+        threadId: "independent-copy-damaged",
+      });
+      assert.match(
+        String(asRuntimePayloadRecord(binding.runtimePayload).continuationIdentity),
+        /^codex:native-v1:/,
+      );
+      yield* provider.stopSession({ threadId });
+      fs.rmSync(fixture.root, { recursive: true, force: true });
+    }),
+  );
+
+  it.effect("refuses a private Codex import when Synara's import store is damaged", () =>
+    Effect.gen(function* () {
+      const provider = yield* ProviderService;
+      const directory = yield* ProviderSessionDirectory;
+      const threadId = asThreadId("external-import-damaged-private-store");
       const fixture = yield* Effect.promise(() => makeSharedCodexContinuationFixture(["imported"]));
       yield* Effect.promise(() =>
         prepareCodexHomeOverlay({

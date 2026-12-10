@@ -117,6 +117,7 @@ function harness(input: {
     catalog: NativeProjectImportCatalog;
   }>;
   now?: () => number;
+  codexImportStorage?: "native" | "private";
 }) {
   const providers = input.providers ?? ["codex"];
   const projects = [...(input.projects ?? [])];
@@ -319,6 +320,7 @@ function harness(input: {
       homeDir: path.join(path.dirname(input.root), "server-home"),
       stateDir: path.join(path.dirname(input.root), "server-state"),
       ...(input.now ? { now: input.now } : {}),
+      ...(input.codexImportStorage ? { codexImportStorage: input.codexImportStorage } : {}),
     });
   const handlers = makeHandlers();
   const preview = () => Effect.runPromise(handlers.listProjectImports({ providers }));
@@ -626,6 +628,38 @@ describe("project import routes", () => {
     expect(test.readHistory.mock.calls[1]?.[0].sourceCwd).toBe(root);
     expect(test.stopRuntimeSession).toHaveBeenCalledTimes(2);
   });
+
+  it.each([
+    [undefined, false],
+    ["native", false],
+    ["private", true],
+  ] as const)(
+    "copies a Codex conversation into its native home unless private storage is chosen (%s)",
+    async (codexImportStorage, privateImport) => {
+      const { root } = await workspace();
+      const test = harness({
+        root,
+        providers: ["codex"],
+        ...(codexImportStorage ? { codexImportStorage } : {}),
+      });
+      const catalog = test.catalogs.get("codex")!;
+      const rolloutPath = path.join(catalog.sourceHome, "sessions", "codex-original.jsonl");
+      test.catalogs.set("codex", {
+        ...catalog,
+        sessions: [{ ...catalog.sessions[0]!, rolloutPath }],
+      });
+
+      await Effect.runPromise(test.importProject(await test.request("codex")));
+
+      const copy = test.importExternalThread.mock.calls[0]![0];
+      expect(copy.externalThreadId).toBe("codex-original");
+      // The fork's default: the copy lives in the account's own CODEX_HOME, so the
+      // Codex CLI and app see it. Only private storage names the source rollout.
+      expect(copy.codexImportSource).toEqual(
+        privateImport ? { home: catalog.sourceHome, rolloutPath } : undefined,
+      );
+    },
+  );
 
   it("imports one native session by provider id and refuses an unknown id", async () => {
     const { root } = await workspace();

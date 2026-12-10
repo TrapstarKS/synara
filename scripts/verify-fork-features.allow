@@ -26,12 +26,6 @@ DROPPED_FORK_TEST apps/web/src/components/DesktopUpdateRailButton.browser.tsx::k
 # Upstream drops every claude-agent-sdk native CLI package from the desktop bundle; the
 # fork already launches the "claude" CLI by default, so the glibc/musl pruning is moot.
 DROPPED_FORK_TEST scripts/desktop-bundle-files.test.ts::only removes the musl SDK executable for a confirmed glibc Linux build
-# Codex import now uses upstream's private import store (#2418, codexImportHome is wired in
-# provider/runtimeLayer.ts); the merged ProviderService has no native-copy import path, so
-# the fork's native import tests cannot pass. Covered by "establishes the Codex continuation
-# generation on first import and reuses it on retry" and "keeps a Codex import private after
-# a failed provider switch". Reported to the owner as a changed fork behaviour.
-DROPPED_FORK_TEST apps/server/src/provider/Layers/ProviderService.test.ts::imports a native copy once and preserves it across runtime stop and retries
 # Beta-home variant of the packaged smoke env test; "... for Remote" keeps the coverage.
 LOST_TEST scripts/verify-packaged-desktop-startup.test.ts::isolates user state and removes inherited runtime authority
 # Upstream retired Beta: the message is now "... is not available in this build.",
@@ -46,7 +40,3 @@ DROPPED_FORK_TEST apps/server/src/serverSettings.test.ts::points Beta-only provi
 # fork's OneTimeCoachmark, app tour and launch sheets are restored over upstream
 # 3ca52d0f8, without the gate). The fork's pre-release gating keeps working: BETA_ONLY_FEATURES still turns these off only in Stable, and Remote, Canary,
 # Cua and development builds keep them. Nothing beyond gating was lost; no entry needed.
-# Production now wires codexImportHome (upstream private Codex import, codex:import-v1), so
-# an import mints and reuses a continuation generation; upstream's "establishes the Codex
-# continuation generation on first import and reuses it on retry" replaces this fork test.
-LOST_TEST apps/server/src/provider/Layers/ProviderService.test.ts::imports into the native Codex home without minting an overlay generation and repeats on retry

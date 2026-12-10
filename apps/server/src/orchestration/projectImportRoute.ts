@@ -116,6 +116,12 @@ interface ProjectImportRouteOptions {
   readonly stateDir?: string;
   /** Clock for the recommended-project window. */
   readonly now?: () => number;
+  /**
+   * Where a Codex copy is made. `native` (the default) forks it in the account's
+   * own CODEX_HOME, so it stays visible to the Codex CLI and app; `private` stages
+   * the rollout into Synara's import store under `stateDir` instead.
+   */
+  readonly codexImportStorage?: "native" | "private";
 }
 
 const CATALOG_TTL_MS = 30 * 60 * 1000;
@@ -210,6 +216,7 @@ export function makeProjectImportHandlers(options: ProjectImportRouteOptions) {
   const imports = makeKeyedLock<string>();
   const now = options.now ?? Date.now;
   const codexImportHome = options.stateDir ? resolveCodexImportHome(options.stateDir) : undefined;
+  const privateCodexImports = options.codexImportStorage === "private";
   const readHistory =
     options.readHistory ?? makeProjectImportHistoryReader(options.providerAdapterRegistry);
   const relocateClaudeCopy = options.relocateClaudeCopy ?? relocateClaudeImportedCopy;
@@ -1316,7 +1323,7 @@ export function makeProjectImportHandlers(options: ProjectImportRouteOptions) {
             provider: source.provider,
             externalThreadId: source.id,
             sourceCwd: source.cwd,
-            ...(source.provider === "codex" && source.rolloutPath
+            ...(source.provider === "codex" && privateCodexImports && source.rolloutPath
               ? { codexImportSource: { home: source.sourceHome, rolloutPath: source.rolloutPath } }
               : {}),
             ...(runtimeCwd ? { cwd: runtimeCwd } : {}),
