@@ -259,6 +259,6 @@ write to another computer.
   Mates need. Synara does not copy your Mac's GitHub sign-in.
 - Synara uses your own OpenSSH, with a trusted host key and no agent forwarding. It creates no SSH
   keys.
-- Stable pairs only with Stable, and Beta only with Beta.
+- Stable pairs only with Stable, and Remote only with Remote.
 - To stop using a server, remove it in **Devices** (see
   [Revoke and maintain](../extensions/mobile-remote/VPS.md#revoke-and-maintain)).

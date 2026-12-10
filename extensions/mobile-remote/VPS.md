@@ -348,7 +348,7 @@ The hub keeps doing only its relay job.
   `synara-hub` user or its `/opt/synara-hub` and `/var/lib/synara-hub` folders.
 - Each flavor gets its own folder and port, as in
   [Installation isolation and binaries](#installation-isolation-and-binaries).
-  Stable pairs only with Stable, and Beta only with Beta.
+  Stable pairs only with Stable, and Remote only with Remote.
 - The server listens only on loopback and has no public URL.
 - Nothing runs as root.
 
