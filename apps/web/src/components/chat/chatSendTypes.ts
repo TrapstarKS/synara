@@ -57,14 +57,31 @@ export interface LateComposerSendHandlers {
   readonly advanceActivePendingUserInput: (
     answerOverrides?: Record<string, PendingUserInputDraftAnswer>,
   ) => boolean;
-  // Draft-thread /goal uses the returned string as the first user turn after the
-  // draft has been promoted. Other slash commands return a handled boolean.
-  readonly handleStandaloneSlashCommand: (trimmedPrompt: string) => Promise<boolean | string>;
+  // Draft-thread /goal returns `{ prompt }`: the goal's first user turn after the
+  // draft has been promoted.
+  readonly handleStandaloneSlashCommand: (
+    trimmedPrompt: string,
+    options: { readonly promptOnly: boolean },
+  ) => Promise<StandaloneSlashCommandResult>;
 }
+
+/**
+ * `true`: the command consumed the prompt. `false`: send the prompt as typed.
+ * `{ prompt }`: send this text instead (`/design <brief>` sends a design request).
+ * A draft-thread `/goal <text>` also returns `{ prompt }` (its first user turn); the
+ * submission keeps the composer's original prompt as the goal source.
+ * A send with attachments or context (`promptOnly: false`) only ever gets `false` or `{ prompt }`.
+ */
+export type StandaloneSlashCommandResult = boolean | { readonly prompt: string };
 
 export interface ChatTurnSubmissionInput {
   threadId: ThreadId;
   hasLiveTurn: boolean;
+  /**
+   * A mate's chat (SynMate): a message sent while a turn runs always steers it, never queues,
+   * whatever the follow-up setting or the modifier key says.
+   */
+  steerFollowUps?: boolean | undefined;
   /**
    * Refuses a send up front (before the message is shown) when the
    * composer picked another provider but the thread cannot hand off yet.
@@ -84,9 +101,12 @@ export interface ChatTurnSubmissionInput {
   isConnecting: boolean;
   sendPreflightInFlightRef: RefObject<boolean>;
   sendInFlightRef: RefObject<boolean>;
+  /** A reply's quote (a mate chat's Reply): put before the composer's words as a markdown
+   * quote when they are sent (replyQuote.ts). */
+  composerReplyQuoteRef?: RefObject<string | null>;
   showPlanFollowUpPrompt: boolean;
   activeProposedPlan: LatestProposedPlanState | null;
-  hasQueueableLiveTurn: boolean;
+  canQueueFollowUp: boolean;
   clearComposerInput: (threadId: ThreadId) => void;
   scheduleComposerFocus: () => void;
   activeProject: Project | undefined;
@@ -102,7 +122,6 @@ export interface ChatTurnSubmissionInput {
   currentActiveGitBranch: string | null;
   isContainerLandingProject: boolean;
   syncServerShellSnapshot: ReturnType<typeof useStore.getState>["syncServerShellSnapshot"];
-  activeRootBranch: string | null;
   gitBranchSourceCwd: string | null;
   setStoreThreadError: (threadId: ThreadId, error: string | null) => void;
   queryClient: QueryClient;

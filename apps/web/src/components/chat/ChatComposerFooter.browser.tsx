@@ -18,6 +18,7 @@ interface FooterInput {
   onResume?: () => void;
   readOnly?: boolean;
   trapFastMode?: boolean;
+  sendsWhileRunning?: boolean;
 }
 
 function mountFooter(input: FooterInput) {
@@ -65,6 +66,7 @@ function footer(input: FooterInput) {
         onImplementInNewThread: vi.fn(),
         ...(input.onResume ? { onResume: input.onResume } : {}),
         ...(input.readOnly ? { readOnly: true, expired: true } : {}),
+        ...(input.sendsWhileRunning ? { sendsWhileRunning: true } : {}),
       }}
     />
   );
@@ -167,6 +169,34 @@ describe("ChatComposerFooter stop control", () => {
         .toBeVisible();
       expect(document.querySelector('button[aria-label="Stop generation"]')).toBeNull();
       expect(document.querySelector('button[aria-label="Record voice note"]')).toBeNull();
+    } finally {
+      await screen.unmount();
+    }
+  });
+});
+
+describe("ChatComposerFooter in a mate's chat", () => {
+  it("sends words mid-turn with the same round button that stops an empty composer", async () => {
+    const onInterrupt = vi.fn();
+    const screen = await mountFooter({
+      phase: "running",
+      connecting: false,
+      onInterrupt,
+      sendsWhileRunning: true,
+    });
+    try {
+      await expect.element(page.getByRole("button", { name: "Stop generation" })).toBeVisible();
+      await screen.rerender(
+        footer({
+          phase: "running",
+          connecting: false,
+          onInterrupt,
+          sendsWhileRunning: true,
+          hasContent: true,
+        }),
+      );
+      await expect.element(page.getByRole("button", { name: "Send message" })).toBeEnabled();
+      expect(document.querySelector('button[aria-label="Stop generation"]')).toBeNull();
     } finally {
       await screen.unmount();
     }

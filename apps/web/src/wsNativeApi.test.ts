@@ -466,6 +466,9 @@ describe("wsNativeApi", () => {
 
     const payload = {
       settings: {
+        inboxChatRecapsEnabled: DEFAULT_SERVER_SETTINGS.inboxChatRecapsEnabled,
+        threadTitleMaxWords: DEFAULT_SERVER_SETTINGS.threadTitleMaxWords,
+        turnIdleTimeout: DEFAULT_SERVER_SETTINGS.turnIdleTimeout,
         autoResumeAfterUsageLimits: false,
         usageLimitRecoveryEpoch: 0,
         continueThreadsAfterRestart: true,

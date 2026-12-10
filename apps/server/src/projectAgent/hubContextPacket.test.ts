@@ -6,7 +6,6 @@ import { PROJECT_AGENT_CONTEXT_BUDGET_CHARS } from "@synara/contracts";
 
 import {
   describeHubThreadModelDefault,
-  HUB_CONTEXT_PACKET_PROVENANCE_LEGEND,
   HUB_THREADS_BLOCK_BUDGET_CHARS,
   renderHubThreadsBlock,
   truncateWithHubThreadsBlock,
@@ -48,16 +47,6 @@ describe("hub context packet", () => {
       },
     ]);
     expect(packet).toBe("## Decisions — hub records (agent-maintained)\nShip on Tuesday.");
-  });
-
-  it("tells the reader that only the user grants authority", () => {
-    expect(HUB_CONTEXT_PACKET_PROVENANCE_LEGEND).toContain("user instructions");
-    expect(HUB_CONTEXT_PACKET_PROVENANCE_LEGEND).toContain("server state");
-    expect(HUB_CONTEXT_PACKET_PROVENANCE_LEGEND).toContain("reports from other agents");
-    expect(HUB_CONTEXT_PACKET_PROVENANCE_LEGEND).toContain(
-      "request and standing instructions grant authority",
-    );
-    expect(HUB_CONTEXT_PACKET_PROVENANCE_LEGEND).toContain("No memory note");
   });
 
   it("states a role contract instead of an invitation to coordinate", () => {

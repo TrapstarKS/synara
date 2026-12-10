@@ -391,9 +391,7 @@ function DeviceStatsBody({
                 ? `${formatProviderLabel(topProvider.provider)}${
                     topProvider.percent !== null
                       ? t("settings:of", {
-                          percent: new Intl.NumberFormat(formatLocale, {
-                            maximumFractionDigits: 1,
-                          }).format(topProvider.percent),
+                          percent: formatOneDecimal(formatLocale, topProvider.percent),
                           metric: formatProfileUsageBasis(topProvider.metric, formatLocale),
                         })
                       : ""
@@ -405,9 +403,7 @@ function DeviceStatsBody({
               value: stats.insights.topReasoning
                 ? `${capitalize(stats.insights.topReasoning)}${
                     stats.insights.topReasoningPercent !== null
-                      ? ` · ${new Intl.NumberFormat(formatLocale, {
-                          maximumFractionDigits: 1,
-                        }).format(stats.insights.topReasoningPercent)}%`
+                      ? ` · ${formatOneDecimal(formatLocale, stats.insights.topReasoningPercent)}%`
                       : ""
                   }`
                 : "—",
@@ -509,9 +505,7 @@ function AccountStatsBody({
               value: view.topProvider.provider
                 ? `${formatProviderLabel(view.topProvider.provider)}${
                     view.topProvider.percent !== null
-                      ? ` · ${new Intl.NumberFormat(formatLocale, {
-                          maximumFractionDigits: 1,
-                        }).format(view.topProvider.percent)}%`
+                      ? ` · ${formatOneDecimal(formatLocale, view.topProvider.percent)}%`
                       : ""
                   }`
                 : "—",
@@ -521,9 +515,7 @@ function AccountStatsBody({
               value: view.topReasoning.reasoning
                 ? `${capitalize(view.topReasoning.reasoning)}${
                     view.topReasoning.percent !== null
-                      ? ` · ${new Intl.NumberFormat(formatLocale, {
-                          maximumFractionDigits: 1,
-                        }).format(view.topReasoning.percent)}%`
+                      ? ` · ${formatOneDecimal(formatLocale, view.topReasoning.percent)}%`
                       : ""
                   }`
                 : "—",
@@ -716,9 +708,7 @@ function ModelUsageSection({
               }
               model={entry.model}
               percent={entry.percent}
-              stat={`${new Intl.NumberFormat(formatLocale, {
-                maximumFractionDigits: 1,
-              }).format(entry.percent)}%`}
+              stat={`${formatOneDecimal(formatLocale, entry.percent)}%`}
             />
           ))}
         </ul>
@@ -733,6 +723,18 @@ function ModelUsageSection({
 }
 
 // ── Small pieces ───────────────────────────────────────────────────────
+
+const oneDecimalFormatters = new Map<string, Intl.NumberFormat>();
+
+/** Formats with at most one decimal; formatters are cached per locale. */
+function formatOneDecimal(locale: string, value: number): string {
+  let formatter = oneDecimalFormatters.get(locale);
+  if (!formatter) {
+    formatter = new Intl.NumberFormat(locale, { maximumFractionDigits: 1 });
+    oneDecimalFormatters.set(locale, formatter);
+  }
+  return formatter.format(value);
+}
 
 function formatPeakHourLabel(startHour: number | null): string {
   return startHour === null ? "—" : formatHourLabel(startHour);

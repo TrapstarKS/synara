@@ -49,16 +49,23 @@ export class GitHubCliError extends Schema.TaggedErrorClass<GitHubCliError>()("G
 }
 
 /**
- * GitLabCliError - GitLab CLI (`glab`) execution or authentication failed.
+ * GitLabCliError - GitLab CLI (`glab`) execution or authentication failed. Host-scoped (issue)
+ * errors carry `host` and a short UI-safe `detail` that never includes the raw command line;
+ * merge request errors keep the operation-prefixed message.
  */
 export class GitLabCliError extends Schema.TaggedErrorClass<GitLabCliError>()("GitLabCliError", {
   operation: Schema.String,
+  host: Schema.optional(Schema.String),
   detail: Schema.String,
-  reason: Schema.optional(Schema.Literals(["not-installed", "not-authenticated", "other"])),
+  reason: Schema.optional(
+    Schema.Literals(["not-installed", "not-authenticated", "not-found", "other"]),
+  ),
   cause: Schema.optional(Schema.Defect),
 }) {
   override get message(): string {
-    return `GitLab CLI failed in ${this.operation}: ${this.detail}`;
+    return this.host === undefined
+      ? `GitLab CLI failed in ${this.operation}: ${this.detail}`
+      : this.detail;
   }
 }
 
@@ -70,6 +77,7 @@ export class TextGenerationError extends Schema.TaggedErrorClass<TextGenerationE
   {
     operation: Schema.String,
     detail: Schema.String,
+    reason: Schema.optionalKey(Schema.Literal("codex-workspace-config-unverified")),
     cause: Schema.optional(Schema.Defect),
   },
 ) {

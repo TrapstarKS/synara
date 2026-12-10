@@ -18,6 +18,10 @@ import {
   WsProjectsSubscribeFileChangeRpc,
   WsRpcError,
   WsSecretRequestRpcGroup,
+  WsMatesRpcGroup,
+  WsInboxRecapsRpcGroup,
+  WsOrchestrationSubscribeShellRpc,
+  WsOrchestrationSubscribeThreadRpc,
 } from "./rpc";
 import { COMPUTER_WS_METHODS } from "./computer";
 import { ORCHESTRATION_WS_METHODS } from "./orchestration";
@@ -84,6 +88,8 @@ describe("WS RPC contracts", () => {
       ...WsProjectAgentRpcGroup.requests.keys(),
       ...WsDecisionRpcGroup.requests.keys(),
       ...WsSecretRequestRpcGroup.requests.keys(),
+      ...WsMatesRpcGroup.requests.keys(),
+      ...WsInboxRecapsRpcGroup.requests.keys(),
     ]);
     const missing = Object.entries(WS_METHODS)
       .filter(([, method]) => !registered.has(method))
@@ -155,5 +161,96 @@ describe("WS RPC contracts", () => {
     expect(WsFeatureRpcGroup.requests.has(WS_METHODS.todoMissionCreate)).toBe(true);
     expect(WsFeatureRpcGroup.requests.has(WS_METHODS.todoMissionUpdate)).toBe(true);
     expect(WsFeatureRpcGroup.requests.has(WS_METHODS.todoMissionDelete)).toBe(true);
+  });
+
+  it("applies wire defaults and round-trips complete snapshots", () => {
+    const shellCodec = Schema.toCodecJson(WsOrchestrationSubscribeShellRpc.successSchema.success);
+    const partialShell = {
+      kind: "snapshot",
+      snapshot: {
+        snapshotSequence: 1,
+        spaces: [],
+        projects: [
+          {
+            id: "project-1",
+            title: "Project",
+            workspaceRoot: "/tmp/project",
+            defaultModelSelection: null,
+            scripts: [],
+            createdAt: "2026-01-01T00:00:00.000Z",
+            updatedAt: "2026-01-01T00:00:00.000Z",
+          },
+        ],
+        threads: [],
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      },
+    };
+    const decoded = Schema.decodeUnknownSync(shellCodec)(partialShell);
+    expect(decoded.kind).toBe("snapshot");
+    if (decoded.kind === "snapshot") {
+      expect(decoded.snapshot.projects[0]?.kind).toBe("project");
+      expect(decoded.snapshot.projects[0]?.isPinned).toBe(false);
+      expect(decoded.snapshot.projects[0]?.additionalFolders).toEqual([]);
+      const encoded = Schema.encodeSync(shellCodec)(decoded);
+      expect(Schema.decodeUnknownSync(shellCodec)(encoded)).toEqual(decoded);
+    }
+
+    const threadCodec = Schema.toCodecJson(WsOrchestrationSubscribeThreadRpc.successSchema.success);
+    expect(() => Schema.decodeUnknownSync(threadCodec)({ kind: "invalid" })).toThrow();
+  });
+
+  it("validates nested spaces in shell snapshots", () => {
+    const shellCodec = Schema.toCodecJson(WsOrchestrationSubscribeShellRpc.successSchema.success);
+    expect(() =>
+      Schema.decodeUnknownSync(shellCodec)({
+        kind: "snapshot",
+        snapshot: {
+          snapshotSequence: 1,
+          spaces: [{}],
+          projects: [],
+          threads: [],
+          updatedAt: "2026-01-01T00:00:00.000Z",
+        },
+      }),
+    ).toThrow();
+  });
+
+  it("normalizes legacy model selections in snapshots", () => {
+    const shellCodec = Schema.toCodecJson(WsOrchestrationSubscribeShellRpc.successSchema.success);
+    const decoded = Schema.decodeUnknownSync(shellCodec)({
+      kind: "snapshot",
+      snapshot: {
+        snapshotSequence: 1,
+        spaces: [],
+        projects: [
+          {
+            id: "project-1",
+            kind: "project",
+            title: "Project",
+            workspaceRoot: "/tmp/project",
+            defaultModelSelection: { provider: "kilo", instanceId: "opencode", model: "m" },
+            scripts: [],
+            isPinned: false,
+            spaceId: null,
+            additionalFolders: [],
+            createdAt: "2026-01-01T00:00:00.000Z",
+            updatedAt: "2026-01-01T00:00:00.000Z",
+          },
+        ],
+        threads: [],
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      },
+    });
+    expect(
+      decoded.kind === "snapshot" && decoded.snapshot.projects[0]?.defaultModelSelection,
+    ).toEqual(expect.objectContaining({ provider: "opencode" }));
+  });
+
+  it("rejects malformed live items during encoding", () => {
+    const shellCodec = Schema.toCodecJson(WsOrchestrationSubscribeShellRpc.successSchema.success);
+    const threadCodec = Schema.toCodecJson(WsOrchestrationSubscribeThreadRpc.successSchema.success);
+    // A malformed live item must fail on the server instead of reaching clients as-is.
+    expect(() => Schema.encodeSync(shellCodec)({ kind: "bogus" } as never)).toThrow();
+    expect(() => Schema.encodeSync(threadCodec)({ kind: "event", event: {} } as never)).toThrow();
   });
 });

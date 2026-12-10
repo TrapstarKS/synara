@@ -145,7 +145,7 @@ export function ExpandedImageOverlay({
             onRetry={() => setRetryRevision((revision) => revision + 1)}
           />
         </div>
-        <p className="mt-2 max-w-[92vw] truncate text-center text-ui leading-snug text-muted-foreground/80">
+        <p className="mt-2 max-w-[92vw] truncate text-center text-ui leading-snug text-[var(--color-text-foreground-tertiary)]">
           {expandedImageItem.name}
           {expandedImage.images.length > 1
             ? t("chat:symbol10", {

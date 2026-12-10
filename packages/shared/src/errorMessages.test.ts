@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  APPROVAL_ALREADY_ANSWERED_INVARIANT_MARKER,
   collectErrorMessages,
   describeErrorMessage,
   PERMISSION_DENIED_ERROR_GUIDANCE,
@@ -100,9 +99,7 @@ describe("errorMessages", () => {
     );
   });
 
-  it("exposes the stable duplicate-approval invariant marker", () => {
-    expect("Approval request 'approval-1' on thread 'thread-1' was already answered.").toContain(
-      APPROVAL_ALREADY_ANSWERED_INVARIANT_MARKER,
-    );
+  it("ignores a non-string Error message", () => {
+    expect(collectErrorMessages(Object.assign(new Error(), { message: undefined }))).toEqual([]);
   });
 });

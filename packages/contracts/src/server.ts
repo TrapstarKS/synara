@@ -20,6 +20,7 @@ import { KeepAwakeMode, ServerSettingsPatch, ServerSettingsView } from "./settin
 import { ExecutionEnvironmentDescriptor } from "./environment";
 import { AutomationCompletionPolicy, AutomationMode, AutomationSchedule } from "./automation";
 
+export const SERVER_VOICE_TRANSCRIPTION_MAX_CLIP_DURATION_MS = 120_000;
 export const SERVER_VOICE_TRANSCRIPTION_MAX_AUDIO_BYTES = 10 * 1024 * 1024;
 const SERVER_VOICE_TRANSCRIPTION_MAX_AUDIO_BASE64_CHARS = 14_000_000;
 
@@ -232,6 +233,16 @@ export type ServerProviderUpdateState = NonNullable<ServerProviderStatus["update
 
 const ServerProviderStatuses = Schema.Array(ServerProviderStatus);
 
+/**
+ * Whether this host serves the design canvas: "granted" with a confirmed Synara Pro
+ * subscription (or a development opt-in), "locked" otherwise. The server decides and
+ * refuses every canvas RPC while locked; clients only choose what to show.
+ */
+export const ServerDesignCanvasAccess = Schema.Struct({
+  access: Schema.Literals(["granted", "locked"]),
+});
+export type ServerDesignCanvasAccess = typeof ServerDesignCanvasAccess.Type;
+
 export const ServerConfig = Schema.Struct({
   cwd: TrimmedNonEmptyString,
   homeDir: Schema.optional(TrimmedNonEmptyString),
@@ -252,6 +263,8 @@ export const ServerConfig = Schema.Struct({
   // Capability: the server accepts `trapFastMode` on threads. Older servers omit it, so a
   // newer client decodes false and hides the control.
   trapFastMode: Schema.optional(Schema.Boolean).pipe(Schema.withDecodingDefault(() => false)),
+  /** Absent from servers older than the Pro gate; clients treat absence as locked. */
+  designCanvas: Schema.optional(ServerDesignCanvasAccess),
 });
 export type ServerConfig = typeof ServerConfig.Type;
 
@@ -697,6 +710,8 @@ export type ServerEditKeybindingsResult = typeof ServerEditKeybindingsResult.Typ
 export const ServerConfigUpdatedPayload = Schema.Struct({
   issues: ServerConfigIssues,
   providers: ServerProviderStatuses,
+  /** Present when the update is a design canvas access change; clients refetch the config. */
+  designCanvas: Schema.optional(ServerDesignCanvasAccess),
 });
 export type ServerConfigUpdatedPayload = typeof ServerConfigUpdatedPayload.Type;
 

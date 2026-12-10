@@ -5,7 +5,7 @@
 //          the one session for every bound PR). The same read also wakes the chat for new
 //          reviews, comments from others and merge conflicts, and tells it when the PR ends.
 //          Decisions live in `pullRequestAutoFixDecision.ts` and `pullRequestWatchNews.ts`.
-// Layer: Server background service (Stable and Beta; each PR watch is opt-in)
+// Layer: Server background service (all builds; each PR watch is opt-in)
 
 import {
   CommandId,

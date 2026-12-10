@@ -23,6 +23,8 @@ import { THREAD_AWAIT_DEFERRED } from "../orchestration/threadAwaitGuard.ts";
 import { USER_WROTE_AFTER_WAIT } from "./threadSummary.ts";
 
 const now = "2026-09-20T10:00:00.000Z";
+/** A settle cut-off well after every fixture event. */
+const settled = "2026-09-20T12:00:00.000Z";
 const layer = it.layer(
   AgentGatewayOperationRepositoryLive.pipe(Layer.provideMerge(SqlitePersistenceMemory)),
 );
@@ -45,6 +47,103 @@ const reserve = (id: string, notify = true) =>
     yield* repository.complete({ operationId: id, resultJson: "{}", now });
     return repository.completions;
   });
+
+const storeResults = (children: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    const { completions } = yield* AgentGatewayOperationRepository;
+    for (const id of children) {
+      yield* completions.saveResult(
+        id,
+        JSON.stringify({ completedAt: now, summary: `result of ${id}` }),
+      );
+      yield* completions.delivered(id, true);
+    }
+  });
+
+/** A wave whose creator is to be resumed; its results are stored unless `running`. */
+const armWave = (
+  operationId: string,
+  creator: string,
+  sourceTurn: string,
+  children: ReadonlyArray<string>,
+  running = false,
+) =>
+  Effect.gen(function* () {
+    const operations = yield* AgentGatewayOperationRepository;
+    yield* operations.reserve({
+      operationId,
+      callerThreadId: creator,
+      callerTurnId: sourceTurn,
+      operationKind: "create_threads",
+      requestId: operationId,
+      fingerprint: operationId,
+      requestedCount: children.length,
+      planJson: JSON.stringify(
+        children.map((id) => ({ ids: { threadId: id, messageId: `${id}:initial` } })),
+      ),
+      resumeContextJson: JSON.stringify({
+        provider: "codex",
+        runtimeMode: "approval-required",
+        latestUserMessageAt: now,
+      }),
+      // A provider turn may create threads with several calls.
+      allowAdditionalPlans: true,
+      now,
+    });
+    yield* operations.complete({ operationId, resultJson: "{}", now });
+    if (!running) yield* storeResults(children);
+    return operations.completions;
+  });
+
+/** The creator as the delivery loop sees it, idle on `latestTurnId`. */
+const wakeDependencies = (input: {
+  readonly repository: Effect.Success<ReturnType<typeof armWave>>;
+  readonly creator: string;
+  readonly latestTurnId: string;
+  readonly latestUserMessageAt: string;
+  readonly sessionStatus?: string;
+  readonly stoppedTurnId?: string;
+  /** Children waiting on an approval. */
+  readonly blockedChildren?: ReadonlyArray<string>;
+  readonly turns: ReadonlyArray<{
+    readonly turnId: string;
+    readonly state: string;
+    readonly pendingMessageId: string;
+  }>;
+}) => {
+  const commands: OrchestrationCommand[] = [];
+  return {
+    commands,
+    dependencies: {
+      repository: input.repository,
+      snapshotQuery: {
+        getThreadShellById: (threadId: string) =>
+          Effect.succeed(
+            Option.some({
+              id: input.creator,
+              hasPendingApprovals: input.blockedChildren?.includes(threadId) ?? false,
+              latestTurn: { turnId: input.latestTurnId, state: "completed" },
+              session: input.sessionStatus ? { status: input.sessionStatus } : null,
+              modelSelection: { provider: "codex", model: "test-model" },
+              runtimeMode: "approval-required",
+              latestUserMessageAt: input.latestUserMessageAt,
+              usageLimitRecoveryCancelledTurnId: input.stoppedTurnId ?? null,
+            }),
+          ),
+      } as unknown as ProjectionSnapshotQueryShape,
+      projectionTurns: {
+        listByThreadId: () => Effect.succeed(input.turns),
+      } as unknown as ProjectionTurnRepositoryShape,
+      orchestrationEngine: {
+        dispatch: (command: OrchestrationCommand) =>
+          Effect.sync(() => {
+            commands.push(command);
+            return { sequence: commands.length };
+          }),
+      } as unknown as OrchestrationEngineShape,
+    },
+  };
+};
 
 layer("gateway completion outbox", (it) => {
   it.effect(
@@ -89,6 +188,82 @@ layer("gateway completion outbox", (it) => {
       expect(yield* repository.claimContext("parent", 2, 16000)).toBe(next);
       yield* repository.settleContext(2, true, Effect.succeed(true));
       expect(yield* repository.claimContext("parent", 3, 16000)).toBe("");
+    }),
+  );
+
+  it.effect("neither resumes for nor re-delivers results the creator already read itself", () =>
+    Effect.gen(function* () {
+      const [waited, read] = ["read-waited", "read-thread"] as const;
+      const creator = "read-parent";
+      const repository = yield* armWave("read-wave", creator, "read-source", [waited, read]);
+      yield* repository.markReadByCreator(creator, [waited], false);
+      yield* repository.markReadByCreator(creator, [read], true);
+      const wake = wakeDependencies({
+        repository,
+        creator,
+        latestTurnId: "read-source",
+        latestUserMessageAt: now,
+        turns: [],
+      });
+      yield* deliverGatewayCompletions(wake.dependencies);
+      expect(wake.commands).toEqual([]);
+      expect(yield* repository.pendingWakes()).toEqual([]);
+      expect(yield* repository.claimContext(creator, 1, 16000)).toBe("");
+    }),
+  );
+
+  it.effect("still resumes for results the creator has not read", () =>
+    Effect.gen(function* () {
+      const [running, foreign] = ["unread-running", "unread-foreign"] as const;
+      const creator = "unread-parent";
+      const repository = yield* armWave(
+        "unread-wave",
+        creator,
+        "unread-source",
+        [running, foreign],
+        true,
+      );
+      // Looking at a child that is still running is not a read result, and another
+      // thread reading a child says nothing about its creator.
+      yield* repository.markReadByCreator(creator, [running], true);
+      yield* repository.markReadByCreator("another-thread", [foreign], false);
+      yield* storeResults([running, foreign]);
+      const wake = wakeDependencies({
+        repository,
+        creator,
+        latestTurnId: "unread-source",
+        latestUserMessageAt: now,
+        turns: [],
+      });
+      yield* deliverGatewayCompletions(wake.dependencies);
+      expect(wake.commands).toHaveLength(1);
+      // Send sequences are global to the outbox; each test claims its own.
+      const context = yield* repository.claimContext(creator, 101, 16000);
+      expect(context).toContain(`result of ${running}`);
+      expect(context).toContain(`result of ${foreign}`);
+      yield* repository.settleContext(101, true, Effect.succeed(true));
+    }),
+  );
+
+  it.effect("resumes a creator whose idle provider runtime was released", () =>
+    Effect.gen(function* () {
+      const creator = "released-parent";
+      const repository = yield* armWave("released-wave", creator, "released-source", [
+        "released-child",
+      ]);
+      // Synara stops idle runtimes to free memory while the wave runs; only a Stop
+      // of the owning turn cancels the follow-up, and the command queue checks that.
+      const wake = wakeDependencies({
+        repository,
+        creator,
+        latestTurnId: "released-source",
+        latestUserMessageAt: now,
+        sessionStatus: "stopped",
+        turns: [],
+      });
+      yield* deliverGatewayCompletions(wake.dependencies);
+      expect(wake.commands).toHaveLength(1);
+      expect(yield* repository.pendingWakes()).toEqual([]);
     }),
   );
 
@@ -329,20 +504,22 @@ layer("gateway completion outbox", (it) => {
   // is never consulted and completed/interrupted share the summary path. One row
   // per distinct branch: each creator availability, the error-text path, and the
   // not-yet-terminal skip.
-  for (const [state, parentState] of [
-    ["completed", "idle"],
-    ["completed", "archived"],
-    ["completed", "missing"],
-    ["error", "idle"],
-    ["running", "idle"],
+  for (const [state, parentState, goal] of [
+    ["completed", "idle", false],
+    ["completed", "archived", false],
+    ["completed", "missing", false],
+    ["error", "idle", false],
+    ["running", "idle", false],
+    // A goal set during the initial run keeps the child working; the run itself still finished.
+    ["completed", "idle", true],
   ] as const) {
     it.effect(
-      `${state}: passive delivery with ${parentState} creator and later unrelated turns`,
+      `${state}: passive delivery with ${parentState} creator and later unrelated turns${goal ? ", child on a goal" : ""}`,
       () =>
         Effect.gen(function* () {
-          const id = `${state}-${parentState}`;
+          const id = `${state}-${parentState}${goal ? "-goal" : ""}`;
           const sequence =
-            100 +
+            (goal ? 150 : 100) +
             ["completed", "error", "interrupted", "running"].indexOf(state) * 4 +
             ["idle", "running", "archived", "missing"].indexOf(parentState);
           const repository = yield* reserve(id);
@@ -351,6 +528,12 @@ layer("gateway completion outbox", (it) => {
             (event_id, thread_id, turn_id, event_type, event_json, persisted_at)
             VALUES (${id}, ${id}, 'initial-run', 'turn.completed', '{"payload":{"state":"completed"}}', ${now})`;
           yield* sql`UPDATE provider_runtime_event_consumers SET last_acked_sequence = (SELECT MAX(sequence) FROM provider_runtime_events)`;
+          if (goal) {
+            yield* sql`INSERT INTO orchestration_events (event_id, aggregate_kind, stream_id, stream_version,
+              event_type, occurred_at, actor_kind, payload_json, metadata_json)
+              VALUES (${`${id}-goal`}, 'thread', ${id}, 0, 'thread.meta-updated', ${now}, 'system',
+                '{"goal":"keep going"}', '{}')`;
+          }
           const commands: OrchestrationCommand[] = [];
           const child = {
             id: ThreadId.makeUnsafe(id),
@@ -424,6 +607,9 @@ layer("gateway completion outbox", (it) => {
             status: state,
             summaryTruncated: true,
           });
+          // A goal is reported as a note on the run's own outcome, never as a failure.
+          expect(command.activity.tone).toBe(state === "error" ? "error" : "info");
+          expect(JSON.stringify(command.activity.payload).includes("pursues a goal")).toBe(goal);
           expect(JSON.stringify(command.activity.payload)).not.toContain("wrong result");
           expect(JSON.stringify(command.activity.payload)).not.toContain("unrelated later error");
           expect(yield* repository.pending()).toHaveLength(0);
@@ -470,15 +656,191 @@ layer("gateway completion outbox", (it) => {
         session: { status: "error", lastError: "later error" },
       });
       yield* append(4, "thread.meta-updated", { goal: "keep going" }, "2026-09-20T11:00:00.000Z");
-      expect(yield* repository.initialFailure("history", "history:initial")).toEqual({
+      expect(yield* repository.initialFailure("history", "history:initial", settled)).toEqual({
         status: "error",
         error: "initial startup failed",
         completedAt: now,
       });
-      expect(yield* repository.initialFailure("history", "unknown-message")).toBeNull();
+      expect(yield* repository.initialFailure("history", "unknown-message", settled)).toBeNull();
       expect(yield* repository.hasGoalHistory("history", now)).toBe(false);
       expect(yield* repository.hasGoalHistory("history", "2026-09-20T12:00:00.000Z")).toBe(true);
       yield* repository.delivered("history", false);
+    }),
+  );
+
+  /** Appends `[type, status?, lastError?, occurredAt?]` events to a child's stream. */
+  const appendChildEvents = (
+    child: string,
+    events: ReadonlyArray<
+      readonly [type: string, status?: string, lastError?: string | undefined, occurredAt?: string]
+    >,
+  ) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const [{ next } = { next: 0 }] = yield* sql<{ next: number }>`
+        SELECT COALESCE(MAX(stream_version) + 1, 0) AS next FROM orchestration_events
+        WHERE stream_id = ${child}`;
+      for (const [index, [type, status, lastError, occurredAt]] of events.entries()) {
+        const version = next + index;
+        const payload =
+          type === "thread.turn-start-requested"
+            ? { messageId: status ?? `${child}:initial` }
+            : { session: { status, lastError: lastError ?? null } };
+        yield* sql`
+          INSERT INTO orchestration_events (event_id, aggregate_kind, stream_id, stream_version,
+            event_type, occurred_at, actor_kind, payload_json, metadata_json)
+          VALUES (${`${child}-event-${version}`}, 'thread', ${child}, ${version}, ${type},
+            ${occurredAt ?? now}, 'system', ${JSON.stringify(payload)}, '{}')`;
+      }
+    });
+
+  it.effect("a session recovered during startup is not a pre-start failure", () =>
+    Effect.gen(function* () {
+      const repository = yield* reserve("recovered");
+      // Codex closes the session while it starts, then Synara resumes it for the same request.
+      yield* appendChildEvents("recovered", [
+        ["thread.turn-start-requested"],
+        ["thread.session-set", "starting"],
+        ["thread.session-set", "ready"],
+        ["thread.session-set", "stopped"],
+      ]);
+      // Too recent to tell a recovery from a failure yet.
+      expect(
+        yield* repository.initialFailure(
+          "recovered",
+          "recovered:initial",
+          "2026-09-20T09:59:59.000Z",
+        ),
+      ).toBeNull();
+      // Settled and never restarted: the run ended before its provider turn.
+      expect(yield* repository.initialFailure("recovered", "recovered:initial", settled)).toEqual({
+        status: "stopped",
+        error: null,
+        completedAt: now,
+      });
+      yield* appendChildEvents("recovered", [
+        ["thread.session-set", "starting"],
+        ["thread.session-set", "running"],
+      ]);
+      expect(
+        yield* repository.initialFailure("recovered", "recovered:initial", settled),
+      ).toBeNull();
+      yield* repository.delivered("recovered", false);
+    }),
+  );
+
+  it.effect("reports the end that follows a recovery, and ignores later requests' restarts", () =>
+    Effect.gen(function* () {
+      const refailed = yield* reserve("refailed");
+      yield* appendChildEvents("refailed", [
+        ["thread.turn-start-requested"],
+        ["thread.session-set", "stopped"],
+        ["thread.session-set", "starting"],
+        ["thread.session-set", "error", "retry failed"],
+      ]);
+      expect(yield* refailed.initialFailure("refailed", "refailed:initial", settled)).toEqual({
+        status: "error",
+        error: "retry failed",
+        completedAt: now,
+      });
+      yield* refailed.delivered("refailed", false);
+
+      // A session started for a later message does not undo the initial run's failure.
+      const superseded = yield* reserve("superseded");
+      yield* appendChildEvents("superseded", [
+        ["thread.turn-start-requested"],
+        ["thread.session-set", "error", "startup failed"],
+        ["thread.turn-start-requested", "later-message"],
+        ["thread.session-set", "starting"],
+        ["thread.session-set", "running"],
+      ]);
+      expect(yield* superseded.initialFailure("superseded", "superseded:initial", settled)).toEqual(
+        { status: "error", error: "startup failed", completedAt: now },
+      );
+      yield* superseded.delivered("superseded", false);
+    }),
+  );
+
+  it.effect("delivers the completed run of a child whose session restarted while starting", () =>
+    Effect.gen(function* () {
+      const id = "restarted-delivery";
+      const repository = yield* reserve(id);
+      const sql = yield* SqlClient.SqlClient;
+      // The stop is recent, as it is when the delivery loop first sees it.
+      yield* appendChildEvents(id, [
+        ["thread.turn-start-requested"],
+        ["thread.session-set", "starting"],
+        ["thread.session-set", "stopped", undefined, new Date().toISOString()],
+      ]);
+      let turns: ReadonlyArray<object> = [];
+      const commands: OrchestrationCommand[] = [];
+      const child = {
+        id: ThreadId.makeUnsafe(id),
+        modelSelection: { provider: "codex", model: "test-model" },
+        latestTurn: { turnId: "initial-run" },
+        session: { status: "ready" },
+        messages: [{ role: "assistant", turnId: "initial-run", text: "391" }],
+      };
+      const dependencies = {
+        repository,
+        snapshotQuery: {
+          getThreadDetailById: () => Effect.succeed(Option.some(child)),
+          getThreadShellById: (threadId: string) =>
+            Effect.succeed(
+              Option.some(
+                threadId === id
+                  ? child
+                  : { id: "parent", archivedAt: null, session: { status: "ready" } },
+              ),
+            ),
+        } as unknown as ProjectionSnapshotQueryShape,
+        projectionTurns: {
+          listByThreadId: () => Effect.succeed(turns),
+        } as unknown as ProjectionTurnRepositoryShape,
+        orchestrationEngine: {
+          dispatch: (command: OrchestrationCommand) =>
+            Effect.sync(() => {
+              commands.push(command);
+              return { sequence: commands.length };
+            }),
+        } as unknown as OrchestrationEngineShape,
+      };
+
+      yield* deliverGatewayCompletions(dependencies);
+      // The session is restarted for the same request; still nothing to report.
+      yield* appendChildEvents(id, [["thread.session-set", "starting"]]);
+      yield* deliverGatewayCompletions(dependencies);
+      expect(commands).toHaveLength(0);
+      const ownRow = () =>
+        repository
+          .pending()
+          .pipe(Effect.map((rows) => rows.find((row) => row.childThreadId === id)));
+      expect((yield* ownRow())?.resultJson).toBeNull();
+
+      // The restarted session runs the initial request to completion.
+      turns = [
+        {
+          pendingMessageId: `${id}:initial`,
+          turnId: "initial-run",
+          state: "completed",
+          completedAt: now,
+        },
+      ];
+      yield* sql`INSERT INTO provider_runtime_events
+        (event_id, thread_id, turn_id, event_type, event_json, persisted_at)
+        VALUES (${id}, ${id}, 'initial-run', 'turn.completed', '{"payload":{"state":"completed"}}', ${now})`;
+      yield* sql`UPDATE provider_runtime_event_consumers SET last_acked_sequence = (SELECT MAX(sequence) FROM provider_runtime_events)`;
+      yield* deliverGatewayCompletions(dependencies);
+      expect(commands).toHaveLength(1);
+      expect(commands[0]).toMatchObject({
+        type: "thread.activity.append",
+        threadId: "parent",
+        activity: {
+          tone: "info",
+          payload: { status: "completed", runId: "initial-run", error: null },
+        },
+      });
+      expect(yield* ownRow()).toBeUndefined();
     }),
   );
 
@@ -614,7 +976,7 @@ layer("gateway completion outbox", (it) => {
 
   // HUB-23: one finished wave per test, with a creator shell each test can change.
   // HUB-54: `openChildren` adds children whose initial run has not finished.
-  const armWave = (name: string, openChildren: ReadonlyArray<string> = []) =>
+  const armForkWave = (name: string, openChildren: ReadonlyArray<string> = []) =>
     Effect.gen(function* () {
       const operations = yield* AgentGatewayOperationRepository;
       const child = `${name}-child`;
@@ -693,7 +1055,7 @@ layer("gateway completion outbox", (it) => {
 
   it.effect("keeps a creator wake armed while the creator is snoozed", () =>
     Effect.gen(function* () {
-      const wave = yield* armWave("wave-snoozed");
+      const wave = yield* armForkWave("wave-snoozed");
       wave.creator.snoozedUntil = "2026-09-20T11:00:00.000Z";
       yield* wave.deliver;
       yield* wave.deliver;
@@ -709,7 +1071,7 @@ layer("gateway completion outbox", (it) => {
 
   it.effect("delivers a creator wake after an unrelated user message", () =>
     Effect.gen(function* () {
-      const wave = yield* armWave("wave-user-wrote");
+      const wave = yield* armForkWave("wave-user-wrote");
       const later = "2026-09-20T10:05:00.000Z";
       wave.creator.latestUserMessageAt = later;
       wave.creator.latestTurn = { turnId: "wave-user-wrote-later", state: "running" };
@@ -733,7 +1095,7 @@ layer("gateway completion outbox", (it) => {
 
   it.effect("does not finish a creator wake on a transient invariant", () =>
     Effect.gen(function* () {
-      const wave = yield* armWave("wave-transient");
+      const wave = yield* armForkWave("wave-transient");
       wave.rejectWith(
         `${THREAD_AWAIT_DEFERRED} The creator thread changed since the wave was checked.`,
       );
@@ -749,7 +1111,7 @@ layer("gateway completion outbox", (it) => {
 
   it.effect("a Stop discards the wave once with a notice", () =>
     Effect.gen(function* () {
-      const wave = yield* armWave("wave-stopped");
+      const wave = yield* armForkWave("wave-stopped");
       const sql = yield* SqlClient.SqlClient;
       yield* sql`
         INSERT INTO orchestration_events (event_id, aggregate_kind, stream_id, stream_version, event_type,
@@ -772,7 +1134,7 @@ layer("gateway completion outbox", (it) => {
 
   it.effect("an archived creator ends the wave without a resume", () =>
     Effect.gen(function* () {
-      const wave = yield* armWave("wave-archived");
+      const wave = yield* armForkWave("wave-archived");
       wave.creator.archivedAt = now;
       yield* wave.deliver;
       expect(wave.commands).toHaveLength(0);
@@ -793,7 +1155,7 @@ layer("gateway completion outbox", (it) => {
     Effect.gen(function* () {
       const name = "wave-partial-blocked";
       const open = `${name}-open`;
-      const wave = yield* armWave(name, [open]);
+      const wave = yield* armForkWave(name, [open]);
       const sql = yield* SqlClient.SqlClient;
       yield* sql`INSERT INTO projection_threads
         (thread_id, project_id, title, model_selection_json, runtime_mode, interaction_mode,
@@ -835,7 +1197,7 @@ layer("gateway completion outbox", (it) => {
     Effect.gen(function* () {
       const name = "wave-partial-deadline";
       const running = `${name}-running`;
-      const wave = yield* armWave(name, [running]);
+      const wave = yield* armForkWave(name, [running]);
       const { completions } = yield* AgentGatewayOperationRepository;
       yield* TestClock.setTime(Date.parse(now) + 29 * 60_000);
       yield* wave.deliver;

@@ -7,6 +7,7 @@ import { describe, expect, it } from "vitest";
 import {
   channelManifestNames,
   prepareReleaseUpdateManifests,
+  RETIRED_BETA_RELEASE_ERROR,
   resolveReleaseUpdatePolicy,
   type ReleaseUpdatePolicyConfig,
 } from "./lib/release-update-policy";
@@ -51,10 +52,40 @@ describe("release update policy", () => {
       bridgeTag: "v0.4.2",
       channel: "synara",
     });
-    expect(resolveReleaseUpdatePolicy("0.6.0-beta.1", cleanConfig)).toMatchObject({
+    expect(resolveReleaseUpdatePolicy("1.0.6-remote.1", cleanConfig)).toMatchObject({
       isPrerelease: true,
       makeLatest: false,
       mirrorToStableChannel: false,
+    });
+  });
+
+  it("refuses retired Beta versions and tags instead of publishing them on another lane", () => {
+    expect(RETIRED_BETA_RELEASE_ERROR).toBe(
+      "Synara Beta has been retired; beta release tags (vX.Y.Z-beta.N) can no longer be published.",
+    );
+    for (const version of [
+      "0.6.0-beta.1",
+      "v0.6.0-beta.4",
+      "1.2.3-beta",
+      "v1.2.3-beta.1.2",
+      "1.2.3-BETA.1",
+    ]) {
+      expect(() => resolveReleaseUpdatePolicy(version, cleanConfig)).toThrow(
+        RETIRED_BETA_RELEASE_ERROR,
+      );
+    }
+    // The bridge lane must not turn a beta tag into its own lane error either.
+    expect(() =>
+      resolveReleaseUpdatePolicy("0.4.2-beta.1", { ...cleanConfig, lane: "bridge" }),
+    ).toThrow(RETIRED_BETA_RELEASE_ERROR);
+    // Only the first prerelease identifier selects the retired lane.
+    expect(resolveReleaseUpdatePolicy("1.2.3-rc.1.beta", cleanConfig)).toMatchObject({
+      channel: "synara",
+      isPrerelease: true,
+    });
+    expect(resolveReleaseUpdatePolicy("1.2.3-betaish.1", cleanConfig)).toMatchObject({
+      channel: "synara",
+      isPrerelease: true,
     });
   });
 

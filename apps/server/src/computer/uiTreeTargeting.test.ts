@@ -424,8 +424,8 @@ describe("actionableElements", () => {
       label: "arquivo ação.txt",
       actions: ["AXPress", "AXShowMenu"],
     });
-    expect(computerElementRefIdentity(digest.refIndex[0]!)).toBe("native:first");
-    expect(computerElementRefIdentity(digest.refIndex[1]!)).toBe("native:second");
+    expect(computerElementRefIdentity(digest.refIndex[0]!)?.token).toBe("native:first");
+    expect(computerElementRefIdentity(digest.refIndex[1]!)?.token).toBe("native:second");
     const target = bindComputerTargetRef(
       { label: "", role: "AXTextField", windowId: "panel" },
       digest.refIndex[1]!,
@@ -467,7 +467,7 @@ describe("actionableElements", () => {
     const digest = actionableElements(node({ role: "desktop", children: [...decoration, field] }));
     expect(digest.items).toHaveLength(1);
     expect(digest.complete).toBe(true);
-    expect(computerElementRefIdentity(digest.refIndex[0]!)).toBe("path-field");
+    expect(computerElementRefIdentity(digest.refIndex[0]!)?.token).toBe("path-field");
   });
 
   it("reports newly available actions and moved unnamed fields even when values are unchanged", () => {
@@ -617,7 +617,7 @@ describe("diffActionableElements", () => {
 
   it("keeps native identity through spreads without exposing it in JSON", () => {
     const item = nativeElement("private-token", 17);
-    expect(computerElementRefIdentity({ ...item })).toBe("private-token");
+    expect(computerElementRefIdentity({ ...item })?.token).toBe("private-token");
     const wire = JSON.parse(JSON.stringify(item));
     expect(computerElementRefIdentity(wire)).toBeUndefined();
     expect(JSON.stringify(item)).not.toContain("private-token");

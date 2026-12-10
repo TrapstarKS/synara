@@ -171,7 +171,6 @@ async function mountPicker(props: {
   showProviderInstanceChoices?: boolean;
   modelOptionsByProviderInstance?: ProviderModelOptionsByProviderInstance;
   loadingModelProviders?: Partial<Record<ProviderKind, boolean>>;
-  onSelectionCommitted?: () => void;
   modelOptionsByProvider?: Record<
     ProviderKind,
     ReadonlyArray<ProviderModelOption & { slug: ModelSlug }>
@@ -200,7 +199,6 @@ async function mountPicker(props: {
         ? { loadingModelProviders: props.loadingModelProviders }
         : {})}
       {...(props.providers ? { providers: props.providers } : {})}
-      {...(props.onSelectionCommitted ? { onSelectionCommitted: props.onSelectionCommitted } : {})}
       onProviderModelChange={onProviderModelChange}
     />,
     { container: host },
@@ -823,27 +821,6 @@ describe("ProviderModelPicker", () => {
           }),
         )
         .toBeInTheDocument();
-    } finally {
-      await mounted.cleanup();
-    }
-  });
-
-  it("notifies after a model selection commits so the composer can refocus", async () => {
-    const onSelectionCommitted = vi.fn();
-    const mounted = await mountPicker({
-      provider: "grok",
-      model: "grok-build",
-      lockedProvider: "grok",
-      onSelectionCommitted,
-    });
-
-    try {
-      await page.getByRole("button").click();
-      await page.getByRole("menuitemradio", { name: "Grok 4.3" }).click();
-
-      await vi.waitFor(() => {
-        expect(onSelectionCommitted).toHaveBeenCalledTimes(1);
-      });
     } finally {
       await mounted.cleanup();
     }

@@ -297,8 +297,7 @@ export function GroupSettingsDialog(props: {
         }
       },
       configure: (payload) => api.projectAgent.configure(payload),
-    });
-    setSaving(false);
+    }).finally(() => setSaving(false));
     if (!result.ok) {
       failedAttemptRef.current = { requestId, fingerprint };
       setSaveError(result.error);

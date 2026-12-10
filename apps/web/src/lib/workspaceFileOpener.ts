@@ -41,6 +41,16 @@ export interface WorkspaceFileOpener {
    * target to the external editor/file manager instead of an in-app viewer.
    */
   openFile: (path: string, beforeOpen?: () => void, options?: WorkspaceFileOpenOptions) => boolean;
+  /**
+   * Async activation used by chat references. Surfaces that can stat the
+   * reference first implement this so a directory never opens a file tab just
+   * to be closed after its read fails.
+   */
+  openFileReference?: (
+    path: string,
+    beforeOpen?: () => void,
+    position?: { x: number; y: number },
+  ) => Promise<boolean>;
   /** Optional hover warm-up for the file contents + syntax highlighter. */
   prefetchFile?: (path: string) => void;
 }
@@ -188,17 +198,44 @@ export function resolveDockFileOpenTarget(
  * reference isn't viewable in-app (path outside the workspace, no opener).
  * Pass a null opener to force the external editor (e.g. meta/ctrl-click).
  */
-export function openWorkspaceFileReference(
+/**
+ * `external` forces the external editor/file manager; `x`/`y` place a folder
+ * hand-off menu next to the pointer for surfaces that implement openFileReference.
+ */
+export interface WorkspaceFileReferenceOptions extends WorkspaceFileOpenOptions {
+  readonly x?: number;
+  readonly y?: number;
+}
+
+export async function openWorkspaceFileReference(
   opener: WorkspaceFileOpener | null,
   path: string,
-  options?: WorkspaceFileOpenOptions,
-): void {
-  if (options?.external ? opener?.openFile(path, undefined, options) : opener?.openFile(path)) {
+  options?: WorkspaceFileReferenceOptions,
+): Promise<void> {
+  if (options?.external) {
+    if (opener?.openFile(path, undefined, { external: true })) return;
+  } else if (opener?.openFileReference) {
+    const position =
+      options?.x !== undefined && options.y !== undefined
+        ? { x: options.x, y: options.y }
+        : undefined;
+    if (await opener.openFileReference(path, undefined, position)) return;
+  } else if (opener?.openFile(path)) {
     return;
   }
   void activateWorkspacePath({ path, workspaceRoot: null, external: true }).catch(
     showPathOpenError,
   );
+}
+
+/** Opens a workspace path with the preferred external editor, if one is available. */
+export function openWorkspacePathExternally(path: string): Promise<void> {
+  const api = readNativeApi();
+  if (!api) {
+    console.warn("Native API not found. Unable to open file in editor.");
+    return Promise.resolve();
+  }
+  return openInPreferredEditor(api, path).then(() => undefined);
 }
 
 function showPathOpenError(error: unknown): void {
@@ -213,6 +250,14 @@ interface WorkspacePathActions {
   workspaceRoot: string | null;
   openFile?: (path: string, beforeOpen?: () => void) => boolean;
   openDirectory?: (relativePath: string) => void;
+}
+
+interface WorkspacePathOpenerInput extends WorkspacePathActions {
+  scopeKey: string;
+  enabled: boolean;
+  prefetchFile?: (path: string) => void;
+  /** Surface-owned async activation; see WorkspaceFileOpener.openFileReference. */
+  openFileReference?: WorkspaceFileOpener["openFileReference"];
 }
 
 export async function activateWorkspacePath(
@@ -262,13 +307,7 @@ export async function activateWorkspacePath(
   await openInPreferredEditor(api, filePath, input.isCurrent);
 }
 
-export function useWorkspacePathOpener(
-  input: WorkspacePathActions & {
-    scopeKey: string;
-    enabled: boolean;
-    prefetchFile?: (path: string) => void;
-  },
-): WorkspaceFileOpener {
+export function useWorkspacePathOpener(input: WorkspacePathOpenerInput): WorkspaceFileOpener {
   const requestRef = useRef(0);
   useLayoutEffect(() => {
     requestRef.current += 1;
@@ -292,6 +331,18 @@ export function useWorkspacePathOpener(
       });
       return true;
     },
+    ...(input.openFileReference
+      ? {
+          openFileReference: (
+            path: string,
+            beforeOpen?: () => void,
+            position?: { x: number; y: number },
+          ) =>
+            input.enabled && input.openFileReference
+              ? input.openFileReference(path, beforeOpen, position)
+              : Promise.resolve(false),
+        }
+      : {}),
     ...(input.prefetchFile ? { prefetchFile: input.prefetchFile } : {}),
   };
 }

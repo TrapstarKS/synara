@@ -86,7 +86,7 @@ export const makeMcpConnectors = (options: { readonly enabled?: boolean } = {}) 
           }
         : {}),
     });
-    // Restore only this app's connector document; Stable and Beta have separate homes.
+    // Restore only this app's connector document; each flavor has its own home.
     if (enabled) {
       yield* Effect.promise(() => runtime.init());
       yield* Effect.addFinalizer(() => Effect.promise(() => runtime.dispose()));
@@ -192,11 +192,11 @@ export const makeMcpConnectors = (options: { readonly enabled?: boolean } = {}) 
               catch: toConnectorError("Could not propose connector removal."),
             })
           : unavailable,
-      resolveProposal: (input) =>
+      resolveProposal: (input, options) =>
         enabled
           ? Effect.tryPromise({
               try: async () => {
-                const result = await runtime.resolveProposal(input);
+                const result = await runtime.resolveProposal(input, options);
                 invalidateHostedBots(result.proposal.connector.connectorId);
                 return result;
               },

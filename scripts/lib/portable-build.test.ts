@@ -20,6 +20,7 @@ function fixture() {
       "compactDatabase",
       "runtimeDependencySmoke",
       "languageWorker",
+      "editorDiscoveryWorker",
     ].map((name) => `apps/server/dist/${name}.mjs`),
     "apps/server/dist/client/index.html",
     "apps/server/dist/device-helper/build.sh",
@@ -40,13 +41,16 @@ describe("portable release outputs", () => {
       verifyPortableBuild(root, commit, JSON.parse(JSON.stringify(manifest)), {}),
     ).not.toThrow();
   });
-  it("rejects a portable server without its editor language worker", () => {
-    const root = fixture();
-    rmSync(join(root, "apps/server/dist/languageWorker.mjs"));
-    expect(() => portableBuildManifest(root, commit, {})).toThrow(
-      "Missing portable build output: apps/server/dist/languageWorker.mjs",
-    );
-  });
+  it.each(["languageWorker", "editorDiscoveryWorker"])(
+    "rejects a portable server without %s",
+    (worker) => {
+      const root = fixture();
+      rmSync(join(root, `apps/server/dist/${worker}.mjs`));
+      expect(() => portableBuildManifest(root, commit, {})).toThrow(
+        `Missing portable build output: apps/server/dist/${worker}.mjs`,
+      );
+    },
+  );
   it("rejects a portable desktop without its guest preload", () => {
     const root = fixture();
     rmSync(join(root, "apps/desktop/dist-electron/guestPreload.js"));
@@ -62,6 +66,7 @@ describe("portable release outputs", () => {
       { AZURE_TRUSTED_SIGNING_SUBJECT_DN: "publisher" },
       { VITE_FEEDBACK_ENDPOINT: "https://example.test" },
       { SYNARA_STABLE_ACCOUNT_URL: "https://account.example.test" },
+      { SYNARA_STABLE_ACCOUNT_ISSUER: "https://legacy.example.test/api/v1" },
       { VITE_SYNARA_BILLING_ENABLED: "1" },
       { SYNARA_WEB_SOURCEMAP: "1" },
     ])

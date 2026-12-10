@@ -130,7 +130,7 @@ export function SidebarCollapsibleSection({
         <SidebarSectionCount count={count} />
       </span>
       {status}
-      <DisclosureChevron open={open} className="text-muted-foreground/58" />
+      <DisclosureChevron open={open} className="text-[var(--color-text-foreground-tertiary)]" />
     </button>
   );
   return (

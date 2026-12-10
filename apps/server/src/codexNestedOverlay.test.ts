@@ -62,6 +62,27 @@ async function fixture(withAuth = true) {
 }
 
 describe("a nested default Codex source", () => {
+  it("uses its own account when launched inside a private Codex import overlay", async () => {
+    const f = await fixture();
+    const parentImportHome = path.join(f.parentRuntime, "codex-imports");
+    const privateEnv = await buildCodexProcessEnv({
+      env: { CODEX_HOME: f.sourceHome, SYNARA_HOME: f.parentRuntime },
+      codexImportHome: parentImportHome,
+      platform: "win32",
+    });
+    const inherited = resolveCodexProcessSourceEnvironment({ env: privateEnv });
+    expect(inherited.CODEX_HOME).toBeUndefined();
+    expect(inherited.CODEX_SQLITE_HOME).toBeUndefined();
+
+    const launch = await buildCodexProcessLaunchContext({
+      ...f.input,
+      env: { ...privateEnv, SYNARA_HOME: f.childRuntime },
+      homePath: f.sourceHome,
+    });
+    expect(launch.env.CODEX_SQLITE_HOME).toBe(f.sourceHome);
+    expect(launch.authTracking.sourceConfigPath).toBe(path.join(f.sourceHome, "config.toml"));
+  });
+
   it("launches natively from the shared source behind a real parent overlay", async () => {
     const f = await fixture();
     const parentIdentity = providerContinuationIdentity("codex", {

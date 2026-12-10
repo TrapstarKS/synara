@@ -35,7 +35,7 @@ describe("native language preference", () => {
     expect(applied).toEqual([]);
     expect(applyDesktopLanguagePreference("es", input)).toBe(true);
     expect(readDesktopLanguagePreference(path)).toBe("es");
-    expect(applyDesktopLanguagePreference("zh-CN", { ...input, flavor: "beta" })).toBe(true);
+    expect(applyDesktopLanguagePreference("zh-CN", { ...input, flavor: "remote" })).toBe(true);
     expect(readDesktopLanguagePreference(path)).toBe("zh-CN");
     expect(applied).toEqual(["es", "zh-CN"]);
   });

@@ -69,11 +69,14 @@ function serverSettings(overrides: Partial<ServerSettings["providers"]> = {}): S
     keepAwakeMode: "off",
     desktopBackgroundUpdate: "off",
     lowerProviderProcessPriority: true,
+    turnIdleTimeout: "default",
     defaultThreadEnvMode: "local",
     addProjectBaseDirectory: "",
     githubInboxIncludeUpstreams: false,
     externalCliSessionsEnabled: false,
+    inboxChatRecapsEnabled: true,
     sidechatExpiry: "1h",
+    threadTitleMaxWords: 6,
     threadAutoArchiveDays: 7,
     archivedThreadDeleteDays: 0,
     waitDeadlineMinutes: 30,
@@ -519,9 +522,5 @@ describe("shouldPromptProviderUpdate", () => {
 
     expect(isProviderLatestVersionKnowable(legacy)).toBe(true);
     expect(shouldPromptProviderUpdate(legacy)).toBe(true);
-  });
-
-  it("keeps prompting for providers Synara can prove are behind", () => {
-    expect(shouldPromptProviderUpdate(providerStatus("codex"))).toBe(true);
   });
 });

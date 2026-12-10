@@ -46,11 +46,7 @@ export function serverEnvironmentChannel(
   bundleId: string | undefined,
 ): NonNullable<ExecutionEnvironmentDescriptor["channel"]> {
   const flavor = desktopFlavorFromBundleId(bundleId);
-  return flavor === "production"
-    ? "stable"
-    : flavor === "beta" || flavor === "canary"
-      ? flavor
-      : "dev";
+  return flavor === "production" ? "stable" : flavor === "canary" ? flavor : "dev";
 }
 
 export const makeServerEnvironment = Effect.fn(function* () {

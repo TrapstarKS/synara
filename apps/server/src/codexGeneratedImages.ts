@@ -25,6 +25,7 @@ import {
   type CodexHomePathsInput,
   resolveActiveCodexHomeWritePath,
   resolveCodexHomeAllowlistCandidates,
+  withoutInheritedCodexImportHome,
 } from "./codexHomePaths.ts";
 
 export { CODEX_GENERATED_IMAGE_ARTIFACT_KIND };
@@ -83,6 +84,7 @@ export interface CodexGeneratedImageHomeContext {
   readonly homePath?: string | undefined;
   readonly shadowHomePath?: string | undefined;
   readonly accountId?: string | undefined;
+  readonly codexImportHome?: string | undefined;
   /**
    * Per-instance launch environment. Its `SYNARA_HOME` selects the managed
    * overlay for that child independently of the server process environment.
@@ -103,9 +105,10 @@ function codexHomePathsInputFromContext(
     ...(context.homePath?.trim() ? { homePath: context.homePath } : {}),
     ...(context.shadowHomePath?.trim() ? { shadowHomePath: context.shadowHomePath } : {}),
     ...(context.accountId?.trim() ? { accountId: context.accountId } : {}),
+    ...(context.codexImportHome ? { codexImportHome: context.codexImportHome } : {}),
     // The child runs with the instance environment layered over the server's,
     // so the write-home decision must see the same merged view.
-    ...(context.environment ? { env: { ...process.env, ...context.environment } } : {}),
+    env: { ...withoutInheritedCodexImportHome(process.env), ...context.environment },
   };
 }
 
@@ -120,6 +123,7 @@ function codexHomeCandidateKey(candidate: CodexGeneratedImageHomeCandidate): str
     candidate.homePath?.trim() ?? "",
     candidate.shadowHomePath?.trim() ?? "",
     candidate.accountId?.trim() ?? "",
+    candidate.codexImportHome ?? "",
     envKey,
   ]);
 }
@@ -147,6 +151,7 @@ export function resolveCodexGeneratedImagesRoot(
  */
 export function codexConfiguredHomePathsFromSettings(
   settings: ServerSettings,
+  codexImportHome?: string,
 ): readonly CodexGeneratedImageHomeCandidate[] {
   const candidates = new Map<string, CodexGeneratedImageHomeCandidate>();
   const addCandidate = (candidate: CodexGeneratedImageHomeCandidate | undefined) => {
@@ -169,7 +174,7 @@ export function codexConfiguredHomePathsFromSettings(
     // An enabled default instance with no overrides still needs an explicit
     // empty context. Once the HTTP route receives a configured allowlist it no
     // longer falls back to ambient CODEX_HOME on its own.
-    addCandidate(codexOptions ?? {});
+    addCandidate({ ...codexOptions, ...(codexImportHome ? { codexImportHome } : {}) });
   }
   return [...candidates.values()];
 }

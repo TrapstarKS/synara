@@ -202,6 +202,11 @@ import Migration0160 from "./Migrations/160_DecisionResolvers.ts";
 import Migration0163 from "./Migrations/163_ExternalMcpPushOutbox.ts";
 import Migration0164 from "./Migrations/164_ThreadRestartContinuations.ts";
 import Migration0227 from "./Migrations/227_DecisionRequestOutcome.ts";
+import ManagedAttachmentThumbnailQuotaMigration from "./Migrations/147_ManagedAttachmentThumbnailQuota.ts";
+import SynMateMigration from "./Migrations/148_SynMate.ts";
+import SynMateMessageStateMigration from "./Migrations/149_SynMateMessageState.ts";
+import SynMateApprovalRulesMigration from "./Migrations/150_SynMateApprovalRules.ts";
+import InboxChatRecapsMigration from "./Migrations/151_InboxChatRecaps.ts";
 
 /**
  * Migration loader with all migrations defined inline.
@@ -413,6 +418,13 @@ export const migrationEntries = [
   [182, "ExternalMcpPushOutbox", Migration0163],
   [183, "ThreadRestartContinuations", Migration0164],
   [184, "DecisionRequestOutcome", Migration0227],
+  // Upstream v1.8.x migrations (through upstream 0682a6cbb), appended after the fork lineage
+  // (files keep upstream numbering 147..151, which the fork already used for other migrations).
+  [185, "ManagedAttachmentThumbnailQuota", ManagedAttachmentThumbnailQuotaMigration],
+  [186, "SynMate", SynMateMigration],
+  [187, "SynMateMessageState", SynMateMessageStateMigration],
+  [188, "SynMateApprovalRules", SynMateApprovalRulesMigration],
+  [189, "InboxChatRecaps", InboxChatRecapsMigration],
 ] as const;
 
 export const makeMigrationLoader = (throughId?: number) =>

@@ -1,7 +1,6 @@
 // FILE: pairingBootstrap.ts
 // Purpose: Exchanges one-time remote pairing links before the application opens a WebSocket.
-import { setLanguagePreference, t } from "~/i18n";
-import { readLanguagePreference } from "~/i18n/locale";
+import { t } from "~/i18n/bootTranslator";
 
 const PAIRING_PATH = "/pair";
 
@@ -26,11 +25,9 @@ interface PairingBootstrapDependencies {
 export type PairingBootstrapResult = "not-pairing" | "redirecting" | "failed";
 
 function renderPairingFailure(): void {
-  setLanguagePreference(readLanguagePreference());
   const root = document.getElementById("root");
   if (!root) return;
 
-  document.title = t("common:pairingFailedSynara");
   root.innerHTML = `
     <main role="alert" aria-live="assertive" style="min-height:100vh;box-sizing:border-box;display:grid;place-items:center;padding:32px;background:#10110f;color:#f3f0e8;font-family:'DM Sans',sans-serif">
       <section style="width:min(100%,520px);border:1px solid #373a34;background:#171915;padding:clamp(28px,6vw,52px);box-shadow:12px 12px 0 #080907">
@@ -39,6 +36,20 @@ function renderPairingFailure(): void {
         <p style="margin:24px 0 0;color:#b8bbb2;font-size:16px;line-height:1.6"></p>
       </section>
     </main>`;
+  applyLocalizedText(root);
+  root.querySelector<HTMLElement>("h1")?.focus();
+  // The bootstrap entry stays free of the full catalog: render English first, then
+  // re-apply the saved interface language once the localized translator loads.
+  void Promise.all([import("~/i18n"), import("~/i18n/locale")])
+    .then(([{ setLanguagePreference }, { readLanguagePreference }]) => {
+      setLanguagePreference(readLanguagePreference());
+      applyLocalizedText(root);
+    })
+    .catch(() => undefined);
+}
+
+function applyLocalizedText(root: HTMLElement): void {
+  document.title = t("common:pairingFailedSynara");
   root.querySelectorAll("section > p, section > h1")[0]!.textContent = t(
     "common:securePairingInterrupted",
   );
@@ -48,7 +59,6 @@ function renderPairingFailure(): void {
   root.querySelectorAll("section > p, section > h1")[2]!.textContent = t(
     "common:theLinkMayBeIncompleteExpiredOrAlreadyUsed",
   );
-  root.querySelector<HTMLElement>("h1")?.focus();
 }
 
 export async function bootstrapPairingSession(

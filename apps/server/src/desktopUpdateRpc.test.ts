@@ -477,7 +477,7 @@ describe("desktop updater RPC authorization", () => {
       errorContext: null,
       canRetry: false,
       installFailureCount: 0,
-      flavor: "beta" as const,
+      flavor: "remote" as const,
       releaseUrl: null,
     };
     vi.mocked(requestDesktopUpdate).mockResolvedValueOnce({
@@ -504,7 +504,7 @@ describe("desktop updater RPC authorization", () => {
       provideWsConnectionSession(handlers.inventory, ownerSession),
     );
     expect(inventory).toMatchObject({
-      flavor: "beta",
+      flavor: "remote",
       appVersion: "1.2.3",
       updateCapability: "desktop-ipc",
       desktopUpdate: state,
@@ -532,7 +532,7 @@ describe("desktop updater RPC authorization", () => {
     const error = await Effect.runPromise(
       Effect.flip(
         provideWsConnectionSession(
-          handlers.action({ action: "download", callerFlavor: "beta" }),
+          handlers.action({ action: "download", callerFlavor: "remote" }),
           ownerSession,
         ),
       ),
@@ -551,12 +551,12 @@ describe("desktop updater RPC authorization", () => {
     expect(same).toMatchObject({ accepted: true });
   });
 
-  it("refuses a Stable caller on a Beta host using the host's reported flavor", async () => {
+  it("refuses a Stable caller on a Remote host using the host's reported flavor", async () => {
     vi.mocked(requestDesktopUpdate).mockResolvedValueOnce({
       accepted: true,
       status: {
         supported: true,
-        state: { flavor: "beta" } as DesktopUpdateState,
+        state: { flavor: "remote" } as DesktopUpdateState,
         busy: false,
         message: null,
       },

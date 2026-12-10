@@ -269,7 +269,7 @@ function AppRailUsageRing({
 }
 
 /** Sits above Help: a ring per selected account, with the windows chosen in Settings → Usage. */
-export function AppRailUsage() {
+export function AppRailUsage({ deferUsage = false }: { deferUsage?: boolean } = {}) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const refreshMutation = useMutation(
@@ -288,13 +288,13 @@ export function AppRailUsage() {
   );
   const otherUsage = useQuery(
     serverAllProviderUsageQueryOptions({
-      enabled: accounts.some(({ instance }) => instance.driver !== "antigravity"),
+      enabled: !deferUsage && accounts.some(({ instance }) => instance.driver !== "antigravity"),
       scope: "other",
     }),
   );
   const antigravityUsage = useQuery(
     serverAllProviderUsageQueryOptions({
-      enabled: accounts.some(({ instance }) => instance.driver === "antigravity"),
+      enabled: !deferUsage && accounts.some(({ instance }) => instance.driver === "antigravity"),
       scope: "antigravity",
     }),
   );

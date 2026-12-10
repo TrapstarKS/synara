@@ -102,6 +102,9 @@ export interface ComposerImageAttachment extends Omit<ChatImageAttachment, "prev
   previewUrl: string;
   file: File;
   source?: ComposerImageSource | undefined;
+  // IndexedDB key holding this image's bytes. Owners that persist images by
+  // reference (queued turns) store this key instead of inlining the bytes.
+  blobKey?: string | undefined;
 }
 
 export interface ComposerFileAttachment extends ChatFileAttachment {
@@ -144,6 +147,10 @@ export interface QueuedComposerChatTurn {
   previewText: string;
   prompt: string;
   images: ComposerImageAttachment[];
+  // Blob-backed images still unavailable in memory. The queue must wait for them.
+  pendingBlobImages?: PersistedComposerImageAttachment[] | undefined;
+  // Runtime-only confirms which images can no longer be recovered for Edit.
+  missingBlobImageKeys?: string[] | undefined;
   files: ComposerFileAttachment[];
   assistantSelections: ComposerAssistantSelectionAttachment[];
   browserAnnotations: BrowserAnnotationDraft[];
@@ -195,6 +202,11 @@ export interface QueuedComposerPlanFollowUp {
 }
 
 export type QueuedComposerTurn = QueuedComposerChatTurn | QueuedComposerPlanFollowUp;
+
+/** A restored queued turn must not dispatch until every intended image is available. */
+export function queuedComposerTurnHasPendingImages(turn: QueuedComposerTurn): boolean {
+  return turn.kind === "chat" && (turn.pendingBlobImages?.length ?? 0) > 0;
+}
 
 export interface ComposerThreadDraftState {
   imageReferenceCounter?: number;
@@ -422,6 +434,12 @@ export interface ComposerDraftStoreState {
   enqueueQueuedTurn: (threadId: ThreadId, queuedTurn: QueuedComposerTurn) => void;
   insertQueuedTurn: (threadId: ThreadId, queuedTurn: QueuedComposerTurn, index: number) => void;
   removeQueuedTurn: (threadId: ThreadId, queuedTurnId: string) => void;
+  // Adopts recovered image bytes while retaining any missing image references.
+  resolveQueuedTurnPendingImages: (
+    threadId: ThreadId,
+    queuedTurnId: string,
+    resolution: { images: ComposerImageAttachment[]; missingBlobKeys?: string[] },
+  ) => void;
   pauseQueuedTurnsAfterStop: (threadId: ThreadId, stoppedTurnId: string | null) => void;
   resumeQueuedTurns: (threadId: ThreadId, pausedTurnId: string | null) => void;
   addImage: (

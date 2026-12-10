@@ -298,7 +298,12 @@ export const makePinnedThreadResultReader = (
           if (!(yield* dependencies.repository.isOutputSettled(threadId))) return null;
           const failure =
             pin.messageId !== null
-              ? yield* dependencies.repository.initialFailure(threadId, pin.messageId)
+              ? yield* dependencies.repository.initialFailure(
+                  threadId,
+                  pin.messageId,
+                  // Fork pins keep their immediate check (no upstream settle delay).
+                  new Date().toISOString(),
+                )
               : null;
           if (failure) {
             return result(

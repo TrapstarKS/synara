@@ -17,6 +17,7 @@ import {
 import {
   readReleaseUpdatePolicyConfig,
   resolveReleaseUpdatePolicy,
+  RETIRED_BETA_RELEASE_ERROR,
 } from "./lib/release-update-policy.ts";
 import {
   RELEASE_LOCKFILE_PATH,
@@ -105,6 +106,18 @@ function verifyCanonicalIdentity(): void {
     resolvedPolicy.mirrorToStableChannel
   ) {
     throw new Error("Expected stable clean Synara releases to publish on GitHub Latest.");
+  }
+  let retiredBetaError: unknown;
+  try {
+    resolveReleaseUpdatePolicy("9.9.10-beta.1", releasePolicy);
+  } catch (error) {
+    retiredBetaError = error;
+  }
+  if (
+    !(retiredBetaError instanceof Error) ||
+    retiredBetaError.message !== RETIRED_BETA_RELEASE_ERROR
+  ) {
+    throw new Error("Expected release preflight to refuse retired Beta release tags.");
   }
 }
 
@@ -368,6 +381,18 @@ function verifyReleaseWorkflowSafety(): void {
     updaterSecurity,
     "return feedPublisherNames",
     "Runtime signature verification must not trust publisher names from mutable updater config.",
+  );
+
+  // Synara Beta is retired: no job may cut or tag a new beta release.
+  assertNotContains(
+    workflow,
+    "cut_next_beta",
+    "Synara Beta is retired; the release workflow must not cut beta tags.",
+  );
+  assertNotContains(
+    workflow,
+    "SYNARA_AUTO_BETA",
+    "Synara Beta is retired; the release workflow must not read SYNARA_AUTO_BETA.",
   );
 }
 

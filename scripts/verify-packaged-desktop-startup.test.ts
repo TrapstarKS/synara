@@ -95,9 +95,9 @@ describe("packaged desktop startup verification", () => {
         "--version",
         "1.2.3",
         "--executable-name",
-        "synara-beta",
+        "synara-remote",
       ]),
-    ).toMatchObject({ executableName: "synara-beta" });
+    ).toMatchObject({ executableName: "synara-remote" });
 
     for (const bad of ["../outside", "a/b", "..", "synara\\beta"]) {
       expect(() =>
@@ -132,13 +132,13 @@ describe("packaged desktop startup verification", () => {
     ).toThrow("--timeout-ms must be an integer between 5000 and 180000");
   });
 
-  it("isolates user state and removes inherited runtime authority", () => {
+  it("isolates user state and removes inherited runtime authority for Remote", () => {
     const root = mkdtempSync(join(tmpdir(), "synara-packaged-smoke-env-test-"));
     temporaryRoots.push(root);
 
     const env = createPackagedDesktopSmokeEnvironment(
       root,
-      { platform: "linux", version: "1.2.3", executableName: "synara-beta" },
+      { platform: "linux", version: "1.2.3", executableName: "synara-remote" },
       {
         PATH: process.env.PATH,
         SYNARA_AUTH_TOKEN: "must-not-leak",
@@ -158,6 +158,7 @@ describe("packaged desktop startup verification", () => {
     );
 
     expect(env.SYNARA_AUTH_TOKEN).toBeUndefined();
+    expect(env.SYNARA_ACCOUNT_URL).toBeUndefined();
     expect(env.ELECTRON_RUN_AS_NODE).toBeUndefined();
     expect(env.NODE_OPTIONS).toBeUndefined();
     expect(env.NODE_PATH).toBeUndefined();
@@ -168,7 +169,7 @@ describe("packaged desktop startup verification", () => {
     expect(env.synara_auth_token).toBeUndefined();
     expect(env.SYNARA_MOBILE_PORT).toBeUndefined();
     expect(env.SYNARA_MOBILE_ORIGIN).toBe("https://mobile.test:8443");
-    expect(env.SYNARA_MOBILE_DESKTOP_HOME).toBe(env.SYNARA_BETA_HOME);
+    expect(env.SYNARA_MOBILE_DESKTOP_HOME).toBe(env.SYNARA_REMOTE_HOME);
     for (const name of [
       "HOME",
       "USERPROFILE",
@@ -178,13 +179,13 @@ describe("packaged desktop startup verification", () => {
       "XDG_CACHE_HOME",
       "XDG_DATA_HOME",
       "SYNARA_HOME",
-      "SYNARA_BETA_HOME",
+      "SYNARA_REMOTE_HOME",
       "SYNARA_MOBILE_HOME",
     ] as const) {
       expect(env[name]?.startsWith(root)).toBe(true);
       expect(existsSync(env[name]!)).toBe(true);
     }
-    expect(env.SYNARA_BETA_HOME).not.toBe(env.SYNARA_HOME);
+    expect(env.SYNARA_REMOTE_HOME).not.toBe(env.SYNARA_HOME);
   });
 
   it("points Stable companion discovery only to its isolated Stable home", () => {

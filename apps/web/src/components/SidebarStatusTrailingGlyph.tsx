@@ -18,13 +18,20 @@ import { formatShortTimestamp } from "~/timestampFormat";
 import { peerConnectionStateLabel } from "~/lib/peers/peerConnectionStateLabel";
 import { useStore } from "../store";
 
-export function SidebarUnreadCompletionGlyph({ className }: { className?: string }) {
+/** The blue unread dot; `label` names it where the unread thing is not a completion. */
+export function SidebarUnreadCompletionGlyph({
+  className,
+  label,
+}: {
+  className?: string;
+  label?: string;
+}) {
   const { t } = useTranslation();
 
   return (
     <span
       role="img"
-      aria-label={t("workspace:unreadCompletion")}
+      aria-label={label ?? t("workspace:unreadCompletion")}
       className={cn("size-[7px] shrink-0 rounded-full bg-[var(--color-text-accent)]", className)}
     />
   );

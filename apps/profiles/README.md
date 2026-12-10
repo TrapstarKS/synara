@@ -7,9 +7,10 @@ separate database or authentication system.
 
 ## Application activation
 
-The account profile flow is a controlled Beta/development trial. Start the
-Synara server with `SYNARA_ACCOUNT_PROFILE_SYNC=1` to enable it. Stable rejects
-it even when this variable is set. Without it, the local profile remains
+The account profile flow is a controlled pre-release/development trial (Remote,
+Canary, Cua and development builds). Start the Synara server with
+`SYNARA_ACCOUNT_PROFILE_SYNC=1` to enable it. Stable rejects it even when this
+variable is set. Without it, the local profile remains
 available and account profile RPCs and usage reporting stay disabled. Signed-in
 Settings and the sidebar still display the same account identity; editing is
 disabled rather than silently saving a photo to the signed-out local profile. The web

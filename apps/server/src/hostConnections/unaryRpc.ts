@@ -1,5 +1,14 @@
 import WebSocket, { type RawData } from "ws";
 
+export class RemoteUnaryRpcError extends Error {
+  constructor(
+    message: string,
+    readonly code?: string,
+  ) {
+    super(message);
+  }
+}
+
 /** One request, no replay. Closing/aborting a stream leaves mutation outcomes uncertain. */
 export function remoteUnaryRpc(
   socket: WebSocket,
@@ -37,10 +46,11 @@ export function remoteUnaryRpc(
             ? frame.exit.cause.find((entry: { _tag?: string }) => entry._tag === "Fail")?.error
             : undefined;
           reject(
-            new Error(
+            new RemoteUnaryRpcError(
               typeof failure?.message === "string"
                 ? failure.message
                 : "Remote tool request was refused or interrupted.",
+              typeof failure?.code === "string" ? failure.code : undefined,
             ),
           );
         }

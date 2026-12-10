@@ -1,6 +1,6 @@
 // FILE: release-update-policy.ts
 // Purpose: Resolves release identities and updater manifests while keeping
-// Stable, Beta and Remote feeds isolated from the historical compatibility line.
+// Stable and Remote feeds isolated from the historical compatibility line.
 
 import { createHash } from "node:crypto";
 import {
@@ -35,6 +35,9 @@ export interface ResolvedReleaseUpdatePolicy {
   readonly bridgeTag: string;
   readonly channel: string;
 }
+
+export const RETIRED_BETA_RELEASE_ERROR =
+  "Synara Beta has been retired; beta release tags (vX.Y.Z-beta.N) can no longer be published.";
 
 const VERSION_PATTERN = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;
 const CHANNEL_PATTERN = /^[a-z0-9-]+$/;
@@ -91,6 +94,10 @@ export function resolveReleaseUpdatePolicy(
   const version = rawVersion.startsWith("v") ? rawVersion.slice(1) : rawVersion;
   const requested = parseVersion(version);
   const bridge = parseVersion(normalizedConfig.bridgeVersion);
+
+  // Existing beta tags stay in history, but no new Beta build may ship, and a
+  // beta tag must not fall through to the Stable lane either.
+  if (/^[^-]+-beta(?:\.|$)/i.test(version)) throw new Error(RETIRED_BETA_RELEASE_ERROR);
 
   if (normalizedConfig.lane === "bridge" && version !== normalizedConfig.bridgeVersion) {
     throw new Error(

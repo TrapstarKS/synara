@@ -14,6 +14,7 @@ import { Textarea } from "../ui/textarea";
 import { UserInputQuestionForm } from "./UserInputQuestionForm";
 import { useAsyncUserInputDraftStore } from "./asyncUserInputDraftStore";
 import { useTranslation } from "~/i18n";
+import { settleAfter } from "~/lib/settle";
 
 export function AsyncUserInputCard({
   messageId,
@@ -106,21 +107,24 @@ export function AsyncUserInputCard({
     const store = useAsyncUserInputDraftStore.getState();
     if (!store.claim(draftKey)) return;
     setError(null);
-    try {
-      await onRespond!(messageId, response);
-      store.setDraft(draftKey, {
-        answers,
-        questionIndex,
-        submittedAnswers: response,
-        submittedResponseSequence: input.responseSequence ?? 0,
-      });
-    } catch (cause) {
-      setError(
-        cause instanceof Error ? cause.message : t("chat:theAnswerCouldNotBeSubmittedTryAgain"),
-      );
-    } finally {
-      store.release(draftKey);
-    }
+    await settleAfter(
+      async () => {
+        try {
+          await onRespond!(messageId, response);
+          store.setDraft(draftKey, {
+            answers,
+            questionIndex,
+            submittedAnswers: response,
+            submittedResponseSequence: input.responseSequence ?? 0,
+          });
+        } catch (cause) {
+          setError(
+            cause instanceof Error ? cause.message : t("chat:theAnswerCouldNotBeSubmittedTryAgain"),
+          );
+        }
+      },
+      () => store.release(draftKey),
+    );
   };
 
   return (

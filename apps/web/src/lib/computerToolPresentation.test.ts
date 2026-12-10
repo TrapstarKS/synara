@@ -37,13 +37,14 @@ describe("computerToolName", () => {
   });
 });
 
+const sourceTranslate: typeof t = (message, values) => t(message, { ...values, lng: "en" });
+
 describe("describeComputerToolCall", () => {
   it("keeps a requested English source description separate from Spanish UI presentation", () => {
     const input = {
       toolName: "computer_wait",
       args: { duration_ms: 2_000, app: "Settings", text: "/repo/Settings" },
     };
-    const sourceTranslate: typeof t = (message, values) => t(message, { ...values, lng: "en" });
     try {
       setLanguagePreference("es");
       expect(describeComputerToolCall(input)?.summary).toBe(

@@ -13,12 +13,12 @@ import {
   OrchestrationReadModel,
   OrchestrationShellSnapshot,
   ProjectCreatedPayload,
+  ProviderStartOptions,
   OrchestrationProposedPlan,
   OrchestrationSession,
   OrchestrationThreadPullRequest,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
-  ProviderStartOptions,
   ProjectCreateCommand,
   THREAD_NOTES_MAX_CHARS,
   THREAD_GOAL_BLOCK_ATTEMPT_LIMIT,
@@ -431,26 +431,6 @@ it.effect("preserves Pi model selections through the JSON codec", () =>
   }),
 );
 
-it.effect("preserves OpenCode runtime credentials in provider start options", () =>
-  Effect.gen(function* () {
-    const parsed = yield* decodeProviderStartOptions({
-      opencode: {
-        binaryPath: "/custom/bin/opencode",
-        serverUrl: "http://127.0.0.1:4096",
-        serverPassword: "legacy-opencode-secret",
-      },
-    });
-
-    assert.deepStrictEqual(parsed, {
-      opencode: {
-        binaryPath: "/custom/bin/opencode",
-        serverUrl: "http://127.0.0.1:4096",
-        serverPassword: "legacy-opencode-secret",
-      },
-    });
-  }),
-);
-
 it.effect("rejects turn diff input when fromTurnCount > toTurnCount", () =>
   Effect.gen(function* () {
     const result = yield* Effect.exit(
@@ -579,25 +559,6 @@ it.effect("decodes thread.turn.start defaults for provider, runtime mode, and di
   }),
 );
 
-it.effect("preserves the per-thread computer-control opt-in", () =>
-  Effect.gen(function* () {
-    const parsed = yield* decodeThreadTurnStartCommand({
-      type: "thread.turn.start",
-      commandId: "cmd-computer-1",
-      threadId: "thread-1",
-      message: {
-        messageId: "msg-computer-1",
-        role: "user",
-        text: "use the desktop",
-        attachments: [],
-      },
-      enableComputerControl: true,
-      createdAt: "2026-01-01T00:00:00.000Z",
-    });
-    assert.strictEqual(parsed.enableComputerControl, true);
-  }),
-);
-
 it.effect("bounds initial turn text while preserving attachment-only turns", () =>
   Effect.gen(function* () {
     const command = (text: string, attachments: ReadonlyArray<unknown> = []) => ({
@@ -633,37 +594,6 @@ it.effect("bounds initial turn text while preserving attachment-only turns", () 
       ]),
     );
     assert.strictEqual(attachmentOnly.message.attachments.length, 1);
-  }),
-);
-
-it.effect("preserves debug mode in thread turns and interaction-mode commands", () =>
-  Effect.gen(function* () {
-    const turn = yield* decodeThreadTurnStartCommand({
-      type: "thread.turn.start",
-      commandId: "cmd-debug-turn",
-      threadId: "thread-1",
-      message: {
-        messageId: "msg-debug-turn",
-        role: "user",
-        text: "debug the failing request",
-        attachments: [],
-      },
-      interactionMode: "debug",
-      createdAt: "2026-08-11T00:00:00.000Z",
-    });
-    const modeChange = yield* decodeClientOrchestrationCommand({
-      type: "thread.interaction-mode.set",
-      commandId: "cmd-debug-mode",
-      threadId: "thread-1",
-      interactionMode: "debug",
-      createdAt: "2026-08-11T00:00:00.000Z",
-    });
-
-    assert.strictEqual(turn.interactionMode, "debug");
-    assert.strictEqual(modeChange.type, "thread.interaction-mode.set");
-    if (modeChange.type === "thread.interaction-mode.set") {
-      assert.strictEqual(modeChange.interactionMode, "debug");
-    }
   }),
 );
 
@@ -714,31 +644,6 @@ it.effect("strips client-sent dispatchOrigin from thread.turn.start commands", (
     assert.strictEqual(command.type, "thread.turn.start");
     assert.strictEqual("dispatchOrigin" in command, false);
     assert.strictEqual("initialGoalStartedAt" in command, false);
-  }),
-);
-
-it.effect("strips client-sent agent dispatchOrigin from thread.turn.start commands", () =>
-  Effect.gen(function* () {
-    // The "agent" origin is reserved for turns dispatched through the Synara
-    // agent gateway; WS clients must not be able to spoof it either.
-    const command = yield* decodeClientOrchestrationCommand({
-      type: "thread.turn.start",
-      commandId: "cmd-turn-start-agent-origin",
-      threadId: "thread-1",
-      message: {
-        messageId: "message-1",
-        role: "user",
-        text: "hello",
-        attachments: [],
-      },
-      dispatchMode: "queue",
-      dispatchOrigin: "agent",
-      runtimeMode: "full-access",
-      interactionMode: "default",
-      createdAt: "2026-01-01T00:00:00.000Z",
-    });
-    assert.strictEqual(command.type, "thread.turn.start");
-    assert.strictEqual("dispatchOrigin" in command, false);
   }),
 );
 

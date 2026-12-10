@@ -21,12 +21,22 @@ import {
 import { SidebarIconButton } from "~/components/SidebarIconButton";
 import { appRailButtonClassName } from "~/components/AppRail";
 import { ProfileAvatar } from "@synara/profile-ui/avatar";
-import { ExternalLinkIcon, GlobeIcon, SettingsIcon, UsageGaugeIcon, UserIcon } from "~/lib/icons";
+import {
+  ArrowUpCircleIcon,
+  ExternalLinkIcon,
+  GlobeIcon,
+  SettingsIcon,
+  UsageGaugeIcon,
+  UserIcon,
+} from "~/lib/icons";
 import { openExternalLink } from "~/lib/linkChips";
 import { isMacPlatform } from "~/lib/utils";
 import { useAccount } from "~/hooks/useAccount";
+import { useTranslation } from "~/i18n";
 import { accountInitial, publicProfileUrl } from "~/lib/accountLogic";
 import { PROFILE_AVATAR_COLORS } from "~/components/profile/useProfileAvatarColor";
+import { readWorkspaceFrame } from "~/lib/hosts/workspaceFrame";
+import { useSynaraPlan } from "../settings/BillingSettingsPanel";
 import { useAccountDialogStore } from "./accountDialogStore";
 import { signOutWithToast } from "./signOutWithToast";
 
@@ -43,10 +53,17 @@ export function AccountFooterControl() {
 
 function SignedInFooter() {
   const account = useAccount();
+  const { t } = useTranslation();
   const navigate = useNavigate();
   const openSignIn = useAccountDialogStore((state) => state.openSignIn);
+  const plan = useSynaraPlan();
   const me = account.me;
   if (!me) return null;
+
+  // Only a known non-Alto plan swaps Usage for the upgrade; an unknown plan (loading,
+  // failed, no billing in this build) keeps Usage so nothing flickers. Settings shows
+  // the plan only outside workspace frames, so the row matches that.
+  const offerAlto = plan !== null && !plan.granted && readWorkspaceFrame() === undefined;
 
   const profile = me.profile ?? null;
   const displayName = profile?.displayName ?? me.name;
@@ -90,13 +107,22 @@ function SignedInFooter() {
         </MenuGroup>
         <MenuSeparator />
         <MenuGroup>
-          <MenuItem
-            className={SIDEBAR_CONTEXT_MENU_ITEM_CLASS_NAME}
-            onClick={() => void navigate({ to: "/settings", search: { section: "usage" } })}
-          >
-            <SidebarContextMenuIcon icon={UsageGaugeIcon} />
-            <span>Usage</span>
-          </MenuItem>
+          {offerAlto ? (
+            // Opens the Alto plans in Settings › Usage & limits; Usage itself stays
+            // one tab away there and in the Settings sidebar.
+            <MenuItem className={SIDEBAR_CONTEXT_MENU_ITEM_CLASS_NAME} onClick={plan.open}>
+              <SidebarContextMenuIcon icon={ArrowUpCircleIcon} />
+              <span>{t("common:account_upgradeToAlto")}</span>
+            </MenuItem>
+          ) : (
+            <MenuItem
+              className={SIDEBAR_CONTEXT_MENU_ITEM_CLASS_NAME}
+              onClick={() => void navigate({ to: "/settings", search: { section: "usage" } })}
+            >
+              <SidebarContextMenuIcon icon={UsageGaugeIcon} />
+              <span>Usage</span>
+            </MenuItem>
+          )}
           {/* Three honest states: a public profile links to its live page, a
               private one routes to the visibility setting (the page would
               404), and no profile resumes onboarding. */}

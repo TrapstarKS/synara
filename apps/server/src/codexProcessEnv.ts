@@ -24,8 +24,10 @@ import {
   resolveActiveCodexHomeWritePath,
   resolveBaseCodexHomePath,
   resolveCodexHomeOverlayAccountSegment,
+  resolveCodexImportOverlayPath,
   resolveSynaraCodexHomeOverlayPath,
   SYNARA_CODEX_HOME_OVERLAY_DIR,
+  withoutInheritedCodexImportHome,
 } from "./codexHomePaths.ts";
 import {
   codexAuthFs,
@@ -182,6 +184,8 @@ export interface CodexProcessEnvInput {
   readonly readEnvironment?: ShellEnvironmentReader;
   readonly appendConfigToml?: string;
   readonly skipHomeOverlay?: boolean;
+  /** Server-owned history root. Account configuration and auth still come from the selected account. */
+  readonly codexImportHome?: string;
   readonly overlayEntryLinker?: CodexOverlayEntryLinker;
   readonly expectedSharedContinuationGeneration?: string;
   readonly allowLegacySharedContinuationMigration?: boolean;
@@ -804,7 +808,7 @@ function* optionalCodexEntryStatIo(entryPath: string): CodexAuthIo<BigIntStats |
 function* resolveCodexProcessSourceEnvironmentIo(
   input: CodexSourceHomeInput,
 ): CodexAuthIo<NodeJS.ProcessEnv> {
-  const env = { ...(input.env ?? process.env) };
+  const env = { ...withoutInheritedCodexImportHome(input.env ?? process.env) };
   const accountId = input.accountId?.trim();
   const sourceHint = env[CODEX_SQLITE_HOME_ENV_NAME]?.trim();
   if (
@@ -2097,8 +2101,10 @@ function selectedCodexOverlaySharesContinuationState(input: {
 }
 
 export function readCodexSharedContinuationGeneration(
-  input: CodexSourceHomeInput = {},
+  input: CodexSourceHomeInput & Pick<CodexProcessEnvInput, "codexImportHome"> = {},
 ): string | undefined {
+  if (input.codexImportHome)
+    return readPreparedSharedCodexContinuationGeneration(input.codexImportHome);
   const env = resolveCodexProcessSourceEnvironment(input);
   const sourceHomePath = resolveBaseCodexHomePath(env, input.homePath);
   const shadowHomePath = input.shadowHomePath
@@ -2803,6 +2809,19 @@ async function prepareSynaraCodexHomeOverlayUnlocked(input: {
     }
   }
 
+  await writeManagedCodexOverlayConfig(overlayHomePath, sourceConfig, input.appendConfigToml);
+
+  assertSharedCodexContinuationGenerationPrepared(sourceHomePath, continuationMetadata.generation);
+
+  return overlayHomePath;
+}
+
+// Keep the generated MCP block and suppressed sections consistent across both storage scopes.
+async function writeManagedCodexOverlayConfig(
+  overlayHomePath: string,
+  sourceConfig: string,
+  appendConfigToml: string | undefined,
+): Promise<void> {
   const suppressionMarkerPath = path.join(overlayHomePath, SYNARA_CONFIG_SUPPRESSIONS_FILE);
   const suppressedSections = [
     ...new Set([
@@ -2822,7 +2841,7 @@ async function prepareSynaraCodexHomeOverlayUnlocked(input: {
     disableCodexConfigSections(sourceConfig, suppressedSections, true),
   );
   const managedSection =
-    input.appendConfigToml ??
+    appendConfigToml ??
     (await fs
       .readFile(overlayConfigPath, "utf8")
       .then(extractManagedCodexConfigSection)
@@ -2841,10 +2860,6 @@ async function prepareSynaraCodexHomeOverlayUnlocked(input: {
   }
   await writeCodexOverlayConfigAtomically(overlayConfigPath, overlayConfig);
   await writeSynaraConfigSuppressions(suppressionMarkerPath, suppressedSections);
-
-  assertSharedCodexContinuationGenerationPrepared(sourceHomePath, continuationMetadata.generation);
-
-  return overlayHomePath;
 }
 
 async function prepareSynaraCodexHomeOverlay(input: {
@@ -2897,15 +2912,83 @@ type CodexHomeOverlayPreparationInput = Pick<
   | "accountId"
   | "appendConfigToml"
   | "overlayEntryLinker"
+  | "codexImportHome"
   | "expectedSharedContinuationGeneration"
   | "allowLegacySharedContinuationMigration"
   | "explicitProviderEnvironment"
 >;
 
+// Require actual directories inside Synara state before creating links or opening SQLite.
+async function ensurePrivateCodexDirectory(directory: string, create: boolean): Promise<void> {
+  if (create) {
+    await fs.mkdir(directory, { mode: 0o700 }).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "EEXIST") throw error;
+    });
+  }
+  if (!(await fs.lstat(directory)).isDirectory()) {
+    throw new Error("Synara's Codex import storage must be a real directory.");
+  }
+}
+
+async function preparePrivateCodexImportOverlay(
+  input: CodexHomeOverlayPreparationInput,
+  importHome: string,
+  policy: SharedContinuationSourcePolicy,
+): Promise<string> {
+  const account = await runCodexAuthIoAsync(prepareCodexAuthTrackingIo(input));
+  if (codexPathsReferenceSameLocation(importHome, path.dirname(account.sourceConfigPath))) {
+    throw new Error("Synara's Codex import storage must be separate from the account's history.");
+  }
+  const overlays = path.join(importHome, "overlays");
+  const overlay = resolveCodexImportOverlayPath(
+    importHome,
+    account.sourceConfigPath,
+    account.authoritativeAuthFilePath,
+  );
+  return serializeCodexOverlayPreparation(overlay, async () => {
+    await ensurePrivateCodexDirectory(importHome, policy === "create-if-missing");
+    await ensurePrivateCodexDirectory(overlays, true);
+    await ensurePrivateCodexDirectory(overlay, true);
+    const entries = await fs.readdir(importHome, { withFileTypes: true });
+    if (entries.some((entry) => isCodexSqliteStateEntry(entry.name) && !entry.isFile())) {
+      throw new Error("Synara's Codex import database must be a real file.");
+    }
+    await prepareSharedCodexContinuationState({
+      sourceHomePath: importHome,
+      overlayHomePath: overlay,
+      sourcePolicy: policy,
+      ...(input.expectedSharedContinuationGeneration
+        ? { sourceRequirements: { expectedGeneration: input.expectedSharedContinuationGeneration } }
+        : {}),
+    });
+    // Share account authentication only. History, global state and caches are private.
+    const authPath = path.join(overlay, "auth.json");
+    if (await lstatIfExists(account.authoritativeAuthFilePath)) {
+      await ensureCodexOverlaySymlink({
+        entryName: "auth.json",
+        sourcePath: account.authoritativeAuthFilePath,
+        targetPath: authPath,
+        type: "file",
+      });
+    } else {
+      await fs.rm(authPath, { force: true });
+    }
+    await writeManagedCodexOverlayConfig(
+      overlay,
+      account.sourceConfigSnapshot,
+      input.appendConfigToml,
+    );
+    return overlay;
+  });
+}
+
 async function prepareCodexHomeOverlayWithSourcePolicy(
   input: CodexHomeOverlayPreparationInput,
   continuationSourcePolicy: SharedContinuationSourcePolicy,
 ): Promise<string | undefined> {
+  if (input.codexImportHome) {
+    return preparePrivateCodexImportOverlay(input, input.codexImportHome, continuationSourcePolicy);
+  }
   const env = await runCodexAuthIoAsync(resolveCodexProcessSourceEnvironmentIo(input));
   return prepareSynaraCodexHomeOverlay({
     env,
@@ -2951,16 +3034,36 @@ export async function prepareCodexHomeOverlayFromPreparedContinuationSource(
 export async function buildCodexProcessEnv(
   input: CodexProcessEnvInput = {},
 ): Promise<NodeJS.ProcessEnv> {
-  const baseEnv = { ...(input.env ?? process.env) };
+  // A nested Synara never reuses the parent instance's private import history.
+  const baseEnv = withoutInheritedCodexImportHome({ ...(input.env ?? process.env) });
   // Login, health checks and sessions use the same account home as usage.
   if (input.accountId || input.shadowHomePath) {
     prepareCodexAuthTracking(input);
   }
-  const homePath = path.resolve(resolveActiveCodexHomeWritePath(input));
+  let homePath = path.resolve(resolveActiveCodexHomeWritePath({ ...input, env: baseEnv }));
+  if (input.codexImportHome) {
+    // Imported conversations run in a private overlay over Synara's own history store;
+    // interactive sessions keep launching natively from the account home.
+    const importOverlayHomePath = await prepareCodexHomeOverlay({
+      env: baseEnv,
+      codexImportHome: input.codexImportHome,
+      ...(input.explicitProviderEnvironment
+        ? { explicitProviderEnvironment: input.explicitProviderEnvironment }
+        : {}),
+      ...(input.homePath ? { homePath: input.homePath } : {}),
+      ...(input.shadowHomePath ? { shadowHomePath: input.shadowHomePath } : {}),
+      ...(input.accountId ? { accountId: input.accountId } : {}),
+      ...(input.appendConfigToml ? { appendConfigToml: input.appendConfigToml } : {}),
+      ...(input.overlayEntryLinker ? { overlayEntryLinker: input.overlayEntryLinker } : {}),
+    });
+    if (importOverlayHomePath) homePath = path.resolve(importOverlayHomePath);
+  }
   const configuredEnv: NodeJS.ProcessEnv = { ...baseEnv, CODEX_HOME: homePath };
-  // Older releases already used this source directory for SQLite. Keep the
-  // database and its sidecars on the same path while native sessions use it too.
-  if (!configuredEnv[CODEX_SQLITE_HOME_ENV_NAME]?.trim()) {
+  if (input.codexImportHome) {
+    configuredEnv[CODEX_SQLITE_HOME_ENV_NAME] = path.resolve(input.codexImportHome);
+  } else if (!configuredEnv[CODEX_SQLITE_HOME_ENV_NAME]?.trim()) {
+    // Older releases already used this source directory for SQLite. Keep the
+    // database and its sidecars on the same path while native sessions use it too.
     configuredEnv[CODEX_SQLITE_HOME_ENV_NAME] = homePath;
   }
   const platform = input.platform ?? process.platform;

@@ -338,6 +338,11 @@ it.each(["expired", "host-restarted"] as const)(
   },
 );
 
+const twoFrames = () =>
+  new Promise<void>((resolve) => {
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+  });
+
 it("keeps a renewing portrait in place without painting an error card or a short placeholder", async () => {
   configureDesktopResourceFixture();
   const portraitCanvas = new OffscreenCanvas(256, 1024);
@@ -392,10 +397,6 @@ it("keeps a renewing portrait in place without painting an error card or a short
     });
     frame = requestAnimationFrame(sample);
   };
-  const twoFrames = () =>
-    new Promise<void>((resolve) => {
-      requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
-    });
   try {
     await vi.waitFor(() =>
       expect(

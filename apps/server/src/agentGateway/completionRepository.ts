@@ -6,6 +6,8 @@ import { PROVIDER_RUNTIME_INGESTION_CONSUMER } from "../persistence/Services/Pro
 import { BLOCKED_TARGET_WAKE_AFTER_MS, WAIT_DEFAULT_DEADLINE_MINUTES } from "./awaitThreads.ts";
 import { makeNoticeRepository, WAVE_PARTIAL_WAKE_MARKER } from "./noticeRepository.ts";
 import { renderThreadResultData } from "./threadSummary.ts";
+import { delegatedResultCapacity, renderDelegatedResults } from "./completionContext.ts";
+import { gatewayWakeCommandId } from "./gatewayWake.ts";
 
 export interface GatewayCompletionRow {
   readonly childThreadId: string;
@@ -34,6 +36,8 @@ export interface GatewayCompletionWake {
   readonly createdAt: string;
   /** When the wave was registered; later creator events can revoke it. */
   readonly registeredAt: string;
+  /** 1 when the creator already holds every finished result of the wave (read or delivered). */
+  readonly allConsumed: number;
 }
 
 /** Why a wave wake was dropped; each reason completes appendix A.4 "Onda descartada". */
@@ -46,12 +50,14 @@ export const WAVE_DISCARD_REASONS = {
 } as const;
 export type WaveDiscardReason = (typeof WAVE_DISCARD_REASONS)[keyof typeof WAVE_DISCARD_REASONS];
 
-/** The wake's durable command id; its receipt proves whether a resume was admitted. */
-export const gatewayWakeCommandId = (operationId: string) => `gateway-wake:${operationId}`;
+/** The wake's durable command id (gatewayWake.ts); its receipt proves whether a resume was admitted. */
+export { gatewayWakeCommandId };
 /** HUB-54: the single partial wake of a wave held by a blocked or overdue child. */
 export const gatewayPartialWakeCommandId = (operationId: string) =>
   `${gatewayWakeCommandId(operationId)}:partial`;
 const partialWakeMarkerKey = (operationId: string) => `wave:${operationId}:partial-wake`;
+/** The (possibly shortened) result JSON inside one `renderDelegatedResults` block. */
+const resultJsonOfBlock = (block: string) => block.slice(block.indexOf("\n", 2) + 1, -1);
 
 /** Durable outbox and provider-send assignments, sharing the command ledger's transaction. */
 export const makeCompletionRepository = Effect.gen(function* () {
@@ -85,7 +91,13 @@ export const makeCompletionRepository = Effect.gen(function* () {
     WHERE stream_id = ${childThreadId} AND event_type = 'thread.meta-updated' AND occurred_at <= ${completedAt}
       AND length(trim(COALESCE(json_extract(payload_json, '$.goal'), ''))) > 0
   `.pipe(Effect.map((rows) => (rows[0]?.count ?? 0) > 0));
-  const initialFailure = (childThreadId: string, messageId: string) =>
+  /**
+   * The session ending before the initial run's provider turn started, or null. A
+   * provider session can close during startup and be recovered for the same request
+   * (resumed or started fresh), so an end only counts once nothing restarted the
+   * session for this request and it happened at or before `settledBefore`.
+   */
+  const initialFailure = (childThreadId: string, messageId: string, settledBefore: string) =>
     sql<{ status: string; error: string | null; completedAt: string }>`
     SELECT json_extract(terminal.payload_json, '$.session.status') AS status,
       json_extract(terminal.payload_json, '$.session.lastError') AS error, terminal.occurred_at AS "completedAt"
@@ -95,9 +107,17 @@ export const makeCompletionRepository = Effect.gen(function* () {
     WHERE initial.stream_id = ${childThreadId} AND initial.event_type = 'thread.turn-start-requested'
       AND json_extract(initial.payload_json, '$.messageId') = ${messageId}
       AND json_extract(terminal.payload_json, '$.session.status') IN ('error', 'stopped', 'interrupted')
+      AND terminal.occurred_at <= ${settledBefore}
       AND NOT EXISTS (SELECT 1 FROM orchestration_events AS later
         WHERE later.stream_id = initial.stream_id AND later.sequence > initial.sequence
           AND later.sequence < terminal.sequence AND later.event_type = 'thread.turn-start-requested')
+      AND NOT EXISTS (SELECT 1 FROM orchestration_events AS revived
+        WHERE revived.stream_id = initial.stream_id AND revived.sequence > terminal.sequence
+          AND revived.event_type = 'thread.session-set'
+          AND json_extract(revived.payload_json, '$.session.status') IN ('starting', 'ready', 'running')
+          AND NOT EXISTS (SELECT 1 FROM orchestration_events AS next
+            WHERE next.stream_id = initial.stream_id AND next.sequence > initial.sequence
+              AND next.sequence < revived.sequence AND next.event_type = 'thread.turn-start-requested'))
     ORDER BY terminal.sequence LIMIT 1
   `.pipe(Effect.map((rows) => rows[0] ?? null));
   const pending = () =>
@@ -140,11 +160,12 @@ export const makeCompletionRepository = Effect.gen(function* () {
           AS "blockedChildThreadIdsJson",
         COALESCE(MAX(wave.completed_at) FILTER (WHERE wave.finished = 1), wave.updated_at)
           AS "createdAt",
-        wave.created_at AS "registeredAt"
+        wave.created_at AS "registeredAt",
+        COALESCE(MIN(wave.context_consumed) FILTER (WHERE wave.finished = 1), 0) AS "allConsumed"
       FROM (
         SELECT op.operation_id, op.caller_thread_id, op.caller_turn_id, op.resume_context_json,
           op.requested_count, op.created_at, op.updated_at, completion.child_thread_id,
-          completion.result_json,
+          completion.result_json, completion.context_consumed,
           json_extract(completion.result_json, '$.completedAt') AS completed_at,
           CASE WHEN completion.delivery_state <> 'pending' AND completion.result_json IS NOT NULL
             THEN 1 ELSE 0 END AS finished,
@@ -233,6 +254,37 @@ export const makeCompletionRepository = Effect.gen(function* () {
       })
       .pipe(Effect.asVoid);
 
+  // The creator took a newer turn while the wave ran. Freeze the turn the wake now
+  // follows, and its timestamp, so a replay dispatches the identical command.
+  const repinWake = (
+    operationId: string,
+    pin: {
+      readonly sourceTurnId: string;
+      readonly latestUserMessageAt: string | null;
+      readonly createdAt: string;
+    },
+  ) =>
+    sql`UPDATE agent_gateway_operations
+      SET resume_context_json = json_set(resume_context_json,
+        '$.sourceTurnId', ${pin.sourceTurnId},
+        '$.latestUserMessageAt', ${pin.latestUserMessageAt},
+        '$.createdAt', ${pin.createdAt})
+      WHERE operation_id = ${operationId} AND resume_context_json IS NOT NULL`.pipe(Effect.asVoid);
+
+  // A creator that read a child's terminal result itself already holds it: delivering it
+  // again as context, or resuming for it, would repeat the same work. A thread read counts
+  // only once the result is stored, so reading a child that is still running changes nothing.
+  const markReadByCreator = (
+    creatorThreadId: string,
+    childThreadIds: ReadonlyArray<string>,
+    requireStoredResult: boolean,
+  ) =>
+    sql`UPDATE agent_gateway_completions SET context_consumed = 1
+      WHERE creator_thread_id = ${creatorThreadId}
+        AND context_consumed = 0 AND context_event_sequence IS NULL
+        AND child_thread_id IN (SELECT value FROM json_each(${JSON.stringify(childThreadIds)}))
+        AND (${requireStoredResult ? 1 : 0} = 0 OR result_json IS NOT NULL)`.pipe(Effect.asVoid);
+
   const claimContext = (creatorThreadId: string, eventSequence: number, maxChars: number) =>
     sql.withTransaction(
       Effect.gen(function* () {
@@ -251,9 +303,17 @@ export const makeCompletionRepository = Effect.gen(function* () {
             AND NOT EXISTS (SELECT 1 FROM agent_gateway_completions AS assigned
               WHERE assigned.context_event_sequence = ${eventSequence})))
         ORDER BY created_at, child_thread_id`;
+        // Results beyond one send's capacity wait for the next one.
+        const taken = rows.slice(0, delegatedResultCapacity(maxChars));
+        const blocks = renderDelegatedResults(
+          taken.map((row) => row.resultJson ?? ""),
+          maxChars,
+        );
         let text = "";
-        for (const row of rows) {
-          const block = `\n\nDelegated task result:\n${renderThreadResultData(row.resultJson ?? "null")}\n`;
+        for (const [index, row] of taken.entries()) {
+          // HUB-01: results stay framed as delimited untrusted data; upstream's shortening
+          // keeps every result of a large wave inside one send's budget.
+          const block = `\n\nDelegated task result:\n${renderThreadResultData(resultJsonOfBlock(blocks[index]!))}\n`;
           if (text.length + block.length > maxChars) break;
           yield* sql`UPDATE agent_gateway_completions SET context_event_sequence = ${eventSequence}
           WHERE child_thread_id = ${row.childThreadId}`;
@@ -298,6 +358,8 @@ export const makeCompletionRepository = Effect.gen(function* () {
     wakeRevocation,
     wakeReceiptStatus,
     discardWake,
+    repinWake,
+    markReadByCreator,
     claimContext,
     settleContext,
   };

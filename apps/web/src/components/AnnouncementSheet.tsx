@@ -104,7 +104,7 @@ export function AnnouncementSheet(
     open: boolean;
     handOffOnConfirm?: boolean;
     allowAfterHandOff?: boolean;
-    // Beta welcome runs before the first-run gate; ordinary announcements wait for it.
+    // Ordinary announcements wait for the first-run gate; false opts out.
     waitForOnboarding?: boolean;
   },
 ) {

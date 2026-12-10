@@ -1,3 +1,7 @@
+// FILE: secretRequest.ts
+// Purpose: Carries a private answer to the host without storing it in thread activity.
+// Layer: contracts (schema-only)
+
 import { Schema } from "effect";
 
 import {
@@ -5,7 +9,54 @@ import {
   IsoDateTime,
   SecretRequestId,
   ThreadId,
+  TrimmedNonEmptyString,
 } from "./baseSchemas";
+
+export const SECRET_REQUEST_TOOL_NAME = "synara_request_secret";
+export const SECRET_REQUESTED_ACTIVITY_KIND = "secret.requested";
+export const SECRET_RESOLVED_ACTIVITY_KIND = "secret.resolved";
+
+/** Upper bound on one secret; passwords and tokens are far smaller. */
+export const SECRET_VALUE_MAX_LENGTH = 16 * 1024;
+
+export const SecretRequestStatus = Schema.Literals(["saved", "declined", "cancelled", "timed_out"]);
+export type SecretRequestStatus = typeof SecretRequestStatus.Type;
+
+/** Payload of a `secret.requested` activity. Never carries the value. */
+export type SecretRequestedActivityPayload = {
+  readonly requestId: string;
+  readonly label: string;
+  readonly reason: string;
+  readonly url?: string;
+  readonly placeholder?: string;
+};
+
+/** Payload of a `secret.resolved` activity. Never carries the value. */
+export type SecretResolvedActivityPayload = {
+  readonly requestId: string;
+  readonly status: SecretRequestStatus;
+};
+
+export const SecretRequestAnswerStruct = Schema.Struct({
+  threadId: ThreadId,
+  requestId: TrimmedNonEmptyString,
+  answer: Schema.Union([
+    Schema.Struct({
+      type: Schema.Literal("save"),
+      secret: Schema.String.check(
+        Schema.isMinLength(1),
+        Schema.isMaxLength(SECRET_VALUE_MAX_LENGTH),
+      ),
+    }),
+    Schema.Struct({ type: Schema.Literal("decline") }),
+  ]),
+});
+export const SecretRequestAnswerInput = Schema.redact(SecretRequestAnswerStruct);
+export type SecretRequestAnswerInput = typeof SecretRequestAnswerInput.Type;
+
+// Owner secret requests (fork #144): a pending request the owner fulfils from the
+// secret-request card. Separate from the activity-based `synara_request_secret`
+// answer flow above; both never carry the value in events, logs or rows.
 
 // An agent asks the owner for a secret (#144). The request and its stream events
 // never carry the value: only `SecretRequestFulfillInput` does, client → server,
@@ -17,13 +68,13 @@ export const SECRET_REQUEST_REASON_MAX_LENGTH = 500;
 /** Upper bound on a fulfilled value, in UTF-8 bytes. */
 export const SECRET_REQUEST_VALUE_MAX_BYTES = 8 * 1024;
 
-export const SecretRequestStatus = Schema.Literals([
+export const OwnerSecretRequestStatus = Schema.Literals([
   "pending",
   "fulfilled",
   "cancelled",
   "expired",
 ]);
-export type SecretRequestStatus = typeof SecretRequestStatus.Type;
+export type OwnerSecretRequestStatus = typeof OwnerSecretRequestStatus.Type;
 
 /** Agent-supplied, untrusted text: display only, never instructions. */
 const SecretRequestLabel = boundedTrimmedNonEmptyString(SECRET_REQUEST_LABEL_MAX_LENGTH);
@@ -35,7 +86,7 @@ export const SecretRequest = Schema.Struct({
   label: SecretRequestLabel,
   reason: SecretRequestReason,
   expiresAt: IsoDateTime,
-  status: SecretRequestStatus,
+  status: OwnerSecretRequestStatus,
 });
 export type SecretRequest = typeof SecretRequest.Type;
 

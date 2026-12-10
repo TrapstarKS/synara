@@ -13,6 +13,7 @@ import {
 } from "./locale";
 import { uiLocalizationResources } from "@synara/shared/uiLocalizationResources";
 import { UI_LOCALE_REGISTRY, isUiMessageKey } from "@synara/shared/uiLocale";
+import { registerBootTranslator } from "./bootTranslator";
 
 function browserLanguages(): readonly string[] {
   try {
@@ -88,6 +89,8 @@ export function t(message: string, values?: Record<string, unknown>): string {
   if (!isUiMessageKey(message, uiLocalizationResources.en)) return message;
   return i18n.t(message, { ...values, returnObjects: false });
 }
+
+registerBootTranslator((message) => t(message));
 
 // A factory call ties identity to the subscription value without closing over its old
 // language. An unused useCallback dependency is removed by React Compiler.

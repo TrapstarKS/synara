@@ -882,6 +882,11 @@ managedAttachmentsLegacyLayer("managed attachment migration after private migrat
         [182, "ExternalMcpPushOutbox"],
         [183, "ThreadRestartContinuations"],
         [184, "DecisionRequestOutcome"],
+        [185, "ManagedAttachmentThumbnailQuota"],
+        [186, "SynMate"],
+        [187, "SynMateMessageState"],
+        [188, "SynMateApprovalRules"],
+        [189, "InboxChatRecaps"],
       ]);
 
       const tracker = yield* trackerRows(sql);
@@ -1014,6 +1019,11 @@ managedAttachmentsLegacyLayer("managed attachment migration after private migrat
           { migration_id: 182, name: "ExternalMcpPushOutbox" },
           { migration_id: 183, name: "ThreadRestartContinuations" },
           { migration_id: 184, name: "DecisionRequestOutcome" },
+          { migration_id: 185, name: "ManagedAttachmentThumbnailQuota" },
+          { migration_id: 186, name: "SynMate" },
+          { migration_id: 187, name: "SynMateMessageState" },
+          { migration_id: 188, name: "SynMateApprovalRules" },
+          { migration_id: 189, name: "InboxChatRecaps" },
         ],
       );
       const groupConfigColumns = yield* sql<{ readonly name: string }>`
@@ -1230,6 +1240,11 @@ agentGatewayRetentionLegacyLayer(
           [182, "ExternalMcpPushOutbox"],
           [183, "ThreadRestartContinuations"],
           [184, "DecisionRequestOutcome"],
+          [185, "ManagedAttachmentThumbnailQuota"],
+          [186, "SynMate"],
+          [187, "SynMateMessageState"],
+          [188, "SynMateApprovalRules"],
+          [189, "InboxChatRecaps"],
         ]);
 
         const columns = yield* sql<{ readonly name: string }>`
@@ -1405,6 +1420,11 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
         [182, "ExternalMcpPushOutbox"],
         [183, "ThreadRestartContinuations"],
         [184, "DecisionRequestOutcome"],
+        [185, "ManagedAttachmentThumbnailQuota"],
+        [186, "SynMate"],
+        [187, "SynMateMessageState"],
+        [188, "SynMateApprovalRules"],
+        [189, "InboxChatRecaps"],
       ]);
 
       const tracker = yield* trackerRows(sql);
@@ -1521,6 +1541,11 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
           [182, "ExternalMcpPushOutbox"],
           [183, "ThreadRestartContinuations"],
           [184, "DecisionRequestOutcome"],
+          [185, "ManagedAttachmentThumbnailQuota"],
+          [186, "SynMate"],
+          [187, "SynMateMessageState"],
+          [188, "SynMateApprovalRules"],
+          [189, "InboxChatRecaps"],
         ],
       );
 
@@ -1691,6 +1716,11 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
         [182, "ExternalMcpPushOutbox"],
         [183, "ThreadRestartContinuations"],
         [184, "DecisionRequestOutcome"],
+        [185, "ManagedAttachmentThumbnailQuota"],
+        [186, "SynMate"],
+        [187, "SynMateMessageState"],
+        [188, "SynMateApprovalRules"],
+        [189, "InboxChatRecaps"],
       ]);
 
       const tracker = yield* trackerRows(sql);
@@ -1803,6 +1833,11 @@ spacesMigrationCollisionLayer("Spaces migration after the private migration 70 c
           [182, "ExternalMcpPushOutbox"],
           [183, "ThreadRestartContinuations"],
           [184, "DecisionRequestOutcome"],
+          [185, "ManagedAttachmentThumbnailQuota"],
+          [186, "SynMate"],
+          [187, "SynMateMessageState"],
+          [188, "SynMateApprovalRules"],
+          [189, "InboxChatRecaps"],
         ],
       );
       const preservedSpaces = yield* sql<{ readonly spaceId: string }>`

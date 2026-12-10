@@ -64,7 +64,9 @@ export function useLiveClockNow(active: boolean): number {
     getLiveActivityClockSnapshot,
     getLiveActivityClockSnapshot,
   );
-  return active ? nowMs : Date.now();
+  // Elapsed time for a settled activity comes from its own timestamps, so the
+  // shared clock snapshot is enough here and render stays pure.
+  return nowMs;
 }
 
 export function useLiveActivityNow(activity: WorkLogLiveActivity | undefined): number {

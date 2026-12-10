@@ -10,10 +10,11 @@ import {
   WorkspaceFrameNavigation,
   useWorkspaceSidebarControls,
 } from "../components/hosts/WorkspacePanels";
+import { RemoteThreadHandoffProvider } from "../components/hosts/RemoteThreadHandoffDialog";
 import type { ResolvedKeybindingsConfig } from "@synara/contracts";
 import { useQuery } from "@tanstack/react-query";
 import { Outlet, createFileRoute, useLocation, useNavigate } from "@tanstack/react-router";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChatShell } from "../components/ChatShell";
 import { HostedWorkspaceIntegration } from "../components/HostedWorkspaceIntegration";
 
@@ -26,8 +27,9 @@ import { AppRailSlotProvider } from "../components/AppRail";
 import { AppShellTopStrip } from "../components/AppShellTopStrip";
 import { SidebarLeadingControlsDock } from "../components/SidebarHeaderNavigationControls";
 import { resolveSelectableProviderInstanceId, useAppSettings } from "../appSettings";
-import ShortcutsDialog from "../components/ShortcutsDialog";
 import { RecentViewSwitcher } from "../components/RecentViewSwitcher";
+
+const ShortcutsDialog = lazy(() => import("../components/ShortcutsDialog"));
 import { shouldRenderTerminalWorkspace } from "../components/ChatView.logic";
 import ThreadSidebar from "../components/Sidebar";
 import { isElectron } from "../env";
@@ -80,7 +82,8 @@ import {
 } from "~/components/ui/sidebar";
 import type { SidebarResizableOptions } from "~/components/ui/sidebar";
 import { cn, getNavigatorPlatform } from "~/lib/utils";
-import { useTranslation } from "~/i18n";
+import { t } from "~/i18n";
+import { useMateProjectIds, withoutMateHubs } from "~/mates/mateHubs";
 
 const EMPTY_KEYBINDINGS: ResolvedKeybindingsConfig = [];
 const THREAD_SIDEBAR_WIDTH_STORAGE_KEY = "chat_thread_sidebar_width";
@@ -101,8 +104,8 @@ const MAINTENANCE_EVENT_STALE_MS = 5 * 60 * 1000;
 type MaintenanceToastId = ReturnType<typeof toastManager.add>;
 
 function ThreadRetentionMaintenanceToast() {
-  const { t } = useTranslation();
-
+  // The listener uses the module-level `t`, which reads the current catalog when an
+  // event arrives, so the subscription never needs to re-run for it.
   const toastIdRef = useRef<MaintenanceToastId | null>(null);
 
   useEffect(() => {
@@ -226,6 +229,10 @@ function ChatRouteGlobalShortcuts() {
   });
   const { toggleSidebar } = useSidebar();
   const [shortcutsDialogOpen, setShortcutsDialogOpen] = useState(false);
+  const [hasOpenedShortcutsDialog, setHasOpenedShortcutsDialog] = useState(false);
+  useEffect(() => {
+    if (shortcutsDialogOpen) setHasOpenedShortcutsDialog(true);
+  }, [shortcutsDialogOpen]);
   const clearSelection = useThreadSelectionStore((state) => state.clearSelection);
   const selectedThreadIdsSize = useThreadSelectionStore((state) => state.selectedThreadIds.size);
   const terminalStateByThreadId = useTerminalStateStore((state) => state.terminalStateByThreadId);
@@ -297,9 +304,15 @@ function ChatRouteGlobalShortcuts() {
       ),
     [activeSpaceId, projects, workspacePaths],
   );
+  // Mates are Hubs too, but a new Hub chat never lands in one.
+  const mateProjectIds = useMateProjectIds();
   const groupProjects = useMemo(
-    () => projects.filter((project) => isGroupContainerProject(project, workspacePaths)),
-    [projects, workspacePaths],
+    () =>
+      withoutMateHubs(
+        projects.filter((project) => isGroupContainerProject(project, workspacePaths)),
+        mateProjectIds,
+      ),
+    [mateProjectIds, projects, workspacePaths],
   );
   const currentProjectId = resolveCurrentProjectTargetId(
     activeSpaceProjects,
@@ -583,18 +596,22 @@ function ChatRouteGlobalShortcuts() {
 
   return (
     <>
-      <ShortcutsDialog
-        open={shortcutsDialogOpen}
-        onOpenChange={setShortcutsDialogOpen}
-        keybindings={keybindings}
-        projectScripts={activeProjectScripts}
-        platform={platform}
-        context={{
-          terminalFocus: isTerminalFocused(),
-          terminalOpen,
-          terminalWorkspaceOpen,
-        }}
-      />
+      {shortcutsDialogOpen || hasOpenedShortcutsDialog ? (
+        <Suspense fallback={null}>
+          <ShortcutsDialog
+            open={shortcutsDialogOpen}
+            onOpenChange={setShortcutsDialogOpen}
+            keybindings={keybindings}
+            projectScripts={activeProjectScripts}
+            platform={platform}
+            context={{
+              terminalFocus: isTerminalFocused(),
+              terminalOpen,
+              terminalWorkspaceOpen,
+            }}
+          />
+        </Suspense>
+      ) : null}
       {recentSwitcherState ? (
         <RecentViewSwitcher
           entries={recentViewEntries}
@@ -648,7 +665,9 @@ function ChatRouteLayout() {
       transparentSurface
       resizable={THREAD_SIDEBAR_RESIZABLE}
     >
-      <ThreadSidebar />
+      <RemoteThreadHandoffProvider>
+        <ThreadSidebar />
+      </RemoteThreadHandoffProvider>
     </Sidebar>
   );
 

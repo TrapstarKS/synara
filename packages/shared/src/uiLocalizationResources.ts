@@ -25,6 +25,8 @@ import common2 from "./locales/zh-CN/common.json";
 import computer2 from "./locales/zh-CN/computer.json";
 import automation2 from "./locales/zh-CN/automation.json";
 import git2 from "./locales/zh-CN/git.json";
+import mates0 from "./locales/en/mates.json";
+import matesEditor0 from "./locales/en/matesEditor.json";
 export const uiLocalizationResources = {
   en: {
     bots: bots0,
@@ -36,6 +38,8 @@ export const uiLocalizationResources = {
     computer: computer0,
     automation: automation0,
     git: git0,
+    mates: mates0,
+    matesEditor: matesEditor0,
   },
   es: {
     bots: bots1,

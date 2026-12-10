@@ -23,11 +23,7 @@ import {
 import { startBuildStage } from "./lib/build-timing.ts";
 import { retargetStagedEntry } from "./lib/desktop-artifact-naming.ts";
 import { verifyPortableBuild } from "./lib/portable-build.ts";
-import {
-  BETA_ASSET_PATHS,
-  desktopIconAssetPaths,
-  publishIconOverrides,
-} from "./lib/brand-assets.ts";
+import { desktopIconAssetPaths } from "./lib/brand-assets.ts";
 import {
   prepareAppSnapReleaseCache,
   saveAppSnapReleaseCache,
@@ -44,7 +40,9 @@ import {
 } from "./lib/desktop-platform-build-config.ts";
 import { stageCloudflared } from "./lib/cloudflared.ts";
 import { provisionVpsTunnel } from "./lib/vps-tunnel-binary.ts";
+import { preserveDependencyDiagnostics } from "./lib/desktop-bundle-files.ts";
 import { stageDesktopRuntimeResources } from "./lib/desktop-runtime-resources.ts";
+import { minifyStagedDesktopDependencies } from "./lib/desktop-stage-minify.ts";
 import {
   SYNARA_PACKAGED_DESKTOP_FLAVORS,
   type SynaraPackagedDesktopFlavor,
@@ -264,6 +262,8 @@ interface StagePackageJson {
   readonly name: string;
   readonly productName: string;
   readonly synaraDesktopFlavor: SynaraPackagedDesktopFlavor;
+  /** Linux only: `<executableName>.desktop`, the source of Electron's app_id and WM_CLASS. */
+  readonly desktopName?: string;
   readonly version: string;
   readonly buildVersion: string;
   readonly synaraCommitHash: string;
@@ -527,7 +527,6 @@ function stageMacIcons(
     const iconPngPath = path.join(stageResourcesDir, "icon.png");
     const iconIcnsPath = path.join(stageResourcesDir, "icon.icns");
     const dockIconPngPath = path.join(stageResourcesDir, "dock-icon.png");
-    const dockIconDarkPngPath = path.join(stageResourcesDir, "dock-icon-dark.png");
 
     yield* runCommand(
       ChildProcess.make({
@@ -542,24 +541,18 @@ function stageMacIcons(
       })`sips -z 1024 1024 ${legacyIconSource} --out ${dockIconPngPath}`,
     );
 
-    // Flavors with a dedicated dark appearance icon replace the inherited
-    // production dock-icon-dark.png, which the runtime prefers when the OS
-    // appearance is dark.
-    const darkIconAssetPath = iconPaths.macLegacyDarkIconPng;
-    if (darkIconAssetPath !== undefined) {
-      const darkIconSource = yield* iconSourceFor(darkIconAssetPath);
-      if (!(yield* fs.exists(darkIconSource))) {
-        return yield* new BuildScriptError({
-          message: `${flavor} macOS dark icon source is missing at ${darkIconSource}`,
-        });
-      }
-      yield* runCommand(
-        ChildProcess.make({
-          ...commandOutputOptions(verbose),
-        })`sips -z 1024 1024 ${darkIconSource} --out ${dockIconDarkPngPath}`,
-      );
+    // The ICNS is the bundle icon Finder and Notification Center draw; it can
+    // differ from the runtime dock-icon.png that backs the "Light" choice.
+    const bundleIconSource =
+      iconPaths.macBundleLegacyIconPng === undefined
+        ? legacyIconSource
+        : yield* iconSourceFor(iconPaths.macBundleLegacyIconPng);
+    if (!(yield* fs.exists(bundleIconSource))) {
+      return yield* new BuildScriptError({
+        message: `${flavor} macOS bundle icon source is missing at ${bundleIconSource}`,
+      });
     }
-    yield* generateMacIconSet(legacyIconSource, iconIcnsPath, tmpRoot, path, verbose);
+    yield* generateMacIconSet(bundleIconSource, iconIcnsPath, tmpRoot, path, verbose);
 
     // macOS 26 renders the Liquid Glass material only from a layered Icon
     // Composer asset, so compile one into the asset catalog that ships beside
@@ -599,42 +592,6 @@ function stageLinuxIcons(stageResourcesDir: string, flavor: typeof BuildFlavor.T
 
     const iconPath = path.join(stageResourcesDir, "icon.png");
     yield* fs.copyFile(iconSource, iconPath);
-    // The beta appearance preference resolves its own picker artwork on the
-    // beta flavor only. Other flavors must never see this file (Stable
-    // inertness: a missing resource early-returns in the runtime resolver).
-    if (flavor === "beta") {
-      const betaIconSource = yield* iconSourceFor(BETA_ASSET_PATHS.betaLinuxIconPng);
-      if (!(yield* fs.exists(betaIconSource))) {
-        return yield* new BuildScriptError({
-          message: `${flavor} beta Linux icon source is missing at ${betaIconSource}`,
-        });
-      }
-      yield* fs.copyFile(betaIconSource, path.join(stageResourcesDir, "app-icon-beta-linux.png"));
-    }
-  });
-}
-
-// The web build emits production favicons; a beta package must ship the beta
-// set inside its bundled client, so swap them after the server dist is staged.
-function stageClientFavicons(stageAppDir: string, flavor: typeof BuildFlavor.Type) {
-  return Effect.gen(function* () {
-    if (flavor !== "beta") return;
-    const fs = yield* FileSystem.FileSystem;
-    const path = yield* Path.Path;
-
-    for (const override of publishIconOverrides(flavor)) {
-      const sourcePath = yield* iconSourceFor(override.sourceRelativePath);
-      const targetPath = path.join(stageAppDir, "apps/server", override.targetRelativePath);
-      if (!(yield* fs.exists(targetPath))) {
-        return yield* new BuildScriptError({
-          message: `Missing staged client favicon target: ${targetPath}`,
-        });
-      }
-      yield* fs.copyFile(sourcePath, targetPath);
-    }
-    yield* Effect.log(
-      `[desktop-artifact] Applied beta favicon overrides in ${path.join(stageAppDir, "apps/server/dist/client")}`,
-    );
   });
 }
 
@@ -680,18 +637,6 @@ function stageWindowsIcons(stageResourcesDir: string, flavor: typeof BuildFlavor
 
     const iconPath = path.join(stageResourcesDir, "icon.ico");
     yield* fs.copyFile(iconSource, iconPath);
-    // The beta appearance preference resolves its own picker artwork on the
-    // beta flavor only. Other flavors must never see this file (Stable
-    // inertness: a missing resource early-returns in the runtime resolver).
-    if (flavor === "beta") {
-      const betaIconSource = yield* iconSourceFor(BETA_ASSET_PATHS.betaWindowsIconIco);
-      if (!(yield* fs.exists(betaIconSource))) {
-        return yield* new BuildScriptError({
-          message: `${flavor} beta Windows icon source is missing at ${betaIconSource}`,
-        });
-      }
-      yield* fs.copyFile(betaIconSource, path.join(stageResourcesDir, "app-icon-beta-windows.ico"));
-    }
   });
 }
 
@@ -1053,16 +998,6 @@ const createBuildConfig = Effect.fn("createBuildConfig")(function* (
   } as const;
 
   Object.assign(buildConfig, createDesktopPlatformBuildConfig(platformBuildConfigInput));
-  if (platform === "linux" && artifactIdentity.identity.flavor !== "production") {
-    const linux = buildConfig.linux as Record<string, unknown>;
-    buildConfig.linux = {
-      ...linux,
-      executableName: artifactIdentity.identity.userDataDirectoryName,
-      desktop: {
-        entry: { StartupWMClass: artifactIdentity.identity.userDataDirectoryName },
-      },
-    };
-  }
 
   return {
     buildConfig,
@@ -1375,7 +1310,6 @@ const buildDesktopArtifact = Effect.fn("buildDesktopArtifact")(function* (
   yield* fs.copy(distDirs.desktopDist, path.join(stageAppDir, "apps/desktop/dist-electron"));
   yield* fs.copy(distDirs.desktopResources, stageResourcesDir);
   yield* fs.copy(distDirs.serverDist, path.join(stageAppDir, "apps/server/dist"));
-  yield* stageClientFavicons(stageAppDir, options.flavor);
 
   // Recheck the isolated copies, so a rebuild racing the copy cannot cause us
   // to sign a mixture whose source stamps passed only before staging.
@@ -1490,7 +1424,6 @@ const buildDesktopArtifact = Effect.fn("buildDesktopArtifact")(function* (
   yield* stageDesktopRuntimeResources(
     stageResourcesDir,
     path.join(stageAppDir, "apps/desktop/prod-resources"),
-    { flavor: options.flavor, repositoryRoot: repoRoot },
   );
 
   const resolvedBuildConfig = yield* createBuildConfig(
@@ -1544,6 +1477,29 @@ const buildDesktopArtifact = Effect.fn("buildDesktopArtifact")(function* (
 
   const stagePackageJsonString = yield* encodeJsonString(stagePackageJson);
   yield* fs.writeFileString(path.join(stageAppDir, "package.json"), `${stagePackageJsonString}\n`);
+
+  const minifySummary = yield* timedBuildStage(
+    "minify-staged-dependencies",
+    Effect.try({
+      try: () =>
+        minifyStagedDesktopDependencies(stageAppDir, {
+          diagnostics: preserveDependencyDiagnostics(process.env),
+        }),
+      catch: (cause) =>
+        new BuildScriptError({
+          message:
+            cause instanceof Error
+              ? cause.message
+              : "Failed to minify staged desktop dependencies.",
+          cause,
+        }),
+    }),
+  );
+  if (!minifySummary.skipped && minifySummary.entries.length > 0) {
+    yield* Effect.log(
+      `[desktop-artifact] Minified ${minifySummary.entries.length} staged JS bundle(s) (-${(minifySummary.totalSavedBytes / (1024 * 1024)).toFixed(2)} MiB).`,
+    );
+  }
 
   if (options.platform === "linux") {
     yield* verifyStagedNodePty(stageAppDir, options.verbose);
@@ -1755,7 +1711,7 @@ const buildDesktopArtifact = Effect.fn("buildDesktopArtifact")(function* (
 
 const buildDesktopArtifactCli = Command.make("build-desktop-artifact", {
   flavor: Flag.choice("flavor", BuildFlavor.literals).pipe(
-    Flag.withDescription("Packaged identity: production (default), canary, cua, beta, or remote."),
+    Flag.withDescription("Packaged identity: production (default), canary, cua, or remote."),
     Flag.optional,
   ),
   platform: Flag.choice("platform", BuildPlatform.literals).pipe(

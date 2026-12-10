@@ -130,6 +130,18 @@ const HANDLED_RELEASED_DIVERGENCES: readonly MigrationLineageAllowance[] = [
   { id: 144, name: "ProjectionThreadsPullRequestLinks" },
   { id: 145, name: "ProjectionThreadSessionSteering" },
   { id: 146, name: "AgentGatewayOperationWaves" },
+  // Upstream v1.7.0–v1.8.1 appended 147–151 while the fork already owned those
+  // slots; the fork carries them at 185–189. Same mechanism: an official
+  // tracker already diverges from the fork far below 147 (at 104), reconciliation
+  // truncates from the first divergence and the idempotent fork lineage replays.
+  // The five upstream migrations are additive and idempotent (IF NOT EXISTS
+  // tables/indexes, a column guarded by columnExists), so their replay at
+  // 185–189 is a no-op on such a database.
+  { id: 147, name: "ManagedAttachmentThumbnailQuota" },
+  { id: 148, name: "SynMate" },
+  { id: 149, name: "SynMateMessageState" },
+  { id: 150, name: "SynMateApprovalRules" },
+  { id: 151, name: "InboxChatRecaps" },
 ];
 
 const entriesBlockPattern = /export const migrationEntries\s*=\s*\[([\s\S]*?)\]\s*as const;/u;
@@ -262,9 +274,9 @@ function currentMigrationLineageFamily(): MigrationLineageFamily {
 }
 
 /**
- * Every release in this database family, newest first. Stable and Beta share
- * migration history; Remote has its own isolated home and updater. Keep legacy
- * non-Remote tag shapes (including v0.0.18.1) in shared history.
+ * Every release in this database family, newest first. Stable history includes
+ * the retired Synara Beta tags; Remote has its own isolated home and updater.
+ * Keep legacy non-Remote tag shapes (including v0.0.18.1) in shared history.
  */
 export function resolveReleaseTags(
   listTags: (pattern: string) => readonly string[] = defaultListTags,

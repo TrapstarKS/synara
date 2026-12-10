@@ -101,6 +101,7 @@ Do not edit until findings are reported.
 ## Wait instead of polling
 
 Set `awaitResult: true` when creating a thread or sending it a queued task. Synara registers the wait together with the delegation and automatically continues the calling thread with the results. For a batch, set the option on the whole `synara_create_threads` call or override it per entry. Awaited sends to existing threads require a stable `requestId`; retries reuse the exact saved message. The calling agent should finish its current response when independent work is done. The user does not need to send “continue”.
+A thread that creates tasks for itself is resumed with their results when every initial run has finished, so it can end its turn instead of waiting. The creation result says whether that applies. When it does not, or the same turn needs the results, use `synara_wait_for_threads` rather than repeatedly listing state or sending status messages.
 
 Use `synara_await_threads` for tasks that were already dispatched. It also returns immediately and registers a durable continuation. Integrated delegations in the same caller turn join its existing wait, preserving already collected results; no second wait call is needed.
 
@@ -138,7 +139,7 @@ Where authorized, the gateway can expose actions including:
 - `synara_set_thread_title`
 - `synara_set_thread_archived`
 
-Use `synara_send_message` for a specific correction or follow-up. Do not flood a running task with repeated status requests.
+Use `synara_send_message` for a specific correction or follow-up. By default it reaches a running task as early as it can without interrupting it. Do not flood a running task with repeated status requests.
 
 Interrupt when the work is unsafe, clearly out of scope, stuck without progress, or no longer needed. Read the post-interrupt state before assuming all provider processes and effects stopped instantly.
 

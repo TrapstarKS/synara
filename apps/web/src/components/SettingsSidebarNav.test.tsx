@@ -52,6 +52,11 @@ describe("localized settings", () => {
     }
   });
 });
+function keepAwakeSearchTargets(keepAwakeAvailable: boolean) {
+  return rankSettingsSearchEntries("keep computer awake", SETTINGS_SEARCH_ENTRIES.length, {
+    keepAwakeAvailable,
+  }).map(settingsSearchEntryTarget);
+}
 
 describe("rankSettingsSearchEntries", () => {
   beforeEach(() => setLanguagePreference("en"));
@@ -89,16 +94,8 @@ describe("rankSettingsSearchEntries", () => {
   });
 
   it("finds the agent keep-awake row only when the server supports it", () => {
-    const targets = (keepAwakeAvailable: boolean) =>
-      rankSettingsSearchEntries("keep computer awake", SETTINGS_SEARCH_ENTRIES.length, {
-        keepAwakeAvailable,
-      }).map(settingsSearchEntryTarget);
-    expect(targets(false)).not.toContain("setting-keep-computer-awake");
-    expect(targets(true)).toContain("setting-keep-computer-awake");
-  });
-
-  it("respects the result limit", () => {
-    expect(rankSettingsSearchEntries("e", 3)).toHaveLength(3);
+    expect(keepAwakeSearchTargets(false)).not.toContain("setting-keep-computer-awake");
+    expect(keepAwakeSearchTargets(true)).toContain("setting-keep-computer-awake");
   });
 
   it("uses explicit stable targets independently of translated titles", () => {

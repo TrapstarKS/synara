@@ -47,6 +47,68 @@ and [scheduled events](https://docs.github.com/en/actions/reference/workflows-an
 Release remains an explicit manual dispatch with every verification, test, and
 native build required before publication.
 
+## Desktop flavors
+
+Synara ships one public desktop app, **Synara** (Stable), from `main`. The other
+flavors are separate identities with their own data homes and update paths:
+**Synara Remote** (packaged early access, see [Synara Remote](remote.md)),
+**Canary** (local source build, see the [Canary guide](canary.md)), **Cua** and
+development builds. Synara Beta has been retired; already-installed Beta apps
+keep their own `~/.synara-beta` data and receive no further updates, and Synara
+never reads, imports or migrates that data.
+
+```bash
+bun run dist:desktop:artifact -- --platform mac --target dmg --arch arm64 --flavor remote
+```
+
+`--flavor` accepts `production` (default), `canary`, `cua`, or `remote`, and the
+`SYNARA_DESKTOP_FLAVOR` env var is equivalent. The packaged `package.json` embeds the
+resolved flavor (`synaraDesktopFlavor`), so a packaged build cannot silently lose its
+identity at runtime; on packaged builds the embedded value wins over the env var.
+
+### Pre-release features
+
+`packages/shared/src/betaFeatures.ts` holds `BETA_ONLY_FEATURES`, the single
+list of features that ship in pre-release builds but not in Stable (the
+historical name is kept). `isBetaFeatureEnabled` turns a listed feature off only
+for the `production` desktop flavor; Remote, Cua, Canary, development, and
+non-desktop hosts keep it. In this fork the list holds `accountProfileSync`,
+`accountInbox` (account-saved Inbox history) and `chinese-ui`, so they stay off in
+Stable. Mates and Inbox chat recaps keep their Beta label and Alto requirement in
+Stable. SSH Hosts are also
+labeled Beta in Stable, with the same local-only setup and SSH authentication.
+Remote does not ship the SSH runtime.
+
+To put a feature behind the list:
+
+- Add its key to `BETA_ONLY_FEATURES`.
+- Gate it on the server, which is authoritative: resolve the host flavor with
+  `desktopFlavorFromBundleId(process.env[SYNARA_DESKTOP_BUNDLE_ID_ENV])` and
+  refuse the capability there, not just in the UI.
+- Hide it on the web with a constant built from
+  `desktopFlavorFromProtocol(window.location.protocol, import.meta.env.DEV)` —
+  hide entry points rather than disabling them, and coerce any persisted or
+  replayed value to off so stale state cannot re-arm the feature.
+- Keep any migrations or persisted fields additive and inert on Stable.
+
+Promote a feature to Stable by deleting its entry; every gate resolves itself.
+
+## Database upgrade safety
+
+Released main builds such as v1.1.0 recorded migrations 1–135 and 141 while
+reserving slots 136–140. This exact history upgrades automatically after a
+recovery backup is saved. Unknown divergent histories require explicit consent.
+Backup validation and interrupted-migration recovery apply to both paths.
+
+## Updater release gate
+
+Before publication, exercise the updater in an isolated packaged build from the exact candidate. Verify initialization and an update check, then download, install, and relaunch through a controlled feed on the platform being qualified. Record the source commit, version, platform, feed and result. A normal packaged startup smoke or a mocked module test is not evidence that the updater can initialize or install. If an earlier installed version cannot start its updater, document the one-time manual in-place recovery; do not describe that upgrade as automatic.
+
+> **Synara Beta retired (upstream 1.8).** The Beta app identity, its installer and
+> Stable→Beta import were removed. `vX.Y.Z-beta.N` tags are refused by
+> `resolveReleaseUpdatePolicy`. The fork's GitLab feed `beta` channel no longer has a
+> buildable flavor; publish only the `synara` channel.
+
 ## Release latency
 
 The [v0.8.61 publication run](https://github.com/TrapstarKS/synara/actions/runs/35436163991)

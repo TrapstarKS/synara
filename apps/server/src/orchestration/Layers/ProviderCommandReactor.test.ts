@@ -10,7 +10,7 @@ import { reconcileRestartStuckTurns } from "../startupTurnReconciliation.ts";
 // Depends on: ProviderCommandReactorLive with in-memory provider and persistence services.
 
 import { RemoteSessionRegistryLive } from "../../remoteSessions/sessionRegistry";
-import * as betaOperationalIssue from "../../betaOperationalIssue";
+import { gatewayWakeMessageId } from "../../agentGateway/gatewayWake.ts";
 import * as providerUsageRecovery from "../../providerUsage/index.ts";
 import { planRestartTurnReconciliation } from "../startupTurnReconciliation.ts";
 import fs from "node:fs";
@@ -3222,6 +3222,22 @@ describe("ProviderCommandReactor", () => {
     },
   );
 
+  it("leaves stored results unclaimed by a wave wake, whose text already carries them", async () => {
+    const harness = await createHarness();
+    await harness.seedCompletion();
+    await dispatchHarnessUserTurn(harness, {
+      messageId: gatewayWakeMessageId("finished-wave"),
+      text: "The delegated wave reached a terminal state.",
+      dispatchOrigin: "agent",
+      createdAt: new Date().toISOString(),
+    });
+    await waitFor(() => harness.sendTurn.mock.calls.length === 1);
+    await harness.drain();
+    // The fork wake message inlines the wave results; claiming here would send them twice.
+    expect(harness.sendTurn.mock.calls[0]?.[0].input).not.toContain("delegated result");
+    expect((await harness.completionState())[0]?.context_consumed).toBe(0);
+  });
+
   it("releases completion context after a rejected provider send", async () => {
     const harness = await createHarness();
     await harness.seedCompletion();
@@ -5796,18 +5812,8 @@ describe("ProviderCommandReactor", () => {
           }),
         ),
       );
-      const issueReport = vi
-        .spyOn(betaOperationalIssue, "reportBetaOperationalIssue")
-        .mockImplementation(() => {});
-      try {
-        await respondToReview(harness, review, "compact");
-        expect(issueReport).toHaveBeenCalledWith({
-          code: "claude.cache.failed",
-          reason: "unknown",
-        });
-      } finally {
-        issueReport.mockRestore();
-      }
+      // Beta operational-issue reports were retired with Synara Beta.
+      await respondToReview(harness, review, "compact");
       const blocker = await Effect.runPromise(
         harness.deliveryRepository.firstBlockingDeliveryForThread({
           consumerName: PROVIDER_COMMAND_REACTOR_CONSUMER,

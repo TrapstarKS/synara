@@ -86,6 +86,9 @@ import { TodoServiceLive } from "./todo/Layers/TodoService";
 import { ProjectAgentRepositoryLive } from "./persistence/Layers/ProjectAgentRepository";
 import { ProjectAgentReactorLive } from "./projectAgent/Layers/ProjectAgentReactor";
 import { ProjectAgentServiceLive } from "./projectAgent/Layers/ProjectAgentService";
+import { MateReactorLive } from "./mates/Layers/MateReactor";
+import { MateServiceLive } from "./mates/Layers/MateService";
+import { MateRepositoryLive } from "./persistence/Layers/MateRepository";
 import { ProjectPullRequestPinsLive } from "./persistence/Layers/ProjectPullRequestPins";
 import { ProjectionTurnRepositoryLive } from "./persistence/Layers/ProjectionTurns";
 import { OrchestrationEventDeliveryRepositoryLive } from "./persistence/Layers/OrchestrationEventDeliveries";
@@ -96,6 +99,7 @@ import { PullRequestServiceLive } from "./pullRequests/Layers/PullRequestService
 import { PullRequestAutoFixRepositoryLive } from "./persistence/Layers/PullRequestAutoFixRepository";
 import { PullRequestAutoFixServiceLive } from "./pullRequestAutoFix/Layers/PullRequestAutoFixService";
 import { ComposerPredictionServiceLive } from "./composerPrediction/Layers/ComposerPredictionService";
+import { ChatRecapServiceLive } from "./chatRecaps/Layers/ChatRecapService";
 import { GitHubInboxServiceLive } from "./githubInbox/Layers/GitHubInboxService";
 import { ProviderHealthLive } from "./provider/Layers/ProviderHealth";
 import { makeServerProviderLayer } from "./provider/runtimeLayer";
@@ -218,6 +222,41 @@ export function makeServerRuntimeServicesLayer(
     Layer.provideMerge(serverSettingsLayer),
     Layer.provideMerge(providerHealthLayer),
   );
+  // The inbox owns the repository inventory, GitHub read queue, and snapshots; the pull request
+  // service shares them so detail reads and mutations stay consistent with the list.
+  const githubInboxServiceLayer = GitHubInboxServiceLive.pipe(
+    Layer.provideMerge(GitLayerLive),
+    Layer.provideMerge(ProjectPullRequestPinsLive),
+    Layer.provideMerge(OrchestrationLayerLive),
+    Layer.provideMerge(ServerSettingsLive),
+  );
+  const pullRequestServiceLayer = PullRequestServiceLive.pipe(
+    Layer.provideMerge(githubInboxServiceLayer),
+  );
+  // SynMate (upstream Mates): shares the Hub and pull request services with the runtime.
+  const mateServiceLayer = MateServiceLive.pipe(
+    Layer.provideMerge(MateRepositoryLive),
+    Layer.provideMerge(QueuedTurnPromotionRepositoryLive),
+    Layer.provideMerge(HubWorkRepositoryLive),
+    Layer.provideMerge(projectAgentServiceLayer),
+    Layer.provideMerge(ProjectAgentRepositoryLive),
+    Layer.provideMerge(pullRequestServiceLayer),
+    Layer.provideMerge(ProjectionTurnRepositoryLive),
+    Layer.provideMerge(GitCoreLive),
+    Layer.provideMerge(runtimeServicesLayer),
+    Layer.provideMerge(serverSettingsLayer),
+    Layer.provideMerge(providerHealthLayer),
+  );
+  const mateReactorLayer = MateReactorLive.pipe(
+    Layer.provideMerge(mateServiceLayer),
+    Layer.provideMerge(runtimeServicesLayer),
+  );
+  // Inbox chat recaps (upstream): listens for finished turns; inert where the feature is off.
+  const chatRecapServiceLayer = ChatRecapServiceLive.pipe(
+    Layer.provideMerge(TextGenerationLayerLive),
+    Layer.provideMerge(runtimeServicesLayer),
+    Layer.provideMerge(serverSettingsLayer),
+  );
   const providerCommandReactorLayer = ProviderCommandReactorLive.pipe(
     Layer.provideMerge(runtimeServicesLayer),
     Layer.provideMerge(providerHealthLayer),
@@ -230,6 +269,8 @@ export function makeServerRuntimeServicesLayer(
     // The same layer value as the gateway's, so the reactor wakes that scan.
     Layer.provideMerge(AgentGatewayScanSignalLive),
     Layer.provideMerge(projectAgentServiceLayer),
+    // SynMate hand-offs; an optional service, so a sibling layer cannot satisfy it.
+    Layer.provideMerge(mateServiceLayer),
     // Persistence-level only: the reactor must recognize coordinator threads to
     // pre-approve Synara group tools — the same first lookup the project agent
     // service's principal resolver performs, without going through the service.
@@ -417,6 +458,8 @@ export function makeServerRuntimeServicesLayer(
       Layer.provideMerge(TrapFastWorkerSlotsLive),
       Layer.provideMerge(automationServiceLayer),
       Layer.provideMerge(projectAgentServiceLayer),
+      // synara_* mate tools read SynMate as an optional service.
+      Layer.provideMerge(mateServiceLayer),
       // The gateway serves the synara_* memory tools over the shared Mind service.
       Layer.provideMerge(mindServiceLayer),
       // synara_decide and its siblings (DEC-14) read these as optional services, which a
@@ -452,17 +495,6 @@ export function makeServerRuntimeServicesLayer(
         Layer.provideMerge(options.providerLayer),
       ) as unknown as typeof agentGatewayBaseLayer)
     : agentGatewayBaseLayer;
-  // The inbox owns the repository inventory, GitHub read queue, and snapshots; the pull request
-  // service shares them so detail reads and mutations stay consistent with the list.
-  const githubInboxServiceLayer = GitHubInboxServiceLive.pipe(
-    Layer.provideMerge(GitLayerLive),
-    Layer.provideMerge(ProjectPullRequestPinsLive),
-    Layer.provideMerge(OrchestrationLayerLive),
-    Layer.provideMerge(ServerSettingsLive),
-  );
-  const pullRequestServiceLayer = PullRequestServiceLive.pipe(
-    Layer.provideMerge(githubInboxServiceLayer),
-  );
   const pullRequestAutoFixLayer = PullRequestAutoFixServiceLive.pipe(
     Layer.provideMerge(PullRequestAutoFixRepositoryLive),
     Layer.provideMerge(GitLayerLive),
@@ -494,6 +526,9 @@ export function makeServerRuntimeServicesLayer(
     ProjectAgentRepositoryLive,
     projectAgentServiceLayer,
     projectAgentReactorLayer,
+    mateServiceLayer,
+    mateReactorLayer,
+    chatRecapServiceLayer,
     managedAttachmentCleanupLayer,
     AutomationRepositoryLive,
     AgentGatewayOperationRepositoryLive,

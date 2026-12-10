@@ -4,24 +4,62 @@
 //          Centralizing this lets consumers outside the manager (the local image
 //          allowlist, image-path predictions, etc.) stay in sync with the actual
 //          runtime so they don't 404 paths Codex legitimately wrote.
-// Layer: Server utility (no IO; safe to import from anywhere)
+// Layer: Server utility for paths and account-home identity.
 // Exports: overlay constants, base/overlay home resolvers, write-home + allowlist helpers.
 
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import path from "node:path";
 
-import { expandProviderAccountHomePath } from "./providerAccountHomePath.ts";
 import { codexPathsReferenceSameLocation } from "./codexPathIdentity.ts";
+import { expandProviderAccountHomePath } from "./providerAccountHomePath.ts";
 
 export const SYNARA_CODEX_HOME_OVERLAY_DIR = "codex-home-overlay";
 export const SYNARA_CODEX_HOME_ACCOUNT_OVERLAYS_DIR = "accounts";
+const CODEX_IMPORT_HOME_NAME = "codex-imports";
+
+/** Native history created by external Codex imports lives under this server's state. */
+export function resolveCodexImportHome(stateDir: string): string {
+  return path.join(stateDir, CODEX_IMPORT_HOME_NAME);
+}
+
+/** Each account uses its own config and auth overlay over Synara's import store. */
+export function resolveCodexImportOverlayPath(
+  importHome: string,
+  sourceConfigPath: string,
+  authoritativeAuthFilePath: string,
+): string {
+  const accountKey = createHash("sha256")
+    .update(sourceConfigPath)
+    .update("\0")
+    .update(authoritativeAuthFilePath)
+    .digest("hex");
+  return path.join(importHome, "overlays", accountKey);
+}
+
+/** A nested Synara must never use the parent instance's private Codex history as an account. */
+export function withoutInheritedCodexImportHome(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const overlay = env.CODEX_HOME?.trim();
+  const sqliteHome = env.CODEX_SQLITE_HOME?.trim();
+  if (
+    !overlay ||
+    !sqliteHome ||
+    path.basename(sqliteHome) !== CODEX_IMPORT_HOME_NAME ||
+    path.dirname(path.resolve(overlay)) !== path.resolve(sqliteHome, "overlays") ||
+    !/^[a-f0-9]{64}$/.test(path.basename(overlay))
+  ) {
+    return env;
+  }
+  const { CODEX_HOME: _overlay, CODEX_SQLITE_HOME: _sqliteHome, ...accountEnv } = env;
+  return accountEnv;
+}
 
 export interface CodexHomePathsInput {
   readonly env?: NodeJS.ProcessEnv;
   readonly homePath?: string;
   readonly shadowHomePath?: string;
   readonly accountId?: string;
+  readonly codexImportHome?: string;
 }
 
 export function resolveBaseCodexHomePath(
@@ -75,9 +113,9 @@ export function resolveCodexHomeOverlayAccountSegment(
  */
 export function resolveActiveCodexHomeWritePath(input: CodexHomePathsInput = {}): string {
   const env = input.env ?? process.env;
-  if (input.shadowHomePath?.trim()) {
-    return resolveBaseCodexHomePath(env, input.shadowHomePath);
-  }
+  const shadow = input.shadowHomePath?.trim()
+    ? resolveBaseCodexHomePath(env, input.shadowHomePath)
+    : undefined;
   const source = resolveBaseCodexHomePath(env, input.homePath);
   const dedicated =
     Boolean(input.homePath?.trim()) &&
@@ -86,9 +124,19 @@ export function resolveActiveCodexHomeWritePath(input: CodexHomePathsInput = {})
     homePath: source,
     ...(input.accountId ? { accountId: input.accountId } : {}),
   });
-  return accountSegment && !dedicated
-    ? resolveSynaraCodexHomeOverlayPath(env, source, accountSegment)
-    : source;
+  const accountHome =
+    accountSegment && !dedicated
+      ? resolveSynaraCodexHomeOverlayPath(env, source, accountSegment)
+      : source;
+  // Imported native history lives in Synara's own store, keyed by config and auth.
+  if (input.codexImportHome) {
+    return resolveCodexImportOverlayPath(
+      input.codexImportHome,
+      path.join(source, "config.toml"),
+      path.join(shadow ?? accountHome, "auth.json"),
+    );
+  }
+  return shadow ?? accountHome;
 }
 
 /**
@@ -126,5 +174,6 @@ export function resolveCodexHomeAllowlistCandidates(
   if (shadow && !candidates.some((candidate) => path.resolve(candidate) === path.resolve(shadow))) {
     candidates.push(shadow);
   }
+  if (input.codexImportHome) candidates.push(resolveActiveCodexHomeWritePath(input));
   return candidates;
 }

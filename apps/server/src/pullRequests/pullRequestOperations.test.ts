@@ -70,6 +70,9 @@ function makeTestOperations(github: GitHubCliShape, gitlab?: Partial<GitLabCliSh
         getMergeRequestDiff: unexpected,
         runMergeRequestAction: unexpected,
         commentOnMergeRequest: unexpected,
+        listIssues: unexpected,
+        getIssue: unexpected,
+        isAuthenticatedHost: unexpected,
         ...gitlab,
       },
       resolveProjectRepositories: () =>

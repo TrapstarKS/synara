@@ -7,6 +7,7 @@
 import {
   useCallback,
   useEffect,
+  useEffectEvent,
   useMemo,
   useRef,
   useState,
@@ -48,6 +49,7 @@ import {
 import { resolveThreadPullRequestFallback } from "../hooks/useThreadPullRequests";
 import { useThreadIdsWithPendingDraft } from "../composerDraftStore";
 import { useLocalStorage } from "../hooks/useLocalStorage";
+import { useNowMs } from "../hooks/useNowMs";
 import type { Project, SidebarThreadSummary } from "../types";
 import type { WorkspaceThreadEntry } from "../lib/hosts/workspaceSidebar";
 import type { PeerConnectionState } from "../lib/peers/peerConnectionState";
@@ -139,7 +141,7 @@ const ACTIVITY_ROW_ACTIONS_REVEAL_CLASS_NAME =
   "inline-flex opacity-0 transition-opacity max-md:opacity-100 group-hover/activity-row:opacity-100 group-focus-within/activity-row:opacity-100";
 // The project line's PR, its own press target above the row's.
 const ACTIVITY_ROW_PULL_REQUEST_CLASS_NAME =
-  "pointer-events-auto min-h-5 min-w-5 shrink-0 justify-center [&_svg]:size-3";
+  "pointer-events-auto text-ui-xs min-h-5 min-w-5 shrink-0 justify-center [&_svg]:size-3";
 const ACTIVITY_LIST_BASE_LIMIT = 20;
 const ACTIVITY_LIST_PAGE_SIZE = 20;
 const ACTIVITY_SECTIONS_STORAGE_KEY = "synara:activity-sections:v1";
@@ -289,7 +291,7 @@ export function ActivityThreadRow({
     scope: "activity",
     threadId: thread.id,
   });
-  const actionToneClassName = "text-muted-foreground/42";
+  const actionToneClassName = "text-[var(--color-text-foreground-tertiary)]";
   // One trailing slot, top-right, shared by every status: the accent dot for an
   // unread completion and the running spinner (or state dot) for everything
   // else — same rule and same glyphs the classic thread/project rows use.
@@ -319,8 +321,10 @@ export function ActivityThreadRow({
   const reply = replyPreview ? (
     <p
       className={cn(
-        "line-clamp-2 text-ui-sm leading-snug wrap-break-word",
-        emphasis.replySeen ? "text-muted-foreground/80" : "text-muted-foreground",
+        "line-clamp-2 text-ui-xs leading-snug wrap-break-word",
+        emphasis.replySeen
+          ? "text-[var(--color-text-foreground-tertiary)]"
+          : "text-muted-foreground",
       )}
     >
       {replyPreview}
@@ -328,7 +332,7 @@ export function ActivityThreadRow({
   ) : null;
   const snoozeCountdown =
     thread.snoozedUntil != null ? (
-      <span className="flex min-w-0 items-center gap-1 text-ui-sm text-muted-foreground/80">
+      <span className="flex min-w-0 items-center gap-1 text-ui-xs text-[var(--color-text-foreground-tertiary)]">
         <span className="truncate">
           <SnoozeCountdown snoozedUntil={thread.snoozedUntil} />
         </span>
@@ -354,18 +358,21 @@ export function ActivityThreadRow({
             cwd={project.cwd}
             expanded={false}
             appearance={project.appearance}
-            glyphClassName={sidebarGlyphClass("meta", "text-muted-foreground/70")}
+            glyphClassName={sidebarGlyphClass(
+              "meta",
+              "text-[var(--color-text-foreground-tertiary)]",
+            )}
           />
         ) : (
           <FolderIcon
-            className={sidebarGlyphClass("meta", "text-muted-foreground/70")}
+            className={sidebarGlyphClass("meta", "text-[var(--color-text-foreground-tertiary)]")}
             aria-hidden
           />
         )}
       </span>
       <span
         className={cn(
-          "min-w-0 truncate text-ui-sm text-muted-foreground/80",
+          "min-w-0 truncate text-ui-xs text-[var(--color-text-foreground-tertiary)]",
           !childThreads?.summary && "mr-auto",
         )}
       >
@@ -374,8 +381,10 @@ export function ActivityThreadRow({
       {childThreads?.summary ? (
         <span
           className={cn(
-            "mr-auto shrink-0 text-ui-sm",
-            childThreads.tone === "waiting" ? "text-warning" : "text-muted-foreground/70",
+            "mr-auto shrink-0 text-ui-xs",
+            childThreads.tone === "waiting"
+              ? "text-warning"
+              : "text-[var(--color-text-foreground-tertiary)]",
           )}
         >
           {childThreads.summary}
@@ -396,7 +405,7 @@ export function ActivityThreadRow({
           />
         ) : null}
         {branch ? (
-          <span className="flex min-w-0 items-center gap-1 text-ui-sm text-muted-foreground/70">
+          <span className="flex min-w-0 items-center gap-1 text-ui-xs text-[var(--color-text-foreground-tertiary)]">
             <GitBranchIcon className={sidebarGlyphClass("meta")} aria-hidden />
             <span className="max-w-36 truncate">{branch}</span>
           </span>
@@ -491,7 +500,10 @@ export function ActivityThreadRow({
           ) : null}
           {worktreeBadgeLabel ? (
             <WorktreeIcon
-              className={sidebarGlyphClass("meta", "shrink-0 text-muted-foreground/55")}
+              className={sidebarGlyphClass(
+                "meta",
+                "shrink-0 text-[var(--color-text-foreground-tertiary)]",
+              )}
               aria-label={worktreeBadgeLabel}
             />
           ) : null}
@@ -764,10 +776,10 @@ export function SidebarSnoozedThreadsSection({
     [open, paging.previewLimit, threads],
   );
   const visibleThreadIdsFingerprint = visibleThreadIds.join("\0");
-  const visibleThreadIdsRef = useRef(visibleThreadIds);
-  visibleThreadIdsRef.current = visibleThreadIds;
+  // Published per fingerprint, not per array identity; the effect event reads the latest ids.
+  const readVisibleThreadIds = useEffectEvent(() => visibleThreadIds);
   useEffect(() => {
-    onVisibleThreadIdsChange?.(visibleThreadIdsRef.current);
+    onVisibleThreadIdsChange?.(readVisibleThreadIds());
   }, [onVisibleThreadIdsChange, visibleThreadIdsFingerprint]);
   useEffect(
     () => () => {
@@ -836,16 +848,19 @@ function ActivityScopeMenu({
           className={cn(
             "min-w-0 truncate",
             SIDEBAR_SECTION_LABEL_CLASS_NAME,
-            scopeSelection !== null && "text-foreground/85",
+            scopeSelection !== null && "text-foreground",
           )}
         >
           {scopeLabel}
         </span>
-        <DisclosureChevron open={menuOpen} className="text-muted-foreground/55" />
+        <DisclosureChevron
+          open={menuOpen}
+          className="text-[var(--color-text-foreground-tertiary)]"
+        />
       </MenuTrigger>
       <ComposerPickerMenuPopup align="start" side="bottom" className="min-w-44">
         <MenuGroup>
-          <div className="px-2 py-1 sm:text-ui leading-snug font-medium text-muted-foreground">
+          <div className="px-2 py-1 sm:text-ui leading-snug font-medium text-[var(--color-text-foreground-tertiary)]">
             {t("workspace:activityScope")}
           </div>
           <MenuRadioGroup
@@ -870,7 +885,7 @@ function ActivityScopeMenu({
                     ? resolveThreadProjectLabel(projectById.get(option.projectId))
                     : "Synara"}
                 </span>
-                <span className="ml-2 shrink-0 tabular-nums text-muted-foreground/60">
+                <span className="ml-2 shrink-0 tabular-nums text-[var(--color-text-foreground-tertiary)]">
                   {option.threadCount}
                 </span>
               </MenuRadioItem>
@@ -918,7 +933,7 @@ function ActivityFilterMenu({
       />
       <ComposerPickerMenuPopup align="end" side="bottom" className="min-w-44">
         <MenuGroup>
-          <div className="px-2 py-1 sm:text-ui leading-snug font-medium text-muted-foreground">
+          <div className="px-2 py-1 sm:text-ui leading-snug font-medium text-[var(--color-text-foreground-tertiary)]">
             {t("workspace:groupBy")}
           </div>
           <MenuRadioGroup
@@ -1235,7 +1250,9 @@ export function SidebarActivityView({
             ],
             resolveTier: resolveRowTier,
             previous: previousPriority,
-            nowMs: Date.now(),
+            // Placeholder: only a fresh sort reads it, and the effect below stamps the real
+            // sort time when it stores that state (reading the clock here is impure).
+            nowMs: 0,
           })
         : null,
     [groupMode, model, previousPriority, resolveRowTier, settledOverrideByThreadId],
@@ -1250,7 +1267,13 @@ export function SidebarActivityView({
       return;
     }
     if (activityPriorityStatesEqual(previousPriority, priority.state)) return;
-    setStoredPriority({ key: priorityKey, state: priority.state });
+    setStoredPriority({
+      key: priorityKey,
+      state:
+        previousPriority === null
+          ? { threadIds: priority.state.threadIds, sortedAtMs: Date.now() }
+          : priority.state,
+    });
   }, [previousPriority, priority, priorityKey, threadsHydrated]);
   const priorityThreads = priority?.threads ?? EMPTY_THREADS;
   const {
@@ -1266,8 +1289,10 @@ export function SidebarActivityView({
   );
   const clearReadPriority = () => setPriorityGeneration((generation) => generation + 1);
   // Coarse clock so the date bucketing memo stays effective across renders that
-  // happen within the same minute; buckets are day-granular anyway.
-  const nowMs = Math.floor(Date.now() / 60_000) * 60_000;
+  // happen within the same minute; buckets are day-granular anyway. The shared clock
+  // ticks each minute (reading Date.now() during render is impure).
+  const clockMs = useNowMs(true, 60_000);
+  const nowMs = Math.floor(clockMs / 60_000) * 60_000;
   const dateBuckets = useMemo(
     () => splitActivityThreadsByDateBucket(remainingActiveThreads, nowMs),
     [nowMs, remainingActiveThreads],
@@ -1500,10 +1525,10 @@ export function SidebarActivityView({
     });
     return () => window.cancelAnimationFrame(frameId);
   }, [activeRevealKey, visibleThreadIdsFingerprint]);
-  const visibleThreadIdsRef = useRef(visibleThreadIds);
-  visibleThreadIdsRef.current = visibleThreadIds;
+  // Published per fingerprint, not per array identity; the effect event reads the latest ids.
+  const readVisibleThreadIds = useEffectEvent(() => visibleThreadIds);
   useEffect(() => {
-    onVisibleThreadIdsChange(visibleThreadIdsRef.current);
+    onVisibleThreadIdsChange(readVisibleThreadIds());
   }, [externalRows, onVisibleThreadIdsChange, visibleThreadIdsFingerprint]);
   useEffect(
     () => () => {
@@ -1581,7 +1606,7 @@ export function SidebarActivityView({
             <button
               type="button"
               className={cn(
-                "flex h-6 w-full cursor-pointer items-center rounded-lg pr-2 pl-7.5 text-left text-ui-sm text-muted-foreground/70 hover:text-foreground",
+                "flex h-6 w-full cursor-pointer items-center rounded-lg pr-2 pl-7.5 text-left text-ui-sm text-[var(--color-text-foreground-tertiary)] hover:text-foreground",
                 SIDEBAR_ROW_FOCUS_CLASS_NAME,
               )}
               onClick={() =>

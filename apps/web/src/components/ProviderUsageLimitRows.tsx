@@ -66,7 +66,7 @@ function ProviderUsagePaceLine({
       <div className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-3 text-muted-foreground">
         {value}
         {pace.etaText ? (
-          <div className="min-w-0 truncate text-right tabular-nums text-muted-foreground/80">
+          <div className="min-w-0 truncate text-right tabular-nums text-[var(--color-text-foreground-tertiary)]">
             {pace.etaText}
           </div>
         ) : null}

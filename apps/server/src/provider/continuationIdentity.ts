@@ -7,9 +7,14 @@ import path from "node:path";
 
 import type { ProviderKind, ProviderStartOptions } from "@synara/contracts";
 
-import { resolveBaseCodexHomePath } from "../codexHomePaths.ts";
+import { resolveBaseCodexHomePath, withoutInheritedCodexImportHome } from "../codexHomePaths.ts";
 import { resolveCodexPathIdentity } from "../codexPathIdentity.ts";
-import type { CodexProcessEnvInput } from "../codexProcessEnv.ts";
+import {
+  prepareCodexHomeOverlay,
+  prepareCodexHomeOverlayFromPreparedContinuationSource,
+  readCodexSharedContinuationGeneration,
+  type CodexProcessEnvInput,
+} from "../codexProcessEnv.ts";
 import { expandProviderAccountHomePath } from "../providerAccountHomePath.ts";
 
 function canonicalStoragePath(value: string): string {
@@ -18,13 +23,16 @@ function canonicalStoragePath(value: string): string {
 
 function codexContinuationInput(options: ProviderStartOptions | undefined): Pick<
   CodexProcessEnvInput,
-  "homePath" | "shadowHomePath" | "accountId"
+  "homePath" | "shadowHomePath" | "accountId" | "explicitProviderEnvironment"
 > & {
   readonly env: NodeJS.ProcessEnv;
 } {
   const codex = options?.codex;
+  // Native launches use the selected home as-is (no parent-overlay reinterpretation), so the
+  // identity must not reinterpret it either; only the private import marker is stripped.
   return {
-    env: { ...process.env, ...codex?.environment },
+    env: { ...withoutInheritedCodexImportHome(process.env), ...codex?.environment },
+    ...(codex?.environment ? { explicitProviderEnvironment: codex.environment } : {}),
     ...(codex?.homePath ? { homePath: codex.homePath } : {}),
     ...(codex?.shadowHomePath ? { shadowHomePath: codex.shadowHomePath } : {}),
     ...(codex?.accountId ? { accountId: codex.accountId } : {}),
@@ -33,12 +41,18 @@ function codexContinuationInput(options: ProviderStartOptions | undefined): Pick
 
 const CODEX_SHARED_CONTINUATION_V1_PREFIX = "codex:shared-v1:";
 const CODEX_SHARED_CONTINUATION_V2_PREFIX = "codex:shared-v2:";
+const CODEX_IMPORT_CONTINUATION_PREFIX = "codex:import-v1:";
 const CODEX_SHARED_CONTINUATION_GENERATION_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 export type ParsedCodexSharedContinuationIdentity =
   | { readonly version: 1; readonly sourceIdentity: string }
-  | { readonly version: 2; readonly generation: string; readonly sourceIdentity: string };
+  | {
+      readonly version: 2;
+      readonly generation: string;
+      readonly sourceIdentity: string;
+      readonly privateImport?: true;
+    };
 
 export function parseCodexSharedContinuationIdentity(
   value: string | undefined,
@@ -48,8 +62,11 @@ export function parseCodexSharedContinuationIdentity(
     const sourceIdentity = value.slice(CODEX_SHARED_CONTINUATION_V1_PREFIX.length);
     return sourceIdentity ? { version: 1, sourceIdentity } : undefined;
   }
-  if (!value.startsWith(CODEX_SHARED_CONTINUATION_V2_PREFIX)) return undefined;
-  const generationStart = CODEX_SHARED_CONTINUATION_V2_PREFIX.length;
+  const privateImport = value.startsWith(CODEX_IMPORT_CONTINUATION_PREFIX);
+  if (!privateImport && !value.startsWith(CODEX_SHARED_CONTINUATION_V2_PREFIX)) return undefined;
+  const generationStart = (
+    privateImport ? CODEX_IMPORT_CONTINUATION_PREFIX : CODEX_SHARED_CONTINUATION_V2_PREFIX
+  ).length;
   const generationEnd = value.indexOf(":", generationStart);
   if (generationEnd < 0) return undefined;
   const generation = value.slice(generationStart, generationEnd);
@@ -57,7 +74,12 @@ export function parseCodexSharedContinuationIdentity(
   if (!CODEX_SHARED_CONTINUATION_GENERATION_PATTERN.test(generation) || !sourceIdentity) {
     return undefined;
   }
-  return { version: 2, generation: generation.toLowerCase(), sourceIdentity };
+  return {
+    version: 2,
+    generation: generation.toLowerCase(),
+    sourceIdentity,
+    ...(privateImport ? { privateImport: true } : {}),
+  };
 }
 
 export function codexSharedContinuationGeneration(
@@ -76,18 +98,50 @@ export function codexSharedContinuationIdentityIsSafeMigration(input: {
   return (
     persisted?.version === 1 &&
     current?.version === 2 &&
+    !current.privateImport &&
     persisted.sourceIdentity === current.sourceIdentity
   );
 }
 
-// Codex sessions use the native home directly, so there is no overlay to
-// materialize before evaluating a persisted resume cursor.
+// Keep the launch bound to the selected account's base home as well as Synara's store.
+function privateCodexStorageIdentity(
+  importHome: string,
+  input: ReturnType<typeof codexContinuationInput>,
+): string {
+  return JSON.stringify([
+    canonicalStoragePath(importHome),
+    canonicalStoragePath(resolveBaseCodexHomePath(input.env, input.homePath)),
+  ]);
+}
+
+// Interactive Codex sessions use the native home directly, so there is no overlay to
+// materialize before evaluating a persisted resume cursor. Only imported conversations
+// run in Synara's private import overlay, which must be repaired (never recreated) first.
 export async function prepareProviderContinuationIdentity(
   provider: ProviderKind,
   options: ProviderStartOptions | undefined,
-  _persistedIdentity: string | undefined,
+  persistedIdentity: string | undefined,
+  codexImportHome?: string,
 ): Promise<string | undefined> {
-  return providerContinuationIdentity(provider, options);
+  if (provider === "codex" && codexImportHome) {
+    const continuationInput = codexContinuationInput(options);
+    const persistedSharedIdentity = parseCodexSharedContinuationIdentity(persistedIdentity);
+    if (
+      !persistedSharedIdentity ||
+      persistedSharedIdentity.version !== 2 ||
+      !persistedSharedIdentity.privateImport ||
+      persistedSharedIdentity.sourceIdentity !==
+        privateCodexStorageIdentity(codexImportHome, continuationInput)
+    ) {
+      throw new Error("Synara's Codex import storage changed. Restore it before resuming.");
+    }
+    await prepareCodexHomeOverlayFromPreparedContinuationSource({
+      ...continuationInput,
+      codexImportHome,
+      expectedSharedContinuationGeneration: persistedSharedIdentity.generation,
+    });
+  }
+  return providerContinuationIdentity(provider, options, codexImportHome);
 }
 
 export async function prepareProviderContinuationIdentityForExplicitResume(
@@ -97,12 +151,17 @@ export async function prepareProviderContinuationIdentityForExplicitResume(
   return providerContinuationIdentity(provider, options);
 }
 
-// External imports share the native home as well, so nothing needs preparing.
+// External imports into the native home need no preparation; private imports do.
 export async function prepareProviderContinuationIdentityForImport(
   provider: ProviderKind,
   options: ProviderStartOptions | undefined,
+  codexImportHome?: string,
 ): Promise<string | undefined> {
-  return providerContinuationIdentity(provider, options);
+  // Native imports share the native home, so only Synara's private import store is prepared.
+  if (provider === "codex" && codexImportHome) {
+    await prepareCodexHomeOverlay({ ...codexContinuationInput(options), codexImportHome });
+  }
+  return providerContinuationIdentity(provider, options, codexImportHome);
 }
 
 /**
@@ -113,9 +172,16 @@ export async function prepareProviderContinuationIdentityForImport(
 export function providerContinuationIdentity(
   provider: ProviderKind,
   options: ProviderStartOptions | undefined,
+  codexImportHome?: string,
 ): string | undefined {
   switch (provider) {
     case "codex": {
+      if (codexImportHome) {
+        const generation = readCodexSharedContinuationGeneration({ codexImportHome });
+        return generation
+          ? `${CODEX_IMPORT_CONTINUATION_PREFIX}${generation}:${privateCodexStorageIdentity(codexImportHome, codexContinuationInput(options))}`
+          : undefined;
+      }
       const continuationInput = codexContinuationInput(options);
       return `codex:native-v1:${canonicalStoragePath(
         resolveBaseCodexHomePath(

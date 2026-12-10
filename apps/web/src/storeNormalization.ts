@@ -22,7 +22,7 @@ import {
 } from "@synara/contracts";
 import { resolveThreadBranchRegressionGuard } from "@synara/shared/git";
 import { mergeAsyncUserInput } from "@synara/shared/asyncUserInput";
-import { normalizeModelSlug } from "@synara/shared/model";
+import { normalizeStoredModelSlug } from "@synara/shared/model";
 import { createStalePendingInteractionMatcher } from "@synara/shared/pendingInteractions";
 import {
   deriveThreadSummaryMetadata,
@@ -31,7 +31,7 @@ import {
 } from "@synara/shared/threadSummary";
 
 import { orderedActivities } from "./workLog";
-import { toAttachmentPreviewUrl } from "./lib/wsHttpUrl";
+import { toAttachmentPreviewUrl, toAttachmentThumbnailUrl } from "./lib/wsHttpUrl";
 import { textSegmentsCoverText } from "./messageTextSegments";
 import {
   countOutstandingBackgroundWork,
@@ -44,6 +44,7 @@ import { getRememberedProjectUiState, projectCwdKey } from "./storePersistence";
 import { resolveInitialLastVisitedAt } from "./threadVisitedPersistence";
 import type {
   ChatAttachment,
+  ChatImageAttachment,
   ChatMessage,
   Project,
   Space,
@@ -398,7 +399,7 @@ export function normalizeModelSelection<T extends { provider: ProviderKind; mode
   value: T,
   previous: T | null | undefined,
 ): T {
-  const normalizedModel = normalizeModelSlug(value.model, value.provider) ?? value.model;
+  const normalizedModel = normalizeStoredModelSlug(value.model, value.provider) ?? value.model;
   const next = normalizedModel === value.model ? value : { ...value, model: normalizedModel };
   return previous && deepEqualJson(previous, next) ? previous : next;
 }
@@ -563,15 +564,7 @@ function normalizeChatAttachments(
               mimeType: attachment.mimeType,
               sizeBytes: attachment.sizeBytes,
             }
-          : {
-              type: "image",
-              ...(attachment.sourcePath !== undefined ? { sourcePath: attachment.sourcePath } : {}),
-              id: attachment.id,
-              name: attachment.name,
-              mimeType: attachment.mimeType,
-              sizeBytes: attachment.sizeBytes,
-              previewUrl: toAttachmentPreviewUrl(attachmentPreviewRoutePath(attachment.id)),
-            };
+          : imageAttachmentView(attachment);
     const existing = previousById.get(attachment.id);
     if (
       existing &&
@@ -585,7 +578,8 @@ function normalizeChatAttachments(
           existing.mimeType === nextAttachment.mimeType &&
           existing.sizeBytes === nextAttachment.sizeBytes &&
           existing.sourcePath === nextAttachment.sourcePath &&
-          existing.previewUrl === nextAttachment.previewUrl) ||
+          existing.previewUrl === nextAttachment.previewUrl &&
+          existing.thumbnailUrl === nextAttachment.thumbnailUrl) ||
         (existing.type === "file" &&
           nextAttachment.type === "file" &&
           existing.name === nextAttachment.name &&
@@ -2480,6 +2474,26 @@ export function toLegacyProvider(providerName: string | null): ProviderKind {
 
 function attachmentPreviewRoutePath(attachmentId: string): string {
   return `/attachments/${encodeURIComponent(attachmentId)}`;
+}
+
+function imageAttachmentView(attachment: {
+  readonly id: string;
+  readonly name: string;
+  readonly mimeType: string;
+  readonly sizeBytes: number;
+  readonly sourcePath?: string | undefined;
+}): ChatImageAttachment {
+  const thumbnailUrl = toAttachmentThumbnailUrl(attachment.id);
+  return {
+    type: "image",
+    ...(attachment.sourcePath !== undefined ? { sourcePath: attachment.sourcePath } : {}),
+    id: attachment.id,
+    name: attachment.name,
+    mimeType: attachment.mimeType,
+    sizeBytes: attachment.sizeBytes,
+    previewUrl: toAttachmentPreviewUrl(attachmentPreviewRoutePath(attachment.id)),
+    ...(thumbnailUrl ? { thumbnailUrl } : {}),
+  };
 }
 
 export function resolveThreadSidebarMetadata(

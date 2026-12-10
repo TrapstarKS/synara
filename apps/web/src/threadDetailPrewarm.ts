@@ -14,7 +14,8 @@ export const THREAD_DETAIL_PREWARM_RELEASE_MS = 10_000;
 export const THREAD_DETAIL_PREWARM_LIMIT = 5;
 
 type TimeoutHandle = ReturnType<typeof setTimeout>;
-type RetainThreadDetailSubscription = (threadId: ThreadId) => () => void;
+type RetainThreadDetailSubscription = typeof retainThreadDetailSubscription;
+type RetainThreadDetailOptions = Parameters<RetainThreadDetailSubscription>[1];
 /** A thread on a peer computer: `environmentId` is always the peer's. */
 export interface PeerThreadRef {
   readonly environmentId: EnvironmentId;
@@ -148,8 +149,11 @@ export function createThreadDetailPrewarmController(
   const canRetain = (target: ResolvedPrewarmTarget): boolean =>
     target.peerEnvironmentId === null || retainPeerThreadDetail !== undefined;
 
-  const retainTarget = (target: ResolvedPrewarmTarget): (() => void) => {
-    if (target.peerEnvironmentId === null) return retainThreadDetail(target.threadId);
+  const retainTarget = (
+    target: ResolvedPrewarmTarget,
+    options?: RetainThreadDetailOptions,
+  ): (() => void) => {
+    if (target.peerEnvironmentId === null) return retainThreadDetail(target.threadId, options);
     // `canRetain`/`canPrewarm` keep peer targets out when no peer retain exists.
     if (!retainPeerThreadDetail) return () => {};
     return retainPeerThreadDetail({
@@ -192,20 +196,21 @@ export function createThreadDetailPrewarmController(
     // Cold: one speculative full-snapshot subscription at a time, so a burst of
     // presses (or presses that turn into drags) cannot fan out snapshot streams.
     if (coldActivationThreadId !== null) releaseThread(coldActivationThreadId);
-    retainThread(target, undefined);
+    retainThread(target, undefined, { speculative: true });
     coldActivationThreadId = target.key;
   };
 
   const retainThread = (
     target: ResolvedPrewarmTarget,
     existing: RetainedThreadPrewarmEntry | undefined,
+    options?: RetainThreadDetailOptions,
   ) => {
     const threadId = target.key;
     if (existing) {
       clock.clearTimeout(existing.timeoutId);
     }
 
-    const release = existing?.release ?? retainTarget(target);
+    const release = existing?.release ?? retainTarget(target, options);
     const timeoutId = clock.setTimeout(() => {
       const current = retainedThreadById.get(threadId);
       if (!current || current.release !== release) {
@@ -235,14 +240,14 @@ export function createThreadDetailPrewarmController(
       for (const target of nextTargets) {
         prewarmResolvedTarget(target);
       }
-      for (const threadId of [...retainedThreadById.keys()]) {
+      for (const threadId of retainedThreadById.keys()) {
         if (!nextThreadIdSet.has(threadId)) {
           releaseThread(threadId);
         }
       }
     },
     dispose() {
-      for (const threadId of [...retainedThreadById.keys()]) {
+      for (const threadId of retainedThreadById.keys()) {
         releaseThread(threadId);
       }
     },

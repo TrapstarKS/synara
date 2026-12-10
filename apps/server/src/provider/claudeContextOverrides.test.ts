@@ -15,27 +15,34 @@ describe("Claude explicit compact overrides", () => {
     (model) => {
       expect(normalizeClaudeModelOptions(model, { autoCompactWindow: "200k" })).toBeUndefined();
       expect(resolveSelectedClaudeAutoCompactWindow(model, undefined)).toBe(200_000);
-      const oneM = normalizeClaudeModelOptions(model, { autoCompactWindow: "1m" });
-      expect(oneM?.autoCompactWindow).toBe("1m");
-      expect(resolveSelectedClaudeAutoCompactWindow(model, oneM?.autoCompactWindow)).toBe(
-        1_000_000,
-      );
+      for (const [value, tokens] of [
+        ["400k", 400_000],
+        ["1m", 1_000_000],
+      ] as const) {
+        const options = normalizeClaudeModelOptions(model, { autoCompactWindow: value });
+        expect(options?.autoCompactWindow).toBe(value);
+        expect(resolveSelectedClaudeAutoCompactWindow(model, options?.autoCompactWindow)).toBe(
+          tokens,
+        );
+      }
       const auto = normalizeClaudeModelOptions(model, { autoCompactWindow: "auto" });
       expect(auto?.autoCompactWindow).toBe("auto");
       expect(resolveSelectedClaudeAutoCompactWindow(model, "auto")).toBeUndefined();
       expect(getModelCapabilities("claudeAgent", model).contextWindowTokens).toBe(1_000_000);
     },
   );
-  it.each(["claude-opus-4-6", "claude-sonnet-4-6"])(
-    "opts %s into extended context when 1M is requested",
-    (model) => {
-      const apiId = resolveApiModelId({
-        provider: "claudeAgent",
-        model,
-        options: { autoCompactWindow: "1m" },
-      });
-      expect(apiId).toBe(`${model}[1m]`);
-      expect(resolveClaudeApiModelIdContextWindowMaxTokens(apiId)).toBe(1_000_000);
-    },
-  );
+  it.each([
+    ["claude-opus-4-6", "1m"],
+    ["claude-sonnet-4-6", "1m"],
+    ["claude-opus-4-6", "400k"],
+    ["claude-sonnet-4-6", "400k"],
+  ] as const)("opts %s into extended context when %s is requested", (model, autoCompactWindow) => {
+    const apiId = resolveApiModelId({
+      provider: "claudeAgent",
+      model,
+      options: { autoCompactWindow },
+    });
+    expect(apiId).toBe(`${model}[1m]`);
+    expect(resolveClaudeApiModelIdContextWindowMaxTokens(apiId)).toBe(1_000_000);
+  });
 });

@@ -13,6 +13,7 @@ interface PendingUserInputPanelProps {
   onAdvance: (answerOverrides?: Record<string, PendingUserInputDraftAnswer>) => void;
   onPrevious: () => void;
   onCancel: () => void;
+  onHide: () => void;
 }
 
 // Keep pending-input choices neutral so they read like Codex list controls instead of accent buttons.
@@ -26,6 +27,7 @@ export function ComposerPendingUserInputPanel({
   onAdvance,
   onPrevious,
   onCancel,
+  onHide,
 }: PendingUserInputPanelProps) {
   const { t } = useTranslation();
   if (pendingUserInputs.length === 0) return null;
@@ -44,6 +46,7 @@ export function ComposerPendingUserInputPanel({
       onAdvance={onAdvance}
       onPrevious={onPrevious}
       onCancel={onCancel}
+      onHide={onHide}
     >
       {activePrompt.answerByMessage ? (
         <p className="text-ui-xs text-muted-foreground">

@@ -2,9 +2,9 @@
   "version": "0.28.2",
   "source": "7fe7c33f741ee2dd5961ba80044d59f93b48ba47",
   "sha256": "d0c276a933465e70765d60e1c244d803276b5b5805e6b9e4311841169620470e",
-  "nativeRevision": 43,
-  "patchSha256": "4bcf9c098f115c6466df99b40699039f1c13f91bc79a700ebf56a9c4f1ac4697",
-  "linuxBrowserPatchSha256": "6764ab72f501ef481ddaea5cb3d27570e4bf2370d1145932d7465363e1d311d9",
+  "nativeRevision": 50,
+  "patchSha256": "d0a59cbd0a76bedbb9b02a1a4eebeb6564443dabdfe18811f2ef12de108d200b",
+  "linuxBrowserPatchSha256": "3e301cf12ad5961c16055e3bee38ceb77fe1b2972c455265c7656cf524fe2093",
   "linuxBrowserInputControl": 1,
   "rustVersion": "1.97.1"
 }

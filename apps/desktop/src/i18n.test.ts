@@ -20,7 +20,7 @@ describe("native interface language", () => {
     expect(t("desktop:settings")).toBe("Ajustes...");
     setDesktopLanguagePreference("es");
     expect(t("desktop:settings")).toBe("Ajustes...");
-    initializeDesktopI18n("zh-CN", () => "en-US", "beta");
+    initializeDesktopI18n("zh-CN", () => "en-US", "remote");
     expect(t("desktop:settings")).toBe("设置…");
   });
 

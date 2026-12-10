@@ -11,7 +11,8 @@ import type { ProjectionTurnRepositoryShape } from "../persistence/Services/Proj
 import { WAIT_THREAD_SUMMARY_MAX_CHARS } from "./threadSummary.ts";
 import { ToolInputError } from "./toolInput.ts";
 
-function isHuman(message: OrchestrationMessage): boolean {
+/** A message the user wrote (not one an agent, automation or another mate dispatched). */
+export function isHumanMessage(message: OrchestrationMessage): boolean {
   return (
     message.role === "user" &&
     (message.dispatchOrigin === undefined || message.dispatchOrigin === "user")
@@ -37,10 +38,18 @@ function withSteeredHumanMessages(
   for (const message of messages.slice(start + 1)) {
     if (message.role !== "user") continue;
     if (message.startsNewTurn !== false) break;
-    if (isHuman(message)) steers.push(message);
+    if (isHumanMessage(message)) steers.push(message);
   }
   return [messages[start], ...steers.slice(-(MAX_SOURCE_MESSAGES - 1))];
 }
+
+/**
+ * SynMate provenance: the human messages a delegation or report message stands for; null for
+ * ordinary messages.
+ */
+export type HubWorkDelegatedSources = (
+  messageId: string,
+) => Effect.Effect<readonly HubWorkSourceMessage[] | null, unknown>;
 
 /** Resolve provenance from durable human messages, never from model-supplied text. */
 export function resolveHubWorkSource(input: {
@@ -49,6 +58,11 @@ export function resolveHubWorkSource(input: {
   readonly callerThreadId: string;
   readonly callerTurnId: string | null;
   readonly contextMessageIds?: readonly string[];
+  /**
+   * SynMate provenance: a delegation or report message from another mate stands for the human
+   * messages that authorized it. Returns null for ordinary messages.
+   */
+  readonly delegatedSources?: HubWorkDelegatedSources;
 }) {
   return Effect.gen(function* () {
     const detail = yield* input.snapshotQuery.getThreadDetailById(
@@ -92,29 +106,59 @@ export function resolveHubWorkSource(input: {
         : [
             messages.findLast(
               (message) =>
-                isHuman(message) &&
+                isHumanMessage(message) &&
                 message.turnId === input.callerTurnId &&
                 input.callerTurnId !== null,
             ),
           ];
-    if (selected.some((message) => !message || !isHuman(message))) {
-      return yield* Effect.fail(
-        new ToolInputError(
-          "Select original human messages in this coordinator thread with contextMessageIds. Agent and automation messages cannot authorize new Hub work.",
-        ),
-      );
+    // SynMate: a delegation message in this thread stands for the human messages behind it, so
+    // those messages' own ids (from another mate's thread) select them too.
+    const carriedSources = new Map<string, HubWorkSourceMessage>();
+    if (ids && input.delegatedSources && selected.some((message) => !message)) {
+      for (const message of messages) {
+        if (message.role !== "user" || isHumanMessage(message)) continue;
+        const carried = yield* input
+          .delegatedSources(message.id)
+          .pipe(Effect.orElseSucceed(() => null));
+        for (const source of carried ?? []) carriedSources.set(source.messageId, source);
+      }
     }
-    return selected.map(
-      (message): HubWorkSourceMessage => ({
-        threadId: detail.value.id,
-        messageId: message!.id,
-        text: message!.text,
-        attachments: [...(message!.attachments ?? [])],
-        createdAt: message!.createdAt,
-        updatedAt: message!.updatedAt,
-        turnId: message!.turnId,
-      }),
-    );
+    const resolved: HubWorkSourceMessage[] = [];
+    for (const [index, message] of selected.entries()) {
+      const carried = !message && ids ? carriedSources.get(ids[index]!) : undefined;
+      if (carried) {
+        if (!resolved.some((entry) => entry.messageId === carried.messageId))
+          resolved.push(carried);
+        continue;
+      }
+      if (message && isHumanMessage(message)) {
+        resolved.push({
+          threadId: detail.value.id,
+          messageId: message.id,
+          text: message.text,
+          attachments: [...(message.attachments ?? [])],
+          createdAt: message.createdAt,
+          updatedAt: message.updatedAt,
+          turnId: message.turnId,
+        });
+        continue;
+      }
+      const delegated =
+        message && input.delegatedSources
+          ? yield* input.delegatedSources(message.id).pipe(Effect.orElseSucceed(() => null))
+          : null;
+      if (!delegated || delegated.length === 0) {
+        return yield* Effect.fail(
+          new ToolInputError(
+            "Select original human messages in this coordinator thread with contextMessageIds. Agent and automation messages cannot authorize new Hub work.",
+          ),
+        );
+      }
+      for (const source of delegated) {
+        if (!resolved.some((entry) => entry.messageId === source.messageId)) resolved.push(source);
+      }
+    }
+    return resolved;
   });
 }
 

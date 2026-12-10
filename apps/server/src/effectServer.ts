@@ -399,6 +399,15 @@ export const createEffectServer = Effect.fn(function* (
   const quitResumeRecord =
     claimedResumeRecord.kind === "absent" ? inMemoryCrashResume : claimedResumeRecord;
   yield* runtimeStartup.markCommandReady;
+  // Notify the Electron desktop supervisor over Node IPC immediately so it does
+  // not wait for the next /health poll interval before releasing the renderer.
+  if (typeof process.send === "function") {
+    try {
+      process.send({ type: "synara:server:startup-ready", port: listeningPort });
+    } catch {
+      // Ignore closed IPC channels when running outside or after desktop teardown.
+    }
+  }
   const continueThreadsAfterRestart = yield* serverSettings.getSettings.pipe(
     Effect.map((settings) => settings.continueThreadsAfterRestart),
     Effect.catchCause((cause) =>

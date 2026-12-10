@@ -309,7 +309,7 @@ export function createPackagedDesktopSmokeEnvironment(
     XDG_CACHE_HOME: join(root, "xdg-cache"),
     XDG_DATA_HOME: join(root, "xdg-data"),
     SYNARA_HOME: join(root, "synara-home"),
-    SYNARA_BETA_HOME: join(root, "synara-beta-home"),
+    SYNARA_REMOTE_HOME: join(root, "synara-remote-home"),
     SYNARA_DISABLE_AUTO_UPDATE: "1",
     ELECTRON_ENABLE_LOGGING: "1",
   };
@@ -326,7 +326,7 @@ export function createPackagedDesktopSmokeEnvironment(
   }
   env.SYNARA_MOBILE_HOME = join(root, "synara-mobile");
   env.SYNARA_MOBILE_DESKTOP_HOME =
-    options.executableName === "synara-beta" ? env.SYNARA_BETA_HOME : env.SYNARA_HOME;
+    options.executableName === "synara-remote" ? env.SYNARA_REMOTE_HOME : env.SYNARA_HOME;
   // A fixture origin prevents all automatic Tailscale discovery and Serve changes.
   env.SYNARA_MOBILE_ORIGIN = "https://mobile.test:8443";
   for (const path of [
@@ -337,7 +337,7 @@ export function createPackagedDesktopSmokeEnvironment(
     env.XDG_CACHE_HOME,
     env.XDG_DATA_HOME,
     env.SYNARA_HOME,
-    env.SYNARA_BETA_HOME,
+    env.SYNARA_REMOTE_HOME,
     env.SYNARA_MOBILE_HOME,
   ]) {
     if (path) mkdirSync(path, { recursive: true, mode: 0o700 });
@@ -347,7 +347,7 @@ export function createPackagedDesktopSmokeEnvironment(
       env.HOME!,
       "Library",
       "Application Support",
-      options.executableName === "synara-beta" ? "synara-beta" : "synara",
+      options.executableName === "synara-remote" ? options.executableName : "synara",
     );
     mkdirSync(userDataPath, { recursive: true });
     // Prevent the packaged app's update-only icon repair from registering this
@@ -484,7 +484,7 @@ export async function verifyPackagedDesktopStartup(
     env.SYNARA_MOBILE_PORT = String(mobilePort);
     // Beta deliberately ignores SYNARA_HOME to avoid opening Stable's data.
     const appHome =
-      options.executableName === "synara-beta" ? env.SYNARA_BETA_HOME! : env.SYNARA_HOME!;
+      options.executableName === "synara-remote" ? env.SYNARA_REMOTE_HOME! : env.SYNARA_HOME!;
     logDirectory = join(appHome, "userdata", "logs");
     const logPath = join(logDirectory, "desktop-main.log");
     child = spawn(launch.command, [...launch.args], {

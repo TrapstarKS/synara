@@ -91,6 +91,7 @@ export const PEER_COMMAND_TYPE_ACCESS = {
   "thread.sidechat.activity.record": "deny",
   "thread.sidechat.expire": "deny",
   "thread.pull-request.sync": "deny",
+  "thread.remote-handoff.create": "deny",
 } as const satisfies Record<OrchestrationCommand["type"], PeerMethodAccess>;
 
 /** Default-deny: true only for the command types D5 allows a `peer` to dispatch. */

@@ -6,11 +6,39 @@ import {
   DecisionsSaveResolverInput,
 } from "./decision";
 import {
+  CanvasStreamEvent,
+  CanvasBindChatInput,
+  CanvasCreateInput,
+  CanvasDuplicateInput,
+  CanvasListInput,
+  CanvasPageChangeInput,
+  CanvasPageLayoutInput,
+  CanvasResourceUpdateInput,
+  CanvasWorkInput,
+  CanvasAddFontInput,
+  CanvasAssetInput,
+  CanvasCopyAssetsInput,
+  CanvasCommentChangeInput,
+  CanvasEditLayersInput,
+  CanvasImportImageInput,
+  CanvasRestoreFramesInput,
+  CanvasRestoreTurnInput,
+  CanvasSubmitRenderInput,
+  CanvasChatSelectionInput,
+  CanvasTurnActivityInput,
+} from "./canvasLibrary";
+import {
   AccountSaveInboxRecapInput,
   ListSavedInboxRecapsInput,
   SavedInboxRecapIdInput,
 } from "./inboxRecaps";
 import { RemoteAgentCall } from "./remoteAgentGateway";
+import {
+  RemoteThreadHandoffInput,
+  RemoteThreadHandoffReceiveInput,
+  RemoteThreadHandoffSource,
+  RemoteThreadHandoffWorkspaceInput,
+} from "./remoteThreadHandoff";
 import { RemoteAccessInput } from "./remotePairing";
 import { Schema, Struct } from "effect";
 import { ServerDesktopUpdateInput } from "./desktopUpdate";
@@ -24,9 +52,11 @@ import {
   ThreadCoordinationAnswerQuestionInput,
 } from "./threadCoordination";
 import {
+  FindProjectImportSessionsInput,
   LoadProjectImportHistoryInput,
   ImportProjectInput,
   ListProjectImportsInput,
+  ListProjectImportThreadsInput,
 } from "./projectImport";
 import {
   boundedTrimmedNonEmptyString,
@@ -80,6 +110,7 @@ import {
 } from "./todo";
 import { ExternalCliSessionImportInput, ExternalCliSessionListInput } from "./externalCliSession";
 import {
+  SecretRequestAnswerStruct,
   SecretRequestCancelInput,
   SecretRequestFulfillInput,
   SecretRequestStreamEvent,
@@ -134,6 +165,34 @@ import {
   MindUpdateInput,
   MindCreateInput,
 } from "./mind";
+import {
+  MateStreamEvent,
+  MatesCancelDelegationInput,
+  MatesCardActionInput,
+  MatesCreateInput,
+  MatesEnsureMainInput,
+  MatesListInput,
+  MatesMergeInput,
+  MatesMergeProofInput,
+  MatesRemoveInput,
+  MatesStopAllInput,
+  MatesReactInput,
+  MatesMarkReadInput,
+  MatesAddRuleInput,
+  MatesRemoveRuleInput,
+  MatesSubscribeInput,
+  MatesSuggestInput,
+  MatesUpdateBranchInput,
+  MatesUpdateInput,
+  MatesUpdateSettingsInput,
+} from "./mates";
+import {
+  ChatRecapStreamEvent,
+  ChatRecapsListInput,
+  ChatRecapsMarkAllReadInput,
+  ChatRecapsMarkReadInput,
+  ChatRecapsSubscribeInput,
+} from "./chatRecaps";
 import {
   ClientOrchestrationCommand,
   OrchestrationEvent,
@@ -209,6 +268,7 @@ import {
   ProjectPrewarmSearchIndexInput,
   ProjectResolveWorkspaceFileReferencesInput,
   ProjectResolveOutOfRootFileReferenceInput,
+  ProjectResolveEntryInput,
   ProjectRunDevServerInput,
   ProjectSearchEntriesInput,
   ProjectSearchContentInput,
@@ -218,7 +278,11 @@ import {
 } from "./project";
 import { StudioListThreadOutputsInput } from "./studio";
 import { OrchestrationGetInlineVisualInput } from "./inlineVisual";
-import { FilesystemBrowseInput, FilesystemStatInput } from "./filesystem";
+import {
+  FilesystemBrowseInput,
+  FilesystemCreateFolderInput,
+  FilesystemStatInput,
+} from "./filesystem";
 import {
   DEVICE_WS_CHANNELS,
   DEVICE_WS_METHODS,
@@ -327,6 +391,8 @@ import {
   McpConnectorConnectInput,
   McpConnectorDisconnectInput,
   McpConnectorResolveProposalInput,
+  McpConnectorGetProposalInput,
+  McpConnectorCompleteAuthorizationInput,
 } from "./mcpConnectors";
 import {
   GitHubProjectProvisionInput,
@@ -520,6 +586,10 @@ export const WS_PEER_ROUTE_HEADER = "x-synara-peer-route";
 
 export const WS_METHODS = {
   agentGatewayCall: "agentGateway.call",
+  remoteThreadHandoff: "orchestration.remoteThreadHandoff",
+  remoteThreadHandoffExport: "orchestration.remoteThreadHandoffExport",
+  remoteThreadHandoffReceive: "orchestration.remoteThreadHandoffReceive",
+  remoteThreadHandoffWorkspace: "orchestration.remoteThreadHandoffWorkspace",
   // Project registry methods
   projectsDiscoverScripts: "projects.discoverScripts",
   projectsListDirectories: "projects.listDirectories",
@@ -535,6 +605,7 @@ export const WS_METHODS = {
   projectsSubscribeFileChange: "projects.subscribeFileChange",
   projectsResolveWorkspaceFileReferences: "projects.resolveWorkspaceFileReferences",
   projectsResolveOutOfRootFileReference: "projects.resolveOutOfRootFileReference",
+  projectsResolveEntry: "projects.resolveEntry",
   projectsCreateLocalFilePreviewGrant: "projects.createLocalFilePreviewGrant",
   projectsWriteFile: "projects.writeFile",
   projectsRunDevServer: "projects.runDevServer",
@@ -549,6 +620,7 @@ export const WS_METHODS = {
   // Filesystem browse methods
   filesystemBrowse: "filesystem.browse",
   filesystemStat: "filesystem.stat",
+  filesystemCreateFolder: "filesystem.createFolder",
 
   // Shell methods
   shellOpenInEditor: "shell.openInEditor",
@@ -636,6 +708,8 @@ export const WS_METHODS = {
   serverListMcpConnectors: "server.listMcpConnectors",
   serverListMcpConnectorProposals: "server.listMcpConnectorProposals",
   serverResolveMcpConnectorProposal: "server.resolveMcpConnectorProposal",
+  serverGetMcpConnectorProposal: "server.getMcpConnectorProposal",
+  serverCompleteMcpConnectorAuthorization: "server.completeMcpConnectorAuthorization",
   serverConnectMcpConnector: "server.connectMcpConnector",
   serverDisconnectMcpConnector: "server.disconnectMcpConnector",
   serverGetMcpConnectorSetup: "server.getMcpConnectorSetup",
@@ -695,6 +769,7 @@ export const WS_METHODS = {
 
   // Account (Synara account session brokered by the server)
   accountStatus: "account.status",
+  accountRecordOpening: "account.recordOpening",
   accountBillingStatus: "account.billingStatus",
   accountBillingCheckout: "account.billingCheckout",
   accountBillingPortal: "account.billingPortal",
@@ -773,6 +848,28 @@ export const WS_METHODS = {
   mindHistory: "mind.history",
   mindProfileGet: "mind.profileGet",
   mindProfileSet: "mind.profileSet",
+  subscribeCanvasEvents: "canvas.subscribe",
+  canvasList: "canvas.list",
+  canvasGet: "canvas.get",
+  canvasGetAsset: "canvas.getAsset",
+  canvasCopyAssets: "canvas.copyAssets",
+  canvasCreate: "canvas.create",
+  canvasCreateFolder: "canvas.createFolder",
+  canvasUpdate: "canvas.update",
+  canvasDuplicate: "canvas.duplicate",
+  canvasChangePages: "canvas.changePages",
+  canvasBindChat: "canvas.bindChat",
+  canvasLayout: "canvas.layout",
+  canvasEditLayers: "canvas.editLayers",
+  canvasRestoreFrames: "canvas.restoreFrames",
+  canvasChangeComments: "canvas.changeComments",
+  canvasImportImage: "canvas.importImage",
+  canvasFontCatalog: "canvas.fontCatalog",
+  canvasAddFont: "canvas.addFont",
+  canvasTurnActivity: "canvas.turnActivity",
+  canvasRestoreTurn: "canvas.restoreTurn",
+  canvasSubmitRender: "canvas.submitRender",
+  canvasSetChatSelection: "canvas.setChatSelection",
   // Todo methods (the Tasks view)
   todoList: "todo.list",
   todoCreate: "todo.create",
@@ -791,6 +888,9 @@ export const WS_METHODS = {
   secretRequestCancel: "secretRequest.cancel",
   subscribeSecretRequestEvents: "secretRequest.subscribe",
   externalCliSessionsImport: "externalCliSessions.import",
+
+  // Agent secret requests (the value never enters thread history)
+  secretRequestAnswer: "secretRequest.answer",
   projectAgentGetOverview: "projectAgent.getOverview",
   projectAgentListSummaries: "projectAgent.listSummaries",
   projectAgentConfigure: "projectAgent.configure",
@@ -840,12 +940,39 @@ export const WS_METHODS = {
   decisionsRemoveResolver: "decisions.removeResolver",
   decisionsListRequests: "decisions.listRequests",
   decisionsResolve: "decisions.resolve",
+  // Mates (Beta): mates built on Hubs. See packages/contracts/src/mates.ts.
+  matesList: "mates.list",
+  matesEnsureMain: "mates.ensureMain",
+  matesCreate: "mates.create",
+  matesUpdate: "mates.update",
+  matesRemove: "mates.remove",
+  matesUpdateSettings: "mates.updateSettings",
+  matesCardAction: "mates.cardAction",
+  matesSuggest: "mates.suggest",
+  matesCancelDelegation: "mates.cancelDelegation",
+  matesMergeProof: "mates.mergeProof",
+  matesMerge: "mates.merge",
+  matesUpdateBranch: "mates.updateBranch",
+  matesApplyLocal: "mates.applyLocal",
+  matesStopAll: "mates.stopAll",
+  matesReact: "mates.react",
+  matesMarkRead: "mates.markRead",
+  matesAddRule: "mates.addRule",
+  matesRemoveRule: "mates.removeRule",
+  subscribeMatesEvents: "mates.subscribe",
+
+  // Inbox chat recaps (Beta). See packages/contracts/src/chatRecaps.ts.
+  inboxRecapsList: "inbox.recaps.list",
+  inboxRecapsMarkRead: "inbox.recaps.markRead",
+  inboxRecapsMarkAllRead: "inbox.recaps.markAllRead",
+  subscribeInboxRecapsEvents: "inbox.recaps.subscribe",
 } as const;
 
 // ── Push Event Channels ──────────────────────────────────────────────
 
 export const WS_CHANNELS = {
   automationEvent: "automation.event",
+  canvasEvent: "canvas.event",
   todoEvent: "todo.event",
   secretRequestEvent: "secretRequest.event",
   gitActionProgress: "git.actionProgress",
@@ -854,6 +981,8 @@ export const WS_CHANNELS = {
   terminalEvent: "terminal.event",
   projectDevServerEvent: "project.devServerEvent",
   projectAgentEvent: "projectAgent.event",
+  matesEvent: "mates.event",
+  inboxRecapsEvent: "inbox.recaps.event",
   serverWelcome: "server.welcome",
   serverMaintenanceUpdated: "server.maintenanceUpdated",
   serverConfigUpdated: "server.configUpdated",
@@ -886,6 +1015,11 @@ const WebSocketRequestBody = Schema.Union([
   tagRequestBody(ORCHESTRATION_WS_METHODS.importThread, OrchestrationImportThreadInput),
   tagRequestBody(ORCHESTRATION_WS_METHODS.settleTurnDispatch, OrchestrationSettleTurnDispatchInput),
   tagRequestBody(ORCHESTRATION_WS_METHODS.listProjectImports, ListProjectImportsInput),
+  tagRequestBody(ORCHESTRATION_WS_METHODS.listProjectImportThreads, ListProjectImportThreadsInput),
+  tagRequestBody(
+    ORCHESTRATION_WS_METHODS.findProjectImportSessions,
+    FindProjectImportSessionsInput,
+  ),
   tagRequestBody(ORCHESTRATION_WS_METHODS.importProject, ImportProjectInput),
   tagRequestBody(ORCHESTRATION_WS_METHODS.loadProjectImportHistory, LoadProjectImportHistoryInput),
   tagRequestBody(
@@ -931,6 +1065,7 @@ const WebSocketRequestBody = Schema.Union([
     WS_METHODS.projectsResolveOutOfRootFileReference,
     ProjectResolveOutOfRootFileReferenceInput,
   ),
+  tagRequestBody(WS_METHODS.projectsResolveEntry, ProjectResolveEntryInput),
   tagRequestBody(
     WS_METHODS.projectsCreateLocalFilePreviewGrant,
     ProjectCreateLocalFilePreviewGrantInput,
@@ -948,6 +1083,7 @@ const WebSocketRequestBody = Schema.Union([
 
   tagRequestBody(WS_METHODS.filesystemBrowse, FilesystemBrowseInput),
   tagRequestBody(WS_METHODS.filesystemStat, FilesystemStatInput),
+  tagRequestBody(WS_METHODS.filesystemCreateFolder, FilesystemCreateFolderInput),
 
   // Device pane (macOS only; the server refuses these off darwin)
   tagRequestBody(DEVICE_WS_METHODS.list, DeviceListInput),
@@ -1075,6 +1211,11 @@ const WebSocketRequestBody = Schema.Union([
   tagRequestBody(WS_METHODS.serverListMcpConnectors, Schema.Struct({})),
   tagRequestBody(WS_METHODS.serverListMcpConnectorProposals, Schema.Struct({})),
   tagRequestBody(WS_METHODS.serverResolveMcpConnectorProposal, McpConnectorResolveProposalInput),
+  tagRequestBody(WS_METHODS.serverGetMcpConnectorProposal, McpConnectorGetProposalInput),
+  tagRequestBody(
+    WS_METHODS.serverCompleteMcpConnectorAuthorization,
+    McpConnectorCompleteAuthorizationInput,
+  ),
   Schema.Union([
     tagRequestBody(WS_METHODS.serverConnectMcpConnector, McpConnectorConnectInput.members[0]),
     tagRequestBody(WS_METHODS.serverConnectMcpConnector, McpConnectorConnectInput.members[1]),
@@ -1140,6 +1281,7 @@ const WebSocketRequestBody = Schema.Union([
 
   // Account
   tagRequestBody(WS_METHODS.accountStatus, Schema.Struct({})),
+  tagRequestBody(WS_METHODS.accountRecordOpening, Schema.Struct({})),
   tagRequestBody(WS_METHODS.accountBillingStatus, Schema.Struct({})),
   tagRequestBody(WS_METHODS.accountBillingCheckout, AccountBillingCheckoutRequest),
   tagRequestBody(WS_METHODS.accountBillingPortal, Schema.Struct({})),
@@ -1160,6 +1302,10 @@ const WebSocketRequestBody = Schema.Union([
   tagRequestBody(WS_METHODS.accountOpenVerificationUrl, AccountOpenVerificationUrlInput),
 
   tagRequestBody(WS_METHODS.agentGatewayCall, RemoteAgentCall),
+  tagRequestBody(WS_METHODS.remoteThreadHandoff, RemoteThreadHandoffInput),
+  tagRequestBody(WS_METHODS.remoteThreadHandoffExport, RemoteThreadHandoffSource),
+  tagRequestBody(WS_METHODS.remoteThreadHandoffReceive, RemoteThreadHandoffReceiveInput),
+  tagRequestBody(WS_METHODS.remoteThreadHandoffWorkspace, RemoteThreadHandoffWorkspaceInput),
 
   // Hosts
   tagRequestBody(WS_METHODS.hostsList, Schema.Struct({})),
@@ -1206,6 +1352,28 @@ const WebSocketRequestBody = Schema.Union([
   tagRequestBody(WS_METHODS.mindHistory, MindHistoryInput),
   tagRequestBody(WS_METHODS.mindProfileGet, MindProfileGetInput),
   tagRequestBody(WS_METHODS.mindProfileSet, MindProfileSetInput),
+  tagRequestBody(WS_METHODS.subscribeCanvasEvents, Schema.Struct({})),
+  tagRequestBody(WS_METHODS.canvasList, CanvasListInput),
+  tagRequestBody(WS_METHODS.canvasGet, CanvasWorkInput),
+  tagRequestBody(WS_METHODS.canvasGetAsset, CanvasAssetInput),
+  tagRequestBody(WS_METHODS.canvasCopyAssets, CanvasCopyAssetsInput),
+  tagRequestBody(WS_METHODS.canvasCreate, CanvasCreateInput),
+  tagRequestBody(WS_METHODS.canvasCreateFolder, CanvasCreateInput),
+  tagRequestBody(WS_METHODS.canvasUpdate, CanvasResourceUpdateInput),
+  tagRequestBody(WS_METHODS.canvasDuplicate, CanvasDuplicateInput),
+  tagRequestBody(WS_METHODS.canvasChangePages, CanvasPageChangeInput),
+  tagRequestBody(WS_METHODS.canvasBindChat, CanvasBindChatInput),
+  tagRequestBody(WS_METHODS.canvasLayout, CanvasPageLayoutInput),
+  tagRequestBody(WS_METHODS.canvasEditLayers, CanvasEditLayersInput),
+  tagRequestBody(WS_METHODS.canvasRestoreFrames, CanvasRestoreFramesInput),
+  tagRequestBody(WS_METHODS.canvasChangeComments, CanvasCommentChangeInput),
+  tagRequestBody(WS_METHODS.canvasImportImage, CanvasImportImageInput),
+  tagRequestBody(WS_METHODS.canvasFontCatalog, Schema.Struct({})),
+  tagRequestBody(WS_METHODS.canvasAddFont, CanvasAddFontInput),
+  tagRequestBody(WS_METHODS.canvasTurnActivity, CanvasTurnActivityInput),
+  tagRequestBody(WS_METHODS.canvasRestoreTurn, CanvasRestoreTurnInput),
+  tagRequestBody(WS_METHODS.canvasSubmitRender, CanvasSubmitRenderInput),
+  tagRequestBody(WS_METHODS.canvasSetChatSelection, CanvasChatSelectionInput),
   // Todo methods
   tagRequestBody(WS_METHODS.todoList, Schema.Struct({})),
   tagRequestBody(WS_METHODS.todoCreate, TodoCreateInput),
@@ -1222,6 +1390,7 @@ const WebSocketRequestBody = Schema.Union([
   tagRequestBody(WS_METHODS.secretRequestCancel, SecretRequestCancelInput),
   tagRequestBody(WS_METHODS.subscribeSecretRequestEvents, Schema.Struct({})),
   tagRequestBody(WS_METHODS.externalCliSessionsImport, ExternalCliSessionImportInput),
+  tagRequestBody(WS_METHODS.secretRequestAnswer, SecretRequestAnswerStruct).pipe(Schema.redact),
   tagRequestBody(WS_METHODS.projectAgentGetOverview, ProjectAgentGetOverviewInput),
   tagRequestBody(WS_METHODS.projectAgentListSummaries, ProjectAgentListSummariesInput),
   tagRequestBody(WS_METHODS.projectAgentConfigure, ProjectAgentConfigureInput),
@@ -1271,6 +1440,28 @@ const WebSocketRequestBody = Schema.Union([
   tagRequestBody(WS_METHODS.decisionsRemoveResolver, DecisionsResolverIdInput),
   tagRequestBody(WS_METHODS.decisionsListRequests, DecisionsListRequestsInput),
   tagRequestBody(WS_METHODS.decisionsResolve, DecisionsResolveInput),
+  tagRequestBody(WS_METHODS.matesList, MatesListInput),
+  tagRequestBody(WS_METHODS.matesEnsureMain, MatesEnsureMainInput),
+  tagRequestBody(WS_METHODS.matesCreate, MatesCreateInput),
+  tagRequestBody(WS_METHODS.matesUpdate, MatesUpdateInput),
+  tagRequestBody(WS_METHODS.matesRemove, MatesRemoveInput),
+  tagRequestBody(WS_METHODS.matesUpdateSettings, MatesUpdateSettingsInput),
+  tagRequestBody(WS_METHODS.matesCardAction, MatesCardActionInput),
+  tagRequestBody(WS_METHODS.matesSuggest, MatesSuggestInput),
+  tagRequestBody(WS_METHODS.matesCancelDelegation, MatesCancelDelegationInput),
+  tagRequestBody(WS_METHODS.matesMergeProof, MatesMergeProofInput),
+  tagRequestBody(WS_METHODS.matesMerge, MatesMergeInput),
+  tagRequestBody(WS_METHODS.matesUpdateBranch, MatesUpdateBranchInput),
+  tagRequestBody(WS_METHODS.matesStopAll, MatesStopAllInput),
+  tagRequestBody(WS_METHODS.matesReact, MatesReactInput),
+  tagRequestBody(WS_METHODS.matesMarkRead, MatesMarkReadInput),
+  tagRequestBody(WS_METHODS.matesAddRule, MatesAddRuleInput),
+  tagRequestBody(WS_METHODS.matesRemoveRule, MatesRemoveRuleInput),
+  tagRequestBody(WS_METHODS.subscribeMatesEvents, MatesSubscribeInput),
+  tagRequestBody(WS_METHODS.inboxRecapsList, ChatRecapsListInput),
+  tagRequestBody(WS_METHODS.inboxRecapsMarkRead, ChatRecapsMarkReadInput),
+  tagRequestBody(WS_METHODS.inboxRecapsMarkAllRead, ChatRecapsMarkAllReadInput),
+  tagRequestBody(WS_METHODS.subscribeInboxRecapsEvents, ChatRecapsSubscribeInput),
 ]);
 
 export const WebSocketRequest = Schema.Struct({
@@ -1313,9 +1504,12 @@ export interface WsPushPayloadByChannel {
   readonly [WS_CHANNELS.serverKeepAwakeUpdated]: typeof ServerKeepAwakeUpdatedPayload.Type;
   readonly [WS_CHANNELS.serverSettingsUpdated]: typeof ServerSettingsUpdatedPayload.Type;
   readonly [WS_CHANNELS.automationEvent]: typeof AutomationStreamEvent.Type;
+  readonly [WS_CHANNELS.canvasEvent]: typeof CanvasStreamEvent.Type;
   readonly [WS_CHANNELS.todoEvent]: typeof TodoStreamEvent.Type;
   readonly [WS_CHANNELS.secretRequestEvent]: typeof SecretRequestStreamEvent.Type;
   readonly [WS_CHANNELS.projectAgentEvent]: typeof ProjectAgentStreamEvent.Type;
+  readonly [WS_CHANNELS.matesEvent]: typeof MateStreamEvent.Type;
+  readonly [WS_CHANNELS.inboxRecapsEvent]: typeof ChatRecapStreamEvent.Type;
   readonly [WS_CHANNELS.gitActionProgress]: typeof GitActionProgressEvent.Type;
   readonly [WS_CHANNELS.gitWorktreeSetupProgress]: typeof GitWorktreeSetupProgressEvent.Type;
   readonly [WS_CHANNELS.projectProvisionProgress]: typeof GitHubProjectProvisionProgressEvent.Type;
@@ -1367,6 +1561,7 @@ export const WsPushAutomationEvent = makeWsPushSchema(
   WS_CHANNELS.automationEvent,
   AutomationStreamEvent,
 );
+export const WsPushCanvasEvent = makeWsPushSchema(WS_CHANNELS.canvasEvent, CanvasStreamEvent);
 export const WsPushTodoEvent = makeWsPushSchema(WS_CHANNELS.todoEvent, TodoStreamEvent);
 export const WsPushSecretRequestEvent = makeWsPushSchema(
   WS_CHANNELS.secretRequestEvent,
@@ -1375,6 +1570,11 @@ export const WsPushSecretRequestEvent = makeWsPushSchema(
 export const WsPushProjectAgentEvent = makeWsPushSchema(
   WS_CHANNELS.projectAgentEvent,
   ProjectAgentStreamEvent,
+);
+export const WsPushMatesEvent = makeWsPushSchema(WS_CHANNELS.matesEvent, MateStreamEvent);
+export const WsPushInboxRecapsEvent = makeWsPushSchema(
+  WS_CHANNELS.inboxRecapsEvent,
+  ChatRecapStreamEvent,
 );
 export const WsPushGitActionProgress = makeWsPushSchema(
   WS_CHANNELS.gitActionProgress,
@@ -1419,9 +1619,12 @@ export const WsPushChannelSchema = Schema.Literals([
   WS_CHANNELS.serverKeepAwakeUpdated,
   WS_CHANNELS.serverSettingsUpdated,
   WS_CHANNELS.automationEvent,
+  WS_CHANNELS.canvasEvent,
   WS_CHANNELS.todoEvent,
   WS_CHANNELS.secretRequestEvent,
   WS_CHANNELS.projectAgentEvent,
+  WS_CHANNELS.matesEvent,
+  WS_CHANNELS.inboxRecapsEvent,
   WS_CHANNELS.terminalEvent,
   WS_CHANNELS.projectDevServerEvent,
   DEVICE_WS_CHANNELS.event,
@@ -1440,9 +1643,12 @@ export const WsPush = Schema.Union([
   WsPushServerKeepAwakeUpdated,
   WsPushServerSettingsUpdated,
   WsPushAutomationEvent,
+  WsPushCanvasEvent,
   WsPushTodoEvent,
   WsPushSecretRequestEvent,
   WsPushProjectAgentEvent,
+  WsPushMatesEvent,
+  WsPushInboxRecapsEvent,
   WsPushGitActionProgress,
   WsPushGitWorktreeSetupProgress,
   WsPushProjectProvisionProgress,
