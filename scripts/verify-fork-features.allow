@@ -40,3 +40,9 @@ DROPPED_FORK_TEST apps/server/src/serverSettings.test.ts::points Beta-only provi
 # fork's OneTimeCoachmark, app tour and launch sheets are restored over upstream
 # 3ca52d0f8, without the gate). The fork's pre-release gating keeps working: BETA_ONLY_FEATURES still turns these off only in Stable, and Remote, Canary,
 # Cua and development builds keep them. Nothing beyond gating was lost; no entry needed.
+
+# 1.0.56: decision resolvers serve every project (owner decision 2026-12-10), so the
+# project-scoped resolver tests were renamed to their any-project form.
+LOST_TEST apps/server/src/decisions/Layers/DecisionRepository.test.ts::upserts, lists by project, revives and soft-deletes resolvers
+LOST_TEST apps/server/src/decisions/Layers/DecisionService.test.ts::grants by project, role, bots and enabled; a refused key is never active
+LOST_TEST apps/server/src/decisions/Layers/DecisionService.test.ts::keeps a bot card thread to a granted project (DEC-21)
