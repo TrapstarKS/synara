@@ -48,14 +48,62 @@ describe("ServerSettingsService", () => {
     expect(Schema.decodeSync(ServerSettingsSchema)({})).not.toHaveProperty("hostedWorkspaceUrl");
   });
 
-  it("keeps mates.enabled off by default and out of client patches (BOTN-S11)", () => {
-    expect(Schema.decodeSync(ServerSettingsSchema)({}).mates).toEqual({ enabled: false });
+  it("keeps mates.enabled on by default and out of client patches (BOTN-S11)", () => {
+    expect(Schema.decodeSync(ServerSettingsSchema)({}).mates).toEqual({ enabled: true });
+    expect(Schema.decodeSync(ServerSettingsSchema)({ mates: {} }).mates).toEqual({ enabled: true });
+    expect(Schema.decodeSync(ServerSettingsSchema)({ mates: { enabled: false } }).mates).toEqual({
+      enabled: false,
+    });
+    expect(Schema.decodeSync(ServerSettingsSchema)({ mates: { enabled: true } }).mates).toEqual({
+      enabled: true,
+    });
     const patch = Schema.decodeUnknownSync(ServerUpdateSettingsInput)({
       mates: { enabled: true },
       githubInboxIncludeUpstreams: true,
     });
     expect(patch).not.toHaveProperty("mates");
   });
+
+  it.each([
+    ["absent, format 6", 6, undefined, true],
+    ["false, format 6", 6, { enabled: false }, false],
+    ["true, format 6", 6, { enabled: true }, true],
+    ["absent, format 5", 5, undefined, true],
+    ["old default false, format 5", 5, { enabled: false }, true],
+    ["true, format 5", 5, { enabled: true }, true],
+  ] as const)(
+    "loads mates.enabled from settings.json: %s",
+    async (_label, migrationVersion, mates, expected) => {
+      const result = await runWithSettings(
+        Effect.gen(function* () {
+          const service = yield* ServerSettingsService;
+          const { settingsPath } = yield* ServerConfig;
+          const fs = yield* FileSystem.FileSystem;
+          yield* fs.makeDirectory(dirname(settingsPath), { recursive: true });
+          yield* fs.writeFileString(
+            settingsPath,
+            JSON.stringify({
+              revision: 3,
+              migrationVersion,
+              settings: mates === undefined ? {} : { mates },
+            }),
+          );
+          yield* service.start;
+          const loaded = yield* service.getSettings;
+          yield* service.updateSettings({ githubInboxIncludeUpstreams: true });
+          const persisted = JSON.parse(yield* fs.readFileString(settingsPath)) as {
+            migrationVersion: number;
+            settings: { mates?: { enabled?: boolean } };
+          };
+          return { loaded, persisted };
+        }),
+      );
+
+      expect(result.loaded.mates.enabled).toBe(expected);
+      expect(result.persisted.migrationVersion).toBe(6);
+      expect(result.persisted.settings.mates?.enabled ?? true).toBe(expected);
+    },
+  );
 
   it("loads mates.enabled from settings.json and keeps it through client updates", async () => {
     const result = await runWithSettings(
@@ -455,7 +503,7 @@ describe("ServerSettingsService", () => {
     expect(result.updated.providers.codex.binaryPath).toBe("/usr/local/bin/codex");
     expect(result.parsed).toMatchObject({
       revision: 1,
-      migrationVersion: 5,
+      migrationVersion: 6,
       settings: {
         enableAssistantStreaming: true,
         enableProviderUpdateChecks: false,
@@ -506,7 +554,7 @@ describe("ServerSettingsService", () => {
     );
 
     expect(result.settings.textGenerationModelSelection.model).toBe(expected);
-    expect(result.persisted.migrationVersion).toBe(5);
+    expect(result.persisted.migrationVersion).toBe(6);
     expect(result.persisted.settings.textGenerationModelSelection.model).toBe(expected);
   });
 
@@ -1149,7 +1197,7 @@ describe("ServerSettingsService", () => {
       instanceId: "codex",
     });
     expect(result.persisted.settings.textGenerationModelSelection).not.toHaveProperty("profileId");
-    expect(result.persisted.migrationVersion).toBe(5);
+    expect(result.persisted.migrationVersion).toBe(6);
     expect(result.persisted.settings.providers?.codex).not.toHaveProperty("profiles");
     expect(result.persisted.settings.providers?.codex).not.toHaveProperty("proxyBinaryPath");
   });

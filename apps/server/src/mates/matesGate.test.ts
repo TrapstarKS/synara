@@ -71,18 +71,18 @@ describe("fork Mates gate (mates.enabled)", () => {
     await load(false);
   });
 
-  it("is off by default, before and after loading the default settings", async () => {
+  it("is off until the settings load, then on with the default settings", async () => {
     vi.resetModules();
     const fresh = await import("./matesGate");
     expect(fresh.isServerMatesEnabled()).toBe(false);
-    expect(DEFAULT_SERVER_SETTINGS.mates.enabled).toBe(false);
+    expect(DEFAULT_SERVER_SETTINGS.mates.enabled).toBe(true);
     await Effect.runPromise(
       fresh.syncServerMatesSetting({
         start: Effect.void,
         getSettings: Effect.succeed(DEFAULT_SERVER_SETTINGS),
       }),
     );
-    expect(fresh.isServerMatesEnabled()).toBe(false);
+    expect(fresh.isServerMatesEnabled()).toBe(true);
   });
 
   it("starts the settings, then follows mates.enabled", async () => {

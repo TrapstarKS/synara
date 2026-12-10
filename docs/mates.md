@@ -3,14 +3,19 @@
 Mates are a layer above every chat. You talk to **SynMate**, the main mate; it hands work to **mates**, each mate
 starts **tasks** in their own worktree, and when the work is done you get one short recap.
 
-> **Turning Mates on (this fork).** Mates are off until the host's owner turns them on in the
-> server's `settings.json` (for example `~/.synara/userdata/settings.json`):
-> `"settings": { "mates": { "enabled": true } }`. The same key turns them on for a headless server
-> (for example on a VPS). Synara reads it when the server starts, so restart after changing it.
-> No client can switch it over the network, and no Synara Alto subscription, account sign-in or
-> usage report is involved. Mates also need [Hubs](hubs.md). Mates carry a Beta label in Synara and
-> are listed here, not in the Hubs sidebar section. While Mates are off you can still stop mates
-> that are running.
+> **Mates on and off (this fork).** Mates are on by default on every computer (macOS, Windows,
+> Linux) and on a headless server (for example on a VPS). The host's owner turns them off in the
+> server's `settings.json` (for example `~/.synara/userdata/settings.json`, or
+> `%USERPROFILE%\.synara\userdata\settings.json` on Windows):
+> `"settings": { "mates": { "enabled": false } }`. Synara reads it when the server starts, so
+> restart after changing it. No client can switch it over the network, and no Synara Alto
+> subscription, account sign-in or usage report is involved. Mates also need [Hubs](hubs.md). Mates
+> carry a Beta label in Synara and are listed here, not in the Hubs sidebar section. While Mates are
+> off you can still stop mates that are running.
+>
+> Builds before settings format 6 saved the old default (`"enabled": false`) into every
+> `settings.json`, so the first start of a newer build reads a `false` saved by an older format as
+> that old default and turns Mates on once. Set `false` again after that update to keep them off.
 
 ## Mates
 

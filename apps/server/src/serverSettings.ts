@@ -102,7 +102,7 @@ const LegacyProviderImports = Schema.Struct({
 type LegacyProviderImports = typeof LegacyProviderImports.Type;
 const EMPTY_LEGACY_PROVIDER_IMPORTS: LegacyProviderImports = { providerKinds: [], instanceIds: [] };
 
-const SERVER_SETTINGS_MIGRATION_VERSION = 5;
+const SERVER_SETTINGS_MIGRATION_VERSION = 6;
 const PREVIOUS_GIT_TEXT_GENERATION_MODEL = "gpt-5.4-mini";
 const PREVIOUS_LUNA_GIT_TEXT_GENERATION_MODEL = "gpt-5.6-luna";
 const providerEnvironmentTextEncoder = new TextEncoder();
@@ -143,6 +143,13 @@ function migrateSettings(settings: ServerSettings, migrationVersion: number): Se
         codex: { ...settings.providers.codex, binaryPath: "codex" },
       },
     };
+  }
+
+  // Fork: Mates became on by default. Builds before format 6 wrote the old default
+  // (`"mates": { "enabled": false }`) into every saved settings.json, so a saved `false` there is
+  // the old default, not an owner's choice. Turn it on once; a `false` saved from format 6 on stays.
+  if (migrationVersion < 6 && !settings.mates.enabled) {
+    settings = { ...settings, mates: { ...settings.mates, enabled: true } };
   }
   return settings;
 }

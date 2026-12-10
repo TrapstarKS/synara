@@ -250,11 +250,11 @@ export const SkillsServerSettings = Schema.Struct({
 });
 export type SkillsServerSettings = typeof SkillsServerSettings.Type;
 
-// Fork (BOTN-S11): Mates run only on a host whose owner turned them on in settings.json
-// (`"mates": { "enabled": true }`), a desktop or a headless server alike. Read when the server
-// starts; deliberately absent from ServerSettingsPatch, so no client RPC can switch it.
+// Fork (BOTN-S11): Mates are on by default on every host, a desktop or a headless server alike;
+// an owner turns them off in settings.json with `"mates": { "enabled": false }`. Read when the
+// server starts; deliberately absent from ServerSettingsPatch, so no client RPC can switch it.
 export const MatesServerSettings = Schema.Struct({
-  enabled: Schema.Boolean.pipe(Schema.withDecodingDefault(() => false)),
+  enabled: Schema.Boolean.pipe(Schema.withDecodingDefault(() => true)),
 });
 export type MatesServerSettings = typeof MatesServerSettings.Type;
 

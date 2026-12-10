@@ -1,7 +1,8 @@
 // FILE: matesGate.ts
 // Purpose: The server's authoritative gate for Mates and Inbox chat recaps.
 //          Fork (BOTN-S11, decision D-N1): Mates need Hubs (isServerGroupsEnabled) and the owner's
-//          server setting `mates.enabled` (off by default, settings.json, read at server start),
+//          server setting `mates.enabled` (on by default, settings.json `false` turns it off, read at
+//          server start),
 //          on every flavor, desktop or headless. No Synara Alto, no Account API, no usage
 //          telemetry: the Mates gate never reads the shared Pro decision.
 //          Inbox chat recaps keep the upstream rule unchanged: Alto everywhere but the Canary and

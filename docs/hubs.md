@@ -13,7 +13,7 @@ connected-service setup and scheduled routines using the same Hub runtime.
 > **Stable.** Hubs are available in Synara 1.0.2 Stable and later.
 > Each app keeps its own Hubs, chats, settings, and data home; no data is copied between apps.
 
-> **Mates:** [Mates](mates.md) run next to Hubs where the server's `mates.enabled` setting is on.
+> **Mates:** [Mates](mates.md) run next to Hubs unless the server's `mates.enabled` setting is `false` (on by default).
 > Mates are built on Hubs and appear on the Mates page.
 
 > **Compatibility:** Existing hubs keep their files and saved settings. The on-disk parent folder

@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- **Mates on by default**: Mates now run on every computer, Windows included, and on headless servers without editing `settings.json`. An owner still turns them off with `"settings": { "mates": { "enabled": false } }` (read at server start, not switchable by clients). Settings move to format 6: the `false` older builds saved as their default is read as that default and turned on once; set `false` again after updating to keep Mates off. A build before this one cannot read format 6 settings. See [Mates](docs/mates.md).
+
 ## [1.0.57] — 2026-12-10
 
 - **Devices in the rail**: a Devices item (after Inbox, also in Cmd-K) opens the page with every paired computer and its threads; before, it was only under Help › Remote computers. A computer paired before the bridge existed shows "Pair again to see this computer's chats here" with a Pair again button.
