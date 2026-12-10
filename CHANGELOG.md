@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+## [1.0.58] — 2026-12-10
+
+- **All devices view in the sidebar**: a laptop button next to the Activity bell swaps the project list for one list of threads from this computer and every paired computer, t3code-style: Needs you, Working (with elapsed time), Recent and Settled, each row with its project, status, title, computer and provider. Away computers keep their last state, dimmed. Turning it on turns Activity off; the choice survives a reload.
+- **Pick the computer in the composer**: a computer chip next to the project chip (shown once a computer is paired) runs a new chat on another computer, with that computer's projects and models. It returns to this computer after sending. Attachments to another computer are not supported yet.
+- **Devices moved to Settings**: the Devices rail item is gone. In Stable, Settings › Devices now manages paired computers (pairing code, pending requests, rename, remove, agents permission, hub fallback) and the bots, instead of "Unavailable in this build". "Pair again" asks the other computer to renew first; accept it there.
 - **Mates on by default**: Mates now run on every computer, Windows included, and on headless servers without editing `settings.json`. An owner still turns them off with `"settings": { "mates": { "enabled": false } }` (read at server start, not switchable by clients). Settings move to format 6: the `false` older builds saved as their default is read as that default and turned on once; set `false` again after updating to keep Mates off. A build before this one cannot read format 6 settings. See [Mates](docs/mates.md).
 
 ## [1.0.57] — 2026-12-10
