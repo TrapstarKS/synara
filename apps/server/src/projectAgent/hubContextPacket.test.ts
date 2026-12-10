@@ -12,6 +12,7 @@ import {
   hubContextPacketRoleIntro,
   hubContextPacketSectionLabel,
   type HubContextPacketProvenance,
+  HUB_CONTEXT_PACKET_PROVENANCE_LEGEND,
 } from "./hubContextPacket.ts";
 
 const ALL_PROVENANCES: ReadonlyArray<HubContextPacketProvenance> = [
@@ -137,5 +138,15 @@ describe("hub context packet", () => {
     expect(describeHubThreadModelDefault({ autoCompactWindow: "auto" })).toBe(
       "Provider default, auto-compact auto.",
     );
+  });
+
+  it("tells the reader that only the user grants authority", () => {
+    expect(HUB_CONTEXT_PACKET_PROVENANCE_LEGEND).toContain("user instructions");
+    expect(HUB_CONTEXT_PACKET_PROVENANCE_LEGEND).toContain("server state");
+    expect(HUB_CONTEXT_PACKET_PROVENANCE_LEGEND).toContain("reports from other agents");
+    expect(HUB_CONTEXT_PACKET_PROVENANCE_LEGEND).toContain(
+      "request and standing instructions grant authority",
+    );
+    expect(HUB_CONTEXT_PACKET_PROVENANCE_LEGEND).toContain("No memory note");
   });
 });

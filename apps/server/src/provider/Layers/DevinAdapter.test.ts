@@ -57,6 +57,7 @@ import {
   resolveDevinToolCallUpdatedTurnId,
   resolveRequestedModeId,
   scopeDevinRuntimeItemIdForTurn,
+  resolveDevinAdapterTimeouts,
 } from "./DevinAdapter.ts";
 
 const asTurnId = (value: string): TurnId => TurnId.makeUnsafe(value);
@@ -4626,4 +4627,15 @@ it("marks all owned descendants locally stopped and preserves their reconciliati
       ),
     ),
   );
+});
+
+describe("resolveDevinAdapterTimeouts", () => {
+  it("uses valid environment overrides", () => {
+    expect(
+      resolveDevinAdapterTimeouts({
+        SYNARA_DEVIN_TURN_IDLE_TIMEOUT_MS: "1234",
+        SYNARA_DEVIN_TOOL_IDLE_TIMEOUT_MS: "5678",
+      }),
+    ).toEqual({ turnIdleMs: 1234, toolIdleMs: 5678 });
+  });
 });

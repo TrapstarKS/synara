@@ -501,6 +501,46 @@ validationLayer("CodexAdapterLive validation", (it) => {
       }
     }),
   );
+
+  it.effect("passes the Hub coordinator tool grant to the Codex manager", () =>
+    Effect.gen(function* () {
+      validationManager.startSessionImpl.mockClear();
+      const adapter = yield* CodexAdapter;
+      yield* adapter.startSession({
+        provider: "codex",
+        threadId: asThreadId("thread-coordinator"),
+        runtimeMode: "approval-required",
+        autoApproveSynaraTools: true,
+      });
+      assert.strictEqual(
+        validationManager.startSessionImpl.mock.calls[0]?.[0].autoApproveSynaraTools,
+        true,
+      );
+    }),
+  );
+
+  it.effect("forwards an external fork cursor when starting a session", () =>
+    Effect.gen(function* () {
+      validationManager.startSessionImpl.mockClear();
+      const adapter = yield* CodexAdapter;
+      const forkSourceResumeCursor = { threadId: "external-codex-thread" };
+
+      yield* adapter.startSession({
+        provider: "codex",
+        threadId: asThreadId("thread-import"),
+        forkSourceResumeCursor,
+        runtimeMode: "full-access",
+      });
+
+      assert.deepStrictEqual(validationManager.startSessionImpl.mock.calls[0]?.[0], {
+        provider: "codex",
+        threadId: asThreadId("thread-import"),
+        forkSourceResumeCursor,
+        runtimeMode: "full-access",
+        agentGatewayCapabilityInput: { enableComputerControl: false },
+      });
+    }),
+  );
 });
 
 const sessionErrorManager = new FakeCodexManager();

@@ -353,6 +353,27 @@ describe("terminalStateStore actions", () => {
         .terminalOpen,
     ).toBe(false);
   });
+
+  it("returns a closed default terminal state for unknown threads", () => {
+    const terminalState = selectThreadTerminalState(
+      useTerminalStateStore.getState().terminalStateByThreadId,
+      THREAD_ID,
+    );
+    expect(terminalState).toMatchObject({
+      entryPoint: "chat",
+      terminalOpen: false,
+      presentationMode: "workspace",
+      workspaceLayout: "both",
+      workspaceActiveTab: "terminal",
+      terminalIds: ["default"],
+      terminalLabelsById: { default: "Terminal 1" },
+      terminalTitleOverridesById: {},
+      terminalCliKindsById: {},
+      terminalAttentionStatesById: {},
+      runningTerminalIds: [],
+      activeTerminalId: "default",
+    });
+  });
 });
 
 describe("dock terminal sessions", () => {

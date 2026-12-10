@@ -28,6 +28,14 @@ describe("isBetaFeatureEnabled", () => {
       expect(isBetaFeatureEnabled("codex", flavor)).toBe(true);
     }
   });
+
+  it.each(["inbox", "pull-request-auto-fix", "tasks"])(
+    "offers %s in Stable and Remote",
+    (feature) => {
+      expect(isBetaFeatureEnabled(feature, "production")).toBe(true);
+      expect(isBetaFeatureEnabled(feature, "remote")).toBe(true);
+    },
+  );
 });
 
 describe("desktopFlavorFromBundleId", () => {

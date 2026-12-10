@@ -1802,4 +1802,20 @@ describe("TerminalManager", () => {
 
     manager.dispose();
   });
+
+  it("uses default dimensions when opening a new terminal without size hints", async () => {
+    const { manager, ptyAdapter } = makeManager();
+    await manager.open({
+      threadId: "thread-1",
+      cwd: process.cwd(),
+    });
+
+    const spawned = ptyAdapter.spawnInputs[0];
+    expect(spawned).toBeDefined();
+    if (!spawned) return;
+    expect(spawned.cols).toBe(120);
+    expect(spawned.rows).toBe(30);
+
+    manager.dispose();
+  });
 });

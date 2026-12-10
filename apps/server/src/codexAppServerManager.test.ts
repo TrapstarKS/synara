@@ -5759,6 +5759,26 @@ describe("thread checkpoint control", () => {
       }),
     );
   });
+
+  it("uses the requested binary and archive for stopped external history reads", async () => {
+    const { manager, context, sendRequest } = createThreadControlHarness();
+    const discovery = vi
+      .spyOn(
+        manager as unknown as {
+          getOrCreateDiscoverySession: (...args: unknown[]) => Promise<unknown>;
+        },
+        "getOrCreateDiscoverySession",
+      )
+      .mockResolvedValue(context);
+    const codexOptions = { binaryPath: "/custom/codex", homePath: "/custom/archive" };
+    sendRequest.mockResolvedValue({ thread: { id: "external", turns: [] } });
+    await manager.readExternalThread({
+      externalThreadId: "external",
+      cwd: "/repo",
+      codexOptions,
+    });
+    expect(discovery).toHaveBeenCalledWith("/repo", codexOptions);
+  });
 });
 
 describe("respondToRequest", () => {

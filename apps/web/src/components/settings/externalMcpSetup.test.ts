@@ -6,6 +6,7 @@ import {
   buildExternalMcpSetupPrompt,
   describeExternalMcpPermissions,
   externalMcpSetupAction,
+  buildExternalMcpExamplePrompt,
 } from "./externalMcpSetup";
 
 const stdio = {
@@ -130,5 +131,23 @@ describe("external MCP guided setup", () => {
         pairingExpired: true,
       }),
     ).toBe("revoke");
+  });
+
+  it("builds a project-specific prompt without exposing implementation identifiers", () => {
+    const prompt = buildExternalMcpExamplePrompt("Synara app");
+
+    expect(prompt).toContain('project named "Synara app"');
+    expect(prompt).toContain("managed worktree");
+    expect(prompt).toContain("approval-required");
+    expect(prompt).not.toContain("projectId");
+    expect(prompt).not.toContain("request ID");
+    expect(prompt).not.toContain("mcp_int_");
+  });
+
+  it("builds a discovery-first example prompt for all-projects connections", () => {
+    const prompt = buildExternalMcpExamplePrompt(null);
+
+    expect(prompt).toContain("synara_overview");
+    expect(prompt).toContain("managed worktree");
   });
 });

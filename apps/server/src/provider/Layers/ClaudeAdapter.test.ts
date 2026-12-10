@@ -15422,6 +15422,27 @@ await agent("Draft the spec", { label: "delta-agent", phase: "Two" });
       Effect.provide(harness.layer),
     );
   });
+
+  it.effect("moves an in-flight foreground task to the background on request", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+
+      const session = yield* adapter.startSession({
+        threadId: THREAD_ID,
+        provider: "claudeAgent",
+        runtimeMode: "full-access",
+      });
+
+      yield* adapter.backgroundTask(session.threadId, "tool-task-bg-1");
+      assert.deepEqual(harness.query.backgroundTasksCalls, ["tool-task-bg-1"]);
+      assert.equal(harness.query.interruptCalls.length, 0);
+      assert.equal(harness.query.stopTaskCalls.length, 0);
+    }).pipe(
+      Effect.provideService(Random.Random, makeDeterministicRandomService()),
+      Effect.provide(harness.layer),
+    );
+  });
 });
 
 describe("ClaudeAdapterLive forkThread", () => {
@@ -17727,6 +17748,29 @@ describe("Claude cache preflight", () => {
         ),
       );
       assert.isUndefined(yield* adapter.getClaudeCacheObservation!(THREAD_ID));
+    }).pipe(
+      Effect.provideService(Random.Random, makeDeterministicRandomService()),
+      Effect.provide(harness.layer),
+    );
+  });
+
+  it.effect("marks a restored prefix expired when the requested model changes", () => {
+    const harness = makeHarness();
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+      yield* adapter.startSession({
+        threadId: THREAD_ID,
+        runtimeMode: "full-access",
+        modelSelection: { provider: "claudeAgent", model: "claude-sonnet-4-6" },
+        resumeCursor: {
+          resume: nativeSessionId,
+          claudeCache: { ...resumedObservation, model: "claude-opus-4-6" },
+        },
+      });
+      const observation = yield* adapter.getClaudeCacheObservation!(THREAD_ID);
+      assert.equal(observation?.state, "likely-expired");
+      assert.equal(observation?.contextTokens, resumedObservation.contextTokens);
+      assert.equal(observation?.model, "claude-opus-4-6");
     }).pipe(
       Effect.provideService(Random.Random, makeDeterministicRandomService()),
       Effect.provide(harness.layer),

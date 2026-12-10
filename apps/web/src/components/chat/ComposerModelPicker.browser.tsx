@@ -1120,6 +1120,21 @@ describe("ComposerModelPicker with several accounts", () => {
       await screen.unmount();
     }
   });
+
+  it("names the composer's account on the trigger", async () => {
+    const screen = await mountPicker({
+      ...multiAccount,
+      selectedProviderInstanceId: "codex_work",
+      providerInstances: CODEX_ACCOUNTS,
+    });
+    try {
+      const trigger = page.getByRole("button", { name: "Change model and reasoning" }).element();
+      // The account's name is written before the model.
+      expect(trigger.textContent).toContain("Work");
+    } finally {
+      await screen.unmount();
+    }
+  });
 });
 
 describe("Claude composer budget suffix", () => {

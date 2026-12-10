@@ -5,6 +5,7 @@ import {
   parseQuitConfirmationRequest,
   parseQuitConfirmationResponse,
   shouldPromptForRunningChatsBeforeQuit,
+  quitConfirmationPresentationForPlatform,
 } from "./runningChatsQuitGuard";
 
 describe("running chats quit guard", () => {
@@ -239,5 +240,9 @@ describe("running chats quit guard", () => {
     });
 
     await expect(decision).resolves.toBe(true);
+  });
+
+  it("uses the in-app dialog on every desktop platform", () => {
+    expect(quitConfirmationPresentationForPlatform()).toBe("in-app");
   });
 });

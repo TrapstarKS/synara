@@ -1443,6 +1443,29 @@ describe("transient sign-in recovery", () => {
     expect((caught as AccountApiError).message).toMatch(/still/);
     expect((caught as AccountApiError).message).not.toMatch(/unavailable/i);
   });
+
+  it("passes a genuine terminal refusal through untouched", async () => {
+    const session = sessionFor(
+      makeBaseDir(),
+      makeClient({
+        authenticateOtp: () =>
+          Promise.reject(
+            new AccountApiError({
+              code: "invalid_verification_code",
+              status: 401,
+              message: "That code didn't work — check it and try again",
+            }),
+          ),
+      }),
+    );
+
+    const caught = await session.authenticateOtp(OTP_INPUT).catch((error: unknown) => error);
+    expect(caught).toMatchObject({
+      code: "invalid_verification_code",
+      status: 401,
+      message: "That code didn't work — check it and try again",
+    });
+  });
 });
 
 describe("account profile sync policy", () => {

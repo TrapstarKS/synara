@@ -790,6 +790,13 @@ describe("toLegacyProvider", () => {
   it("falls back to codex for null", () => {
     expect(toLegacyProvider(null)).toBe("codex");
   });
+
+  it("maps omp to omp (regression: omp threads were coerced to codex)", () => {
+    // The server stamps providerName "omp" for OMP threads; before the fix this
+    // fell through to "codex", mislabeling every OMP thread across the UI
+    // (ChatHeader, Sidebar, ChatView activeProvider, kanban, threadDisplay).
+    expect(toLegacyProvider("omp")).toBe("omp");
+  });
 });
 
 describe("session approval mode", () => {

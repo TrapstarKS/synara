@@ -23,6 +23,7 @@ import {
   rawTimestampLowerBound,
   usageBucketQueries,
   type AccountUsageReporterDeps,
+  isAccountUsageRelevantEventType,
 } from "./accountUsageReporter";
 import { SqlitePersistenceMemory } from "./persistence/Layers/Sqlite";
 
@@ -714,6 +715,22 @@ describe("collectUsageBuckets", () => {
 
         const { models } = yield* collectUsageBuckets(sql, "2026-08-11T09:00:00Z");
         expect(models.reduce((sum, bucket) => sum + bucket.turns, 0)).toBe(2);
+      }),
+    );
+  });
+
+  it("does not count pre-window cumulative history as a delta when the window cuts a thread", async () => {
+    await runReporterTest(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* seedUsageFixture(sql);
+
+        // Window starts at 09:06 — the 09:05 counter (1000) is history; only
+        // the growth inside the window (600 + 250) may count.
+        const { models } = yield* collectUsageBuckets(sql, "2026-08-11T09:06:00Z");
+        const totalTokens = models.reduce((sum, bucket) => sum + bucket.tokens, 0);
+        expect(totalTokens).toBe(850);
+        expect(models.every((bucket) => bucket.minute >= "2026-08-11T09:06:00Z")).toBe(true);
       }),
     );
   });
@@ -1455,5 +1472,15 @@ describe("createAccountUsageReporter", () => {
         expect(other.pushes[0]?.request.models[0]?.prompts).toBe(1);
       }),
     );
+  });
+});
+
+describe("isAccountUsageRelevantEventType", () => {
+  it("keeps usage-shaped events and drops the streaming bulk", () => {
+    expect(isAccountUsageRelevantEventType("thread.turn-start-requested")).toBe(true);
+    expect(isAccountUsageRelevantEventType("thread.message-sent")).toBe(true);
+    expect(isAccountUsageRelevantEventType("thread.activity-appended")).toBe(true);
+    expect(isAccountUsageRelevantEventType("thread.message.assistant.delta")).toBe(false);
+    expect(isAccountUsageRelevantEventType("thread.meta-updated")).toBe(false);
   });
 });

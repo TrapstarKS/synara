@@ -169,6 +169,20 @@ describe("sanitizeRightDockThreadState", () => {
     expect(state.panes[0]?.threadId).toBe("thread-b");
     expect(state.activePaneId).toBe("side-b");
   });
+
+  it("keeps recognized panes and a valid active tab", () => {
+    const state = sanitizeRightDockThreadState({
+      open: true,
+      activePaneId: "b",
+      panes: [
+        { id: "a", kind: "diff", threadId: null, diffTurnId: null, diffFilePath: null },
+        { id: "b", kind: "terminal", threadId: null, diffTurnId: null, diffFilePath: null },
+      ],
+    });
+    expect(state.panes.map((pane) => pane.id)).toEqual(["a", "b"]);
+    expect(state.activePaneId).toBe("b");
+    expect(state.open).toBe(true);
+  });
 });
 
 describe("sidechat pane", () => {

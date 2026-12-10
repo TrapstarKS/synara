@@ -42,4 +42,10 @@ describe("startupAccess", () => {
     expect(resolveListeningPort("pipe", 3773)).toBe(3773);
     expect(resolveListeningPort(null, 3773)).toBe(3773);
   });
+
+  it("detects wildcard hosts", () => {
+    expect(isWildcardHost("0.0.0.0")).toBe(true);
+    expect(isWildcardHost("::")).toBe(true);
+    expect(isWildcardHost("127.0.0.1")).toBe(false);
+  });
 });

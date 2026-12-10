@@ -353,4 +353,16 @@ describe("electronUpdaterSecurity", () => {
     );
     expect(resolveUpdateSignatureUrl(null)).toBeNull();
   });
+
+  it("replaces the NSIS signature verifier on Windows", async () => {
+    const updater = {
+      verifyUpdateCodeSignature: vi.fn(async () => "old verifier"),
+    };
+    const oldVerifier = updater.verifyUpdateCodeSignature;
+
+    hardenElectronUpdater({ BaseUpdater: class {} }, updater, "win32");
+
+    expect(updater.verifyUpdateCodeSignature).not.toBe(oldVerifier);
+    expect(oldVerifier).not.toHaveBeenCalled();
+  });
 });

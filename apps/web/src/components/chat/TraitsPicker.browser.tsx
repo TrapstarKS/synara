@@ -393,6 +393,23 @@ describe("TraitsPicker (Claude)", () => {
       setAutoCompactWindowModelDefaults(null);
     }
   });
+
+  it("shows only the provided effort options", async () => {
+    await using _ = await mountClaudePicker({
+      model: "claude-sonnet-4-6",
+    });
+
+    await page.getByRole("button").click();
+
+    await vi.waitFor(() => {
+      const text = document.body.textContent ?? "";
+      expect(text).toContain("Low");
+      expect(text).toContain("Medium");
+      expect(text).toContain("High");
+      expect(text).toContain("Max");
+      expect(text).toContain("Ultrathink");
+    });
+  });
 });
 
 // ── Codex TraitsPicker tests ──────────────────────────────────────────

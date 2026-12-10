@@ -110,6 +110,8 @@ import {
   shouldRenderTerminalWorkspace,
   modelSelectionsEqual,
   worktreeSetupHasError,
+  resolveActiveThreadTitle,
+  shouldEnableComposerPastedTextCollapse,
 } from "./ChatView.logic";
 
 const toPeer = (id: string) => `http://127.0.0.1:4111/peers/env-1/attachments/${id}`;
@@ -1529,6 +1531,17 @@ describe("voice helpers", () => {
       expect(deriveComposerVoiceState({ ...voiceBase, ...patch })).toEqual(expected);
     },
   );
+
+  it("maps untouched empty home chats to the friendly header label", () => {
+    expect(
+      resolveActiveThreadTitle({
+        title: "New thread",
+        subagentTitle: null,
+        isHomeChat: true,
+        isEmpty: true,
+      }),
+    ).toBe("New Chat");
+  });
 });
 
 describe("environment panel visibility", () => {
@@ -3508,6 +3521,11 @@ describe("turn dispatch settings", () => {
     expect(resolved.enableComputerControl).toBe(false);
     expect(resolved.computerControlMode).toBe("off");
   });
+
+  it("keeps the live settings when there is no queued turn", () => {
+    expect(resolveQueuedTurnDispatchSettings(LIVE_SETTINGS, null)).toBe(LIVE_SETTINGS);
+    expect(resolveQueuedTurnDispatchSettings(LIVE_SETTINGS, undefined)).toBe(LIVE_SETTINGS);
+  });
 });
 
 describe("blocked composer sends", () => {
@@ -3886,6 +3904,39 @@ describe("shouldShowResolveApprovalPlaceholder", () => {
   it("is off without a pending approval", () => {
     expect(
       shouldShowResolveApprovalPlaceholder({ isComposerApprovalState: false, isMateChat: false }),
+    ).toBe(false);
+  });
+});
+
+describe("composer pasted text collapse", () => {
+  it("is enabled only for regular chat sends", () => {
+    expect(
+      shouldEnableComposerPastedTextCollapse({
+        isComposerApprovalState: false,
+        hasPendingUserInput: false,
+        showPlanFollowUpPrompt: false,
+      }),
+    ).toBe(true);
+    expect(
+      shouldEnableComposerPastedTextCollapse({
+        isComposerApprovalState: false,
+        hasPendingUserInput: true,
+        showPlanFollowUpPrompt: false,
+      }),
+    ).toBe(false);
+    expect(
+      shouldEnableComposerPastedTextCollapse({
+        isComposerApprovalState: false,
+        hasPendingUserInput: false,
+        showPlanFollowUpPrompt: true,
+      }),
+    ).toBe(false);
+    expect(
+      shouldEnableComposerPastedTextCollapse({
+        isComposerApprovalState: true,
+        hasPendingUserInput: false,
+        showPlanFollowUpPrompt: false,
+      }),
     ).toBe(false);
   });
 });

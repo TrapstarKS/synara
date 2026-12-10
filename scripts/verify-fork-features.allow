@@ -5,3 +5,31 @@
 #   DROPPED_FORK_TEST path::title
 #   LOST_EXPORT path::name
 #   MISSING path
+
+# Upstream merge 1.8.1: Synara Beta is retired upstream, so the Beta-host flavor check
+# runs as "refuses a Stable caller on a Remote host" (same assertion, remote flavor).
+LOST_TEST apps/server/src/desktopUpdateRpc.test.ts::refuses a Stable caller on a Beta host using the host's reported flavor
+# Upstream rewrote the warm-server cwd coverage as "starts a separate warm server when
+# the request cwd changes" and "does not reuse an active managed server for a different
+# request cwd", which assert the same request-cwd launch.
+DROPPED_FORK_TEST apps/server/src/git/Layers/OpenCodeTextGeneration.test.ts::starts managed OpenCode servers in the request cwd
+# Same parameterized test, now also run for a child on a goal (title gains a goal suffix).
+DROPPED_FORK_TEST apps/server/src/agentGateway/completionDelivery.test.ts::${state}: passive delivery with ${parentState} creator and later unrelated turns
+# Beta is retired upstream: the flavor no longer exists, so the Beta variants go.
+# Remote/Stable coverage stays ("lets Remote installs accept only their own releases",
+# "requires an explicit opt-in on other desktop builds", "offers %s in Stable and Remote",
+# and upstream's "(%s rail)" minimum-height test for the update rail).
+DROPPED_FORK_TEST apps/desktop/src/updateState.test.ts::lets %s installs accept only their own releases
+DROPPED_FORK_TEST apps/server/src/remoteFeaturePolicy.test.ts::requires an explicit opt-in, including on Beta
+DROPPED_FORK_TEST packages/shared/src/betaFeatures.test.ts::offers %s in Stable and Beta
+DROPPED_FORK_TEST apps/web/src/components/DesktopUpdateRailButton.browser.tsx::keeps bottom actions reachable when an update arrives at minimum height (%s)
+# Upstream drops every claude-agent-sdk native CLI package from the desktop bundle; the
+# fork already launches the "claude" CLI by default, so the glibc/musl pruning is moot.
+DROPPED_FORK_TEST scripts/desktop-bundle-files.test.ts::only removes the musl SDK executable for a confirmed glibc Linux build
+# Upstream (3ca52d0f8) stops the app tour from opening on first launch; it is replayed
+# from Settings, covered by "does not start the app tour by itself and replays it from Settings".
+DROPPED_FORK_TEST apps/web/src/components/ChatView.browser.tsx::offers the unseen app tour once on a configured installation and keeps chat usable after dismissal
+# Codex import now uses upstream's codex:import-v1 private generation; covered by
+# "keeps a Codex import private after a failed provider switch" and
+# "imports into the native Codex home without minting an overlay generation and repeats on retry".
+DROPPED_FORK_TEST apps/server/src/provider/Layers/ProviderService.test.ts::imports a native copy once and preserves it across runtime stop and retries

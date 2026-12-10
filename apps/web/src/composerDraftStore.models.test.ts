@@ -1375,6 +1375,25 @@ describe("composerDraftStore sticky composer settings", () => {
       modelSelection("claudeAgent", "claude-opus-4-6", { effort: "max" }),
     );
   });
+
+  it("stores a sticky model selection", () => {
+    const store = useComposerDraftStore.getState();
+
+    store.setStickyModelSelection(
+      modelSelection("codex", "gpt-5.3-codex", {
+        reasoningEffort: "medium",
+        fastMode: true,
+      }),
+    );
+
+    expect(useComposerDraftStore.getState().stickyModelSelectionByProvider.codex).toEqual(
+      modelSelection("codex", "gpt-5.3-codex", {
+        reasoningEffort: "medium",
+        fastMode: true,
+      }),
+    );
+    expect(useComposerDraftStore.getState().stickyActiveProvider).toBe("codex");
+  });
 });
 
 describe("composerDraftStore provider-scoped option updates", () => {

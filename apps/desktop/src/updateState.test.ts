@@ -18,6 +18,7 @@ import {
   shouldBroadcastDownloadProgress,
   shouldAcceptAvailableUpdate,
   updateFilesMatchRuntimeArch,
+  getDownloadStallTimeoutMessage,
 } from "./updateState";
 
 const baseState: DesktopUpdateState = {
@@ -548,5 +549,13 @@ describe("desktop background update (UPD-32)", () => {
         runningCount: 0,
       }),
     ).toBe(false);
+  });
+});
+
+describe("getDownloadStallTimeoutMessage", () => {
+  it("formats the no-progress timeout in seconds", () => {
+    expect(getDownloadStallTimeoutMessage(90_000)).toBe(
+      "Download stalled after 90 seconds without progress. Try again.",
+    );
   });
 });

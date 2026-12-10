@@ -435,6 +435,34 @@ describe("managed worktrees", () => {
       ["/wt/deleted", "deleted"],
     ]);
   });
+
+  it("never removes active worktrees", async () => {
+    const { root, paths } = await makeManagedRoot(2);
+    const removals: string[] = [];
+    const git = makeGit({ removals });
+    const threads = paths.map(
+      (worktreePath, index) =>
+        ({
+          id: `thread-${index}`,
+          worktreePath,
+          associatedWorktreePath: worktreePath,
+          archivedAt: null,
+          deletedAt: null,
+        }) as unknown as OrchestrationThread,
+    );
+
+    const remaining = await Effect.runPromise(
+      pruneArchivedManagedWorktrees({
+        worktreesDir: root,
+        snapshotsDir: path.join(root, "snapshots"),
+        threads,
+        git,
+      }),
+    );
+
+    expect(removals).toEqual([]);
+    expect(remaining).toHaveLength(2);
+  });
 });
 
 describe("managed worktree residue", () => {

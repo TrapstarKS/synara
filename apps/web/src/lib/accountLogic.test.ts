@@ -18,6 +18,7 @@ import {
   readAccountErrorCode,
   sanitizeHandleInput,
   sanitizeVerificationCodeInput,
+  accountInitial,
 } from "./accountLogic";
 
 function makeMe(overrides: Partial<AccountMe> = {}): AccountMe {
@@ -36,6 +37,12 @@ describe("readAccountErrorCode", () => {
     expect(readAccountErrorCode(new Error("boom"))).toBeNull();
     expect(readAccountErrorCode(null)).toBeNull();
     expect(readAccountErrorCode({ message: "x", code: 42 })).toBeNull();
+  });
+
+  it("reads the code off a WsRpcError-shaped failure", () => {
+    expect(readAccountErrorCode({ message: "nope", code: "invalid_verification_code" })).toBe(
+      "invalid_verification_code",
+    );
   });
 });
 
@@ -209,5 +216,10 @@ describe("display derivations", () => {
     expect(profileShareUrl({ handle: "ada" })).toBeNull();
     expect(profileShareUrl(null)).toBeNull();
     expect(profileShareUrl(undefined)).toBeNull();
+  });
+
+  it("derives the avatar initial from the display name", () => {
+    expect(accountInitial("ada")).toBe("A");
+    expect(accountInitial("  ")).toBe("?");
   });
 });

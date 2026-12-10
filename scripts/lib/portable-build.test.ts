@@ -99,4 +99,12 @@ describe("portable release outputs", () => {
     if (process.platform !== "win32")
       expect(() => portableBuildManifest(root, commit)).toThrow("not executable");
   });
+
+  it("rejects a portable server without its editor language worker", () => {
+    const root = fixture();
+    rmSync(join(root, "apps/server/dist/languageWorker.mjs"));
+    expect(() => portableBuildManifest(root, commit, {})).toThrow(
+      "Missing portable build output: apps/server/dist/languageWorker.mjs",
+    );
+  });
 });

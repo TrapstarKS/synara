@@ -19,6 +19,8 @@ import {
   parseSideSlashCommandArgs,
   providerSupportsTextNativeReviewCommand,
   shouldHideProviderNativeCommandFromComposerMenu,
+  buildReviewPrompt,
+  buildSubagentsPrompt,
 } from "./composerSlashCommands";
 
 describe("composerSlashCommands", () => {
@@ -638,5 +640,12 @@ describe("composerSlashCommands", () => {
         availableAppCommands: new Set(["fork", "goal"]),
       }),
     ).toBe(false);
+  });
+
+  it("builds slash-command canned prompts", () => {
+    expect(buildSubagentsPrompt("")).toContain("Run subagents");
+    expect(buildSubagentsPrompt("Already there")).toContain("Already there\n\nRun subagents");
+    expect(buildReviewPrompt({ target: "changes" })).toContain("uncommitted changes");
+    expect(buildReviewPrompt({ target: "base-branch" })).toContain("base branch");
   });
 });

@@ -1393,6 +1393,27 @@ describe("ServerSettingsService", () => {
       serverPasswordRedacted: true,
     });
   });
+
+  it("defaults keep awake to off", () => {
+    expect(Schema.decodeSync(ServerSettingsSchema)({}).keepAwakeMode).toBe("off");
+  });
+
+  it("persists keepAwakeMode and reloads it", async () => {
+    const result = await runWithSettings(
+      Effect.gen(function* () {
+        const service = yield* ServerSettingsService;
+        const { settingsPath } = yield* ServerConfig;
+        const fs = yield* FileSystem.FileSystem;
+        yield* service.start;
+        const updated = yield* service.updateSettings({ keepAwakeMode: "agent" });
+        const raw = yield* fs.readFileString(settingsPath);
+        return { updated, parsed: JSON.parse(raw) as unknown };
+      }),
+    );
+
+    expect(result.updated.keepAwakeMode).toBe("agent");
+    expect(result.parsed).toMatchObject({ settings: { keepAwakeMode: "agent" } });
+  });
 });
 
 const ompGatedOff = (feature: string) => feature !== "omp";
@@ -1523,6 +1544,15 @@ describe("providerDisabledSettingsMessage", () => {
   it("says Beta-only providers are unavailable instead of pointing at Settings", () => {
     expect(providerDisabledSettingsMessage("omp", () => false)).toBe(
       "Oh My Pi is not available in this build.",
+    );
+    expect(providerDisabledSettingsMessage("codex", (f) => f !== "omp")).toBe(
+      "Codex is disabled in Settings > Providers.",
+    );
+  });
+
+  it("points Beta-only providers at Synara Beta instead of Settings", () => {
+    expect(providerDisabledSettingsMessage("omp", () => false)).toBe(
+      "Oh My Pi is available in Synara Beta.",
     );
     expect(providerDisabledSettingsMessage("codex", (f) => f !== "omp")).toBe(
       "Codex is disabled in Settings > Providers.",

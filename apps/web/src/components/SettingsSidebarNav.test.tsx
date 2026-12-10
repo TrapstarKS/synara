@@ -138,6 +138,10 @@ describe("rankSettingsSearchEntries", () => {
     expect(top && t(top.title)).toBe("Agents");
     expect(settingsSearchEntryTarget(top!)).toBe("setting-providers");
   });
+
+  it("respects the result limit", () => {
+    expect(rankSettingsSearchEntries("e", 3)).toHaveLength(3);
+  });
 });
 
 describe("account search", () => {

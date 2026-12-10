@@ -6510,6 +6510,31 @@ describe("computer_run observation steps", () => {
       }
     },
   );
+
+  it("runs verify_state predicates mid-run", async () => {
+    const { backend, call, manager } = await setup();
+    try {
+      await call("computer_get_state", {});
+      const run = resultJson(
+        await call("computer_run", {
+          steps: [
+            {
+              type: "verify_state",
+              window_id: "fake-calculator",
+              expect: [{ label: "Display", value: "0" }],
+            },
+          ],
+        }),
+      ) as { steps: { ok: boolean }[] };
+      expect(run.steps[0]!.ok).toBe(true);
+      expect(backend.callsFor("verifyState").at(-1)?.args).toEqual([
+        "fake-calculator",
+        [{ label: "Display", value: "0" }],
+      ]);
+    } finally {
+      await manager.dispose();
+    }
+  });
 });
 
 describe("computer_run flow control", () => {

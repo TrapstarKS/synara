@@ -129,6 +129,17 @@ describe("buildGroupSettingsDraft", () => {
     expect(noDefault.coordinatorModelSelection).toEqual(FALLBACK_GROUP_MODEL_SELECTION);
     expect(noDefault.workerModelSelection).toEqual(FALLBACK_GROUP_MODEL_SELECTION);
   });
+
+  it("snapshots the config into the baseline", () => {
+    const baseline = buildGroupSettingsBaseline({
+      config: baseConfig,
+      projectName: "alpha",
+      defaultModelSelection: null,
+    });
+    expect(baseline.config).toBe(baseConfig);
+    expect(baseline.config?.revision).toBe(4);
+    expect(baseline.draft.name).toBe("alpha");
+  });
 });
 
 describe("groupSettingsDirtySections", () => {

@@ -948,6 +948,39 @@ describe("serverRecapQueryOptions", () => {
       vi.useRealTimers();
     }
   });
+
+  it.each([
+    ["unsupported host", { code: "FEATURE_UNAVAILABLE" }],
+    ["permanent host verdict", { code: "INVALID_INPUT", retryable: false }],
+    [
+      "exhausted transport capacity",
+      { code: "RPC_EXPENSIVE_READ_CAPACITY_EXCEEDED", retryable: true },
+    ],
+  ])("does not repeat a recap read after %s", async (_label, failure) => {
+    vi.useFakeTimers();
+    const queryClient = new QueryClient();
+    nativeApiMocks.getRecap.mockReset();
+    nativeApiMocks.getRecap.mockRejectedValue(failure);
+    const observer = new QueryObserver(
+      queryClient,
+      serverRecapQueryOptions({
+        from: "2026-10-18T02:00:00.000Z",
+        to: "2026-10-19T02:00:00.000Z",
+        slotBoundaries: [],
+      }),
+    );
+    const unsubscribe = observer.subscribe(() => undefined);
+    try {
+      await vi.advanceTimersByTimeAsync(8_000);
+      expect(nativeApiMocks.getRecap).toHaveBeenCalledTimes(1);
+      expect(observer.getCurrentResult().error).toBe(failure);
+    } finally {
+      unsubscribe();
+      observer.destroy();
+      queryClient.clear();
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("hosted Bots query keys and options", () => {
