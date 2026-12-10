@@ -205,6 +205,36 @@ describe("SidebarAllDevicesView", () => {
     ]);
   });
 
+  it("marks a finished unseen thread with the unread dot and age, and drops it once seen", async () => {
+    const peerUnseen = thread("peer:[env-studio,t2]", "unread", 22, { projectId: PEER_PROJECT });
+    await renderView({
+      threads: [thread("local-unseen", "unread", 7), thread("local-seen", "read", 8), peerUnseen],
+      externalRows: new Map([[peerUnseen.id, peerRow("online", () => {})]]),
+    });
+    const statusOfRow = (id: string) =>
+      page
+        .getByTestId(`all-devices-thread-${id}`)
+        .element()
+        .parentElement!.querySelector('[data-slot="all-devices-status"]')!;
+
+    for (const [id, age] of [
+      ["local-unseen", "7m"],
+      ["peer:[env-studio,t2]", "22m"],
+    ] as const) {
+      const status = statusOfRow(id);
+      expect(status.getAttribute("data-status")).toBe("Completed");
+      expect(status.querySelector('[role="img"]')).not.toBeNull();
+      expect(status.textContent).toBe(age);
+    }
+    // Seen rows keep the plain age, with no marker.
+    const seen = statusOfRow("local-seen");
+    expect(seen.getAttribute("data-status")).toBeNull();
+    expect(seen.querySelector('[role="img"]')).toBeNull();
+    expect(seen.textContent).toBe("8m");
+    // Unseen rows lead Recent.
+    expect(layout().slice(-3)).toEqual(["local-unseen", "peer:[env-studio,t2]", "local-seen"]);
+  });
+
   it("reads project and status, then title, then computer and provider", async () => {
     const peerWorking = thread("peer:[env-studio,t1]", "working", 22, {
       projectId: PEER_PROJECT,

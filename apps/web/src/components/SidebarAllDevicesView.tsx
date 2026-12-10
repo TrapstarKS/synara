@@ -21,7 +21,7 @@ import {
 
 import { useTranslation } from "~/i18n";
 import { DEVICES_WORKING_GRACE_MS, rememberWorkingThreads } from "~/lib/devices/devicesThreads";
-import { CheckIcon, DeviceComputerIcon, FolderIcon, PinFilledIcon } from "~/lib/icons";
+import { DeviceComputerIcon, FolderIcon, PinFilledIcon } from "~/lib/icons";
 import type { PeerConnectionState } from "~/lib/peers/peerConnectionState";
 import { peerConnectionStateLabel } from "~/lib/peers/peerConnectionStateLabel";
 import { formatRelativeTime } from "~/lib/relativeTime";
@@ -42,6 +42,7 @@ import { ProviderIcon } from "./ProviderIcon";
 import { PrStateChip } from "./pullRequest/PrStateChip";
 import {
   createSidebarThreadHoverAnchorId,
+  resolveThreadStatusTrailingIndicator,
   resolveSidebarThreadListPaging,
   resolveThreadProjectLabel,
   THREAD_STATUS_LABEL_KEYS,
@@ -157,20 +158,24 @@ function AllDevicesRowStatus({
 }) {
   const { t } = useTranslation();
   const tier = resolveActivityPriorityTier(status);
-  // The open thread's completion is being read, so it shows its time instead.
-  if (status && status.label === "Completed") {
-    if (isOpen) return <AllDevicesRowTime thread={thread} nowMs={nowMs} />;
+  // The shared trailing rule: an open thread's completion is being read, so no unread marker.
+  const trailing = resolveThreadStatusTrailingIndicator({ status, isActive: isOpen });
+  if (trailing?.label === "Completed") {
+    // The classic sidebar's unread-completion dot, kept beside the age so the time still reads.
     return (
       <span
         data-slot="all-devices-status"
-        data-status="done"
-        className="flex shrink-0 items-center gap-1 text-emerald-600 dark:text-emerald-300/90"
+        data-status="Completed"
+        className="flex shrink-0 items-center gap-1.5"
       >
-        <CheckIcon className="size-3" aria-hidden />
-        {t("git:detail_done")}
+        <SidebarStatusTrailingGlyph status={trailing} />
+        <span className={cn("tabular-nums", TERTIARY_TEXT_CLASS_NAME)}>
+          {formatRelativeTime(resolveAllDevicesActivityIso(thread), nowMs)}
+        </span>
       </span>
     );
   }
+  if (status?.label === "Completed") return <AllDevicesRowTime thread={thread} nowMs={nowMs} />;
   if (status && (tier !== null || status.label === "Error")) {
     const elapsed =
       status.label === "Working"
