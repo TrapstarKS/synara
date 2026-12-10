@@ -12,13 +12,13 @@ import { DecisionRepositoryLive } from "./DecisionRepository.ts";
 
 const layer = it.layer(DecisionRepositoryLive.pipe(Layer.provideMerge(SqlitePersistenceMemory)));
 
-const resolver = (id: string, projectIds: ReadonlyArray<string>): DecisionResolver =>
+const resolver = (id: string): DecisionResolver =>
   ({
     resolverId: id,
     name: `Resolver ${id}`,
     kind: "rule",
     config: { kind: "rule", seedMode: "fixed", seed: "s" },
-    grant: { projectIds, roles: ["worker"], bots: "none" },
+    grant: { roles: ["worker"], bots: "none" },
     enabled: true,
     monthlyCapUsd: 2.5,
     secretHint: "abcd",
@@ -47,33 +47,29 @@ const request = (
 });
 
 layer("DecisionRepository", (it) => {
-  it.effect("upserts, lists by project, revives and soft-deletes resolvers", () =>
+  it.effect("upserts, lists, revives and soft-deletes resolvers", () =>
     Effect.gen(function* () {
       const repo = yield* DecisionRepository;
-      yield* repo.upsert(resolver("r-a", ["project-a", "project-b"]), "2026-12-09T00:00:00.000Z");
-      yield* repo.upsert(resolver("r-b", ["project-b"]), "2026-12-09T00:00:01.000Z");
+      yield* repo.upsert(resolver("r-a"), "2026-12-09T00:00:00.000Z");
+      yield* repo.upsert(resolver("r-b"), "2026-12-09T00:00:01.000Z");
 
       const a = yield* repo.get("r-a");
       assert.strictEqual(a?.monthlyCapUsd, 2.5);
       assert.strictEqual(a?.secretHint, "abcd");
       assert.deepStrictEqual(
-        (yield* repo.listForProject("project-b")).map((r) => r.resolverId),
+        (yield* repo.list()).map((r) => r.resolverId),
         ["r-a", "r-b"],
       );
-
-      // Re-grant narrows the project index.
-      yield* repo.upsert(resolver("r-a", ["project-b"]), "2026-12-09T00:00:02.000Z");
-      assert.deepStrictEqual(yield* repo.listForProject("project-a"), []);
 
       assert.isTrue(yield* repo.softDelete("r-a", "2026-12-09T00:00:03.000Z"));
       assert.isFalse(yield* repo.softDelete("r-a", "2026-12-09T00:00:04.000Z"));
       assert.isNull(yield* repo.get("r-a"));
       assert.deepStrictEqual(
-        (yield* repo.listForProject("project-b")).map((r) => r.resolverId),
+        (yield* repo.list()).map((r) => r.resolverId),
         ["r-b"],
       );
 
-      yield* repo.upsert(resolver("r-a", ["project-b"]), "2026-12-09T00:00:05.000Z");
+      yield* repo.upsert(resolver("r-a"), "2026-12-09T00:00:05.000Z");
       const revived = yield* repo.get("r-a");
       assert.strictEqual(revived?.createdAt, "2026-12-09T00:00:00.000Z");
       assert.strictEqual(revived?.updatedAt, "2026-12-09T00:00:05.000Z");
@@ -84,14 +80,36 @@ layer("DecisionRepository", (it) => {
     Effect.gen(function* () {
       const repo = yield* DecisionRepository;
       const sql = yield* SqlClient.SqlClient;
-      yield* repo.upsert(resolver("r-bad", ["project-bad"]), "2026-12-09T00:00:00.000Z");
+      yield* repo.upsert(resolver("r-bad"), "2026-12-09T00:00:00.000Z");
       yield* sql`UPDATE decision_resolvers SET config_json = '{"kind":"rule"' WHERE resolver_id = 'r-bad'`;
       const broken = yield* Effect.flip(repo.get("r-bad"));
       assert.strictEqual(broken._tag, "DecisionRepositoryError");
 
       yield* sql`UPDATE decision_resolvers SET config_json = '{"kind":"jev"}' WHERE resolver_id = 'r-bad'`;
-      const mismatch = yield* Effect.flip(repo.listForProject("project-bad"));
+      const mismatch = yield* Effect.flip(repo.list());
       assert.strictEqual(mismatch._tag, "DecisionRepositoryError");
+      yield* repo.softDelete("r-bad", "2026-12-09T00:00:01.000Z");
+    }),
+  );
+
+  it.effect("still reads a resolver saved with a project list and clears it on save", () =>
+    Effect.gen(function* () {
+      const repo = yield* DecisionRepository;
+      const sql = yield* SqlClient.SqlClient;
+      yield* repo.upsert(resolver("r-legacy"), "2026-12-09T00:00:00.000Z");
+      yield* sql`UPDATE decision_resolvers SET grant_json = '{"projectIds":["project-a"],"roles":["worker"],"bots":"none"}' WHERE resolver_id = 'r-legacy'`;
+      yield* sql`INSERT INTO decision_resolver_projects (resolver_id, project_id) VALUES ('r-legacy', 'project-a')`;
+
+      const legacy = yield* repo.get("r-legacy");
+      assert.deepStrictEqual(legacy?.grant.roles, ["worker"]);
+      assert.isTrue((yield* repo.list()).some((r) => r.resolverId === "r-legacy"));
+
+      yield* repo.upsert(resolver("r-legacy"), "2026-12-09T00:00:01.000Z");
+      const rows = yield* sql<{ readonly n: number }>`
+        SELECT COUNT(*) AS n FROM decision_resolver_projects WHERE resolver_id = 'r-legacy'
+      `;
+      assert.strictEqual(rows[0]?.n, 0);
+      yield* repo.softDelete("r-legacy", "2026-12-09T00:00:02.000Z");
     }),
   );
 

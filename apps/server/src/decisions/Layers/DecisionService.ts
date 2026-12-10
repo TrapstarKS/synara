@@ -61,15 +61,11 @@ export const makeDecisionService = (probe: DecisionResolverProbe = defaultProbe)
       // The schema error names the failing field, not the value.
       decodeResolver(candidate).pipe(
         Effect.mapError(() => invalid("Resolver configuration is invalid.")),
-        // DEC-21: a bot card thread only for a project the resolver is granted to.
-        Effect.filterOrFail(
-          ({ config, grant }) =>
-            config.kind !== "human" ||
-            (config.botCardThreads ?? []).every((entry) =>
-              grant.projectIds.includes(entry.projectId),
-            ),
-          () => invalid("A bot card thread must belong to a granted project."),
-        ),
+        // A resolver serves every project; a legacy project list is dropped on save.
+        Effect.map(({ grant: { projectIds: _legacy, ...grant }, ...resolver }) => ({
+          ...resolver,
+          grant,
+        })),
       );
 
     const checkSecretShape = (kind: DecisionResolver["kind"], secret: string | undefined) => {
@@ -121,9 +117,8 @@ export const makeDecisionService = (probe: DecisionResolverProbe = defaultProbe)
           kind,
           config: input.config,
           grant: {
-            projectIds: input.grant.projectIds,
-            roles: input.grant.roles ?? ALL_ROLES,
-            bots: input.grant.bots ?? "none",
+            roles: input.grant?.roles ?? ALL_ROLES,
+            bots: input.grant?.bots ?? "none",
           },
           enabled: input.enabled ?? true,
           ...(input.monthlyCapUsd === undefined ? {} : { monthlyCapUsd: input.monthlyCapUsd }),
@@ -194,9 +189,10 @@ export const makeDecisionService = (probe: DecisionResolverProbe = defaultProbe)
         return outcome;
       });
 
+    // Every registered resolver serves every project; only role, bots and state narrow it.
     const resolversFor: DecisionServiceShape["resolversFor"] = (caller) =>
       repository
-        .listForProject(caller.projectId)
+        .list()
         .pipe(
           Effect.map((resolvers) =>
             resolvers.filter(

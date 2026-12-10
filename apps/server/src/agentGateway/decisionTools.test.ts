@@ -162,6 +162,12 @@ const register = (
     )).resolver;
   });
 
+// Resolvers serve every project, so each test starts from an empty registry.
+const clearResolvers = Effect.gen(function* () {
+  const service = yield* DecisionService;
+  for (const resolver of yield* service.list()) yield* service.remove(resolver.resolverId);
+}).pipe(Effect.orDie);
+
 const choiceArgs = {
   question: "Which map?",
   spec: {
@@ -176,6 +182,7 @@ const choiceArgs = {
 layer("decision tools", (it) => {
   it.effect("stay hidden and refuse without a resolver", () =>
     Effect.gen(function* () {
+      yield* clearResolvers;
       agentThread("t-empty", "p-empty", "solo");
       const tools = yield* makeTools();
       assert.deepStrictEqual(yield* listedIn(tools, "t-empty"), [false, false, false]);
@@ -186,6 +193,7 @@ layer("decision tools", (it) => {
 
   it.effect("give a worker not_granted when only the coordinator is granted", () =>
     Effect.gen(function* () {
+      yield* clearResolvers;
       agentThread("t-coord", "p-roles", "coordinator");
       agentThread("t-worker", "p-roles", "worker");
       yield* register("p-roles", { kind: "rule", seedMode: "random" }, undefined, ["coordinator"]);
@@ -199,6 +207,7 @@ layer("decision tools", (it) => {
 
   it.effect("return a typed Jev choice framed as untrusted data", () =>
     Effect.gen(function* () {
+      yield* clearResolvers;
       agentThread("t-jev", "p-jev", "solo");
       const jev = yield* register(
         "p-jev",
@@ -237,6 +246,7 @@ layer("decision tools", (it) => {
 
   it.effect("hand a human decision back as pending and surface its card once", () =>
     Effect.gen(function* () {
+      yield* clearResolvers;
       agentThread("t-human", "p-human", "solo");
       yield* register("p-human", { kind: "human" });
       const surfaced: DecisionRequestRecord[] = [];
@@ -254,6 +264,7 @@ layer("decision tools", (it) => {
 
   it.effect("report invalid input by field without deciding", () =>
     Effect.gen(function* () {
+      yield* clearResolvers;
       agentThread("t-bad", "p-bad", "solo");
       yield* register("p-bad", { kind: "rule", seedMode: "random" });
       const tools = yield* makeTools();
@@ -272,6 +283,7 @@ layer("decision tools", (it) => {
 
   it.effect("list resolvers without secrets or URLs and keep a remote caller read-only", () =>
     Effect.gen(function* () {
+      yield* clearResolvers;
       agentThread("t-list", "p-list", "solo");
       yield* register("p-list", { kind: "custom-http", url: HOOK_SECRET_URL });
       yield* register("p-list", { kind: "jev", via: "openrouter", model: "jev-1" }, JEV_KEY);

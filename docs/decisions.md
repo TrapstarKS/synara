@@ -40,9 +40,9 @@ fit is `invalid_answer`; Synara never makes up a value.
 ## Register a resolver
 
 Only the owner registers resolvers, in **Settings › Decisions**. Each resolver has a name,
-a type, its settings and a grant:
+a type, its settings and a grant. A registered resolver serves every project; resolvers
+saved with a project list by an older version ignore it:
 
-- **Projects**: at least one. Agents in these projects can use the resolver.
 - **Roles**: coordinators, workers and single threads. All three are on by default.
 - **Bound bots**: off by default. See [Bots](#bots).
 - **Monthly cap**: US$ per calendar month. It is required for a paid OpenAI resolver
@@ -56,11 +56,11 @@ secret. **Test** checks the key or endpoint.
 
 The grant is checked against the database on every call, so revoking it takes effect
 immediately (`not_granted`). The decision tools appear in threads started after a
-resolver is granted to their project.
+resolver is granted to their role.
 
 ## How agents ask
 
-Agents in a granted project see three tools:
+Agents in a granted role see three tools, in any project:
 
 | Tool                             | Purpose                                                                                                     |
 | -------------------------------- | ----------------------------------------------------------------------------------------------------------- |
@@ -189,11 +189,11 @@ A bot has no thread, so every call names a `projectId`. A call goes through when
    (otherwise `project_denied`);
 3. with bot identity on, the agent's binding in that project has the `decisions` grant on
    (otherwise `write_denied`). Without bot identity, the integration's capability is enough;
-4. a resolver in the project has **Bound bots** on (otherwise `not_granted`).
+4. a resolver has **Bound bots** on (otherwise `not_granted`).
 
 The request is audited with the calling agent's id. A bot has no thread of its own, so its
 human step needs a thread you pick: on a **Human** resolver with **Bound bots** on,
-**Card thread for bot decisions** names, per granted project, the thread where the card
+**Card thread for bot decisions** names, per project, the thread where the card
 appears. The card says which bot asked. Your answer settles the decision; nothing is queued
 to that thread's agent. Without a card thread for the project, or when that thread is
 archived or gone, the chain skips the human step and `onTimeout` settles the decision. The

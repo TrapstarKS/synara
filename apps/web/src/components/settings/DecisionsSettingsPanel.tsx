@@ -94,7 +94,6 @@ interface ResolverDraft {
   /** Human kind: project id → the thread that shows a bot decision's card (DEC-21). */
   botCardThreads: ReadonlyMap<string, string>;
   key: string;
-  projectIds: ReadonlySet<string>;
   roles: ReadonlySet<DecisionResolverRole>;
   bots: boolean;
   enabled: boolean;
@@ -122,7 +121,6 @@ function draftFor(resolver: DecisionResolverView | null): ResolverDraft {
     ),
     // Never rehydrated: the server keeps the key and returns only its last four characters.
     key: "",
-    projectIds: new Set(resolver?.grant.projectIds ?? []),
     roles: new Set(resolver?.grant.roles ?? ROLE_OPTIONS.map((option) => option.value)),
     bots: resolver?.grant.bots === "bound",
     enabled: resolver?.enabled ?? true,
@@ -163,13 +161,10 @@ export function buildDecisionResolverConfig(draft: ResolverDraft): DecisionResol
         ...(draft.seedMode === "fixed" ? { seed: draft.seed.trim() } : {}),
       };
     case "human": {
-      // Only granted projects keep a card thread; the server refuses any other.
-      const botCardThreads = [...draft.botCardThreads]
-        .filter(([projectId]) => draft.projectIds.has(projectId))
-        .map(([projectId, threadId]) => ({
-          projectId: ProjectId.makeUnsafe(projectId),
-          threadId: ThreadId.makeUnsafe(threadId),
-        }));
+      const botCardThreads = [...draft.botCardThreads].map(([projectId, threadId]) => ({
+        projectId: ProjectId.makeUnsafe(projectId),
+        threadId: ThreadId.makeUnsafe(threadId),
+      }));
       return {
         kind: "human",
         ...(draft.forwardAgentesChat ? { forward: "agentes-chat" as const } : {}),
@@ -264,7 +259,6 @@ function ResolverForm(props: {
     draft.name.trim().length > 0 &&
     config !== null &&
     keyValid &&
-    draft.projectIds.size > 0 &&
     draft.roles.size > 0 &&
     (draft.monthlyCap.trim() === "" || cap !== null) &&
     !saveMutation.isPending;
@@ -272,7 +266,6 @@ function ResolverForm(props: {
   const save = () => {
     if (!canSave || config === null) return;
     const grant = {
-      projectIds: [...draft.projectIds].map((id) => ProjectId.makeUnsafe(id)),
       roles: [...draft.roles],
       bots: draft.bots ? ("bound" as const) : ("none" as const),
     };
@@ -506,26 +499,6 @@ function ResolverForm(props: {
         />
       ) : null}
       <SettingsRow
-        title="settings:decisions_projects"
-        description="settings:decisions_projectsDescription"
-      >
-        <div className="mt-3 grid gap-2 sm:grid-cols-2">
-          {props.projects.map((project) => (
-            <CheckboxTile
-              key={project.id}
-              label={project.title}
-              checked={draft.projectIds.has(project.id)}
-              onToggle={() => update({ projectIds: toggled(draft.projectIds, project.id) })}
-            />
-          ))}
-          {props.projects.length === 0 ? (
-            <span className="text-ui leading-snug text-muted-foreground">
-              {t("settings:noProjectsAreAvailable")}
-            </span>
-          ) : null}
-        </div>
-      </SettingsRow>
-      <SettingsRow
         title="settings:decisions_roles"
         description="settings:decisions_rolesDescription"
       >
@@ -557,44 +530,42 @@ function ResolverForm(props: {
           description="settings:decisions_botCardThreadDescription"
         >
           <div className="mt-3 grid gap-2">
-            {props.projects
-              .filter((project) => draft.projectIds.has(project.id))
-              .map((project) => {
-                const threads = props.threadsByProject.get(project.id) ?? [];
-                const selected = draft.botCardThreads.get(project.id) ?? NO_CARD_THREAD;
-                const selectedTitle =
-                  threads.find((thread) => thread.id === selected)?.title ??
-                  t("settings:decisions_botCardThreadNone");
-                return (
-                  <div
-                    key={project.id}
-                    className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between"
+            {props.projects.map((project) => {
+              const threads = props.threadsByProject.get(project.id) ?? [];
+              const selected = draft.botCardThreads.get(project.id) ?? NO_CARD_THREAD;
+              const selectedTitle =
+                threads.find((thread) => thread.id === selected)?.title ??
+                t("settings:decisions_botCardThreadNone");
+              return (
+                <div
+                  key={project.id}
+                  className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between"
+                >
+                  <span className="min-w-0 truncate text-ui leading-snug">{project.title}</span>
+                  <SettingsSelectControl
+                    value={selected}
+                    ariaLabel={`${t("settings:decisions_botCardThread")}: ${project.title}`}
+                    triggerClassName="w-full sm:w-64"
+                    valueContent={selectedTitle}
+                    onValueChange={(threadId) => {
+                      const next = new Map(draft.botCardThreads);
+                      if (threadId === NO_CARD_THREAD) next.delete(project.id);
+                      else next.set(project.id, threadId);
+                      update({ botCardThreads: next });
+                    }}
                   >
-                    <span className="min-w-0 truncate text-ui leading-snug">{project.title}</span>
-                    <SettingsSelectControl
-                      value={selected}
-                      ariaLabel={`${t("settings:decisions_botCardThread")}: ${project.title}`}
-                      triggerClassName="w-full sm:w-64"
-                      valueContent={selectedTitle}
-                      onValueChange={(threadId) => {
-                        const next = new Map(draft.botCardThreads);
-                        if (threadId === NO_CARD_THREAD) next.delete(project.id);
-                        else next.set(project.id, threadId);
-                        update({ botCardThreads: next });
-                      }}
-                    >
-                      <SelectItem hideIndicator value={NO_CARD_THREAD}>
-                        {t("settings:decisions_botCardThreadNone")}
+                    <SelectItem hideIndicator value={NO_CARD_THREAD}>
+                      {t("settings:decisions_botCardThreadNone")}
+                    </SelectItem>
+                    {threads.map((thread) => (
+                      <SelectItem hideIndicator key={thread.id} value={thread.id}>
+                        {thread.title}
                       </SelectItem>
-                      {threads.map((thread) => (
-                        <SelectItem hideIndicator key={thread.id} value={thread.id}>
-                          {thread.title}
-                        </SelectItem>
-                      ))}
-                    </SettingsSelectControl>
-                  </div>
-                );
-              })}
+                    ))}
+                  </SettingsSelectControl>
+                </div>
+              );
+            })}
           </div>
         </SettingsRow>
       ) : null}
@@ -648,7 +619,6 @@ function ResolverForm(props: {
 function ResolverRow(props: {
   resolver: DecisionResolverView;
   usage: DecisionResolverMonthUsage | undefined;
-  projectTitles: ReadonlyMap<string, string>;
   onEdit: () => void;
 }) {
   const { t, formatLocale } = useTranslation();
@@ -658,9 +628,6 @@ function ResolverRow(props: {
   const { resolver } = props;
   const spend = formatUsd(props.usage?.costNanoUsd ?? 0, formatLocale);
   const count = props.usage?.count ?? 0;
-  const projects = resolver.grant.projectIds
-    .map((id) => props.projectTitles.get(id) ?? id)
-    .join(", ");
 
   const test = () =>
     checkMutation.mutate(
@@ -714,7 +681,6 @@ function ResolverRow(props: {
               {resolver.enabled ? null : ` · ${t("settings:decisions_disabled")}`}
             </span>
           </div>
-          <div>{t("settings:decisions_projectsList", { list: projects })}</div>
           {resolver.secretHint ? (
             <div>{t("settings:decisions_keyHint", { hint: resolver.secretHint })}</div>
           ) : null}
@@ -776,7 +742,6 @@ export function DecisionsSettingsPanel(props: { active: boolean }) {
     id: String(project.id),
     title: project.title,
   }));
-  const projectTitles = new Map(projects.map((project) => [project.id, project.title]));
   const threadsByProject = new Map<string, Array<{ id: string; title: string }>>();
   for (const thread of projectsQuery.data?.threads ?? []) {
     if ((thread.archivedAt ?? null) !== null) continue;
@@ -834,7 +799,6 @@ export function DecisionsSettingsPanel(props: { active: boolean }) {
               key={resolver.resolverId}
               resolver={resolver}
               usage={usage.get(resolver.resolverId)}
-              projectTitles={projectTitles}
               onEdit={() => setEditingId(resolver.resolverId)}
             />
           ))

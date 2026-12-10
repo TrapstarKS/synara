@@ -145,14 +145,10 @@ export interface DecisionRepositoryShape {
     ReadonlyArray<DecisionResolverRecord>,
     DecisionRepositoryError
   >;
-  /** Non-deleted resolvers granted to the project, enabled or not. */
-  readonly listForProject: (
-    projectId: string,
-  ) => Effect.Effect<ReadonlyArray<DecisionResolverRecord>, DecisionRepositoryError>;
   readonly get: (
     resolverId: string,
   ) => Effect.Effect<DecisionResolverRecord | null, DecisionRepositoryError>;
-  /** Inserts or replaces a resolver and its project grant. Revives a soft-deleted id. */
+  /** Inserts or replaces a resolver. Revives a soft-deleted id. */
   readonly upsert: (
     resolver: DecisionResolver,
     now: string,

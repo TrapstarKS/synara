@@ -70,7 +70,6 @@ function fakeSave(input: DecisionsSaveResolverInput): DecisionsSaveResolverResul
     kind: config.kind,
     config,
     grant: {
-      projectIds: input.grant?.projectIds ?? existing!.grant.projectIds,
       roles: input.grant?.roles ?? existing?.grant.roles ?? ["coordinator", "worker", "solo"],
       bots: input.grant?.bots ?? existing?.grant.bots ?? "none",
     },
@@ -147,7 +146,8 @@ describe("DecisionsSettingsPanel", () => {
     await page.getByRole("textbox", { name: "Name" }).fill("Jev judge");
     await page.getByRole("textbox", { name: "Model" }).fill("jev-latest");
     await page.getByLabelText("API key").fill(FAKE_KEY);
-    await page.getByRole("checkbox", { name: "Alpha" }).click();
+    // No project picker: a resolver serves every project.
+    await expect.element(page.getByRole("checkbox", { name: "Alpha" })).not.toBeInTheDocument();
     await page.getByRole("textbox", { name: "Monthly cap" }).fill("5");
     await expect.element(save).toBeEnabled();
     await save.click();
@@ -157,7 +157,6 @@ describe("DecisionsSettingsPanel", () => {
       name: "Jev judge",
       config: { kind: "jev", via: "typesafe", model: "jev-latest" },
       grant: {
-        projectIds: ["project-a"],
         roles: ["coordinator", "worker", "solo"],
         bots: "none",
       },
@@ -168,7 +167,7 @@ describe("DecisionsSettingsPanel", () => {
 
     const row = page.getByTestId("decision-resolver-r-1");
     await expect.element(row).toHaveTextContent("Not tested");
-    await expect.element(row).toHaveTextContent("Projects: Alpha");
+    await expect.element(row).not.toHaveTextContent("Projects");
     await expect.element(row).toHaveTextContent("Key ••••9Qz4");
     await expect.element(row).toHaveTextContent("0 decisions");
     expect(screen.container.textContent).not.toContain(FAKE_KEY);
@@ -197,7 +196,6 @@ describe("DecisionsSettingsPanel", () => {
     fakeSave({
       name: "OpenAI judge",
       config: { kind: "openai", model: "gpt-x", pricePerMInput: 1, pricePerMOutput: 2 },
-      grant: { projectIds: ["project-b" as never] },
       secret: FAKE_KEY,
     });
     fixture.monthUsage = [{ resolverId: "r-1" as never, costNanoUsd: 1_250_000_000, count: 3 }];
@@ -222,7 +220,6 @@ describe("DecisionsSettingsPanel", () => {
     await page
       .getByRole("textbox", { name: "Endpoint URL" })
       .fill("https://hooks.example.test/decide");
-    await page.getByRole("checkbox", { name: "Beta app" }).click();
     await page.getByRole("button", { name: "Save resolver" }).click();
 
     await expect
@@ -239,13 +236,16 @@ describe("DecisionsSettingsPanel", () => {
     await page.getByRole("textbox", { name: "Name" }).fill("Owner");
     await page.getByRole("combobox", { name: "Type" }).click();
     await page.getByRole("option", { name: "Human" }).click();
-    await page.getByRole("checkbox", { name: "Alpha" }).click();
     await page.getByRole("switch", { name: "Bound bots" }).click();
     await page.getByRole("combobox", { name: "Card thread for bot decisions: Alpha" }).click();
     // Archived threads and other projects' threads are not offered.
     await expect.element(page.getByRole("option", { name: "Old desk" })).not.toBeInTheDocument();
     await expect.element(page.getByRole("option", { name: "Beta chat" })).not.toBeInTheDocument();
     await page.getByRole("option", { name: "Release desk" }).click();
+    // Every project offers a card thread.
+    await expect
+      .element(page.getByRole("combobox", { name: "Card thread for bot decisions: Beta app" }))
+      .toBeVisible();
     await page.getByRole("button", { name: "Save resolver" }).click();
 
     await expect.poll(() => fixture.saveResolver.mock.calls.length).toBe(1);

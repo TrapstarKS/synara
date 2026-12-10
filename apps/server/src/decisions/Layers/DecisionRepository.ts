@@ -201,18 +201,6 @@ export const makeDecisionRepository = Effect.gen(function* () {
       Effect.flatMap((rows) => Effect.forEach(rows, toResolverRecord)),
     );
 
-  const listForProject: DecisionRepositoryShape["listForProject"] = (projectId) =>
-    sql<ResolverRow>`
-      SELECT ${resolverColumns}
-      FROM decision_resolvers r
-      JOIN decision_resolver_projects p ON p.resolver_id = r.resolver_id
-      WHERE p.project_id = ${projectId} AND r.deleted_at IS NULL
-      ORDER BY r.created_at ASC, r.resolver_id ASC
-    `.pipe(
-      Effect.mapError(repositoryError("listForProject")),
-      Effect.flatMap((rows) => Effect.forEach(rows, toResolverRecord)),
-    );
-
   const get: DecisionRepositoryShape["get"] = (resolverId) =>
     sql<ResolverRow>`
       SELECT ${resolverColumns}
@@ -255,17 +243,10 @@ export const makeDecisionRepository = Effect.gen(function* () {
             updated_at = excluded.updated_at,
             deleted_at = NULL
         `;
+        // A resolver serves every project; clear its legacy project rows (migration 160).
         yield* sql`
           DELETE FROM decision_resolver_projects WHERE resolver_id = ${resolver.resolverId}
         `;
-        yield* Effect.forEach(
-          resolver.grant.projectIds,
-          (projectId) => sql`
-            INSERT INTO decision_resolver_projects (resolver_id, project_id)
-            VALUES (${resolver.resolverId}, ${projectId})
-          `,
-          { discard: true },
-        );
       }).pipe(sql.withTransaction, Effect.mapError(repositoryError("upsert")));
     });
 
@@ -487,7 +468,6 @@ export const makeDecisionRepository = Effect.gen(function* () {
 
   return {
     list,
-    listForProject,
     get,
     upsert,
     softDelete,

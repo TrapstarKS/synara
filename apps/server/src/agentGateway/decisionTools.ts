@@ -232,7 +232,7 @@ export function makeDecisionTools(deps: DecisionToolDependencies): readonly Tool
         : { kind: "bot", projectId: requester.projectId },
     );
 
-  /** Listed only when the caller's project grants it at least one resolver. */
+  /** Listed when at least one resolver, in any project, is open to the caller (role or bots). */
   const listedForEffect: ToolEntry["listedForEffect"] = (thread) =>
     deps.requesterFor(thread.id).pipe(
       Effect.flatMap((requester) =>

@@ -431,12 +431,14 @@ export const decisionBotCardThreadOf = (
 export const DecisionResolverRole = Schema.Literals(["coordinator", "worker", "solo"]);
 export type DecisionResolverRole = typeof DecisionResolverRole.Type;
 
+// A resolver serves every project. `projectIds` is a legacy field: rows and clients from
+// before that change may still carry it, and the server ignores it.
+const LegacyDecisionResolverProjectIds = Schema.optional(
+  Schema.Array(ProjectId).check(Schema.isMaxLength(200), Schema.makeFilter(unique)),
+);
+
 export const DecisionResolverGrant = Schema.Struct({
-  projectIds: Schema.Array(ProjectId).check(
-    Schema.isMinLength(1),
-    Schema.isMaxLength(200),
-    Schema.makeFilter(unique),
-  ),
+  projectIds: LegacyDecisionResolverProjectIds,
   roles: Schema.Array(DecisionResolverRole).check(Schema.isMinLength(1), Schema.makeFilter(unique)),
   bots: Schema.Literals(["none", "bound"]),
 }).annotate(closed);
@@ -582,10 +584,10 @@ export const DecisionsSaveResolverInput = Schema.Struct({
   resolverId: Schema.optional(DecisionResolverId),
   name: Schema.optional(boundedTrimmedNonEmptyString(80)),
   config: Schema.optional(DecisionResolverConfig),
-  // On create, absent roles and bots default to every agent role and no bots.
+  // On create, an absent grant, roles or bots default to every agent role and no bots.
   grant: Schema.optional(
     Schema.Struct({
-      projectIds: DecisionResolverGrant.fields.projectIds,
+      projectIds: LegacyDecisionResolverProjectIds,
       roles: Schema.optional(DecisionResolverGrant.fields.roles),
       bots: Schema.optional(DecisionResolverGrant.fields.bots),
     }).annotate(closed),

@@ -264,7 +264,7 @@ export const makeDecisionResolverProbe =
       try: (signal) =>
         adapter({
           decisionId: `check-${randomUUID()}`,
-          projectId: resolver.grant.projectIds[0] ?? "check",
+          projectId: "check",
           resolver,
           secret,
           question: "Connectivity check from Synara. Answer true.",
@@ -439,12 +439,10 @@ export const makeDecisionResolution = (options: DecisionResolutionOptions = {}) 
           )
           .pipe(Effect.mapError(unavailable));
         if (granted.length === 0) {
-          const inProject = yield* repository
-            .listForProject(projectId)
-            .pipe(Effect.mapError(unavailable));
-          return yield* inProject.some(({ enabled, state }) => enabled && state !== "invalid")
-            ? refuse("not_granted", "No decision resolver in this project is granted to you.")
-            : refuse("no_resolver", "No decision resolver is registered for this project.");
+          const registered = yield* repository.list().pipe(Effect.mapError(unavailable));
+          return yield* registered.some(({ enabled, state }) => enabled && state !== "invalid")
+            ? refuse("not_granted", "No decision resolver is granted to you.")
+            : refuse("no_resolver", "No decision resolver is registered.");
         }
 
         // 3. Resolver choice. `auto` prefers the first API resolver (registration

@@ -48,7 +48,6 @@ layer("DecisionService", (it) => {
         {
           name: "Jev",
           config: { kind: "jev", via: "typesafe", model: "jev-latest" },
-          grant: { projectIds },
         },
         FAKE_KEY,
       );
@@ -112,13 +111,13 @@ layer("DecisionService", (it) => {
     }),
   );
 
-  it.effect("grants by project, role, bots and enabled; a refused key is never active", () =>
+  it.effect("grants every project by role, bots and enabled; a refused key is never active", () =>
     Effect.gen(function* () {
       const service = yield* DecisionService;
       const { resolver: coordinatorOnly } = yield* service.register({
         name: "Rule",
         config: { kind: "rule", seedMode: "fixed", seed: "s" },
-        grant: { projectIds, roles: ["coordinator"] },
+        grant: { roles: ["coordinator"] },
       });
       const ids = (caller: Parameters<typeof service.resolversFor>[0]) =>
         service.resolversFor(caller).pipe(Effect.map((list) => list.map((r) => r.resolverId)));
@@ -131,16 +130,17 @@ layer("DecisionService", (it) => {
         yield* ids({ kind: "agent", projectId: "project-a", role: "coordinator" }),
         [coordinatorOnly.resolverId],
       );
+      // Any project, including one nobody named when registering it.
       assert.deepStrictEqual(
         yield* ids({ kind: "agent", projectId: "project-b", role: "coordinator" }),
-        [],
+        [coordinatorOnly.resolverId],
       );
       assert.deepStrictEqual(yield* ids({ kind: "bot", projectId: "project-a" }), []);
 
       yield* service.update(coordinatorOnly.resolverId, {
-        grant: { projectIds, roles: ["coordinator"], bots: "bound" },
+        grant: { roles: ["coordinator"], bots: "bound" },
       });
-      assert.deepStrictEqual(yield* ids({ kind: "bot", projectId: "project-a" }), [
+      assert.deepStrictEqual(yield* ids({ kind: "bot", projectId: "project-z" }), [
         coordinatorOnly.resolverId,
       ]);
 
@@ -155,7 +155,7 @@ layer("DecisionService", (it) => {
         {
           name: "Jev",
           config: { kind: "jev", via: "openrouter", model: "jev" },
-          grant: { projectIds },
+          grant: {},
         },
         FAKE_KEY,
       );
@@ -185,7 +185,7 @@ layer("DecisionService", (it) => {
     }),
   );
 
-  it.effect("keeps a bot card thread to a granted project (DEC-21)", () =>
+  it.effect("keeps a bot card thread in any project (DEC-21)", () =>
     Effect.gen(function* () {
       const service = yield* DecisionService;
       const card = (projectId: string) => ({
@@ -195,13 +195,33 @@ layer("DecisionService", (it) => {
       const { resolver } = yield* service.register({
         name: "Owner",
         config: card("project-a"),
-        grant: { projectIds, bots: "bound" },
+        grant: { bots: "bound" },
       });
       assert.deepStrictEqual(resolver.config, card("project-a"));
-      const outside = yield* service
-        .update(resolver.resolverId, { config: card("project-b") })
-        .pipe(Effect.flip);
-      assert.strictEqual(outside._tag, "DecisionServiceError");
+      const moved = yield* service.update(resolver.resolverId, { config: card("project-b") });
+      assert.deepStrictEqual(moved.config, card("project-b"));
+      yield* service.remove(resolver.resolverId);
+    }),
+  );
+
+  it.effect("drops a legacy project list on save and serves every project", () =>
+    Effect.gen(function* () {
+      const service = yield* DecisionService;
+      const { resolver } = yield* service.register({
+        name: "Legacy",
+        config: { kind: "rule", seedMode: "random" },
+        grant: { projectIds },
+      });
+      assert.notProperty(resolver.grant, "projectIds");
+      const ids = yield* service.resolversFor({
+        kind: "agent",
+        projectId: "project-other",
+        role: "worker",
+      });
+      assert.deepStrictEqual(
+        ids.map((r) => r.resolverId),
+        [resolver.resolverId],
+      );
       yield* service.remove(resolver.resolverId);
     }),
   );

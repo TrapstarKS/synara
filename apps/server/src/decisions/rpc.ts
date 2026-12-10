@@ -153,10 +153,10 @@ export function makeDecisionRpcHandlers({
     Effect.gen(function* () {
       const { resolverId, name, config, grant, enabled, monthlyCapUsd, secret } = input;
       if (resolverId === undefined) {
-        if (name === undefined || config === undefined || grant === undefined) {
+        if (name === undefined || config === undefined) {
           return yield* rpcError(
             "invalid_input",
-            "A new resolver needs a name, a configuration and a project grant.",
+            "A new resolver needs a name and a configuration.",
           );
         }
         const created = yield* service.register(
@@ -164,9 +164,8 @@ export function makeDecisionRpcHandlers({
             name,
             config,
             grant: {
-              projectIds: grant.projectIds,
-              ...(grant.roles === undefined ? {} : { roles: grant.roles }),
-              ...(grant.bots === undefined ? {} : { bots: grant.bots }),
+              ...(grant?.roles === undefined ? {} : { roles: grant.roles }),
+              ...(grant?.bots === undefined ? {} : { bots: grant.bots }),
             },
             ...(enabled === undefined ? {} : { enabled }),
             ...(monthlyCapUsd === undefined || monthlyCapUsd === null ? {} : { monthlyCapUsd }),
@@ -187,7 +186,6 @@ export function makeDecisionRpcHandlers({
             ? {}
             : {
                 grant: {
-                  projectIds: grant.projectIds,
                   roles: grant.roles ?? current.grant.roles,
                   bots: grant.bots ?? current.grant.bots,
                 },

@@ -154,6 +154,12 @@ const register = (
     return resolver;
   });
 
+// Resolvers serve every project, so each test starts from an empty registry.
+const clearResolvers = Effect.gen(function* () {
+  const service = yield* DecisionService;
+  for (const resolver of yield* service.list()) yield* service.remove(resolver.resolverId);
+}).pipe(Effect.orDie);
+
 const byId = (left: readonly string[], right: readonly string[]) =>
   left[0]!.localeCompare(right[0]!);
 
@@ -167,6 +173,7 @@ const openAiAnswer = (value: unknown) =>
 layer("DecisionResolution", (it) => {
   it.effect("falls back from a Jev outage to OpenAI and records both attempts", () =>
     Effect.gen(function* () {
+      yield* clearResolvers;
       const jev = yield* register("p-chain", "Jev", jevConfig, JEV_KEY);
       const openai = yield* register("p-chain", "OpenAI", openAiConfig, OPENAI_KEY, {
         monthlyCapUsd: 5,
@@ -196,6 +203,7 @@ layer("DecisionResolution", (it) => {
 
   it.effect("hands the decision to a person when both API resolvers fail", () =>
     Effect.gen(function* () {
+      yield* clearResolvers;
       yield* register("p-human", "Jev", jevConfig, JEV_KEY);
       yield* register("p-human", "OpenAI", openAiConfig, OPENAI_KEY, { monthlyCapUsd: 5 });
       const human = yield* register("p-human", "Me", { kind: "human" });
@@ -217,6 +225,7 @@ layer("DecisionResolution", (it) => {
 
   it.effect("shows a bot's decision on the owner's card thread for the project (DEC-21)", () =>
     Effect.gen(function* () {
+      yield* clearResolvers;
       const service = yield* DecisionService;
       const projectId = "p-bot-card" as ProjectId;
       const { resolver: human } = yield* service.register({
@@ -258,6 +267,7 @@ layer("DecisionResolution", (it) => {
 
   it.effect("returns the agent's recommendation as provisional without a human", () =>
     Effect.gen(function* () {
+      yield* clearResolvers;
       const jev = yield* register("p-prov", "Jev", jevConfig, JEV_KEY);
       yield* register("p-prov", "Me", { kind: "human" });
       const engine = yield* DecisionResolution;
@@ -278,6 +288,7 @@ layer("DecisionResolution", (it) => {
 
   it.effect("fails without a recommendation and never invents a value", () =>
     Effect.gen(function* () {
+      yield* clearResolvers;
       yield* register("p-fail", "Jev", jevConfig, JEV_KEY);
       const engine = yield* DecisionResolution;
       const decided = yield* engine.decide(agent("p-fail"), {
@@ -293,6 +304,7 @@ layer("DecisionResolution", (it) => {
 
   it.effect("reports a missing key clearly and skips the resolver without a fetch", () =>
     Effect.gen(function* () {
+      yield* clearResolvers;
       const jev = yield* register("p-nokey", "Jev", jevConfig, JEV_KEY);
       store.delete(decisionSecretName(jev.resolverId));
       const engine = yield* DecisionResolution;
@@ -311,6 +323,7 @@ layer("DecisionResolution", (it) => {
 
   it.effect("blocks a capped resolver before the fetch", () =>
     Effect.gen(function* () {
+      yield* clearResolvers;
       yield* register("p-cap", "OpenAI", openAiConfig, OPENAI_KEY, { monthlyCapUsd: 0 });
       const engine = yield* DecisionResolution;
       const decided = yield* engine.decide(agent("p-cap"), choice);
@@ -321,6 +334,7 @@ layer("DecisionResolution", (it) => {
 
   it.effect("escalates below minConfidence", () =>
     Effect.gen(function* () {
+      yield* clearResolvers;
       const rule = yield* register("p-conf", "Dice", {
         kind: "rule",
         seedMode: "fixed",
@@ -347,6 +361,7 @@ layer("DecisionResolution", (it) => {
 
   it.effect("returns the earlier request for the same idempotency key", () =>
     Effect.gen(function* () {
+      yield* clearResolvers;
       yield* register("p-idem", "Dice", { kind: "rule", seedMode: "random" });
       const engine = yield* DecisionResolution;
       const first = yield* engine.decide(agent("p-idem"), { ...choice, idempotencyKey: "k1" });
@@ -359,6 +374,7 @@ layer("DecisionResolution", (it) => {
 
   it.effect("refuses without a resolver and without a grant for the role", () =>
     Effect.gen(function* () {
+      yield* clearResolvers;
       const engine = yield* DecisionResolution;
       const none = yield* Effect.flip(engine.decide(agent("p-none"), choice));
       assert.strictEqual(none.code, "no_resolver");
@@ -373,6 +389,7 @@ layer("DecisionResolution", (it) => {
 
   it.effect("redacts key shapes from what it sends", () =>
     Effect.gen(function* () {
+      yield* clearResolvers;
       yield* register("p-redact", "Jev", jevConfig, JEV_KEY);
       const engine = yield* DecisionResolution;
       yield* engine.decide(agent("p-redact"), {
@@ -388,6 +405,7 @@ layer("DecisionResolution", (it) => {
 
   it.effect("aborts the in-flight fetch when the caller is interrupted", () =>
     Effect.gen(function* () {
+      yield* clearResolvers;
       yield* register("p-cancel", "Jev", jevConfig, JEV_KEY);
       let aborted = false;
       let started!: () => void;
@@ -420,6 +438,7 @@ layer("DecisionResolution", (it) => {
   // Ported from the parallel DEC-13 (synara/db85f93d@0355ec07d).
   it.effect("auto skips resolvers that cannot answer the type; an explicit one is refused", () =>
     Effect.gen(function* () {
+      yield* clearResolvers;
       const rule = yield* register("p-type", "Rule", {
         kind: "rule",
         seedMode: "fixed",
@@ -453,6 +472,7 @@ layer("DecisionResolution", (it) => {
 
   it.effect("an explicit human resolver creates the pending card directly", () =>
     Effect.gen(function* () {
+      yield* clearResolvers;
       yield* register("p-direct", "Jev", jevConfig, JEV_KEY);
       const human = yield* register("p-direct", "Owner", { kind: "human" });
       const engine = yield* DecisionResolution;
@@ -481,6 +501,7 @@ layer("DecisionResolution", (it) => {
 fakeLayer("DecisionResolution post-validation and deadline", (it) => {
   it.effect("escalates an answer outside the spec to the next resolver", () =>
     Effect.gen(function* () {
+      yield* clearResolvers;
       const jev = yield* register("p-spec", "Jev", jevConfig, JEV_KEY);
       yield* register("p-spec", "OpenAI", openAiConfig, OPENAI_KEY, { monthlyCapUsd: 5 });
       // An option id outside the spec is untrusted output: invalid_answer, next resolver.
@@ -501,6 +522,7 @@ fakeLayer("DecisionResolution post-validation and deadline", (it) => {
 
   it.effect("enforces the request deadline even when an adapter ignores it", () =>
     Effect.gen(function* () {
+      yield* clearResolvers;
       yield* register("p-deadline", "Jev", jevConfig, JEV_KEY);
       let started!: () => void;
       const running = new Promise<void>((resolve) => (started = resolve));

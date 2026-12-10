@@ -256,10 +256,7 @@ export function makeExternalDecisionTools(
           const { service, projectId } = yield* admit(args, context);
           const resolvers = yield* service.resolversFor({ kind: "bot", projectId });
           if (resolvers.length === 0) {
-            return yield* refuse(
-              "not_granted",
-              "No decision resolver in this project is open to bots.",
-            );
+            return yield* refuse("not_granted", "No decision resolver is open to bots.");
           }
           return describeDecisionResolvers(resolvers);
         }),

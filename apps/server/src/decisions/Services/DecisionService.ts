@@ -26,8 +26,8 @@ export type DecisionServiceFailure =
 export interface RegisterDecisionResolverInput {
   readonly name: string;
   readonly config: DecisionResolverConfig;
-  // Defaults (D-143): every agent role, no bots.
-  readonly grant: Pick<DecisionResolverGrant, "projectIds"> & Partial<DecisionResolverGrant>;
+  // Defaults (D-143): every agent role, no bots. A resolver serves every project.
+  readonly grant?: Partial<DecisionResolverGrant>;
   readonly enabled?: boolean;
   readonly monthlyCapUsd?: number;
 }

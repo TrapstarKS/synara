@@ -5,6 +5,7 @@ import {
   DecisionAuditRecord,
   DecisionRequestInput,
   DecisionResolver,
+  DecisionsSaveResolverInput,
   DecisionResolverConfig,
   DecisionResult,
   DecisionSpec,
@@ -189,6 +190,19 @@ describe("decision contracts", () => {
     rejects(DecisionResolver, { ...resolver, config: { ...resolver.config, apiKey: "sk-fake" } });
     rejects(DecisionResolver, { ...resolver, secretHint: "sk-or-fake-full-key" });
     rejects(DecisionResolver, { ...resolver, kind: "openai" });
+  });
+
+  it("serves every project: the grant needs no projects and still reads a legacy list", () => {
+    const { projectIds: _legacy, ...grant } = resolver.grant;
+    accepts(DecisionResolver, { ...resolver, grant });
+    accepts(DecisionResolver, resolver);
+    accepts(DecisionResolver, { ...resolver, grant: { ...grant, projectIds: [] } });
+    accepts(DecisionsSaveResolverInput, {
+      name: "Rule",
+      config: { kind: "rule", seedMode: "random" },
+    });
+    accepts(DecisionsSaveResolverInput, { grant: { roles: ["worker"] } });
+    accepts(DecisionsSaveResolverInput, { grant: { projectIds: ["project-1"] } });
   });
 
   it("restricts resolver endpoints", () => {
