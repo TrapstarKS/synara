@@ -460,6 +460,7 @@ ws-rpc-contracts	apps/server/src/wsRpc.auth.test.ts
 ws-rpc-contracts	apps/server/src/wsRpc.connectionLifecycle.test.ts
 ws-rpc-contracts	apps/server/src/wsRpc.errors.test.ts
 ws-rpc-contracts	apps/server/src/wsRpc.externalCliSessions.test.ts
+ws-rpc-contracts	apps/server/src/wsRpc.mates.test.ts
 ws-rpc-contracts	apps/server/src/wsStreamingLoad.test.ts
 ws-rpc-contracts	apps/web/src/wsNativeApi.test.ts
 ws-rpc-contracts	apps/web/src/wsReadOnlyMethods.test.ts

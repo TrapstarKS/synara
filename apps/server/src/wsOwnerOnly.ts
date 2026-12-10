@@ -54,6 +54,16 @@ export const requireOwnerRole: Effect.Effect<void, WsRpcError> = Effect.gen(func
 });
 
 /**
+ * Mates card answers that change owner state (BOTN-S06): `create:*` makes mates
+ * (scope, instructions and engine come from the card draft) and `init` runs
+ * `git init` plus a commit in a folder on this machine. Other answers (dismiss,
+ * start/cancel of a delegation the owner already scoped) stay open.
+ */
+export function isOwnerOnlyMatesCardOption(optionId: string): boolean {
+  return optionId === "init" || optionId.startsWith("create:");
+}
+
+/**
  * Provider updates run package-manager commands on this machine, so only the
  * owner may start one, or a `peer` that admission just found holding a live
  * maintenance grant (UPD-04). The denial uses the RPC's own typed error.

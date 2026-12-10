@@ -21,6 +21,23 @@ import { assertPreUpdateBackupSpace, createPreUpdateBackup } from "./persistence
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import {
   RemoteAgentResult,
+  type MatesAddRuleInput,
+  type MatesApplyLocalInput,
+  type MatesCancelDelegationInput,
+  type MatesCardActionInput,
+  type MatesCreateInput,
+  type MatesEnsureMainInput,
+  type MatesMarkReadInput,
+  type MatesMergeInput,
+  type MatesMergeProofInput,
+  type MatesReactInput,
+  type MatesRemoveInput,
+  type MatesRemoveRuleInput,
+  type MatesStopAllInput,
+  type MatesSuggestInput,
+  type MatesUpdateBranchInput,
+  type MatesUpdateInput,
+  type MatesUpdateSettingsInput,
   type ProjectAgentListProposalsInput,
   type ProjectAgentResolveProposalInput,
 } from "@synara/contracts";
@@ -386,11 +403,13 @@ import {
 import { HostConnectionRegistryService } from "./hostConnections/registry";
 import { makeHostConnectionsPort } from "./hostConnections/port";
 import {
+  isOwnerOnlyMatesCardOption,
   isOwnerRole,
   importExternalCliSession,
   listExternalCliSessions,
   projectProviderStatusesForWsSession,
   requireOwnerForProviderUpdate,
+  requireOwnerRole,
   streamExternalCliSessions,
   type ExternalCliSessionsDeps,
 } from "./wsOwnerOnly";
@@ -493,6 +512,77 @@ export function listHubProposalsAsOwner(
     Effect.andThen(() => service.listHubProposals(input, { kind: "user" })),
     Effect.mapError((cause) => toWsRpcError(cause, "Failed to list hub proposals")),
   );
+}
+
+/**
+ * Mates RPCs other than the event stream (BOTN-S06). Anything that changes what the mates are
+ * or may do on this machine is owner-only: settings (which hold "control without asking"),
+ * creating and editing mates, removing one, merging, updating a task branch, applying a task to
+ * the local checkout, adding an approval rule, and card answers that create mates or run
+ * `git init`. A paired `client` or `peer` session may still read, chat and stop: stopping,
+ * reactions, read marks, cancelling a delegation and removing a rule only take power away.
+ * `ensureMain` stays open because the Mates screen calls it on open; it only creates SynMate
+ * once with fixed defaults.
+ */
+export function makeMatesRpcHandlers(mateService: MateServiceShape | undefined) {
+  const withMates = <A>(
+    use: (mates: MateServiceShape) => Effect.Effect<A, unknown>,
+    fallbackMessage: string,
+  ) =>
+    (mateService
+      ? use(mateService)
+      : Effect.fail(
+          new MateServiceError({ message: MATES_UNAVAILABLE_MESSAGE, code: "unavailable" }),
+        )
+    ).pipe(Effect.mapError((cause) => toWsRpcError(cause, fallbackMessage)));
+  const ownerOnly = <A>(
+    use: (mates: MateServiceShape) => Effect.Effect<A, unknown>,
+    fallbackMessage: string,
+  ) => requireOwnerRole.pipe(Effect.andThen(withMates(use, fallbackMessage)));
+
+  return {
+    [WS_METHODS.matesList]: () => withMates((mates) => mates.snapshot(), "Failed to load mates"),
+    [WS_METHODS.matesEnsureMain]: (input: MatesEnsureMainInput) =>
+      withMates((mates) => mates.ensureMain(input), "Failed to set up Mates"),
+    [WS_METHODS.matesCreate]: (input: MatesCreateInput) =>
+      ownerOnly((mates) => mates.create(input), "Failed to create the mate"),
+    [WS_METHODS.matesUpdate]: (input: MatesUpdateInput) =>
+      ownerOnly((mates) => mates.update(input), "Failed to update the mate"),
+    // A mate is a Hub: removing it deletes that Hub (as `projectAgentDeleteGroup`).
+    [WS_METHODS.matesRemove]: (input: MatesRemoveInput) =>
+      ownerOnly((mates) => mates.remove(input), "Failed to remove the mate"),
+    [WS_METHODS.matesUpdateSettings]: (input: MatesUpdateSettingsInput) =>
+      ownerOnly((mates) => mates.updateSettings(input), "Failed to save Mates settings"),
+    [WS_METHODS.matesCardAction]: (input: MatesCardActionInput) =>
+      isOwnerOnlyMatesCardOption(input.optionId)
+        ? ownerOnly((mates) => mates.cardAction(input), "Failed to answer the card")
+        : withMates((mates) => mates.cardAction(input), "Failed to answer the card"),
+    [WS_METHODS.matesSuggest]: (input: MatesSuggestInput) =>
+      withMates((mates) => mates.suggest(input), "Failed to suggest mates"),
+    [WS_METHODS.matesCancelDelegation]: (input: MatesCancelDelegationInput) =>
+      withMates((mates) => mates.cancelDelegation(input), "Failed to stop the delegation"),
+    [WS_METHODS.matesMergeProof]: (input: MatesMergeProofInput) =>
+      withMates((mates) => mates.mergeProof(input), "Failed to check the merge proof"),
+    // Merging is the user's decision: only the owner session may press Merge.
+    [WS_METHODS.matesMerge]: (input: MatesMergeInput) =>
+      ownerOnly((mates) => mates.merge(input), "Failed to merge"),
+    [WS_METHODS.matesUpdateBranch]: (input: MatesUpdateBranchInput) =>
+      ownerOnly((mates) => mates.updateBranch(input), "Failed to update the branch"),
+    // Applying runs `git merge` of the task branch into the local checkout.
+    [WS_METHODS.matesApplyLocal]: (input: MatesApplyLocalInput) =>
+      ownerOnly((mates) => mates.applyLocal(input), "Failed to apply the task locally"),
+    [WS_METHODS.matesStopAll]: (input: MatesStopAllInput) =>
+      withMates((mates) => mates.stopAll(input), "Failed to stop the mates"),
+    [WS_METHODS.matesReact]: (input: MatesReactInput) =>
+      withMates((mates) => mates.react(input), "Failed to save the reaction"),
+    [WS_METHODS.matesMarkRead]: (input: MatesMarkReadInput) =>
+      withMates((mates) => mates.markRead(input), "Failed to update the read mark"),
+    // A rule approves commands without asking: only the owner session may make one.
+    [WS_METHODS.matesAddRule]: (input: MatesAddRuleInput) =>
+      ownerOnly((mates) => mates.addRule(input), "Failed to add the rule"),
+    [WS_METHODS.matesRemoveRule]: (input: MatesRemoveRuleInput) =>
+      withMates((mates) => mates.removeRule(input), "Failed to remove the rule"),
+  };
 }
 
 const hostedWorkspaceUnavailable = () =>
@@ -950,12 +1040,6 @@ const makeWsRpcHandlersLayer = () =>
       const projectAgentRepository = yield* ProjectAgentRepository;
       // Mates (Beta). Optional so hosts and tests built without it answer "unavailable".
       const mateService = Option.getOrUndefined(yield* Effect.serviceOption(MateService));
-      const withMates = <A>(use: (mates: MateServiceShape) => Effect.Effect<A, unknown>) =>
-        mateService
-          ? use(mateService)
-          : Effect.fail(
-              new MateServiceError({ message: MATES_UNAVAILABLE_MESSAGE, code: "unavailable" }),
-            );
       // Inbox chat recaps. Optional for the same reason; the service refuses Stable without Alto.
       const chatRecapService = Option.getOrUndefined(yield* Effect.serviceOption(ChatRecapService));
       const chatRecapsUnavailable = () =>
@@ -4512,113 +4596,7 @@ const makeWsRpcHandlersLayer = () =>
               .streamEvents(input)
               .pipe(Stream.mapError((cause) => toWsRpcError(cause, "Project event stream failed"))),
           ),
-        [WS_METHODS.matesList]: () =>
-          rpcEffect(
-            withMates((mates) => mates.snapshot()),
-            "Failed to load mates",
-          ),
-        [WS_METHODS.matesEnsureMain]: (input) =>
-          rpcEffect(
-            withMates((mates) => mates.ensureMain(input)),
-            "Failed to set up Mates",
-          ),
-        [WS_METHODS.matesCreate]: (input) =>
-          rpcEffect(
-            withMates((mates) => mates.create(input)),
-            "Failed to create the mate",
-          ),
-        [WS_METHODS.matesUpdate]: (input) =>
-          rpcEffect(
-            withMates((mates) => mates.update(input)),
-            "Failed to update the mate",
-          ),
-        // A mate is a Hub: removing it deletes that Hub, which only the owner session may do
-        // (as `projectAgentDeleteGroup`).
-        [WS_METHODS.matesRemove]: (input) =>
-          requireWsOwnerSession.pipe(
-            Effect.andThen(
-              rpcEffect(
-                withMates((mates) => mates.remove(input)),
-                "Failed to remove the mate",
-              ),
-            ),
-          ),
-        [WS_METHODS.matesUpdateSettings]: (input) =>
-          rpcEffect(
-            withMates((mates) => mates.updateSettings(input)),
-            "Failed to save Mates settings",
-          ),
-        [WS_METHODS.matesCardAction]: (input) =>
-          rpcEffect(
-            withMates((mates) => mates.cardAction(input)),
-            "Failed to answer the card",
-          ),
-        [WS_METHODS.matesSuggest]: (input) =>
-          rpcEffect(
-            withMates((mates) => mates.suggest(input)),
-            "Failed to suggest mates",
-          ),
-        [WS_METHODS.matesCancelDelegation]: (input) =>
-          rpcEffect(
-            withMates((mates) => mates.cancelDelegation(input)),
-            "Failed to stop the delegation",
-          ),
-        [WS_METHODS.matesMergeProof]: (input) =>
-          rpcEffect(
-            withMates((mates) => mates.mergeProof(input)),
-            "Failed to check the merge proof",
-          ),
-        // Merging is the user's decision: only the owner session may press Merge.
-        [WS_METHODS.matesMerge]: (input) =>
-          requireWsOwnerSession.pipe(
-            Effect.andThen(
-              rpcEffect(
-                withMates((mates) => mates.merge(input)),
-                "Failed to merge",
-              ),
-            ),
-          ),
-        [WS_METHODS.matesUpdateBranch]: (input) =>
-          rpcEffect(
-            withMates((mates) => mates.updateBranch(input)),
-            "Failed to update the branch",
-          ),
-        [WS_METHODS.matesApplyLocal]: (input) =>
-          rpcEffect(
-            withMates((mates) => mates.applyLocal(input)),
-            "Failed to apply the task locally",
-          ),
-        [WS_METHODS.matesStopAll]: (input) =>
-          rpcEffect(
-            withMates((mates) => mates.stopAll(input)),
-            "Failed to stop the mates",
-          ),
-        [WS_METHODS.matesReact]: (input) =>
-          rpcEffect(
-            withMates((mates) => mates.react(input)),
-            "Failed to save the reaction",
-          ),
-        [WS_METHODS.matesMarkRead]: (input) =>
-          rpcEffect(
-            withMates((mates) => mates.markRead(input)),
-            "Failed to update the read mark",
-          ),
-        // A rule approves commands without asking: only the owner session may make one. Removing
-        // one only takes a permission back, so any session the mates answer may.
-        [WS_METHODS.matesAddRule]: (input) =>
-          requireWsOwnerSession.pipe(
-            Effect.andThen(
-              rpcEffect(
-                withMates((mates) => mates.addRule(input)),
-                "Failed to add the rule",
-              ),
-            ),
-          ),
-        [WS_METHODS.matesRemoveRule]: (input) =>
-          rpcEffect(
-            withMates((mates) => mates.removeRule(input)),
-            "Failed to remove the rule",
-          ),
+        ...makeMatesRpcHandlers(mateService),
         [WS_METHODS.subscribeMatesEvents]: (_, { clientId }) =>
           mateService
             ? streamAdmission.guard(
