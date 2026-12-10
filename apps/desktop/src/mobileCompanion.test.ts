@@ -10,7 +10,7 @@ vi.mock("@synara/shared/processRuntime", () => ({ spawnProcess: mocks.spawn }));
 vi.mock("node:fs", () => ({ existsSync: mocks.exists }));
 vi.mock("node:http", () => ({ request: mocks.request }));
 
-import { probeMobileCompanion, startMobileCompanion } from "./mobileCompanion";
+import { parseLockHolderPid, probeMobileCompanion, startMobileCompanion } from "./mobileCompanion";
 
 function makeChild() {
   return Object.assign(new EventEmitter(), {
@@ -90,6 +90,62 @@ describe("mobile companion recovery", () => {
     }
     vi.advanceTimersByTime(120_000);
     expect(children).toHaveLength(7);
+  });
+
+  it("asks once per lock holder to retire it, then restarts without the grown backoff", async () => {
+    let retire!: (retired: boolean) => void;
+    const retireLockHolder = vi.fn(() => new Promise<boolean>((resolve) => (retire = resolve)));
+    stop = startMobileCompanion({ entry: "/app/mobile-remote/server.mjs", log, retireLockHolder });
+    // Two plain failures grow the backoff to 20 s.
+    children.at(-1)!.emit("close", 1, null);
+    vi.advanceTimersByTime(5000);
+    children.at(-1)!.emit("close", 1, null);
+    vi.advanceTimersByTime(10000);
+    expect(children).toHaveLength(3);
+    expect(retireLockHolder).not.toHaveBeenCalled();
+    const refused = children.at(-1)!;
+    refused.stderr.write("Error: Mobile service already ");
+    refused.stderr.write("running (PID 4242)\n    at acquireProcessLock\n");
+    await vi.advanceTimersByTimeAsync(0);
+    refused.emit("close", 1, null);
+    expect(retireLockHolder).toHaveBeenCalledWith(4242);
+    // No restart while the holder is being inspected.
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(children).toHaveLength(3);
+    retire(true);
+    await vi.advanceTimersByTimeAsync(4999);
+    expect(children).toHaveLength(3);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(children).toHaveLength(4);
+    // The same holder again is not asked twice; the backoff continues.
+    children.at(-1)!.stderr.write("Error: Mobile service already running (PID 4242)\n");
+    await vi.advanceTimersByTimeAsync(0);
+    children.at(-1)!.emit("close", 1, null);
+    expect(retireLockHolder).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(children).toHaveLength(5);
+  });
+
+  it("keeps the backoff when the holder is not a retired legacy service", async () => {
+    const retireLockHolder = vi.fn(async () => false);
+    stop = startMobileCompanion({ entry: "/app/mobile-remote/server.mjs", log, retireLockHolder });
+    children[0]!.stderr.write("Error: Mobile service already running (PID 7)\n");
+    await vi.advanceTimersByTimeAsync(0);
+    children[0]!.emit("close", 1, null);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(retireLockHolder).toHaveBeenCalledWith(7);
+    expect(children).toHaveLength(2);
+    children[1]!.emit("close", 1, null);
+    await vi.advanceTimersByTimeAsync(9999);
+    expect(children).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(children).toHaveLength(3);
+  });
+
+  it("parses the holder PID only from the companion's lock refusal", () => {
+    expect(parseLockHolderPid("Error: Mobile service already running (PID 31337)")).toBe(31337);
+    expect(parseLockHolderPid("Error: Mobile service already running (PID 0)")).toBeNull();
+    expect(parseLockHolderPid("listening on 58091 (PID 5)")).toBeNull();
   });
 
   it("hands the state key over stdin, never the environment", () => {

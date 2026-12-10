@@ -34,6 +34,21 @@ export interface MobileCompanionOptions {
   readonly log: (message: string) => void;
   /** Test seam; defaults to the running platform. */
   readonly platform?: NodeJS.Platform;
+  /**
+   * Called once per holder PID when the companion refuses to start because another mobile
+   * service holds its lock. Resolves true when that holder was retired, so the next start
+   * can take the lock.
+   */
+  readonly retireLockHolder?: (holderPid: number) => Promise<boolean>;
+}
+
+const LOCK_HOLDER_PATTERN = /Mobile service already running \(PID (\d+)\)/;
+const STDERR_TAIL_LIMIT = 4096;
+
+/** The PID in the companion's lock refusal, or null when the output has none. */
+export function parseLockHolderPid(output: string): number | null {
+  const pid = Number(LOCK_HOLDER_PATTERN.exec(output)?.[1]);
+  return Number.isSafeInteger(pid) && pid > 0 ? pid : null;
 }
 
 /**
@@ -84,6 +99,7 @@ export function startMobileCompanion(options: MobileCompanionOptions): () => Pro
   let stopped = false;
   let stopping: Promise<void> | undefined;
   let restartDelay = INITIAL_RESTART_DELAY_MS;
+  const askedHolders = new Set<number>();
 
   const scheduleRestart = () => {
     if (stopped || timer) return;
@@ -187,8 +203,12 @@ export function startMobileCompanion(options: MobileCompanionOptions): () => Pro
     };
     healthTimer = setTimeout(() => void checkHealth(), HEALTH_INTERVAL_MS);
     healthTimer.unref();
+    let stderrTail = "";
     current.stderr?.setEncoding("utf8");
-    current.stderr?.on("data", (chunk: string) => options.log(`mobile companion: ${chunk.trim()}`));
+    current.stderr?.on("data", (chunk: string) => {
+      stderrTail = (stderrTail + chunk).slice(-STDERR_TAIL_LIMIT);
+      options.log(`mobile companion: ${chunk.trim()}`);
+    });
     current.on("error", (error) => options.log(`mobile companion failed: ${error.message}`));
     current.once("exit", stopHealth);
     // close also follows a failed spawn, which need not emit exit, and waits
@@ -203,7 +223,25 @@ export function startMobileCompanion(options: MobileCompanionOptions): () => Pro
       if (Date.now() - startedAt >= MIN_HEALTHY_RUN_MS) {
         restartDelay = INITIAL_RESTART_DELAY_MS;
       }
-      scheduleRestart();
+      const holderPid = parseLockHolderPid(stderrTail);
+      if (holderPid === null || !options.retireLockHolder || askedHolders.has(holderPid)) {
+        scheduleRestart();
+        return;
+      }
+      // Ask once per holder; an unrelated or still-running holder keeps the backoff.
+      askedHolders.add(holderPid);
+      void options
+        .retireLockHolder(holderPid)
+        .then(
+          (retired) => {
+            if (retired) restartDelay = INITIAL_RESTART_DELAY_MS;
+          },
+          (error: unknown) =>
+            options.log(
+              `mobile companion could not inspect the lock holder: ${error instanceof Error ? error.message : String(error)}`,
+            ),
+        )
+        .finally(scheduleRestart);
     });
   };
 

@@ -17,12 +17,14 @@ async function fixture(t, configuredOrigin, peers) {
   const canonical = "https://desktop.hub.example.test";
   const statusFile = join(directory, "tailnet.json");
   const callsFile = join(directory, "tailnet-calls.jsonl");
+  const fetchesFile = join(directory, "tailnet-fetches.jsonl");
   const hook = join(directory, "tailnet-hook.mjs");
   await writeFile(statusFile, JSON.stringify({ mode: "pending" }));
   await writeFile(
     hook,
     `
 import childProcess from "node:child_process";
+import http from "node:http";
 import { syncBuiltinESMExports } from "node:module";
 import { readFileSync, appendFileSync } from "node:fs";
 const original = childProcess.execFile;
@@ -33,12 +35,43 @@ childProcess.execFile = function (command, args, options, callback) {
     const value = JSON.parse(readFileSync(process.env.TEST_TAILNET_STATUS, "utf8"));
     if (value.mode === "pending") return setTimeout(finish, 20);
     if (value.mode === "error") return callback(Object.assign(new Error("offline"), { code: "ECONNREFUSED" }));
-    callback(null, JSON.stringify({ BackendState: "Running", Self: { DNSName: value.name, Online: true, UserID: 1 }, User: { 1: { LoginName: "owner@example.test" } }, Peer: {} }));
+    callback(null, JSON.stringify({ BackendState: "Running", Self: { DNSName: value.name, Online: true, UserID: 1 }, User: { 1: { LoginName: "owner@example.test" } }, Peer: value.peers ?? {} }));
   };
   finish();
   return { kill() {} };
 };
 syncBuiltinESMExports();
+// A tailnet computer's companion: confirms the nonce at the requesting origin, like the
+// real one, then issues both sessions. Nothing here reaches the network.
+const originalFetch = globalThis.fetch;
+globalThis.fetch = async (input, init) => {
+  const url = new URL(String(input));
+  if (!url.hostname.endsWith(".ts.net") || url.pathname !== "/mobile/api/peer-pair")
+    return originalFetch(input, init);
+  const body = JSON.parse(init.body);
+  const requester = new URL(body.origin);
+  const verified = await new Promise((resolve) => {
+    const request = http.request(
+      {
+        hostname: "127.0.0.1",
+        port: Number(process.env.SYNARA_MOBILE_PORT),
+        path: "/mobile/api/peer-verify",
+        method: "POST",
+        headers: { Host: requester.host, Origin: requester.origin, "Content-Type": "application/json" },
+      },
+      (response) => {
+        response.resume();
+        resolve(response.statusCode);
+      },
+    );
+    request.on("error", () => resolve(0));
+    request.end(JSON.stringify({ nonce: body.nonce }));
+  });
+  appendFileSync(process.env.TEST_TAILNET_FETCHES, JSON.stringify({ url: url.href, origin: body.origin, bridge: body.bridge, verified }) + "\\n");
+  return verified === 200
+    ? new Response("{}", { status: 200, headers: [["Set-Cookie", "synara-mobile=renewed-phone; Path=/"], ["Set-Cookie", "synara-bridge=renewed-bridge; Path=/mobile/peer"]] })
+    : new Response("{}", { status: 403 });
+};
 const interval = globalThis.setInterval;
 globalThis.setInterval = (callback, delay, ...args) => interval(callback, delay === 60000 ? 30 : delay, ...args);
 `,
@@ -100,6 +133,7 @@ globalThis.setInterval = (callback, delay, ...args) => interval(callback, delay 
         NODE_OPTIONS: `--import=${pathToFileURL(hook).href}`,
         TEST_TAILNET_STATUS: statusFile,
         TEST_TAILNET_CALLS: callsFile,
+        TEST_TAILNET_FETCHES: fetchesFile,
         SYNARA_MOBILE_HOME: directory,
         SYNARA_MOBILE_PORT: String(port),
         SYNARA_MOBILE_HUB: "0",
@@ -192,6 +226,12 @@ globalThis.setInterval = (callback, delay, ...args) => interval(callback, delay 
       await writeFile(statusFile + ".tmp", JSON.stringify(value));
       await rename(statusFile + ".tmp", statusFile);
     },
+    fetches: async () =>
+      (await readFile(fetchesFile, "utf8").catch(() => ""))
+        .trim()
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line)),
     calls: async () =>
       (await readFile(callsFile, "utf8"))
         .trim()
@@ -330,3 +370,91 @@ test("owner opts a computer into the hub bridge only with a configured hub", asy
   assert.equal(await listed(), false);
   assert.equal(await saved(), undefined, "turning it off removes the record");
 });
+
+test("the owner sees which computers were paired before the bridge credential", async (t) => {
+  const peers = [
+    { id: "legacy", name: "PC", origin: "https://legacy.example.test", token: "t".repeat(43) },
+    {
+      id: "current",
+      name: "Studio",
+      origin: "https://studio.example.test",
+      token: "u".repeat(43),
+      bridgeToken: "b".repeat(43),
+      expiresAt: 4_102_444_800_000,
+    },
+  ];
+  const value = await fixture(t, undefined, peers);
+  const listed = (await value.admin("/peers", "GET")).peers;
+  assert.deepEqual(
+    listed.map(({ id, bridge, expiresAt }) => ({ id, bridge, expiresAt })),
+    [
+      { id: "legacy", bridge: false, expiresAt: null },
+      { id: "current", bridge: true, expiresAt: 4_102_444_800_000 },
+    ],
+  );
+  assert.ok(!JSON.stringify(listed).includes("b".repeat(43)), "the credential never leaves");
+});
+
+test(
+  "a VPS computer renews a legacy tailnet peer from its own MagicDNS name only",
+  { timeout: 15_000 },
+  async (t) => {
+    const legacy = {
+      id: "legacy",
+      name: "PC-4060",
+      origin: "https://pc-4060.tailnet.ts.net:8443",
+      token: "t".repeat(43),
+    };
+    const elsewhere = {
+      id: "elsewhere",
+      name: "Elsewhere",
+      origin: "https://elsewhere.example.test",
+      token: "u".repeat(43),
+    };
+    const value = await fixture(t, undefined, [legacy, elsewhere]);
+    await value.setTailnet({
+      name: "machine.tailnet.ts.net",
+      peers: {
+        pc: {
+          DNSName: "pc-4060.tailnet.ts.net.",
+          HostName: "PC-4060",
+          Online: true,
+          UserID: 1,
+          OS: "windows",
+        },
+        stranger: {
+          DNSName: "stranger.tailnet.ts.net.",
+          HostName: "Stranger",
+          Online: true,
+          UserID: 1,
+          OS: "macOS",
+        },
+      },
+    });
+    await value.waitFor(
+      async () => (await value.request("machine.tailnet.ts.net:8443")).status === 200,
+    );
+    const refused = await value.admin("/peers/renew", "POST", { id: "elsewhere" });
+    assert.equal(refused.status, 409, "a non-tailnet origin still needs an owner code");
+    const renewed = await value.admin("/peers/renew", "POST", { id: "legacy" });
+    assert.deepEqual(renewed, { status: 202, pending: true });
+    await value.waitFor(async () =>
+      (await value.admin("/peers", "GET")).peers.some(
+        (peer) => peer.id === "legacy" && peer.bridge,
+      ),
+    );
+    const fetches = await value.fetches();
+    assert.deepEqual(fetches, [
+      {
+        url: "https://pc-4060.tailnet.ts.net:8443/mobile/api/peer-pair",
+        origin: "https://machine.tailnet.ts.net:8443",
+        bridge: true,
+        verified: 200,
+      },
+    ]);
+    const saved = JSON.parse(await readFile(join(value.directory, "state.json"), "utf8"));
+    const peer = saved.peers.find((entry) => entry.id === "legacy");
+    assert.equal(peer.renew, undefined);
+    assert.equal(saved.peers.length, 2, "an unknown tailnet computer is never paired");
+  },
+);

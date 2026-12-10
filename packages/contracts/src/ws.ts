@@ -451,6 +451,12 @@ export const PeerSummary = Schema.Struct({
   agentsAllowed: Schema.optional(Schema.Boolean),
   /** The owner opted this computer into the hub fallback when its tailnet fails (DEV-35). */
   hubBridge: Schema.optional(Schema.Boolean),
+  /**
+   * The companion holds this computer's bridge credential. False for a computer paired
+   * before the bridge existed, which needs a new pairing; absent when the companion is too
+   * old to say.
+   */
+  bridgeReady: Schema.optional(Schema.Boolean),
 });
 export type PeerSummary = typeof PeerSummary.Type;
 

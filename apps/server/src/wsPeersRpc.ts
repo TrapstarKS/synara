@@ -188,6 +188,7 @@ function toPeerSummary(raw: unknown): PeerSummary | null {
         ? new Date(peer.lastSeenAt).toISOString()
         : null,
     hubBridge: peer.hubBridge === true,
+    ...(typeof peer.bridge === "boolean" ? { bridgeReady: peer.bridge } : {}),
   };
   return isPeerSummary(candidate) ? candidate : null;
 }

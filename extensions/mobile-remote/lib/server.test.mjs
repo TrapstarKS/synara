@@ -100,7 +100,14 @@ test(
         handshakeSeen?.();
       } else accept();
     });
-    wsServer.on("connection", (ws) => ws.on("message", (data) => ws.send(data)));
+    wsServer.on("connection", (ws) =>
+      ws.on("message", (data) => {
+        // `close:<code>` asks this Synara fixture to end the session with that code.
+        const closeCode = /^close:(\d{4})$/.exec(String(data))?.[1];
+        if (closeCode) ws.close(Number(closeCode), "Fixture closed");
+        else ws.send(data);
+      }),
+    );
     upstream.listen(0, "127.0.0.1");
     await once(upstream, "listening");
     const reservation = http.createServer();
@@ -294,6 +301,12 @@ test(
     bridged.send("bridge");
     assert.equal(String((await bridgedEcho)[0]), "bridge");
     bridged.terminate();
+    // Synara's own close code reaches the calling computer instead of a generic 1012.
+    const closing = await bridgeSocket({ ...route, Cookie: bridgeCookieValue });
+    assert.equal(typeof closing, "object");
+    const bridgeClosed = once(closing, "close");
+    closing.send("close:4401");
+    assert.equal((await bridgeClosed)[0], 4401);
     // The actor is rebuilt from scratch: only the exact `human` crosses, a forged value is `agent`.
     for (const [presented, expected] of [
       ["human", "human"],

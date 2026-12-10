@@ -191,6 +191,24 @@ describe("peers RPCs over the companion admin socket", () => {
     expect(JSON.stringify(result)).not.toContain("fake-");
   });
 
+  it("tells a bridge-ready computer from one paired before the bridge credential", async () => {
+    peers = [
+      { id: "ready", name: "Studio", online: true, bridge: true },
+      { id: "legacy", name: "PC-4060", online: false, bridge: false },
+      { id: "unknown", name: "Old companion", online: false },
+      { id: "forged", name: "Forged", online: false, bridge: "yes" },
+    ];
+    await startFakeAdmin();
+    const result = await run(handlers()[WS_METHODS.peersList]());
+    expect(result.peers.map(({ id, bridgeReady }) => ({ id, bridgeReady }))).toEqual([
+      { id: "ready", bridgeReady: true },
+      { id: "legacy", bridgeReady: false },
+      { id: "unknown", bridgeReady: undefined },
+      { id: "forged", bridgeReady: undefined },
+    ]);
+    expect(result.peers.filter((peer) => "bridgeReady" in peer)).toHaveLength(2);
+  });
+
   it("reports a missing companion as an empty list with a reason", async () => {
     const result = await run(handlers()[WS_METHODS.peersList]());
     expect(result).toEqual({ peers: [], unavailableReason: "companion-unavailable" });

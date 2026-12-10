@@ -438,6 +438,11 @@ import { hardenBrowserAnnotationWebviewPreferences } from "./browserAnnotations/
 import { LOCAL_HTML_PREVIEW_SCHEME } from "./localHtmlPreviewProtocol";
 import { createMobileBridgeSecretFile, type MobileBridgeSecretFile } from "./mobileBridgeSecret";
 import { MOBILE_BRIDGE_SECRET_FILE_ENV, startMobileCompanion } from "./mobileCompanion";
+import {
+  createLegacyServiceHost,
+  packagedAppRoot,
+  retireLegacyMobileService,
+} from "./legacyMobileServices";
 import { getRemoteComputerDirectory, getHostedSynaraEndpoint } from "./remoteComputerDirectory";
 import { peerThreadMenuAction, resolveNotificationScope } from "./notificationScope";
 import {
@@ -3036,6 +3041,21 @@ function startDesktopMobileCompanion(): void {
     ...(mobileBridgeSecret ? { bridgeSecretFile: mobileBridgeSecret.path } : {}),
     stateKey: readMobileCompanionStateKey(),
     log: writeDesktopLogHeader,
+    // Old login services only ever ran against Stable's mobile home.
+    ...(MOBILE_COMPANION_LOCATION.kind === "stable"
+      ? {
+          retireLockHolder: async (holderPid: number) =>
+            (
+              await retireLegacyMobileService({
+                holderPid,
+                appRoot: packagedAppRoot(process.resourcesPath, process.platform),
+                lockPath: Path.join(MOBILE_COMPANION_DIRECTORY, "server.lock"),
+                host: createLegacyServiceHost({ homeDirectory: OS.homedir() }),
+                log: writeDesktopLogHeader,
+              })
+            ).length > 0,
+        }
+      : {}),
   });
 }
 

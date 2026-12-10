@@ -1288,9 +1288,11 @@ server.on("upgrade", async (req, socket, head) => {
     maxPayload: 16 * 1024 * 1024,
     handshakeTimeout: 10_000,
   });
+  // Once a bridge session relays, relayBridge closes the client with an explicit code.
+  let bridgeRelaying = false;
   target.on("error", () => {
     upstreamResolver?.invalidate();
-    socket.destroy();
+    if (!bridgeRelaying) socket.destroy();
   });
   target.once("unexpected-response", (_request, response) => {
     response.resume();
@@ -1320,6 +1322,24 @@ server.on("upgrade", async (req, socket, head) => {
         clients.add(client);
         peerSockets.set(peer.id, clients);
       }
+      const forget = () => {
+        set.delete(client);
+        if (!set.size) sockets.delete(device.id);
+        if (peer) {
+          const clients = peerSockets.get(peer.id);
+          clients?.delete(client);
+          if (!clients?.size) peerSockets.delete(peer.id);
+        }
+      };
+      if (bridgeRoute) {
+        // The calling computer reads Synara's own close code (an expired or revoked
+        // session, a protocol refusal) instead of a generic 1012 it would retry.
+        bridgeRelaying = true;
+        relayBridge(client, target);
+        client.on("close", forget);
+        target.on("close", () => upstreamResolver?.invalidate());
+        return;
+      }
       const relay = (from, to) =>
         from.on("message", (data, binary) => {
           if (to.readyState !== WebSocket.OPEN || to.bufferedAmount > 16 * 1024 * 1024) {
@@ -1334,13 +1354,7 @@ server.on("upgrade", async (req, socket, head) => {
       client.on("error", () => target.terminate());
       target.on("error", () => client.terminate());
       client.on("close", () => {
-        set.delete(client);
-        if (!set.size) sockets.delete(device.id);
-        if (peer) {
-          const clients = peerSockets.get(peer.id);
-          clients?.delete(client);
-          if (!clients?.size) peerSockets.delete(peer.id);
-        }
+        forget();
         target.terminate();
       });
       target.on("close", () => {
@@ -1721,25 +1735,74 @@ async function discoverPeers() {
       // Never a known computer (even one that answered 401/403 or expired) or
       // a tombstone, unless its owner asked to renew it here.
       if (!mayAutoPair(origin, state) && !known?.renew) continue;
-      if ((discoveryBackoff.get(origin) ?? 0) > Date.now()) continue;
-      discoveryBackoff.set(origin, Date.now() + 10 * 60_000);
-      const nonce = secret();
-      pendingNonces.add(nonce);
-      try {
-        const paired = await pairWithTailnetPeer(origin, publicUrl.origin, nonce, computer.name);
-        if (stopping) return;
-        // Waiting for that owner's approval: ask again only after the backoff.
-        if (paired.pending) continue;
-        upsertPeer({ ...paired, os: computer.os });
-        discoveryBackoff.delete(origin);
-      } catch {
-        // No companion there yet, or an older one; retry after the backoff.
-      } finally {
-        pendingNonces.delete(nonce);
-      }
+      await askTailnetPeer(origin, publicUrl.origin, computer);
     }
   } finally {
     discovering = false;
+  }
+}
+/**
+ * Asks one tailnet computer for a session; `hubOrigin` is the HTTPS name it calls back
+ * to confirm the nonce. Its owner accepts the request there before a retry redeems it.
+ */
+async function askTailnetPeer(origin, hubOrigin, computer) {
+  if ((discoveryBackoff.get(origin) ?? 0) > Date.now()) return;
+  discoveryBackoff.set(origin, Date.now() + 10 * 60_000);
+  const nonce = secret();
+  pendingNonces.add(nonce);
+  try {
+    const paired = await pairWithTailnetPeer(origin, hubOrigin, nonce, computer.name);
+    // Waiting for that owner's approval: ask again only after the backoff.
+    if (stopping || paired.pending) return;
+    upsertPeer({ ...paired, os: computer.os });
+    discoveryBackoff.delete(origin);
+  } catch {
+    // No companion there yet, or an older one; retry after the backoff.
+  } finally {
+    pendingNonces.delete(nonce);
+  }
+}
+/** A computer's own MagicDNS HTTPS origin, the only kind a tailnet renewal can reach. */
+function isTailnetPeerOrigin(origin) {
+  const url = URL.parse(origin);
+  return (
+    url?.protocol === "https:" &&
+    /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+ts\.net$/.test(url.hostname) &&
+    url.pathname === "/" &&
+    !url.username &&
+    !url.password
+  );
+}
+let renewingOverTailnet = false;
+/**
+ * With a VPS this computer's public origin is the hub, so discovery is off and a tailnet
+ * computer cannot confirm it. A peer the owner asked to renew (an expired one, or one
+ * paired before the bridge credential existed) is still asked over the tailnet, from this
+ * computer's own MagicDNS name. Unknown computers are never paired this way.
+ */
+async function renewTailnetPeers() {
+  if (!vpsConnection || renewingOverTailnet || stopping) return;
+  const due = state.peers.filter((peer) => peer.renew && isTailnetPeerOrigin(peer.origin));
+  if (!due.length) return;
+  renewingOverTailnet = true;
+  try {
+    if (!tailnetOrigin) await refreshTailnetOrigin();
+    const hubOrigin = tailnetOrigin?.origin;
+    if (!hubOrigin || stopping) return;
+    let tailnet;
+    try {
+      tailnet = await tailnetStatus();
+    } catch {
+      return;
+    }
+    for (const peer of due) {
+      if (stopping) return;
+      const host = new URL(peer.origin).hostname;
+      const computer = tailnet.computers.find((entry) => entry.dnsName.toLowerCase() === host);
+      if (computer) await askTailnetPeer(peer.origin, hubOrigin, computer);
+    }
+  } finally {
+    renewingOverTailnet = false;
   }
 }
 function revokeDevices(ids, reason) {
@@ -1816,7 +1879,7 @@ const discoveryTimer =
     ? setInterval(() => void discoverPeers(), 60_000)
     : undefined;
 const tailnetOriginTimer = vpsConnection
-  ? setInterval(() => void refreshTailnetOrigin(), 60_000)
+  ? setInterval(() => void refreshTailnetOrigin().then(renewTailnetPeers), 60_000)
   : undefined;
 const expiryTimer = setInterval(() => {
   for (const [id, clients] of sockets)
@@ -1958,6 +2021,9 @@ const admin = http.createServer(async (req, res) => {
           expired: Boolean(peerLinks.get(peer.id)?.expired),
           lastSeenAt: peerLinks.get(peer.id)?.lastSeenAt ?? null,
           hubBridge: Boolean(peerHubBridge(peer)),
+          // False when paired before the bridge existed: a new pairing or renewal issues it.
+          bridge: Boolean(peer.bridgeToken),
+          expiresAt: typeof peer.expiresAt === "number" ? peer.expiresAt : null,
         })),
         // The hub fallback needs this computer's configured hub (DEV-35).
         hubBridgeAvailable: Boolean(vpsConnection),
@@ -2018,12 +2084,14 @@ const admin = http.createServer(async (req, res) => {
       const { id } = await body(req);
       const peer = state.peers.find((entry) => entry.id === id);
       if (!peer) return json(res, 404, { error: "Unknown computer" });
-      if (!discoveryTimer)
+      const overTailnet =
+        !discoveryTimer && Boolean(vpsConnection) && isTailnetPeerOrigin(peer.origin);
+      if (!discoveryTimer && !overTailnet)
         return json(res, 409, { error: "Pair this computer again with an owner code." });
       peer.renew = true;
       discoveryBackoff.delete(peer.origin);
       save();
-      void discoverPeers();
+      void (overTailnet ? renewTailnetPeers() : discoverPeers());
       return json(res, 202, { pending: true });
     }
     if (req.method === "POST" && req.url === "/peers") {
